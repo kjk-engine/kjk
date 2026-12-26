@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use net::session::InstallRequest;
-use sim::{CellId, Level, WorldConfig};
+use sim::{CellId, InGalaxy, Level, WorldConfig};
 use vfs::resolver::Resolver;
 
 use crate::drawn_floor::DrawnFloor;
@@ -38,7 +38,7 @@ pub struct DressedScene {
 /// A module that is loaded for a cell.
 pub struct LoadedModule {
     pub level: Level,
-    /// `PreparedCellData::digest`.
+    /// `PreparedCellData::digest`. Open space has no files, and there it is zero.
     pub digest: [u8; 32],
     /// None in a run that draws nothing.
     pub scene: Option<DressedScene>,
@@ -62,10 +62,37 @@ pub trait LoadsModules: Send + Sync {
     /// module changes at most the priority.
     fn start(&mut self, cell: CellId, request: &InstallRequest, priority: StreamPriority);
 
+    /// Makes the scene of `space` for `cell`, and its level if that is not known.
+    fn start_space(&mut self, cell: CellId, space: &SpaceRequest, priority: StreamPriority);
+
     /// Nobody needs `cell` any more.
     fn cancel(&mut self, cell: CellId);
 
     fn poll(&mut self) -> Progress;
+}
+
+/// A cell of open space to load.
+#[derive(Clone)]
+pub struct SpaceRequest {
+    pub level: SpaceLevel,
+    /// Where the cell is in the galaxy, if the host has told it.
+    pub at: Option<InGalaxy>,
+}
+
+/// Where the level of open space comes from.
+#[derive(Clone)]
+pub enum SpaceLevel {
+    /// It is known.
+    Known(Box<Level>),
+    /// It is this module's level with nothing in it (`Level::as_open_space`).
+    Like(InstallRequest),
+}
+
+/// What a job loads.
+#[derive(Clone)]
+enum Wanted {
+    Module(InstallRequest),
+    Space(SpaceRequest),
 }
 
 /// What a job tells its loader.
@@ -75,7 +102,7 @@ enum News {
 }
 
 struct Job {
-    request: InstallRequest,
+    wanted: Wanted,
     priority: StreamPriority,
     ticket: PlanTicket,
     news: Mutex<Receiver<News>>,
@@ -100,37 +127,61 @@ impl ModuleLoader {
             jobs: BTreeMap::new(),
         }
     }
-}
 
-impl LoadsModules for ModuleLoader {
-    /// A job that no worker has begun is started again when `priority` is higher
-    /// now.
-    fn start(&mut self, cell: CellId, request: &InstallRequest, priority: StreamPriority) {
-        let runs = self
-            .jobs
-            .get(&cell)
-            .is_some_and(|job| job.request == *request && (job.begun || job.priority <= priority));
-        if runs {
-            return;
-        }
+    /// Whether the job of `cell` goes on, because it is the same as the one that is asked for.
+    fn runs(&self, cell: CellId, priority: StreamPriority, is_same: impl Fn(&Job) -> bool) -> bool {
+        let goes_on = |job: &Job| is_same(job) && (job.begun || job.priority <= priority);
+        self.jobs.get(&cell).is_some_and(goes_on)
+    }
+
+    fn begin(&mut self, cell: CellId, wanted: Wanted, priority: StreamPriority) {
         let (sender, news) = channel();
-        let (installer, body, asked) = (self.installer.clone(), self.body.clone(), request.clone());
+        let (installer, body, asked) = (self.installer.clone(), self.body.clone(), wanted.clone());
+        // The workers only take modules. The name of a job for open space is that of no module.
+        let name = match &wanted {
+            Wanted::Module(request) => request.module.clone(),
+            Wanted::Space(_) => space_name(cell),
+        };
         let target = PlanTarget {
             installer: installer.clone(),
-            key: CellKey::module(installer.game, &request.module),
+            key: CellKey::module(installer.game, &name),
             want_scene: body.is_some(),
         };
-        let work = move |cancel: &AtomicBool| {
-            load(&installer, body.as_deref(), &asked, cancel, &sender);
+        let work = move |cancel: &AtomicBool| match &asked {
+            Wanted::Module(asked) => load(&installer, body.as_deref(), asked, cancel, &sender),
+            Wanted::Space(asked) => {
+                let loaded = prepare_space(&installer, body.as_deref(), &space_name(cell), asked);
+                if !cancel.load(Ordering::Acquire) {
+                    let _ = sender.send(News::Loaded(Box::new(loaded)));
+                }
+            }
         };
         let job = Job {
-            request: request.clone(),
+            wanted,
             priority,
             ticket: StreamLoader::global().run_ahead(target, priority, Box::new(work)),
             news: Mutex::new(news),
             begun: false,
         };
         self.jobs.insert(cell, job);
+    }
+}
+
+impl LoadsModules for ModuleLoader {
+    /// A job that no worker has begun is started again when `priority` is higher
+    /// now.
+    fn start(&mut self, cell: CellId, request: &InstallRequest, priority: StreamPriority) {
+        let is_same = |job: &Job| matches!(&job.wanted, Wanted::Module(had) if had == request);
+        if !self.runs(cell, priority, is_same) {
+            self.begin(cell, Wanted::Module(request.clone()), priority);
+        }
+    }
+
+    fn start_space(&mut self, cell: CellId, space: &SpaceRequest, priority: StreamPriority) {
+        let is_same = |job: &Job| matches!(job.wanted, Wanted::Space(_));
+        if !self.runs(cell, priority, is_same) {
+            self.begin(cell, Wanted::Space(space.clone()), priority);
+        }
     }
 
     fn cancel(&mut self, cell: CellId) {
@@ -163,13 +214,13 @@ impl LoadsModules for ModuleLoader {
                 None => return true,
                 Some(WarmOutcome::Failed { error, .. }) => progress.done.push((*cell, Err(error))),
                 Some(WarmOutcome::Cancelled { .. } | WarmOutcome::Ready { .. }) => {
-                    again.push((*cell, job.request.clone(), job.priority));
+                    again.push((*cell, job.wanted.clone(), job.priority));
                 }
             }
             false
         });
-        for (cell, request, priority) in again {
-            self.start(cell, &request, priority);
+        for (cell, wanted, priority) in again {
+            self.begin(cell, wanted, priority);
         }
         progress
     }
@@ -207,28 +258,64 @@ fn prepare(
     // kept with the level, so they are computed here.
     prepared.plan.level.digests();
     let (cell, render) = prepared.split();
-    let scene = render.scene.zip(body).map(|(scene, body)| {
-        let dressed = body.dressed.lock().unwrap_or_else(PoisonError::into_inner);
-        let wears = dressed.wears.clone();
-        drop(dressed);
-        let (mut scene, bodies) = compose(Some(scene), body, None);
-        // The frame that shows the cell needs these.
-        let floor = DrawnFloor::of(&scene);
-        let heights = SampleHeights::of(&scene.models);
-        scene.builds.insert(Arc::new(floor));
-        scene.builds.insert(Arc::new(heights));
-        DressedScene {
-            scene: Box::new(scene),
-            bodies,
-            wears,
-        }
-    });
+    let scene = (render.scene.zip(body)).map(|(scene, body)| dress(scene, body));
     Ok(LoadedModule {
         level: cell.plan.level,
         digest: cell.digest,
         scene,
         resolver: render.resolver,
         made: cell.plan.facts.made,
+    })
+}
+
+/// Puts the players' bodies into a scene.
+fn dress(scene: LoadedScene, body: &BodyScene) -> DressedScene {
+    let dressed = body.dressed.lock().unwrap_or_else(PoisonError::into_inner);
+    let wears = dressed.wears.clone();
+    drop(dressed);
+    let (mut scene, bodies) = compose(Some(scene), body, None);
+    // The frame that shows the cell needs these.
+    let floor = DrawnFloor::of(&scene);
+    let heights = SampleHeights::of(&scene.models);
+    scene.builds.insert(Arc::new(floor));
+    scene.builds.insert(Arc::new(heights));
+    DressedScene {
+        scene: Box::new(scene),
+        bodies,
+        wears,
+    }
+}
+
+/// The name of the scene of the cell `cell` in open space.
+fn space_name(cell: CellId) -> String {
+    format!("space{}", cell.0)
+}
+
+/// Makes a cell of open space.
+fn prepare_space(
+    installer: &Installer,
+    body: Option<&BodyScene>,
+    name: &str,
+    asked: &SpaceRequest,
+) -> Result<LoadedModule, String> {
+    let level = match &asked.level {
+        SpaceLevel::Known(level) => Level::clone(level),
+        SpaceLevel::Like(request) => {
+            let prepared = installer.prepare(&planned(request), false)?;
+            prepared.plan.level.as_open_space()
+        }
+    };
+    level.digests();
+    let scene = body.map(|body| {
+        let scene = crate::space_view::scene(name, level.universe(), asked.at.as_ref());
+        dress(scene, body)
+    });
+    Ok(LoadedModule {
+        level,
+        digest: [0; 32],
+        scene,
+        resolver: installer.base_resolver().ok().cloned().map(Arc::new),
+        made: Vec::new(),
     })
 }
 

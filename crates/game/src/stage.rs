@@ -385,12 +385,14 @@ impl Stage {
         );
         let prepared = installer.prepare(&installer.request(module, None, seats), false)?;
         let world = space_arena::collision();
-        let scene = space_arena::scene(&world, &installer.install().universe());
+        let universe = space_arena::universe(installer.install());
+        let scene = space_arena::scene(&world, &universe);
         let base = &prepared.plan.level;
         let floor = (world, space_arena::nav());
         let level = arena::on_floor(base, anims, space_arena::NAME, floor, space_arena::entry())?
             .with_arena(space_arena::rules())
             .with_kind(sim::CellKind::Space)
+            .with_universe(universe)
             .with_crafts(space_arena::crafts());
         Ok(Stage {
             name: space_arena::NAME.into(),

@@ -1392,6 +1392,7 @@ impl Client {
                 session.stats.other_epoch_notices += notices.len() as u64;
                 return;
             }
+            Some(Message::SeatPlace(place)) => ClientEvent::Place(place),
             Some(Message::SeatContacts(contacts)) if Some(contacts.epoch) == epoch => {
                 ClientEvent::Contacts(contacts)
             }

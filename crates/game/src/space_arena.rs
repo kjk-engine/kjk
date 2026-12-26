@@ -1,6 +1,9 @@
 //! The space stage (`kjk play --stage space`): a landing pad in open space, to
 //! fly the ships of kjk and of mods.
 //!
+//! The pad is an area of the station that the stage is beside. A host whose universe has
+//! open space lets ships take off from it and land on its field (`kjk net host-space`).
+//!
 //! The player stands on the pad beside a courier. A waystation with two dock
 //! ports is 600 m away. The console's `vehicle` command calls more ships, and
 //! enemies when it names a pilot. The stage runs as the arena does (`arena`): its
@@ -10,6 +13,7 @@
 //! shows that system (`space_sky`). A mod that changes the system changes the sky.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use asset_odyssey::texture::TextureIr;
 use bevy::math::Quat;
@@ -18,7 +22,9 @@ use collision::{Brush, BrushWorld, Ground, Surface};
 use sim::{InternId, LevelCraft};
 use space_api::UniverseCatalog;
 
+use crate::installs::Install;
 use crate::space_sky::Sky;
+use crate::space_view::{FAR, SHADE, SKY_HALF};
 use crate::viewer::LoadedScene;
 
 /// The stage's level name.
@@ -31,6 +37,14 @@ pub const YAW: f32 = -90.0;
 /// The pad: its two corners. Its top is where the player walks. The courier
 /// floats beside it, so the pad begins where the ship's side ends.
 const PAD: [[f32; 3]; 2] = [[1.0, 3.3, -1.5], [22.0, 20.0, 0.0]];
+
+/// The field beside the pad where ships from space land: its two corners. Its top is level with
+/// the pad.
+const FIELD: [[f32; 3]; 2] = [[22.0, -22.0, -1.5], [82.0, 46.0, 0.0]];
+
+/// The middles of the landing places on the field, and the way that a ship on them faces.
+pub const LANDINGS: [[f32; 2]; 4] = [[38.0, -6.0], [66.0, -6.0], [38.0, 30.0], [66.0, 30.0]];
+const LANDED_DEG: f32 = 90.0;
 
 /// How high the kerb along the far edges of the pad is, and how thick.
 const KERB: [f32; 2] = [1.1, 0.3];
@@ -47,15 +61,6 @@ const COURIER: [f64; 3] = [0.0, 0.0, 1.0];
 /// The waystation's middle. Its front dock port looks at the pad's side.
 const STATION: [f64; 3] = [420.0, -430.0, 60.0];
 
-/// Half the size of the sky's box, in metres. Everything of the stage is nearer.
-const SKY_HALF: f32 = 60_000.0;
-
-/// How far the camera sees, in metres.
-const FAR: f32 = 20_000.0;
-
-/// The light on a side that the star does not reach.
-const SHADE: [f32; 3] = [0.24, 0.25, 0.29];
-
 /// How far the pad leans against the plane of the planets, in degrees. The star
 /// is that high over the pad.
 const LEAN_DEG: f32 = 28.0;
@@ -63,16 +68,20 @@ const LEAN_DEG: f32 = 28.0;
 /// The station that the stage is beside.
 const BESIDE: &str = "kjk.space:station/halvane_waystation";
 
+/// The stage as an area of the station, and whose record that is.
+pub const SITE: &str = "kjk.stage:site/space";
+pub const OWNER: &str = "kjk.stage";
+
 /// The brushes of the pad.
 pub fn collision() -> BrushWorld {
     let [low, high] = PAD;
     let [tall, thick] = KERB;
     let brushes = [
         (low, high),
-        // The far side, and the two sides that lead to it. The side along the
-        // ship is open.
+        (FIELD[0], FIELD[1]),
+        // The far side, and the short side beside the ship. The side along the ship and the
+        // one to the field are open.
         ([low[0], high[1] - thick, 0.0], [high[0], high[1], tall]),
-        ([high[0] - thick, low[1], 0.0], [high[0], high[1], tall]),
         ([low[0], low[1] + 4.0, 0.0], [low[0] + thick, high[1], tall]),
     ];
     (brushes.into_iter()).fold(BrushWorld::new(), |world, (low, high)| {
@@ -85,14 +94,25 @@ pub fn collision() -> BrushWorld {
     })
 }
 
-/// The pad as a navigation mesh: one rectangle.
+/// The pad and the field as a navigation mesh. The field is three rectangles, so that the
+/// pad has a whole side in common with the middle one.
 pub fn nav() -> NavMesh {
     let ([x0, y0, _], [x1, y1, _]) = (PAD[0], PAD[1]);
-    let [a, b, c, d] = [[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]];
-    NavMesh::build(
-        &[[a, b, c], [a, c, d]],
-        sim::walk::CLEARANCE * collision::UNIT,
-    )
+    let ([_, south, _], [east, north, _]) = (FIELD[0], FIELD[1]);
+    let rectangles = [
+        [x0, y0, x1, y1],
+        [x1, south, east, y0],
+        [x1, y0, east, y1],
+        [x1, y1, east, north],
+    ];
+    let triangles: Vec<_> = rectangles
+        .into_iter()
+        .flat_map(|[x0, y0, x1, y1]| {
+            let [a, b, c, d] = [[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]];
+            [[a, b, c], [a, c, d]]
+        })
+        .collect();
+    NavMesh::build(&triangles, sim::walk::CLEARANCE * collision::UNIT)
 }
 
 /// Where the player comes in.
@@ -127,6 +147,50 @@ pub fn crafts() -> Vec<LevelCraft> {
     ]
 }
 
+/// The station that the stage is beside.
+pub fn beside() -> InternId {
+    InternId::of(BESIDE)
+}
+
+/// The records that make the stage an area of the station, with its landing places.
+pub fn site() -> String {
+    let mut text = format!(
+        "schema = 1\n\n[[records]]\nrecord = {BESIDE:?}\n[records.fields]\nsites = [{SITE:?}]\n\n[[records]]\nrecord = {SITE:?}\n[records.fields]\nmodule = {NAME:?}\nlandings = [\n"
+    );
+    for [x, y] in LANDINGS {
+        text += &format!("    {{ at = [{x:.1}, {y:.1}, 0.0], facing_deg = {LANDED_DEG:.1} }},\n");
+    }
+    text + "]\n"
+}
+
+/// The star systems of `install` with the stage as an area of the station. A mod can take the
+/// station out of the records. The stage is then no area, and no ship can leave it.
+pub fn universe(install: &Install) -> Arc<UniverseCatalog> {
+    install.universe_with(OWNER, &site()).unwrap_or_else(|why| {
+        bevy::log::warn!("no ship can leave the space stage: {why}");
+        install.universe()
+    })
+}
+
+/// How the axes of the stage are turned in the galaxy. The sky leans one way, so the stage
+/// leans the other way.
+fn turn() -> sim::DetQuat {
+    let half = LEAN_DEG.to_radians() / 2.0;
+    let [x, w] = [half.sin(), half.cos()].map(f64::from);
+    sim::DetQuat::nearest([-x, 0.0, 0.0, w])
+}
+
+/// The frame of the stage as the first cell of a universe. It is an area, so the universe
+/// makes the cells for the ships that leave it. The ships beside it float, as in space.
+pub fn frame(cell: sim::CellId) -> sim::CellFrame {
+    sim::CellFrame {
+        rot: turn(),
+        gravity: sim::CellKind::Space.gravity(),
+        medium: sim::CellKind::Space.medium(),
+        ..sim::CellFrame::root(cell)
+    }
+}
+
 /// Where the stage is in the galaxy: beside the station whose sky it has, at the start of the
 /// galaxy's time. `None` for every other level.
 #[cfg(feature = "wasm-mods")]
@@ -135,15 +199,12 @@ pub fn in_galaxy(level: &sim::Level) -> Option<sim::InGalaxy> {
         return None;
     }
     let (stars, beside) = (level.universe(), InternId::of(BESIDE));
-    let half = LEAN_DEG.to_radians() / 2.0;
-    let [x, w] = [half.sin(), half.cos()].map(f64::from);
     Some(sim::InGalaxy {
         spot: Some(space_api::Spot::In {
             system: stars.place(beside)?.system,
             at_mm: stars.place_mm(beside, 0)?,
         }),
-        // The sky leans one way, so the stage leans the other way in the galaxy.
-        rot: sim::DetQuat::nearest([-x, 0.0, 0.0, w]),
+        rot: turn(),
         galaxy_ms: 0,
     })
 }

@@ -23,7 +23,7 @@
 //!                                                         (host to client)
 //!         31 = cell varint, epoch u16, entity varint (+ 1, 0 none), action
 //!                                                         (client to host)
-//!         32 = cell varint, epoch u16, message 11, 12, 15, 24 or 33
+//!         32 = cell varint, epoch u16, message 11, 12, 15, 24, 33 or 34
 //!                                                         (host to client)
 //! CELLS         = universe, piece*
 //! universe      = tick varint, since varint, every u8, time varint (ms),
@@ -78,9 +78,7 @@ use super::msg::{
 use super::parts::Fragments;
 use crate::MAX_DATAGRAM;
 use crate::codec::Check;
-use crate::wire::{
-    HEADER_LEN, Reader, WireError, put_text, put_u16, put_varint, put_zigzag, varint_len,
-};
+use crate::wire::{HEADER_LEN, Reader, WireError, put_text, put_u16, put_varint, varint_len};
 
 /// The most cells in one player's set.
 pub const MAX_CELLS: usize = 4;
@@ -153,8 +151,55 @@ pub enum CellPlace {
     Module(InstallRequest),
     /// An entry of the catalog, such as a ship's inside.
     Record(String),
-    /// A sector of a star system. It has no files.
-    Space { system: String, sector: [i64; 3] },
+    /// Open space. It has no files. Its level is that of `like` with nothing in it
+    /// (`Level::as_open_space`), and `like` is a module or a record. A host whose players
+    /// have only the level of space sends none.
+    Space { like: Option<Box<CellPlace>> },
+}
+
+/// The number of open space among the kinds of places.
+const SPACE: u8 = 2;
+/// The number that says that open space is like no other place.
+const NOTHING: u8 = 255;
+
+impl CellPlace {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            CellPlace::Module(request) => {
+                out.push(0);
+                request.put(out);
+            }
+            CellPlace::Record(key) => {
+                out.push(1);
+                put_text(out, key);
+            }
+            CellPlace::Space { like } => {
+                out.push(SPACE);
+                match like.as_deref() {
+                    None | Some(CellPlace::Space { .. }) => out.push(NOTHING),
+                    Some(like) => like.put(out),
+                }
+            }
+        }
+    }
+
+    /// Reads a place of a kind that has files.
+    fn with_files(kind: u8, input: &mut Reader<'_>) -> Result<CellPlace, WireError> {
+        match kind {
+            0 => Ok(CellPlace::Module(InstallRequest::read(input)?)),
+            1 => Ok(CellPlace::Record(input.text("catalog key")?)),
+            got => Err(WireError::Kind { what: "place", got }),
+        }
+    }
+
+    /// The place with files that a game loads for this one. There is none for open space
+    /// that is like no other place.
+    pub fn files(&self) -> Option<&CellPlace> {
+        match self {
+            CellPlace::Space { like } => like.as_deref(),
+            place => Some(place),
+        }
+    }
 }
 
 /// Message 26: a cell that the player may need. It can come again for the
@@ -171,23 +216,7 @@ impl CellPrepare {
     pub fn put(&self, out: &mut Vec<u8>) {
         put_varint(out, u64::from(self.cell.0));
         out.push(u8::from(self.urgent));
-        match &self.place {
-            CellPlace::Module(request) => {
-                out.push(0);
-                request.put(out);
-            }
-            CellPlace::Record(key) => {
-                out.push(1);
-                put_text(out, key);
-            }
-            CellPlace::Space { system, sector } => {
-                out.push(2);
-                put_text(out, system);
-                for axis in sector {
-                    put_zigzag(out, *axis);
-                }
-            }
-        }
+        self.place.put(out);
     }
 
     pub fn read(input: &mut Reader<'_>) -> Result<CellPrepare, WireError> {
@@ -195,17 +224,13 @@ impl CellPrepare {
             cell: cell(input)?,
             urgent: input.flag("urgency")?,
             place: match input.u8("place")? {
-                0 => CellPlace::Module(InstallRequest::read(input)?),
-                1 => CellPlace::Record(input.text("catalog key")?),
-                2 => CellPlace::Space {
-                    system: input.text("system")?,
-                    sector: [
-                        input.zigzag("sector")?,
-                        input.zigzag("sector")?,
-                        input.zigzag("sector")?,
-                    ],
+                SPACE => CellPlace::Space {
+                    like: match input.u8("place like space")? {
+                        NOTHING => None,
+                        kind => Some(Box::new(CellPlace::with_files(kind, input)?)),
+                    },
                 },
-                got => return Err(WireError::Kind { what: "place", got }),
+                kind => CellPlace::with_files(kind, input)?,
             },
         })
     }

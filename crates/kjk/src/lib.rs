@@ -144,6 +144,8 @@ mod gui_verbs;
 #[cfg(feature = "probes")]
 mod mod_event_probes;
 #[cfg(feature = "probes")]
+mod net_host_space_probes;
+#[cfg(feature = "probes")]
 mod power_registry_probes;
 #[cfg(feature = "probes")]
 mod saber_styles_probes;
@@ -210,6 +212,7 @@ probes!(
     net_codec_verb,
     net_feel_verb,
     net_host_cells_verb,
+    net_host_space_verb,
     net_margins_verb,
     net_session_verb,
     net_verbs,

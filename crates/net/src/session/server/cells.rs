@@ -99,6 +99,8 @@ pub struct CellsStep<'a> {
     pub crossings: &'a [CrossingEntry],
     /// The portals that each player's character can go through now.
     pub gates: &'a BTreeMap<Seat, Vec<u32>>,
+    /// Where the cells are in the galaxy. A cell without star systems is not in it.
+    pub places: &'a BTreeMap<CellId, sim::InGalaxy>,
 }
 
 /// Why the host does not move some of the players to another module.
@@ -873,6 +875,7 @@ impl Server {
             slot.conn.cells = Some(cells);
         });
         self.tell_contacts_of_cells(now, step.tick);
+        self.tell_places(now, step.tick, step.places);
     }
 
     /// Forgets the snapshots of the classic form, when no player uses it.

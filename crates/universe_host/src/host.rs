@@ -756,6 +756,7 @@ impl UniverseHost {
             portals: &view.portals,
             crossings: moment.crossings,
             gates: &view.gates,
+            places: &view.places,
         };
         server.stepped_universe(now, input, told);
         if let Some(interest) = &view.interest {
@@ -825,9 +826,10 @@ impl UniverseHost {
             if self.described.contains(cell) {
                 continue;
             }
+            let about = (self.cells).about(*self.living.get(cell).unwrap_or(cell));
             let about = match self.over_areas.contains(cell) {
-                true => Some(open_space()),
-                false => (self.cells).about(*self.living.get(cell).unwrap_or(cell)),
+                true => Some(open_space(about)),
+                false => about,
             };
             if let Some(about) = about {
                 self.described.insert(*cell);
@@ -954,13 +956,12 @@ impl UniverseHost {
     }
 }
 
-/// What players are told of a cell in space above an area. Their computers know the vehicles
-/// and the star systems already.
-fn open_space() -> CellAbout {
+/// What players are told of a cell in space above the area `area`. Their computers take the
+/// vehicles and the star systems from that area.
+fn open_space(area: Option<CellAbout>) -> CellAbout {
     CellAbout {
         place: CellPlace::Space {
-            system: String::new(),
-            sector: [0; 3],
+            like: area.map(|area| Box::new(area.place)),
         },
         level: None,
     }

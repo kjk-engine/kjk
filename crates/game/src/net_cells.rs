@@ -39,18 +39,20 @@ use bevy::prelude::*;
 use net::session::ClientEvent;
 use net::session::cells_msg::CellPlace;
 use net::session::client::cells::{CellView, Stage};
-use sim::{CellId, Level};
+use sim::{CellId, InGalaxy, Level};
 use vfs::resolver::Resolver;
 
 use crate::active_scenes::{ActiveScenes, RenderCell, TurnedAway};
 use crate::cell_frames::{CellFrames, Crossing};
-use crate::cell_loader::{DressedScene, LoadedModule, LoadsModules, ModuleLoader};
+use crate::cell_loader::{
+    DressedScene, LoadedModule, LoadsModules, ModuleLoader, SpaceLevel, SpaceRequest,
+};
 use crate::hardware_budget::HardwareBudget;
 use crate::lifecycle::LoadingScreen;
 use crate::made::Forecast;
 use crate::net_join::{Joined, log_built};
 use crate::play::Wear;
-use crate::sim_host::{Lifecycle, Loading, SceneSwap};
+use crate::sim_host::{Lifecycle, Loading, OwnView, PlaceTold, SceneSwap};
 use crate::stream_loader::{StreamPriority, drop_off_thread};
 use crate::video_memory::{self, Pressure};
 
@@ -144,6 +146,8 @@ enum Need {
 
 struct Cell {
     place: CellPlace,
+    /// Where it is in the galaxy, if the host has told it.
+    in_galaxy: Option<InGalaxy>,
     /// A character waits for the cell.
     urgent: bool,
     need: Need,
@@ -168,6 +172,7 @@ impl Cell {
     fn new(place: CellPlace) -> Cell {
         Cell {
             place,
+            in_galaxy: None,
             urgent: false,
             need: Need::Later,
             level: None,
@@ -196,6 +201,19 @@ impl Cell {
         match &self.place {
             CellPlace::Module(request) => Some(&request.module),
             CellPlace::Record(_) | CellPlace::Space { .. } => None,
+        }
+    }
+
+    /// Whether `level` is the level of its place. Open space has no name of its own.
+    fn is_of(&self, level: &Level) -> bool {
+        let is_it = |name: &str| name.eq_ignore_ascii_case(level.name());
+        match &self.place {
+            CellPlace::Module(request) => {
+                let module = level.module().map(|module| module.name.as_str());
+                module.is_some_and(|name| name.eq_ignore_ascii_case(&request.module))
+            }
+            CellPlace::Record(name) => is_it(name),
+            CellPlace::Space { .. } => false,
         }
     }
 
@@ -323,6 +341,9 @@ pub struct NetCells {
     /// The most scenes that have entities at the same time.
     most_scenes: usize,
     cells: BTreeMap<CellId, Cell>,
+    /// Open space like each level that was in the session, by the name of that level. A ship
+    /// that takes off from there flies in it.
+    spaces: BTreeMap<String, Level>,
     /// The cell that is shown. None in the classic form, and when the level on
     /// the screen is that of no cell in the set.
     shown: Option<CellId>,
@@ -352,6 +373,7 @@ impl NetCells {
             draws,
             most_scenes,
             cells: BTreeMap::new(),
+            spaces: BTreeMap::new(),
             shown: None,
             gone: Vec::new(),
             waits_for: None,
@@ -428,6 +450,19 @@ impl NetCells {
                 place,
                 urgent,
             } => self.need(*cell, place.clone(), *urgent),
+            // It is of the cell that is shown.
+            ClientEvent::Place(place) => {
+                if let Some(cell) = self.shown.and_then(|shown| self.cells.get_mut(&shown)) {
+                    cell.in_galaxy = Some(*place);
+                }
+            }
+            ClientEvent::InCell { cell, event } => {
+                if let (ClientEvent::Place(place), Some(cell)) =
+                    (&**event, self.cells.get_mut(cell))
+                {
+                    cell.in_galaxy = Some(*place);
+                }
+            }
             ClientEvent::CellLeft { cell } => {
                 if let Some(cell) = self.cells.get_mut(cell) {
                     cell.leave();
@@ -543,18 +578,26 @@ impl NetCells {
         let Some(home) = home.filter(|_| self.shown.is_none()) else {
             return;
         };
+        self.remember(here);
         let mut all = std::iter::once(home).chain(self.cells.keys().copied());
-        let first = match here.module() {
+        let is_here = |cell: &CellId| self.cells.get(cell).is_some_and(|had| had.is_of(here));
+        let first = all.find(is_here).or_else(|| {
             // The session is on a test's level.
-            None => Some(home),
-            Some(module) => all.find(|cell| {
-                let had = self.cells.get(cell).and_then(Cell::module);
-                had.is_some_and(|had| had.eq_ignore_ascii_case(&module.name))
-            }),
-        };
+            here.module().is_none().then_some(home)
+        });
         if let Some(first) = first {
             self.adopt(first, here.clone());
         }
+    }
+
+    /// The run knows `level` now, so it can load open space like it.
+    pub fn remember(&mut self, level: &Level) {
+        remember(&mut self.spaces, level);
+    }
+
+    /// Where the cell that is shown is in the galaxy, if the host has told it.
+    pub fn in_galaxy(&self) -> Option<InGalaxy> {
+        self.cells.get(&self.shown?)?.in_galaxy
     }
 
     /// Why the scene of `home`, the cell with the player's character, cannot be
@@ -584,6 +627,9 @@ impl NetCells {
             if let Err(why) = &loaded {
                 error!(target: "net", cell = cell.0, "cannot load a cell: {why}");
             }
+            if let Ok(loaded) = &loaded {
+                remember(&mut self.spaces, &loaded.level);
+            }
             if let Some(had) = self.cells.get_mut(&cell) {
                 had.take(loaded, now);
             }
@@ -595,15 +641,31 @@ impl NetCells {
             if had.has_left || has_no_level || is_shown || !may_load || had.is_here(self.draws) {
                 continue;
             }
-            let CellPlace::Module(request) = &had.place else {
-                had.level = Some(Err(CANNOT_LOAD.into()));
-                continue;
-            };
             let priority = match had.urgent {
                 true => StreamPriority::P1High,
                 false => StreamPriority::P2Normal,
             };
-            loader.start(*cell, request, priority);
+            let own = had.level.as_ref().and_then(|level| level.as_ref().ok());
+            let like = match &had.place {
+                CellPlace::Module(request) => {
+                    loader.start(*cell, request, priority);
+                    continue;
+                }
+                CellPlace::Space { like } => like.as_deref(),
+                CellPlace::Record(_) => None,
+            };
+            let is_like = || self.spaces.get(&name_of(like?)?);
+            let known = own.or_else(is_like);
+            let level = match (known, like) {
+                (Some(level), _) => SpaceLevel::Known(Box::new(level.clone())),
+                (None, Some(CellPlace::Module(request))) => SpaceLevel::Like(request.clone()),
+                (None, _) => {
+                    had.level = Some(Err(CANNOT_LOAD.into()));
+                    continue;
+                }
+            };
+            let at = had.in_galaxy;
+            loader.start_space(*cell, &SpaceRequest { level, at }, priority);
         }
     }
 
@@ -774,6 +836,22 @@ impl NetCells {
     }
 }
 
+/// The key of a level or of a place with files in `NetCells::spaces`.
+fn name_of(place: &CellPlace) -> Option<String> {
+    match place {
+        CellPlace::Module(request) => Some(request.module.to_ascii_lowercase()),
+        CellPlace::Record(name) => Some(name.to_ascii_lowercase()),
+        CellPlace::Space { .. } => None,
+    }
+}
+
+fn remember(spaces: &mut BTreeMap<String, Level>, level: &Level) {
+    if !level.is_open_space() {
+        let name = level.name().to_ascii_lowercase();
+        spaces.entry(name).or_insert_with(|| level.as_open_space());
+    }
+}
+
 /// Adds the entities of `dressed`, hidden.
 fn spawn(scenes: &mut ActiveScenes, cell: CellId, dressed: DressedScene) -> Spawned {
     let render = scenes.allocate_cell(None);
@@ -817,7 +895,7 @@ pub(crate) fn follow(
     mut loading: ResMut<Loading>,
     mut scenes: Option<ResMut<ActiveScenes>>,
     forecast: Option<ResMut<Forecast>>,
-    mut notices: Option<ResMut<crate::loot::Told>>,
+    (mut notices, mut own): (Option<ResMut<crate::loot::Told>>, ResMut<OwnView>),
     mut commands: Commands,
 ) {
     if joined.cells.is_idle() {
@@ -860,6 +938,11 @@ pub(crate) fn follow(
             (loading.active, loading.committed) = (false, None);
         }
         Screen::Down | Screen::Same => {}
+    }
+    let told = joined.cells.in_galaxy();
+    if own.place.map(|place| place.told) != told {
+        let since_ms = own.presented.current().time_ms;
+        own.place = told.map(|told| PlaceTold { told, since_ms });
     }
     let Some(entered) = entered else {
         return;

@@ -166,3 +166,13 @@ fn kjk_server_crew_flies_to_another_universe() {
     let _ = std::fs::remove_dir_all(&folder);
     println!("{}", done.expect("the crew flies"));
 }
+
+#[test]
+fn net_places_in_the_galaxy_come_back_from_their_bytes() {
+    net::session::places::probes::places_come_back();
+}
+
+#[test]
+fn net_places_in_the_galaxy_are_told_again_only_after_a_large_step() {
+    net::session::places::probes::small_steps_are_no_news();
+}

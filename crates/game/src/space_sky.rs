@@ -122,11 +122,34 @@ impl Sky {
         })
     }
 
-    /// The sky at the body or the station `place` at `galaxy_ms`. A body that the
-    /// viewer is inside of is left out.
+    /// The sky at the body or the station `place` at `galaxy_ms`.
     pub fn seen_from(catalog: &UniverseCatalog, place: InternId, galaxy_ms: u64) -> Option<Self> {
         let here = catalog.place_mm(place, galaxy_ms)?;
-        let system = catalog.system(catalog.place(place)?.system)?;
+        Self::at(catalog, catalog.place(place)?.system, here, galaxy_ms)
+    }
+
+    /// The sky far from every star. Only the stars of the galaxy are seen there.
+    pub fn between_the_stars() -> Self {
+        let look = LookRecord::default();
+        Self {
+            suns: Vec::new(),
+            balls: Vec::new(),
+            points: galaxy(look.stars, 0),
+            haze: Vec3::ZERO,
+            seed: 0,
+        }
+    }
+
+    /// The sky at `here` in the star system `system` at `galaxy_ms`. The place is in
+    /// millimetres from the middle of the system. A body that the viewer is inside of is left
+    /// out. There is no sky for a system that no record describes.
+    pub fn at(
+        catalog: &UniverseCatalog,
+        system: InternId,
+        here: [i64; 3],
+        galaxy_ms: u64,
+    ) -> Option<Self> {
+        let system = catalog.system(system)?;
         let look = catalog.look(system.record.look.as_deref());
         let plain = LookRecord::default();
         let look = look.map_or(&plain, |look| &look.record);
@@ -199,7 +222,7 @@ impl Sky {
     /// The sky as a model with the name of the stage `level`, and its six
     /// pictures. The sides are `half` metres from the middle.
     pub fn model(&self, level: &str, half: f32) -> (ModelIr, Vec<(String, TextureIr)>) {
-        let names = asset_ja::sky::SIDES.map(|side| format!("kjk_{level}_{side}"));
+        let names = names(level);
         // Each side takes a moment, so all six are painted at once.
         let pictures = std::thread::scope(|scope| {
             let sides = asset_ja::sky::faces()
@@ -209,6 +232,14 @@ impl Sky {
                 .collect()
         });
         (asset_ja::sky::model(level, names, half), pictures)
+    }
+
+    /// The six pictures of [`Self::model`] alone. They are painted one after the other, so the
+    /// game that runs meanwhile keeps its other cores.
+    pub fn pictures(&self, level: &str) -> Vec<(String, TextureIr)> {
+        (names(level).into_iter().zip(asset_ja::sky::faces()))
+            .map(|(name, face)| (name, self.picture(face.map(Vec3::from_array))))
+            .collect()
     }
 
     /// The light from the direction `way` without the stars of the galaxy, and
@@ -277,6 +308,11 @@ impl Sky {
             frame_mips: Vec::new(),
         }
     }
+}
+
+/// The names of the pictures of the sky of `level`.
+fn names(level: &str) -> [String; 6] {
+    asset_ja::sky::SIDES.map(|side| format!("kjk_{level}_{side}"))
 }
 
 /// The way from one place of a system to another one, in millimetres. The places

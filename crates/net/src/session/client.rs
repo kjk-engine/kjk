@@ -312,6 +312,9 @@ pub enum ClientEvent {
     /// What the sensors of the craft in which this player's character sits have
     /// found. It counts until the next one, or until another epoch begins.
     Contacts(super::contacts::SeatContacts),
+    /// Where the cell is in the galaxy. It is only told in the cell form. It
+    /// counts for this cell until the next one.
+    Place(sim::InGalaxy),
     /// Structured digest and voice breakdown captured right before ending the
     /// session for a level mismatch, written to `coop-mismatch-<module>.txt`.
     LevelMismatch {
@@ -1617,6 +1620,7 @@ impl Client {
                 | Message::Explosion(_)
                 | Message::ModNotices { .. }
                 | Message::SeatContacts(_)
+                | Message::SeatPlace(_)
                 | Message::CellNotice(_)
                 | Message::CellPrepare(_)
                 | Message::CellDeactivate(_)
@@ -1827,6 +1831,8 @@ impl Client {
                     self.events.push_back(ClientEvent::Contacts(contacts));
                 }
             }
+            // Only the cell form has places, and there they come in message 32.
+            Message::SeatPlace(_) => {}
             Message::SaveCopy(part) => {
                 if let Some(copy) = session.copies.take(&part) {
                     self.events.push_back(ClientEvent::SaveCopy(copy));

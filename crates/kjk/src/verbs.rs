@@ -916,6 +916,7 @@ pub(crate) fn run(
             NetVerb::HostTime { creatures } => net_cells_verb::host_time(&creatures),
             NetVerb::ClientTime { creatures } => net_cells_verb::client_time(&creatures),
             NetVerb::HostCells(args) => net_host_cells_verb::host_cells(&args),
+            NetVerb::HostSpace(args) => net_host_space_verb::host_space(&args),
             NetVerb::Places {
                 game,
                 modules,
@@ -1591,6 +1592,9 @@ pub(crate) enum NetVerb {
     /// A host without a picture, whose players walk through a doorway from one
     /// module into another (`cargo xtask duo --cells`)
     HostCells(net_host_cells_verb::HostCellsArgs),
+    /// Host the space stage without a picture. Its ships can travel to other places and star
+    /// systems, and the players join with `kjk join`
+    HostSpace(net_host_space_verb::HostSpaceArgs),
     /// How long a host takes for a tick when every player is in a module of
     /// their own
     Places {

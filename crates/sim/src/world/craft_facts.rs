@@ -48,7 +48,7 @@ use crate::script::{Character, Thing};
 pub(crate) struct CellPlace(pub Option<InGalaxy>);
 
 /// Where a cell is in the galaxy, and when.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InGalaxy {
     /// Where the origin of the cell is. An area has none, and neither has the cell of a ship that
     /// is on its way.

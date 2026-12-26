@@ -86,6 +86,7 @@ session.workspace = true
 store.workspace = true
 sim = { workspace = true, features = ["probes"] }
 sim_core.workspace = true
+space_api.workspace = true
 studio_core.workspace = true
 tracing.workspace = true
 ui.workspace = true

@@ -14,12 +14,12 @@ use bevy::prelude::*;
 use kjk_game::hud_api::{
     Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
     OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SceneSwap,
-    Seated, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party, is_enemy_craft, known,
-    leader_busy, lock_of, photo_mode_off, text_of,
+    Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party, is_enemy_craft,
+    known, leader_busy, lock_of, photo_mode_off, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
-use sim::action::{Action, HelmSide, WingOrder};
+use sim::action::{Action, HelmSide, TravelOrder, WingOrder};
 use sim::contacts::ContactLevel;
 use sim::craft::{
     AttachSlot, Attached, Contact, Course, CraftBody, CraftState, CraftSystems, Order, RigidState,
@@ -830,6 +830,29 @@ fn helm_line(
     Some(format!("The ship {does}\n{words}"))
 }
 
+/// What the pilot reads about the orders for a journey: the one that is chosen, and the keys.
+/// `name` gives the name of a place.
+fn trip_line(
+    used: &VehicleUse,
+    prompts: &Prompts,
+    name: impl Fn(InternId) -> String,
+) -> Option<String> {
+    if used.trips == 0 {
+        return None;
+    }
+    let [back, on, go] = TRIP_KEYS.map(|key| key_name(prompts, key, "?"));
+    let does = match used.trip {
+        None => return Some(format!("{back} and {on}: Choose where the ship flies to")),
+        Some(TravelOrder::Stop) => "Stop the flight".to_string(),
+        Some(TravelOrder::Go(Goal::Launch)) => "Take off".to_string(),
+        Some(TravelOrder::Go(Goal::Land(site))) => format!("Land at {}", name(site)),
+        Some(TravelOrder::Go(Goal::Jump(to))) => format!("Jump to {}", name(to)),
+        Some(TravelOrder::Go(Goal::Cruise(Some(to)))) => format!("Fly fast to {}", name(to)),
+        Some(TravelOrder::Go(Goal::Cruise(None))) => "Fly fast straight ahead".to_string(),
+    };
+    Some(format!("{go}: {does}   {back} and {on}: Choose another"))
+}
+
 /// What somebody in a ship reads that travels through the galaxy. `name` gives the name of
 /// a place.
 fn travel_line(travel: &Travel, now_ms: u64, name: impl Fn(InternId) -> String) -> String {
@@ -901,9 +924,10 @@ pub fn speed(
     mut line: Line<SpeedLine>,
 ) {
     let hidden = leader_busy(taken) || !photo_mode_off(photo);
-    let words = (used.filter(|_| !hidden))
-        .and_then(|used| used.seated)
-        .and_then(|seated| {
+    let used = used.filter(|_| !hidden);
+    let words = (used.as_ref())
+        .and_then(|used| Some((used, used.seated?)))
+        .and_then(|(used, seated)| {
             let catalog = swap.level.vehicles();
             let vehicle = catalog.vehicle(seated.class)?;
             let seat = vehicle.seats.get(usize::from(seated.seat))?;
@@ -917,27 +941,29 @@ pub fn speed(
                 true => format!("{:.0} km/h", speed * KM_H),
                 false => format!("{speed:.0} m/s"),
             };
-            let travels = seated.travel.map(|travel| {
-                let name = |place| {
-                    let universe = swap.level.universe();
-                    let site = universe.site(place);
-                    let shown = (site.and_then(|site| universe.site_name(site)))
-                        .or_else(|| universe.shown_name(place));
-                    let shown = shown.and_then(|name| text_of(name, swap.resolver.as_deref()));
-                    let own = || match site {
-                        Some(site) => Some(site.name.clone()),
-                        None => universe.place(place).map(|place| place.name.clone()),
-                    };
-                    shown.or_else(own).unwrap_or_else(String::new)
+            let place_name = |place| {
+                let universe = swap.level.universe();
+                let site = universe.site(place);
+                let shown = (site.and_then(|site| universe.site_name(site)))
+                    .or_else(|| universe.shown_name(place));
+                let shown = shown.and_then(|name| text_of(name, swap.resolver.as_deref()));
+                let own = || match site {
+                    Some(site) => Some(site.name.clone()),
+                    None => universe.place(place).map(|place| place.name.clone()),
                 };
-                travel_line(&travel, presented.0.current().time_ms, name)
-            });
+                shown.or_else(own).unwrap_or_else(String::new)
+            };
+            let travels = (seated.travel)
+                .map(|travel| travel_line(&travel, presented.0.current().time_ms, place_name));
             // A ship on its way rests in its cell, so its own speed says nothing.
             let mut words = match travels {
                 Some(line) if seated.travel.is_some_and(|travel| travel.is_on_way()) => line,
                 Some(line) => format!("{own_speed}\n{line}"),
                 None => own_speed,
             };
+            if let Some(line) = trip_line(used, &prompts, place_name) {
+                words += &format!("\n{line}");
+            }
             let whole = vehicle.record.hull_points;
             let crafts = &presented.0.current().crafts;
             let craft = crafts.iter().find(|(id, _)| *id == seated.vehicle);

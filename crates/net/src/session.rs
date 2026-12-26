@@ -16,6 +16,8 @@
 //! - `cells_msg`: the messages and frames of a session with several active
 //!   cells; `cells_rows`: the rows of each send; `crossings`: entities that
 //!   go from one cell to another; `cells_probes` the evidence for them;
+//! - `places`: where the cell of a player's character is in the galaxy, for the
+//!   sky of open space;
 //! - `contacts`: what the sensors of a player's craft have found, which only
 //!   that player is told;
 //! - `server`: seats, the input buffer, slack, snapshots, installs, the
@@ -53,6 +55,7 @@ pub mod lobby;
 pub mod lobby_probes;
 pub mod msg;
 pub mod parts;
+pub mod places;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod rebase;

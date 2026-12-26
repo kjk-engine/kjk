@@ -808,6 +808,25 @@ fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Cont
     })
 }
 
+/// The vehicles and the star systems of the program with the records in `text`, which belong
+/// to `owner`.
+#[cfg(feature = "probes")]
+pub fn content_with(
+    owner: &str,
+    text: &str,
+) -> Result<
+    (
+        Arc<vehicle_api::VehicleCatalog>,
+        Arc<space_api::UniverseCatalog>,
+    ),
+    String,
+> {
+    let own = record::parse_record_toml(text, owner)?;
+    let records = own_records(Game::Kotor1)?.with(&[(owner.to_string(), own)])?;
+    let made = catalogue(&records, &Plugins::of(engine()))?;
+    Ok((made.vehicles, made.universe))
+}
+
 /// The vehicles and the star systems of the program with what the mods of
 /// `record_db` change and add. Every wrong record is named in the error, with its
 /// mod and its file. `plugins` has what the modules of the mods work out too, and it comes with
@@ -2066,18 +2085,35 @@ impl Install {
     /// players could thus have the same digest and different vehicles, so only a
     /// game played alone may call this.
     pub fn reload_vehicles(&self) -> Result<usize, String> {
-        let own = own_records(self.game)?;
-        let records = match &self.loaded {
-            Some(loaded) => {
-                let (mods, sources) = (&loaded.solved_mods, &loaded.sources);
-                record::content_again(mods, sources, self.record_db.as_deref(), own)?
-            }
-            None => own,
-        };
+        let records = self.content_records()?;
         let fresh = catalogue(&records, &self.plugins)?;
         let count = fresh.vehicles.vehicles().count();
         *(self.content.write()).unwrap_or_else(PoisonError::into_inner) = fresh;
         Ok(count)
+    }
+
+    /// The records of vehicles, their parts and star systems, with those of the profile's mods.
+    fn content_records(&self) -> Result<record::ContentRecords, String> {
+        let own = own_records(self.game)?;
+        match &self.loaded {
+            Some(loaded) => {
+                let (mods, sources) = (&loaded.solved_mods, &loaded.sources);
+                record::content_again(mods, sources, self.record_db.as_deref(), own)
+            }
+            None => Ok(own),
+        }
+    }
+
+    /// The star systems of [`Self::universe`] with the records in `text`, which belong to a
+    /// stage of kjk with the name `owner`.
+    pub fn universe_with(
+        &self,
+        owner: &str,
+        text: &str,
+    ) -> Result<Arc<space_api::UniverseCatalog>, String> {
+        let own = record::parse_record_toml(text, owner)?;
+        let records = self.content_records()?.with(&[(owner.to_string(), own)])?;
+        Ok(catalogue(&records, &self.plugins)?.universe)
     }
 
     /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.

@@ -46,11 +46,48 @@ handling record for air, as the courier does.
 | Right Hand | | Order your squad to stay where it is |
 | Power Wheel | | Let the ship fly on by itself to where you look, or end its order |
 | Saber Style | | Let the ship keep one of its sides to the target. Each further press takes the next side. |
+| Swap to previous interaction, Swap to next interaction | | Choose where the ship flies to, in a game with travel |
+| Switch party leader | | Set out for the chosen place, in a game with travel |
 | Security, held for one second | | Leave the ship in an escape pod |
 
 In a vehicle with more than six seats the keys 7 to 10 change to those seats first. The
 lines at the bottom of the screen show the keys of the parts, when each part is ready
 again, how the power is shared, and which parts do not work.
+
+### Travel to other places
+
+`kjk play --stage space` plays the stage alone, and no ship can leave it. These two
+commands start a game in which ships can leave it:
+
+```
+kjk net host-space
+kjk join 127.0.0.1
+```
+
+The first one hosts the space stage and shows no picture. Each player needs a game of their
+own, which the second one starts. With `--lan`, players on other computers can join too.
+
+The space stage then counts as an area of the station that is beside it. It has a landing
+field next to the pad with four landing places. The pilot of a ship chooses an order with the
+keys for the previous and the next interaction, which are the comma and the period on a
+keyboard. The key that switches the party leader gives the order, which is Tab on a keyboard.
+While nothing is chosen, this key still switches the leader.
+
+- A ship in the area can take off. It comes out in open space beside the station.
+- A ship in space can land at the nearest planet or station. It can fly fast to every planet,
+  moon and station of the star system, or straight ahead. It can jump to every star system to
+  which a lane leads.
+- A ship that prepares for a journey or flies fast can stop.
+
+When the ship cannot go there, the player reads why. For example, a ship has to fly away from
+a planet before it can jump. The crew stays in its seats during the whole journey.
+
+The console command `voyage` gives the same orders. Examples are `voyage launch`,
+`voyage cruise halvane_waystation` and `voyage stop`.
+
+With `--no-traffic` no other ships fly through the star systems. With `--record` the host
+keeps recordings of the last hour in its run folder. `kjk net host-space` cannot save the
+game. It was tried out only in checks without a picture so far.
 
 The console command `vehicle courier regular` calls a second courier with an enemy
 pilot. The command `refit courier_scout` gives the courier that you sit in other parts.

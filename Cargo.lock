@@ -5717,6 +5717,7 @@ dependencies = [
  "serde_json",
  "session",
  "sim",
+ "space_api",
  "steamworks",
  "tungstenite",
  "ureq",

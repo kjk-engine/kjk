@@ -100,7 +100,8 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// (`Action::SkipTime`, tag 97). The tag 96 (`Action::AnswerTrade`) is only for
 /// recordings, because no client may send it. The host tells each player what
 /// the sensors of that player's craft have found (`Message::SeatContacts`,
-/// message 33). A host sends a player on to another server with
+/// message 33). It tells the players of a session with several cells where their
+/// cell is in the galaxy (`Message::SeatPlace`, message 34). A host sends a player on to another server with
 /// `Refusal::Moved` (code 19).
 pub const PROTOCOL_VERSION: u16 = 26;
 /// The protocol generation in every session packet's kind byte (high
