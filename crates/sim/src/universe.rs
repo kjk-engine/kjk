@@ -1405,7 +1405,7 @@ impl Universe {
 
     /// Brings the index up to date. In a universe with several cells this looks
     /// only at those who came and went.
-    fn update_entity_index(&mut self) {
+    pub(crate) fn update_entity_index(&mut self) {
         if self.mode.is_multi_cell() {
             self.index.follow(&mut self.cells);
         } else {

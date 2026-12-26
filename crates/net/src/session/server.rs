@@ -738,6 +738,8 @@ struct Connection {
     seat: Seat,
     /// What takes this seat back after a timeout.
     token: u64,
+    /// The seat was not kept for this player.
+    is_new: bool,
     name: String,
     /// Welcome sent; level and keyframe sent (`joined`).
     joined: bool,
@@ -1802,6 +1804,7 @@ impl Server {
             let at = (self.reserved.iter()).position(|reserved| reserved.key == key)?;
             Some((at, token))
         });
+        let is_new = live.is_none() && back.is_none();
         let (index, token) = match (live, back) {
             (Some((old, seat, token)), _) => {
                 self.end(now, old, Refusal::Kicked("joined again".into()), false);
@@ -1845,6 +1848,7 @@ impl Server {
             link,
             seat,
             token,
+            is_new,
             name: name.clone(),
             joined: false,
             loaded: None,
@@ -2641,6 +2645,15 @@ impl Server {
     pub fn connection_in(&self, seat: Seat) -> Option<u64> {
         let slot = self.connections.get(usize::from(seat.0))?.as_ref()?;
         Some(slot.conn.id)
+    }
+
+    /// Whether the seat was free when the player in it came. It is false for a player who
+    /// came back, or whose ship came from another server, because the seat was kept then
+    /// (`Self::reserve`).
+    pub fn is_new_in(&self, seat: Seat) -> bool {
+        let slot = self.connections.get(usize::from(seat.0));
+        slot.and_then(Option::as_ref)
+            .is_some_and(|slot| slot.conn.is_new)
     }
 
     /// The host committed the install: `after` (its result) starts the

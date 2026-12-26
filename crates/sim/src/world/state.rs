@@ -174,34 +174,11 @@ impl SimWorld {
             let [x, y, z] = config.spawn;
             let [dx, dy] = spawn_offset_m(seat, config.seats);
             let soles = [x + dx, y + dy, z];
-            let mut origin = scale(soles, 1.0 / UNIT);
-            // Standing where a landing leaves the box: an eighth of a unit
-            // above the floor (`CONTACT_GAP`), not touching it,
-            // which traces as inside it.
-            origin[2] += 0.125 - rules.movement.body.sole_z;
-            let mut player = MotionState::standing(origin, config.yaw);
-            player.maxs_z = rules.movement.body.stand_height;
-            player.eye_height = rules.movement.body.eye_height;
-            player.run_speed = rules.movement.ground.base_speed;
-            player.gravity = rules.movement.air.gravity;
-            let sheet = config.sheet;
             let Some(id) = ids.take() else {
                 break;
             };
-            entities.push(EntityState {
-                id,
-                kind: Kind::Avatar(Seat(seat)),
-                position: scale(player.origin, UNIT),
-                velocity: [0.0; 3],
-                player: Some(player),
-                retarget_ms: 0,
-                life_ms: None,
-                going: None,
-                object: None,
-                fighter: Some(Fighter::of(&sheet)),
-                sheet: Some(sheet),
-                missile: None,
-            });
+            let who = (id, Seat(seat));
+            entities.push(new_player(who, soles, config.yaw, &config.sheet, &rules));
         }
         for _ in 0..config.wanderers {
             let Some(id) = ids.take() else {
@@ -1638,6 +1615,74 @@ fn populate_resources(
         visuals: snapshot.visuals.clone(),
     });
     world.insert_resource(Leaving(snapshot.departing.clone()));
+}
+
+/// A new character for a seat, whose feet are at `soles` in metres.
+fn new_player(
+    (id, seat): (SimId, Seat),
+    soles: [f32; 3],
+    yaw: f32,
+    sheet: &Sheet,
+    rules: &rules::RuleBook,
+) -> EntityState {
+    let mut origin = scale(soles, 1.0 / UNIT);
+    // Standing where a landing leaves the box: an eighth of a unit
+    // above the floor (`CONTACT_GAP`), not touching it,
+    // which traces as inside it.
+    origin[2] += 0.125 - rules.movement.body.sole_z;
+    let mut player = MotionState::standing(origin, yaw);
+    player.maxs_z = rules.movement.body.stand_height;
+    player.eye_height = rules.movement.body.eye_height;
+    player.run_speed = rules.movement.ground.base_speed;
+    player.gravity = rules.movement.air.gravity;
+    EntityState {
+        id,
+        kind: Kind::Avatar(seat),
+        position: scale(player.origin, UNIT),
+        velocity: [0.0; 3],
+        player: Some(player),
+        retarget_ms: 0,
+        life_ms: None,
+        going: None,
+        object: None,
+        fighter: Some(Fighter::of(sheet)),
+        sheet: Some(*sheet),
+        missile: None,
+    }
+}
+
+impl SimWorld {
+    /// Makes a new character for `seat`, as a new world does for its players. There is none
+    /// when the cell has no numbers left.
+    pub(crate) fn add_player(
+        &mut self,
+        seat: Seat,
+        soles: [f32; 3],
+        yaw: f32,
+        sheet: &Sheet,
+    ) -> Option<SimId> {
+        let id = self.world.resource_mut::<NextId>().take()?;
+        let entity = new_player((id, seat), soles, yaw, sheet, &self.rule_book());
+        let instances = self.world.resource::<Module>().instances.clone();
+        let level = self.world.resource::<Static>().0.clone();
+        let is_tsl = level.game() == crate::combat::passive::Game::Tsl;
+        let classes = level.scripts().map(|library| library.classes());
+        let mut spawned = self.world.spawn(Id(id));
+        let nobody = Default::default();
+        sync_entity(
+            &mut spawned,
+            &entity,
+            &instances,
+            &nobody,
+            classes,
+            &[],
+            &[],
+            is_tsl,
+            false,
+            false,
+        );
+        Some(id)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

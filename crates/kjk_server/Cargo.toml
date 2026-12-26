@@ -1,0 +1,44 @@
+[package]
+name = "kjk_server"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The program kjk-server: a server of several universes without a window (docs/SERVER.md)."
+
+[[bin]]
+name = "kjk-server"
+path = "src/main.rs"
+
+# No Bevy app and no renderer.
+[dependencies]
+collision.workspace = true
+# Ctrl+C, and the signal with which systemd and Docker stop a program.
+ctrlc = { version = "3.5.2", features = ["termination"] }
+getrandom.workspace = true
+net.workspace = true
+record.workspace = true
+rules.workspace = true
+sim.workspace = true
+sim_core.workspace = true
+sim_world.workspace = true
+space_api.workspace = true
+space_builtin.workspace = true
+space_kotor.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+universe_host.workspace = true
+vehicle_api.workspace = true
+vehicle_builtin.workspace = true
+vfs.workspace = true
+
+[features]
+# Players for the checks.
+probes = ["net/probes"]
+
+[[example]]
+name = "proof"
+required-features = ["probes"]
+
+[lints]
+workspace = true

@@ -49,6 +49,7 @@ collision_odyssey = { path = "crates/collision_odyssey" }
 session = { path = "crates/session" }
 net = { path = "crates/net" }
 universe_host = { path = "crates/universe_host" }
+kjk_server = { path = "crates/kjk_server" }
 audio = { path = "crates/audio" }
 movie = { path = "crates/movie" }
 bink = { path = "crates/bink" }

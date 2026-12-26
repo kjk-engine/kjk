@@ -825,7 +825,20 @@ over TCP. `Member` is a thread in each process that rents a universe from it.
   not encrypted.
 
 A player who is in the same process as the server cannot go to another server. So this is
-only for servers without a player of their own.
+only for servers without a player of their own. The program `kjk-server` is such a server
+(`docs/SERVER.md`).
+
+### New players of a running server
+
+A universe that was made for a server begins without characters of players. When a player has
+joined a seat that has no character, the host asks `Cells::new_character`. The answer says in
+which cell and where the character begins, and it has the character's sheet. The host then adds
+the character between two ticks (`Universe::add_character`). When the answer is none, the
+player has no character, and the host asks again after a second.
+
+A player who comes back gets the same seat and the same character. `Server::is_new_in` says
+whether the player of a seat is a new one. When a new player gets the seat of a player who
+left for good, the new player gets the character that is still there.
 
 The checks are the groups `two universes` and `jumps between servers` of
 `kjk sim probes`. The second group also plays whole sessions with two servers and two

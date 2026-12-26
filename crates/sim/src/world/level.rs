@@ -703,7 +703,7 @@ impl Level {
     /// Open space with the vehicles, the star systems and the mods of this level. A ship
     /// that leaves the area of this level flies there. A level of open space is its own
     /// answer.
-    pub(crate) fn as_open_space(&self) -> Level {
+    pub fn as_open_space(&self) -> Level {
         if self.is_open_space() {
             return self.clone();
         }

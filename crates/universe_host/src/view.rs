@@ -61,6 +61,8 @@ pub struct UniverseView {
     /// The cells with the character of a seat, also of a seat without a player
     /// (`Universe::cells_with_characters`). They are read with `interest`.
     pub inhabited: BTreeSet<CellId>,
+    /// The seats with a player and without a character.
+    pub without: Vec<Seat>,
     /// Who holds the game, if anybody does.
     pub paused_by: Option<Seat>,
     pub leaving: Vec<Leaving>,
@@ -131,6 +133,9 @@ impl Viewer {
                 .collect(),
             interest: interest.then(|| asks.seats.iter().map(of_seat).collect()),
             inhabited,
+            without: (asks.seats.iter().copied())
+                .filter(|seat| universe.seat_cell(*seat).is_none())
+                .collect(),
             paused_by: universe.campaign().paused_by,
             leaving: (universe.module_transitions().iter())
                 .map(|transition| Leaving {

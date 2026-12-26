@@ -323,6 +323,7 @@ dependencies = [
  "glam 0.33.11",
  "image",
  "kjk",
+ "kjk_server",
  "level_data",
  "loose",
  "loose_wear",
@@ -5036,6 +5037,29 @@ dependencies = [
  "vfs",
  "wgpu",
  "zip",
+]
+
+[[package]]
+name = "kjk_server"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "ctrlc",
+ "getrandom 0.3.4",
+ "net",
+ "record",
+ "rules",
+ "sim",
+ "sim_core",
+ "sim_world",
+ "space_api",
+ "space_builtin",
+ "space_kotor",
+ "toml_edit",
+ "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+ "vfs",
 ]
 
 [[package]]

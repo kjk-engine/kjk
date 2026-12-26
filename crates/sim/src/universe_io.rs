@@ -24,6 +24,7 @@ use crate::install::InstallError;
 use crate::script::{CampaignScriptState, State as ScriptState};
 use crate::snapshot::{Kind, Stash};
 use crate::universe::Universe;
+use crate::universe_newcomer::NewCharacter;
 use crate::universe_space::{FIRST_OWN_CELL, SpaceLife};
 use crate::universe_stash::{
     IncrementalStash, StashedCellEntry, decode_cell_frame, encode_cell_frame,
@@ -557,6 +558,11 @@ pub enum RecordedCellLifecycle {
     InterruptTravel {
         ship: SimId,
     },
+    /// A player who is new got a character (`Universe::add_character`).
+    AddCharacter {
+        seat: Seat,
+        new: Box<NewCharacter>,
+    },
 }
 
 /// Does again to `universe` what happened to it between two ticks.
@@ -595,6 +601,9 @@ fn carry_out(
         RecordedCellLifecycle::InterruptTravel { ship } => {
             universe.interrupt_travel(*ship);
             Ok(())
+        }
+        RecordedCellLifecycle::AddCharacter { seat, new } => {
+            universe.add_character(*seat, new).map(drop)
         }
     }
 }
@@ -744,6 +753,11 @@ impl UniverseRecording {
                         out.u8(9);
                         out.u32(ship.0);
                     }
+                    RecordedCellLifecycle::AddCharacter { seat, new } => {
+                        out.u8(10);
+                        out.u8(seat.0);
+                        new.encode(&mut out);
+                    }
                 }
             }
             out.u32(t.step3_deltas.len() as u32);
@@ -819,6 +833,10 @@ impl UniverseRecording {
                     }),
                     9 => lifecycle.push(RecordedCellLifecycle::InterruptTravel {
                         ship: SimId(r.u32()?),
+                    }),
+                    10 => lifecycle.push(RecordedCellLifecycle::AddCharacter {
+                        seat: Seat(r.u8()?),
+                        new: Box::new(NewCharacter::decode(&mut r)?),
                     }),
                     _ => {
                         return Err(DecodeError::Invalid {
