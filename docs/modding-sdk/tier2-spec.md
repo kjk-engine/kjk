@@ -412,6 +412,7 @@ The game itself sends these events. Their text has one fact on each line, for ex
 | `clock.skipped` | | `seconds` |
 | `trade.accepted`, `trade.refused`, `change.refused` | | See `campaign.md`. |
 | `faction.*`, `relation.*` | | See `factions.md`. |
+| `actor.*` | | See `interactions.md`. |
 | `vehicle.entered`, `vehicle.left` | The vehicle and the character. | `vehicle`, `seat` |
 | `vehicle.pilot_left` | The vehicle and the pilot. | `vehicle`, `reason` (`left`, `dead` or `disconnected`) |
 | `vehicle.damaged` | The vehicle, and the vehicle that fired. | `vehicle`, `shield`, `hull`, `overkill`, `weapon`, `type`, `gunner`, `part`, `part_index`, `x`, `y`, `z` |
@@ -527,6 +528,8 @@ script must name each engine interface it calls under `[requires].interfaces`:
 - `kjk.vehicle@1` for reading, creating, ordering, refitting, seating and docking vehicles.
 - `kjk.space@1` for `read_ship`, `start_travel` and `create_object`.
 - `kjk.faction@1` for factions, reputation, agreements and groups (`factions.md`).
+- `kjk.interact@1` for moves of two characters, unconscious characters, stealth and noise
+  (`interactions.md`).
 
 Calling a function whose interface is not declared fails and rolls back the call.
 

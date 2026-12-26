@@ -14,6 +14,7 @@ mod ids;
 mod interest;
 mod loading;
 mod mod_factions;
+mod mod_interactions;
 mod modes;
 mod origins;
 mod places;

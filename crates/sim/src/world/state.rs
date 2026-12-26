@@ -439,6 +439,7 @@ impl SimWorld {
         world.insert_resource(super::mod_systems::RowsGone(rows_gone));
         world.init_resource::<super::mod_systems::SystemTallies>();
         world.init_resource::<super::craft_hooks::CraftTallies>();
+        world.init_resource::<super::mod_actors::ActorTallies>();
         world.init_resource::<super::mod_campaign::ModRequests>();
         world.init_resource::<super::mod_factions::Worked>();
         world.init_resource::<super::mod_factions::CraftAttacks>();
@@ -820,6 +821,7 @@ impl SimWorld {
         let vehicles = &(self.world)
             .resource::<super::craft_hooks::CraftTallies>()
             .0;
+        let characters = &(self.world).resource::<super::mod_actors::ActorTallies>().0;
         let mods = hooks.mod_ids.iter().map(|(index, id)| {
             let own = hooks.costs.get(index);
             let of_models = models.iter().filter(|model| model.mod_index == *index);
@@ -837,6 +839,10 @@ impl SimWorld {
                     .map(|(_, tally)| tally.clone())
                     .unwrap_or_else(Default::default),
                 vehicles: vehicles
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(Default::default),
+                characters: characters
                     .get(index)
                     .cloned()
                     .unwrap_or_else(Default::default),
@@ -2105,6 +2111,7 @@ pub(super) fn moment(world: &World) -> sim_core::cold_cx::Moment {
 /// the changes happen that the hooks of the tick asked for.
 fn mod_events(world: &mut World) {
     super::craft_hooks::run(world);
+    super::mod_actors::run(world);
     let mut told = std::mem::take(&mut world.resource_mut::<scripts::Scripts>().told);
     if world.resource::<super::craft_news::CraftNews>().is_heard() {
         told.extend(super::craft_news::events(world));
@@ -2131,6 +2138,7 @@ fn mod_events(world: &mut World) {
     if super::mod_factions::has_work(world) {
         super::mod_factions::finish(world);
     }
+    super::mod_interact::keep_up(world);
 }
 
 /// Gives the events that wait to the mods.

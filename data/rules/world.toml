@@ -137,6 +137,31 @@ summary = "At {world.factions.mod_friends_at_least:bare} and above, the members 
 source = "ours"
 see = "sim::script::factions::Resolver"
 
+[interactions]
+title = "Moves and Noises of Mods"
+summary = """
+A mod can start a move of two characters, such as a stealth takedown, and it can make a noise that enemies look for."""
+
+[interactions.hushed]
+name = "Silent Blows"
+type = "u64"
+unit = "s"
+value = 2
+range = [0, 60]
+summary = "A mod can deal a silent blow. For {world.interactions.hushed} after it, nobody hears the shouts of the character that it hit."
+source = "ours"
+see = "sim::world::harm"
+
+[interactions.look_range]
+name = "Looking for a Noise"
+type = "f32"
+unit = "m"
+value = 1.5
+range = [0.5, 10]
+summary = "An enemy that hears a noise of a mod walks to the place of the noise. It stops {world.interactions.look_range} away from it."
+source = "ours"
+see = "sim::world::mod_interact"
+
 [ranges]
 title = "Ranges"
 summary = """

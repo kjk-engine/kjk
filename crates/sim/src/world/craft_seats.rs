@@ -211,7 +211,7 @@ pub(super) fn people(world: &mut World) -> Vec<Person> {
             id: id.0,
             seat: super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent),
             able: fighting.0.alive(),
-            grapples: fighting.0.grapple.is_some(),
+            grapples: fighting.0.is_held(),
             talks: talks(world, id.0),
             origin: player.0.origin,
             used_before: fighting.0.last_command.buttons & buttons::USE != 0,

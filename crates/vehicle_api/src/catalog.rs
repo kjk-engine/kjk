@@ -1346,8 +1346,8 @@ impl VehicleCatalog {
     ) -> Vec<CatalogError> {
         let mut errors = Vec::new();
         for vehicle in self.vehicles.values() {
-            let seats = (vehicle.seats.iter())
-                .map(|seat| (join("seats", &seat.name), seat.access()));
+            let seats =
+                (vehicle.seats.iter()).map(|seat| (join("seats", &seat.name), seat.access()));
             let ports = (vehicle.hardpoints.iter())
                 .map(|port| (join("hardpoints", &port.name), port.access()));
             for (path, access) in seats.chain(ports) {
@@ -1358,9 +1358,10 @@ impl VehicleCatalog {
                     _ if !has_rank(faction, None) => {
                         ("faction", format!("there is no faction record `{faction}`"))
                     }
-                    Some(rank) if !has_rank(faction, Some(rank)) => {
-                        ("rank", format!("the faction `{faction}` has no rank `{rank}`"))
-                    }
+                    Some(rank) if !has_rank(faction, Some(rank)) => (
+                        "rank",
+                        format!("the faction `{faction}` has no rank `{rank}`"),
+                    ),
                     _ => continue,
                 };
                 errors.push(CatalogError {

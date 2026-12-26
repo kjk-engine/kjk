@@ -426,6 +426,8 @@ fn strike_across(
             shield_drain: 0,
             first_attack: false,
             off_hand: false,
+            silent: false,
+            aimed: false,
         }),
         location: Location::None,
         direction: None,
@@ -454,7 +456,7 @@ fn strike_across(
 /// there with a drawn lightsaber is not.
 pub(crate) fn seam_engagement(fighter: &sim_world::Fighter, now_ms: u64) -> bool {
     fighter.saber.lock.is_some()
-        || fighter.grapple.is_some()
+        || fighter.is_held()
         || fighter.force.gripped_by.is_some()
         || fighter.force.channel.is_some()
         || !fighter.saber.current_move.idle()
@@ -2086,6 +2088,7 @@ impl Universe {
             | Request::Despawn { creature: who } => self.entity_cell(*who),
             Request::Craft(request) => self.entity_cell(request.about()),
             Request::Faction(request) => request.who().and_then(|who| self.entity_cell(who)),
+            Request::Interact(request) => self.entity_cell(request.who()),
             Request::SkipTime { .. } | Request::Quest { .. } => None,
         };
         let home = home.filter(|cell| self.cells.contains_key(cell));

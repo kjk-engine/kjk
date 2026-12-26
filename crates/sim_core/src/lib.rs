@@ -15,6 +15,7 @@ mod hash;
 pub mod hooks;
 mod id;
 mod id_counter;
+pub mod interact;
 mod intern;
 mod limits;
 pub mod math;

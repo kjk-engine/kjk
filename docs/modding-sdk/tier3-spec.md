@@ -78,6 +78,7 @@ The hook functions are these:
 | `kjk_on_save_upgrade` | save upgrade | Runs on the host when a save of an older `[mod].schema_version` is loaded. |
 | `kjk_system_tick` | system | Runs on the host at the fixed rate of `[wasm.system]` (section "Systems"). |
 | `kjk_on_time_advance` | system | Runs on the host when the campaign's clock goes forward. |
+| `kjk_actor_tick` | characters | Runs on the host in every tick for the characters that have one of the components of `[wasm.actors]` (`interactions.md`, "Work during a move"). |
 | `kjk_price_quote` | prices | Runs on the host when a player looks at a store. It changes the prices that the store asks for and pays. |
 | `kjk_handling` | vehicle | Moves a vehicle whose handling record names a model of the mod (section "Vehicles"). |
 | `kjk_on_craft_damage` | vehicle damage | Runs on the host when a shot hits a vehicle that has a component of the mod. It changes what the hit takes from the shield, the hull and the part. |

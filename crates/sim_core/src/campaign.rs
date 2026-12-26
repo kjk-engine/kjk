@@ -11,6 +11,7 @@ pub use mod_abi::campaign::{MOST_CREATURES, MOST_LEGS};
 use crate::cold_cx::KvValue;
 use crate::craft::{CraftRequest, Crafts};
 use crate::faction::{FactionRequest, Factions, Regard};
+use crate::interact::{ActorState, Hold, InteractRequest};
 use crate::{CellId, InternId, SimId, UniverseId};
 
 /// The most changes that one mod can ask for in one tick.
@@ -172,6 +173,8 @@ pub enum Request {
     Craft(CraftRequest),
     /// Something about factions, reputation or agreements changes.
     Faction(FactionRequest),
+    /// Something happens to a character, such as a move that two of them do together.
+    Interact(InteractRequest),
 }
 
 /// A request with the mod that made it.
@@ -226,6 +229,23 @@ pub trait Campaign {
     /// The factions, who is in them, and who fights whom.
     fn factions(&self) -> Option<&dyn Factions> {
         None
+    }
+    /// What holds a character, and whether it is unconscious. `None` when it is not here.
+    fn hold_of(&self, _who: SimId) -> Option<Hold> {
+        None
+    }
+    /// Where a character is and how it is. `None` when it is not here.
+    fn actor_state(&self, _who: SimId) -> Option<ActorState> {
+        None
+    }
+    /// The characters within `radius_m` metres of `who` in the same cell, without `who`. The
+    /// nearest one comes first.
+    fn near(&self, _who: SimId, _radius_m: f32) -> Vec<SimId> {
+        Vec::new()
+    }
+    /// Whether `who` sees `other` now, by the rules of the game for awareness and stealth.
+    fn has_noticed(&self, _who: SimId, _other: SimId) -> bool {
+        false
     }
 }
 

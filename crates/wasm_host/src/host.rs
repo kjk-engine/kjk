@@ -95,6 +95,7 @@ impl Host {
             .and_then(|()| crate::campaign::register(&mut linker))
             .and_then(|()| crate::vehicle::register(&mut linker))
             .and_then(|()| crate::factions::register(&mut linker))
+            .and_then(|()| crate::interact::register(&mut linker))
             .and_then(|()| crate::space::register(&mut linker))
             .map_err(|error| format!("the WASM mods' store and event imports: {error}"))?;
         let mut hasher = Blake3Hasher(blake3::Hasher::new());

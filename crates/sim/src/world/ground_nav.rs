@@ -1033,7 +1033,7 @@ pub(crate) fn start_force_leap(
         || !tgt_f.0.alive()
         || att_f.0.force.stunned(now)
         || att_f.0.saber.floored()
-        || att_f.0.grapple.is_some()
+        || att_f.0.is_held()
     {
         return false;
     }

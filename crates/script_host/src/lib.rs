@@ -13,6 +13,7 @@ pub mod bridge;
 mod campaign;
 mod engine;
 mod factions;
+mod interact;
 pub mod limits;
 mod live;
 pub mod module;

@@ -796,6 +796,9 @@ pub struct Library {
     dialog_animations: Vec<Option<u16>>,
     /// TSL's `animations.2da` rows as animations (`with_animation_rows`).
     animation_rows: Vec<u16>,
+    /// The animations of `animations.2da` by their names in lower case letters, numbered as
+    /// `animation_rows` are (`with_animation_names`).
+    animation_names: BTreeMap<String, u16>,
     /// Each `appearance.2da` row's `head_arc_h` (degrees): a player's body
     /// reads its head arc here by its persona's appearance (a creature's
     /// rides its template, `module::Body`).
@@ -1047,6 +1050,7 @@ impl Library {
             rounds: crate::combat::rounds::Table::default(),
             dialog_animations: Vec::new(),
             animation_rows: Vec::new(),
+            animation_names: BTreeMap::new(),
             head_arcs: Vec::new(),
             move_rates: MoveRates::default(),
             drive_walks: Vec::new(),
@@ -1419,6 +1423,21 @@ impl Library {
         self.animation_rows = rows;
         self.digest = *hasher.finalize().as_bytes();
         self
+    }
+
+    /// The animations of `animations.2da` by their names, for the moves of mods
+    /// (`world::mod_interact`). The simulation of the game does not read them, so they are not in
+    /// the digest.
+    pub fn with_animation_names(mut self, names: BTreeMap<String, u16>) -> Library {
+        self.animation_names = names;
+        self
+    }
+
+    /// The animation of the game with this name.
+    pub fn animation_named(&self, name: &str) -> Option<u16> {
+        self.animation_names
+            .get(&name.to_ascii_lowercase())
+            .copied()
     }
 
     /// When the bolts of attack `animation` (an `animations.2da` row) leave

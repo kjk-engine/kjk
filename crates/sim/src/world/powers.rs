@@ -1859,7 +1859,7 @@ impl Cast<'_, '_> {
                 || self.thrown_down(them)
                 // A grapple finisher holds its pair where it put them
                 // (`world::grapples`).
-                || self.fighters[them].grapple.is_some()
+                || self.fighters[them].is_held()
             {
                 continue;
             }

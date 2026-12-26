@@ -132,6 +132,9 @@ pub struct Hooks {
     pub craft_parts: Vec<sim_core::craft::ModHook<dyn sim_core::craft::PartHook>>,
     /// The functions that plan for AI pilots, in the load order of the mods.
     pub craft_planners: Vec<sim_core::craft::ModHook<dyn sim_core::craft::PlanHook>>,
+    /// The functions that run in every tick for the characters with a component of the mod, in
+    /// the load order of the mods.
+    pub actors: Vec<sim_core::craft::ModHook<dyn sim_core::interact::ActorHook>>,
     /// What the project decides about its sessions (`[session]`).
     pub session: sim_core::campaign::SessionRules,
     /// What counts the costs of each mod's code, by `sim_mod_index`. The simulation never

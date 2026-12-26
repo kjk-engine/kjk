@@ -65,6 +65,9 @@ pub(crate) struct Line {
     /// How often the mod was not asked about a vehicle because there was no time: turns of parts
     /// and of AI pilots, hits, looks of sensors, and ships in a large battle.
     pub(crate) missed: u64,
+    /// The same for the characters that have one of its components, once for each character and
+    /// tick.
+    pub(crate) missed_characters: u64,
 }
 
 /// What the last failed call of a mod said.
@@ -74,6 +77,7 @@ fn last_fault(cost: &ModCost) -> Option<&String> {
     of_events
         .or(of_system)
         .or(cost.vehicles.last_fault.as_ref())
+        .or(cost.characters.last_fault.as_ref())
 }
 
 impl Watch {
@@ -123,6 +127,14 @@ impl Watch {
                      next turn. For hits, sensors and large battles the game went on without it."
                 ));
             }
+            let missed = before.map_or(0, |old| old.characters.missed);
+            let missed = cost.characters.missed.saturating_sub(missed);
+            if missed > 0 {
+                said.push(format!(
+                    "The mod \"{id}\" had no turn for its characters {missed} times, because there \
+                     was too much to do in one tick."
+                ));
+            }
         }
         self.older = std::mem::replace(&mut self.newer, now);
         said
@@ -155,6 +167,7 @@ impl Watch {
                 late: cost.system.late,
                 most_fuel: cost.system.most_fuel,
                 missed: cost.vehicles.missed,
+                missed_characters: cost.characters.missed,
             }
         });
         lines.collect()
@@ -193,6 +206,12 @@ pub(crate) fn told(lines: &[Line]) -> Vec<String> {
             said.push(format!(
                 "  It was not asked about its vehicles {} times, because there was too much to do in one tick",
                 line.missed
+            ));
+        }
+        if line.missed_characters > 0 {
+            said.push(format!(
+                "  It had no turn for its characters {} times, because there was too much to do in one tick",
+                line.missed_characters
             ));
         }
         if let Some(fault) = &line.last_fault {

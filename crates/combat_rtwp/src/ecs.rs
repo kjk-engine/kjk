@@ -501,6 +501,7 @@ impl<'a> EcsHost<'a> {
             match snap.fighter.life {
                 Life::Alive => flags |= combatant_flags::ALIVE,
                 Life::Downed => flags |= combatant_flags::DOWNED,
+                Life::Unconscious => flags |= combatant_flags::UNCONSCIOUS,
                 Life::Dead => {}
             }
             if snap.fighter.combat_until > self.now || snap.fighter.target.is_some() {
@@ -741,6 +742,7 @@ impl<'a> EcsHost<'a> {
         match f.life {
             Life::Alive => af |= actor_flags::ALIVE,
             Life::Downed => af |= actor_flags::DOWNED,
+            Life::Unconscious => af |= actor_flags::UNCONSCIOUS,
             Life::Dead => af |= actor_flags::DEAD,
         }
         if snap.in_party {
@@ -822,6 +824,7 @@ impl<'a> EcsHost<'a> {
                 Life::Alive => 0,
                 Life::Dead => 1,
                 Life::Downed => 2,
+                Life::Unconscious => 3,
             },
             driver_seat,
             weapon_set_active,
@@ -2030,6 +2033,8 @@ fn exec_deal_combat_blow(
         shield_drain: if landed { c.shield_drain } else { 0 },
         first_attack: c.flags & blow_flags::FIRST_ATTACK != 0,
         off_hand: c.flags & blow_flags::OFF_HAND != 0,
+        silent: c.flags & blow_flags::SILENT != 0,
+        aimed: false,
     };
     world.resource_mut::<Hits>().0.push(Hit {
         attacker: SimId(c.attacker),

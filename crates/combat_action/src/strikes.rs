@@ -92,7 +92,7 @@ pub fn strikes(
         let fighter = &mut fighting.0;
         let sheet = sheet_of(sheet, object);
         let in_hand = damage::held(&sheet, fighter);
-        let grabbing = fighter.grapple.is_some() || motion::is_grapple(player.0.torso.anim);
+        let grabbing = fighter.is_held() || motion::is_grapple(player.0.torso.anim);
         if !fighter.alive()
             || grabbing
             || !matches!(in_hand.delivery, Delivery::Unarmed | Delivery::Baton)

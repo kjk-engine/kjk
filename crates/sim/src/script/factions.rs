@@ -241,7 +241,8 @@ impl FactionLedger {
             let key = (input.u32()?, input.u32()?);
             let (until_ms, faction) = (input.u64()?, input.u8()?);
             let has_group = input.u8()? != 0;
-            let group = Some(input.u32()?).filter(|_| has_group);
+            let number = input.u32()?;
+            let group = has_group.then_some(number);
             ledger.marks.insert(
                 key,
                 Mark {

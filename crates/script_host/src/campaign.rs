@@ -554,7 +554,7 @@ pub(crate) fn whole(number: impl Into<i64>) -> Dynamic {
     Dynamic::from(number.into())
 }
 
-fn decimal(number: f32) -> Dynamic {
+pub(crate) fn decimal(number: f32) -> Dynamic {
     Dynamic::from(f32::from_bits(canon_f32(number)))
 }
 
@@ -568,7 +568,7 @@ fn name_or_unit(crafts: &dyn Crafts, number: u64) -> Dynamic {
     crafts.name(number).map_or(Dynamic::UNIT, Dynamic::from)
 }
 
-fn has(state: u32, bit: u32) -> Dynamic {
+pub(crate) fn has(state: u32, bit: u32) -> Dynamic {
     Dynamic::from(state & bit != 0)
 }
 
@@ -764,7 +764,7 @@ fn named(name: &str) -> InternId {
 }
 
 /// A whole number or a decimal one.
-fn number(value: &Dynamic, name: &str) -> Answer<f32> {
+pub(crate) fn number(value: &Dynamic, name: &str) -> Answer<f32> {
     let whole = value.as_int().map(|whole| whole as f32);
     (whole.or_else(|_| value.as_float())).map_err(|_| rhai_err(format!("{name} is no number")))
 }
@@ -797,12 +797,12 @@ fn order_craft(craft: i64, name: &str, target: Option<SimId>, at: Option<[f32; 3
     })
 }
 
-/// What a script describes that it wants to create.
-struct Described(Map);
+/// What a script describes that it wants.
+pub(crate) struct Described(Map);
 
 impl Described {
     /// `what` is the new thing with its article, and `names` are the values that it can have.
-    fn new(new: Map, what: &str, names: &[&str]) -> Answer<Self> {
+    pub(crate) fn new(new: Map, what: &str, names: &[&str]) -> Answer<Self> {
         if let Some(other) = new.keys().find(|key| !names.contains(&key.as_str())) {
             let names = names.join(", ");
             return Err(rhai_err(format!(
@@ -812,8 +812,21 @@ impl Described {
         Ok(Self(new))
     }
 
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    /// An empty list stands for a value that is not there.
+    pub(crate) fn list(&self, name: &str) -> Answer<Array> {
+        let Some(value) = self.0.get(name) else {
+            return Ok(Array::new());
+        };
+        let list = value.clone().into_array();
+        list.map_err(|_| rhai_err(format!("{name} is no list")))
+    }
+
     /// An empty text stands for a value that is not there.
-    fn text(&self, name: &str) -> Answer<String> {
+    pub(crate) fn text(&self, name: &str) -> Answer<String> {
         let Some(value) = self.0.get(name) else {
             return Ok(String::new());
         };
@@ -822,11 +835,11 @@ impl Described {
         Ok(text.to_string())
     }
 
-    fn decimal(&self, name: &str) -> Answer<f32> {
+    pub(crate) fn decimal(&self, name: &str) -> Answer<f32> {
         (self.0.get(name)).map_or(Ok(0.0), |value| number(value, name))
     }
 
-    fn whole(&self, name: &str) -> Answer<u32> {
+    pub(crate) fn whole(&self, name: &str) -> Answer<u32> {
         let value = self.0.get(name).map_or(Ok(0), |value| value.as_int());
         let value = value.map_err(|_| rhai_err(format!("{name} is no whole number")))?;
         u32_arg(value, name)

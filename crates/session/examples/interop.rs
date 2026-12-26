@@ -1,6 +1,7 @@
 //! Runs the checks of what mods hear and tell each other alone, without the game. The arguments
 //! are the folder with the built modules of `samples/mods/bounty-prices`,
-//! `samples/mods/dynamic-economy` and the guests `relay`, `broker` and `arbiter`:
+//! `samples/mods/dynamic-economy` and `samples/mods/stealth-takedown`, and the guests `relay`,
+//! `broker`, `arbiter` and `warden`:
 //! `cargo run --release -p session --features probes --example interop -- FOLDER`
 //!
 //! What the checks say is equal on every system. With `KJK_INTEROP_DIGESTS` it is also written
@@ -13,6 +14,7 @@ fn main() -> ExitCode {
         eprintln!("the folder with the modules is missing");
         return ExitCode::FAILURE;
     };
+    sim::set_default_stage_plugins(combat_builtin::stage_plugins());
     let mut passed = true;
     let mut all = String::new();
     let modules = session::interop_probes::Modules {
@@ -20,13 +22,23 @@ fn main() -> ExitCode {
         relay: folder.join("relay.wasm"),
         broker: folder.join("broker.wasm"),
         arbiter: folder.join("arbiter.wasm"),
+        warden: folder.join("warden.wasm"),
         economy: folder.join("dynamic_economy.wasm"),
     };
     let mut checks = session::interop_probes::probes(&modules);
     checks.extend(session::campaign_probes::probes(&modules));
     checks.extend(session::faction_probes::probes(&modules));
-    // What mods do with a campaign, with mods of native code.
+    checks.extend(session::interact_probes::probes(&modules));
+    let takedown = session::takedown_probes::Modules {
+        rules: folder.join("stealth_takedown.wasm"),
+        view: folder.join("stealth_takedown_view.wasm"),
+    };
+    checks.extend(session::takedown_probes::probes(&takedown, |level| {
+        level.with_combat_modes(combat_builtin::combat_modes())
+    }));
+    // What mods do with a campaign and with characters, with mods of native code.
     checks.extend(sim::mod_probes::probes());
+    checks.extend(sim::interact_probes::probes());
     for (name, result) in checks {
         let (word, said) = match &result {
             Ok(said) => ("pass", said),

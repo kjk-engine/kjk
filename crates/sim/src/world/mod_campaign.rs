@@ -24,12 +24,12 @@ use sim_core::tables::Tables;
 use sim_core::{CellId, SimId};
 
 use super::craft_facts;
-use super::mod_factions;
 use super::scripts::Scripts;
 use super::{
     Avatar, Away, Benched, Clock, Fighting, Id, Object, Placed, Player, PlayerSheet, RuleBookRes,
     Static, scale,
 };
+use super::{mod_factions, mod_interact};
 use crate::action::Action;
 use crate::components::ModComponentTables;
 use crate::events::{KeptEvents, Told, announce};
@@ -338,6 +338,44 @@ impl Campaign for Reader<'_> {
 
     fn factions(&self) -> Option<&dyn sim_core::faction::Factions> {
         Some(self)
+    }
+
+    fn hold_of(&self, who: SimId) -> Option<sim_core::interact::Hold> {
+        let row = self.row(who)?;
+        mod_interact::hold_of(self.worlds[row.world], who)
+    }
+
+    fn actor_state(&self, who: SimId) -> Option<sim_core::interact::ActorState> {
+        let row = self.row(who)?;
+        mod_interact::actor_state(self.worlds[row.world], who)
+    }
+
+    fn near(&self, who: SimId, radius_m: f32) -> Vec<SimId> {
+        let Some(from) = self.row(who) else {
+            return Vec::new();
+        };
+        let is_near = |row: &&Row| {
+            row.world == from.world && row.is_alive.is_some() && row.id != who && !row.is_craft
+        };
+        let all = self.rows().iter().filter(is_near);
+        let mut all: Vec<(f32, SimId)> = all
+            .map(|row| {
+                let way = crate::math::sub(row.at_m, from.at_m);
+                (crate::math::dot(way, way), row.id)
+            })
+            .filter(|(square, _)| *square <= radius_m * radius_m)
+            .collect();
+        all.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        all.into_iter().map(|(_, id)| id).collect()
+    }
+
+    fn has_noticed(&self, who: SimId, other: SimId) -> bool {
+        let Some(row) = self.row(who) else {
+            return false;
+        };
+        let scripts = self.worlds[row.world].resource::<Scripts>();
+        let theirs = scripts.state.perceived.get(&who.0);
+        theirs.is_some_and(|theirs| theirs.seen.contains(&other.0))
     }
 }
 
@@ -651,18 +689,16 @@ pub(crate) fn carry_out(world: &mut World, asked: ModRequest) {
             return;
         }
         Request::Faction(request) => {
-            let (word, who) = (request.word(), request.who().map(|who| who.0));
+            let (word, who) = (request.word(), request.who());
             if let Err(why) = mod_factions::change(world, &mod_id, request) {
-                let facts = [
-                    ("mod", mod_id.as_str()),
-                    ("change", "faction"),
-                    ("request", word),
-                    ("reason", why),
-                ];
-                tell(
-                    world,
-                    Told::new(topics::CHANGE_REFUSED, [who, None], &facts),
-                );
+                refuse(world, &mod_id, ("faction", word), who, why);
+            }
+            return;
+        }
+        Request::Interact(request) => {
+            let (word, who) = (request.word(), request.who());
+            if let Err(why) = mod_interact::change(world, &mod_id, request) {
+                refuse(world, &mod_id, ("interact", word), Some(who), why);
             }
             return;
         }
@@ -678,6 +714,24 @@ pub(crate) fn carry_out(world: &mut World, asked: ModRequest) {
             Told::new(topics::CHANGE_REFUSED, [None, None], &facts),
         );
     }
+}
+
+/// Tells the mod `mod_id` that its request about the character `who` was refused.
+fn refuse(
+    world: &mut World,
+    mod_id: &str,
+    (change, request): (&str, &str),
+    who: Option<SimId>,
+    why: Refusal,
+) {
+    let facts = [
+        ("mod", mod_id),
+        ("change", change),
+        ("request", request),
+        ("reason", why),
+    ];
+    let actors = [who.map(|who| who.0), None];
+    tell(world, Told::new(topics::CHANGE_REFUSED, actors, &facts));
 }
 
 /// Tells the mod `mod_id` that its request about a craft was refused. For a script it goes into

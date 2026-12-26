@@ -805,7 +805,7 @@ pub(super) fn think(
             let hurt = grapples::health_vs(&fighting.0, &sheet, hurt_below).is_lt()
                 && player.0.ground.is_some()
                 && !fighting.0.saber.floored()
-                && fighting.0.grapple.is_none()
+                && !fighting.0.is_held()
                 && fighting.0.saber.lock.is_none();
             Seen {
                 id: id.0,
@@ -1301,7 +1301,7 @@ pub(super) fn think(
             || spawn_script_waits
             || fighter.force.stunned(now)
             || fighter.force.confused_until > now
-            || fighter.grapple.is_some()
+            || fighter.is_held()
         {
             if let Some(walker) = fighter.mind.walker.as_mut() {
                 walker.pause_stall(now);
@@ -2780,7 +2780,7 @@ fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64, ground_nav:
         || fighter.pain_until > now
         || fighter.force.stunned(now)
         || fighter.force.confused_until > now
-        || fighter.grapple.is_some()
+        || fighter.is_held()
         || ps.ground.is_none()
         || ps.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
 }

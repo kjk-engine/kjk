@@ -109,6 +109,12 @@ pub mod refusals {
     pub const MEMBER: Refusal = "member";
     /// The mod has an agreement with this number already, or it has none.
     pub const NUMBER: Refusal = "number";
+    /// A move holds the character already, or the mod did not begin the move that it wants to end.
+    pub const HELD: Refusal = "held";
+    /// The two characters do not see each other.
+    pub const SIGHT: Refusal = "sight";
+    /// There is no animation with this name.
+    pub const ANIMATION: Refusal = "animation";
 
     /// A sentence for the log of the scripts, for the refusals of what they ask about vehicles.
     pub fn explained(why: Refusal) -> &'static str {

@@ -231,6 +231,21 @@ impl Game {
         Self::of_mods(seats, Arc::default(), mods)
     }
 
+    /// [`Self::asking`] with hooks that `change` adds something to.
+    pub fn hooked(
+        seats: u8,
+        change: impl Fn(&mut Hooks) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let desk = Arc::new(Desk::default());
+        let of = Arc::clone(&desk);
+        let hooks = move || {
+            let mut hooks = asking(&of, SessionRules::default());
+            change(&mut hooks);
+            hooks
+        };
+        Self::with(seats, desk, Arc::new(hooks))
+    }
+
     /// [`Self::with_mods`] in a level that `on` changes before the game begins.
     pub fn with_mods_on(
         seats: u8,
@@ -241,6 +256,15 @@ impl Game {
             seats,
             ..WorldConfig::one_seat()
         };
+        Self::with_mods_in(config, mods, on)
+    }
+
+    /// [`Self::with_mods_on`] in a world with this configuration.
+    pub fn with_mods_in(
+        config: WorldConfig,
+        mods: Arc<dyn ModHooks>,
+        on: impl FnOnce(Level) -> Level,
+    ) -> Result<Self, String> {
         Self::of_level(config, Arc::default(), on(shop()?.with_mods(Some(mods))))
     }
 

@@ -879,7 +879,7 @@ impl Step<'_> {
         }
         // Skip plot/immortal/shielded/vitality/Force-Protected/DR targets so
         // early delivery never triggers on a blow that won't actually kill.
-        if def.sheet.flags & (flags::PLOT | flags::MIN_ONE_HP | flags::IMMORTAL) != 0
+        if def.sheet.flags & flags::KEPT != 0
             || def.f.pack.shield.is_some()
             || def.f.pack.vitality > 0
             || def.f.force.protect_until > self.now
@@ -1955,7 +1955,7 @@ impl Step<'_> {
         // staggers nor floors them.
         if !self.foes(a, d)
             || self.men[d].ps.flags & motion::motion_flags::KNOCKBACK_HOLD != 0
-            || self.men[d].f.grapple.is_some()
+            || self.men[d].f.is_held()
         {
             return;
         }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use record::{
     ContentFiles, ContentRecords, ModManifest, ModSource, RECORD_SCHEMA, RecordPatch,
-    collect_rec_files, list_problems, mod_files_in, parse_record_file,
+    RecordProblem, collect_rec_files, list_problems, mod_files_in, parse_record_file,
 };
 use record_types::{Shape, listed};
 use serde_json::{Map, Value, json};
@@ -195,7 +195,8 @@ pub(crate) fn check(
         faction_builtin::catalog(&records).map_err(|problems| list_problems(&problems))?;
     let unknown = vehicles.unknown_factions(|faction, rank| factions.has(faction, rank));
     if !unknown.is_empty() {
-        return Err(list_problems(&unknown));
+        let problems = (unknown.into_iter()).map(|error| RecordProblem::new(&records, error));
+        return Err(list_problems(&problems.collect::<Vec<_>>()));
     }
     for cost in &plugins.vehicles.costs {
         let faults = cost.meter.read().faults;

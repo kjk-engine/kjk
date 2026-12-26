@@ -451,6 +451,11 @@ impl ObjectData {
         }
     }
 
+    /// Whether its body is a model of a creature, without the skeleton of a human.
+    pub fn has_creature_model(&self) -> bool {
+        self.strike.is_some() || self.body.as_ref().is_some_and(|body| body.bulk.is_some())
+    }
+
     /// The action point (`use_points`) nearest `from` (metres), in the world.
     pub fn nearest_use_point(&self, from: [f32; 3]) -> Option<[f32; 3]> {
         self.action_points(from).into_iter().next()

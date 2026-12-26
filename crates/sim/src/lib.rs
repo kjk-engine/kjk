@@ -266,8 +266,6 @@ pub use world::locks;
 pub use world::made_waypoint_probes;
 #[cfg(feature = "probes")]
 pub use world::medpac_hit_probes;
-#[cfg(feature = "probes")]
-pub use world::mod_probes;
 pub use world::objects;
 #[cfg(feature = "probes")]
 pub use world::own_item_probes;
@@ -349,3 +347,5 @@ pub use world::{
 };
 #[cfg(feature = "probes")]
 pub use world::{battle_ring_probes, minds_probes, tactic_probes};
+#[cfg(feature = "probes")]
+pub use world::{interact_probes, mod_probes};

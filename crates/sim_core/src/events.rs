@@ -112,6 +112,27 @@ pub mod topics {
     /// `reason`.
     pub const GROUP_CHANGED: &str = "relation.group.changed";
 
+    /// A move of two characters began. The first actor does it and the second one is the other
+    /// character. The payload has the mod that asked for it as `mod` and the time that the move
+    /// takes as `duration_ms`.
+    pub const ACTOR_HELD: &str = "actor.held";
+    /// A move of two characters ended. It has the same actors as `actor.held`. The `reason` is
+    /// `time`, `mod` when the mod ended it, `damage` when a third character hurt one of the two,
+    /// and `partner` when one of them died or left the area.
+    pub const ACTOR_RELEASED: &str = "actor.released";
+    /// The first actor is unconscious. The second actor is the other character of the move that
+    /// held it. The payload has the mod that asked for it as `mod` and the time as `duration_ms`.
+    /// The time is `none` when the character does not wake by itself.
+    pub const ACTOR_UNCONSCIOUS: &str = "actor.unconscious";
+    /// The first actor is awake again. The `reason` is `time`, `damage` or `mod`.
+    pub const ACTOR_WOKE: &str = "actor.woke";
+    /// A mod had the first actor hide or stop hiding. The payload has the mod as `mod`, and
+    /// `enabled` is `true` or `false`.
+    pub const ACTOR_STEALTH: &str = "actor.stealth.changed";
+    /// The first actor heard a noise that the second one made. The payload has the mod that
+    /// asked for the noise as `mod`. `goes` is `true` when the first actor goes to look.
+    pub const ACTOR_HEARD: &str = "actor.heard";
+
     /// Somebody takes a seat of a vehicle. The first actor is the vehicle and the second is the
     /// character. The payload has the vehicle's record as `vehicle` and the name of the seat as
     /// `seat`. A character that changes seats leaves one and enters the other.

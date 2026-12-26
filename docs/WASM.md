@@ -70,7 +70,7 @@ The engine (`Host::with_cache`) is configured like this:
   with another type. The functions are the three trig functions below, those
   of `kjk.store@1` and `kjk.interop@1` (section "Values, events and
   services"), those of `kjk.economy@1` and `kjk.world@1` (section "Tables,
-  trades and the campaign"), those of `kjk.faction@1` (the same section), those
+  trades and the campaign"), those of `kjk.faction@1` and `kjk.interact@1` (the same section), those
   of `kjk.vehicle@1` and `kjk.space@1` (section "Vehicles"), and those of the module `"kjk_sim"` (section "Sim ABI v7"). A
   module that imports a clock, WASI or a memory is refused.
 - It has more than 20,000 functions (`wasm_host::MOST_FUNCTIONS`), counting
@@ -450,7 +450,16 @@ what the functions do.
 | `of_character(who, rows)`, `agreements(owner, skip, rows)` | Read rows. | 800, and 50 for each row |
 | `add_reputation_of`, `pardon`, `set_relation`, `join`, `set_rank`, `leave`, `start`, `end`, `set_wanted`, `clear_wanted`, `set_group`, `create`, `remove` | Ask for a change. | 2,000 |
 
-These functions work in `kjk_on_event`, `kjk_on_action`, `kjk_system_tick` and
+`kjk.interact@1` is the import module `kjk_interact_v1`. `docs/modding-sdk/interactions.md`
+explains what the functions do.
+
+| Functions of `mod_abi::interact::interact` | What they do | Fuel |
+|---|---|---|
+| `hold_of`, `state_of`, `has_noticed` | Read one fact about a character. | 800 |
+| `near(who, metres, buffer)` | The characters near another one, at most 64. | 800, and 50 for each character |
+| `begin`, `cancel`, `set_unconscious`, `wake`, `set_stealth`, `make_noise`, `deal_blow` | Ask for a change. | 2,000 |
+
+These functions work in `kjk_on_event`, `kjk_on_action`, `kjk_actor_tick`, `kjk_system_tick` and
 `kjk_on_time_advance`. In `kjk_price_quote`, and in a service that one of these
 functions asks, only the functions that read work. In every other hook they
 answer `SIM_ERR_UNAVAILABLE`. The function of an event sees the area where the
@@ -475,6 +484,19 @@ of the mods. The first call of a mod comes in the tick for which
 `(tick + mod_index) % period` is 0, so that the systems of several mods do not
 all start in the same tick. A game that is saved in the middle of a system's
 work goes on with the same cursor.
+
+### Characters of a mod (`kjk_actor_tick`)
+
+The capability is `kjk.interact@1`, and `[wasm.actors]` names up to 8 components of the mod. The
+host calls the function in every tick for the characters that have one of them. While no character
+has one, the function does not run. The input is an `ActorsCtx` (24 bytes) and up to 64
+`ActorRow`s (16 bytes each), sorted by the numbers of the characters.
+`mod_abi::interact::actors` reads them. A character with two of the components has two rows.
+
+The function runs on the host, in the stage `Stage::ModEvents` before the events, in real-time
+combat and in Classic combat. It does not run while the game is paused. Each call has 100,000
+units of fuel, and all mods together have 400,000 in a tick. `kjk_actor_tick` has no functions of
+`kjk_sim`.
 
 ### Changing prices (`kjk_price_quote`)
 

@@ -22,6 +22,7 @@
 
 pub mod campaign;
 pub mod faction;
+pub mod interact;
 pub mod interop;
 pub mod pilots;
 pub mod providers;

@@ -33,6 +33,10 @@ wasm_host = { workspace = true, optional = true }
 script_host = { workspace = true, optional = true }
 faction_builtin = { workspace = true, optional = true }
 
+[dev-dependencies]
+# The combat of the checks in `examples/interop.rs`.
+combat_builtin = { workspace = true, features = ["combat-action", "combat-rtwp"] }
+
 [features]
 # WASM mods (`wasm_host`, docs/WASM.md). Without it `mod_hooks` refuses a
 # profile with a WASM mod.

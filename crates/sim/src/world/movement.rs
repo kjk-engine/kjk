@@ -917,7 +917,7 @@ pub(super) fn move_actors(
             && fighting.0.alive()
             && !fighting.0.force.stunned(clock.time_ms)
             && !fighting.0.saber.floored()
-            && fighting.0.grapple.is_none()
+            && !fighting.0.is_held()
             && ps.flags & motion::motion_flags::KNOCKBACK_HOLD == 0
             && !force_leaps.0.contains_key(&id.0.0)
             && ps.ground.is_some()
@@ -998,7 +998,7 @@ pub(super) fn move_actors(
             && (!fighting.0.alive()
                 || fighting.0.force.stunned(clock.time_ms)
                 || fighting.0.saber.floored()
-                || fighting.0.grapple.is_some())
+                || fighting.0.is_held())
         {
             link_crossings.0.remove(&id.0.0);
             if let Some(walker) = fighting.0.mind.walker.as_mut() {
@@ -1724,7 +1724,7 @@ pub(super) fn move_actors(
             // turning and zero JA shooter physics (jump/roll/wallrun/air-drift).
             let immobilized = arms.fighter.force.stunned(clock.time_ms)
                 || arms.fighter.saber.floored()
-                || arms.fighter.grapple.is_some();
+                || arms.fighter.is_held();
             let mut nav_cmd = command;
             if immobilized {
                 nav_cmd.forward = 0;

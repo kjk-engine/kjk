@@ -1,0 +1,17 @@
+# The prompt on KOTOR 2's main screen. The positions are in the pixels of a screen of 800 by 600.
+# `view_wasm/src/lib.rs` writes the key `mod:stealth-takedown:is_ready`. The text names the keys of
+# `mod.toml`, so change it here when you change them there.
+override = "mipc28x6"
+
+[[control]]
+tag = "LBL_TAKEDOWN"
+kind = "label"
+left = 220
+top = 400
+width = 360
+height = 20
+font = "font.small"
+align = "centre middle"
+text = "[Shift+E] Choke Out   [Shift+F] Assassinate"
+text_color = "color.tsl-layout.hilight"
+bind_visible = "mod:stealth-takedown:is_ready"

@@ -1830,7 +1830,25 @@ impl Move<'_, '_> {
             .is_some_and(|saber| saber.current_move == crate::combat::saber::Move::SPINATTACK)
     }
 
+    /// Takes the keys of a character that a move of a mod holds, and says whether its view stays
+    /// as it is. It gives `None` when no move holds the character. This is no part of a combat
+    /// stage, because a move holds its characters in a game without those stages too.
+    fn held_keys(&mut self) -> Option<bool> {
+        let lock = self.arms.as_ref()?.fighter.lock?;
+        self.cmd.buttons = 0;
+        self.cmd.holds = 0;
+        if lock.keeps_still() {
+            self.cmd.forward = 0;
+            self.cmd.right = 0;
+            self.cmd.up = 0;
+        }
+        Some(lock.keeps_view())
+    }
+
     fn weapon_keys(&mut self) -> bool {
+        if let Some(keeps_view) = self.held_keys() {
+            return keeps_view;
+        }
         let Some(arms) = self.arms.take() else {
             return false;
         };
@@ -1858,6 +1876,11 @@ impl Move<'_, '_> {
     }
 
     fn special_move_keys(&mut self) -> bool {
+        // A move of a mod ends what the character did before.
+        let is_held = |arms: &&mut Arms<'_>| arms.fighter.lock.is_some();
+        if self.arms.as_ref().is_some_and(is_held) {
+            return false;
+        }
         let Some(arms) = self.arms.take() else {
             return false;
         };

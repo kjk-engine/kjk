@@ -257,18 +257,19 @@ jobs:
 
       # The sample Bounty Board asks the sample Bounty Prices, mods hear events, Dynamic Economy
       # keeps its markets, the module of the sample Podracer drives its racer, the one of the
-      # sample Stealth Field hides a ship, and the one of Customs Patrol searches ships. What each
-      # check says, with the hashes of the runs, must be equal on every system.
+      # sample Stealth Field hides a ship, the one of Customs Patrol searches ships, and the one of
+      # Stealth Takedowns surprises enemies. What each check says, with the hashes of the runs, must
+      # be equal on every system.
       - name: Events, services, campaigns and vehicles of mods
         shell: bash
         env:
           KJK_INTEROP_DIGESTS: ${{ runner.temp }}/digests/interop.txt
           KJK_VEHICLE_MOD_DIGESTS: ${{ runner.temp }}/digests/vehicles.txt
         run: |
-          for crate in {bounty-prices,dynamic-economy,podracer,cloak,customs}/wasm customs/view_wasm; do
+          for crate in {bounty-prices,dynamic-economy,podracer,cloak,customs,stealth-takedown}/wasm {customs,stealth-takedown}/view_wasm; do
             (cd samples/mods/$crate && cargo build --release --locked --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/guests")
           done
-          (cd crates/wasm_host/guests && cargo build --release --locked --target wasm32-unknown-unknown -p relay -p broker -p arbiter -p mechanic -p spotter -p crowd --target-dir "$RUNNER_TEMP/guests")
+          (cd crates/wasm_host/guests && cargo build --release --locked --target wasm32-unknown-unknown -p relay -p broker -p arbiter -p warden -p mechanic -p spotter -p crowd --target-dir "$RUNNER_TEMP/guests")
           cargo run --profile ci-test -p session --features probes --example interop -- "$RUNNER_TEMP/guests/wasm32-unknown-unknown/release"
           cargo run --profile ci-test -p vehicle_probes --features mods --example mods -- "$RUNNER_TEMP/guests/wasm32-unknown-unknown/release"
 

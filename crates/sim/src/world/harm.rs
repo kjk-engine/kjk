@@ -4,6 +4,9 @@
 use super::*;
 use crate::combat::force::{Flow, HoldKind, HoldSave};
 
+/// How long nobody hears a character shout after a silent blow, in seconds.
+const HUSHED_S: u64 = rules::world::interactions::HUSHED;
+
 /// The step's hits, in order, through the damage pipeline
 /// (`combat::damage`: `assess`, then `apply`), on the authority and in
 /// replays; prediction shows no damage (I22 C20) and drops them. A hit
@@ -566,7 +569,7 @@ pub(super) fn hurt(
                         .map(|them| actors[them].4.0.origin);
                     if let (Some(at), Some(dest_origin)) = (at, dest_origin) {
                         let (.., player, fighting) = &mut actors[at];
-                        if fighting.0.alive() && fighting.0.grapple.is_none() {
+                        if fighting.0.alive() && !fighting.0.is_held() {
                             let mut delta = math::sub(dest_origin, player.0.origin);
                             delta[2] = 0.0;
                             let distance = math::normalize(&mut delta);
@@ -961,6 +964,7 @@ pub(super) fn hurt(
             }
             None => Relation::Outsider { aimed: true },
         };
+        let relation = hit.source.relation(relation);
         let delivery = |at: usize| held(&who[at].0, &actors[at].5.0).delivery;
         let attacker_delivery = attacker.map(delivery);
         let attacker_saber = matches!(attacker_delivery, Some(Delivery::Saber(_)));
@@ -995,7 +999,7 @@ pub(super) fn hurt(
         // a turret) is pushed by no blow: KOTOR moves it not at all.
         // Nor is one in a grab: a grapple finisher holds both where it put
         // them (`world::grapples`).
-        let immobile = super::immobile(actors[at].2) || actors[at].5.0.grapple.is_some();
+        let immobile = super::immobile(actors[at].2) || actors[at].5.0.is_held();
         // An attacker is unseen when it is invisible (`Modifies::Invisibility`)
         // and its target does not see invisible creatures. The target loses
         // its Dexterity bonus to Defense against every hit from an unseen
@@ -1054,10 +1058,18 @@ pub(super) fn hurt(
         // The dead take nothing more; the downed nothing but the story's
         // death of a companion.
         let death = hit.source.is_death();
-        if !fighting.0.alive() && !(death && fighting.0.downed() && member.dies_of_death()) {
+        let can_be_hit = fighting.0.alive() || fighting.0.unconscious();
+        if !can_be_hit && !(death && fighting.0.downed() && member.dies_of_death()) {
             continue;
         }
-        let was_down = fighting.0.downed();
+        // In a move of a mod only the other character of it can hurt somebody whom the mod keeps
+        // safe. The story's death goes on.
+        let lock = fighting.0.lock;
+        let is_partner = lock.is_some_and(|lock| lock.partner == Some(hit.attacker));
+        if lock.is_some_and(|lock| lock.is_safe()) && !is_partner && !death {
+            continue;
+        }
+        let was_down = fighting.0.downed() || fighting.0.unconscious();
         // A sneak attack: a weapon's hit on one who cannot answer it. A
         // `[sim]` mod's blow (`Source::PreResolved`) rolled its own.
         let sneak = match (hit.source.weapon().is_some(), attacker, attacker_origin) {
@@ -1517,8 +1529,26 @@ pub(super) fn hurt(
         // A neutral creature the player's blade passes through takes no
         // harm and stays out of combat. Its end-of-round script never runs
         // (Zhar's sets the Jedi trials to their end on Dantooine, #341).
-        if resolved.attacked {
+        if resolved.attacked && !fighting.0.unconscious() {
             fighting.0.combat_until = clock.time_ms + rulebook.combat.timing.combat_ms;
+        }
+        // Damage can end a move of a mod and wake the unconscious (`world::mod_interact`).
+        if resolved.damage > 0 {
+            let is_third = !is_partner && hit.attacker != hit.target;
+            if let Some(lock) = fighting.0.lock.as_mut().filter(|lock| lock.breaks())
+                && is_third
+            {
+                lock.until_ms = 0;
+            }
+            if let Some(faint) = fighting.0.faint.as_mut().filter(|of| of.wakes_on_damage) {
+                faint.until_ms = Some(0);
+            }
+        }
+        let is_silent = hit.source.is_silent();
+        if is_silent {
+            let until = u32::try_from(clock.time_ms / 1000 + HUSHED_S).unwrap_or(u32::MAX);
+            let key = (hit.target.0, crate::script::last::HUSHED);
+            scripts.state.last.insert(key, until);
         }
         // The damage's types and what it took (`GetDamageDealtByType`):
         // both executables' `OnApplyDamage` keep, for each damage type, the
@@ -1605,8 +1635,8 @@ pub(super) fn hurt(
             fighting.0.acting = Some(death::dying(clock.time_ms));
         }
         // A fall plays a death; a downed body that dies already lies.
-        let skip_ja_flinch =
-            sim_modes.replaced_now(crate::hooks::ModeCaps::COMBAT_ACTION, scene_held.world);
+        let skip_ja_flinch = fighting.0.lock.is_some()
+            || sim_modes.replaced_now(crate::hooks::ModeCaps::COMBAT_ACTION, scene_held.world);
         if resolved.downed || (resolved.died && !was_down) {
             ps.flags |= motion::motion_flags::DEAD;
             let equivalent = resolved.damage / i32::from(target_sheet.max_hp.max(1));
@@ -1708,8 +1738,8 @@ pub(super) fn hurt(
         }
         if let Some(by) = attacker {
             let theirs = &mut actors[by].5.0;
-            // The story's death is no fight of its giver's.
-            if !death {
+            // The story's death is no fight of its giver's, and a silent blow is none either.
+            if !death && !is_silent {
                 theirs.combat_until = clock.time_ms + COMBAT_MS;
             }
             // A normal invisibility ends as its bearer attacks.
@@ -1761,7 +1791,10 @@ pub(super) fn hurt(
 pub(super) fn clear_actions(id: SimId, fighter: &mut Fighter, state: &mut crate::script::State) {
     let none = script_ncs::vm::ObjectId::INVALID;
     state.clear_queue(script_ncs::vm::ObjectId(id.0), [none; 2]);
-    fighter.acting = None;
+    // A move of a mod goes on, and an unconscious creature goes on lying there.
+    if fighter.lock.is_none() && !fighter.unconscious() {
+        fighter.acting = None;
+    }
     fighter.mind.last_seen = None;
     fighter.mind.walker = None;
 }

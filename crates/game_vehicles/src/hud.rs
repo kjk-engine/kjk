@@ -205,9 +205,8 @@ fn name_of(vehicle: &VehicleDef, resolver: Option<&Resolver>) -> String {
 /// Whether the creature `id` is an enemy of the character `who`. Nobody can ride an enemy.
 fn is_enemy(snapshot: &Snapshot, level: &Level, id: SimId, who: SimId) -> bool {
     let objects = Instances::in_snapshot(level, snapshot);
-    (snapshot.get(id)).is_some_and(|creature| {
-        hostile_to_party(snapshot, level, &objects, creature, Some(who))
-    })
+    (snapshot.get(id))
+        .is_some_and(|creature| hostile_to_party(snapshot, level, &objects, creature, Some(who)))
 }
 
 /// What is left of the stamina of a creature with this body, from 0 to 1. A

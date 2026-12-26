@@ -782,8 +782,9 @@ fn is_dramatic_kill(
         };
         !s.entities.iter().any(|e| {
             e.id != victim
-                && e.fighter
-                    .is_some_and(|f| f.hp > 0 && f.faction == vf && f.in_combat(s.time_ms))
+                && e.fighter.is_some_and(|f| {
+                    f.hp > 0 && f.alive() && f.faction == vf && f.in_combat(s.time_ms)
+                })
         })
     });
     (crit || power_move || last_enemy, last_enemy)

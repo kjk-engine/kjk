@@ -9,8 +9,8 @@
     "vehicles -> combat": 11,
     "vehicles -> move_ja": 6,
     "vehicles -> world_kotor": 21,
-    "world_kotor -> combat": 43,
-    "world_kotor -> move_ja": 13,
+    "world_kotor -> combat": 44,
+    "world_kotor -> move_ja": 14,
     "world_kotor -> vehicles": 6
   },
   "glob_imports": [

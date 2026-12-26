@@ -109,8 +109,12 @@ pub(super) fn falls(
     // The step after the last fell: the module's `Mod_OnPlrDeath`, raised
     // the step a player falls, may raise them first (`scripts`).
     // A death has no fall's time: its blow's event, this tick, says so.
+    // One who wakes by itself after a while is not lost.
     let down = |at: usize| {
         let fighter = &rows[at].5.0;
+        if fighter.faint.is_some_and(|faint| faint.until_ms.is_some()) {
+            return false;
+        }
         let now_fell = match &fighter.fallen {
             Some(fallen) => fallen.since_ms >= now,
             None => fighter
@@ -218,7 +222,7 @@ fn arena_falls(
         } else {
             fighter.hp = 0;
             fighter.life = crate::combat::Life::Dead;
-            fighter.fallen = None;
+            (fighter.fallen, fighter.faint, fighter.lock) = (None, None, None);
         }
         player.0.flags |= motion::motion_flags::DEAD;
     }

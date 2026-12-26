@@ -167,7 +167,10 @@ fn misspelt() -> Result<String, String> {
         "there is no faction record `city:faction/wacht`",
         "the faction `city:faction/watch` has no rank `gaurd`",
     ];
-    let all = found.len() == 2 && says.iter().all(|says| found.iter().any(|own| own.contains(says)));
+    let all = found.len() == 2
+        && says
+            .iter()
+            .all(|says| found.iter().any(|own| own.contains(says)));
     notes.same(&format!("the problems {found:?}"), all, true);
     notes.end("A wrong faction and a wrong rank are named")
 }

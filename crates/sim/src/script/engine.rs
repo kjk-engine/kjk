@@ -360,6 +360,12 @@ pub mod last {
     pub const ENTERED: u8 = 39;
     pub const EXITED: u8 = 40;
     pub const CLICKED: u8 = 41;
+    /// Set (1) while a mod keeps the character in stealth that could not hide by itself
+    /// (`world::mod_interact`).
+    pub const FORCED_STEALTH: u8 = 44;
+    /// Until when nobody hears the character shout, in whole seconds of the simulation. A silent
+    /// blow of a mod hit it (`world::harm`).
+    pub const HUSHED: u8 = 45;
 }
 
 /// The listen pattern number `who`'s last dialogue event matched, kept on
@@ -1755,6 +1761,10 @@ impl Engine<'_> {
         let Some(from) = self.position(speaker) else {
             return;
         };
+        let hushed = self.state.last.get(&(speaker.0, last::HUSHED));
+        if hushed.is_some_and(|until| self.view.now_ms / 1000 <= u64::from(*until)) {
+            return;
+        }
         let reach = volume_reach_with_rules(self.library, volume, self.book);
         let listeners: Vec<(ObjectId, i32)> = self
             .state

@@ -14,6 +14,8 @@ use sim_core::tables::{KeyKind, RowSize, TableSpec, check_specs};
 pub struct Campaign {
     /// `[wasm.system]` of each mod, by its `sim_mod_index`.
     pub systems: BTreeMap<u32, SystemSection>,
+    /// The components of `[wasm.actors]` of each mod, by its `sim_mod_index`.
+    pub actors: BTreeMap<u32, Vec<u16>>,
     /// In the load order of the mods.
     pub tables: Vec<TableSpec>,
     /// In the load order of the mods.
@@ -33,6 +35,9 @@ impl Campaign {
         let (id, sections) = (&manifest.id, &manifest.campaign);
         if let Some(system) = &sections.system {
             self.systems.insert(load_index, system.clone());
+        }
+        if !sections.actors.is_empty() {
+            self.actors.insert(load_index, sections.actors.clone());
         }
         let tables = sections.tables.iter().map(|table| TableSpec {
             mod_id: id.clone(),
@@ -99,6 +104,7 @@ impl Campaign {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.systems.is_empty()
+            && self.actors.is_empty()
             && self.tables.is_empty()
             && self.encounters.is_empty()
             && self.session.is_none()
@@ -116,6 +122,9 @@ impl Campaign {
             let flags = [system.run_in_dialogue, system.on_time_advance].map(u8::from);
             let numbers = format!("{index} {flags:?}");
             line(&["system", &numbers, &system.cadence]);
+        }
+        for (index, components) in &self.actors {
+            line(&["actors", &format!("{index} {components:?}")]);
         }
         for table in &self.tables {
             let form = format!("{:?} {:?} {}", table.key, table.value, table.max_rows);

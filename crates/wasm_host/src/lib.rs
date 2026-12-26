@@ -32,6 +32,7 @@ mod fault;
 mod flat;
 mod guest;
 mod host;
+mod interact;
 mod pilots;
 mod providers;
 pub mod rpc;
@@ -49,6 +50,7 @@ pub use adapters::{
 pub use fault::ModFault;
 pub use guest::{CALL_FUEL, Compiled, Guest, INIT_FUEL};
 pub use host::{CACHE_KIND, Host, WASM_STACK_BYTES, WASMTIME_VERSION};
+pub use interact::WasmActors;
 pub use mod_abi::wasm::COMBAT_TICK_FUEL;
 pub use pilots::WasmPlans;
 pub use providers::MOST_ROWS_OF_TRADER;

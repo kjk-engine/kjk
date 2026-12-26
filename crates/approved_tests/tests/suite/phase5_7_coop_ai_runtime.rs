@@ -1483,6 +1483,8 @@ mod classic_soak {
             shield_drain: 0,
             first_attack: false,
             off_hand: false,
+            silent: false,
+            aimed: false,
         };
         let hp_before_blow = world.snapshot().get(foe).unwrap().fighter.unwrap().hp;
         world.queue_pre_resolved(pc, foe, saber_blow);

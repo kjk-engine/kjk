@@ -32,6 +32,7 @@ patcher.workspace = true
 record.workspace = true
 record_types.workspace = true
 vehicle_api.workspace = true
+faction_api.workspace = true
 faction_builtin.workspace = true
 vehicle_builtin.workspace = true
 space_api.workspace = true

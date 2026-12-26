@@ -484,6 +484,11 @@ fn arrived(fighter: Option<Fighter>) -> Option<Fighter> {
         if fighter.downed() {
             fighter.rise(crate::falls::RISE_HP, 0);
         }
+        // An unconscious one wakes, and no move of a mod goes on in another module.
+        if fighter.unconscious() {
+            fighter.rise(1, 0);
+        }
+        fighter.lock = None;
         fighter.hidden = false;
         // Leaving an area ends any in-progress fight and drops targets left behind.
         fighter.combat_until = 0;

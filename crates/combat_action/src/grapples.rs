@@ -240,7 +240,7 @@ impl Step<'_> {
             let reaching = man.ps.torso.anim == Anim::BOTH_KYLE_GRAB
                 && timer <= left
                 && timer + self.msec > left;
-            if !man.f.alive() || man.f.grapple.is_some() || !reaching {
+            if !man.f.alive() || man.f.is_held() || !reaching {
                 continue;
             }
             let Some(v) = self.victim(g) else {
@@ -332,7 +332,7 @@ impl Step<'_> {
                 && f.alive()
                 && !man.beast
                 && man.sheet.flags & flags::DROID == 0
-                && f.grapple.is_none()
+                && !f.is_held()
                 && f.unarmed.grab_guard_until <= self.now
                 && !f.saber.floored()
                 && f.saber.lock.is_none()

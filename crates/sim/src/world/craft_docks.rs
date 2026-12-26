@@ -150,8 +150,7 @@ pub(super) fn docks(world: &mut World) {
                 let lets_in = |access: Access<'_>| {
                     predicting || mod_factions::lets_dock(world, craft.id, access)
                 };
-                let caught =
-                    caught(catalog, &crafts, (at, flight.as_ref()), (&limits, &lets_in));
+                let caught = caught(catalog, &crafts, (at, flight.as_ref()), (&limits, &lets_in));
                 caught.map_err(|notice| refused = Some(notice)).ok()
             }
             None => None,

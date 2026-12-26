@@ -72,6 +72,8 @@
       "world/component_kinds",
       "world/mod_factions",
       "world/mod_campaign",
+      "world/mod_actors",
+      "world/mod_interact",
       "world/mod_prices",
       "world/mod_systems",
       "trade_desk"
@@ -136,6 +138,7 @@
       "world/stages",
       "world/modes",
       "world/ground_nav",
+      "world/mod_calls",
       "world/slide",
       "world/sim_v7",
       "snapshot/",
