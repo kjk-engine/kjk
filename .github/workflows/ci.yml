@@ -270,20 +270,22 @@ jobs:
         run: cargo clippy -p launcher --bins --no-default-features -- -D warnings
 
       # The default build (`checks`, `combat-action`, `combat-rtwp`, `editor_tools`,
-      # `relay`, `script-mods`, `steam`, `wasm-mods`, without `probes`).
+      # `relay`, `script-mods`, `space`, `steam`, `vehicles`, `wasm-mods`, without `probes`).
       - name: clippy (default features)
         if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
         run: cargo clippy -p launcher --bins -- -D warnings
 
       # The kjk of kjk Studio's package: the game with WASM mods
       # and scripts (`wasm-mods`, `script-mods`), real-time and Classic combat (`combat-action`, `combat-rtwp`),
+      # the vehicles and the star systems of kjk (`vehicles`, `space`),
       # FSR (`fsr`), join-code relay (`relay`), and the four verbs that kjk Studio
       # runs (`editor_tools`).
       - name: clippy (SDK package's kjk)
         if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
-        run: cargo clippy -p launcher --bins --no-default-features --features wasm-mods,script-mods,combat-action,combat-rtwp,editor_tools,fsr,relay -- -D warnings
+        run: cargo clippy -p launcher --bins --no-default-features --features wasm-mods,script-mods,combat-action,combat-rtwp,space,vehicles,editor_tools,fsr,relay -- -D warnings
 
-      # Classic-only build without real-time combat (`combat-action`). Passes
+      # Classic-only build without real-time combat (`combat-action`) and without the
+      # vehicles and the star systems of kjk (`vehicles`, `space`). Passes
       # `-- -D warnings` like the steps above so rustc flags match and Cargo
       # reuses the cached Bevy/workspace clippy-driver fingerprints.
       - name: clippy (Classic-only)
@@ -336,7 +338,7 @@ jobs:
       # (`compile_error!` in crates/kjk/src/lib.rs), so the DLSS build turns
       # on both.
       - name: build (DLSS)
-        run: cargo build --profile ci-smoke -p launcher --no-default-features --features dlss,combat-action,combat-rtwp
+        run: cargo build --profile ci-smoke -p launcher --no-default-features --features dlss,combat-action,combat-rtwp,space,vehicles
 
       - name: kjk --help (DLSS)
         run: ./target/ci-smoke/kjk --help

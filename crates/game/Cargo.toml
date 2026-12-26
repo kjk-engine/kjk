@@ -31,10 +31,7 @@ patcher.workspace = true
 level_data.workspace = true
 record.workspace = true
 vehicle_api.workspace = true
-vehicle_builtin.workspace = true
 space_api.workspace = true
-space_builtin.workspace = true
-space_kotor.workspace = true
 # A character in a vehicle of a real simulation, for the checks of the keys.
 vehicle_probes = { workspace = true, optional = true }
 store.workspace = true
@@ -45,6 +42,7 @@ asset_odyssey.workspace = true
 asset_ja.workspace = true
 map_build.workspace = true
 blake3.workspace = true
+content_catalog.workspace = true
 notify = { workspace = true, optional = true }
 commands.workspace = true
 console.workspace = true

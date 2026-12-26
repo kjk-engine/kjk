@@ -33,8 +33,8 @@ pub use campaign::{
     TableValue,
 };
 pub use content::{
-    ContentFiles, ContentRecord, ContentRecords, RECORD_SCHEMA, RecordProblem, catalog_of,
-    list_problems, own_records,
+    ContentFiles, ContentRecord, ContentRecords, GameRecords, RECORD_SCHEMA, RecordProblem,
+    catalog_of, list_problems, own_records,
 };
 pub use db::{
     BrokenRecords, ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, RecordScan,

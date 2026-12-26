@@ -88,8 +88,9 @@ pub struct Firewall {
 /// are. `vehicle_handling`, `vehicle_ai` and `vehicle_builtin` plug into it from
 /// outside and never depend on `sim`. `sim` also depends on `space_api`, which has
 /// the star systems. `space_core`, `space_builtin` and `space_kotor` fill them from outside. `record_types` reads the fields of a record for all of them,
-/// so it depends on no crate of the workspace.
-pub const FIREWALLS: [Firewall; 18] = [
+/// so it depends on no crate of the workspace. `content_catalog` makes the vehicles and the
+/// star systems of a level from the records, and it knows none of the crates that bring them.
+pub const FIREWALLS: [Firewall; 19] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -176,6 +177,7 @@ pub const FIREWALLS: [Firewall; 18] = [
     Firewall {
         manifest: "crates/vehicle_builtin/Cargo.toml",
         allowed: &[
+            "content_catalog",
             "record",
             "sim_world",
             "vehicle_ai",
@@ -196,12 +198,12 @@ pub const FIREWALLS: [Firewall; 18] = [
     Firewall {
         manifest: "crates/space_builtin/Cargo.toml",
         allowed: &[
+            "content_catalog",
             "record",
             "serde_json",
             "sim_world",
             "space_api",
             "space_core",
-            "vehicle_api",
         ],
     },
     Firewall {
@@ -210,7 +212,11 @@ pub const FIREWALLS: [Firewall; 18] = [
     },
     Firewall {
         manifest: "crates/space_kotor/Cargo.toml",
-        allowed: &["record", "vfs"],
+        allowed: &["record", "sim_world", "vfs"],
+    },
+    Firewall {
+        manifest: "crates/content_catalog/Cargo.toml",
+        allowed: &["record", "sim_world", "space_api", "vehicle_api", "vfs"],
     },
 ];
 

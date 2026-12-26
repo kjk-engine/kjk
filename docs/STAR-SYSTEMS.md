@@ -478,7 +478,8 @@ module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 | `space_api` | The typed records (`records`), the checked catalogue (`UniverseCatalog`), the places and speeds of orbits (`Orbit`, `Spin`), the trait and the registry of generators, those of travel rules (`TravelRules`) and of economies (`EconomyModel`), the ships that fly on their own (`Traffic`) and the trait `EncounterProvider`. |
 | `space_core` | The usual travel rules (`Hyperdrive`) and the usual economy. |
 | `space_builtin` | The records of Halvane, of the usual travel rules and of the usual economy, the generator `kjk.space:frontier`, and the registration with `EngineBuilder`. |
-| `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL. |
+| `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL, and their registration with `EngineBuilder`. Each game gets its own ones. |
+| `content_catalog` | The check of the records of the program and of all mods, and the catalogue of star systems that is made from them. |
 
 None of the four depends on `sim`. `Level::with_universe` gives a level its catalogue.
 `crates/sim/src/script/sites.rs` decides which sites the galaxy map offers and takes

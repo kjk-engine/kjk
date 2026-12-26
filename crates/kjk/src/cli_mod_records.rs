@@ -11,7 +11,7 @@ use record::{
 use record_types::{Shape, listed};
 use serde_json::{Map, Value, json};
 use session::mod_plugins::Plugins;
-use space_api::{GeneratedGalaxies, UniverseCatalog};
+use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
 use vehicle_api::VehicleCatalog;
 use vfs::Game;
 
@@ -34,9 +34,7 @@ pub(crate) fn with(
     patches: &[(String, Vec<RecordPatch>)],
     files: ContentFiles,
 ) -> Result<ContentRecords, String> {
-    let own = crate::engine().registry::<ContentRecords>();
-    let mut own = own.cloned().unwrap_or_else(ContentRecords::default);
-    own.add(space_kotor::records(game)?)?;
+    let own = content_catalog::records_of(crate::engine(), game)?;
     Ok(own.with(patches)?.with_files(files))
 }
 
@@ -117,7 +115,7 @@ pub(crate) fn vehicles(
     records: &ContentRecords,
     plugins: &Plugins,
 ) -> Result<VehicleCatalog, String> {
-    vehicle_builtin::catalog(records, &plugins.vehicles)
+    content_catalog::vehicles(records, &plugins.vehicles)
         .map_err(|problems| list_problems(&problems))
 }
 
@@ -127,14 +125,15 @@ fn universe(
     plugins: &Plugins,
 ) -> Result<UniverseCatalog, String> {
     let made = |kept: &GeneratedGalaxies| {
-        space_builtin::catalog(records, vehicles, &plugins.space, kept)
+        content_catalog::universe(records, vehicles, &plugins.space, kept)
             .map_err(|problems| list_problems(&problems))
     };
     let mut kept = GeneratedGalaxies::default();
     let universe = made(&kept)?;
-    // The generators of kjk have checks of their own.
+    // The generators of the program have checks of their own.
+    let own = SpacePlugins::of(crate::engine()).generators;
     for (galaxy, generator) in universe.generated_galaxies() {
-        if !generator.starts_with(space_builtin::OWNER) {
+        if own.versions(generator).is_empty() {
             for nth in 0..TRIED_SECTORS.pow(3) {
                 let along = |axis: u32| nth / TRIED_SECTORS.pow(axis) % TRIED_SECTORS;
                 let sector = [0, 1, 2].map(|axis| along(axis) as i32 - 1);

@@ -18,6 +18,7 @@ pub mod docks;
 pub mod dunes;
 pub mod editor;
 pub mod encounters;
+pub mod engine_parts;
 pub mod fair;
 pub mod forced;
 pub mod guns;

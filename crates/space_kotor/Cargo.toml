@@ -11,6 +11,7 @@ description = "The star systems of KOTOR and KOTOR 2 as records."
 # in the crate `vehicle_probes`.
 [dependencies]
 record.workspace = true
+sim_world.workspace = true
 vfs.workspace = true
 
 [lints]

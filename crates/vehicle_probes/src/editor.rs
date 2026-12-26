@@ -113,7 +113,8 @@ pub fn probes() -> Checks {
 }
 
 fn open(folder: &Folder, id: &str) -> Result<(ContentMod, Entry), String> {
-    let held = ContentMod::open(&folder.0, &[], vehicle_builtin::models())?;
+    let own = (vehicle_builtin::records()?, vehicle_builtin::models());
+    let held = ContentMod::open(&folder.0, &[], own)?;
     let entry = (held.entries().into_iter())
         .find(|entry| entry.id == id)
         .ok_or_else(|| format!("{id} is not in the list"))?;
