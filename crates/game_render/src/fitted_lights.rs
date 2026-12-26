@@ -1534,7 +1534,7 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
                 }
 
                 let remaining_lit = LEVEL_MAX_LIT_PIECES.saturating_sub(lit_pieces.len());
-                let max_subdiv = remaining_lit.min(4096).max(1);
+                let max_subdiv = remaining_lit.clamp(1, 4096);
                 let mut emitted = 0usize;
                 let mut iters = 0usize;
                 let max_iters = max_subdiv.saturating_mul(2).saturating_add(8);
@@ -1791,10 +1791,6 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
         );
     }
 }
-
-/// Each piece's stored level of light is computed from its baked light
-/// `baked` and the fitted lights' sum `given` as in `odyssey.wesl`:
-/// `((baked / 2.0).powf(2.2) + (0.8 * given).powf(2.2)).powf(1.0 / 2.2)`.
 
 /// `KJK_FITTED_DUMP=<file>`: every textured mesh of the rooms and
 /// placeables (its model, texture, glow, middle and size) and every fitted
