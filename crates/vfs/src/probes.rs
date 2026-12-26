@@ -1102,12 +1102,13 @@ fn workshop_subscriptions() -> Result<String, String> {
         let library = folder(name, &refs)?;
         let found = crate::install_at(game, &library.join(rel)).map(|mut install| {
             install.workshop = on;
-            let items = install.workshop_items().items;
+            // Only the synthetic library should contribute subscriptions.
+            let items = install.workshop_items_with(Vec::new).items;
             let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
             (
                 ids,
                 install
-                    .workshop_note(None)
+                    .workshop_note_with(None, Vec::new)
                     .unwrap_or_else(|| "no note".into()),
             )
         });
