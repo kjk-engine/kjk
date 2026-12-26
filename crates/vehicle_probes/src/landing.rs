@@ -1,0 +1,367 @@
+//! Checks of ships that fly down to an area and take off from it.
+//!
+//! The area is a flat field on Dantooine with two landing places. A courier stands on the
+//! first one from the beginning.
+
+use std::sync::Arc;
+
+use sim::action::{Goal, TravelOrder};
+use sim::probe::{Checks, check};
+use sim::{
+    Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, TravelStep,
+    UniverseRecording, WorldConfig,
+};
+use sim_core::universe::CellFrame;
+use sim_core::{CellId, InternId};
+use sim_world::travel::{Refusal, Travel};
+use vehicle_api::apart;
+
+use crate::docks::{ABOARD, level_of};
+use crate::travel::{DANTOOINE, DANTOOINE_KM, FIELD, START_KM, Trip, id, level_for};
+use crate::{CELL as SPACE, COURIER, ahead, ground};
+
+/// The field, and an area where no ship can land.
+pub(crate) const SITES: &str = r#"
+schema = 1
+
+[[records]]
+record = "kjk.space:body/dantooine"
+[records.fields]
+sites = ["probe.lane:site/field", "probe.lane:site/cave"]
+
+[[records]]
+record = "probe.lane:site/field"
+[records.fields]
+module = "field"
+least_ms = 1500
+landings = [
+    { at = [-60.0, -60.0, 0.0], facing_deg = 0.0 },
+    { at = [-60.0, 60.0, 0.0], facing_deg = 90.0 },
+]
+
+[[records]]
+record = "probe.lane:site/cave"
+[records.fields]
+module = "cave"
+"#;
+
+pub(crate) const SITE: &str = "probe.lane:site/field";
+pub(crate) const CAVE: &str = "probe.lane:site/cave";
+
+/// The landing place that is free.
+const FREE_AT: [f64; 2] = [-60.0, 60.0];
+
+/// Where the origin of the field is in the universe, in millimetres.
+const FIELD_ORIGIN: [i64; 3] = [3_000_000, 0, 0];
+
+/// The level of the field, with the vehicles and the star systems of `space`.
+pub(crate) fn field(space: &Level) -> Level {
+    let parked = LevelCraft {
+        vehicle: InternId::of(COURIER),
+        at: [-60.0, -60.0, 3.0],
+        yaw_deg: 0.0,
+        pilot: None,
+    };
+    level_of("field", ground(), space.vehicles())
+        .with_universe(Arc::clone(space.universe()))
+        .with_crafts(vec![parked])
+}
+
+impl Trip {
+    /// The host loads the field.
+    fn open_field(&mut self) -> Result<(), String> {
+        let mut frame = CellFrame::root(FIELD);
+        frame.origin_mm = FIELD_ORIGIN;
+        let level = level_for(FIELD, &self.drive.level);
+        let digest = level.id().digest;
+        let config = WorldConfig::one_seat();
+        (self.drive.universe).activate_cell(FIELD, frame, level, config)?;
+        let cell = FIELD;
+        self.lifecycle.push(RecordedCellLifecycle::ActivateCell {
+            cell,
+            frame,
+            digest,
+        });
+        Ok(())
+    }
+
+    /// Where the ship is in its cell, in metres, and how fast it is.
+    fn place(&mut self) -> Result<([f64; 3], f32), String> {
+        let craft = self.drive.universe.craft(self.ship).ok_or("no ship")?;
+        let body = craft.body.ok_or("no ship")?.body;
+        let speed = body.vel.iter().map(|part| part * part).sum::<f32>().sqrt();
+        Ok((body.pos.metres(), speed))
+    }
+
+    fn cell(&mut self) -> Result<CellId, String> {
+        self.drive
+            .universe
+            .entity_cell(self.ship)
+            .ok_or("no ship".into())
+    }
+
+    /// The ship lands on the field from space. The host loads the field only when the ship
+    /// has waited above it for a while.
+    fn lands(
+        &mut self,
+        between: impl Fn(&mut Self) -> Result<(), String>,
+    ) -> Result<Landing, String> {
+        let site = id(SITE);
+        self.goes(Goal::Land(site))?;
+        let is_wanted = self.drive.universe.wanted_sites() == [site];
+        self.fly(ahead(0.3), 1.0)?;
+        between(self)?;
+        self.until_told(10.0, TravelStep::Descending(site))?;
+        self.fly(Command::default(), 3.0)?;
+        between(self)?;
+        let waits = matches!(self.travel()?, Some(Travel::Descent(_)))
+            && self.drive.universe.wanted_sites() == [site];
+        self.open_field()?;
+        self.until_told(5.0, TravelStep::Landed(site))?;
+        self.fly(Command::default(), 2.0)?;
+        between(self)?;
+        let (at, speed) = self.place()?;
+        Ok(Landing {
+            waits: is_wanted && waits,
+            cell: self.cell()?,
+            at,
+            speed,
+        })
+    }
+
+    /// The ship flies a little and then takes off into space. The answer is how far it flew
+    /// in the area, in metres.
+    fn takes_off(
+        &mut self,
+        between: impl Fn(&mut Self) -> Result<(), String>,
+    ) -> Result<f64, String> {
+        let (from, _) = self.place()?;
+        self.fly(ahead(1.0), 2.0)?;
+        let (to, _) = self.place()?;
+        self.fly(ahead(-1.0), 1.0)?;
+        self.goes(Goal::Launch)?;
+        self.fly(Command::default(), 2.0)?;
+        between(self)?;
+        let site = id(SITE);
+        self.until_told(10.0, TravelStep::Launched(site))?;
+        self.fly(Command::default(), 0.8)?;
+        between(self)?;
+        self.until_told(10.0, TravelStep::Risen(id(DANTOOINE)))?;
+        self.fly(Command::default(), 1.0)?;
+        let way = [to[0] - from[0], to[1] - from[1]];
+        Ok((way[0] * way[0] + way[1] * way[1]).sqrt())
+    }
+
+    /// How high the ship is above Dantooine, in kilometres, and how many degrees its nose is
+    /// beside the way that leads away from the planet.
+    fn above_planet(&mut self) -> Result<(f64, f32), String> {
+        let high_km = self.above(DANTOOINE, DANTOOINE_KM)?;
+        let away = self.seen_from(DANTOOINE)?.map(|part| part as f32);
+        Ok((high_km, apart(self.nose()?, away)))
+    }
+}
+
+struct Landing {
+    /// Whether the ship waited for the area, and the host knew about it.
+    waits: bool,
+    cell: CellId,
+    at: [f64; 3],
+    speed: f32,
+}
+
+/// A ship flies down to a planet, stands on the free place and goes back into space.
+fn there_and_back() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let landing = trip.lands(|_| Ok(()))?;
+    trip.is_steered()?;
+    let beside: [f64; 2] = std::array::from_fn(|axis| landing.at[axis] - FREE_AT[axis]);
+    let beside_m = (beside[0] * beside[0] + beside[1] * beside[1]).sqrt();
+    let flew_m = trip.takes_off(|_| Ok(()))?;
+    trip.is_steered()?;
+    let home = trip.cell()?;
+    let (high_km, nose_deg) = trip.above_planet()?;
+    // The cells in space that nobody needs any longer end by themselves. The host stores the
+    // area when it wants to.
+    trip.fly(Command::default(), 14.0)?;
+    let cells = trip.drive.universe.active_cell_ids();
+    let site = id(SITE);
+    let told: Vec<TravelStep> = trip.told.iter().map(|(_, what)| *what).collect();
+    let wanted = [
+        TravelStep::Charging(Goal::Land(site)),
+        TravelStep::Descending(site),
+        TravelStep::Landed(site),
+        TravelStep::Charging(Goal::Launch),
+        TravelStep::Launched(site),
+        TravelStep::Risen(id(DANTOOINE)),
+    ];
+    let times: Vec<String> = (trip.told.iter())
+        .map(|(at, what)| format!("{what:?} at {at:.1} s"))
+        .collect();
+    check(
+        told == wanted
+            && landing.waits
+            && landing.cell == FIELD
+            && beside_m < 0.5
+            && (0.5..6.0).contains(&landing.at[2])
+            && landing.speed < 0.1
+            && flew_m > 10.0
+            && home.0 >= FIRST_OWN_CELL
+            && (high_km - DANTOOINE_KM / 10.0).abs() < 5.0
+            && nose_deg < 5.0
+            && trip.moved < 0.003
+            && cells == [ABOARD, FIELD, home],
+        format!(
+            "{}. The ship waited for the area: {}. It stood {beside_m:.2} m beside the free place at a height of {:.2} m with {:.3} m/s, and flew {flew_m:.0} m in the area. It came out {high_km:.1} km above Dantooine with its nose {nose_deg:.1} degrees away from the sky. Its cells were {:?}, and {cells:?} are left. The player inside of it moved by at most {:.2} mm",
+            times.join(", "),
+            landing.waits,
+            landing.at[2],
+            landing.speed,
+            trip.homes,
+            trip.moved * 1_000.0,
+        ),
+    )
+}
+
+/// A game that begins in an area has no cell in space. A ship takes off there all the same.
+fn from_the_ground() -> Result<String, String> {
+    let there_and_back = |is_saved: bool| {
+        let mut trip = Trip::in_area("field")?;
+        let between = |trip: &mut Trip| if is_saved { trip.reload() } else { Ok(()) };
+        let flew_m = trip.takes_off(between)?;
+        let (high_km, nose_deg) = trip.above_planet()?;
+        let home = trip.cell()?;
+        trip.goes(Goal::Land(id(SITE)))?;
+        trip.until_told(15.0, TravelStep::Landed(id(SITE)))?;
+        trip.fly(Command::default(), 1.0)?;
+        trip.is_steered()?;
+        Ok::<_, String>((trip, flew_m, high_km, nose_deg, home))
+    };
+    let (mut trip, flew_m, high_km, nose_deg, home) = there_and_back(false)?;
+    let (saved, ..) = there_and_back(true)?;
+    let (at, speed) = trip.place()?;
+    let is_same = trip.hash == saved.hash;
+    let back = trip.cell()?;
+    check(
+        home.0 >= FIRST_OWN_CELL
+            && back == SPACE
+            && is_same
+            && flew_m > 10.0
+            && (high_km - DANTOOINE_KM / 10.0).abs() < 5.0
+            && nose_deg < 5.0
+            && (at[0] + 60.0).abs() < 0.5
+            && (at[1] + 60.0).abs() < 0.5
+            && speed < 0.1
+            && trip.moved < 0.003,
+        format!(
+            "the ship flew {flew_m:.0} m in the area, came out {high_km:.1} km above Dantooine in the cell {home:?} and landed at {at:.1?} with {speed:.3} m/s. The same after loads: {is_same}. The player inside of it moved by at most {:.2} mm",
+            trip.moved * 1_000.0
+        ),
+    )
+}
+
+/// Every way in which a ship cannot land or take off.
+fn refuses() -> Result<String, String> {
+    let mut wrong = Vec::new();
+    let mut says = 0;
+    let mut told = |what: &str, goal, trip: &mut Trip, wanted: Option<Refusal>| {
+        let found = trip.order(TravelOrder::Go(goal))?;
+        says += 1;
+        if found != wanted {
+            wrong.push(format!("{what}: {found:?} and not {wanted:?}"));
+        }
+        Ok::<(), String>(())
+    };
+    let [nowhere, not_now] = [Refusal::NoSuchPlace, Refusal::NotNow].map(Some);
+    let mut trip = Trip::new(true)?;
+    let none = Goal::Land(id("probe:site/none"));
+    told("an unknown area", none, &mut trip, nowhere)?;
+    let cave = Goal::Land(id(CAVE));
+    told("an area without a landing place", cave, &mut trip, nowhere)?;
+    told("a launch in space", Goal::Launch, &mut trip, not_now)?;
+    // Too far away from the planet.
+    trip.goes(Goal::Cruise(None))?;
+    trip.until(ahead(1.0), 40.0, |trip| {
+        Ok(trip.above(DANTOOINE, DANTOOINE_KM)? > DANTOOINE_KM)
+    })?;
+    let far = Some(Refusal::TooFar(id(DANTOOINE)));
+    told("an area far away", Goal::Land(id(SITE)), &mut trip, far)?;
+
+    let mut meadow = Trip::in_area("meadow")?;
+    let no_way = Some(Refusal::NoWay);
+    told(
+        "an area without a record",
+        Goal::Launch,
+        &mut meadow,
+        no_way,
+    )?;
+
+    // A launch that is stopped leaves nothing behind.
+    let mut field = Trip::in_area("field")?;
+    let cruise = Goal::Cruise(None);
+    told("a fast flight on the ground", cruise, &mut field, not_now)?;
+    told("a launch", Goal::Launch, &mut field, None)?;
+    field.fly(Command::default(), 1.0)?;
+    let cells = field.drive.universe.active_cell_ids().len();
+    let stopped = field.order(TravelOrder::Stop)?;
+    field.fly(Command::default(), 14.0)?;
+    let left = field.drive.universe.active_cell_ids().len();
+    let stays = field.travel()?.is_none() && field.cell()? == SPACE;
+    check(
+        wrong.is_empty() && stopped.is_none() && stays && (cells, left) == (3, 2),
+        format!(
+            "{says} orders at {START_KM:.0} km and on the ground. A launch had {cells} cells, and {left} are left after it was stopped. The ship is still in the area: {stays}. {}",
+            wrong.join(", ")
+        ),
+    )
+}
+
+/// A landing and a launch are the same after a load in each part of them, with the cells in
+/// another order, and in a recording.
+fn repeats() -> Result<String, String> {
+    let fly = |trip: &mut Trip, is_saved: bool| {
+        let between = |trip: &mut Trip| if is_saved { trip.reload() } else { Ok(()) };
+        trip.lands(between)?;
+        trip.takes_off(between).map(|_| ())
+    };
+    let mut plain = Trip::new(true)?;
+    plain.recording = Some(UniverseRecording::start(&mut plain.drive.universe));
+    fly(&mut plain, false)?;
+    let mut saved = Trip::new(true)?;
+    fly(&mut saved, true)?;
+    let mut turned = Trip::new(true)?;
+    turned.backwards = true;
+    fly(&mut turned, false)?;
+    let recording = plain.recording.take().ok_or("there is no recording")?;
+    let level = plain.drive.level.clone();
+    let replayed = UniverseRecording::decode(&recording.encode())
+        .map_err(|error| error.to_string())?
+        .replay(|cell| level_for(cell, &level));
+    let why = replayed.as_ref().err().cloned().unwrap_or_else(String::new);
+    let [loaded, backwards] = [&saved, &turned].map(|other| other.hash == plain.hash);
+    check(
+        loaded && backwards && replayed.is_ok(),
+        format!(
+            "equal after a load in each part {loaded}, with the cells in the other order {backwards}, in a recording of {} ticks {} {why}",
+            recording.ticks.len(),
+            replayed.is_ok()
+        ),
+    )
+}
+
+pub fn probes() -> Checks {
+    vec![
+        (
+            "a ship lands on Dantooine and takes off again",
+            there_and_back(),
+        ),
+        (
+            "a ship takes off from the area where the game begins",
+            from_the_ground(),
+        ),
+        ("ships that cannot land", refuses()),
+        (
+            "a landing that is saved, turned round and replayed",
+            repeats(),
+        ),
+    ]
+}

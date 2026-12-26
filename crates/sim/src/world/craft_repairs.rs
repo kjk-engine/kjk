@@ -1,0 +1,294 @@
+//! Repairs of the parts of crafts, and of the hull at a station.
+//!
+//! There are three ways to repair a part. A crew member in a seat with the channel
+//! `repair` works on the part that is damaged the most ([`engineers`]). A character who
+//! holds the use key at the repair spot of a part works on that one ([`by_hand`]). Both
+//! can repair a part only up to `vehicles.repair.field_most`. A craft with
+//! `repairs_docked` repairs everything of the crafts that are docked at it.
+//!
+//! The repair spots of a ship with an inside are in another cell than the ship. The
+//! universe finds the characters there before the cells step (`universe_aboard`), and
+//! the ship's cell gets their work in [`FromInside`].
+
+use std::sync::Arc;
+
+use bevy_ecs::prelude::{DetectChangesMut, Resource, World};
+use collision::UNIT;
+use rules::RuleBook;
+use sim_core::math::{dot, scale, sub};
+use sim_core::{InternId, SimId};
+use sim_world::craft::{Attached, Contact, CraftBody, CraftSystems, RigidState, Seats};
+use sim_world::{Clock, Id};
+use vehicle_api::{VehicleCatalog, VehicleDef};
+
+use super::craft_seats::Insides;
+use super::scripts::Scripts;
+use super::{Avatar, Fighting, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, sheet_of};
+use crate::combat::sheet::{Ability, Sheet, skills};
+use crate::input::{Seat, TickInput, buttons};
+
+/// A part without any damage has so many points.
+const WHOLE: u16 = 1_000;
+
+/// What somebody does for a part in this tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Work {
+    craft: SimId,
+    /// The hardpoint that the part is in.
+    hardpoint: InternId,
+    /// How many thousandths of its strength the part gets back in a second.
+    per_s: u32,
+}
+
+/// What characters inside of crafts repair, who are in another cell than the craft. The
+/// universe says it before each tick, so no snapshot has it.
+#[derive(Debug, Clone, Default, Resource)]
+pub(crate) struct FromInside(Option<Arc<Vec<Work>>>);
+
+impl FromInside {
+    /// No work needs no memory, because every rewind of a client makes such a value.
+    pub fn new(work: Vec<Work>) -> Self {
+        Self((!work.is_empty()).then(|| Arc::new(work)))
+    }
+}
+
+/// How fast somebody with so many points of Repair works.
+fn speed(points: i32, book: &RuleBook) -> u32 {
+    let rules = &book.vehicles.repair;
+    rules.per_s + points.max(0) as u32 * rules.per_rank
+}
+
+/// The points of Repair that a character with `sheet` has, as the games count them.
+fn points_of(sheet: &Sheet, book: &RuleBook) -> i32 {
+    sheet.skill_with_rules(skills::REPAIR, book) + sheet.modifier(Ability::Intelligence)
+}
+
+/// How much of `per_s` falls into a tick that ends at `time_ms` and is `msec` long. Over
+/// a second it is `per_s` exactly.
+fn due(per_s: u64, (time_ms, msec): (u64, u32)) -> u64 {
+    let until = |time_ms: u64| time_ms * per_s / 1_000;
+    until(time_ms) - until(time_ms.saturating_sub(u64::from(msec)))
+}
+
+/// The players who hold the use key.
+pub(crate) fn holding(input: &TickInput) -> Vec<Seat> {
+    (input.iter())
+        .filter(|(_, command)| command.buttons & buttons::USE_HELD != 0)
+        .map(|(seat, _)| seat)
+        .collect()
+}
+
+/// The hardpoints of `systems` whose parts a crew can repair now. An escape pod that is
+/// gone cannot be repaired.
+fn damaged(
+    catalog: &VehicleCatalog,
+    systems: &CraftSystems,
+    most: u16,
+) -> impl Iterator<Item = (InternId, u16)> {
+    (systems.parts.iter())
+        .filter(move |part| part.integrity < most)
+        .filter(|part| (catalog.part(part.part)).is_none_or(|part| part.pod.is_none()))
+        .map(|part| (part.hardpoint, part.integrity))
+}
+
+/// The vehicle's record of the craft `id`, and the hardpoints with parts that a crew can
+/// repair now.
+pub(crate) fn needs(world: &mut World, id: SimId) -> Option<(InternId, Vec<InternId>)> {
+    let level = world.resource::<Static>().0.clone();
+    let most = world.resource::<RuleBookRes>().0.vehicles.repair.field_most;
+    let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems)>();
+    let (_, craft, systems) = crafts.iter(world).find(|(own, ..)| own.0 == id)?;
+    let needs = damaged(level.vehicles(), systems, most).map(|(hardpoint, _)| hardpoint);
+    Some((craft.class, needs.collect()))
+}
+
+/// The work of the players `holding` the use key at the repair spots of the craft `id`,
+/// which is at `body` as they see it. Each of them works on the nearest part that
+/// `needs` it. Somebody in a seat, or who fights hand to hand, does not repair.
+pub(crate) fn by_hand(
+    world: &mut World,
+    vehicle: &VehicleDef,
+    (id, body): (SimId, &RigidState),
+    needs: &[InternId],
+    holding: &[Seat],
+) -> Vec<Work> {
+    let spots: Vec<(InternId, [f32; 3])> = (vehicle.hardpoints.iter())
+        .filter(|hardpoint| needs.contains(&hardpoint.id))
+        .filter_map(|hardpoint| {
+            let at = body.point(hardpoint.record.repair_at?);
+            Some((hardpoint.id, at.map(|part| part as f32)))
+        })
+        .collect();
+    if spots.is_empty() {
+        return Vec::new();
+    }
+    let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+    let lent = super::lent(&world.resource::<Scripts>().state.party);
+    let mut rows = world.query::<(
+        &Id,
+        Option<&Avatar>,
+        &Player,
+        &Fighting,
+        Option<&Attached>,
+        (Option<&PlayerSheet>, Option<&Object>),
+    )>();
+    (rows.iter(world))
+        .filter(|(.., fighting, on, _)| {
+            on.is_none() && fighting.0.alive() && fighting.0.grapple.is_none()
+        })
+        .filter(|(who, avatar, ..)| {
+            let seat = super::keyed_by(avatar.map(|avatar| avatar.0), who.0, lent);
+            seat.is_some_and(|seat| holding.contains(&seat))
+        })
+        .filter_map(|(.., player, _, _, (sheet, object))| {
+            let from = scale(player.0.origin, UNIT);
+            let far = |spot: [f32; 3]| {
+                let way = sub(spot, from);
+                dot(way, way).sqrt()
+            };
+            let (hardpoint, spot) =
+                (spots.iter()).min_by(|(_, a), (_, b)| far(*a).total_cmp(&far(*b)))?;
+            (far(*spot) <= book.vehicles.repair.reach_m).then(|| Work {
+                craft: id,
+                hardpoint: *hardpoint,
+                per_s: speed(points_of(&sheet_of(sheet, object), &book), &book),
+            })
+        })
+        .collect()
+}
+
+/// The work of the players beside the crafts of this cell that have no inside.
+fn beside(world: &mut World) -> Vec<Work> {
+    let holding = holding(&world.resource::<Inputs>().0);
+    if holding.is_empty() {
+        return Vec::new();
+    }
+    let level = world.resource::<Static>().0.clone();
+    let insides = world.resource::<Insides>().clone();
+    let most = world.resource::<RuleBookRes>().0.vehicles.repair.field_most;
+    let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems)>();
+    let near: Vec<(SimId, CraftBody, Vec<InternId>)> = (crafts.iter(world))
+        .filter(|(id, ..)| !insides.has(id.0))
+        .map(|(id, craft, systems)| {
+            let needs = damaged(level.vehicles(), systems, most);
+            let needs = needs.map(|(hardpoint, _)| hardpoint);
+            (id.0, *craft, needs.collect())
+        })
+        .filter(|(.., needs): &(_, _, Vec<InternId>)| !needs.is_empty())
+        .collect();
+    let mut found = Vec::new();
+    for (id, craft, needs) in near {
+        if let Some(vehicle) = level.vehicles().vehicle(craft.class) {
+            found.extend(by_hand(world, vehicle, (id, &craft.body), &needs, &holding));
+        }
+    }
+    found
+}
+
+/// The work of the crew in the seats with the channel `repair`. Everybody in such a seat
+/// repairs the part of the craft that is damaged the most.
+fn engineers(world: &mut World) -> Vec<Work> {
+    let level = world.resource::<Static>().0.clone();
+    let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+    let most = book.vehicles.repair.field_most;
+    // Who repairs what. A crew member without a body has only points.
+    let mut hands: Vec<(Option<SimId>, i32, SimId, InternId)> = Vec::new();
+    let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems, &Seats)>();
+    for (id, craft, systems, seats) in crafts.iter(world) {
+        let damaged = damaged(level.vehicles(), systems, most);
+        let Some((worst, _)) = damaged.min_by_key(|(_, integrity)| *integrity) else {
+            continue;
+        };
+        let Some(vehicle) = level.vehicles().vehicle(craft.class) else {
+            continue;
+        };
+        for (seat, state) in vehicle.seats.iter().zip(&seats.0) {
+            if seat.repairs() && (state.occupant.is_some() || seat.has_crew()) {
+                let points = i32::from(seat.record.crew_skill.unwrap_or(0));
+                hands.push((state.occupant, points, id.0, worst));
+            }
+        }
+    }
+    if hands.is_empty() {
+        return Vec::new();
+    }
+    let mut people = world.query::<(&Id, Option<&PlayerSheet>, Option<&Object>)>();
+    let mut found = Vec::new();
+    for (who, points, craft, hardpoint) in hands {
+        let points = who.map_or(Some(points), |who| {
+            let (_, sheet, object) = people.iter(world).find(|(id, ..)| id.0 == who)?;
+            Some(points_of(&sheet_of(sheet, object), &book))
+        });
+        found.extend(points.map(|points| Work {
+            craft,
+            hardpoint,
+            per_s: speed(points, &book),
+        }));
+    }
+    found
+}
+
+/// The parts of the crafts get back what the crews and the stations repair in this tick.
+/// Only the authority does this.
+pub(super) fn run(world: &mut World) {
+    let inside = std::mem::take(&mut *world.resource_mut::<FromInside>());
+    let mut work = inside.0.map_or_else(Vec::new, |work| work.to_vec());
+    work.extend(beside(world));
+    work.extend(engineers(world));
+    let level = world.resource::<Static>().0.clone();
+    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    let mut stations: Vec<SimId> = (crafts.iter(world))
+        .filter(|(_, craft)| {
+            let vehicle = level.vehicles().vehicle(craft.class);
+            vehicle.is_some_and(|vehicle| vehicle.record.repairs_docked)
+        })
+        .map(|(id, _)| id.0)
+        .collect();
+    if work.is_empty() && stations.is_empty() {
+        return;
+    }
+    stations.sort_unstable();
+    let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+    let rules = &book.vehicles.repair;
+    let clock = world.resource::<Clock>();
+    let tick = (clock.time_ms, clock.msec);
+    let mut crafts = world.query::<(&Id, &CraftBody, &mut CraftSystems)>();
+    for (id, craft, mut systems) in crafts.iter_mut(world) {
+        let is_at_station =
+            matches!(craft.contact, Contact::Docked(by, _) if stations.binary_search(&by).is_ok());
+        if !is_at_station && !work.iter().any(|work| work.craft == id.0) {
+            continue;
+        }
+        // Whether anything changed is known only afterwards.
+        let own = systems.bypass_change_detection();
+        let mut changed = false;
+        for part in &mut own.parts {
+            let mut give = |per_s: u32, most: u16| {
+                let gain = due(u64::from(per_s), tick).min(u64::from(WHOLE)) as u16;
+                if gain > 0 && part.integrity < most {
+                    part.integrity = (part.integrity + gain).min(most);
+                    changed = true;
+                }
+            };
+            if is_at_station {
+                give(rules.station_per_s, WHOLE);
+            }
+            for work in &work {
+                if work.craft == id.0 && work.hardpoint == part.hardpoint {
+                    give(work.per_s, rules.field_most);
+                }
+            }
+        }
+        let points =
+            (level.vehicles().vehicle(craft.class)).map_or(0, |vehicle| vehicle.record.hull_points);
+        if is_at_station && own.hull < points {
+            let per_s = points as u64 * u64::from(rules.station_per_s) / 1_000;
+            let gain = due(per_s.max(1), tick).min(points as u64) as i32;
+            own.hull = (own.hull + gain).min(points);
+            changed |= gain > 0;
+        }
+        if changed {
+            systems.set_changed();
+        }
+    }
+}

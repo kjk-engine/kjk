@@ -15,6 +15,17 @@ use vfs::profile::JediAcademy;
 use crate::engine::{EngineInterfaces, is_engine_interface, needs_jedi_academy};
 use crate::manifest::ModManifest;
 
+/// The mod that provides each interface of `mods`, the mods of a profile in their load order.
+/// `solve_order` has checked that a second provider overrides the first one, and it is loaded
+/// after it.
+pub fn providers(mods: &[SolvedMod]) -> BTreeMap<String, String> {
+    let provided = mods.iter().flat_map(|solved| {
+        let id = &solved.manifest.id;
+        (solved.manifest.provides.iter()).map(move |of| (of.interface.clone(), id.clone()))
+    });
+    provided.collect()
+}
+
 /// Unsolved mod input to [`solve_order`].
 #[derive(Clone, Debug)]
 pub struct ModEntry {

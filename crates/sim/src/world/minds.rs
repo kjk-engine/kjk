@@ -484,11 +484,12 @@ pub(super) fn think(
         Option<Res<sim_world::UniversePartyView>>,
         Option<Res<sim_world::PortalNeighborView>>,
     ),
-    (objects, placed, bolts, mut missiles_buf): (
+    (objects, placed, bolts, mut missiles_buf, crafts): (
         Query<&Object>,
         Query<(&Id, &super::Placed), Without<Player>>,
         Query<&super::Bolt>,
         Local<Vec<crate::combat::Missile>>,
+        Query<(&Id, &sim_world::craft::CraftBody)>,
     ),
     mut actors: Query<(
         &Id,
@@ -1248,7 +1249,8 @@ pub(super) fn think(
         .collect();
     minds.sort_by_key(|(id, ..)| id.0);
     let stage_plugins = level.0.stage_plugins();
-    let action_mind = stage_plugins.iter().find_map(|plugin| plugin.action_mind());
+    let action_mind =
+        sim_world::combat_stages(&stage_plugins).find_map(|plugin| plugin.action_mind());
     let mut missiles_ready = false;
     // The grenades the minds queue this step, by thrower and row. `seen`
     // was taken before the step, so a companion that looks later in the
@@ -1258,8 +1260,15 @@ pub(super) fn think(
     // taken before the step, so an ally that looks later in the same step
     // waits for these too (`choose::side_allows`).
     let mut used_now: Vec<(SimId, choose::SideKind)> = Vec::new();
+    // A creature that a player rides decides nothing.
+    let ridden = super::craft_mounts::ridden(level.0.vehicles(), crafts.iter());
     for (id, avatar, object, sheet, player, mut fighting) in minds {
         let fighter = &mut fighting.0;
+        if fighter.alive() && super::craft_mounts::ridden_as(&ridden, id.0).is_some() {
+            super::craft_mounts::reins(fighter);
+            fighter.target = None;
+            continue;
+        }
         // KOTOR's companions are knocked out, not killed: a party member at
         // 0 HP is downed and gets up when the fight is over (`falls`).
         if !fighter.alive() {

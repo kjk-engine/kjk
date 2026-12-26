@@ -186,7 +186,12 @@ pub fn build(dir: &Path) -> Result<String, String> {
         }
         let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
         let bytes = built_bytes(&built)?;
-        let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, &section)?;
+        let hooks = kjk_game::mod_hooks::checked_module(
+            &manifest.id,
+            &bytes,
+            &section,
+            &manifest.requires_interfaces,
+        )?;
         let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
         reports.push(format!(
             "built {} ({} bytes, BLAKE3 {}), which exports {}",
@@ -211,7 +216,11 @@ pub fn build(dir: &Path) -> Result<String, String> {
         };
         let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
         let bytes = built_bytes(&built)?;
-        kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
+        kjk_game::mod_hooks::checked_view_module(
+            &manifest.id,
+            &bytes,
+            &manifest.requires_interfaces,
+        )?;
         let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
         reports.push(format!(
             "built view module {} ({} bytes, BLAKE3 {})",
@@ -294,10 +303,15 @@ impl Module<'_> {
         self.dir.join(self.named)
     }
 
+    /// Whether the module is there. The mod can also be a package, which is one file.
+    fn is_there(&self) -> bool {
+        self.file().is_file() || self.dir.is_file()
+    }
+
     /// Why the module cannot be loaded, when its file is not there.
     fn missing(&self) -> Option<String> {
         let file = self.file();
-        if file.is_file() {
+        if self.is_there() {
             return None;
         }
         Some(match &self.source {
@@ -349,7 +363,7 @@ impl Module<'_> {
         may_build: MayBuild,
         read: impl FnOnce() -> Result<Vec<u8>, String>,
     ) -> Result<Option<(Vec<u8>, &'static str)>, String> {
-        if self.file().is_file() {
+        if self.is_there() {
             return Ok(Some((read()?, "the module file")));
         }
         let Some(source) = self.source.as_ref().filter(|_| may_build(self.dir)) else {
@@ -466,7 +480,8 @@ pub fn checked(
     let Some((bytes, which)) = modules[0].bytes(may_build, read)? else {
         return Ok(None);
     };
-    let hooks = kjk_game::mod_hooks::checked_module(id, &bytes, section)?;
+    let interfaces = &manifest.requires_interfaces;
+    let hooks = kjk_game::mod_hooks::checked_module(id, &bytes, section, interfaces)?;
     Ok(Some((hooks, which)))
 }
 
@@ -492,6 +507,64 @@ pub fn mods_checked(
         warnings.extend(outdated(&modules(manifest, dir)));
     }
     Ok(hooks)
+}
+
+/// The check of the `[scripts]` sections of `mods`. Each script compiles, and it has at least
+/// one of the functions that the game calls, else `warnings` says so. Returns those functions,
+/// each as the mod's ID and the function's name.
+pub fn scripts_checked(
+    mods: &[(&ModManifest, &Path)],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut called = Vec::new();
+    for (manifest, dir) in mods {
+        let Some(script) = session::mod_scripts::ScriptMod::of(manifest, dir, 0)? else {
+            continue;
+        };
+        let functions = session::mod_scripts::checked_script(&script)?;
+        if functions.is_empty() {
+            warnings.push(format!(
+                "{}: the script {} has no function that the game calls",
+                manifest.id, script.section.entry
+            ));
+        }
+        called.extend(
+            functions
+                .iter()
+                .map(|name| format!("{}:{name}", manifest.id)),
+        );
+    }
+    Ok(called)
+}
+
+/// The check of what `mods` do with a campaign. The tables of a mod should stay below half of
+/// what a mod may have. The systems run for a moment in an empty area, and `warnings` says what
+/// goes wrong there. `is_whole` says that nothing that the mods need is missing. Otherwise the
+/// systems are not run. They are not run either while a module is not built.
+pub fn campaigns_checked(
+    mods: &[(&ModManifest, &Path)],
+    book: &rules::RuleBook,
+    is_whole: bool,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let most = mod_abi::campaign::MOST_TABLE_BYTES_OF_MOD;
+    for (manifest, _) in mods {
+        let bytes = manifest.campaign.table_bytes();
+        if bytes > most / 2 {
+            warnings.push(format!(
+                "{}: the tables can have {bytes} bytes when all rows are used, and a mod may have {most}. Stay below half of it",
+                manifest.id
+            ));
+        }
+    }
+    let has_system = mods.iter().any(|(of, _)| of.campaign.system.is_some());
+    if !has_system || !is_whole || !missing(mods, &never).is_empty() {
+        return Ok(());
+    }
+    let roots: Vec<PathBuf> = mods.iter().map(|(_, dir)| dir.to_path_buf()).collect();
+    let mounted = session::mod_hooks::opened(&roots, book)?;
+    warnings.extend(session::mod_campaign::tried(mounted)?);
+    Ok(())
 }
 
 /// Validates `[view_wasm]` sections across `mods`, checking each module's
@@ -540,7 +613,11 @@ pub fn view_mods_checked(
         };
         let read = || record::read_view_wasm_module(&manifest.id, dir, section);
         if let Some((bytes, _)) = module.bytes(may_build, read)? {
-            kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
+            kjk_game::mod_hooks::checked_view_module(
+                &manifest.id,
+                &bytes,
+                &manifest.requires_interfaces,
+            )?;
             found.push(format!("{}:{}", manifest.id, section.module));
         }
     }

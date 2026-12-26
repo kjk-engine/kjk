@@ -408,6 +408,7 @@ impl Liar {
             aim: [number() as i8, number() as i8, number() as i8],
             holds: number() as u16,
             extra: number().into(),
+            vehicle_axes: sim::VehicleAxes(number()),
         }
     }
 }

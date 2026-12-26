@@ -1,0 +1,16 @@
+schema = 1
+record = "kjk.vehicles:handling/frigate_space"
+
+[fields]
+model = "space"
+top_speed_m_s = 90.0
+reverse_speed_m_s = 18.0
+strafe_speed_m_s = 12.0
+accel_m_s2 = 5.0
+brake_m_s2 = 6.0
+strafe_accel_m_s2 = 3.0
+pitch_deg_s = 8.0
+yaw_deg_s = 10.0
+roll_deg_s = 10.0
+turn_response_hz = 0.6
+assist = "velocity"

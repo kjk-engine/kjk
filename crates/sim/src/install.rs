@@ -52,8 +52,9 @@ use crate::snapshot::{
     CellId, EntityState, Kind, ObjectState, Place, SimId, Snapshot, SnapshotHash, Stashed,
 };
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
-use crate::world::{Digests, Level, SimWorld, in_doorway};
+use crate::world::{Digests, Level, OwnShip, SimWorld, craft_entity, in_doorway};
 use sim_core::OutOfLimits;
+use sim_world::craft::CraftState;
 
 /// Why an install (or a restore) did not happen. Nothing changed.
 #[derive(Debug, Clone, PartialEq)]
@@ -441,6 +442,39 @@ fn companions(before: &Snapshot, old: Option<&Level>) -> Vec<(EntityState, Strin
         .collect()
 }
 
+/// Puts the ship of the players into the area with `players` and `companions` in its seats.
+/// Returns what all of them have of a craft.
+fn on_board(
+    entities: &mut Vec<EntityState>,
+    ship: &mut OwnShip,
+    ids: &mut sim_world::NextId,
+    (players, companions): (&[SimId], &[SimId]),
+) -> Vec<(SimId, CraftState)> {
+    let (Some(id), Some(body)) = (ids.take(), ship.craft.body) else {
+        return Vec::new();
+    };
+    let seated = ship.seat(id, players, companions);
+    let mut crafts: Vec<(SimId, CraftState)> = Vec::new();
+    for (who, on, at) in seated {
+        let Some(entity) = entities.iter_mut().find(|entity| entity.id == who) else {
+            continue;
+        };
+        entity.position = at;
+        if let Some(player) = &mut entity.player {
+            player.origin = math::scale(at, 1.0 / UNIT);
+        }
+        let state = CraftState {
+            attached: Some(on),
+            ..CraftState::default()
+        };
+        crafts.push((who, state));
+    }
+    entities.push(craft_entity(id, &body));
+    crafts.push((id, ship.craft.clone()));
+    crafts.sort_unstable_by_key(|(id, _)| *id);
+    crafts
+}
+
 /// A party member carried into a module: the downed arrive standing at 1
 /// HP (I30 P11; an arrival is out of combat), clear of every timed effect.
 /// One a script hid in the module left is drawn in the new one, because
@@ -520,10 +554,19 @@ pub(crate) fn assemble(
     // the troopers as they came and fell in the turret's fire, and its last
     // scene (turend, his) never began.
     let minigame = level.minigame().is_some();
-    let mut companions = if minigame {
-        Vec::new()
-    } else {
-        companions(before, old)
+    // Where ships fight, the companions who follow the players get the seats that are
+    // free. The others wait like those of a minigame.
+    let mut ship = OwnShip::of(level);
+    let mut companions = match (minigame, &ship) {
+        (true, None) => Vec::new(),
+        (true, Some(ship)) => {
+            let is_player = |entity: &&EntityState| matches!(entity.kind, Kind::Avatar(_));
+            let players = before.entities.iter().filter(is_player).count();
+            let mut companions = companions(before, old);
+            companions.truncate(ship.free_for_companions(players));
+            companions
+        }
+        (false, _) => companions(before, old),
     };
     for (id, template) in members.iter().filter(|_| !minigame) {
         if companions.iter().any(|(c, _)| c.id.0 == *id) {
@@ -560,11 +603,14 @@ pub(crate) fn assemble(
     }
     let following = |entity: &EntityState| companions.iter().any(|(c, _)| c.id == entity.id);
     if let Some(current) = &before.place {
+        // A fight between ships begins anew each time, so its ships do not stay.
+        let is_fight = old.is_some_and(|old| old.ship_fight().is_some());
         let objects: Vec<EntityState> = before
             .entities
             .iter()
             .filter(|entity| {
-                matches!(entity.kind, Kind::Object(..))
+                (matches!(entity.kind, Kind::Object(..))
+                    || (entity.kind == Kind::Craft && !is_fight))
                     && !following(entity)
                     && !matches!(entity.going, Some(crate::snapshot::Going::Departs(_)))
             })
@@ -578,6 +624,12 @@ pub(crate) fn assemble(
             .collect();
         let mut stashed_ids: Vec<SimId> = objects.iter().map(|e| e.id).collect();
         stashed_ids.sort_unstable();
+        // Vehicles stay in the area. A seat of somebody who goes on is free when
+        // the party comes back (`craft_seats::vehicle_seats`).
+        let crafts = (before.crafts.iter())
+            .filter(|(id, _)| stashed_ids.binary_search(id).is_ok())
+            .cloned()
+            .collect();
         let stashed_all = crate::components::take_from_sections(&mut active_all, |eid| {
             stashed_ids.binary_search(&eid).is_ok()
         });
@@ -594,6 +646,7 @@ pub(crate) fn assemble(
             authority_components: stashed_auth,
             // The arrival made the ones its stash entry had (`reconcile`).
             awaited: Vec::new(),
+            crafts,
         });
     }
     // The area as it was left, else its placements anew (new ids, in their
@@ -645,15 +698,24 @@ pub(crate) fn assemble(
     let made = stashed.as_ref().map_or(&[][..], |stashed| &stashed.spawned);
     let mut instances = Instances::of(level, made);
     let (mut returned_all, mut returned_auth) = (Vec::new(), Vec::new());
+    let mut crafts;
     let mut entities = match stashed {
         Some(stashed) => {
             returned_all = stashed.mod_components;
             returned_auth = stashed.authority_components;
+            crafts = stashed.crafts;
             stashed.entities
         }
         None => {
             let numbers: Vec<u32> = instances.placements().map(|(index, _)| index).collect();
-            anew(level, &instances, &numbers, &mut ids, &[])
+            let mut entities = anew(level, &instances, &numbers, &mut ids, &[]);
+            let started = crate::world::level_crafts(level, &mut ids);
+            entities.extend(started.iter().map(|(entity, _)| *entity));
+            crafts = started
+                .into_iter()
+                .map(|(entity, craft)| (entity.id, craft))
+                .collect();
+            entities
         }
     };
     stash.sort_by(|a, b| a.place.module.cmp(&b.place.module));
@@ -930,6 +992,16 @@ pub(crate) fn assemble(
             }
         }
     }
+    if let Some(ship) = &mut ship {
+        let players: Vec<SimId> = avatars.iter().map(|avatar| avatar.id).collect();
+        let followers: Vec<SimId> = companions.iter().map(|(entity, _)| entity.id).collect();
+        crafts.extend(on_board(
+            &mut entities,
+            ship,
+            &mut ids,
+            (&players, &followers),
+        ));
+    }
     entities.sort_by_key(|entity| entity.id);
     pulled_all.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
     returned_all.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
@@ -963,6 +1035,7 @@ pub(crate) fn assemble(
         // and what lies on the floor is the area left's.
         goods: Arc::new(crate::inventory::Goods {
             trades: Vec::new(),
+            offers: Vec::new(),
             floor: Vec::new(),
             empty: Vec::new(),
             ..(*before.goods).clone()
@@ -978,8 +1051,8 @@ pub(crate) fn assemble(
         progress: before.progress.clone(),
         personas: before.personas.clone(),
         // A minigame's area starts its course; any other has none.
-        minigame: level
-            .minigame()
+        minigame: (level.minigame())
+            .filter(|_| level.ship_fight().is_none())
             .map(|rules| crate::minigame::Course::new(rules)),
         // Matches end with the module left (`State::leave_matches`, in
         // `enter_module`).
@@ -1016,6 +1089,8 @@ pub(crate) fn assemble(
         mod_nav_goals: Vec::new(),
         mod_facing_goals: Vec::new(),
         link_crossings: Vec::new(),
+        crafts,
+        shots: Vec::new(),
         // An arrival is never lost.
         lost: None,
         // A new area: no fight, no break, no proposal (`world::party`).
@@ -1047,6 +1122,9 @@ pub(crate) fn assemble(
         mod_kv: before.mod_kv.clone(),
         authority_kv: before.authority_kv.clone(),
         deferred_mod_events: before.deferred_mod_events.clone(),
+        // The sensors look around anew in the area that is entered.
+        contacts: Default::default(),
+        mod_data: before.mod_data.clone(),
         seats_held: before.seats_held,
     };
     Ok((after, reconciled, fallback))

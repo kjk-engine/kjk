@@ -16,6 +16,8 @@
 //! - `cells_msg`: the messages and frames of a session with several active
 //!   cells; `cells_rows`: the rows of each send; `crossings`: entities that
 //!   go from one cell to another; `cells_probes` the evidence for them;
+//! - `contacts`: what the sensors of a player's craft have found, which only
+//!   that player is told;
 //! - `server`: seats, the input buffer, slack, snapshots, installs, the
 //!   host's save copies to its players (I30 P17);
 //! - `client`: joining, rebuilding, the clocks, prediction, presentation;
@@ -37,6 +39,7 @@ pub(crate) mod cells_probes;
 pub mod cells_rows;
 pub mod client;
 pub mod clock;
+pub mod contacts;
 #[cfg(feature = "probes")]
 pub mod correct_probes;
 pub mod crossings;
@@ -91,6 +94,6 @@ pub use msg::{
 };
 pub use server::{
     CopyRefusal, CopySent, EncodeJob, EncodedJob, MAX_QUEUED_COPIES,
-    MOD_COMPONENT_FRAME_WARN_BYTES, RECONNECT_US, Server, ServerConfig, ServerEvent, ServerStats,
-    TAKEOVER_QUIET_US,
+    MOD_COMPONENT_FRAME_WARN_BYTES, RECONNECT_US, SENT_AWAY_US, SeatKey, Server, ServerConfig,
+    ServerEvent, ServerStats, TAKEOVER_QUIET_US,
 };

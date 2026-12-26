@@ -1,0 +1,60 @@
+# A creature that characters can ride. The creature itself stays as the game has
+# it. This record only says how it carries a rider.
+schema = 1
+record = "{{ID}}:mount/bantha"
+
+[fields]
+name = "Bantha"
+# The creatures that this record is for. These are the names of their `.utc`
+# files without the ending. The first two are in KOTOR and in TSL. The others
+# stand in the Dune Sea of KOTOR.
+creatures = [
+    "c_bantha",
+    "g_bantha01",
+    "tat18ab_bantha",
+    "tat18_bantha1",
+    "tat18_bantha2",
+    "tat18_bantha3",
+]
+# How long, wide and high the creature is, in metres.
+size_m = [4.2, 2.2, 2.6]
+# How much faster and slower it gets each second.
+accel_m_s2 = 2.5
+brake_m_s2 = 5.0
+# How far it turns in a second, in degrees.
+turn_deg_s = 70.0
+# A bantha that is out of breath has its whole stamina back after this time.
+rest_s = 20.0
+
+# The gaits, from slow to fast. The brake key holds the slowest gait and the
+# boost key asks for the fastest one.
+[fields.gaits.walk]
+speed_m_s = 2.0
+
+[fields.gaits.trot]
+speed_m_s = 4.5
+
+[fields.gaits.charge]
+speed_m_s = 9.0
+# How many seconds it can go on like this. A gait without this number never
+# tires the creature.
+stamina_s = 6.0
+turn_deg_s = 40.0
+
+# The seats. Distances are in metres from the ground between the creature's feet.
+# The first number is forward, the second is to the left and the third is up.
+[fields.seats.rider]
+order = 0
+kind = "pilot"
+at = [0.3, 0.0, 2.4]
+pose = "speeder_ride"
+# This seat steers the creature.
+channels = ["flight"]
+open = true
+
+[fields.seats.passenger]
+order = 1
+kind = "passenger"
+at = [-0.6, 0.0, 2.4]
+pose = "speeder_ride_back"
+open = true

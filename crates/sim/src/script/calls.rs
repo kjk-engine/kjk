@@ -76,6 +76,57 @@ pub fn dismissed(name: &str) -> Option<u8> {
     }
 }
 
+/// The queued call that makes the creatures of a mod's encounter around the character that runs
+/// it (`Step::encounter`).
+const ENCOUNTER: &str = "MakeEncounter";
+
+/// The creatures that a mod asked for: the mod, each template with its number of creatures, and
+/// how far from the character they can appear, in metres.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Encounter {
+    pub mod_id: String,
+    pub creatures: Vec<(String, u8)>,
+    pub range_m: f32,
+}
+
+/// Queues the creatures of a mod's encounter. The character that runs it is in the middle.
+pub fn encounter(asked: &Encounter) -> Result<String, String> {
+    let mut step = vec![text(&asked.mod_id), float(asked.range_m)];
+    for (template, count) in &asked.creatures {
+        step.extend([text(template), int(i32::from(*count))]);
+    }
+    step.push(Call::Routine(ENCOUNTER, step.len() as u8));
+    queued(&[step])
+}
+
+/// What a run that `encounter` queued makes. It is `None` for any other run.
+pub fn encountered(name: &str) -> Option<Encounter> {
+    let steps = steps(name)?.ok()?;
+    let [
+        Queued::Text(mod_id),
+        Queued::Float(range_m),
+        creatures @ ..,
+        Queued::Routine(routine, _),
+    ] = steps.as_slice()
+    else {
+        return None;
+    };
+    if routine != ENCOUNTER {
+        return None;
+    }
+    let creature = |pair: &[Queued]| match pair {
+        [Queued::Text(template), Queued::Int(count)] => {
+            Some((template.clone(), u8::try_from(*count).ok()?))
+        }
+        _ => None,
+    };
+    Some(Encounter {
+        mod_id: mod_id.clone(),
+        creatures: creatures.chunks(2).map(creature).collect::<Option<_>>()?,
+        range_m: *range_m,
+    })
+}
+
 /// A step of a queued run as its name writes it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Queued {
@@ -175,8 +226,10 @@ fn assemble<'a>(catalog: &Catalog, steps: impl Iterator<Item = Step<'a>>) -> Res
                 asm.op(op);
             }
             Step::Routine(name, args) => {
+                let own = || script_ncs::kjk::catalog().routine_named(name);
                 let routine = catalog
                     .routine_named(name)
+                    .or_else(own)
                     .ok_or(format!("{name}: not in nwscript.nss"))?;
                 asm.op(Op::Action {
                     routine: routine.id,

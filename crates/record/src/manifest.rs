@@ -142,6 +142,24 @@ pub struct ScriptsSection {
     pub entities: Vec<String>,
     /// Static quest ID filters for `on_quest_stage`.
     pub quests: Vec<String>,
+    /// The scripts of conversations that `on_dialog_cond` answers in the place of the game,
+    /// in lower case letters.
+    pub conditions: Vec<String>,
+}
+
+/// The most characters of the name of a script in the games' files.
+const MOST_SCRIPT_NAME: usize = 16;
+
+/// One entry of `[events.subscribe]`: events that the mod's `on_event` or `kjk_on_event`
+/// hears. An event has to pass every filter of the entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EventSpec {
+    /// A topic such as `character.died`, or the beginning of topics, such as `bounty.*`.
+    pub topic: String,
+    /// Only events with a character that a player plays, or a vehicle that a player steers.
+    pub with_player: bool,
+    /// Only events with something that has this component of the mod.
+    pub with_component: Option<String>,
 }
 
 /// Optional `[kv]` quota and cross-mod visibility declaration in `mod.toml` (PR 4.3).
@@ -265,6 +283,16 @@ pub fn read_mod_file_bounded(
     Ok(bytes)
 }
 
+/// The bytes of the module `named` of the mod at `root`, which is a folder or a packed mod.
+fn read_module(root: &Path, named: &str) -> Result<Vec<u8>, ModFileReadError> {
+    if !root.is_file() {
+        return read_mod_file_bounded(root, named, MOST_WASM_BYTES);
+    }
+    crate::pkg::ModSource::open(root)
+        .and_then(|source| source.read_file(named, MOST_WASM_BYTES))
+        .map_err(|why| ModFileReadError::Io(std::io::Error::other(why)))
+}
+
 /// Reads the bytes of a `[view_wasm]` module inside `root`, enforcing the same
 /// containment and size rules as [`read_wasm_module`].
 pub fn read_view_wasm_module(
@@ -273,7 +301,7 @@ pub fn read_view_wasm_module(
     section: &ViewWasmSection,
 ) -> Result<Vec<u8>, String> {
     let named = root.join(&section.module);
-    read_mod_file_bounded(root, &section.module, MOST_WASM_BYTES).map_err(|err| match err {
+    read_module(root, &section.module).map_err(|err| match err {
         ModFileReadError::UnsafePath => format!(
             "The mod {id} names the view WASM module {:?}, which is not a safe relative path inside the mod's folder.",
             section.module
@@ -356,6 +384,9 @@ pub fn classify_mod_sim_impact_in(
         || !manifest.components.is_empty()
         || manifest.kv.is_some()
         || manifest.scripts.is_some()
+        || !manifest.campaign.is_empty()
+        || !manifest.vehicle.is_empty()
+        || !manifest.space.is_empty()
     {
         return ModSimImpact::SimAffecting;
     }
@@ -837,7 +868,7 @@ fn tsl_patch_option_affects_sim(
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 13] = [
+pub const WASM_HOOKS: [&str; 30] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
@@ -851,6 +882,23 @@ pub const WASM_HOOKS: [&str; 13] = [
     mod_abi::wasm::EXPORT_ON_EVENT,
     mod_abi::wasm::EXPORT_COMBAT_TICK,
     mod_abi::wasm::EXPORT_ON_MODE_CHANGE,
+    mod_abi::campaign::EXPORT_SYSTEM_TICK,
+    mod_abi::campaign::EXPORT_TIME_ADVANCE,
+    mod_abi::campaign::EXPORT_PRICE_QUOTE,
+    mod_abi::vehicle::EXPORT_HANDLING,
+    mod_abi::vehicle::EXPORT_CRAFT_DAMAGE,
+    mod_abi::vehicle::EXPORT_PART_TICK,
+    mod_abi::pilots::EXPORT_PILOT_PLAN,
+    mod_abi::pilots::EXPORT_PILOT_DECIDE,
+    mod_abi::pilots::EXPORT_TURRET_CHOOSE,
+    mod_abi::pilots::EXPORT_MISSILE_GUIDE,
+    mod_abi::providers::EXPORT_SPACE_SENSORS,
+    mod_abi::providers::EXPORT_SPACE_DETAIL,
+    mod_abi::providers::EXPORT_SPACE_TRAVEL,
+    mod_abi::providers::EXPORT_SPACE_PRICES,
+    mod_abi::providers::EXPORT_SPACE_TRADE,
+    mod_abi::providers::EXPORT_SPACE_ENCOUNTER,
+    mod_abi::providers::EXPORT_SPACE_GENERATE,
 ];
 
 /// Declared type of a mod setting (`[settings.<key>]`, PR 5.2).
@@ -1218,6 +1266,11 @@ pub struct ModInputSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_gamepad: Option<String>,
     pub kind: ModInputKind,
+    /// The channel of a seat that the input belongs to: one of the engine, such as `flight`, or
+    /// one of a mod, such as `my_mod:sensors`. The input then works only while the player's
+    /// character sits in a vehicle's seat with this channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
 }
 
 /// The largest `.wasm` module a mod may have, in bytes (8 MiB). The game
@@ -1230,7 +1283,7 @@ pub const MOST_WASM_BYTES: u64 = 8 * 1024 * 1024;
 /// long. `id` is the mod's ID, for the words of a refusal.
 pub fn read_wasm_module(id: &str, root: &Path, section: &WasmSection) -> Result<Vec<u8>, String> {
     let named = root.join(&section.module);
-    read_mod_file_bounded(root, &section.module, MOST_WASM_BYTES).map_err(|err| match err {
+    read_module(root, &section.module).map_err(|err| match err {
         ModFileReadError::UnsafePath => format!(
             "The mod {id} names the WASM module {:?}, which is not a safe relative path inside the mod's folder.",
             section.module
@@ -1249,6 +1302,24 @@ pub fn read_wasm_module(id: &str, root: &Path, section: &WasmSection) -> Result<
             named.display()
         ),
     })
+}
+
+/// The text of the script that `section` names in the mod at `root`, a folder or a packed
+/// mod, with at most `most` bytes. `id` is the mod's ID, for the words of a refusal.
+pub fn read_script(
+    id: &str,
+    root: &Path,
+    section: &ScriptsSection,
+    most: u64,
+) -> Result<String, String> {
+    crate::pkg::ModSource::open(root)
+        .and_then(|source| source.read_to_string(&section.entry, most))
+        .map_err(|why| {
+            format!(
+                "The mod {id} names the script {:?}, which cannot be read. {why}",
+                section.entry
+            )
+        })
 }
 
 /// The most numbers that `[wasm].rules` and `[wasm].rows` may list together.
@@ -1337,8 +1408,8 @@ pub struct ModManifest {
     pub id: String,
     pub name: String,
     pub version: String,
-    /// Unified mod state schema version (`[mod].schema_version`, PR 4.3).
-    /// Defaults to `0` when omitted.
+    /// Unified mod state schema version, the highest of `[mod].schema_version` and the
+    /// `schema_version` of the mod's campaign tables. It is `0` when none is given.
     pub schema_version: u32,
     /// Opt-in flag allowing a co-op host to redistribute this mod's `.kjkmod`
     /// archive to joining peers (`[mod].redistributable`, defaults to `false`, PR 4.4).
@@ -1378,6 +1449,8 @@ pub struct ModManifest {
     pub kv: Option<ModKvSpec>,
     /// Optional Tier-2 cold event script configuration (`[scripts]`, PR 4.6).
     pub scripts: Option<ScriptsSection>,
+    /// The events that the mod hears (`[events.subscribe]`), in the order of the file.
+    pub events: Vec<EventSpec>,
     /// The built-in simulation stages the mod replaces (`[sim]`, PR 5.1).
     pub sim: Option<SimSection>,
     /// The client parts the mod provides while its mode is on
@@ -1393,6 +1466,12 @@ pub struct ModManifest {
     pub settings: Vec<ModSettingSpec>,
     /// Optional `[streaming]` section declaring multi-cell compatibility (`PR 4.0b` / `H8`).
     pub streaming: StreamingSection,
+    /// `[wasm.system]`, `[tables.<name>]`, `[encounters.<name>]` and `[session]`.
+    pub campaign: crate::campaign::CampaignSections,
+    /// `[vehicle]`.
+    pub vehicle: crate::vehicle::VehicleSections,
+    /// `[space]`.
+    pub space: crate::space::SpaceSections,
 }
 
 /// Optional `[streaming]` section in `mod.toml` (`PR 4.0b` / `H8`).
@@ -1524,11 +1603,17 @@ impl ModManifest {
                     | "components"
                     | "kv"
                     | "scripts"
+                    | "events"
                     | "sim"
                     | "client"
                     | "presentation"
                     | "settings"
                     | "streaming"
+                    | "tables"
+                    | "encounters"
+                    | "session"
+                    | "vehicle"
+                    | "space"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -1785,10 +1870,13 @@ impl ModManifest {
             _ => {}
         }
 
+        let events = doc.get("events").map(events_section).transpose()?;
+        let events = events.unwrap_or_else(Vec::new);
+
         let sim_api = api >= EngineApi::of(SIM_REPLACE_ENGINE_API);
         let inputs = match doc.get("inputs") {
             None => Vec::new(),
-            Some(item) => inputs_section(item, sim_api)?,
+            Some(item) => inputs_section(item, sim_api, &id)?,
         };
         match (capabilities.inputs, !inputs.is_empty()) {
             (true, false) => {
@@ -1936,6 +2024,19 @@ impl ModManifest {
             }
             _ => {}
         }
+        check_events(
+            &events,
+            scripts.is_some(),
+            wasm.as_ref(),
+            &components,
+            &provides,
+        )?;
+
+        let campaign =
+            crate::campaign::CampaignSections::of(&doc, wasm.as_ref(), scripts.is_some())?;
+        let schema_version = schema_version.max(campaign.schema_version());
+        let vehicle = crate::vehicle::VehicleSections::of(&doc, wasm.as_ref())?;
+        let space = crate::space::SpaceSections::of(&doc, wasm.as_ref())?;
 
         let sim = match doc.get("sim") {
             None => None,
@@ -2036,12 +2137,16 @@ impl ModManifest {
             components,
             kv,
             scripts,
+            events,
             sim,
             client_provides,
             client_hud_slots,
             presentation,
             settings,
             streaming,
+            campaign,
+            vehicle,
+            space,
         })
     }
 
@@ -2295,6 +2400,7 @@ fn scripts_section(item: &Item) -> Result<ScriptsSection, String> {
                 | "items"
                 | "entities"
                 | "quests"
+                | "conditions"
         ) {
             return Err(format!("unknown key `{key}` in `[scripts]`"));
         }
@@ -2326,6 +2432,16 @@ fn scripts_section(item: &Item) -> Result<ScriptsSection, String> {
     let items = optional_str_array(tbl, "items", "[scripts]", true)?;
     let entities = optional_str_array(tbl, "entities", "[scripts]", true)?;
     let quests = optional_str_array(tbl, "quests", "[scripts]", true)?;
+    let conditions = optional_str_array(tbl, "conditions", "[scripts]", true)?;
+    let is_name = |name: &&String| {
+        (1..=MOST_SCRIPT_NAME).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    if let Some(name) = conditions.iter().find(|name| !is_name(name)) {
+        return Err(format!(
+            "mod.toml `[scripts].conditions` has {name:?}, which is not the name of a script. A name has 1 to {MOST_SCRIPT_NAME} letters, digits and underscores"
+        ));
+    }
     Ok(ScriptsSection {
         entry,
         priority,
@@ -2335,7 +2451,104 @@ fn scripts_section(item: &Item) -> Result<ScriptsSection, String> {
         items,
         entities,
         quests,
+        conditions,
     })
+}
+
+/// The most bytes of a topic (`sim_core::cold_cx::MAX_EVENT_TOPIC_BYTES`).
+const MOST_TOPIC_BYTES: usize = 64;
+
+/// Reads and checks `[events.subscribe]`.
+fn events_section(item: &Item) -> Result<Vec<EventSpec>, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[events]` must be a table".to_string())?;
+    if let Some((key, _)) = tbl.iter().find(|(key, _)| *key != "subscribe") {
+        return Err(format!("unknown key `{key}` in `[events]`"));
+    }
+    let Some(subscribe) = tbl.get("subscribe") else {
+        return Ok(Vec::new());
+    };
+    let subscribe = subscribe
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[events.subscribe]` must be a table of topics".to_string())?;
+    let mut out = Vec::new();
+    for (topic, item) in subscribe.iter() {
+        let name = topic.strip_suffix('*').unwrap_or(topic);
+        if topic.is_empty() || topic.len() > MOST_TOPIC_BYTES || name.contains('*') {
+            return Err(format!(
+                "mod.toml `[events.subscribe]` has the topic {topic:?}. A topic has 1 to {MOST_TOPIC_BYTES} bytes, and only its last character may be `*`"
+            ));
+        }
+        let mut spec = EventSpec {
+            topic: topic.to_string(),
+            with_player: false,
+            with_component: None,
+        };
+        if let Some(filters) = item.as_table_like() {
+            for (key, value) in filters.iter() {
+                match (key, value.as_bool(), value.as_str()) {
+                    ("with_player", Some(value), _) => spec.with_player = value,
+                    ("with_component", _, Some(id)) => spec.with_component = Some(id.to_string()),
+                    ("with_player" | "with_component", ..) => {
+                        return Err(format!(
+                            "mod.toml `[events.subscribe].{topic:?}.{key}` has the wrong type. `with_player` is true or false, and `with_component` is the name of a component"
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "unknown key `{key}` for the topic {topic:?} in `[events.subscribe]`. The filters are `with_player` and `with_component`. A topic with a dot in its name needs quotation marks"
+                        ));
+                    }
+                }
+            }
+        } else if item.as_bool() != Some(true) {
+            return Err(format!(
+                "mod.toml `[events.subscribe].{topic:?}` must be `true` or a table of filters"
+            ));
+        }
+        out.push(spec);
+    }
+    Ok(out)
+}
+
+/// Checks `[events.subscribe]` and the hooks of a module that need another section.
+fn check_events(
+    events: &[EventSpec],
+    has_script: bool,
+    wasm: Option<&WasmSection>,
+    components: &[ModComponentSpec],
+    provides: &[ProvidedInterface],
+) -> Result<(), String> {
+    let has_hook =
+        |name: &str| wasm.is_some_and(|wasm| wasm.hooks.iter().any(|(hook, _)| hook == name));
+    let hears = has_hook(mod_abi::wasm::EXPORT_ON_EVENT);
+    if !events.is_empty() && !has_script && !hears {
+        return Err(
+            "mod.toml has `[events.subscribe]`, but the mod has neither a `[scripts]` section nor the hook function `kjk_on_event` in `[wasm.hooks]`".to_string(),
+        );
+    }
+    if hears && events.is_empty() {
+        return Err(
+            "mod.toml lists the hook function `kjk_on_event`, but `[events.subscribe]` names no event for it".to_string(),
+        );
+    }
+    if has_hook(mod_abi::wasm::EXPORT_SERVICE_CALL) && provides.is_empty() {
+        return Err(
+            "mod.toml lists the hook function `kjk_service_call`, but `[[provides]]` names no interface for it".to_string(),
+        );
+    }
+    for spec in events {
+        if let Some(id) = &spec.with_component
+            && !components.iter().any(|component| component.id == *id)
+        {
+            return Err(format!(
+                "mod.toml `[events.subscribe].{:?}.with_component` names {id:?}, which is not declared in `[components]`",
+                spec.topic
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Reads and checks a `[wasm]` section.
@@ -2348,6 +2561,7 @@ fn wasm_section(item: &Item) -> Result<WasmSection, String> {
             key,
             "module"
                 | "hooks"
+                | "system"
                 | "rules"
                 | "rows"
                 | "motion_require_feat"
@@ -2673,7 +2887,45 @@ fn presentation_section(item: &Item) -> Result<PresentationSection, String> {
     Ok(PresentationSection { anim_driver })
 }
 
-fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, String> {
+/// The channel of an input of the mod `mod_id`. A name without the ID of a mod is one of the
+/// engine's channels or one of the mod's own.
+fn input_channel(raw: &str, mod_id: &str) -> Result<String, String> {
+    let raw = raw.trim().to_ascii_lowercase();
+    if mod_abi::vehicle::SEAT_CHANNELS.contains(&raw.as_str()) {
+        return Ok(raw);
+    }
+    let (owner, name) = raw.split_once(':').unwrap_or((mod_id, &raw));
+    match (validate_mod_id(owner), validate_mod_id(name)) {
+        (Ok(owner), Ok(name)) => Ok(format!("{owner}:{name}")),
+        _ => Err(format!(
+            "{raw:?} is not the name of a channel. A name such as `sensors` may contain only ASCII \
+             letters, digits, `.`, `_`, and `-`. The channel of another mod has the ID of that mod \
+             and a colon in front"
+        )),
+    }
+}
+
+/// Two inputs with the same `tag` are one action, so they have to belong to the same channel.
+fn one_channel_each(inputs: &[ModInputSpec]) -> Result<(), String> {
+    let actions = inputs.iter().filter_map(|input| match input.kind {
+        ModInputKind::Action { tag, .. } => Some((tag, input)),
+        _ => None,
+    });
+    let mut seen: BTreeMap<u16, &ModInputSpec> = BTreeMap::new();
+    for (tag, input) in actions {
+        let first = seen.entry(tag).or_insert(input);
+        if first.channel != input.channel {
+            return Err(format!(
+                "mod.toml `[inputs.{}]` and `[inputs.{}]` have the same `tag` {tag}, so they need \
+                 the same `channel`",
+                first.id, input.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn inputs_section(item: &Item, sim_api: bool, mod_id: &str) -> Result<Vec<ModInputSpec>, String> {
     let tbl = item
         .as_table_like()
         .ok_or_else(|| "mod.toml `[inputs]` must be a table".to_string())?;
@@ -2695,6 +2947,7 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
                     | "tag"
                     | "during_pause"
                     | "pause_policy"
+                    | "channel"
             ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
@@ -2722,6 +2975,21 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
             }
         };
         let kind_str = required_str(sub, "kind", &section)?;
+        let channel = match sub.get("channel") {
+            None => None,
+            Some(_) if !matches!(kind_str.as_str(), "action" | "view") => {
+                return Err(format!(
+                    "mod.toml `{section}` with kind = {kind_str:?} cannot set `channel`. Only the kinds \"action\" and \"view\" can"
+                ));
+            }
+            Some(v) => {
+                let raw = v
+                    .as_str()
+                    .ok_or_else(|| format!("mod.toml `{section}.channel` must be a string"))?;
+                let channel = input_channel(raw, mod_id);
+                Some(channel.map_err(|why| format!("mod.toml `{section}.channel`: {why}"))?)
+            }
+        };
         if kind_str != "action" && sub.get("pause_policy").is_some() {
             return Err(format!(
                 "mod.toml `{section}` with kind = {kind_str:?} cannot set `pause_policy`"
@@ -2823,8 +3091,10 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
             default_key,
             default_gamepad,
             kind,
+            channel,
         });
     }
+    one_channel_each(&out)?;
     Ok(out)
 }
 

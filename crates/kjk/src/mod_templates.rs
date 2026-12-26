@@ -60,6 +60,22 @@ pub enum ModTemplate {
     Music,
     /// New colours in the menus
     Ui,
+    /// A speeder bike with its own handling
+    Vehicle,
+    /// A rover with four wheels and two seats
+    Rover,
+    /// Banthas that characters can ride
+    Mount,
+    /// A small ship with parts that can be changed
+    Ship,
+    /// A star system with a planet for the galaxy map
+    Planet,
+    /// A fight with a freely flying ship in the place of the turret fight
+    Encounter,
+    /// A script that reacts to what happens in the game
+    Script,
+    /// Code in WebAssembly that runs once a second in the whole game
+    System,
     /// The older, shorter version of `rules`
     #[value(name = "tier1-rules")]
     Tier1Rules,
@@ -236,6 +252,9 @@ const TALK: &str = "--talk {{BASE}} --picks 1";
 /// What the README of a mod with a script says about it.
 const SCRIPTS: &str = "kjk compiles the scripts, whose names end in `.nss`, when it loads the mod.";
 
+/// What the README of a mod with a vehicle says about it.
+const DRIVE: &str = "`kjk mod drive .` tests the handling without the game.";
+
 /// What the README of a mod with a picture of the game's own name says about it.
 const PICTURES: &str =
     "A picture in `textures` replaces the picture of the game that has the same name.";
@@ -386,6 +405,14 @@ impl ModTemplate {
             ModTemplate::Code => "code",
             ModTemplate::Music => "music",
             ModTemplate::Ui => "ui",
+            ModTemplate::Vehicle => "vehicle",
+            ModTemplate::Rover => "rover",
+            ModTemplate::Mount => "mount",
+            ModTemplate::Ship => "ship",
+            ModTemplate::Planet => "planet",
+            ModTemplate::Encounter => "encounter",
+            ModTemplate::Script => "script",
+            ModTemplate::System => "system",
             ModTemplate::Tier1Rules => "tier1-rules",
             ModTemplate::Tier1Records => "tier1-records",
             ModTemplate::Tier1Hybrid => "tier1-hybrid",
@@ -453,6 +480,14 @@ impl ModTemplate {
             ModTemplate::Code => lesson!("code"),
             ModTemplate::Music => lesson!("music"),
             ModTemplate::Ui => lesson!("ui"),
+            ModTemplate::Vehicle => lesson!("vehicle"),
+            ModTemplate::Rover => lesson!("rover"),
+            ModTemplate::Mount => lesson!("mount"),
+            ModTemplate::Ship => lesson!("ship"),
+            ModTemplate::Planet => lesson!("planet"),
+            ModTemplate::Encounter => lesson!("encounter"),
+            ModTemplate::Script => lesson!("script"),
+            ModTemplate::System => lesson!("system"),
             ModTemplate::Tier1Rules | ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid => {
                 lesson!("tier1")
             }
@@ -763,6 +798,175 @@ impl ModTemplate {
                     "The colours of the menus.",
                     text!("ui/tokens.json"),
                 )],
+                ..PLAIN
+            },
+            ModTemplate::Vehicle => Spec {
+                description: "Adds a speeder bike for two characters with its own handling.",
+                capabilities: "records = true",
+                more: DRIVE,
+                files: vec![
+                    (
+                        "records/speeder.rec.toml",
+                        "The vehicle, with its model, its hull and its seats.",
+                        text!("vehicle/records/speeder.rec.toml"),
+                    ),
+                    (
+                        "records/handling.rec.toml",
+                        "The numbers for speed, turning and hovering.",
+                        text!("vehicle/records/handling.rec.toml"),
+                    ),
+                ],
+                ..PLAIN
+            },
+            ModTemplate::Rover => Spec {
+                description: "Adds a rover with four wheels and two seats.",
+                capabilities: "records = true",
+                more: DRIVE,
+                files: vec![
+                    (
+                        "records/rover.rec.toml",
+                        "The vehicle, with its hull, its wheels and its seats.",
+                        text!("rover/records/rover.rec.toml"),
+                    ),
+                    (
+                        "records/handling.rec.toml",
+                        "The numbers for speed, turning and the springs.",
+                        text!("rover/records/handling.rec.toml"),
+                    ),
+                ],
+                ..PLAIN
+            },
+            ModTemplate::Mount => Spec {
+                description: "Lets characters ride banthas.",
+                capabilities: "records = true",
+                files: vec![(
+                    "records/bantha.rec.toml",
+                    "The creatures, how fast they go and where the riders sit.",
+                    text!("mount/records/bantha.rec.toml"),
+                )],
+                ..PLAIN
+            },
+            ModTemplate::Ship => Spec {
+                description: "Adds a small ship for one pilot. Its parts can be changed.",
+                capabilities: "records = true",
+                more: DRIVE,
+                files: vec![
+                    (
+                        "records/ship.rec.toml",
+                        "The ship, with its hull, its seat and the places for parts.",
+                        text!("ship/records/ship.rec.toml"),
+                    ),
+                    (
+                        "records/parts.rec.toml",
+                        "A reactor, a booster and a second set of parts.",
+                        text!("ship/records/parts.rec.toml"),
+                    ),
+                    (
+                        "records/handling.rec.toml",
+                        "The numbers for speed and turning.",
+                        text!("ship/records/handling.rec.toml"),
+                    ),
+                ],
+                ..PLAIN
+            },
+            ModTemplate::Planet => Spec {
+                description: "Adds a star system with a planet that the galaxy map offers.",
+                capabilities: "records = true\nassets = true\nmaps = true",
+                engine_api: record::LEVEL_DATA_ENGINE_API,
+                files: vec![
+                    (
+                        "records/system.rec.toml",
+                        "The star system, its star and the planet.",
+                        text!("planet/records/system.rec.toml"),
+                    ),
+                    (
+                        "records/landing.rec.toml",
+                        "The area where the party arrives.",
+                        text!("planet/records/landing.rec.toml"),
+                    ),
+                ],
+                ..PLAIN
+            },
+            ModTemplate::Encounter => Spec {
+                description: "The player steers the Ebon Hawk freely in the fight in which the game has a turret.",
+                capabilities: "records = true",
+                more: "`kjk mod fight .` plays the fight without a player and prints how it went.",
+                files: vec![
+                    (
+                        "records/fight.rec.toml",
+                        "The fight, with the ship of the players and the groups of other ships.",
+                        text!("encounter/records/fight.rec.toml"),
+                    ),
+                    (
+                        "records/fighter.rec.toml",
+                        "The fighter of the enemies and its pilot.",
+                        text!("encounter/records/fighter.rec.toml"),
+                    ),
+                ],
+                ..PLAIN
+            },
+            ModTemplate::Script => Spec {
+                description: "Merchants give back 10 credits for each 100 credits that the player spends.",
+                capabilities: include_str!("../templates/mod/script/capabilities.toml")
+                    .trim_ascii_end(),
+                engine_api: "0.2",
+                files: vec![(
+                    "scripts/main.rhai",
+                    "The script, in the language Rhai.",
+                    text!("script/scripts/main.rhai"),
+                )],
+                ..PLAIN
+            },
+            ModTemplate::System => Spec {
+                description: "Three shops earn credits for the party, also while the party is somewhere else.",
+                capabilities: include_str!("../templates/mod/system/capabilities.toml")
+                    .trim_ascii_end(),
+                engine_api: "0.2",
+                more: "The game runs `system.wasm`, which is the code of the folder `wasm` after a build. So the mod works on a computer without Rust.",
+                files: vec![
+                    (
+                        "wasm/src/lib.rs",
+                        "The code of the mod, in Rust.",
+                        text!("system/wasm/src/lib.rs"),
+                    ),
+                    (
+                        "wasm/Cargo.toml",
+                        "The name and the settings of the Rust code.",
+                        text!("system/wasm/Cargo.toml"),
+                    ),
+                    (
+                        "wasm/Cargo.lock",
+                        "The versions of the Rust code.",
+                        text!("system/wasm/Cargo.lock"),
+                    ),
+                    (
+                        "wasm/rust-toolchain.toml",
+                        "The version of Rust.",
+                        Text(include_str!(
+                            "../../../samples/mods/dynamic-economy/wasm/rust-toolchain.toml"
+                        )),
+                    ),
+                    (
+                        "wasm/.cargo/config.toml",
+                        "How Rust builds the code for kjk.",
+                        text!("code/config.toml"),
+                    ),
+                    (
+                        "wasm/mod_abi/Cargo.toml",
+                        "The name of kjk's library.",
+                        Text(include_str!("../../mod_abi/Cargo.toml")),
+                    ),
+                    (
+                        "wasm/mod_abi/src/lib.rs",
+                        "kjk's library for the code of mods.",
+                        Made(art::module_library),
+                    ),
+                    (
+                        "system.wasm",
+                        "The built code, which the game runs.",
+                        Made(|| include_bytes!("../templates/mod/system/system.wasm").to_vec()),
+                    ),
+                ],
                 ..PLAIN
             },
             ModTemplate::Tier1Rules => Spec {
@@ -1210,7 +1414,7 @@ impl Fill {
     fn text(&self, text: &str) -> Vec<u8> {
         let lines = text.lines().filter_map(|line| self.line(line));
         lines
-            .fold(String::new(), |out, line| out + &line + "\n")
+            .fold(String::new(), |out, line| out + line.as_str() + "\n")
             .into_bytes()
     }
 

@@ -30,7 +30,7 @@ const PORTRAIT: u16 = 2;
 /// One class: a d8, 4 skill points, the first four skills its own, a feat
 /// granted and one picked at level 1, and a feat TSL's creation grants a
 /// player that the class could also pick.
-fn classes() -> Classes {
+pub fn classes() -> Classes {
     let class = Class {
         hit_die: 8,
         skill_points: 4,
@@ -84,6 +84,13 @@ fn made(feats: Vec<u16>) -> Creation {
             powers: Vec::new(),
         },
     }
+}
+
+/// A character that a player could make of the class, with this name.
+pub fn character(name: &str) -> Creation {
+    let mut creation = made(vec![PICKED]);
+    creation.persona.name = name.into();
+    creation
 }
 
 /// The proving ground with the class, `scripts` and `items`, one seat.

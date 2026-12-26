@@ -463,7 +463,7 @@ pub fn probes() -> Checks {
     let library = world.level().scripts().cloned();
     let mut state = world.script_state().clone();
     let before = state.components;
-    let took = library.map(|library| state.take_rest(&library, crate_box));
+    let took = library.map(|library| state.take_rest(&library, crate_box, PARTY));
     let counted = state.components - before;
     world.set_script_state(state);
     let kept = count(&world, "compont");
@@ -793,7 +793,7 @@ fn stacks_upgraded(world: &mut SimWorld) -> Checks {
     let mut state = world.script_state().clone();
     let put = state.put_in(scoped, crate_box, None);
     if let Some(library) = library {
-        state.take_item(&library, crate_box, put, None);
+        state.take_item(&library, crate_box, put, None, PARTY);
     }
     world.set_script_state(state);
     expect(

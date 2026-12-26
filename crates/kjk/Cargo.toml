@@ -20,6 +20,7 @@ game.workspace = true
 game_render.workspace = true
 game_action_hud = { workspace = true, optional = true }
 game_rtwp_hud = { workspace = true, optional = true }
+game_vehicles.workspace = true
 loose_wear.workspace = true
 bevy.workspace = true
 clap.workspace = true
@@ -29,6 +30,12 @@ odyssey_mdl.workspace = true
 script_ncs.workspace = true
 patcher.workspace = true
 record.workspace = true
+record_types.workspace = true
+vehicle_api.workspace = true
+vehicle_builtin.workspace = true
+space_api.workspace = true
+space_builtin.workspace = true
+space_kotor.workspace = true
 mod_manager.workspace = true
 level_data.workspace = true
 map_build.workspace = true
@@ -42,6 +49,8 @@ ui.workspace = true
 ui_probes = { workspace = true, optional = true }
 # The sessions with several cells (`kjk net probes`).
 universe_host = { workspace = true, optional = true }
+# The vehicles in a real simulation (`kjk sim probes`).
+vehicle_probes = { workspace = true, optional = true }
 fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
@@ -85,7 +94,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = { version = "0.10", optional = true }
 
 [features]
-default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "steam", "wasm-mods"]
+default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "script-mods", "steam", "wasm-mods"]
 # Headless playthrough and campaign chain verification (`kjk chain`,
 # `kjk playthrough`) without compiling the layers' probe code.
 checks = ["game/checks"]
@@ -107,12 +116,15 @@ probes = [
     "game_action_hud?/probes",
     "game_rtwp_hud?/probes",
     "commands/probes",
+    "session/probes",
     "console/probes",
     "dep:original_hook",
     "dep:sha2",
     "dep:ui_probes",
     "dep:universe_host",
     "universe_host/probes",
+    "dep:vehicle_probes",
+    "vehicle_probes/mods",
 ]
 # The four verbs the level editor runs: `detail-bake` (its Bake buttons),
 # `collision audit` (its Audit button), and `try-script` and
@@ -130,6 +142,9 @@ dlss = ["game/dlss", "game_render/dlss"]
 # WASM mods (`game/wasm-mods`, docs/WASM.md). The players' build has it
 # (`cargo xtask dist`). A build without it refuses a profile with a WASM mod.
 wasm-mods = ["game/wasm-mods"]
+# The scripts of mods (`game/script-mods`, docs/MODS.md). The players' build
+# has it. A build without it refuses a profile with a mod that has a script.
+script-mods = ["game/script-mods"]
 # FSR 3.1 as an anti-aliasing choice (`game/fsr`).
 fsr = ["game/fsr"]
 # Shaders read from disk instead of built in (`game/disk-shaders`).

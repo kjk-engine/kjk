@@ -3,10 +3,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use sim::{Phase, Stage, StagePlugin, scheduled_systems_with, stage_order_with};
+use sim::{Phase, SimPlugin, Stage, scheduled_systems_with, stage_order_with};
 
-fn action_only_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
-    Arc::from([Arc::new(combat_action::CombatActionPlugin) as Arc<dyn StagePlugin>])
+fn action_only_plugins() -> Arc<[Arc<dyn SimPlugin>]> {
+    Arc::from([Arc::new(combat_action::CombatActionPlugin) as Arc<dyn SimPlugin>])
 }
 
 /// One pinned stage: its ID, its phase, the system's name as `bevy_ecs`
@@ -15,7 +15,7 @@ type Pin = (&'static str, Phase, &'static str, bool);
 
 /// The stages in tick order. A pull request that adds, removes or moves a
 /// system in the tick edits this list, so the change shows in review.
-const PINNED: [Pin; 49] = {
+const PINNED: [Pin; 62] = {
     use Phase::*;
     [
         ("session.breaks", SessionGate, "party::breaks", false),
@@ -54,14 +54,38 @@ const PINNED: [Pin; 49] = {
             "tick_opening_doors",
             false,
         ),
+        (
+            "input.vehicle_seats",
+            InputResolve,
+            "craft_seats::vehicle_seats",
+            true,
+        ),
+        (
+            "input.vehicle_controls",
+            InputResolve,
+            "craft_stages::vehicle_controls",
+            false,
+        ),
         ("decide.faces", Decision, "made_faces", false),
         ("decide.minds", Decision, "minds::think", true),
+        (
+            "decide.vehicle_pilots",
+            Decision,
+            "craft_pilots::vehicle_pilots",
+            true,
+        ),
         ("pre.force", PreMotion, "powers::force", false),
         ("pre.stances", PreMotion, "stances::picks", false),
         (
             "pre.feat_styles",
             PreMotion,
             "feat_styles::feat_styles",
+            false,
+        ),
+        (
+            "move.space_frames",
+            Locomotion,
+            "craft_stages::space_frames",
             false,
         ),
         ("move.actors", Locomotion, "move_actors", false),
@@ -72,6 +96,13 @@ const PINNED: [Pin; 49] = {
             false,
         ),
         ("move.remote_kit", Locomotion, "remote::kit::kit", true),
+        (
+            "move.vehicle_steer",
+            Locomotion,
+            "craft_pilots::vehicle_steer",
+            false,
+        ),
+        ("move.vehicles", Locomotion, "craft_stages::vehicles", false),
         (
             "combat.pre_reset",
             ActionCombat,
@@ -84,10 +115,22 @@ const PINNED: [Pin; 49] = {
         ("combat.strikes", ActionCombat, "strikes::strikes", false),
         ("combat.grapples", ActionCombat, "grapples::grapples", true),
         ("combat.bolts", ActionCombat, "fly", false),
+        (
+            "combat.vehicle_weapons",
+            ActionCombat,
+            "craft_guns::vehicle_weapons",
+            false,
+        ),
         ("hit.hurt", HitResolution, "hurt", false),
         ("hit.objects", HitResolution, "objects::objects", false),
         ("hit.party_combat", HitResolution, "party::combat", false),
         ("hit.falls", HitResolution, "falls::falls", true),
+        (
+            "hit.vehicles",
+            HitResolution,
+            "craft_guns::vehicle_hits",
+            false,
+        ),
         ("world.interact", WorldInteract, "interact", false),
         ("world.party_ready", WorldInteract, "party::ready", false),
         (
@@ -106,6 +149,19 @@ const PINNED: [Pin; 49] = {
             true,
         ),
         ("post.integrate", PostMotion, "integrate", false),
+        (
+            "post.vehicle_systems",
+            PostMotion,
+            "craft_stages::vehicle_systems",
+            false,
+        ),
+        ("post.attach", PostMotion, "craft_stages::attach", false),
+        (
+            "post.space_crossings",
+            PostMotion,
+            "craft_stages::space_crossings",
+            false,
+        ),
         ("post.explore", PostMotion, "charting::explore", true),
         ("post.expire", PostMotion, "expire", false),
         ("post.history", PostMotion, "history::remember", true),
@@ -125,6 +181,13 @@ const PINNED: [Pin; 49] = {
             true,
         ),
         ("story.bars", ScriptAndStory, "bars::settle", true),
+        (
+            "story.space_travel",
+            ScriptAndStory,
+            "craft_stages::space_travel",
+            true,
+        ),
+        ("story.mod_systems", ScriptAndStory, "mod_systems", true),
         ("story.mod_events", ScriptAndStory, "mod_events", true),
         ("story.mod_mirror", ScriptAndStory, "mod_mirror", true),
     ]
@@ -168,9 +231,12 @@ const ACTION_COMBAT_BLOCK: [&str; 4] = [
 /// The stages after which `bevy_ecs` applies queued commands, in tick order.
 /// A change to the systems' order or parameters can move these points, and
 /// a moved point can change what the sim computes.
-const SYNCS_AFTER: [&str; 5] = [
+const SYNCS_AFTER: [&str; 8] = [
+    "input.vehicle_controls",
+    "decide.vehicle_pilots",
     "combat.fire",
     "combat.bolts",
+    "combat.vehicle_weapons",
     "world.spawn_wanderers",
     "post.expire",
     "story.apply",
@@ -187,8 +253,8 @@ fn stage_order_matches_table() {
     );
     assert!(Stage::ALL.is_sorted(), "Stage's order is the tick's order");
 
-    let classic_plugin: Arc<[Arc<dyn StagePlugin>]> =
-        Arc::from([Arc::new(combat_rtwp::ClassicCombatPlugin) as Arc<dyn StagePlugin>]);
+    let classic_plugin: Arc<[Arc<dyn SimPlugin>]> =
+        Arc::from([Arc::new(combat_rtwp::ClassicCombatPlugin) as Arc<dyn SimPlugin>]);
     for classic_only in [stage_order_with(&[]), stage_order_with(&classic_plugin)] {
         assert!(
             classic_only.is_sorted(),
@@ -330,7 +396,7 @@ fn built_schedule_matches_stages() {
     assert_eq!(
         running_groups.len(),
         1,
-        "all 44 running stages must share one parent set for once-per-tick evaluation"
+        "all 56 running stages must share one parent set for once-per-tick evaluation"
     );
     assert_eq!(
         stepping_groups.len(),

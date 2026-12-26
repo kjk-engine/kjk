@@ -25,6 +25,14 @@ kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
 | `code` | A WebAssembly module in Rust. | KOTOR, KOTOR II |
 | `music` | A piece of music that replaces one of the game's. | KOTOR, KOTOR II |
 | `ui` | New colours for the menus. | KOTOR, KOTOR II |
+| `vehicle` | A speeder bike for two characters, with its own handling. | KOTOR, KOTOR II |
+| `rover` | A rover with four wheels and two seats. | KOTOR, KOTOR II |
+| `mount` | Banthas that characters can ride. | KOTOR, KOTOR II |
+| `ship` | A small ship for one pilot, with parts that can be changed. | KOTOR, KOTOR II |
+| `planet` | A star system with one planet that the galaxy map offers. | KOTOR, KOTOR II |
+| `encounter` | A fight in which the player steers the Ebon Hawk, in the place of the turret fight. | KOTOR, KOTOR II |
+| `script` | A script in the language Rhai. Merchants give back a part of what the player spends. | KOTOR, KOTOR II |
+| `system` | A WebAssembly module in Rust that runs once a second in the whole game. | KOTOR, KOTOR II |
 
 The older templates `tier1-rules`, `tier1-records`, `tier1-hybrid` and `studio` work as before.
 

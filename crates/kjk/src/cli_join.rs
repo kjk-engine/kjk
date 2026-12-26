@@ -15,6 +15,12 @@ pub(crate) struct JoinArgs {
     /// Network conditions on what this side sends (overrides KJK_NETEM)
     #[arg(long)]
     netem: Option<String>,
+    /// Bring a character of your own, made by quick creation:
+    /// CLASS:PORTRAIT[:NAME], as `kjk play --made`. The host makes it at the
+    /// first level. It needs a host whose guests have characters of their own
+    /// (`kjk host --guests avatars`)
+    #[arg(long, value_parser = crate::cli_play::parse_made)]
+    made: Option<(u8, String, String)>,
     /// Scripted input instead of the keyboard (see `moves.rs`)
     #[arg(long)]
     moves: Option<String>,
@@ -126,6 +132,8 @@ pub(crate) fn run(
         sim_blades: args.sim_blades,
         plan_delay: std::time::Duration::from_secs_f64(args.plan_delay.clamp(0.0, 600.0)),
         trace: args.trace.as_deref(),
+        made: (args.made.as_ref())
+            .map(|(class, portrait, name)| (*class, portrait.as_str(), name.as_str())),
         remember: player.0,
         // The log has it; stdout says only the end (`hashed … files`).
         status: &|_| {},

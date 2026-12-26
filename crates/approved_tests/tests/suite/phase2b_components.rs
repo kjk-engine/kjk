@@ -541,6 +541,7 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
         mod_components: host_snap.mod_components.to_vec(),
         authority_components: host_snap.authority_components.to_vec(),
         awaited: Vec::new(),
+        crafts: Vec::new(),
     }]);
     let save = Save {
         hz: sim::TickRate::default().hz(),

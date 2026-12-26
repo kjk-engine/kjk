@@ -21,6 +21,8 @@
 //!   before the level collision is built (I12), and for probes.
 //! - [`BrushWorld`] is the same with convex brushes of any slant (ramps),
 //!   for probes that need slopes.
+//! - [`BoxTree`] is the shape of a large ship or a station, baked into a
+//!   `*.kjkcol` file. Other ships collide with it, and nobody walks on it.
 //! - [`Bodies`] puts the actors' boxes over any of them.
 //! - [`Level`] is a level's collision: convex brushes (triangles, boxes,
 //!   clip brushes) in a bounding-volume tree, with entity-owned brushes
@@ -33,6 +35,7 @@
 #[cfg(feature = "audit")]
 pub mod audit;
 mod bodies;
+pub mod box_tree;
 mod boxes;
 mod brush;
 mod brushes;
@@ -50,6 +53,7 @@ pub mod trig;
 pub mod vector;
 
 pub use bodies::{Bodies, Body, Masked};
+pub use box_tree::BoxTree;
 pub use boxes::{BoxWorld, Solid};
 pub use brushes::{Brush, BrushWorld};
 pub use digester::Digester;

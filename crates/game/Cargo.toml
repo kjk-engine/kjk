@@ -30,6 +30,13 @@ script_ncs.workspace = true
 patcher.workspace = true
 level_data.workspace = true
 record.workspace = true
+vehicle_api.workspace = true
+vehicle_builtin.workspace = true
+space_api.workspace = true
+space_builtin.workspace = true
+space_kotor.workspace = true
+# A character in a vehicle of a real simulation, for the checks of the keys.
+vehicle_probes = { workspace = true, optional = true }
 store.workspace = true
 ui.workspace = true
 perf_job.workspace = true
@@ -130,6 +137,10 @@ windows = { version = "0.62", default-features = false, features = [
 # for the players' build. Without it the game refuses a profile with a WASM
 # mod (`mod_hooks::unsupported`).
 wasm-mods = ["session/wasm-mods", "dep:wasm_host"]
+# The scripts of mods (`session/script-mods`, `script_host`, docs/MODS.md). It
+# is turned on wherever `wasm-mods` is. Without it the game refuses a profile
+# with a mod that has a script.
+script-mods = ["session/script-mods"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
 # Hosting and joining by short room code (`net/relay`).
@@ -171,6 +182,7 @@ probes = [
     "saves/probes",
     "script_ncs/probes",
     "sim/probes",
+    "dep:vehicle_probes",
     "vfs/probes",
 ]
 

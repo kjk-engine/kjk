@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `39b2f76c25bb16cc`.
+Edition `1e0a7bec2c13fe16`.
 
 ## Contents
 
@@ -318,6 +318,30 @@ Edition `39b2f76c25bb16cc`.
   - [Shock Bolt](#remote-bolt)
   - [Sonic Blast](#remote-sonic)
   - [Stim Dart](#remote-dart)
+- [Vehicles and Ships](#vehicles)
+  - [Seats](#vehicles-seats)
+  - [Docking](#vehicles-dock)
+  - [Escape Pods](#vehicles-pods)
+  - [Guns and Damage](#vehicles-guns)
+  - [Sensors](#vehicles-sensors)
+  - [Guided Missiles](#vehicles-missiles)
+  - [Power](#vehicles-power)
+  - [Heat](#vehicles-heat)
+  - [Effects of Parts](#vehicles-effects)
+  - [Pilots Who Give Up](#vehicles-choices)
+  - [Large Battles](#vehicles-detail)
+  - [Crews](#vehicles-crew)
+  - [Repairs](#vehicles-repair)
+  - [Vehicles from the Console](#vehicles-console)
+  - [Speed Limits](#vehicles-limits)
+  - [Vehicles of Mods](#vehicles-orders)
+  - [AI Pilots](#vehicles-pilots)
+  - [Mounts](#vehicles-mounts)
+- [Open Space](#space)
+  - [Cells in Open Space](#space-cells)
+  - [Ships on Their Own](#space-traffic)
+  - [Fast Flight](#space-travel)
+  - [Campaign Clock](#space-campaign)
 - [Advanced Combat Rules](#duel)
   - [Stamina](#duel-meters)
   - [Perfect Block Slow Motion](#duel-slow-motion)
@@ -4463,7 +4487,8 @@ A stroke of strength above 10 knocks a thrown lightsaber out of the air.
 
 In co-op, a player on another machine sees the world a little late. The
 game checks that player's shots and blades against other characters where
-the player saw them, up to 0.4 seconds in the past. When a
+the player saw them, up to 0.4 seconds in the past. The same
+holds for the guns of vehicles and ships. When a
 blade hits a player who could block it, the game waits up to
 0.1 seconds for that player's block.
 
@@ -13631,6 +13656,699 @@ A dart heals 10% of the party member's maximum hit points.
 A party member revived by a dart gets up with 25% of its maximum hit points.
 
 <sub>Source: Ours. Code: `sim::world::remote::kit::kit`.</sub>
+
+## <a id="vehicles"></a>Vehicles and Ships
+
+A vehicle has seats, and a character enters a free seat that is close enough.
+The character in the pilot's seat steers the vehicle. How fast a vehicle is and
+how it turns stand in its own record, which a mod can change. This chapter
+covers what holds for every vehicle.
+
+### <a id="vehicles-seats"></a>Seats
+
+A character can enter a vehicle within 3 m of its hull, of
+the seat or of one of the seat's exits. A character that is inside of a ship has
+to be within 3 m of the seat or of one of its exits. A
+character that leaves a seat steps to the first exit of the seat that is not
+blocked. In space an exit without ground under it is blocked too. If every exit is
+blocked, the character stays in the seat. A character that is knocked out or dies
+in a seat falls out of it.
+
+<a id="vehicles-seats-reach-m"></a>**Seat Reach** = **3 m** · `vehicles.seats.reach_m`
+
+A character can enter a vehicle within 3 m of its hull, of the seat or of one of the seat's exits.
+
+<sub>Source: ours. Code: `sim::world::craft_seats::vehicle_seats`.</sub>
+
+### <a id="vehicles-dock"></a>Docking
+
+A ship docks when its pilot asks for it and a free dock port of the ship is
+close to a free dock port of another craft. The two ports have to be within
+3 m of each other, they have to face each other to within
+20 deg, and the ship has to be slower than
+4 m/s relative to the other craft. The other craft then
+draws the ship to its port. The ship leaves the port when its pilot asks again.
+A port that is larger than the port of the other craft does not fit. The crew of an
+enemy ship keeps its ports shut until the ship is out of action.
+
+A tractor beam docks another ship by force. It takes hold of the ship that the
+missiles of the pilot are being locked on, or else of the nearest enemy or ship out
+of action. The ship has to be in front of a dock port that it fits, and it must not
+be faster than 60 m/s relative to the ship with the beam.
+The beam has to stay on until the ship is at the port. The pilot of the ship with
+the beam lets it go with the key that docks. A boarding pod docks by force too. It
+docks where the other ship has a place for boarders to break in.
+
+When two ships are joined by force, everybody aboard one of them is an enemy of
+everybody aboard the other one until the ships part.
+
+A ship with an inside can have a ramp. People walk over it between the inside and
+the ground. The ramp is down while the ship stands on the ground and is not faster
+than 0.5 m/s. It goes up when the ship gets ready to take off.
+
+<a id="vehicles-dock-reach-m"></a>**Docking Reach** = **3 m** · `vehicles.dock.reach_m`
+
+A dock port catches the port of a ship within 3 m.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-angle-deg"></a>**Docking Angle** = **20 deg** · `vehicles.dock.angle_deg`
+
+Two dock ports have to face each other to within 20 deg, and the ships can lean by as much to the side.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-speed-m-s"></a>**Docking Speed** = **4 m/s** · `vehicles.dock.speed_m_s`
+
+A ship that comes to a dock port faster than 4 m/s is not caught.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-draw-m-s"></a>**Drawing Speed** = **1 m/s** · `vehicles.dock.draw_m_s`
+
+A dock port draws a ship in with 1 m/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-turn-deg-s"></a>**Drawing Turn Rate** = **10 deg/s** · `vehicles.dock.turn_deg_s`
+
+A dock port turns a ship into its place with 10 deg/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-push-m-s"></a>**Undocking Speed** = **1.5 m/s** · `vehicles.dock.push_m_s`
+
+A ship that leaves a dock port is pushed away with 1.5 m/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-beam-speed-m-s"></a>**Tractor Beam Speed** = **60 m/s** · `vehicles.dock.beam_speed_m_s`
+
+A tractor beam takes hold only of a ship that is not faster than 60 m/s relative to the ship with the beam.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-beam-turn-deg-s"></a>**Tractor Beam Turn Rate** = **30 deg/s** · `vehicles.dock.beam_turn_deg_s`
+
+A tractor beam turns a ship towards the port with 30 deg/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-ramp-m-s"></a>**Ramp Speed** = **0.5 m/s** · `vehicles.dock.ramp_m_s`
+
+A ship lets down its ramp when it stands on the ground and is not faster than 0.5 m/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::ramps_down`.</sub>
+
+### <a id="vehicles-pods"></a>Escape Pods
+
+A character leaves a ship in space with one of its escape pods. Somebody in a seat
+needs only the key. Somebody inside of the ship has to stand within
+3 m of a pod. The pod flies away from the hull and has room for
+one character. It can dock at a station or at another ship, where the character gets
+out. Only a station with a workshop gives the ship a new pod.
+
+Some ships break up a while after they were put out of action in space. Everybody in
+their seats leaves in a pod before that. A wreck with somebody aboard and without a
+pod for them stays as it is.
+
+<a id="vehicles-pods-speed-m-s"></a>**Launch Speed** = **20 m/s** · `vehicles.pods.speed_m_s`
+
+An escape pod leaves its ship with 20 m/s on top of the speed of the ship.
+
+<sub>Source: ours. Code: `sim::world::craft_pods::launch`.</sub>
+
+### <a id="vehicles-guns"></a>Guns and Damage
+
+A gun fires along the direction in which it is fitted, for as long as the player
+holds the button. A shot flies with its own speed and with that of the vehicle
+that fired it. When the vehicle that it hits has a shield on that side, the
+shield takes the damage first. What the shield does not take goes to the hull,
+and to a part when the shot hits the place of one. How much a shot does depends
+on the kind of damage and on how strong the armour is. A hull without points puts
+the vehicle out of action. Some large ships work until their most important parts
+are destroyed. Nobody can steer a vehicle that is out of action, and its guns do
+not fire.
+
+<a id="vehicles-guns-part-depth-m"></a>**Depth of a Hit** = **1 m** · `vehicles.guns.part_depth_m`
+
+A shot damages a part that is up to 1 m behind the place where the shot hits the hull.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+<a id="vehicles-guns-worn-at"></a>**Worn Part** = **50%** (`500 ‰`) · `vehicles.guns.worn_at`
+
+A part works normally until it has fewer than 500 ‰ of its points left. A part without points does not work at all.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+<a id="vehicles-guns-worn-delay"></a>**Delay of a Worn Gun** = **2** · `vehicles.guns.worn_delay`
+
+A gun that is about to break needs 2 times as long between two shots. A gun that is less worn needs less time.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+### <a id="vehicles-sensors"></a>Sensors
+
+A ship with sensors finds other ships within the range in its record. A planet or
+a station between two ships hides them from each other. Closer to another ship the
+sensors identify it, and still closer they scan it. An AI pilot attacks only a
+ship that the sensors of the pilot's own ship have found. A ship knows of up to 64
+others. When there are more, it keeps the nearest ones.
+
+<a id="vehicles-sensors-identify-share"></a>**Range of Identification** = **0.6** · `vehicles.sensors.identify_share`
+
+Sensors identify a ship from 0.6 of their range on.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-scan-share"></a>**Range of a Scan** = **0.15** · `vehicles.sensors.scan_share`
+
+Sensors scan a ship from 0.15 of their range on.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-scan-ms"></a>**Length of a Scan** = **5 seconds** (`5000 ms`) · `vehicles.sensors.scan_ms`
+
+A ship has to stay within the range of a scan for 5000 ms until the scan is complete.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-keep-share"></a>**Edge of the Range** = **1.1** · `vehicles.sensors.keep_share`
+
+Sensors lose a ship that they have found only when it is more than 1.1 times their range away.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-forget-ms"></a>**Memory of the Sensors** = **3 seconds** (`3000 ms`) · `vehicles.sensors.forget_ms`
+
+A ship that the sensors do not see any more stays in their list for 3000 ms.
+
+<sub>Source: ours. Code: `sim::world::craft_sensors::look_around`.</sub>
+
+### <a id="vehicles-missiles"></a>Guided Missiles
+
+A missile launcher locks on a ship that the sensors have found and that is in front
+of the launcher. The lock is complete when the ship has stayed there for long
+enough. Each kind of missile has its own time, angle and distance for this. A
+missile that is fired after that follows the ship. A missile that is fired earlier
+flies straight on, and so does a missile that has lost its target. A missile turns
+only so fast, and a ship that gets behind it is lost. At most 128 missiles can fly
+in one place at the same time. A launcher waits while there are so many.
+
+<a id="vehicles-missiles-lock-loss"></a>**Loss of a Lock** = **2** · `vehicles.missiles.lock_loss`
+
+While the target is not in front of the launcher, the lock gets weaker 2 times as fast as it got stronger.
+
+<sub>Source: ours. Code: `sim::world::craft_missiles::lock`.</sub>
+
+### <a id="vehicles-power"></a>Power
+
+A reactor makes power for the other parts of its vehicle. The engines, the
+shields, the weapons and the systems share this power by 16 points. At first each of
+them has 4 points. The pilot or the engineer can give one of them
+7 points, and the other three then share the rest. A
+part that gets too little power does not work until it has enough again. A vehicle
+without a reactor always has enough power, and the points change nothing there.
+
+<a id="vehicles-power-favoured-pips"></a>**Points of What Goes First** = **7** · `vehicles.power.favoured_pips`
+
+The engines, shields, weapons or systems that the crew picks get 7 of the 16 points of power.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::favoured`.</sub>
+
+<a id="vehicles-power-engine-gain"></a>**Power of the Engines** = **0.25** · `vehicles.power.engine_gain`
+
+With 8 points of power a vehicle is faster by 0.25 of its usual speed than with 4. With no points it is slower by as much. How fast it speeds up changes in the same way.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
+
+<a id="vehicles-power-shield-gain"></a>**Power of the Shields** = **1** · `vehicles.power.shield_gain`
+
+With 8 points of power the shields charge faster by 1 times their usual rate than with 4. With no points they charge more slowly by as much.
+
+<sub>Source: ours. Code: `vehicle_api::damage::VehicleCatalog::shield`.</sub>
+
+<a id="vehicles-power-weapon-gain"></a>**Power of the Weapons** = **0.5** · `vehicles.power.weapon_gain`
+
+With 8 points of power the guns fire more often by 0.5 of their usual rate than with 4. With no points they fire less often by as much.
+
+<sub>Source: ours. Code: `sim::world::craft_systems::slower_guns`.</sub>
+
+<a id="vehicles-power-sensor-gain"></a>**Power of the Sensors** = **0.25** · `vehicles.power.sensor_gain`
+
+With 8 points of power for the systems the sensors reach further by 0.25 of their usual range than with 4. With no points they reach less far by as much.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::senses`.</sub>
+
+### <a id="vehicles-heat"></a>Heat
+
+Some parts get hot while they work. A part that is as hot as it can get stops and
+has to cool down before it works again. A part has 100 ‰ of
+the heat that it can take less after each second.
+
+<a id="vehicles-heat-cool-per-s"></a>**Cooling** = **10%** (`100 ‰`) · `vehicles.heat.cool_per_s`
+
+In a second a part gets rid of 100 ‰ of the heat that it can take.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::run_parts`.</sub>
+
+<a id="vehicles-heat-cooled-at"></a>**Restart of a Hot Part** = **50%** (`500 ‰`) · `vehicles.heat.cooled_at`
+
+A part that got too hot works again when it has no more than 500 ‰ of the heat that it can take.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::run_parts`.</sub>
+
+### <a id="vehicles-effects"></a>Effects of Parts
+
+Some parts do something when the pilot presses a key. The record of the part says
+how long the effect lasts and how long the part rests after that. An afterburner
+makes a vehicle 1.5 times as fast and makes it speed up
+2 times as hard. An overcharged shield charges
+4 times as fast and does not wait after a hit. The
+sensors of others find a cloaked vehicle only from 0.3 of the
+usual distance. Chaff makes missiles lose the vehicle that they follow. How often
+this works depends on the kind of missile. Nobody can lock a missile on the vehicle
+while its chaff lasts.
+
+<a id="vehicles-effects-burst-speed"></a>**Speed of an Afterburner** = **1.5** · `vehicles.effects.burst_speed`
+
+An afterburner makes a vehicle 1.5 times as fast.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
+
+<a id="vehicles-effects-burst-push"></a>**Thrust of an Afterburner** = **2** · `vehicles.effects.burst_push`
+
+An afterburner makes a vehicle speed up 2 times as hard.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
+
+<a id="vehicles-effects-overcharge"></a>**Overcharged Shield** = **4** · `vehicles.effects.overcharge`
+
+An overcharged shield charges 4 times as fast.
+
+<sub>Source: ours. Code: `vehicle_api::damage::VehicleCatalog::shield`.</sub>
+
+<a id="vehicles-effects-cloaked"></a>**Sensor Cloak** = **0.3** · `vehicles.effects.cloaked`
+
+Sensors find a cloaked vehicle only within 0.3 of the distance from which they usually find it.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::senses`.</sub>
+
+### <a id="vehicles-choices"></a>Pilots Who Give Up
+
+An AI pilot can do more in a fight than attack. Its record says when it flees, throws
+its cargo away, surrenders or calls for help. The pilot compares how strong both sides
+are. The ships of its own side count when they are within 6000 m.
+A call for help reaches ships of its side within 15000 m that attack
+nobody at that time. A ship that has surrendered stops, and nobody attacks it.
+
+<a id="vehicles-choices-friends-m"></a>**Friends in a Fight** = **6000 m** · `vehicles.choices.friends_m`
+
+An AI pilot counts on the ships of its side within 6000 m when it decides whether to fight on.
+
+<sub>Source: ours. Code: `sim::world::craft_choices::choose`.</sub>
+
+<a id="vehicles-choices-call-m"></a>**Call for Help** = **15000 m** · `vehicles.choices.call_m`
+
+The call for help of an AI pilot reaches the ships of its side within 15000 m.
+
+<sub>Source: ours. Code: `sim::world::craft_choices::choose`.</sub>
+
+### <a id="vehicles-detail"></a>Large Battles
+
+In a cell with more than 64 crafts, some of them are simulated in a
+simpler way. The crafts of the players, their targets and their attackers keep full detail.
+So do other crafts within 3000 m of a player, the nearest first, until
+64 crafts have it. The AI pilots and gunners of all other crafts move
+the controls in one of 5 ticks. Their guns fire
+4 shots as one, in 4 times the usual time.
+A shot meets such a craft as a stretched sphere, so it damages the shield and the hull and no part.
+
+<a id="vehicles-detail-crafts"></a>**Crafts at Full Detail** = **64** · `vehicles.detail.crafts`
+
+At most 64 crafts of a cell have full detail.
+
+<sub>Source: ours. Code: `sim::world::craft_detail::Onlookers::look`.</sub>
+
+<a id="vehicles-detail-near-m"></a>**Crafts Near a Player** = **3000 m** · `vehicles.detail.near_m`
+
+In a large battle, a craft within 3000 m of a player can keep full detail.
+
+<sub>Source: ours. Code: `vehicle_api::NearestFirst`.</sub>
+
+<a id="vehicles-detail-steer-ticks"></a>**Slower Crews** = **5** · `vehicles.detail.steer_ticks`
+
+The AI crew of a craft with simple detail moves the controls in one of 5 ticks.
+
+<sub>Source: ours. Code: `sim::world::craft_detail::SimpleCrafts::moves`.</sub>
+
+<a id="vehicles-detail-volley"></a>**Shots in a Volley** = **4** · `vehicles.detail.volley`
+
+A gun of a craft with simple detail fires 4 shots as one.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::fire`.</sub>
+
+### <a id="vehicles-crew"></a>Crews
+
+A companion in a gunner's seat fires at enemies. Such a companion aims past the
+target by a little. The more Dexterity and Awareness the companion has, the smaller
+this mistake is. The points are the Dexterity modifier and the ranks in Awareness
+together. Each point makes the mistake smaller by 0.04 of
+what it is without any, up to 0.6. A crew member without a body
+has points in the vehicle's own record.
+
+<a id="vehicles-crew-aim-per-point"></a>**Aim of a Companion** = **0.04** · `vehicles.crew.aim_per_point`
+
+Each point of Dexterity modifier and each rank in Awareness makes the mistake in a companion's aim smaller by 0.04 of its usual size.
+
+<sub>Source: ours. Code: `sim::world::craft_sky::gunners`.</sub>
+
+<a id="vehicles-crew-aim-most"></a>**Best Aim of a Companion** = **0.6** · `vehicles.crew.aim_most`
+
+Dexterity and Awareness take away at most 0.6 of the mistake in a companion's aim.
+
+<sub>Source: ours. Code: `sim::world::craft_sky::gunners`.</sub>
+
+### <a id="vehicles-repair"></a>Repairs
+
+A character repairs a damaged part of a ship at the repair spot of the part, while
+the use key is held within 1.5 m of the spot. A crew member in an
+engineer's seat repairs the part that is damaged the most and needs no key. Every part
+has 1000‰ of its strength when it is whole. A character gives back
+10 ‰ in a second, and 2 ‰ more for each
+point of Repair. In flight a part can be repaired up to 750 ‰.
+A station with a workshop repairs a docked ship completely, its hull too.
+
+<a id="vehicles-repair-reach-m"></a>**Repair Reach** = **1.5 m** · `vehicles.repair.reach_m`
+
+A character has to be within 1.5 m of a repair spot to repair the part.
+
+<sub>Source: ours. Code: `sim::world::craft_repairs::by_hand`.</sub>
+
+<a id="vehicles-repair-per-s"></a>**Repair Speed** = **1%** (`10 ‰`) · `vehicles.repair.per_s`
+
+A character without the Repair skill gives a part 10 ‰ of its strength back in a second.
+
+<sub>Source: ours. Code: `sim::world::craft_repairs::speed`.</sub>
+
+<a id="vehicles-repair-per-rank"></a>**Repair Speed of a Rank** = **0.2%** (`2 ‰`) · `vehicles.repair.per_rank`
+
+Each point of Repair, with the Intelligence modifier, adds 2 ‰ in a second.
+
+<sub>Source: ours. Code: `sim::world::craft_repairs::speed`.</sub>
+
+<a id="vehicles-repair-field-most"></a>**Limit of Repairs in Flight** = **75%** (`750 ‰`) · `vehicles.repair.field_most`
+
+A crew can repair a part up to 750 ‰ of its strength. The rest needs a station.
+
+<sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
+
+<a id="vehicles-repair-station-per-s"></a>**Repair Speed of a Station** = **2.5%** (`25 ‰`) · `vehicles.repair.station_per_s`
+
+A station gives the hull and each part of a docked ship 25 ‰ of their strength back in a second.
+
+<sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
+
+### <a id="vehicles-console"></a>Vehicles from the Console
+
+The console's vehicle command puts a vehicle in front of the player's
+character. When something is in the way there, the vehicle appears on another
+side of the character. When there is no room on any side, no vehicle appears and
+the console says so.
+
+<a id="vehicles-console-gap-m"></a>**Distance of a New Vehicle** = **0.8 m** · `vehicles.console.gap_m`
+
+A vehicle from the console appears at least 0.8 m from the player's character.
+
+<sub>Source: ours. Code: `sim::world::craft_spawn::call_in`.</sub>
+
+<a id="vehicles-console-most-called"></a>**Vehicles in One Order** = **8** · `vehicles.console.most_called`
+
+One vehicle or wingman command puts at most 8 vehicles with AI pilots into the area. They form a squad.
+
+<sub>Source: ours. Code: `sim::world::cheats`.</sub>
+
+### <a id="vehicles-limits"></a>Speed Limits
+
+A record cannot make a vehicle faster than these limits. The game refuses such
+a record when it loads.
+
+<a id="vehicles-limits-hover-m-s"></a>**Fastest Hover Vehicle** = **300 m/s** · `vehicles.limits.hover_m_s`
+
+A swoop bike or a landspeeder can go up to 300 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::hover::Hover`.</sub>
+
+<a id="vehicles-limits-wheeled-m-s"></a>**Fastest Wheeled Vehicle** = **150 m/s** · `vehicles.limits.wheeled_m_s`
+
+A vehicle with wheels or tracks can go up to 150 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::wheeled::Wheeled`.</sub>
+
+<a id="vehicles-limits-walker-m-s"></a>**Fastest Walker** = **40 m/s** · `vehicles.limits.walker_m_s`
+
+A vehicle that walks can go up to 40 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::walker::Walker`.</sub>
+
+<a id="vehicles-limits-mount-m-s"></a>**Fastest Mount** = **30 m/s** · `vehicles.limits.mount_m_s`
+
+A creature that somebody rides can go up to 30 m/s.
+
+<sub>Source: ours. Code: `vehicle_api::mount::MountDef`.</sub>
+
+<a id="vehicles-limits-rail-m-s"></a>**Fastest Vehicle on a Path** = **1000 m/s** · `vehicles.limits.rail_m_s`
+
+A vehicle that follows a path can go up to 1000 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::rail::Rail`.</sub>
+
+<a id="vehicles-limits-air-m-s"></a>**Fastest Ship in Air** = **600 m/s** · `vehicles.limits.air_m_s`
+
+A ship that flies in air can go up to 600 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::atmosphere::Atmosphere`.</sub>
+
+<a id="vehicles-limits-space-m-s"></a>**Fastest Ship** = **3000 m/s** · `vehicles.limits.space_m_s`
+
+A ship in space can fly up to 3000 m/s without a jump.
+
+<sub>Source: ours. Code: `vehicle_handling::space::Space`.</sub>
+
+<a id="vehicles-limits-push-m-s2"></a>**Strongest Push of a Mod's Model** = **500 m/s²** · `vehicles.limits.push_m_s2`
+
+A handling model of a mod can change the speed of a vehicle by at most 500 m/s² in a second. A stronger push is cut down to this. The gravity comes on top.
+
+<sub>Source: ours. Code: `vehicle_handling::outside::push`.</sub>
+
+<a id="vehicles-limits-spin-deg-s"></a>**Fastest Turn of a Mod's Model** = **720 deg/s** · `vehicles.limits.spin_deg_s`
+
+A handling model of a mod can turn a vehicle by at most 720 deg/s in a second.
+
+<sub>Source: ours. Code: `vehicle_handling::outside::push`.</sub>
+
+### <a id="vehicles-orders"></a>Vehicles of Mods
+
+What mods can do with vehicles that are in the game.
+
+<a id="vehicles-orders-arrive-m"></a>**Distance at Which a Vehicle Has Arrived** = **100 m** · `vehicles.orders.arrive_m`
+
+A mod can send the AI pilot of a vehicle to a place. The mod hears that the
+vehicle has arrived when it is within 100 m of the place.
+
+<sub>Source: ours. Code: `world::craft_news::looks`.</sub>
+
+<a id="vehicles-orders-crafts"></a>**Most Vehicles in a Cell for New Ones** = **300 vehicles** · `vehicles.orders.crafts`
+
+A mod can create a vehicle only where fewer than 300 vehicles are.
+Vehicles of the game and of players still come in when there are more. Objects
+in space do not count.
+
+<sub>Source: ours. Code: `world::craft_spawn::create`.</sub>
+
+<a id="vehicles-orders-objects"></a>**Most Objects in a Cell for New Ones** = **512 objects** · `vehicles.orders.objects`
+
+A mod can create an object in space, such as a cargo capsule or a mine, only
+where fewer than 512 objects are.
+
+<sub>Source: ours. Code: `world::craft_spawn::create_object`.</sub>
+
+<a id="vehicles-orders-looks-ticks"></a>**Proximity Object Check Interval** = **4** · `vehicles.orders.looks_ticks`
+
+An automatic space object checks for nearby ships once every 4 ticks.
+
+<sub>Source: ours. Code: `sim::world::craft_objects::run`.</sub>
+
+### <a id="vehicles-pilots"></a>AI Pilots
+
+An AI pilot updates its target plan and sensor scan once every
+10 ticks, staggered across crafts by entity ID.
+
+<a id="vehicles-pilots-plan-ticks"></a>**AI Pilot Planning Interval** = **10** · `vehicles.pilots.plan_ticks`
+
+An AI pilot updates its plan and sensors once every 10 ticks.
+
+<sub>Source: ours. Code: `sim::world::craft_pilots::vehicle_pilots`.</sub>
+
+### <a id="vehicles-mounts"></a>Mounts
+
+A creature steered by a rider stands still instead of stepping when its speed is
+below 0.05 m/s.
+
+<a id="vehicles-mounts-stands-m-s"></a>**Mount Standstill Speed** = **0.05 m/s** · `vehicles.mounts.stands_m_s`
+
+A ridden creature slower than 0.05 m/s stands still.
+
+<sub>Source: ours. Code: `sim::world::craft_mounts::Ridden::command`.</sub>
+
+## <a id="space"></a>Open Space
+
+Ships in open space fly in cells. A cell is a bubble around a group of ships, and
+not a fixed box. Two groups that meet come into one cell, and a group that flies
+away gets a cell of its own. Nobody sees any of this. These rules count only in a
+game whose host turns them on.
+
+### <a id="space-cells"></a>Cells in Open Space
+
+Two cells become one when a ship of one is within 10000 m of a ship
+of the other. A cell becomes two when two groups of its ships have been more than
+20000 m apart for 10 seconds. It stays whole while
+a shot or a pilot's target connects the groups. A cell that no player needs is
+stored after 10 seconds, and it comes back when a ship comes
+close to where its ships are.
+
+A ship or a station that reaches at least 30 m from its middle is seen from
+far away. The distances for it are 40000 m and 50000 m.
+
+<a id="space-cells-merge-m"></a>**Distance to Meet** = **10000 m** · `space.cells.merge_m`
+
+Two groups of ships come into one cell when they are within 10000 m of each other.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-tell-m"></a>**Distance to Tell Clients** = **14000 m** · `space.cells.tell_m`
+
+In a session, the clients of the players get the other cell when two groups are within 14000 m of each other.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-client-wait-ms"></a>**Longest Wait for a Client** = **4 seconds** (`4000 ms`) · `space.cells.client_wait_ms`
+
+Ships that change to another cell wait for the clients of their players for at most 4 seconds.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-handoff-wait-ms"></a>**Longest Wait After a Change of Server** = **30 seconds** (`30000 ms`) · `space.cells.handoff_wait_ms`
+
+When the goal of a jump is on another server, the ship stays in hyperspace until its players are connected to that server. It waits at most 30 seconds and arrives then.
+
+<sub>Source: ours. Code: `sim::universe_travel`.</sub>
+
+<a id="space-cells-split-m"></a>**Distance to Part** = **20000 m** · `space.cells.split_m`
+
+Two groups of ships get cells of their own when they are more than 20000 m apart.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-big-m"></a>**Size of a Big Ship** = **30 m** · `space.cells.big_m`
+
+A ship or a station counts as big when a part of it is at least 30 m away from its middle.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-big-merge-m"></a>**Distance to Meet a Big Ship** = **40000 m** · `space.cells.big_merge_m`
+
+Two groups of ships come into one cell when they are within 40000 m of each other and one of the two ships is big.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-big-split-m"></a>**Distance to Part from a Big Ship** = **50000 m** · `space.cells.big_split_m`
+
+A group of ships gets a cell of its own when it is more than 50000 m away from a big ship.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-split-after-ms"></a>**Time to Part** = **10 seconds** (`10000 ms`) · `space.cells.split_after_ms`
+
+The groups have to be apart for 10 seconds first.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-widest-m"></a>**Widest Group** = **200000 m** · `space.cells.widest_m`
+
+A group of ships that is wider than 200000 m is parted at its widest gap at once.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-origin-m"></a>**Distance to Move the Origin** = **50000 m** · `space.cells.origin_m`
+
+The origin of a cell moves to the middle of its ships when one of them is more than 50000 m away from it on one axis.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-empty-after-ms"></a>**Time to Store** = **10 seconds** (`10000 ms`) · `space.cells.empty_after_ms`
+
+A cell that no player needs is stored after 10 seconds.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+### <a id="space-traffic"></a>Ships on Their Own
+
+Traders and other ships fly through a galaxy on their own, whether a player is near or not.
+They appear when they come within 9000 m of the ship of a player, at most
+24 of them in one cell. They go on without being seen when they are more
+than 12000 m away from every player, and when their way close to a place ends.
+A ship that is out of action does not come back. A new group takes the place of a lost one
+after the time that its record names.
+
+<a id="space-traffic-near-m"></a>**Distance to Appear** = **9000 m** · `space.traffic.near_m`
+
+A ship that flies on its own appears within 9000 m of the ship of a player.
+
+<sub>Source: ours. Code: `sim::universe_traffic`.</sub>
+
+<a id="space-traffic-far-m"></a>**Distance to Disappear** = **12000 m** · `space.traffic.far_m`
+
+A ship that flies on its own disappears when it is more than 12000 m away from the ships of all players.
+
+<sub>Source: ours. Code: `sim::universe_traffic`.</sub>
+
+<a id="space-traffic-most"></a>**Most Ships** = **24** · `space.traffic.most`
+
+At most 24 ships that fly on their own are in one cell.
+
+<sub>Source: ours. Code: `sim::universe_traffic`.</sub>
+
+### <a id="space-travel"></a>Fast Flight
+
+A ship on a fast flight through a star system steers around planets, moons and stars
+that lie across its course, keeping at least 1.25 radii clear of
+each body's centre.
+
+<a id="space-travel-clears-radii"></a>**Body Clearance** = **1.25** · `space.travel.clears_radii`
+
+A ship on a fast flight clears any planet, moon or star along its way by at least 1.25 body radii.
+
+<sub>Source: ours. Code: `sim::universe_travel::way_to`.</sub>
+
+### <a id="space-campaign"></a>Campaign Clock
+
+A player or mod can advance the campaign clock by up to 2592000 s in a
+single request. In a session with players in separate areas, a player who asks to wait gives
+the others 60 seconds to agree.
+
+<a id="space-campaign-most-skip-s"></a>**Longest Time Skip** = **2592000 s** · `space.campaign.most_skip_s`
+
+One request can advance the campaign clock by at most 2592000 s.
+
+<sub>Source: ours. Code: `sim::world::mod_campaign::skip_time`.</sub>
+
+<a id="space-campaign-waits-for-others-ms"></a>**Time-Skip Wait** = **60 seconds** (`60000 ms`) · `space.campaign.waits_for_others_ms`
+
+A player who asks to skip time waits up to 60 seconds for players in other areas to agree.
+
+<sub>Source: ours. Code: `sim::world::mod_campaign::wait`.</sub>
 
 ## <a id="duel"></a>Advanced Combat Rules
 

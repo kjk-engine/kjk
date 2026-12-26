@@ -313,6 +313,7 @@ fn a_module_left_follows_a_change_of_the_combat_mode() {
             mod_components: Vec::new(),
             authority_components: Vec::new(),
             awaited: Vec::new(),
+            crafts: Vec::new(),
         }]);
 
         let level = arena_level(AnimTable::stand_in(), loaded_without);

@@ -1,9 +1,32 @@
-//! Commands that change the area: spawn and clearfoes.
+//! Commands that change the area: spawn, vehicle, wingman, wing, helm, voyage, skiptime, refit
+//! and clearfoes.
 
-use sim::action::{Action, ArenaOrder};
+use sim::InternId;
+use sim::action::{
+    Action, ArenaOrder, Call, CheatOrder, Goal, HelmOrder, HelmSide, TravelOrder, WingOrder,
+};
+use sim::cheats::limits;
 
 use super::{Ran, order};
-use crate::{Alias, Arg, ArgKind, Facts, Group, Kind, Parsed, Place, Spec};
+use crate::{Alias, Arg, ArgKind, Facts, Group, Kind, Parsed, Place, Refusal, Spec};
+
+/// The words for the orders of a squad, in the order of `WingOrder::ALL`.
+const ORDERS: [&str; 4] = ["free", "follow", "attack", "hold"];
+
+/// The words for the orders of a helm. The last four are in the order of `HelmSide::ALL`.
+const HELM: [&str; 6] = ["off", "course", "front", "left", "right", "rear"];
+
+/// The words for the ways in which a ship travels.
+const TRAVEL: [&str; 5] = ["stop", "cruise", "jump", "land", "launch"];
+
+/// How fast a ship flies by order when the player does not say it, in percent.
+const HELM_SPEED: u8 = 50;
+
+/// How many vehicles come with one command.
+const COUNT: ArgKind = ArgKind::Int {
+    min: 1,
+    max: limits::VEHICLES_MOST as i64,
+};
 
 pub static SPECS: &[Spec] = &[
     Spec {
@@ -16,6 +39,110 @@ pub static SPECS: &[Spec] = &[
         place: Place::Game,
         kind: Kind::Cheat,
         run: spawn,
+    },
+    Spec {
+        name: "vehicle",
+        aliases: &[],
+        args: &[
+            Arg::new("NAME", ArgKind::Vehicle),
+            Arg::optional("PILOT", ArgKind::Pilot),
+            Arg::optional("COUNT", COUNT),
+        ],
+        help: "Put a vehicle (NAME) in front of you. NAME can also be a set of parts for a vehicle, such as courier_scout. With PILOT, such as regular, an enemy flies it. With COUNT there are so many enemies, and they fly as a squad.",
+        example: "vehicle speeder_bike",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Cheat,
+        run: vehicle,
+    },
+    Spec {
+        name: "wingman",
+        aliases: &[],
+        args: &[
+            Arg::new("NAME", ArgKind::Vehicle),
+            Arg::new("PILOT", ArgKind::Pilot),
+            Arg::optional("COUNT", COUNT),
+        ],
+        help: "Put a vehicle (NAME) with an AI pilot (PILOT) who fights on your side into the area. COUNT is how many of them there are. They follow the ship that you sit in. The wing command gives them orders.",
+        example: "wingman courier regular 2",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Cheat,
+        run: wingman,
+    },
+    Spec {
+        name: "wing",
+        aliases: &[],
+        args: &[Arg::new("ORDER", ArgKind::OneOf(&ORDERS))],
+        help: "Give an order to the AI pilots who follow your ship. \"free\" lets them attack the enemies that they find. \"follow\" keeps them in the formation. \"attack\" sends them to the target of your missiles, or to the enemy in front of you. \"hold\" makes them stay where they are.",
+        example: "wing attack",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Session,
+        run: wing,
+    },
+    Spec {
+        name: "helm",
+        aliases: &[],
+        args: &[
+            Arg::new("ORDER", ArgKind::OneOf(&HELM)),
+            Arg::optional("PERCENT", ArgKind::Int { min: 0, max: 100 }),
+            Arg::optional(
+                "METRES",
+                ArgKind::Int {
+                    min: 0,
+                    max: u16::MAX as i64,
+                },
+            ),
+        ],
+        help: "Let the ship that you sit in fly by itself. \"course\" turns it to where you look, and it flies on. \"front\", \"left\", \"right\" and \"rear\" keep that side of the ship to the target of your missiles, or to the ship in front of you. METRES is how far away your ship stays from it. With 0 it stays as far away as it is now. PERCENT is how much of its top speed it uses, and without it that is 50. \"off\" ends the order, and so does steering by hand.",
+        example: "helm left 50 3000",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Session,
+        run: helm,
+    },
+    Spec {
+        name: "voyage",
+        aliases: &[],
+        args: &[
+            Arg::new("ORDER", ArgKind::OneOf(&TRAVEL)),
+            Arg::optional("PLACE", ArgKind::SpacePlace),
+        ],
+        help: "Let the ship that you sit in travel through the galaxy. \"cruise\" is a fast flight through the star system. With PLACE, such as dantooine, the ship flies there by itself. Without it the ship flies to where its nose points. \"jump\" brings the ship to a PLACE in another star system. \"land\" brings the ship down to a PLACE where ships can land, such as dantooine_courtyard. The ship has to be close to the planet or to the station that has the place. \"launch\" brings a ship that stands in such a place back into space. \"stop\" ends the flight, or the charge before it. A jump cannot be stopped.",
+        example: "voyage jump tatooine",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Session,
+        run: travel,
+    },
+    Spec {
+        name: "skiptime",
+        aliases: &[],
+        args: &[Arg::new(
+            "MINUTES",
+            ArgKind::Int {
+                min: 1,
+                max: sim::MOST_SKIP_S as i64 / 60,
+            },
+        )],
+        help: "Move the clock of the campaign forward by MINUTES. Characters, fights and conversations do not change. Mods hear of it, for example an economy whose prices go on. When players are in several areas, somebody in each of these areas has to enter this command within a minute. The clock then moves by the shortest time that somebody asked for. Some projects do not allow it.",
+        example: "skiptime 480",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Session,
+        run: skip_time,
+    },
+    Spec {
+        name: "refit",
+        aliases: &[],
+        args: &[Arg::new("PARTS", ArgKind::Vehicle)],
+        help: "Give the vehicle that you sit in other parts. PARTS is a set of parts for it, such as courier_scout. The name of the vehicle itself brings its usual parts back.",
+        example: "refit courier_scout",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Cheat,
+        run: refit,
     },
     Spec {
         name: "clearfoes",
@@ -34,6 +161,118 @@ fn spawn(parsed: &Parsed, _: &Facts) -> Ran {
     let template = parsed.word(0).unwrap_or("").to_string();
     let said = format!("Spawning {template}.");
     order(Action::Arena(ArenaOrder::Spawn(template)), said)
+}
+
+fn vehicle(parsed: &Parsed, _: &Facts) -> Ran {
+    call(parsed, false)
+}
+
+fn wingman(parsed: &Parsed, _: &Facts) -> Ran {
+    call(parsed, true)
+}
+
+/// Calls the vehicles that the words of a command name.
+fn call(parsed: &Parsed, is_ally: bool) -> Ran {
+    let name = parsed.word(0).unwrap_or("");
+    let call = Call {
+        vehicle: InternId::of(name),
+        pilot: parsed.word(1).map(InternId::of),
+        // Without a number there is one.
+        count: parsed.byte(2).max(1),
+        is_ally,
+    };
+    let said = match call.count {
+        1 => format!("Calling {name}."),
+        count => format!("Calling {count} times {name}."),
+    };
+    order(Action::Cheat(CheatOrder::Vehicle(call)), said)
+}
+
+fn wing(parsed: &Parsed, _: &Facts) -> Ran {
+    let word = parsed.word(0).unwrap_or("");
+    let nth = ORDERS.iter().position(|order| *order == word);
+    let asked = nth.map_or(WingOrder::Free, |nth| WingOrder::ALL[nth]);
+    order(
+        Action::OrderWing(asked),
+        format!("Your squad gets the order \"{word}\"."),
+    )
+}
+
+fn helm(parsed: &Parsed, _: &Facts) -> Ran {
+    let word = parsed.word(0).unwrap_or("");
+    let nth = HELM.iter().position(|order| *order == word).unwrap_or(0);
+    let percent = parsed.get(1).map_or(HELM_SPEED, |_| parsed.byte(1));
+    let speed = (u16::from(percent) * 255 / 100) as u8;
+    let asked = match nth {
+        0 => HelmOrder::End,
+        1 => HelmOrder::Course { speed },
+        side => HelmOrder::Keep {
+            to: None,
+            side: HelmSide::ALL[side - 2],
+            far_m: parsed.int(2) as u16,
+            speed,
+        },
+    };
+    order(
+        Action::OrderHelm(asked),
+        format!("Your ship gets the order \"{word}\"."),
+    )
+}
+
+fn travel(parsed: &Parsed, _: &Facts) -> Ran {
+    let word = parsed.word(0).unwrap_or("");
+    let place = parsed.word(1);
+    let to = place.map(InternId::of);
+    let (asked, said) = match (word, to, place) {
+        ("cruise", None, _) => (
+            TravelOrder::Go(Goal::Cruise(None)),
+            "Your ship prepares for a fast flight.".to_string(),
+        ),
+        ("cruise", to, Some(name)) => (
+            TravelOrder::Go(Goal::Cruise(to)),
+            format!("Your ship prepares for a fast flight to {name}."),
+        ),
+        ("jump", Some(to), Some(name)) => (
+            TravelOrder::Go(Goal::Jump(to)),
+            format!("Your ship prepares for a jump to {name}."),
+        ),
+        ("jump", ..) => {
+            return Err(Refusal::new(
+                "Say where the ship jumps to, such as voyage jump tatooine.",
+            ));
+        }
+        ("land", Some(to), Some(name)) => (
+            TravelOrder::Go(Goal::Land(to)),
+            format!("Your ship prepares to land at {name}."),
+        ),
+        ("land", ..) => {
+            return Err(Refusal::new(
+                "Say where the ship lands, such as voyage land dantooine_courtyard.",
+            ));
+        }
+        ("launch", ..) => (
+            TravelOrder::Go(Goal::Launch),
+            "Your ship prepares to take off.".to_string(),
+        ),
+        _ => (TravelOrder::Stop, "Your ship stops its flight.".to_string()),
+    };
+    order(Action::OrderTravel(asked), said)
+}
+
+fn skip_time(parsed: &Parsed, _: &Facts) -> Ran {
+    let minutes = parsed.int(0);
+    order(
+        Action::SkipTime {
+            seconds: (minutes * 60) as u32,
+        },
+        format!("You ask to move the clock forward by {minutes} minutes."),
+    )
+}
+
+fn refit(parsed: &Parsed, _: &Facts) -> Ran {
+    let name = parsed.word(0).unwrap_or("");
+    let said = format!("Changing the parts to {name}.");
+    order(Action::Cheat(CheatOrder::Refit(InternId::of(name))), said)
 }
 
 fn clearfoes(_: &Parsed, _: &Facts) -> Ran {

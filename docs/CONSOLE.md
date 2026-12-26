@@ -67,6 +67,12 @@ Show the kjk version.
 
 Available: anywhere. Example: `version`
 
+### `joystick [USE] [CHANGE]`
+
+Set up a joystick, a throttle or pedals for vehicles. With a USE, such as pitch, the game waits for the axis or the button that you move next. "reverse" turns an axis round. "middle" lets a throttle stand still in the middle of its way and go backward below it. "off" takes the axis away. Without a USE, the command lists your devices and what each use has.
+
+Available: anywhere. Example: `joystick pitch`
+
 ## Character
 
 ### `god`
@@ -185,6 +191,48 @@ Aliases: `arena spawn`.
 
 Available: in-game. Cheat. Example: `spawn g_sithtroop01`
 
+### `vehicle NAME [PILOT] [COUNT]`
+
+Put a vehicle (NAME) in front of you. NAME can also be a set of parts for a vehicle, such as courier_scout. With PILOT, such as regular, an enemy flies it. With COUNT there are so many enemies, and they fly as a squad.
+
+Available: in-game. Cheat. Example: `vehicle speeder_bike`
+
+### `wingman NAME PILOT [COUNT]`
+
+Put a vehicle (NAME) with an AI pilot (PILOT) who fights on your side into the area. COUNT is how many of them there are. They follow the ship that you sit in. The wing command gives them orders.
+
+Available: in-game. Cheat. Example: `wingman courier regular 2`
+
+### `wing ORDER`
+
+Give an order to the AI pilots who follow your ship. "free" lets them attack the enemies that they find. "follow" keeps them in the formation. "attack" sends them to the target of your missiles, or to the enemy in front of you. "hold" makes them stay where they are.
+
+Available: in-game. Example: `wing attack`
+
+### `helm ORDER [PERCENT] [METRES]`
+
+Let the ship that you sit in fly by itself. "course" turns it to where you look, and it flies on. "front", "left", "right" and "rear" keep that side of the ship to the target of your missiles, or to the ship in front of you. METRES is how far away your ship stays from it. With 0 it stays as far away as it is now. PERCENT is how much of its top speed it uses, and without it that is 50. "off" ends the order, and so does steering by hand.
+
+Available: in-game. Example: `helm left 50 3000`
+
+### `voyage ORDER [PLACE]`
+
+Let the ship that you sit in travel through the galaxy. "cruise" is a fast flight through the star system. With PLACE, such as dantooine, the ship flies there by itself. Without it the ship flies to where its nose points. "jump" brings the ship to a PLACE in another star system. "land" brings the ship down to a PLACE where ships can land, such as dantooine_courtyard. The ship has to be close to the planet or to the station that has the place. "launch" brings a ship that stands in such a place back into space. "stop" ends the flight, or the charge before it. A jump cannot be stopped.
+
+Available: in-game. Example: `voyage jump tatooine`
+
+### `skiptime MINUTES`
+
+Move the clock of the campaign forward by MINUTES. Characters, fights and conversations do not change. Mods hear of it, for example an economy whose prices go on. When players are in several areas, somebody in each of these areas has to enter this command within a minute. The clock then moves by the shortest time that somebody asked for. Some projects do not allow it.
+
+Available: in-game. Example: `skiptime 480`
+
+### `refit PARTS`
+
+Give the vehicle that you sit in other parts. PARTS is a set of parts for it, such as courier_scout. The name of the vehicle itself brings its usual parts back.
+
+Available: in-game. Cheat. Example: `refit courier_scout`
+
 ### `clearfoes`
 
 Remove all non-party creatures from the map.
@@ -221,9 +269,15 @@ Available: anywhere. Example: `load 0003`
 
 ### `mods [COMMANDS]`
 
-List active override folders and Steam Workshop mods in load order. Use "mods commands" to list custom mod commands and any skipped kjkconsole.2da rows.
+List active override folders and Steam Workshop mods in load order. Use "mods commands" to list custom mod commands and any skipped kjkconsole.2da rows. Use "mods costs" to list the simulation time, fuel, events and network bytes of each mod with code.
 
-Available: anywhere. Example: `mods commands`
+Available: anywhere. Example: `mods costs`
+
+### `reloadvehicles`
+
+Read the vehicles, parts and handling numbers of your mods from their files again. The game goes on where it is with the new numbers. It works in a game that you play alone.
+
+Available: in-game. Example: `reloadvehicles`
 
 ### `host [NUMBER]`
 

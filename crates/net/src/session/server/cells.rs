@@ -365,7 +365,7 @@ impl SeatCells {
     }
 
     /// The cell of the character.
-    fn home(&self) -> Option<CellId> {
+    pub(super) fn home(&self) -> Option<CellId> {
         self.set.first().map(|cell| cell.interest.cell)
     }
 
@@ -446,6 +446,14 @@ fn of_a_cell(message: &Message) -> bool {
 }
 
 impl HostCells {
+    /// The epoch and the newest state of the cell in which the player's character is, if the
+    /// client has that cell.
+    pub(super) fn home_of(&self, cells: &SeatCells) -> Option<(u16, &Snapshot)> {
+        let home = cells.set.first().filter(|cell| cell.is_live())?;
+        let now = self.now.get(&home.interest.cell)?;
+        Some((home.stay.as_ref()?.epoch, &now.snapshot))
+    }
+
     fn activation(
         &self,
         cell: CellId,
@@ -864,6 +872,7 @@ impl Server {
             world.settle(slot, &mut cells, follows);
             slot.conn.cells = Some(cells);
         });
+        self.tell_contacts_of_cells(now, step.tick);
     }
 
     /// Forgets the snapshots of the classic form, when no player uses it.

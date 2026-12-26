@@ -21,6 +21,10 @@
 //! token for `REJOIN` (the host keeps the seat a minute): the player is
 //! told, the host names its level again (the one played: handed over at
 //! once; another: planned as an install is) and sends a keyframe.
+//!
+//! A host can also send the player on to another server that has the player's
+//! character now, for example after a jump to another star system. The client
+//! joins there in the same way, and the player can get another seat.
 
 use std::io::Write as _;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -38,6 +42,7 @@ use sim::{CellId, Level, Presented, Seat, Snapshot, TickRate};
 
 use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
+use crate::own_character::Turn;
 use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
@@ -120,6 +125,8 @@ pub struct Joining {
     pub rules: Arc<rules::RuleBook>,
     /// How much longer each module's plan takes here (`--plan-delay`).
     pub plan_delay: Duration,
+    /// The character that the player brings along, until the host made it.
+    pub brought: Option<crate::own_character::Brought>,
     /// The socket's receive buffer, as the OS gave it.
     recv_buffer: Option<usize>,
 }
@@ -805,6 +812,8 @@ fn attempt_through_lobby(
             if let Some(begins) = Begins::of(&event) {
                 let begins = begins?;
                 let recv_buffer = socket.inner().recv_buffer();
+                // Another server than the one asked can have the player's character.
+                let host = client.server();
                 let client = Arc::new(Mutex::new(client));
                 let net = NetThread::spawn(socket, client.clone(), clock)
                     .map_err(|error| format!("the net thread: {error}"))?;
@@ -820,6 +829,7 @@ fn attempt_through_lobby(
                     epoch,
                     allow_client_mods,
                     ja_assets,
+                    brought: None,
                     rules: Arc::clone(&way.rules),
                     plan_delay: Duration::ZERO,
                     recv_buffer,
@@ -985,6 +995,8 @@ pub(crate) struct Joined {
     ended: Option<String>,
     /// True after `ClientEvent::Rejoining` until `Welcome` or `Ended`.
     pub(crate) rejoining: bool,
+    /// The host sent this player to another server, whose welcome has not come yet.
+    moving: bool,
     left: bool,
     frames: u64,
     /// The last frame's report, written to `net.json` at the end with the
@@ -1050,6 +1062,7 @@ pub fn install(
         fresh: Vec::new(),
         correction: [0.0; 3],
         followed: None,
+        contacts: None,
     });
     app.insert_resource(OwnSeat(seat));
     app.init_resource::<SelectedPower>();
@@ -1098,6 +1111,7 @@ pub fn install(
         folder,
         ended: None,
         rejoining: false,
+        moving: false,
         left: false,
         frames: 0,
         facts: serde_json::Value::Null,
@@ -1264,9 +1278,27 @@ pub(crate) fn advance(
         .as_deref()
         .is_some_and(|picture| picture.holds(loading.committed));
     let mut woke = false;
+    // The player's own character, once the host's world is here.
+    let seat = joined.joining.seat;
+    let turn = (joined.joining.brought.as_mut())
+        .filter(|_| joined.generation > 0)
+        .map_or(Turn::Wait, |own| {
+            own.turn(&authority.0, seat, Instant::now())
+        });
+    if matches!(turn, Turn::Made | Turn::Refused) {
+        joined.joining.brought = None;
+        info!(target: "net", made = turn == Turn::Made, "the player's own character");
+    }
+    if let (Turn::Refused, Some(told)) = (&turn, told.as_deref_mut()) {
+        told.0.push(crate::own_character::REFUSED.into());
+    }
     let events: Vec<ClientEvent> = {
         let mut client = joined.joining.client();
         client.hold_loaded(unseen);
+        if let Turn::Ask(action) = turn {
+            client.act(action);
+            woke = true;
+        }
         if let Some(outgoing) = outgoing.as_deref_mut() {
             for action in outgoing.0.drain(..) {
                 client.act(action);
@@ -1372,6 +1404,7 @@ pub(crate) fn advance(
                     });
                 }
             }
+            ClientEvent::Contacts(contacts) => own.contacts = Some(contacts),
             // The host saved (I30 P17): its copy kept among this player's
             // saves.
             ClientEvent::SaveCopy(copy) => {
@@ -1390,6 +1423,7 @@ pub(crate) fn advance(
             }
             ClientEvent::Installed { epoch, agreed } => {
                 info!(target: "net", epoch, agreed, "installed");
+                own.forget_contacts(epoch);
                 if let Some(mod_notices) = mod_notices.as_deref_mut() {
                     mod_notices.set_epoch(epoch);
                 }
@@ -1423,12 +1457,23 @@ pub(crate) fn advance(
                         .push("Connection to the host lost. Joining again...".into());
                 }
             }
+            ClientEvent::Moved { to, .. } => {
+                joined.rejoining = true;
+                joined.moving = true;
+                joined.joining.host = Peer::Addr(to);
+                info!(target: "net", %to, "the player's character is on another server: joining there");
+                if let Some(told) = told.as_deref_mut() {
+                    told.0.push("Connecting to the next server...".into());
+                }
+            }
             // Joined again. The token keeps the seat, so another one means
             // the host no longer knew it (it restarted, or the seat's wait
             // ran out): this side's predictions, open screens and every
             // view follow the old seat's body, so the session ends rather
             // than drive someone else's.
-            ClientEvent::Welcome(welcome) if welcome.seat != joined.joining.seat => {
+            ClientEvent::Welcome(welcome)
+                if welcome.seat != joined.joining.seat && !joined.moving =>
+            {
                 joined.rejoining = false;
                 let why = format!(
                     "the host gave this player seat {} on joining again, not its seat {}: join again",
@@ -1438,7 +1483,14 @@ pub(crate) fn advance(
             }
             ClientEvent::Welcome(welcome) => {
                 joined.rejoining = false;
+                let moved = std::mem::take(&mut joined.moving);
+                if welcome.seat != joined.joining.seat {
+                    joined.joining.seat = welcome.seat;
+                    commands.insert_resource(OwnSeat(welcome.seat));
+                }
                 own.followed = None;
+                // The host tells them again.
+                own.contacts = None;
                 info!(target: "net", seat = welcome.seat.0, "joined again");
                 if welcome.epoch != joined.welcome_epoch {
                     joined.welcome_epoch = welcome.epoch;
@@ -1452,7 +1504,10 @@ pub(crate) fn advance(
                     again.0 = true;
                 }
                 if let Some(told) = told.as_deref_mut() {
-                    told.0.push("Joined the host again.".into());
+                    told.0.push(match moved {
+                        true => "Connected to the next server.".into(),
+                        false => "Joined the host again.".into(),
+                    });
                 }
             }
             // Joined again: the host names its level. The one played here
@@ -1509,6 +1564,7 @@ pub(crate) fn advance(
             }
             ClientEvent::Ended(why) => {
                 joined.rejoining = false;
+                joined.moving = false;
                 crate::stream_loader::StreamLoader::global().cancel_all();
                 error!(target: "net", "the session ended: {why}");
                 joined.ended.get_or_insert_with(|| why.to_string());
@@ -1683,7 +1739,9 @@ pub(crate) fn advance(
                 let paused = own.presented.current().paused_by.is_some();
                 latch.apply_to_command(&mut cmd.buttons, paused);
             }
-            cmd
+            let offset =
+                crate::sim_host::view_offset_deg(own.presented.current(), joined.joining.seat);
+            crate::vehicle_use::steer(input.vehicle(), actions, (joined.look, offset), cmd)
         }
         _ => sim::Command::default(),
     };

@@ -1,4 +1,4 @@
-//! Native ECS host and [`sim_world::StagePlugin`] for Classic KOTOR combat.
+//! Native ECS host and [`sim_world::SimPlugin`] for Classic KOTOR combat.
 //!
 //! Classic runs directly against `sim_world` components and resources in
 //! `Stage::ModModeSwitch`, `Stage::ModPausedActions`, and `Stage::ModCombat`.
@@ -65,7 +65,7 @@ use sim_world::object::{
     Object, ObjectData, ObjectKind, Side, Standing, relation as module_relation,
 };
 use sim_world::party::PartyState;
-use sim_world::stages::{Stage, StagePlugin, StagePluginSet, StageSet};
+use sim_world::stages::{CombatStageExt, SimPlugin, Stage, StagePluginSet, StageSet};
 use sim_world::{
     Avatar, BashableRegard, ClassicInputAction, ClassicScriptCmd, ClassicSimOps, ClassicStepView,
     Clock, CombatLevel, FactionReputation, Fighter, Fighting, Hit, Hits, Id, LEADER_SEAT,
@@ -79,11 +79,11 @@ use combat_rtwp_types::{ClassicAction, MOD_ID, MOD_INDEX, UseConsumable, use_con
 use crate::host::{Host, ItemUseStatus};
 use crate::{Rules, actions, combat_tick, on_action, on_mode_change};
 
-/// [`StagePlugin`] that wires Classic KOTOR real-time-with-pause combat into
+/// [`SimPlugin`] that wires Classic KOTOR real-time-with-pause combat into
 /// `Stage::ModModeSwitch`, `Stage::ModPausedActions`, and `Stage::ModCombat`.
 pub struct ClassicCombatPlugin;
 
-impl StagePlugin for ClassicCombatPlugin {
+impl SimPlugin for ClassicCombatPlugin {
     fn name(&self) -> &'static str {
         "combat_rtwp"
     }
@@ -106,6 +106,12 @@ impl StagePlugin for ClassicCombatPlugin {
         );
     }
 
+    fn combat(&self) -> Option<&dyn CombatStageExt> {
+        Some(self)
+    }
+}
+
+impl CombatStageExt for ClassicCombatPlugin {
     fn needs_mod_combat_flush(&self) -> bool {
         true
     }
@@ -373,7 +379,7 @@ fn ready_weapon_for_combat(world: &mut World, entity: Entity) {
     }
 }
 
-/// Direct ECS host used by Classic's [`StagePlugin`] systems.
+/// Direct ECS host used by Classic's [`SimPlugin`] systems.
 pub(crate) struct EcsHost<'a> {
     now: u64,
     paused: bool,

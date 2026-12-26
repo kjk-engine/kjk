@@ -42,6 +42,7 @@ use crate::wire::{
 };
 use crate::{MAX_DATAGRAM, NetTime, Peer, Transport};
 use sim::SimRng;
+use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1045,6 +1046,12 @@ pub fn handshake() -> Probes {
         Refusal::Plan("missing end_m01aa.rim".to_string()),
         Refusal::Kicked("too many cookies".to_string()),
         Refusal::HostQuit,
+        Refusal::Moved {
+            to: SocketAddr::from(([192, 0, 2, 7], 29_170)),
+        },
+        Refusal::Moved {
+            to: SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 9], 1)),
+        },
     ] {
         let expected = want.clone();
         let mut refuse = |_: Peer, _: u64, _: &Credentials| Err(expected.clone());
@@ -1735,6 +1742,7 @@ fn variant(refusal: &Refusal) -> &'static str {
         Refusal::RulesEdition { .. } => "rules edition",
         Refusal::SyncUnavailable => "sync unavailable",
         Refusal::CombatModes { .. } => "combat modes",
+        Refusal::Moved { .. } => "moved",
     }
 }
 

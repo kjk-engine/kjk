@@ -1,0 +1,46 @@
+[package]
+name = "vehicle_probes"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Checks of the vehicles in a real simulation (`kjk sim probes`)."
+
+[dependencies]
+asset_odyssey.workspace = true
+blake3.workspace = true
+collision.workspace = true
+collision_odyssey.workspace = true
+combat_builtin = { workspace = true, features = ["combat-action"] }
+fmt_odyssey.workspace = true
+mod_abi = { workspace = true, optional = true }
+net = { workspace = true, features = ["probes"] }
+record.workspace = true
+rules.workspace = true
+script_ncs.workspace = true
+serde_json.workspace = true
+session = { workspace = true, features = ["probes"], optional = true }
+sim = { workspace = true, features = ["probes"] }
+sim_core.workspace = true
+sim_world.workspace = true
+space_api.workspace = true
+space_builtin.workspace = true
+space_kotor.workspace = true
+studio_core.workspace = true
+universe_host = { workspace = true, features = ["probes"] }
+vehicle_api.workspace = true
+vehicle_builtin.workspace = true
+vehicle_handling.workspace = true
+vfs.workspace = true
+
+[features]
+# The checks of vehicles that the WASM modules of mods drive (`mods`).
+mods = ["dep:mod_abi", "dep:session"]
+
+[[example]]
+name = "mods"
+required-features = ["mods"]
+
+[lints]
+workspace = true

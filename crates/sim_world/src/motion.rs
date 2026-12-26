@@ -290,7 +290,7 @@ pub struct Arms<'a> {
     pub moves: MoveSite<'a>,
     /// Optional per-tick motion override produced by `kjk_move_tick` hooks.
     pub motion_out: Option<MotionOut>,
-    /// Real-time weapon and saber motion driver from [`crate::stages::StagePlugin`].
+    /// Real-time weapon and saber motion driver from [`crate::stages::SimPlugin`].
     pub action: Option<&'a dyn ActionMotion>,
 }
 

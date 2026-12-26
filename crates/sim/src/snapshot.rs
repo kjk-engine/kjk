@@ -662,6 +662,8 @@ pub enum Kind {
     Object(ObjectKind, u32),
     /// A bolt in flight (`combat::Missile`).
     Missile,
+    /// A vehicle, a ship or a station (`Snapshot::crafts`).
+    Craft,
 }
 
 pub use sim_world::object::{ObjectState, lock, look, pin, sound, trap};
@@ -1092,6 +1094,9 @@ pub struct Stashed {
     /// which the next arrival makes from the module's templates
     /// (`crate::reconcile`). Play never leaves one here.
     pub awaited: Vec<Awaited>,
+    /// The vehicles that were left in it (`Snapshot::crafts`), and who of
+    /// `entities` sits in one. Their entities are in `entities` too.
+    pub crafts: Vec<(SimId, sim_world::craft::CraftState)>,
 }
 
 /// A creature of a module left that a story restore kept only by what the
@@ -1225,6 +1230,7 @@ impl Stash {
             crate::components::encode_sections(&stashed.mod_components, &mut out);
             crate::components::encode_sections(&stashed.authority_components, &mut out);
             encode_awaited(&stashed.awaited, &mut out);
+            sim_world::craft::CraftState::encode_list(&stashed.crafts, &mut out);
         }
         let entities = modules
             .iter()
@@ -1375,6 +1381,11 @@ impl Stash {
             } else {
                 Vec::new()
             };
+            let crafts = if input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+                sim_world::craft::CraftState::decode_list(input)?
+            } else {
+                Vec::new()
+            };
             modules.push(Stashed {
                 place,
                 entities,
@@ -1383,6 +1394,7 @@ impl Stash {
                 mod_components,
                 authority_components,
                 awaited,
+                crafts,
             });
         }
         Ok(Stash::new(modules))
@@ -1764,6 +1776,15 @@ pub struct Snapshot {
     /// (`ActiveLinkCrossings`), in rising actor id order. Empty on levels
     /// without navigation links and left out of `first_party_hash()`.
     pub link_crossings: Vec<(SimId, crate::walk::LinkCrossing)>,
+    /// The vehicles, ships and stations, and who rides in them, in rising id
+    /// order. A riding creature and a character in a seat are entities of their
+    /// own kind, and here is only what they have to do with a craft. It is
+    /// empty in KOTOR and TSL without mods, and no part of
+    /// [`Snapshot::first_party_hash`].
+    pub crafts: Vec<(SimId, sim_world::craft::CraftState)>,
+    /// The shots from the guns of crafts, in the order in which they were fired.
+    /// It is left out of [`Snapshot::first_party_hash`] like the crafts.
+    pub shots: Vec<sim_world::craft::CraftShot>,
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
     /// Numbers the entities the world makes.
@@ -1801,6 +1822,12 @@ pub struct Snapshot {
     /// Authority-only deferred mod events carried across ticks (PR 4.3 / 4.5).
     /// Omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
     pub deferred_mod_events: Vec<sim_core::cold_cx::DeferredModEvent>,
+    /// What the crafts of the active cell know of each other through their
+    /// sensors. Saved and replayed on the host; never sent to clients and
+    /// omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
+    pub contacts: sim_world::contacts::Contacts,
+    /// The campaign tables of the mods, and where their systems are. Never sent to clients.
+    pub mod_data: sim_world::ModData,
 }
 
 /// A companion kept for the seat that drove it (I31): its `NPC_*` number
@@ -1847,7 +1874,8 @@ impl Snapshot {
 
     /// Host-only determinism hash covering [`Self::hash`] plus every
     /// authority-only mod state surface (`authority_components`, `authority_kv`
-    /// including per-mod RNG counters, and `deferred_mod_events`). Never sent
+    /// including per-mod RNG counters, and `deferred_mod_events`) and the
+    /// `contacts` of crafts and the `mod_data`. Never sent
     /// on the wire or compared against client `Snapshot::hash()`.
     pub fn authority_hash(&self) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
@@ -1864,6 +1892,14 @@ impl Snapshot {
         let mut ev = Writer::default();
         crate::kv::encode_deferred_events(&self.deferred_mod_events, &mut ev);
         hasher.update(&ev.0);
+        // A game without crafts keeps the hash that it had before there were
+        // contacts.
+        if !self.contacts.is_empty() {
+            hasher.update(&self.contacts.bytes());
+        }
+        if !self.mod_data.is_empty() {
+            hasher.update(&self.mod_data.digest());
+        }
         SnapshotHash(*hasher.finalize().as_bytes())
     }
 
@@ -2184,7 +2220,9 @@ impl Snapshot {
     ) -> bool {
         use crate::combat::{FriendlyFire, Relation};
         let party = [shooter, target].map(|entity| self.in_party(entity));
-        if level.friendly_fire() == FriendlyFire::Off && party == [true, true] {
+        let parts = |own: &crate::module::Boarding| own.parts(shooter.id.0, target.id.0);
+        let is_boarded = self.standing.boardings.iter().any(parts);
+        if level.friendly_fire() == FriendlyFire::Off && party == [true, true] && !is_boarded {
             return false;
         }
         let side = |entity: &EntityState, party: bool| {
@@ -2620,6 +2658,10 @@ impl Snapshot {
         out.extend_from_slice(&auth_comp);
         out.extend_from_slice(&auth_kv);
         out.extend_from_slice(&ev.0);
+        out.extend_from_slice(&self.contacts.bytes());
+        let mut data = Writer::default();
+        self.mod_data.encode(&mut data);
+        out.extend_from_slice(&data.0);
         out.extend_from_slice(self.stash.bytes());
         out
     }
@@ -2728,6 +2770,8 @@ impl Snapshot {
                 .authority_kv
                 .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, true)),
             deferred_mod_events: crate::kv::encode_deferred_events_arc(&self.deferred_mod_events),
+            contacts: self.contacts.bytes(),
+            mod_data: self.mod_data.clone(),
             stash: self.stash.clone(),
         }
     }
@@ -2791,6 +2835,8 @@ impl Snapshot {
                 &parts.authority_components,
                 &parts.authority_kv,
                 &parts.deferred_mod_events,
+                &parts.contacts,
+                &parts.mod_data,
             )),
             VERSION,
             &mut { Versions::THIS_BUILD },
@@ -2955,6 +3001,8 @@ impl Snapshot {
             encode_mod_pause(self.mod_pause, out);
             out.u32(self.world_conversations);
             crate::walk::LinkCrossing::encode_list(&named.link_crossings, out);
+            sim_world::craft::CraftState::encode_list(&named.crafts, out);
+            sim_world::craft::CraftShot::encode_list(&named.shots, out);
         }
     }
 
@@ -3003,11 +3051,12 @@ impl Snapshot {
     /// component sections and the stash's bytes (`Parts::state`), whose digest
     /// must be the one the tail carries. With `rows` given, the entities come
     /// from there and are not in `bytes`.
+    #[allow(clippy::type_complexity)]
     fn read(
         bytes: &[u8],
         rows: Option<Rows>,
         stash: Option<&Stash>,
-        authority_override: Option<(&[u8], &[u8], &[u8])>,
+        authority_override: Option<(&[u8], &[u8], &[u8], &[u8], &sim_world::ModData)>,
         oldest: u32,
         versions: &mut Versions,
     ) -> Result<Self, DecodeError> {
@@ -3107,6 +3156,7 @@ impl Snapshot {
                 mod_pause,
                 world_conversations,
                 link_crossings,
+                (crafts, shots),
             ),
         ) = if current {
             let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
@@ -3179,6 +3229,15 @@ impl Snapshot {
                     } else {
                         Vec::new()
                     };
+                // Older snapshots have no crafts and no shots of them.
+                let crafts = if input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+                    (
+                        sim_world::craft::CraftState::decode_list(&mut input)?,
+                        sim_world::craft::CraftShot::decode_list(&mut input)?,
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
                 (
                     ai_styles,
                     mod_nav_goals,
@@ -3186,9 +3245,10 @@ impl Snapshot {
                     mod_pause,
                     world_conversations,
                     link_crossings,
+                    crafts,
                 )
             } else {
-                (Vec::new(), Vec::new(), Vec::new(), None, 0, Vec::new())
+                Default::default()
             };
             let spawned = Arc::new(decode_spawned(&mut input)?);
             let goods = Arc::new(Goods::decode(&mut input)?);
@@ -3318,7 +3378,7 @@ impl Snapshot {
                 damage_taken,
                 cheats,
                 (Vec::new(), Vec::new()),
-                (Vec::new(), Vec::new(), Vec::new(), None, 0, Vec::new()),
+                Default::default(),
             )
         };
         let has_phase4_state = input.since(crate::since::snapshot::PHASE4_MOD_STATE_AND_MANIFEST);
@@ -3333,12 +3393,19 @@ impl Snapshot {
             Vec::new()
         };
         let has_seam6_events = input.since(crate::since::snapshot::M4_WORLD_STREAMING);
-        let (authority_components, authority_kv, deferred_mod_events) = match authority_override {
-            Some((comp_bytes, kv_bytes, ev_bytes)) => (
-                crate::components::decode_sections_blob(comp_bytes)?,
-                crate::kv::decode_kv_sections_blob(kv_bytes, true)?,
-                crate::kv::decode_deferred_events_blob_versioned(ev_bytes, has_seam6_events)?,
-            ),
+        let authority_only = match authority_override {
+            Some((comp_bytes, kv_bytes, ev_bytes, contact_bytes, data)) => {
+                let mut contacts = Reader::new("contacts of crafts", contact_bytes);
+                let lists = sim_world::contacts::Contacts::decode(&mut contacts)?;
+                contacts.finish()?;
+                (
+                    crate::components::decode_sections_blob(comp_bytes)?,
+                    crate::kv::decode_kv_sections_blob(kv_bytes, true)?,
+                    crate::kv::decode_deferred_events_blob_versioned(ev_bytes, has_seam6_events)?,
+                    lists,
+                    data.clone(),
+                )
+            }
             None => {
                 let auth_comp = if has_cells {
                     crate::components::decode_sections(&mut input)?
@@ -3353,9 +3420,20 @@ impl Snapshot {
                 } else {
                     (Vec::new(), Vec::new())
                 };
-                (auth_comp, auth_kv, deferred)
+                let is_new = input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS);
+                let (contacts, data) = if is_new {
+                    (
+                        sim_world::contacts::Contacts::decode(&mut input)?,
+                        sim_world::ModData::decode(&mut input)?,
+                    )
+                } else {
+                    Default::default()
+                };
+                (auth_comp, auth_kv, deferred, contacts, data)
             }
         };
+        let (authority_components, authority_kv, deferred_mod_events, contacts, mod_data) =
+            authority_only;
         let mut stash = match stash {
             Some(stash) => stash.clone(),
             None => Stash::read(&mut input)?,
@@ -3430,6 +3508,8 @@ impl Snapshot {
             mod_nav_goals,
             mod_facing_goals,
             link_crossings,
+            crafts,
+            shots,
             shared,
             authority,
             ids,
@@ -3442,6 +3522,8 @@ impl Snapshot {
             mod_kv: sim_world::SharedSections::from_vec(mod_kv),
             authority_kv: sim_world::SharedSections::from_vec(authority_kv),
             deferred_mod_events,
+            contacts,
+            mod_data,
             seats_held,
         })
     }
@@ -3972,6 +4054,10 @@ pub struct Parts {
     pub authority_kv: Arc<[u8]>,
     /// Authority-only deferred mod events (PR 4.3 / 4.5). Never sent to clients.
     pub deferred_mod_events: Arc<[u8]>,
+    /// The sensor contacts of the crafts. Never sent to clients.
+    pub contacts: Arc<[u8]>,
+    /// The mods' tables and systems. Never sent to clients.
+    pub mod_data: sim_world::ModData,
     pub stash: Stash,
 }
 
@@ -3987,6 +4073,8 @@ impl Default for Parts {
             authority_components: crate::components::empty_sections_bytes(),
             authority_kv: crate::kv::empty_kv_bytes(),
             deferred_mod_events: crate::kv::empty_deferred_events_bytes(),
+            contacts: sim_world::contacts::Contacts::default().bytes(),
+            mod_data: sim_world::ModData::default(),
             stash: Stash::default(),
         }
     }
@@ -4093,6 +4181,10 @@ impl Parts {
         out.extend_from_slice(&self.authority_components);
         out.extend_from_slice(&self.authority_kv);
         out.extend_from_slice(&self.deferred_mod_events);
+        out.extend_from_slice(&self.contacts);
+        let mut data = Writer::default();
+        self.mod_data.encode(&mut data);
+        out.extend_from_slice(&data.0);
         out.extend_from_slice(self.stash.bytes());
         out
     }
@@ -4123,7 +4215,7 @@ impl Parts {
 
     /// The encoding up to `authority_components` and the stash's bytes, with
     /// or without the entities.
-    fn state(&self, with_entities: bool) -> Vec<u8> {
+    pub(crate) fn state(&self, with_entities: bool) -> Vec<u8> {
         let entities: &[EntityPart] = if with_entities { &self.entities } else { &[] };
         let records: usize = entities
             .iter()
@@ -4177,13 +4269,64 @@ fn absent_cold_byte() -> Arc<[u8]> {
     ZERO.get_or_init(|| Arc::from(&[0u8][..])).clone()
 }
 
-fn encode_standing(standing: &crate::module::Adjustments, out: &mut Writer) {
-    out.u32(u32::try_from(standing.len()).expect("fewer than 2^32 standings"));
-    for (&(a, b), &by) in standing {
+/// Set in the number of standings when the boardings follow them. A standing is a cell of a
+/// table of 256 by 256, so the number itself never needs this bit.
+const HAS_BOARDINGS: u32 = 1 << 31;
+
+/// The changed standings, and which crews board each other's ships.
+pub(crate) fn encode_standing(standing: &crate::module::Adjustments, out: &mut Writer) {
+    let count = u32::try_from(standing.len()).expect("fewer than 2^16 standings");
+    let boards = !standing.boardings.is_empty();
+    out.u32(count | if boards { HAS_BOARDINGS } else { 0 });
+    for (&(a, b), &by) in standing.iter() {
         out.u8(a);
         out.u8(b);
         out.u16(by as u16);
     }
+    if boards {
+        out.u32(standing.boardings.len() as u32);
+        for boarding in &standing.boardings {
+            for (ship, crew) in boarding.ships.iter().zip(&boarding.crews) {
+                out.u32(*ship);
+                out.u32(crew.len() as u32);
+                for id in crew {
+                    out.u32(*id);
+                }
+            }
+        }
+    }
+}
+
+/// The boardings after the standings. `count` is the number of standings as it was read.
+pub(crate) fn decode_boardings(
+    input: &mut Reader,
+    count: u32,
+) -> Result<Vec<crate::module::Boarding>, DecodeError> {
+    let mut boardings = Vec::new();
+    if count & HAS_BOARDINGS == 0 {
+        return Ok(boardings);
+    }
+    for _ in 0..input.u32()? {
+        let mut boarding = crate::module::Boarding::default();
+        for (ship, crew) in boarding.ships.iter_mut().zip(&mut boarding.crews) {
+            *ship = input.u32()?;
+            for _ in 0..input.u32()? {
+                let at = input.at();
+                let id = input.u32()?;
+                if crew.last().is_some_and(|last| *last >= id) {
+                    return Err(input.invalid("order of a crew", at));
+                }
+                crew.push(id);
+            }
+        }
+        boardings.push(boarding);
+    }
+    Ok(boardings)
+}
+
+/// How many standings `count` says.
+pub(crate) const fn standings_in(count: u32) -> u32 {
+    count & !HAS_BOARDINGS
 }
 
 fn decode_standing(
@@ -4194,7 +4337,8 @@ fn decode_standing(
     if !present {
         return Ok(standing);
     }
-    for _ in 0..input.u32()? {
+    let count = input.u32()?;
+    for _ in 0..standings_in(count) {
         let at = input.at();
         let (a, b, by) = (input.u8()?, input.u8()?, input.u16()? as i16);
         if standing
@@ -4205,6 +4349,7 @@ fn decode_standing(
         }
         standing.insert((a, b), by);
     }
+    standing.boardings = decode_boardings(input, count)?;
     Ok(standing)
 }
 
@@ -4491,6 +4636,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Avatar(_) => "avatar",
         Kind::Wanderer => "wanderer",
         Kind::Missile => "bolt",
+        Kind::Craft => "craft",
         Kind::Object(kind, _) => kind.name(),
     }
 }
@@ -4605,6 +4751,10 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
         }
         Kind::Missile => {
             out.u8(3);
+            out.u8(0);
+        }
+        Kind::Craft => {
+            out.u8(4);
             out.u8(0);
         }
         Kind::Object(kind, index) => {
@@ -4786,6 +4936,7 @@ fn decode_entity(
         (0, seat) => Kind::Avatar(Seat(seat)),
         (1, 0) => Kind::Wanderer,
         (3, 0) => Kind::Missile,
+        (4, 0) => Kind::Craft,
         (2, kind) => Kind::Object(
             ObjectKind::from_index(kind).ok_or(input.invalid("object kind", at))?,
             input.u32()?,

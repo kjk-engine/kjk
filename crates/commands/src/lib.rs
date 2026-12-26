@@ -118,6 +118,17 @@ pub enum ArgKind {
     /// A script, by resref, checked against the game's list when the game
     /// has given one.
     Script,
+    /// A vehicle or a set of parts for one, by the id of its record
+    /// (`kjk.vehicles:vehicle/courier`), checked against the game's list when the
+    /// game has given one. The last word of the id is enough when only one record
+    /// has it (`courier`).
+    Vehicle,
+    /// An AI pilot of vehicles, by the id of its record in the same way.
+    Pilot,
+    /// A star, a planet, a moon or a station, by the id of its record in the same way.
+    SpacePlace,
+    /// One of these words.
+    OneOf(&'static [&'static str]),
     /// A command's name.
     CommandName,
 }
@@ -309,6 +320,12 @@ pub struct Facts {
     pub items: Option<Vec<String>>,
     /// Every script the game can run, by resref, in lower case.
     pub scripts: Option<Vec<String>>,
+    /// The ids of the records of all vehicles, and of all sets of parts for them.
+    pub vehicles: Option<Vec<String>>,
+    /// The ids of the records of all AI pilots of vehicles.
+    pub pilots: Option<Vec<String>>,
+    /// The ids of the records of all stars, planets, moons and stations.
+    pub places: Option<Vec<String>>,
     /// The commands that mods add (`kjkconsole.2da`).
     pub mods: Arc<mods::Table>,
     /// What the player's crosshair is on.
@@ -350,6 +367,13 @@ pub enum Effect {
     Saves,
     /// The mods the game reads listed in the console's log.
     Mods,
+    /// What the code of each mod costs (`mods costs`), told by the game that runs the world.
+    ModCosts,
+    /// The records of vehicles read again from the mods' files, and the game
+    /// goes on with them.
+    ReloadVehicles,
+    /// The player shows which axis of a joystick does what, or asks for it.
+    Joystick(Vec<String>),
 }
 
 /// What `Effect::Start` asks for.
@@ -543,6 +567,12 @@ fn value(
         }
         ArgKind::Word | ArgKind::Text => Ok(Value::Word(word.to_string())),
         ArgKind::CommandName => Ok(Value::Word(lower)),
+        ArgKind::OneOf(words) if words.contains(&lower.as_str()) => Ok(Value::Word(lower)),
+        ArgKind::OneOf(words) => Err(Refusal(format!(
+            "{} is one of these words: {}.",
+            arg.name,
+            words.join(", ")
+        ))),
         ArgKind::Creature => match &facts.creatures {
             Some(known) if !known.contains(&lower) => {
                 Err(Refusal(format!("Unknown creature template \"{word}\".")))
@@ -558,6 +588,13 @@ fn value(
         ArgKind::Script => {
             script_known(&lower, facts)?;
             Ok(Value::Word(lower))
+        }
+        ArgKind::Vehicle => {
+            record_known(&lower, facts.vehicles.as_ref(), "vehicle").map(Value::Word)
+        }
+        ArgKind::Pilot => record_known(&lower, facts.pilots.as_ref(), "pilot").map(Value::Word),
+        ArgKind::SpacePlace => {
+            record_known(&lower, facts.places.as_ref(), "place").map(Value::Word)
         }
         ArgKind::Who => match lower.as_str() {
             "me" => Ok(Value::Who(Who::Me)),
@@ -608,6 +645,31 @@ fn value(
     }
 }
 
+/// The last word of a record's id, which names the record among those of its
+/// kind.
+pub(crate) fn short_name(id: &str) -> &str {
+    id.rsplit_once('/').map_or(id, |(_, short)| short)
+}
+
+/// The id of the record that `word` names. `what` is what the player calls such
+/// a record.
+fn record_known(word: &str, known: Option<&Vec<String>>, what: &str) -> Result<String, Refusal> {
+    let Some(known) = known else {
+        return Ok(word.to_string());
+    };
+    if known.iter().any(|id| id == word) {
+        return Ok(word.to_string());
+    }
+    let mut named = known.iter().filter(|id| short_name(id) == word);
+    match (named.next(), named.next()) {
+        (Some(id), None) => Ok(id.clone()),
+        (Some(first), Some(second)) => Err(Refusal(format!(
+            "More than one {what} is called \"{word}\". Use the full name, such as {first} or {second}."
+        ))),
+        (None, _) => Err(Refusal(format!("Unknown {what} \"{word}\"."))),
+    }
+}
+
 /// Why `spec` cannot run now, if it cannot.
 pub fn place_refusal(spec: &Spec, facts: &Facts) -> Option<Refusal> {
     place_refused(spec.place, facts)
@@ -633,9 +695,9 @@ pub(crate) fn place_refused(place: Place, facts: &Facts) -> Option<Refusal> {
 }
 
 /// Why `spec` cannot run now, including host-only session restrictions on
-/// `warp` and `load` (`help`).
+/// `warp`, `load` and `reloadvehicles` (`help`).
 pub fn spec_refusal(spec: &Spec, facts: &Facts) -> Option<Refusal> {
-    if matches!(spec.name, "warp" | "load")
+    if matches!(spec.name, "warp" | "load" | "reloadvehicles")
         && let Some(refusal) = builtin::session::host_refusal(facts)
     {
         return Some(refusal);

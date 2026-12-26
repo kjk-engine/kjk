@@ -1,0 +1,45 @@
+# The vehicle. Distances are in metres from the middle of the vehicle. The first
+# number is forward, the second is to the left and the third is up.
+schema = 1
+record = "{{ID}}:vehicle/my_speeder"
+
+[fields]
+name = {{NAME_TOML}}
+# The model from the game's files. A vehicle without a model is drawn as the
+# boxes of its hull.
+model = "plc_swpbike1"
+# The origin of this model is on the ground, so it is moved down by the height at
+# which the bike floats. Its front is on the other side than that of a creature,
+# so it is turned by half a turn.
+model_at = [0.0, 0.0, -0.9]
+model_turn_deg = [180.0, 0.0, 0.0]
+mass_kg = 280
+# Shots and walls hit these boxes. `half` is half the length, width and height.
+hull = [
+    { at = [-1.4, 0.0, -0.13], half = [2.0, 0.32, 0.37] },
+    { at = [1.35, 0.68, -0.18], half = [2.0, 0.4, 0.23] },
+    { at = [1.35, -0.68, -0.18], half = [2.0, 0.4, 0.23] },
+]
+# The numbers of the handling are in handling.rec.toml.
+tuning = { air = "{{ID}}:handling/my_speeder" }
+hull_points = 400
+
+[fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [-0.75, 0.0, 0.2]
+pose = "speeder_ride"
+# This seat steers the vehicle.
+channels = ["flight"]
+# Where the character stands after getting off. The first place with room is
+# used.
+exits = [[-1.2, 1.2, -0.4], [-1.2, -1.2, -0.4]]
+open = true
+
+[fields.seats.passenger]
+order = 1
+kind = "passenger"
+at = [-1.45, 0.0, 0.4]
+pose = "speeder_ride_back"
+exits = [[-1.8, 1.2, -0.4], [-1.8, -1.2, -0.4]]
+open = true

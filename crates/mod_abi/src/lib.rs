@@ -20,8 +20,15 @@
 
 #![no_std]
 
+pub mod campaign;
+pub mod interop;
+pub mod pilots;
+pub mod providers;
 pub mod sim_v7;
+pub mod space;
+pub mod vehicle;
 pub mod view;
+pub mod view_vehicle;
 pub mod wasm;
 
 pub use sim_v7::*;
@@ -927,7 +934,9 @@ pub struct MoveActor {
 /// `MAX_MOD_ACTION_PAYLOAD`). `reserved` carries the caller's seat and pause
 /// state: bits `0..=7` are the seat number, bit 8 (`CALLER_SEAT_SET`) says
 /// that the seat is set, and bit 9 (`CALLER_PAUSED`) says that the party is
-/// paused.
+/// paused. Bit 10 (`CALLER_IN_CRAFT`) says that the last 16 bytes of the
+/// payload are a [`vehicle::ActionSeat`]. These bytes come on top of
+/// `MAX_MOD_ACTION_PAYLOAD`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ActionCtx {
@@ -947,6 +956,9 @@ impl ActionCtx {
     pub const CALLER_SEAT_SET: u32 = 1 << 8;
     /// Bit 9 of [`Self::reserved`]: set when the party is paused.
     pub const CALLER_PAUSED: u32 = 1 << 9;
+    /// Bit 10 of [`Self::reserved`]: set when the key belongs to a channel of a seat. The
+    /// payload then ends with a [`vehicle::ActionSeat`].
+    pub const CALLER_IN_CRAFT: u32 = 1 << 10;
 
     /// Packs `seat` and `paused` into the [`Self::reserved`] word.
     #[inline]
@@ -1587,15 +1599,34 @@ impl<'a> ActionCall<'a> {
         &self.ctx
     }
 
+    /// The bytes of the action, without the seat ([`Self::seat`]).
     #[inline]
     pub fn payload(&self) -> &'a [u8] {
+        self.parts().0
+    }
+
+    /// The seat of a vehicle in which the player pressed the key. The engine tells it only for
+    /// a key with a `channel` in `mod.toml`.
+    #[inline]
+    pub fn seat(&self) -> Option<vehicle::ActionSeat> {
+        self.parts().1.and_then(vehicle::ActionSeat::decode)
+    }
+
+    /// The bytes of the action, and those of the seat.
+    #[inline]
+    fn parts(&self) -> (&'a [u8], Option<&'a [u8]>) {
         let base = core::mem::size_of::<ActionCtx>();
         let len =
             usize::from(self.ctx.payload_len).min((self.input_len as usize).saturating_sub(base));
         if len == 0 {
-            return &[];
+            return (&[], None);
         }
-        unsafe { core::slice::from_raw_parts(self.input.add(base), len) }
+        let all = unsafe { core::slice::from_raw_parts(self.input.add(base), len) };
+        let own = len.checked_sub(vehicle::ActionSeat::BYTES);
+        match own.filter(|_| self.ctx.reserved & ActionCtx::CALLER_IN_CRAFT != 0) {
+            Some(own) => (&all[..own], Some(&all[own..])),
+            None => (all, None),
+        }
     }
 
     #[inline]

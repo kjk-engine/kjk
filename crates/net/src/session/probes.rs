@@ -20,7 +20,8 @@ use sim::{
 };
 
 use super::client::{
-    Client, ClientConfig, ClientEvent, ClientStats, ClockView, Memory, REBASE_EVERY_US, RebaseOn,
+    Client, ClientConfig, ClientEvent, ClientStats, ClockView, Frame, Memory, REBASE_EVERY_US,
+    RebaseOn,
 };
 use super::clock::Margins;
 use super::crowd::ChurnMod;
@@ -58,6 +59,10 @@ pub trait Scenario {
     /// A seat's command for a tick, seeing what its client shows (`None`:
     /// it presses nothing and keeps its view).
     fn command(&mut self, seat: Seat, tick: u64, view: Option<&Snapshot>) -> Option<Command>;
+    /// What a frame of a seat's client shows, right after its commands.
+    fn shows(&mut self, _seat: Seat, _frame: &Frame<'_>) {}
+    /// What the host tells a seat's client about the ships that its sensors found.
+    fn hears(&mut self, _seat: Seat, _contacts: &super::contacts::SeatContacts) {}
     /// Builds the level a joiner is told to.
     fn level(&mut self, request: &LevelRequest) -> Result<Level, String>;
     /// Plans a module install (the host's and each client's).
@@ -706,6 +711,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 asks += u64::from(last.transition.is_some());
                 hashes.insert((epoch, tick), last.hash());
                 server.stepped(now, &input, &last);
+                server.tell_contacts(now, &last);
                 if let Some(blob) = scenario.save_after(&last) {
                     let to = server.save_copy(&blob, None).map(|sent| sent.to);
                     events.push(format!(
@@ -935,6 +941,11 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                         player.install_delay_max_us = player.install_delay_max_us.max(delay);
                     }
                     ClientEvent::SaveCopy(copy) => player.copies.push(copy),
+                    ClientEvent::Contacts(contacts) => {
+                        if let Some(seat) = client.seat() {
+                            scenario.hears(seat, &contacts);
+                        }
+                    }
                     ClientEvent::Installed { agreed, .. } => {
                         player.installs += u64::from(agreed);
                     }
@@ -1002,7 +1013,11 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 if let Some(next) = client.next_tick() {
                     client.set_view_from(next.saturating_sub(VIEW_BEHIND));
                 }
+                let seat = client.seat();
                 let shown = client.frame(now, command).map(|frame| {
+                    if let Some(seat) = seat {
+                        scenario.shows(seat, &frame);
+                    }
                     let (previous, current) =
                         (frame.predicted.previous(), frame.predicted.current());
                     previous.time_ms as f64

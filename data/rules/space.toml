@@ -1,0 +1,218 @@
+[chapter]
+title = "Open Space"
+order = 86
+summary = """
+Ships in open space fly in cells. A cell is a bubble around a group of ships, and
+not a fixed box. Two groups that meet come into one cell, and a group that flies
+away gets a cell of its own. Nobody sees any of this. These rules count only in a
+game whose host turns them on.
+"""
+
+[cells]
+title = "Cells in Open Space"
+summary = """
+Two cells become one when a ship of one is within {space.cells.merge_m} of a ship
+of the other. A cell becomes two when two groups of its ships have been more than
+{space.cells.split_m} apart for {space.cells.split_after_ms:s}. It stays whole while
+a shot or a pilot's target connects the groups. A cell that no player needs is
+stored after {space.cells.empty_after_ms:s}, and it comes back when a ship comes
+close to where its ships are.
+
+A ship or a station that reaches at least {space.cells.big_m} from its middle is seen from
+far away. The distances for it are {space.cells.big_merge_m} and {space.cells.big_split_m}.
+"""
+
+[cells.merge_m]
+name = "Distance to Meet"
+value = 10_000.0
+unit = "m"
+range = [100.0, 50000.0]
+summary = "Two groups of ships come into one cell when they are within {space.cells.merge_m} of each other."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.tell_m]
+name = "Distance to Tell Clients"
+value = 14_000.0
+unit = "m"
+range = [100.0, 100000.0]
+summary = "In a session, the clients of the players get the other cell when two groups are within {space.cells.tell_m} of each other."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.client_wait_ms]
+name = "Longest Wait for a Client"
+type = "u64"
+value = 4_000
+unit = "ms"
+range = [0, 60000]
+summary = "Ships that change to another cell wait for the clients of their players for at most {space.cells.client_wait_ms:s}."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.handoff_wait_ms]
+name = "Longest Wait After a Change of Server"
+type = "u64"
+value = 30_000
+unit = "ms"
+range = [0, 300000]
+summary = "When the goal of a jump is on another server, the ship stays in hyperspace until its players are connected to that server. It waits at most {space.cells.handoff_wait_ms:s} and arrives then."
+source = "ours"
+see = "sim::universe_travel"
+
+[cells.split_m]
+name = "Distance to Part"
+value = 20_000.0
+unit = "m"
+range = [200.0, 100000.0]
+summary = "Two groups of ships get cells of their own when they are more than {space.cells.split_m} apart."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.big_m]
+name = "Size of a Big Ship"
+value = 30.0
+unit = "m"
+range = [1.0, 10000.0]
+summary = "A ship or a station counts as big when a part of it is at least {space.cells.big_m} away from its middle."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.big_merge_m]
+name = "Distance to Meet a Big Ship"
+value = 40_000.0
+unit = "m"
+range = [100.0, 90000.0]
+summary = "Two groups of ships come into one cell when they are within {space.cells.big_merge_m} of each other and one of the two ships is big."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.big_split_m]
+name = "Distance to Part from a Big Ship"
+value = 50_000.0
+unit = "m"
+range = [200.0, 100000.0]
+summary = "A group of ships gets a cell of its own when it is more than {space.cells.big_split_m} away from a big ship."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.split_after_ms]
+name = "Time to Part"
+type = "u64"
+value = 10_000
+unit = "ms"
+range = [0, 600000]
+summary = "The groups have to be apart for {space.cells.split_after_ms:s} first."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.widest_m]
+name = "Widest Group"
+value = 200_000.0
+unit = "m"
+range = [1000.0, 200000.0]
+summary = "A group of ships that is wider than {space.cells.widest_m} is parted at its widest gap at once."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.origin_m]
+name = "Distance to Move the Origin"
+value = 50_000.0
+unit = "m"
+range = [2000.0, 100000.0]
+summary = "The origin of a cell moves to the middle of its ships when one of them is more than {space.cells.origin_m} away from it on one axis."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.empty_after_ms]
+name = "Time to Store"
+type = "u64"
+value = 10_000
+unit = "ms"
+range = [0, 600000]
+summary = "A cell that no player needs is stored after {space.cells.empty_after_ms:s}."
+source = "ours"
+see = "sim::universe_space"
+
+[traffic]
+title = "Ships on Their Own"
+summary = """
+Traders and other ships fly through a galaxy on their own, whether a player is near or not.
+They appear when they come within {space.traffic.near_m} of the ship of a player, at most
+{space.traffic.most} of them in one cell. They go on without being seen when they are more
+than {space.traffic.far_m} away from every player, and when their way close to a place ends.
+A ship that is out of action does not come back. A new group takes the place of a lost one
+after the time that its record names.
+"""
+
+[traffic.near_m]
+name = "Distance to Appear"
+value = 9_000.0
+unit = "m"
+range = [100.0, 40000.0]
+summary = "A ship that flies on its own appears within {space.traffic.near_m} of the ship of a player."
+source = "ours"
+see = "sim::universe_traffic"
+
+[traffic.far_m]
+name = "Distance to Disappear"
+value = 12_000.0
+unit = "m"
+range = [100.0, 90000.0]
+summary = "A ship that flies on its own disappears when it is more than {space.traffic.far_m} away from the ships of all players."
+source = "ours"
+see = "sim::universe_traffic"
+
+[traffic.most]
+name = "Most Ships"
+type = "u32"
+value = 24
+range = [0, 300]
+summary = "At most {space.traffic.most} ships that fly on their own are in one cell."
+source = "ours"
+see = "sim::universe_traffic"
+
+[travel]
+title = "Fast Flight"
+summary = """
+A ship on a fast flight through a star system steers around planets, moons and stars
+that lie across its course, keeping at least {space.travel.clears_radii} radii clear of
+each body's centre.
+"""
+
+[travel.clears_radii]
+name = "Body Clearance"
+type = "f64"
+value = 1.25
+range = [1.0, 10.0]
+summary = "A ship on a fast flight clears any planet, moon or star along its way by at least {space.travel.clears_radii} body radii."
+source = "ours"
+see = "sim::universe_travel::way_to"
+
+[campaign]
+title = "Campaign Clock"
+summary = """
+A player or mod can advance the campaign clock by up to {space.campaign.most_skip_s} in a
+single request. In a session with players in separate areas, a player who asks to wait gives
+the others {space.campaign.waits_for_others_ms:s} to agree.
+"""
+
+[campaign.most_skip_s]
+name = "Longest Time Skip"
+type = "u32"
+value = 2_592_000
+unit = "s"
+range = [60, 31_536_000]
+summary = "One request can advance the campaign clock by at most {space.campaign.most_skip_s}."
+source = "ours"
+see = "sim::world::mod_campaign::skip_time"
+
+[campaign.waits_for_others_ms]
+name = "Time-Skip Wait"
+type = "u64"
+value = 60_000
+unit = "ms"
+range = [1_000, 600_000]
+summary = "A player who asks to skip time waits up to {space.campaign.waits_for_others_ms:s} for players in other areas to agree."
+source = "ours"
+see = "sim::world::mod_campaign::wait"

@@ -1,0 +1,18 @@
+schema = 1
+record = "kjk.vehicles:handling/escape_pod_drift"
+
+# An escape pod drifts for a long time with the speed of the ship that it left.
+[fields]
+model = "space"
+top_speed_m_s = 60.0
+boost_speed_m_s = 60.0
+reverse_speed_m_s = 20.0
+strafe_speed_m_s = 15.0
+accel_m_s2 = 6.0
+brake_m_s2 = 6.0
+strafe_accel_m_s2 = 5.0
+pitch_deg_s = 40.0
+yaw_deg_s = 40.0
+roll_deg_s = 40.0
+turn_response_hz = 2.0
+assist = "velocity"

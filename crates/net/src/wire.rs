@@ -31,6 +31,7 @@
 
 use crate::MAX_DATAGRAM;
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 
 /// The first four bytes of every handshake packet.
 pub const MAGIC: [u8; 4] = *b"KJKN";
@@ -89,7 +90,19 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// `frame::CELLS` and `frame::CELL_COMMANDS`, and the messages 26 to 28, 30
 /// and 31 (`session::cells_msg`). A session with one active cell has the same
 /// bytes as before.
-pub const PROTOCOL_VERSION: u16 = 25;
+/// 26: the axes of a pilot (`Command::vehicle_axes`, bit 11 of a command's
+/// mask), entering a seat of a vehicle (`Action::EnterSeat`, tag 90), a trip to
+/// a place of the records (`Action::TravelTo`, tag 91), a guest's own
+/// character (`Action::MakeCharacter`, tag 92), an order for a squad of ships
+/// (`Action::OrderWing`, tag 93), one for the helm of a ship
+/// (`Action::OrderHelm`, tag 94), one for where it travels
+/// (`Action::OrderTravel`, tag 95), and the wish of a player to skip time
+/// (`Action::SkipTime`, tag 97). The tag 96 (`Action::AnswerTrade`) is only for
+/// recordings, because no client may send it. The host tells each player what
+/// the sensors of that player's craft have found (`Message::SeatContacts`,
+/// message 33). A host sends a player on to another server with
+/// `Refusal::Moved` (code 19).
+pub const PROTOCOL_VERSION: u16 = 26;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -1272,6 +1285,9 @@ pub enum Refusal {
         host: Vec<(String, String)>,
         here: Vec<(String, String)>,
     },
+    /// The player's character is on another server now, which has this
+    /// address. The player joins there with the same reconnect token.
+    Moved { to: SocketAddr },
 }
 
 impl Refusal {
@@ -1428,6 +1444,20 @@ impl Refusal {
                     }
                 }
             }
+            Refusal::Moved { to } => {
+                out.push(19);
+                match to.ip() {
+                    IpAddr::V4(ip) => {
+                        out.push(4);
+                        out.extend_from_slice(&ip.octets());
+                    }
+                    IpAddr::V6(ip) => {
+                        out.push(6);
+                        out.extend_from_slice(&ip.octets());
+                    }
+                }
+                put_u16(out, to.port());
+            }
         }
     }
 
@@ -1534,6 +1564,26 @@ impl Refusal {
                 let host = read_list("host combat modes")?;
                 let here = read_list("client combat modes")?;
                 Refusal::CombatModes { host, here }
+            }
+            19 => {
+                let ip = match input.u8("address family")? {
+                    4 => IpAddr::from(input.array::<4>("IPv4 address")?),
+                    6 => IpAddr::from(input.array::<16>("IPv6 address")?),
+                    _ => {
+                        return Err(WireError::Invalid {
+                            what: "address family",
+                        });
+                    }
+                };
+                let port = input.u16("port")?;
+                if port == 0 || ip.is_unspecified() || ip.is_multicast() {
+                    return Err(WireError::Invalid {
+                        what: "server address",
+                    });
+                }
+                Refusal::Moved {
+                    to: SocketAddr::new(ip, port),
+                }
             }
             got => {
                 return Err(WireError::Kind {
@@ -1656,6 +1706,9 @@ impl fmt::Display for Refusal {
                     format_list(host),
                     format_list(here)
                 )
+            }
+            Refusal::Moved { to } => {
+                write!(f, "this player's character is on the server {to} now")
             }
         }
     }

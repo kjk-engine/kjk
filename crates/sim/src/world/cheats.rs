@@ -21,8 +21,11 @@
 //!   console has already printed what the command does.
 
 use script_ncs::vm::ObjectId;
+use sim_core::SimId;
+use vehicle_api::VehicleCatalog;
 
 use super::arena::SeatBody;
+use super::craft_spawn::{Called, Refitted};
 use crate::action::{Action, CheatOrder, Mark};
 use crate::combat::sheet::flags;
 use crate::input::{Seat, TickInput};
@@ -31,11 +34,12 @@ use crate::script::{self, Change, Library, Out, State, View};
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// The largest amounts the console's orders set (the rulebook's
-/// `world.console` section).
+/// `world.console` and `vehicles.console` sections).
 pub mod limits {
     pub const CREDITS_MOST: i32 = rules::world::console::CREDITS_MOST;
     pub const XP_MOST: i32 = rules::world::console::XP_MOST;
     pub const ITEMS_MOST: u16 = rules::world::console::ITEMS_MOST;
+    pub const VEHICLES_MOST: u8 = rules::vehicles::console::MOST_CALLED;
 }
 
 /// Who may cheat.
@@ -142,7 +146,7 @@ pub(super) fn policy(inputs: &TickInput, seats: &[SeatBody], cheats: &mut Cheats
 /// carried out, so that what the players see of the party is gathered
 /// again.
 pub(super) fn orders(
-    library: &Library,
+    known: (&Library, &VehicleCatalog),
     view: &View,
     state: &mut State,
     (inputs, seats): (&TickInput, &[SeatBody]),
@@ -163,7 +167,7 @@ pub(super) fn orders(
         };
         let outcome = match cheats.refusal(*seat).filter(|_| !arena) {
             Some(refused) => refused,
-            None => carry(library, view, state, (*seat, acting), order, out, book),
+            None => carry(known, view, state, (*seat, acting), order, out, book),
         };
         if outcome == Outcome::Done {
             carried = true;
@@ -177,7 +181,7 @@ pub(super) fn orders(
 
 /// One order of `seat`, whose body is `acting`, carried out.
 fn carry(
-    library: &Library,
+    (library, vehicles): (&Library, &VehicleCatalog),
     view: &View,
     state: &mut State,
     (seat, acting): (Seat, ObjectId),
@@ -201,9 +205,12 @@ fn carry(
             Outcome::Done
         }
         CheatOrder::Credits(amount) => {
-            let total = i64::from(state.gold) + i64::from(*amount);
+            let purse = state.payer(acting.0);
+            let had = state.gold_of(purse);
+            let total = i64::from(had) + i64::from(*amount);
             let total = total.clamp(0, i64::from(console.credits_most));
-            state.gold = i32::try_from(total).unwrap_or(console.credits_most);
+            let total = i32::try_from(total).unwrap_or(console.credits_most);
+            state.add_gold(purse, total - had);
             Outcome::Done
         }
         CheatOrder::Xp(amount) => {
@@ -232,6 +239,48 @@ fn carry(
             Outcome::Done
         }
         CheatOrder::Kill { who } => kill(view, state, acting, who),
+        CheatOrder::Vehicle(call) => {
+            let Some(body) = view.thing(acting) else {
+                return Outcome::Unknown;
+            };
+            let knows = |pilot| vehicles.pilot(pilot).is_some();
+            if vehicles.named(call.vehicle).is_none() || !call.pilot.is_none_or(knows) {
+                return Outcome::Unknown;
+            }
+            // Without pilots there is one vehicle.
+            let most = if call.pilot.is_some() {
+                limits::VEHICLES_MOST
+            } else {
+                1
+            };
+            let Some(first) = out.ids.take() else {
+                return Outcome::NoRoom;
+            };
+            let others = (1..call.count.min(most)).map_while(|_| out.ids.take());
+            for id in std::iter::once(first).chain(others) {
+                out.changes.push(Change::CallVehicle(Called {
+                    id,
+                    first,
+                    call: *call,
+                    who: SimId(acting.0),
+                    seat,
+                    at: body.position,
+                    yaw: body.yaw,
+                }));
+            }
+            Outcome::Done
+        }
+        CheatOrder::Refit(parts) => {
+            if vehicles.named(*parts).is_none() {
+                return Outcome::Unknown;
+            }
+            out.changes.push(Change::Refit(Refitted {
+                who: SimId(acting.0),
+                parts: *parts,
+                seat,
+            }));
+            Outcome::Done
+        }
         CheatOrder::Global { name, value } => {
             if !view.module.globals.is_empty() {
                 match view.module.globals.get(&script::key(name)) {

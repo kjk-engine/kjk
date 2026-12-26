@@ -4,33 +4,45 @@
 //! types without depending on `sim`. The crate depends only on `mod_abi`.
 //! `docs/SIM.md` (section "The core crate") says what belongs here.
 
+pub mod campaign;
 pub mod cold_cx;
+pub mod costs;
+pub mod craft;
+mod craft_pos;
 pub mod events;
 mod hash;
 pub mod hooks;
 mod id;
 mod id_counter;
+mod intern;
 mod limits;
 pub mod math;
+pub mod prices;
+pub mod quat;
 pub mod rng;
 mod row;
 pub mod sim_v7;
+pub mod systems;
+pub mod tables;
 pub mod universe;
 pub mod wire;
 
+pub use craft_pos::{CRAFT_STEPS_PER_M, CraftPos};
 pub use hash::SnapshotHash;
 pub use id::{CellId, LocalOwnerKey, SimId, id_space};
 pub use id_counter::{
-    CampaignIdAllocator, CellIds, EffectIds, EntityIds, ID_BLOCK, IdCounter, IdKind, IdSpan,
-    IdsExhausted, IdsShared, ItemIds, UniverseId,
+    CampaignIdAllocator, CellIds, EffectIds, EntityIds, ID_BLOCK, IdCounter, IdKind, IdMarks,
+    IdShare, IdSpan, IdsExhausted, IdsShared, ItemIds, MAX_SHARES, UniverseId,
 };
+pub use intern::{InternId, PartInstanceId};
 pub use limits::{OutOfLimits, within};
+pub use quat::DetQuat;
 pub use rng::SimRng;
 pub use row::ComponentRow;
 pub use universe::{
     CellFrame, CellKind, CrossingEntry, DEFAULT_ACTIVE_CELLS, FRAME_STEP_MM, FrameMotion, FramePos,
-    MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, ModuleTransition, Portal, PortalSpec, Rebase, RigidXform,
-    TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_and_parents,
-    frame_xform, world_origin_mm,
+    GravityField, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, Medium, ModuleTransition, Portal, PortalSpec,
+    Rebase, RigidXform, Tier, TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams,
+    frame_and_parents, frame_xform, world_origin_mm,
 };
 pub use wire::DecodeError;

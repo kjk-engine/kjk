@@ -194,17 +194,26 @@ pub fn rules() -> sim::arena::Rules {
 /// `base` (`BASE_MODULE`'s level) as the arena: its scripts, templates and
 /// tables kept, its objects, area and scripts gone, on the arena's floor.
 pub fn level(base: &sim::Level, anims: Arc<sim::motion::AnimTable>) -> Result<sim::Level, String> {
-    on_floor(base, anims, "arena", collision(), nav())
+    on_floor(base, anims, "arena", (collision(), nav()), entry())
+}
+
+/// Where the player comes in.
+pub fn entry() -> sim::module::Spot {
+    sim::module::Spot {
+        position: SPAWN,
+        yaw: YAW,
+    }
 }
 
 /// `base` as an arena named `name` on `world`, walked by `nav` (the
-/// arena's own floor, or the floors stage's: `floor_arena`).
+/// arena's own floor, or the floors stage's: `floor_arena`). The player comes
+/// in at `entry`.
 pub fn on_floor(
     base: &sim::Level,
     anims: Arc<sim::motion::AnimTable>,
     name: &str,
-    world: BrushWorld,
-    nav: collision::nav::NavMesh,
+    (world, nav): (BrushWorld, collision::nav::NavMesh),
+    entry: sim::module::Spot,
 ) -> Result<sim::Level, String> {
     let mut data = base
         .module()
@@ -215,10 +224,7 @@ pub fn on_floor(
     data.module_scripts.clear();
     data.area_scripts.clear();
     data.map = None;
-    data.entry = sim::module::Spot {
-        position: SPAWN,
-        yaw: YAW,
-    };
+    data.entry = entry;
     let library = base
         .scripts()
         .ok_or("the arena's base has no scripts")?
@@ -229,6 +235,8 @@ pub fn on_floor(
         .with_scripts(library)
         .with_arena(rules())
         .with_mods(base.mods().cloned())
+        .with_vehicles(Arc::clone(base.vehicles()))
+        .with_universe(Arc::clone(base.universe()))
         .with_combat_modes(base.combat_modes().clone());
     if let Some(plugins) = base.explicit_stage_plugins() {
         level = level.with_stage_plugins(Arc::clone(plugins));

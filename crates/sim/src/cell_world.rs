@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::World;
 use bevy_ecs::query::Allow;
+use sim_core::tables::Tables;
 use sim_core::{CellId, CellIds, DecodeError, SimId, SimRng};
+use sim_world::craft::CraftBody;
 use sim_world::{Away, Id, Streams};
 
 use crate::campaign::CampaignState;
@@ -101,15 +103,17 @@ pub struct CellWorld {
     sim: SimWorld,
     /// Its last snapshot, as long as nothing has changed the cell since.
     as_is: Option<Arc<Snapshot>>,
+    /// The memory of the entities of an older snapshot, for the next one.
+    spare: Vec<EntityState>,
 }
 
 impl CellWorld {
     fn with(cell_id: CellId, sim: SimWorld) -> Self {
-        let as_is = None;
         Self {
             cell_id,
             sim,
-            as_is,
+            as_is: None,
+            spare: Vec::new(),
         }
     }
 
@@ -181,10 +185,12 @@ impl CellWorld {
         }
     }
 
-    /// What a stash, a save or a checkpoint keeps of this cell.
+    /// What a stash, a save or a checkpoint keeps of this cell. The campaign tables of mods can
+    /// be large, and they are the same for all cells, so the universe keeps them.
     pub fn state(&mut self) -> CellState {
         let mut snapshot = (*self.shared_snapshot()).clone();
         snapshot.stash = Stash::default();
+        snapshot.mod_data.tables = Tables::default();
         CellState {
             snapshot,
             scripts: self.split_script_state().1,
@@ -237,7 +243,12 @@ impl CellWorld {
 
     /// Mutably borrows the inner [`SimWorld`], to change it.
     pub fn sim_mut(&mut self) -> &mut SimWorld {
-        self.as_is = None;
+        // Nobody else has this snapshot, so its memory is free.
+        if let Some(mut last) = self.as_is.take()
+            && let Some(last) = Arc::get_mut(&mut last)
+        {
+            self.spare = std::mem::take(&mut last.entities);
+        }
         &mut self.sim
     }
 
@@ -249,6 +260,11 @@ impl CellWorld {
     /// The entity `id` as it is now, if it is in this cell.
     pub(crate) fn entity(&mut self, id: SimId) -> Option<EntityState> {
         self.sim.entity_state(id)
+    }
+
+    /// The body of the craft `id`.
+    pub(crate) fn craft_body(&mut self, id: SimId) -> Option<CraftBody> {
+        self.sim.craft_body(id)
     }
 
     /// Whether something changed this cell since its last snapshot.
@@ -299,8 +315,10 @@ impl CellWorld {
     /// This cell's [`Snapshot`], taken again only when something changed the
     /// cell since the last one.
     pub fn shared_snapshot(&mut self) -> Arc<Snapshot> {
-        let sim = &mut self.sim;
-        Arc::clone(self.as_is.get_or_insert_with(|| Arc::new(sim.snapshot())))
+        let (sim, spare) = (&mut self.sim, &mut self.spare);
+        Arc::clone(
+            (self.as_is).get_or_insert_with(|| Arc::new(sim.snapshot_in(std::mem::take(spare)))),
+        )
     }
 
     /// Takes what this cell's players were told since the last call. No snapshot

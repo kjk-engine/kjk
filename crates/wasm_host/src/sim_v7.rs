@@ -40,7 +40,10 @@ const MAX_SETTING_KEY_BYTES: usize = 128;
 
 /// Charges deterministic fuel from the running store, trapping with
 /// `Trap::OutOfFuel` if the call has insufficient fuel remaining.
-fn consume_host_fuel(caller: &mut Caller<'_, Limits>, cost: u64) -> wasmtime::Result<()> {
+pub(crate) fn consume_host_fuel(
+    caller: &mut Caller<'_, Limits>,
+    cost: u64,
+) -> wasmtime::Result<()> {
     let rem = caller.get_fuel().unwrap_or(0);
     if rem < cost {
         let _ = caller.set_fuel(0);
@@ -49,14 +52,18 @@ fn consume_host_fuel(caller: &mut Caller<'_, Limits>, cost: u64) -> wasmtime::Re
     caller.set_fuel(rem - cost)
 }
 
-fn guest_memory(caller: &mut Caller<'_, Limits>) -> Option<Memory> {
+pub(crate) fn guest_memory(caller: &mut Caller<'_, Limits>) -> Option<Memory> {
     match caller.get_export(EXPORT_MEMORY) {
         Some(Extern::Memory(mem)) => Some(mem),
         _ => None,
     }
 }
 
-fn checked_range(mem_len: usize, ptr: i32, len: usize) -> Option<std::ops::Range<usize>> {
+pub(crate) fn checked_range(
+    mem_len: usize,
+    ptr: i32,
+    len: usize,
+) -> Option<std::ops::Range<usize>> {
     let start = usize::try_from(ptr).ok()?;
     let end = start.checked_add(len)?;
     (end <= mem_len).then_some(start..end)

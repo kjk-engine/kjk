@@ -23,7 +23,7 @@
 //!                                                         (host to client)
 //!         31 = cell varint, epoch u16, entity varint (+ 1, 0 none), action
 //!                                                         (client to host)
-//!         32 = cell varint, epoch u16, message 11, 12, 15 or 24
+//!         32 = cell varint, epoch u16, message 11, 12, 15, 24 or 33
 //!                                                         (host to client)
 //! CELLS         = universe, piece*
 //! universe      = tick varint, since varint, every u8, time varint (ms),
@@ -54,10 +54,10 @@
 //!   names. The number of a visitor that left the cell is used again, and the
 //!   host drops an action for another object than the player saw
 //!   (`CellAction::admit`).
-//! - Message 32 says in which cell a screen, a sound, an explosion or a mod's
-//!   notice is. A client that does not have the cell with that epoch drops it
-//!   (`CellNotice::admit`). The messages 11, 12, 15 and 24 alone have no cell
-//!   and are only for the classic form.
+//! - Message 32 says in which cell a screen, a sound, an explosion, a mod's
+//!   notice or a craft with its contacts is. A client that does not have the
+//!   cell with that epoch drops it (`CellNotice::admit`). The messages 11, 12,
+//!   15, 24 and 33 alone have no cell and are only for the classic form.
 //! - Message 14 stops the world. In the cell form it has only the tick
 //!   (`msg::cells_hold`). The last state of every cell that the client has goes
 //!   before it in message 29, as a difference or as a keyframe.
@@ -389,7 +389,7 @@ impl CellAction {
 pub struct CellNotice<'a> {
     pub cell: CellId,
     pub epoch: u16,
-    /// Message 11, 12, 15 or 24. No other one can be here.
+    /// Message 11, 12, 15, 24 or 33. No other one can be here.
     pub message: Box<Message<'a>>,
 }
 
@@ -512,11 +512,12 @@ impl CellAction {
 
 /// Refuses the actions that no client may send. `Action::route` returns the cell
 /// that an action names before it looks at the action inside, so no client may
-/// name one that way. And only the host knows which cells a client has.
+/// name one that way. And only the host knows which cells a client has, and what the project
+/// says about a trade.
 fn not_for_clients(action: &Action) -> Result<(), ActionRefusal> {
     match action {
         Action::InCell { .. } => Err(ActionRefusal::Nested),
-        Action::CellReady { .. } => Err(ActionRefusal::HostOnly),
+        Action::CellReady { .. } | Action::AnswerTrade { .. } => Err(ActionRefusal::HostOnly),
         _ => Ok(()),
     }
 }

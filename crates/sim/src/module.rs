@@ -22,9 +22,9 @@ use crate::wire::{DecodeError, Writer};
 
 pub use sim_world::Bulk;
 pub use sim_world::object::{
-    Adjustments, Body, Link, Lock, MapNote, ObjectData, ObjectKind, Opens, Repute, Senses, Side,
-    Standing, Strike, TRIGGER_REACH_M, Toughness, UNADJUSTED, Ways, adjust, adjustment_cells,
-    bashable, cased, cell, inside_outline, party_faction, relation, written,
+    Adjustments, Boarding, Body, Link, Lock, MapNote, ObjectData, ObjectKind, Opens, Repute,
+    Senses, Side, Standing, Strike, TRIGGER_REACH_M, Toughness, UNADJUSTED, Ways, adjust,
+    adjustment_cells, bashable, cased, cell, inside_outline, party_faction, relation, written,
 };
 
 pub(crate) trait LockSimExt {
@@ -611,6 +611,34 @@ pub struct AreaStealth {
 }
 
 impl ModuleData {
+    /// What the scripts of open space read instead of a module. It has the
+    /// tables of this one, but none of its things, places and scripts.
+    pub(crate) fn of_space(&self) -> ModuleData {
+        ModuleData {
+            name: "space".to_string(),
+            title: String::new(),
+            area: "space".to_string(),
+            area_title: String::new(),
+            area_tag: "space".to_string(),
+            entry: Spot {
+                position: [0.0; 3],
+                yaw: 0.0,
+            },
+            placements: Vec::new(),
+            module_scripts: Vec::new(),
+            area_scripts: Vec::new(),
+            map: None,
+            area_stealth: AreaStealth::default(),
+            disable_transit: false,
+            unescapable: false,
+            force: ForceRules {
+                rooms: Vec::new(),
+                ..self.force.clone()
+            },
+            ..self.clone()
+        }
+    }
+
     /// What power `row` costs `caster` (whole FP) where it stands at `at`
     /// (metres): its row's cost, as TSL's rules adjust it (`ForceRules::cost`,
     /// a party member's by alignment, every caster's by the room); `None`

@@ -3,7 +3,23 @@
 version = 4
 
 [[package]]
+name = "broker"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
 name = "counter"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
+name = "crowd"
 version = "0.0.0"
 dependencies = [
  "kit",
@@ -23,11 +39,35 @@ name = "kit"
 version = "0.0.0"
 
 [[package]]
+name = "mechanic"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
 name = "mod_abi"
 version = "0.0.0"
 
 [[package]]
+name = "relay"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
 name = "spin"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
+name = "spotter"
 version = "0.0.0"
 dependencies = [
  "kit",

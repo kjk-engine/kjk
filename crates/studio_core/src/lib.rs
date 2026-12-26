@@ -32,6 +32,7 @@ pub mod mod_files;
 pub mod nav;
 pub mod places;
 pub mod project;
+pub mod records;
 pub mod recover;
 pub mod scripts;
 pub mod settings;

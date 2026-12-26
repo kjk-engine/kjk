@@ -850,6 +850,8 @@ pub struct View {
     frames: VecDeque<f32>,
     /// A joined player's own predictions (none in solo or as the host).
     own: OwnTimeline,
+    /// The shots of the vehicle that the player steers.
+    own_vehicle_shots: crate::vehicle_shots::OwnShots,
     /// The keyframed sounds the figures passed since the last frame: each
     /// with whose, where (units) and when (the view's ms).
     keyed: Vec<(asset_ja::events::Keyed, (SimId, Vec3, f32))>,
@@ -1011,7 +1013,11 @@ fn bodies_as_drawn(
         .entities
         .iter()
         .filter(|e| e.id != is.id && e.fighter.is_some() && !shown.away(e))
-        .filter(|e| !(spares && shown.in_party(e)))
+        .filter(|e| {
+            let parts = |own: &sim::module::Boarding| own.parts(is.id.0, e.id.0);
+            let is_foe = || shown.standing.boardings.iter().any(parts);
+            !(spares && shown.in_party(e)) || is_foe()
+        })
         .filter_map(|e| cast::blended(history, e.id, ms).map(|at| (e, at)))
         .filter(|(_, at)| at.alive && near(at.origin))
         .map(|(e, at)| {
@@ -1233,6 +1239,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             close: Vec::new(),
             frames: VecDeque::with_capacity(FRAMES_KEPT),
             own: OwnTimeline::default(),
+            own_vehicle_shots: Default::default(),
             keyed: Vec::new(),
             stunt_clips: std::sync::Mutex::default(),
             stunt_head_clips: std::sync::Mutex::default(),
@@ -2586,6 +2593,7 @@ fn view_keys(
     lock: Option<Res<crate::hud_api::ActionLockState>>,
     modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     mut host_rig: Option<ResMut<crate::combat_modes::HostCameraRig>>,
+    vehicle: Option<Res<crate::vehicle_use::VehicleUse>>,
 ) {
     if let Some(tune) = tune.as_deref().filter(|_| view.tuned) {
         view.tune = *tune;
@@ -2603,8 +2611,10 @@ fn view_keys(
         // enters JA free-orbit stand/run mode.
         let locked = lock.as_deref().is_some_and(|lock| lock.on);
         let face_forward = view.tune.face_forward || locked;
+        // In a vehicle the mouse steers, so it never turns the camera alone.
+        let rides = vehicle.is_some_and(|vehicle| vehicle.seated.is_some());
         orbit.may_stand =
-            !kotor_rig && view.following && view.tuned && view.holstered && !face_forward;
+            !kotor_rig && !rides && view.following && view.tuned && view.holstered && !face_forward;
         settle_orbit(&mut orbit, view.free_orbit);
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = locked;
@@ -2821,6 +2831,7 @@ fn draw(
             mut mod_cam_active,
             mod_rig,
             mut host_rig,
+            (vehicle, mut drawn_crafts, drawn_shots),
         ),
     ): (
         ResMut<LiveBlades>,
@@ -2842,6 +2853,11 @@ fn draw(
             Option<ResMut<crate::view_mods::ModCameraActive>>,
             Option<Res<crate::view_mods::ModRigCamera>>,
             Option<ResMut<crate::combat_modes::HostCameraRig>>,
+            (
+                Option<Res<crate::vehicle_use::VehicleUse>>,
+                Option<ResMut<crate::vehicle_use::DrawnCrafts>>,
+                Option<ResMut<crate::vehicle_shots::DrawnShots>>,
+            ),
         ),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
@@ -3189,6 +3205,29 @@ fn draw(
             .detach();
     }
     let own = view.own.at(view.me);
+    // The vehicles and ships at the moment of the characters.
+    let vehicle = vehicle.as_deref();
+    let seated = vehicle.and_then(|vehicle| vehicle.seated);
+    let steered = seated.filter(|seat| seat.steers).map(|seat| seat.vehicle);
+    let catalog = view.level.vehicles();
+    let mut crafts = crate::vehicle_use::drawn(catalog, (&view.history, ms), own.as_ref(), seated);
+    let missiles = crate::vehicle_shots::missiles((&view.history, ms), &mut crafts);
+    if let Some(mut drawn_shots) = drawn_shots {
+        let scene = crate::vehicle_shots::Scene {
+            level: &view.level,
+            crafts: &crafts,
+        };
+        let steered = steered.zip(own.as_ref().map(|own| own.history));
+        drawn_shots.0 = crate::vehicle_shots::drawn_shots(
+            (&view.history, ms),
+            (steered, &mut view.own_vehicle_shots),
+            &scene,
+        );
+        drawn_shots.0.extend(missiles);
+    }
+    if let Some(drawn_crafts) = drawn_crafts.as_deref_mut() {
+        drawn_crafts.0 = crafts;
+    }
     // Where the sim's blades are, for the hands that grip them to reach.
     // A body looked through its own eyes holds its held block in one pose,
     // and its hands reach for that pose's blades.
@@ -3203,8 +3242,10 @@ fn draw(
     // A watching seat (no body of its own, or down) aims at nothing.
     let watching = view.watched != view.me;
     let in_dialogue = talk_shown(view, seat.0).is_some();
+    // In a vehicle the camera stands behind it (`vehicle_use::Chase`).
     let may_first = view.camera_mode == CameraMode::First
         && !watching
+        && seated.is_none()
         && !view.fixed
         && photo.is_none()
         && !in_dialogue;
@@ -3470,7 +3511,7 @@ fn draw(
     let body = view
         .me
         .filter(|_| view.camera_mode == CameraMode::First && talk.is_none())
-        .filter(|_| !watching && !view.fixed && photo.is_none())
+        .filter(|_| !watching && !view.fixed && photo.is_none() && seated.is_none())
         .and_then(|me| view.cast.drawn_body(me)?.kotor);
     // Free look turns the head alone, away from where the body faces and
     // aims (`camera_tune::Orbit::first`).
@@ -3600,7 +3641,13 @@ fn draw(
     if !following {
         view.clear_owed();
     }
-    near.0 = view.me.filter(|_| following && view.tuned).map(|me| {
+    let chase = drawn_crafts.as_deref().and_then(|crafts| {
+        let seen = looked_around(at.view, view.orbit);
+        let first = view.camera_mode == CameraMode::First;
+        crate::vehicle_use::chase(vehicle, &crafts.0, &view.level, (seen, fov, first))
+    });
+    let near_body = following && view.tuned && chase.is_none();
+    near.0 = view.me.filter(|_| near_body).map(|me| {
         let eye = [
             at.origin[0],
             at.origin[1],
@@ -3644,7 +3691,7 @@ fn draw(
         view,
         (photo, talk, first, watching),
         (camera_soles, fov, shaken),
-        (mod_pose, time.elapsed_secs(), rig_shot, eye_m),
+        (mod_pose, time.elapsed_secs(), rig_shot, eye_m, chase),
         origin.as_deref(),
         wall_trace,
         &mut transforms,
@@ -6657,11 +6704,12 @@ fn place_camera(
     view: &View,
     (photo, talk, first, watching): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>, bool),
     (soles, fov, shaken): (Vec3, f32, [f32; 2]),
-    (mod_pose, clock_secs, rig_shot, eye_m): (
+    (mod_pose, clock_secs, rig_shot, eye_m, chase): (
         Option<crate::view_mods::ModCameraPose>,
         f32,
         Option<session::mod_hooks::CameraShot>,
         [f32; 3],
+        Option<crate::vehicle_use::Chase>,
     ),
     origin: Option<&crate::scene::RenderOrigin>,
     wall_trace: impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
@@ -6690,8 +6738,21 @@ fn place_camera(
     // hides the own body. A pause does not stop the rig.
     let rig_blocked =
         photo.is_some() || talk.is_some() || view.fixed || watching || first.is_some();
-    let (shot, aim, mod_active) = match rig_shot {
-        Some(rig) if !rig_blocked => session::view_rig::apply_rig_camera(
+    let mut exact = None;
+    let (shot, aim, mod_active) = match (chase, rig_shot) {
+        // Behind the vehicle that the player's character sits in, further away
+        // than the rig of a character may stand.
+        (Some(chase), _) if !rig_blocked => {
+            let from = wall_trace(chase.pivot, chase.at);
+            exact = Some(chase.stands(from));
+            let aim = sim::target::Look {
+                from,
+                forward: sim::math::angle_vectors(chase.angles).0,
+            };
+            let shot = (from, chase.angles, chase.fov);
+            (shot, base_aim.map(|_| aim), false)
+        }
+        (_, Some(rig)) if !rig_blocked => session::view_rig::apply_rig_camera(
             (base_shot, base_aim),
             rig,
             eye_m,
@@ -6717,10 +6778,10 @@ fn place_camera(
     for (entity, mut projection) in cameras.iter_mut() {
         if let Ok(mut transform) = transforms.get_mut(entity) {
             let (forward, _, up) = sim::math::angle_vectors(angles);
-            *transform = Transform::from_translation(crate::scene::to_bevy_world(
-                Vec3::from_array(location),
-                origin,
-            ))
+            *transform = Transform::from_translation(match exact {
+                Some(at) => crate::scene::to_bevy_exact(at, origin),
+                None => crate::scene::to_bevy_world(Vec3::from_array(location), origin),
+            })
             .looking_to(
                 rotation * Vec3::from_array(forward),
                 rotation * Vec3::from_array(up),

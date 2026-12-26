@@ -1,8 +1,8 @@
 //! What keeps the book whole (the approved test `rulebook`, `cargo xtask
 //! rulebook`): every rule read by the code, and no number the sim plays by
 //! kept outside the book. A literal constant in `crates/sim`,
-//! `crates/sim_core`, `crates/mod_abi`, `crates/combat_api`,
-//! `crates/combat_rules`, `crates/combat_rtwp_types`, or `crates/combat_rtwp`
+//! `crates/sim_core`, `crates/sim_world`, `crates/mod_abi`,
+//! `crates/combat_*`, `crates/vehicle_*`, or `crates/space_*`
 //! is either a rule's
 //! alias or listed in `data/rules/not-rules.txt` with why it is no rule (a
 //! table's row, a bit flag, a format's version).
@@ -34,6 +34,22 @@ pub const COMBAT_RULES: &str = "crates/combat_rules/src";
 pub const COMBAT_RTWP_TYPES: &str = "crates/combat_rtwp_types/src";
 /// Where the sources of the Classic combat mode are, below the workspace root.
 pub const COMBAT_RTWP: &str = "crates/combat_rtwp/src";
+/// Where the sources of the vehicle contract crate are, below the workspace root.
+pub const VEHICLE_API: &str = "crates/vehicle_api/src";
+/// Where the sources of the built-in vehicle handling crate are, below the workspace root.
+pub const VEHICLE_HANDLING: &str = "crates/vehicle_handling/src";
+/// Where the sources of the built-in vehicle AI crate are, below the workspace root.
+pub const VEHICLE_AI: &str = "crates/vehicle_ai/src";
+/// Where the sources of the built-in vehicle wiring crate are, below the workspace root.
+pub const VEHICLE_BUILTIN: &str = "crates/vehicle_builtin/src";
+/// Where the sources of the space contract crate are, below the workspace root.
+pub const SPACE_API: &str = "crates/space_api/src";
+/// Where the sources of the built-in space models crate are, below the workspace root.
+pub const SPACE_CORE: &str = "crates/space_core/src";
+/// Where the sources of the built-in space wiring crate are, below the workspace root.
+pub const SPACE_BUILTIN: &str = "crates/space_builtin/src";
+/// Where the sources of the KOTOR space records crate are, below the workspace root.
+pub const SPACE_KOTOR: &str = "crates/space_kotor/src";
 /// The constants that are no rules, below the workspace root.
 pub const NOT_RULES: &str = "data/rules/not-rules.txt";
 /// The workspace's own manifest, below the workspace root.
@@ -68,7 +84,12 @@ pub struct Firewall {
 /// `sim_core`, and `sim_world`, and never on `sim`.
 /// `combat_builtin` lists the built-in combat crates without depending on
 /// `sim`, `game`, or `launcher`.
-pub const FIREWALLS: [Firewall; 9] = [
+/// `sim` depends on `vehicle_api`, which names what a vehicle and its handling
+/// are. `vehicle_handling`, `vehicle_ai` and `vehicle_builtin` plug into it from
+/// outside and never depend on `sim`. `sim` also depends on `space_api`, which has
+/// the star systems. `space_core`, `space_builtin` and `space_kotor` fill them from outside. `record_types` reads the fields of a record for all of them,
+/// so it depends on no crate of the workspace.
+pub const FIREWALLS: [Firewall; 18] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -129,6 +150,67 @@ pub const FIREWALLS: [Firewall; 9] = [
     Firewall {
         manifest: "crates/combat_builtin/Cargo.toml",
         allowed: &["combat_action", "combat_api", "combat_rtwp", "sim_world"],
+    },
+    Firewall {
+        manifest: "crates/record_types/Cargo.toml",
+        allowed: &["serde_json"],
+    },
+    Firewall {
+        manifest: "crates/vehicle_api/Cargo.toml",
+        allowed: &[
+            "collision",
+            "record_types",
+            "rules",
+            "sim_core",
+            "sim_world",
+        ],
+    },
+    Firewall {
+        manifest: "crates/vehicle_handling/Cargo.toml",
+        allowed: &["rules", "sim_core", "sim_world", "vehicle_api"],
+    },
+    Firewall {
+        manifest: "crates/vehicle_ai/Cargo.toml",
+        allowed: &["collision", "sim_core", "sim_world", "vehicle_api"],
+    },
+    Firewall {
+        manifest: "crates/vehicle_builtin/Cargo.toml",
+        allowed: &[
+            "record",
+            "sim_world",
+            "vehicle_ai",
+            "vehicle_api",
+            "vehicle_handling",
+        ],
+    },
+    Firewall {
+        manifest: "crates/space_api/Cargo.toml",
+        allowed: &[
+            "collision",
+            "record_types",
+            "sim_core",
+            "sim_world",
+            "vehicle_api",
+        ],
+    },
+    Firewall {
+        manifest: "crates/space_builtin/Cargo.toml",
+        allowed: &[
+            "record",
+            "serde_json",
+            "sim_world",
+            "space_api",
+            "space_core",
+            "vehicle_api",
+        ],
+    },
+    Firewall {
+        manifest: "crates/space_core/Cargo.toml",
+        allowed: &["sim_core", "space_api", "vehicle_api"],
+    },
+    Firewall {
+        manifest: "crates/space_kotor/Cargo.toml",
+        allowed: &["record", "vfs"],
     },
 ];
 
@@ -192,9 +274,9 @@ fn is_probe(file: &str) -> bool {
     file.contains("probes")
 }
 
-/// The constants `crates/sim`, `crates/sim_core`, `crates/mod_abi`,
-/// `crates/combat_api`, `crates/combat_rules`, `crates/combat_rtwp_types`,
-/// and `crates/combat_rtwp` write as a literal number (or an array or tuple of
+/// The constants `crates/sim`, `crates/sim_core`, `crates/sim_world`,
+/// `crates/mod_abi`, `crates/combat_*`, `crates/vehicle_*`, and
+/// `crates/space_*` write as a literal number (or an array or tuple of
 /// them), their probes left out.
 pub fn literal_constants(root: &Path) -> Vec<Literal> {
     let mut out = Vec::new();
@@ -209,6 +291,14 @@ pub fn literal_constants(root: &Path) -> Vec<Literal> {
         COMBAT_RULES,
         COMBAT_RTWP_TYPES,
         COMBAT_RTWP,
+        VEHICLE_API,
+        VEHICLE_HANDLING,
+        VEHICLE_AI,
+        VEHICLE_BUILTIN,
+        SPACE_API,
+        SPACE_CORE,
+        SPACE_BUILTIN,
+        SPACE_KOTOR,
     ]
     .iter()
     .flat_map(|dir| sources(&root.join(dir)))

@@ -1,0 +1,69 @@
+# The fighter of the enemies. Distances are in metres from the middle of the fighter.
+# The first number is forward, the second is to the left and the third is up.
+schema = 1
+
+[[records]]
+record = "{{ID}}:vehicle/my_fighter"
+[records.fields]
+name = "Fighter"
+# The model of the fighters in the turret fight of the game.
+{{K1}}model = "mgf_sithfighter"
+{{K1}}model_at = [-1.75, 0.0, 0.4]
+{{TSL}}model = "421dxn_14"
+{{TSL}}model_at = [-1.5, 0.0, 0.4]
+mass_kg = 6000
+# Shots hit this box. `half` is half its length, width and height. It is a little
+# larger than the model, so that the fighters are not too hard to hit.
+hull = [{ at = [0.0, 0.0, 0.0], half = [6.0, 5.0, 2.0] }]
+tuning = { vacuum = "{{ID}}:handling/my_fighter" }
+hull_points = 400
+signature = 0.8
+# A fighter that was shot down drifts on for two seconds and then breaks up.
+breaks_up_ms = 2000
+breaks_up_sound = "mgs_sith_expl"
+
+[records.fields.seats.pilot]
+kind = "pilot"
+at = [0.0, 0.0, 0.4]
+channels = ["flight", "weapon.0"]
+
+[records.fields.hardpoints.gun]
+kinds = ["weapon"]
+at = [5.0, 0.0, -0.5]
+half = [0.8, 0.2, 0.2]
+
+[records.fields.loadout]
+gun = "kjk.vehicles:part/light_laser_cannon"
+
+# How the fighter flies.
+[[records]]
+record = "{{ID}}:handling/my_fighter"
+[records.fields]
+model = "space"
+top_speed_m_s = 160.0
+boost_speed_m_s = 240.0
+reverse_speed_m_s = 20.0
+strafe_speed_m_s = 40.0
+accel_m_s2 = 50.0
+brake_m_s2 = 50.0
+strafe_accel_m_s2 = 30.0
+pitch_deg_s = 70.0
+yaw_deg_s = 50.0
+roll_deg_s = 120.0
+turn_response_hz = 3.0
+assist = "velocity"
+
+# How the enemies fly and shoot. Lower `aim_error_deg` for better shots.
+[[records]]
+record = "{{ID}}:pilot/my_pilot"
+[records.fields]
+model = "fighter"
+sight_m = 8000.0
+reaction_ms = 700
+aim_error_deg = 0.9
+turn_share = 0.7
+fire_angle_deg = 2.5
+fire_range_share = 0.9
+break_m = 150.0
+break_ms = 4000
+chase_m = 450.0

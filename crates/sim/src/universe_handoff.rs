@@ -1,0 +1,752 @@
+//! How a ship or a character goes from one universe of a server to another
+//! ([`crate::handoff`]).
+//!
+//! Everything that goes is moved into a cell of its own first. This cell and the inside of
+//! the ship are packed like stored cells, and with them what the campaign keeps of those
+//! who go. In the other universe the cells come back under new numbers, and the ship flies
+//! out of its cell into the one where it arrives. Every ship, person and thing keeps its
+//! number, because no two universes of a server give out the same one ([`IdShare`]).
+//!
+//! A ship that is on its way to another star system, or between space and an area, is in a
+//! cell that is nowhere. It keeps such a cell in the other universe and goes on with its
+//! journey there. So the players see nothing of the change but the jump.
+//!
+//! All of this happens between two ticks. A host that records the game records it too
+//! (`RecordedCellLifecycle`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use bevy_ecs::prelude::Has;
+use bevy_ecs::query::Allow;
+use bevy_ecs::world::World;
+use collision::{UNIT, trig};
+use script_ncs::vm::ObjectId;
+use sim_core::universe::{CellFrame, FrameMotion};
+use sim_core::{
+    CellId, CellIds, CellKind, CraftPos, DetQuat, IdShare, LocalOwnerKey, SimId, UniverseMode,
+};
+use sim_world::craft::Attached;
+use sim_world::travel::Travel;
+use sim_world::{Away, Benched, Clock, Fighting, Id};
+
+use crate::cell_world::{CellSources, CellState, CellWorld};
+use crate::handoff::{
+    Arrival, Belongings, Handoff, HandoffId, HandoffMarks, HandoffRefused as Refused,
+};
+use crate::input::Seat;
+use crate::math;
+use crate::script::actions::Action;
+use crate::snapshot::Kind;
+use crate::universe::{Universe, seam_engagement};
+use crate::universe_riders::is_measured_from;
+use crate::universe_space::FIRST_OWN_CELL;
+use crate::universe_stash::StashedCellEntry;
+use crate::world::craft_seats;
+use crate::world::scripts::Scripts;
+use crate::world::{Level, WorldConfig};
+
+/// The cell that a new universe has before its first one.
+const BEFORE: CellId = CellId(u32::MAX);
+
+/// How a universe of a server begins ([`Universe::of_server`]).
+pub struct Beginning {
+    /// Which universe of the server it is.
+    pub share: IdShare,
+    /// The tick and the time in milliseconds that the server has come to.
+    pub clock: (u64, u64),
+    pub max_active_cells: u8,
+    /// How many players can be in it. None of them has a character yet.
+    pub seats: u8,
+    /// The frame of its first cell.
+    pub root: CellFrame,
+    pub level: Level,
+    pub config: WorldConfig,
+    pub rules: Arc<rules::RuleBook>,
+}
+
+impl Universe {
+    /// Which universe of its server this one is, and out of how many.
+    pub fn share(&self) -> IdShare {
+        self.id_allocator().share()
+    }
+
+    /// Makes this universe one of several of a server. A game that begins with characters
+    /// can be the first one. It is refused when a number was given out that belongs to
+    /// another universe.
+    pub fn join_server(&mut self, share: IdShare) -> Result<(), Refused> {
+        let joins = share.checked().is_some() && self.mode().is_multi_cell();
+        match joins && self.keep_to_share(share) {
+            true => Ok(()),
+            false => Err(Refused::OtherUniverse),
+        }
+    }
+
+    /// A new universe of a server without any players. They come from the other ones.
+    pub fn of_server(begins: Beginning) -> Result<Self, String> {
+        let config = WorldConfig {
+            seats: 0,
+            wanderers: 0,
+            ..begins.config
+        };
+        let share = begins.share.checked().ok_or("there is no such universe")?;
+        // Nothing in the first cell can have a number of another universe, so the cell comes
+        // to one that is there already.
+        let nothing = begins.level.as_open_space();
+        let nothing = CellWorld::new_with_rules(BEFORE, config, nothing, begins.rules)
+            .map_err(|why| why.to_string())?;
+        let mut new = Self::from_single_cell(nothing, config.seed);
+        let mode = UniverseMode::multi_cell(begins.max_active_cells);
+        (mode.and_then(|mode| new.set_mode(mode))).map_err(|why| why.to_string())?;
+        new.begin_share(share);
+        new.change_campaign(|campaign| {
+            (campaign.clock.tick, campaign.clock.time_ms) = begins.clock;
+            campaign.seats_held = begins.seats.min(crate::MAX_SEATS);
+        });
+        new.bring_up(begins.root.id, begins.root, begins.level, config)?;
+        new.drop_cell(BEFORE);
+        Ok(new)
+    }
+
+    /// Puts the clock on to that of the server, when this universe was behind because its
+    /// process had stopped. What would have ended meanwhile ends at the next tick.
+    pub fn catch_up(&mut self, tick: u64, time_ms: u64) {
+        let clock = self.campaign().clock;
+        if (clock.tick, clock.time_ms) < (tick, time_ms) {
+            self.change_campaign(|campaign| {
+                campaign.clock.tick = clock.tick.max(tick);
+                campaign.clock.time_ms = clock.time_ms.max(time_ms);
+            });
+        }
+    }
+
+    /// What this universe remembers of its handoffs.
+    pub fn handoffs(&self) -> &HandoffMarks {
+        &self.space.handoffs
+    }
+
+    /// Whether this universe took the handoff in, turned it down or took it back.
+    pub fn is_done(&self, id: HandoffId) -> bool {
+        self.space.handoffs.is_done(id)
+    }
+
+    /// Whether this universe knows that it wrote the handoff `id`.
+    pub fn wrote(&self, id: HandoffId) -> bool {
+        self.space.handoffs.wrote(id)
+    }
+
+    /// Takes the ship or the character `lead` out of this universe, with everybody and
+    /// everything aboard, for the universe `to` of the server. The caller keeps what it gets
+    /// until the other universe has it, because this one does not have it any longer.
+    ///
+    /// The ships of a squad that make a jump with `lead` go along.
+    pub fn hand_off(&mut self, lead: SimId, to: u16) -> Result<Handoff, Refused> {
+        let share = self.share();
+        if to >= share.of || to == share.nth {
+            return Err(Refused::OtherUniverse);
+        }
+        let from = self.entity_cell(lead).ok_or(Refused::Gone(lead))?;
+        let group = match self.space.journeys.lead(from) {
+            Some(first) if first == lead => self.loose(from),
+            Some(_) => return Err(Refused::Travels),
+            None => vec![lead],
+        };
+        let travels = self.space.journeys.is_on_way(from);
+        let mut all = Vec::new();
+        for id in &group {
+            all.extend(self.with_riders(*id, from));
+        }
+        let insides: Vec<CellId> = (self.insides().into_iter())
+            .filter(|(craft, _)| all.contains(craft))
+            .map(|(_, inside)| inside)
+            .collect();
+        self.check_free((lead, travels), (from, &all), &insides)?;
+        let (at, rot) = self.pose_of(lead, from).ok_or(Refused::Gone(lead))?;
+
+        let carrier = self.carrier_beside(from).ok_or(Refused::NoRoom)?;
+        let went = self.send(&group, from, carrier);
+        let went: BTreeSet<SimId> = went.iter().map(|entry| entry.sim_id).collect();
+        if !group.iter().all(|id| went.contains(id)) {
+            let back: Vec<SimId> = group.into_iter().filter(|id| went.contains(id)).collect();
+            self.send(&back, carrier, from);
+            self.end_carrier(carrier);
+            return Err(Refused::Bound);
+        }
+        self.merge_cells();
+        let cells: Vec<CellId> = std::iter::once(carrier).chain(insides).collect();
+        let packed = match self.pack(&cells) {
+            Ok(packed) => packed,
+            Err(why) => {
+                self.send(&group, carrier, from);
+                self.end_carrier(carrier);
+                return Err(why);
+            }
+        };
+        for cell in cells.iter().rev() {
+            let ids = self.drop_cell(*cell);
+            self.return_ids(&ids);
+        }
+        let Packed {
+            cells: entries,
+            everybody,
+            seats,
+        } = packed;
+        let mut kept = Belongings::default();
+        self.change_campaign(|campaign| kept = Belongings::take(campaign, &everybody, &seats));
+        self.space.journeys.forget(&all);
+        let clock = self.campaign().clock;
+        Ok(Handoff {
+            id: self.space.handoffs.number(to),
+            tick: clock.tick,
+            time_ms: clock.time_ms,
+            lead,
+            travels,
+            left: Arrival {
+                // Nobody else gets the number of the carrier, so a journey can go on in a
+                // cell with this number when the ship comes back.
+                cell: if travels { carrier } else { from },
+                at,
+                rot,
+                seats: seats.iter().map(|seat| (*seat, *seat)).collect(),
+                insides: cells[1..].to_vec(),
+            },
+            everybody: everybody.into_iter().collect(),
+            cells: entries,
+            kept,
+            numbered: self.numbers_left(),
+        })
+    }
+
+    /// Where the ship of `handoff` can come into this universe. The players keep the numbers
+    /// of their seats when those are free here, and get others otherwise. The insides get new
+    /// numbers, and so does the cell of a ship that is on its way. Any other ship or character
+    /// would come to the cell and the place where it was, and the host changes these.
+    pub fn arrival_of(&self, handoff: &Handoff) -> Result<Arrival, Refused> {
+        let mut seats = BTreeMap::new();
+        let mut taken = BTreeSet::new();
+        for old in handoff.seats() {
+            let all = std::iter::once(old).chain((0..self.campaign().seats_held).map(Seat));
+            let is_free = |seat: &Seat| {
+                seat.0 < self.campaign().seats_held
+                    && self.seat_cell(*seat).is_none()
+                    && !taken.contains(seat)
+            };
+            let new = all.into_iter().find(is_free).ok_or(Refused::Seat(old))?;
+            taken.insert(new);
+            seats.insert(old, new);
+        }
+        let mut numbers = (self.space.next_number()..).map(CellId);
+        let mut next = || numbers.next().ok_or(Refused::NoRoom);
+        Ok(Arrival {
+            cell: match handoff.travels {
+                true => next()?,
+                false => handoff.left.cell,
+            },
+            at: handoff.left.at,
+            rot: handoff.left.rot,
+            seats,
+            insides: (handoff.left.insides.iter())
+                .map(|_| next())
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// The cell whose level a ship on its way gets with nothing in it.
+    fn like_for_travel(&self) -> Option<CellId> {
+        let stands = |cell: &CellId| {
+            let frame = self.frames().get(cell);
+            frame.is_some_and(|frame| frame.motion == FrameMotion::Fixed)
+        };
+        let open = self.open_cells().first().copied();
+        open.or_else(|| self.active_cell_ids().into_iter().find(stands))
+    }
+
+    /// Brings in what another universe handed off, or takes back what this one handed off
+    /// and the other one turned down. `level_for` makes the levels of the insides, by the
+    /// numbers that they get here. The answer is false when the handoff was done before, and
+    /// then nothing happens. Nothing happens either when it is refused.
+    pub fn take_in(
+        &mut self,
+        handoff: &Handoff,
+        arrival: &Arrival,
+        mut level_for: impl FnMut(CellId) -> Level,
+    ) -> Result<bool, Refused> {
+        let (id, own) = (handoff.id, self.share().nth);
+        if id.to != own && id.from != own {
+            return Err(Refused::OtherUniverse);
+        }
+        if self.is_done(id) {
+            return Ok(false);
+        }
+        self.check_arrival(handoff, arrival)?;
+        let damaged = |why: String| Refused::Damaged(why);
+        // A ship that is on its way stays in the cell that brings it.
+        let (carrier, like) = match handoff.travels {
+            true => (arrival.cell, self.like_for_travel().ok_or(Refused::NoRoom)?),
+            false => (
+                self.space.new_number().ok_or(Refused::NoRoom)?,
+                arrival.cell,
+            ),
+        };
+        let numbers: Vec<CellId> = std::iter::once(carrier)
+            .chain(arrival.insides.iter().copied())
+            .collect();
+        let nothing = (self.open_level(like)).ok_or(Refused::NotActive(like))?;
+        let held = self.campaign().seats_held;
+        let mut worlds = Vec::new();
+        for (entry, new) in handoff.cells.iter().zip(&numbers) {
+            let mut state = entry.decompress().map_err(|why| damaged(why.to_string()))?;
+            rename(&mut state, (entry.cell_id, *new), &arrival.seats);
+            state.snapshot.seats_held = held;
+            let sources = CellSources {
+                ids: CellIds::EMPTY,
+                ..entry.sources
+            };
+            let level = match *new == carrier {
+                true => nothing.clone(),
+                false => level_for(*new),
+            };
+            let scripts = self.campaign().scripts.clone();
+            let cell = CellWorld::restore(*new, state, &sources, scripts, level, self.rules());
+            worlds.push(cell.map_err(|why| damaged(why.to_string()))?);
+        }
+        let mut worlds = worlds.into_iter();
+        let own = CellFrame::root(carrier).of_kind(CellKind::Space);
+        let frame = match (handoff.travels, handoff.cells.first()) {
+            // Only the way that the ship looks means something.
+            (true, Some(old)) => CellFrame {
+                origin_mm: old.frame.origin_mm,
+                rot: old.frame.rot,
+                ..own
+            },
+            _ => {
+                let way = (pose(handoff.left.at, handoff.left.rot).inverse())
+                    .then(pose(arrival.at, arrival.rot))
+                    .ok_or(Refused::NoRoom)?;
+                own.child_of(arrival.cell, way).ok_or(Refused::NoRoom)?
+            }
+        };
+        self.insert_restored_cell(carrier, frame, worlds.next().ok_or(Refused::NoRoom)?);
+        let loose = self.loose(carrier);
+        if !handoff.travels
+            && !(loose.iter()).all(|id| self.can_go_with_riders(*id, carrier, arrival.cell))
+        {
+            self.end_carrier(carrier);
+            return Err(Refused::NoRoom);
+        }
+
+        self.change_campaign(|campaign| handoff.kept.put(campaign, &arrival.seats));
+        for ((world, new), entry) in worlds.zip(&arrival.insides).zip(&handoff.cells[1..]) {
+            let FrameMotion::Anchored { entity, .. } = entry.frame.motion else {
+                continue;
+            };
+            let frame = CellFrame {
+                id: *new,
+                parent: Some(carrier),
+                motion: FrameMotion::Anchored {
+                    cell: carrier,
+                    entity,
+                },
+                ..entry.frame
+            };
+            self.insert_restored_cell(*new, frame, world);
+        }
+        for new in &numbers {
+            self.space.note_number(*new);
+        }
+        if handoff.travels {
+            let seats = arrival.seats.values().copied().collect();
+            self.goes_on((carrier, handoff.lead), like, seats);
+        } else {
+            self.send(&loose, carrier, arrival.cell);
+            self.end_carrier(carrier);
+            self.stand_still(handoff.lead, arrival);
+        }
+        self.refill_leases();
+        self.space.handoffs.finish(id);
+        Ok(true)
+    }
+
+    /// Changes what the campaign keeps, for a check.
+    #[cfg(feature = "probes")]
+    pub fn change_kept(&mut self, change: impl FnOnce(&mut crate::CampaignState)) {
+        self.change_campaign(change);
+    }
+
+    /// This universe does not take the handoff `id`, now or later. The other one can take
+    /// back what it handed off.
+    pub fn turn_down(&mut self, id: HandoffId) {
+        self.space.handoffs.finish(id);
+    }
+
+    /// Takes out what `handoff` has, because this universe was loaded from a save that is
+    /// older than the handoff. Without this, everybody of them would be in two universes.
+    /// The answer is the players who were aboard at the time of the save and who did not go
+    /// with the handoff. They are where the ship was, and the host has to find a place for
+    /// them. `level_for` makes the levels of stored cells.
+    pub fn forget_handed_off(
+        &mut self,
+        handoff: &Handoff,
+        mut level_for: impl FnMut(CellId) -> Level,
+    ) -> Result<Vec<SimId>, String> {
+        let id = handoff.id;
+        if id.from != self.share().nth || self.wrote(id) {
+            return Ok(Vec::new());
+        }
+        self.wake_all_with(&handoff.everybody, &mut level_for)?;
+        let mut stranded = Vec::new();
+        let insides: Vec<CellId> = (self.insides().into_iter())
+            .filter(|(craft, _)| handoff.everybody.contains(craft))
+            .map(|(_, inside)| inside)
+            .collect();
+        for inside in &insides {
+            let ship = (self.frames().get(inside)).and_then(|frame| frame.parent);
+            for seat in self.seats_in(*inside) {
+                let Some(id) = self.body_of(seat, *inside) else {
+                    continue;
+                };
+                let stays = !handoff.everybody.contains(&id);
+                if let Some(ship) = ship.filter(|_| stays) {
+                    self.rehome_entity(id, *inside, ship);
+                    stranded.push(id);
+                }
+            }
+        }
+        for cell in self.active_cell_ids() {
+            if insides.contains(&cell) {
+                continue;
+            }
+            for id in &handoff.everybody {
+                self.remove(*id, cell);
+            }
+        }
+        for inside in insides {
+            let ids = self.drop_cell(inside);
+            self.return_ids(&ids);
+        }
+        self.space.journeys.forget(&handoff.everybody);
+        let everybody: BTreeSet<SimId> = handoff.everybody.iter().copied().collect();
+        let seats: BTreeSet<Seat> = handoff.seats().collect();
+        self.change_campaign(|campaign| {
+            Belongings::take(campaign, &everybody, &seats);
+            handoff.kept.take_things(campaign);
+        });
+        self.skip_numbers(&handoff.numbered)?;
+        self.space.handoffs.write(id);
+        Ok(stranded)
+    }
+
+    /// Activates every stored cell that has one of `everybody` in it.
+    fn wake_all_with(
+        &mut self,
+        everybody: &[SimId],
+        level_for: &mut dyn FnMut(CellId) -> Level,
+    ) -> Result<(), String> {
+        let stored: Vec<CellId> = (self.stashed_cells().iter()).map(|(id, _)| *id).collect();
+        for cell in stored {
+            let Some(entry) = self.stored(cell) else {
+                continue;
+            };
+            let state = entry.decompress().map_err(|why| why.to_string())?;
+            let mut all = state.snapshot.entities.iter();
+            if all.any(|entity| everybody.contains(&entity.id)) {
+                let frame = entry.frame;
+                self.bring_up(cell, frame, level_for(cell), WorldConfig::one_seat())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes `id` out of the cell `cell` for good, if it is there.
+    fn remove(&mut self, id: SimId, cell: CellId) {
+        if self.entity_cell(id) != Some(cell) {
+            return;
+        }
+        if let Some(cell) = self.cell_mut(cell) {
+            craft_seats::let_out(&mut cell.sim_mut().world, id);
+        }
+        if let Some(carrier) = self.carrier_beside(cell) {
+            self.rehome_one(id, cell, carrier);
+            self.end_carrier(carrier);
+        }
+    }
+
+    fn seats_in(&mut self, cell: CellId) -> Vec<Seat> {
+        let homes = self.seat_cells().into_iter();
+        homes
+            .filter(|(_, home)| *home == cell)
+            .map(|(seat, _)| seat)
+            .collect()
+    }
+
+    fn body_of(&mut self, seat: Seat, cell: CellId) -> Option<SimId> {
+        Some(craft_seats::person(self.cell_mut(cell)?.peek(), seat)?.id)
+    }
+
+    /// Whether `lead` and all who go with it can go. They are in the cell `from`. `travels`
+    /// says that `lead` is on its way.
+    fn check_free(
+        &mut self,
+        (lead, travels): (SimId, bool),
+        (from, all): (CellId, &[SimId]),
+        insides: &[CellId],
+    ) -> Result<(), Refused> {
+        if self.is_attached(lead, from) || is_measured_from(self.frames(), from, all) {
+            return Err(Refused::Bound);
+        }
+        let is_one = |cell: &CellId| insides.contains(cell);
+        let mut ends = (self.portals().iter()).flat_map(|p| [p.spec.cell_a, p.spec.cell_b]);
+        let mut others = self.frames().values().filter(|frame| !is_one(&frame.id));
+        let depends = others.any(|frame| {
+            let anchor = match frame.motion {
+                FrameMotion::Anchored { cell, .. } => Some(cell),
+                FrameMotion::Fixed => None,
+            };
+            frame.parent.as_ref().is_some_and(is_one) || anchor.as_ref().is_some_and(is_one)
+        });
+        if depends || ends.any(|cell| is_one(&cell)) {
+            return Err(Refused::Doorway);
+        }
+        if let Some(cell) = self.cell_mut(from) {
+            check_at_rest(cell.peek(), Some(all), travels.then_some(lead))?;
+        }
+        for inside in insides {
+            if let Some(cell) = self.cell_mut(*inside) {
+                check_at_rest(cell.peek(), None, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether everything is there that the handoff needs to arrive.
+    fn check_arrival(&self, handoff: &Handoff, arrival: &Arrival) -> Result<(), Refused> {
+        // Two handoffs of the same ship never have the same tick, so their ticks tell which
+        // was the first. One that goes nowhere because it could not be stored is no handoff,
+        // so it can come back at once.
+        let (tick, left) = (self.campaign().clock.tick, handoff.tick);
+        if tick < left || (tick == left && handoff.id.to == self.share().nth) {
+            return Err(Refused::Early);
+        }
+        let insides = &arrival.insides;
+        let mut new: Vec<CellId> = insides.clone();
+        match handoff.travels {
+            true => new.push(arrival.cell),
+            false if self.cell(arrival.cell).is_none() => {
+                return Err(Refused::NotActive(arrival.cell));
+            }
+            false => {}
+        }
+        let mut taken = BTreeSet::new();
+        for seat in handoff.seats() {
+            let new = *arrival.seats.get(&seat).ok_or(Refused::Seat(seat))?;
+            let is_held = new.0 < self.campaign().seats_held;
+            if !is_held || self.seat_cell(new).is_some() || !taken.insert(new) {
+                return Err(Refused::Seat(new));
+            }
+        }
+        let is_new = |cell: &CellId| !self.frames().contains_key(cell);
+        let most = usize::from(self.mode().max_active_cells());
+        let fits = self.active_cell_ids().len() + new.len() <= most;
+        let is_right = insides.len() + 1 == handoff.cells.len()
+            && (!handoff.travels || arrival.cell.0 >= FIRST_OWN_CELL);
+        let count = new.len();
+        new.sort_unstable();
+        new.dedup();
+        match fits && is_right && new.len() == count && new.iter().all(is_new) {
+            true => Ok(()),
+            false => Err(Refused::NoRoom),
+        }
+    }
+
+    /// Where `lead` is in the cell `cell`, and how it is turned.
+    fn pose_of(&mut self, lead: SimId, cell: CellId) -> Option<(CraftPos, DetQuat)> {
+        let world = self.cell_mut(cell)?;
+        if let Some(body) = (world.sim_mut().craft(lead)).and_then(|craft| craft.body) {
+            return Some((body.body.pos, body.body.rot));
+        }
+        let entity = world.entity(lead)?;
+        let yaw = entity.player.map_or(0.0, |player| player.view[1]);
+        Some((
+            CraftPos::from_metres(entity.position.map(f64::from))?,
+            upright(yaw),
+        ))
+    }
+
+    /// An empty cell that lies exactly where the cell `from` is.
+    fn carrier_beside(&mut self, from: CellId) -> Option<CellId> {
+        let frame = *self.frames().get(&from)?;
+        let level = self.cell(from)?.sim().level().as_open_space();
+        let id = self.space.new_number()?;
+        let frame = CellFrame {
+            id,
+            kind: CellKind::Space,
+            motion: FrameMotion::Fixed,
+            rebase_count: 0,
+            moved_steps: [0; 3],
+            ..frame
+        };
+        (self.bring_up(id, frame, level, WorldConfig::one_seat())).ok()?;
+        Some(id)
+    }
+
+    fn end_carrier(&mut self, carrier: CellId) {
+        let ids = self.drop_cell(carrier);
+        self.return_ids(&ids);
+    }
+
+    fn pack(&mut self, cells: &[CellId]) -> Result<Packed, Refused> {
+        let mut packed = Packed::default();
+        for cell in cells {
+            let mut entry = match self.stored(*cell) {
+                Some(entry) => entry.clone(),
+                None => self.packed(*cell).map_err(Refused::Damaged)?,
+            };
+            let damaged = |why: String| Refused::Damaged(why);
+            let state = entry.decompress().map_err(|why| damaged(why.to_string()))?;
+            for entity in &state.snapshot.entities {
+                packed.everybody.insert(entity.id);
+                if let Kind::Avatar(seat) = entity.kind {
+                    packed.seats.insert(seat);
+                }
+            }
+            entry.frame = (self.frames().get(cell).copied()).unwrap_or(entry.frame);
+            entry.sources.ids = CellIds::EMPTY;
+            packed.cells.push(entry);
+        }
+        Ok(packed)
+    }
+
+    /// A character stands still where it arrives. A ship keeps its speed.
+    fn stand_still(&mut self, lead: SimId, arrival: &Arrival) {
+        let Some(cell) = self.cell_mut(arrival.cell) else {
+            return;
+        };
+        if cell
+            .entity(lead)
+            .is_some_and(|entity| entity.player.is_some())
+        {
+            let origin = math::scale(arrival.at.metres_f32(), 1.0 / UNIT);
+            craft_seats::put_down(&mut cell.sim_mut().world, lead, origin);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Packed {
+    cells: Vec<StashedCellEntry>,
+    everybody: BTreeSet<SimId>,
+    seats: BTreeSet<Seat>,
+}
+
+/// The way from the axes of a body at `at` to those of the cell that it is in.
+fn pose(at: CraftPos, rot: DetQuat) -> sim_core::RigidXform {
+    let frame = CellFrame::root(CellId::ROOT).at_craft(at, rot);
+    frame.map_or(sim_core::RigidXform::IDENTITY, |frame| {
+        frame.way_to_parent()
+    })
+}
+
+/// The rotation of somebody who looks to `yaw`, in degrees.
+pub fn upright(yaw: f32) -> DetQuat {
+    let (sin, cos) = trig::sin_cos_deg(yaw * 0.5);
+    DetQuat::about([0.0, 0.0, 1.0], f64::from(sin), f64::from(cos))
+}
+
+/// Whether those of `who` in the cell can go now. Without `who`, everybody in it goes. The
+/// ship `lead` can be on its way.
+fn check_at_rest(
+    world: &mut World,
+    who: Option<&[SimId]>,
+    lead: Option<SimId>,
+) -> Result<(), Refused> {
+    let goes = |id: SimId| who.is_none_or(|who| who.contains(&id));
+    let now = world.resource::<Clock>().time_ms;
+    let mut all = world.query_filtered::<(
+        &Id,
+        Option<&Attached>,
+        Option<&Fighting>,
+        Option<&Travel>,
+        Has<Benched>,
+        Has<Away>,
+    ), Allow<Away>>();
+    let mut ids = Vec::new();
+    for (id, on, fighting, travels, is_benched, is_away) in all.iter(world) {
+        if !goes(id.0) {
+            continue;
+        }
+        ids.push(id.0);
+        if on.is_some_and(|on| on.slot.port().is_some()) {
+            return Err(Refused::Bound);
+        }
+        let is_on_way =
+            lead == Some(id.0) && matches!(travels, Some(Travel::Jump(_) | Travel::Descent(_)));
+        if travels.is_some() && !is_on_way {
+            return Err(Refused::Travels);
+        }
+        if is_benched || is_away || fighting.is_some_and(|one| one.0.mind.driver.is_some()) {
+            return Err(Refused::PlaysCompanion);
+        }
+        if fighting.is_some_and(|one| seam_engagement(&one.0, now)) {
+            return Err(Refused::Busy);
+        }
+    }
+    let state = &world.resource::<Scripts>().state;
+    let is_busy = ids.iter().any(|id| {
+        let body = ObjectId(id.0);
+        state.talk.holding(body).is_some()
+            || state.plays_pazaak(body)
+            || state.trades.contains_key(&id.0)
+    });
+    match is_busy {
+        true => Err(Refused::Busy),
+        false => Ok(()),
+    }
+}
+
+/// Makes `state`, which was the cell `old`, the cell `new` of another universe. The players
+/// get the seats that `seats` says. Scripts of cells that did not come along do not go on.
+fn rename(state: &mut CellState, (old, new): (CellId, CellId), seats: &BTreeMap<Seat, Seat>) {
+    let seat_of = |seat: Seat| seats.get(&seat).copied().unwrap_or(seat);
+    for entity in &mut state.snapshot.entities {
+        if let Kind::Avatar(seat) = &mut entity.kind {
+            *seat = seat_of(*seat);
+        }
+    }
+    if let Some(place) = &mut state.snapshot.place {
+        place.cell = new;
+    }
+    let scripts = &mut state.scripts;
+    let is_own = |origin: &mut CellId| {
+        let is_own = *origin == old;
+        *origin = new;
+        is_own
+    };
+    scripts
+        .pending
+        .retain_mut(|one| is_own(&mut one.origin_cell));
+    scripts
+        .delayed
+        .retain_mut(|one| is_own(&mut one.origin_cell));
+    for queue in scripts.actions.values_mut() {
+        queue.retain_mut(|one| match &mut one.action {
+            Action::Code { origin_cell, .. } => is_own(origin_cell),
+            _ => true,
+        });
+    }
+    scripts.actions.retain(|_, queue| !queue.is_empty());
+    scripts.location_cells.fill(new);
+    scripts.locals = std::mem::take(&mut scripts.locals)
+        .into_iter()
+        .map(|((owner, kind, nth), value)| {
+            let owner = match owner {
+                LocalOwnerKey::CellArea(cell) if cell == old => LocalOwnerKey::CellArea(new),
+                other => other,
+            };
+            ((owner, kind, nth), value)
+        })
+        .collect();
+    scripts.skill_uses = std::mem::take(&mut scripts.skill_uses)
+        .into_iter()
+        .map(|(seat, used)| (seat_of(Seat(seat)).0, used))
+        .collect();
+}

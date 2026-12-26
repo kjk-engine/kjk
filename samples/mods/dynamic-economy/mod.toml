@@ -1,0 +1,47 @@
+[mod]
+id = "dynamic-economy"
+name = "Dynamic Economy (WASM System Sample)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "tsl"
+tier = 1
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "The prices of merchants follow the stock of 20 places. Goods become scarce or plentiful, and what the player buys and sells counts too. The markets go on once a second, also while the player is somewhere else."
+
+# The parts of the engine that the module uses.
+[requires]
+interfaces = ["kjk.systems@1", "kjk.store@1", "kjk.economy@1", "kjk.world@1"]
+
+[capabilities]
+wasm = true
+kv = true
+
+# The stock of each place. The key is the number of the place. The value has 4 bytes for each
+# of the 5 kinds of goods. The table is a part of the save.
+[tables.markets]
+key = "u64"
+value = "fixed:20"
+max_rows = 20
+schema_version = 1
+
+[events.subscribe]
+"barter.completed" = {}
+
+# The functions of the module, built from the Rust crate in `wasm/` with
+# `kjk mod build samples/mods/dynamic-economy`.
+[wasm]
+module = "dynamic_economy.wasm"
+
+[wasm.hooks]
+kjk_system_tick = 0
+kjk_on_time_advance = 0
+kjk_price_quote = 0
+kjk_on_event = 0
+
+# `kjk_system_tick` runs once a second. `kjk_on_time_advance` runs when the campaign's clock
+# goes forward.
+[wasm.system]
+cadence = "hz1"
+on_time_advance = true

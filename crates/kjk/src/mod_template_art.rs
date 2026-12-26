@@ -257,6 +257,49 @@ pub fn tune() -> Vec<u8> {
     wav
 }
 
+/// kjk's library for the code of mods, `mod_abi`, as one file. In kjk's source code each of
+/// its modules has a file of its own.
+pub fn module_library() -> Vec<u8> {
+    macro_rules! module {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!("../../mod_abi/src/", $name, ".rs")),
+            )
+        };
+    }
+    let modules = [
+        module!("campaign"),
+        module!("interop"),
+        module!("pilots"),
+        module!("providers"),
+        module!("sim_v7"),
+        module!("space"),
+        module!("vehicle"),
+        module!("view"),
+        module!("view_vehicle"),
+        module!("wasm"),
+    ];
+    let mut library = String::new();
+    for line in include_str!("../../mod_abi/src/lib.rs").lines() {
+        let name = line.strip_prefix("pub mod ");
+        let name = name.and_then(|rest| rest.strip_suffix(';'));
+        let module = name.and_then(|name| modules.iter().find(|(known, _)| *known == name));
+        library.push_str(
+            line.strip_suffix(';')
+                .filter(|_| module.is_some())
+                .unwrap_or(line),
+        );
+        if let Some((_, text)) = module {
+            library.push_str(" {\n");
+            text.lines().for_each(|line| library.extend([line, "\n"]));
+            library.push('}');
+        }
+        library.push('\n');
+    }
+    library.into_bytes()
+}
+
 /// The module that `templates/mod/code/lib.rs` builds, written by hand: every
 /// lightsaber deals 10% more damage. With it, a new mod works on a computer
 /// without Rust.

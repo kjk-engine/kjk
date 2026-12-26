@@ -9,6 +9,7 @@
 //! ([`Past`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::net::SocketAddr;
 
 use sim::action::Action;
 use sim::{CellFrame, CellId, Command, Kind, Portal, Seat, SimId, Snapshot, TickInput};
@@ -24,7 +25,7 @@ use super::msg::{CommandRun, Commands, Fragment, Message, Payload, read_cells_ho
 use super::parts::{Assembly, CellPart, Fragments};
 use super::probes::credentials;
 use crate::codec::{CELL_RING, CLIENT_RING, CellRebuilt, Check, ClientRing, CodecError, Held};
-use crate::handshake::{self, Refusal};
+use crate::handshake::{self, Credentials, Refusal};
 use crate::link::Link;
 use crate::wire::{self, Class, frame};
 use crate::{NetTime, Peer};
@@ -398,6 +399,11 @@ pub struct CellClient {
     /// The host started the cell form.
     pub switched: bool,
     pub seat: Option<Seat>,
+    /// The host sent the player to the server with this address. The probe
+    /// makes a new client for that one, with the token of this client.
+    pub moved: Option<SocketAddr>,
+    /// With it the player gets the seat back after the connection was lost.
+    pub token: Option<u64>,
     pub loads: Loads,
     pub rings: Rings,
     /// How long the client needs to rebuild its first snapshot of a cell. Until
@@ -424,9 +430,26 @@ pub struct CellClient {
 }
 
 impl CellClient {
-    /// Starts to join a host. `nonce` differs between two clients.
-    pub fn connect(now: NetTime, nonce: u64) -> CellClient {
-        let shaking = handshake::Client::new(now, HOST, nonce, credentials("cells"), None);
+    /// Starts to join a host. `nonce` differs between two clients. A player who lost the
+    /// connection gets the same seat back with the token of the old client
+    /// ([`Self::token`]).
+    pub fn connect(now: NetTime, nonce: u64, reconnect: Option<u64>) -> CellClient {
+        Self::connect_with_rules(now, nonce, reconnect, 0)
+    }
+
+    /// Starts to join a host that checks the edition of the rulebook.
+    pub fn connect_with_rules(
+        now: NetTime,
+        nonce: u64,
+        reconnect: Option<u64>,
+        rules_edition: u64,
+    ) -> CellClient {
+        let credentials = Credentials {
+            reconnect,
+            rules_edition,
+            ..credentials("cells")
+        };
+        let shaking = handshake::Client::new(now, HOST, nonce, credentials, None);
         let shaking = shaking.expect("a probe's handshake");
         CellClient {
             way: Way::Shaking(Box::new(shaking), Vec::new()),
@@ -434,6 +457,8 @@ impl CellClient {
             cells: ClientCells::default(),
             switched: false,
             seat: None,
+            token: None,
+            moved: None,
             loads: Loads::After(0),
             rings: Rings::GAME,
             rebuild_us: 0,
@@ -471,9 +496,8 @@ impl CellClient {
                 let session = match shaking.outcome() {
                     Some(Ok(session)) => *session,
                     Some(Err(why)) => {
-                        self.ended = Some(why.clone());
-                        self.way = Way::Over;
-                        return;
+                        let why = why.clone();
+                        return self.over(why);
                     }
                     None => return,
                 };
@@ -486,6 +510,15 @@ impl CellClient {
             Way::Open(_) => self.packet(now, bytes),
             Way::Over => {}
         }
+    }
+
+    /// The session is over because of `why`.
+    fn over(&mut self, why: Refusal) {
+        if let Refusal::Moved { to } = &why {
+            self.moved = Some(*to);
+        }
+        self.ended.get_or_insert(why);
+        self.way = Way::Over;
     }
 
     fn packet(&mut self, now: NetTime, bytes: &[u8]) {
@@ -518,7 +551,8 @@ impl CellClient {
                     }
                 }
                 frame::DISCONNECT => {
-                    self.ended.get_or_insert(Refusal::Left);
+                    let why = Refusal::decode(&mut wire::Reader::new(payload));
+                    return self.over(why.unwrap_or(Refusal::HostQuit));
                 }
                 _ => {}
             }
@@ -567,6 +601,7 @@ impl CellClient {
         match message {
             Message::Welcome(welcome) => {
                 self.seat = Some(welcome.seat);
+                self.token = Some(welcome.token);
                 self.classic = Some(Classic::new(welcome.epoch, self.rings.classic));
             }
             Message::Level(_) | Message::Lobby { .. } | Message::SaveCopy(_) => {}

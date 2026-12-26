@@ -60,18 +60,22 @@
 
 mod cells;
 mod cells_job;
+mod contacts;
 mod jobs;
 mod throttle;
 mod view;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use sim::action::Action;
 use sim::{Announcement, CellId, Command, Parts, Seat, Snapshot, TickInput, TickRate};
 
 pub use cells::{CellAbout, CellView, CellsStep, GroupMove, Kept, LEAVE_US};
+#[cfg(feature = "probes")]
+pub use contacts::probes as contacts_probes;
 pub use jobs::{EncodeJob, EncodedJob};
 pub use throttle::LEAST_RATE;
 
@@ -81,6 +85,7 @@ use self::throttle::Throttle;
 use self::view::SeatView;
 use super::cells_msg::CellCommands;
 use super::cells_rows::TooLarge;
+use super::contacts::SeatContacts;
 use super::msg::{
     ClockReport, CommandRun, Commands, FRAGMENT, Fragment, InstallRequest, LevelRequest,
     MAX_FRAGMENTS, MAX_MOD_NOTICES_PER_BATCH, MAX_SAVE_PARTS, Message, SAVE_PART, SavePart,
@@ -153,10 +158,36 @@ impl fmt::Display for CopyRefusal {
 /// naming `token` before `until`.
 #[derive(Debug, Clone, Copy)]
 struct Reserved {
-    token: u64,
+    key: SeatKey,
     seat: Seat,
     until: NetTime,
 }
+
+/// What a server keeps of a seat's token when the player has no connection. It is a hash,
+/// so whoever reads a database or a ship on its way cannot take the seat with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SeatKey(pub [u8; 16]);
+
+impl SeatKey {
+    /// The key of `token`. There is none for 0, which stands for no token on the wire.
+    pub fn of(token: u64) -> Option<SeatKey> {
+        let hash = blake3::derive_key("kjk-net seat key", &token.to_le_bytes());
+        let mut key = [0; 16];
+        key.copy_from_slice(&hash[..16]);
+        (token != 0).then_some(SeatKey(key))
+    }
+}
+
+/// A player who was sent to another server.
+struct SentAway {
+    key: SeatKey,
+    to: SocketAddr,
+    until: NetTime,
+}
+
+/// How long a server remembers where it sent a player. A player who did not hear it joins
+/// again within this time and is told once more.
+pub const SENT_AWAY_US: u64 = 60_000_000;
 /// Commands kept per seat, by tick.
 pub const SEAT_BUFFER: usize = 96;
 /// The longest snapshot interval the adaptive rate goes to.
@@ -433,6 +464,16 @@ struct Base {
     from_install: bool,
 }
 
+/// The bytes that the server sent to players on other computers for each mod, all of them
+/// together, before the compression.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModTraffic {
+    /// Changed components and shared values, by the mod's id.
+    pub state: BTreeMap<String, u64>,
+    /// Notices, by the mod's index.
+    pub notices: BTreeMap<u16, u64>,
+}
+
 /// The encoding of one player's snapshot in the classic form.
 #[derive(Debug)]
 struct ClassicJob {
@@ -697,6 +738,8 @@ struct Connection {
     seat: Seat,
     /// What takes this seat back after a timeout.
     token: u64,
+    /// The seat was not kept for this player.
+    is_new: bool,
     name: String,
     /// Welcome sent; level and keyframe sent (`joined`).
     joined: bool,
@@ -746,6 +789,8 @@ struct Connection {
     cells: Option<Box<SeatCells>>,
     /// What the host added for the player in the classic form.
     view: Option<Arc<SeatView>>,
+    /// The cell (if in cell form) and contacts last told to the player.
+    contacts: Option<(Option<CellId>, SeatContacts)>,
     throttle: Throttle,
 }
 
@@ -853,6 +898,7 @@ pub struct Server {
     asked: VecDeque<Peer>,
     scratch: Vec<u8>,
     reserved: Vec<Reserved>,
+    sent_away: Vec<SentAway>,
     /// Players' actions not yet stepped, by seat in arrival order.
     actions: Vec<(Seat, sim::action::Action)>,
     /// The next save copy's number.
@@ -869,6 +915,8 @@ pub struct Server {
     last_comp_warn_tick: u64,
     /// Per-mod count of ticks exceeding `MOD_COMPONENT_FRAME_WARN_BYTES`.
     comp_warn_counts: std::collections::BTreeMap<String, u64>,
+    /// What went to the other players for each mod.
+    mod_traffic: ModTraffic,
     /// Discrete mod notices buffered per seat for the current tick until
     /// `keep_stepped` (or `flush_mod_notices`) packs one `Message::ModNotices`
     /// per seat.
@@ -927,12 +975,14 @@ impl Server {
             asked: VecDeque::new(),
             scratch: Vec::new(),
             reserved: Vec::new(),
+            sent_away: Vec::new(),
             actions: Vec::new(),
             next_copy: 0,
             lobby: None,
             host_seat: 0,
             last_comp_warn_tick: 0,
             comp_warn_counts: std::collections::BTreeMap::new(),
+            mod_traffic: ModTraffic::default(),
             pending_mod_notices: std::collections::BTreeMap::new(),
             allow_client_mods: true,
             ja_assets: true,
@@ -1346,6 +1396,12 @@ impl Server {
                 batch.truncate(MAX_MOD_NOTICES_PER_BATCH);
             }
             let batch_len = batch.len();
+            let mut sizes: BTreeMap<u16, u64> = BTreeMap::new();
+            if !self.in_process.contains(&slot.peer) {
+                for notice in &batch {
+                    *sizes.entry(notice.mod_index).or_insert(0) += notice.payload.len() as u64;
+                }
+            }
             let over_limit = !slot.conn.control_queue.is_empty()
                 || slot.conn.link.reliable_in_flight() >= MOD_NOTICE_MAX_IN_FLIGHT
                 || slot.conn.link.window_bytes() >= MOD_NOTICE_MAX_WINDOW_BYTES;
@@ -1361,7 +1417,11 @@ impl Server {
                     MOD_NOTICE_MAX_WINDOW_BYTES.saturating_sub(slot.conn.link.window_bytes());
                 let sent = (encoded.filter(|encoded| encoded.len() <= room))
                     .is_some_and(|encoded| slot.conn.link.send_reliable(&encoded).is_ok());
-                if !sent {
+                if sent {
+                    for (mod_index, bytes) in sizes {
+                        *(self.mod_traffic.notices.entry(mod_index)).or_insert(0) += bytes;
+                    }
+                } else {
                     dropped += batch_len as u64;
                 }
             }
@@ -1476,6 +1536,7 @@ impl Server {
 
     fn handshake(&mut self, now: NetTime, from: Peer, bytes: &[u8]) {
         self.reserved.retain(|reserved| reserved.until > now);
+        self.sent_away.retain(|sent| sent.until > now);
         let host = &self.config.credentials;
         let stances = &self.config.stances;
         let connections = &self.connections;
@@ -1483,6 +1544,7 @@ impl Server {
         let in_process = &self.in_process;
         let free = self.free_seat(from).is_some();
         let reserved = &self.reserved;
+        let sent_away = &self.sent_away;
         let seats = self.config.seats;
         let allow_client_mods = self.allow_client_mods;
         let ja_assets = self.ja_assets;
@@ -1497,6 +1559,12 @@ impl Server {
                 {
                     return Ok(());
                 }
+                let token = theirs.reconnect;
+                let key = token.and_then(SeatKey::of);
+                // The other server checks the player's build and mods itself.
+                if let Some(sent) = sent_away.iter().find(|sent| Some(sent.key) == key) {
+                    return Err(Refusal::Moved { to: sent.to });
+                }
                 let fits = |host, ja_assets| {
                     let allow = allow_client_mods || in_process.contains(&peer);
                     check(host, stances, theirs, allow, ja_assets)
@@ -1505,7 +1573,6 @@ impl Server {
                     Some(other) if fits(other, !ja_assets).is_ok() => Ok(()),
                     _ => Err(refusal),
                 })?;
-                let token = theirs.reconnect;
                 let live = token.and_then(|token| holder(connections, in_process, token));
                 if let Some((_, connection)) = live
                     && connection.link.quiet_us(now) < TAKEOVER_QUIET_US
@@ -1513,7 +1580,7 @@ impl Server {
                     return Err(Refusal::InUse);
                 }
                 let back = live.is_some()
-                    || token.is_some_and(|token| reserved.iter().any(|seat| seat.token == token));
+                    || key.is_some_and(|key| reserved.iter().any(|seat| seat.key == key));
                 if free || back {
                     Ok(())
                 } else {
@@ -1632,6 +1699,83 @@ impl Server {
         u64::from_le_bytes(bytes).max(1)
     }
 
+    /// Keeps `seat` until `until` for the player whose token has the key `key`, who had it
+    /// before this server started again or who comes from another server. The answer is false
+    /// when the player has an open connection, when somebody has the seat, or when it is kept
+    /// for somebody else. A player who was sent away and comes back is not sent away again.
+    pub fn reserve(&mut self, seat: Seat, key: SeatKey, until: NetTime) -> bool {
+        let mut open = self.connections.iter().flatten();
+        if open.any(|slot| SeatKey::of(slot.conn.token) == Some(key)) {
+            return false;
+        }
+        let is_open = (self.seats.get(usize::from(seat.0)))
+            .is_some_and(|there| there.occupant.is_none())
+            && (self.reserved.iter()).all(|other| other.seat != seat || other.key == key);
+        if is_open {
+            self.reserved.retain(|other| other.key != key);
+            self.reserved.push(Reserved { key, seat, until });
+            self.sent_away.retain(|sent| sent.key != key);
+        }
+        is_open
+    }
+
+    /// Keeps no seat any longer for the player whose token has the key `key`.
+    pub fn end_reserve(&mut self, key: SeatKey) {
+        self.reserved.retain(|reserved| reserved.key != key);
+    }
+
+    /// The seats that nobody has and that are kept for nobody, by rising number.
+    pub fn open_seats(&self) -> Vec<Seat> {
+        let is_open = |(index, seat): &(usize, &SeatState)| {
+            seat.occupant.is_none()
+                && (self.reserved.iter()).all(|kept| usize::from(kept.seat.0) != *index)
+        };
+        let open = self.seats.iter().enumerate().filter(is_open);
+        open.map(|(index, _)| Seat(index as u8)).collect()
+    }
+
+    /// The players who have a seat, also those who lost the connection and can come back.
+    pub fn seat_keys(&self) -> Vec<(Seat, SeatKey)> {
+        let open = self.connections.iter().flatten();
+        let mut keys: Vec<(Seat, SeatKey)> = open
+            .filter_map(|slot| Some((slot.conn.seat, SeatKey::of(slot.conn.token)?)))
+            .chain((self.reserved.iter()).map(|reserved| (reserved.seat, reserved.key)))
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// Sends the player of `seat` to the server at `to`, because the player's character is
+    /// there now. The seat is free at once. A player who lost the connection, or who does not
+    /// hear this, is told when they join again within `SENT_AWAY_US`. The answer is false when
+    /// the seat has no player, or when the player runs in this process.
+    ///
+    /// The other server has to keep a seat for the player before (`reserve`).
+    pub fn send_away(&mut self, now: NetTime, seat: Seat, to: SocketAddr) -> bool {
+        let of_seat = self.seat_keys().into_iter().find(|(own, _)| *own == seat);
+        of_seat.is_some_and(|(_, key)| self.send_player_away(now, key, to))
+    }
+
+    /// The same for the player whose token has the key `key`. It is remembered also for a
+    /// player who is not here now, so the answer is only false for a player of this process.
+    pub fn send_player_away(&mut self, now: NetTime, key: SeatKey, to: SocketAddr) -> bool {
+        let mut open = self.connections.iter().flatten();
+        let open = open
+            .find(|slot| SeatKey::of(slot.conn.token) == Some(key))
+            .map(|slot| slot.peer);
+        if open.is_some_and(|peer| self.in_process.contains(&peer)) {
+            return false;
+        }
+        self.reserved.retain(|reserved| reserved.key != key);
+        self.sent_away.retain(|sent| sent.key != key);
+        let until = now.plus(SENT_AWAY_US);
+        self.sent_away.push(SentAway { key, to, until });
+        if let Some(peer) = open {
+            self.close(now, peer, Refusal::Moved { to });
+        }
+        true
+    }
+
     /// A verified Connect: a connection in the seat its token keeps (the
     /// token stays the seat's), else the first free seat with a new token
     /// (a retry of one already open changes nothing).
@@ -1655,18 +1799,20 @@ impl Server {
                 .filter(|(_, c)| c.link.quiet_us(now) >= TAKEOVER_QUIET_US)
                 .map(|(at, c)| (at, c.seat, c.token))
         });
-        let back = self
-            .reserved
-            .iter()
-            .position(|reserved| Some(reserved.token) == credentials.reconnect);
+        let back = credentials.reconnect.and_then(|token| {
+            let key = SeatKey::of(token)?;
+            let at = (self.reserved.iter()).position(|reserved| reserved.key == key)?;
+            Some((at, token))
+        });
+        let is_new = live.is_none() && back.is_none();
         let (index, token) = match (live, back) {
             (Some((old, seat, token)), _) => {
                 self.end(now, old, Refusal::Kicked("joined again".into()), false);
                 (usize::from(seat.0), token)
             }
-            (None, Some(at)) => {
+            (None, Some((at, token))) => {
                 let reserved = self.reserved.swap_remove(at);
-                (usize::from(reserved.seat.0), reserved.token)
+                (usize::from(reserved.seat.0), token)
             }
             (None, None) => match self.free_seat(peer) {
                 Some(index) => (index, self.token(session)),
@@ -1702,6 +1848,7 @@ impl Server {
             link,
             seat,
             token,
+            is_new,
             name: name.clone(),
             joined: false,
             loaded: None,
@@ -1728,6 +1875,7 @@ impl Server {
             stash_unknown: false,
             cells: None,
             view: self.first_view(seat).map(Arc::new),
+            contacts: None,
             throttle: self.throttle_of(peer, seat),
         };
         // In the lobby the welcome waits for `begin`. A player who joins
@@ -2124,7 +2272,8 @@ impl Server {
         };
         let kept = self.connections.iter().flatten().any(hides);
         self.newest_whole = kept.then(|| snapshot.clone());
-        self.keep_stepped(now, input, Stepped::shared(snapshot));
+        self.keep_stepped(now, input, Stepped::shared(snapshot.clone()));
+        self.tell_contacts(now, &snapshot);
     }
 
     /// `stepped` with a snapshot split already (`Stepped::new_hashed`,
@@ -2496,6 +2645,15 @@ impl Server {
     pub fn connection_in(&self, seat: Seat) -> Option<u64> {
         let slot = self.connections.get(usize::from(seat.0))?.as_ref()?;
         Some(slot.conn.id)
+    }
+
+    /// Whether the seat was free when the player in it came. It is false for a player who
+    /// came back, or whose ship came from another server, because the seat was kept then
+    /// (`Self::reserve`).
+    pub fn is_new_in(&self, seat: Seat) -> bool {
+        let slot = self.connections.get(usize::from(seat.0));
+        slot.and_then(Option::as_ref)
+            .is_some_and(|slot| slot.conn.is_new)
     }
 
     /// The host committed the install: `after` (its result) starts the
@@ -2921,17 +3079,24 @@ impl Server {
         Some(bytes)
     }
 
+    /// Counts the bytes of each mod in `job`'s delta, when the player is on another computer.
     /// Reports the mods whose components changed more than
-    /// `MOD_COMPONENT_FRAME_WARN_BYTES` in `job`'s delta, once per tick.
+    /// `MOD_COMPONENT_FRAME_WARN_BYTES` in it, once per tick.
     fn warn_mod_components(&mut self, job: &ClassicJob) {
         let Some(base) = &job.base else {
             return;
         };
-        if job.newest.tick == self.last_comp_warn_tick {
+        let is_told = job.newest.tick == self.last_comp_warn_tick;
+        if is_told && job.own {
             return;
         }
         self.last_comp_warn_tick = job.newest.tick;
         let (base, now) = (base.stepped.parts(), job.newest.parts());
+        if !job.own && !Arc::ptr_eq(&base.mod_kv, &now.mod_kv) {
+            for (mod_id, bytes) in sim::kv::changed_mod_bytes(&base.mod_kv, &now.mod_kv) {
+                *self.mod_traffic.state.entry(mod_id).or_insert(0) += bytes as u64;
+            }
+        }
         let (base_blob, now_blob) = (&base.mod_components, &now.mod_components);
         if Arc::ptr_eq(base_blob, now_blob)
             || base_blob == now_blob
@@ -2946,7 +3111,10 @@ impl Server {
             now_blob,
             &now.entities,
         ) {
-            if bytes <= MOD_COMPONENT_FRAME_WARN_BYTES {
+            if !job.own {
+                *(self.mod_traffic.state.entry(mod_id.clone())).or_insert(0) += bytes as u64;
+            }
+            if is_told || bytes <= MOD_COMPONENT_FRAME_WARN_BYTES {
                 continue;
             }
             let count = self.comp_warn_counts.entry(mod_id.clone()).or_insert(0);
@@ -3077,9 +3245,12 @@ impl Server {
         if let Some(seat) = self.seats.get_mut(usize::from(slot.conn.seat.0)) {
             seat.vacate(None);
         }
-        if why == Refusal::Timeout && self.lobby.is_none() {
+        if why == Refusal::Timeout
+            && self.lobby.is_none()
+            && let Some(key) = SeatKey::of(slot.conn.token)
+        {
             self.reserved.push(Reserved {
-                token: slot.conn.token,
+                key,
                 seat: slot.conn.seat,
                 until: now.plus(RECONNECT_US),
             });
@@ -3162,6 +3333,11 @@ impl Server {
         }
         let allowed = keyframe_allowed_at(&connection.bases).filter(|_| keyframe);
         Some(allowed.unwrap_or(NetTime(0)))
+    }
+
+    /// What went to players on other computers for each mod.
+    pub fn mod_traffic(&self) -> &ModTraffic {
+        &self.mod_traffic
     }
 
     /// Counts and measures.
@@ -4051,4 +4227,187 @@ fn holder<'a>(
         .flatten()
         .find(|slot| slot.conn.token == token && !in_process.contains(&slot.peer))
         .map(|slot| (slot.peer, &slot.conn))
+}
+
+#[cfg(feature = "probes")]
+pub mod probes {
+    use sim::Level;
+
+    use super::*;
+
+    fn test_credentials(name: &str) -> Credentials {
+        Credentials {
+            build: "test".to_string(),
+            rules_edition: 0,
+            combat_modes: Vec::new(),
+            sync_capable: false,
+            games: Vec::new(),
+            name: name.to_string(),
+            reconnect: None,
+            client_mods: wire::ClientModsSummary::default(),
+            target: wire::PeerTarget::default(),
+        }
+    }
+
+    fn test_server(seats: u8) -> Server {
+        let config = ServerConfig {
+            seats,
+            rate: TickRate::default(),
+            every: 2,
+            link: link::Config::default(),
+            load_wait_us: 1_000_000,
+            secret: [7; 32],
+            join_key: None,
+            credentials: test_credentials("host"),
+            stances: Vec::new(),
+            collision: 1,
+            quorum_percent: 100,
+        };
+        Server::new(config, LevelRequest::Stage(Level::arena().id()))
+    }
+
+    /// A player goes to another server and is told so again, until they come back with a ship.
+    pub fn a_player_who_was_sent_away_is_told_again() {
+        let mut server = test_server(3);
+        let to = SocketAddr::from(([10, 0, 0, 2], 29_170));
+        let creds = test_credentials("pilot");
+        assert!(
+            !server.send_away(NetTime(0), Seat(0), to),
+            "nobody is there"
+        );
+        server.open(NetTime(0), Peer::Local(1), 42, &creds);
+        let token = server.connection(Peer::Local(1)).expect("connected").token;
+        let key = SeatKey::of(token).expect("it is not 0");
+        while server.poll_event().is_some() {}
+
+        assert!(server.send_away(NetTime(0), Seat(0), to));
+        assert!(server.seat_keys().is_empty());
+        assert!(matches!(
+            server.poll_event(),
+            Some(ServerEvent::Left { why: Refusal::Moved { to: told }, .. }) if told == to
+        ));
+        let told = |server: &mut Server, at| {
+            let creds = Credentials {
+                reconnect: Some(token),
+                ..test_credentials("pilot")
+            };
+            let peer = Peer::Local(9);
+            let mut client = handshake::Client::new(at, peer, at.0 + 1, creds, None)
+                .expect("the credentials fit");
+            for _ in 0..2 {
+                let asks = client.poll_transmit(at).expect("a request");
+                server.receive(at, peer, &asks);
+                while let Some((_, bytes)) = server.poll_transmit(at) {
+                    client.receive(at, peer, &bytes);
+                }
+            }
+            client.outcome().cloned()
+        };
+        let moved = Some(Err(Refusal::Moved { to }));
+        assert_eq!(told(&mut server, NetTime(1_000_000)), moved);
+        // The ship comes back with the player.
+        assert!(server.reserve(Seat(2), key, NetTime(90_000_000)));
+        assert!(matches!(told(&mut server, NetTime(2_000_000)), Some(Ok(_))));
+        assert_eq!(server.seat_keys(), [(Seat(2), key)]);
+
+        // A player without a connection is sent away too, but not for ever.
+        let other = SeatKey::of(77).expect("it is not 0");
+        assert!(server.reserve(Seat(1), other, NetTime(90_000_000)));
+        assert!(server.send_away(NetTime(3_000_000), Seat(1), to));
+        assert_eq!(server.seat_keys(), [(Seat(2), key)]);
+        assert_eq!(server.sent_away.len(), 1);
+        told(&mut server, NetTime(3_000_000 + SENT_AWAY_US));
+        assert!(server.sent_away.is_empty());
+    }
+
+    /// The game's client follows its character to another server by itself, and gives up when
+    /// the servers send it round in a circle.
+    pub fn a_client_goes_to_the_other_server() {
+        use crate::session::{Client, ClientConfig, ClientEvent};
+
+        let at = |port| SocketAddr::from(([10, 0, 0, 1], port));
+        let peers = [Peer::Addr(at(1)), Peer::Addr(at(2))];
+        let me = Peer::Addr(at(9));
+        let mut servers = [test_server(3), test_server(3)];
+        let config = ClientConfig::default();
+        let now = NetTime(0);
+        let mut client =
+            Client::connect(test_credentials("pilot"), peers[0], 5, now, config).expect("it fits");
+        let play = |client: &mut Client, servers: &mut [Server; 2], from: u64| {
+            let mut events = Vec::new();
+            for turn in 0..200 {
+                let now = NetTime(from + turn * 10_000);
+                while let Some((to, bytes)) = client.poll_transmit(now) {
+                    let there = peers.iter().position(|peer| *peer == to).expect("a server");
+                    servers[there].receive(now, me, &bytes);
+                }
+                for (server, peer) in servers.iter_mut().zip(peers) {
+                    while let Some((_, bytes)) = server.poll_transmit(now) {
+                        client.receive(now, peer, &bytes);
+                    }
+                }
+                events.extend(std::iter::from_fn(|| client.poll_event()));
+            }
+            events
+        };
+        play(&mut client, &mut servers, 0);
+        let token = client.token().expect("a welcome");
+        let key = SeatKey::of(token).expect("it is not 0");
+        assert_eq!(client.seat(), Some(Seat(0)));
+
+        let now = NetTime(2_000_000);
+        assert!(servers[1].reserve(Seat(2), key, now.plus(60_000_000)));
+        assert!(servers[0].send_away(now, Seat(0), at(2)));
+        let events = play(&mut client, &mut servers, now.0);
+        let moved =
+            |event: &ClientEvent| matches!(event, ClientEvent::Moved { to, .. } if *to == at(2));
+        assert!(events.iter().any(moved));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ClientEvent::Ended(_)))
+        );
+        assert_eq!(
+            (client.seat(), client.token()),
+            (Some(Seat(2)), Some(token))
+        );
+        assert_eq!(client.server(), peers[1]);
+        assert_eq!(servers[1].seat_keys(), [(Seat(2), key)]);
+        assert!(servers[0].seat_keys().is_empty());
+
+        // Both servers say that the character is on the other one.
+        let now = NetTime(5_000_000);
+        assert!(servers[1].send_away(now, Seat(2), at(1)));
+        let events = play(&mut client, &mut servers, now.0);
+        let ended =
+            |event: &ClientEvent| matches!(event, ClientEvent::Ended(Refusal::Moved { .. }));
+        assert_eq!(events.iter().filter(|event| ended(event)).count(), 1);
+    }
+
+    pub fn reserve_rejects_zero_and_active_connection_tokens() {
+        let mut server = test_server(3);
+        let until = NetTime(60_000_000);
+
+        let key = |token| SeatKey::of(token).expect("it is not 0");
+        // Token 0 is reserved on the wire for "no reconnect token".
+        assert_eq!(SeatKey::of(0), None);
+        assert!(server.seat_keys().is_empty());
+
+        // Open an active connection on Seat(0) and read its token.
+        let creds = test_credentials("pilot");
+        server.open(NetTime(0), Peer::Local(1), 42, &creds);
+        let active_token = server.connection(Peer::Local(1)).expect("connected").token;
+        assert_ne!(active_token, 0);
+
+        // Reserving another seat with an active connection's token must fail.
+        assert!(!server.reserve(Seat(1), key(active_token), until));
+        // Reserving the occupied seat itself also fails.
+        assert!(!server.reserve(Seat(0), key(999), until));
+        // A distinct non-zero token on an open seat succeeds.
+        assert!(server.reserve(Seat(1), key(999), until));
+        // Conflicting reservation on Seat(1) for a different token fails.
+        assert!(!server.reserve(Seat(1), key(1000), until));
+        // Updating the reservation for the same token succeeds.
+        assert!(server.reserve(Seat(1), key(999), NetTime(90_000_000)));
+    }
 }

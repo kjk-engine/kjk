@@ -1601,6 +1601,10 @@ fn show(
             ),
         )
     });
+    // A player can have credits of their own, whoever is on the page.
+    if let Some(character) = &mut ui.vm.character {
+        character.credits = snapshot.goods.credits(own.0);
+    }
     let library = swap.as_ref().and_then(|swap| swap.level.scripts().cloned());
     let progress = &snapshot.progress;
     if let (Some(me), Some(library)) = (ui.vm.character.as_mut(), &library) {

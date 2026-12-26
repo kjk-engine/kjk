@@ -3,6 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use sim_core::{CellFrame, CellId, CellKind};
+use sim_world::object::Repute;
+
 use super::*;
 
 /// What the sim reads but never changes: the level's collision, the
@@ -53,7 +56,26 @@ pub struct Level {
     /// Explicit stage plugins for worlds built in this level
     /// (`with_stage_plugins`). When `None`, the world uses the process default
     /// set by `set_default_stage_plugins`.
-    pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+    pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::SimPlugin>]>>,
+    /// The vehicles, their parts and the ways that they move
+    /// (`with_vehicles`). It is not in the digest of the level, for the same
+    /// reason as `mods`.
+    pub(super) vehicles: Arc<vehicle_api::VehicleCatalog>,
+    /// The star systems (`with_universe`). They are not in the digest of the
+    /// level, for the same reason as `mods`.
+    pub(super) universe: Arc<space_api::UniverseCatalog>,
+    /// The crafts that a new world in this level starts with (`with_crafts`).
+    pub(super) crafts: Arc<[LevelCraft]>,
+    /// What kind of cell the level makes: an area to walk in, or a piece of
+    /// space (`with_kind`). It says how things fall and whether there is air.
+    pub(super) kind: CellKind,
+    /// Which factions attack each other in a level without a module
+    /// (`with_factions`). A level with a module takes the module's table.
+    pub(super) factions: Option<Arc<Repute>>,
+    /// What the scripts of open space read instead of a module
+    /// (`script_module`). It has the tables of the area that the ship left,
+    /// and none of its things. `None` where no script knows vehicles.
+    pub(super) space: Option<Arc<ModuleData>>,
     /// Whether module installs skip creature placements while preserving every
     /// placement's original index (`without_creatures`).
     pub(super) skip_creatures: bool,
@@ -184,10 +206,93 @@ impl Level {
             mods: None,
             combat_modes: combat_api::CombatModeRegistry::new(),
             stage_plugins: None,
+            vehicles: Arc::default(),
+            universe: Arc::default(),
+            crafts: Arc::new([]),
+            kind: CellKind::Module,
+            factions: None,
+            space: None,
             skip_creatures: false,
             odyssey_only: false,
             digests: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// This level with the vehicles in `vehicles`. A level has none otherwise.
+    pub fn with_vehicles(self, vehicles: Arc<vehicle_api::VehicleCatalog>) -> Level {
+        Level { vehicles, ..self }
+    }
+
+    /// This level with the star systems in `universe`. A level has none
+    /// otherwise.
+    pub fn with_universe(self, universe: Arc<space_api::UniverseCatalog>) -> Level {
+        Level { universe, ..self }
+    }
+
+    /// The star systems that worlds built in this level know.
+    pub fn universe(&self) -> &Arc<space_api::UniverseCatalog> {
+        &self.universe
+    }
+
+    /// This level with `crafts` in it when a new world begins there. A level has
+    /// none otherwise.
+    pub fn with_crafts(self, crafts: Vec<LevelCraft>) -> Level {
+        let crafts = crafts.into();
+        Level { crafts, ..self }
+    }
+
+    /// The crafts that a new world in this level starts with.
+    pub fn crafts(&self) -> &[LevelCraft] {
+        &self.crafts
+    }
+
+    /// This level as a cell of the kind `kind`. A level is the area of a module
+    /// otherwise.
+    pub fn with_kind(self, kind: CellKind) -> Level {
+        Level { kind, ..self }
+    }
+
+    /// What kind of cell the level makes. An area where ships fight is a piece of space.
+    pub fn kind(&self) -> CellKind {
+        match self.ship_fight() {
+            Some(_) => CellKind::Space,
+            None => self.kind,
+        }
+    }
+
+    /// The fight between ships that a mod has put in the place of the area's turret
+    /// fight.
+    pub fn ship_fight(&self) -> Option<&vehicle_api::EncounterDef> {
+        (self.minigame.as_ref()).filter(|rules| rules.kind == crate::minigame::Kind::Turret)?;
+        self.vehicles.encounter_in(&self.module.as_ref()?.name)
+    }
+
+    /// The frame of the cell `id` that has this level, at the origin of the
+    /// universe.
+    pub fn frame(&self, id: CellId) -> CellFrame {
+        CellFrame::root(id).of_kind(self.kind)
+    }
+
+    /// The vehicles that worlds built in this level know.
+    pub fn vehicles(&self) -> &Arc<vehicle_api::VehicleCatalog> {
+        &self.vehicles
+    }
+
+    /// Whether the character `who` steers a vehicle in `snapshot`. A passenger
+    /// does not, and neither does a copilot beside a pilot.
+    pub fn steers(&self, snapshot: &crate::Snapshot, who: SimId) -> bool {
+        let craft = |id: SimId| {
+            let at = snapshot.crafts.binary_search_by_key(&id, |(id, _)| *id);
+            at.ok().map(|at| &snapshot.crafts[at].1)
+        };
+        let steered = craft(who)
+            .and_then(|rider| craft(rider.attached?.parent))
+            .and_then(|vehicle| {
+                let def = self.vehicles.vehicle(vehicle.body?.class)?;
+                let seats = vehicle.seats.as_ref()?;
+                seats.0.get(def.steering(seats)?)?.occupant
+            });
+        steered == Some(who)
     }
 
     /// This level with the mods of the profile it was built with. Every
@@ -247,7 +352,7 @@ impl Level {
     /// default plugins. Passing an empty slice disables all stage plugins.
     pub fn with_stage_plugins(
         self,
-        stage_plugins: impl Into<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim_world::SimPlugin>]>>,
     ) -> Level {
         Level {
             stage_plugins: Some(stage_plugins.into()),
@@ -256,13 +361,13 @@ impl Level {
     }
 
     /// Explicit stage plugins attached to this level, if any.
-    pub fn explicit_stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim_world::StagePlugin>]>> {
+    pub fn explicit_stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim_world::SimPlugin>]>> {
         self.stage_plugins.as_ref()
     }
 
     /// Effective stage plugins for worlds built in this level: the explicit
     /// list when set, otherwise the process default plugins.
-    pub fn stage_plugins(&self) -> Arc<[Arc<dyn sim_world::StagePlugin>]> {
+    pub fn stage_plugins(&self) -> Arc<[Arc<dyn sim_world::SimPlugin>]> {
         match &self.stage_plugins {
             Some(plugins) => Arc::clone(plugins),
             None => default_stage_plugins(),
@@ -595,6 +700,63 @@ impl Level {
             && self.arena.is_none()
     }
 
+    /// Open space with the vehicles, the star systems and the mods of this level. A ship
+    /// that leaves the area of this level flies there. A level of open space is its own
+    /// answer.
+    pub fn as_open_space(&self) -> Level {
+        if self.is_open_space() {
+            return self.clone();
+        }
+        let scripts = (self.scripts.clone())
+            .filter(|scripts| scripts.knows_vehicles() || self.vehicles.has_scripts());
+        let space = (self.module.as_deref()).filter(|_| scripts.is_some());
+        Level {
+            space: space.map(|module| Arc::new(module.of_space())),
+            name: "space".to_string(),
+            collision: Arc::new(collision::BoxWorld::new()),
+            module: None,
+            placed: Arc::new([]),
+            nav: None,
+            scripts,
+            minigame: None,
+            arena: None,
+            crafts: Arc::new([]),
+            kind: CellKind::Space,
+            factions: self.repute().cloned().map(Arc::new),
+            digests: Arc::new(OnceLock::new()),
+            ..self.clone()
+        }
+    }
+
+    /// What the scripts read of the module: that of the level, or the
+    /// tables that open space has instead.
+    pub(crate) fn script_module(&self) -> Option<&Arc<ModuleData>> {
+        self.module.as_ref().or(self.space.as_ref())
+    }
+
+    /// Which factions attack each other here, if the level knows.
+    pub fn repute(&self) -> Option<&Repute> {
+        let own = self.module.as_ref().map(|module| &module.repute);
+        own.or(self.factions.as_deref())
+    }
+
+    /// This level with the table that says which factions attack each other. Open space
+    /// needs it, because it has no module.
+    pub fn with_factions(self, repute: Repute) -> Level {
+        let space = (self.space.as_deref()).map(|space| {
+            Arc::new(ModuleData {
+                repute: repute.clone(),
+                ..space.clone()
+            })
+        });
+        Level {
+            factions: Some(Arc::new(repute)),
+            space,
+            digests: Arc::new(OnceLock::new()),
+            ..self
+        }
+    }
+
     /// The level's name and digest.
     pub fn id(&self) -> LevelId {
         LevelId {
@@ -797,13 +959,29 @@ impl Level {
         if self.skip_creatures {
             hasher.update(b"no creatures");
         }
+        if self.kind != CellKind::Module {
+            hasher.update(b"kind");
+            hasher.update(&[self.kind as u8]);
+        }
+        if let Some(repute) = self.factions.as_ref().filter(|_| self.module.is_none()) {
+            hasher.update(b"factions");
+            for row in &repute.rows {
+                hasher.update(&(row.len() as u32).to_le_bytes());
+                hasher.update(row);
+            }
+        }
+        if !self.crafts.is_empty() {
+            hasher.update(b"crafts");
+            for craft in &*self.crafts {
+                craft.digest(&mut hasher);
+            }
+        }
         *hasher.finalize().as_bytes()
     }
 
     /// The game whose rules its feats follow (`combat::passive`).
     pub fn game(&self) -> crate::combat::passive::Game {
-        self.module
-            .as_ref()
+        self.script_module()
             .map_or_else(Default::default, |module| {
                 crate::combat::passive::Game::named(&module.game)
             })

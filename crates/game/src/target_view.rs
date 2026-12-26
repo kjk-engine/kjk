@@ -316,6 +316,7 @@ fn icon(choice: Choice, kind: ObjectKind) -> &'static str {
         (Choice::Open | Choice::Close, _) => "i_openplace",
         (Choice::Use, _) => "i_useplace",
         (Choice::Talk, _) => "i_dialog",
+        (Choice::Ride { .. }, _) => "i_useplace",
         (Choice::Unlock { .. }, _) => "isk_security",
         (Choice::Revive | Choice::Item { .. }, _) => "isk_treatinj",
         (Choice::Disarm, _) => "i_disablemine",
@@ -1768,7 +1769,8 @@ pub(crate) fn steer(
 /// then. A trigger lists all of its choices.
 fn classic_menu(kind: ObjectKind, choice: Choice) -> bool {
     match kind {
-        ObjectKind::Creature => false,
+        // KOTOR has no creature that carries a character.
+        ObjectKind::Creature => matches!(choice, Choice::Ride { .. }),
         ObjectKind::Door | ObjectKind::Placeable => {
             matches!(
                 choice,
@@ -2003,6 +2005,7 @@ fn target(
         native_kotor_hud,
         mut heard,
         mut selection,
+        vehicle,
     ): (
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
@@ -2012,6 +2015,7 @@ fn target(
         Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
         Option<ResMut<crate::ui_sounds::Heard>>,
         ResMut<ClassicSelection>,
+        Option<Res<crate::vehicle_use::VehicleUse>>,
     ),
 ) {
     // A view mod's free cursor, or an active mode that provides a free
@@ -2074,7 +2078,10 @@ fn target(
     autopilot.command = None;
     // A status summary waiting for its OK covers the view as a screen does.
     let summary = ui.vm.summaries.iter().any(|view| view.ok.is_some());
-    let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary);
+    // A character in a vehicle uses nothing outside of it. The use key leaves
+    // the seat (`vehicle_use`).
+    let rides = vehicle.is_some_and(|vehicle| vehicle.seated.is_some());
+    let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary && !rides);
     // The Reticle page says whether the crosshair shows for what the
     // character uses (`play_view::Hands`): with the weapons away, a melee
     // weapon, a blaster, a Force power under way or a grenade.
@@ -2599,6 +2606,8 @@ fn target(
         );
         let choices = sim::target::kits(choices, &kit_ids);
         let choices = sim::target::bash(choices, facts, &state, kotor_controls);
+        let saddle = sim::target::saddle(level, snapshot, entity.id);
+        let choices = sim::target::ride(choices, facts, saddle, hostile);
         let name = match &row {
             Some(row) if row.name != u32::MAX => ui
                 .assets
@@ -2661,6 +2670,8 @@ fn target(
         );
         choices = sim::target::kits(choices, &kit_ids);
         choices = sim::target::bash(choices, facts, &state, kotor_controls);
+        let saddle = sim::target::saddle(level, snapshot, entity.id);
+        choices = sim::target::ride(choices, facts, saddle, hostile);
         if hostile && facts.kind == ObjectKind::Creature {
             choices.extend(worn.iter().map(|(choice, _)| *choice));
         }
@@ -2747,6 +2758,14 @@ fn target(
                         outgoing.0.extend(
                             entity_of(walk.object).map(|b| sim::action::Action::Revive(b.id)),
                         );
+                    }
+                    Choice::Ride { seat } => {
+                        outgoing.0.extend(entity_of(walk.object).map(|mount| {
+                            sim::action::Action::EnterSeat {
+                                vehicle: mount.id,
+                                seat,
+                            }
+                        }));
                     }
                     Choice::Item { item, .. } => {
                         outgoing.0.extend(entity_of(walk.object).map(|foe| {
@@ -2888,6 +2907,14 @@ fn target(
             outgoing
                 .0
                 .extend(entity_of(index).map(|body| sim::action::Action::Revive(body.id)));
+        }
+        Choice::Ride { seat } => {
+            outgoing.0.extend(
+                entity_of(index).map(|mount| sim::action::Action::EnterSeat {
+                    vehicle: mount.id,
+                    seat,
+                }),
+            );
         }
         Choice::Item { item, .. } => {
             outgoing
@@ -3107,6 +3134,8 @@ fn target(
                     Choice::Use => say(lines::USE),
                     Choice::Close => say(lines::CLOSE),
                     Choice::Talk => say(lines::DIALOG),
+                    // The talk tables of the games have no word for it.
+                    Choice::Ride { .. } => b"Ride".to_vec(),
                     Choice::Bash => say(lines::BASH),
                     Choice::Unlock { .. } => say(lines::SECURITY),
                     Choice::Revive => say(lines::TREAT_INJURY),

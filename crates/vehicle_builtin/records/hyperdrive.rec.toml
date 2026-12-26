@@ -1,0 +1,11 @@
+# The drive that takes a ship to other star systems. It uses no power while the ship flies
+# around, so that a fight goes on as it would without it.
+schema = 1
+record = "kjk.vehicles:part/hyperdrive"
+
+[fields]
+name = "Hyperdrive"
+kind = "hyperdrive"
+size = 2
+points = 200
+jump_drive = 1.0

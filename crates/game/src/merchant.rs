@@ -60,7 +60,7 @@ fn ware(
     assets: &mut GuiAssets,
     goods: &Goods,
     (id, item): (u32, &Item),
-    percent: i32,
+    (percent, offer): (i32, Option<u32>),
     bao_dur_met: bool,
 ) -> Ware {
     let cost = assets
@@ -69,25 +69,38 @@ fn ware(
     Ware {
         item: id,
         entry: crate::character::owned(assets, id, item, bao_dur_met).entry,
-        price: price(cost, percent),
+        // The price that mods made, or else the usual one.
+        price: offer.map_or(price(cost, percent), |offer| offer as i32),
     }
 }
 
 /// The trade as the screen shows it.
-fn view(assets: &mut GuiAssets, goods: &Goods, trade: Trade, bao_dur_met: bool) -> StoreView {
+fn view(
+    assets: &mut GuiAssets,
+    goods: &Goods,
+    (seat, trader, trade): (sim::Seat, u32, Trade),
+    bao_dur_met: bool,
+) -> StoreView {
     let terms = trade.terms;
+    let offer = |is_buying, item: &Item| goods.offer(trader, is_buying, &item.template);
     StoreView {
         store: trade.store,
         stock: goods
             .carried(trade.store)
-            .map(|held| ware(assets, goods, held, terms.markup, bao_dur_met))
+            .map(|held| {
+                let terms = (terms.markup, offer(true, held.1));
+                ware(assets, goods, held, terms, bao_dur_met)
+            })
             .collect(),
         offers: goods
             .carried(PARTY)
             .filter(|(_, item)| !item.plot)
-            .map(|held| ware(assets, goods, held, terms.markdown, bao_dur_met))
+            .map(|held| {
+                let terms = (terms.markdown, offer(false, held.1));
+                ware(assets, goods, held, terms, bao_dur_met)
+            })
             .collect(),
-        credits: goods.gold,
+        credits: goods.credits(seat),
         sells: terms.sells,
         buys: terms.buys,
     }
@@ -106,9 +119,8 @@ fn show(
     };
     let ui = &mut *ui;
     let snapshot = presented.0.current();
-    let trade = snapshot
-        .body(own.0)
-        .and_then(|me| snapshot.goods.trade(me.id.0));
+    let trader = snapshot.body(own.0).map_or(0, |me| me.id.0);
+    let trade = snapshot.goods.trade(trader);
     // A leave waited for ends when the snapshot has it, or in time.
     if let Some((store, frames)) = &mut leaving.0 {
         *frames = frames.saturating_sub(1);
@@ -128,8 +140,10 @@ fn show(
         }
         (Some(trade), Some(assets)) => {
             let met = snapshot.screens.bao_dur_met;
+            let trade = (own.0, trader, trade);
             ui.vm.store = Some(view(assets, &snapshot.goods, trade, met));
-            if trading.0.replace(trade.store) != Some(trade.store) && !showing {
+            let store = trade.2.store;
+            if trading.0.replace(store) != Some(store) && !showing {
                 ui.stack.open("store", &ui.vm);
             }
         }

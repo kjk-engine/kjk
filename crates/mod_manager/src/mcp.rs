@@ -1737,7 +1737,7 @@ pub const FIND_KINDS: [&str; 20] = [
 ];
 
 /// The templates of `new`, by their names in `kjk mod new --template`.
-pub const TEMPLATES: [&str; 13] = [
+pub const TEMPLATES: [&str; 21] = [
     "saber",
     "item",
     "armor",
@@ -1751,6 +1751,14 @@ pub const TEMPLATES: [&str; 13] = [
     "ui",
     "music",
     "code",
+    "vehicle",
+    "rover",
+    "mount",
+    "ship",
+    "planet",
+    "encounter",
+    "script",
+    "system",
 ];
 
 /// The kinds of the templates of `new`, by their names in
@@ -1802,7 +1810,7 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::New,
         "new",
-        "Makes a small mod in My mods that works at once, adds it to the end of the player's active profile and turns it on. The answer has the folder in path. TEMPLATE.md in that folder explains the template and every file, and the guide templates prints the same text. README.md is the page of the mod for other people. Change the files with your own file tools. kjk also starts a git repository in the folder, unless the folder is in one, and it commits nothing. The templates are: saber (a lightsaber with one blade, a double-bladed one or a short one, which can also become a crossguard), item (a sword or a blaster pistol with a model, an icon and bonuses), armor (a robe with pictures of its own), look (a new look for one of the game's characters), texture (a new picture on the game's things), conversation (a character with a conversation, or a merchant with a shop), quest (a quest with a journal, a character and a reward), area (things and lights in an area), records (changes to the game's tables and files, with a Force power as the example), rules (other numbers in the rules, such as how fast the player runs), ui (other colours in the menus), music (other music) and code (WebAssembly that changes how the game works, which needs Rust).",
+        "Makes a small mod in My mods that works at once, adds it to the end of the player's active profile and turns it on. The answer has the folder in path. TEMPLATE.md in that folder explains the template and every file, and the guide templates prints the same text. README.md is the page of the mod for other people. Change the files with your own file tools. kjk also starts a git repository in the folder, unless the folder is in one, and it commits nothing. The templates are: saber (a lightsaber with one blade, a double-bladed one or a short one, which can also become a crossguard), item (a sword or a blaster pistol with a model, an icon and bonuses), armor (a robe with pictures of its own), look (a new look for one of the game's characters), texture (a new picture on the game's things), conversation (a character with a conversation, or a merchant with a shop), quest (a quest with a journal, a character and a reward), area (things and lights in an area), records (changes to the game's tables and files, with a Force power as the example), rules (other numbers in the rules, such as how fast the player runs), ui (other colours in the menus), music (other music), code (WebAssembly that changes how the game works, which needs Rust), vehicle (a speeder bike with its own handling), rover (a vehicle on four wheels), mount (banthas that characters can ride), ship (a small ship with parts that can be changed), planet (a star system with a planet for the galaxy map), encounter (a fight with a freely flying ship in the place of the turret fight), script (a script that reacts to what happens in the game) and system (WebAssembly that runs once a second in the whole game, which needs Rust).",
         &[
             need(
                 "id",

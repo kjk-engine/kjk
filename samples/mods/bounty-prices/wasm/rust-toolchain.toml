@@ -1,0 +1,7 @@
+# The Rust version the module is built with. Two builds with the same
+# version make the same bytes, and co-op peers compare the bytes. It is the
+# version kjk itself is built with.
+[toolchain]
+channel = "1.98.1"
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

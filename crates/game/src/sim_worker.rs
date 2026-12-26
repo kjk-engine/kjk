@@ -99,6 +99,8 @@ pub(crate) struct Stepped {
     pub input: TickInput,
     pub snapshot: Arc<Snapshot>,
     pub notices: Vec<(Seat, Notice)>,
+    /// The trades of mods that wait for the project after this tick.
+    pub held_trades: std::collections::BTreeMap<u64, sim::script::mods::HeldTrade>,
     pub mod_combat_logs: Vec<sim::hooks::ModCombatLogEntry>,
     pub mod_floating_feedback: Vec<sim::hooks::ModFloatingFeedbackEntry>,
     pub for_net: Option<ForNet>,
@@ -335,7 +337,11 @@ fn step_order(
                 }
             }
             match for_net.as_mut().and_then(|net| net.split.take()) {
-                Some(split) => hosted.server_mut().stepped_split(stepped_at, &input, split),
+                Some(split) => {
+                    let server = hosted.server_mut();
+                    server.stepped_split(stepped_at, &input, split);
+                    server.tell_contacts(stepped_at, &snapshot);
+                }
                 None => hosted
                     .server_mut()
                     .stepped_shared(stepped_at, &input, snapshot.clone()),
@@ -351,6 +357,7 @@ fn step_order(
         input,
         snapshot,
         notices,
+        held_trades: world.held_trades().clone(),
         mod_combat_logs,
         mod_floating_feedback,
         for_net,

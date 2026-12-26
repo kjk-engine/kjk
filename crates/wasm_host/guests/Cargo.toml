@@ -3,7 +3,7 @@
 # `wasm32-unknown-unknown` when the test runs (`docs/WASM.md`).
 [workspace]
 resolver = "3"
-members = ["kit", "doubler", "counter", "spin", "trig", "tally"]
+members = ["kit", "doubler", "counter", "spin", "trig", "tally", "relay", "broker", "mechanic", "spotter", "crowd"]
 
 [workspace.package]
 edition = "2024"

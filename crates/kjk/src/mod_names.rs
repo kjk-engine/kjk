@@ -137,7 +137,7 @@ fn each_table<'a>(
 fn names_in<'a>(patch: &'a RecordPatch) -> Vec<Named<'a>> {
     let table = match &patch.record {
         RecordId::TwoDa { table, .. } => Some(table.as_str()),
-        RecordId::Custom { .. } => return Vec::new(),
+        RecordId::Custom { .. } | RecordId::Content { .. } => return Vec::new(),
         RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } => None,
     };
     let kind = |list: Option<&str>, field: &str| match table {

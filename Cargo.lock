@@ -323,6 +323,7 @@ dependencies = [
  "glam 0.33.11",
  "image",
  "kjk",
+ "kjk_server",
  "level_data",
  "loose",
  "loose_wear",
@@ -4023,11 +4024,17 @@ dependencies = [
  "sim",
  "sp-fidelity",
  "sp-fidelity-wgpu",
+ "space_api",
+ "space_builtin",
+ "space_kotor",
  "store",
  "sysinfo",
  "toml_edit",
  "ui",
  "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+ "vehicle_probes",
  "vfs",
  "wasm_host",
  "wgpu",
@@ -4139,6 +4146,21 @@ dependencies = [
  "session",
  "sim",
  "ui",
+]
+
+[[package]]
+name = "game_vehicles"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "bevy",
+ "collision",
+ "game",
+ "rules",
+ "sim",
+ "ui",
+ "vehicle_api",
+ "vfs",
 ]
 
 [[package]]
@@ -4975,6 +4997,7 @@ dependencies = [
  "game_action_hud",
  "game_render",
  "game_rtwp_hud",
+ "game_vehicles",
  "golden",
  "image",
  "level_data",
@@ -4990,6 +5013,7 @@ dependencies = [
  "original_hook",
  "patcher",
  "record",
+ "record_types",
  "reflink-copy",
  "rules",
  "saves",
@@ -4999,14 +5023,43 @@ dependencies = [
  "session",
  "sha2",
  "sim",
+ "space_api",
+ "space_builtin",
+ "space_kotor",
  "store",
  "studio_core",
  "ui",
  "ui_probes",
  "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+ "vehicle_probes",
  "vfs",
  "wgpu",
  "zip",
+]
+
+[[package]]
+name = "kjk_server"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "ctrlc",
+ "getrandom 0.3.4",
+ "net",
+ "record",
+ "rules",
+ "sim",
+ "sim_core",
+ "sim_world",
+ "space_api",
+ "space_builtin",
+ "space_kotor",
+ "toml_edit",
+ "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+ "vfs",
 ]
 
 [[package]]
@@ -5033,8 +5086,11 @@ dependencies = [
  "map_build",
  "mod_manager",
  "notify",
+ "record",
+ "record_types",
  "resvg",
  "rfd",
+ "rules",
  "script_ncs",
  "serde",
  "serde_json",
@@ -5044,6 +5100,8 @@ dependencies = [
  "studio_core",
  "toml_edit",
  "transform-gizmo-egui",
+ "vehicle_api",
+ "vehicle_builtin",
  "vfs",
  "windows-sys 0.61.2",
 ]
@@ -6923,11 +6981,20 @@ dependencies = [
  "level_data",
  "mod_abi",
  "mod_assets",
+ "record_types",
  "rules",
  "script_ncs",
  "serde",
+ "serde_json",
  "toml_edit",
  "vfs",
+]
+
+[[package]]
+name = "record_types"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -7533,12 +7600,18 @@ dependencies = [
  "fmt_odyssey",
  "level_data",
  "lz4_flex",
+ "mod_abi",
  "record",
  "rules",
  "script_host",
  "script_ncs",
  "sim",
+ "sim_core",
+ "sim_world",
+ "space_api",
  "store",
+ "vehicle_api",
+ "vehicle_handling",
  "wasm_host",
 ]
 
@@ -7626,6 +7699,8 @@ dependencies = [
  "script_ncs",
  "sim_core",
  "sim_world",
+ "space_api",
+ "vehicle_api",
 ]
 
 [[package]]
@@ -7838,6 +7913,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "space_api"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "record_types",
+ "sim_core",
+ "sim_world",
+ "vehicle_api",
+]
+
+[[package]]
+name = "space_builtin"
+version = "0.0.0"
+dependencies = [
+ "record",
+ "serde_json",
+ "sim_world",
+ "space_api",
+ "space_core",
+ "vehicle_api",
+]
+
+[[package]]
+name = "space_core"
+version = "0.0.0"
+dependencies = [
+ "sim_core",
+ "space_api",
+ "vehicle_api",
+]
+
+[[package]]
+name = "space_kotor"
+version = "0.0.0"
+dependencies = [
+ "record",
+ "vfs",
+]
+
+[[package]]
+name = "space_lab"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "collision",
+ "sim_core",
+]
+
+[[package]]
 name = "spade"
 version = "2.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7966,10 +8090,15 @@ dependencies = [
  "fmt_odyssey",
  "level_data",
  "record",
+ "record_types",
  "script_ncs",
  "serde_json",
+ "sim_core",
+ "sim_world",
  "store",
  "toml_edit",
+ "vehicle_api",
+ "vehicle_builtin",
  "vfs",
 ]
 
@@ -8704,9 +8833,12 @@ dependencies = [
 name = "universe_host"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "collision",
+ "combat_builtin",
  "net",
  "sim",
+ "sim_core",
 ]
 
 [[package]]
@@ -8838,6 +8970,79 @@ name = "vec_map"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1bddf1187be692e79c5ffeab891132dfb0f236ed36a43c7ed39f1165ee20191"
+
+[[package]]
+name = "vehicle_ai"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "sim_core",
+ "sim_world",
+ "vehicle_api",
+]
+
+[[package]]
+name = "vehicle_api"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "record_types",
+ "rules",
+ "sim_core",
+ "sim_world",
+]
+
+[[package]]
+name = "vehicle_builtin"
+version = "0.0.0"
+dependencies = [
+ "record",
+ "sim_world",
+ "vehicle_ai",
+ "vehicle_api",
+ "vehicle_handling",
+]
+
+[[package]]
+name = "vehicle_handling"
+version = "0.0.0"
+dependencies = [
+ "rules",
+ "sim_core",
+ "sim_world",
+ "vehicle_api",
+]
+
+[[package]]
+name = "vehicle_probes"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "blake3",
+ "collision",
+ "collision_odyssey",
+ "combat_builtin",
+ "fmt_odyssey",
+ "mod_abi",
+ "net",
+ "record",
+ "rules",
+ "script_ncs",
+ "serde_json",
+ "session",
+ "sim",
+ "sim_core",
+ "sim_world",
+ "space_api",
+ "space_builtin",
+ "space_kotor",
+ "studio_core",
+ "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+ "vehicle_handling",
+ "vfs",
+]
 
 [[package]]
 name = "vello_common"

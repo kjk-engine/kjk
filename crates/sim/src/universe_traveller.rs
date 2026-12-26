@@ -11,18 +11,22 @@ use sim_core::SimId;
 use sim_core::hooks::ComponentSync;
 use sim_core::universe::{Rebase, RigidXform};
 use sim_world::components::ComponentSection;
+use sim_world::contacts::{ContactList, Contacts};
+use sim_world::craft::CraftState;
+use sim_world::craft_history::{CraftHistory, CraftPast};
 use sim_world::history::{History, RehomedHistory};
 use sim_world::motion::Ground;
 use sim_world::{
     Avatar, Away, Benched, Bolt, Clock, Fighting, Id, Object, Placed, Player, PlayerSheet,
 };
 
+use crate::anchor::Moving;
 use crate::components::ModComponentTables;
 use crate::hooks::Hooks;
-use crate::math::Vec3;
 use crate::module::ObjectData;
 use crate::snapshot::{EntityState, Kind, Spawned};
 use crate::universe_crossing::{Baggage, speed_up};
+use crate::world::crafts;
 use crate::world::ground_nav::{FacingGoalEntry, NavGoalEntry};
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::{ModFacingGoals, ModNavGoals};
@@ -43,7 +47,11 @@ pub(crate) struct Traveller {
     wanderer: Option<Wanderer>,
     motion: Option<Motion>,
     lifetime: Option<Lifetime>,
+    /// What it is as a craft, or what it has to do with the craft that it is in.
+    craft: Option<CraftState>,
     history: Option<RehomedHistory>,
+    craft_past: Option<CraftPast>,
+    contacts: Option<ContactList>,
     all_peers: Vec<ComponentSection>,
     authority: Vec<ComponentSection>,
     nav_goal: Option<NavGoalEntry>,
@@ -54,9 +62,15 @@ pub(crate) struct Traveller {
 impl Traveller {
     /// Takes the entity `id` out of the world `from`. `way` leads from the
     /// frame of that cell to the frame of the other. `None` when the world does
-    /// not have the entity.
+    /// not have the entity, and when it is a craft that has no place in the other
+    /// frame.
     pub fn leave(from: &mut SimWorld, id: SimId, way: RigidXform) -> Option<Traveller> {
         let mut state = from.entity_state(id)?;
+        let mut craft = from.craft(id);
+        let body = craft.as_ref().and_then(|craft| craft.body.as_ref());
+        if body.is_some_and(|body| !body.reaches(way)) {
+            return None;
+        }
         let world = &mut from.world;
         let mut all = world.query::<(Entity, &Id)>();
         let (entity, _) = all.iter(world).find(|(_, of)| of.0 == id)?;
@@ -79,13 +93,16 @@ impl Traveller {
             )
         });
         let history = world.resource_mut::<History>().take_and_rebase(id, way);
+        let craft_past =
+            (craft.is_some()).then(|| world.resource_mut::<CraftHistory>().take(id, way));
+        let contacts = world.resource_mut::<Contacts>().take(id);
         let mut tables = world.resource_mut::<ModComponentTables>();
         let (mut all_peers, mut authority) = tables.take_non_game_entities(|of| of == id);
         let hooks = world.resource::<Hooks>();
         hooks.rebase_crossing_rows(&mut all_peers, way);
         hooks.rebase_crossing_rows(&mut authority, way);
         let mut nav_goal = world.resource_mut::<ModNavGoals>().0.remove(&id.0);
-        let facing_goal = world.resource_mut::<ModFacingGoals>().0.remove(&id.0);
+        let mut facing_goal = world.resource_mut::<ModFacingGoals>().0.remove(&id.0);
         let baggage = Baggage::take(&mut world.resource_mut::<Scripts>().state, id.0, way);
 
         if let Some(player) = &mut state.player
@@ -103,6 +120,8 @@ impl Traveller {
         placed.rebase(way);
         motion.rebase(way);
         nav_goal.rebase(way);
+        facing_goal.rebase(way);
+        craft.rebase(way);
         Some(Traveller {
             state,
             object,
@@ -112,7 +131,10 @@ impl Traveller {
             wanderer,
             motion,
             lifetime,
+            craft,
             history,
+            craft_past,
+            contacts,
             all_peers,
             authority,
             nav_goal,
@@ -122,8 +144,8 @@ impl Traveller {
     }
 
     /// Puts the entity into the world `into`. `gained` is how much faster the
-    /// cell it left moves than this one, in metres per second.
-    pub fn arrive(self, into: &mut SimWorld, gained: Vec3, now_ms: u64) {
+    /// cell it left moves than this one.
+    pub fn arrive(self, into: &mut SimWorld, gained: Moving, now_ms: u64) {
         let Traveller {
             mut state,
             object,
@@ -133,14 +155,18 @@ impl Traveller {
             wanderer,
             mut motion,
             lifetime,
+            mut craft,
             history,
+            craft_past,
+            contacts,
             all_peers,
             authority,
             nav_goal,
             facing_goal,
             baggage,
         } = self;
-        speed_up(&mut state, motion.as_mut(), gained, now_ms);
+        let body = craft.as_mut().and_then(|craft| craft.body.as_mut());
+        speed_up((&mut state, motion.as_mut(), body), gained, now_ms);
         let id = state.id;
         let world = &mut into.world;
         // The arrival keeps its id. The cell's own counter stays where it is,
@@ -179,8 +205,19 @@ impl Traveller {
             state.sheet.map(PlayerSheet),
             state.missile.map(Bolt),
         );
+        if craft.is_some() {
+            crafts::put(&mut spawned, craft.as_ref());
+        }
         if let Some(history) = history {
             world.resource_mut::<History>().insert_rehomed(id, history);
+        }
+        if let Some(past) = craft_past {
+            world.resource_mut::<CraftHistory>().put(id, past);
+        }
+        // Who stayed behind is no contact any more. The next look of the sensors
+        // takes these out.
+        if let Some(contacts) = contacts {
+            world.resource_mut::<Contacts>().put(contacts);
         }
         if let Some(goal) = nav_goal {
             world.resource_mut::<ModNavGoals>().0.insert(id.0, goal);
@@ -211,12 +248,20 @@ pub fn take_through(
     way: RigidXform,
     gained: [f32; 3],
 ) -> bool {
-    let has_room = into.world.resource::<Module>().instances.has_room_for(id);
+    let has_room = into
+        .world
+        .resource::<Module>()
+        .instances
+        .has_room_for(&[id]);
     if !has_room || into.entity_state(id).is_some() {
         return false;
     }
     let Some(traveller) = Traveller::leave(from, id, way) else {
         return false;
+    };
+    let gained = Moving {
+        velocity: gained,
+        spin: [0.0; 3],
     };
     let clock = *from.world.resource::<Clock>();
     into.world.insert_resource(clock);

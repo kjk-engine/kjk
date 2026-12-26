@@ -46,7 +46,16 @@ pub struct PartsSectionHeader {
     pub digest: [u8; 8],
 }
 
+/// A row of something that has no `EntityPart`, such as a craft: the number of its section, whose
+/// it is, and its bytes.
+type LooseRow<'a> = (u16, SimId, &'a [u8]);
+
 pub fn encode_parts_headers(headers: &[PartsSectionHeader]) -> Arc<[u8]> {
+    encode_parts_blob(headers, &[])
+}
+
+/// The headers and the loose rows after them. Without loose rows the headers are all there is.
+fn encode_parts_blob(headers: &[PartsSectionHeader], loose: &[LooseRow<'_>]) -> Arc<[u8]> {
     if headers.is_empty() {
         return empty_sections_bytes();
     }
@@ -58,10 +67,33 @@ pub fn encode_parts_headers(headers: &[PartsSectionHeader]) -> Arc<[u8]> {
         encode_size(h.size, &mut out);
         out.bytes(&h.digest);
     }
+    for (section, id, bytes) in loose {
+        out.u16(*section);
+        out.u32(id.0);
+        out.u16(u16::try_from(bytes.len()).expect("component row fits u16"));
+        out.bytes(bytes);
+    }
     Arc::from(out.0)
 }
 
+/// The loose rows at the end of a `Parts::mod_components` blob.
+fn loose_rows<'a>(input: &mut Reader<'a>) -> Result<Vec<LooseRow<'a>>, DecodeError> {
+    let mut rows = Vec::new();
+    while input.remaining() > 0 {
+        let (section, id) = (input.u16()?, SimId(input.u32()?));
+        let len = usize::from(input.u16()?);
+        rows.push((section, id, input.take(len)?));
+    }
+    Ok(rows)
+}
+
 pub fn decode_parts_headers(bytes: &[u8]) -> Result<Vec<PartsSectionHeader>, DecodeError> {
+    Ok(decode_parts_blob(bytes)?.0)
+}
+
+fn decode_parts_blob(
+    bytes: &[u8],
+) -> Result<(Vec<PartsSectionHeader>, Vec<LooseRow<'_>>), DecodeError> {
     let mut input = Reader::new("mod_components_headers", bytes);
     let count = usize::from(input.u16()?);
     let mut out = Vec::with_capacity(count.min(64));
@@ -77,8 +109,8 @@ pub fn decode_parts_headers(bytes: &[u8]) -> Result<Vec<PartsSectionHeader>, Dec
             digest,
         });
     }
-    input.finish()?;
-    Ok(out)
+    let loose = loose_rows(&mut input)?;
+    Ok((out, loose))
 }
 
 /// Returns true when a `Parts::mod_components` header blob declares at least one section.
@@ -135,7 +167,8 @@ pub fn iter_entity_mods(bytes: &[u8]) -> Result<Vec<(u16, &[u8])>, ()> {
 }
 
 /// Splits snapshot `all_peers` `sections` into:
-/// - a compact `Parts::mod_components` header+digest blob (no row bytes), and
+/// - a compact `Parts::mod_components` header+digest blob, which has only the rows of ids that are
+///   not in `entity_ids`, such as crafts, and
 /// - one per-entity `EntityPart::mods` blob aligned 1:1 with `entity_ids`
 ///   (entities without rows share `empty_entity_mods()` with zero allocation).
 pub fn split_sections_for_parts(
@@ -170,8 +203,8 @@ pub fn split_sections_for_parts_with_digests(
             digest: use_cached.map_or_else(|| section_digest(s.size, &s.rows), |d| d[idx]),
         })
         .collect();
-    let headers_blob = encode_parts_headers(&headers);
 
+    let mut loose: Vec<LooseRow<'_>> = Vec::new();
     let mut cursors = vec![0usize; sections.len()];
     let mut per_entity = Vec::with_capacity(entity_ids.len());
     let mut scratch: Vec<(u16, &[u8])> = Vec::with_capacity(sections.len().min(8));
@@ -181,6 +214,8 @@ pub fn split_sections_for_parts_with_digests(
         for (s_idx, section) in sections.iter().enumerate() {
             let c = &mut cursors[s_idx];
             while *c < section.rows.len() && section.rows[*c].0 < eid {
+                let (id, bytes) = &section.rows[*c];
+                loose.push((s_idx as u16, *id, bytes));
                 *c += 1;
             }
             if *c < section.rows.len() && section.rows[*c].0 == eid {
@@ -201,7 +236,12 @@ pub fn split_sections_for_parts_with_digests(
             per_entity.push(Arc::from(buf.as_slice()));
         }
     }
-    (headers_blob, per_entity)
+    for (s_idx, (section, from)) in sections.iter().zip(&cursors).enumerate() {
+        let rest = section.rows[*from..].iter();
+        loose.extend(rest.map(|(id, bytes)| (s_idx as u16, *id, bytes.as_slice())));
+    }
+    loose.sort_unstable_by_key(|(section, id, _)| (*section, *id));
+    (encode_parts_blob(&headers, &loose), per_entity)
 }
 
 pub fn decode_size(input: &mut Reader) -> Result<ComponentSize, DecodeError> {
@@ -745,11 +785,13 @@ fn hash_canonical_entity_rows(rows: &mut [(&str, &str, &[u8])]) -> u64 {
 
 type SectionRowTable<'a> = Vec<Vec<(SimId, &'a [u8])>>;
 
-/// Collects per-section `(SimId, &[u8])` row slices from `entities[..].mods`.
+/// Collects per-section `(SimId, &[u8])` row slices from `entities[..].mods` and from the `loose`
+/// rows, by rising ids.
 /// Returns `Err(section_idx)` (or `Err(usize::MAX)` on malformed framing) if any
 /// row references an invalid section or mismatches its declared size.
 fn collect_section_rows<'a>(
     headers: &[PartsSectionHeader],
+    loose: &[LooseRow<'a>],
     entities: &'a [crate::EntityPart],
 ) -> Result<SectionRowTable<'a>, Option<usize>> {
     let mut tables: Vec<Vec<(SimId, &'a [u8])>> = vec![Vec::new(); headers.len()];
@@ -767,6 +809,18 @@ fn collect_section_rows<'a>(
                 return Err(Some(idx));
             }
             tables[idx].push((entity.id, payload));
+        }
+    }
+    for &(section, id, payload) in loose {
+        let idx = usize::from(section);
+        let hdr = headers.get(idx).ok_or(None)?;
+        if !hdr.size.matches_len(payload.len()) {
+            return Err(Some(idx));
+        }
+        let table = &mut tables[idx];
+        match table.binary_search_by_key(&id, |(id, _)| *id) {
+            Ok(_) => return Err(Some(idx)),
+            Err(at) => table.insert(at, (id, payload)),
         }
     }
     Ok(tables)
@@ -819,16 +873,16 @@ pub fn recompute_parts_headers(
     if !has_mod_sections(template_headers) {
         return empty_sections_bytes();
     }
-    let Ok(mut headers) = decode_parts_headers(template_headers) else {
+    let Ok((mut headers, loose)) = decode_parts_blob(template_headers) else {
         return Arc::from(template_headers);
     };
-    let Ok(tables) = collect_section_rows(&headers, entities) else {
+    let Ok(tables) = collect_section_rows(&headers, &loose, entities) else {
         return Arc::from(template_headers);
     };
     for (hdr, rows) in headers.iter_mut().zip(&tables) {
         hdr.digest = section_digest_refs(hdr.size, rows);
     }
-    encode_parts_headers(&headers)
+    encode_parts_blob(&headers, &loose)
 }
 
 /// Appends the canonical full `encode_sections` byte stream reconstructed from
@@ -842,11 +896,11 @@ pub fn materialize_sections_from_parts(
         out.extend_from_slice(&0u16.to_le_bytes());
         return;
     }
-    let Ok(headers) = decode_parts_headers(headers_blob) else {
+    let Ok((headers, loose)) = decode_parts_blob(headers_blob) else {
         out.extend_from_slice(headers_blob);
         return;
     };
-    let Ok(tables) = collect_section_rows(&headers, entities) else {
+    let Ok(tables) = collect_section_rows(&headers, &loose, entities) else {
         out.extend_from_slice(headers_blob);
         return;
     };
@@ -874,14 +928,14 @@ pub fn hash_sections_from_parts(
         hasher.update(&0u16.to_le_bytes());
         return;
     }
-    let Ok(headers) = decode_parts_headers(headers_blob) else {
+    let Ok((headers, loose)) = decode_parts_blob(headers_blob) else {
         hasher.update(headers_blob);
         for e in entities {
             hasher.update(&e.mods);
         }
         return;
     };
-    let Ok(tables) = collect_section_rows(&headers, entities) else {
+    let Ok(tables) = collect_section_rows(&headers, &loose, entities) else {
         hasher.update(headers_blob);
         for e in entities {
             hasher.update(&e.mods);
@@ -960,7 +1014,14 @@ pub fn verify_parts_components(
             digest,
         });
     }
-    let tables = match collect_section_rows(&headers, entities) {
+    let Ok(loose) = loose_rows(&mut input) else {
+        bad.extend(headers.into_iter().map(|h| CorruptSection {
+            mod_id: h.mod_id,
+            component_id: h.component_id,
+        }));
+        return bad;
+    };
+    let tables = match collect_section_rows(&headers, &loose, entities) {
         Ok(t) => t,
         Err(Some(idx)) => {
             if let Some(h) = headers.get(idx) {
@@ -1003,15 +1064,16 @@ pub fn parts_changed_mod_bytes(
     if base_headers == now_headers {
         return BTreeMap::new();
     }
-    let Ok(now_hdrs) = decode_parts_headers(now_headers) else {
+    let Ok((now_hdrs, now_loose)) = decode_parts_blob(now_headers) else {
         return BTreeMap::new();
     };
-    let Ok(now_tables) = collect_section_rows(&now_hdrs, now_entities) else {
+    let Ok(now_tables) = collect_section_rows(&now_hdrs, &now_loose, now_entities) else {
         return BTreeMap::new();
     };
-    let base_parsed = decode_parts_headers(base_headers)
-        .ok()
-        .and_then(|h| collect_section_rows(&h, base_entities).ok().map(|t| (h, t)));
+    let base_parsed = decode_parts_blob(base_headers).ok().and_then(|(h, loose)| {
+        let tables = collect_section_rows(&h, &loose, base_entities).ok()?;
+        Some((h, tables))
+    });
 
     let row_wire_bytes = |size: ComponentSize, len: usize| -> usize {
         4 + match size {

@@ -4,6 +4,7 @@
 mod ahead;
 mod bad_link;
 mod changes;
+mod characters;
 mod compared;
 mod corrections;
 pub mod craft;
@@ -16,7 +17,8 @@ mod modules;
 mod places;
 mod player;
 mod players;
-mod rig;
+pub mod rig;
+mod saving;
 mod sessions;
 mod ship;
 mod times;
@@ -59,6 +61,8 @@ pub fn sessions() -> Vec<Session> {
         fights::SESSIONS,
         ship::SESSIONS,
         visitors::SESSIONS,
+        characters::SESSIONS,
+        saving::SESSIONS,
     ]
     .concat()
 }

@@ -1,0 +1,49 @@
+schema = 1
+
+# The scanner. It has no key. What it does is in the module, which `hook` names.
+[[records]]
+record = "customs:part/cargo_scanner"
+[records.fields]
+name = "Cargo scanner"
+kind = "utility"
+size = 1
+mass_kg = 200
+points = 80
+power_draw = 1
+hook = "customs:scanner"
+
+# The courier of the patrol.
+[[records]]
+record = "customs:loadout/cutter"
+[records.fields]
+name = "Customs cutter"
+vehicle = "kjk.vehicles:vehicle/courier"
+[records.fields.parts]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+utility_2 = "customs:part/cargo_scanner"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"
+shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"
+
+# Two ships of the patrol wait beside the station. The faction 5 is neutral to the players.
+[[records]]
+record = "customs:encounter/checkpoint"
+[records.fields.groups.patrol]
+ship = "customs:loadout/cutter"
+pilot = "kjk.vehicles:pilot/patrol"
+count = 2
+at_m = [2_500, 800, 0]
+faction = 5
+
+# The pirates wait for a ship that was pulled out of hyperspace.
+[[records]]
+record = "customs:encounter/ambush"
+[records.fields.groups.pirates]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/raider"
+count = 2
+at_m = [3_000, 0, 300]
+hull = [1.0, 0.7]

@@ -148,9 +148,10 @@ const SHELVES: usize = Shelf::ALL.len();
 const TAKES_OVER_DEGREES: f32 = 3.0;
 
 /// The fighting and moving keys a run's commands can hold (`ui key hold aim`).
-const SCRIPTED_FIGHT: [(&str, KeyAction); 9] = [
+const SCRIPTED_FIGHT: [(&str, KeyAction); 10] = [
     ("aim", KeyAction::Aim),
     ("attack", KeyAction::Attack),
+    ("alt_attack", KeyAction::AltAttack),
     ("forward", KeyAction::Forward),
     ("backward", KeyAction::Backward),
     ("left", KeyAction::Left),
@@ -234,6 +235,12 @@ impl ScriptedPlayInput {
 
     pub fn take_keys(&mut self) {
         self.keys_scripted = true;
+    }
+
+    /// Whether the script holds `key` with `ui key hold`.
+    pub fn holds(&self, key: KeyAction) -> bool {
+        (SCRIPTED_FIGHT.iter().zip(self.fight_by_script))
+            .any(|((_, own), held)| held && *own == key)
     }
 
     pub fn script(&mut self, words: &[&str]) -> bool {

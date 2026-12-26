@@ -401,18 +401,24 @@ pub(super) fn move_actors(
         Res<super::Rules>,
         Res<super::RuleBookRes>,
     ),
-    (objects, made): (
+    (objects, made, crafts): (
         Query<&Object>,
         Query<(&Id, &Object, &Placed), Without<Player>>,
+        Query<(&Id, &sim_world::craft::CraftBody)>,
     ),
-    mut actors: Query<(
-        &Id,
-        Option<&Avatar>,
-        Option<&Object>,
-        Option<&PlayerSheet>,
-        &mut Player,
-        &mut Fighting,
-    )>,
+    // Who sits in a vehicle does not walk, and nobody bumps into them. The
+    // vehicle takes them along (`craft_stages::attach`).
+    mut actors: Query<
+        (
+            &Id,
+            Option<&Avatar>,
+            Option<&Object>,
+            Option<&PlayerSheet>,
+            &mut Player,
+            &mut Fighting,
+        ),
+        Without<sim_world::craft::Attached>,
+    >,
 ) {
     let rulebook: &rules::RuleBook = &rulebook.0;
     let states = door_states(&level.0, &objects);
@@ -450,6 +456,14 @@ pub(super) fn move_actors(
         .iter()
         .flat_map(|(id, object, at)| made_bodies(id.0, object, at.0, placed, rulebook))
         .collect();
+    // A battle in space can have hundreds of crafts and nobody on foot.
+    if !actors.is_empty() {
+        props.extend(super::craft_stages::hull_bodies(
+            level.0.vehicles(),
+            crafts.iter(),
+        ));
+    }
+    let ridden = super::craft_mounts::ridden(level.0.vehicles(), crafts.iter());
     props.sort_by_key(|body| body.entity);
     // Where each one stands, for a body inside its footprint (made on top
     // of it: Calo Nord's rubble falls where he surrenders), whose edge
@@ -656,18 +670,20 @@ pub(super) fn move_actors(
     };
     bumped.0.clear();
     let stage_plugins = level.0.stage_plugins();
-    let action_motion = stage_plugins
-        .iter()
-        .find_map(|plugin| plugin.action_motion());
+    let action_motion =
+        sim_world::combat_stages(&stage_plugins).find_map(|plugin| plugin.action_motion());
     let _ = &mut move_meter;
     for (id, avatar, object, sheet, player, fighting) in actors.iter_mut() {
         let (id, avatar, object, sheet) = (*id, *avatar, *object, *sheet);
         let placed_object = object;
+        let ridden = super::craft_mounts::ridden_as(&ridden, id.0);
         if predicting && avatar.is_none() {
-            let near = players.iter().any(|at| {
-                let d = math::sub(*at, player.0.origin);
-                d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= PREDICT_NEAR * PREDICT_NEAR
-            });
+            // Who rides it is not among the players on foot.
+            let near = ridden.is_some()
+                || players.iter().any(|at| {
+                    let d = math::sub(*at, player.0.origin);
+                    d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= PREDICT_NEAR * PREDICT_NEAR
+                });
             if !fighting.0.alive() || !near {
                 continue;
             }
@@ -704,6 +720,11 @@ pub(super) fn move_actors(
             .map(|_| Avatar(LEADER_SEAT));
         let keyed = keyed_by(avatar.map(|avatar| avatar.0), id.0, lent);
         let plays = keyed.is_some();
+        // A creature that a player rides goes where the player steers it, and
+        // not where its mind or a script wants.
+        if ridden.is_some() {
+            super::craft_mounts::reins(&mut fighting.0);
+        }
         let seat = keyed.filter(|_| !scripted).map(Avatar);
         let seat = seat.as_ref();
         // A script's lit saber is one act: `SetOverrideLightsaberState`
@@ -853,6 +874,9 @@ pub(super) fn move_actors(
                 .map(|persona| persona.appearance)
         });
         let rates = || {
+            if let Some(ridden) = ridden {
+                return Some((ridden.speed.abs(), ridden.speed.abs()));
+            }
             if disguise.is_some() {
                 return disguise;
             }
@@ -1021,7 +1045,11 @@ pub(super) fn move_actors(
             let fighter = &fighting.0;
             let now = clock.time_ms;
             let creature = !plays;
-            let command = command_for(&inputs.0, seat, &player.0, fighter, now);
+            let able = fighter.alive() && !fighter.force.stunned(now);
+            let command = match ridden.filter(|_| able) {
+                Some(ridden) => ridden.command(&player.0, rulebook),
+                None => command_for(&inputs.0, seat, &player.0, fighter, now),
+            };
             // The aim step reads the body's own sheet (`sheet_of`: a player's,
             // or the one a creature's equipment changed), and only for a body
             // a seat plays, since a creature never aims.
@@ -1075,6 +1103,13 @@ pub(super) fn move_actors(
         let party = in_party(avatar, &fighting.0);
         player.0.flags &= !motion::motion_flags::PACED;
         fighting.0.last_command = command;
+        if ridden.is_some() {
+            // The creature does not go on when nobody rides it any more.
+            fighting.0.last_command = Command {
+                angles: command.angles,
+                ..Command::default()
+            };
+        }
         let own = id.0.0 | BODY;
         // The party is solid to itself, as KOTOR's is (issue 280). With
         // friendly fire off, a party member that a conversation holds
@@ -1559,6 +1594,11 @@ pub(super) fn move_actors(
                 if let Some(walker) = arms.fighter.mind.walker.as_mut() {
                     walker.give_up_unable(&command, speed);
                 }
+            }
+            if let Some(ridden) = ridden {
+                let speed = ridden.speed.abs();
+                paced_base = Some(walk::paced(&command, &player.0, speed, 0.0));
+                player.0.flags |= motion::motion_flags::PACED;
             }
         }
         // One KOTOR's walker moved last step and no longer walking stops

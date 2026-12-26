@@ -8,10 +8,11 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Instant;
 
 use fmt_odyssey::tlk::Tlk;
+use session::mod_plugins::Plugins;
 use vfs::fingerprint::Fingerprint;
 use vfs::profile::{CleanManifest, InstallPurity, LayerKind, ProfileMount};
 use vfs::resolver::{Resolver, TextureQuality};
@@ -45,6 +46,11 @@ pub struct Install {
     /// Client-only mod IDs active in this profile (display metadata / duel policy).
     client_only_mods: Vec<String>,
     record_db: Option<Arc<record::RecordDB>>,
+    /// The vehicles and the star systems of kjk with what the profile's mods
+    /// change and add. `reload_vehicles` replaces them.
+    content: RwLock<Content>,
+    /// What `content` was made with. `reload_vehicles` makes it again.
+    plugins: Plugins,
     /// The power shapes the profile's mods declare (`powers/*.toml`), in
     /// load order.
     power_shapes: Arc<[record::PowerShape]>,
@@ -55,6 +61,8 @@ pub struct Install {
     loaded: Option<crate::profile::LoadedProfile>,
     /// The profile's WASM mods, in load order (`mod_hooks::wasm_mods`).
     wasm_mods: Vec<crate::mod_hooks::WasmMod>,
+    /// The scripts, the events and the services of the profile's mods.
+    interop: session::mod_scripts::Interop,
     /// Merged Studio level data (`areas/`, `lighting/`, `bakes/`) built once
     /// from the profile's layers through `ModSource` (plan section 5.6).
     level_data: Arc<crate::level_data::LevelData>,
@@ -73,6 +81,9 @@ type Opening = Arc<Mutex<Option<Arc<Install>>>>;
 /// profile's digest (`Profile::digest`, its text), the stamp of what the
 /// profile's folders hold (`content_stamp`) and the store's folder.
 type OpenKey = (PathBuf, Option<([u8; 32], [u8; 32], PathBuf)>);
+
+/// How many conflicts between the records of mods the log names one by one.
+const MOST_NAMED_CONFLICTS: usize = 20;
 
 /// Every install opened (or being opened), by its key (`OpenKey`).
 static OPENED: Mutex<BTreeMap<OpenKey, Opening>> = Mutex::new(BTreeMap::new());
@@ -446,6 +457,7 @@ fn opened(
         power_shapes,
         saber_styles,
         wasm_mods,
+        interop,
         level_data,
         client_only_mods,
         loaded,
@@ -528,6 +540,12 @@ fn opened(
             }
             let wasm_mods =
                 crate::mod_hooks::wasm_mods_with_indices(solved_mods, &refined.sim_mod_indices)?;
+            let interop = session::mod_scripts::Interop::of(
+                solved_mods,
+                &refined.sim_mod_indices,
+                &refined.components,
+            )?;
+            let interop_digest = interop.digest(&with_modules(&wasm_mods));
             let (record_db, pre_base) = materialize_profile_records(
                 found.game,
                 &index,
@@ -563,6 +581,7 @@ fn opened(
                 || has_powers
                 || has_styles
                 || has_wasm
+                || interop_digest.is_some()
                 || has_sim_mods
                 || settings_digest.is_some()
                 || has_mod_rules
@@ -595,9 +614,28 @@ fn opened(
                     hasher.update(b"wasm_meta\n");
                     hasher.update(&crate::mod_hooks::wasm_meta_digest(&wasm_mods));
                 }
+                if let Some(digest) = interop_digest {
+                    hasher.update(b"interop\n");
+                    hasher.update(&digest);
+                }
                 if let Some(rec_digest) = rec_sim_digest {
                     hasher.update(b"record_db\n");
                     hasher.update(&rec_digest);
+                }
+                // The records of vehicles name handling models, and those are
+                // a part of this program. A profile without such records keeps
+                // the digest that it had before.
+                if record_db
+                    .as_deref()
+                    .is_some_and(record::RecordDB::has_content)
+                {
+                    hasher.update(b"vehicles\n");
+                    for plugin in engine().plugins() {
+                        for text in [plugin.id, plugin.version] {
+                            hasher.update(&(text.len() as u64).to_le_bytes());
+                            hasher.update(text.as_bytes());
+                        }
+                    }
                 }
                 if has_sim_inputs {
                     hasher.update(b"inputs\n");
@@ -636,6 +674,7 @@ fn opened(
                 shapes,
                 styles,
                 wasm_mods,
+                interop,
                 level_data,
                 client_only_mods,
                 Some(refined.without_failed_patches(&materialization.errors)),
@@ -654,6 +693,7 @@ fn opened(
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            session::mod_scripts::Interop::default(),
             Arc::new(crate::level_data::LevelData::default()),
             Vec::new(),
             None,
@@ -664,6 +704,17 @@ fn opened(
             None,
         ),
     };
+    let own = Plugins::of(engine());
+    let has_plugins = !interop.vehicles.is_empty() || !interop.space.is_empty();
+    let plugins = match loaded.as_ref().filter(|_| has_plugins) {
+        Some(loaded) => own.with(
+            (&interop.vehicles, &interop.space),
+            &wasm_mods,
+            &loaded.rules,
+        )?,
+        None => own,
+    };
+    let content = content_of(found.game, record_db.as_deref(), (&plugins, has_plugins))?;
     let mut notes: Vec<String> = [found.workshop_note(own_files.as_ref()), found.ja_mod_note()]
         .into_iter()
         .flatten()
@@ -687,10 +738,13 @@ fn opened(
         mod_txi_impact,
         client_only_mods,
         record_db,
+        content: RwLock::new(content),
+        plugins,
         power_shapes: power_shapes.into(),
         saber_styles: saber_styles.into(),
         loaded,
         wasm_mods,
+        interop,
         level_data,
         mods: OnceLock::new(),
         purity,
@@ -700,6 +754,89 @@ fn opened(
     });
     *opening = Some(install.clone());
     Ok(install)
+}
+
+/// The `sim_mod_index` of each mod that has a WASM module.
+fn with_modules(mods: &[crate::mod_hooks::WasmMod]) -> Vec<u32> {
+    mods.iter().map(|wasm| wasm.load_index).collect()
+}
+
+static ENGINE: OnceLock<sim::Engine> = OnceLock::new();
+
+/// Says what the program is built from. The program does this before it opens an
+/// install. Calls after the first have no effect.
+pub fn set_engine(engine: sim::Engine) {
+    let _ = ENGINE.set(engine);
+}
+
+/// What the program is built from. Tools and tests that do not say it have the
+/// vehicles and the star systems of kjk.
+fn engine() -> &'static sim::Engine {
+    ENGINE.get_or_init(|| {
+        let mut engine = sim::EngineBuilder::new();
+        // An empty engine has nothing of the same name yet.
+        let _ = vehicle_builtin::register(&mut engine);
+        let _ = space_builtin::register(&mut engine);
+        engine.build()
+    })
+}
+
+/// The records of new content that the program itself brings.
+fn own_records(game: Game) -> Result<record::ContentRecords, String> {
+    let mut own = (engine().registry()).map_or_else(record::ContentRecords::default, Clone::clone);
+    own.add(space_kotor::records(game)?)?;
+    Ok(own)
+}
+
+/// The checked records of new content.
+#[derive(Clone)]
+struct Content {
+    vehicles: Arc<vehicle_api::VehicleCatalog>,
+    universe: Arc<space_api::UniverseCatalog>,
+}
+
+fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Content, String> {
+    let says = |problems: Vec<record::RecordProblem>| record::list_problems(&problems);
+    let vehicles = vehicle_builtin::catalog(records, &plugins.vehicles).map_err(says)?;
+    // Nobody can visit a generated system yet, so no sector is in it.
+    let kept = space_api::GeneratedGalaxies::default();
+    let universe = space_builtin::catalog(records, &vehicles, &plugins.space, &kept);
+    let universe = universe.map_err(says)?;
+    Ok(Content {
+        vehicles: Arc::new(vehicles),
+        universe: Arc::new(universe),
+    })
+}
+
+/// The vehicles and the star systems of the program with what the mods of
+/// `record_db` change and add. Every wrong record is named in the error, with its
+/// mod and its file. `plugins` has what the modules of the mods work out too, and it comes with
+/// whether there is anything of that kind.
+fn content_of(
+    game: Game,
+    record_db: Option<&record::RecordDB>,
+    (plugins, has_plugins): (&Plugins, bool),
+) -> Result<Content, String> {
+    static KOTOR: OnceLock<Result<Content, String>> = OnceLock::new();
+    static TSL: OnceLock<Result<Content, String>> = OnceLock::new();
+    static JA: OnceLock<Result<Content, String>> = OnceLock::new();
+    let own = match game {
+        Game::Kotor1 => &KOTOR,
+        Game::Kotor2 => &TSL,
+        Game::JediAcademy => &JA,
+    };
+    match record_db.filter(|db| db.has_content()) {
+        Some(db) => {
+            let records = db.content_over(own_records(game)?);
+            catalogue(&records.map_err(|error| error.to_string())?, plugins)
+        }
+        None if has_plugins => catalogue(&own_records(game)?, plugins),
+        None => {
+            let own_plugins = || Plugins::of(engine());
+            let made = || own_records(game).and_then(|own| catalogue(&own, &own_plugins()));
+            own.get_or_init(made).clone()
+        }
+    }
 }
 
 /// The digest of a rule book for `sim_profile_digest`: the book's edition,
@@ -1017,6 +1154,7 @@ fn materialize_profile_records(
     for solved in solved_mods {
         let source = loaded.sources.get(&solved.root)?;
         has_content |= !source.list_subdir("records", "")?.is_empty()
+            || !source.list_subdir("collision", "")?.is_empty()
             || !source.list_subdir("text", "")?.is_empty()
             || !record::mod_scripts_in(&source, game)?.is_empty();
     }
@@ -1043,12 +1181,16 @@ fn materialize_profile_records(
     if db.is_empty() {
         return Ok((None, Some(pre_rec)));
     }
-    if !db.conflicts().is_empty() {
+    let conflicts = db.conflicts();
+    for conflict in conflicts.iter().take(MOST_NAMED_CONFLICTS) {
+        bevy::log::warn!(target: "installs", game = game.key(), "{conflict}");
+    }
+    if conflicts.len() > MOST_NAMED_CONFLICTS {
         bevy::log::warn!(
             target: "installs",
             game = game.key(),
-            "record db merged with {} field override conflict(s)",
-            db.conflicts().len()
+            "{} more fields of records are changed by two mods. `kjk mod check` names all of them.",
+            conflicts.len() - MOST_NAMED_CONFLICTS
         );
     }
     Ok((Some(Arc::new(db)), Some(pre_rec)))
@@ -1471,6 +1613,7 @@ impl Install {
         let has_powers = !self.power_shapes.is_empty();
         let has_styles = !self.saber_styles.is_empty();
         let has_wasm = !self.wasm_mods.is_empty();
+        let interop_digest = self.interop.digest(&with_modules(&self.wasm_mods));
         let has_inputs = self
             .loaded
             .as_ref()
@@ -1490,6 +1633,7 @@ impl Install {
             && !has_powers
             && !has_styles
             && !has_wasm
+            && interop_digest.is_none()
             && !has_inputs
             && !has_components
             && !has_rules
@@ -1536,6 +1680,10 @@ impl Install {
         if has_wasm {
             hasher.update(b"wasm_meta\n");
             hasher.update(&crate::mod_hooks::wasm_meta_digest(&self.wasm_mods));
+        }
+        if let Some(digest) = interop_digest {
+            hasher.update(b"interop\n");
+            hasher.update(&digest);
         }
         if let Some(rec_digest) = rec_digest {
             hasher.update(b"record_db\n");
@@ -1587,7 +1735,8 @@ impl Install {
                     &loaded.mirrors,
                 )?
                 .with_state_metadata(loaded.kv_specs.clone(), loaded.mod_records.clone())
-                .with_mod_settings(loaded.mod_settings.clone());
+                .with_mod_settings(loaded.mod_settings.clone())
+                .with_interop(self.interop.clone())?;
                 Some(Arc::new(mods) as Arc<dyn sim::hooks::ModHooks>)
             }
             _ => None,
@@ -1776,10 +1925,13 @@ impl Install {
             mod_txi_impact,
             client_only_mods: self.client_only_mods.clone(),
             record_db: self.record_db.clone(),
+            content: RwLock::new(self.content()),
+            plugins: self.plugins.clone(),
             power_shapes: self.power_shapes.clone(),
             saber_styles: self.saber_styles.clone(),
             loaded: self.loaded.clone(),
             wasm_mods: self.wasm_mods.clone(),
+            interop: self.interop.clone(),
             level_data: Arc::clone(&self.level_data),
             mods: OnceLock::new(),
             purity: self.purity.clone(),
@@ -1834,6 +1986,10 @@ impl Install {
                 }
                 base.power_shapes = self.power_shapes.clone();
                 base.saber_styles = self.saber_styles.clone();
+                base.mod_names = Arc::new(vfs::resolver::ModNames {
+                    creatures: self.interop.campaign.creatures(),
+                    scripts: self.vehicles().scripts(),
+                });
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
                     lend_kotor2_powers(base);
@@ -1884,6 +2040,44 @@ impl Install {
     /// convert when it opened this profile.
     pub fn asset_failures(&self) -> &[AssetFailure] {
         &self.asset_failures
+    }
+
+    /// The vehicles of kjk with what the active profile's mods change and add.
+    pub fn vehicles(&self) -> Arc<vehicle_api::VehicleCatalog> {
+        self.content().vehicles
+    }
+
+    /// The star systems of kjk with what the active profile's mods change and add.
+    pub fn universe(&self) -> Arc<space_api::UniverseCatalog> {
+        self.content().universe
+    }
+
+    fn content(&self) -> Content {
+        let content = self.content.read();
+        content.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Reads the records of vehicles, their parts and star systems from the files
+    /// of the profile's mods again. The levels that are made from now on have the new
+    /// ones. It gives the number of vehicles, or every wrong record with its mod
+    /// and its file. In that case the old ones stay.
+    ///
+    /// The digests of the profile stay as they were when the game started. Two
+    /// players could thus have the same digest and different vehicles, so only a
+    /// game played alone may call this.
+    pub fn reload_vehicles(&self) -> Result<usize, String> {
+        let own = own_records(self.game)?;
+        let records = match &self.loaded {
+            Some(loaded) => {
+                let (mods, sources) = (&loaded.solved_mods, &loaded.sources);
+                record::content_again(mods, sources, self.record_db.as_deref(), own)?
+            }
+            None => own,
+        };
+        let fresh = catalogue(&records, &self.plugins)?;
+        let count = fresh.vehicles.vehicles().count();
+        *(self.content.write()).unwrap_or_else(PoisonError::into_inner) = fresh;
+        Ok(count)
     }
 
     /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.

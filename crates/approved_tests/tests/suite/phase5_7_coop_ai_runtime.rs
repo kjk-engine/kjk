@@ -644,6 +644,22 @@ fn old_unpause_snapshot_loads() {
                 .expect("last_command.holds high byte offset");
             strip_ranges.push((pos3, pos3 + 1));
 
+            // Strip the last command's axes of a pilot (1 B while the character
+            // steers nothing, added in `M5_SPACE_VEHICLES_SHIPS`).
+            let mut axes = paused.clone();
+            axes.entities[idx]
+                .fighter
+                .as_mut()
+                .unwrap()
+                .last_command
+                .vehicle_axes = sim::VehicleAxes(1);
+            let axes_at = current
+                .iter()
+                .zip(&axes.encode())
+                .position(|(a, b)| a != b)
+                .expect("last_command.vehicle_axes offset");
+            strip_ranges.push((axes_at, axes_at + 1));
+
             // Strip `started_ms` + `delivered_ms` (16 B per fixed contact slot,
             // added in `FIX_KATA_HITS`).
             let mut p4 = paused.clone();
@@ -702,6 +718,13 @@ fn old_unpause_snapshot_loads() {
     }
     strip_ranges.sort_by_key(|&(start, _)| start);
 
+    // What `M5_SPACE_VEHICLES_SHIPS` added at the end, before the areas that the party left:
+    // the contacts of the sensors and the campaign data of mods.
+    let mut newest = sim_core::wire::Writer::default();
+    paused.mod_data.encode(&mut newest);
+    let newest_end = current.len() - paused.stash.bytes().len();
+    let newest_at = newest_end - newest.0.len() - paused.contacts.bytes().len();
+
     let make_old = |rule_byte: u8, ready_mask: u64| -> Vec<u8> {
         let mut out = Vec::with_capacity(current.len());
         let mut cursor = 0usize;
@@ -716,9 +739,11 @@ fn old_unpause_snapshot_loads() {
         out.push(rule_byte);
         out.extend_from_slice(&ready_mask.to_le_bytes());
         // Copy ai_styles + mod_nav_goals + mod_facing_goals, skip Phase D's 5 bytes
-        // plus M3's 2-byte empty `link_crossings` length, copy remaining cold/mod sections.
+        // plus M3's 2-byte empty `link_crossings` length and the 2-byte empty lengths of
+        // `crafts` and `shots`, copy remaining cold/mod sections.
         out.extend_from_slice(&current[ai_styles_at..phase_d_tail_at]);
-        out.extend_from_slice(&current[phase_d_tail_at + 7..]);
+        out.extend_from_slice(&current[phase_d_tail_at + 11..newest_at]);
+        out.extend_from_slice(&current[newest_end..]);
         out
     };
 

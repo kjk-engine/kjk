@@ -26,12 +26,16 @@ pub mod anim_audit;
 pub mod child_run;
 // The commands that take the most flags, each with its own: a new flag
 // touches its command's file alone.
+pub mod cli_bake;
 mod cli_host;
 mod cli_join;
 mod cli_manager;
 pub mod cli_mdl;
 pub mod cli_mod;
+mod cli_mod_drive;
+mod cli_mod_fight;
 pub mod cli_mod_pkg;
+mod cli_mod_records;
 pub mod cli_mod_wasm;
 mod cli_play;
 mod cli_profile;
@@ -138,6 +142,8 @@ mod gui_monkey;
 #[cfg(feature = "probes")]
 mod gui_verbs;
 #[cfg(feature = "probes")]
+mod mod_event_probes;
+#[cfg(feature = "probes")]
 mod power_registry_probes;
 #[cfg(feature = "probes")]
 mod saber_styles_probes;
@@ -145,6 +151,8 @@ mod saber_styles_probes;
 mod sample_mods;
 #[cfg(feature = "probes")]
 mod sith_bleed_probes;
+#[cfg(feature = "probes")]
+mod space_probes;
 #[cfg(feature = "probes")]
 mod trace_m4;
 
@@ -399,6 +407,12 @@ enum Command {
     Mdl {
         #[command(subcommand)]
         cmd: cli_mdl::MdlCommand,
+    },
+    /// Make files from a model that a game needs, such as the shape of a station.
+    /// Opens no window.
+    Bake {
+        #[command(subcommand)]
+        cmd: cli_bake::BakeCommand,
     },
     /// Manage the player's mods and profiles, and scaffold, validate, pack,
     /// sign, verify and test mods. Opens no window.
@@ -861,6 +875,12 @@ enum Command {
         /// `kjk-artifacts/checkpoints/<game>-hybrid/`
         #[arg(long, conflicts_with_all = ["droids", "coop"])]
         hybrid: bool,
+        /// Play with this mod folder on top of the clean install. It can be given more than
+        /// once, and the last one is the highest. The run folder then also gets
+        /// `mod_events.txt` with every event that mods can hear, and `facts.json` says what the
+        /// code of each mod cost
+        #[arg(long = "mod", value_name = "FOLDER")]
+        mods: Vec<std::path::PathBuf>,
     },
     /// A game's routes (`data/routes/<game>/`) played through as the chain
     /// they make, each from the checkpoint its header names, the branches
@@ -1405,7 +1425,7 @@ pub fn commands() -> clap::Command {
 /// runs with no rendering system and no commit stamp, so
 /// `kjk_game::build_stamp` gives `dev` and `unknown`.
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
-    sim::set_default_stage_plugins(builtin_stage_plugins());
+    set_engine();
     game_render::runtime::install(&[]);
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
@@ -1428,7 +1448,7 @@ pub fn verify_profile_handlers(
     discovery: &vfs::Discovery,
     profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
 ) -> Vec<(&'static str, Result<(), String>)> {
-    sim::set_default_stage_plugins(builtin_stage_plugins());
+    set_engine();
     game_render::runtime::install(&[]);
     let module_res =
         viewer::load_module_with(discovery, "tsl", "001ebo", Some(profile.as_ref()), None)
@@ -1521,7 +1541,7 @@ pub use kjk_game::BuildStamp;
 pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]) -> ExitCode {
     kjk_game::set_build_stamp(stamp);
     game_render::runtime::install(systems);
-    sim::set_default_stage_plugins(builtin_stage_plugins());
+    set_engine();
     launch_times::start();
     sim::combat::choose::log_choices(
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
@@ -1664,6 +1684,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             coop,
             coop_netem,
             hybrid,
+            mods,
         }) => {
             if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
                 eprintln!("--coop-netem: {error}");
@@ -1723,6 +1744,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                         coop,
                         coop_netem,
                         hybrid,
+                        mods,
                     },
                 ),
                 Err(error) => {
@@ -2020,6 +2042,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
         Some(Command::Mdl { cmd }) => cli_mdl::run(cmd),
+        Some(Command::Bake { cmd }) => cli_bake::run(cmd),
         Some(Command::Mod { cmd }) => cli_mod::run(cmd, cli.profile.as_deref()),
         Some(Command::Save { cmd }) => cli_save::run(cmd),
         Some(Command::Profile { cmd }) => cli_profile::run(cmd, cli.profile.as_deref()),
@@ -2293,14 +2316,39 @@ fn launch(
     })
 }
 
+/// What this build of `kjk` consists of: its combat, its vehicles and its star
+/// systems.
+///
+/// # Panics
+///
+/// Panics when two of these crates have the same name or a record of kjk is
+/// wrong. Every start of the program would do this, so no such build is released.
+pub fn engine() -> &'static sim::Engine {
+    static ENGINE: std::sync::OnceLock<sim::Engine> = std::sync::OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let mut engine = sim::EngineBuilder::new();
+        combat_builtin::register(&mut engine)
+            .and_then(|()| vehicle_builtin::register(&mut engine))
+            .and_then(|()| space_builtin::register(&mut engine))
+            .unwrap_or_else(|error| panic!("{error}"));
+        engine.build()
+    })
+}
+
+/// Gives the simulation and the game what this build consists of.
+fn set_engine() {
+    sim::set_default_stage_plugins(builtin_stage_plugins());
+    kjk_game::installs::set_engine(engine().clone());
+}
+
 /// Built-in stage plugins registered into `sim`'s tick schedule by `kjk`.
-pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
-    combat_builtin::stage_plugins()
+pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::SimPlugin>]> {
+    engine().stages()
 }
 
 /// Built-in native combat modes compiled into this build of `kjk`.
 pub fn builtin_combat_modes() -> sim::CombatModeRegistry {
-    combat_builtin::combat_modes()
+    engine().combat_modes().clone()
 }
 
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
@@ -2332,19 +2380,15 @@ fn play_with_context(
     let restart_bake = bake.clone();
     let plugins: Option<runtime::AddPlugins> = match &scene {
         runtime::Scene::Empty | runtime::Scene::Launch(_) => {
-            #[cfg(any(feature = "combat-action", feature = "combat-rtwp"))]
-            {
-                Some(Box::new(|app: &mut bevy::prelude::App| {
-                    #[cfg(feature = "combat-action")]
-                    app.add_plugins(game_action_hud::ActionHudPlugin);
-                    #[cfg(feature = "combat-rtwp")]
-                    app.add_plugins(game_rtwp_hud::RtwpPlugin);
-                }))
-            }
-            #[cfg(not(any(feature = "combat-action", feature = "combat-rtwp")))]
-            {
-                None
-            }
+            Some(Box::new(|app: &mut bevy::prelude::App| {
+                #[cfg(feature = "combat-action")]
+                app.add_plugins(game_action_hud::ActionHudPlugin);
+                #[cfg(feature = "combat-rtwp")]
+                app.add_plugins(game_rtwp_hud::RtwpPlugin);
+                app.add_plugins(
+                    game_vehicles::VehiclesPlugin::<game_render::render_hub::Hub>::default(),
+                );
+            }))
         }
         runtime::Scene::Sim(_) => {
             #[cfg(feature = "combat-action")]

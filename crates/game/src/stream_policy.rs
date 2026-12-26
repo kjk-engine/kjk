@@ -265,6 +265,11 @@ pub struct CellResidencyRecord {
 pub struct StreamPolicy {
     config: StreamPolicyConfig,
     cells: BTreeMap<CellId, CellResidencyRecord>,
+    /// Active cells managed outside `StreamPolicy` (for example universe-owned
+    /// living space cells) that still count against `max_active_cells`.
+    living_active: usize,
+    /// Optional host-reported `max_active_cells` cap tightening `config.max_active_cells`.
+    host_max_active: Option<usize>,
     prepare_starts: u64,
     activations: u64,
     demotions: u64,
@@ -282,11 +287,20 @@ impl StreamPolicy {
         Self {
             config,
             cells: BTreeMap::new(),
+            living_active: 0,
+            host_max_active: None,
             prepare_starts: 0,
             activations: 0,
             demotions: 0,
             barrier_holds: 0,
         }
+    }
+
+    /// Reports how many active slots are held outside `StreamPolicy` (such as
+    /// universe-owned living cells) and the universe's `max_active_cells` cap.
+    pub fn set_active_budget(&mut self, living: usize, max_active: usize) {
+        self.living_active = living;
+        self.host_max_active = Some(max_active);
     }
 
     pub fn config(&self) -> &StreamPolicyConfig {
@@ -666,7 +680,11 @@ impl StreamPolicy {
         tick: u64,
         actions: &mut Vec<StreamPolicyAction>,
     ) -> bool {
-        let max_active = usize::from(self.config.max_active_cells);
+        let policy_cap = usize::from(self.config.max_active_cells);
+        let total_cap = self
+            .host_max_active
+            .map_or(policy_cap, |cap| cap.min(policy_cap));
+        let max_active = total_cap.saturating_sub(self.living_active);
         let active = self.active_cell_count();
         if active < max_active {
             return true;

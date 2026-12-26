@@ -723,6 +723,11 @@ pub enum Choice {
     Close,
     /// A creature that speaks.
     Talk,
+    /// A creature that carries characters: the first free seat on it
+    /// (`Action::EnterSeat`).
+    Ride {
+        seat: u8,
+    },
     /// Security, with a spike the party carries (by script object id) or
     /// none.
     Unlock {
@@ -776,6 +781,41 @@ pub fn bash(
 ) -> Vec<Choice> {
     if offered && bashable(facts, state) {
         choices.push(Choice::Bash);
+    }
+    choices
+}
+
+/// The first free seat on the creature `id`, when a mod's record says that
+/// characters can ride it.
+pub fn saddle(level: &Level, snapshot: &Snapshot, id: SimId) -> Option<u8> {
+    let (body, seats) = craft_of(snapshot, id)?;
+    let mount = level.vehicles().mount(body.class)?;
+    let mut both = mount.seats.seats.iter().zip(&seats.0);
+    let free = both.position(|(seat, taken)| taken.occupant.is_none() && !seat.is_shut())?;
+    u8::try_from(free).ok()
+}
+
+fn craft_of(
+    snapshot: &Snapshot,
+    id: SimId,
+) -> Option<(&sim_world::craft::CraftBody, &sim_world::craft::Seats)> {
+    let (_, state) = snapshot.crafts.iter().find(|(craft, _)| *craft == id)?;
+    state.body.as_ref().zip(state.seats.as_ref())
+}
+
+/// `choices` with the ride on a creature that has a free `seat` (`saddle`). A
+/// creature with a conversation is talked to first, because a quest may need it.
+/// Any other creature is ridden first.
+pub fn ride(
+    mut choices: Vec<Choice>,
+    facts: &crate::module::ObjectData,
+    seat: Option<u8>,
+    hostile: bool,
+) -> Vec<Choice> {
+    if let Some(seat) = seat.filter(|_| !hostile) {
+        let first = facts.conversation.is_empty();
+        let at = if first { 0 } else { choices.len() };
+        choices.insert(at, Choice::Ride { seat });
     }
     choices
 }
@@ -913,12 +953,13 @@ pub fn kits(choices: Vec<Choice>, kits: &[u32]) -> Vec<Choice> {
 /// What a choice asks of the host (`crate::action`): none for a revive,
 /// whose body goes as `Action::Revive` when its hold begins and which the
 /// player's held use does (`Reviving`), nor for an item, whose user and
-/// target go as `Action::UseItem`.
+/// target go as `Action::UseItem`, nor for a ride, which goes as
+/// `Action::EnterSeat`.
 pub fn ask(choice: Choice, object: u32, kind: ObjectKind) -> Option<crate::action::Action> {
     use crate::action::{Action, Verb};
     let verb = match (choice, kind) {
         (Choice::Unlock { spike }, _) => return Some(Action::Unlock { object, spike }),
-        (Choice::Revive | Choice::Item { .. }, _) => return None,
+        (Choice::Revive | Choice::Item { .. } | Choice::Ride { .. }, _) => return None,
         (Choice::Disarm, _) => return Some(Action::Disarm(object)),
         (Choice::Recover, _) => return Some(Action::Recover(object)),
         (Choice::Mine { kit }, _) => return Some(Action::Mine { object, kit }),
@@ -938,6 +979,7 @@ pub fn reach(choice: Choice, kind: ObjectKind) -> f32 {
     match choice {
         Choice::Item { reach_dm, .. } => return f32::from(reach_dm) / 10.0,
         Choice::Disarm | Choice::Recover => return crate::traps::REACH_M,
+        Choice::Ride { .. } => return rules::vehicles::seats::REACH_M,
         _ => {}
     }
     match ask(choice, 0, kind) {
@@ -1109,6 +1151,18 @@ impl Spot {
             && math::flat_distance(body, from) < math::flat_distance(spot.at, from)
         {
             spot.at = body;
+        }
+        // A rider gets on beside the creature and not at its feet.
+        if let Choice::Ride { seat } = choice
+            && let Some((body, _)) =
+                entity(snapshot, index).and_then(|creature| craft_of(snapshot, creature.id))
+            && let Some(mount) = level.vehicles().vehicle(body.class)
+        {
+            let far = |at: &Vec3| math::length(math::sub(*at, from));
+            let beside = (mount.exits(usize::from(seat)).into_iter())
+                .map(|at| body.body.point(at).map(|metres| metres as f32))
+                .min_by(|a, b| far(a).total_cmp(&far(b)));
+            spot.at = beside.unwrap_or(spot.at);
         }
         spot
     }

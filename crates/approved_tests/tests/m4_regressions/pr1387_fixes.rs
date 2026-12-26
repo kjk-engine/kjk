@@ -1,0 +1,168 @@
+//! Regression tests for the P0/P1 fixes applied during the PR #1387 takeover:
+//! - zero-radius `BoxTree` slab intersection, ULP midpoint guard, and `bounds()`
+//! - `Client::take_cell_notice` `SeatContacts` delivery, `Server::reserve` token checks,
+//!   and per-`(cell, epoch)` contacts caching
+//! - rotated portal velocity checks in `Universe::who_goes`
+//! - `universe_host` storage term fencing, `.state` chain filtering, and living-cell
+//!   active-budget accounting
+
+#[test]
+fn box_tree_zero_radius_sweep_hits_flat_faces_without_tunneling() {
+    collision::box_tree::probes::zero_radius_sweep_hits_flat_faces_without_tunneling();
+}
+
+#[test]
+fn box_tree_zero_radius_sweep_edge_cases() {
+    collision::box_tree::probes::zero_radius_sweep_edge_cases();
+}
+
+#[test]
+fn box_tree_bake_terminates_at_large_coords_with_tiny_error() {
+    collision::box_tree::probes::bake_terminates_at_large_coords_with_tiny_error();
+}
+
+#[test]
+fn box_tree_bounds_matches_all_boxes() {
+    collision::box_tree::probes::bounds_matches_all_boxes();
+}
+
+#[test]
+fn net_cell_notice_delivers_seat_contacts_for_shown_and_other_cells() {
+    net::session::client::cells::probes::cell_notice_delivers_seat_contacts_for_shown_and_other_cells();
+}
+
+#[test]
+fn net_server_tells_a_player_who_was_sent_away_again() {
+    net::session::server::probes::a_player_who_was_sent_away_is_told_again();
+}
+
+#[test]
+fn net_client_follows_its_character_to_another_server() {
+    net::session::server::probes::a_client_goes_to_the_other_server();
+}
+
+#[test]
+fn net_server_reserve_rejects_zero_and_active_connection_tokens() {
+    net::session::server::probes::reserve_rejects_zero_and_active_connection_tokens();
+}
+
+#[test]
+fn net_contacts_cell_switch_same_epoch_and_disembark_invalidate_cache() {
+    net::session::server::contacts_probes::cell_switch_same_epoch_and_disembark_invalidate_contacts_cache();
+}
+
+#[test]
+fn sim_rotated_portal_accepts_forward_bolt_and_rejects_backward_bolt() {
+    sim::band_probes::rotated_portal_accepts_forward_bolt_and_rejects_backward_bolt();
+}
+
+#[test]
+fn sim_anchored_ship_rotated_portal_checks_bolt_in_local_frame() {
+    sim::band_probes::anchored_ship_rotated_portal_checks_bolt_in_local_frame();
+}
+
+#[test]
+fn sim_spinning_anchored_ship_portal_accounts_for_tangential_velocity() {
+    sim::band_probes::spinning_anchored_ship_portal_accounts_for_tangential_velocity();
+}
+
+#[test]
+fn sim_world_history_undo_aligns_slots_after_mid_tick_fit_resize() {
+    let id = sim::SimId(7);
+    let body_at_10 = collision::Body {
+        entity: id.0,
+        min: [1.0, 2.0, 3.0],
+        max: [2.0, 3.0, 4.0],
+        contents: collision::Contents::BODY,
+    };
+    let body_at_74 = collision::Body {
+        entity: id.0,
+        min: [5.0, 6.0, 7.0],
+        max: [6.0, 7.0, 8.0],
+        contents: collision::Contents::BODY,
+    };
+
+    let mut history = sim::History::new(0);
+    history.record(10, id, Some(body_at_10), true);
+    // At initial len = 64, tick 74 shares slot 10 with tick 10.
+    let undo = history.before(74);
+
+    // Grow ring capacity mid-tick (1000 ms / 8 ms + 1 = 126 slots), then record tick 74.
+    let mut book = rules::RuleBook::default();
+    book.sabers.lag.rewind_ms = 1_000;
+    history.fit(8, &book);
+    history.record(74, id, Some(body_at_74), true);
+    assert_eq!(history.body_at(74, id), Some(body_at_74));
+    assert_eq!(history.body_at(10, id), Some(body_at_10));
+
+    // Undoing tick 74 after the resize must clear slot 74 and keep tick 10 at slot 10.
+    history.undo(undo);
+    assert_eq!(history.body_at(74, id), None);
+    assert_eq!(history.body_at(10, id), Some(body_at_10));
+
+    // Pruning to slot 74 must drop `id` (slot 74 is cleanly None, not misaligned tick 10).
+    history.prune_to_slot(74);
+    assert_eq!(history.body_at(10, id), None);
+}
+
+#[test]
+fn universe_host_change_cells_reports_living_occupancy_against_max_active() {
+    approved_tests::init_stage_plugins();
+    universe_host::host::probes::change_cells_reports_living_occupancy_against_max_active();
+}
+
+#[test]
+fn universe_host_rig_cells_accounts_for_living_cells_and_max_active_budget() {
+    universe_host::probes::rig::probe_rig_cells_accounts_for_living_cells_and_max_active_budget();
+}
+
+#[test]
+fn universe_host_storage_fencing_holds_after_two_or_more_term_changes() {
+    universe_host::storage::probes::fencing_holds_after_two_or_more_term_changes();
+}
+
+#[test]
+fn universe_host_storage_stale_older_term_state_does_not_hijack_recovery() {
+    universe_host::storage::probes::stale_older_term_state_with_higher_number_does_not_hijack_recovery();
+}
+
+#[test]
+fn universe_host_storage_write_state_refuses_when_superseded() {
+    universe_host::storage::probes::write_state_refuses_when_superseded_without_clobbering_newer_term();
+}
+
+#[test]
+fn universe_host_follows_the_clock_of_its_server() {
+    approved_tests::init_stage_plugins();
+    universe_host::host::probes::a_host_follows_the_clock_of_its_server();
+}
+
+#[test]
+fn universe_host_directory_gives_a_universe_to_one_process() {
+    universe_host::directory::probes::a_universe_has_one_process();
+}
+
+#[test]
+fn universe_host_directory_messages_survive_the_wire() {
+    universe_host::directory::probes::the_messages_are_read_again();
+}
+
+#[test]
+fn universe_host_processes_find_each_other_through_the_directory() {
+    universe_host::directory::probes::processes_find_each_other();
+}
+
+#[test]
+fn kjk_server_settings_say_what_is_wrong() {
+    kjk_server::probes::settings_say_what_is_wrong();
+}
+
+/// Two universes of a server and three players, who connect over UDP. A ship goes to the other
+/// universe, and everybody comes back after the server stopped.
+#[test]
+fn kjk_server_crew_flies_to_another_universe() {
+    let folder = std::env::temp_dir().join(format!("kjk-server-test-{}", std::process::id()));
+    let done = kjk_server::probes::a_crew_flies_to_another_server(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{}", done.expect("the crew flies"));
+}

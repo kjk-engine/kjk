@@ -174,6 +174,7 @@ impl Plugin for ScenePlugin {
                 // loading-screen swaps, sliced for seamless background evictions).
                 (
                     crate::vram_pressure::enforce_vram_pressure,
+                    follow_camera_with_origin,
                     apply_render_origin_rebase,
                     mark_hidden,
                     (crate::parted_spawn::place_parts, spawn_cells, activate_area)
@@ -4241,6 +4242,21 @@ pub(crate) struct RebaseResources<'w> {
     water_sdf: Option<ResMut<'w, ActiveWaterSdfParams>>,
     rain_params: Option<ResMut<'w, crate::rain::MapParams>>,
     rain_exposure: Option<ResMut<'w, crate::rain::RainExposure>>,
+}
+
+/// Keeps the render origin near the camera, so that a ship far from the middle
+/// of its area is drawn without trembling (`RenderOrigin::follow_camera`).
+pub(crate) fn follow_camera_with_origin(
+    cameras: Query<&Transform, With<FlyCamera>>,
+    mut origin: Option<ResMut<RenderOrigin>>,
+) {
+    let (Ok(camera), Some(origin)) = (cameras.single(), origin.as_mut()) else {
+        return;
+    };
+    let mut now = **origin;
+    if now.follow_camera(camera.translation).is_some() {
+        **origin = now;
+    }
 }
 
 /// Applies a snapped [`RenderOrigin`] floating-origin rebase atomically across

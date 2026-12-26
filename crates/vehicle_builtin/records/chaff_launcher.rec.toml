@@ -1,0 +1,16 @@
+schema = 1
+record = "kjk.vehicles:part/chaff_launcher"
+
+[fields]
+name = "Chaff launcher"
+kind = "utility"
+size = 1
+mass_kg = 120
+points = 100
+power_draw = 1
+
+[fields.active]
+effect = "chaff"
+slot = "countermeasures"
+duration_ms = 2500
+cooldown_ms = 10000

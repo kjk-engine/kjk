@@ -393,6 +393,7 @@ fn the_modules_left_are_in_a_save() {
             mod_components: Vec::new(),
             authority_components: Vec::new(),
             awaited: Vec::new(),
+            crafts: Vec::new(),
         };
         cell.stash = Stash::new(vec![left]);
     });

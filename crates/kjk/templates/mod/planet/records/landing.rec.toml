@@ -1,0 +1,25 @@
+# The area where the party arrives.
+schema = 1
+record = "{{ID}}:site/landing"
+
+[fields]
+# "module" is an area of the game. "map" is an area that was made in kjk Studio.
+kind = "module"
+{{K1}}module = "tat_m18aa"
+{{TSL}}module = "402dxn"
+# The tag of the waypoint where the party stands. Without it the party stands where
+# the area starts.
+# waypoint = "wp_landing"
+# The places where ships land. "at" is the ground under the middle of the ship in metres
+# of the area, and "facing_deg" is where its nose points. Every ship needs a place for
+# itself. Without a place no ship can fly down to the area.
+# landings = [{ at = [10, 20, 0], facing_deg = 90 }]
+
+[fields.galaxy_map]
+# The middle of the button. The first number goes from left (0) to right (1), and
+# the second number goes from top (0) to bottom (1).
+at = [0.3, 0.75]
+description = "This planet was added by a mod."
+# The map offers the planet only when this variable of the game's scripts is true, or
+# a number other than 0.
+# needs_global = "MY_PLANET_FOUND"

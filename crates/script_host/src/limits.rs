@@ -14,6 +14,14 @@ pub const MAX_INIT_OPS: u64 = 50_000;
 /// call (`1 script op = 10 WASM fuel units`).
 pub const TIER2_OP_FUEL_WEIGHT: u64 = 10;
 
+/// What one operation of a script counts toward the limit for the events of all mods in a tick
+/// (`sim_core::events::MOST_FUEL_OF_EVENTS`). It is measured, so that a unit takes as long here
+/// as in a module.
+pub const OP_COST: u64 = 300;
+
+/// What a call of a script counts for that limit, besides its operations.
+pub const CALL_COST: u64 = 25_000;
+
 /// Maximum call stack depth inside a Tier-2 script.
 pub const MAX_CALL_LEVELS: usize = 16;
 

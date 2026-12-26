@@ -29,7 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sim::{
-    CellId, EntityState, FRAME_STEP_MM, Presented, Rebase, RigidXform, SimId, Snapshot, TickRate,
+    CellFrame, CellId, DetQuat, EntityState, FRAME_STEP_MM, Presented, Rebase, RigidXform, SimId,
+    Snapshot, TickRate,
 };
 
 use super::super::cells_msg::MAX_CELLS;
@@ -84,8 +85,59 @@ fn metres(mm: [i64; 3]) -> Place {
 }
 
 fn way_of(metres: Place) -> RigidXform {
-    RigidXform {
-        delta_mm: metres.map(|axis| (axis * 1000.0).round() as i64),
+    RigidXform::by_mm(metres.map(|axis| (axis * 1000.0).round() as i64))
+}
+
+/// Where a frame is in another one or in the universe.
+#[derive(Debug, Clone, Copy, Default)]
+struct Pose {
+    at: Place,
+    rot: DetQuat,
+}
+
+impl Pose {
+    /// The frame of a cell in the frame of its parent.
+    fn of(frame: &CellFrame) -> Pose {
+        let less = frame.origin_um.map(|um| f64::from(um) / 1e6);
+        Pose {
+            at: plus(metres(frame.origin_mm), less),
+            rot: frame.rot,
+        }
+    }
+
+    /// A place in this frame, seen from the outer one.
+    fn apply(self, place: Place) -> Place {
+        plus(self.at, self.rot.turn(place))
+    }
+
+    /// This frame, when the outer one is itself at `outer`.
+    fn within(self, outer: Pose) -> Pose {
+        Pose {
+            at: outer.apply(self.at),
+            rot: outer.rot.after(self.rot),
+        }
+    }
+
+    /// This frame seen from the frame `to`, when both are in the same outer one.
+    fn seen_from(self, to: Pose) -> Pose {
+        let back = to.rot.inverse();
+        Pose {
+            at: back.turn(minus(self.at, to.at)),
+            rot: match self.rot == to.rot {
+                true => DetQuat::IDENTITY,
+                false => back.after(self.rot),
+            },
+        }
+    }
+
+    fn towards(self, to: Pose, alpha: f64) -> Pose {
+        Pose {
+            at: blend(self.at, to.at, alpha),
+            rot: match self.rot == to.rot {
+                true => self.rot,
+                false => self.rot.towards(to.rot, alpha),
+            },
+        }
     }
 }
 
@@ -126,6 +178,8 @@ struct Seen<'a> {
     us: i64,
     state: &'a EntityState,
     place: Place,
+    /// It turns the axes of the cell of `source` into those of `place`.
+    rot: DetQuat,
 }
 
 /// The way of a moved entity from its last known place to the next, in the
@@ -165,22 +219,23 @@ impl<'a> Known<'a> {
     /// Where the origin of `cell` is in the universe at `tick`, if it had never
     /// been moved. The client needs the frames of all its parents at the same
     /// tick, because a parent whose origin moves changes the places in it.
-    fn origin_at(&self, cell: CellId, tick: u64) -> Option<Place> {
+    fn origin_at(&self, cell: CellId, tick: u64) -> Option<Pose> {
         let mut frame = &self.ring(cell)?.get(tick)?.frame;
-        let mut origin = minus(metres(frame.origin_mm), back(frame.moved_steps));
+        let mut origin = Pose::of(frame);
+        origin.at = origin.apply(back(frame.moved_steps).map(|axis| -axis));
         // More parents than cells would go in a circle.
         for _ in 0..MAX_CELLS {
             let Some(parent) = frame.parent else {
                 return Some(origin);
             };
             frame = &self.ring(parent)?.get(tick)?.frame;
-            origin = plus(origin, metres(frame.origin_mm));
+            origin = origin.within(Pose::of(frame));
         }
         None
     }
 
     /// The same at `us`, between the two nearest ticks at which it is known.
-    fn origin(&self, cell: CellId, us: i64) -> Option<Place> {
+    fn origin(&self, cell: CellId, us: i64) -> Option<Pose> {
         let at = |made: &CellRebuilt| {
             let tick = made.state.tick;
             Some((time_us(self.rate, tick), self.origin_at(cell, tick)?))
@@ -189,22 +244,26 @@ impl<'a> Known<'a> {
         let before = ring.before(tick + 1).find_map(at);
         let after = ring.after(tick).find_map(at);
         let [from, to] = [before.or(after)?, after.or(before)?];
-        Some(blend(from.1, to.1, alpha(us, from.0, to.0)))
+        Some(from.1.towards(to.1, alpha(us, from.0, to.0)))
     }
 
-    /// The way from the frame of `cell` to that of `to` at `us`, both as they
-    /// were before their origins ever moved.
-    fn way(&self, cell: CellId, to: CellId, us: i64) -> Option<Place> {
+    /// The frame of `cell` seen from that of `to` at `us`, both as they were
+    /// before their origins ever moved.
+    fn way(&self, cell: CellId, to: CellId, us: i64) -> Option<Pose> {
         if cell == to {
-            return Some(Place::default());
+            return Some(Pose::default());
         }
-        Some(minus(self.origin(cell, us)?, self.origin(to, us)?))
+        Some(self.origin(cell, us)?.seen_from(self.origin(to, us)?))
     }
 
     /// The way from one frame to another at `us`.
     fn way_between(&self, from: Spot, to: Spot, us: i64) -> Option<RigidXform> {
-        let way = plus(back(from.moved_steps), self.way(from.cell?, to.cell?, us)?);
-        Some(way_of(minus(way, back(to.moved_steps))))
+        let way = self.way(from.cell?, to.cell?, us)?;
+        let at = minus(way.apply(back(from.moved_steps)), back(to.moved_steps));
+        Some(RigidXform {
+            from: way.rot,
+            ..way_of(at)
+        })
     }
 
     /// The snapshots of the cell of `view` after the tick `last` and before
@@ -232,6 +291,7 @@ impl<'a> Known<'a> {
             us: time_us(self.rate, since),
             state,
             place: plus(place.at.map(f64::from), back(place.moved_steps)),
+            rot: DetQuat::IDENTITY,
         })
     }
 
@@ -257,8 +317,12 @@ impl<'a> Known<'a> {
             None => None,
         };
         let to = to.and_then(|to| {
-            let place = plus(to.place, self.way(to.source.0, now.cell, to.us)?);
-            Some(Seen { place, ..to })
+            let way = self.way(to.source.0, now.cell, to.us)?;
+            Some(Seen {
+                place: way.apply(to.place),
+                rot: way.rot,
+                ..to
+            })
         });
         Some(Line { from, to })
     }
@@ -286,6 +350,8 @@ struct Put<'a> {
     state: &'a EntityState,
     /// In the frame of the picture.
     place: Place,
+    /// It turns the axes of the cell of `source` into those of the picture.
+    rot: DetQuat,
 }
 
 /// A snapshot of a picture, and what was changed in it.
@@ -342,6 +408,12 @@ fn paint(made: &CellRebuilt, spot: Spot, put: &[Put<'_>], gone: &[SimId]) -> Arc
     }
     for put in put {
         let mut state = *put.state;
+        if put.rot != DetQuat::IDENTITY {
+            state.rebase(RigidXform {
+                from: put.rot,
+                ..RigidXform::IDENTITY
+            });
+        }
         let way = minus(put.place, state.position.map(f64::from));
         state.rebase(way_of(way));
         match entities.binary_search_by_key(&put.id, |entity| entity.id) {
@@ -502,6 +574,7 @@ impl Pictures {
                     id: *id,
                     source: seen.source,
                     state: seen.state,
+                    rot: seen.rot,
                     place: minus(plus(line.at(there), smooth), back(spot.moved_steps)),
                 });
             }
@@ -568,7 +641,7 @@ impl Pictures {
             let last = self.us.max(time_us(known.rate, ticks[1]).min(us));
             let line = known.line(id, last)?;
             let way = known.way(picture.cell, line.cell(), last)?;
-            let was = plus(picture.place(known.rate, id, last)?, way);
+            let was = way.apply(picture.place(known.rate, id, last)?);
             let way = minus(was, line.at(last));
             let expected = old.map_or(Place::default(), |old| old.at(last));
             (!is_same(way, expected)).then_some(Offset {

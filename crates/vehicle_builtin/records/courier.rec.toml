@@ -1,0 +1,185 @@
+schema = 1
+record = "kjk.vehicles:vehicle/courier"
+
+[fields]
+name = "Courier"
+mass_kg = 24000
+max_mass_kg = 27000
+hull = [
+    { at = [0.0, 0.0, 0.0], half = [9.0, 3.0, 2.0] },
+    { at = [-4.0, 5.5, 0.0], half = [3.5, 2.5, 0.8] },
+    { at = [-4.0, -5.5, 0.0], half = [3.5, 2.5, 0.8] },
+]
+tuning = { air = "kjk.vehicles:handling/courier_air", vacuum = "kjk.vehicles:handling/courier_space" }
+hull_points = 1800
+sensors_m = 8000.0
+
+# The floor inside of the ship is 1 m under its middle.
+[fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [6.5, 0.6, -0.4]
+channels = ["flight", "weapon.0", "weapon.1"]
+camera = "chase"
+exits = [[5.4, 0.6, -1.0], [5.4, -0.6, -1.0]]
+
+[fields.seats.copilot]
+order = 1
+kind = "copilot"
+at = [6.5, -0.6, -0.4]
+channels = ["flight", "power", "systems"]
+camera = "chase"
+exits = [[5.4, -0.6, -1.0], [5.4, 0.6, -1.0]]
+
+# The airlock on the left side. Its doorway is 1.6 m wide and 2.5 m high and
+# begins at the floor.
+[fields.hardpoints.airlock]
+order = 0
+kinds = ["dock"]
+size = 1
+at = [3.0, 3.0, 0.25]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+# Two guns under the nose. The pilot fires them together.
+[fields.hardpoints.gun_left]
+order = 1
+kinds = ["weapon"]
+size = 2
+at = [7.5, 2.4, -1.2]
+half = [1.2, 0.3, 0.3]
+
+[fields.hardpoints.gun_right]
+order = 2
+kinds = ["weapon"]
+size = 2
+at = [7.5, -2.4, -1.2]
+half = [1.2, 0.3, 0.3]
+
+# The shield generator is in the rear half of the hull.
+[fields.hardpoints.shield]
+order = 3
+kinds = ["shield"]
+size = 2
+at = [-5.0, 0.0, 0.0]
+half = [1.0, 0.8, 0.8]
+repair_at = [-3.6, 0.8, -1.0]
+
+# The missile launcher under the hull. The button of the other attack fires it.
+[fields.hardpoints.launcher]
+order = 4
+kinds = ["weapon"]
+size = 2
+at = [4.0, 0.0, -2.2]
+half = [1.0, 0.5, 0.3]
+group = 1
+
+# The reactor in the middle of the ship makes the power for all other parts.
+[fields.hardpoints.reactor]
+order = 5
+kinds = ["reactor"]
+size = 2
+at = [-1.5, 0.0, -0.6]
+half = [0.8, 0.8, 0.6]
+repair_at = [-0.3, 0.8, -1.0]
+required = true
+
+[fields.hardpoints.engine_left]
+order = 6
+kinds = ["engine"]
+size = 2
+at = [-7.8, 1.5, 0.0]
+half = [1.2, 0.7, 0.7]
+repair_at = [-6.2, 1.5, -1.0]
+required = true
+
+[fields.hardpoints.engine_right]
+order = 7
+kinds = ["engine"]
+size = 2
+at = [-7.8, -1.5, 0.0]
+half = [1.2, 0.7, 0.7]
+repair_at = [-6.2, -1.5, -1.0]
+required = true
+
+[fields.hardpoints.booster]
+order = 8
+kinds = ["booster"]
+size = 2
+at = [-9.0, 0.0, 0.8]
+half = [0.5, 0.4, 0.4]
+
+# Two places for equipment, such as a chaff launcher or a sensor cloak.
+[fields.hardpoints.utility_1]
+order = 9
+kinds = ["utility"]
+size = 1
+at = [-3.0, 0.0, 2.0]
+half = [0.5, 0.4, 0.3]
+
+[fields.hardpoints.utility_2]
+order = 10
+kinds = ["utility"]
+size = 1
+at = [-3.0, 0.0, -2.0]
+half = [0.5, 0.4, 0.3]
+
+# The ramp for people. The door inside of the ship is that of the airlock, and the ramp
+# reaches the ground 1.2 m beside the hull. Its middle is 1.25 m above the ground.
+[fields.hardpoints.ramp]
+order = 12
+kinds = ["ramp"]
+at = [3.0, 4.2, -0.9]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+door_at = [3.0, 3.0, 0.25]
+
+# The place on the right side, across from the airlock, where boarders can break through the
+# hull.
+[fields.hardpoints.breach]
+order = 13
+kinds = ["breach"]
+size = 1
+at = [3.0, -3.0, 0.25]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+# The drive for jumps to other star systems, over the engines.
+[fields.hardpoints.hyperdrive]
+order = 11
+kinds = ["hyperdrive"]
+size = 2
+at = [-7.0, 0.0, -0.6]
+half = [0.8, 0.6, 0.4]
+repair_at = [-6.2, 0.0, -1.0]
+
+# An escape pod on each side of the cockpit.
+[fields.hardpoints.pod_left]
+order = 14
+kinds = ["pod"]
+size = 1
+at = [6.5, 3.2, 0.0]
+turn_deg = [90.0, 0.0, 0.0]
+enter_at = [6.5, 2.0, -1.0]
+
+[fields.hardpoints.pod_right]
+order = 15
+kinds = ["pod"]
+size = 1
+at = [6.5, -3.2, 0.0]
+turn_deg = [-90.0, 0.0, 0.0]
+enter_at = [6.5, -2.0, -1.0]
+
+[fields.loadout]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+booster = "kjk.vehicles:part/afterburner"
+utility_1 = "kjk.vehicles:part/chaff_launcher"
+launcher = "kjk.vehicles:part/missile_launcher"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"
+shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"
+pod_left = "kjk.vehicles:part/one_person_pod"
+pod_right = "kjk.vehicles:part/one_person_pod"

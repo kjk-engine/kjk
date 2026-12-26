@@ -42,7 +42,7 @@ pub use crate::active_scenes::{
     PrimaryCellChanged, PrimaryScene, PrimarySceneRev, RenderCell, RenderOrigin, TeardownPolicy,
     cell_root_transform, cell_root_xform, has_primary_scene, primary_scene_changed,
     set_primary_scene_commands, set_primary_scene_world, set_primary_scene_world_with_meta,
-    sync_primary_rev, to_bevy_world, to_game_world,
+    sync_primary_rev, to_bevy_exact, to_bevy_world, to_game_world,
 };
 /// The frame size of a headless run unless `--size` says otherwise.
 pub const HEADLESS_SIZE: (u32, u32) = (1280, 720);

@@ -287,6 +287,53 @@ pub enum ModCommand {
         #[arg(long)]
         actor: Option<String>,
     },
+    /// Drive the vehicles of a mod over flat ground, or fly them through empty
+    /// space, and measure their speed, their turns and their way to a stop.
+    Drive {
+        /// The mod's folder. Without it the vehicles of kjk are driven.
+        dir: Option<PathBuf>,
+        /// Only this vehicle, by its id (`my_mod:vehicle/my_speeder`) or by its
+        /// name in it (`my_speeder`).
+        #[arg(long)]
+        vehicle: Option<String>,
+        /// The length of a tick in milliseconds. The game uses 8.
+        #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=100))]
+        msec: u32,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Play the ship fights of a mod without a player, and tell how they went. The ship
+    /// of the players flies by itself, and its crew fires the turrets.
+    Fight {
+        /// The mod's folder.
+        dir: PathBuf,
+        /// Only this fight, by its id (`my_mod:encounter/my_fight`) or by its name in it
+        /// (`my_fight`).
+        #[arg(long)]
+        fight: Option<String>,
+        /// How many times each fight is played. Every time goes differently.
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        runs: u32,
+        /// After how many seconds a fight without an end is stopped.
+        #[arg(long, default_value_t = 600, value_parser = clap::value_parser!(u32).range(1..=3600))]
+        seconds: u32,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Write the schema of the records of vehicles and star systems, from which an
+    /// editor shows the fields of a record and marks mistakes.
+    Schemas {
+        /// The folder to write it into, such as the mod's folder.
+        dir: PathBuf,
+    },
     /// Benchmark sim step/rewind cost (and optional `[wasm]` / `[view_wasm]` mod overhead).
     Bench {
         /// Optional path to a mod folder or `mod.toml` (omit for unmodded baseline only).
@@ -593,6 +640,37 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             told = (actor, &WORK_TEXT);
             (code, effective == OutputFormat::Json, text)
         }
+        ModCommand::Drive {
+            dir,
+            vehicle,
+            msec,
+            format,
+            json,
+        } => {
+            let json = json || format == OutputFormat::Json;
+            match crate::cli_mod_drive::run(dir.as_deref(), vehicle.as_deref(), msec, json) {
+                Ok(text) => (ExitCode::SUCCESS, json, text),
+                Err(text) => (ExitCode::from(2), false, text),
+            }
+        }
+        ModCommand::Fight {
+            dir,
+            fight,
+            runs,
+            seconds,
+            format,
+            json,
+        } => {
+            let json = json || format == OutputFormat::Json;
+            match crate::cli_mod_fight::run(&dir, fight.as_deref(), runs, seconds, json) {
+                Ok(text) => (ExitCode::SUCCESS, json, text),
+                Err(text) => (ExitCode::from(2), false, text),
+            }
+        }
+        ModCommand::Schemas { dir } => match crate::cli_mod_records::write_schemas(&dir) {
+            Ok(text) => (ExitCode::SUCCESS, false, text),
+            Err(text) => (ExitCode::from(2), false, text),
+        },
         ModCommand::Bench {
             path,
             ticks,
@@ -982,15 +1060,15 @@ fn patches_of(
 ) -> Result<Vec<RecordPatch>, String> {
     let patches = record::parse_record_toml(text, display)?;
     level_data::every(patches.iter().map(|patch| {
-        if patch.record.game() == manifest.game {
-            return validate_patch_offline(patch);
+        match patch.record.game().filter(|game| *game != manifest.game) {
+            None => validate_patch_offline(patch),
+            Some(game) => Err(format!(
+                "{display}: record {} targets game {}, expected {}",
+                patch.record,
+                game.key(),
+                manifest.game.key()
+            )),
         }
-        Err(format!(
-            "{display}: record {} targets game {}, expected {}",
-            patch.record,
-            patch.record.game().key(),
-            manifest.game.key()
-        ))
     }))?;
     Ok(patches)
 }
@@ -1091,6 +1169,16 @@ fn check_single_mod(
         Ok(hooks) => hooks,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let script_hooks = match crate::cli_mod_wasm::scripts_checked(&mods, &mut warnings) {
+        Ok(hooks) => hooks,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let is_whole = manifest.requires_mods.is_empty()
+        && (manifest.requires_interfaces.iter()).all(|of| record::is_engine_interface(of));
+    let campaigns = crate::cli_mod_wasm::campaigns_checked(&mods, &book, is_whole, &mut warnings);
+    if let Err(err) = campaigns {
+        return check_error(display_path, "mod", format, &err);
+    }
     let view_wasm_modules =
         match crate::cli_mod_wasm::view_mods_checked(&mods, false, may_build, &mut warnings) {
             Ok(modules) => modules,
@@ -1108,11 +1196,29 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let named = match crate::cli_mod_records::files(&mods) {
+        Ok(named) => named,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
     let solved = [record::SolvedMod {
         manifest: manifest.clone(),
         root: mod_dir.to_path_buf(),
         profile_index: None,
     }];
+    let plugins = match crate::cli_mod_records::plugins(&solved, &book) {
+        Ok(plugins) => plugins,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let own = (&solved[..], &plugins);
+    match crate::cli_mod_records::check(manifest.game, &files.patches, named, own) {
+        Ok(found) => warnings.extend(found),
+        // A mod can change the records of another mod, and that one is not here
+        // now.
+        Err(found) if !manifest.requires_mods.is_empty() => warnings.push(format!(
+            "the vehicles and the star systems were checked without the mods that this mod needs. Check the profile to check them together. Found now: {found}"
+        )),
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    }
     let profile = clean_profile(manifest.game, &manifest.id, &[(&manifest.id, mod_dir)]);
     // A mod that names another mod's text lines loads only with that mod,
     // so its scripts are compiled when the profile is checked.
@@ -1243,6 +1349,7 @@ fn check_single_mod(
             "power_shapes": files.powers.len(),
             "saber_styles": files.styles.len(),
             "wasm_hooks": wasm_hooks,
+            "script_hooks": script_hooks,
             "view_wasm_modules": view_wasm_modules,
             "ui_layouts": files.ui_layouts,
             "text_lines": text_count,
@@ -1267,6 +1374,7 @@ fn check_single_mod(
                 (files.powers.len(), "Force power"),
                 (files.styles.len(), "lightsaber style"),
                 (wasm_hooks.len(), "WASM hook"),
+                (script_hooks.len(), "script function"),
                 (view_wasm_modules.len(), "view WASM module"),
                 (files.ui_layouts, "menu layout"),
                 (text_count, "text line"),
@@ -1607,6 +1715,15 @@ fn check_profile(
         Ok(hooks) => hooks,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let script_hooks = match crate::cli_mod_wasm::scripts_checked(&mods, &mut warnings) {
+        Ok(hooks) => hooks,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let campaigns =
+        crate::cli_mod_wasm::campaigns_checked(&mods, &loaded.rules, true, &mut warnings);
+    if let Err(err) = campaigns {
+        return check_error(path, "profile", format, &err);
+    }
     let view = crate::cli_mod_wasm::view_mods_checked(&mods, true, may_build, &mut warnings);
     let view_wasm_modules = match view {
         Ok(modules) => modules,
@@ -1623,6 +1740,16 @@ fn check_profile(
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let plugins = match crate::cli_mod_records::plugins(&loaded.solved_mods, &loaded.rules) {
+        Ok(plugins) => plugins,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let named = crate::cli_mod_records::files(&mods);
+    let own = (&loaded.solved_mods[..], &plugins);
+    match named.and_then(|named| crate::cli_mod_records::check(game, &files.patches, named, own)) {
+        Ok(found) => warnings.extend(found),
+        Err(err) => return check_error(path, "profile", format, &err),
+    }
     let scripts = match scripts_checked(
         &loaded.profile,
         Some(&loaded.base_dir),
@@ -1689,6 +1816,7 @@ fn check_profile(
             "power_shapes": files.powers.len(),
             "saber_styles": files.styles.len(),
             "wasm_hooks": wasm_hooks,
+            "script_hooks": script_hooks,
             "view_wasm_modules": view_wasm_modules,
             "ui_layouts": files.ui_layouts,
             "text_lines": text_count,
@@ -1717,6 +1845,7 @@ fn check_profile(
                 (files.powers.len(), "Force power"),
                 (files.styles.len(), "lightsaber style"),
                 (wasm_hooks.len(), "WASM hook"),
+                (script_hooks.len(), "script function"),
                 (view_wasm_modules.len(), "view WASM module"),
                 (files.ui_layouts, "menu layout"),
                 (text_count, "text line"),
@@ -1732,6 +1861,7 @@ fn check_profile(
     }
     let found = (!warnings.is_empty()).then(|| warning_lines(&warnings));
     let more = (level_changes.iter().map(ToString::to_string))
+        .chain(conflicts.iter().map(ToString::to_string))
         .chain(error_of(&missing))
         .chain(found)
         .chain(installs.notes(game));
@@ -2923,6 +3053,7 @@ pub fn exec_bench(
                 section: wasm_section.clone(),
                 digest,
                 bytes: bytes.into(),
+                requires: manifest.requires_interfaces.clone(),
             };
             let solved = vec![record::SolvedMod {
                 manifest: manifest.clone(),

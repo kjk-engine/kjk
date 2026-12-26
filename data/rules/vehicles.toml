@@ -1,0 +1,760 @@
+[chapter]
+title = "Vehicles and Ships"
+order = 84
+summary = """
+A vehicle has seats, and a character enters a free seat that is close enough.
+The character in the pilot's seat steers the vehicle. How fast a vehicle is and
+how it turns stand in its own record, which a mod can change. This chapter
+covers what holds for every vehicle.
+"""
+
+[seats]
+title = "Seats"
+summary = """
+A character can enter a vehicle within {vehicles.seats.reach_m} of its hull, of
+the seat or of one of the seat's exits. A character that is inside of a ship has
+to be within {vehicles.seats.reach_m} of the seat or of one of its exits. A
+character that leaves a seat steps to the first exit of the seat that is not
+blocked. In space an exit without ground under it is blocked too. If every exit is
+blocked, the character stays in the seat. A character that is knocked out or dies
+in a seat falls out of it.
+"""
+
+[seats.reach_m]
+name = "Seat Reach"
+value = 3.0
+unit = "m"
+range = [0.5, 20.0]
+summary = "A character can enter a vehicle within {vehicles.seats.reach_m} of its hull, of the seat or of one of the seat's exits."
+source = "ours"
+see = "sim::world::craft_seats::vehicle_seats"
+
+[dock]
+title = "Docking"
+summary = """
+A ship docks when its pilot asks for it and a free dock port of the ship is
+close to a free dock port of another craft. The two ports have to be within
+{vehicles.dock.reach_m} of each other, they have to face each other to within
+{vehicles.dock.angle_deg}, and the ship has to be slower than
+{vehicles.dock.speed_m_s} relative to the other craft. The other craft then
+draws the ship to its port. The ship leaves the port when its pilot asks again.
+A port that is larger than the port of the other craft does not fit. The crew of an
+enemy ship keeps its ports shut until the ship is out of action.
+
+A tractor beam docks another ship by force. It takes hold of the ship that the
+missiles of the pilot are being locked on, or else of the nearest enemy or ship out
+of action. The ship has to be in front of a dock port that it fits, and it must not
+be faster than {vehicles.dock.beam_speed_m_s} relative to the ship with the beam.
+The beam has to stay on until the ship is at the port. The pilot of the ship with
+the beam lets it go with the key that docks. A boarding pod docks by force too. It
+docks where the other ship has a place for boarders to break in.
+
+When two ships are joined by force, everybody aboard one of them is an enemy of
+everybody aboard the other one until the ships part.
+
+A ship with an inside can have a ramp. People walk over it between the inside and
+the ground. The ramp is down while the ship stands on the ground and is not faster
+than {vehicles.dock.ramp_m_s}. It goes up when the ship gets ready to take off.
+"""
+
+[dock.reach_m]
+name = "Docking Reach"
+value = 3.0
+unit = "m"
+range = [0.5, 50.0]
+summary = "A dock port catches the port of a ship within {vehicles.dock.reach_m}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.angle_deg]
+name = "Docking Angle"
+value = 20.0
+unit = "deg"
+range = [1.0, 80.0]
+summary = "Two dock ports have to face each other to within {vehicles.dock.angle_deg}, and the ships can lean by as much to the side."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.speed_m_s]
+name = "Docking Speed"
+value = 4.0
+unit = "m/s"
+range = [0.1, 50.0]
+summary = "A ship that comes to a dock port faster than {vehicles.dock.speed_m_s} is not caught."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.draw_m_s]
+name = "Drawing Speed"
+value = 1.0
+unit = "m/s"
+range = [0.05, 20.0]
+summary = "A dock port draws a ship in with {vehicles.dock.draw_m_s}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.turn_deg_s]
+name = "Drawing Turn Rate"
+value = 10.0
+unit = "deg/s"
+range = [0.5, 180.0]
+summary = "A dock port turns a ship into its place with {vehicles.dock.turn_deg_s}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.push_m_s]
+name = "Undocking Speed"
+value = 1.5
+unit = "m/s"
+range = [0.0, 20.0]
+summary = "A ship that leaves a dock port is pushed away with {vehicles.dock.push_m_s}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.beam_speed_m_s]
+name = "Tractor Beam Speed"
+value = 60.0
+unit = "m/s"
+range = [1.0, 500.0]
+summary = "A tractor beam takes hold only of a ship that is not faster than {vehicles.dock.beam_speed_m_s} relative to the ship with the beam."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.beam_turn_deg_s]
+name = "Tractor Beam Turn Rate"
+value = 30.0
+unit = "deg/s"
+range = [0.5, 180.0]
+summary = "A tractor beam turns a ship towards the port with {vehicles.dock.beam_turn_deg_s}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.ramp_m_s]
+name = "Ramp Speed"
+value = 0.5
+unit = "m/s"
+range = [0.05, 5.0]
+summary = "A ship lets down its ramp when it stands on the ground and is not faster than {vehicles.dock.ramp_m_s}."
+source = "ours"
+see = "sim::world::craft_docks::ramps_down"
+
+[pods]
+title = "Escape Pods"
+summary = """
+A character leaves a ship in space with one of its escape pods. Somebody in a seat
+needs only the key. Somebody inside of the ship has to stand within
+{vehicles.seats.reach_m} of a pod. The pod flies away from the hull and has room for
+one character. It can dock at a station or at another ship, where the character gets
+out. Only a station with a workshop gives the ship a new pod.
+
+Some ships break up a while after they were put out of action in space. Everybody in
+their seats leaves in a pod before that. A wreck with somebody aboard and without a
+pod for them stays as it is.
+"""
+
+[pods.speed_m_s]
+name = "Launch Speed"
+value = 20.0
+unit = "m/s"
+range = [1.0, 200.0]
+summary = "An escape pod leaves its ship with {vehicles.pods.speed_m_s} on top of the speed of the ship."
+source = "ours"
+see = "sim::world::craft_pods::launch"
+
+[guns]
+title = "Guns and Damage"
+summary = """
+A gun fires along the direction in which it is fitted, for as long as the player
+holds the button. A shot flies with its own speed and with that of the vehicle
+that fired it. When the vehicle that it hits has a shield on that side, the
+shield takes the damage first. What the shield does not take goes to the hull,
+and to a part when the shot hits the place of one. How much a shot does depends
+on the kind of damage and on how strong the armour is. A hull without points puts
+the vehicle out of action. Some large ships work until their most important parts
+are destroyed. Nobody can steer a vehicle that is out of action, and its guns do
+not fire.
+"""
+
+[guns.part_depth_m]
+name = "Depth of a Hit"
+value = 1.0
+unit = "m"
+range = [0.0, 20.0]
+summary = "A shot damages a part that is up to {vehicles.guns.part_depth_m} behind the place where the shot hits the hull."
+source = "ours"
+see = "sim::world::craft_guns::vehicle_weapons"
+
+[guns.worn_at]
+name = "Worn Part"
+value = 500
+type = "u16"
+unit = "‰"
+range = [0, 1000]
+summary = "A part works normally until it has fewer than {vehicles.guns.worn_at} of its points left. A part without points does not work at all."
+source = "ours"
+see = "sim::world::craft_guns::vehicle_weapons"
+
+[guns.worn_delay]
+name = "Delay of a Worn Gun"
+value = 2.0
+range = [1.0, 10.0]
+summary = "A gun that is about to break needs {vehicles.guns.worn_delay} times as long between two shots. A gun that is less worn needs less time."
+source = "ours"
+see = "sim::world::craft_guns::vehicle_weapons"
+
+[sensors]
+title = "Sensors"
+summary = """
+A ship with sensors finds other ships within the range in its record. A planet or
+a station between two ships hides them from each other. Closer to another ship the
+sensors identify it, and still closer they scan it. An AI pilot attacks only a
+ship that the sensors of the pilot's own ship have found. A ship knows of up to 64
+others. When there are more, it keeps the nearest ones.
+"""
+
+[sensors.identify_share]
+name = "Range of Identification"
+value = 0.6
+range = [0.0, 1.0]
+summary = "Sensors identify a ship from {vehicles.sensors.identify_share} of their range on."
+source = "ours"
+see = "vehicle_api::sensors::PlainSensors"
+
+[sensors.scan_share]
+name = "Range of a Scan"
+value = 0.15
+range = [0.0, 1.0]
+summary = "Sensors scan a ship from {vehicles.sensors.scan_share} of their range on."
+source = "ours"
+see = "vehicle_api::sensors::PlainSensors"
+
+[sensors.scan_ms]
+name = "Length of a Scan"
+value = 5000
+type = "u32"
+unit = "ms"
+range = [0, 600000]
+summary = "A ship has to stay within the range of a scan for {vehicles.sensors.scan_ms} until the scan is complete."
+source = "ours"
+see = "vehicle_api::sensors::PlainSensors"
+
+[sensors.keep_share]
+name = "Edge of the Range"
+value = 1.1
+range = [1.0, 3.0]
+summary = "Sensors lose a ship that they have found only when it is more than {vehicles.sensors.keep_share} times their range away."
+source = "ours"
+see = "vehicle_api::sensors::PlainSensors"
+
+[sensors.forget_ms]
+name = "Memory of the Sensors"
+value = 3000
+type = "u64"
+unit = "ms"
+range = [0, 60000]
+summary = "A ship that the sensors do not see any more stays in their list for {vehicles.sensors.forget_ms}."
+source = "ours"
+see = "sim::world::craft_sensors::look_around"
+
+[missiles]
+title = "Guided Missiles"
+summary = """
+A missile launcher locks on a ship that the sensors have found and that is in front
+of the launcher. The lock is complete when the ship has stayed there for long
+enough. Each kind of missile has its own time, angle and distance for this. A
+missile that is fired after that follows the ship. A missile that is fired earlier
+flies straight on, and so does a missile that has lost its target. A missile turns
+only so fast, and a ship that gets behind it is lost. At most 128 missiles can fly
+in one place at the same time. A launcher waits while there are so many.
+"""
+
+[missiles.lock_loss]
+name = "Loss of a Lock"
+value = 2
+type = "u16"
+range = [1, 100]
+summary = "While the target is not in front of the launcher, the lock gets weaker {vehicles.missiles.lock_loss} times as fast as it got stronger."
+source = "ours"
+see = "sim::world::craft_missiles::lock"
+
+[power]
+title = "Power"
+summary = """
+A reactor makes power for the other parts of its vehicle. The engines, the
+shields, the weapons and the systems share this power by 16 points. At first each of
+them has 4 points. The pilot or the engineer can give one of them
+{vehicles.power.favoured_pips} points, and the other three then share the rest. A
+part that gets too little power does not work until it has enough again. A vehicle
+without a reactor always has enough power, and the points change nothing there.
+"""
+
+[power.favoured_pips]
+name = "Points of What Goes First"
+value = 7
+type = "u8"
+range = [4, 8]
+summary = "The engines, shields, weapons or systems that the crew picks get {vehicles.power.favoured_pips} of the 16 points of power."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::favoured"
+
+[power.engine_gain]
+name = "Power of the Engines"
+value = 0.25
+range = [0.0, 1.0]
+summary = "With 8 points of power a vehicle is faster by {vehicles.power.engine_gain} of its usual speed than with 4. With no points it is slower by as much. How fast it speeds up changes in the same way."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::tuned"
+
+[power.shield_gain]
+name = "Power of the Shields"
+value = 1.0
+range = [0.0, 3.0]
+summary = "With 8 points of power the shields charge faster by {vehicles.power.shield_gain} times their usual rate than with 4. With no points they charge more slowly by as much."
+source = "ours"
+see = "vehicle_api::damage::VehicleCatalog::shield"
+
+[power.weapon_gain]
+name = "Power of the Weapons"
+value = 0.5
+range = [0.0, 0.9]
+summary = "With 8 points of power the guns fire more often by {vehicles.power.weapon_gain} of their usual rate than with 4. With no points they fire less often by as much."
+source = "ours"
+see = "sim::world::craft_systems::slower_guns"
+
+[power.sensor_gain]
+name = "Power of the Sensors"
+value = 0.25
+range = [0.0, 1.0]
+summary = "With 8 points of power for the systems the sensors reach further by {vehicles.power.sensor_gain} of their usual range than with 4. With no points they reach less far by as much."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::senses"
+
+[heat]
+title = "Heat"
+summary = """
+Some parts get hot while they work. A part that is as hot as it can get stops and
+has to cool down before it works again. A part has {vehicles.heat.cool_per_s} of
+the heat that it can take less after each second.
+"""
+
+[heat.cool_per_s]
+name = "Cooling"
+value = 100
+type = "u32"
+unit = "‰"
+range = [1, 1000]
+summary = "In a second a part gets rid of {vehicles.heat.cool_per_s} of the heat that it can take."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::run_parts"
+
+[heat.cooled_at]
+name = "Restart of a Hot Part"
+value = 500
+type = "u16"
+unit = "‰"
+range = [0, 999]
+summary = "A part that got too hot works again when it has no more than {vehicles.heat.cooled_at} of the heat that it can take."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::run_parts"
+
+[effects]
+title = "Effects of Parts"
+summary = """
+Some parts do something when the pilot presses a key. The record of the part says
+how long the effect lasts and how long the part rests after that. An afterburner
+makes a vehicle {vehicles.effects.burst_speed} times as fast and makes it speed up
+{vehicles.effects.burst_push} times as hard. An overcharged shield charges
+{vehicles.effects.overcharge} times as fast and does not wait after a hit. The
+sensors of others find a cloaked vehicle only from {vehicles.effects.cloaked} of the
+usual distance. Chaff makes missiles lose the vehicle that they follow. How often
+this works depends on the kind of missile. Nobody can lock a missile on the vehicle
+while its chaff lasts.
+"""
+
+[effects.burst_speed]
+name = "Speed of an Afterburner"
+value = 1.5
+range = [1.0, 5.0]
+summary = "An afterburner makes a vehicle {vehicles.effects.burst_speed} times as fast."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::tuned"
+
+[effects.burst_push]
+name = "Thrust of an Afterburner"
+value = 2.0
+range = [1.0, 10.0]
+summary = "An afterburner makes a vehicle speed up {vehicles.effects.burst_push} times as hard."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::tuned"
+
+[effects.overcharge]
+name = "Overcharged Shield"
+value = 4.0
+range = [1.0, 100.0]
+summary = "An overcharged shield charges {vehicles.effects.overcharge} times as fast."
+source = "ours"
+see = "vehicle_api::damage::VehicleCatalog::shield"
+
+[effects.cloaked]
+name = "Sensor Cloak"
+value = 0.3
+range = [0.0, 1.0]
+summary = "Sensors find a cloaked vehicle only within {vehicles.effects.cloaked} of the distance from which they usually find it."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::senses"
+
+[choices]
+title = "Pilots Who Give Up"
+summary = """
+An AI pilot can do more in a fight than attack. Its record says when it flees, throws
+its cargo away, surrenders or calls for help. The pilot compares how strong both sides
+are. The ships of its own side count when they are within {vehicles.choices.friends_m}.
+A call for help reaches ships of its side within {vehicles.choices.call_m} that attack
+nobody at that time. A ship that has surrendered stops, and nobody attacks it.
+"""
+
+[choices.friends_m]
+name = "Friends in a Fight"
+value = 6000.0
+unit = "m"
+range = [0.0, 100000.0]
+summary = "An AI pilot counts on the ships of its side within {vehicles.choices.friends_m} when it decides whether to fight on."
+source = "ours"
+see = "sim::world::craft_choices::choose"
+
+[choices.call_m]
+name = "Call for Help"
+value = 15000.0
+unit = "m"
+range = [0.0, 100000.0]
+summary = "The call for help of an AI pilot reaches the ships of its side within {vehicles.choices.call_m}."
+source = "ours"
+see = "sim::world::craft_choices::choose"
+
+[detail]
+title = "Large Battles"
+summary = """
+In a cell with more than {vehicles.detail.crafts} crafts, some of them are simulated in a
+simpler way. The crafts of the players, their targets and their attackers keep full detail.
+So do other crafts within {vehicles.detail.near_m} of a player, the nearest first, until
+{vehicles.detail.crafts} crafts have it. The AI pilots and gunners of all other crafts move
+the controls in one of {vehicles.detail.steer_ticks} ticks. Their guns fire
+{vehicles.detail.volley} shots as one, in {vehicles.detail.volley} times the usual time.
+A shot meets such a craft as a stretched sphere, so it damages the shield and the hull and no part.
+"""
+
+[detail.crafts]
+name = "Crafts at Full Detail"
+value = 64
+range = [0, 4096]
+summary = "At most {vehicles.detail.crafts} crafts of a cell have full detail."
+source = "ours"
+see = "sim::world::craft_detail::Onlookers::look"
+
+[detail.near_m]
+name = "Crafts Near a Player"
+value = 3000.0
+unit = "m"
+range = [0.0, 100000.0]
+summary = "In a large battle, a craft within {vehicles.detail.near_m} of a player can keep full detail."
+source = "ours"
+see = "vehicle_api::NearestFirst"
+
+[detail.steer_ticks]
+name = "Slower Crews"
+value = 5
+range = [1, 60]
+summary = "The AI crew of a craft with simple detail moves the controls in one of {vehicles.detail.steer_ticks} ticks."
+source = "ours"
+see = "sim::world::craft_detail::SimpleCrafts::moves"
+
+[detail.volley]
+name = "Shots in a Volley"
+value = 4
+range = [1, 20]
+summary = "A gun of a craft with simple detail fires {vehicles.detail.volley} shots as one."
+source = "ours"
+see = "sim::world::craft_guns::fire"
+
+[crew]
+title = "Crews"
+summary = """
+A companion in a gunner's seat fires at enemies. Such a companion aims past the
+target by a little. The more Dexterity and Awareness the companion has, the smaller
+this mistake is. The points are the Dexterity modifier and the ranks in Awareness
+together. Each point makes the mistake smaller by {vehicles.crew.aim_per_point} of
+what it is without any, up to {vehicles.crew.aim_most}. A crew member without a body
+has points in the vehicle's own record.
+"""
+
+[crew.aim_per_point]
+name = "Aim of a Companion"
+value = 0.04
+range = [0.0, 1.0]
+summary = "Each point of Dexterity modifier and each rank in Awareness makes the mistake in a companion's aim smaller by {vehicles.crew.aim_per_point} of its usual size."
+source = "ours"
+see = "sim::world::craft_sky::gunners"
+
+[crew.aim_most]
+name = "Best Aim of a Companion"
+value = 0.6
+range = [0.0, 1.0]
+summary = "Dexterity and Awareness take away at most {vehicles.crew.aim_most} of the mistake in a companion's aim."
+source = "ours"
+see = "sim::world::craft_sky::gunners"
+
+[repair]
+title = "Repairs"
+summary = """
+A character repairs a damaged part of a ship at the repair spot of the part, while
+the use key is held within {vehicles.repair.reach_m} of the spot. A crew member in an
+engineer's seat repairs the part that is damaged the most and needs no key. Every part
+has 1000‰ of its strength when it is whole. A character gives back
+{vehicles.repair.per_s} in a second, and {vehicles.repair.per_rank} more for each
+point of Repair. In flight a part can be repaired up to {vehicles.repair.field_most}.
+A station with a workshop repairs a docked ship completely, its hull too.
+"""
+
+[repair.reach_m]
+name = "Repair Reach"
+value = 1.5
+unit = "m"
+range = [0.2, 20.0]
+summary = "A character has to be within {vehicles.repair.reach_m} of a repair spot to repair the part."
+source = "ours"
+see = "sim::world::craft_repairs::by_hand"
+
+[repair.per_s]
+name = "Repair Speed"
+value = 10
+type = "u32"
+unit = "‰"
+range = [0, 1000]
+summary = "A character without the Repair skill gives a part {vehicles.repair.per_s} of its strength back in a second."
+source = "ours"
+see = "sim::world::craft_repairs::speed"
+
+[repair.per_rank]
+name = "Repair Speed of a Rank"
+value = 2
+type = "u32"
+unit = "‰"
+range = [0, 1000]
+summary = "Each point of Repair, with the Intelligence modifier, adds {vehicles.repair.per_rank} in a second."
+source = "ours"
+see = "sim::world::craft_repairs::speed"
+
+[repair.field_most]
+name = "Limit of Repairs in Flight"
+value = 750
+type = "u16"
+unit = "‰"
+range = [1, 1000]
+summary = "A crew can repair a part up to {vehicles.repair.field_most} of its strength. The rest needs a station."
+source = "ours"
+see = "sim::world::craft_repairs::run"
+
+[repair.station_per_s]
+name = "Repair Speed of a Station"
+value = 25
+type = "u32"
+unit = "‰"
+range = [1, 1000]
+summary = "A station gives the hull and each part of a docked ship {vehicles.repair.station_per_s} of their strength back in a second."
+source = "ours"
+see = "sim::world::craft_repairs::run"
+
+[console]
+title = "Vehicles from the Console"
+summary = """
+The console's vehicle command puts a vehicle in front of the player's
+character. When something is in the way there, the vehicle appears on another
+side of the character. When there is no room on any side, no vehicle appears and
+the console says so.
+"""
+
+[console.gap_m]
+name = "Distance of a New Vehicle"
+value = 0.8
+unit = "m"
+range = [0.5, 20.0]
+summary = "A vehicle from the console appears at least {vehicles.console.gap_m} from the player's character."
+source = "ours"
+see = "sim::world::craft_spawn::call_in"
+
+[console.most_called]
+name = "Vehicles in One Order"
+value = 8
+type = "u8"
+unit = ""
+range = [1, 64]
+summary = "One vehicle or wingman command puts at most {vehicles.console.most_called} vehicles with AI pilots into the area. They form a squad."
+source = "ours"
+see = "sim::world::cheats"
+
+[limits]
+title = "Speed Limits"
+summary = """
+A record cannot make a vehicle faster than these limits. The game refuses such
+a record when it loads.
+"""
+
+[limits.hover_m_s]
+name = "Fastest Hover Vehicle"
+value = 300.0
+unit = "m/s"
+range = [10.0, 1000.0]
+summary = "A swoop bike or a landspeeder can go up to {vehicles.limits.hover_m_s}."
+source = "ours"
+see = "vehicle_handling::hover::Hover"
+
+[limits.wheeled_m_s]
+name = "Fastest Wheeled Vehicle"
+value = 150.0
+unit = "m/s"
+range = [10.0, 1000.0]
+summary = "A vehicle with wheels or tracks can go up to {vehicles.limits.wheeled_m_s}."
+source = "ours"
+see = "vehicle_handling::wheeled::Wheeled"
+
+[limits.walker_m_s]
+name = "Fastest Walker"
+value = 40.0
+unit = "m/s"
+range = [1.0, 1000.0]
+summary = "A vehicle that walks can go up to {vehicles.limits.walker_m_s}."
+source = "ours"
+see = "vehicle_handling::walker::Walker"
+
+[limits.mount_m_s]
+name = "Fastest Mount"
+value = 30.0
+unit = "m/s"
+range = [1.0, 200.0]
+summary = "A creature that somebody rides can go up to {vehicles.limits.mount_m_s}."
+source = "ours"
+see = "vehicle_api::mount::MountDef"
+
+[limits.rail_m_s]
+name = "Fastest Vehicle on a Path"
+value = 1000.0
+unit = "m/s"
+range = [10.0, 10000.0]
+summary = "A vehicle that follows a path can go up to {vehicles.limits.rail_m_s}."
+source = "ours"
+see = "vehicle_handling::rail::Rail"
+
+[limits.air_m_s]
+name = "Fastest Ship in Air"
+value = 600.0
+unit = "m/s"
+range = [50.0, 3000.0]
+summary = "A ship that flies in air can go up to {vehicles.limits.air_m_s}."
+source = "ours"
+see = "vehicle_handling::atmosphere::Atmosphere"
+
+[limits.space_m_s]
+name = "Fastest Ship"
+value = 3000.0
+unit = "m/s"
+range = [100.0, 10000.0]
+summary = "A ship in space can fly up to {vehicles.limits.space_m_s} without a jump."
+source = "ours"
+see = "vehicle_handling::space::Space"
+
+[limits.push_m_s2]
+name = "Strongest Push of a Mod's Model"
+value = 500.0
+unit = "m/s²"
+range = [10.0, 10000.0]
+summary = "A handling model of a mod can change the speed of a vehicle by at most {vehicles.limits.push_m_s2} in a second. A stronger push is cut down to this. The gravity comes on top."
+source = "ours"
+see = "vehicle_handling::outside::push"
+
+[limits.spin_deg_s]
+name = "Fastest Turn of a Mod's Model"
+value = 720.0
+unit = "deg/s"
+range = [90.0, 3600.0]
+summary = "A handling model of a mod can turn a vehicle by at most {vehicles.limits.spin_deg_s} in a second."
+source = "ours"
+see = "vehicle_handling::outside::push"
+
+[orders]
+title = "Vehicles of Mods"
+summary = "What mods can do with vehicles that are in the game."
+
+[orders.arrive_m]
+name = "Distance at Which a Vehicle Has Arrived"
+value = 100.0
+unit = "m"
+range = [5.0, 2000.0]
+summary = """
+A mod can send the AI pilot of a vehicle to a place. The mod hears that the
+vehicle has arrived when it is within {vehicles.orders.arrive_m} of the place."""
+source = "ours"
+see = "world::craft_news::looks"
+
+[orders.crafts]
+name = "Most Vehicles in a Cell for New Ones"
+value = 300
+unit = "vehicles"
+range = [16, 2000]
+summary = """
+A mod can create a vehicle only where fewer than {vehicles.orders.crafts} are.
+Vehicles of the game and of players still come in when there are more. Objects
+in space do not count."""
+source = "ours"
+see = "world::craft_spawn::create"
+
+[orders.objects]
+name = "Most Objects in a Cell for New Ones"
+value = 512
+unit = "objects"
+range = [16, 2048]
+summary = """
+A mod can create an object in space, such as a cargo capsule or a mine, only
+where fewer than {vehicles.orders.objects} are."""
+source = "ours"
+see = "world::craft_spawn::create_object"
+
+[orders.looks_ticks]
+name = "Proximity Object Check Interval"
+type = "u64"
+value = 4
+range = [1, 120]
+summary = "An automatic space object checks for nearby ships once every {vehicles.orders.looks_ticks} ticks."
+source = "ours"
+see = "sim::world::craft_objects::run"
+
+[pilots]
+title = "AI Pilots"
+summary = """
+An AI pilot updates its target plan and sensor scan once every
+{vehicles.pilots.plan_ticks} ticks, staggered across crafts by entity ID.
+"""
+
+[pilots.plan_ticks]
+name = "AI Pilot Planning Interval"
+type = "u64"
+value = 10
+range = [1, 120]
+summary = "An AI pilot updates its plan and sensors once every {vehicles.pilots.plan_ticks} ticks."
+source = "ours"
+see = "sim::world::craft_pilots::vehicle_pilots"
+
+[mounts]
+title = "Mounts"
+summary = """
+A creature steered by a rider stands still instead of stepping when its speed is
+below {vehicles.mounts.stands_m_s}.
+"""
+
+[mounts.stands_m_s]
+name = "Mount Standstill Speed"
+value = 0.05
+unit = "m/s"
+range = [0.001, 2.0]
+summary = "A ridden creature slower than {vehicles.mounts.stands_m_s} stands still."
+source = "ours"
+see = "sim::world::craft_mounts::Ridden::command"

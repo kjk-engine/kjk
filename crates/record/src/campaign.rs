@@ -1,0 +1,459 @@
+//! The sections of `mod.toml` for the parts of a mod that work on the campaign: `[wasm.system]`,
+//! `[tables.<name>]`, `[encounters.<name>]` and `[session]`.
+
+use mod_abi::campaign::{
+    CADENCES, EXPORT_SYSTEM_TICK, EXPORT_TIME_ADVANCE, MOST_CREATURES, MOST_ENCOUNTER_RANGE_M,
+    MOST_TABLE_BYTES_OF_MOD, MOST_TABLE_VALUE_BYTES, MOST_TABLES,
+};
+use serde::Serialize;
+use toml_edit::{DocumentMut, Item, TableLike};
+
+use crate::manifest::WasmSection;
+
+/// The most bytes of the name of a table, an encounter or a handling model.
+const MOST_NAME_BYTES: usize = 32;
+/// The most bytes of the name of a creature's template.
+const MOST_TEMPLATE_BYTES: usize = 16;
+/// The most kinds of creatures in one encounter.
+const MOST_KINDS: usize = 16;
+/// How far from the character the creatures of an encounter can appear without `range_m`.
+const RANGE_M: f32 = 10.0;
+/// The longest time that a trade can wait for the project's answer, in seconds.
+const MOST_APPROVAL_S: i64 = 600;
+
+/// How a module's system runs (`[wasm.system]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SystemSection {
+    /// One of `mod_abi::campaign::CADENCES`.
+    pub cadence: String,
+    /// Whether it also runs while conversations have stopped the world.
+    pub run_in_dialogue: bool,
+    /// Whether it hears of skips of the campaign's clock.
+    pub on_time_advance: bool,
+}
+
+/// What the keys of a table are (`[tables.<name>].key`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum TableKey {
+    U64,
+    /// A text of at most this many bytes.
+    Text(u8),
+}
+
+impl TableKey {
+    pub const fn most_bytes(self) -> u64 {
+        match self {
+            Self::U64 => 8,
+            Self::Text(most) => most as u64,
+        }
+    }
+}
+
+/// How long the values of a table are (`[tables.<name>].value`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum TableValue {
+    /// Every value has exactly this many bytes.
+    Fixed(u16),
+    /// A value has at most this many bytes.
+    Most(u16),
+}
+
+impl TableValue {
+    pub const fn most_bytes(self) -> u64 {
+        match self {
+            Self::Fixed(bytes) | Self::Most(bytes) => bytes as u64,
+        }
+    }
+}
+
+/// A campaign table (`[tables.<name>]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TableSection {
+    pub name: String,
+    pub key: TableKey,
+    pub value: TableValue,
+    pub max_rows: u32,
+    pub schema_version: u32,
+}
+
+impl TableSection {
+    /// The bytes that the table can have at most.
+    pub fn most_bytes(&self) -> u64 {
+        u64::from(self.max_rows) * (self.key.most_bytes() + self.value.most_bytes())
+    }
+}
+
+/// A group of creatures that the mod can bring into an area (`[encounters.<name>]`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EncounterSection {
+    pub name: String,
+    /// The templates of the creatures, each with a number of creatures.
+    pub creatures: Vec<(String, u8)>,
+    /// How far from the character they can appear, in metres.
+    pub range_m: f32,
+}
+
+// `range_m` is a finite number, which `encounters` checks.
+impl Eq for EncounterSection {}
+
+/// What a project decides about its sessions (`[session]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SessionSection {
+    /// `[session.belongs_to].credits = "character"`. The character of each player has credits
+    /// of its own. Otherwise all players share the credits of the party.
+    pub own_credits: bool,
+    /// How many seconds a trade of a mod waits for the project's own approver
+    /// (`trade_approval_s`). Without it the simulation decides at once.
+    pub trade_approval_s: Option<u32>,
+    /// `clock = "fixed"`. Nobody can move the campaign's clock forward.
+    pub fixed_clock: bool,
+}
+
+/// The parts of a mod that work on the campaign.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CampaignSections {
+    pub system: Option<SystemSection>,
+    /// In the order of their names.
+    pub tables: Vec<TableSection>,
+    /// In the order of their names.
+    pub encounters: Vec<EncounterSection>,
+    pub session: Option<SessionSection>,
+}
+
+impl CampaignSections {
+    /// Reads the sections of a manifest. `wasm` is its `[wasm]` section.
+    pub(crate) fn of(
+        doc: &DocumentMut,
+        wasm: Option<&WasmSection>,
+        has_script: bool,
+    ) -> Result<Self, String> {
+        let system = doc.get("wasm").and_then(Item::as_table_like);
+        let system = system.and_then(|wasm| wasm.get("system"));
+        let sections = Self {
+            system: system.map(system_section).transpose()?,
+            tables: doc.get("tables").map_or(Ok(Vec::new()), tables)?,
+            encounters: doc.get("encounters").map_or(Ok(Vec::new()), encounters)?,
+            session: doc.get("session").map(session_section).transpose()?,
+        };
+        for (section, is_empty) in [
+            ("tables", sections.tables.is_empty()),
+            ("encounters", sections.encounters.is_empty()),
+        ] {
+            if !is_empty && wasm.is_none() && !has_script {
+                return Err(format!(
+                    "mod.toml has `[{section}]`, but the mod has neither a `[wasm]` nor a `[scripts]` section that could use it"
+                ));
+            }
+        }
+        sections.check_hooks(wasm)?;
+        Ok(sections)
+    }
+
+    /// Checks that `[wasm.system]` and the hook functions of a system fit together.
+    fn check_hooks(&self, wasm: Option<&WasmSection>) -> Result<(), String> {
+        let has = |name: &str| {
+            wasm.is_some_and(|wasm| wasm.hooks.iter().any(|(export, _)| export == name))
+        };
+        let Some(system) = &self.system else {
+            let unused = [EXPORT_SYSTEM_TICK, EXPORT_TIME_ADVANCE];
+            return match unused.into_iter().find(|name| has(name)) {
+                Some(name) => Err(format!(
+                    "mod.toml lists the hook function `{name}`, but there is no `[wasm.system]` section. Add one with a `cadence`, for example \"hz1\""
+                )),
+                None => Ok(()),
+            };
+        };
+        let runs = system.cadence != "event_only";
+        for (name, is_wanted, key) in [
+            (EXPORT_SYSTEM_TICK, runs, "cadence"),
+            (
+                EXPORT_TIME_ADVANCE,
+                system.on_time_advance,
+                "on_time_advance",
+            ),
+        ] {
+            match (is_wanted, has(name)) {
+                (true, false) => {
+                    return Err(format!(
+                        "mod.toml `[wasm.system].{key}` needs the hook function `{name}`. Add it to `[wasm.hooks]`"
+                    ));
+                }
+                (false, true) => {
+                    return Err(format!(
+                        "mod.toml lists the hook function `{name}`, but `[wasm.system].{key}` never calls it"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The highest `schema_version` of a table.
+    pub(crate) fn schema_version(&self) -> u32 {
+        let versions = self.tables.iter().map(|table| table.schema_version);
+        versions.max().unwrap_or(0)
+    }
+
+    /// The bytes that all tables can have at most.
+    pub fn table_bytes(&self) -> u64 {
+        self.tables.iter().map(TableSection::most_bytes).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+pub(crate) fn table<'a>(item: &'a Item, section: &str) -> Result<&'a dyn TableLike, String> {
+    let table = item.as_table_like();
+    table.ok_or_else(|| format!("mod.toml `[{section}]` must be a table"))
+}
+
+pub(crate) fn known(of: &dyn TableLike, section: &str, keys: &[&str]) -> Result<(), String> {
+    match of.iter().find(|(key, _)| !keys.contains(key)) {
+        Some((key, _)) => Err(format!(
+            "unknown key `{key}` in `[{section}]`. The keys are {}",
+            keys.join(", ")
+        )),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn truth(of: &dyn TableLike, section: &str, key: &str) -> Result<bool, String> {
+    let value = of.get(key).map(|value| {
+        let value = value.as_bool();
+        value.ok_or_else(|| format!("mod.toml `[{section}].{key}` must be true or false"))
+    });
+    Ok(value.transpose()?.unwrap_or(false))
+}
+
+fn number(
+    of: &dyn TableLike,
+    section: &str,
+    key: &str,
+    (least, most): (i64, i64),
+) -> Result<Option<u32>, String> {
+    let Some(value) = of.get(key) else {
+        return Ok(None);
+    };
+    let value = value.as_integer();
+    let value = value.filter(|value| (least..=most).contains(value));
+    let value = value.and_then(|value| u32::try_from(value).ok());
+    let wrong =
+        || format!("mod.toml `[{section}].{key}` must be a whole number from {least} to {most}");
+    value.map(Some).ok_or_else(wrong)
+}
+
+fn word<'a>(
+    of: &'a dyn TableLike,
+    section: &str,
+    key: &str,
+    words: &[&str],
+) -> Result<Option<&'a str>, String> {
+    let Some(value) = of.get(key) else {
+        return Ok(None);
+    };
+    let value = value.as_str().filter(|word| words.contains(word));
+    let quoted: Vec<String> = words.iter().map(|word| format!("{word:?}")).collect();
+    let wrong = || {
+        format!(
+            "mod.toml `[{section}].{key}` must be {}",
+            quoted.join(" or ")
+        )
+    };
+    value.map(Some).ok_or_else(wrong)
+}
+
+fn system_section(item: &Item) -> Result<SystemSection, String> {
+    const SECTION: &str = "wasm.system";
+    let of = table(item, SECTION)?;
+    known(
+        of,
+        SECTION,
+        &["cadence", "run_in_dialogue", "on_time_advance"],
+    )?;
+    let cadence = word(of, SECTION, "cadence", &CADENCES)?;
+    let cadence = cadence.ok_or_else(|| {
+        format!("mod.toml `[{SECTION}]` needs `cadence`, which says how often the system runs")
+    })?;
+    Ok(SystemSection {
+        cadence: cadence.to_string(),
+        run_in_dialogue: truth(of, SECTION, "run_in_dialogue")?,
+        on_time_advance: truth(of, SECTION, "on_time_advance")?,
+    })
+}
+
+/// The name of a table, an encounter or a handling model.
+pub(crate) fn named(name: &str, section: &str) -> Result<String, String> {
+    let is_good = (1..=MOST_NAME_BYTES).contains(&name.len())
+        && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    match is_good {
+        true => Ok(name.to_string()),
+        false => Err(format!(
+            "mod.toml `[{section}.{name}]` has a wrong name. A name has 1 to {MOST_NAME_BYTES} small letters, digits and underscores"
+        )),
+    }
+}
+
+fn tables(item: &Item) -> Result<Vec<TableSection>, String> {
+    let mut out: Vec<TableSection> = Vec::new();
+    for (name, item) in table(item, "tables")?.iter() {
+        let name = named(name, "tables")?;
+        let section = &format!("tables.{name}");
+        let of = table(item, section)?;
+        known(of, section, &["key", "value", "max_rows", "schema_version"])?;
+        let key = match word(of, section, "key", &["u64", "str32", "str64"])? {
+            Some("u64") => TableKey::U64,
+            Some("str32") => TableKey::Text(32),
+            Some("str64") => TableKey::Text(64),
+            _ => {
+                return Err(format!(
+                    "mod.toml `[{section}]` needs `key`, which is \"u64\", \"str32\" or \"str64\""
+                ));
+            }
+        };
+        let value = of.get("value").and_then(Item::as_str);
+        let value = value.and_then(|value| {
+            let (kind, bytes) = value.split_once(':')?;
+            let bytes: u16 = bytes.parse().ok()?;
+            let bytes = Some(bytes).filter(|bytes| (1..=MOST_TABLE_VALUE_BYTES).contains(bytes))?;
+            match kind {
+                "fixed" => Some(TableValue::Fixed(bytes)),
+                "var" => Some(TableValue::Most(bytes)),
+                _ => None,
+            }
+        });
+        let value = value.ok_or_else(|| {
+            format!(
+                "mod.toml `[{section}].value` must be \"fixed:<bytes>\" for values of one length, or \"var:<bytes>\" for values of at most this length. The number is from 1 to {MOST_TABLE_VALUE_BYTES}"
+            )
+        })?;
+        let max_rows = number(of, section, "max_rows", (1, i64::from(u32::MAX)))?;
+        let max_rows = max_rows.ok_or_else(|| {
+            format!(
+                "mod.toml `[{section}]` needs `max_rows`, the most rows that the table can have"
+            )
+        })?;
+        let schema_version = number(of, section, "schema_version", (0, i64::from(u32::MAX)))?;
+        let number = mod_abi::interop::method(&name);
+        let same = |other: &&TableSection| mod_abi::interop::method(&other.name) == number;
+        if let Some(other) = out.iter().find(same) {
+            return Err(format!(
+                "mod.toml has the tables `{}` and `{name}`, whose names give the same number. Give one of them another name",
+                other.name
+            ));
+        }
+        out.push(TableSection {
+            name,
+            key,
+            value,
+            max_rows,
+            schema_version: schema_version.unwrap_or(0),
+        });
+    }
+    if out.len() > MOST_TABLES {
+        return Err(format!(
+            "mod.toml has {} tables, and a mod may have at most {MOST_TABLES}",
+            out.len()
+        ));
+    }
+    let bytes: u64 = out.iter().map(TableSection::most_bytes).sum();
+    if bytes > MOST_TABLE_BYTES_OF_MOD {
+        let largest = out.iter().max_by_key(|table| table.most_bytes());
+        let largest = largest.map_or("", |table| table.name.as_str());
+        return Err(format!(
+            "The tables in mod.toml can have {bytes} bytes together, and a mod may have at most {MOST_TABLE_BYTES_OF_MOD}. A table can have `max_rows` times the longest key and the longest value. The largest one is `[tables.{largest}]`"
+        ));
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+fn encounters(item: &Item) -> Result<Vec<EncounterSection>, String> {
+    let mut out = Vec::new();
+    for (name, item) in table(item, "encounters")?.iter() {
+        let name = named(name, "encounters")?;
+        let section = &format!("encounters.{name}");
+        let of = table(item, section)?;
+        known(of, section, &["creatures", "range_m"])?;
+        let creatures = of.get("creatures").and_then(Item::as_table_like);
+        let creatures = creatures.ok_or_else(|| {
+            format!(
+                "mod.toml `[{section}]` needs `creatures`, a table with the templates of the creatures and how many there are of each, for example `creatures = {{ g_kathhound01 = 3 }}`"
+            )
+        })?;
+        let mut kinds: Vec<(String, u8)> = Vec::new();
+        for (template, count) in creatures.iter() {
+            let is_template = (1..=MOST_TEMPLATE_BYTES).contains(&template.len())
+                && (template.bytes()).all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+            let count = count
+                .as_integer()
+                .filter(|count| (1..=MOST_CREATURES as i64).contains(count));
+            let (true, Some(count)) = (is_template, count) else {
+                return Err(format!(
+                    "mod.toml `[{section}].creatures` has the entry `{template}`. An entry is the name of a creature's template with at most {MOST_TEMPLATE_BYTES} letters, and a number from 1 to {MOST_CREATURES}"
+                ));
+            };
+            kinds.push((template.to_ascii_lowercase(), count as u8));
+        }
+        let count: usize = kinds.iter().map(|(_, count)| usize::from(*count)).sum();
+        if kinds.is_empty() || kinds.len() > MOST_KINDS || count > MOST_CREATURES {
+            return Err(format!(
+                "mod.toml `[{section}].creatures` has {count} creatures of {} kinds. An encounter has 1 to {MOST_CREATURES} creatures of at most {MOST_KINDS} kinds",
+                kinds.len()
+            ));
+        }
+        let range_m = match of.get("range_m") {
+            None => RANGE_M,
+            Some(value) => {
+                let value = value
+                    .as_float()
+                    .or(value.as_integer().map(|value| value as f64));
+                let value = value.map(|value| value as f32);
+                let value = value.filter(|value| (1.0..=MOST_ENCOUNTER_RANGE_M).contains(value));
+                value.ok_or_else(|| {
+                    format!(
+                        "mod.toml `[{section}].range_m` must be a number from 1 to {MOST_ENCOUNTER_RANGE_M}"
+                    )
+                })?
+            }
+        };
+        out.push(EncounterSection {
+            name,
+            creatures: kinds,
+            range_m,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+fn session_section(item: &Item) -> Result<SessionSection, String> {
+    let of = table(item, "session")?;
+    known(of, "session", &["clock", "trade_approval_s", "belongs_to"])?;
+    let mut section = SessionSection {
+        fixed_clock: word(of, "session", "clock", &["free", "fixed"])? == Some("fixed"),
+        trade_approval_s: number(of, "session", "trade_approval_s", (1, MOST_APPROVAL_S))?,
+        own_credits: false,
+    };
+    let Some(owners) = of.get("belongs_to") else {
+        return Ok(section);
+    };
+    const OWNERS: &str = "session.belongs_to";
+    let owners = table(owners, OWNERS)?;
+    // What the engine can give only to one kind of owner has only that word.
+    let kinds: [(&str, &[&str]); 5] = [
+        ("credits", &["group", "character"]),
+        ("items", &["group"]),
+        ("experience", &["group"]),
+        ("reputation", &["group"]),
+        ("quests", &["world"]),
+    ];
+    known(owners, OWNERS, &kinds.map(|(key, _)| key))?;
+    for (key, words) in kinds {
+        let owner = word(owners, OWNERS, key, words)?;
+        section.own_credits |= key == "credits" && owner == Some("character");
+    }
+    Ok(section)
+}

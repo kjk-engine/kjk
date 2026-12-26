@@ -7,6 +7,12 @@
 
 use std::sync::Arc;
 
+use sim_core::{CraftPos, DetQuat, InternId, PartInstanceId};
+use sim_world::craft::{
+    AttachSlot, Attached, Contact, CraftBody, CraftPilot, CraftShot, CraftState, CraftStats,
+    CraftSystems, FittedPart, RigidState, SeatState, Seats,
+};
+
 use crate::determinism::{GROUND, Run, Setup, pilot, proving_ground, proving_ground_named};
 use crate::script::State;
 use crate::script::party::Npc;
@@ -109,6 +115,10 @@ pub fn kitchen_sink() -> (Level, Save) {
     run.install(&left);
     steps(&mut run, 200);
     run.install(&ground);
+    let (station, fighter) = crafts();
+    let station = run.world.spawn_craft(&station).expect("a free number");
+    let fighter = fighter(station);
+    run.world.spawn_craft(&fighter).expect("a free number");
     steps(&mut run, 200);
     let mut save = Save {
         hz: setup.rate.hz(),
@@ -124,6 +134,137 @@ pub fn kitchen_sink() -> (Level, Save) {
     (ground, save)
 }
 
+/// A station that turns, and the fighter that is docked at it once the station
+/// has its number.
+fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
+    let place = |at: [f64; 3]| CraftPos::from_metres(at).expect("a place in the cell");
+    let mut body = RigidState::at(place([30.0, 40.0, 50.5]), DetQuat::IDENTITY);
+    (body.vel, body.spin) = ([0.25, 0.0, -0.125], [0.0, 0.0, 0.1]);
+    let class = InternId::of("fixture:vehicle/station");
+    let station = CraftState {
+        body: Some(CraftBody::new(class, InternId::NONE, body)),
+        seats: Some(Seats(vec![SeatState::default(); 2])),
+        ..CraftState::default()
+    };
+    let fighter = move |parent| {
+        let mut craft = CraftBody::new(
+            InternId::of("fixture:vehicle/fighter"),
+            InternId::of("fixture:handling/fighter"),
+            RigidState::default(),
+        );
+        craft.contact = Contact::Docked(parent, 1);
+        craft.control.throttle = 100;
+        craft.model[0] = 7;
+        let part = FittedPart {
+            instance: PartInstanceId(5),
+            hardpoint: InternId::of("engine"),
+            part: InternId::of("fixture:part/engine"),
+            integrity: 900,
+            heat: 20,
+            wait_ms: 0,
+            on: true,
+            hot: true,
+        };
+        CraftState {
+            body: Some(craft),
+            pilot: Some(CraftPilot {
+                target: Some(crate::SimId(41)),
+                mode: 1,
+                until_ms: 900,
+                seen_ms: 800,
+                place: place([140.0, -30.0, 12.5]),
+                vel: [20.0, 0.0, -3.0],
+                accel: [0.5, -9.0, 4.0],
+                away: place([-60.0, 10.0, 7.0]),
+                error: [12, -30],
+                choice: sim_world::craft::Choice::Flee,
+                cargo: sim_world::craft::Cargo::Loot,
+                has_called: true,
+                party: true,
+                stands_in: true,
+                wing: Some(sim_world::craft::Wing {
+                    leader: parent,
+                    slot: 2,
+                    formation: InternId::of("kjk.vehicles:formation/arrowhead"),
+                }),
+                order: sim_world::craft::Order::Hold(place([5.0, 60.0, -8.0])),
+                ..CraftPilot::new(InternId::of("kjk.vehicles:pilot/regular"), 1)
+            }),
+            seats: Some(Seats(vec![SeatState {
+                occupant: None,
+                aim: [100, -200],
+                fires: 1,
+                lock: Some(crate::SimId(41)),
+                lock_ms: 700,
+                busy_ms: 30,
+                prey: Some(crate::SimId(41)),
+                error: [-6, 15],
+                player: sim_world::craft::Presence::Away(400),
+            }])),
+            systems: Some(CraftSystems {
+                parts: vec![part],
+                pips: [4, 2, 4, 2],
+                hull: 300,
+                shields: [50, 40, 0, 0],
+                shield_wait_ms: [900, 0, 0, 0],
+                spent_ms: 1_250,
+                felled_by: Some(crate::SimId(43)),
+                effects: vec![sim_world::craft::StatEffect {
+                    of: crate::InternId(0x0123_4567_89ab_cdef),
+                    key: 3,
+                    stat: sim_core::craft::Stat::Signature,
+                    by: -950,
+                    until_ms: 1_700,
+                }],
+            }),
+            stats: Some(CraftStats {
+                mass_kg: 9_000.0,
+                thrust: [40.0, 20.0, 10.0, 10.0, 15.0, 15.0],
+                turn: [1.0, 0.5, 2.0],
+                top_speed: 200.0,
+                boost_speed: 300.0,
+            }),
+            attached: Some(Attached {
+                parent,
+                slot: AttachSlot::Dock(1),
+                local: RigidState::at(place([12.0, 0.0, 1.0]), DetQuat::IDENTITY),
+            }),
+            // No craft has all of the parts. A list of every part shows that none is
+            // left out of a snapshot.
+            missile: Some(sim_world::craft::CraftMissile {
+                shooter: parent,
+                gun: 2,
+                gunner: Some(crate::SimId(3)),
+                target: Some(crate::SimId(41)),
+                start_ms: 640,
+            }),
+            helm: Some(sim_world::craft::Helm {
+                course: sim_world::craft::Course::Keep {
+                    to: parent,
+                    side: sim_world::craft::HelmSide::Left,
+                    far_m: 3_000,
+                },
+                speed: 120,
+                is_let_go: true,
+            }),
+            travel: Some(sim_world::travel::Travel::Jump(sim_world::travel::Jump {
+                to: InternId::of("kjk.space:body/dantooine"),
+                from: InternId::of("kjk.space:system/halvane"),
+                from_km: [-7, 8, 1 << 57],
+                since_ms: 600,
+                until_ms: 9_600,
+                stages: 3,
+                passed: 1,
+            })),
+            object: Some(sim_world::craft::SpaceObject {
+                until_ms: 90_000,
+                near: Some(parent),
+            }),
+        }
+    };
+    (station, fighter)
+}
+
 /// What the run leaves at its start, given by hand: plausible, not played.
 fn fill(save: &mut Save, ground: &Level) {
     let snapshot = &mut save.snapshot;
@@ -137,6 +278,19 @@ fn fill(save: &mut Save, ground: &Level) {
         npc: 0,
         at_ms: 500,
     });
+    snapshot.shots = (snapshot.crafts.iter())
+        .map(|(shooter, _)| sim_world::craft::CraftShot {
+            kind: InternId::of("fixture:shot/laser"),
+            shooter: *shooter,
+            gun: 1,
+            gunner: Some(crate::SimId(41)),
+            from: CraftPos::ORIGIN,
+            vel: [300.0, 0.0, -20.0],
+            start_ms: snapshot.time_ms,
+            lag_ms: 40,
+            count: 2,
+        })
+        .collect();
     snapshot.leading = snapshot.entities.first().map(|entity| entity.id);
     snapshot.solo = true;
     snapshot.puppets = snapshot
@@ -308,6 +462,50 @@ fn fill(save: &mut Save, ground: &Level) {
         topic: "fixture.ping".into(),
         payload: vec![1, 2],
     });
+    snapshot.contacts.put(sim_world::contacts::ContactList::new(
+        crate::SimId(1),
+        vec![sim_world::contacts::SensorContact {
+            craft: crate::SimId(2),
+            level: sim_world::contacts::ContactLevel::Identified,
+            since_ms: 1_200,
+            seen_ms: 1_500,
+            scan_ms: 40,
+        }],
+    ));
+    let mut ledger = sim_core::tables::Tables::declared(
+        &Default::default(),
+        &[sim_core::tables::TableSpec {
+            mod_id: "fixture-mod".into(),
+            name: "ledger".into(),
+            key: sim_core::tables::KeyKind::Text(32),
+            value: sim_core::tables::RowSize::Most(8),
+            max_rows: 4,
+        }],
+    );
+    let _ = ledger.set(0, b"spice", &[7, 0, 0, 0]);
+    snapshot.mod_data = sim_world::ModData {
+        tables: ledger,
+        systems: vec![sim_core::systems::SystemState {
+            mod_id: "fixture-mod".into(),
+            job: Some(sim_core::systems::Job {
+                work: sim_core::systems::Work::Skip { seconds: 60 },
+                cursor: [3; 16],
+                calls: 2,
+            }),
+            owed: 1,
+            since: 10,
+            cursor: [0; 16],
+            skipped_s: 5,
+        }],
+        heard: vec![sim_world::Heard {
+            cell: crate::CellId(3),
+            tick: 90,
+            emitter_priority: -1,
+            emitter_mod_index: 2,
+            sequence: 4,
+            hooks: 7,
+        }],
+    };
     save.mods.push(crate::SavedModRecord {
         id: "fixture-mod".into(),
         version: "1.0.0".into(),
@@ -358,6 +556,13 @@ fn fill(save: &mut Save, ground: &Level) {
     script.pazaak_won = true;
     script.credits_started = true;
     script.load_from_save = true;
+    script.ship_fight = Some(crate::minigame::ShipFight {
+        time_ms: 1_500,
+        ship: Some(crate::SimId(2)),
+        hit_points: vec![Some(3_000), None],
+    });
+    script.mods = mods();
+    script.quotes.insert(1, quotes());
     script.seen_templates.insert("g_i_datapad001".into());
     script.last_detect_ms = 2_000;
     script.next = 9;
@@ -602,6 +807,40 @@ pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
             &rules::DEFAULTS,
         ),
     )];
+    let seat = |occupant| SeatState {
+        occupant: Some(occupant),
+        ..SeatState::default()
+    };
+    let mut touching = CraftBody::new(InternId::NONE, InternId::NONE, RigidState::default());
+    touching.contact = Contact::TouchedDown(who);
+    let carried = CraftState {
+        body: Some(touching),
+        seats: Some(Seats(vec![seat(who)])),
+        attached: Some(Attached {
+            parent: who,
+            slot: AttachSlot::Interior,
+            local: RigidState::default(),
+        }),
+        ..CraftState::default()
+    };
+    let carrier = CraftState {
+        seats: Some(Seats(vec![seat(other)])),
+        ..CraftState::default()
+    };
+    snapshot.crafts = vec![(other, carried), (who, carrier)];
+    snapshot.shots = [(who, other), (other, who)]
+        .map(|(shooter, gunner)| CraftShot {
+            kind: InternId::NONE,
+            shooter,
+            gun: 2,
+            gunner: Some(gunner),
+            from: CraftPos::ORIGIN,
+            vel: [1.0, 2.0, 3.0],
+            start_ms: snapshot.time_ms,
+            lag_ms: 250,
+            count: 4,
+        })
+        .to_vec();
 
     let goods = Arc::make_mut(&mut snapshot.goods);
     let trade = |store: crate::SimId| inventory::Trade {
@@ -632,6 +871,13 @@ pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
     )];
     goods.trades = vec![(other.0, trade(who)), (id, trade(other))];
     goods.empty = vec![id];
+    goods.purses = vec![(0, 60)];
+    goods.offers = vec![crate::script::quotes::Offer {
+        trader: 1,
+        is_buying: true,
+        template: "g_i_medeqpmnt01".into(),
+        price: 132,
+    }];
     let progress = Arc::make_mut(&mut snapshot.progress);
     progress.careers.insert(id, vec![(0, 1)]);
     progress.unspent.insert(id, 1);
@@ -810,6 +1056,8 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         mod_nav_goals: _,
         mod_facing_goals: _,
         link_crossings: _,
+        crafts: _,
+        shots: _,
         shared: _,
         authority: _,
         ids: _,
@@ -822,14 +1070,16 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         mod_kv: _,
         authority_kv: _,
         deferred_mod_events: _,
+        contacts: _,
+        mod_data: _,
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
         world_fade_in, video_effect, talk, goods, spawned, visitors, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, shared, authority, ids, next_cell,
-        active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
+        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, crafts, shots, shared, authority, ids, next_cell,
+        active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events, contacts, mod_data,
     );
     let State {
         numbers: _,
@@ -922,6 +1172,9 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         location_cells: _,
         current_cell: _,
         time_runs_on: _,
+        ship_fight: _,
+        mods: _,
+        quotes: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
@@ -937,7 +1190,77 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
         cost_multipliers, button_mash, subscreen, hints, credits_started, seen_templates,
-        load_from_save,
+        load_from_save, ship_fight, mods, quotes,
     );
     out
+}
+
+/// The price of an item that a mod changed.
+fn quotes() -> crate::script::quotes::Quotes {
+    use crate::script::quotes::{Quote, Quotes};
+    let quote = Quote {
+        price: 132,
+        at_ms: 8_000,
+    };
+    Quotes([((true, "g_i_medeqpmnt01".to_string()), quote)].into())
+}
+
+/// Everything that mods can add to a campaign.
+fn mods() -> crate::script::mods::ModCampaign {
+    use sim_core::campaign::{Good, Leg, Owner, PurseId, Trade, credits};
+    let own = Owner::Holder(crate::SimId(1));
+    let guild = Owner::Faction(sim_core::InternId::of("fixture-mod:guild"));
+    let money = Leg {
+        from: Some(own),
+        to: Some(guild),
+        good: Good::Money {
+            currency: credits(),
+            amount: 40,
+        },
+    };
+    let goods = Leg {
+        from: Some(Owner::Holder(crate::SimId(2))),
+        to: Some(own),
+        good: Good::Items {
+            template: "g_i_medeqpmnt01".into(),
+            count: 2,
+        },
+    };
+    let held = crate::script::mods::HeldTrade {
+        mod_id: "fixture-mod".into(),
+        trade: Trade {
+            number: 7,
+            actor: crate::SimId(1),
+            legs: vec![money, goods],
+        },
+        until_ms: 12_000,
+        reserved: crate::script::mods::Reserved {
+            money: vec![(PurseId::credits_of(own), 40)],
+            items: vec![crate::script::mods::ReservedItem {
+                item: crate::inventory::FIRST_ITEM,
+                from: Some(2),
+                leg: 1,
+            }],
+        },
+    };
+    crate::script::mods::ModCampaign {
+        skipped_ms: 3_600_000,
+        players: [(0, crate::script::mods::Purse { own: 1, acts: 2 })].into(),
+        money: [
+            (PurseId::credits_of(own), 60),
+            (PurseId::credits_of(guild), 0),
+        ]
+        .into(),
+        trades: [(3, held)].into(),
+        next_trade: 4,
+        made: [(2, "fixture-mod".to_string())].into(),
+        waits: [(
+            1,
+            crate::script::mods::Wait {
+                seconds: 60,
+                until_ms: 9_000,
+            },
+        )]
+        .into(),
+    }
 }

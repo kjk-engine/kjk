@@ -15,12 +15,16 @@
 //! See `docs/LIFECYCLE.md`.
 
 pub mod area_additions;
+#[cfg(feature = "probes")]
+pub mod campaign_probes;
 pub mod classes;
 pub mod codex;
 pub mod combat_mode;
 mod doors;
 pub mod encounters;
 pub mod imported;
+#[cfg(feature = "probes")]
+pub mod interop_probes;
 mod items;
 pub mod ja_anims;
 pub mod journal;
@@ -28,7 +32,14 @@ mod library;
 pub mod links;
 pub mod lobby;
 mod minigame;
+pub mod mod_campaign;
 pub mod mod_hooks;
+#[cfg(feature = "wasm-mods")]
+mod mod_pilots;
+pub mod mod_plugins;
+pub mod mod_scripts;
+pub mod mod_space;
+pub mod mod_vehicles;
 pub mod odyssey_anim;
 pub use minigame::probes as minigame_probes;
 mod objects;
@@ -40,6 +51,7 @@ pub mod rows;
 mod sheets;
 mod sim_bounds;
 pub mod view_rig;
+pub mod view_vehicles;
 pub mod workshop;
 
 pub use collision_odyssey::Collision;
@@ -1404,6 +1416,7 @@ pub fn plan_with_additions(
             .flat_map(|(_, facts)| &facts.scripts)
             .map(|(_, script)| script.clone())
             .chain(SCREEN_SCRIPTS.iter().map(|script| script.to_string()))
+            .chain(source.mod_scripts())
             .chain(
                 minigame
                     .iter()
@@ -1562,10 +1575,10 @@ pub fn plan_with_additions(
              strings: named,
              ..
          }| {
-            named_creatures = named
-                .iter()
+            // The mods' encounters name more.
+            named_creatures = (named.iter().cloned())
+                .chain(source.mod_creatures())
                 .filter(|name| source.exists(name, ResType::UTC))
-                .cloned()
                 .collect();
             let items = match imported {
                 Some(imported) => {

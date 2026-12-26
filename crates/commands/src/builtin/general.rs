@@ -60,6 +60,26 @@ pub static SPECS: &[Spec] = &[
         kind: Kind::Local,
         run: version,
     },
+    Spec {
+        name: "joystick",
+        aliases: &[],
+        args: &[
+            Arg::optional("USE", ArgKind::OneOf(&JOYSTICK_USES)),
+            Arg::optional("CHANGE", ArgKind::OneOf(&["reverse", "middle", "off"])),
+        ],
+        help: "Set up a joystick, a throttle or pedals for vehicles. With a USE, such as pitch, the game waits for the axis or the button that you move next. \"reverse\" turns an axis round. \"middle\" lets a throttle stand still in the middle of its way and go backward below it. \"off\" takes the axis away. Without a USE, the command lists your devices and what each use has.",
+        example: "joystick pitch",
+        group: Group::General,
+        place: Place::Anywhere,
+        kind: Kind::Local,
+        run: joystick,
+    },
+];
+
+/// What an axis or a button of a joystick can do in a vehicle.
+pub const JOYSTICK_USES: [&str; 14] = [
+    "pitch", "yaw", "roll", "throttle", "side", "lift", "fire", "altfire", "boost", "assist",
+    "dock", "leave", "up", "down",
 ];
 
 fn help(parsed: &Parsed, facts: &Facts) -> Ran {
@@ -118,6 +138,11 @@ fn whereami(_: &Parsed, facts: &Facts) -> Ran {
         Some([x, y, z]) => print(format!("Module: {module} (x={x:.2}, y={y:.2}, z={z:.2})")),
         None => print(format!("Module: {module} (no player character)")),
     }
+}
+
+fn joystick(parsed: &Parsed, _: &Facts) -> Ran {
+    let words = (0..2).filter_map(|at| parsed.word(at));
+    Ok(vec![Effect::Joystick(words.map(str::to_string).collect())])
 }
 
 fn version(_: &Parsed, facts: &Facts) -> Ran {

@@ -25,6 +25,10 @@ const REACH_M: f32 = 12.0;
 const MOST_NEAR: usize = 6;
 /// The most things that are restored because the body has to do with them.
 const MOST_TIED: usize = 16;
+/// How far a craft that the player steers comes in the ticks that are repeated,
+/// in seconds of its speed. A thing that it can reach in that time is as near as
+/// one within `REACH_M`.
+const AHEAD_S: f32 = 0.35;
 
 /// `snapshot` with only the body `own`, what the body has to do with, and what
 /// is nearest to it. For a cell that the body is about to enter, `enters` is
@@ -34,9 +38,16 @@ pub fn near(snapshot: &Snapshot, own: Option<SimId>, enters: Option<[f32; 3]>) -
     let body = own.and_then(|own| snapshot.get(own));
     let body = body.filter(|_| enters.is_none());
     let at = enters.or(body.map(|body| body.position));
+    let rides = body.map_or_else(Vec::new, |body| ridden(snapshot, body.id));
+    let reach = REACH_M + AHEAD_S * speed(snapshot, rides.first());
     let (mut tied, mut others) = (Vec::new(), Vec::new());
     for (place, entity) in snapshot.entities.iter().enumerate() {
         if Some(entity.id) == own {
+            continue;
+        }
+        // The craft that carries the body comes first, so it is never left out.
+        if rides.contains(&entity.id) {
+            tied.insert(0, place);
             continue;
         }
         if body.is_some_and(|body| is_tied(body, entity)) {
@@ -46,7 +57,7 @@ pub fn near(snapshot: &Snapshot, own: Option<SimId>, enters: Option<[f32; 3]>) -
         let apart = at
             .map(|at| sub(entity.position, at))
             .map(|way| dot(way, way));
-        if let Some(apart) = apart.filter(|apart| *apart <= REACH_M * REACH_M) {
+        if let Some(apart) = apart.filter(|apart| *apart <= reach * reach) {
             others.push((apart, place));
         }
     }
@@ -59,6 +70,31 @@ pub fn near(snapshot: &Snapshot, own: Option<SimId>, enters: Option<[f32; 3]>) -
         .collect();
     few.sort_unstable_by_key(|entity| entity.id);
     with_entities(snapshot, few)
+}
+
+/// The craft that `body` sits in, and the craft that this one is joined to, and so
+/// on.
+fn ridden(snapshot: &Snapshot, body: SimId) -> Vec<SimId> {
+    let mut found: Vec<SimId> = Vec::new();
+    let mut of = body;
+    while found.len() < MOST_NEAR
+        && let Ok(at) = snapshot.crafts.binary_search_by_key(&of, |(id, _)| *id)
+        && let Some(on) = snapshot.crafts[at].1.attached
+        && !found.contains(&on.parent)
+    {
+        found.push(on.parent);
+        of = on.parent;
+    }
+    found
+}
+
+/// How fast the craft `id` is, in metres per second.
+fn speed(snapshot: &Snapshot, id: Option<&SimId>) -> f32 {
+    let body = id.and_then(|id| {
+        let at = snapshot.crafts.binary_search_by_key(id, |(id, _)| *id);
+        snapshot.crafts[at.ok()?].1.body
+    });
+    body.map_or(0.0, |craft| dot(craft.body.vel, craft.body.vel).sqrt())
 }
 
 /// Makes a function that copies a snapshot, but with other entities. The
@@ -82,7 +118,7 @@ copy_all_but_entities! {
     targeted_blocks waiting damage_taken cheats combat_exchanges force_leaps mod_pause
     world_conversations ai_styles mod_nav_goals mod_facing_goals link_crossings shared authority
     ids next_cell active_sim_modes mode_epoch pending_mode_switch mod_components
-    authority_components mod_kv authority_kv deferred_mod_events
+    authority_components mod_kv authority_kv deferred_mod_events crafts shots contacts mod_data
 }
 
 /// Whether `body` cannot move as it does on the host without `other`: the two

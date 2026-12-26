@@ -12,7 +12,8 @@ use crate::rebase::rebase_body;
 use crate::saber::blades::Sweep;
 use crate::world::Targets;
 
-/// Ticks of poses kept (512 ms at 125 Hz).
+/// Ticks of poses kept at least (512 ms at 125 Hz). A longer lag allowance in the
+/// rulebook keeps more ([`History::fit`]).
 pub const HISTORY: usize = 64;
 /// Maximum rewind window in milliseconds.
 pub const REWIND_MS: u64 = rules::sabers::lag::REWIND_MS;
@@ -57,27 +58,49 @@ impl Rebase for Pose {
     }
 }
 
+/// The poses of one character, in slots by tick modulo their number.
+type Slots = Box<[Option<Pose>]>;
+
+/// The slot of `tick` among `slots`.
+fn slot_of(tick: u64, slots: usize) -> usize {
+    (tick % slots as u64) as usize
+}
+
+/// `old` with `count` slots.
+fn moved_into(old: &[Option<Pose>], count: usize) -> Slots {
+    let mut slots: Slots = vec![None; count].into();
+    for pose in old.iter().flatten() {
+        let slot = &mut slots[slot_of(pose.tick, count)];
+        if slot.is_none_or(|other| other.tick < pose.tick) {
+            *slot = Some(*pose);
+        }
+    }
+    slots
+}
+
 /// Rolling per-character pose and blade history for lag compensation.
 #[derive(Resource, Default)]
 pub struct History {
     /// The earliest tick a rewind may reach.
     first_tick: u64,
-    /// Each character's poses, in slots by tick modulo `HISTORY`.
-    poses: BTreeMap<SimId, [Option<Pose>; HISTORY]>,
+    /// How many ticks are kept beyond [`HISTORY`].
+    more: usize,
+    /// Each character's poses.
+    poses: BTreeMap<SimId, Slots>,
 }
 
 /// Lag-compensation pose history ring extracted from one cell and rebased into
 /// another cell's coordinate frame (`H10` / `S16`).
 #[derive(Debug, Clone)]
 pub struct RehomedHistory {
-    slots: [Option<Pose>; HISTORY],
+    slots: Slots,
 }
 
 /// What a tick writes over in a [`History`]: each character's pose in that
 /// tick's slot.
 #[derive(Debug, Clone)]
 pub struct Undo {
-    slot: usize,
+    tick: u64,
     poses: Vec<(SimId, Option<Pose>)>,
 }
 
@@ -90,11 +113,32 @@ impl Rebase for History {
 }
 
 impl History {
+    /// How many ticks are kept.
+    fn len(&self) -> usize {
+        HISTORY + self.more
+    }
+
+    /// Keeps enough ticks of `msec` for the lag allowance of `book`. It never
+    /// keeps fewer than before.
+    pub fn fit(&mut self, msec: u32, book: &rules::RuleBook) {
+        // The tick that a rewind starts from needs a slot too.
+        let ticks = book.sabers.lag.rewind_ms / u64::from(msec.max(1)) + 1;
+        let more = (ticks as usize).saturating_sub(HISTORY);
+        if more <= self.more {
+            return;
+        }
+        self.more = more;
+        let count = self.len();
+        for slots in self.poses.values_mut() {
+            *slots = moved_into(slots, count);
+        }
+    }
+
     /// What `tick` will write over.
     pub fn before(&self, tick: u64) -> Undo {
-        let slot = (tick % HISTORY as u64) as usize;
+        let slot = slot_of(tick, self.len());
         Undo {
-            slot,
+            tick,
             poses: (self.poses.iter())
                 .map(|(id, slots)| (*id, slots[slot]))
                 .collect(),
@@ -106,11 +150,21 @@ impl History {
     /// left. Only a crossing ([`Self::take_and_rebase`]) and a restore remove
     /// poses, and neither happens between [`Self::before`] and here.
     pub fn undo(&mut self, undo: Undo) {
-        let Undo { slot, poses } = undo;
+        let Undo { tick, poses } = undo;
+        let count = self.len();
+        let slot = slot_of(tick, count);
         let kept: BTreeMap<_, _> = poses.into_iter().collect();
         self.poses.retain(|id, slots| match kept.get(id) {
             Some(pose) => {
-                slots[slot] = *pose;
+                if slots[slot].is_some_and(|now| now.tick == tick) {
+                    slots[slot] = None;
+                }
+                if let Some(old) = *pose {
+                    let old_slot = &mut slots[slot_of(old.tick, count)];
+                    if old_slot.is_none_or(|other| other.tick < old.tick) {
+                        *old_slot = Some(old);
+                    }
+                }
                 true
             }
             None => false,
@@ -123,11 +177,12 @@ impl History {
     pub fn new(first_tick: u64) -> History {
         History {
             first_tick,
+            more: 0,
             poses: BTreeMap::new(),
         }
     }
 
-    /// Removes `id`'s 64-tick lag-compensation pose history from this cell and
+    /// Removes `id`'s lag-compensation pose history from this cell and
     /// rebases every recorded `Body`, blade `Sweep`, and `Stand` origin by
     /// `xform` (`src -> dst`) so cross-seam lag rewinds hit identically to a
     /// single cell (`H10` / `S16`).
@@ -139,7 +194,12 @@ impl History {
 
     /// Inserts a rebased [`RehomedHistory`] ring into the destination cell.
     pub fn insert_rehomed(&mut self, id: SimId, rehomed: RehomedHistory) {
-        self.poses.insert(id, rehomed.slots);
+        let slots = if rehomed.slots.len() == self.len() {
+            rehomed.slots
+        } else {
+            moved_into(&rehomed.slots, self.len())
+        };
+        self.poses.insert(id, slots);
     }
 
     /// Clears all stored pose slots in place and sets `first_tick`, reusing
@@ -155,13 +215,14 @@ impl History {
     /// Drops any entity whose slot at `tick` is empty.
     #[inline]
     pub fn prune_to_slot(&mut self, tick: u64) {
-        let slot_idx = (tick % HISTORY as u64) as usize;
+        let slot_idx = slot_of(tick, self.len());
         self.poses.retain(|_, slots| slots[slot_idx].is_some());
     }
 
     fn slot(&mut self, tick: u64, id: SimId) -> &mut Pose {
-        let slots = self.poses.entry(id).or_insert([None; HISTORY]);
-        let slot = &mut slots[(tick % HISTORY as u64) as usize];
+        let count = self.len();
+        let slots = (self.poses.entry(id)).or_insert_with(|| vec![None; count].into());
+        let slot = &mut slots[slot_of(tick, count)];
         if slot.is_none_or(|pose| pose.tick != tick) {
             *slot = Some(Pose {
                 tick,
@@ -189,9 +250,15 @@ impl History {
 
     #[inline]
     fn at(&self, tick: u64, id: SimId) -> Option<&Pose> {
-        self.poses.get(&id)?[(tick % HISTORY as u64) as usize]
+        self.poses.get(&id)?[slot_of(tick, self.len())]
             .as_ref()
             .filter(|pose| pose.tick == tick)
+    }
+
+    /// The body of `id` at `tick`, if it was there and alive.
+    #[inline]
+    pub fn body_at(&self, tick: u64, id: SimId) -> Option<Body> {
+        self.at(tick, id)?.body
     }
 
     /// Returns `id`'s blade fence at `tick`, if recorded.

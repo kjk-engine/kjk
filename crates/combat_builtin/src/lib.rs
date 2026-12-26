@@ -1,15 +1,15 @@
 //! The single list of built-in stage plugins and native combat modes compiled
 //! into this build.
 //!
-//! `launcher`, `approved_tests`, Studio, and the save editor call
-//! [`stage_plugins`] and [`combat_modes`] instead of listing combat crates
-//! directly. This crate depends only on `combat_api`, `sim_world`, and the
+//! `kjk` adds them to its engine with [`register`]. `approved_tests`, Studio, and
+//! the save editor call [`stage_plugins`] and [`combat_modes`] instead of listing
+//! combat crates directly. This crate depends only on `combat_api`, `sim_world`, and the
 //! optional combat crates (`combat_action`, `combat_rtwp`).
 
 use std::sync::{Arc, OnceLock};
 
 use combat_api::CombatModeRegistry;
-use sim_world::StagePlugin;
+use sim_world::{Engine, EngineBuilder, EngineError, NativePlugin, SimPlugin};
 
 /// Built-in mode identifier recorded in co-op credentials and replays when
 /// real-time combat (`combat-action`) is compiled in.
@@ -30,51 +30,57 @@ pub const CLASSIC_FIXED_MODE_ID: &str = "combat-rtwp-fixed";
 #[cfg(all(not(feature = "combat-action"), feature = "combat-rtwp"))]
 pub const CLASSIC_FIXED_MODE_VERSION: &str = "1.0.0";
 
-/// Returns the cached list of built-in stage plugins compiled into this build.
-///
-/// Every call returns a clone of the same [`Arc`], avoiding repeated plugin
-/// allocations across world builds.
-pub fn stage_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
-    static PLUGINS: OnceLock<Arc<[Arc<dyn StagePlugin>]>> = OnceLock::new();
-    Arc::clone(PLUGINS.get_or_init(|| {
-        let plugins: Vec<Arc<dyn StagePlugin>> = vec![
-            #[cfg(feature = "combat-action")]
-            Arc::new(combat_action::CombatActionPlugin),
-            #[cfg(feature = "combat-rtwp")]
-            Arc::new(combat_rtwp::ClassicCombatPlugin),
-        ];
-        Arc::from(plugins)
-    }))
-}
+/// The name of this crate in an engine.
+pub const OWNER: &str = "kjk.combat";
 
-/// Returns the cached registry of built-in native combat modes compiled into
-/// this build.
+/// Adds the combat of kjk to an engine: the stage plugins and the combat modes
+/// compiled into this build.
 ///
 /// When `combat-action` is off, the Classic mode is registered with
 /// `switchable = false` so the simulation treats it as permanently active, and
-/// [`CLASSIC_FIXED_MODE_ID`] is recorded alongside it for replay and co-op
+/// `CLASSIC_FIXED_MODE_ID` is recorded alongside it for replay and co-op
 /// handshake checks.
+pub fn register(engine: &mut EngineBuilder) -> Result<(), EngineError> {
+    engine.plugin(NativePlugin {
+        id: OWNER,
+        version: "1.0.0",
+        several_cells: true,
+    })?;
+    #[cfg(feature = "combat-action")]
+    {
+        engine.stages(Arc::new(combat_action::CombatActionPlugin));
+        engine.combat_version(ACTION_MODE_ID, ACTION_MODE_VERSION);
+    }
+    #[cfg(all(not(feature = "combat-action"), feature = "combat-rtwp"))]
+    engine.combat_version(CLASSIC_FIXED_MODE_ID, CLASSIC_FIXED_MODE_VERSION);
+    #[cfg(feature = "combat-rtwp")]
+    {
+        engine.stages(Arc::new(combat_rtwp::ClassicCombatPlugin));
+        let mode = combat_rtwp::description().with_switchable(cfg!(feature = "combat-action"));
+        engine.combat_mode(combat_rtwp::MOD_INDEX, mode)?;
+    }
+    Ok(())
+}
+
+/// An engine with nothing but the combat of kjk, made once.
+fn combat_only() -> &'static Engine {
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let mut engine = EngineBuilder::new();
+        // An empty engine has nothing of the same name yet.
+        let _ = register(&mut engine);
+        engine.build()
+    })
+}
+
+/// Returns the built-in stage plugins compiled into this build. Every call
+/// returns a clone of the same [`Arc`].
+pub fn stage_plugins() -> Arc<[Arc<dyn SimPlugin>]> {
+    combat_only().stages()
+}
+
+/// Returns the registry of built-in native combat modes compiled into this
+/// build.
 pub fn combat_modes() -> CombatModeRegistry {
-    static MODES: OnceLock<CombatModeRegistry> = OnceLock::new();
-    MODES
-        .get_or_init(|| {
-            #[allow(unused_mut)]
-            let mut builder = CombatModeRegistry::builder();
-            #[cfg(feature = "combat-action")]
-            {
-                builder.record_builtin_version(ACTION_MODE_ID, ACTION_MODE_VERSION);
-            }
-            #[cfg(all(not(feature = "combat-action"), feature = "combat-rtwp"))]
-            {
-                builder.record_builtin_version(CLASSIC_FIXED_MODE_ID, CLASSIC_FIXED_MODE_VERSION);
-            }
-            #[cfg(feature = "combat-rtwp")]
-            {
-                let desc =
-                    combat_rtwp::description().with_switchable(cfg!(feature = "combat-action"));
-                let _ = builder.register_builtin(combat_rtwp::MOD_INDEX, desc);
-            }
-            builder.build()
-        })
-        .clone()
+    combat_only().combat_modes().clone()
 }

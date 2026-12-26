@@ -112,9 +112,12 @@ impl Doorways {
             return false;
         };
         let [from_cell, to_cell] = [self.here, to].map(|room| self.rooms[room].spot.cell);
-        let speed = |cell: Option<_>| cell.map_or([0.0; 3], |cell| self.ahead.speed(cell));
-        let gained = sub(speed(from_cell), speed(to_cell));
-        let mut there = self.world(to, Some(way.apply_metres(own.position)));
+        let arrives = way.apply_metres(own.position);
+        let speed =
+            |cell: Option<_>, at| cell.map_or([0.0; 3], |cell| self.ahead.velocity(tick, cell, at));
+        let left = way.turn(speed(from_cell, own.position));
+        let gained = sub(left, speed(to_cell, arrives));
+        let mut there = self.world(to, Some(arrives));
         let mut enter = |there: &mut Box<_>| take_through(world, there, own.id, way, gained);
         let went = there.as_mut().is_some_and(&mut enter);
         let Some(there) = there.filter(|_| went) else {

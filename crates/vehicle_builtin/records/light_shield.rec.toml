@@ -1,0 +1,15 @@
+schema = 1
+record = "kjk.vehicles:part/light_shield"
+
+[fields]
+name = "Light shield generator"
+kind = "shield"
+size = 1
+mass_kg = 250
+points = 200
+power_draw = 6
+
+[fields.shield]
+points = 300
+recharge_per_s = 25
+recharge_after_ms = 4000

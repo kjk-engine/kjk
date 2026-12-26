@@ -526,6 +526,8 @@ fn made_up(records: &[(u32, usize)], seed: u64) -> Parts {
         authority_components: sim::components::empty_sections_bytes(),
         authority_kv: sim::kv::empty_kv_bytes(),
         deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
+        contacts: Parts::default().contacts,
+        mod_data: Default::default(),
         stash: Stash::default(),
     }
 }
@@ -659,6 +661,7 @@ pub fn synthetic() -> Probes {
         mod_components: Vec::new(),
         authority_components: Vec::new(),
         awaited: Vec::new(),
+        crafts: Vec::new(),
     }]);
     let mut digest_delta = Vec::new();
     encode(Some(&base), &stashed, &mut digest_delta);

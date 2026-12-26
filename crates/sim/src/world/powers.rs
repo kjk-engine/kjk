@@ -489,7 +489,8 @@ pub(super) fn force(
                 let bulk = person.bulk.as_ref();
                 (person.id, &person.ps, bulk, fighter.alive(), person.party)
             }),
-        ),
+        )
+        .with_boardings(&scripts.state.reputation.boardings),
         views: people
             .iter()
             .map(|person| {
@@ -498,7 +499,8 @@ pub(super) fn force(
                     .filter(|_| clock.reason != StepReason::Predict)?;
                 let view =
                     history.view_tick(clock.tick, inputs.0.view_lag(seat), clock.msec, &book.0)?;
-                Some(history.targets_at(view, level.0.friendly_fire()))
+                let then = history.targets_at(view, level.0.friendly_fire());
+                Some(then.with_boardings(&scripts.state.reputation.boardings))
             })
             .collect(),
         hostile_placeables,

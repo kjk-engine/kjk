@@ -16,11 +16,12 @@ use std::thread;
 use std::time::Instant;
 
 use sim::action::Action;
+use sim::contacts::ContactLevel;
 use sim::determinism as pinned;
 use sim::module::ObjectKind;
 use sim::{
-    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, MAX_ORIGIN_MM, Portal,
-    PortalSpec, SimId, SimRng, SimWorld,
+    Announcement, CellFrame, CellId, CellKind, Command, DetQuat, FrameMotion, Level, MAX_ORIGIN_MM,
+    Portal, PortalSpec, RigidXform, SimId, SimRng, SimWorld,
 };
 
 use super::cells_msg::{
@@ -28,6 +29,7 @@ use super::cells_msg::{
     CellNotice, CellPiece, CellPlace, CellPrepare, CellStay, Cells, Crossing, CrossingRun,
     MAX_CELLS, MAX_CROSSINGS, MAX_GATES, ROOM, UniversePart, admit_without_cell,
 };
+use super::contacts::SeatContacts;
 use super::msg::{
     CommandRun, InstallRequest, MAX_COMMANDS, Message, Payload, cells_hold, read_cells_hold,
 };
@@ -132,6 +134,14 @@ fn within_mm(rng: &mut SimRng, most: i64) -> [i64; 3] {
     std::array::from_fn(|_| signed(rng) % (most + 1))
 }
 
+fn micrometres(rng: &mut SimRng) -> [u16; 3] {
+    std::array::from_fn(|_| rng.below(1_000) as u16)
+}
+
+fn rotation(rng: &mut SimRng) -> DetQuat {
+    DetQuat::nearest(std::array::from_fn(|_| f64::from(rng.range(-1.0, 1.0))))
+}
+
 fn frame(rng: &mut SimRng) -> CellFrame {
     let kinds = [
         CellKind::Module,
@@ -141,6 +151,8 @@ fn frame(rng: &mut SimRng) -> CellFrame {
     ];
     let mut frame = CellFrame::at_mm(cell(rng), within_mm(rng, MAX_ORIGIN_MM))
         .of_kind(kinds[rng.below(4) as usize]);
+    frame.origin_um = micrometres(rng);
+    frame.rot = rotation(rng);
     if yes(rng) {
         frame.parent = Some(cell(rng));
         frame.motion = FrameMotion::Anchored {
@@ -166,8 +178,13 @@ fn portal(rng: &mut SimRng) -> Portal {
         band_half_depth_units: rng.range(0.0, 200.0),
         open: yes(rng),
     });
-    for moved in &mut portal.moved {
-        moved.delta_mm = within_mm(rng, 4 * MAX_ORIGIN_MM);
+    for rest in &mut portal.rest {
+        *rest = RigidXform {
+            delta_mm: within_mm(rng, 4 * MAX_ORIGIN_MM),
+            delta_um: micrometres(rng),
+            from: rotation(rng),
+            to: rotation(rng),
+        };
     }
     portal
 }
@@ -198,9 +215,30 @@ fn level(rng: &mut SimRng, sample: Option<&Announcement>) -> Option<Announcement
     Some(level)
 }
 
-/// A message that can be inside message 32: type 11, 12, 15 or 24.
+/// What the sensors of a player's craft have found.
+fn contacts(rng: &mut SimRng) -> SeatContacts {
+    let levels = [
+        ContactLevel::Detected,
+        ContactLevel::Identified,
+        ContactLevel::Scanned,
+    ];
+    let craft = yes(rng).then(|| SimId(number32(rng)));
+    let count = craft.map_or(0, |_| rng.below(5));
+    let mut found: Vec<(SimId, ContactLevel)> = (0..count)
+        .map(|_| (SimId(number32(rng)), levels[rng.below(3) as usize]))
+        .collect();
+    found.sort_unstable();
+    found.dedup_by_key(|(id, _)| *id);
+    SeatContacts {
+        epoch: epoch(rng),
+        craft,
+        found,
+    }
+}
+
+/// A message that can be inside message 32: type 11, 12, 15, 24 or 33.
 fn notice(rng: &mut SimRng) -> Message<'static> {
-    match rng.below(4) {
+    match rng.below(5) {
         0 => Message::Screen(sim::notice::Screen::MessageBox {
             strref: number32(rng) as i32,
         }),
@@ -210,6 +248,7 @@ fn notice(rng: &mut SimRng) -> Message<'static> {
             rng.next_u32() as u8,
             std::array::from_fn(|_| rng.range(-500.0, 500.0)),
         )),
+        3 => Message::SeatContacts(contacts(rng)),
         _ => Message::ModNotices {
             tick: number(rng),
             epoch: epoch(rng),
@@ -730,7 +769,11 @@ fn refused_actions(probes: &mut Probes) {
 fn can_be_inside(message: &Message<'_>) -> bool {
     matches!(
         message,
-        Message::Screen(_) | Message::Sound(_) | Message::Explosion(_) | Message::ModNotices { .. }
+        Message::Screen(_)
+            | Message::Sound(_)
+            | Message::Explosion(_)
+            | Message::ModNotices { .. }
+            | Message::SeatContacts(_)
     )
 }
 
@@ -778,7 +821,7 @@ fn notices_of_a_cell(probes: &mut Probes) {
         .filter(|bytes| Message::decode(bytes).is_ok())
         .count();
     probes.check(
-        "cells: a sound, a screen, an explosion or a mod's notice in a cell",
+        "cells: a sound, a screen, an explosion, a mod's notice or a craft's contacts in a cell",
         "message 32 has the classic message inside; a client takes it only while it has the cell with the same epoch; no other message can be inside",
         wrong.is_empty() && taken == 0,
         format!(

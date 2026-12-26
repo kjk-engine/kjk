@@ -50,6 +50,16 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   buys (host and player stepping in frames, hitches). Prediction restores the newest
   snapshot and steps again (beside the frames, see `kjk join` below);
   own-avatar mismatches are logged by cause.
+- A tick that the client's clock jumped over has no command. The client then
+  predicts it with the last command, as the host does.
+- The loss margin of a player who steers a vehicle grows to 6 frames
+  (`Margins::driver_loss_frames`), and that of everybody else to 3. The
+  prediction of a driver may run 62 ticks past the newest snapshot
+  (`DRIVER_HORIZON`), and that of everybody else 50 (`HORIZON`). A vehicle is
+  fast, so one late command moves it by metres. `docs/VEHICLES.md` has the
+  measurements.
+- Protocol 26 added the axes of a pilot to a command (`Command::vehicle_axes`,
+  bit 11 of the mask) and the action that takes a seat (`Action::EnterSeat`).
 - Baselines: a client confirms the newest snapshot it rebuilt with every
   commands frame, a frame held at the horizon too (it makes no new
   command, so it sends the commands not acked yet). After 16 frames in a
@@ -184,6 +194,13 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   hears the token's seat (`InUse`: another game on the same machine plays
   it), the game joins again without the token. Scripted and headless runs
   keep no tokens.
+- A server can send a player to another server with `Server::send_away`. The
+  player's connection ends with `Refusal::Moved`, which has the address of the
+  other server. The client joins that one with the token of its seat and tells
+  the game with `ClientEvent::Moved`. A player who did not hear the answer
+  gets it again after joining the old server once more. The old server
+  remembers this for 60 seconds. A client that is sent on more than 4 times
+  in a row gives up.
 - Actions name objects by their index in the module: those waiting are
   dropped when an install starts and when it commits, and none is taken
   while it loads or from a player not loaded in the current epoch.
@@ -437,9 +454,9 @@ module has the same bytes as before.
   can have at most 256 visitors with 1 MiB of facts. The host logs a cell with
   more and does not send it. `Instances::in_snapshot` finds the facts, so all code
   that reads a snapshot has them.
-- Notices: the messages 11, 12, 15 and 24 (a screen, a sound, an explosion and a
-  mod's notices) do not name a cell. In this form each goes inside message 32,
-  which names the cell and its epoch. A client that does not have the cell with
+- Notices: the messages 11, 12, 15, 24 and 33 (a screen, a sound, an explosion, a
+  mod's notices and the contacts of the player's craft) do not name a cell. In
+  this form each goes inside message 32, which names the cell and its epoch. A client that does not have the cell with
   that epoch drops the message (`CellNotice::admit`).
 - Hold: message 14 stops the world. In a session with one module it has the whole
   last snapshot. In this form it has only the tick (`msg::cells_hold`), and
@@ -461,13 +478,15 @@ the server (`Server::stepped_universe`) and tells it which cells each player
 needs (`Server::set_interest`).
 
 - Which cells: `sim::interest` finds them. A player is sent the cell of the
-  character, the cell of the craft that the player flies, the cells that the host
-  adds as windows, and the cells behind open portals that are at most 30 m from
-  the character. There are at most 4, in this order. Only the cell for which the
-  character waits goes before the windows, because the character cannot go on
-  without it. The character waits for a cell when it stands in the doorway to it,
-  or has walked on behind that doorway. The host reads the cells every 8 ticks,
-  after every crossing, and at once when the list of players changes.
+  character, the cell of the craft that carries the player, the inside of this
+  craft, the cells that the host adds as windows, and the cells behind open
+  portals that are at most 30 m from the character. There are at most 4, in this
+  order. A craft carries whoever sits in one of its seats and whoever is in its
+  inside. Only the cell for which the character waits goes before the windows,
+  because the character cannot go on without it. The character waits for a cell
+  when it stands in the doorway to it, or has walked on behind that doorway. The
+  host reads the cells every 8 ticks, after every crossing, and at once when the
+  list of players changes.
 - Which cells run: a cell runs while a player is sent it, and while the character
   of a seat is in it. The character of a player who lost the connection counts
   too. The game can let fewer cells run at once than the players need (`Cells`).
@@ -475,6 +494,10 @@ needs (`Server::set_interest`).
   only near a player (`Used::is_only_near`). When every cell that runs has to
   stay, the host tells the game once who waits for which cell
   (`HostEvent::NoRoom`).
+- Actions: the server puts the cell that a client named around each action
+  (`Action::InCell`), and the action goes to that cell. `Action::EnterSeat` is the
+  exception. It goes to the cell that the character is in, because sitting down in
+  a ship from its inside takes the character into the ship's cell first.
 - Stages: a cell that the host does not run yet is `Preparing`. When it runs, the
   host sends its activation and its keyframe, and the cell is `Sending`. When the
   client reports it with the right check (`CELL_LOADED`), it is `Live`. A cell
@@ -699,6 +722,167 @@ the replay of the host's recording. It fails when a player saw a loading screen,
 when a scene was not spawned before its crossing, and when a frame around a
 crossing was too long.
 
+## Several universes of one server (`sim::handoff`, `universe_host::ferry`)
+
+A server can run several universes, for example one for each planet. A ship goes from one
+to another with everybody and everything aboard. A character can also go alone. This is
+called a handoff. `UniverseHost` carries it out, and the players then connect to the
+server of the other universe. No program starts several servers yet. What is still missing
+is in `docs/superpowers/plans/2026-12-25-space-vehicles-handover.md`.
+
+- **Numbers.** The universes of a server share one set of numbers for characters, items,
+  effects, ships and parts. Each universe gives out only its own share (`IdShare`). A ship
+  therefore keeps its number, and nothing in the other universe has the same one. A server
+  can have at most 1,024 universes. `Universe::join_server` gives a universe its share, and
+  `Universe::of_server` makes a new universe without players.
+- **Leaving.** `Universe::hand_off` takes the ship, its inside, its crew and its shots out
+  of the old universe. The things, the experience and the looks of the crew go along. What
+  belongs to the whole party stays, such as its credits and its journal. A ship cannot go
+  while it is docked, while it prepares a journey or flies within a star system, or while
+  somebody aboard talks, trades, wrestles or plays a companion.
+- **Arriving.** `Universe::take_in` brings the ship into a cell of the new universe. The
+  host chooses the place, the seats of the players and the number of the ship's inside. The
+  ship keeps its speed. When something is wrong, the universe says why and does not change.
+- **Once and only once.** Each handoff has a number of its own. A universe remembers which
+  numbers it has taken in, so nothing happens when the same handoff comes a second time.
+- **Journeys.** `Universe::set_elsewhere` tells a universe which star systems and landing
+  sites other universes have. A ship that jumps, lands or takes off to such a place is on
+  its way in a cell of its own, which is nowhere. `Universe::bound_elsewhere` lists these
+  ships for the host (`UniverseView::departing`). The host hands them off during the
+  journey, and `Universe::arrival_of` says how they come into the other universe. There the
+  ship goes on with its journey, and pirates can pull it out of the jump. At the end of the
+  way the ship waits until the clients of its players are ready, but not longer than
+  `cells.handoff_wait_ms` in `data/rules/space.toml`. The clocks of the universes have to
+  agree. A ship that no host hands off stays in hyperspace.
+
+`universe_host::handoff::Handoffs` keeps the ships on the way in a folder. A server that
+stops at any moment has every ship exactly once when it starts again.
+
+1. The old universe gives the ship away, and `Handoffs::send` writes it to the folder. The
+   old universe takes the ship back when that fails.
+2. The new universe answers. `Handoffs::receive` writes where the ship arrives and then
+   takes it in. `Handoffs::decline` writes that the ship cannot come.
+3. A ship that was turned down goes back with `Handoffs::take_back`.
+4. The host calls `Handoffs::saved` after each save of a universe. The files of a handoff
+   are removed as soon as the saves of both universes know it.
+
+A universe that is loaded can be older than some handoffs. `Handoffs::recover` does them
+again in the right order. It takes out ships that left after the save, and it brings in
+ships that arrived after it. It has to be the newest save of the universe. A thing that a
+crew dropped between the save and the next handoff can be lost.
+
+Two processes can use the same folder, because each file is written by only one of them.
+A file gets its name only after all of it is on the disk.
+
+### The host and the players
+
+`UniverseHost::sail_with` turns the handoffs on. It gets a `Ferry` and the address of each
+other server. The ferry is a thread that reads and writes the folder, so a slow disk does
+not stop the game. One ship after the other leaves or comes:
+
+1. The host takes a ship on its way out of the universe between two ticks. The ferry writes
+   it to the folder with the keys of its players. The players stay connected and see
+   nothing new until the ship has arrived.
+2. The ferry of the other universe looks at the folder every 50 milliseconds and finds the
+   ship. Its host chooses a seat for each player and keeps it with `Server::reserve`. A
+   player keeps the number of the seat when it is free. The ship comes into the universe
+   between two ticks, and the ferry writes the answer.
+3. The first host sees the answer and sends the players to the other server.
+
+The other host can refuse the ship, for example when it has no free seat or does not know
+the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the ship
+down. The ship comes back to its players, who are still connected. After 5 seconds it can
+leave again.
+
+The host changes its universe first, and the ferry writes the change afterwards. In between,
+the host does not copy the universe for the database, and no other ship leaves or comes. A
+server that stops in this moment starts again as if the change had not happened. A ship that
+cannot be written comes back at once. The recording has every handoff.
+
+A server that starts again calls `Handoffs::recover` first. Then it keeps the seats of the
+players in its last save, and after them the seats that `Handoffs::arrived` lists. These are
+the players whose ship came after the save.
+
+### Where the other servers are
+
+Each universe can be in a process of its own. `universe_host::directory` tells the processes
+where the others are. `Service` is the directory, a small service that all processes reach
+over TCP. `Member` is a thread in each process that rents a universe from it.
+
+- **Lease.** A process rents a universe for 5 seconds and renews that every second. When it
+  stops, another process that waits for the universe gets it.
+- **Addresses.** The answer has the address of each universe, to which its players connect.
+  The process gives them to `UniverseHost::set_addresses`.
+- **Clock.** The answer also has the tick that the whole server has come to. The process
+  gives it to `UniverseHost::follow`, and the host is then up to 2% faster or slower until it
+  has the same tick. A universe cannot take in a ship that left at a later tick than its own.
+- **Without the directory.** A process that cannot reach the directory goes on with what it
+  heard last. `Database::claim` makes sure that only one process writes a universe, so the
+  directory does not have to. A directory that starts again learns everything from the
+  processes within a second.
+- **Secret.** The directory and the processes share a secret. Each message has a checksum
+  that needs the secret, so nobody else can send players to a wrong address. The messages are
+  not encrypted.
+
+A player who is in the same process as the server cannot go to another server. So this is
+only for servers without a player of their own. The program `kjk-server` is such a server
+(`docs/SERVER.md`).
+
+### New players of a running server
+
+A universe that was made for a server begins without characters of players. When a player has
+joined a seat that has no character, the host asks `Cells::new_character`. The answer says in
+which cell and where the character begins, and it has the character's sheet. The host then adds
+the character between two ticks (`Universe::add_character`). When the answer is none, the
+player has no character, and the host asks again after a second.
+
+A player who comes back gets the same seat and the same character. `Server::is_new_in` says
+whether the player of a seat is a new one. When a new player gets the seat of a player who
+left for good, the new player gets the character that is still there.
+
+The checks are the groups `two universes`, `jumps between servers` and `new players` of
+`kjk sim probes`. The group `new players` checks who gets a new character. The group `jumps
+between servers` also plays whole sessions with two servers and two
+players. In one of them the players follow their ship to the other server. In the others the
+ship is turned down, the disk does not work, or the other server stops when the ship has
+just arrived. One check of the first group stops the server at each place where it writes
+something, and another one lets three ships fly between three universes that stop again and
+again.
+
+## Saving a universe while it runs (`universe_host::keeper`, `universe_host::storage`)
+
+A host can write its universe into a database while the players play. The game goes on
+during that time.
+
+- **Copy.** `Universe::checkpoint` copies the universe between two ticks. The thread of the
+  simulation does nothing else for a save. The largest copy in the checks took 0.10 ms.
+- **Rows.** A universe is saved as rows (`RowKey`, `Rows`). There is a row for the head, for
+  each cell and for each row of the campaign tables of mods. `UniverseHead::changes` finds
+  the rows that differ from the last save, and `UniverseHead::from_rows` makes the universe
+  again.
+- **Commits.** A `Commit` has all rows that changed in all cells since the commit before it,
+  so nothing can be in two places in the database. It also names its reasons, such as a
+  trade or a docking, and the players whose seats are kept.
+- **Pace.** `Pace` says when the universe is written. That is at least 30 ticks after the
+  last time when something important happened, and 30 seconds after the last time in any
+  case. A server that stops at once can lose what happened since the last commit.
+- **Database.** A project implements the trait `Database` for its own database. kjk has
+  `InMemory` and `Files`. `Files` keeps the commits in a folder, and it can go back to an
+  older commit.
+- **One writer.** `Database::claim` gives a process the universe with a new term. The
+  database refuses the commits of the process that had it before. That process then gets
+  `Kept::Superseded` and stops the universe.
+- **After a failure.** When a commit fails, nobody knows whether the database has it. The
+  next commit has the same number and every row, and it replaces the other one.
+- **Seats.** `Server::seat_keys` lists the players, and `Server::reserve` keeps their seats
+  after a new start. A `SeatKey` is a hash of the player's secret token. So nobody can take
+  a seat with what is in the database.
+
+`UniverseHost::save_with` starts a keeper, `save_soon` asks for a commit, and `save_now`
+writes one and waits for it. What became of each copy is a `HostEvent::Kept`. The checks are
+the group `saved universes` of `kjk sim probes`. The sessions `a server that stops at once`
+and `a universe that another process takes` of `kjk net probes` check it with players.
+
 ## Mod component bandwidth and limits
 
 Synced mod components (`sync = "all_peers"`) are XOR-diffed per snapshot frame in `Parts::mod_components`. To keep co-op traffic within the game's framing and bandwidth budgets, profile mount (`session::mod_hooks::resolve_components`) and `kjk mod check` enforce three hard caps:
@@ -748,6 +932,7 @@ kjk host --stage end_m01aa --steam   # Steam friends join too, no port forwarded
 kjk join steam:76561197960287930    # or a hosting Steam friend's name: kjk join "Bastila"
 kjk host --stage end_m01aa --relay [--relay-url URL]  # short join code (`XXX-XXX`), direct UDP hole-punching
 kjk join K7P-4MX [--relay-url URL]                     # or `code:K7P-4MX`
+kjk join 127.0.0.1 --made scout:po_pfha2:Mira   # with a character of your own, on a host with --guests avatars
 kjk join 127.0.0.1[:29170] [--password P] [--moves …] [--plan-delay S] [--trace own.csv] [--headless --cmds '…']
 #   --password: the command line only for now (the menu's host and join screens have no field for it)
 cargo xtask duo [--netem …] [--connect ::1] [--plan-delay 35] [--profile HOST] [--guest-profile GUEST]   # or: make duo

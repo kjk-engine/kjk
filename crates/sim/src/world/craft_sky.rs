@@ -1,0 +1,690 @@
+//! What the AI pilots, the AI gunners and the launchers of a cell see.
+//!
+//! [`Sky::flight`] looks at every craft once and keeps what they all need of it. The
+//! sides of the crafts are few, so who attacks whom is worked out once for each pair
+//! of sides and not for each pair of crafts.
+
+use bevy_ecs::prelude::{Query, Res, With, World};
+use bevy_ecs::system::{SystemParam, SystemState};
+use rules::RuleBook;
+use sim_core::math::{Vec3, dot, fmin, mad};
+use sim_core::{InternId, SimId};
+use sim_world::contacts::{Contacts, SensorContact};
+use sim_world::craft::{
+    AttachSlot, Attached, Choice, CraftBody, CraftMissile, CraftPilot, CraftStats, CraftSystems,
+    Helm, Presence, SeatState, Seats, triggers,
+};
+use sim_world::object::{Adjustments, Repute, Side, relation};
+use sim_world::{Clock, CombatLevel, FactionReputation, Fighting, Id, in_party};
+use vehicle_api::{
+    Effect, GunReach, GunnerDef, HELMSMAN, HardpointDef, SeenCraft, Senses, Supply, VehicleCatalog,
+    VehicleDef, records::DisconnectPolicy,
+};
+
+use super::craft_missiles::Mark;
+use super::craft_systems::part_rules;
+use super::scripts::Scripts;
+use super::{Avatar, Level, Object, PlayerSheet, RuleBookRes, Static};
+use crate::combat::damage::Relation;
+use crate::combat::sheet::{Ability, factions, skills};
+use crate::input::Seat;
+
+/// Everything that a craft is for an AI pilot.
+pub(super) type Crafts<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Id,
+        &'static CraftBody,
+        Option<&'static Seats>,
+        Option<&'static CraftSystems>,
+        Option<&'static CraftStats>,
+        Option<&'static CraftPilot>,
+        Option<&'static Helm>,
+        Option<&'static Attached>,
+    ),
+>;
+
+/// A character who can sit in a craft.
+type Person = (
+    &'static Id,
+    Option<&'static Avatar>,
+    &'static Fighting,
+    Option<&'static PlayerSheet>,
+    Option<&'static Object>,
+);
+
+/// What the crews of a cell look at.
+#[derive(SystemParam)]
+pub(super) struct Sky<'w, 's> {
+    pub clock: Res<'w, Clock>,
+    pub level: Res<'w, Static>,
+    combat: Res<'w, CombatLevel>,
+    reputation: Res<'w, FactionReputation>,
+    scripts: Res<'w, Scripts>,
+    pub rulebook: Res<'w, RuleBookRes>,
+    people: Query<'w, 's, Person, With<Attached>>,
+    missiles: Query<'w, 's, (&'static CraftBody, &'static CraftMissile)>,
+}
+
+/// A character in a seat.
+#[derive(Clone, Copy)]
+struct Rider {
+    id: SimId,
+    party: bool,
+    faction: Option<u8>,
+    player: Option<Seat>,
+    /// How well a character without a player aims a gun: the Dexterity modifier and the
+    /// ranks in Awareness.
+    points: i32,
+}
+
+/// Who has the guns of a seat in the hands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hands {
+    Player,
+    /// The player of the character in the seat lost the connection.
+    Lost,
+    /// A character without a player, with [`Rider::points`].
+    Companion(i32),
+    Empty,
+}
+
+/// A gun of a seat that works.
+#[derive(Clone, Copy)]
+pub(super) struct Barrel<'c> {
+    /// The button that fires it, as a bit of `sim_world::craft::triggers`.
+    pub fires: u8,
+    pub hardpoint: &'c HardpointDef,
+    pub reach: GunReach,
+    /// It fires missiles, which need a lock.
+    pub is_launcher: bool,
+}
+
+/// A seat whose guns an AI gunner fires now.
+pub(super) struct Gunning<'c> {
+    pub seat: usize,
+    pub state: SeatState,
+    pub gunner: &'c GunnerDef,
+    /// How far the gunner aims past the target, in degrees.
+    pub aim_error_deg: f32,
+    pub guns: Vec<Barrel<'c>>,
+    /// The button that fires a missile, when the lock on a target is complete.
+    pub locked: Option<(SimId, u8)>,
+}
+
+/// A craft with the side that it is on.
+pub(super) struct Flown<'c> {
+    pub seen: SeenCraft<'c>,
+    /// The side that it is on: a place in [`Flight::camps`].
+    camp: Option<usize>,
+    pub stats: Option<CraftStats>,
+    pub senses: Senses,
+    /// Its chaff still hides it from missiles.
+    has_chaff: bool,
+    /// How much of its hull is left, from 0 to 1.
+    pub hull_share: f32,
+    /// What the guns of the AI pilot can do.
+    pub guns: Option<GunReach>,
+    /// The AI pilot, while it flies the craft. A craft that a player steers, that is
+    /// held by another craft or that is out of action has none here.
+    pub pilot: Option<CraftPilot>,
+    /// Its AI pilot has surrendered, and no player steers it. Nobody attacks it.
+    pub has_given_up: bool,
+    /// The order that the craft carries out by itself. `pilot` is its helmsman then.
+    pub helm: Option<Helm>,
+    pub gunners: Vec<Gunning<'c>>,
+    /// The characters in its seats.
+    pub crew: Vec<SimId>,
+    /// The craft that holds it.
+    pub holder: Option<SimId>,
+    /// That craft holds it by force.
+    by_force: bool,
+    /// The craft that the missiles of the pilot's seat are locked on, and the
+    /// button that fires one.
+    pub locked: Option<(SimId, u8)>,
+    /// The craft that the missiles of the seat that steers are being locked on.
+    pub lock: Option<SimId>,
+    /// How far away the nearest missile is that follows it.
+    pub missile_m: Option<f32>,
+}
+
+/// Every craft of a cell at one moment.
+pub(super) struct Flight<'c> {
+    /// By rising number.
+    pub list: Vec<Flown<'c>>,
+    /// The numbers of the crafts in the same order. A search in this short list is much
+    /// quicker than one in the long entries of `list`.
+    ids: Vec<SimId>,
+    /// The sides of the crafts: whether it is that of the party, and the faction.
+    camps: Vec<(bool, u8)>,
+    /// Whether one side attacks another one. Each side has a row with a place for each
+    /// side.
+    attacks: Vec<bool>,
+}
+
+/// The crafts that the sensors of one craft have found.
+pub(super) enum Known<'a> {
+    /// A craft without sensors sees everybody.
+    All,
+    /// By rising number.
+    Found(&'a [SensorContact]),
+}
+
+impl<'a> Known<'a> {
+    pub fn by(contacts: &'a Contacts, own: &Flown<'_>) -> Self {
+        match own.seen.vehicle.record.sensors_m <= 0.0 {
+            true => Self::All,
+            false => Self::Found(contacts.of(own.seen.id)),
+        }
+    }
+
+    /// The crafts of `flight` that are known, as a mark for each place in the list. Whoever
+    /// asks about every craft of the list is quicker with it than with [`Self::has`].
+    pub fn all(&self, flight: &Flight<'_>, marks: &mut Vec<bool>) {
+        marks.clear();
+        marks.resize(flight.list.len(), matches!(self, Self::All));
+        if let Self::Found(list) = self {
+            // Both lists are by rising number.
+            let mut at = 0;
+            for contact in *list {
+                while flight.ids.get(at).is_some_and(|id| *id < contact.craft) {
+                    at += 1;
+                }
+                if flight.ids.get(at) == Some(&contact.craft) {
+                    marks[at] = true;
+                }
+            }
+        }
+    }
+
+    pub fn has(&self, other: SimId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Found(list) => {
+                (list.binary_search_by_key(&other, |contact| contact.craft)).is_ok()
+            }
+        }
+    }
+}
+
+/// Where all crafts of a cell are and how they move, in the order of [`Flight::list`].
+///
+/// In every tick each pilot looks for the crafts that can get in its way. In a battle of
+/// 300 crafts that is 90,000 pairs. Each number has a list of its own here, so that the
+/// processor works on several crafts at the same time.
+pub(super) struct Courses {
+    /// In metres of the cell, a few centimetres off far away from its middle.
+    at: [Vec<f32>; 3],
+    vel: [Vec<f32>; 3],
+    reach: Vec<f32>,
+}
+
+impl Courses {
+    /// The places in the list of the crafts that come close to the craft `own` in the next
+    /// `ahead` seconds when both fly on as they do now. Pilots keep more room than the
+    /// sizes of both, so it counts twice. A craft that is close already counts too, and so
+    /// does `own` itself. `marks` is room for the work. The comparisons are plain ones,
+    /// because the compiler turns only these into work on several crafts at once.
+    pub fn meet<'a>(
+        &self,
+        own: usize,
+        ahead: f32,
+        marks: &'a mut Vec<u8>,
+    ) -> impl Iterator<Item = usize> + use<'a> {
+        let count = self.reach.len();
+        let [x, y, z] = self.at.each_ref().map(|part| &part[..count]);
+        let [u, v, w] = self.vel.each_ref().map(|part| &part[..count]);
+        let reach = &self.reach[..count];
+        let at = [x[own], y[own], z[own]];
+        let vel = [u[own], v[own], w[own]];
+        // One metre more for the rounding of the places.
+        let own_room = 2.0 * reach[own] + 1.0;
+        marks.clear();
+        marks.extend((0..count).map(|nth| {
+            let way = [x[nth] - at[0], y[nth] - at[1], z[nth] - at[2]];
+            let closing = [vel[0] - u[nth], vel[1] - v[nth], vel[2] - w[nth]];
+            // Two crafts with the same speed stay as far apart as they are.
+            let wide = dot(closing, closing);
+            let when = dot(way, closing) / if wide > 1.0e-6 { wide } else { 1.0e-6 };
+            let when = if when > 0.0 { when } else { 0.0 };
+            let when = if when < ahead { when } else { ahead };
+            let miss = mad(way, -when, closing);
+            let room = own_room + 2.0 * reach[nth];
+            u8::from(dot(miss, miss) <= room * room)
+        }));
+        (marks.iter().enumerate())
+            .filter(|(_, meets)| **meets != 0)
+            .map(|(nth, _)| nth)
+    }
+}
+
+impl Flight<'_> {
+    pub fn courses(&self) -> Courses {
+        let places = self
+            .list
+            .iter()
+            .map(|craft| craft.seen.body.pos.metres_f32());
+        let places: Vec<Vec3> = places.collect();
+        let crafts = || self.list.iter().map(|craft| &craft.seen);
+        Courses {
+            at: std::array::from_fn(|axis| places.iter().map(|at| at[axis]).collect()),
+            vel: std::array::from_fn(|axis| crafts().map(|own| own.body.vel[axis]).collect()),
+            reach: crafts().map(|own| own.vehicle.reach).collect(),
+        }
+    }
+
+    pub fn place_of(&self, id: SimId) -> Option<usize> {
+        self.ids.binary_search(&id).ok()
+    }
+}
+
+impl<'c> Flight<'c> {
+    pub fn find(&self, id: SimId) -> Option<&Flown<'c>> {
+        Some(&self.list[self.place_of(id)?])
+    }
+
+    /// Whether the crew of `a` attacks `b`. Nobody fires at a craft at the other end of a
+    /// dock port, at one that is `spared` or at one that has surrendered. Only the crew of a craft that is held by force
+    /// fires at the one that holds it.
+    pub fn attacks(&self, a: &Flown<'_>, b: &Flown<'_>) -> bool {
+        let holds = b.holder == Some(a.seen.id);
+        let is_docked = a.holder == Some(b.seen.id) && !a.by_force;
+        let is_out_of_it = b.seen.vehicle.record.spared || a.has_given_up || b.has_given_up;
+        !holds && !is_docked && !is_out_of_it && self.is_against(a, b)
+    }
+
+    /// Whether the side of `a` attacks the side of `b`.
+    pub fn is_against(&self, a: &Flown<'_>, b: &Flown<'_>) -> bool {
+        let (Some(a), Some(b)) = (a.camp, b.camp) else {
+            return false;
+        };
+        self.attacks[a * self.camps.len() + b]
+    }
+
+    /// The crafts that the craft `own` can lock a missile on, or only the craft `only`
+    /// when it is among them. The sensors have to see them now, which they did when the
+    /// last look was not before `fresh_ms`. Nobody locks a missile on the own side, on a
+    /// craft at the other end of a dock port or on one that dropped chaff a moment ago.
+    pub fn marks(
+        &self,
+        contacts: &Contacts,
+        (own, only): (SimId, Option<SimId>),
+        fresh_ms: u64,
+    ) -> Vec<Mark> {
+        let Some(own) = self.find(own) else {
+            return Vec::new();
+        };
+        let mut known = contacts.of(own.seen.id);
+        if let Some(only) = only {
+            let at = known.binary_search_by_key(&only, |contact| contact.craft);
+            known = at.map_or(&[], |at| &known[at..=at]);
+        }
+        (known.iter())
+            .filter(|contact| contact.seen_ms >= fresh_ms)
+            .filter_map(|contact| self.find(contact.craft))
+            .filter(|other| {
+                let is_held =
+                    other.holder == Some(own.seen.id) || own.holder == Some(other.seen.id);
+                let is_friend = own.camp.is_some() && own.camp == other.camp;
+                !other.seen.is_disabled && !other.has_chaff && !is_held && !is_friend
+            })
+            .map(|other| Mark {
+                id: other.seen.id,
+                body: other.seen.body,
+                is_foe: self.attacks(own, other),
+            })
+            .collect()
+    }
+
+    /// `other` as the craft `own` sees it. `known` says whether the sensors of the own one
+    /// have found it. Until then it is no enemy.
+    pub fn seen_by(
+        &self,
+        known: impl Fn() -> bool,
+        own: &Flown<'_>,
+        other: &Flown<'c>,
+    ) -> SeenCraft<'c> {
+        SeenCraft {
+            is_foe: self.attacks(own, other) && known(),
+            ..other.seen
+        }
+    }
+}
+
+impl Sky<'_, '_> {
+    /// Every craft of the cell.
+    pub fn flight<'c>(&self, catalog: &'c VehicleCatalog, crafts: &Crafts<'_, '_>) -> Flight<'c> {
+        let riders = self.riders();
+        let followers = self.followers(crafts);
+        let rules = part_rules(&self.rulebook.0);
+        let mut camps: Vec<(bool, u8)> = Vec::new();
+        let mut list: Vec<Flown<'c>> = (crafts.iter())
+            .filter_map(|(id, craft, seats, systems, stats, pilot, helm, on)| {
+                let vehicle = catalog.vehicle(craft.class)?;
+                let states = seats.map_or(&[][..], |seats| &seats.0);
+                let of = |who: Option<SimId>| {
+                    let at = riders.binary_search_by_key(&who?, |rider| rider.id).ok()?;
+                    Some(riders[at])
+                };
+                let crew = || states.iter().filter_map(|seat| of(seat.occupant));
+                let hands = |seat: &SeatState| match (seat.occupant, of(seat.occupant)) {
+                    (None, _) => Hands::Empty,
+                    (_, Some(rider)) if rider.player.is_none() => Hands::Companion(rider.points),
+                    _ if matches!(seat.player, Presence::Away(_)) => Hands::Lost,
+                    _ => Hands::Player,
+                };
+                let party = pilot.is_some_and(|pilot| pilot.party) || crew().any(|who| who.party);
+                let faction = (pilot.map(|pilot| pilot.faction))
+                    .or_else(|| crew().find_map(|who| who.faction));
+                let camp = match (party, faction) {
+                    (true, _) => Some((true, factions::PLAYER)),
+                    (false, faction) => faction.map(|faction| (false, faction)),
+                };
+                let camp = camp.map(|camp| {
+                    (camps.iter().position(|known| *known == camp)).unwrap_or_else(|| {
+                        camps.push(camp);
+                        camps.len() - 1
+                    })
+                });
+                let steering = seats.and_then(|seats| vehicle.steering(seats));
+                let steers = steering.is_some_and(|nth| hands(&states[nth]) == Hands::Player);
+                let is_disabled = vehicle.is_disabled(systems);
+                let supply = systems.map(|systems| catalog.supply(systems, &rules));
+                let own = systems.zip(supply.as_ref());
+                let has_chaff =
+                    systems.is_some_and(|systems| catalog.has_effect(systems, Effect::Chaff));
+                let is_free = !is_disabled && craft.contact.craft().is_none();
+                let has_given_up =
+                    pilot.is_some_and(|pilot| !steers && pilot.choice == Choice::Surrender);
+                let pilot = pilot.filter(|_| !steers && is_free);
+                // The ship's own pilot flies in place of a player who lost the connection,
+                // and the order waits.
+                let helm = helm.filter(|_| pilot.is_none() && is_free);
+                let pilot = (pilot.copied()).or_else(|| Some(helmsman(vehicle, helm?)));
+                let gunners = match own {
+                    Some(own) if !is_disabled && vehicle.has_gunners() => {
+                        let hands: Vec<Hands> = states.iter().map(hands).collect();
+                        gunners(catalog, vehicle, (states, &hands), own, &self.rulebook.0)
+                    }
+                    _ => Vec::new(),
+                };
+                Some(Flown {
+                    seen: SeenCraft {
+                        id: id.0,
+                        body: craft.body,
+                        vehicle,
+                        is_foe: false,
+                        is_disabled,
+                    },
+                    camp,
+                    stats: stats.copied(),
+                    senses: catalog.senses(vehicle, own, &rules),
+                    has_chaff,
+                    hull_share: match (systems, vehicle.record.hull_points) {
+                        (Some(systems), points) if points > 0 => {
+                            systems.hull as f32 / points as f32
+                        }
+                        _ => 1.0,
+                    },
+                    // Only a pilot asks for these two.
+                    guns: (own.filter(|_| pilot.is_some())).and_then(|own| {
+                        let guns = barrels(catalog, vehicle, own, vehicle.pilot_seat()?);
+                        shortest(guns.filter(|gun| gun.fires == triggers::FIRST))
+                    }),
+                    locked: (own.filter(|_| pilot.is_some())).and_then(|own| {
+                        let nth = vehicle.pilot_seat()?;
+                        locked(catalog, vehicle, (nth, states.get(nth)?), own)
+                    }),
+                    pilot,
+                    has_given_up,
+                    helm: helm.copied(),
+                    gunners,
+                    lock: steering.and_then(|nth| states[nth].lock),
+                    crew: states.iter().filter_map(|seat| seat.occupant).collect(),
+                    holder: craft.contact.craft(),
+                    by_force: on.is_some_and(|on| matches!(on.slot, AttachSlot::Held(_))),
+                    missile_m: (followers.binary_search_by_key(&id.0, |(id, _)| *id).ok())
+                        .map(|at| followers[at].1),
+                })
+            })
+            .collect();
+        list.sort_unstable_by_key(|craft| craft.seen.id);
+        let attacks = (camps.iter().enumerate())
+            .flat_map(|a| (camps.iter().enumerate()).map(move |b| (a, b)))
+            .map(|(a, b)| self.attacks(side(a), side(b)))
+            .collect();
+        Flight {
+            ids: list.iter().map(|craft| craft.seen.id).collect(),
+            list,
+            camps,
+            attacks,
+        }
+    }
+
+    /// The characters in seats, by rising number.
+    fn riders(&self) -> Vec<Rider> {
+        let lent = super::lent(&self.scripts.state.party);
+        let mut riders: Vec<Rider> = (self.people.iter())
+            .map(|(id, avatar, fighting, sheet, object)| {
+                let player = super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent);
+                let points = || {
+                    let sheet = super::sheet_of(sheet, object);
+                    sheet.modifier(Ability::Dexterity)
+                        + sheet.skill_with_rules(skills::AWARENESS, &self.rulebook.0)
+                };
+                Rider {
+                    id: id.0,
+                    party: in_party(avatar, &fighting.0),
+                    faction: fighting.0.faction,
+                    player,
+                    points: player.map_or_else(points, |_| 0),
+                }
+            })
+            .collect();
+        riders.sort_unstable_by_key(|rider| rider.id);
+        riders
+    }
+
+    /// The seat of the player who plays the character `who` in a seat of a craft.
+    pub fn player(&self, who: SimId) -> Option<Seat> {
+        let (id, avatar, ..) = self.people.iter().find(|(id, ..)| id.0 == who)?;
+        let lent = super::lent(&self.scripts.state.party);
+        super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent)
+    }
+
+    /// The craft in which the character of the player `seat` sits, and the place of its
+    /// seat in the craft.
+    pub fn ship_of(&self, seat: Seat, crafts: &Crafts<'_, '_>) -> Option<(SimId, u8)> {
+        let rider = self
+            .riders()
+            .into_iter()
+            .find(|rider| rider.player == Some(seat))?;
+        crafts
+            .iter()
+            .find_map(|(id, _, seats, ..)| Some((id.0, seats?.of(rider.id)?)))
+    }
+
+    /// The crafts that missiles follow, by rising number, each with how far away the
+    /// nearest of these missiles is.
+    fn followers(&self, crafts: &Crafts<'_, '_>) -> Vec<(SimId, f32)> {
+        let mut found: Vec<(SimId, f32)> = Vec::new();
+        for (missile, follows) in &self.missiles {
+            let Some(target) = follows.target else {
+                continue;
+            };
+            let Some((_, craft, ..)) = crafts.iter().find(|(id, ..)| id.0 == target) else {
+                continue;
+            };
+            let way = missile.body.pos.minus(craft.body.pos);
+            let far = dot(way, way).sqrt();
+            match found.iter_mut().find(|(id, _)| *id == target) {
+                Some((_, nearest)) => *nearest = fmin(*nearest, far),
+                None => found.push((target, far)),
+            }
+        }
+        found.sort_unstable_by_key(|(id, _)| *id);
+        found
+    }
+
+    /// Whether the side `a` attacks the side `b`. A level without the tables of a
+    /// game knows only that the hostile factions attack the party.
+    fn attacks(&self, a: Side, b: Side) -> bool {
+        attacks((&self.combat, &self.reputation), a, b)
+    }
+}
+
+/// Whether the side `a` attacks the side `b`, by the tables of the level and what the campaign
+/// changed about them.
+pub(super) fn attacks(
+    (combat, reputation): (&CombatLevel, &FactionReputation),
+    a: Side,
+    b: Side,
+) -> bool {
+    by_tables((combat.repute.as_ref(), &reputation.0), a, b)
+}
+
+fn by_tables((repute, changed): (Option<&Repute>, &Adjustments), a: Side, b: Side) -> bool {
+    let Some(repute) = repute.filter(|repute| !repute.rows.is_empty()) else {
+        let hostile = |side: Side| {
+            !side.party && [factions::HOSTILE_1, factions::HOSTILE_2].contains(&side.faction)
+        };
+        return hostile(a) && b.party || a.party && hostile(b);
+    };
+    relation(Some(repute.with(changed)), a, b) == Relation::Hostile
+}
+
+/// Whether the crews of `faction` attack the party in `level`, after what the campaign `changed`
+/// about the factions. The display marks enemies by it.
+pub fn attacks_party(level: &Level, changed: &Adjustments, faction: u8) -> bool {
+    let sides = [(false, faction), (true, factions::PLAYER)];
+    by_tables(
+        (level.repute(), changed),
+        side((0, &sides[0])),
+        side((1, &sides[1])),
+    )
+}
+
+/// Who carries out the order `helm` on a ship of the kind `vehicle`.
+fn helmsman(vehicle: &VehicleDef, helm: &Helm) -> CraftPilot {
+    let skill = vehicle.record.helmsman.as_deref().unwrap_or(HELMSMAN);
+    CraftPilot {
+        target: helm.target(),
+        ..CraftPilot::new(InternId::of(skill), factions::NEUTRAL)
+    }
+}
+
+/// The crafts of a cell now, for work that is not done by a stage of its own.
+pub(super) fn flight_now<'c>(world: &mut World, catalog: &'c VehicleCatalog) -> Flight<'c> {
+    let mut state = SystemState::<(Sky<'_, '_>, Crafts<'_, '_>)>::new(world);
+    let (sky, crafts) = state.get(world).expect("a world of the sim has all of it");
+    sky.flight(catalog, &crafts)
+}
+
+/// Somebody of a side. `relation` compares the numbers to know whether both are the same
+/// one, which two crafts never are, and to know whether both are in crews that board each
+/// other. No character has a number this high.
+pub(super) fn side((nth, (party, faction)): (usize, &(bool, u8))) -> Side {
+    Side {
+        id: u32::MAX - nth as u32,
+        faction: *faction,
+        party: *party,
+    }
+}
+
+/// The seats of a craft whose guns an AI gunner fires now.
+///
+/// A seat without anybody has a gunner when its record names one. A companion fires
+/// too, and Dexterity and Awareness make the companion's aim better. A player who lost the connection is replaced only when the ship's own pilot
+/// takes over as well. A player in another seat with the same guns keeps them.
+fn gunners<'c>(
+    catalog: &'c VehicleCatalog,
+    vehicle: &'c VehicleDef,
+    (states, hands): (&[SeatState], &[Hands]),
+    own: (&CraftSystems, &Supply),
+    book: &RuleBook,
+) -> Vec<Gunning<'c>> {
+    let of_players = |group: u8| {
+        (vehicle.seats.iter().zip(hands))
+            .any(|(seat, hands)| *hands == Hands::Player && seat.guns().any(|own| own == group))
+    };
+    (vehicle.seats.iter().zip(states).zip(hands).enumerate())
+        .filter(|(nth, ((seat, _), hands))| {
+            let is_manned = match hands {
+                Hands::Player => false,
+                Hands::Lost => vehicle.record.on_disconnect == DisconnectPolicy::Ai,
+                Hands::Companion(_) => true,
+                Hands::Empty => seat.has_crew(),
+            };
+            is_manned && vehicle.has_gunner(*nth) && !seat.guns().any(of_players)
+        })
+        .filter_map(|(nth, ((seat, state), hands))| {
+            let gunner = catalog.gunner_in(vehicle, nth)?;
+            let points = match hands {
+                Hands::Companion(points) => (*points).max(0),
+                Hands::Empty => i32::from(seat.record.crew_skill.unwrap_or(0)),
+                Hands::Player | Hands::Lost => 0,
+            };
+            let rules = &book.vehicles.crew;
+            let better = fmin(points as f32 * rules.aim_per_point, rules.aim_most);
+            let guns: Vec<Barrel<'c>> = barrels(catalog, vehicle, own, nth).collect();
+            Some(Gunning {
+                seat: nth,
+                state: *state,
+                gunner,
+                aim_error_deg: gunner.record.aim_error_deg * (1.0 - better),
+                guns,
+                locked: locked(catalog, vehicle, (nth, state), own),
+            })
+        })
+        .collect()
+}
+
+/// The craft that the missiles of the seat `nth` are locked on for long enough, and
+/// the button that fires one.
+fn locked(
+    catalog: &VehicleCatalog,
+    vehicle: &VehicleDef,
+    (nth, seat): (usize, &SeatState),
+    own: (&CraftSystems, &Supply),
+) -> Option<(SimId, u8)> {
+    let lock = seat.lock?;
+    let launcher = catalog.launcher(vehicle, own, (nth, seat.aim))?;
+    launcher.is_locked(seat).then_some((lock, launcher.fires))
+}
+
+/// The guns of the seat `nth` that work.
+fn barrels<'c>(
+    catalog: &'c VehicleCatalog,
+    vehicle: &'c VehicleDef,
+    (systems, supply): (&CraftSystems, &Supply),
+    nth: usize,
+) -> impl Iterator<Item = Barrel<'c>> {
+    let seat = &vehicle.seats[nth];
+    (systems.parts.iter().enumerate())
+        .filter(|(nth, _)| supply.works(*nth))
+        .filter_map(move |(_, part)| {
+            let gun = catalog.gun(part.part)?;
+            let hardpoint = (vehicle.hardpoints.iter()).find(|h| h.id == part.hardpoint)?;
+            let mut groups = seat.guns().take(triggers::GROUPS);
+            let button = groups.position(|group| group == hardpoint.record.group)?;
+            let shot = &gun.shot.record;
+            Some(Barrel {
+                fires: 1 << button,
+                hardpoint,
+                reach: GunReach {
+                    speed_m_s: shot.speed_m_s,
+                    reach_m: shot.speed_m_s * shot.life_ms as f32 / 1_000.0,
+                },
+                is_launcher: catalog.guidance(gun.shot).is_some(),
+            })
+        })
+}
+
+/// The slowest speed and the shortest reach of `guns`.
+fn shortest<'c>(guns: impl Iterator<Item = Barrel<'c>>) -> Option<GunReach> {
+    guns.map(|gun| gun.reach).reduce(|a, b| GunReach {
+        speed_m_s: fmin(a.speed_m_s, b.speed_m_s),
+        reach_m: fmin(a.reach_m, b.reach_m),
+    })
+}

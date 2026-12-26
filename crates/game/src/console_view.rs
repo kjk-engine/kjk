@@ -117,7 +117,7 @@ pub struct LogLine {
 pub struct ConsoleLog(pub VecDeque<LogLine>);
 
 impl ConsoleLog {
-    fn push(&mut self, text: String, error: bool) {
+    pub(crate) fn push(&mut self, text: String, error: bool) {
         if self.0.len() == LOG_LINES {
             self.0.pop_front();
         }
@@ -1144,6 +1144,11 @@ type Starts<'w> = (
     Option<ResMut<'w, crate::ui_view::UiIntents>>,
     ResMut<'w, WarpLater>,
     ResMut<'w, WarpMark>,
+    (
+        ResMut<'w, crate::sim_host::VehicleReload>,
+        ResMut<'w, crate::sim_host::ModCostsAsked>,
+    ),
+    Option<ResMut<'w, crate::joystick::Joystick>>,
 );
 
 fn run_lines(
@@ -1151,7 +1156,7 @@ fn run_lines(
     (swap, loading, presented, own, targeted): Shown,
     mut ui: Option<ResMut<crate::ui_view::Ui>>,
     (mut outgoing, mut screens, mut visuals, mut dump): Sinks,
-    (mut intents, mut later, mut mark): Starts,
+    (mut intents, mut later, mut mark, (mut vehicles_again, mut costs_asked), mut joystick): Starts,
     (mut log, mut mods): (ResMut<ConsoleLog>, Local<ModCommands>),
 ) {
     if requests.0.is_empty() && !overlay.wants_facts() {
@@ -1234,6 +1239,13 @@ fn run_lines(
                         for text in mods_listed() {
                             info!(target: "console", "{text}");
                             log.push(text, false);
+                        }
+                    }
+                    Effect::ModCosts => costs_asked.0 = true,
+                    Effect::ReloadVehicles => vehicles_again.0 = true,
+                    Effect::Joystick(words) => {
+                        if let Some(joystick) = &mut joystick {
+                            joystick.ask(words);
                         }
                     }
                     Effect::Start(start) => {
@@ -1460,6 +1472,20 @@ fn facts(
             .map(|item| item.template.to_ascii_lowercase())
             .collect()
     });
+    let vehicles = swap.level.vehicles().vehicles();
+    let vehicles = vehicles.map(|vehicle| vehicle.name.clone());
+    let loadouts = swap.level.vehicles().loadouts();
+    let loadouts = loadouts.map(|loadout| loadout.name.clone());
+    facts.vehicles = Some(vehicles.chain(loadouts).collect());
+    let pilots = swap.level.vehicles().pilots();
+    facts.pilots = Some(pilots.map(|pilot| pilot.name.clone()).collect());
+    let universe = swap.level.universe();
+    let places = universe
+        .places()
+        .filter(|place| universe.arrival_at(place.id).is_some());
+    let sites = universe.landable().map(|site| site.name.clone());
+    let places = places.map(|place| place.name.clone());
+    facts.places = Some(places.chain(sites).collect());
     facts.scripts = library.map(|library| library.names().map(str::to_ascii_lowercase).collect());
     if let Some(assets) = assets {
         let classes = (0..assets.rows("classes"))

@@ -1,0 +1,211 @@
+# The scanner display on KOTOR 2's main screen. The positions are in the pixels of a screen of 800 by
+# 600. `view_wasm/src/lib.rs` writes the keys `mod:customs:…`.
+override = "mipc28x6"
+
+[[control]]
+tag = "LBL_CUSTOMS_WARNING"
+kind = "label"
+left = 220
+top = 92
+width = 360
+height = 20
+font = "font.small"
+align = "centre middle"
+bind_text = "mod:customs:warning"
+bind_color = "mod:customs:warning_color"
+bind_visible = "mod:customs:is_warned"
+
+[[control]]
+tag = "LBL_CUSTOMS_WARNING_MORE"
+kind = "label"
+left = 220
+top = 112
+width = 360
+height = 18
+font = "font.small"
+align = "centre middle"
+text_color = "color.tsl-layout.hilight"
+bind_text = "mod:customs:warning_more"
+bind_visible = "mod:customs:is_warned"
+
+[[control]]
+tag = "LBL_CUSTOMS_TITLE"
+kind = "label"
+left = 590
+top = 150
+width = 200
+height = 18
+font = "font.small"
+align = "left middle"
+text_color = "color.tsl-layout.hilight"
+bind_text = "mod:customs:title"
+bind_visible = "mod:customs:is_on"
+
+[[control]]
+tag = "LBL_CUSTOMS_NAME_1"
+kind = "label"
+left = 590
+top = 168
+width = 140
+height = 18
+font = "font.small"
+align = "left middle"
+bind_text = "mod:customs:name_1"
+bind_color = "mod:customs:color_1"
+bind_visible = "mod:customs:shown_1"
+
+[[control]]
+tag = "LBL_CUSTOMS_AWAY_1"
+kind = "label"
+left = 730
+top = 168
+width = 60
+height = 18
+font = "font.small"
+align = "right middle"
+bind_text = "mod:customs:away_1"
+bind_color = "mod:customs:color_1"
+bind_visible = "mod:customs:shown_1"
+
+[[control]]
+tag = "LBL_CUSTOMS_NAME_2"
+kind = "label"
+left = 590
+top = 186
+width = 140
+height = 18
+font = "font.small"
+align = "left middle"
+bind_text = "mod:customs:name_2"
+bind_color = "mod:customs:color_2"
+bind_visible = "mod:customs:shown_2"
+
+[[control]]
+tag = "LBL_CUSTOMS_AWAY_2"
+kind = "label"
+left = 730
+top = 186
+width = 60
+height = 18
+font = "font.small"
+align = "right middle"
+bind_text = "mod:customs:away_2"
+bind_color = "mod:customs:color_2"
+bind_visible = "mod:customs:shown_2"
+
+[[control]]
+tag = "LBL_CUSTOMS_NAME_3"
+kind = "label"
+left = 590
+top = 204
+width = 140
+height = 18
+font = "font.small"
+align = "left middle"
+bind_text = "mod:customs:name_3"
+bind_color = "mod:customs:color_3"
+bind_visible = "mod:customs:shown_3"
+
+[[control]]
+tag = "LBL_CUSTOMS_AWAY_3"
+kind = "label"
+left = 730
+top = 204
+width = 60
+height = 18
+font = "font.small"
+align = "right middle"
+bind_text = "mod:customs:away_3"
+bind_color = "mod:customs:color_3"
+bind_visible = "mod:customs:shown_3"
+
+[[control]]
+tag = "LBL_CUSTOMS_NAME_4"
+kind = "label"
+left = 590
+top = 222
+width = 140
+height = 18
+font = "font.small"
+align = "left middle"
+bind_text = "mod:customs:name_4"
+bind_color = "mod:customs:color_4"
+bind_visible = "mod:customs:shown_4"
+
+[[control]]
+tag = "LBL_CUSTOMS_AWAY_4"
+kind = "label"
+left = 730
+top = 222
+width = 60
+height = 18
+font = "font.small"
+align = "right middle"
+bind_text = "mod:customs:away_4"
+bind_color = "mod:customs:color_4"
+bind_visible = "mod:customs:shown_4"
+
+[[control]]
+tag = "LBL_CUSTOMS_NAME_5"
+kind = "label"
+left = 590
+top = 240
+width = 140
+height = 18
+font = "font.small"
+align = "left middle"
+bind_text = "mod:customs:name_5"
+bind_color = "mod:customs:color_5"
+bind_visible = "mod:customs:shown_5"
+
+[[control]]
+tag = "LBL_CUSTOMS_AWAY_5"
+kind = "label"
+left = 730
+top = 240
+width = 60
+height = 18
+font = "font.small"
+align = "right middle"
+bind_text = "mod:customs:away_5"
+bind_color = "mod:customs:color_5"
+bind_visible = "mod:customs:shown_5"
+
+[[control]]
+tag = "LBL_CUSTOMS_CARGO_1"
+kind = "label"
+left = 0
+top = 0
+width = 60
+height = 16
+font = "font.small"
+align = "centre middle"
+text = "Cargo"
+text_color = "color.tsl-layout.hilight"
+bind_pos = "mod:customs:cargo_1"
+
+[[control]]
+tag = "LBL_CUSTOMS_CARGO_2"
+kind = "label"
+left = 0
+top = 0
+width = 60
+height = 16
+font = "font.small"
+align = "centre middle"
+text = "Cargo"
+text_color = "color.tsl-layout.hilight"
+bind_pos = "mod:customs:cargo_2"
+
+[[control]]
+tag = "LBL_CUSTOMS_CARGO_3"
+kind = "label"
+left = 0
+top = 0
+width = 60
+height = 16
+font = "font.small"
+align = "centre middle"
+text = "Cargo"
+text_color = "color.tsl-layout.hilight"
+bind_pos = "mod:customs:cargo_3"

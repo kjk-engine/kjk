@@ -151,6 +151,7 @@ Every `.rec.toml` file must be strictly valid TOML and target canonical record I
 - **2DA Row:** `<game>:2da/<table>/<label>` (case-insensitive; matched via the table's `label` column, or appended at a sequential row if absent)
 - **Global Override GFF:** `<game>:override/<kind>/<resref>` (GFF types such as `uti`, `utc`, `dlg`, `utp`, `utd`, `utm`, `ute`, `uts`, `utt`, `utw`, `jrl`, `gui`, ...)
 - **Module-Scoped GFF:** `<game>:mod/<module>/<kind>/<resref>` (scoped strictly to `<module>`'s resources)
+- **New content:** `<owner>:<kind>/<name>`, such as `my_mod:vehicle/my_speeder`. The owner is the ID of the mod that adds the record, or `kjk.vehicles` and `kjk.space` for the records of kjk. The kinds of vehicles are `vehicle`, `handling`, `part`, `shot`, `damage_type`, `pilot`, `path` and `mount`, and `docs/VEHICLES.md` lists their fields. The kinds of star systems are `galaxy`, `system`, `body`, `station`, `site`, `lane`, `port`, `poi` and `look`, and `docs/STAR-SYSTEMS.md` describes them. A file with such a record starts with `schema = 1`.
 
 ### Single-Record vs Batch (`[[records]]`) Syntax
 
@@ -460,6 +461,10 @@ kjk compiles a mod folder's NWScript source when it loads the profile. It compil
 - An include (`#include "name"`) that several Tier-1 mods have is read from the mod last in the solved load order, the order the records merge in. An include that a later `tsl_patch` layer, a plain folder or the game's `override/` serves over every mod's copy is read from there.
 - The compiled scripts are part of the record digest, and so of the profile's digest.
 
+### Vehicles in scripts
+
+The line `#include "kjk_vehicles"` gives a script functions for vehicles, ships and objects in space. [`vehicle-scripts.md`](vehicle-scripts.md) explains them. The include is a part of kjk, so the mod has no file with that name. kjk does not read a mod's own file with that name.
+
 ### Row numbers in scripts (`ROW_<TABLE>_<LABEL>`)
 
 A script names a row of a merged 2DA table as `ROW_<TABLE>_<LABEL>`. The compiler writes in the row's number after every mod's records are merged. The table and the label are matched without regard to case. The number is the row's install number, the number the game's own scripts speak. In KOTOR kjk serves `spells.2da` and `feat.2da` with other numbers inside the engine, and a script still gets the install number. A name with no label after the table, such as `ROW_SPELLS_`, names no row.
@@ -531,8 +536,15 @@ Opening the profile against an actual game install additionally checks install-d
   - The first line of the text output names what the check found, for example `OK: my-mod v0.1.0 (KOTOR, affects saves and co-op): 2 text lines, 1 compiled script, 0 warnings.` It leaves out everything that the mod does not have. The JSON output has the fields `text_lines`, `scripts_compiled` (`null` when nothing was compiled), `ja_assets_checked` (`null` when skipped), `kotor_map_rooms_checked` (`null` when skipped), and `skipped_checks`.
   - The JSON output of a single mod has `notes`, which say what is missing before a public release: a name in `authors`, a `license` for a mod with `redistributable = true`, and a part in `CHANGELOG.md` about the version in `mod.toml`. A note is no warning, so it does not fail `--strict`. `diagnostics` has the file, the line and the code of a warning about `README.md` (`KJK-M005`).
   - The first line also counts the level files of a mod, for example `1 level file`. The JSON output has the fields `level_files` and `level_capabilities`. Profile checks also include `level_files` and `level_changes` (every area entry, map, cut, light kind, or bake replaced or removed across mods).
+  - When two mods change the same field of a record, the later mod counts. The output has a line for each such conflict, with the record, the field, both mods and their files. When the game starts, its log names the first 20 conflicts in the same way.
   - Exit `0`: validation succeeded. Any non-fatal warnings (or non-strict record conflicts) are included in the output. Skipped script, KOTOR map room, or Jedi Academy checks do not fail `--strict`.
   - Exit `2`: validation failed due to a schema, rule, record, missing path, dependency, cycle, or I/O error — or due to a conflict/warning when `--strict` is set.
+- `kjk mod drive [<dir>] [--vehicle <name>] [--msec <n>] [--format <text|json> | --json]`
+  - Drives every vehicle that the mod adds or changes over flat ground, and flies it through empty space when it has a handling record for a vacuum. It prints the top speed, the time to reach 90% of it, the speed with boost, the way to a stop and the turn rates. No game is needed. Without `<dir>` it drives the vehicles of kjk.
+- `kjk mod fight <dir> [--fight <name>] [--runs <n>] [--seconds <n>] [--format <text|json> | --json]`
+  - Plays the ship fights of the mod (records of the kind `encounter`) without a player and without the game. The ship of the players flies by itself, and its crew fires the turrets. It prints whether each fight was won, how long it took, how much of the hull was left, and when the first enemy was out of action. `--runs` is how many times each fight is played (5 by default, and every time goes differently). `--seconds` is when a fight without an end is stopped (600 by default).
+- `kjk mod schemas <dir>`
+  - Writes the file `kjk-records.schema.json` into `<dir>`. It has the fields of every kind of new content. An editor that reads JSON schemas for TOML then completes the names of the fields and marks mistakes. The command prints the line that a record file has to start with for this.
 - `kjk mod legacy-parity <source> --against <reference_dir> [--only-source] [--format <text|json> | --json]`
   - Compares two directories semantically across 2DA, GFF, TLK, ERF/MOD, RIM, SSF, and NCS payloads.
   - By default, compares the full union of files in both directories (best when comparing two overlay trees or two full game trees).

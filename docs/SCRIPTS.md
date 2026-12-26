@@ -94,6 +94,19 @@ the games' own compiled scripts; nothing of them is in the repo.
   in a row. The decompiler takes blocks 64 deep, which is deeper than the
   compiler writes, and 64 steps (`++`, `--`) in a row. No script of either
   game comes near any of these. Past a limit the mistake is named.
+- kjk has routines of its own for vehicles (`script_ncs::kjk`). Their
+  prototypes, constants and explanations are in
+  `crates/script_ncs/src/kjk_vehicles.nss`, which is built into the
+  compiler. A script gets them with `#include "kjk_vehicles"`, and `read`
+  is not asked for that name. Their numbers begin at 0xE000, above the
+  routines of both games. A compiled script holds these numbers, so a
+  routine never changes its place, its parameters or its result, and a new
+  one comes at the end of the file. The decompiler writes the include when
+  a script calls one of them. `sim::script::vehicles` carries them out,
+  and `world::craft_facts` gives them what they read. What they change goes
+  through the same queue as the requests of mods (`Change::Craft`).
+  [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md)
+  explains them to modders.
 - Mod folders keep script sources in `override/*.nss` (compiled when the
   profile loads; no `.ncs` files are stored in a mod folder). kjk Studio
   compiles a project's scripts to check for errors and writes debug notes

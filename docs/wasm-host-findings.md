@@ -3,8 +3,8 @@
 This document records how much time WASM mods add to the sim's step, on this
 Mac and on the three CI runners. It answers the question of whether a
 first-party subsystem should ever move into a WASM guest. It also describes
-the fuel limit that the host places on each call. The host itself is
-described in `docs/WASM.md`.
+the fuel limits that the host places on mods, and what they were measured
+with. The host itself is described in `docs/WASM.md`.
 
 Every number in this document says where it was measured. "This Mac" means
 the developer's Apple M4 Pro, where the numbers were measured by hand for
@@ -63,9 +63,9 @@ in a step. Those numbers were too high for three reasons.
 - The host read the clock twice and added to a shared counter on every
   guest call. That counter fed a warning when a mod's calls took longer
   than 500 µs in one step. This pull request removes the counter, the clock
-  readings and the warning. The game no longer times a mod's calls at all.
-  Only the step-time measurement reads the clock, and only around whole
-  steps.
+  readings and the warning. The step-time measurement reads the clock only
+  around whole steps. (A later version measures the calls of each mod again,
+  because the console command `mods costs` shows them.)
 - The measurement timed each step together with the snapshot made after
   it. It now times the step alone. The snapshots that the inputs and the
   rewind need are made outside the timed part.
@@ -310,21 +310,122 @@ needs it. Both `dist` binaries were therefore built with `cargo build
 `probes` feature, and the tip had `probes` and `wasm-mods`. Steam was off
 in both.
 
-## The fuel limit for mods
+## The fuel limits for mods
 
-The fuel for each call stays at 1,000,000 units (`CALL_FUEL`). The largest
-call of the test guests uses 1,287 units, so a call has more than 700 times
-the fuel it needs. A guest that loops forever runs out of fuel after about
-45 µs on this Mac. A lower limit would not make a looping mod much less
-harmful, and it would make a mod that does real work more likely to run
-out. Fuel counts WebAssembly instructions, so it stops a call at the same
-instruction on every peer.
+Fuel counts WebAssembly instructions, so it stops a call at the same
+instruction on every computer. When this document was first written, only
+one limit existed. Each call could use 1,000,000 units (`CALL_FUEL`), and
+nothing limited the calls of a step together. A guest that loops forever ran
+out of fuel after about 45 µs on a Mac.
 
-The game sets no limit on a mod's time in one step. The first version of
-this pull request warned in the log when a mod's calls took longer than
-500 µs in one step. To know that, the host read the clock around every
-guest call, which slowed every call. The warning is removed. Fuel still
-stops any single call that runs too long.
+Mods can do far more now. They have systems, tables, trades, functions for
+vehicles and rules for star systems. Many of these calls ask the host for
+something, and the host needs time to answer. This time did not count as
+fuel at first. A tick in which all mods used all of their fuel could then
+take up to 2.6 ms, and a tick lasts 8 ms.
+
+Two things changed because of this.
+
+1. The answers of the host cost fuel as well. Reading a row of a table, a
+   vehicle or a sensor contact has a price, and so does each call of a
+   function. The prices are in `mod_abi` (`FUEL_CALL`, `FUEL_READ`,
+   `FUEL_CRAFT` and others).
+2. All mods together have limits for a step. The table in
+   [`modding-sdk/tier3-spec.md`](modding-sdk/tier3-spec.md), section
+   "Limits of all mods together", lists them.
+
+### What a unit of fuel costs
+
+The goal is that one unit of fuel takes about the same time, whatever the
+mod does with it. This was measured on a Ryzen 5 3600 with Windows and a
+`release` build. The last column shows a step in which the systems use all
+of their 1,000,000 units for this kind of work. The goal of the design is at
+most 0.4 ms for all systems in a step.
+
+| Kind of work | Time for a unit (ns) | A full step (ms) |
+|---|---|---|
+| Calls that do nothing | 0.298 | 0.30 |
+| A loop that calculates | 0.078 | 0.08 |
+| Scans of 64 rows of a table | 0.286 | 0.29 |
+| Reads of one row | 0.194 | 0.19 |
+| Changes of one row | 0.183 | 0.18 |
+| Reads of a stored value | 0.258 | 0.26 |
+| Changes of a stored value | 0.272 | 0.27 |
+| Reads of a purse | 0.217 | 0.22 |
+| Reads of the goods of a store | 0.221 | 0.22 |
+| Reads of the place of a character | 0.185 | 0.18 |
+| Requests, such as a trade | 0.172 | 0.17 |
+
+A second run on the same computer was 10% to 40% slower. Its slowest row was
+0.39 ms, which is still within the goal.
+
+Scripts in Rhai count operations, and the host turns them into fuel. All
+event functions together have 400,000 units in a step.
+
+| Kind of work in a script | Time for a unit (ns) | A full step (ms) |
+|---|---|---|
+| Calls that do nothing | 0.253 | 0.10 |
+| A loop that calculates | 0.145 | 0.06 |
+| Reads of stored values | 0.281 | 0.11 |
+
+A call that does nothing takes 3.3 µs in a module and 7.3 µs in a script. In
+a module most of that time puts the 64 KiB of its memory back to the start,
+because a module may not remember anything between two calls.
+
+### Six real mods
+
+The same computer measured the sample mods in `samples/mods`. The fuel is the
+mean of a call.
+
+| Mod | What was called | Calls | Fuel for a call | Time for a call (µs) | Time for a unit (ns) |
+|---|---|---|---|---|---|
+| `dynamic-economy` | prices of 20 places | 120 | 82,616 | 55.0 | 0.666 |
+| `bounty-prices` | its service | 801 | 12,136 | 6.6 | 0.545 |
+| `bounty-board` | its script | 801 | 200,737 | 28.0 | 0.140 |
+| `podracer` | a handling model | 36,001 | 18,659 | 6.6 | 0.354 |
+| `cloak` | a part of a ship | 302 | 12,073 | 8.4 | 0.693 |
+| `customs` | a scanner of a ship | 62 | 21,084 | 39.2 | 1.857 |
+
+`customs` was called only 62 times, and the first of its reads gathers all
+ships of the cell. Its number is therefore the least certain one.
+
+The design asks for this measurement on an x86 computer, on an ARM computer
+and on a weak PC. Only the x86 computer was measured.
+
+### Fifty mods in one battle
+
+One check loads 50 mods at once and lets 72 ships fight for 20 s
+(`kjk sim probes`, group "mod vehicles", check "fifty mods in a battle").
+Some of the mods change the same records. The others run scripts, react to
+hits, change the rules for sensors, add parts with a function, or have a
+system.
+
+- The 50 mods have 50 files with 54 records. 96 conflicts were found, and
+  each of them names both mods.
+- No limit was exceeded, no event was lost and no mod went wrong.
+- A second run of the same battle had the same hash.
+- The table shows the time that the functions of all 50 mods took in a step,
+  in three runs on the Ryzen 5 3600.
+
+| Run | Mean (ms) | Slowest 1% (ms) | A whole step with the mods (ms) | A whole step without mods (ms) |
+|---|---|---|---|---|
+| 1 | 0.416 | 0.760 | 1.92 | 0.94 |
+| 2 | 0.471 | 0.935 | not noted | not noted |
+| 3 | 0.434 | 0.892 | 2.10 | 0.97 |
+
+The mean is a little above the goal of 0.4 ms, and the slowest steps need
+twice as much. The systems are only one of five groups of functions here, and
+each group has its own limit. When all groups use all of their fuel in the
+same step, that step takes more than 0.4 ms.
+
+The mods asked for much more than the limits allow. The systems ended one of
+their periods too late 250 times. In the 2,500 steps, 1.25 million turns of
+parts, looks of sensors and questions about hits were left out. The game went
+on without them, as the guide for modders says.
+
+The same battle needed 0.969 ms in a step at first. The host then gathered the
+ships again for each mod that asked for them. Now it gathers them once for all
+mods.
 
 ## Replaying a recording made with a mod
 

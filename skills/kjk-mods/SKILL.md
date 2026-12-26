@@ -192,6 +192,14 @@ The maker of the mod is the player. Never write your own name, or a sentence abo
 | A faster player, or a change to other numbers of the rules | `rules` | `try`. Its answer says in `untrusted_metadata.said` how many metres per second the player's character runs. The player feels the other numbers in the game. |
 | New colours in the menus | `ui` | `try`, or `try` with `menus` when the mod has more than the menus |
 | New music | `music` | `check`. `try` makes no sound, so the player has to listen. |
+| A bike or another vehicle that floats over the ground | `vehicle` | `check`. The player calls the vehicle in the game with the console command `vehicle`. |
+| A vehicle with wheels | `rover` | `check`, and then the console command `vehicle` in the game |
+| A creature that characters can ride | `mount` | `check`. The player rides the creature in an area that has one. |
+| A small ship | `ship` | `check`, and then the console command `vehicle` in the game |
+| A star system with a planet | `planet` | `check`. The planet is on the galaxy map in the game. |
+| Another fight in the place of a turret fight | `encounter` | `check`. The player plays the fight in the game. |
+| A rule that a short text script can describe | `script` | `check`, then `try`. It needs no Rust. |
+| Shops or other things that go on in the whole game | `system` | `check`, then `try`. The new mod has its built code already. To change the code, use `build`, which needs Rust. |
 | Something that no file can describe | `code` | `build`, then `try`. It needs Rust. |
 
 One mod can do several of these things. Start with the template of the biggest part. For another part, make a second mod with that template and `no_add`, and write files of the same kind in the first mod. Add the lines that the second mod has under `[capabilities]` in its `mod.toml`, and use the higher `engine_api` of the two. Then delete the folder of the second mod. You may delete it, because you made it.

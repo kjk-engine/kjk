@@ -1,0 +1,37 @@
+schema = 1
+
+# The key for special parts turns the field on. What the field does is in the module, which
+# `hook` names.
+[[records]]
+record = "cloak:part/stealth_field"
+[records.fields]
+name = "Stealth field"
+kind = "utility"
+size = 1
+mass_kg = 350
+points = 80
+power_draw = 1
+hook = "cloak:stealth"
+[records.fields.active]
+effect = "hook"
+slot = "special"
+duration_ms = 20000
+cooldown_ms = 25000
+heat_cost = 40
+power_draw = 5
+
+# The courier with the field. `vehicle cloak:loadout/courier_shadow` puts it next to the player.
+[[records]]
+record = "cloak:loadout/courier_shadow"
+[records.fields]
+name = "Shadow"
+vehicle = "kjk.vehicles:vehicle/courier"
+[records.fields.parts]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+utility_1 = "cloak:part/stealth_field"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"
+shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"

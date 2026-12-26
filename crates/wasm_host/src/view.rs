@@ -8,6 +8,8 @@
 //! `"kjk_view"` hostcall, and recover from any `SceneSwap` or trap/fuel fault
 //! by instantiating a fresh `Store` from `InstancePre` + calling `kjk_view_init`.
 
+pub mod vehicles;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -31,6 +33,7 @@ use mod_abi::view::{
     FUEL_WORLD_PICK, MAX_CURSOR_ICON_BYTES, MAX_PROJECTIONS_PER_FRAME, MAX_UI_EVENTS_PER_FRAME,
     MAX_WORLD_PICK_DISTANCE_M, MAX_WORLD_PICKS_PER_FRAME, cursor_mode, cursor_status, pick_kind,
 };
+use mod_abi::view_vehicle::{CraftCamera, VIEW_VEHICLE_CAPABILITY, VIEW_VEHICLE_MODULE};
 use mod_abi::wasm::{IMPORT_ATAN2_DEG, IMPORT_MODULE, IMPORT_SIN_COS, IMPORT_SIN_COS_DEG};
 use wasmparser::types::{EntityType, TypesRef};
 use wasmparser::{ValType, Validator};
@@ -38,7 +41,9 @@ use wasmtime::{Caller, InstancePre, Linker, Memory, ResourceLimiter, Store, Trap
 
 use crate::fault::ModFault;
 use crate::host::{Host, atan2_deg};
-use crate::validate::{FEATURES, MOST_FUNCTIONS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS, MOST_TABLES};
+use crate::validate::{
+    FEATURES, MOST_FUNCTIONS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS, MOST_TABLES, versioned,
+};
 
 /// Maximum memory bytes allowed for a view guest (16 MiB = 256 × 64 KiB pages).
 const MOST_MEMORY_BYTES: usize = (MOST_MEMORY_PAGES as usize) * 65_536;
@@ -371,6 +376,7 @@ pub struct ValidatedView {
     /// The lowest View ABI version that has every hostcall the module
     /// imports (`min_view_abi_for_import`).
     min_abi: i32,
+    capabilities: Vec<&'static str>,
 }
 
 impl ValidatedView {
@@ -386,6 +392,12 @@ impl ValidatedView {
     /// imports.
     pub fn min_abi(&self) -> i32 {
         self.min_abi
+    }
+
+    /// The capabilities whose functions the module imports, for example
+    /// `kjk.view_vehicle@1`. The mod has to name each of them in its `mod.toml`.
+    pub fn capabilities(&self) -> &[&'static str] {
+        &self.capabilities
     }
 }
 
@@ -404,8 +416,9 @@ fn is_func(types: &TypesRef<'_>, ty: EntityType, params: &[ValType], results: &[
 /// Compared to sim WASM validation:
 /// - Allows non-exported mutable globals and post-init `memory.grow` up to
 ///   16 MiB (`MOST_MEMORY_PAGES = 256`, enforced by `ResourceLimiter`).
-/// - Allows ONLY imports from `"kjk"` (trig) and `"kjk_view"` (exact hostcall
-///   signatures); zero WASI, filesystem, or network imports.
+/// - Allows ONLY imports from `"kjk"` (trig), `"kjk_view"` and the module of a
+///   capability such as `"kjk_view_vehicle_v1"` (exact hostcall signatures);
+///   zero WASI, filesystem, or network imports.
 /// - Requires exports `memory`, `kjk_view_abi_version() -> i32`,
 ///   `kjk_view_init()`, and `kjk_view_frame()`.
 pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFault> {
@@ -417,6 +430,7 @@ pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFau
     let types = types.as_ref();
 
     let mut min_abi = VIEW_ABI_VERSION_V1;
+    let mut capabilities = BTreeSet::new();
     for (module, name, ty) in types.core_imports().into_iter().flatten() {
         let allowed = match module {
             IMPORT_MODULE => TRIG_IMPORTS
@@ -427,6 +441,18 @@ pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFau
                 VIEW_IMPORTS
                     .iter()
                     .any(|(imp, p, r)| name == *imp && is_func(&types, ty, p, r))
+            }
+            VIEW_VEHICLE_MODULE => {
+                capabilities.insert(VIEW_VEHICLE_CAPABILITY);
+                (vehicles::IMPORTS.iter()).any(|(own, params)| {
+                    name == *own && is_func(&types, ty, params, &[ValType::I32])
+                })
+            }
+            other if other.starts_with("kjk_view_") && versioned(other).is_some() => {
+                let (capability, version) = versioned(other).unwrap_or_else(Default::default);
+                return Err(invalid(format!(
+                    "it uses `{name}` of the capability `kjk.{capability}@{version}`, which this version of kjk does not have"
+                )));
             }
             other => {
                 return Err(invalid(format!(
@@ -519,6 +545,7 @@ pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFau
         bytes: bytes.to_vec(),
         digest: *blake3::hash(bytes).as_bytes(),
         min_abi,
+        capabilities: capabilities.into_iter().collect(),
     })
 }
 
@@ -579,6 +606,8 @@ pub struct ViewFrameInput {
     /// Each object's reticle point on its posed model, in game-space
     /// metres, by entity ID (View ABI v4, `read_reticle_point`).
     pub reticle_points: BTreeMap<u32, [f32; 3]>,
+    /// What the player knows of vehicles and star systems (`kjk.view_vehicle@1`).
+    pub vehicles: Option<Arc<dyn vehicles::VehicleView>>,
 }
 
 impl ViewFrameInput {
@@ -610,6 +639,7 @@ impl std::fmt::Debug for ViewFrameInput {
             .field("has_world_picker", &self.world_picker.is_some())
             .field("has_projector", &self.projector.is_some())
             .field("mode_active_mods", &self.mode_active_mods)
+            .field("has_vehicles", &self.vehicles.is_some())
             .finish()
     }
 }
@@ -781,6 +811,9 @@ pub struct ViewFrameOutput {
     /// the host lets the camera rig stand up to 12 metres from the
     /// controlled character, also while the game is paused.
     pub camera_rig: bool,
+    /// Where the camera is beside the player's vehicle (`kjk.view_vehicle@1`). The game holds it
+    /// within the limits that `CraftCamera` names.
+    pub craft_camera: Option<CraftCamera>,
     pub world_picks_used: u32,
     pub projections_used: u32,
     pub fuel_used: u64,
@@ -848,6 +881,7 @@ pub struct CompiledView {
     engine: wasmtime::Engine,
     instance_pre: InstancePre<ViewStoreData>,
     min_abi: i32,
+    reads_vehicles: bool,
 }
 
 impl CompiledView {
@@ -863,6 +897,7 @@ impl CompiledView {
             engine: host.engine.clone(),
             instance_pre,
             min_abi: validated.min_abi,
+            reads_vehicles: validated.capabilities.contains(&VIEW_VEHICLE_CAPABILITY),
         })
     }
 
@@ -920,6 +955,12 @@ impl ViewGuest {
 
     pub fn config(&self) -> &ViewGuestConfig {
         &self.config
+    }
+
+    /// Whether the module uses `kjk.view_vehicle@1`. When no module does, the game does not have to
+    /// gather what the player knows of vehicles.
+    pub fn reads_vehicles(&self) -> bool {
+        self.compiled.reads_vehicles
     }
 
     pub fn scene_generation(&self) -> u64 {
@@ -2351,6 +2392,7 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
     )?;
 
     add_v3_hostcalls(&mut linker)?;
+    vehicles::register(&mut linker)?;
     Ok(linker)
 }
 

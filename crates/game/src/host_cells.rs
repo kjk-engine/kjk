@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use net::session::server::CellAbout;
-use sim::{CellFrame, CellId, Level, WorldConfig};
+use sim::{CellFrame, CellId, InternId, Level, WorldConfig};
 use universe_host::host::{CellChange, Cells, NewCell, Used};
 
 use crate::stream_loader::CellKey;
@@ -60,6 +60,10 @@ pub struct GameCells {
     /// The cells that could not be loaded or did not become active. The host
     /// does not try again.
     broken: BTreeSet<CellId>,
+    /// The areas where ships can land, by their records of the kind `site`.
+    sites: BTreeMap<InternId, CellId>,
+    /// The cells of the areas that ships fly down to.
+    wanted: BTreeSet<CellId>,
     /// The last tick after which `choose` was asked.
     tick: u64,
 }
@@ -85,8 +89,15 @@ impl GameCells {
             known,
             loaded: BTreeMap::new(),
             broken: BTreeSet::new(),
+            sites: BTreeMap::new(),
+            wanted: BTreeSet::new(),
             tick: 0,
         }
+    }
+
+    /// Ships that fly down to `site` land in `cell`, which the game knows.
+    pub fn add_site(&mut self, site: InternId, cell: CellId) {
+        self.sites.insert(site, cell);
     }
 
     /// The game got to know another cell, such as the inside of a new ship.
@@ -113,8 +124,9 @@ impl GameCells {
                     self.policy.notify_cpu_ready(cell);
                 }
                 Err(error) => {
+                    bevy::log::error!("cell {}: {error}", cell.0);
                     self.policy.notify_prepare_failed(cell);
-                    self.failed(cell, &error);
+                    self.broken.insert(cell);
                 }
             }
         }
@@ -135,22 +147,25 @@ impl GameCells {
     /// What the policy has to know of the cells that players use and of those
     /// that are not stored yet. The other cells of the game are not looked at.
     fn samples(&self, used: &BTreeMap<CellId, Used>) -> Vec<CellApproachSample> {
-        let cells: BTreeSet<CellId> = used.keys().copied().chain(self.policy.resident()).collect();
+        let cells = used.keys().chain(&self.wanted).copied();
+        let cells: BTreeSet<CellId> = cells.chain(self.policy.resident()).collect();
         let known = (cells.into_iter())
             .filter(|cell| !self.broken.contains(cell))
             .filter_map(|cell| Some((cell, self.known.get(&cell)?)));
         known
             .map(|(cell, known)| {
                 let used = used.get(&cell);
-                let near = used.is_some_and(|used| used.is_only_near());
+                let is_wanted = self.wanted.contains(&cell);
+                let near = !is_wanted && used.is_some_and(|used| used.is_only_near());
+                let is_needed = used.is_some() || is_wanted;
                 CellApproachSample {
                     cell_id: cell,
                     key: known.key.clone(),
-                    distance_to_seam_m: if used.is_some() { 0.0 } else { f32::INFINITY },
+                    distance_to_seam_m: if is_needed { 0.0 } else { f32::INFINITY },
                     mandatory_seam_reached: used.is_some_and(|used| used.waited_for),
                     pins: CellKeepAlivePins {
                         occupied_seats: used.is_some_and(|used| used.occupied),
-                        in_a_players_set: used.is_some() && !near,
+                        in_a_players_set: is_needed && !near,
                         near_a_player: near,
                         ..CellKeepAlivePins::default()
                     },
@@ -165,6 +180,10 @@ impl Cells for GameCells {
         Some(self.known.get(&cell)?.about.clone())
     }
 
+    fn active_budget(&mut self, living: usize, max_active: usize) {
+        self.policy.set_active_budget(living, max_active);
+    }
+
     fn choose(
         &mut self,
         tick: u64,
@@ -174,6 +193,7 @@ impl Cells for GameCells {
         self.tick = tick;
         self.note(tick, active);
         let samples = self.samples(used);
+        self.wanted.clear();
         let mut changes = Vec::new();
         for action in self.policy.evaluate_tick(tick, &samples) {
             match action {
@@ -208,10 +228,19 @@ impl Cells for GameCells {
         changes
     }
 
+    fn sites_wanted(&mut self, sites: &[InternId]) {
+        let cells = sites.iter().filter_map(|site| self.sites.get(site));
+        self.wanted = cells.copied().collect();
+    }
+
     fn failed(&mut self, cell: CellId, error: &str) {
-        bevy::log::error!("cell {}: {error}", cell.0);
         self.policy.notify_activation_failed(cell);
-        self.broken.insert(cell);
+        if error.contains("max_active_cells") {
+            bevy::log::warn!("cell {}: {error}", cell.0);
+        } else {
+            bevy::log::error!("cell {}: {error}", cell.0);
+            self.broken.insert(cell);
+        }
     }
 
     fn not_stored(&mut self, cell: CellId, error: &str) {

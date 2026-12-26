@@ -9,8 +9,10 @@
 //! `on_score`) are rejected at load time via `AST::iter_functions()`.
 
 pub mod bridge;
+mod campaign;
 mod engine;
 pub mod limits;
+mod live;
 pub mod module;
 
 pub use bridge::{
@@ -21,4 +23,7 @@ pub use limits::{
     MAX_DEBUG_LOGS_PER_CALL, MAX_EXPR_DEPTH, MAX_INIT_OPS, MAX_MAP_SIZE, MAX_RECURSIVE_DATA_NODES,
     MAX_SCRIPT_SOURCE_BYTES, MAX_STRING_SIZE, TIER2_OP_FUEL_WEIGHT, check_data_size,
 };
-pub use module::{ScriptError, ScriptFilter, ScriptHandle, ScriptModule, canonical_dynamic_string};
+pub use live::{ENGINE_HOOKS, LiveScript, ScriptEvents, ScriptTold};
+pub use module::{
+    ScriptCaps, ScriptError, ScriptFilter, ScriptHandle, ScriptModule, canonical_dynamic_string,
+};

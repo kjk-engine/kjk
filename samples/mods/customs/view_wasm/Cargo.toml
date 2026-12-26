@@ -1,0 +1,24 @@
+# The scanner display of the customs patrol, built as a WASM module for drawing (`docs/WASM.md`).
+# `kjk mod build samples/mods/customs` builds it together with the module in `wasm/` and copies it
+# to `customs_view.wasm`. It is a workspace of its own, outside kjk's.
+[workspace]
+
+[package]
+name = "customs_view"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mod_abi = { path = "../../../../crates/mod_abi" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

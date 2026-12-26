@@ -869,7 +869,14 @@ pub fn exec_test(
     {
         match source
             .read_file(&wasm.module, record::MOST_WASM_BYTES)
-            .and_then(|bytes| session::mod_hooks::checked_module(&manifest.id, &bytes, wasm))
+            .and_then(|bytes| {
+                session::mod_hooks::checked_module(
+                    &manifest.id,
+                    &bytes,
+                    wasm,
+                    &manifest.requires_interfaces,
+                )
+            })
         {
             Ok(exports) => checks.push(json!({
                 "check": "wasm_stateless_sandbox",
@@ -891,7 +898,13 @@ pub fn exec_test(
     {
         match source
             .read_file(&view.module, record::MOST_WASM_BYTES)
-            .and_then(|bytes| session::mod_hooks::checked_view_module(&manifest.id, &bytes))
+            .and_then(|bytes| {
+                session::mod_hooks::checked_view_module(
+                    &manifest.id,
+                    &bytes,
+                    &manifest.requires_interfaces,
+                )
+            })
         {
             Ok(()) => checks.push(json!({
                 "check": "view_wasm_sandbox",

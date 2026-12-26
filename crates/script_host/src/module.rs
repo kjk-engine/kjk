@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use rhai::{AST, CallFnOptions, Dynamic, Engine, FuncArgs, Map, Scope};
+use rhai::{AST, CallFnOptions, Dynamic, Engine, EvalAltResult, FuncArgs, Map, Module, Scope};
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, SaveUpgradeHook, canon_f32};
-use sim_core::events::{EventHook, topic_matches};
+use sim_core::events::{ENGINE, EventHook, topic_matches};
 use sim_core::sim_v7::SimV7Host;
 
 use crate::bridge::{BridgeGuard, ScriptRecordTable, ScriptRpcBridge};
@@ -122,6 +122,220 @@ impl ScriptFilter {
     }
 }
 
+/// Engine capabilities granted to a compiled Tier-2 Rhai [`ScriptModule`].
+///
+/// Mirrors the `[requires].interfaces` capability model enforced on Tier-3 WASM
+/// modules (`mod_abi`), while preserving backward compatibility for legacy
+/// `[capabilities] kv = true` key-value storage (`kv_*`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScriptCaps {
+    /// Allows `kv_get`, `kv_get_synced`, `kv_read_exported`,
+    /// `kv_read_exported_synced`, `kv_set`, `kv_set_synced`, `kv_remove`, and
+    /// `kv_remove_synced`.
+    ///
+    /// Granted when `mod.toml` declares `[capabilities] kv = true` or lists
+    /// `kjk.store@1` in `[requires].interfaces`.
+    pub kv: bool,
+    /// Allows `table_get`, `table_set`, `table_remove`, `table_len`, and
+    /// `table_scan` (`kjk.store@1`).
+    pub tables: bool,
+    /// Allows `emit_event`, `emit_notice`, `service_has`, and `service_call`
+    /// (`kjk.interop@1`).
+    pub interop: bool,
+    /// Allows `read_purse`, `query_inventory`, `read_store_stock`,
+    /// `read_item_base_cost`, `request_trade`, and `adjust_store_stock`
+    /// (`kjk.economy@1`).
+    pub economy: bool,
+    /// Allows `read_campaign_clock`, `read_current_location`, `find_object`,
+    /// `read_journal_stage`, `read_global_var`, `advance_campaign_clock`,
+    /// `set_journal_stage`, `spawn_encounter`, and `despawn_mod_entity`
+    /// (`kjk.world@1`).
+    pub world: bool,
+    /// Allows `list_crafts`, `read_craft`, `read_craft_parts`,
+    /// `read_craft_seats`, `read_craft_contacts`, `change_craft_stat`,
+    /// `change_craft_hull`, `set_craft_part`, `switch_craft_part`,
+    /// `refit_craft_part`, `set_craft_pilot`, `order_craft`, `create_craft`,
+    /// `remove_craft`, `seat_character`, `unseat_character`, `dock_craft`,
+    /// and `undock_craft` (`kjk.vehicle@1`).
+    pub vehicle: bool,
+    /// Allows `read_ship`, `start_travel`, and `create_object`
+    /// (`kjk.space@1`).
+    pub space: bool,
+}
+
+impl ScriptCaps {
+    /// No optional engine capabilities (fail-closed default: only pure
+    /// deterministic math, `rng_u32`, `record_get`, and attached Sim ABI v7
+    /// callbacks).
+    pub const NONE: Self = Self {
+        kv: false,
+        tables: false,
+        interop: false,
+        economy: false,
+        world: false,
+        vehicle: false,
+        space: false,
+    };
+
+    /// All engine capabilities enabled.
+    pub const ALL: Self = Self {
+        kv: true,
+        tables: true,
+        interop: true,
+        economy: true,
+        world: true,
+        vehicle: true,
+        space: true,
+    };
+
+    /// Builds capabilities from a mod manifest's `[requires].interfaces` list
+    /// and its `[capabilities] kv` flag.
+    ///
+    /// - `kjk.store@1` grants both `kv` and `tables`.
+    /// - Legacy `[capabilities] kv = true` grants `kv` without granting
+    ///   `tables`, so `engine_api = "0.1"` / `"0.2"` KV scripts keep working
+    ///   while `table_*` still requires `kjk.store@1`.
+    /// - `kjk.interop@1`, `kjk.economy@1`, `kjk.world@1`, `kjk.vehicle@1`, and
+    ///   `kjk.space@1` grant their respective host function families.
+    pub fn from_interfaces<S: AsRef<str>>(interfaces: &[S], has_kv_cap: bool) -> Self {
+        let has = |cap: &str| interfaces.iter().any(|iface| iface.as_ref() == cap);
+        let store = has(mod_abi::interop::STORE_CAPABILITY);
+        Self {
+            kv: has_kv_cap || store,
+            tables: store,
+            interop: has(mod_abi::interop::INTEROP_CAPABILITY),
+            economy: has(mod_abi::campaign::ECONOMY_CAPABILITY),
+            world: has(mod_abi::campaign::WORLD_CAPABILITY),
+            vehicle: has(mod_abi::vehicle::VEHICLE_CAPABILITY),
+            space: has(mod_abi::space::SPACE_CAPABILITY),
+        }
+    }
+}
+
+/// Returns an actionable capability error when `fn_name` is a known gated host
+/// function that `caps` does not grant.
+fn missing_capability_error(fn_name: &str, caps: ScriptCaps) -> Option<String> {
+    match fn_name {
+        "kv_get"
+        | "kv_get_synced"
+        | "kv_read_exported"
+        | "kv_read_exported_synced"
+        | "kv_set"
+        | "kv_set_synced"
+        | "kv_remove"
+        | "kv_remove_synced"
+            if !caps.kv =>
+        {
+            Some(format!(
+                "function `{fn_name}` requires `[capabilities] kv = true` or capability `{}` in `[requires].interfaces` of `mod.toml`",
+                mod_abi::interop::STORE_CAPABILITY
+            ))
+        }
+        "table_get" | "table_set" | "table_remove" | "table_len" | "table_scan" if !caps.tables => {
+            Some(format!(
+                "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",
+                mod_abi::interop::STORE_CAPABILITY
+            ))
+        }
+        "emit_event" | "emit_notice" | "service_has" | "service_call" if !caps.interop => {
+            Some(format!(
+                "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",
+                mod_abi::interop::INTEROP_CAPABILITY
+            ))
+        }
+        "read_purse"
+        | "query_inventory"
+        | "read_store_stock"
+        | "read_item_base_cost"
+        | "request_trade"
+        | "adjust_store_stock"
+            if !caps.economy =>
+        {
+            Some(format!(
+                "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",
+                mod_abi::campaign::ECONOMY_CAPABILITY
+            ))
+        }
+        "read_campaign_clock"
+        | "read_current_location"
+        | "find_object"
+        | "read_journal_stage"
+        | "read_global_var"
+        | "advance_campaign_clock"
+        | "set_journal_stage"
+        | "spawn_encounter"
+        | "despawn_mod_entity"
+            if !caps.world =>
+        {
+            Some(format!(
+                "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",
+                mod_abi::campaign::WORLD_CAPABILITY
+            ))
+        }
+        "list_crafts"
+        | "read_craft"
+        | "read_craft_parts"
+        | "read_craft_seats"
+        | "read_craft_contacts"
+        | "change_craft_stat"
+        | "change_craft_hull"
+        | "set_craft_part"
+        | "switch_craft_part"
+        | "refit_craft_part"
+        | "set_craft_pilot"
+        | "order_craft"
+        | "create_craft"
+        | "remove_craft"
+        | "seat_character"
+        | "unseat_character"
+        | "dock_craft"
+        | "undock_craft"
+            if !caps.vehicle =>
+        {
+            Some(format!(
+                "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",
+                mod_abi::vehicle::VEHICLE_CAPABILITY
+            ))
+        }
+        "read_ship" | "start_travel" | "create_object" if !caps.space => Some(format!(
+            "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",
+            mod_abi::space::SPACE_CAPABILITY
+        )),
+        _ => None,
+    }
+}
+
+fn root_eval_error(mut err: &EvalAltResult) -> &EvalAltResult {
+    loop {
+        match err {
+            EvalAltResult::ErrorInFunctionCall(_, _, inner, _)
+            | EvalAltResult::ErrorInModule(_, inner, _) => {
+                err = inner.as_ref();
+            }
+            _ => return err,
+        }
+    }
+}
+
+fn format_eval_error(err: &EvalAltResult, caps: ScriptCaps) -> String {
+    match root_eval_error(err) {
+        EvalAltResult::ErrorTerminated(token, _) => format!("script terminated: {token}"),
+        EvalAltResult::ErrorFunctionNotFound(sig, pos) => {
+            let fn_name = sig.split([' ', '(']).next().unwrap_or("");
+            if let Some(msg) = missing_capability_error(fn_name, caps) {
+                if pos.is_none() {
+                    msg
+                } else {
+                    format!("{msg} ({pos})")
+                }
+            } else {
+                err.to_string()
+            }
+        }
+        _ => err.to_string(),
+    }
+}
+
 /// One compiled, validated Tier-2 Rhai script module ready for deterministic
 /// authority-only cold hook execution.
 pub struct ScriptModule {
@@ -133,6 +347,7 @@ pub struct ScriptModule {
     functions: BTreeSet<String>,
     counters: EngineCounters,
     filter: ScriptFilter,
+    caps: ScriptCaps,
     records: Option<Arc<ScriptRecordTable>>,
     source_digest: [u8; 32],
 }
@@ -140,10 +355,24 @@ pub struct ScriptModule {
 impl ScriptModule {
     /// Compiles, validates, runs one-time top-level constant initialization,
     /// and permanently strips top-level statements (`clone_functions_only`).
+    ///
+    /// Defaults to [`ScriptCaps::NONE`] (fail-closed). Call
+    /// [`Self::load_with_caps`] to grant declared engine capabilities from
+    /// `mod.toml`.
     pub fn load(
         mod_id: impl Into<String>,
         source: &str,
         filter: ScriptFilter,
+    ) -> Result<Self, ScriptError> {
+        Self::load_with_caps(mod_id, source, filter, ScriptCaps::NONE)
+    }
+
+    /// Like [`Self::load`], granting only the host functions allowed by `caps`.
+    pub fn load_with_caps(
+        mod_id: impl Into<String>,
+        source: &str,
+        filter: ScriptFilter,
+        caps: ScriptCaps,
     ) -> Result<Self, ScriptError> {
         let mod_id = mod_id.into();
         if source.len() > MAX_SCRIPT_SOURCE_BYTES {
@@ -154,7 +383,7 @@ impl ScriptModule {
         }
         let source_digest = *blake3::hash(source.as_bytes()).as_bytes();
         let counters = EngineCounters::new();
-        let engine = build_hardened_engine(mod_id.clone(), &counters);
+        let mut engine = build_hardened_engine(mod_id.clone(), &counters, caps);
 
         let raw_ast = engine
             .compile(source)
@@ -180,7 +409,7 @@ impl ScriptModule {
         if let Err(err) = engine.run_ast_with_scope(&mut scope, &raw_ast) {
             return Err(ScriptError::InitFault {
                 mod_id,
-                why: err.to_string(),
+                why: format_eval_error(err.as_ref(), caps),
             });
         }
         for (_, _, val) in scope.iter_raw() {
@@ -190,6 +419,13 @@ impl ScriptModule {
             })?;
         }
         let init_const_count = scope.len();
+        // Only the function that the game calls sees the scope. The functions that it calls in turn
+        // find the constants here, unless a parameter or a variable has the same name.
+        let mut constants = Module::new();
+        for (name, _, value) in scope.iter_raw().filter(|(_, is_constant, _)| *is_constant) {
+            constants.set_var(name, value.clone());
+        }
+        engine.register_global_module(constants.into());
 
         // Permanently strip top-level statements so subsequent cold hook calls
         // can never re-execute top-level code.
@@ -204,6 +440,7 @@ impl ScriptModule {
             functions,
             counters,
             filter,
+            caps,
             records: None,
             source_digest,
         })
@@ -229,6 +466,10 @@ impl ScriptModule {
 
     pub fn filter(&self) -> &ScriptFilter {
         &self.filter
+    }
+
+    pub fn caps(&self) -> ScriptCaps {
+        self.caps
     }
 
     pub fn has_function(&self, name: &str) -> bool {
@@ -331,6 +572,7 @@ impl ScriptModule {
                 sim_v7,
                 Arc::clone(&self.counters.ops_used),
                 budget,
+                self.caps,
             )
         };
 
@@ -338,18 +580,10 @@ impl ScriptModule {
         let value: Dynamic = self
             .engine
             .call_fn_with_options(opts, &mut scope, &self.ast, hook, args)
-            .map_err(|err| {
-                let why = match err.as_ref() {
-                    rhai::EvalAltResult::ErrorTerminated(token, _) => {
-                        format!("script terminated: {token}")
-                    }
-                    other => other.to_string(),
-                };
-                ScriptError::Runtime {
-                    mod_id: self.mod_id.clone(),
-                    hook: hook.to_string(),
-                    why,
-                }
+            .map_err(|err| ScriptError::Runtime {
+                mod_id: self.mod_id.clone(),
+                hook: hook.to_string(),
+                why: format_eval_error(err.as_ref(), self.caps),
             })?;
 
         check_data_size(&value).map_err(|why| ScriptError::InvalidReturn {
@@ -498,12 +732,14 @@ impl ScriptModule {
     }
 }
 
-impl EventHook for ScriptModule {
-    fn on_event(
+impl ScriptModule {
+    /// Calls `on_event`, whose script may ask the services of `rpc`.
+    pub fn on_event_with(
         &self,
         event: &DeferredModEvent,
         wave: u16,
         cx: &mut ColdCx<'_>,
+        rpc: Option<&dyn ScriptRpcBridge>,
     ) -> Result<(), String> {
         if !self.filter.matches_topic(&event.topic) || !self.has_function("on_event") {
             return Ok(());
@@ -562,9 +798,29 @@ impl EventHook for ScriptModule {
             })
             .collect();
         ctx.insert("actors".into(), Dynamic::from(actors));
-        self.call_hook("on_event", (ctx,), cx, None)
+        // The engine's own events have facts, each with a name.
+        if event.emitter_mod_index == ENGINE {
+            let text = std::str::from_utf8(&event.payload).unwrap_or("");
+            let facts = text.lines().filter_map(|line| line.split_once('='));
+            let data: Map = facts
+                .map(|(name, value)| (name.into(), Dynamic::from(value.to_owned())))
+                .collect();
+            ctx.insert("data".into(), Dynamic::from(data));
+        }
+        self.call_hook("on_event", (ctx,), cx, rpc)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+}
+
+impl EventHook for ScriptModule {
+    fn on_event(
+        &self,
+        event: &DeferredModEvent,
+        wave: u16,
+        cx: &mut ColdCx<'_>,
+    ) -> Result<(), String> {
+        self.on_event_with(event, wave, cx, None)
     }
 }
 

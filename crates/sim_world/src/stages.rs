@@ -1,4 +1,4 @@
-//! The named stages of the sim's tick and the [`StagePlugin`] trait that
+//! The named stages of the sim's tick and the [`SimPlugin`] trait that
 //! external crates use to register stage systems into `sim`'s schedule.
 
 use bevy_ecs::prelude::*;
@@ -107,22 +107,35 @@ stages! {
     InputReadyGrenades => ("input.ready_grenades", InputResolve, false),
     /// `tick_opening_doors`.
     InputOpeningDoors => ("input.opening_doors", InputResolve, false),
+    /// `craft_seats::vehicle_seats`. This stage and the other stages of
+    /// vehicles run only in a cell that has a craft.
+    InputVehicleSeats => ("input.vehicle_seats", InputResolve, true),
+    /// `craft_stages::vehicle_controls`.
+    InputVehicleControls => ("input.vehicle_controls", InputResolve, false),
     /// `made_faces`.
     DecideFaces => ("decide.faces", Decision, false),
     /// `minds::think`.
     DecideMinds => ("decide.minds", Decision, true),
+    /// `craft_pilots::vehicle_pilots`.
+    DecideVehiclePilots => ("decide.vehicle_pilots", Decision, true),
     /// `powers::force`.
     PreForce => ("pre.force", PreMotion, false),
     /// `stances::picks`.
     PreStances => ("pre.stances", PreMotion, false),
     /// `feat_styles::feat_styles`.
     PreFeatStyles => ("pre.feat_styles", PreMotion, false),
+    /// `craft_stages::space_frames`.
+    MoveSpaceFrames => ("move.space_frames", Locomotion, false),
     /// `move_actors`.
     MoveActors => ("move.actors", Locomotion, false),
     /// `remote::flight::fly`.
     MoveRemoteFlight => ("move.remote_flight", Locomotion, false),
     /// `remote::kit::kit`.
     MoveRemoteKit => ("move.remote_kit", Locomotion, true),
+    /// `craft_pilots::vehicle_steer`.
+    MoveVehicleSteer => ("move.vehicle_steer", Locomotion, false),
+    /// `craft_stages::vehicles`.
+    MoveVehicles => ("move.vehicles", Locomotion, false),
     /// `modes::pre_combat_reset`: the step's shared item-use list cleared
     /// before combat, whoever runs it (PR 5.1).
     PreCombatReset => ("combat.pre_reset", ActionCombat, false),
@@ -139,6 +152,8 @@ stages! {
     CombatGrapples => ("combat.grapples", ActionCombat, true),
     /// `fly`, the flight of bolts and thrown objects.
     CombatBolts => ("combat.bolts", ActionCombat, false),
+    /// `craft_guns::vehicle_weapons`.
+    CombatVehicleWeapons => ("combat.vehicle_weapons", ActionCombat, false),
     /// `hurt`.
     HitHurt => ("hit.hurt", HitResolution, false),
     /// `objects::objects`.
@@ -147,6 +162,8 @@ stages! {
     HitPartyCombat => ("hit.party_combat", HitResolution, false),
     /// `falls::falls`.
     HitFalls => ("hit.falls", HitResolution, true),
+    /// `craft_guns::vehicle_hits`.
+    HitVehicles => ("hit.vehicles", HitResolution, false),
     /// `interact`.
     WorldInteract => ("world.interact", WorldInteract, false),
     /// `party::ready`.
@@ -163,6 +180,12 @@ stages! {
     WorldSpawnWanderers => ("world.spawn_wanderers", WorldInteract, true),
     /// `integrate`.
     PostIntegrate => ("post.integrate", PostMotion, false),
+    /// `craft_stages::vehicle_systems`.
+    PostVehicleSystems => ("post.vehicle_systems", PostMotion, false),
+    /// `craft_stages::attach`.
+    PostAttach => ("post.attach", PostMotion, false),
+    /// `craft_stages::space_crossings`.
+    PostSpaceCrossings => ("post.space_crossings", PostMotion, false),
     /// `charting::explore`.
     PostExplore => ("post.explore", PostMotion, true),
     /// `expire`.
@@ -181,6 +204,11 @@ stages! {
     StoryFreeShutIn => ("story.free_shut_in", ScriptAndStory, true),
     /// `bars::settle`.
     StoryBars => ("story.bars", ScriptAndStory, true),
+    /// `craft_stages::space_travel`.
+    StorySpaceTravel => ("story.space_travel", ScriptAndStory, true),
+    /// `mod_systems`: the systems of mods that run at a fixed rate. Does nothing in a cell of a
+    /// universe, where the universe runs them once a tick.
+    ModSystems => ("story.mod_systems", ScriptAndStory, true),
     /// `mod_events`: lossless bounded-wave authority-only `ModEventBus` dispatch (PR 4.5).
     ModEvents => ("story.mod_events", ScriptAndStory, true),
     /// `mod_mirror`: deterministic authority-to-`all_peers` component
@@ -206,11 +234,11 @@ pub struct StageSet(pub Stage);
 
 /// Ordering label for `sim`'s own core system inside a shared [`Stage`].
 ///
-/// WASM hooks run here, before native [`StagePlugin`] systems in the same stage.
+/// WASM hooks run here, before native [`SimPlugin`] systems in the same stage.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StageCoreSet(pub Stage);
 
-/// Ordering label for native [`StagePlugin`] systems inside a shared [`Stage`].
+/// Ordering label for native [`SimPlugin`] systems inside a shared [`Stage`].
 ///
 /// Runs after [`StageCoreSet`], so WASM hooks run before native stage plugins
 /// in the same stage.
@@ -223,7 +251,10 @@ pub struct StagePluginSet(pub Stage);
 pub struct StageFlushSet(pub Stage);
 
 /// A plugin that registers systems into [`StageSet`]s of `sim`'s tick schedule.
-pub trait StagePlugin: Send + Sync {
+///
+/// Combat, vehicle and space crates and downstream programs all plug in with
+/// this trait. A plugin that supplies combat also answers [`Self::combat`].
+pub trait SimPlugin: Send + Sync {
     /// Adds this plugin's systems to `schedule`, each placed in its [`StageSet`].
     fn register_systems(&self, schedule: &mut Schedule);
 
@@ -233,6 +264,22 @@ pub trait StagePlugin: Send + Sync {
         std::any::type_name::<Self>()
     }
 
+    /// What the plugin supplies for combat, when it supplies any.
+    fn combat(&self) -> Option<&dyn CombatStageExt> {
+        None
+    }
+}
+
+/// What the plugins of `plugins` supply for combat, in the order of the list.
+pub fn combat_stages(
+    plugins: &[std::sync::Arc<dyn SimPlugin>],
+) -> impl Iterator<Item = &dyn CombatStageExt> {
+    plugins.iter().filter_map(|plugin| plugin.combat())
+}
+
+/// The part of a [`SimPlugin`] that supplies combat. `sim` calls these methods
+/// from its own systems, where a combat crate has no system of its own.
+pub trait CombatStageExt: Send + Sync {
     /// Whether this plugin mutates mod component tables during
     /// [`Stage::ModCombat`] so `sim` must run the post-plugin
     /// [`StageFlushSet`] cleanup and `MoveComponents` refresh before

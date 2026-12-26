@@ -1,0 +1,1089 @@
+//! What the screen says about vehicles: the key that enters a free seat nearby or repairs
+//! a part, the speed, the shields and the hull for the character who steers, where the
+//! guns point, where the other ships are, which of them the missiles are locked on,
+//! which missiles follow the own ship, the key that docks, and the values that
+//! layouts and mods read (`core.vehicle.*`). For a creature that can be ridden the
+//! screen says the same things, with its stamina in place of a hull. The lines about
+//! the parts of the own ship are in `hud_parts`.
+
+use bevy::camera::RenderTarget;
+use bevy::camera::visibility::RenderLayers;
+use bevy::ecs::system::SystemParam;
+use bevy::math::DVec3;
+use bevy::prelude::*;
+use kjk_game::hud_api::{
+    Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
+    OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SceneSwap,
+    Seated, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party, is_enemy_craft, known,
+    leader_busy, lock_of, photo_mode_off, text_of,
+};
+use kjk_game::lifecycle_view::SceneCamera;
+use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
+use sim::action::{Action, HelmSide, WingOrder};
+use sim::contacts::ContactLevel;
+use sim::craft::{
+    AttachSlot, Attached, Contact, Course, CraftBody, CraftState, CraftSystems, Order, RigidState,
+    vehicle_buttons,
+};
+use sim::travel::{Goal, Travel};
+use sim::{Instances, InternId, Level, SimId, Snapshot};
+use ui::bus::VehicleValues;
+use vehicle_api::records::UsedBy;
+use vehicle_api::{DockPort, MOST_SIDES, PartRules, Riding, VehicleCatalog, VehicleDef};
+use vfs::resolver::Resolver;
+
+use crate::hud_parts;
+
+/// The whole picture. Everything of this file is on it.
+#[derive(Component)]
+pub struct Screen;
+
+/// The camera that draws the [`Screen`]. It draws nothing else.
+#[derive(Component)]
+pub struct ScreenCamera;
+
+/// The camera draws after the game's own display (13) and before a movie (20).
+const ORDER: isize = 14;
+
+/// The line at the free seat of a vehicle.
+#[derive(Component)]
+pub struct EnterLine;
+
+/// The line with the speed.
+#[derive(Component)]
+pub struct SpeedLine;
+
+/// The line that says that the ship can dock or leave its port, that it can use an object
+/// nearby, and that it is time to leave the ship in an escape pod.
+#[derive(Component)]
+pub struct DockLine;
+
+/// A mark over the picture: where the guns point, or another vehicle.
+#[derive(Component)]
+pub struct Mark(usize);
+
+/// Kilometres in an hour for each metre in a second.
+const KM_H: f32 = 3.6;
+
+/// The pilot reads that the ship can dock when its port is this many times as far
+/// from another port as the port can catch it.
+const DOCK_HINT: f64 = 4.0;
+
+/// Everybody in the ship reads about its escape pods when its hull has less than one part
+/// in this many left.
+const WEAK_HULL: i32 = 4;
+
+/// How far ahead the mark of the guns is, in metres. A gun without any target is
+/// aimed at this distance.
+const AIM_M: f32 = 500.0;
+
+/// The nearest and the farthest vehicle with a mark, in metres.
+const MARKED_M: [f32; 2] = [40.0, 10_000.0];
+
+/// How far over the middle of a ship its name is, as a share of how far the ship
+/// reaches.
+const LABEL_AT: f32 = 0.6;
+
+/// The size of the letters of a name, and about how much room one letter and one line
+/// take, in points.
+const LABEL_FONT: f32 = 16.0;
+const LETTER: Vec2 = Vec2::new(8.5, 20.0);
+
+/// What a ship has in place of its name when a nearer ship's name is there already.
+const NO_ROOM: &str = "\u{2022}";
+
+const PLAIN: Color = Color::srgb(0.85, 0.93, 1.0);
+const HOSTILE: Color = Color::srgb(1.0, 0.42, 0.34);
+
+/// Makes the [`Screen`] and its camera, which draws into the same picture as the
+/// camera of the scene. The camera rests while there is nothing to show.
+pub fn screen(
+    scene: Query<Option<&RenderTarget>, SceneCamera>,
+    mut cameras: Query<(Entity, &mut Camera), With<ScreenCamera>>,
+    screens: Query<(Entity, &UiTargetCamera), With<Screen>>,
+    shown: Query<&Visibility, Shown>,
+    mut commands: Commands,
+) {
+    let shows = shown.iter().any(|shown| *shown != Visibility::Hidden);
+    let camera = if let Some((camera, mut state)) = cameras.iter_mut().next() {
+        if state.is_active != shows {
+            state.is_active = shows;
+        }
+        camera
+    } else {
+        let Some(target) = scene.iter().next() else {
+            return;
+        };
+        let mut camera = commands.spawn((
+            Camera2d,
+            Camera {
+                order: ORDER,
+                clear_color: ClearColorConfig::None,
+                is_active: false,
+                ..default()
+            },
+            RenderLayers::none(),
+            OverlayCamera,
+            ScreenCamera,
+        ));
+        if let Some(target) = target {
+            camera.insert(target.clone());
+        }
+        camera.id()
+    };
+    match screens.iter().next() {
+        Some((_, on)) if on.0 == camera => {}
+        Some((screen, _)) => {
+            commands.entity(screen).insert(UiTargetCamera(camera));
+        }
+        None => {
+            commands.spawn((
+                Screen,
+                UiTargetCamera(camera),
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: percent(100),
+                    ..default()
+                },
+            ));
+        }
+    }
+}
+
+/// The line of the kind `T`.
+#[derive(SystemParam)]
+pub struct Line<'w, 's, T: Component> {
+    texts: Query<'w, 's, (&'static mut Text, &'static mut Visibility), With<T>>,
+    screens: Query<'w, 's, Entity, With<Screen>>,
+    commands: Commands<'w, 's>,
+}
+
+impl<T: Component> Line<'_, '_, T> {
+    /// Shows `words` on the line, or hides it. A new line gets `mark` and is
+    /// `bottom` over the lower edge.
+    fn say(&mut self, mark: T, bottom: Val, words: Option<String>) {
+        if let Some((mut text, mut shown)) = self.texts.iter_mut().next() {
+            let wanted = if words.is_some() {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            shown.set_if_neq(wanted);
+            if let Some(words) = words.filter(|words| *words != text.0) {
+                text.0 = words;
+            }
+            return;
+        }
+        let (Some(words), Some(screen)) = (words, self.screens.iter().next()) else {
+            return;
+        };
+        let place = Node {
+            position_type: PositionType::Absolute,
+            left: percent(0),
+            right: percent(0),
+            bottom,
+            justify_content: JustifyContent::Center,
+            ..default()
+        };
+        self.commands.spawn((place, ChildOf(screen))).with_child((
+            mark,
+            Text::new(words),
+            TextFont::from_font_size(20.0),
+            TextColor(PLAIN),
+            TextShadow::default(),
+            Visibility::Inherited,
+        ));
+    }
+}
+
+/// The name of `vehicle` that the player reads.
+fn name_of(vehicle: &VehicleDef, resolver: Option<&Resolver>) -> String {
+    text_of(&vehicle.record.name, resolver).unwrap_or_else(|| vehicle.name.clone())
+}
+
+/// Whether the creature `id` is an enemy. Nobody can ride an enemy.
+fn is_enemy(snapshot: &Snapshot, level: &Level, id: SimId) -> bool {
+    let objects = Instances::in_snapshot(level, snapshot);
+    (snapshot.get(id)).is_some_and(|creature| hostile_to_party(snapshot, level, &objects, creature))
+}
+
+/// What is left of the stamina of a creature with this body, from 0 to 1. A
+/// vehicle has none, and neither has a creature that never gets tired.
+fn stamina_of(catalog: &VehicleCatalog, body: &CraftBody) -> Option<f32> {
+    let mount = catalog.mount(body.class)?;
+    let tires = mount.gaits.iter().any(|gait| gait.stamina_s.is_some());
+    tires.then(|| Riding::read(&body.model).stamina)
+}
+
+/// The names of the shields that the player reads, in the order of
+/// `CraftSystems::shields`.
+const SIDES: [&str; MOST_SIDES] = ["front", "rear", "left", "right"];
+
+/// How many points a whole shield of a craft has, and what is left of each. A
+/// craft without a shield generator has none.
+fn shields_of(
+    catalog: &VehicleCatalog,
+    vehicle: &VehicleDef,
+    systems: &CraftSystems,
+    rules: &PartRules,
+) -> (i32, [Option<i32>; MOST_SIDES]) {
+    let whole = catalog.shield(systems, rules).points;
+    let left = std::array::from_fn(|side| {
+        (whole > 0 && side < vehicle.sides()).then(|| systems.shields[side])
+    });
+    (whole, left)
+}
+
+/// The first free seat that the character `who` reaches, of the vehicle that is
+/// the nearest.
+fn free_seat<'c>(
+    snapshot: &Snapshot,
+    level: &'c Level,
+    who: SimId,
+) -> Option<(SimId, u8, &'c VehicleDef)> {
+    let catalog = level.vehicles();
+    let from = snapshot.get(who)?.player?.origin;
+    let from = from.map(|units| units * collision::UNIT);
+    let reach = rules::vehicles::seats::REACH_M;
+    let mut nearest: Option<(f32, SimId, u8, &VehicleDef)> = None;
+    for (id, state) in &snapshot.crafts {
+        let (Some(craft), Some(seats)) = (&state.body, &state.seats) else {
+            continue;
+        };
+        if seats.of(who).is_some() {
+            return None;
+        }
+        let Some(vehicle) = catalog.vehicle(craft.class) else {
+            continue;
+        };
+        let free = (vehicle.seats.iter().zip(&seats.0))
+            .enumerate()
+            .find(|(nth, (seat, taken))| {
+                taken.occupant.is_none()
+                    && !seat.is_shut()
+                    && vehicle.in_reach(*nth, &craft.body, from, reach)
+            });
+        let Some((seat, _)) = free else { continue };
+        let middle = Vec3::from_array(craft.body.pos.metres_f32());
+        let away = middle.distance_squared(Vec3::from_array(from));
+        let is_creature = catalog.mount(craft.class).is_some();
+        if nearest.is_none_or(|(least, ..)| away < least)
+            && !(is_creature && is_enemy(snapshot, level, *id))
+        {
+            nearest = Some((away, *id, seat as u8, vehicle));
+        }
+    }
+    nearest.map(|(_, id, seat, vehicle)| (id, seat, vehicle))
+}
+
+/// The name of the button that `action` is on.
+pub fn key_name(prompts: &Prompts, action: KeyAction, other: &str) -> String {
+    (prompts.bound_label(action))
+        .map(|label| label.words.into_iter().map(char::from).collect())
+        .filter(|key: &String| !key.is_empty())
+        .unwrap_or_else(|| other.to_string())
+}
+
+/// The name of the part that the player could repair, and how many percent of it are left.
+fn damage_of(
+    snapshot: &Snapshot,
+    catalog: &VehicleCatalog,
+    repair: Repair,
+    resolver: Option<&Resolver>,
+) -> Option<(String, u16)> {
+    let (_, craft) = (snapshot.crafts.iter()).find(|(id, _)| *id == repair.vehicle)?;
+    let mut parts = craft.systems.as_ref()?.parts.iter();
+    let own = parts.find(|part| part.hardpoint == repair.hardpoint)?;
+    let part = catalog.part(own.part)?;
+    let name = text_of(&part.record.name, resolver).unwrap_or_else(|| part.name.clone());
+    Some((name, own.integrity / 10))
+}
+
+/// Says that a vehicle can be entered, and enters it when the use key is
+/// pressed. When the crosshair is on something that can be used or talked to, that
+/// goes first. A damaged part that the character is close enough to for a repair goes
+/// before the seats.
+#[allow(clippy::too_many_arguments)]
+pub fn enter(
+    (presented, seat, swap): (Res<PresentedSnapshot>, Option<Res<OwnSeat>>, Res<SceneSwap>),
+    (targeted, prompts, actions): (Option<Res<Targeted>>, Prompts, Option<Res<Actions>>),
+    (taken, photo, used): (Busy, Option<Res<PhotoMode>>, Option<Res<VehicleUse>>),
+    mut outgoing: Option<ResMut<Outgoing>>,
+    mut line: Line<EnterLine>,
+) {
+    let snapshot = presented.0.current();
+    let busy = leader_busy(taken)
+        || !photo_mode_off(photo)
+        || targeted
+            .is_some_and(|targeted| targeted.object.is_some() && !targeted.choices.is_empty());
+    let resolver = swap.resolver.as_deref();
+    let damage = (used.filter(|_| !busy).and_then(|used| used.repair))
+        .and_then(|repair| damage_of(snapshot, swap.level.vehicles(), repair, resolver));
+    if let Some((part, left)) = damage {
+        let key = key_name(&prompts, KeyAction::Use, "Use");
+        let words = format!("Hold {key}: Repair the {part} ({left}%)");
+        line.say(EnterLine, percent(24), Some(words));
+        return;
+    }
+    let found = (seat.filter(|_| !busy && !snapshot.crafts.is_empty()))
+        .and_then(|seat| snapshot.standing(seat.0))
+        .and_then(|me| free_seat(snapshot, &swap.level, me.id));
+    if let (Some((vehicle, seat, _)), Some(outgoing)) = (&found, &mut outgoing)
+        && actions.is_some_and(|actions| actions.pressed(KeyAction::Use))
+    {
+        outgoing.0.push(Action::EnterSeat {
+            vehicle: *vehicle,
+            seat: *seat,
+        });
+    }
+    let words = found.map(|(.., vehicle)| {
+        let name = name_of(vehicle, resolver);
+        let key = key_name(&prompts, KeyAction::Use, "Use");
+        let is_creature = swap.level.vehicles().mount(vehicle.id).is_some();
+        let does = if is_creature { "Ride" } else { "Enter" };
+        format!("{key}: {does} the {name}")
+    });
+    line.say(EnterLine, percent(24), words);
+}
+
+/// How far away each missile is that follows the craft `own`, in metres. The
+/// nearest one comes first.
+fn followers(snapshot: &Snapshot, own: SimId) -> Vec<f32> {
+    let place = |craft: &CraftState| Some(craft.body.as_ref()?.body.pos);
+    let craft = snapshot.crafts.iter().find(|(id, _)| *id == own);
+    let Some(own_at) = craft.and_then(|(_, craft)| place(craft)) else {
+        return Vec::new();
+    };
+    let mut far: Vec<f32> = (snapshot.crafts.iter())
+        .filter(|(_, craft)| {
+            craft
+                .missile
+                .is_some_and(|missile| missile.target == Some(own))
+        })
+        .filter_map(|(_, craft)| Some(Vec3::from_array(place(craft)?.minus(own_at)).length()))
+        .collect();
+    far.sort_by(f32::total_cmp);
+    far
+}
+
+/// What a pilot reads about a craft that the sensors have only just found.
+const UNKNOWN: &str = "Unknown ship";
+
+/// What the pilot reads about another craft over its distance. `level` is how well
+/// the sensors know it.
+fn known_as(craft: &CraftState, (name, whole): (String, i32), level: ContactLevel) -> String {
+    match (level, &craft.systems) {
+        (ContactLevel::Detected, _) => UNKNOWN.into(),
+        (ContactLevel::Scanned, Some(systems)) if whole > 0 => {
+            format!("{name}\nHull {}%", systems.hull.max(0) * 100 / whole)
+        }
+        (ContactLevel::Identified | ContactLevel::Scanned, _) => name,
+    }
+}
+
+/// What the steered ship has to do with dock ports now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Port {
+    /// Another ship holds it with a tractor beam, or held it with one until it was at the
+    /// port.
+    Captive,
+    /// It holds another ship like that.
+    Captor,
+    Docked,
+    /// It could dock soon.
+    Near,
+}
+
+/// What the ship `own` has to do with dock ports, if anything.
+fn port_near(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Option<Port> {
+    let (_, state) = (snapshot.crafts.iter()).find(|(id, _)| *id == own)?;
+    let ship = state.body?;
+    let is_forced = |on: &Attached| matches!(on.slot, AttachSlot::Held(_));
+    if matches!(ship.contact, Contact::Docked(..)) {
+        let is_captive = state.attached.as_ref().is_some_and(is_forced);
+        return Some(if is_captive {
+            Port::Captive
+        } else {
+            Port::Docked
+        });
+    }
+    let holds = |on: &Attached| on.parent == own && is_forced(on);
+    if (snapshot.crafts.iter()).any(|(_, other)| other.attached.as_ref().is_some_and(holds)) {
+        return Some(Port::Captor);
+    }
+    let vehicle = catalog.vehicle(ship.class)?;
+    let most = f64::from(rules::vehicles::dock::REACH_M) * DOCK_HINT;
+    let place = |body: &RigidState, port: &DockPort| body.point(port.at.pos.metres_f32());
+    let is_near = vehicle.docks().any(|mine| {
+        let here = place(&ship.body, &mine);
+        let others = (snapshot.crafts.iter()).filter(|(id, _)| *id != own);
+        others.filter_map(|(_, other)| other.body).any(|other| {
+            let ports = catalog.vehicle(other.class).into_iter();
+            let mut ports = ports.flat_map(VehicleDef::docks);
+            ports.any(|theirs| {
+                let there = place(&other.body, &theirs);
+                let far: f64 = (0..3).map(|axis| (there[axis] - here[axis]).powi(2)).sum();
+                theirs.takes(&mine) && far <= most * most
+            })
+        })
+    });
+    is_near.then_some(Port::Near)
+}
+
+/// The object in space that the pilot of the ship `own` can use now with [`OBJECT_KEY`]. The
+/// simulation chooses in the same way (`craft_objects` in `sim`).
+fn object_near<'c>(
+    snapshot: &Snapshot,
+    catalog: &'c VehicleCatalog,
+    own: SimId,
+) -> Option<&'c VehicleDef> {
+    let (_, state) = (snapshot.crafts.iter()).find(|(id, _)| *id == own)?;
+    let ship = state.body?;
+    let vehicle = catalog.vehicle(ship.class)?;
+    let seats = state.seats.as_ref()?;
+    let lock = (seats.0.get(vehicle.steering(seats)?)).and_then(|seat| seat.lock);
+    (snapshot.crafts.iter())
+        .filter_map(|(id, other)| {
+            other.object?;
+            let body = other.body?;
+            let known = catalog.vehicle(body.class)?;
+            let record = known.object.as_ref()?;
+            let is_there = !known.is_disabled(other.systems.as_ref());
+            let has_key = is_there && record.used_by == UsedBy::Key;
+            let far = vehicle.can_use(&ship.body, record, &body.body)?;
+            has_key.then_some((lock != Some(*id), far, known))
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+        .map(|(.., known)| known)
+}
+
+/// How many escape pods the ship `own` still has, when it is in space and its hull is weak
+/// or it is out of action.
+fn pods_needed(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Option<usize> {
+    let (_, state) = (snapshot.crafts.iter()).find(|(id, _)| *id == own)?;
+    let (body, systems) = (state.body.as_ref()?, state.systems.as_ref()?);
+    let vehicle = catalog.vehicle(body.class)?;
+    let whole = vehicle.record.hull_points;
+    let is_weak = whole > 0 && systems.hull.saturating_mul(WEAK_HULL) < whole;
+    let is_in_need = is_weak || vehicle.is_disabled(Some(systems));
+    let left = catalog.pods_left(vehicle, systems).count();
+    (left > 0 && is_in_need && vehicle.is_in_space(body)).then_some(left)
+}
+
+/// Says which key docks the ship or lets it leave its port, which one uses an object nearby,
+/// and which one is for the escape pods.
+pub fn dock(
+    (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
+    (used, prompts): (Option<Res<VehicleUse>>, Prompts),
+    (taken, photo): (Busy, Option<Res<PhotoMode>>),
+    mut line: Line<DockLine>,
+) {
+    let hidden = leader_busy(taken) || !photo_mode_off(photo);
+    let words = (used.filter(|_| !hidden))
+        .and_then(|used| used.seated)
+        .and_then(|seated| {
+            let (snapshot, catalog) = (presented.0.current(), swap.level.vehicles());
+            let port = (seated.steers)
+                .then(|| port_near(snapshot, catalog, seated.vehicle))
+                .flatten();
+            let port = port.map(|port| {
+                let key = key_name(&prompts, KeyAction::Holster, "Holster");
+                let does = match port {
+                    Port::Captive => return "Another ship holds this ship".to_string(),
+                    Port::Captor => "Let the other ship go",
+                    Port::Docked => "Leave the dock port",
+                    Port::Near => "Dock",
+                };
+                format!("{key}: {does}")
+            });
+            let pods = pods_needed(snapshot, catalog, seated.vehicle).map(|left| {
+                let key = key_name(&prompts, EJECT_KEY, "Security");
+                let left = match left {
+                    1 => "1 pod is".to_string(),
+                    left => format!("{left} pods are"),
+                };
+                format!("Hold {key}: Leave the ship in an escape pod ({left} left)")
+            });
+            let object = (seated.steers)
+                .then(|| object_near(snapshot, catalog, seated.vehicle))
+                .flatten();
+            let object = object.map(|object| {
+                let key = key_name(&prompts, OBJECT_KEY, "The key for the other attack");
+                let resolver = swap.resolver.as_deref();
+                let text = object.object.as_ref().and_then(|own| own.use_text.as_ref());
+                let does = text.and_then(|text| text_of(text, resolver));
+                let does = does.unwrap_or_else(|| format!("Use {}", name_of(object, resolver)));
+                format!("{key}: {does}")
+            });
+            let lines: Vec<String> = port.into_iter().chain(object).chain(pods).collect();
+            (!lines.is_empty()).then(|| lines.join("\n"))
+        });
+    line.say(DockLine, percent(24), words);
+}
+
+/// The words over a ship.
+struct Label {
+    /// Where the words end, and where the middle of the ship is, as shares of the
+    /// screen.
+    at: Vec2,
+    middle: Vec2,
+    words: String,
+    color: Color,
+    far: f32,
+    is_locked: bool,
+}
+
+impl Label {
+    /// The box around the words on a screen of the size `screen`.
+    fn area(&self, screen: Vec2) -> Rect {
+        let letters = self.words.lines().map(|line| line.chars().count()).max();
+        let size = Vec2::new(
+            letters.unwrap_or(0) as f32,
+            self.words.lines().count() as f32,
+        );
+        let size = size * LETTER;
+        let end = self.at * screen;
+        Rect::from_corners(
+            end - Vec2::new(size.x / 2.0, size.y),
+            end + Vec2::X * size.x / 2.0,
+        )
+    }
+}
+
+/// The marks for `labels` without words over other words. The ship that the missiles are
+/// locked on comes first, then the nearest one. A ship whose words have no room has only a
+/// dot.
+fn apart(mut labels: Vec<Label>, screen: Vec2) -> Vec<(Vec2, String, Color, bool)> {
+    labels.sort_by(|a, b| (b.is_locked.cmp(&a.is_locked)).then(a.far.total_cmp(&b.far)));
+    let mut taken: Vec<Rect> = Vec::new();
+    let mut marks = Vec::new();
+    for label in labels {
+        let area = label.area(screen);
+        if taken.iter().any(|other| !other.intersect(area).is_empty()) {
+            marks.push((label.middle, NO_ROOM.into(), label.color, false));
+        } else {
+            taken.push(area);
+            marks.push((label.at, label.words, label.color, true));
+        }
+    }
+    marks
+}
+
+/// Marks where the guns of the player's seat point, and every other vehicle with
+/// its name and its distance. The one that the missiles are locked on says so. Two names
+/// are never over each other (`apart`).
+///
+/// A ship with sensors marks only what they have found (`session::view_vehicles::Known`).
+/// The colour of an enemy shows only when the ship is identified.
+#[allow(clippy::too_many_arguments)]
+pub fn marks(
+    (presented, swap, joined): (Res<PresentedSnapshot>, Res<SceneSwap>, Option<Res<OwnView>>),
+    (used, crafts): (Option<Res<VehicleUse>>, Res<DrawnCrafts>),
+    (taken, photo): (Busy, Option<Res<PhotoMode>>),
+    (origin, book): (Option<Res<RenderOrigin>>, Option<Res<ActiveRules>>),
+    cameras: Query<(&GlobalTransform, &Camera), SceneCamera>,
+    mut shown: Query<(&Mark, &mut Node, &mut Visibility, &Children)>,
+    mut texts: Query<(&mut Text, &mut TextColor)>,
+    screens: Query<Entity, With<Screen>>,
+    mut commands: Commands,
+) {
+    let hidden = leader_busy(taken) || !photo_mode_off(photo);
+    let seated = (used.filter(|_| !hidden)).and_then(|used| used.seated);
+    // The place on the screen, the words, their colour, and whether they are above
+    // the place and not around it.
+    let mut marks: Vec<(Vec2, String, Color, bool)> = Vec::new();
+    if let (Some(seated), Some((place, camera))) = (seated, cameras.iter().next())
+        && let Some(own) = crafts.0.get(&seated.vehicle)
+    {
+        let on_screen = |at: DVec3| {
+            let at = to_bevy_exact(at, origin.as_deref());
+            let share =
+                camera.world_to_viewport(place, at).ok()? / camera.logical_viewport_size()?;
+            let is_on = |part: f32| (0.0..=1.0).contains(&part);
+            (is_on(share.x) && is_on(share.y)).then_some(share)
+        };
+        let catalog = swap.level.vehicles();
+        let guns = (catalog.vehicle(seated.class))
+            .and_then(|vehicle| vehicle.seats.get(usize::from(seated.seat)))
+            .is_some_and(|seat| seat.guns().next().is_some());
+        let snapshot = presented.0.current();
+        let craft = (snapshot.crafts.iter()).find(|(id, _)| *id == seated.vehicle);
+        let lock = craft.and_then(|(_, craft)| {
+            lock_of((catalog, &rules_of(book.as_deref())), craft, seated.seat)
+        });
+        let known = known(snapshot, catalog, Some(seated.vehicle), joined.as_deref());
+        let nth = usize::from(seated.seat);
+        let turret = catalog
+            .vehicle(seated.class)
+            .and_then(|vehicle| vehicle.turret_of(nth))
+            .zip(own.aims.get(nth));
+        let ahead = match turret {
+            Some((turret, aim)) => {
+                let (along, _) = turret.turned_to(aim.to_array());
+                Vec3::from_array(turret.record.at) + Vec3::from_array(along) * AIM_M
+            }
+            None => Vec3::X * AIM_M,
+        };
+        if let Some(share) = on_screen(own.exact + (own.rot * ahead).as_dvec3()).filter(|_| guns) {
+            marks.push((share, "+".into(), PLAIN, false));
+        }
+        let mut labels = Vec::new();
+        for (id, state) in &snapshot.crafts {
+            let Some(craft) = (crafts.0.get(id))
+                .filter(|craft| *id != seated.vehicle && catalog.mount(craft.class).is_none())
+            else {
+                continue;
+            };
+            let far = craft.exact.distance(own.exact) as f32;
+            let [near, most] = MARKED_M;
+            let Some(vehicle) = catalog.vehicle(craft.class) else {
+                continue;
+            };
+            // The words are above the ship, so that they do not hide it.
+            let up = game_to_bevy().inverse() * place.up().as_vec3();
+            let Some(middle) = on_screen(craft.exact) else {
+                continue;
+            };
+            let above = on_screen(craft.exact + (up * vehicle.reach * LABEL_AT).as_dvec3());
+            let share = above.unwrap_or(middle);
+            if (near..=most).contains(&far) {
+                let Some(level) = known.level(*id, far) else {
+                    continue;
+                };
+                let is_hostile =
+                    level != ContactLevel::Detected && is_enemy_craft(snapshot, &swap.level, state);
+                let color = if is_hostile { HOSTILE } else { PLAIN };
+                let name = name_of(vehicle, swap.resolver.as_deref());
+                let whole = vehicle.record.hull_points;
+                let locked = lock
+                    .filter(|(target, _)| target == id)
+                    .map(|(_, done)| done);
+                let name = known_as(state, (name, whole), level);
+                let mut words = format!("{name}\n{far:.0} m");
+                match locked {
+                    Some(done) if done >= 1.0 => words += "\nMissile locked",
+                    Some(done) => words += &format!("\nMissile lock {:.0}%", done * 100.0),
+                    None => {}
+                }
+                labels.push(Label {
+                    at: share,
+                    middle,
+                    words,
+                    color,
+                    far,
+                    is_locked: locked.is_some(),
+                });
+            }
+        }
+        if let Some(size) = camera.logical_viewport_size() {
+            marks.extend(apart(labels, size));
+        }
+    }
+    let mut made = 0;
+    for (Mark(nth), mut node, mut visibility, children) in &mut shown {
+        made = made.max(nth + 1);
+        let Some((share, words, color, is_above)) = marks.get(*nth) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        (node.left, node.top) = (percent(share.x * 100.0), percent(share.y * 100.0));
+        node.align_items = beside(*is_above);
+        visibility.set_if_neq(Visibility::Inherited);
+        for child in children {
+            if let Ok((mut text, mut colour)) = texts.get_mut(*child) {
+                if text.0 != *words {
+                    text.0.clone_from(words);
+                }
+                colour.set_if_neq(TextColor(*color));
+            }
+        }
+    }
+    let Some(screen) = screens.iter().next() else {
+        return;
+    };
+    for (nth, (share, words, color, is_above)) in marks.into_iter().enumerate().skip(made) {
+        // The box has no size, so the text is around the point or ends at it.
+        commands
+            .spawn((
+                Mark(nth),
+                ChildOf(screen),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(share.x * 100.0),
+                    top: percent(share.y * 100.0),
+                    width: px(0),
+                    height: px(0),
+                    justify_content: JustifyContent::Center,
+                    align_items: beside(is_above),
+                    ..default()
+                },
+            ))
+            .with_child((
+                Text::new(words),
+                TextFont::from_font_size(LABEL_FONT),
+                TextLayout::new(Justify::Center, LineBreak::NoWrap),
+                TextColor(color),
+                TextShadow::default(),
+            ));
+    }
+}
+
+/// Where the words of a mark are: above its place, or around it.
+const fn beside(is_above: bool) -> AlignItems {
+    if is_above {
+        AlignItems::FlexEnd
+    } else {
+        AlignItems::Center
+    }
+}
+
+/// The numbers of the running rulebook about parts.
+fn rules_of(book: Option<&ActiveRules>) -> PartRules {
+    book.map_or_else(PartRules::default, |book| sim::part_rules(&book.0))
+}
+
+/// What the pilot reads about the squad that the own ship leads: how many ships are in
+/// it, what they do, and the keys for the orders. `name` tells the name of a craft.
+fn wing_line(
+    snapshot: &Snapshot,
+    own: SimId,
+    prompts: &Prompts,
+    name: impl Fn(SimId) -> Option<String>,
+) -> Option<String> {
+    let orders: Vec<Order> = (snapshot.crafts.iter())
+        .filter_map(|(_, craft)| craft.pilot)
+        .filter(|pilot| pilot.wing.is_some_and(|wing| wing.leader == own))
+        .map(|pilot| pilot.order)
+        .collect();
+    let first = orders.first()?;
+    let does = match first {
+        Order::Free => "attack the enemies that they find".into(),
+        Order::Follow => "follow you".into(),
+        Order::Hold(_) => "stay where they are".into(),
+        Order::Go(_) => "fly to their goal".into(),
+        Order::Attack(target) => match name(*target) {
+            Some(name) => format!("attack the {name}"),
+            None => "attack your target".into(),
+        },
+    };
+    let keys = WING_KEYS.map(|(key, order)| {
+        let order = match order {
+            WingOrder::Attack => "Attack my target",
+            WingOrder::Free => "Attack",
+            WingOrder::Follow => "Follow",
+            WingOrder::Hold => "Stay",
+        };
+        format!("{}: {order}", key_name(prompts, key, "?"))
+    });
+    let count = match orders.len() {
+        1 => "1 ship".into(),
+        count => format!("{count} ships"),
+    };
+    Some(format!(
+        "Your squad of {count} will {does}\n{}",
+        keys.join("   ")
+    ))
+}
+
+/// What somebody who can give orders to the own ship reads: the order that the ship
+/// carries out by itself, and the keys. A pilot of a ship without a helmsman's seat reads
+/// nothing while the ship has no order. `far` tells how far away a craft is, in metres.
+fn helm_line(
+    seated: &Seated,
+    has_helm: bool,
+    prompts: &Prompts,
+    (name, far): (
+        impl Fn(SimId) -> Option<String>,
+        impl Fn(SimId) -> Option<f32>,
+    ),
+) -> Option<String> {
+    if !seated.commands {
+        return None;
+    }
+    let keys = |[first, second]: [&str; 2]| {
+        let [end, side] = HELM_KEYS.map(|key| key_name(prompts, key, "?"));
+        format!("{end}: {first}   {side}: {second}")
+    };
+    let Some(helm) = seated.helm else {
+        let words = ["Keep this course", "Keep a side to the target"];
+        return has_helm.then(|| keys(words));
+    };
+    let does = match helm.course {
+        Course::Heading(_) => {
+            let percent = u16::from(helm.speed) * 100 / 255;
+            format!("keeps its course at {percent}% of its top speed")
+        }
+        Course::Keep { to, side, .. } => {
+            let side = match side {
+                HelmSide::Front => "bow",
+                HelmSide::Left => "left side",
+                HelmSide::Right => "right side",
+                HelmSide::Rear => "stern",
+            };
+            let name = name(to).unwrap_or_else(|| "target".into());
+            let far = far(to).map_or(String::new(), |far| format!(", {far:.0} m away"));
+            format!("keeps its {side} to the {name}{far}")
+        }
+    };
+    let words = keys(["End this order", "Show the next side"]);
+    Some(format!("The ship {does}\n{words}"))
+}
+
+/// What somebody in a ship reads that travels through the galaxy. `name` gives the name of
+/// a place.
+fn travel_line(travel: &Travel, now_ms: u64, name: impl Fn(InternId) -> String) -> String {
+    let to = travel.target().map(name);
+    match (travel, to) {
+        (
+            Travel::Charging {
+                goal,
+                since_ms,
+                until_ms,
+            },
+            to,
+        ) => {
+            let whole = until_ms.saturating_sub(*since_ms).max(1);
+            let percent = (now_ms.saturating_sub(*since_ms) * 100 / whole).min(100);
+            let word = if matches!(goal, Goal::Land(_)) {
+                "at"
+            } else {
+                "to"
+            };
+            let to = to.map_or(String::new(), |to| format!(" {word} {to}"));
+            match goal {
+                Goal::Cruise(_) => format!("Preparing a fast flight{to}, {percent}%"),
+                Goal::Jump(_) => format!("Charging the hyperdrive for the jump{to}, {percent}%"),
+                Goal::Land(_) => format!("Preparing to land{to}, {percent}%"),
+                Goal::Launch => format!("Preparing to take off, {percent}%"),
+            }
+        }
+        (Travel::Cruise(cruise), to) => {
+            let speed = DVec3::from_array(cruise.vel_mm_s.map(|part| part as f64)).length();
+            let km_s = speed / 1_000_000.0;
+            let speed = match km_s < 100.0 {
+                true => format!("{km_s:.1} km/s"),
+                false => format!("{km_s:.0} km/s"),
+            };
+            match to {
+                Some(to) => format!("Flying to {to} at {speed}"),
+                None => format!("Flying through the star system at {speed}"),
+            }
+        }
+        (Travel::Jump(jump), to) => {
+            let to = to.unwrap_or_else(String::new);
+            match jump.until_ms.saturating_sub(now_ms).div_ceil(1_000) {
+                0 => format!("Waiting for a free place at {to}"),
+                left => format!("Jumping to {to}, {left} s left"),
+            }
+        }
+        (Travel::Descent(descent), site) => {
+            let site = site.unwrap_or_else(String::new);
+            match (descent.is_up, descent.until_ms > now_ms) {
+                (true, _) => format!("Taking off from {site}"),
+                (false, true) => format!("Flying down to {site}"),
+                (false, false) => format!("Waiting for a landing place at {site}"),
+            }
+        }
+    }
+}
+
+/// Shows the speed of the vehicle to the character who steers it, how much of the
+/// hull is left once it was hit, its parts, and the missiles that follow it. The
+/// rider of a creature reads how much of its stamina is left. Somebody else in the
+/// vehicle reads about the parts when the seat has something to do with them.
+#[allow(clippy::too_many_arguments)]
+pub fn speed(
+    (used, crafts): (Option<Res<VehicleUse>>, Res<DrawnCrafts>),
+    (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
+    (taken, photo): (Busy, Option<Res<PhotoMode>>),
+    (prompts, book): (Prompts, Option<Res<ActiveRules>>),
+    mut line: Line<SpeedLine>,
+) {
+    let hidden = leader_busy(taken) || !photo_mode_off(photo);
+    let words = (used.filter(|_| !hidden))
+        .and_then(|used| used.seated)
+        .and_then(|seated| {
+            let catalog = swap.level.vehicles();
+            let vehicle = catalog.vehicle(seated.class)?;
+            let seat = vehicle.seats.get(usize::from(seated.seat))?;
+            let reads = ["power", "systems", "helm", "repair"];
+            if !seated.steers && !reads.iter().any(|own| seat.controls(own)) {
+                return None;
+            }
+            let (own, crafts_at) = (seated.vehicle, &crafts.0);
+            let speed = crafts_at.get(&own)?.vel.length();
+            let own_speed = match seated.on_ground() {
+                true => format!("{:.0} km/h", speed * KM_H),
+                false => format!("{speed:.0} m/s"),
+            };
+            let travels = seated.travel.map(|travel| {
+                let name = |place| {
+                    let universe = swap.level.universe();
+                    let site = universe.site(place);
+                    let shown = (site.and_then(|site| universe.site_name(site)))
+                        .or_else(|| universe.shown_name(place));
+                    let shown = shown.and_then(|name| text_of(name, swap.resolver.as_deref()));
+                    let own = || match site {
+                        Some(site) => Some(site.name.clone()),
+                        None => universe.place(place).map(|place| place.name.clone()),
+                    };
+                    shown.or_else(own).unwrap_or_else(String::new)
+                };
+                travel_line(&travel, presented.0.current().time_ms, name)
+            });
+            // A ship on its way rests in its cell, so its own speed says nothing.
+            let mut words = match travels {
+                Some(line) if seated.travel.is_some_and(|travel| travel.is_on_way()) => line,
+                Some(line) => format!("{own_speed}\n{line}"),
+                None => own_speed,
+            };
+            let whole = vehicle.record.hull_points;
+            let crafts = &presented.0.current().crafts;
+            let craft = crafts.iter().find(|(id, _)| *id == seated.vehicle);
+            let systems = craft.and_then(|(_, craft)| craft.systems.as_ref());
+            let rules = rules_of(book.as_deref());
+            if let Some((whole, left)) =
+                systems.map(|now| shields_of(catalog, vehicle, now, &rules))
+                && left.iter().flatten().any(|left| *left < whole)
+            {
+                let sides: Vec<String> = (left.iter().zip(SIDES))
+                    .filter_map(|(left, side)| {
+                        let percent = left.as_ref()? * 100 / whole.max(1);
+                        Some(format!("{side} {percent}%"))
+                    })
+                    .collect();
+                words += &format!("\nShields {}", sides.join(", "));
+            }
+            let left = systems.map(|now| now.hull);
+            if let Some(left) = left.filter(|left| *left < whole) {
+                words += &format!("\nHull {left} of {whole}");
+            }
+            if let Some(systems) = systems {
+                let resolver = swap.resolver.as_deref();
+                let own = (catalog.as_ref(), vehicle);
+                for line in hud_parts::lines(own, systems, &rules, &prompts, resolver) {
+                    words += &format!("\n{line}");
+                }
+            }
+            let snapshot = presented.0.current();
+            let name = |id| {
+                let (_, craft) = snapshot.crafts.iter().find(|(own, _)| *own == id)?;
+                let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;
+                Some(name_of(vehicle, swap.resolver.as_deref()))
+            };
+            let wing = (seated.steers)
+                .then(|| wing_line(snapshot, seated.vehicle, &prompts, name))
+                .flatten();
+            if let Some(line) = wing {
+                words += &format!("\n{line}");
+            }
+            let far =
+                |id| Some((crafts_at.get(&id)?.exact).distance(crafts_at.get(&own)?.exact) as f32);
+            let has_helm = vehicle.seats.iter().any(|seat| seat.controls("helm"));
+            if let Some(line) = helm_line(&seated, has_helm, &prompts, (name, far)) {
+                words += &format!("\n{line}");
+            }
+            match *followers(snapshot, seated.vehicle) {
+                [] => {}
+                [far] => words += &format!("\nA missile follows you, {far:.0} m away"),
+                [far, ..] => {
+                    words += &format!("\nMissiles follow you, the nearest {far:.0} m away")
+                }
+            }
+            let body = craft.and_then(|(_, craft)| craft.body.as_ref());
+            if let Some(left) = body.and_then(|body| stamina_of(catalog, body)) {
+                words += &format!("\nStamina {:.0}%", left * 100.0);
+            }
+            Some(words)
+        });
+    line.say(SpeedLine, percent(6), words);
+}
+
+/// Writes the values of the player's vehicle for layouts and mods.
+pub fn values(
+    (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
+    (used, crafts): (Option<Res<VehicleUse>>, Res<DrawnCrafts>),
+    book: Option<Res<ActiveRules>>,
+    ui: Option<ResMut<Ui>>,
+) {
+    let Some(mut ui) = ui else { return };
+    let bus = &mut ui.bypass_change_detection().vm.bus;
+    let snapshot = presented.0.current();
+    let found = used.and_then(|used| used.seated).and_then(|seated| {
+        let vehicle = swap.level.vehicles().vehicle(seated.class)?;
+        let craft = (snapshot.crafts.iter()).find(|(id, _)| *id == seated.vehicle)?;
+        Some((seated, vehicle, &craft.1))
+    });
+    let Some((seated, vehicle, craft)) = found else {
+        bus.populate_vehicle(None);
+        return;
+    };
+    let control = (craft.body.as_ref()).map_or_else(Default::default, |body| body.control);
+    let pressed = |button: u16| control.buttons & button != 0;
+    let drawn = crafts.0.get(&seated.vehicle);
+    let whole = vehicle.record.hull_points;
+    let catalog = swap.level.vehicles();
+    let rules = rules_of(book.as_deref());
+    let shields = (craft.systems.as_ref()).map(|now| shields_of(catalog, vehicle, now, &rules));
+    let (shield_points, shields) = shields.unwrap_or_else(Default::default);
+    let lock = lock_of((catalog, &rules), craft, seated.seat);
+    let parts = (craft.systems.as_ref())
+        .map(|systems| hud_parts::values(catalog, systems, &rules))
+        .unwrap_or_else(Default::default);
+    let target = lock.and_then(|(target, _)| {
+        let (_, craft) = (snapshot.crafts.iter()).find(|(id, _)| *id == target)?;
+        let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;
+        Some(name_of(vehicle, swap.resolver.as_deref()))
+    });
+    let target_m = lock.and_then(|(target, _)| {
+        Some((crafts.0.get(&target)?.exact).distance(crafts.0.get(&seated.vehicle)?.exact) as f32)
+    });
+    let followers = followers(snapshot, seated.vehicle);
+    bus.populate_vehicle(Some(&VehicleValues {
+        name: &name_of(vehicle, swap.resolver.as_deref()),
+        seat: (vehicle.seats.get(usize::from(seated.seat))).map_or("", |seat| &seat.name),
+        steering: seated.steers,
+        speed_m_s: drawn.map_or(0.0, |craft| craft.vel.length()),
+        top_speed_m_s: seated.top_speed,
+        throttle: f32::from(control.translate[0]) / f32::from(i8::MAX),
+        boost: pressed(vehicle_buttons::BOOST),
+        brake: pressed(vehicle_buttons::BRAKE),
+        assist: !pressed(vehicle_buttons::ASSIST_OFF),
+        hull: (craft.systems.as_ref().filter(|_| whole > 0)).map(|systems| (systems.hull, whole)),
+        shields,
+        shield_points,
+        stamina: (craft.body.as_ref()).and_then(|body| stamina_of(catalog, body)),
+        lock: lock.map(|(_, done)| done),
+        target: target.as_deref(),
+        target_m,
+        missiles: followers.len(),
+        missile_m: followers.first().copied(),
+        power: parts.pips,
+        heat: parts.heat,
+        special_ready: parts.ready[0],
+        countermeasures_ready: parts.ready[1],
+    }));
+}
+
+/// Everything of this file on the screen.
+type Shown = Or<(With<EnterLine>, With<SpeedLine>, With<DockLine>, With<Mark>)>;
+
+/// Takes the [`Screen`] and its camera away when the game goes back to the main
+/// menu. The menu looks for a 2D camera, and it must not find this one.
+pub fn uninstall(world: &mut World) {
+    let all: Vec<Entity> = world
+        .query_filtered::<Entity, Or<(With<Screen>, With<ScreenCamera>)>>()
+        .iter(world)
+        .collect();
+    for entity in all {
+        world.despawn(entity);
+    }
+}
+
+/// Hides all of it when no game runs.
+pub fn clear(mut lines: Query<&mut Visibility, Shown>) {
+    for mut shown in &mut lines {
+        shown.set_if_neq(Visibility::Hidden);
+    }
+}

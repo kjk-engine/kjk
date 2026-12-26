@@ -5,18 +5,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use sim_core::tables::Tables;
 use sim_core::universe::{
     CellFrame, CrossingEntry, ModuleTransition, Portal, PortalSpec, RigidXform, TimeRule,
     TransitionRule, UniverseMode,
 };
-use sim_core::{CampaignIdAllocator, CellId, CellIds, DecodeError, SimId, SnapshotHash};
+use sim_core::{
+    CampaignIdAllocator, CellId, CellIds, CellKind, DecodeError, DetQuat, SimId, SnapshotHash,
+};
+
+use sim_world::ModKvStore;
+use sim_world::mod_data::{decode_tables, encode_tables};
 
 use crate::cell_world::{CellSources, CellState, CellWorld};
+use crate::handoff::{Arrival, Handoff, HandoffId};
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
-use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
+use crate::script::{CampaignScriptState, State as ScriptState};
 use crate::snapshot::{Kind, Stash};
 use crate::universe::Universe;
+use crate::universe_newcomer::NewCharacter;
+use crate::universe_space::{FIRST_OWN_CELL, SpaceLife};
 use crate::universe_stash::{
     IncrementalStash, StashedCellEntry, decode_cell_frame, encode_cell_frame,
 };
@@ -56,9 +65,16 @@ pub struct CellParts {
 impl CellParts {
     /// Captures a standalone [`CellParts`] checkpoint from a live [`CellWorld`].
     pub fn from_cell(cell: &mut CellWorld, frame: CellFrame) -> Self {
-        let cell_id = cell.cell_id();
-        let [snapshot_bytes, cell_scripts_bytes] = cell.state().encode();
-        let sources = cell.sources();
+        Self::new(cell.cell_id(), frame, cell.sources(), &cell.state())
+    }
+
+    pub(crate) fn new(
+        cell_id: CellId,
+        frame: CellFrame,
+        sources: CellSources,
+        state: &CellState,
+    ) -> Self {
+        let [snapshot_bytes, cell_scripts_bytes] = state.encode();
         let digest = Self::compute_digest(
             cell_id,
             &frame,
@@ -200,15 +216,20 @@ pub struct UniverseHead {
     /// A replay goes on with both. A loaded game keeps only the first, because
     /// its players' clients have loaded nothing yet.
     pub waits: PortalWaits,
+    /// Whether the cells of open space meet and part by themselves, and what the
+    /// universe remembers of them.
+    pub space: SpaceLife,
     pub campaign_scripts_bytes: Vec<u8>,
     /// The modules that the party left before it had several cells. The
     /// snapshots of the cells do not repeat them.
     pub modules_left: Stash,
+    /// The campaign tables of the mods. The snapshots of the cells do not repeat them.
+    pub mod_tables: Tables,
     pub active_cells: BTreeMap<CellId, CellParts>,
     pub stashed: IncrementalStash,
     /// The formats that the scripts, the modules left and the active cells are
     /// in. Each stored cell has its own.
-    versions: Versions,
+    pub(crate) versions: Versions,
 }
 
 impl UniverseHead {
@@ -229,6 +250,17 @@ impl UniverseHead {
     }
 
     pub(crate) fn encode_body(&self, out: &mut Writer) {
+        self.encode_main(out);
+        encode_tables(&self.mod_tables, out);
+        out.u32(self.active_cells.len() as u32);
+        for parts in self.active_cells.values() {
+            parts.encode_body(out);
+        }
+        self.stashed.encode(out);
+    }
+
+    /// Everything but the cells and the campaign tables of the mods.
+    pub(crate) fn encode_main(&self, out: &mut Writer) {
         self.versions.encode(out);
         match self.mode {
             UniverseMode::SingleCell => {
@@ -276,16 +308,10 @@ impl UniverseHead {
             encode_portal(portal, out);
         }
         self.waits.encode(out);
+        self.space.encode(out);
 
         out.section(&self.campaign_scripts_bytes);
         out.section(self.modules_left.bytes());
-
-        out.u32(self.active_cells.len() as u32);
-        for parts in self.active_cells.values() {
-            parts.encode_body(out);
-        }
-
-        self.stashed.encode(out);
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
@@ -297,6 +323,38 @@ impl UniverseHead {
     }
 
     pub(crate) fn decode_body(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut head = Self::decode_main(r)?;
+        head.mod_tables = decode_tables(r)?;
+        for _ in 0..r.u32()? {
+            let at = r.at();
+            let parts = CellParts::decode_body(r, head.versions)?;
+            if head.active_cells.insert(parts.cell_id, parts).is_some() {
+                return Err(r.invalid("active cell (it is there twice)", at));
+            }
+        }
+        head.stashed = IncrementalStash::decode(r)?;
+        head.checked(r)
+    }
+
+    /// The head, when its cells can be together in one universe.
+    pub(crate) fn checked(self, r: &Reader<'_>) -> Result<Self, DecodeError> {
+        let at = r.at();
+        (self.mode.check_active(self.active_cells.len())).map_err(|broken| r.beyond(broken, at))?;
+        let is_stored = |id: &CellId| self.stashed.contains_key(id);
+        if self.active_cells.keys().any(is_stored) {
+            return Err(r.invalid("active cell (it is there twice)", at));
+        }
+        let sources = self.active_cells.values().map(|parts| &parts.sources);
+        let sources = sources.chain(self.stashed.iter().map(|(_, entry)| &entry.sources));
+        let ids = sources.map(|sources| &sources.ids);
+        if self.id_allocator.check_apart(ids).is_err() {
+            return Err(r.invalid("run of ids (it overlaps another one)", at));
+        }
+        Ok(self)
+    }
+
+    /// Reads what [`Self::encode_main`] wrote. The head has no cells and no tables yet.
+    pub(crate) fn decode_main(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let versions = Versions::decode(r)?;
         let at = r.at();
         let mode = match (r.u8()?, r.u8()?) {
@@ -331,7 +389,8 @@ impl UniverseHead {
                 });
             }
         };
-        let id_allocator = CampaignIdAllocator::decode(r)?;
+        let ids_at = r.at();
+        let mut id_allocator = CampaignIdAllocator::decode(r)?;
         let mut crossing_cooldown = BTreeMap::new();
         for _ in 0..r.u32()? {
             crossing_cooldown.insert(SimId(r.u32()?), r.u64()?);
@@ -358,32 +417,20 @@ impl UniverseHead {
         }
         let mut portals = Vec::with_capacity(portal_count);
         for _ in 0..portal_count {
-            portals.push(decode_portal(r)?);
+            let at = r.at();
+            let mut portal = decode_portal(r)?;
+            let placed = portal.ride(&frames);
+            placed.ok_or_else(|| r.invalid("portal (it is too far away)", at))?;
+            portals.push(portal);
         }
         let waits = PortalWaits::decode(r)?;
+        let space = SpaceLife::decode(r)?;
+        if !id_allocator.keep_to(space.handoffs.share) {
+            return Err(r.invalid("ids (they are not in the share of the universe)", ids_at));
+        }
 
         let campaign_scripts_bytes = r.section()?.to_vec();
         let modules_left = Stash::decode_stored(r.section()?, versions)?;
-
-        let at = r.at();
-        let active_count = r.u32()? as usize;
-        (mode.check_active(active_count)).map_err(|broken| r.beyond(broken, at))?;
-        let mut active_cells = BTreeMap::new();
-        for _ in 0..active_count {
-            let parts = CellParts::decode_body(r, versions)?;
-            active_cells.insert(parts.cell_id, parts);
-        }
-
-        let stashed = IncrementalStash::decode(r)?;
-        let twice = |id: &CellId| stashed.contains_key(id);
-        if active_cells.len() != active_count || active_cells.keys().any(twice) {
-            return Err(r.invalid("active cell (it is there twice)", at));
-        }
-        let sources = active_cells.values().map(|parts| &parts.sources);
-        let sources = sources.chain(stashed.iter().map(|(_, entry)| &entry.sources));
-        if (id_allocator.check_apart(sources.map(|sources| &sources.ids))).is_err() {
-            return Err(r.invalid("run of ids (it overlaps another one)", at));
-        }
         Ok(Self {
             mode,
             universe_seed,
@@ -399,10 +446,12 @@ impl UniverseHead {
             frames,
             portals,
             waits,
+            space,
             campaign_scripts_bytes,
             modules_left,
-            active_cells,
-            stashed,
+            mod_tables: Tables::default(),
+            active_cells: BTreeMap::new(),
+            stashed: IncrementalStash::default(),
             versions,
         })
     }
@@ -465,7 +514,7 @@ impl std::fmt::Display for UniverseLoadError {
 impl std::error::Error for UniverseLoadError {}
 
 /// Recorded tick-boundary cell activation or demotion (`B4` / `S9` / `M4-15`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RecordedCellLifecycle {
     ActivateCell {
         cell: CellId,
@@ -490,6 +539,106 @@ pub enum RecordedCellLifecycle {
     RefuseModule {
         cell: CellId,
     },
+    /// A ship or a character left for another universe (`Universe::hand_off`).
+    HandOff {
+        lead: SimId,
+        to: u16,
+    },
+    /// Something came from another universe (`Universe::take_in`). `handoff` is what
+    /// `Handoff::encode` wrote.
+    TakeIn {
+        handoff: Arc<[u8]>,
+        arrival: Box<Arrival>,
+    },
+    /// `Universe::turn_down`.
+    TurnDown {
+        handoff: HandoffId,
+    },
+    /// A script or a mod ended the journey of a ship (`Universe::interrupt_travel`).
+    InterruptTravel {
+        ship: SimId,
+    },
+    /// A player who is new got a character (`Universe::add_character`).
+    AddCharacter {
+        seat: Seat,
+        new: Box<NewCharacter>,
+    },
+}
+
+/// The universe at the beginning of a recording.
+pub(crate) fn begin_again(
+    head: &UniverseHead,
+    level_for_cell: &mut dyn FnMut(CellId) -> Level,
+) -> Result<Universe, String> {
+    let outcome = Universe::from_head(head, level_for_cell, UniverseLoadPolicy::default());
+    let mut universe = outcome.map_err(|e| e.to_string())?.universe;
+    universe.waits = head.waits.clone();
+    Ok(universe)
+}
+
+impl UniverseRecordedTick {
+    /// Does the tick again. It is an error when the universe is not the same after it.
+    pub(crate) fn repeat(
+        &self,
+        universe: &mut Universe,
+        level_for_cell: &mut dyn FnMut(CellId) -> Level,
+    ) -> Result<(), String> {
+        for change in &self.lifecycle {
+            carry_out(universe, change, level_for_cell)?;
+        }
+        let step = universe.step(self.tick, &self.input, self.msec, StepReason::Replay);
+        let actual = step.universe_hash();
+        match actual == self.universe_hash {
+            true => Ok(()),
+            false => Err(format!(
+                "replay divergence at tick {}: expected {:?}, got {:?}",
+                self.tick, self.universe_hash, actual
+            )),
+        }
+    }
+}
+
+/// Does again to `universe` what happened to it between two ticks.
+pub(crate) fn carry_out(
+    universe: &mut Universe,
+    change: &RecordedCellLifecycle,
+    level_for_cell: &mut dyn FnMut(CellId) -> Level,
+) -> Result<(), String> {
+    match change {
+        RecordedCellLifecycle::ActivateCell { cell, frame, .. } => {
+            let level = level_for_cell(*cell);
+            universe.activate_cell(*cell, *frame, level, WorldConfig::one_seat())
+        }
+        RecordedCellLifecycle::DemoteCell { cell, .. } => universe.demote_cell(*cell),
+        RecordedCellLifecycle::DiscardCell { cell } => universe.discard_stored_cell(*cell),
+        RecordedCellLifecycle::RebaseFrame { cell, steps } => universe.rebase_frame(*cell, *steps),
+        RecordedCellLifecycle::RefuseModule { cell } => {
+            match universe.refuse_module_transition(*cell) {
+                true => Ok(()),
+                false => Err(format!("no script of cell {} asks for a module", cell.0)),
+            }
+        }
+        RecordedCellLifecycle::HandOff { lead, to } => (universe.hand_off(*lead, *to))
+            .map(drop)
+            .map_err(|refused| refused.to_string()),
+        RecordedCellLifecycle::TakeIn { handoff, arrival } => {
+            let handoff = Handoff::decode(handoff).map_err(|broken| broken.to_string())?;
+            (universe.take_in(&handoff, arrival, level_for_cell))
+                .map(drop)
+                .map_err(|refused| refused.to_string())
+        }
+        RecordedCellLifecycle::TurnDown { handoff } => {
+            universe.turn_down(*handoff);
+            Ok(())
+        }
+        RecordedCellLifecycle::InterruptTravel { ship } => {
+            universe.interrupt_travel(*ship);
+            Ok(())
+        }
+        RecordedCellLifecycle::AddCharacter { seat, new } => {
+            universe.add_character(*seat, new).map(drop)
+        }
+    }
 }
 
 /// Per-cell Step 3 received-result stream (`M10` / `M4-12`): lets any single cell
@@ -619,6 +768,29 @@ impl UniverseRecording {
                         out.u8(5);
                         out.u32(cell.0);
                     }
+                    RecordedCellLifecycle::HandOff { lead, to } => {
+                        out.u8(6);
+                        out.u32(lead.0);
+                        out.u16(*to);
+                    }
+                    RecordedCellLifecycle::TakeIn { handoff, arrival } => {
+                        out.u8(7);
+                        out.section(handoff);
+                        arrival.encode(&mut out);
+                    }
+                    RecordedCellLifecycle::TurnDown { handoff } => {
+                        out.u8(8);
+                        handoff.encode(&mut out);
+                    }
+                    RecordedCellLifecycle::InterruptTravel { ship } => {
+                        out.u8(9);
+                        out.u32(ship.0);
+                    }
+                    RecordedCellLifecycle::AddCharacter { seat, new } => {
+                        out.u8(10);
+                        out.u8(seat.0);
+                        new.encode(&mut out);
+                    }
                 }
             }
             out.u32(t.step3_deltas.len() as u32);
@@ -680,6 +852,24 @@ impl UniverseRecording {
                     }),
                     5 => lifecycle.push(RecordedCellLifecycle::RefuseModule {
                         cell: CellId(r.u32()?),
+                    }),
+                    6 => lifecycle.push(RecordedCellLifecycle::HandOff {
+                        lead: SimId(r.u32()?),
+                        to: r.u16()?,
+                    }),
+                    7 => lifecycle.push(RecordedCellLifecycle::TakeIn {
+                        handoff: Arc::from(r.section()?),
+                        arrival: Box::new(Arrival::decode(&mut r)?),
+                    }),
+                    8 => lifecycle.push(RecordedCellLifecycle::TurnDown {
+                        handoff: HandoffId::decode(&mut r)?,
+                    }),
+                    9 => lifecycle.push(RecordedCellLifecycle::InterruptTravel {
+                        ship: SimId(r.u32()?),
+                    }),
+                    10 => lifecycle.push(RecordedCellLifecycle::AddCharacter {
+                        seat: Seat(r.u8()?),
+                        new: Box::new(NewCharacter::decode(&mut r)?),
                     }),
                     _ => {
                         return Err(DecodeError::Invalid {
@@ -754,45 +944,9 @@ impl UniverseRecording {
     where
         F: FnMut(CellId) -> Level,
     {
-        let outcome = Universe::from_head(
-            &self.initial_head,
-            &mut level_for_cell,
-            UniverseLoadPolicy::default(),
-        )
-        .map_err(|e| e.to_string())?;
-        let mut universe = outcome.universe;
-        universe.waits = self.initial_head.waits.clone();
+        let mut universe = begin_again(&self.initial_head, &mut level_for_cell)?;
         for rec in &self.ticks {
-            for lc in &rec.lifecycle {
-                match lc {
-                    RecordedCellLifecycle::ActivateCell { cell, frame, .. } => {
-                        let lvl = level_for_cell(*cell);
-                        universe.activate_cell(*cell, *frame, lvl, WorldConfig::one_seat())?;
-                    }
-                    RecordedCellLifecycle::DemoteCell { cell, .. } => {
-                        universe.demote_cell(*cell)?;
-                    }
-                    RecordedCellLifecycle::DiscardCell { cell } => {
-                        universe.discard_stored_cell(*cell)?;
-                    }
-                    RecordedCellLifecycle::RebaseFrame { cell, steps } => {
-                        universe.rebase_frame(*cell, *steps)?;
-                    }
-                    RecordedCellLifecycle::RefuseModule { cell } => {
-                        if !universe.refuse_module_transition(*cell) {
-                            return Err(format!("no script of cell {} asks for a module", cell.0));
-                        }
-                    }
-                }
-            }
-            let step = universe.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
-            let actual = step.universe_hash();
-            if actual != rec.universe_hash {
-                return Err(format!(
-                    "replay divergence at tick {}: expected {:?}, got {:?}",
-                    rec.tick, rec.universe_hash, actual
-                ));
-            }
+            rec.repeat(&mut universe, &mut level_for_cell)?;
             after(&mut universe, rec.tick);
         }
         Ok(universe)
@@ -811,6 +965,11 @@ impl UniverseRecording {
             .active_cells
             .get(&cell_id)
             .ok_or_else(|| format!("cell {cell_id:?} not active in initial_head"))?;
+        if self.initial_head.space.on && parts.frame.kind == CellKind::Space {
+            return Err(format!(
+                "{cell_id:?} cannot go on alone, because it meets other cells and parts from them"
+            ));
+        }
         let state = parts.decode_state().map_err(|e| e.to_string())?;
         let campaign = (self.initial_head.campaign_scripts()).map_err(|e| e.to_string())?;
         let mut cell = parts
@@ -822,8 +981,9 @@ impl UniverseRecording {
             )
             .map_err(|e| e.to_string())?;
         // A universe tells its cells this in every tick.
-        let scripts = &mut (cell.sim_mut().world).resource_mut::<Scripts>().state;
-        scripts.time_runs_on = parts.frame.time == TimeRule::Shared;
+        let world = &mut cell.sim_mut().world;
+        world.resource_mut::<Scripts>().state.time_runs_on = parts.frame.time == TimeRule::Shared;
+        (world.resource_mut::<ModKvStore>()).replace_tables(&self.initial_head.mod_tables);
 
         let mut verified = 0usize;
         for rec in &self.ticks {
@@ -901,16 +1061,11 @@ impl Universe {
     /// Builds a [`UniverseHead`] snapshot of the full universe (`Seam 5`). What
     /// the cells changed since the last tick reaches the campaign first.
     pub fn to_head(&mut self) -> UniverseHead {
-        self.merge_cells();
-        let active_cells = (self.active_cell_ids().into_iter())
-            .filter_map(|id| Some((id, self.parts_of(id)?)))
-            .collect();
-        let full_camp = ScriptState::join_campaign_cell(
-            self.campaign().scripts.clone(),
-            CellScriptState::default(),
-        );
-        let mut cw = Writer::default();
-        full_camp.encode(&mut cw);
+        self.checkpoint().finish()
+    }
+
+    /// The head without its active cells and without the scripts of the campaign.
+    pub(crate) fn bare_head(&self) -> UniverseHead {
         UniverseHead {
             mode: self.mode(),
             universe_seed: self.universe_seed(),
@@ -926,9 +1081,11 @@ impl Universe {
             frames: self.frames().clone(),
             portals: self.portals().to_vec(),
             waits: self.waits.clone(),
-            campaign_scripts_bytes: cw.0,
+            space: self.space.clone(),
+            campaign_scripts_bytes: Vec::new(),
             modules_left: self.modules_left(),
-            active_cells,
+            mod_tables: self.campaign().mod_kv.data().tables.clone(),
+            active_cells: BTreeMap::new(),
             stashed: self.incremental_stash().clone(),
             versions: Versions::WRITTEN,
         }
@@ -967,6 +1124,18 @@ impl Universe {
     where
         F: FnMut(CellId) -> Level,
     {
+        // The host does not know the cells that the universe made by itself. All of them are
+        // open space. The inside of a ship that came from another universe of the server has
+        // a number like theirs, but it keeps its own level.
+        let mut level_for_cell = |cell: CellId| {
+            let level = level_for_cell(head.space.like(cell));
+            let is_inside =
+                (head.frames.get(&cell)).is_some_and(|frame| frame.kind == CellKind::Interior);
+            match cell.0 >= FIRST_OWN_CELL && !is_inside {
+                true => level.as_open_space(),
+                false => level,
+            }
+        };
         // Decode all active cells first to inspect live seat placement for `M9`/`S13`.
         let mut decoded_cells: BTreeMap<CellId, (CellState, &CellParts)> = BTreeMap::new();
         let mut seat_cells: BTreeMap<Seat, CellId> = BTreeMap::new();
@@ -1113,18 +1282,35 @@ fn decode_transitions(
     Ok((rule, waiting))
 }
 
+/// Where the boxes of `portal` are now is left out, because it follows from the
+/// frames (`Portal::placed`).
 pub(crate) fn encode_portal(portal: &Portal, out: &mut Writer) {
     encode_portal_spec(&portal.spec, out);
-    for mm in portal.moved.iter().flat_map(|moved| moved.delta_mm) {
-        out.u64(mm as u64);
+    for rest in portal.rest {
+        for mm in rest.delta_mm {
+            out.u64(mm as u64);
+        }
+        for um in rest.delta_um {
+            out.u16(um);
+        }
+        rest.from.encode(out);
+        rest.to.encode(out);
     }
 }
 
+/// A portal at rest. The caller puts it into its frames.
 fn decode_portal(r: &mut Reader<'_>) -> Result<Portal, DecodeError> {
     let at = r.at();
     let mut portal = Portal::new(decode_portal_spec(r)?);
-    for mm in (portal.moved.iter_mut()).flat_map(|moved| &mut moved.delta_mm) {
-        *mm = r.u64()? as i64;
+    for rest in &mut portal.rest {
+        for mm in &mut rest.delta_mm {
+            *mm = r.u64()? as i64;
+        }
+        for um in &mut rest.delta_um {
+            *um = r.u16()?;
+        }
+        rest.from = DetQuat::decode(r)?;
+        rest.to = DetQuat::decode(r)?;
     }
     portal.checked().map_err(|broken| r.beyond(broken, at))
 }

@@ -125,6 +125,8 @@ mod gait;
 pub mod gait_probes;
 pub mod going_view;
 mod gpu_load;
+mod space_arena;
+mod space_sky;
 pub use gpu_load::{GpuLoad, gpu_pressure_bps, set_test_gpu_pressure_bps_override};
 pub mod graphics_guard;
 pub mod grapple_view;
@@ -148,6 +150,7 @@ pub mod import_verbs;
 pub mod input_devices;
 pub mod installs;
 mod ja_footsteps;
+pub mod joystick;
 pub mod lamps;
 mod landing_fx;
 pub mod latency;
@@ -157,6 +160,7 @@ pub mod left_scenes;
 pub mod level_data;
 pub mod lifecycle;
 pub mod lifecycle_view;
+mod mod_costs;
 #[cfg(feature = "probes")]
 pub use lifecycle_view::scene_hold_probes;
 pub mod light_mode;
@@ -201,6 +205,7 @@ mod net_graph;
 pub mod net_join;
 mod net_thread;
 pub mod odyssey_anim;
+pub mod own_character;
 pub mod pad;
 mod party_calls;
 pub mod passes;
@@ -338,6 +343,8 @@ pub mod ui_sounds;
 pub mod ui_view;
 pub mod upscale;
 mod use_view;
+mod vehicle_shots;
+pub mod vehicle_use;
 pub mod video_effect;
 pub mod video_memory;
 pub mod view_cache;
@@ -873,6 +880,9 @@ pub struct JoinSpec<'a> {
     pub sim_blades: bool,
     pub plan_delay: std::time::Duration,
     pub trace: Option<&'a std::path::Path>,
+    /// The character that the player brings along, by quick creation: a class
+    /// (a row of `classes.2da`), a player portrait and a name.
+    pub made: Option<(u8, &'a str, &'a str)>,
     /// A player's game: it joins with the seat token it kept for this host
     /// and keeps the one it is given (`seat_tokens`).
     pub remember: bool,
@@ -1040,6 +1050,20 @@ pub fn join_session(
     let sets = joining.stances && joining.ja_assets;
     let guest = play::Guest { players };
     let mut loaded = play::load_for(discovery, &options, Some(guest), sets)?;
+    if let Some(made) = spec.made {
+        let level = &loaded.sim.level;
+        let own = |resolver: &vfs::resolver::Resolver| {
+            persona::guest(level, resolver, joining.seat, made)
+        };
+        let creation = match &loaded.sim.lifecycle {
+            Some(lifecycle) => lifecycle.installer.base_resolver().and_then(own),
+            None => {
+                viewer::resolver(discovery, Game::Kotor1, None).and_then(|resolver| own(&resolver))
+            }
+        };
+        let creation = creation.map_err(|error| format!("join: your character: {error}"))?;
+        joining.brought = Some(own_character::Brought::new(creation));
+    }
     loaded.sim.net = sim_host::Net::Join(Box::new(joining));
     Ok(loaded)
 }

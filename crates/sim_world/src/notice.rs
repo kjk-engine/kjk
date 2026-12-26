@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use bevy_ecs::prelude::*;
 
 use crate::input::Seat;
+use sim_core::InternId;
 use sim_core::wire::{ByteReader as Reader, DecodeError, Writer};
 
 pub use sim_core::hooks::ModNotice;
@@ -69,6 +70,15 @@ pub enum CheatOutcome {
     Protected,
     /// The order works only on arena test levels.
     ArenaOnly,
+    /// The vehicle that the order names does not fit anywhere near the
+    /// player's character.
+    NoRoom,
+    /// The vehicle that the order names cannot move where the player's character
+    /// is. It is a spaceship on a planet, or a ground vehicle in space.
+    WrongPlace,
+    /// The parts that the order names are not for the vehicle that the player's
+    /// character sits in, or the character sits in none.
+    WrongVehicle,
 }
 
 /// Per-tick collector enforcing hard count and byte limits on discrete
@@ -206,11 +216,15 @@ pub enum Screen {
     /// for one no row can be, as K1's `k_pebn_galaxy` asks with -1 where
     /// it knows no planet for `K_CURRENT_PLANET`: Yavin Station's 55), and
     /// the planets the scripts made available and selectable then (bit n:
-    /// row n); the host travels with `Action::Travel`.
+    /// row n); the host travels with `Action::Travel`. `sites` are the
+    /// sites of the star systems of mods that the map offers beside them, by
+    /// the numbers of their records; the host travels there with
+    /// `Action::TravelTo`.
     GalaxyMap {
         planet: Option<u8>,
         available: u32,
         selectable: u32,
+        sites: Vec<InternId>,
     },
     /// `EndGame(FALSE)`: the game is over, without the death screen: the
     /// main menu, once credits rolling have rolled (K1's ending, after its
@@ -282,6 +296,8 @@ const GALAXY_MAP: u8 = 8;
 /// A galaxy map's planet byte when it opens on none (no `planetary.2da`
 /// has that many rows).
 const NO_PLANET: u8 = u8::MAX;
+/// The most sites that a galaxy map shows. Their count is one byte.
+const MOST_SITES: usize = u8::MAX as usize;
 const END: u8 = 9;
 const CREDITS: u8 = 10;
 const PAZAAK: u8 = 11;
@@ -635,11 +651,17 @@ impl Screen {
                 planet,
                 available,
                 selectable,
+                ref sites,
             } => {
                 out.u8(GALAXY_MAP);
                 out.u8(planet.unwrap_or(NO_PLANET));
                 out.u32(available);
                 out.u32(selectable);
+                let sites = &sites[..sites.len().min(MOST_SITES)];
+                out.u8(sites.len() as u8);
+                for site in sites {
+                    site.encode(&mut out);
+                }
             }
             Screen::End => out.u8(END),
             Screen::Credits => out.u8(CREDITS),
@@ -704,6 +726,12 @@ impl Screen {
                 planet: Some(input.u8()?).filter(|planet| *planet != NO_PLANET),
                 available: input.u32()?,
                 selectable: input.u32()?,
+                sites: {
+                    let count = input.u8()?;
+                    (0..count)
+                        .map(|_| InternId::decode(&mut input))
+                        .collect::<Result<_, _>>()?
+                },
             },
             _ => return Err(input.invalid("screen", at)),
         };
@@ -927,6 +955,16 @@ pub enum Notice {
     /// Not used (`Action::UseItem`): no such item, none of its uses left,
     /// not for this character, or not on that target.
     CannotUse,
+    /// The player's ship cannot travel there now (`Action::OrderTravel`).
+    CannotTravel(crate::travel::Refusal),
+    /// The time cannot be skipped now (`Action::SkipTime`).
+    CannotWait,
+    /// The player of `by` wants to rest or wait. The clock goes on as soon as somebody in each
+    /// of the players' areas wants it too.
+    WantsToWait {
+        by: Seat,
+        seconds: u32,
+    },
     /// Not fitted or taken out (`Action::Fit`, `Unfit`): the item does not
     /// take that upgrade, its kind is full, or the upgrade is not there.
     CannotUpgrade,

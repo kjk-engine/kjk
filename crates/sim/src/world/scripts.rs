@@ -55,6 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::*;
 use script_ncs::vm::ObjectId;
+use sim_core::events::topics;
 
 use super::{
     Avatar, Away, Benched, Clock, Fighting, Id, Level, Object, Placed, Player, PlayerSheet,
@@ -79,6 +80,7 @@ use seats::*;
 mod perceiving;
 pub(crate) use perceiving::*;
 mod apply;
+mod own_character;
 pub(super) use apply::*;
 
 /// How often objects' heartbeats run (ms).
@@ -256,6 +258,10 @@ pub(crate) struct Scripts {
     /// (`apply`), the area's sound as they left it and the fade they set.
     pub changes: Vec<Change>,
     pub notices: Vec<(Option<ObjectId>, crate::notice::Notice)>,
+    /// What the engine tells the mods, until the stage of the mods' events in the same tick.
+    pub told: Vec<crate::events::Told>,
+    /// A host reads every event (`SimWorld::keep_mod_events`).
+    pub(crate) is_watched: bool,
     pub area_sound: Option<crate::snapshot::AreaSound>,
     pub fade: Option<crate::snapshot::Fade>,
     pub world_fade_in: Option<crate::snapshot::WorldFadeIn>,
@@ -280,6 +286,9 @@ pub(crate) struct Scripts {
     /// that gathering changed no sheet: while it is the same, gathering
     /// again would find the same.
     gathered: Option<std::sync::Arc<Gathered>>,
+    /// How many of each item the party had after the last step, for the
+    /// events `item.acquired` and `item.removed` (`Counted`).
+    counted: Option<Counted>,
     /// The step's list of things (`View::things`) as the last step left
     /// it. Each step writes every thing in it again before anything reads
     /// it, so it is no state: it is kept for its memory.
@@ -333,6 +342,56 @@ fn party_items<'a>(state: &'a State, members: &'a [u32]) -> impl Iterator<Item =
         .flat_map(|holder| state.items.held_ids(holder))
 }
 
+/// How many of each item the party has, with what its members wear. It is counted again only
+/// when an item or the party changed, and only for a game with a mod that hears events.
+#[derive(Clone, PartialEq)]
+struct Counted {
+    /// The items (`Items::stamp`).
+    items: u64,
+    members: Vec<u32>,
+    counts: BTreeMap<String, u32>,
+}
+
+impl Counted {
+    fn of(state: &State, members: &[u32]) -> Self {
+        let mut counts = BTreeMap::new();
+        for id in party_items(state, members) {
+            if let Some(item) = state.items.get(&id) {
+                let template = item.template.to_ascii_lowercase();
+                *counts.entry(template).or_insert(0) += u32::from(item.stack.max(1));
+            }
+        }
+        Self {
+            items: state.items.stamp(),
+            members: members.to_vec(),
+            counts,
+        }
+    }
+
+    fn is_of(&self, state: &State, members: &[u32]) -> bool {
+        self.items == state.items.stamp() && self.members == members
+    }
+
+    /// What the party gained and lost since.
+    fn told(&self, now: &Self) -> Vec<crate::events::Told> {
+        use sim_core::events::topics::{ITEM_ACQUIRED, ITEM_REMOVED};
+        let templates: BTreeSet<&String> = self.counts.keys().chain(now.counts.keys()).collect();
+        let count = |of: &Self, template: &String| of.counts.get(template).copied().unwrap_or(0);
+        let changes = templates.into_iter().filter_map(|template| {
+            let (was, is) = (count(self, template), count(now, template));
+            let topic = match was.cmp(&is) {
+                std::cmp::Ordering::Less => ITEM_ACQUIRED,
+                std::cmp::Ordering::Equal => return None,
+                std::cmp::Ordering::Greater => ITEM_REMOVED,
+            };
+            let count = was.abs_diff(is).to_string();
+            let facts = [("item", template.as_str()), ("count", count.as_str())];
+            Some(crate::events::Told::new(topic, [None, None], &facts))
+        });
+        changes.collect()
+    }
+}
+
 /// All that the players' goods (`State::goods`) and the characters' usable
 /// items (`item_uses::usable`) are worked out from, beside the party's
 /// members and the open containers.
@@ -341,6 +400,7 @@ struct Gathered {
     /// The items (`Items::stamp`: also the facts known of them).
     items: u64,
     gold: i32,
+    purses: Vec<(u8, i32)>,
     trades: BTreeMap<u32, crate::inventory::Trade>,
     costs: BTreeMap<u16, f32>,
     floor: BTreeMap<u32, (String, crate::inventory::Lying)>,
@@ -609,11 +669,11 @@ pub(super) fn scripts(
         (Res<super::InCombat>, Res<super::party::Embattled>),
         ResMut<super::party::Leaving>,
     ),
-    (mut talking, mut holding, mut progressed, personas, mut tabled): (
+    (mut talking, mut holding, mut progressed, mut personas, mut tabled): (
         ResMut<super::Talking>,
         ResMut<super::Holding>,
         ResMut<super::Progressed>,
-        Res<super::Personas>,
+        ResMut<super::Personas>,
         ResMut<super::Tabled>,
     ),
     (spells, held, mut states_ended, mut move_meter, struck): (
@@ -641,8 +701,9 @@ pub(super) fn scripts(
         (shaped, stand_ins),
         mut mod_components,
         modes,
-        party_view,
-        mut campaign_overlay,
+        (party_view, mut campaign_overlay),
+        mod_kv,
+        crafts,
     ): (
         Res<super::Module>,
         ResMut<super::CheatState>,
@@ -651,8 +712,12 @@ pub(super) fn scripts(
         (Res<ShapedCasts>, Res<StandIns>),
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
-        Option<Res<sim_world::UniversePartyView>>,
-        Option<ResMut<sim_world::CampaignOverlay>>,
+        (
+            Option<Res<sim_world::UniversePartyView>>,
+            Option<ResMut<sim_world::CampaignOverlay>>,
+        ),
+        Res<crate::kv::ModKvStore>,
+        super::craft_facts::CraftsOfCell,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -720,7 +785,7 @@ pub(super) fn scripts(
             scripts.state.strikes.remove(idx);
         }
     }
-    let (Some(library), Some(module)) = (level.scripts(), level.module()) else {
+    let (Some(library), Some(module)) = (level.scripts(), level.script_module()) else {
         // Run power hooks on scriptless or arena casts (such as Classic casts
         // and shaped mod powers) even when no module script library is loaded.
         if !hooks.power.is_empty() && !shaped.0.is_empty() {
@@ -735,6 +800,7 @@ pub(super) fn scripts(
         return;
     };
     let scripts = &mut *scripts;
+    let talked = scripts.report.talk.len();
     let now = clock.time_ms;
     // The things in id order, so that the lists made from them need no
     // sorting afterwards. The sort is stable: ties, were there any, keep
@@ -1121,6 +1187,19 @@ pub(super) fn scripts(
             _ => None,
         })
         .collect();
+    // The host travelling from the map to a site of the star systems.
+    let trips: Vec<(ObjectId, sim_core::InternId)> = inputs
+        .0
+        .actions()
+        .iter()
+        .filter_map(|(seat, action)| match action {
+            Action::TravelTo(site) if *seat == super::LEADER_SEAT => party
+                .iter()
+                .find(|(of, _)| of == seat)
+                .map(|(_, player)| (*player, *site)),
+            _ => None,
+        })
+        .collect();
     // The host's answers to guests asking it into their conversations (R5).
     let requests: Vec<(u8, u32, bool)> = inputs
         .0
@@ -1335,12 +1414,28 @@ pub(super) fn scripts(
     };
     // The last step's, which this step's scripts replace.
     let intents = std::mem::take(&mut scripts.state.intents);
+    // The scripts of an area where ships fight see the turret fight that was there.
+    let stand_in = (scripts.state.ship_fight.as_ref())
+        .zip(level.minigame())
+        .map(|(fight, rules)| fight.course(rules));
     let active_party_view = party_view.as_deref().filter(|pv| !pv.entities.is_empty());
     let cell_id = active_party_view
         .map(|pv| pv.local_cell)
         .or_else(|| area.place.as_ref().map(|p| p.cell))
         .unwrap_or(crate::CellId::ROOT);
+    let asked_at = sim_core::cold_cx::Moment {
+        now_ms: now,
+        campaign_ms: now.saturating_add(scripts.state.mods.skipped_ms),
+        tick: clock.tick,
+        cell: cell_id,
+    };
+    let asks = |script: &str, owner: ObjectId| {
+        crate::hooks::condition(&hooks, script, SimId(owner.0), &mod_kv, asked_at)
+    };
+    let vehicles = crafts.seen((level, book), (cell_id, now), &list);
     let view = View {
+        asks: &asks,
+        vehicles: &vehicles,
         things: &list,
         thing_ids: &thing_ids,
         party: &party,
@@ -1355,6 +1450,8 @@ pub(super) fn scripts(
         embattled: &embattled,
         chosen: &chosen,
         travels: &travels,
+        trips: &trips,
+        universe: level.universe(),
         pazaak: &pazaak,
         watches: &watches,
         looting,
@@ -1366,7 +1463,8 @@ pub(super) fn scripts(
         floor: &floor,
         spot: &spot,
         walks: &walks,
-        minigame: game.0.as_ref().zip(level.minigame().map(|rules| &**rules)),
+        minigame: (game.0.as_ref().or(stand_in.as_ref()))
+            .zip(level.minigame().map(|rules| &**rules)),
         held: held.world,
         combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
         delivery,
@@ -1375,6 +1473,28 @@ pub(super) fn scripts(
         party_view: active_party_view,
     };
     let state = &mut scripts.state;
+    let own_credits = hooks.session.own_credits;
+    if own_credits || !state.mods.players.is_empty() {
+        let acts = |seat: u8| seat_bodies.iter().find(|(of, _)| *of == seat);
+        let here = seats.iter().map(|(seat, own)| {
+            let acts = acts(seat.0).map_or(own.0, |(_, body)| body.0);
+            (seat.0, script::mods::Purse { own: own.0, acts })
+        });
+        let here = here.collect();
+        let is_away = |seat: &crate::input::Seat| !seats.iter().any(|(here, _)| here == seat);
+        let elsewhere = active_party_view.map(|view| view.seat_cells.keys());
+        let elsewhere = elsewhere.into_iter().flatten().filter(|seat| is_away(seat));
+        let elsewhere = elsewhere.map(|seat| seat.0).collect();
+        state.follow_rule(own_credits, &here, &elsewhere);
+    }
+    // What the party had before this step. Another cell can have changed it since the last
+    // one, and that cell tells the mods about it.
+    let counts_items = !hooks.event_hooks.is_empty() || scripts.is_watched;
+    let counted = scripts.counted.take().filter(|_| counts_items);
+    let counted = match counted {
+        Some(counted) if counted.is_of(state, &members) => Some(counted),
+        _ => counts_items.then(|| Counted::of(state, &members)),
+    };
     if std::mem::take(&mut state.seed_seen_datapads) {
         state.record_party_seen_templates(library.items());
     }
@@ -1394,12 +1514,12 @@ pub(super) fn scripts(
         let kind = (container, script::last::DISTURB_TYPE);
         state.last.insert(kind, u32::from(removed));
     };
-    for &(container, item, count) in &containers.taken {
-        acquired.push(state.take_item(library, container.0, item, count));
+    for &(container, item, count, who) in &containers.taken {
+        acquired.push(state.take_item(library, container.0, item, count, who.0));
         disturbed(state, container.0, true);
     }
     for &(container, who) in &containers.took_all {
-        let (any, gained) = state.take_rest(library, container.0);
+        let (any, gained) = state.take_rest(library, container.0, who.0);
         acquired.push(gained);
         if any {
             disturbed(state, container.0, true);
@@ -1455,6 +1575,19 @@ pub(super) fn scripts(
     let cheating = (inputs.0.actions().iter())
         .any(|(_, action)| matches!(action, Action::Arena(_) | Action::Cheat(_)));
     let mut arena_edits = false;
+    let makes = |(_, action): &(_, Action)| matches!(action, Action::MakeCharacter(_));
+    if !fight.0 && inputs.0.actions().iter().any(makes) {
+        let is_tsl = level.game() == crate::combat::passive::Game::Tsl;
+        arena_edits = own_character::made(
+            library,
+            &view,
+            state,
+            &mut personas,
+            (&inputs.0, is_tsl),
+            &seats,
+            &mut out,
+        );
+    }
     if rules.is_some() || cheating {
         let bodies: Vec<super::arena::SeatBody> = seats
             .iter()
@@ -1463,7 +1596,7 @@ pub(super) fn scripts(
         let cheats = &mut cheats.0;
         super::cheats::policy(&inputs.0, &bodies, cheats, &mut out);
         let orders = (&inputs.0, used.0.as_slice());
-        arena_edits = super::arena::orders(
+        arena_edits |= super::arena::orders(
             library,
             &view,
             state,
@@ -1474,8 +1607,9 @@ pub(super) fn scripts(
         );
         let cheat_orders = (&inputs.0, bodies.as_slice());
         let arena = (rules.is_some(), cheats);
+        let known = (&**library, &**level.vehicles());
         arena_edits |=
-            super::cheats::orders(library, &view, state, cheat_orders, arena, &mut out, book);
+            super::cheats::orders(known, &view, state, cheat_orders, arena, &mut out, book);
     }
     // The feat lines the minds chose, by a script's talent or by the
     // engine's chooser.
@@ -1967,6 +2101,12 @@ pub(super) fn scripts(
             raise(&view, state, id, Hook::Death, None);
         }
         if !was.dead && dead {
+            let tag = view.thing(id).map_or("", Thing::tag);
+            out.told.push(crate::events::Told::new(
+                topics::CHARACTER_DIED,
+                [Some(id.0), by],
+                &[("tag", tag)],
+            ));
             let xp = kill_xp(&view, library, state, id, book);
             state.reward(xp, &mut scripts.notices);
             script::xp::tell_pc_level(library, &view, state);
@@ -2035,6 +2175,16 @@ pub(super) fn scripts(
     for (hook, item) in changed {
         raise(&view, state, script::MODULE, hook, Some(ObjectId(item)));
     }
+    if let Some(before) = counted {
+        scripts.counted = Some(match before.is_of(state, &members) {
+            true => before,
+            false => {
+                let now = Counted::of(state, &members);
+                out.told.extend(before.told(&now));
+                now
+            }
+        });
+    }
     // The party going through an exit (the ready check's ask this step,
     // `party::ready`): the module goes after the step, so its leaving's
     // events run now, once while the party goes on asking.
@@ -2049,6 +2199,7 @@ pub(super) fn scripts(
     let busy = !casts.is_empty()
         || !chosen.is_empty()
         || !travels.is_empty()
+        || !trips.is_empty()
         || !pazaak.is_empty()
         || !state.pazaak.is_empty()
         || !state.strikes.is_empty()
@@ -2107,7 +2258,10 @@ pub(super) fn scripts(
         scripts.new_module = out.new_module;
         scripts.lost |= out.lost;
         if let Some(course) = out.minigame {
-            game.0 = Some(course);
+            match &mut scripts.state.ship_fight {
+                Some(fight) => fight.keep(&course),
+                None => game.0 = Some(course),
+            }
         }
         let told = scripts.state.talk.told();
         if talking.0 != told {
@@ -2166,6 +2320,20 @@ pub(super) fn scripts(
             entry: Some(new.tag.clone()),
         });
     }
+    // The mods hear what happened, and which quests moved on.
+    let quests = scripts.report.talk.iter().skip(talked);
+    let quests: Vec<crate::events::Told> = quests
+        .filter_map(|line| match line {
+            script::dialogue::Line::Journal { quest, entry, .. } => Some(crate::events::Told::new(
+                topics::QUEST_STAGE,
+                [None, None],
+                &[("quest", quest), ("stage", &entry.to_string())],
+            )),
+            _ => None,
+        })
+        .collect();
+    scripts.told.extend(out.told);
+    scripts.told.extend(quests);
     // The ids the made objects took are taken (scripts', and mines the
     // engine laid); their spawn scripts run once they stand in the world.
     *next_id = out.ids;
@@ -2240,6 +2408,7 @@ pub(super) fn scripts(
         let from = Gathered {
             items: state.items.stamp(),
             gold: state.gold,
+            purses: state.player_purses(),
             trades: state.trades.clone(),
             costs: state.cost_multipliers.clone(),
             floor: state.floor.clone(),
@@ -2728,6 +2897,11 @@ fn triggers(
                     );
                 }
                 if facts.exit().is_none() {
+                    out.told.push(crate::events::Told::new(
+                        topics::TRIGGER_ENTERED,
+                        [Some(*id), Some(trigger.id.0)],
+                        &[("tag", trigger.tag())],
+                    ));
                     raise(view, state, trigger.id, Hook::Enter, Some(ObjectId(*id)));
                 }
             }
@@ -2893,6 +3067,8 @@ impl SimWorld {
         carried.state = State::join_campaign_cell(campaign, cell);
         let state = &mut carried.state;
         state.leave_matches();
+        state.ship_fight = (self.level().ship_fight())
+            .and_then(|_| Some(crate::minigame::ShipFight::new(self.level().minigame()?)));
         // A module come back to: what it left waiting goes on.
         if let Some(module) = self.level().module() {
             let now = self.world.resource::<super::Clock>().time_ms;
@@ -2966,6 +3142,12 @@ impl SimWorld {
                     state.pending.push_back(pending);
                 }
             };
+            let first = players.first().map(|(_, player)| player.0);
+            carried.told.push(crate::events::Told::new(
+                topics::MODULE_ENTERED,
+                [first, None],
+                &[("module", &module.name)],
+            ));
             queue(Hook::ModuleLoad, MODULE, None);
             for (_, player) in &players {
                 queue(Hook::Enter, MODULE, Some(*player));

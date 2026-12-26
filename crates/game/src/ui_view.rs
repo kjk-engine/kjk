@@ -325,13 +325,14 @@ type Buttons<'w> = (
 );
 
 /// A game's state the screens read: its snapshots, the keys, which of the
-/// screens the keys may open, and where Escape goes when the menu may not
-/// open.
+/// screens the keys may open, where Escape goes when the menu may not
+/// open, and whether the player sits in a vehicle.
 type InGame<'w> = (
     Option<Res<'w, crate::sim_host::PresentedSnapshot>>,
     Option<Res<'w, crate::pad::Actions>>,
     Option<Res<'w, InGameScreens>>,
     MessageWriter<'w, MenuKeyPressed>,
+    Option<Res<'w, crate::vehicle_use::VehicleUse>>,
 );
 
 /// Which of kjk's own in-game screens the player may open in play. A game
@@ -1556,7 +1557,7 @@ fn step(
     ),
     mut heard: Option<ResMut<crate::ui_sounds::Heard>>,
     mut last_hud_hover: Local<Option<String>>,
-    (presented, actions, screens, mut menu_key): InGame,
+    (presented, actions, screens, mut menu_key, vehicle): InGame,
     (
         showing,
         splash,
@@ -1844,8 +1845,11 @@ fn step(
             minigame,
             faded,
             // The HUD hides behind a docked menu, as behind any menu, until
-            // it fades in as the datapad leaves for play.
+            // it fades in as the datapad leaves for play. It hides in the seat
+            // of a vehicle too, where nothing on it can be used. The vehicle
+            // has a display of its own.
             hidden: *hud_hidden
+                || vehicle.is_some_and(|vehicle| vehicle.seated.is_some())
                 || stack.docked_width(window).is_some()
                     && stack.motion().is_none_or(|motion| motion.hud <= 0.0),
             photo: photo.as_ref(),

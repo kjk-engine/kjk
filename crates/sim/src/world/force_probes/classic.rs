@@ -1018,6 +1018,12 @@ fn delayed_cast_kept() -> Found {
     };
     let state = waits(CastDelivery::Script);
     let (now, real_time) = (written(&state), written(&waits(CastDelivery::RealTime)));
+    // The older version has nothing of what the newest one added at the end.
+    let end = {
+        let mut newest = Writer::default();
+        state.encode_newest(&mut newest);
+        now.len() - newest.0.len()
+    };
     // The only byte that differs says who finds the targets. The older version
     // has no such byte.
     let at = (now.iter().zip(&real_time))
@@ -1030,7 +1036,7 @@ fn delayed_cast_kept() -> Found {
             out.0
         };
         let new = section(&now);
-        let old = section(&[&now[..at], &now[at + 1..]].concat());
+        let old = section(&[&now[..at], &now[at + 1..end]].concat());
         let start = (file.windows(new.len()))
             .position(|part| part == new)
             .ok_or("the file has no scripts")?;

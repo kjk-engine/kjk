@@ -1,0 +1,592 @@
+# The star systems of KOTOR. The names are lines of the game's talk table, and the
+# models and the pictures are those of the galaxy map (`planetary.2da`). The places in
+# the galaxy, the sizes and the orbits are only roughly right.
+schema = 1
+
+[[records]]
+record = "kjk.space:system/taris"
+[records.fields]
+name = "Taris"
+galaxy_km = [139_000_000_000_000_000, 139_000_000_000_000_000, 2_000_000_000_000_000]
+stars = ["kjk.space:body/taris_sun"]
+look = "kjk.space:look/taris_sky"
+
+[[records]]
+record = "kjk.space:look/taris_sky"
+[records.fields]
+haze_color = [0.08, 0.08, 0.13]
+stars = 5_000
+
+[[records]]
+record = "kjk.space:body/taris_sun"
+[records.fields]
+name = "Taris's Sun"
+kind = "star"
+radius_km = 690_000
+space_radius_km = 8_280_000
+look = "kjk.space:look/taris_sun"
+
+[[records]]
+record = "kjk.space:look/taris_sun"
+[records.fields]
+color = [1.0, 0.95, 0.85]
+light = 1.0
+
+[[records]]
+record = "kjk.space:body/taris"
+[records.fields]
+name = { strref = 32212 }
+kind = "planet"
+parent = "kjk.space:body/taris_sun"
+radius_km = 6_100
+space_radius_km = 61_000
+orbit = { radius_km = 148_000_000, period_days = 312, phase_deg = 80 }
+spin = { period_h = 24, tilt_deg = 9 }
+sites = ["kjk.space:site/taris_south_apartments", "kjk.space:site/taris_upper_city", "kjk.space:site/taris_lower_city"]
+look = "kjk.space:look/taris"
+
+[[records]]
+record = "kjk.space:look/taris"
+[records.fields]
+model = "planet_01"
+icon = "lbl_itari"
+color = [0.36, 0.36, 0.38]
+second_color = [0.55, 0.5, 0.42]
+air_color = [0.55, 0.6, 0.7]
+air_km = 90
+
+[[records]]
+record = "kjk.space:site/taris_south_apartments"
+[records.fields]
+name = { strref = 35782 }
+module = "tar_m02aa"
+
+[[records]]
+record = "kjk.space:site/taris_upper_city"
+[records.fields]
+name = { strref = 35838 }
+module = "tar_m02ac"
+
+[[records]]
+record = "kjk.space:site/taris_lower_city"
+[records.fields]
+name = { strref = 35894 }
+module = "tar_m03aa"
+
+[[records]]
+record = "kjk.space:system/dantooine"
+[records.fields]
+name = "Dantooine"
+galaxy_km = [46_000_000_000_000_000, 278_000_000_000_000_000, 3_000_000_000_000_000]
+stars = ["kjk.space:body/dantooine_sun"]
+look = "kjk.space:look/dantooine_sky"
+
+[[records]]
+record = "kjk.space:look/dantooine_sky"
+[records.fields]
+haze_color = [0.05, 0.07, 0.14]
+stars = 5_000
+
+[[records]]
+record = "kjk.space:body/dantooine_sun"
+[records.fields]
+name = "Dantooine's Sun"
+kind = "star"
+radius_km = 670_000
+space_radius_km = 8_040_000
+look = "kjk.space:look/dantooine_sun"
+
+[[records]]
+record = "kjk.space:look/dantooine_sun"
+[records.fields]
+color = [1.0, 0.95, 0.85]
+light = 1.0
+
+[[records]]
+record = "kjk.space:body/dantooine"
+[records.fields]
+name = { strref = 32211 }
+kind = "planet"
+parent = "kjk.space:body/dantooine_sun"
+radius_km = 4_915
+space_radius_km = 49_150
+orbit = { radius_km = 160_000_000, period_days = 378, phase_deg = 40 }
+spin = { period_h = 25, tilt_deg = 12 }
+sites = ["kjk.space:site/dantooine_enclave", "kjk.space:site/dantooine_courtyard"]
+look = "kjk.space:look/dantooine"
+
+[[records]]
+record = "kjk.space:look/dantooine"
+[records.fields]
+model = "planet_02"
+icon = "lbl_idant"
+color = [0.42, 0.45, 0.22]
+second_color = [0.62, 0.55, 0.34]
+air_color = [0.45, 0.6, 0.85]
+air_km = 90
+
+[[records]]
+record = "kjk.space:site/dantooine_enclave"
+[records.fields]
+name = { strref = 39043 }
+module = "danm13"
+
+[[records]]
+record = "kjk.space:site/dantooine_courtyard"
+[records.fields]
+name = { strref = 7470 }
+module = "danm14aa"
+# The grass in front of the enclave.
+landings = [{ at = [172, 134, 2.6], facing_deg = 180 }]
+
+[[records]]
+record = "kjk.space:system/tatooine"
+[records.fields]
+name = "Tatoo"
+galaxy_km = [325_000_000_000_000_000, -278_000_000_000_000_000, -4_000_000_000_000_000]
+stars = ["kjk.space:body/tatoo_1", "kjk.space:body/tatoo_2"]
+look = "kjk.space:look/tatooine_sky"
+
+[[records]]
+record = "kjk.space:look/tatooine_sky"
+[records.fields]
+haze_color = [0.09, 0.07, 0.08]
+stars = 5_000
+
+[[records]]
+record = "kjk.space:body/tatoo_1"
+[records.fields]
+name = "Tatoo I"
+kind = "star"
+radius_km = 730_000
+space_radius_km = 8_760_000
+look = "kjk.space:look/tatoo_1"
+orbit = { radius_km = 5_000_000, period_days = 9 }
+
+[[records]]
+record = "kjk.space:look/tatoo_1"
+[records.fields]
+color = [1.0, 0.95, 0.85]
+light = 1.0
+
+[[records]]
+record = "kjk.space:body/tatoo_2"
+[records.fields]
+name = "Tatoo II"
+kind = "star"
+radius_km = 610_000
+space_radius_km = 7_320_000
+look = "kjk.space:look/tatoo_2"
+orbit = { radius_km = 6_000_000, period_days = 9, phase_deg = 180 }
+
+[[records]]
+record = "kjk.space:look/tatoo_2"
+[records.fields]
+color = [1.0, 0.8, 0.55]
+light = 0.8
+
+[[records]]
+record = "kjk.space:body/tatooine"
+[records.fields]
+name = { strref = 32216 }
+kind = "planet"
+parent = "kjk.space:body/tatoo_1"
+radius_km = 5_232
+space_radius_km = 52_320
+orbit = { radius_km = 178_000_000, period_days = 304, phase_deg = 150 }
+spin = { period_h = 23, tilt_deg = 4 }
+sites = ["kjk.space:site/tatooine_docking_bay", "kjk.space:site/tatooine_anchorhead", "kjk.space:site/tatooine_dune_sea"]
+look = "kjk.space:look/tatooine"
+
+[[records]]
+record = "kjk.space:look/tatooine"
+[records.fields]
+model = "planet_03"
+icon = "lbl_itato"
+color = [0.82, 0.66, 0.42]
+second_color = [0.66, 0.48, 0.3]
+air_color = [0.8, 0.68, 0.5]
+air_km = 80
+
+[[records]]
+record = "kjk.space:site/tatooine_docking_bay"
+[records.fields]
+name = { strref = 27414 }
+module = "tat_m17ab"
+
+[[records]]
+record = "kjk.space:site/tatooine_anchorhead"
+[records.fields]
+name = { strref = 26976 }
+module = "tat_m17aa"
+
+[[records]]
+record = "kjk.space:site/tatooine_dune_sea"
+[records.fields]
+name = { strref = 29451 }
+module = "tat_m18aa"
+
+[[records]]
+record = "kjk.space:system/kashyyyk"
+[records.fields]
+name = "Kashyyyk"
+galaxy_km = [232_000_000_000_000_000, 46_000_000_000_000_000, 5_000_000_000_000_000]
+stars = ["kjk.space:body/kashyyyk_sun"]
+look = "kjk.space:look/kashyyyk_sky"
+
+[[records]]
+record = "kjk.space:look/kashyyyk_sky"
+[records.fields]
+haze_color = [0.05, 0.11, 0.1]
+stars = 5_000
+
+[[records]]
+record = "kjk.space:body/kashyyyk_sun"
+[records.fields]
+name = "Kashyyyk's Sun"
+kind = "star"
+radius_km = 700_000
+space_radius_km = 8_400_000
+look = "kjk.space:look/kashyyyk_sun"
+
+[[records]]
+record = "kjk.space:look/kashyyyk_sun"
+[records.fields]
+color = [1.0, 0.95, 0.85]
+light = 1.0
+
+[[records]]
+record = "kjk.space:body/kashyyyk"
+[records.fields]
+name = { strref = 32213 }
+kind = "planet"
+parent = "kjk.space:body/kashyyyk_sun"
+radius_km = 6_382
+space_radius_km = 63_820
+orbit = { radius_km = 155_000_000, period_days = 381, phase_deg = 260 }
+spin = { period_h = 26, tilt_deg = 7 }
+sites = ["kjk.space:site/kashyyyk_landing_port", "kjk.space:site/kashyyyk_walkway", "kjk.space:site/kashyyyk_shadowlands"]
+look = "kjk.space:look/kashyyyk"
+
+[[records]]
+record = "kjk.space:look/kashyyyk"
+[records.fields]
+model = "planet_04"
+icon = "lbl_ikash"
+color = [0.13, 0.28, 0.13]
+second_color = [0.3, 0.42, 0.24]
+air_color = [0.4, 0.6, 0.75]
+air_km = 110
+
+[[records]]
+record = "kjk.space:site/kashyyyk_landing_port"
+[records.fields]
+name = { strref = 10399 }
+module = "kas_m22aa"
+
+[[records]]
+record = "kjk.space:site/kashyyyk_walkway"
+[records.fields]
+name = { strref = 10950 }
+module = "kas_m22ab"
+
+[[records]]
+record = "kjk.space:site/kashyyyk_shadowlands"
+[records.fields]
+name = { strref = 12399 }
+module = "kas_m25aa"
+
+[[records]]
+record = "kjk.space:system/manaan"
+[records.fields]
+name = "Pyrshak"
+galaxy_km = [278_000_000_000_000_000, 93_000_000_000_000_000, -1_000_000_000_000_000]
+stars = ["kjk.space:body/pyrshak"]
+look = "kjk.space:look/manaan_sky"
+
+[[records]]
+record = "kjk.space:look/manaan_sky"
+[records.fields]
+haze_color = [0.05, 0.08, 0.16]
+stars = 5_000
+
+[[records]]
+record = "kjk.space:body/pyrshak"
+[records.fields]
+name = "Pyrshak"
+kind = "star"
+radius_km = 760_000
+space_radius_km = 9_120_000
+look = "kjk.space:look/pyrshak"
+
+[[records]]
+record = "kjk.space:look/pyrshak"
+[records.fields]
+color = [0.95, 0.97, 1.0]
+light = 1.3
+
+[[records]]
+record = "kjk.space:body/manaan"
+[records.fields]
+name = { strref = 32214 }
+kind = "planet"
+parent = "kjk.space:body/pyrshak"
+radius_km = 7_600
+space_radius_km = 76_000
+orbit = { radius_km = 190_000_000, period_days = 340, phase_deg = 20 }
+spin = { period_h = 27, tilt_deg = 5 }
+sites = ["kjk.space:site/manaan_ahto_west", "kjk.space:site/manaan_hrakert_station"]
+look = "kjk.space:look/manaan"
+
+[[records]]
+record = "kjk.space:look/manaan"
+[records.fields]
+model = "planet_05"
+icon = "lbl_imana"
+color = [0.06, 0.18, 0.42]
+second_color = [0.16, 0.34, 0.6]
+air_color = [0.4, 0.6, 0.95]
+air_km = 120
+
+[[records]]
+record = "kjk.space:site/manaan_ahto_west"
+[records.fields]
+name = { strref = 40132 }
+module = "manm26aa"
+
+[[records]]
+record = "kjk.space:site/manaan_hrakert_station"
+[records.fields]
+name = { strref = 20496 }
+module = "manm28aa"
+
+[[records]]
+record = "kjk.space:system/korriban"
+[records.fields]
+name = "Horuset"
+galaxy_km = [325_000_000_000_000_000, 232_000_000_000_000_000, -2_000_000_000_000_000]
+stars = ["kjk.space:body/horuset"]
+look = "kjk.space:look/korriban_sky"
+
+[[records]]
+record = "kjk.space:look/korriban_sky"
+[records.fields]
+haze_color = [0.16, 0.05, 0.05]
+stars = 5_000
+
+[[records]]
+record = "kjk.space:body/horuset"
+[records.fields]
+name = "Horuset"
+kind = "star"
+radius_km = 720_000
+space_radius_km = 8_640_000
+look = "kjk.space:look/horuset"
+
+[[records]]
+record = "kjk.space:look/horuset"
+[records.fields]
+color = [1.0, 0.8, 0.55]
+light = 0.8
+
+[[records]]
+record = "kjk.space:body/korriban"
+[records.fields]
+name = { strref = 32215 }
+kind = "planet"
+parent = "kjk.space:body/horuset"
+radius_km = 8_445
+space_radius_km = 84_450
+orbit = { radius_km = 210_000_000, period_days = 780, phase_deg = 215 }
+spin = { period_h = 28, tilt_deg = 6 }
+sites = ["kjk.space:site/korriban_dreshdae", "kjk.space:site/korriban_academy", "kjk.space:site/korriban_valley"]
+look = "kjk.space:look/korriban"
+
+[[records]]
+record = "kjk.space:look/korriban"
+[records.fields]
+model = "planet_06"
+icon = "lbl_ikorr"
+color = [0.45, 0.22, 0.13]
+second_color = [0.62, 0.36, 0.2]
+air_color = [0.6, 0.4, 0.3]
+air_km = 60
+
+[[records]]
+record = "kjk.space:site/korriban_dreshdae"
+[records.fields]
+name = { strref = 12882 }
+module = "korr_m33aa"
+
+[[records]]
+record = "kjk.space:site/korriban_academy"
+[records.fields]
+name = { strref = 14014 }
+module = "korr_m35aa"
+
+[[records]]
+record = "kjk.space:site/korriban_valley"
+[records.fields]
+name = { strref = 39953 }
+module = "korr_m36aa"
+
+[[records]]
+record = "kjk.space:system/lehon"
+[records.fields]
+name = "Lehon"
+galaxy_km = [-232_000_000_000_000_000, 46_000_000_000_000_000, 9_000_000_000_000_000]
+stars = ["kjk.space:body/abo"]
+look = "kjk.space:look/lehon_sky"
+
+[[records]]
+record = "kjk.space:look/lehon_sky"
+[records.fields]
+haze_color = [0.1, 0.06, 0.16]
+stars = 5_000
+
+[[records]]
+record = "kjk.space:body/abo"
+[records.fields]
+name = "Abo"
+kind = "star"
+radius_km = 750_000
+space_radius_km = 9_000_000
+look = "kjk.space:look/abo"
+
+[[records]]
+record = "kjk.space:look/abo"
+[records.fields]
+color = [1.0, 0.95, 0.85]
+light = 1.0
+
+[[records]]
+record = "kjk.space:body/lehon"
+[records.fields]
+name = { strref = 32218 }
+kind = "planet"
+parent = "kjk.space:body/abo"
+radius_km = 6_000
+space_radius_km = 60_000
+orbit = { radius_km = 158_000_000, period_days = 356, phase_deg = 110 }
+spin = { period_h = 24, tilt_deg = 8 }
+sites = ["kjk.space:site/lehon_beach", "kjk.space:site/lehon_temple"]
+look = "kjk.space:look/lehon"
+
+[[records]]
+record = "kjk.space:look/lehon"
+[records.fields]
+model = "planet_07"
+icon = "lbl_iunkn"
+color = [0.08, 0.3, 0.45]
+second_color = [0.35, 0.5, 0.3]
+air_color = [0.45, 0.7, 0.95]
+air_km = 110
+
+[[records]]
+record = "kjk.space:site/lehon_beach"
+[records.fields]
+name = { strref = 41260 }
+module = "unk_m41aa"
+
+[[records]]
+record = "kjk.space:site/lehon_temple"
+[records.fields]
+name = { strref = 41757 }
+module = "unk_m44aa"
+
+[[records]]
+record = "kjk.space:station/star_forge"
+[records.fields]
+name = { strref = 21110 }
+parent = "kjk.space:body/abo"
+orbit = { radius_km = 9_000_000, period_days = 6 }
+sites = ["kjk.space:site/star_forge_deck_1"]
+
+[[records]]
+record = "kjk.space:site/star_forge_deck_1"
+[records.fields]
+name = { strref = 35431 }
+module = "sta_m45aa"
+
+[[records]]
+record = "kjk.space:system/yavin"
+[records.fields]
+name = "Yavin"
+galaxy_km = [232_000_000_000_000_000, 185_000_000_000_000_000, 6_000_000_000_000_000]
+stars = ["kjk.space:body/yavin_sun"]
+look = "kjk.space:look/yavin_sky"
+
+[[records]]
+record = "kjk.space:look/yavin_sky"
+[records.fields]
+haze_color = [0.07, 0.09, 0.12]
+stars = 5_000
+
+[[records]]
+record = "kjk.space:body/yavin_sun"
+[records.fields]
+name = "Yavin's Sun"
+kind = "star"
+radius_km = 710_000
+space_radius_km = 8_520_000
+look = "kjk.space:look/yavin_sun"
+
+[[records]]
+record = "kjk.space:look/yavin_sun"
+[records.fields]
+color = [0.95, 0.97, 1.0]
+light = 1.3
+
+[[records]]
+record = "kjk.space:body/yavin"
+[records.fields]
+name = "Yavin"
+kind = "planet"
+parent = "kjk.space:body/yavin_sun"
+radius_km = 99_000
+space_radius_km = 990_000
+orbit = { radius_km = 690_000_000, period_days = 4_818, phase_deg = 60 }
+spin = { period_h = 30, tilt_deg = 3 }
+look = "kjk.space:look/yavin"
+
+[[records]]
+record = "kjk.space:look/yavin"
+[records.fields]
+color = [0.75, 0.45, 0.25]
+second_color = [0.9, 0.66, 0.42]
+air_color = [0.8, 0.55, 0.35]
+air_km = 400
+
+[[records]]
+record = "kjk.space:body/yavin_4"
+[records.fields]
+name = "Yavin 4"
+kind = "moon"
+parent = "kjk.space:body/yavin"
+radius_km = 5_100
+space_radius_km = 30_600
+orbit = { radius_km = 1_100_000, period_days = 5 }
+spin = { period_h = 24 }
+look = "kjk.space:look/yavin_4"
+
+[[records]]
+record = "kjk.space:look/yavin_4"
+[records.fields]
+color = [0.13, 0.28, 0.13]
+second_color = [0.3, 0.42, 0.24]
+air_color = [0.4, 0.6, 0.75]
+air_km = 110
+
+[[records]]
+record = "kjk.space:station/yavin_station"
+[records.fields]
+name = { strref = 42501 }
+parent = "kjk.space:body/yavin"
+orbit = { radius_km = 240_000, period_days = 2, phase_deg = 140 }
+sites = ["kjk.space:site/yavin_station"]
+
+[[records]]
+record = "kjk.space:site/yavin_station"
+[records.fields]
+name = { strref = 49084 }
+module = "liv_m99aa"

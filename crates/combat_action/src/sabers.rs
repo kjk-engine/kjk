@@ -38,6 +38,7 @@ use sim_world::input::buttons;
 use sim_world::math::{self, Vec3, scale};
 use sim_world::motion::{self, Anim, AnimTable, MotionState};
 use sim_world::muzzle as mind;
+use sim_world::object::Boarding;
 use sim_world::saber::blades::{self, Slot, Sweep};
 use sim_world::saber::lock::Lock;
 use sim_world::saber::parries_held;
@@ -377,12 +378,13 @@ pub(crate) fn sabers(
     };
     step.pose();
     step.placed = step.place(&near);
-    step.bodies = Some(Targets::of(
+    let bodies = Targets::of(
         step.level.friendly_fire,
         step.men
             .iter()
             .map(|man| (man.id, &man.ps, man.bulk.as_ref(), man.f.alive(), man.party)),
-    ));
+    );
+    step.bodies = Some(bodies.with_boardings(step.boardings()));
     step.swings(authority);
     if authority {
         if step.rules.block_points() {
@@ -410,6 +412,11 @@ pub(crate) fn sabers(
 impl Step<'_> {
     fn find(&self, id: SimId) -> Option<usize> {
         self.men.binary_search_by_key(&id, |man| man.id).ok()
+    }
+
+    /// The crews that fight for each other's ships.
+    fn boardings(&self) -> &[Boarding] {
+        self.standing.map_or(&[], Standing::boardings)
     }
 
     /// Whether `a` and `b` may fight blade to blade and blade to body: not
@@ -979,7 +986,10 @@ impl Step<'_> {
     fn targets(&self, a: usize, reach: f32) -> Vec<Body> {
         let me = &self.men[a];
         let view = self.view(a);
-        let rewound = view.map(|tick| self.history.targets_at(tick, self.level.friendly_fire));
+        let rewound = view.map(|tick| {
+            let then = self.history.targets_at(tick, self.level.friendly_fire);
+            then.with_boardings(self.boardings())
+        });
         let Some(bodies) = rewound.as_ref().or(self.bodies.as_ref()) else {
             return Vec::new();
         };

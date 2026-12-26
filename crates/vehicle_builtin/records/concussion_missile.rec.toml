@@ -1,0 +1,12 @@
+schema = 1
+record = "kjk.vehicles:shot/concussion_missile"
+
+[fields]
+speed_m_s = 350.0
+life_ms = 12000
+radius_m = 0.5
+damage = 220
+guidance = "kjk.vehicles:guidance/seeker"
+color = [1.0, 0.7, 0.35]
+length_m = 5.0
+width_m = 0.5

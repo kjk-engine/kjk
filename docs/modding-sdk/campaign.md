@@ -1,0 +1,240 @@
+# Tables, trades and the campaign's clock
+
+This guide is for mods that work on a whole campaign, for example an economy, guilds with their
+own money, or groups of enemies that appear. It describes the parts that scripts
+(`tier2-spec.md`) and WebAssembly modules (`tier3-spec.md`) share.
+
+- Campaign tables keep many rows in the save.
+- A mod can read what characters and stores have, and ask for trades.
+- A mod can read the campaign's clock, quests and places. It can ask for creatures, for a new
+  stage of a quest, and for a skip of time.
+- A project can decide who owns the credits and who approves trades.
+
+The sample `samples/mods/dynamic-economy` uses most of it.
+
+## A mod asks and the game decides
+
+A mod never writes into the game's memory. It reads, and it asks for changes. The game carries
+the changes out at the end of the tick, one after the other, and checks each one before.
+
+- Changes of the mod's own tables and values happen at once.
+- A trade is answered with the event `trade.accepted` or `trade.refused` in a later tick. Only
+  the mod that asked receives it.
+- Every other change simply happens. When it cannot happen, the mod receives the event
+  `change.refused`.
+- One mod can ask for at most 64 changes in a tick.
+- When a function of the mod fails, nothing that it asked for happens.
+
+The mod has to list these topics under `[events.subscribe]` to hear the answers.
+
+| Topic | Facts |
+|---|---|
+| `trade.accepted` | `mod`, and `number`, which is the mod's own number for the trade |
+| `trade.refused` | `mod`, `number`, `reason` |
+| `change.refused` | `mod`, `change`, `reason`. A change of a vehicle also has `request`, and a new vehicle has `key`. |
+
+`change` is `stock`, `time`, `quest`, `encounter`, `despawn` or `vehicle`. For `vehicle` the fact
+`request` says what the mod wanted. It is `stat`, `hull`, `part`, `switch`, `refit`, `pilot`,
+`order`, `create`, `remove`, `seat`, `unseat`, `dock`, `undock` or `travel`, and the event names the
+vehicle or the character. `reason` is one of these words.
+
+| Word | Meaning |
+|---|---|
+| `actor` | The character who acts does not exist or is dead. |
+| `money` | A purse has too little money. |
+| `items` | Somebody has too few of an item. |
+| `holder` | An owner does not exist in this area, or cannot have items. A creature that shall disappear was not made by this mod. |
+| `template` | The area does not know the item or the creature. |
+| `full` | There is no room for more, or the number is too large. |
+| `parts` | A trade has no parts, or more than 16. |
+| `time` | The project did not approve the trade in time. |
+| `rules` | The project does not allow it. |
+| `players` | The players are in several areas. |
+| `name` | The mod declares no encounter with this name, or a name is wrong. |
+| `vehicle` | The vehicle does not exist in an area that is awake, it cannot do this, or it was not made by this mod. |
+| `part` | The vehicle has no such hardpoint, or the part does not fit. |
+| `seat` | The seat is taken or does not exist, or the character sits in no seat. |
+| `room` | There is no free place. |
+| `range` | No port is within reach, or the ship is badly placed. |
+| `not_now` | The vehicle or the character is doing something else. |
+| `place` | The star system, the planet, the station or the landing area does not exist. |
+| `too_close`, `too_far` | The ship is too close to something, or too far away, for this journey. |
+| `no_way`, `no_drive` | No way leads there, or the ship has no jump drive that works. |
+
+A project that approves trades itself can also give words of its own.
+
+## Tables
+
+A mod declares each table in `mod.toml`. A table is a part of the save, and other mods cannot
+read it.
+
+```toml
+[tables.markets]
+key = "u64"
+value = "fixed:20"
+max_rows = 20
+schema_version = 1
+```
+
+| Key | Meaning |
+|---|---|
+| `key` | `"u64"` for whole numbers, or `"str32"` or `"str64"` for texts of at most 32 or 64 bytes. |
+| `value` | `"fixed:20"` when every value has 20 bytes, or `"var:200"` when a value has at most 200 bytes. The most is 1,024. |
+| `max_rows` | The most rows. A new row is refused when the table is full. |
+| `schema_version` | A number that goes up when the meaning of the rows changes. It can be left out. |
+
+A name has 1 to 32 small letters, digits and underscores. A mod can have 32 tables.
+
+The game reserves the largest size that a table can have, which is `max_rows` times the longest
+key and the longest value. All tables of one mod can have 4 MiB, and all tables of a profile 32
+MiB. A mod above the limit is refused, and the message names the largest table.
+
+The rows are sorted by their keys. Numbers are sorted by their value and texts by their bytes. A
+scan reads the rows in this order from a given key on.
+
+The rows stay on the host. The other players' games never receive them, so a large table costs
+nothing in co-op.
+
+**A newer version of the mod.** When a save was made with a lower `schema_version`, the game
+calls the mod's function for older saves (`on_save_upgrade` in a script,
+`kjk_on_save_upgrade` in a module). The function can read and change the values and the tables.
+After it the game drops rows that no longer fit the declaration. The version of a mod is the
+highest number of `[mod].schema_version` and of its tables.
+
+**A save without the mod.** The rows of a mod that is not in the profile stay in the save. They
+are there again when the mod comes back. `kjk save inspect` lists the tables of a save.
+
+## Owners
+
+A mod names an owner in one of four ways.
+
+| Owner | In a script | In a module |
+|---|---|---|
+| A character, a store or a chest | its number | `Owner::Holder(number)` |
+| The party | `"party"` | `Owner::PARTY` |
+| Another group of characters | `"group:2"` | `Owner::Group(2)` |
+| A faction or a guild | `"faction:exchange"` | `Owner::Faction(name_number("exchange"))` |
+| Everybody | `"world"` | `Owner::World` |
+
+Each owner has a purse for each currency. The game's own money has the name `credits`. A mod can
+use other names, and a purse that nobody used is empty.
+
+Only characters, stores, chests and the party can have items.
+
+A character of the party stands for the right purse. The credits belong to the party, or to the
+character of each player when the project says so (see "The rules of a project"). A mod that
+names the character of the buyer works in both kinds of games.
+
+## Trades
+
+A trade has a number that the mod chooses, a character who acts, and 1 to 16 parts. A part moves
+money or items from one owner to another. A part without `from` creates something new. A part
+without `to` takes something away.
+
+```rhai
+// The guild sells a blade from its chest.
+request_trade(1, buyer, [
+    #{ from: buyer, to: "faction:guild", credits: 200 },
+    #{ from: chest, to: buyer, item: "g_w_vbroswrd01" },
+]);
+```
+
+- All parts happen or none of them.
+- Everything that the trade takes must be there before the trade. Money that one part of the
+  trade brings cannot pay for another part of the same trade. Such a deal needs two trades.
+- The character who acts must live and be in this area.
+- An item that somebody wears or holds in a hand stays where it is. Only items in a pack count.
+
+## Prices
+
+A module can change what stores ask for and pay. Its function `kjk_price_quote` is described in
+`docs/WASM.md`. A script cannot do this.
+
+A script or a module can change the stock of a store. A change of the stock that takes away more
+than the store has takes everything.
+
+## The campaign's clock
+
+The clock counts the time that the players played, in milliseconds. It also counts time that
+was skipped, for example when the party rested. One second of play is one second of the clock.
+
+A skip has at most 30 days. Every mod can hear it as the event `clock.skipped`, which has the
+fact `seconds`. A module with a system can also catch up in several calls
+(`tier3-spec.md`, "Systems").
+
+- The console command `skiptime 480` asks for 8 hours.
+- When the players are in several areas, the clock goes forward as soon as one player in each
+  area asks for it within the same 60 seconds. The shortest of the times counts.
+- When a mod asks for a skip while the players are in several areas, the skip is refused with
+  the word `players`.
+
+## Creatures
+
+A mod declares groups of creatures. It can bring such a group near a character.
+
+```toml
+[encounters.ambush]
+creatures = { g_assassindrd01 = 2, g_bandit01 = 3 }
+range_m = 12.0
+```
+
+`creatures` lists the templates and how many of each appear. An encounter has at most 32
+creatures of at most 16 kinds. `range_m` is the largest distance to the character, from 1 to 100
+metres, and 10 metres when it is left out.
+
+- The creatures get their equipment and their scripts as in the game.
+- At most 32 living creatures of mods can be in one area.
+- A mod can take away only the creatures that it brought.
+- The game loads the models of these creatures together with the area, so that nothing stops
+  when they appear.
+
+## The rules of a project
+
+One mod of a profile can decide how a session works. Such a mod is usually the main mod of a
+project, such as a server.
+
+```toml
+[session]
+clock = "free"
+trade_approval_s = 30
+
+[session.belongs_to]
+credits = "character"
+items = "group"
+experience = "group"
+reputation = "group"
+quests = "world"
+```
+
+| Key | Values | Meaning |
+|---|---|---|
+| `clock` | `"free"` or `"fixed"` | With `"fixed"` nobody can move the clock forward. |
+| `trade_approval_s` | 1 to 600 | The project approves the trades of mods itself, and a trade waits this many seconds for the answer. |
+| `credits` | `"group"` or `"character"` | With `"character"` each player has credits of their own. |
+| `items`, `experience`, `reputation` | `"group"` | They belong to the party. There is no other choice yet. |
+| `quests` | `"world"` | There is no other choice yet. |
+
+Without this section the party shares its credits as in KOTOR, and the game approves each trade
+that is possible. Two mods with `[session]` cannot be in one profile, and the message names both.
+
+When the credits belong to the characters, each new player begins with nothing, and the first
+player keeps what the party had. The credits belong to the player's seat. Another player who
+takes the seat later also gets its credits.
+
+### Approving trades in a program of your own
+
+A project with a program of its own can approve trades in Rust, for example with a database. It
+implements `sim_core::campaign::TradeApprover` and calls
+`sim::set_trade_approver` once when the program starts.
+
+- `ask` receives a trade and its number. It answers yes, no with a word, or later.
+- `answers` gives the answers that came in the meantime.
+- What the trade takes is set aside while it waits. A refusal gives everything back.
+- After `trade_approval_s` seconds without an answer the trade is refused with the word `time`.
+- After a save is loaded, the game asks again about the trades that still waited. An approver
+  must therefore accept the same question twice.
+- The game never asks from inside the simulation. The answers are a part of the recording, so a
+  replay needs no database.
+
+A profile with `trade_approval_s` in a program without an approver refuses every trade of a mod
+when its time is over.

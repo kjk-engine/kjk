@@ -42,6 +42,22 @@ pub const ERROR: Color32 = Color32::from_rgb(0xF2, 0x73, 0x6B);
 /// AI blue. It marks the names of AIs and nothing else.
 pub const AI: Color32 = Color32::from_rgb(0x8F, 0xB8, 0xFF);
 
+/// The colors of the plans in the vehicle editor. They say what an item is, and
+/// they are the same in the list and in the plans.
+pub mod vehicle {
+    use super::Color32;
+
+    pub const HULL: Color32 = Color32::from_rgb(0x8F, 0xB4, 0xE8);
+    pub const SEAT: Color32 = Color32::from_rgb(0x7F, 0xD6, 0x8C);
+    pub const HARDPOINT: Color32 = Color32::from_rgb(0xF0, 0xA8, 0x50);
+    pub const DOCK: Color32 = Color32::from_rgb(0x62, 0xD4, 0xDC);
+    pub const WHEEL: Color32 = Color32::from_rgb(0xC9, 0x9C, 0xF0);
+    pub const MODEL: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
+    pub const PART: Color32 = Color32::from_rgb(0x9A, 0x76, 0x48);
+    pub const GRID: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
+    pub const AXIS: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
+}
+
 /// Body text's size, in points.
 pub const BODY: f32 = 14.0;
 /// The size of labels and of secondary text.

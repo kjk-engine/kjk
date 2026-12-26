@@ -388,7 +388,7 @@ impl State {
     ///
     /// `None`, and the stack as it was, when the part cannot be numbered
     /// (`take_item_id`).
-    fn part_of(&mut self, item: ObjectId, count: u16) -> Option<ObjectId> {
+    pub(super) fn part_of(&mut self, item: ObjectId, count: u16) -> Option<ObjectId> {
         let Some(from) = self
             .items
             .get(&item.0)
@@ -833,6 +833,7 @@ impl State {
         let pressed =
             target == who && crate::combat::items::use_of(row).is_some_and(|known| !known.thrown());
         let shield = facts.shield;
+        let template = held.template.clone();
         // A kind a button takes leaves the goods as its use lands
         // (`combat::items::press`); any other now.
         if library.impact(row).is_none() || (!pressed && !self.spend(catalog, out, item)) {
@@ -848,6 +849,11 @@ impl State {
             out.changes.push(Change::UseItem { who, row });
             return Ok(None);
         }
+        out.told.push(crate::events::Told::new(
+            sim_core::events::topics::ITEM_USED,
+            [Some(who.0), Some(target.0)],
+            &[("item", &template)],
+        ));
         out.changes.push(Change::ItemCast { who, row });
         Ok(Some(Cast {
             caster: who,
@@ -1174,11 +1180,12 @@ impl State {
         container: u32,
         item: u32,
         count: Option<u16>,
+        who: u32,
     ) -> workbench::Acquired {
         if self.loot(container).any(|(id, _)| id == item)
             && let Some(part) = self.part_of(ObjectId(item), count.unwrap_or(0))
         {
-            self.hand_stack(library.items(), part.0);
+            self.hand_stack(library.items(), part.0, who);
         }
         self.pool_carried(library, PARTY)
     }
@@ -1190,17 +1197,19 @@ impl State {
         &mut self,
         library: &Library,
         container: u32,
+        who: u32,
     ) -> (bool, workbench::Acquired) {
         let rest: Vec<u32> = self.loot(container).map(|(id, _)| id).collect();
         for &item in &rest {
-            self.hand_stack(library.items(), item);
+            self.hand_stack(library.items(), item, who);
         }
         (!rest.is_empty(), self.pool_carried(library, PARTY))
     }
 
-    /// `item`'s whole stack to the party: credits as its gold, the rest
-    /// joining its stacks (`hand_over`).
-    pub(crate) fn hand_stack(&mut self, catalog: &Catalog, item: u32) {
+    /// `item`'s whole stack to the party: credits as the gold that `who`, a
+    /// character of the party, spends (`payer`), the rest joining the
+    /// party's stacks (`hand_over`).
+    pub(crate) fn hand_stack(&mut self, catalog: &Catalog, item: u32, who: u32) {
         let Some(held) = self.items.get(&item) else {
             return;
         };
@@ -1209,7 +1218,7 @@ impl State {
             .item_facts(catalog, &held.template)
             .is_some_and(|facts| facts.base_item == CREDITS);
         if credits {
-            self.gold = self.gold.saturating_add(i32::from(stack));
+            self.add_gold(self.payer(who), i32::from(stack));
             self.items.remove(&item);
         } else {
             for _ in 0..stack.max(1) {

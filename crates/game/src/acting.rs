@@ -172,6 +172,25 @@ pub fn or_talk(
     }
 }
 
+/// `ANIMATION_LOOPING_SIT_CHAIR`: how a character sits in a seat whose pose the
+/// character's model does not have.
+const SIT_CHAIR: u16 = 36;
+
+/// What a character in the seat of a vehicle plays: the clip of `bound` with the
+/// name `pose`. The clips are those that scripts can play and those of
+/// `animations.2da`, so a mod adds a pose as a row of that table.
+pub fn riding(bound: &Bound, pose: &str) -> Acting {
+    let named = bound
+        .iter()
+        .find(|(_, clip)| clip.name().eq_ignore_ascii_case(pose));
+    Acting {
+        animation: named.map_or(SIT_CHAIR, |(animation, _)| *animation),
+        since: 0,
+        ms: u32::MAX,
+        origin: Default::default(),
+    }
+}
+
 /// A whirlwind's victim spinning (`EffectWhirlWind`), `animations.2da`
 /// row 75 `whirlwind`, which the table marks looping.
 pub const WHIRLWIND: u16 = asset_odyssey::creature::LOOPED + 75;

@@ -5,7 +5,8 @@
 //! Wasmtime with these steps:
 //! - `validate` checks the module's bytes and refuses a module that could
 //!   keep state the host cannot reset, change a table, import anything but
-//!   the trig functions, or use threads.
+//!   the trig functions, the queries of `kjk_sim` and the functions of a
+//!   capability (`cold`, `campaign`), or use threads.
 //! - `Compiled::new` compiles the module (through the compiled-module
 //!   cache in `crates/store`) and links its imports. `Compiled::guest`
 //!   starts a guest from it: it writes the init numbers, runs
@@ -24,28 +25,39 @@
 //! game reaches it only through its cargo feature `wasm-mods`.
 
 mod adapters;
+mod campaign;
+mod cold;
 mod fault;
 mod flat;
 mod guest;
 mod host;
+mod pilots;
+mod providers;
 pub mod rpc;
 mod sim_v7;
+mod space;
 mod validate;
+mod vehicle;
 pub mod view;
 
 pub use adapters::{
-    GuestHandle, WasmAiTactic, WasmCombatTick, WasmComponentTick, WasmDamageHook, WasmModAction,
-    WasmModeChange, WasmMotionHook, WasmPowerEffect, WasmSaberMove, WasmStatusEffect,
+    GuestHandle, WasmAiTactic, WasmCombatTick, WasmComponentTick, WasmDamageHook, WasmEvents,
+    WasmModAction, WasmModeChange, WasmMotionHook, WasmPowerEffect, WasmPrices, WasmSaberMove,
+    WasmSaveUpgrade, WasmStatusEffect, WasmSystem,
 };
 pub use fault::ModFault;
 pub use guest::{CALL_FUEL, Compiled, Guest, INIT_FUEL};
 pub use host::{CACHE_KIND, Host, WASM_STACK_BYTES, WASMTIME_VERSION};
 pub use mod_abi::wasm::COMBAT_TICK_FUEL;
+pub use pilots::WasmPlans;
+pub use providers::MOST_ROWS_OF_TRADER;
 pub use rpc::{RpcCallOutcome, RpcHub, RpcProvider, RpcRequest, WasmServiceProvider};
 pub use validate::{
     FEATURES, MOST_EXPORTED_MUTABLE_GLOBALS, MOST_FUNCTIONS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS,
     MOST_TABLES, Validated, validate,
 };
+pub use vehicle::{Around, GuestPool, WasmCraftDamage, WasmParts};
+pub use view::vehicles::VehicleView;
 pub use view::{
     CompiledView, LosChecker, ScreenProjector, ValidatedView, ViewAudioLoop, ViewAudioTrigger,
     ViewBusValue, ViewCameraOutput, ViewCursorRequest, ViewFrameInput, ViewFrameOutput, ViewGuest,

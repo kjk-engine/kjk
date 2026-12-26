@@ -17,12 +17,60 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use sim::action::Action;
+use sim::handoff::{Arrival, Handoff, HandoffId, HandoffRefused};
 use sim::{
-    CellFrame, CellId, Level, RecordedCellLifecycle, StepReason, TickInput, TransitionRule,
-    Universe, UniverseStep, WorldConfig,
+    CellFrame, CellId, Level, NewCharacter, RecordedCellLifecycle, Seat, SimId, StepReason,
+    TickInput, TransitionRule, Universe, UniverseStep, WorldConfig,
 };
 
 use crate::view::{Asks, UniverseView, Viewer};
+
+/// What the worker does with ships that go to another universe or come from one, between
+/// two ticks.
+pub enum Sail {
+    /// The ship `lead` leaves for the universe `to` (`Universe::hand_off`).
+    Leave { lead: SimId, to: u16 },
+    /// The ship comes from another universe (`Universe::take_in`). Its players get the seats
+    /// `seats`, by those that they had. `levels` are those of its insides.
+    Come {
+        handoff: Arc<Handoff>,
+        seats: BTreeMap<Seat, Seat>,
+        levels: Vec<Level>,
+    },
+    /// The ship comes back to the universe that it left.
+    Return {
+        handoff: Arc<Handoff>,
+        levels: Vec<Level>,
+    },
+    /// The universe does not take the ship (`Universe::turn_down`).
+    TurnDown(HandoffId),
+}
+
+/// What became of a [`Sail`].
+#[derive(Debug)]
+pub enum Sailed {
+    /// The ship left. Only the host has it now.
+    Left(Box<Handoff>),
+    /// The ship did not leave.
+    Stayed {
+        lead: SimId,
+        why: HandoffRefused,
+    },
+    /// The ship is in the universe at `arrival`. `insides` are the frames of its insides.
+    Came {
+        id: HandoffId,
+        arrival: Box<Arrival>,
+        insides: Vec<CellFrame>,
+    },
+    /// The ship did not come. `seated` are the seats that have a character.
+    NotCome {
+        id: HandoffId,
+        why: HandoffRefused,
+        seated: Vec<Seat>,
+    },
+    TurnedDown(HandoffId),
+}
 
 /// Multi-cell authority world slot (`PR 4.2` upgrade of `WorldSlot`).
 ///
@@ -121,6 +169,17 @@ pub enum UniverseStepCmd {
         generation: u64,
         cell_id: CellId,
     },
+    /// A new player gets a character (`Universe::add_character`).
+    AddCharacter {
+        generation: u64,
+        seat: Seat,
+        new: Box<NewCharacter>,
+    },
+    /// Something with a ship that goes to another universe or comes from one.
+    Sail {
+        generation: u64,
+        sail: Sail,
+    },
     StepTick {
         generation: u64,
         tick: u64,
@@ -139,6 +198,8 @@ pub struct UniverseStepped {
     pub step: Box<UniverseStep>,
     /// The universe after the tick, for a host that asked.
     pub view: Option<Box<UniverseView>>,
+    /// The answers of the project to trades of mods. They belong into a later tick.
+    pub approvals: Vec<Action>,
     /// Lifecycle actions executed in-band right before this tick (recorded in `.kjkr` — `S9`).
     pub lifecycle: Vec<RecordedCellLifecycle>,
     pub step_us: u64,
@@ -157,6 +218,8 @@ pub enum Tried {
     Store,
     MoveOrigin,
     RefuseModule,
+    AddCharacter(Seat),
+    Sail,
     Step,
 }
 
@@ -174,6 +237,7 @@ enum UniverseWorkerEvent {
     Activated(CellId, Box<Level>),
     /// The cell is not active any more.
     Demoted(CellId),
+    Sailed(Sailed),
     CheckedOut(Box<Universe>),
     Failed(u64, Failure),
 }
@@ -204,6 +268,9 @@ pub struct UniverseStepper {
     checked_in: bool,
     returned: Option<Box<Universe>>,
     in_flight: usize,
+    /// How many [`Sail`]s the worker has not finished, and what became of the others.
+    sailing: usize,
+    sailed: Vec<Sailed>,
     errors: Vec<Failure>,
 }
 
@@ -241,6 +308,8 @@ impl UniverseStepper {
             checked_in: false,
             returned: None,
             in_flight: 0,
+            sailing: 0,
+            sailed: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -251,6 +320,7 @@ impl UniverseStepper {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.in_flight = 0;
+        self.sailing = 0;
         self.checked_in = true;
         self.returned = None;
         if let Some(tx) = &self.tx {
@@ -319,6 +389,37 @@ impl UniverseStepper {
         }
     }
 
+    /// Queues that the new player in `seat` gets a character (`Universe::add_character`). The
+    /// recording gets it with the next tick.
+    pub fn queue_add_character(&mut self, seat: Seat, new: NewCharacter) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(UniverseStepCmd::AddCharacter {
+                generation: self.generation,
+                seat,
+                new: Box::new(new),
+            });
+        }
+    }
+
+    /// Queues something with a ship that goes to another universe or comes from one. The
+    /// recording gets it with the next tick. The answer is false when the worker has no
+    /// universe.
+    pub fn queue_sail(&mut self, sail: Sail) -> bool {
+        if let Some(tx) = self.tx.as_ref().filter(|_| self.checked_in) {
+            self.sailing += 1;
+            let _ = tx.send(UniverseStepCmd::Sail {
+                generation: self.generation,
+                sail,
+            });
+        }
+        self.checked_in
+    }
+
+    /// What became of the ships since the last call.
+    pub fn take_sailed(&mut self) -> Vec<Sailed> {
+        std::mem::take(&mut self.sailed)
+    }
+
     /// Queues one authority tick on the checked-in `Universe`.
     pub fn queue_step(&mut self, tick: u64, input: TickInput, msec: u32, reason: StepReason) {
         self.queue_step_viewed(tick, input, msec, reason, None);
@@ -379,6 +480,10 @@ impl UniverseStepper {
             UniverseWorkerEvent::Demoted(cell_id) => {
                 slot.levels.remove(&cell_id);
             }
+            UniverseWorkerEvent::Sailed(sailed) => {
+                self.sailing = self.sailing.saturating_sub(1);
+                self.sailed.push(sailed);
+            }
             UniverseWorkerEvent::Stepped(tick) => {
                 if tick.generation == self.generation {
                     self.in_flight = self.in_flight.saturating_sub(1);
@@ -395,6 +500,7 @@ impl UniverseStepper {
             UniverseWorkerEvent::CheckedOut(universe) => {
                 self.checked_in = false;
                 self.in_flight = 0;
+                self.sailing = 0;
                 self.returned = Some(universe);
             }
         }
@@ -409,11 +515,11 @@ impl UniverseStepper {
         stepped
     }
 
-    /// Waits until all currently queued `StepTick` orders have landed, or until the
+    /// Waits until all currently queued `StepTick` and `Sail` orders have landed, or until the
     /// worker returns the universe because a tick panicked.
     pub fn wait_all(&mut self, slot: &mut UniverseSlot) -> Vec<UniverseStepped> {
         let mut stepped = self.drain(slot);
-        while self.in_flight > 0
+        while self.in_flight + self.sailing > 0
             && let Ok(event) = self.events().recv()
         {
             self.accept(slot, event, &mut stepped);
@@ -482,6 +588,8 @@ fn change_cell<T>(
         Tried::Store => "demoting",
         Tried::MoveOrigin => "moving the origin of",
         Tried::RefuseModule => "refusing the new module of",
+        Tried::AddCharacter(_) => "adding a character to",
+        Tried::Sail => "moving a ship of",
         Tried::Step => "stepping",
     };
     let task = format!("{doing} cell {}", cell.0);
@@ -493,12 +601,113 @@ fn change_cell<T>(
     .ok()
 }
 
+/// Does `sail` with `universe`. What changed is added to `lifecycle`.
+fn sail_on(
+    universe: &mut Universe,
+    sail: Sail,
+    events: &Sender<UniverseWorkerEvent>,
+    lifecycle: &mut Vec<RecordedCellLifecycle>,
+) -> Sailed {
+    match sail {
+        Sail::Leave { lead, to } => match universe.hand_off(lead, to) {
+            Ok(handoff) => {
+                for inside in &handoff.left.insides {
+                    let _ = events.send(UniverseWorkerEvent::Demoted(*inside));
+                }
+                lifecycle.push(RecordedCellLifecycle::HandOff { lead, to });
+                Sailed::Left(Box::new(handoff))
+            }
+            Err(why) => Sailed::Stayed { lead, why },
+        },
+        Sail::Come {
+            handoff,
+            seats,
+            levels,
+        } => {
+            let arrival = universe.arrival_of(&handoff);
+            let arrival = arrival.map(|arrival| Arrival { seats, ..arrival });
+            come_in(universe, &handoff, arrival, levels, events, lifecycle)
+        }
+        Sail::Return { handoff, levels } => {
+            // Another character can have the seat of somebody by now. The universe can also
+            // have started again since, and have given the numbers of the cells to others.
+            let left = &handoff.left;
+            let mut cells = left.insides.iter().chain([&left.cell]);
+            let is_gone = handoff.travels && cells.any(|cell| universe.frames().contains_key(cell))
+                || handoff
+                    .seats()
+                    .any(|seat| universe.seat_cell(seat).is_some());
+            let arrival = match is_gone {
+                true => universe.arrival_of(&handoff),
+                false => Ok(left.clone()),
+            };
+            come_in(universe, &handoff, arrival, levels, events, lifecycle)
+        }
+        Sail::TurnDown(handoff) => {
+            universe.turn_down(handoff);
+            lifecycle.push(RecordedCellLifecycle::TurnDown { handoff });
+            Sailed::TurnedDown(handoff)
+        }
+    }
+}
+
+/// The ship of `handoff` comes into `universe` at `arrival`.
+fn come_in(
+    universe: &mut Universe,
+    handoff: &Handoff,
+    arrival: Result<Arrival, HandoffRefused>,
+    levels: Vec<Level>,
+    events: &Sender<UniverseWorkerEvent>,
+    lifecycle: &mut Vec<RecordedCellLifecycle>,
+) -> Sailed {
+    let id = handoff.id;
+    let came = arrival.and_then(|arrival| {
+        if levels.len() != arrival.insides.len() {
+            return Err(HandoffRefused::Damaged(
+                "the ship has another number of insides".to_string(),
+            ));
+        }
+        let levels: BTreeMap<CellId, Level> =
+            (arrival.insides.iter().copied()).zip(levels).collect();
+        universe.take_in(handoff, &arrival, |cell| levels[&cell].clone())?;
+        Ok((arrival, levels))
+    });
+    let (arrival, levels) = match came {
+        Ok(came) => came,
+        Err(why) => {
+            let seats = (0..universe.campaign().seats_held).map(Seat);
+            let seated = seats.filter(|seat| universe.seat_cell(*seat).is_some());
+            return Sailed::NotCome {
+                id,
+                why,
+                seated: seated.collect(),
+            };
+        }
+    };
+    for (cell, level) in levels {
+        let _ = events.send(UniverseWorkerEvent::Activated(cell, Box::new(level)));
+    }
+    let frames = universe.frames();
+    let insides = arrival.insides.iter();
+    let insides = insides.filter_map(|cell| frames.get(cell).copied());
+    lifecycle.push(RecordedCellLifecycle::TakeIn {
+        handoff: handoff.encode().into(),
+        arrival: Box::new(arrival.clone()),
+    });
+    Sailed::Came {
+        id,
+        insides: insides.collect(),
+        arrival: Box::new(arrival),
+    }
+}
+
 fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerEvent>) {
     let mut current: Option<(u64, Box<Universe>)> = None;
     let mut pending_lifecycle: Vec<RecordedCellLifecycle> = Vec::new();
     let mut pending_activate_us: u64 = 0;
     let mut pending_demote_us: u64 = 0;
     let mut viewer = Viewer::default();
+    let mut desk = sim::TradeDesk::of_project();
 
     while let Ok(cmd) = cmd_rx.recv() {
         let t0 = Instant::now();
@@ -587,6 +796,28 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                     pending_lifecycle.push(RecordedCellLifecycle::RefuseModule { cell: cell_id });
                 }
             }
+            UniverseStepCmd::AddCharacter {
+                generation,
+                seat,
+                new,
+            } => {
+                let cell = (generation, new.cell, Tried::AddCharacter(seat));
+                let done =
+                    change_cell(&mut current, &evt_tx, cell, |u| u.add_character(seat, &new));
+                if done.is_some() {
+                    pending_lifecycle.push(RecordedCellLifecycle::AddCharacter { seat, new });
+                }
+            }
+            UniverseStepCmd::Sail { generation, sail } => {
+                let doing = (generation, CellId::ROOT, Tried::Sail);
+                let task = "moving a ship to or from another universe";
+                let done = attempt(&mut current, &evt_tx, doing, task, |u| {
+                    sail_on(u, sail, &evt_tx, &mut pending_lifecycle)
+                });
+                if let Some(sailed) = done {
+                    let _ = evt_tx.send(UniverseWorkerEvent::Sailed(sailed));
+                }
+            }
             UniverseStepCmd::StepTick {
                 generation,
                 tick,
@@ -608,14 +839,19 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                         let crossed = !step.crossings.is_empty();
                         let view = asks
                             .map(|asks| Box::new(viewer.look(u, &step.snapshots, crossed, &asks)));
-                        (step, step_us, ended, view)
+                        let approvals = match &mut desk {
+                            Some(desk) => desk.look(u.held_trades()),
+                            None => Vec::new(),
+                        };
+                        (step, step_us, ended, view, approvals)
                     },
                 );
-                if let Some((step, step_us, ended, view)) = done {
+                if let Some((step, step_us, ended, view, approvals)) = done {
                     let _ = evt_tx.send(UniverseWorkerEvent::Stepped(UniverseStepped {
                         generation,
                         step: Box::new(step),
                         view,
+                        approvals,
                         lifecycle: std::mem::take(&mut pending_lifecycle),
                         step_us,
                         view_us: (t0.elapsed().as_micros() as u64).saturating_sub(step_us),

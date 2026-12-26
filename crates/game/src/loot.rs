@@ -211,6 +211,7 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
         GameAction::SubScreen(page) => Action::SubScreen(page),
         GameAction::ReturnToShip => Action::ReturnToShip,
         GameAction::Travel(planet) => Action::Travel(planet),
+        GameAction::TravelTo(site) => Action::TravelTo(sim::InternId::of(&site)),
         GameAction::Break => Action::Break,
         GameAction::Resume => Action::Resume,
         GameAction::Pazaak(played) => Action::Pazaak(crate::pazaak_view::move_of(played)?),
@@ -436,7 +437,7 @@ fn show(
                         "worn": worn_by(entity.id.0),
                     }))
                     .collect::<Vec<_>>(),
-                "gold": snapshot.goods.gold,
+                "gold": snapshot.goods.credits(own.0),
                 "feedback": ui.vm.feedback.iter().rev().take(5).collect::<Vec<_>>(),
             }),
         );
@@ -881,6 +882,14 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         }
         Notice::CannotRevive => "That one cannot be revived now.".into(),
         Notice::CannotUse => "That cannot be used now.".into(),
+        Notice::CannotTravel(why) => cannot_travel(*why).into(),
+        Notice::CannotWait => "You cannot skip time now.".into(),
+        Notice::WantsToWait { by, seconds } => format!(
+            "Player {} wants to move the clock forward by {} minutes. Enter \"skiptime {}\" in the console to agree.",
+            by.0 + 1,
+            seconds.div_ceil(60),
+            seconds.div_ceil(60),
+        ),
         Notice::CannotUpgrade => "That upgrade does not fit there.".into(),
         // Screens open and sounds play; they are not words
         // (`script_screens`, `ambience`).
@@ -899,7 +908,7 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
 /// reads it. The simulation sends no notice for an order carried out
 /// (`Outcome::Done`): the console has already printed what the command
 /// does.
-const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 6] = {
+const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 9] = {
     use sim::cheats::Outcome;
     [
         (Outcome::Off, "Cheats are disabled in this game."),
@@ -916,6 +925,18 @@ const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 6] = {
         (
             Outcome::ArenaOnly,
             "Only available on Debug Mode and combat test maps.",
+        ),
+        (
+            Outcome::NoRoom,
+            "There is no room for the vehicle here. Go to a more open place.",
+        ),
+        (
+            Outcome::WrongPlace,
+            "That vehicle cannot move here. Ships fly only in space, and ground vehicles need ground.",
+        ),
+        (
+            Outcome::WrongVehicle,
+            "Sit in the vehicle that these parts are for, and try again.",
         ),
     ]
 };
@@ -1016,4 +1037,21 @@ fn level_refused(why: sim::levels::Refusal, ui: Option<&mut Ui>) -> String {
         }
     };
     format!("{LEVEL_REFUSED} {reason}")
+}
+
+/// Why a ship cannot fly to another place of the star systems.
+fn cannot_travel(why: sim::travel::Refusal) -> &'static str {
+    use sim::travel::Refusal;
+    match why {
+        Refusal::NoSuchPlace => "The ship cannot fly there, or it is there already.",
+        Refusal::TooClose(_) => {
+            "The ship is too close to a planet, a moon, a star or a station. Fly farther away first."
+        }
+        Refusal::TooFar(_) => {
+            "The ship is too far away to land there. Fly to the planet or to the station first."
+        }
+        Refusal::NoWay => "No way leads there from here.",
+        Refusal::NoDrive => "The ship has no hyperdrive that works.",
+        Refusal::NotNow => "The ship cannot leave now.",
+    }
 }

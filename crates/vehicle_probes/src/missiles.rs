@@ -1,0 +1,698 @@
+//! Checks of guided missiles: how a launcher gets a lock, how a missile follows its
+//! target, and that everybody sees the same.
+
+use std::sync::Arc;
+
+use collision::BoxWorld;
+use record::{ContentRecords, parse_record_toml};
+use sim::probe::{Checks, check};
+use sim::{
+    Command, Snapshot, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, buttons,
+};
+use sim_core::{CraftPos, InternId, SimId};
+use sim_world::combat::sheet::factions;
+use sim_world::craft::{
+    Contact, CraftBody, CraftMissile, CraftPilot, CraftState, MAX_MISSILES, RigidState, SeatState,
+    vehicle_buttons,
+};
+use vehicle_api::records::GuidanceRecord;
+
+use crate::docks::{DOCK_FRONT, GAP_M, Voyage, level_of};
+use crate::guns::{Fight, WHOLE, put_as};
+use crate::sensors::moved;
+use crate::{
+    CELL, COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, holding, length, vehicles,
+};
+
+const REGULAR: &str = "kjk.vehicles:pilot/regular";
+const MISSILE: &str = "kjk.vehicles:shot/concussion_missile";
+
+/// The player holds the button of the missiles.
+fn launching() -> Command {
+    Command {
+        buttons: buttons::ALT_ATTACK,
+        ..Command::default()
+    }
+}
+
+/// Switches the launchers of `craft` on again.
+pub(crate) fn arm(fight: &mut Fight, craft: SimId) -> Result<(), String> {
+    let catalog = fight.drive.level.vehicles().clone();
+    let cell = (fight.drive.universe.cell_mut(CELL)).ok_or("no cell")?;
+    cell.sim_mut().change_craft(craft, |craft| {
+        for part in craft.systems.iter_mut().flat_map(|own| &mut own.parts) {
+            let gun = catalog.gun(part.part);
+            part.on |= gun.is_some_and(|gun| gun.shot.record.guidance.is_some());
+        }
+    });
+    Ok(())
+}
+
+/// The player in an armed courier. `change` are records on top of those of kjk.
+fn fight(change: Option<&str>) -> Result<Fight, String> {
+    let mut own = Vec::new();
+    if let Some(text) = change {
+        own.push((
+            "probe.missiles".to_string(),
+            parse_record_toml(text, "probe.rec.toml")?,
+        ));
+    }
+    let records: ContentRecords = vehicle_builtin::records()?.with(&own)?;
+    let drive = Drive::on_foot(BoxWorld::new(), checked(&records)?, true)?;
+    let mut fight = Fight::with(drive, WHOLE)?;
+    let own = fight.drive.craft;
+    arm(&mut fight, own)?;
+    Ok(fight)
+}
+
+fn guidance(fight: &Fight) -> Result<GuidanceRecord, String> {
+    let catalog = fight.drive.catalog();
+    let shot = catalog.shot(InternId::of(MISSILE)).ok_or("no missile")?;
+    catalog.guidance(shot).cloned().ok_or("no guidance".into())
+}
+
+/// The pilot's seat of the player's ship.
+pub(crate) fn seat(fight: &mut Fight) -> Result<SeatState, String> {
+    let seats = fight.drive.state()?.seats.ok_or("no seats")?;
+    seats.0.first().copied().ok_or("no seat".into())
+}
+
+/// The missiles of the cell.
+fn missiles(snapshot: &Snapshot) -> Vec<(SimId, CraftMissile, &CraftState)> {
+    (snapshot.crafts.iter())
+        .filter_map(|(id, craft)| Some((*id, craft.missile?, craft)))
+        .collect()
+}
+
+/// Runs until the lock is complete, and says how long that took.
+fn locked(fight: &mut Fight, most_s: f32) -> Result<Option<f32>, String> {
+    let needed = guidance(fight)?.lock_ms;
+    for tick in 0..(most_s * TICKS_A_SECOND as f32) as u64 {
+        let seat = seat(fight)?;
+        if seat.lock.is_some() && seat.lock_ms >= needed {
+            return Ok(Some(tick as f32 / TICKS_A_SECOND as f32));
+        }
+        fight.drive.step(Command::default(), None);
+    }
+    Ok(None)
+}
+
+/// What became of a missile.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Flown {
+    /// How many points the target lost.
+    damage: i32,
+    /// How long it flew.
+    seconds: f32,
+    /// How close it came to the middle of the target.
+    closest: f32,
+    /// Whether it still had its target at the end.
+    follows: bool,
+}
+
+/// Fires one missile and runs until it is gone. In each tick `each` gets the number
+/// of the tick since then.
+fn fired(
+    fight: &mut Fight,
+    target: SimId,
+    mut each: impl FnMut(&mut Fight, u64) -> Result<(), String>,
+) -> Result<Flown, String> {
+    let hull = fight.hull(target)?;
+    fight.drive.step(launching(), None);
+    if missiles(&fight.drive.snapshot()?).len() != 1 {
+        return Err("the launcher fired no missile".into());
+    }
+    let mut flown = Flown {
+        damage: 0,
+        seconds: 0.0,
+        closest: f32::MAX,
+        follows: true,
+    };
+    for tick in 0.. {
+        each(fight, tick)?;
+        fight.drive.step(Command::default(), None);
+        let snapshot = fight.drive.snapshot()?;
+        let there = (snapshot.crafts.iter())
+            .find(|(id, _)| *id == target)
+            .and_then(|(_, craft)| Some(craft.body?.body.pos))
+            .ok_or("the target is gone")?;
+        let missiles = missiles(&snapshot);
+        let Some((_, missile, craft)) = missiles.first() else {
+            break;
+        };
+        let at = craft.body.ok_or("the missile has no body")?.body;
+        flown.seconds = tick as f32 / TICKS_A_SECOND as f32;
+        flown.closest = flown.closest.min(length(at.pos.minus(there)));
+        flown.follows = missile.target == Some(target);
+    }
+    flown.damage = hull - fight.hull(target)?;
+    Ok(flown)
+}
+
+fn damage(fight: &Fight) -> Result<i32, String> {
+    let shot = fight.drive.catalog().shot(InternId::of(MISSILE));
+    Ok(i32::from(shot.ok_or("no missile")?.record.damage))
+}
+
+/// The lock takes as long as the record says. There is none on a craft that is too
+/// far to the side, too far away or on the own side.
+fn locks() -> Result<String, String> {
+    let mut fight = fight(None)?;
+    let own = guidance(&fight)?;
+    let craft = fight.target(COURIER, [1_000.0, 0.0, 0.0], 0.0, [0.0; 3])?;
+    let took = locked(&mut fight, 5.0)?.ok_or("there is no lock on a ship in front")?;
+    let on = seat(&mut fight)?.lock;
+    let mut lost = Vec::new();
+    let (sin, cos) = collision::trig::sin_cos_deg(own.lock_deg + 1.0);
+    for at in [
+        [1_000.0 * cos, 1_000.0 * sin, 0.0],
+        [own.lock_m + 60.0, 0.0, 0.0],
+        [-1_000.0, 0.0, 0.0],
+    ] {
+        moved(&mut fight, craft, at)?;
+        fight.wait(f32::from(own.lock_ms) / 1_000.0);
+        lost.push(seat(&mut fight)?.lock.is_none());
+        moved(&mut fight, craft, [1_000.0, 0.0, 0.0])?;
+        locked(&mut fight, 5.0)?.ok_or("the lock does not come back")?;
+    }
+    let wanted = f32::from(own.lock_ms) / 1_000.0;
+    // The sensors look around ten times a second.
+    check(
+        on == Some(craft) && (wanted..wanted + 0.15).contains(&took) && lost == [true; 3],
+        format!(
+            "the lock took {took:.2} s of {wanted:.2} s, and it was lost to the side, far away and behind: {lost:?}"
+        ),
+    )
+}
+
+/// The key picks one craft after another.
+fn picks_the_next() -> Result<String, String> {
+    let mut fight = fight(None)?;
+    let mut crafts = Vec::new();
+    for aside in [20.0, -60.0, 100.0] {
+        crafts.push(fight.target(COURIER, [1_000.0, aside, 0.0], 0.0, [0.0; 3])?);
+    }
+    fight.wait(0.2);
+    let mut found = vec![seat(&mut fight)?.lock];
+    let next = holding(Command::default(), vehicle_buttons::NEXT_TARGET);
+    for _ in 0..3 {
+        // The key is held for longer than one tick, and it counts once.
+        for _ in 0..12 {
+            fight.drive.step(next, None);
+        }
+        fight.drive.step(Command::default(), None);
+        found.push(seat(&mut fight)?.lock);
+    }
+    let wanted = [crafts[0], crafts[1], crafts[2], crafts[0]].map(Some);
+    check(
+        found == wanted,
+        format!(
+            "the key goes from {:?} to {:?}, {:?} and {:?}",
+            found[0], found[1], found[2], found[3]
+        ),
+    )
+}
+
+/// The records with another way to follow a target.
+fn pursuing(pursuit: &str) -> String {
+    format!(
+        "schema = 1\n[[records]]\nrecord = \"kjk.vehicles:guidance/seeker\"\n[records.fields]\npursuit = \"{pursuit}\"\n"
+    )
+}
+
+/// A missile with a lock hits a ship that crosses its way, with each of the three
+/// ways to follow it. One without a lock misses the same ship.
+fn follows() -> Result<String, String> {
+    let mut said = Vec::new();
+    for pursuit in ["pure", "lead", "proportional"] {
+        let mut fight = fight(Some(&pursuing(pursuit)))?;
+        let craft = fight.target(COURIER, [1_200.0, -200.0, 60.0], 90.0, [0.0, 200.0, 0.0])?;
+        locked(&mut fight, 2.5)?.ok_or("there is no lock")?;
+        let flown = fired(&mut fight, craft, |_, _| Ok(()))?;
+        if flown.damage != damage(&fight)? {
+            return Err(format!(
+                "a missile that follows by `{pursuit}` missed: {flown:?}"
+            ));
+        }
+        said.push(format!("{pursuit} {:.2} s", flown.seconds));
+    }
+    let mut fight = fight(None)?;
+    let craft = fight.target(COURIER, [1_200.0, -200.0, 60.0], 90.0, [0.0, 200.0, 0.0])?;
+    fight.wait(0.3);
+    let blind = fired(&mut fight, craft, |_, _| Ok(()))?;
+    let life = fight
+        .drive
+        .catalog()
+        .shot(InternId::of(MISSILE))
+        .ok_or("no missile")?;
+    let life = life.record.life_ms as f32 / 1_000.0;
+    check(
+        blind.damage == 0 && !blind.follows && (blind.seconds - life).abs() < 0.1,
+        format!(
+            "hit after {}. Without a lock it passed the ship at {:.0} m and was gone after {:.1} s",
+            said.join(", "),
+            blind.closest,
+            blind.seconds
+        ),
+    )
+}
+
+/// A missile turns no faster than its record says. A ship that gets behind it is
+/// lost.
+fn loses_its_target() -> Result<String, String> {
+    // This way to follow a ship always turns as fast as the missile can.
+    let mut fight = fight(Some(&pursuing("pure")))?;
+    let own = guidance(&fight)?;
+    let craft = fight.target(COURIER, [1_500.0, 0.0, 0.0], 0.0, [0.0; 3])?;
+    locked(&mut fight, 3.0)?.ok_or("there is no lock")?;
+    let mut last: Option<[f32; 3]> = None;
+    let mut fastest = 0.0_f32;
+    let flown = fired(&mut fight, craft, |fight, tick| {
+        // The ship jumps to the side when the missile is a third of the way there, and later
+        // behind it.
+        match tick {
+            100 => moved(fight, craft, [1_500.0, 700.0, 0.0])?,
+            200 => moved(fight, craft, [-3_000.0, 0.0, 0.0])?,
+            _ => {}
+        }
+        let snapshot = fight.drive.snapshot()?;
+        let vel = (missiles(&snapshot).first())
+            .and_then(|(.., craft)| Some(craft.body?.body.vel))
+            .ok_or("the missile is gone early")?;
+        if let Some(last) = last {
+            let cos = sim_core::math::dot(last, vel) / (length(last) * length(vel));
+            let turned = f64::from(cos.clamp(-1.0, 1.0)).acos().to_degrees() as f32;
+            fastest = fastest.max(turned / TICK_MS as f32 * 1_000.0);
+        }
+        last = Some(vel);
+        Ok(())
+    })?;
+    check(
+        // The arc cosine of such small angles is not exact.
+        (own.turn_deg_s * 0.9..own.turn_deg_s * 1.1).contains(&fastest)
+            && flown.damage == 0
+            && !flown.follows,
+        format!(
+            "it turned with up to {fastest:.0} degrees per second and lost the ship behind it: {flown:?}"
+        ),
+    )
+}
+
+/// The player sees the others 250 ms late, and locks a missile on the ship where the
+/// player sees it.
+fn locks_the_past() -> Result<String, String> {
+    let run = |lag_ms: u16| -> Result<[bool; 2], String> {
+        let mut fight = fight(None)?;
+        let own = guidance(&fight)?;
+        fight.drive.lag_ms = lag_ms;
+        // At 1,000 m the ship is 250 m further on after 250 ms, and the edge of the
+        // launcher's sight is at 212 m.
+        let edge = 1_000.0 * {
+            let (sin, cos) = collision::trig::sin_cos_deg(own.lock_deg);
+            sin / cos
+        };
+        let craft = fight.target(COURIER, [1_000.0, -900.0, 0.0], 90.0, [0.0, 1_000.0, 0.0])?;
+        let mut seen = [false; 2];
+        for _ in 0..2 * TICKS_A_SECOND {
+            fight.drive.step(Command::default(), None);
+            let body = (fight.drive.universe.craft(craft)).and_then(|craft| craft.body);
+            let aside =
+                body.ok_or("the ship is gone")?.body.pos.metres_f32()[1] - fight.middle()?[1];
+            let seat = seat(&mut fight)?;
+            let is_on = seat.lock == Some(craft) && seat.lock_ms > 0;
+            // Where the ship is now, and where the player sees it.
+            let late = aside - f32::from(lag_ms);
+            if (-edge + 30.0..-edge + 60.0).contains(&aside) {
+                seen[0] |= is_on;
+            }
+            if (-edge + 60.0..edge - 30.0).contains(&late) {
+                seen[1] |= is_on;
+            }
+        }
+        Ok(seen)
+    };
+    let (still, late) = (run(0)?, run(250)?);
+    check(
+        still == [true, true] && late == [false, true],
+        format!(
+            "at the edge now: {} without a delay and {} with 250 ms. Where the player sees the ship: {} and {}",
+            still[0], late[0], still[1], late[1]
+        ),
+    )
+}
+
+/// An enemy pilot locks missiles on the player's ship and fires them.
+fn pilots_fire() -> Result<String, String> {
+    let mut fight = fight(None)?;
+    let middle = fight.middle()?;
+    let at = [middle[0] + 2_600.0, middle[1], middle[2]];
+    let hunter = put_as(&mut fight.drive, COURIER, at, (180.0, [0.0; 3]), |craft| {
+        let pilot = CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1);
+        craft.pilot = Some(pilot);
+    })?;
+    let own = fight.drive.craft;
+    let mut seen: Vec<SimId> = Vec::new();
+    let mut aimed = true;
+    for _ in 0..12 * TICKS_A_SECOND {
+        fight.drive.step(Command::default(), None);
+        for (id, missile, _) in missiles(&fight.drive.snapshot()?) {
+            if missile.shooter == hunter && !seen.contains(&id) {
+                seen.push(id);
+                aimed &= missile.target == Some(own);
+            }
+        }
+    }
+    check(
+        !seen.is_empty() && aimed,
+        format!(
+            "{} missiles in 12 s, all of them with a lock {aimed}",
+            seen.len()
+        ),
+    )
+}
+
+/// A cell has room for so many missiles. A launcher waits until there is room again.
+fn waits_for_room() -> Result<String, String> {
+    let run = |others: usize| -> Result<[usize; 2], String> {
+        let mut fight = fight(None)?;
+        let middle = fight.middle()?;
+        let own = fight.drive.craft;
+        let start_ms = fight.drive.snapshot()?.time_ms;
+        let kind = InternId::of(MISSILE);
+        let life_ms = (fight.drive.catalog().shot(kind)).ok_or("no missile")?;
+        let life_ms = life_ms.record.life_ms;
+        for nth in 0..others {
+            let at = [middle[0], middle[1] + 50.0 + 5.0 * nth as f32, middle[2]];
+            let at = CraftPos::from_metres(at.map(f64::from)).ok_or("too far away")?;
+            let body = RigidState {
+                vel: [0.0, 100.0, 0.0],
+                ..RigidState::at(at, vehicle_api::turned([0.0; 3]))
+            };
+            let missile = CraftMissile {
+                shooter: own,
+                gun: 0,
+                gunner: None,
+                target: None,
+                start_ms,
+            };
+            let state = CraftState {
+                body: Some(CraftBody::new(kind, InternId::NONE, body)),
+                missile: Some(missile),
+                ..CraftState::default()
+            };
+            (fight.drive.universe.spawn_craft_in_cell(CELL, &state))
+                .ok_or("no number for a missile")?;
+        }
+        fight.drive.step(launching(), None);
+        let first = missiles(&fight.drive.snapshot()?).len();
+        // The button stays down until the others are gone.
+        for _ in 0..u64::from(life_ms) / u64::from(TICK_MS) + 5 {
+            fight.drive.step(launching(), None);
+        }
+        let last = fight.drive.snapshot()?;
+        let last = missiles(&last);
+        let fresh = |missile: &CraftMissile| missile.start_ms > start_ms + 1_000;
+        let fresh = last.iter().filter(|(_, missile, _)| fresh(missile)).count();
+        Ok([first, fresh])
+    };
+    let (almost, full) = (run(MAX_MISSILES - 1)?, run(MAX_MISSILES)?);
+    check(
+        almost[0] == MAX_MISSILES && full == [MAX_MISSILES, 1],
+        format!(
+            "with {} others there are {} missiles after the shot. With {MAX_MISSILES} others there are {}, and {} was fired when those were gone",
+            MAX_MISSILES - 1,
+            almost[0],
+            full[0],
+            full[1]
+        ),
+    )
+}
+
+/// A saved game goes on in the same way with a missile in the air, and a client that
+/// runs ahead leaves the missiles where the host said.
+fn goes_on() -> Result<String, String> {
+    let mut fight = fight(None)?;
+    let craft = fight.target(COURIER, [1_800.0, -100.0, 0.0], 90.0, [0.0, 60.0, 10.0])?;
+    locked(&mut fight, 3.0)?.ok_or("there is no lock")?;
+    fight.drive.step(launching(), None);
+    fight.wait(0.5);
+    let before = fight.drive.snapshot()?;
+    let head = fight.drive.universe.to_head().encode();
+    let level = fight.drive.level.clone();
+    let head = UniverseHead::decode(&head).map_err(|error| error.to_string())?;
+    let load = || {
+        Universe::from_head(&head, |_| level.clone(), UniverseLoadPolicy::default())
+            .map(|loaded| loaded.universe)
+            .map_err(|error| error.to_string())
+    };
+    let mut input = TickInput::default();
+    input.insert(PLAYER, launching());
+    let mut client = load()?;
+    for ahead in 1..=20 {
+        client.step(
+            fight.drive.tick + ahead,
+            &input,
+            TICK_MS,
+            StepReason::Predict,
+        );
+    }
+    let there = client.cell_mut(CELL).ok_or("no cell")?.snapshot();
+    let place = |snapshot: &Snapshot| -> Vec<_> {
+        (missiles(snapshot).iter())
+            .map(|(id, _, craft)| (*id, craft.body.map(|body| body.body)))
+            .collect()
+    };
+    let stays = place(&there) == place(&before);
+    let mut saved = load()?;
+    let hull = fight.hull(craft)?;
+    let mut input = TickInput::default();
+    input.insert(PLAYER, Command::default());
+    for _ in 0..6 * TICKS_A_SECOND {
+        let own = fight.drive.step(Command::default(), None);
+        let step = saved.step(fight.drive.tick, &input, TICK_MS, StepReason::Authority);
+        if step.universe_hash() != own.universe_hash() {
+            return Err(format!(
+                "the loaded game differs in tick {}",
+                fight.drive.tick
+            ));
+        }
+    }
+    let lost = hull - fight.hull(craft)?;
+    check(
+        stays && place(&before).len() == 1 && lost == damage(&fight)?,
+        format!(
+            "the same for 6 s until the missile took {lost} points, and a client left it alone {stays}"
+        ),
+    )
+}
+
+/// The origin of the cell moves while a missile follows a ship. It hits at the same
+/// time as without that.
+fn origin_moves() -> Result<String, String> {
+    let run = |moves: bool| -> Result<Flown, String> {
+        let mut fight = Fight::in_the_void()?;
+        let own = fight.drive.craft;
+        arm(&mut fight, own)?;
+        let craft = fight.target(COURIER, [1_500.0, -200.0, 40.0], 90.0, [0.0, 90.0, 5.0])?;
+        locked(&mut fight, 3.0)?.ok_or("there is no lock")?;
+        fired(&mut fight, craft, |fight, tick| {
+            if moves && [40, 150, 220].contains(&tick) {
+                fight.drive.universe.rebase_frame(CELL, [40, -25, 7])?;
+            }
+            Ok(())
+        })
+    };
+    let (still, moved) = (run(false)?, run(true)?);
+    check(
+        still.damage > 0 && still.damage == moved.damage && still.seconds == moved.seconds,
+        format!("{still:?} without a move and {moved:?} with three"),
+    )
+}
+
+/// What a fight at a station had in one of its ticks, and how it went on.
+#[derive(Debug, Default, PartialEq)]
+struct Course {
+    /// The hull and the shields of each craft after every tick.
+    points: Vec<Vec<(SimId, i32, [i32; 4])>>,
+    /// The lock of every seat after every tick.
+    locks: Vec<Vec<(Option<SimId>, u16)>>,
+}
+
+/// How much was going on in a fight.
+#[derive(Debug, Default)]
+struct Busy {
+    /// Ticks in which the origin moved.
+    moves: u32,
+    /// How many of these had the ship at its port, shots of a late player and a
+    /// missile with a target in them.
+    with_all: u32,
+    /// How often a craft lost points.
+    hits: u32,
+}
+
+/// The player's ship is at a port of a station that turns. The player sees the
+/// others late and fires guns and missiles at a ship that passes. Two enemy pilots
+/// attack with guns and missiles.
+fn fight_at_station(moves: bool) -> Result<(Course, Busy), String> {
+    let catalog = Arc::new(vehicles()?);
+    let void = level_of("void", BoxWorld::new(), &catalog);
+    let drive = Drive::in_level(void, true)?;
+    let mut voyage = Voyage::from_drive(drive, GAP_M, 0.0)?;
+    voyage.dock()?;
+    let (station, drive) = (voyage.station, voyage.drive);
+    let mut fight = Fight { drive };
+    let own = fight.drive.craft;
+    let middle = fight.middle()?;
+    let place = |at: [f32; 3]| std::array::from_fn(|axis| middle[axis] + at[axis]);
+    // The ship looks along +Y.
+    let passes = (0.0, [80.0, 0.0, 0.0]);
+    put_as(
+        &mut fight.drive,
+        COURIER,
+        place([-900.0, 900.0, 30.0]),
+        passes,
+        |_| {},
+    )?;
+    for (at, yaw) in [
+        ([700.0, 1_900.0, 200.0], -110.0),
+        ([1_500.0, 300.0, -250.0], 180.0),
+    ] {
+        put_as(
+            &mut fight.drive,
+            COURIER,
+            place(at),
+            (yaw, [0.0; 3]),
+            |craft| {
+                let pilot = CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1);
+                craft.pilot = Some(pilot);
+            },
+        )?;
+    }
+    fight.drive.lag_ms = 250;
+    let command = Command {
+        buttons: buttons::ATTACK | buttons::ALT_ATTACK,
+        ..Command::default()
+    };
+    let (mut course, mut busy) = (Course::default(), Busy::default());
+    for tick in 0..25 * TICKS_A_SECOND {
+        fight.drive.step(command, None);
+        let snapshot = fight.drive.snapshot()?;
+        let ships = || {
+            snapshot
+                .crafts
+                .iter()
+                .filter(|(_, craft)| craft.missile.is_none())
+        };
+        let points: Vec<_> = ships()
+            .filter_map(|(id, craft)| {
+                let systems = craft.systems.as_ref()?;
+                Some((*id, systems.hull, systems.shields))
+            })
+            .collect();
+        #[allow(clippy::type_complexity)]
+        let lost = |(old, new): (&(SimId, i32, [i32; 4]), &(SimId, i32, [i32; 4]))| {
+            new.1 < old.1 || (0..4).any(|side| new.2[side] < old.2[side])
+        };
+        if let Some(last) = course.points.last() {
+            busy.hits += last.iter().zip(&points).filter(|both| lost(*both)).count() as u32;
+        }
+        course.points.push(points);
+        let seats = ships().filter_map(|(_, craft)| craft.seats.as_ref());
+        let locks = seats.flat_map(|seats| seats.0.iter().map(|seat| (seat.lock, seat.lock_ms)));
+        course.locks.push(locks.collect());
+        if tick % 20 != 0 {
+            continue;
+        }
+        busy.moves += 1;
+        let docked = ships()
+            .find(|(id, _)| *id == own)
+            .and_then(|(_, craft)| craft.body);
+        let is_docked =
+            docked.is_some_and(|body| body.contact == Contact::Docked(station, DOCK_FRONT));
+        let follows = (missiles(&snapshot).iter()).any(|(_, missile, _)| missile.target.is_some());
+        let is_late = snapshot.shots.iter().any(|shot| shot.lag_ms > 0);
+        busy.with_all += u32::from(is_docked && follows && is_late);
+        if moves {
+            let to = [[40, -25, 7], [-31, 12, -9], [-9, 13, 2]][(tick / 20 % 3) as usize];
+            fight.drive.universe.rebase_frame(CELL, to)?;
+        }
+    }
+    Ok((course, busy))
+}
+
+/// Experiment E8 of the design. The origin of a cell moves again and again while
+/// everything that has a place in a fight is there. No hit and no lock changes.
+fn origin_moves_in_a_fight() -> Result<String, String> {
+    let ((still, busy), (moved, _)) = (fight_at_station(false)?, fight_at_station(true)?);
+    let differs = (still.points.iter().zip(&moved.points))
+        .position(|(still, moved)| still != moved)
+        .or_else(|| (still.locks.iter().zip(&moved.locks)).position(|(own, other)| own != other));
+    if let Some(tick) = differs {
+        return Err(format!(
+            "the fights differ from tick {tick} on: {:?} and {:?}, {:?} and {:?}",
+            still.points[tick], moved.points[tick], still.locks[tick], moved.locks[tick]
+        ));
+    }
+    check(
+        busy.hits >= 20 && busy.with_all >= 10,
+        format!(
+            "the same {} hits in 25 s with {} moves of the origin, and {} of them had a docked ship, late shots and a missile with a target",
+            busy.hits, busy.moves, busy.with_all
+        ),
+    )
+}
+
+/// Records of missiles that make no sense are refused with the field in the message.
+fn refuses() -> Result<String, String> {
+    let mut said = Vec::new();
+    for (record, field, value) in [
+        (
+            "shot/concussion_missile",
+            "guidance",
+            "\"kjk.vehicles:guidance/none\"",
+        ),
+        ("guidance/seeker", "turn_deg_s", "0.0"),
+        ("guidance/seeker", "seeker_deg", "200.0"),
+        ("guidance/seeker", "pursuit", "\"magic\""),
+        ("vehicle/courier", "sensors_m", "-5.0"),
+    ] {
+        let text = format!(
+            "schema = 1\n[[records]]\nrecord = \"kjk.vehicles:{record}\"\n[records.fields]\n{field} = {value}\n"
+        );
+        match fight(Some(&text)) {
+            Ok(_) => return Err(format!("{field} = {value} was not refused")),
+            Err(error) if error.contains(field) => said.push(field),
+            Err(error) => return Err(format!("the message about {field} is: {error}")),
+        }
+    }
+    Ok(format!("refused: {}", said.join(", ")))
+}
+
+/// The probe group `missiles`.
+pub fn probes() -> Checks {
+    vec![
+        ("a launcher locks on what is in front of it", locks()),
+        ("a key picks the next target", picks_the_next()),
+        ("a missile follows a ship that crosses its way", follows()),
+        ("a missile loses a ship behind it", loses_its_target()),
+        (
+            "a late player locks on what the player sees",
+            locks_the_past(),
+        ),
+        ("an enemy pilot fires missiles", pilots_fire()),
+        ("a full cell takes no more missiles", waits_for_room()),
+        (
+            "a loaded game and a client have the same missiles",
+            goes_on(),
+        ),
+        (
+            "a move of the origin changes no hit of a missile",
+            origin_moves(),
+        ),
+        (
+            "a move of the origin changes nothing in a whole fight",
+            origin_moves_in_a_fight(),
+        ),
+        ("wrong records are refused", refuses()),
+    ]
+}

@@ -1,0 +1,17 @@
+schema = 1
+record = "kjk.vehicles:handling/boarding_pod_space"
+
+[fields]
+model = "space"
+top_speed_m_s = 150.0
+boost_speed_m_s = 240.0
+reverse_speed_m_s = 40.0
+strafe_speed_m_s = 40.0
+accel_m_s2 = 35.0
+brake_m_s2 = 45.0
+strafe_accel_m_s2 = 25.0
+pitch_deg_s = 50.0
+yaw_deg_s = 50.0
+roll_deg_s = 80.0
+turn_response_hz = 2.5
+assist = "velocity"

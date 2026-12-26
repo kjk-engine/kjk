@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use sim::interest::{AddedInterest, Doors, SeatInterest};
 use sim::notice::Notice;
-use sim::{CellFrame, CellId, CellWorld, Portal, Seat, Snapshot, Universe};
+use sim::{
+    CellFrame, CellId, CellKind, CellWorld, Checkpoint, DeferredModEvent, InternId, Portal, Seat,
+    SimId, Snapshot, Universe,
+};
 
 /// Whom a host asks about.
 #[derive(Debug, Clone, Default)]
@@ -17,6 +20,8 @@ pub struct Asks {
     /// The cells of the players are wanted too. They are also read after every
     /// tick in which somebody went to another cell.
     pub interest: bool,
+    /// A copy of the universe is wanted, for a database.
+    pub copy: bool,
 }
 
 /// A script sends players to another module.
@@ -38,6 +43,17 @@ pub struct UniverseView {
     /// Every portal at rest (`Portal::at_rest`). It is the same list as before
     /// until a portal changes.
     pub portals: Arc<[Portal]>,
+    /// The active cells that the universe itself makes, stores and ends, each with
+    /// the cell of the game that it is like (`Universe::living_cells`).
+    pub living: BTreeMap<CellId, CellId>,
+    /// Those of them that are like an area, because a ship took off from there. They are
+    /// open space with the vehicles and the star systems of that area.
+    pub over_areas: BTreeSet<CellId>,
+    /// The areas that ships fly down to and that do not run (`Universe::wanted_sites`).
+    pub wanted_sites: Vec<InternId>,
+    /// The ships that are on their way to a place of another universe of the server, each
+    /// with the number of that universe (`Universe::bound_elsewhere`).
+    pub departing: Vec<(SimId, u16)>,
     /// The portals that each player's character can go through now.
     pub gates: BTreeMap<Seat, Vec<u32>>,
     /// The cells of each player, when they were wanted.
@@ -45,11 +61,18 @@ pub struct UniverseView {
     /// The cells with the character of a seat, also of a seat without a player
     /// (`Universe::cells_with_characters`). They are read with `interest`.
     pub inhabited: BTreeSet<CellId>,
+    /// The seats with a player and without a character.
+    pub without: Vec<Seat>,
     /// Who holds the game, if anybody does.
     pub paused_by: Option<Seat>,
     pub leaving: Vec<Leaving>,
     /// What the players of each cell are told of the tick.
     pub notices: Vec<(CellId, Seat, Notice)>,
+    /// What happened in the tick, when the universe keeps its events
+    /// (`Universe::keep_mod_events`).
+    pub events: Vec<DeferredModEvent>,
+    /// The copy, when it was wanted.
+    pub copy: Option<Box<Checkpoint>>,
 }
 
 /// Reads views, one after the other.
@@ -75,13 +98,22 @@ impl Viewer {
             let told = told.into_iter().flatten();
             notices.extend(told.map(|(seat, notice)| (*cell, seat, notice)));
         }
+        let wanted_sites = universe.wanted_sites();
+        let departing = universe.bound_elsewhere();
         let interest = asks.interest || crossed;
         let inhabited = match interest {
             true => universe.cells_with_characters(),
             false => BTreeSet::new(),
         };
+        let events = universe.take_mod_events();
+        let copy = asks.copy.then(|| Box::new(universe.checkpoint()));
         let universe = &*universe;
         self.keep_portals(universe);
+        let living = universe.living_cells();
+        let is_area = |cell: &CellId| {
+            let frame = universe.frames().get(cell);
+            frame.is_some_and(|frame| frame.kind != CellKind::Space)
+        };
         let doors = Doors::of(universe);
         let of_seat = |seat: &Seat| doors.interest(*seat, snapshots, &asks.added);
         UniverseView {
@@ -89,11 +121,21 @@ impl Viewer {
                 .filter_map(|cell| Some((*cell, *universe.frames().get(cell)?)))
                 .collect(),
             portals: self.portals.clone(),
+            over_areas: (living.iter())
+                .filter(|(_, like)| is_area(like))
+                .map(|(cell, _)| *cell)
+                .collect(),
+            living,
+            wanted_sites,
+            departing,
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, doors.gates(*seat, snapshots)))
                 .collect(),
             interest: interest.then(|| asks.seats.iter().map(of_seat).collect()),
             inhabited,
+            without: (asks.seats.iter().copied())
+                .filter(|seat| universe.seat_cell(*seat).is_none())
+                .collect(),
             paused_by: universe.campaign().paused_by,
             leaving: (universe.module_transitions().iter())
                 .map(|transition| Leaving {
@@ -104,6 +146,8 @@ impl Viewer {
                 })
                 .collect(),
             notices,
+            events,
+            copy,
         }
     }
 

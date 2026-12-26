@@ -13,7 +13,7 @@ use sim::inventory::PARTY;
 use sim::rng::SimRng;
 use sim::script::party::Npc;
 use sim::script::xp::SWITCHED_OUT;
-use sim::{CellId, Kind, Level, Seat, SimId, StagePlugin, Universe, UniversePartyView};
+use sim::{CellId, Kind, Level, Seat, SimId, SimPlugin, Universe, UniversePartyView};
 
 use crate::ids::enter;
 use crate::{
@@ -42,7 +42,7 @@ impl Watcher {
     }
 }
 
-impl StagePlugin for Watcher {
+impl SimPlugin for Watcher {
     fn register_systems(&self, schedule: &mut Schedule) {
         let watcher = self.clone();
         schedule.add_systems(move |view: Res<UniversePartyView>| {

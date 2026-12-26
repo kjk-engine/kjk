@@ -47,6 +47,8 @@
 //!  25 ClientMods count varint, (mod_id text)*  (client to host: active
 //!                client-only mod IDs for lobby display)
 //!  26 to 28, 30 to 32   a session with several active cells (`cells_msg`)
+//!  33 SeatContacts contacts             (host to client: what the sensors
+//!                of the player's craft have found, `contacts`)
 //!  29 CellSnapshot cell varint, epoch u16, tick varint, part varint,
 //!                parts varint, bytes   (host to client: a snapshot too
 //!                large for 3, in parts: `parts`)
@@ -74,11 +76,12 @@
 
 use std::ops::{Deref, DerefMut};
 
-use sim::{Announcement, Command, LevelId, MAX_SEATS, Seat, TickInput};
+use sim::{Announcement, Command, LevelId, MAX_SEATS, Seat, TickInput, VehicleAxes};
 
 use super::cells_msg::{
     CellAction, CellActivate, CellDeactivate, CellLoaded, CellNotice, CellPrepare,
 };
+use super::contacts::SeatContacts;
 use super::parts::{Assembly, CellPart, MAX_PARTS, PART, Part};
 use crate::codec::{Check, Form, FrameHeader, MAX_ENTITIES};
 use crate::wire::{self, Reader, WireError, put_text, put_u16, put_u64, put_varint, put_zigzag};
@@ -122,6 +125,7 @@ const CELL_SNAPSHOT: u8 = 29;
 const CELL_DEACTIVATE: u8 = 30;
 const CELL_ACTION: u8 = 31;
 const CELL_NOTICE: u8 = 32;
+const SEAT_CONTACTS: u8 = 33;
 
 /// Maximum payload bytes accepted in one notice inside `Message::ModNotices`.
 pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
@@ -378,9 +382,11 @@ pub enum Message<'a> {
     CellDeactivate(CellDeactivate),
     /// Something the player asks of a cell (client to host).
     CellAction(CellAction),
-    /// A screen, a sound, an explosion or a batch of mod notices in a cell
-    /// (host to client).
+    /// A screen, a sound, an explosion, a batch of mod notices or the contacts
+    /// of the player's craft in a cell (host to client).
     CellNotice(CellNotice<'a>),
+    /// What the sensors of the player's craft have found (host to client).
+    SeatContacts(SeatContacts),
 }
 
 impl Message<'_> {
@@ -548,6 +554,10 @@ impl Message<'_> {
                 out.push(CELL_NOTICE);
                 notice.put(out);
             }
+            Message::SeatContacts(contacts) => {
+                out.push(SEAT_CONTACTS);
+                contacts.put(out);
+            }
         }
     }
 
@@ -699,6 +709,7 @@ impl Message<'_> {
             CELL_DEACTIVATE => Message::CellDeactivate(CellDeactivate::read(&mut input)?),
             CELL_ACTION => Message::CellAction(CellAction::read(&mut input)?),
             CELL_NOTICE => Message::CellNotice(CellNotice::read(&mut input)?),
+            SEAT_CONTACTS => Message::SeatContacts(SeatContacts::read(&mut input)?),
             got => {
                 return Err(WireError::Kind {
                     what: "message",
@@ -713,7 +724,10 @@ impl Message<'_> {
 
 /// Whether a message of this type can be inside message 32 (`CellNotice`).
 pub(super) fn can_be_of_a_cell(kind: u8) -> bool {
-    matches!(kind, SCREEN | SOUND | EXPLOSION | MOD_NOTICES)
+    matches!(
+        kind,
+        SCREEN | SOUND | EXPLOSION | MOD_NOTICES | SEAT_CONTACTS
+    )
 }
 
 pub(super) fn announcement(bytes: &[u8]) -> Result<Announcement, WireError> {
@@ -736,7 +750,8 @@ const SELECT: u16 = 1 << 7;
 const AIM: u16 = 1 << 8;
 const HOLDS: u16 = 1 << 9;
 const EXTRA: u16 = 1 << 10;
-const ALL: u16 = (EXTRA << 1) - 1;
+const VEHICLE: u16 = 1 << 11;
+const ALL: u16 = (VEHICLE << 1) - 1;
 
 /// Appends `command` coded against `before`: a varint mask of the fields
 /// that changed (one byte while only the first seven do), then each.
@@ -755,6 +770,7 @@ pub fn put_command(out: &mut Vec<u8>, before: &Command, command: &Command) {
         aim,
         holds,
         extra,
+        vehicle_axes,
     } = *command;
     let mut body = Vec::new();
     let mut mask = 0;
@@ -796,6 +812,10 @@ pub fn put_command(out: &mut Vec<u8>, before: &Command, command: &Command) {
     if extra != before.extra {
         mask |= EXTRA;
         put_varint(&mut body, extra);
+    }
+    if vehicle_axes != before.vehicle_axes {
+        mask |= VEHICLE;
+        put_varint(&mut body, u64::from(vehicle_axes.0));
     }
     put_varint(out, u64::from(mask));
     out.extend(body);
@@ -875,6 +895,15 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
             return Err(WireError::Invalid { what: "extra" });
         }
     }
+    let mut vehicle_axes = before.vehicle_axes;
+    if mask & VEHICLE != 0 {
+        vehicle_axes = VehicleAxes(input.varint32("vehicle axes")?);
+        if vehicle_axes == before.vehicle_axes {
+            return Err(WireError::Invalid {
+                what: "vehicle axes",
+            });
+        }
+    }
     let [forward, right, up] = axes;
     Ok(Command {
         angles,
@@ -888,6 +917,7 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
         aim,
         holds,
         extra,
+        vehicle_axes,
     })
 }
 

@@ -273,27 +273,42 @@ struct Prepared {
     params: Vec<(Type, Option<Value>)>,
 }
 
+/// The parameters of every routine of `catalog`, by the routine's place in it.
+fn prepared(catalog: &Catalog) -> Vec<Prepared> {
+    let of_routine = |routine: &Routine| Prepared {
+        params: routine
+            .params
+            .iter()
+            .map(|param| (param.ty, default(catalog, param)))
+            .collect(),
+    };
+    catalog.routines.iter().map(of_routine).collect()
+}
+
 /// The routines, ready to call: the catalog and each routine's defaults.
 #[derive(Clone)]
 pub struct Routines {
     catalog: Arc<Catalog>,
     prepared: Vec<Prepared>,
+    /// Those of the routines that kjk adds (`crate::kjk`).
+    kjk: Vec<Prepared>,
 }
 
 impl Routines {
     pub fn new(catalog: Arc<Catalog>) -> Routines {
-        let prepared = catalog
-            .routines
-            .iter()
-            .map(|routine| Prepared {
-                params: routine
-                    .params
-                    .iter()
-                    .map(|param| (param.ty, default(&catalog, param)))
-                    .collect(),
-            })
-            .collect();
-        Routines { catalog, prepared }
+        Routines {
+            prepared: prepared(&catalog),
+            kjk: prepared(crate::kjk::catalog()),
+            catalog,
+        }
+    }
+
+    /// The parameters of a routine that [`Catalog::routine_by_id`] found.
+    fn prepared(&self, routine: &Routine) -> &Prepared {
+        match crate::kjk::place(routine.id) {
+            Some(place) if usize::from(routine.id) >= self.prepared.len() => &self.kjk[place],
+            _ => &self.prepared[usize::from(routine.id)],
+        }
     }
 
     pub fn catalog(&self) -> &Catalog {
@@ -772,7 +787,7 @@ impl<'a> Machine<'a> {
 
     /// Pops a routine's arguments, first parameter on top.
     fn arguments(&mut self, routine: &Routine, count: u8) -> Result<Vec<Value>, Fault> {
-        let prepared = &self.routines.prepared[usize::from(routine.id)];
+        let prepared = self.routines.prepared(routine);
         let mut args = Vec::with_capacity(prepared.params.len());
         for n in 0..usize::from(count) {
             let value = match prepared.params.get(n).map(|(ty, _)| *ty) {

@@ -100,6 +100,7 @@ pub(super) fn seat_actions(
             | Action::AiStyle { .. }
             | Action::Solo(_)
             | Action::Travel(_)
+            | Action::TravelTo(_)
             | Action::Pazaak(_)
             | Action::Request { .. }
             | Action::Watch { .. } => continue,
@@ -109,6 +110,20 @@ pub(super) fn seat_actions(
             Action::Break | Action::Resume | Action::Ready | Action::Force => continue,
             // A switch of `[sim]` modes is `world::modes`'.
             Action::SetModMode { .. } | Action::CrossLink { .. } => continue,
+            // The seats of vehicles are `world::craft_seats`', and a guest's own
+            // character is `own_character`'s.
+            Action::EnterSeat { .. } | Action::MakeCharacter(_) => continue,
+            // The orders for a squad and for a helm are `world::craft_pilots`'.
+            Action::OrderWing(_) | Action::OrderHelm(_) => continue,
+            // The stage of the mods' systems takes these (`world::mod_campaign`).
+            Action::AnswerTrade { .. } | Action::SkipTime { .. } => continue,
+            // The universe carries this one out. It gets here only in a game that has one
+            // cell, and no ship can leave that.
+            Action::OrderTravel(_) => {
+                let why = sim_world::travel::Refusal::NotNow;
+                notices.push((Some(player), crate::notice::Notice::CannotTravel(why)));
+                continue;
+            }
             // A revive is `world::falls`'.
             // Traps' (`world::traps`), which also runs a bash.
             Action::Revive(_)
@@ -395,9 +410,25 @@ pub(super) fn seat_actions(
             }
             // A trade is the body's the seat acts through (`open_store`): the
             // companion leading, for the first seat while one leads.
-            _ => state
-                .trade(library, acting(view, seat.0, player).0, action.clone())
-                .map(|got| notices.extend(got.told().map(|notice| (None, notice)))),
+            _ => {
+                let trader = acting(view, seat.0, player).0;
+                let done = state.trade(library, trader, action.clone());
+                done.map(|(got, bargain)| {
+                    notices.extend(got.told().map(|notice| (None, notice)));
+                    if let Some(bargain) = bargain {
+                        let kind = if bargain.is_buying { "bought" } else { "sold" };
+                        out.told.push(crate::events::Told::new(
+                            sim_core::events::topics::BARTER_COMPLETED,
+                            [Some(trader), Some(bargain.store)],
+                            &[
+                                ("item", &bargain.template),
+                                ("price", &bargain.price.to_string()),
+                                ("kind", kind),
+                            ],
+                        ));
+                    }
+                })
+            }
         };
         match done {
             Ok(()) => handled = true,

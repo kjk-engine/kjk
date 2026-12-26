@@ -22,24 +22,36 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use net::NetTime;
+use net::session::cells_msg::CellPlace;
 use net::session::msg::Message;
 use net::session::server::{CellAbout, CellsStep, GroupMove, Server, limit_waiting};
 use sim::action::Action;
 use sim::interest::{AddedInterest, SeatInterest, Why};
 use sim::notice::Notice;
 use sim::{
-    CellFrame, CellId, CrossingEntry, Level, Seat, Snapshot, StepReason, TickInput, TickRate,
-    Universe, WorldConfig,
+    CellFrame, CellId, CrossingEntry, InternId, Level, NewCharacter, Seat, SimId, Snapshot,
+    StepReason, TickInput, TickRate, Universe, WorldConfig,
 };
 
+use crate::keeper::{Keeper, Kept};
 use crate::stepper::{Failure, Tried, UniverseSlot, UniverseStepped, UniverseStepper};
+use crate::storage::{Guest, Reason};
 use crate::view::{Asks, Leaving, UniverseView, Viewer};
+
+mod harbour;
+
+pub use harbour::Passage;
 
 /// The cells of the players are read once in so many ticks.
 const INTEREST_EVERY: u64 = 8;
 /// A host that is this far behind its clock does not catch up. It goes on from
 /// the time that it is.
 const MAX_BEHIND_US: u64 = 200_000;
+/// When a new player could not get a character, the host tries again after so many ticks.
+const WELCOMES_EVERY: u64 = 125;
+/// A host that follows the clock of its server is faster or slower by one part in so many.
+/// The players do not notice that.
+const FOLLOWS_BY: u64 = 50;
 
 /// A cell that players have or need.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -100,6 +112,43 @@ pub trait Cells: Send {
         active: &BTreeSet<CellId>,
     ) -> Vec<CellChange>;
 
+    /// Ships fly down to these areas, which are records of the kind `site`. The game loads
+    /// them when it can. A ship waits above an area until then. This is said before each
+    /// `choose` as long as such a ship is there.
+    fn sites_wanted(&mut self, sites: &[InternId]) {
+        let _ = sites;
+    }
+
+    /// Tells the game how many active cells the universe itself runs right now
+    /// (`Universe::living_cells`) and the universe's active-cell limit
+    /// (`UniverseMode::max_active_cells`). Those cells occupy slots against `max_active` and
+    /// cannot be stored by the game. This is said before each `choose`.
+    fn active_budget(&mut self, living: usize, max_active: usize) {
+        let _ = (living, max_active);
+    }
+
+    /// The level of the module `module`, which is the inside of a ship that comes from
+    /// another universe of the server. There is no answer when the game does not know the
+    /// module, or as long as it still loads it. The host then asks again, and turns the ship
+    /// down after some seconds.
+    fn level_of(&mut self, _module: &str) -> Option<Level> {
+        None
+    }
+
+    /// A ship came from another universe, and the cell of `frame` is its inside, which has
+    /// the module `module`. The cell runs already.
+    fn ship_came(&mut self, _frame: CellFrame, _module: &str) {}
+
+    /// The ship whose inside was `cell` left for another universe. The cell is gone.
+    fn ship_left(&mut self, _cell: CellId) {}
+
+    /// Where the character of a new player begins, and what it is. This is asked again after
+    /// each tick until there is an answer, for example because the cell does not run yet. In a
+    /// game whose characters are all there from the beginning there is none.
+    fn new_character(&mut self, _seat: Seat, _active: &BTreeSet<CellId>) -> Option<NewCharacter> {
+        None
+    }
+
     /// `cell` could not become active.
     fn failed(&mut self, cell: CellId, error: &str);
 
@@ -147,6 +196,17 @@ pub enum HostEvent {
         cell: CellId,
         notice: Notice,
     },
+    /// What became of a copy for the database ([`UniverseHost::save_with`]). When another
+    /// process has the universe, it takes no more ticks, and the caller stops this host.
+    Kept(Kept),
+    /// A ship left for another universe of the server, or came from one
+    /// ([`UniverseHost::sail_with`]).
+    Ship { ship: SimId, what: Passage },
+    /// The universe `to` has the ship with these players, by their seats here. They were sent
+    /// to its server.
+    Handed { to: u16, players: Vec<Seat> },
+    /// The disk with the ships on their way does not work. The host tries again.
+    NoStore { error: String },
 }
 
 /// A finished tick, for a recording and for measurements.
@@ -155,6 +215,9 @@ pub struct Landed {
     pub msec: u32,
     pub input: TickInput,
     pub stepped: UniverseStepped,
+    /// Where the cells that run are after the tick. The inside of a ship moves
+    /// with the ship.
+    pub frames: BTreeMap<CellId, CellFrame>,
 }
 
 /// What a tick left, for the server.
@@ -188,13 +251,22 @@ pub struct UniverseHost {
     tick: u64,
     /// A tick, and when it was due. The later ones follow from it.
     clock: Option<(u64, NetTime)>,
+    /// When the host was last told the tick of its server (`follow`).
+    followed: Option<NetTime>,
     /// What the ticks that the worker has not finished were queued with.
     queued: VecDeque<(u64, u32, TickInput)>,
     /// What waits until a break ends.
     after_break: Vec<(Seat, Action)>,
+    /// What the project says about trades of mods, for the next tick.
+    approvals: Vec<Action>,
     /// The connection of each player (`Server::connection_in`) when the actions
     /// were read last.
     players: BTreeMap<Seat, u64>,
+    /// The connection of each player who had a character or was given one. Such a player
+    /// gets no other one, also when a ship took the character to another universe.
+    settled: BTreeMap<Seat, u64>,
+    /// The tick from which the host asks for a character again after a failure.
+    welcomes_from: u64,
     asks: Arc<Asks>,
     /// The cells of the players are read after the next tick in any case.
     asks_now: bool,
@@ -207,9 +279,18 @@ pub struct UniverseHost {
     /// The cells that the server knows.
     described: BTreeSet<CellId>,
     active: BTreeSet<CellId>,
+    /// The universe's `max_active_cells` limit (`UniverseMode::max_active_cells`).
+    max_active: usize,
+    /// The active cells that the universe itself makes and stores, each with the
+    /// cell of the game that it is like.
+    living: BTreeMap<CellId, CellId>,
+    /// Those of them that are like an area but are open space.
+    over_areas: BTreeSet<CellId>,
     /// The modules that were refused after the last tick.
     refused: Vec<(String, GroupMove)>,
     events: VecDeque<HostEvent>,
+    keeper: Option<Keeper>,
+    harbour: Option<harbour::Harbour>,
 }
 
 impl UniverseHost {
@@ -241,11 +322,13 @@ impl UniverseHost {
             seats: seats_of(server),
             added: Arc::new(added),
             interest: true,
+            copy: false,
         });
         let view = Viewer::default().look(&mut universe, &snapshots, false, &asks);
         let levels = (ids.iter())
             .filter_map(|id| Some((*id, universe.cell(*id)?.sim().level().clone())))
             .collect();
+        let max_active = usize::from(universe.mode().max_active_cells());
         let mut host = UniverseHost {
             slot: UniverseSlot::new(universe, levels),
             stepper: UniverseStepper::new(),
@@ -254,9 +337,13 @@ impl UniverseHost {
             state: State::Running,
             tick: moment.tick,
             clock: None,
+            followed: None,
             queued: VecDeque::new(),
             after_break: Vec::new(),
+            approvals: Vec::new(),
             players: BTreeMap::new(),
+            settled: BTreeMap::new(),
+            welcomes_from: 0,
             asks,
             asks_now: false,
             needed: BTreeMap::new(),
@@ -264,8 +351,13 @@ impl UniverseHost {
             no_room: BTreeSet::new(),
             described: BTreeSet::new(),
             active: BTreeSet::new(),
+            max_active,
+            living: BTreeMap::new(),
+            over_areas: BTreeSet::new(),
             refused: Vec::new(),
             events: VecDeque::new(),
+            keeper: None,
+            harbour: None,
         };
         host.stepper.check_in(&mut host.slot);
         if server.newest_tick() < Some(moment.tick) {
@@ -277,6 +369,11 @@ impl UniverseHost {
     /// The last tick that was queued.
     pub fn tick(&self) -> u64 {
         self.tick
+    }
+
+    /// Whether the universe takes no more ticks. The caller then stops this host.
+    pub fn is_over(&self) -> bool {
+        self.state == State::Over
     }
 
     /// The cells that ran in the last finished tick.
@@ -296,6 +393,65 @@ impl UniverseHost {
         self.asks_now = true;
     }
 
+    /// From now on `keeper` saves the universe while the game goes on.
+    pub fn save_with(&mut self, now: NetTime, server: &mut Server, keeper: Keeper) -> Vec<Landed> {
+        let (_, landed) =
+            self.with_universe(now, server, |universe| universe.keep_mod_events(true));
+        self.keeper = Some(keeper);
+        landed
+    }
+
+    /// The universe is saved soon because of `reason`.
+    pub fn save_soon(&mut self, reason: Reason) {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.note(reason);
+        }
+    }
+
+    /// Saves the universe and waits for it, for example before the server stops. What became
+    /// of it is an event.
+    pub fn save_now(&mut self, now: NetTime, server: &mut Server) -> Vec<Landed> {
+        if self.keeper.is_none() {
+            return Vec::new();
+        }
+        let mut landed = Vec::new();
+        if !self.settle(now, server, &mut landed) {
+            self.note_kept(Kept::Failed {
+                tick: self.tick,
+                why: "a ship on its way could not be stored".to_string(),
+            });
+            return landed;
+        }
+        let (copy, more) = self.with_universe(now, server, Universe::checkpoint);
+        landed.extend(more);
+        if let (Some(keeper), Some(copy)) = (&mut self.keeper, copy) {
+            let mut kept = Vec::from_iter(keeper.wait());
+            if !kept.contains(&Kept::Superseded) {
+                keeper.keep(copy, guests_of(server));
+                kept.extend(keeper.wait());
+            }
+            kept.into_iter().for_each(|kept| self.note_kept(kept));
+        }
+        landed
+    }
+
+    fn note_kept(&mut self, kept: Kept) {
+        match &kept {
+            // The other process has the ships on their way too.
+            Kept::Superseded => {
+                self.state = State::Over;
+                self.harbour = None;
+            }
+            Kept::Written(entry) => {
+                if let Some(harbour) = &self.harbour {
+                    harbour.saved(entry.handoffs.clone());
+                }
+            }
+            Kept::Failed { .. } => {}
+        }
+        self.events.push_back(HostEvent::Kept(kept));
+    }
+
     /// The next thing that the caller has to know.
     pub fn poll_event(&mut self) -> Option<HostEvent> {
         self.events.pop_front()
@@ -306,6 +462,10 @@ impl UniverseHost {
     pub fn turn(&mut self, now: NetTime, server: &mut Server) -> Vec<Landed> {
         let stepped = self.stepper.drain(&mut self.slot);
         let landed = self.land(now, server, stepped);
+        if let Some(kept) = self.keeper.as_mut().and_then(Keeper::poll) {
+            self.note_kept(kept);
+        }
+        self.meet_ships(now, server);
         self.queue_due(now, server);
         landed
     }
@@ -326,7 +486,8 @@ impl UniverseHost {
         server: &mut Server,
         act: impl FnOnce(&mut Universe) -> R,
     ) -> (Option<R>, Vec<Landed>) {
-        let landed = self.wait(now, server);
+        let mut landed = Vec::new();
+        self.settle(now, server, &mut landed);
         self.stepper.check_out(&mut self.slot);
         let done = self.slot.universe_mut().map(act);
         if done.is_some() {
@@ -337,8 +498,10 @@ impl UniverseHost {
 
     /// Ends the loop. The universe is as it was after the last tick.
     pub fn stop(mut self, now: NetTime, server: &mut Server) -> (UniverseSlot, Vec<Landed>) {
+        let mut landed = Vec::new();
+        self.settle(now, server, &mut landed);
         let stepped = self.stepper.check_out(&mut self.slot);
-        let landed = self.land(now, server, stepped);
+        landed.extend(self.land(now, server, stepped));
         (self.slot, landed)
     }
 
@@ -347,6 +510,33 @@ impl UniverseHost {
         let (from, at) = self.clock?;
         let since = self.rate.time_ms(self.tick + 1) - self.rate.time_ms(from);
         (self.state == State::Running).then(|| at.plus(since * 1_000))
+    }
+
+    /// The server with all of its universes has come to `tick` at `now`. The universe comes
+    /// nearer to that a little with each call, by at most 2% of the time since the last call.
+    /// A universe cannot take in a ship that left at a later tick than its own.
+    ///
+    /// A universe that was loaded and is far behind is put on before the host starts
+    /// (`Universe::catch_up`).
+    pub fn follow(&mut self, now: NetTime, tick: u64) {
+        let since = self.followed.replace(now).map_or(0, |last| now.since(last));
+        let most = since / FOLLOWS_BY;
+        let Some(due) = self.next_due() else {
+            return;
+        };
+        let own = self.rate.time_ms(self.tick + 1) * 1_000;
+        let common = self.rate.time_ms(tick) * 1_000;
+        let wanted = match own >= common {
+            true => now.0.saturating_add(own - common),
+            false => now.0.saturating_sub(common - own),
+        };
+        // The clock begins again at the next tick. Its old beginning can be so near to 0 that
+        // it cannot be put back.
+        let due = match wanted >= due.0 {
+            true => due.0 + (wanted - due.0).min(most),
+            false => due.0.saturating_sub((due.0 - wanted).min(most)),
+        };
+        self.clock = Some((self.tick + 1, NetTime(due)));
     }
 
     // -----------------------------------------------------------------
@@ -377,14 +567,22 @@ impl UniverseHost {
         for (seat, action) in self.actions(server, paused) {
             input.act(seat, action);
         }
+        for answer in self.approvals.drain(..) {
+            input.act(Seat(0), answer);
+        }
         let seats = seats_of(server);
         self.asks_now |= seats != self.asks.seats;
         let mut asks = (*self.asks).clone();
         asks.interest = tick.is_multiple_of(INTEREST_EVERY) || std::mem::take(&mut self.asks_now);
         if asks.seats != seats {
+            self.note_seats(tick, &asks.seats, &seats);
             asks.seats = seats;
             self.asks = Arc::new(asks.clone());
         }
+        asks.copy = self
+            .keeper
+            .as_ref()
+            .is_some_and(|keeper| keeper.wants(tick) && !self.is_unsettled());
         let msec = self.rate.msec(tick);
         self.tick = tick;
         self.queued.push_back((tick, msec, input.clone()));
@@ -395,6 +593,22 @@ impl UniverseHost {
             StepReason::Authority,
             Some(Arc::new(asks)),
         );
+    }
+
+    /// Players came or left, so the universe is saved soon.
+    fn note_seats(&mut self, tick: u64, before: &[Seat], now: &[Seat]) {
+        let Some(keeper) = &mut self.keeper else {
+            return;
+        };
+        let new = (now.iter().filter(|seat| !before.contains(seat))).map(|seat| (seat, "joined"));
+        let gone = (before.iter().filter(|seat| !now.contains(seat))).map(|seat| (seat, "left"));
+        for (seat, what) in new.chain(gone) {
+            keeper.note(Reason {
+                tick,
+                seat: Some(*seat),
+                ..Reason::of_server(format!("player.{what}"))
+            });
+        }
     }
 
     /// Whether the universe takes a tick now, apart from the clock.
@@ -470,6 +684,8 @@ impl UniverseHost {
             let Some((tick, msec, input)) = self.queued.pop_front() else {
                 continue;
             };
+            self.approvals.append(&mut stepped.approvals);
+            let mut frames = BTreeMap::new();
             if let Some(view) = stepped.view.take() {
                 let step = &stepped.step;
                 let moment = Moment {
@@ -479,20 +695,25 @@ impl UniverseHost {
                     snapshots: &step.snapshots,
                     crossings: &step.crossings,
                 };
-                self.tell(now, server, &input, &moment, *view);
+                frames = self.tell(now, server, &input, &moment, *view);
             }
             landed.push(Landed {
                 tick,
                 msec,
                 input,
                 stepped,
+                frames,
             });
         }
         for Failure { cell, tried, error } in self.stepper.take_errors() {
             match tried {
                 Tried::Activate => self.cells.failed(cell, &error),
                 Tried::Store => self.cells.not_stored(cell, &error),
-                Tried::MoveOrigin | Tried::RefuseModule | Tried::Step => {}
+                Tried::AddCharacter(seat) => {
+                    self.settled.remove(&seat);
+                    self.welcomes_from = self.tick + WELCOMES_EVERY;
+                }
+                Tried::MoveOrigin | Tried::RefuseModule | Tried::Sail | Tried::Step => {}
             }
             self.events.push_back(HostEvent::Failed { cell, error });
         }
@@ -503,7 +724,8 @@ impl UniverseHost {
         landed
     }
 
-    /// Passes a step to the server, and does what follows from it.
+    /// Passes a step to the server, and does what follows from it. Returns where
+    /// the cells are.
     fn tell(
         &mut self,
         now: NetTime,
@@ -511,8 +733,16 @@ impl UniverseHost {
         input: &TickInput,
         moment: &Moment<'_>,
         view: UniverseView,
-    ) {
+    ) -> BTreeMap<CellId, CellFrame> {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.hear(&view.events);
+            if let Some(copy) = view.copy {
+                keeper.keep(*copy, guests_of(server));
+            }
+        }
         self.active = moment.snapshots.keys().copied().collect();
+        self.living = view.living;
+        self.over_areas = view.over_areas;
         if let Some(interest) = &view.interest {
             self.need(server, interest, &view.inhabited);
         }
@@ -533,7 +763,40 @@ impl UniverseHost {
         }
         self.note_leaving(server, view.leaving);
         self.note_break(now, server, view.paused_by);
+        if !view.wanted_sites.is_empty() {
+            self.cells.sites_wanted(&view.wanted_sites);
+        }
         self.change_cells(server, moment.tick);
+        self.welcome(server, &view.without);
+        self.let_leave(now, &view.departing);
+        view.frames
+    }
+
+    /// Gives characters to the new players. The seats `without` have a player and no
+    /// character. A player whose seat was kept has a character here or on a ship that is on
+    /// its way, and gets no other one.
+    fn welcome(&mut self, server: &Server, without: &[Seat]) {
+        if self.state != State::Running || self.tick < self.welcomes_from {
+            return;
+        }
+        let seats = self.asks.seats.clone();
+        for seat in seats {
+            let connection = server.connection_in(seat);
+            let Some(connection) = connection.filter(|_| server.is_new_in(seat)) else {
+                continue;
+            };
+            if self.settled.get(&seat) == Some(&connection) {
+                continue;
+            }
+            if without.contains(&seat) {
+                let Some(new) = self.cells.new_character(seat, &self.active) else {
+                    continue;
+                };
+                self.stepper.queue_add_character(seat, new);
+                self.asks_now = true;
+            }
+            self.settled.insert(seat, connection);
+        }
     }
 
     /// Notes the cells of the players, and describes them to the server.
@@ -559,9 +822,14 @@ impl UniverseHost {
             }
         }
         for cell in self.needed.keys() {
-            if !self.described.contains(cell)
-                && let Some(about) = self.cells.about(*cell)
-            {
+            if self.described.contains(cell) {
+                continue;
+            }
+            let about = match self.over_areas.contains(cell) {
+                true => Some(open_space()),
+                false => (self.cells).about(*self.living.get(cell).unwrap_or(cell)),
+            };
+            if let Some(about) = about {
                 self.described.insert(*cell);
                 server.describe_cell(*cell, about);
             }
@@ -648,7 +916,13 @@ impl UniverseHost {
         for cell in server.cells_in_use() {
             used.entry(cell).or_default();
         }
-        for change in self.cells.choose(tick, &used, &self.active) {
+        // The universe itself runs the others.
+        used.retain(|cell, _| !self.living.contains_key(cell));
+        let mut active = self.active.clone();
+        active.retain(|cell| !self.living.contains_key(cell));
+        let living = self.active.len().saturating_sub(active.len());
+        self.cells.active_budget(living, self.max_active);
+        for change in self.cells.choose(tick, &used, &active) {
             match change {
                 CellChange::Activate(new) => {
                     let NewCell {
@@ -680,8 +954,227 @@ impl UniverseHost {
     }
 }
 
+/// What players are told of a cell in space above an area. Their computers know the vehicles
+/// and the star systems already.
+fn open_space() -> CellAbout {
+    CellAbout {
+        place: CellPlace::Space {
+            system: String::new(),
+            sector: [0; 3],
+        },
+        level: None,
+    }
+}
+
+/// Everybody whose seat is kept when the server starts again.
+fn guests_of(server: &Server) -> Vec<Guest> {
+    let keys = server.seat_keys().into_iter();
+    keys.map(|(seat, key)| Guest { seat, key }).collect()
+}
+
 /// The seats with a player, by rising number.
 fn seats_of(server: &Server) -> Vec<Seat> {
     let seats = (0..server.seats()).map(Seat);
     seats.filter(|seat| server.occupied(*seat)).collect()
+}
+
+#[cfg(feature = "probes")]
+pub mod probes {
+    use std::sync::Mutex;
+
+    use net::handshake::Credentials;
+    use net::link;
+    use net::session::msg::LevelRequest;
+    use net::session::server::ServerConfig;
+    use net::wire::{ClientModsSummary, PeerTarget};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct BudgetReport {
+        living: usize,
+        max_active: usize,
+        managed_active: BTreeSet<CellId>,
+        used_cells: BTreeSet<CellId>,
+        no_room: BTreeSet<CellId>,
+    }
+
+    struct BudgetSpy {
+        report: Arc<Mutex<BudgetReport>>,
+    }
+
+    impl Cells for BudgetSpy {
+        fn about(&mut self, _: CellId) -> Option<CellAbout> {
+            None
+        }
+
+        fn active_budget(&mut self, living: usize, max_active: usize) {
+            let mut report = self.report.lock().expect("lock");
+            report.living = living;
+            report.max_active = max_active;
+        }
+
+        fn choose(
+            &mut self,
+            _: u64,
+            used: &BTreeMap<CellId, Used>,
+            active: &BTreeSet<CellId>,
+        ) -> Vec<CellChange> {
+            let mut report = self.report.lock().expect("lock");
+            report.managed_active = active.clone();
+            report.used_cells = used.keys().copied().collect();
+            report.no_room.clear();
+            let occupied = active.len().saturating_add(report.living);
+            if occupied >= report.max_active {
+                for (cell, state) in used {
+                    if state.waited_for && !active.contains(cell) {
+                        report.no_room.insert(*cell);
+                    }
+                }
+            }
+            Vec::new()
+        }
+
+        fn failed(&mut self, _: CellId, _: &str) {}
+
+        fn has_no_room(&self, cell: CellId) -> bool {
+            self.report.lock().expect("lock").no_room.contains(&cell)
+        }
+    }
+
+    fn test_server() -> Server {
+        let config = ServerConfig {
+            seats: 1,
+            rate: TickRate::default(),
+            every: 2,
+            link: link::Config::default(),
+            load_wait_us: 1_000_000,
+            secret: [1; 32],
+            join_key: None,
+            credentials: Credentials {
+                build: "test".to_string(),
+                rules_edition: 0,
+                combat_modes: Vec::new(),
+                sync_capable: false,
+                games: Vec::new(),
+                name: "host".to_string(),
+                reconnect: None,
+                client_mods: ClientModsSummary::default(),
+                target: PeerTarget::default(),
+            },
+            stances: Vec::new(),
+            collision: 1,
+            quorum_percent: 100,
+        };
+        Server::new(config, LevelRequest::Stage(Level::arena().id()))
+    }
+
+    /// A host that is behind the clock of its server, or ahead of it, comes to it.
+    pub fn a_host_follows_the_clock_of_its_server() {
+        for (begins, name) in [(1_000, "behind"), (0, "ahead")] {
+            let level = Level::arena();
+            let mut universe = Universe::new_multi_cell(
+                2,
+                CellId(0),
+                CellFrame::root(CellId(0)),
+                WorldConfig::one_seat(),
+                level,
+            )
+            .expect("universe");
+            // The common clock is at 1,000 ms at the beginning. The one is 60 ticks behind
+            // it, and the other one 60 ticks ahead.
+            universe.catch_up(if begins == 0 { 185 } else { 65 }, 0);
+            let mut server = test_server();
+            let cells = Box::new(BudgetSpy {
+                report: Arc::default(),
+            });
+            let added = AddedInterest::default();
+            let mut host = UniverseHost::start(NetTime(0), &mut server, universe, cells, added);
+            host.tick = if begins == 0 { 185 } else { 65 };
+            let mut before = host.tick;
+            let mut most = 0;
+            for turn in 0..30_000_u64 {
+                let now = NetTime(turn * 1_000);
+                host.follow(now, 125 + turn / 8);
+                host.turn(now, &mut server);
+                host.wait(now, &mut server);
+                assert!(host.tick - before <= 1, "{name}: a tick is missing");
+                before = host.tick;
+                if turn > 28_000 {
+                    most = most.max(host.tick.abs_diff(125 + turn / 8));
+                }
+            }
+            assert!(most <= 1, "{name}: {most} ticks off");
+            let _ = host.stop(NetTime(1), &mut server);
+        }
+    }
+
+    pub fn change_cells_reports_living_occupancy_against_max_active() {
+        let level = Level::arena();
+        let universe = Universe::new_multi_cell(
+            3,
+            CellId(0),
+            CellFrame::root(CellId(0)),
+            WorldConfig::one_seat(),
+            level,
+        )
+        .expect("universe");
+        let mut server = test_server();
+        let report = Arc::new(Mutex::new(BudgetReport::default()));
+        let cells = Box::new(BudgetSpy {
+            report: Arc::clone(&report),
+        });
+        let mut host = UniverseHost::start(
+            NetTime(0),
+            &mut server,
+            universe,
+            cells,
+            AddedInterest::default(),
+        );
+
+        // Two living space cells plus Cell(0) fill all 3 active-cell slots.
+        let living_a = CellId(100);
+        let living_b = CellId(101);
+        let wanted = CellId(1);
+        host.active = BTreeSet::from([CellId(0), living_a, living_b]);
+        host.living = BTreeMap::from([(living_a, CellId(0)), (living_b, CellId(0))]);
+        host.needed = BTreeMap::from([
+            (
+                CellId(0),
+                Used {
+                    occupied: true,
+                    waited_for: false,
+                    seen: true,
+                },
+            ),
+            (
+                wanted,
+                Used {
+                    occupied: false,
+                    waited_for: true,
+                    seen: true,
+                },
+            ),
+            (living_a, Used::default()),
+        ]);
+        host.waits = BTreeSet::from([(Seat(0), wanted)]);
+
+        host.change_cells(&server, 10);
+
+        {
+            let report = report.lock().expect("lock");
+            assert_eq!(report.living, 2);
+            assert_eq!(report.max_active, 3);
+            assert_eq!(report.managed_active, BTreeSet::from([CellId(0)]));
+            assert_eq!(report.used_cells, BTreeSet::from([CellId(0), wanted]));
+        }
+        assert!(matches!(
+            host.poll_event(),
+            Some(HostEvent::NoRoom {
+                seat: Seat(0),
+                cell,
+            }) if cell == wanted
+        ));
+        let _ = host.stop(NetTime(1), &mut server);
+    }
 }

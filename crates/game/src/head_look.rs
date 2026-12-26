@@ -212,7 +212,7 @@ pub(crate) fn players(
 
 /// Whether `entity` is hostile to the player's party by current module
 /// faction standings.
-pub(crate) fn hostile_to_party(
+pub fn hostile_to_party(
     snapshot: &Snapshot,
     level: &sim::Level,
     objects: &Instances,

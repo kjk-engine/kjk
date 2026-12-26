@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use record::{ModManifest, ModSimImpact, SUPPORTED_ENGINE_API, classify_mod_sim_impact};
 use script_host::{
-    CALL_OPS_BUDGET, ScriptError, ScriptFilter, ScriptHandle, ScriptModule, ScriptRecordTable,
-    ScriptRpcBridge, ScriptRpcOutcome, canonical_dynamic_string,
+    CALL_OPS_BUDGET, ScriptCaps, ScriptError, ScriptFilter, ScriptHandle, ScriptModule,
+    ScriptRecordTable, ScriptRpcBridge, ScriptRpcOutcome, canonical_dynamic_string,
 };
 use sim::components::ModComponentTables;
 use sim::hooks::{HookKey, Hooks};
@@ -215,7 +215,17 @@ fn cold_cx_atomic_rollback_on_script_fault_and_read_only_dialog_cond() {
             true
         }
     "#;
-    let module = ScriptModule::load("rollback-mod", src, ScriptFilter::default()).expect("loads");
+    let module = ScriptModule::load_with_caps(
+        "rollback-mod",
+        src,
+        ScriptFilter::default(),
+        ScriptCaps {
+            kv: true,
+            interop: true,
+            ..ScriptCaps::NONE
+        },
+    )
+    .expect("loads");
     let mut kv = ModKvStore::new(123, vec![KvNamespaceSpec::default_for("rollback-mod")]);
     kv.set(
         "rollback-mod",
@@ -306,9 +316,18 @@ fn rpc_bridge_and_record_get_work_and_charge_ops() {
         ),
         "reward=750".to_string(),
     );
-    let module = ScriptModule::load("rpc-client", src, ScriptFilter::default())
-        .expect("loads")
-        .with_records(Arc::new(records));
+    let module = ScriptModule::load_with_caps(
+        "rpc-client",
+        src,
+        ScriptFilter::default(),
+        ScriptCaps {
+            kv: true,
+            interop: true,
+            ..ScriptCaps::NONE
+        },
+    )
+    .expect("loads")
+    .with_records(Arc::new(records));
 
     let mut kv = ModKvStore::new(99, vec![KvNamespaceSpec::default_for("rpc-client")]);
     let mut deferred = Vec::new();
@@ -374,9 +393,11 @@ fn bounty_board_sample_end_to_end_and_deterministic_digest() {
         quests: scripts_sec.quests.clone(),
     };
 
+    let caps = ScriptCaps::from_interfaces(&manifest.requires_interfaces, manifest.capabilities.kv);
     let run_once = || -> (SnapshotHash, SnapshotHash, String) {
         let module = ScriptHandle::new(
-            ScriptModule::load(&manifest.id, &source, filter.clone()).expect("load bounty-board"),
+            ScriptModule::load_with_caps(&manifest.id, &source, filter.clone(), caps)
+                .expect("load bounty-board"),
         );
         // Frozen top-level constants must remain in pooled Scope.
         assert_eq!(module.init_const_count(), 3);
@@ -587,7 +608,16 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
             kv_set("evt.blast", ctx.payload_bytes[ctx.payload_bytes.len() - 1]);
         }
     "#;
-    let module = ScriptModule::load("bin-evt-mod", src, ScriptFilter::default()).expect("loads");
+    let module = ScriptModule::load_with_caps(
+        "bin-evt-mod",
+        src,
+        ScriptFilter::default(),
+        ScriptCaps {
+            kv: true,
+            ..ScriptCaps::NONE
+        },
+    )
+    .expect("loads");
     let mut kv = ModKvStore::new(7, vec![KvNamespaceSpec::default_for("bin-evt-mod")]);
     let mut deferred = Vec::new();
     let mut notices = Vec::new();
@@ -734,4 +764,475 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
         kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.b0"),
         Some(&KvValue::Int(i64::from(b'h')))
     );
+}
+
+#[test]
+fn tier2_script_enforces_required_interface_capabilities() {
+    approved_tests::init_stage_plugins();
+    let mut kv = ModKvStore::new(5, vec![KvNamespaceSpec::default_for("unprivileged")]);
+    let mut deferred = Vec::new();
+    let mut notices = Vec::new();
+    let mut components = ModComponentTables::new(Vec::new());
+
+    let src = r#"
+        fn try_trade() { request_trade(1, 1, [#{ to: 1, credits: 10 }]); }
+        fn try_hull() { change_craft_hull(1, -25); }
+        fn try_object() { create_object(#{ object: "salvage:object/cargo", near: 1 }); }
+        fn try_table() { table_set("rows", 1, "abc"); }
+        fn try_world() { spawn_encounter("ambush", 1); }
+        fn try_interop() { emit_event("x.y", "payload"); }
+    "#;
+    // Legacy `kv = true` without `[requires].interfaces` grants KV only, not tables/economy/world/vehicle/space/interop.
+    let caps = ScriptCaps::from_interfaces(&[] as &[&str], true);
+    let module = ScriptModule::load_with_caps("unprivileged", src, ScriptFilter::default(), caps)
+        .expect("loads");
+
+    for (hook, expected_cap) in [
+        ("try_trade", "kjk.economy@1"),
+        ("try_hull", "kjk.vehicle@1"),
+        ("try_object", "kjk.space@1"),
+        ("try_table", "kjk.store@1"),
+        ("try_world", "kjk.world@1"),
+        ("try_interop", "kjk.interop@1"),
+    ] {
+        let mut backend = WorldColdBackend {
+            kv: &mut kv,
+            components: &mut components,
+            events: &mut deferred,
+            notices: &mut notices,
+        };
+        let mut cx = ColdCx::new("unprivileged", 0, 0, false, &mut backend);
+        let Err(err) = module.call_hook(hook, (), &mut cx, None) else {
+            panic!("{hook} must be denied without {expected_cap}");
+        };
+        assert!(
+            err.to_string().contains(expected_cap),
+            "expected {hook} failure to name {expected_cap}, got {err}"
+        );
+    }
+    assert!(deferred.is_empty());
+    assert!(notices.is_empty());
+}
+
+mod cap_stub {
+    use std::collections::BTreeMap;
+
+    use script_host::{ScriptCaps, ScriptError, ScriptFilter, ScriptModule};
+    use sim_core::SimId;
+    use sim_core::campaign::{Campaign, ModRequest, Owner, PurseId, Stack, Whereabouts};
+    use sim_core::cold_cx::{ColdCx, ColdCxBackend, DeferredModEvent, KvError, KvSync, KvValue};
+    use sim_core::hooks::PendingModNotice;
+
+    pub struct StubCampaign;
+
+    impl Campaign for StubCampaign {
+        fn money(&self, _: PurseId) -> i64 {
+            500
+        }
+        fn purse_of(&self, who: SimId) -> Owner {
+            Owner::Holder(who)
+        }
+        fn items(&self, _: Owner) -> Vec<Stack> {
+            Vec::new()
+        }
+        fn cost(&self, _: &str) -> Option<u32> {
+            Some(100)
+        }
+        fn find(&self, _: &str, _: u32) -> Option<SimId> {
+            None
+        }
+        fn whereabouts(&self, _: SimId) -> Option<Whereabouts> {
+            None
+        }
+        fn quest(&self, _: &str) -> Option<u32> {
+            None
+        }
+        fn global(&self, _: &str) -> Option<KvValue> {
+            None
+        }
+    }
+
+    #[derive(Default)]
+    pub struct StubBackend {
+        pub kv: BTreeMap<String, KvValue>,
+        pub events: Vec<DeferredModEvent>,
+        pub notices: Vec<PendingModNotice>,
+        pub requests: Vec<ModRequest>,
+        pub campaign: Option<StubCampaign>,
+    }
+
+    impl ColdCxBackend for StubBackend {
+        fn kv_get(&self, _: &str, _: KvSync, key: &str) -> Option<&KvValue> {
+            self.kv.get(key)
+        }
+        fn kv_get_exported(&self, _: &str, _: KvSync, _: &str) -> Option<&KvValue> {
+            None
+        }
+        fn kv_set(
+            &mut self,
+            _: &str,
+            _: KvSync,
+            key: &str,
+            val: KvValue,
+        ) -> Result<Option<KvValue>, KvError> {
+            Ok(self.kv.insert(key.to_string(), val))
+        }
+        fn kv_remove(&mut self, _: &str, _: KvSync, key: &str) -> Option<KvValue> {
+            self.kv.remove(key)
+        }
+        fn comp_table_index(&self, _: u32, _: u16) -> Option<usize> {
+            None
+        }
+        fn comp_get(&self, _: usize, _: SimId) -> Option<&[u8]> {
+            None
+        }
+        fn comp_set_raw(
+            &mut self,
+            _: usize,
+            _: SimId,
+            _: Vec<u8>,
+        ) -> Result<Option<Vec<u8>>, String> {
+            Err("no components".into())
+        }
+        fn comp_remove_raw(&mut self, _: usize, _: SimId) -> Option<Vec<u8>> {
+            None
+        }
+        fn rng_counter(&self, _: &str) -> u64 {
+            0
+        }
+        fn rng_set_counter(&mut self, _: &str, _: u64) {}
+        fn rng_next_u32(&mut self, _: &str) -> u32 {
+            7
+        }
+        fn push_event(&mut self, event: DeferredModEvent) {
+            self.events.push(event);
+        }
+        fn pop_event(&mut self) {
+            self.events.pop();
+        }
+        fn push_notice(&mut self, notice: PendingModNotice) {
+            self.notices.push(notice);
+        }
+        fn pop_notice(&mut self) {
+            self.notices.pop();
+        }
+        fn campaign(&self) -> Option<&dyn Campaign> {
+            self.campaign.as_ref().map(|c| c as &dyn Campaign)
+        }
+        fn push_request(&mut self, request: ModRequest) -> Result<(), String> {
+            self.requests.push(request);
+            Ok(())
+        }
+        fn pop_request(&mut self) {
+            self.requests.pop();
+        }
+    }
+
+    pub fn run_trigger(
+        src: &str,
+        caps: ScriptCaps,
+        backend: &mut StubBackend,
+    ) -> Result<(), ScriptError> {
+        let module = ScriptModule::load_with_caps("cap-test", src, ScriptFilter::default(), caps)?;
+        let mut cx = ColdCx::new("cap-test", 0, 0, false, backend);
+        let res = module.on_trigger("t", 1, &mut cx, None);
+        if res.is_ok() {
+            cx.commit();
+        }
+        res
+    }
+}
+
+#[test]
+fn from_interfaces_maps_capabilities_and_legacy_kv() {
+    let legacy = ScriptCaps::from_interfaces(&[] as &[&str], true);
+    assert!(legacy.kv);
+    assert!(!legacy.tables);
+    assert!(!legacy.interop);
+    assert!(!legacy.economy);
+    assert!(!legacy.world);
+    assert!(!legacy.vehicle);
+    assert!(!legacy.space);
+
+    let store = ScriptCaps::from_interfaces(&[mod_abi::interop::STORE_CAPABILITY], false);
+    assert!(store.kv);
+    assert!(store.tables);
+    assert!(!store.interop);
+
+    let all = ScriptCaps::from_interfaces(
+        &[
+            mod_abi::interop::STORE_CAPABILITY,
+            mod_abi::interop::INTEROP_CAPABILITY,
+            mod_abi::campaign::ECONOMY_CAPABILITY,
+            mod_abi::campaign::WORLD_CAPABILITY,
+            mod_abi::vehicle::VEHICLE_CAPABILITY,
+            mod_abi::space::SPACE_CAPABILITY,
+        ],
+        false,
+    );
+    assert_eq!(all, ScriptCaps::ALL);
+}
+
+#[test]
+fn undeclared_capabilities_are_blocked_with_clear_errors() {
+    let cases = [
+        (
+            "kv_set(\"k\", 1);",
+            ScriptCaps::NONE,
+            mod_abi::interop::STORE_CAPABILITY,
+        ),
+        (
+            "table_len(\"rows\");",
+            ScriptCaps::from_interfaces(&[] as &[&str], true),
+            mod_abi::interop::STORE_CAPABILITY,
+        ),
+        (
+            "table_set(\"rows\", 1, \"v\");",
+            ScriptCaps::from_interfaces(&[] as &[&str], true),
+            mod_abi::interop::STORE_CAPABILITY,
+        ),
+        (
+            "emit_event(\"t\", \"p\");",
+            ScriptCaps::NONE,
+            mod_abi::interop::INTEROP_CAPABILITY,
+        ),
+        (
+            "service_has(\"other@1\");",
+            ScriptCaps::NONE,
+            mod_abi::interop::INTEROP_CAPABILITY,
+        ),
+        (
+            "service_call(\"other@1\", \"m\", \"\");",
+            ScriptCaps::NONE,
+            mod_abi::interop::INTEROP_CAPABILITY,
+        ),
+        (
+            "request_trade(1, 1, [#{ to: 1, credits: 10 }]);",
+            ScriptCaps::NONE,
+            mod_abi::campaign::ECONOMY_CAPABILITY,
+        ),
+        (
+            "read_purse(\"party\", \"credits\");",
+            ScriptCaps::NONE,
+            mod_abi::campaign::ECONOMY_CAPABILITY,
+        ),
+        (
+            "adjust_store_stock(2, \"blade\", 1);",
+            ScriptCaps::NONE,
+            mod_abi::campaign::ECONOMY_CAPABILITY,
+        ),
+        (
+            "advance_campaign_clock(60);",
+            ScriptCaps::NONE,
+            mod_abi::campaign::WORLD_CAPABILITY,
+        ),
+        (
+            "spawn_encounter(\"ambush\", 1);",
+            ScriptCaps::NONE,
+            mod_abi::campaign::WORLD_CAPABILITY,
+        ),
+        (
+            "change_craft_hull(1, -50);",
+            ScriptCaps::NONE,
+            mod_abi::vehicle::VEHICLE_CAPABILITY,
+        ),
+        (
+            "create_craft(#{ vehicle: \"v\", near: 1 });",
+            ScriptCaps::NONE,
+            mod_abi::vehicle::VEHICLE_CAPABILITY,
+        ),
+        (
+            "create_object(#{ object: \"o\", near: 1 });",
+            ScriptCaps::NONE,
+            mod_abi::space::SPACE_CAPABILITY,
+        ),
+        (
+            "read_ship(1);",
+            ScriptCaps::NONE,
+            mod_abi::space::SPACE_CAPABILITY,
+        ),
+        (
+            "start_travel(1, \"stop\");",
+            ScriptCaps::NONE,
+            mod_abi::space::SPACE_CAPABILITY,
+        ),
+    ];
+
+    for (stmt, caps, expected_cap) in cases {
+        let mut backend = cap_stub::StubBackend {
+            campaign: Some(cap_stub::StubCampaign),
+            ..Default::default()
+        };
+        let src = format!("fn helper() {{ {stmt} }} fn on_trigger(ctx) {{ helper(); }}");
+        let Err(err) = cap_stub::run_trigger(&src, caps, &mut backend) else {
+            panic!("`{stmt}` must fail without {expected_cap}");
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains(expected_cap),
+            "expected error for `{stmt}` to name {expected_cap}, got: {msg}"
+        );
+        assert!(
+            backend.requests.is_empty() && backend.events.is_empty() && backend.kv.is_empty(),
+            "`{stmt}` must not mutate backend when denied"
+        );
+    }
+}
+
+#[test]
+fn declared_capabilities_are_isolated_and_allowed() {
+    let mut backend = cap_stub::StubBackend {
+        campaign: Some(cap_stub::StubCampaign),
+        ..Default::default()
+    };
+
+    let econ_only = ScriptCaps::from_interfaces(&[mod_abi::campaign::ECONOMY_CAPABILITY], false);
+    cap_stub::run_trigger(
+        "fn on_trigger(ctx) { request_trade(1, 1, [#{ to: 1, credits: 10 }]); }",
+        econ_only,
+        &mut backend,
+    )
+    .expect("request_trade allowed with kjk.economy@1");
+    assert_eq!(backend.requests.len(), 1);
+
+    let err = cap_stub::run_trigger(
+        "fn on_trigger(ctx) { change_craft_hull(1, -10); }",
+        econ_only,
+        &mut backend,
+    )
+    .expect_err("change_craft_hull must still be blocked with only kjk.economy@1");
+    assert!(
+        err.to_string()
+            .contains(mod_abi::vehicle::VEHICLE_CAPABILITY)
+    );
+
+    let vehicle_only = ScriptCaps::from_interfaces(&[mod_abi::vehicle::VEHICLE_CAPABILITY], false);
+    cap_stub::run_trigger(
+        "fn on_trigger(ctx) { change_craft_hull(1, -10); }",
+        vehicle_only,
+        &mut backend,
+    )
+    .expect("change_craft_hull allowed with kjk.vehicle@1");
+    assert_eq!(backend.requests.len(), 2);
+
+    let err = cap_stub::run_trigger(
+        "fn on_trigger(ctx) { create_object(#{ object: \"o\", near: 1 }); }",
+        vehicle_only,
+        &mut backend,
+    )
+    .expect_err("create_object must still be blocked with only kjk.vehicle@1");
+    assert!(err.to_string().contains(mod_abi::space::SPACE_CAPABILITY));
+
+    let space_only = ScriptCaps::from_interfaces(&[mod_abi::space::SPACE_CAPABILITY], false);
+    cap_stub::run_trigger(
+        "fn on_trigger(ctx) { create_object(#{ object: \"o\", near: 1 }); }",
+        space_only,
+        &mut backend,
+    )
+    .expect("create_object allowed with kjk.space@1");
+    assert_eq!(backend.requests.len(), 3);
+}
+
+#[test]
+fn manifest_requires_interfaces_gates_rhai_capabilities() {
+    use session::mod_scripts::{ScriptMod, compiled};
+    use sim_core::events::Subscribed;
+
+    let load_script_from_manifest = |dir_name: &str, manifest_toml: &str, source: &str| {
+        let dir = std::env::temp_dir().join(format!(
+            "kjk-mod-scripts-cap-{dir_name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp mod dir");
+        std::fs::write(dir.join("mod.toml"), manifest_toml).expect("write mod.toml");
+        std::fs::write(dir.join("main.rhai"), source).expect("write main.rhai");
+        let manifest =
+            record::ModManifest::from_file(&dir.join("mod.toml")).expect("parse mod.toml");
+        let script = ScriptMod::of(&manifest, &dir, 0)
+            .expect("load script")
+            .expect("has script");
+        let handle = compiled(&script, &Subscribed::default()).expect("compile script");
+        let _ = std::fs::remove_dir_all(&dir);
+        handle
+    };
+
+    let bare_manifest = r#"
+[mod]
+id = "bare-script"
+name = "Bare Script"
+version = "0.1.0"
+game = "tsl"
+tier = 2
+engine_api = "0.2"
+
+[capabilities]
+scripts = true
+
+[scripts]
+entry = "main.rhai"
+"#;
+    let script = r#"
+fn try_trade() { request_trade(1, 1, [#{ to: 1, credits: 10 }]); }
+fn try_hull() { change_craft_hull(1, -10); }
+fn try_obj() { create_object(#{ object: "o", near: 1 }); }
+fn try_table() { table_len("rows"); }
+fn try_interop() { emit_event("x", "y"); }
+"#;
+    let handle = load_script_from_manifest("bare", bare_manifest, script);
+    assert_eq!(handle.caps(), ScriptCaps::NONE);
+
+    let mut kv = ModKvStore::new(1, vec![KvNamespaceSpec::default_for("bare-script")]);
+    let mut events = Vec::new();
+    let mut notices = Vec::new();
+    let mut components = ModComponentTables::new(Vec::new());
+    for (hook, expected_cap) in [
+        ("try_trade", mod_abi::campaign::ECONOMY_CAPABILITY),
+        ("try_hull", mod_abi::vehicle::VEHICLE_CAPABILITY),
+        ("try_obj", mod_abi::space::SPACE_CAPABILITY),
+        ("try_table", mod_abi::interop::STORE_CAPABILITY),
+        ("try_interop", mod_abi::interop::INTEROP_CAPABILITY),
+    ] {
+        let mut backend = WorldColdBackend {
+            kv: &mut kv,
+            components: &mut components,
+            events: &mut events,
+            notices: &mut notices,
+        };
+        let mut cx = ColdCx::new("bare-script", 0, 0, false, &mut backend);
+        let Err(err) = handle.call_hook(hook, (), &mut cx, None) else {
+            panic!("{hook} must fail without {expected_cap}");
+        };
+        assert!(
+            err.to_string().contains(expected_cap),
+            "expected {hook} error to mention {expected_cap}, got {err}"
+        );
+    }
+
+    let declared_manifest = r#"
+[mod]
+id = "declared-script"
+name = "Declared Script"
+version = "0.1.0"
+game = "tsl"
+tier = 2
+engine_api = "0.2"
+
+[requires]
+interfaces = ["kjk.store@1", "kjk.economy@1", "kjk.vehicle@1", "kjk.space@1"]
+
+[capabilities]
+scripts = true
+
+[scripts]
+entry = "main.rhai"
+"#;
+    let declared = load_script_from_manifest("declared", declared_manifest, script);
+    assert!(declared.caps().kv);
+    assert!(declared.caps().tables);
+    assert!(declared.caps().economy);
+    assert!(declared.caps().vehicle);
+    assert!(declared.caps().space);
+    assert!(!declared.caps().interop);
+    assert!(!declared.caps().world);
 }

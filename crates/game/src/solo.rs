@@ -51,6 +51,7 @@ use net::session::{
 };
 use net::{NetTime, Peer, Transport};
 use sim::action::Action;
+use sim::script::mods::HeldTrade;
 use sim::{Announcement, Command, Level, Seat, Snapshot, TickInput, TickRate};
 
 use crate::net_feel::{self, Feel};
@@ -93,6 +94,10 @@ pub struct Hosted {
     /// paused sim when an inventory `Action::UseItem` arrives while `items.combat`
     /// is replaced.
     items_combat_active: bool,
+    /// Who approves the trades of mods, when the project has somebody for it.
+    desk: Option<sim::TradeDesk>,
+    /// Their answers for the next tick.
+    approvals: Vec<Action>,
 }
 
 /// The break as the last snapshot has it, for the host's commands
@@ -191,8 +196,19 @@ impl Hosted {
                 self.after_break.push((seat, action));
             }
         }
+        for answer in self.approvals.drain(..) {
+            input.act(Seat(0), answer);
+        }
         limit_waiting(&mut self.after_break);
         input
+    }
+
+    /// Asks the project about the trades of mods that wait after a tick. The answers go into a
+    /// later tick.
+    pub(crate) fn ask_about_trades(&mut self, held: &BTreeMap<u64, HeldTrade>) {
+        if let Some(desk) = &mut self.desk {
+            self.approvals.extend(desk.look(held));
+        }
     }
 }
 
@@ -347,6 +363,8 @@ impl OpenNet {
             items_combat_switchable: Vec::new(),
             items_combat_always: false,
             items_combat_active: false,
+            desk: sim::TradeDesk::of_project(),
+            approvals: Vec::new(),
         }));
         let net = NetThread::spawn(socket, hosted.clone(), clock())
             .map_err(|error| format!("the net thread: {error}"))?;
@@ -666,6 +684,8 @@ impl Solo {
                     items_combat_switchable,
                     items_combat_always,
                     items_combat_active: initial_items_combat,
+                    desk: sim::TradeDesk::of_project(),
+                    approvals: Vec::new(),
                 }));
                 let net = socket
                     .map(|socket| NetThread::spawn(socket, hosted.clone(), clock()))
@@ -972,6 +992,11 @@ impl Solo {
         lock(&self.hosted).commands_for(tick, break_)
     }
 
+    /// Asks the project about the trades of mods that wait after a tick.
+    pub(crate) fn ask_about_trades(&mut self, held: &BTreeMap<u64, HeldTrade>) {
+        lock(&self.hosted).ask_about_trades(held);
+    }
+
     /// The ticks `inputs` were made for were not stepped: a tick before
     /// them holds the world. Their actions wait for the next tick again,
     /// as if `commands_for` had not taken them. Their commands are
@@ -1169,7 +1194,10 @@ impl Solo {
         {
             let mut hosted = lock(&self.hosted);
             match split {
-                Some(split) => hosted.server.stepped_split(at, input, split),
+                Some(split) => {
+                    hosted.server.stepped_split(at, input, split);
+                    hosted.server.tell_contacts(at, snapshot);
+                }
                 None => hosted.server.stepped_shared(at, input, snapshot.clone()),
             }
         }
@@ -1224,6 +1252,11 @@ impl Solo {
     /// (`stepped_hashed`).
     pub fn hosting(&self) -> bool {
         self.net.is_some()
+    }
+
+    /// What went to the other players' computers for each mod.
+    pub fn mod_traffic(&self) -> net::session::server::ModTraffic {
+        lock(&self.hosted).server.mod_traffic().clone()
     }
 
     /// Whether a frame can be made of `tick` (`Server::sends_on`).

@@ -1,7 +1,8 @@
 # WASM mods (`wasm_host`, `mod_abi`)
 
-A WASM mod is a WebAssembly module that offers one or more of the
-hooks of `sim_core::hooks` (`docs/SIM.md`, section "Hooks"). The base game
+A WASM mod is a WebAssembly module that offers one or more of the hooks of
+`sim_core::hooks` (`docs/SIM.md`, section "Hooks"), hears events, or answers
+the questions of other mods. The base game
 stays native Rust. WebAssembly is only for mods. The crate `wasm_host`
 loads and runs such a module in Wasmtime, and its adapters put the module's
 hooks into a `HookList` beside native hooks.
@@ -65,9 +66,14 @@ The engine (`Host::with_cache`) is configured like this:
 - It is not valid WebAssembly with the features of `FEATURES`. Threads,
   atomics, shared memory, relaxed SIMD, SIMD, 64-bit memory, several
   memories, exceptions and garbage-collected types are therefore refused.
-- It imports anything other than the three trig functions below, or imports
-  one of them with another type. A module that imports a clock, a random
-  number, WASI or a memory is refused.
+- It imports a function that this document does not name, or imports one
+  with another type. The functions are the three trig functions below, those
+  of `kjk.store@1` and `kjk.interop@1` (section "Values, events and
+  services"), those of `kjk.economy@1` and `kjk.world@1` (section "Tables,
+  trades and the campaign"), those of `kjk.vehicle@1` and `kjk.space@1` (section "Vehicles"), and
+  those of
+  the module `"kjk_sim"` (section "Sim ABI v7"). A
+  module that imports a clock, WASI or a memory is refused.
 - It has more than 20,000 functions (`wasm_host::MOST_FUNCTIONS`), counting
   both imported and defined functions.
 - It has a mutable global that it does not export. The host could not
@@ -128,7 +134,7 @@ The names are constants in `mod_abi::wasm`.
 | `kjk_apply` | the same | The input is a `CastCtx` (96 bytes). The output is an `EffectCmds` (164 bytes). |
 | `kjk_score` | the same | The input is an `AiView` (1,048 bytes). The output is a `TacticBids` (68 bytes). |
 | `kjk_eval_move` | the same | The input is a `MoveActor` (16 bytes, including `inputs: u64` with the mod's own held bits shifted to bit 0) followed by packed `all_peers` component rows for the actor (`authority_only` rows are never passed because this hook runs in client prediction). The output is a `MoveMod` (12 bytes). |
-| `kjk_on_action` | the same | The input is an `ActionCtx` (32 bytes, including `inputs: u64`, `tag: u16`, `payload_len: u16`) followed by up to 64 payload bytes. The output is an `EffectCmds` (164 bytes). |
+| `kjk_on_action` | the same | The input is an `ActionCtx` (32 bytes, including `inputs: u64`, `tag: u16`, `payload_len: u16`) followed by up to 64 payload bytes. For a key with a `channel`, an `ActionSeat` (16 bytes) follows them: the vehicle (`u32`), the place of the seat in the record (`u32`) and the number of the seat's name (`u64`). `payload_len` counts these 16 bytes too, and bit 10 of `reserved` (`ActionCtx::CALLER_IN_CRAFT`) is set. `ActionCall::seat()` reads them, and `ActionCall::payload()` leaves them out. The output is an `EffectCmds` (164 bytes). |
 | `kjk_component_tick` | the same | Host-only per-step hook over one component table. The input is a `ComponentStep` (24 bytes: `now_ms`, `dt_ms`, `comp_index`, `count`, `stride`). The output holds `count` `(ComponentRowHeader, [u8; stride])` rows (set `COMP_FLAG_REMOVE` to delete a row) followed by `count` `StatDelta`s (8 bytes each), chunked to fit `IO_BYTES` (4,096 bytes). |
 
 For each call, the host writes the input at the start of the I/O buffer and
@@ -268,8 +274,11 @@ copies the whole memory.
 
 ## Fuel
 
-`CALL_FUEL` is 1,000,000 units for every call, on every peer. Wasmtime 51
-spends one unit for each WebAssembly instruction, except `nop`, `drop`,
+`CALL_FUEL` is 1,000,000 units for a call, on every peer. The functions for
+systems, events, vehicles and space have smaller limits, which their
+sections name. All mods together have limits for each step as well
+(`modding-sdk/tier3-spec.md`, section "Limits of all mods together").
+Wasmtime 51 spends one unit for each WebAssembly instruction, except `nop`, `drop`,
 `block`, `loop`, `unreachable`, `return`, `else` and `end`, which cost
 nothing. The bulk memory instructions `memory.fill` and `memory.copy` also
 cost one unit per byte they touch. The largest call of the test guests uses
@@ -300,6 +309,448 @@ A guest that recurses very deeply can overflow Wasmtime's native stack,
 which is 512 KiB (`wasm_host::WASM_STACK_BYTES`). The depth at which this happens depends on the processor,
 so such a guest could trap on one system and not on another. The fuel
 limit does not prevent this. A mod must not recurse deeply.
+
+## Values, events and services
+
+Two sets of functions let a module keep values in the save and work together
+with other mods. Each set is a capability with a version. A mod names the
+ones that it uses in its `mod.toml`:
+
+```toml
+[requires]
+interfaces = ["kjk.store@1", "kjk.interop@1"]
+```
+
+A profile is refused when this kjk does not have a capability that a mod
+names. A module is refused when it uses a capability that its mod does not
+name. Both messages name the capability. The version is also part of the name
+of the import module, so a module that was built for version 1 goes on
+working when a version 2 is added. The crate `mod_abi` has safe functions for
+both sets (`mod_abi::interop`). An older Sim ABI number is not affected.
+
+`kjk.store@1` is the import module `kjk_store_v1`.
+
+| Function of `mod_abi::interop::store` | What it does | Fuel |
+|---|---|---|
+| `get(scope, key, buffer)` | Reads a value of the mod. | 800 |
+| `set(scope, key, value)` | Keeps a value. | 3,000 |
+| `remove(scope, key)` | Forgets a value. | 3,000 |
+| `read_exported(mod, scope, key, buffer)` | Reads a value of another mod, which has to export it (`[kv].exported_prefixes`). | 800 |
+| `component(component, entity, row)` | Reads the row of one of the mod's components. | 800 |
+| `set_component(component, entity, row)` | Changes the row. | 3,000 |
+| `remove_component(component, entity)` | Removes the row. | 3,000 |
+| `random()` | Gives a random number. A replay gets the same one. | 800 |
+
+A value with the scope `SCOPE_HOST` stays with the host. A value with
+`SCOPE_EVERYBODY` goes to every player's game. The limits are those of the
+mod's section `[kv]` (`docs/modding-sdk/tier2-spec.md`).
+
+`kjk.interop@1` is the import module `kjk_interop_v1`.
+
+| Function of `mod_abi::interop::interop` | What it does | Fuel |
+|---|---|---|
+| `has_service(interface)` | Whether a mod of the profile answers questions to `interface`. | 800 |
+| `call(interface, method, request, out)` | Asks that mod. Question and answer have at most 4,096 bytes each. | 9,000, and what the other mod uses |
+| `send(topic, payload, actors)` | Sends an event. | 3,000 |
+| `notify(seat, tag, payload)` | Tells one player's game something, or all of them. | 3,000 |
+
+Only the host runs these functions. They work in `kjk_on_event`,
+`kjk_service_call`, `kjk_on_save_upgrade`, `kjk_system_tick`,
+`kjk_on_time_advance`, `kjk_price_quote`, `kjk_on_action`,
+`kjk_on_craft_damage`, `kjk_combat_tick` and `kjk_on_mode_change`. A function for prices can only
+read, like a service. In every other hook they answer
+`SIM_ERR_UNAVAILABLE`, because those hooks also run in the prediction of a
+player's own game or inside a hit.
+
+### Hearing events (`kjk_on_event`)
+
+The mod names the topics under `[events.subscribe]` and lists `kjk_on_event`
+in `[wasm.hooks]`. The table of topics, the filters and the limits are in
+`docs/modding-sdk/tier2-spec.md`. The input is an `EventCtx` (48 bytes), then
+the topic, then the text of the event. `mod_abi::interop::Event::read` reads
+all three. The function has no output, and 250,000 units of fuel. When it
+fails or returns an error, the host undoes everything that this call did.
+
+### Answering other mods (`kjk_service_call`)
+
+The mod names its interface under `[[provides]]` and lists
+`kjk_service_call` in `[wasm.hooks]`. It calls
+`mod_abi::export_service_buffer!()` once, because a question can be larger
+than the I/O buffer. `mod_abi::interop::question` reads the arguments, and
+`Question::answer` or `Question::refuse` writes the answer.
+
+- The method is a number. `mod_abi::interop::method("price")` turns a name
+  into it. A script uses the same rule, so both sides only agree about the
+  name.
+- A service runs in an instance of its own. It can read its mod's values and
+  cannot change anything. A function that changes something answers
+  `SIM_ERR_PERMISSION` there.
+- The questions can be nested 4 deep. A service that is already waiting for
+  an answer in the same chain is not called again, and the caller gets
+  `RPC_ERR_CYCLE`.
+- The fuel of the service is taken from the fuel of the caller.
+
+`samples/mods/bounty-prices` hears two events and answers one question. Its
+module has 2.5 KiB.
+
+### Tables, trades and the campaign
+
+`docs/modding-sdk/campaign.md` explains what these functions do and which
+limits they have. The names are in `mod_abi::campaign`. An error is one of the
+`SIM_ERR_*` numbers.
+
+The functions for tables belong to `kjk.store@1`. A table is named by the
+number `mod_abi::interop::method` of its name.
+
+| Function of `mod_abi::campaign::table` | What it does | Fuel |
+|---|---|---|
+| `get(table, key, out)` | Reads a row. | 2,000 |
+| `set(table, key, value)` | Sets a row. | 3,000 |
+| `remove(table, key)` | Removes a row. | 3,000 |
+| `len(table)` | How many rows there are. | 800 |
+| `scan(table, start, out, max_rows)` | Reads rows in the order of their keys, until `out` is full. | 800, and 50 for each row |
+
+A key that is a number is passed as 8 bytes, with the highest byte first. An
+unknown table and a key or a value of a wrong length give
+`SIM_ERR_INVALID_CMD`. A full table gives `SIM_ERR_LIMIT`.
+
+`kjk.economy@1` is the import module `kjk_economy_v1`.
+
+| Function of `mod_abi::campaign::economy` | What it does | Fuel |
+|---|---|---|
+| `money(owner, currency)` | Reads a purse. | 800 |
+| `items(owner, skip, rows)` | Reads what an owner has. | 800, and 50 for each row |
+| `stock(store, skip, rows)` | The same for a store. | 800, and 50 for each row |
+| `cost(template)` | What an item is worth by the game's data. | 800 |
+| `trade(number, actor, legs)` | Asks for a trade. | 2,000 |
+| `restock(store, template, change)` | Asks for a change of a store's stock. | 2,000 |
+
+`kjk.world@1` is the import module `kjk_world_v1`.
+
+| Function of `mod_abi::campaign::world` | What it does | Fuel |
+|---|---|---|
+| `clock()` | The campaign's clock in milliseconds. | 800 |
+| `place(who)` | The area and the place of a character. | 2,000 |
+| `find(tag, nth)` | An object by its tag. | 2,000 |
+| `quest(quest)` | The stage of a quest. | 800 |
+| `global(name, buffer)` | One of the game's global variables. | 800 |
+| `skip_time(seconds)` | Asks for a skip of the clock. | 2,000 |
+| `set_quest(quest, stage)` | Asks that a quest reaches a stage. | 2,000 |
+| `encounter(name, near)` | Asks for the creatures of `[encounters.<name>]`. | 2,000 |
+| `despawn(creature)` | Asks that a creature of the mod disappears. | 2,000 |
+
+These functions work in `kjk_on_event`, `kjk_on_action`, `kjk_system_tick` and
+`kjk_on_time_advance`. In `kjk_price_quote`, and in a service that one of these
+functions asks, only the functions that read work. In every other hook they
+answer `SIM_ERR_UNAVAILABLE`. The function of an event sees the area where the
+event happened, and the function of an action sees the area of the player. A
+system sees every area that is awake.
+
+An action with `pause_policy = "run_zero_dt"` runs while the game is paused. The
+functions that read work then. A function that asks for a change answers
+`SIM_ERR_PAUSED_FORBIDDEN`, because no change is carried out during a pause.
+
+### Running at a fixed rate (`kjk_system_tick`, `kjk_on_time_advance`)
+
+The capability is `kjk.systems@1`, and `[wasm.system]` says how often the
+function runs (`docs/modding-sdk/tier3-spec.md`, section "Systems"). The input
+of both functions is a `SystemCtx` (64 bytes) with the time, the clock, the
+skipped seconds and the cursor. The function returns `SYSTEM_DONE`, or it writes
+16 bytes to the output and returns `SYSTEM_MORE`. `mod_abi::campaign::work`
+reads and writes all of it.
+
+The systems of all mods run in the stage `Stage::ModSystems`, in the load order
+of the mods. The first call of a mod comes in the tick for which
+`(tick + mod_index) % period` is 0, so that the systems of several mods do not
+all start in the same tick. A game that is saved in the middle of a system's
+work goes on with the same cursor.
+
+### Changing prices (`kjk_price_quote`)
+
+The capability is `kjk.economy@1`. The host calls the function when a player
+opens a store, when the store or the player has something new, and once a
+second while the store is open. The input is a `PriceCtx` (48 bytes) and up to 64 `PriceRow`s
+(48 bytes each). The output has a price for each row, as a `u32`. The host
+fills it with 0 before the call, so the function has to write every price.
+`mod_abi::campaign::prices` does this.
+
+The mods work one after the other in the load order, and each one receives the
+prices of the one before it. The player pays the price that the screen shows.
+Each call has 250,000 units of fuel. When a call fails, its prices stay as they
+were before it.
+
+### Vehicles
+
+The capability is `kjk.vehicle@1`, with the names of `mod_abi::vehicle`. All directions and
+places are in metres along the axes of the vehicle, which point forward, to the left and up.
+
+**`kjk_handling`** moves the vehicles with a handling model of the mod. The model has a section
+`[vehicle.handling.<name>]` (`docs/modding-sdk/tier3-spec.md`, section "Vehicles").
+
+- The host calls it once in each tick for each such vehicle. A player's own game calls it too, to
+  predict the vehicle that the player steers. Therefore the function can use none of the functions
+  for values, events or random numbers. It has only `mod_abi::vehicle::vehicle::cast`, which says
+  what a ray or a sphere meets.
+- The input is a `HandlingCtx` (208 bytes) and the numbers of the handling record, in the order of
+  their keys in `mod.toml`. `mod_abi::vehicle::handling` reads both. `ctx.model` is
+  `mod_abi::interop::method` of the model's name.
+- The output is a `HandlingOut` (96 bytes). It has the acceleration, the change of the turning,
+  whether the ground carries the vehicle, and 64 bytes that the next call gets back. These bytes
+  are a part of the save.
+- The host adds the gravity, moves the vehicle and stops it at walls. It cuts the acceleration to
+  500 m/s², the turning to 720 degrees per second and the speed to the limits in `RULEBOOK.md`. A
+  number that is not finite counts as 0.
+- A call has 50,000 units of fuel. `cast` costs 1,000. When a call fails, only the gravity and the
+  walls act on the vehicle in this tick, and the 64 bytes stay as they were.
+- The numbers of `[wasm].rules` are there. A row of `[wasm].rows` is NaN in this function, because
+  the vehicles are loaded before the tables of the game.
+
+**`kjk_on_craft_damage`** changes what a hit does to a vehicle. Only the host calls it, and only
+for a vehicle that has a component of the mod.
+
+- The input is a `CraftDamageCtx` (104 bytes) with the hit and with what it does by the rules of
+  the engine and of the mods before this one. The output is a `CraftHarm` with the points of the
+  shield, the points of the hull and the thousandths of the part. `mod_abi::vehicle::hit` reads and
+  writes them.
+- A hit can take nothing at all, but it cannot repair anything. It takes no more than there is.
+- A mod is asked at most 32 times in a tick. All mods together have 400,000 units of fuel for the
+  hits of a tick. Further hits do what the rules of the engine say.
+- A call has 250,000 units of fuel, and the functions for values, components and events work. When
+  a call fails, the host undoes what it did, and the hit does what it did before.
+
+**`kjk_part_tick`** does the work of parts whose record names a function of the mod. The function
+has a section `[vehicle.parts.<name>]` (`docs/modding-sdk/tier3-spec.md`, section "Parts with a
+function"). Only the host calls it.
+
+- The input is a `PartsCtx` (24 bytes) and up to 32 `PartRow`s (48 bytes each).
+  `mod_abi::vehicle::parts` reads both. There is no output. `PartRow::hook` is
+  `mod_abi::interop::method` of the name in `mod.toml`.
+- A part has a turn every `every_ms` milliseconds, also when it is broken or switched off. The bits
+  of `PartRow::state` say whether it works, whether its effect lasts, and whether the effect began
+  or ended in this tick. A part whose effect began or ended comes before those that have an
+  ordinary turn.
+- A call has 250,000 units of fuel. All part functions of all mods together have 400,000 in a tick.
+- When more than 32 parts have a turn in a tick, the host calls the function several times. When the
+  fuel of the tick is used up, the other parts are left out. They have their next turn at the usual
+  time. The log names the mod when this happens.
+- When a call fails, the host undoes everything that it did.
+
+**`kjk_pilot_plan`** says what AI pilots do next. It gets the pilots whose record names a planner of
+the mod in the field `planner`. A planner has a section `[vehicle.planners.<name>]`
+(`docs/modding-sdk/tier3-spec.md`, section "Functions for AI pilots, gunners and missiles"). Only
+the host calls it.
+
+- The input is a `PlansCtx` (24 bytes) and up to 32 `PlanRow`s (64 bytes each). A row has the
+  vehicle, the order of the pilot, its squad leader, its present target, what is left of its hull,
+  its strength and its last plan. The output is a `Plan` (24 bytes) for each row.
+  `mod_abi::pilots::plans` reads and writes all of it.
+- A pilot has a turn every `every_ms` milliseconds. A pilot who flees has turns as well, and a plan
+  does not stop it from fleeing. There are no turns for a pilot who has surrendered, whose ship is
+  docked or out of action, or whose ship a player steers or has given an order for the helm.
+- The plan counts from the next tick on and until the next turn of the pilot. It is a part of the
+  save.
+- The pilot attacks the ship of `Plan::attack` also when it is no enemy, as long as its sensors
+  find the ship.
+- A call has 250,000 units of fuel. The planners and the part functions of all mods together have
+  400,000 in a tick, and the part functions come first. A pilot who gets no turn because of this
+  keeps its plan. The log names the mod.
+- When a call fails, the host undoes everything that it did, and the pilots carry out their orders.
+  A plan with an unknown number or with a place that is out of reach counts as a failed call.
+
+**`kjk_pilot_decide`** says what an AI pilot does about a fight as a whole. It gets the pilots whose
+record names a function of the list `[vehicle].choices` in the field `choices`.
+
+- The input is a `ChoicesCtx` (8 bytes) and up to 64 `ChoiceRow`s (32 bytes each). A row has what is
+  left of the hull, how strong the side of the pilot is, how fast its ship is, whether it has goods
+  and whether somebody could help. The output is a number for each row. `mod_abi::pilots::choice`
+  names these numbers. `BY_RECORD` leaves the decision to the numbers in the record of the pilot.
+- In the game the host asks for each pilot who knows an enemy, about 12 times in a second. It also
+  asks in fights that no player sees. There the hull, the odds and the speed are rounded to 64ths,
+  and the host asks again only when one of them has changed.
+- When a call fails, the record of the pilot decides.
+
+**`kjk_turret_choose`** picks the targets of AI gunners. It gets the gunners whose record names a
+function of the list `[vehicle].gunners` in the field `policy`.
+
+- The input is a `GunnersCtx` (8 bytes), up to 32 `GunnerRow`s (32 bytes each) and the enemies that
+  each of them can hit, as `PreyRow`s (16 bytes each). A gunner has at most 64 enemies in its list,
+  and these are the nearest ones. The output is the number of a vehicle for each gunner.
+  `mod_abi::pilots::gunners` reads and writes all of it. With `None` the gunner holds its fire.
+- A gunner who can hit nobody is not asked.
+- A gunner cannot pick a vehicle that is not in its list. Such an answer counts as `None`.
+- When a call fails, the gunner picks its target like a gunner with the policy `threat` of kjk.
+
+**`kjk_missile_guide`** says where guided missiles turn. It gets the missiles whose guidance record
+names a function of the list `[vehicle].guides` in the field `guide`.
+
+- The input is a `GuidesCtx` (16 bytes) and up to 44 `GuideRow`s (72 bytes each). A row has the way
+  to the target, the speed of the missile and of its target, and the age of the missile. The output
+  is a `GuideWay` (16 bytes) for each row. `mod_abi::pilots::missiles` reads and writes all of it.
+- The host calls it once in each tick, after the missiles have flown straight on for the time
+  `straight_ms` of their record. It calls it several times when there are more than 44 missiles.
+- The missile turns to the direction of the answer, but no faster than its record allows. With
+  `GuideWay::lost()` it loses its target for good.
+- The host does not check whether the seeker still sees the target. The function gets
+  `seeker_deg` from the record and can check it. In this way a missile can climb first and turn
+  to its target later.
+- When a call fails, or when a direction is not finite, the missile flies as its record says.
+
+These rules hold for `kjk_pilot_decide`, `kjk_turret_choose` and `kjk_missile_guide`.
+- Only the host calls them.
+- They cannot use any function of the host, because they may run for several cells at once. The
+  same input has to give the same answer.
+- A call has 100,000 units of fuel. The host calls the function again when there are more rows than
+  one call can have.
+
+#### Reading vehicles
+
+These functions work in `kjk_part_tick`, `kjk_pilot_plan`, `kjk_on_event`, `kjk_on_action`,
+`kjk_system_tick`, `kjk_on_time_advance`, and in a service that one of them asks. In every other
+hook they answer `SIM_ERR_UNAVAILABLE`.
+
+| Function of `mod_abi::vehicle::vehicle` | What it does | Fuel |
+|---|---|---|
+| `list(after, out)` | The numbers of the vehicles, from the lowest one above `after` on. | 800, and 50 for each vehicle |
+| `read(craft)` | The place, the speed, the hull, the shields, the sensors and the state of a vehicle, as `CraftFacts` (120 bytes). | 2,400 |
+| `parts(craft, first, out)` | Its parts, as `PartFacts` (40 bytes each). | 800, and 50 for each part |
+| `seats(craft, first, out)` | Its seats and who sits there, as `SeatFacts` (16 bytes each). | 800, and 50 for each seat |
+| `contacts(craft, first, out)` | What its sensors have found, as `ContactFacts` (56 bytes each). | 800, and 300 for each contact |
+
+A mod pays for all parts, seats and contacts that the vehicle has, also when `out` has room for only
+some of them.
+
+A vehicle keeps its number as long as it exists. Characters have numbers of the same kind, so an
+event names both in the same way. The names of records, hardpoints and seats are the numbers that
+`mod_abi::campaign::name_number` makes from the texts.
+
+The list of the vehicles also has the objects in space. The state of an object has the bit
+`craft_state::OBJECT`.
+
+A contact that the sensors have only detected has the vehicle 0. The place of a contact is where
+it is now, also when the sensors saw it for the last time a while ago. `age_ms` says how long ago
+that was. `hull` and `strength` are 0 until the contact is identified. `strength` is the same number
+as in a `PlanRow`, so a mod can compare two ships with it.
+
+#### Changing vehicles
+
+These functions ask for a change. The host carries it out at the end of the tick, and a change that
+is not possible comes back as the event `change.refused`. A mod can ask for 64 changes in a tick.
+Each of these calls costs 2,000 units of fuel. They work in the same hooks as the functions that
+read, but not in a service. In an action that runs while the game is paused they answer
+`SIM_ERR_PAUSED_FORBIDDEN`.
+
+| Function of `mod_abi::vehicle::vehicle` | What it asks for |
+|---|---|
+| `change_stat(craft, key, stat, thousandths, for_ms)` | A number of the vehicle is higher or lower for some time. |
+| `change_hull(craft, points)` | The hull gets points back or loses them. |
+| `set_part(craft, hardpoint, integrity)` | A part is damaged or repaired. A whole part has 1,000. |
+| `switch_part(craft, hardpoint, is_on)` | A part is switched on or off. |
+| `refit_part(craft, hardpoint, part)` | A new part comes into a hardpoint, or the hardpoint is empty with 0. |
+| `set_pilot(craft, pilot, faction)` | The vehicle gets another AI pilot, or loses it with 0. |
+| `order(craft, order, target)`, `send(craft, order, place)` | The AI pilot follows, attacks, stays or goes to a place. |
+| `create(new)` | A new vehicle appears near a vehicle or a character. |
+| `remove(craft)` | A vehicle or an object that this mod created disappears. |
+| `seat(who, craft, seat)`, `unseat(who)` | A character takes a seat, wherever in the area it is, or gets up. |
+| `dock(craft)`, `undock(craft)` | A ship docks at the port that is within its reach, or leaves its port. |
+
+`kjk.space@1` is the import module `kjk_space_v1`. Its functions are in `mod_abi::space::space`.
+
+- `ship(craft)` says where a ship is in the galaxy. The answer has the star system, the planet or
+  the station whose space the ship is in, and the distance to it in kilometres. For a landed ship
+  it has the landing place. It also says what kind of journey the ship is on, where the journey
+  goes and how long the charge, the jump or the landing still takes. The names are numbers
+  (`mod_abi::campaign::name_number`), and 0 stands for none. The answer is `None` when no such
+  vehicle is there or when the game has no star systems. A call costs 800 units of fuel.
+- `travel(craft, how, place)` starts a fast flight, a jump, a landing or a launch, and stops a
+  fast flight. The rules are the same as for an order of a player (`docs/STAR-SYSTEMS.md`,
+  section "How ships travel").
+- `create_object(new)` asks for a new object in open space, such as a cargo capsule or a mine
+  (`docs/VEHICLES.md`, section "Objects in space"). `NewObject` has the number of the record, the
+  vehicle near which it appears, the place, the speed, the turn and how long it stays. With
+  `stays_ms` 0 the record decides about the time. A mod can create 16 objects in a tick, and a cell
+  can have 512. The event `space.object.created` has the number of the new object and the `key` that
+  the mod chose.
+
+These rules hold for `change_stat`.
+- The change is a number of thousandths from -1,000 to 9,000. A number at -1,000 is 0, and one at
+  9,000 is ten times as large as usual.
+- It lasts for at most an hour. The same `key` and `stat` take the place of the change before, so
+  a mod can ask for more time again and again. 0 milliseconds end it.
+- The changes of all mods for one number add up.
+- A vehicle can have 64 changes. Each mod can have 8 of them, whatever the other mods do.
+- The changes are a part of the save. Every player's game knows them, so the vehicle moves in the
+  same way for everybody.
+- The guns have no spread, so there is no number for it.
+
+These rules hold for `create`.
+- A mod can create 8 vehicles in a tick. A cell can have 300 vehicles before a mod is refused
+  (`RULEBOOK.md`, chapter "Vehicles of Mods"). The log then names the mod and the cell.
+- Only a vehicle or a loadout that has a record can be created.
+- In space the place is seen from the vehicle or the character `near`. When something is there
+  already, the new ship appears higher. On a planet the vehicle stands on the ground, and it needs
+  free ground there.
+- The event `vehicle.created` has the number of the new vehicle and the `key` that the mod chose.
+
+`samples/mods/podracer` has a handling model with two engines. Its module has 5 KiB.
+`samples/mods/cloak` has a part that hides a ship. Its module has 2 KiB.
+`samples/mods/customs` has a scanner that finds smuggled goods. Its module reads ships and what the
+party carries, gives orders to AI pilots and asks for a trade. It has 8 KiB.
+
+### Decisions about space
+
+`kjk.space@1` also has seven hooks that take part in decisions of the engine. `mod_abi::providers`
+has their inputs, their answers and functions that read and write them.
+`docs/modding-sdk/tier3-spec.md`, section "Decisions about space", describes the table `[space]` with
+the ways `replace`, `claim` and `modify`.
+
+| Export | Input | Answer | When the host asks |
+|---|---|---|---|
+| `kjk_space_sensors` | `RowsCtx` (8 bytes), up to 51 `LookRow`s (72 bytes each) | A `Reading` (8 bytes) for each row | About ten times a second for each vehicle with sensors and everything within its reach |
+| `kjk_space_detail` | `RowsCtx`, up to 146 `DetailRow`s (24 bytes each) | A rank (`f32`) for each row | In each tick of a cell that has more than 64 vehicles |
+| `kjk_space_travel` | A `TravelRow` (128 bytes) | A `Way` (32 bytes) | Twice in each tick for a ship on a fast flight, once for each other question, and 100 to 300 times for a trip that the traffic plans |
+| `kjk_space_prices` | `RowsCtx`, up to 68 `GoodRow`s (56 bytes each) | A price (`u32`) for each row | Once an hour of the galaxy for each market that somebody trades with |
+| `kjk_space_trade` | `TraderCtx` (88 bytes), `PlaceRow`s and `ShelfRow`s (24 bytes each) | A `Deal` (24 bytes) | Each time a trader leaves a place |
+| `kjk_space_encounter` | `VisitCtx` (48 bytes), up to 16 `GroupRow`s (72 bytes each) | A `Visited` (16 bytes) and up to 16 `GroupRow`s | When a player comes to a point of interest whose ships are not there yet |
+| `kjk_space_generate` | `SectorCtx` (48 bytes) | A `SectorPart` (24 bytes) and up to 4,000 bytes of text | Once for each sector of a galaxy that somebody was in, when the star systems of a game are made |
+
+- The result so far is a part of each row. An answer that repeats it changes nothing.
+- The functions have no host functions, as `kjk_pilot_decide`. A call has 100,000 units of fuel, and
+  one of `kjk_space_generate` has 1,000,000.
+- When there are more rows than a call can have, there are several calls.
+- All mods with `kjk_space_sensors` together get at most 2,048 rows in a tick of a cell, and each of
+  them gets the same share. The looks of vehicles with a player on board come first, then those at
+  the nearest vehicles.
+- All mods with `kjk_space_detail` together get at most 1,168 rows in a tick of a cell, also in equal
+  shares. The nearest vehicles come first.
+- The rows that a mod does not get keep the result so far, and `mods costs` counts them.
+- A call that fails and an answer that is not possible leave the result so far. For the functions
+  with rows this holds for all rows of the call.
+- A question about travel says in `TravelRow::what` what it is about. `mod_abi::providers::travel`
+  names the eight questions and the fields of the answer that count for each. A charge can take an
+  hour and a jump 30 days. A jump can have 100 stages.
+- The traffic keeps the trips that it planned for an hour of the galaxy. A new trip through a module
+  takes about a millisecond.
+- A trader sees the places that fit into the input. When there are too many, the farthest ones are
+  left out. A price is at most 1,000,000,000.
+- `kjk_space_encounter` can keep the ships, say that nobody is there, name another record of the kind
+  `encounter`, or answer with groups of its own. A mod sees the first 16 groups.
+- A text of `kjk_space_generate` may need 64 calls. `SectorCtx::cursor` has what the call before
+  kept. The texts of all calls are read as one file. The records may have the kinds of
+  `docs/STAR-SYSTEMS.md` and no others.
+- The decisions need no memory in a snapshot, and clients never ask a mod about them. What came out of
+  them is in the snapshot as without a mod.
+
+Native crates have the same decisions as traits. These are `vehicle_api::{SensorChange, DetailChange}`
+and `space_api::{TravelChange, EconomyChange, EncounterChange, SystemGenerator}`, and
+`vehicle_api::Provided` says in which way the crate takes part.
+
+### What each mod costs
+
+A meter counts the calls, the fuel, the time and the failed calls of each
+mod. `SimWorld::mod_costs` gives the numbers, together with the events that
+the mod received and lost. The simulation never reads them, so they cannot
+change a result. The console command `mods costs` shows them, and
+`kjk playthrough --mod FOLDER` writes them into `facts.json`.
 
 ## The adapters
 
@@ -337,7 +788,7 @@ kjk_on_damage = 0
 - `module` is the module's file, a `.wasm` file inside the mod's folder.
 - `[wasm.hooks]` lists each hook function the module offers, with its
   priority. A hook with a lower priority runs first. The section must list
-  at least one function, and only the seven names of the table above.
+  at least one function, and only names that `record::WASM_HOOKS` has.
 - `rules` and `rows` name the init numbers (section "Init numbers").
   Together they may name at most 64.
 
@@ -529,7 +980,12 @@ tests on Linux, Windows, and macOS when `crates/wasm_host`,
 notice sources, `crates/record/src/manifest.rs`, `crates/session/src/mod_hooks.rs`,
 these tests, the manifest of `approved_tests`, `crates/collision/src/trig.rs`,
 `rust-toolchain.toml`, `Cargo.lock`, or the workflow change. A pull request
-that changes any of them therefore runs the WASM tests there. The `ci`
+that changes any of them therefore runs the WASM tests there. The same
+workflow also runs the checks of events, values and services
+(`session::interop_probes`) with the two bounty samples and the guest
+`relay`, and the checks of tables, systems, trades and prices
+(`session::campaign_probes`, `sim::mod_probes`) with the sample Dynamic Economy
+and the guest `broker`. It compares what they say and the hashes of the runs. The `ci`
 workflow runs the non-WASM tests (`phase2a3_mod_abi_layout`,
 `phase3_handshake`, `phase3_net_notices`, `phase3_ui_data_bus`, and
 `phase3_ui_tokens_vfs`), which need no Wasmtime, and its clippy job checks
@@ -593,7 +1049,8 @@ section.
 
 Required exports are `memory`, `kjk_view_abi_version() -> i32`,
 `kjk_view_init()`, and `kjk_view_frame()`. Allowed imports are the `"kjk"`
-trig functions and these `"kjk_view"` hostcalls:
+trig functions, the functions for vehicles and star systems (section "Drawing
+vehicles and star systems"), and these `"kjk_view"` hostcalls:
 
 - Reads:
   - `read_frame_info(dst_ptr) -> i32`: writes a 32-byte `ViewFrameInfo`.
@@ -668,6 +1125,50 @@ trig functions and these `"kjk_view"` hostcalls:
     blend to `0..=1`. The player's `Aim` ray is recomputed from the final
     placed camera. Mod camera commands are ignored during conversations,
     cutscenes, fixed script cameras, spectating another player, and photo mode.
+
+### Drawing vehicles and star systems
+
+The capability `kjk.view_vehicle@1` is for drawing modules. They can draw scanners, navigation maps
+and marks for ships with it. The manifest names it under `[requires] interfaces`, and the structs are
+in `mod_abi::view_vehicle`. The functions work only in `kjk_view_frame`.
+
+| Function of `mod_abi::view_vehicle::view_vehicle` | What it does | Fuel |
+|---|---|---|
+| `seat()` | The seat of the player, as `ViewSeat` (64 bytes): the vehicle, what the seat controls, the target of the missiles, the range of the sensors, the speed and the shares of power. It is `None` for a character on foot. | 20 |
+| `crafts(first, out)` | The vehicles that the player knows of, as `ViewCraft` (88 bytes each). The player's own vehicle comes first, and the others follow with rising distance. | 50, and 22 for each vehicle |
+| `craft(craft)` | One of these vehicles. | 20 |
+| `parts(first, out)` | The parts of the player's vehicle, as `PartFacts` (40 bytes each). | 50, and 10 for each part |
+| `space()` | The star system of the player, the nearest place, the journey and the time of the galaxy, as `ViewSpace` (88 bytes). | 20 |
+| `places(system, first, out)` | The stars, planets, moons, stations and points of interest in a star system, as `ViewPlace` (64 bytes each). With 0 these are the star systems of the galaxy. | 50, and 16 for each place |
+| `lanes(system, first, out)` | The ways from a star system to others, as `ViewLane` (32 bytes each). With 0 these are all of the galaxy. | 50, and 8 for each way |
+| `name(number, out)` | The name of a vehicle, a part, a star system, a place or a lane in the language of the player. | 20 |
+| `camera(camera)` | Puts the camera at a place beside the player's vehicle for this frame. | 20 |
+
+The list has only what the player may know, as on the usual display.
+
+- A ship that the sensors have only detected has a place and a speed. Its record, its hull and its
+  shields are 0. The state does not say that it is an enemy.
+- When the ship is identified, its record, how it is turned, its hull, its shields and whether it is
+  an enemy come in addition.
+- When the ship is scanned, the state also says whether it has cargo.
+- An object in space, such as a mine, is in the list too. When it is identified, its state has the bit
+  `view_craft::OBJECT`.
+- The player's own vehicle and the ships of the player's squad are always known completely.
+- A character on foot, and one in a vehicle without sensors, knows each vehicle within 10,000 m as if
+  it was identified.
+- In co-op the host tells each player only what the sensors of that player's vehicle have found.
+
+A component of a mod with `sync = "all_peers"` can also be on a vehicle. `read_component_batch` gives
+the rows of the vehicles that the player knows of.
+
+The camera is at most 4 times the size of the vehicle away from its middle. A small vehicle allows
+12 m. The host keeps the camera out of walls. The last mod that asks for a camera counts. The field
+of view is between 10 and 130 degrees, and 0 stands for the usual one.
+
+A game that is played alone does not know where an area is in its star system. `space()` then names
+only the planet. The time of the galaxy is 0 there, so the planets stand still.
+
+`samples/mods/customs/view_wasm` is a scanner that lists the ships around.
 
 ### Isolation, session resets, and fault recovery
 
@@ -887,4 +1388,5 @@ keys. `docs/UI-LAYOUTS.md` describes each layout key in full.
   `kjk_on_action` hook may command `actor` (the seat's own controlled body,
   including a lent companion, or for the host's seat any party member no
   player controls) and 0 otherwise. `ActionCtx::reserved` carries the caller's
-  seat in bits `0..=7`, bit 8 when set, and bit 9 while paused.
+  seat in bits `0..=7`, bit 8 when set, and bit 9 while paused. Bit 10 says that
+  the seat of a vehicle stands behind the payload.

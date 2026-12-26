@@ -129,7 +129,9 @@ fn draw(
     for (id, state) in shown {
         let material = match state.kind {
             Kind::Avatar(seat) => look.seats[usize::from(seat.0) % look.seats.len()].clone(),
-            Kind::Wanderer | Kind::Object(..) | Kind::Missile => look.wanderer.clone(),
+            Kind::Wanderer | Kind::Object(..) | Kind::Missile | Kind::Craft => {
+                look.wanderer.clone()
+            }
         };
         commands.spawn((
             Drawn(id),

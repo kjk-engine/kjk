@@ -1,0 +1,426 @@
+//! The models of vehicles and ships.
+//!
+//! The model of a record is read beside the frame when the first craft of that
+//! record comes into view, and every craft gets a copy of it. KOTOR's creatures
+//! look along their Y axis, and a craft looks along its X axis, so a model is
+//! turned by a quarter. The record turns and moves it further when its front or
+//! its origin is somewhere else.
+//!
+//! The parts of a craft have models too. Each is drawn at its hardpoint, or at the
+//! node of the vehicle's model that the hardpoint names. Every player sees the
+//! parts of every craft, because the snapshot names them. A part that is broken is
+//! not drawn. A turret turns to where its gunner aims.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use asset_odyssey::model::ModelIr;
+use asset_odyssey::texture::TextureIr;
+use bevy::ecs::system::StaticSystemParam;
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use kjk_game::fx_model::{self, Model, Spawned, Spawning};
+use kjk_game::heat_haze::HeatHazeMaterial;
+use kjk_game::hud_api::{DrawnCrafts, PresentedSnapshot, SceneSwap};
+use kjk_game::model_fx::ModelFx;
+use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
+use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact};
+use kjk_game::viewer::Placed;
+use sim::{DetQuat, InternId, SimId};
+use vehicle_api::{HardpointDef, PartDef, VehicleDef, model_place, turned};
+use vfs::resolver::Resolver;
+
+use crate::boxes;
+use crate::moving::Parts;
+
+/// What is drawn of the crafts.
+#[derive(Resource, Default)]
+pub struct Looks {
+    /// The scene that the models belong to.
+    generation: u32,
+    /// The model of each vehicle and of each part that was seen.
+    classes: BTreeMap<InternId, Look>,
+    crafts: BTreeMap<SimId, Shown>,
+    /// What the models hang from. It has the axes of the game, and its middle is
+    /// the render origin.
+    space: Option<Entity>,
+    /// The seed of the next model's particles.
+    seed: u32,
+}
+
+/// The model of a record. There is none for a part that has nothing to show.
+enum Look {
+    Loading(Task<Option<Ready>>),
+    Ready(Option<Box<Ready>>),
+}
+
+struct Ready {
+    model: Model,
+    textures: BTreeMap<String, TextureIr>,
+    /// Where the model is, seen from the craft or from the hardpoint.
+    place: Transform,
+    /// The model is a box, because there is no other one.
+    is_plain: bool,
+}
+
+struct Shown {
+    class: InternId,
+    spawned: Spawned,
+    place: Transform,
+    parts: Parts,
+    is_plain: bool,
+    /// The parts in the hardpoints, by the names of these.
+    fitted: BTreeMap<InternId, Fitted>,
+}
+
+/// A part that is drawn.
+struct Fitted {
+    part: InternId,
+    spawned: Spawned,
+    /// Where the hardpoint is, seen from the craft.
+    socket: Transform,
+    /// Where the model is, seen from the hardpoint.
+    own: Transform,
+    /// The hardpoint and the seat of the gunner, when the part is a turret.
+    turret: Option<(HardpointDef, usize)>,
+}
+
+impl Fitted {
+    /// Where the part is, seen from the craft. `aims` has where the turrets of each
+    /// seat point.
+    fn place(&self, aims: &[Vec3]) -> Transform {
+        let aim = (self.turret.as_ref()).and_then(|(turret, seat)| {
+            let (along, _) = turret.turned_to(aims.get(*seat)?.to_array());
+            Some(Vec3::from_array(along))
+        });
+        let Some(along) = aim else {
+            return self.socket * self.own;
+        };
+        // A turret turns around its own upright axis first, and then its barrel goes
+        // up or down.
+        let along = self.socket.rotation.inverse() * along;
+        let left = along.y.atan2(along.x);
+        let up = along.z.atan2(along.x.hypot(along.y));
+        let turn = Quat::from_rotation_z(left) * Quat::from_rotation_y(-up);
+        self.socket * Transform::from_rotation(turn) * self.own
+    }
+}
+
+/// What a model is made of when none of its names leads to a model.
+struct Plain {
+    boxes: ModelIr,
+    /// Whether the player's log should say that the model is missing.
+    warns: bool,
+}
+
+/// Where a model with these fields of its record is, seen from the craft or from
+/// the hardpoint.
+fn place_of(at: [f32; 3], turn_deg: [f32; 3]) -> Transform {
+    let place = model_place(at, turn_deg);
+    Transform::from_translation(Vec3::from_array(place.at)).with_rotation(turn_of(place.turn))
+}
+
+fn turn_of(turn: DetQuat) -> Quat {
+    Quat::from_array(turn.unit().map(|part| part as f32))
+}
+
+/// Where `hardpoint` is, seen from the craft: at the node that it names, or at the
+/// place in its record. `model` is that of the vehicle, and `place` says where it
+/// is in the craft.
+fn socket(hardpoint: &HardpointDef, model: &ModelIr, place: Transform) -> Transform {
+    let record = &hardpoint.record;
+    let turn = turn_of(turned(record.turn_deg));
+    let node = record.socket.as_ref().and_then(|name| {
+        let mut nodes = model.nodes.iter();
+        nodes.find(|node| node.name.eq_ignore_ascii_case(name))
+    });
+    let at = node.map_or(Vec3::from_array(record.at), |node| {
+        let [.., at] = Mat4::from_cols_array_2d(&node.world).to_cols_array_2d();
+        place * Vec3::new(at[0], at[1], at[2])
+    });
+    Transform::from_translation(at).with_rotation(turn)
+}
+
+/// A model without clips and particles that can be drawn.
+pub fn plain_model(ir: ModelIr) -> Model {
+    Model {
+        placed: Placed::at(ir, [0.0; 3]),
+        rotating: true,
+        clips: BTreeMap::new(),
+        bound: Arc::default(),
+        fx: Arc::new(ModelFx::default()),
+        chunks: Arc::default(),
+        floor: 0.0,
+    }
+}
+
+/// The first model of `names` that the game has, or the boxes of `plain`.
+fn read(
+    resolver: Option<&Resolver>,
+    names: &[String],
+    place: Transform,
+    plain: Option<Plain>,
+) -> Option<Ready> {
+    let found = resolver.and_then(|resolver| {
+        let model = (names.iter()).find_map(|name| fx_model::load(resolver, name, true))?;
+        let textures = fx_model::textures(resolver, std::iter::once(&model));
+        Some(Ready {
+            model,
+            textures,
+            place,
+            is_plain: false,
+        })
+    });
+    if let (None, false) = (&found, names.is_empty()) {
+        let instead = match plain.as_ref().is_some_and(|plain| plain.warns) {
+            true => "so its vehicle is drawn as boxes",
+            false => "so its part is not drawn",
+        };
+        warn!("the game has no model {}, {instead}", names.join(" or "));
+    }
+    found.or_else(|| {
+        Some(Ready {
+            model: plain_model(plain?.boxes),
+            textures: boxes::paints(),
+            place: Transform::IDENTITY,
+            is_plain: true,
+        })
+    })
+}
+
+/// Takes a model out of the scene.
+fn take_away(spawned: &Spawned, commands: &mut Commands) {
+    let sprays = spawned.sprays.iter().map(|spray| spray.entity);
+    for entity in std::iter::once(spawned.root).chain(sprays) {
+        // A scene that went took its models with it.
+        commands.entity(entity).try_despawn();
+    }
+}
+
+/// Takes the models away when the game goes back to the main menu.
+pub fn uninstall(world: &mut World) {
+    let looks = std::mem::take(&mut *world.resource_mut::<Looks>());
+    if let Some(space) = looks.space {
+        world.despawn(space);
+    }
+}
+
+/// Reads the models of the crafts that came into view and of their parts, and makes
+/// and removes their copies.
+#[allow(clippy::too_many_arguments)]
+pub fn load<H: RenderHub>(
+    mut looks: ResMut<Looks>,
+    (crafts, presented): (Res<DrawnCrafts>, Res<PresentedSnapshot>),
+    swap: Res<SceneSwap>,
+    primary: PrimaryScene,
+    mut models: StaticSystemParam<H::Models>,
+    mut hazes: ResMut<Assets<HeatHazeMaterial>>,
+    mut commands: Commands,
+) {
+    let looks = &mut *looks;
+    if looks.crafts.is_empty() && crafts.0.is_empty() {
+        return;
+    }
+    let mut gone = Vec::new();
+    if swap.generation != looks.generation {
+        looks.generation = swap.generation;
+        looks.classes.clear();
+        gone.extend(std::mem::take(&mut looks.crafts).into_values());
+    }
+    let stays =
+        |id: &SimId, shown: &Shown| crafts.0.get(id).is_some_and(|now| now.class == shown.class);
+    let left: Vec<SimId> = (looks.crafts.iter())
+        .filter(|(id, shown)| !stays(id, shown))
+        .map(|(id, _)| *id)
+        .collect();
+    gone.extend(left.iter().filter_map(|id| looks.crafts.remove(id)));
+    for shown in gone {
+        take_away(&shown.spawned, &mut commands);
+        for fitted in shown.fitted.values() {
+            take_away(&fitted.spawned, &mut commands);
+        }
+    }
+    let Some(scene) = primary.get() else {
+        return;
+    };
+    let root = *looks.space.get_or_insert_with(|| {
+        let axes = Transform::from_rotation(game_to_bevy());
+        commands.spawn((axes, Visibility::default())).id()
+    });
+    let catalog = swap.level.vehicles();
+    let mut spawn = |ready: &Ready| {
+        looks.seed = looks.seed.wrapping_add(1);
+        let models = <H::Models as ModelsParam>::models(&mut models);
+        let mut spawning = Spawning {
+            spawner: models.spawner(
+                (&ready.textures, None),
+                scene.area_light(),
+                Batch::default(),
+            ),
+            hazes: &mut hazes,
+            textures: &ready.textures,
+            lit: scene.lit,
+            root,
+            seed: looks.seed,
+            commands: &mut commands,
+        };
+        spawning.spawn(ready.model.copy(), false)
+    };
+    let mut old = Vec::new();
+    for (id, craft) in &crafts.0 {
+        // The game draws a creature that somebody rides as every creature.
+        let Some(vehicle) =
+            (catalog.vehicle(craft.class)).filter(|vehicle| catalog.mount(vehicle.id).is_none())
+        else {
+            continue;
+        };
+        if !looks.crafts.contains_key(id) {
+            let Some(ready) = model_of(&mut looks.classes, vehicle, &swap) else {
+                continue;
+            };
+            let spawned = spawn(ready);
+            let shown = Shown {
+                class: craft.class,
+                parts: Parts::of(vehicle, &spawned, ready.place.rotation),
+                spawned,
+                place: ready.place,
+                is_plain: ready.is_plain,
+                fitted: BTreeMap::new(),
+            };
+            looks.crafts.insert(*id, shown);
+        }
+        let Some(shown) = looks.crafts.get_mut(id) else {
+            continue;
+        };
+        let crafts = &presented.0.current().crafts;
+        let systems = (crafts.binary_search_by_key(id, |(id, _)| *id).ok())
+            .and_then(|at| crafts[at].1.systems.as_ref());
+        let whole = |hardpoint: &InternId| {
+            let part = systems?.parts.iter().find(|p| p.hardpoint == *hardpoint);
+            part.filter(|part| part.integrity > 0).map(|part| part.part)
+        };
+        let changed: Vec<InternId> = (shown.fitted.iter())
+            .filter(|(hardpoint, fitted)| whole(hardpoint) != Some(fitted.part))
+            .map(|(hardpoint, _)| *hardpoint)
+            .collect();
+        old.extend(changed.iter().filter_map(|at| shown.fitted.remove(at)));
+        for hardpoint in &vehicle.hardpoints {
+            let part = whole(&hardpoint.id).and_then(|part| catalog.part(part));
+            let Some(part) = part.filter(|_| !shown.fitted.contains_key(&hardpoint.id)) else {
+                continue;
+            };
+            let half = hardpoint.record.half.filter(|_| shown.is_plain);
+            let gunner = vehicle.gunner_of(hardpoint);
+            let part_in = (part, half, gunner.is_some());
+            let Some(ready) = model_in(&mut looks.classes, part_in, &swap) else {
+                continue;
+            };
+            let fitted = Fitted {
+                part: part.id,
+                socket: socket(hardpoint, &shown.spawned.model.placed.ir, shown.place),
+                own: ready.place,
+                turret: gunner.map(|seat| (hardpoint.clone(), seat)),
+                spawned: spawn(ready),
+            };
+            shown.fitted.insert(hardpoint.id, fitted);
+        }
+    }
+    for fitted in old {
+        take_away(&fitted.spawned, &mut commands);
+    }
+}
+
+/// The look with this number, which `read` makes when it is needed for the first
+/// time. There is none while it is read.
+fn look(
+    classes: &mut BTreeMap<InternId, Look>,
+    id: InternId,
+    read: impl FnOnce() -> Task<Option<Ready>>,
+) -> Option<&Ready> {
+    let look = classes.entry(id).or_insert_with(|| Look::Loading(read()));
+    if let Look::Loading(task) = look {
+        let done = block_on(poll_once(task))?;
+        *look = Look::Ready(done.map(Box::new));
+    }
+    match look {
+        Look::Ready(ready) => ready.as_deref(),
+        Look::Loading(_) => None,
+    }
+}
+
+/// The model of `vehicle`. There is none while it is read.
+fn model_of<'l>(
+    classes: &'l mut BTreeMap<InternId, Look>,
+    vehicle: &VehicleDef,
+    swap: &SceneSwap,
+) -> Option<&'l Ready> {
+    look(classes, vehicle.id, || {
+        let plain = Plain {
+            boxes: boxes::of_hull(vehicle),
+            warns: true,
+        };
+        let names: Vec<String> = vehicle.record.model.iter().cloned().collect();
+        let place = place_of(vehicle.record.model_at, vehicle.record.model_turn_deg);
+        let resolver = swap.resolver.clone();
+        AsyncComputeTaskPool::get()
+            .spawn(async move { read(resolver.as_deref(), &names, place, Some(plain)) })
+    })
+}
+
+/// The model of `part` in a hardpoint. `half` is half the size of the box that is
+/// drawn when the part has no model. The box of a turret has a barrel. There is no
+/// model while it is read.
+fn model_in<'l>(
+    classes: &'l mut BTreeMap<InternId, Look>,
+    (part, half, is_turret): (&PartDef, Option<[f32; 3]>, bool),
+    swap: &SceneSwap,
+) -> Option<&'l Ready> {
+    let record = &part.record;
+    let names: Vec<String> = (record.model.iter().chain(&record.fallback_model))
+        .cloned()
+        .collect();
+    // The same part can be in boxes of other sizes, so each size is a look of its
+    // own.
+    let id = match half.filter(|_| names.is_empty()) {
+        Some([x, y, z]) => InternId::of(&format!("{}#{x},{y},{z},{is_turret}", part.name)),
+        None => part.id,
+    };
+    look(classes, id, || {
+        let plain = half.map(|half| Plain {
+            boxes: boxes::of_part(half, is_turret),
+            warns: false,
+        });
+        let place = place_of(record.model_at, record.model_turn_deg)
+            .with_scale(Vec3::splat(record.model_scale));
+        let resolver = swap.resolver.clone();
+        AsyncComputeTaskPool::get()
+            .spawn(async move { read(resolver.as_deref(), &names, place, plain) })
+    })
+}
+
+/// Puts every model where its craft is, and moves its wheels or its legs. The
+/// places count from the render origin, which is near the camera, so that a ship
+/// far from the middle of its area does not tremble.
+pub fn place(
+    mut looks: ResMut<Looks>,
+    crafts: Res<DrawnCrafts>,
+    origin: Option<Res<RenderOrigin>>,
+    time: Res<Time>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let clock = (time.elapsed_secs_f64(), time.delta_secs());
+    for (id, shown) in &mut looks.bypass_change_detection().crafts {
+        let Some(craft) = crafts.0.get(id) else {
+            continue;
+        };
+        let at = game_to_bevy().inverse() * to_bevy_exact(craft.exact, origin.as_deref());
+        let place = Transform::from_translation(at).with_rotation(craft.rot);
+        let parts = (shown.fitted.values()).map(|part| (&part.spawned, part.place(&craft.aims)));
+        for (spawned, own) in std::iter::once((&shown.spawned, shown.place)).chain(parts) {
+            if let Ok(mut transform) = transforms.get_mut(spawned.root) {
+                *transform = place * own;
+            }
+        }
+        (shown.parts).animate(&mut shown.spawned, craft, clock, &mut transforms);
+    }
+}

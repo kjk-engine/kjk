@@ -1,0 +1,48 @@
+schema = 1
+record = "kjk.vehicles:vehicle/speeder_bike"
+
+[fields]
+name = "Speeder bike"
+model = "plc_swpbike1"
+# The origin of the model is on the ground, and its front is on its other side.
+model_at = [0.0, 0.0, -0.9]
+model_turn_deg = [180.0, 0.0, 0.0]
+mass_kg = 320
+hull = [
+    { at = [-1.4, 0.0, -0.13], half = [2.0, 0.32, 0.37] },
+    { at = [1.35, 0.68, -0.18], half = [2.0, 0.4, 0.23] },
+    { at = [1.35, -0.68, -0.18], half = [2.0, 0.4, 0.23] },
+]
+tuning = { air = "kjk.vehicles:handling/speeder_hover" }
+hull_points = 400
+# A bike is small.
+signature = 0.3
+
+[fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [-0.75, 0.0, 0.2]
+pose = "speeder_ride"
+channels = ["flight"]
+camera = "chase_low"
+exits = [[-1.2, 1.2, -0.4], [-1.2, -1.2, -0.4]]
+open = true
+
+[fields.seats.passenger]
+order = 1
+kind = "passenger"
+at = [-1.45, 0.0, 0.4]
+pose = "speeder_ride_back"
+exits = [[-1.8, 1.2, -0.4], [-1.8, -1.2, -0.4]]
+open = true
+
+[fields.hardpoints.booster]
+kinds = ["booster", "engine"]
+size = 1
+socket = "exhaust_root"
+at = [-3.0, 0.0, 0.0]
+
+[fields.hardpoints.paint]
+order = 1
+kinds = ["paint"]
+size = 1

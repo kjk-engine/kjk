@@ -62,6 +62,35 @@ pub mod containers;
 #[cfg(feature = "probes")]
 pub mod coop_items;
 pub mod coop_talk;
+mod craft_around;
+mod craft_choices;
+mod craft_detail;
+pub(crate) mod craft_docks;
+pub(crate) mod craft_facts;
+pub(crate) mod craft_fleets;
+mod craft_guns;
+mod craft_harm;
+pub mod craft_hooks;
+mod craft_missiles;
+mod craft_mounts;
+mod craft_news;
+pub(crate) mod craft_objects;
+mod craft_parts;
+mod craft_pilots;
+mod craft_plans;
+pub(crate) mod craft_pods;
+mod craft_range;
+pub(crate) mod craft_repairs;
+pub(crate) mod craft_seats;
+mod craft_sensors;
+pub(crate) mod craft_sky;
+pub(crate) mod craft_spawn;
+mod craft_squads;
+pub(crate) mod craft_stages;
+pub(crate) mod craft_systems;
+pub(crate) mod craft_travel;
+mod craft_turrets;
+pub(crate) mod crafts;
 mod cutscene_combat;
 pub mod drivers;
 use crate::script::dialogue::Told;
@@ -127,6 +156,12 @@ pub mod hold_probes;
 #[cfg(feature = "probes")]
 pub mod medpac_hit_probes;
 mod minigame;
+pub(crate) mod mod_campaign;
+pub use mod_campaign::MOST_SKIP_S;
+mod mod_prices;
+#[cfg(feature = "probes")]
+pub mod mod_probes;
+pub(crate) mod mod_systems;
 #[cfg(feature = "probes")]
 pub mod own_item_probes;
 #[cfg(feature = "probes")]
@@ -161,6 +196,7 @@ pub mod rows_by_label_probes;
 mod scene;
 #[cfg(feature = "probes")]
 pub mod scream_probes;
+pub(crate) mod ship_fight;
 #[cfg(feature = "probes")]
 pub mod speaker_probes;
 #[cfg(feature = "probes")]
@@ -279,7 +315,7 @@ pub fn seen_cuts_with_rules(
         });
         wall.fraction < 1.0 || wall.start_solid
     };
-    for plugin in stage_plugins.iter() {
+    for plugin in sim_world::combat_stages(&stage_plugins) {
         let cuts = plugin.seen_cuts(
             &level.anims,
             ps,
@@ -297,23 +333,24 @@ pub fn seen_cuts_with_rules(
     }
     Vec::new()
 }
+pub(crate) use crafts::{craft_entity, level_crafts};
+pub(crate) use ship_fight::OwnShip;
 pub use sim_v7::ModSettings;
 pub use sim_world::SHOT;
 pub use sim_world::muzzle::{hand_muzzle, muzzle, shot_muzzle};
-pub use stages::{Phase, Stage, StagePlugin, default_stage_plugins, set_default_stage_plugins};
+pub use stages::{Phase, SimPlugin, Stage, default_stage_plugins, set_default_stage_plugins};
 #[cfg(feature = "probes")]
 pub use stages::{
     ScheduledSystem, scheduled_systems, scheduled_systems_with, stage_order, stage_order_with,
 };
+pub use {crafts::LevelCraft, interaction::*, level::*};
 use {harm::*, state::*};
-pub use {interaction::*, level::*};
 
 use crate::instance::Instances;
 use crate::snapshot::{
     Departing, EntityState, Going, Kind, ObjectState, Place, SimId, Snapshot, Stash, Transition,
 };
 
-use crate::combat::sheet::SheetSimExt as _;
 pub use sim_world::BODY;
 pub use sim_world::StepReason;
 use sim_world::{
@@ -730,7 +767,8 @@ pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
                 in_party(avatar, &fighting.0),
             )
         }),
-    );
+    )
+    .with_boardings(&scripts.state.reputation.boardings);
     let mut stopped: Vec<u32> = (sides.met(shooter, targets.met_by(shooter)).iter())
         .map(|body| body.entity & !BODY)
         .filter(|&entity| entity != shooter.0)
@@ -936,6 +974,7 @@ type RestoreRow = (
     Option<&'static Object>,
     Option<&'static Bolt>,
     Option<&'static Wanderer>,
+    Option<&'static sim_world::craft::CraftBody>,
 );
 
 pub struct SimWorld {
@@ -944,6 +983,7 @@ pub struct SimWorld {
     schedule: Schedule,
     rows: QueryState<EntityRow, bevy_ecs::query::Allow<Away>>,
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
+    craft_rows: crafts::CraftRows,
     live_ids_scratch: Vec<SimId>,
     needs_full_prune: bool,
 }
@@ -1128,15 +1168,9 @@ impl SimWorld {
             .find(|(_, avatar, ..)| avatar.0 == seat)
             .map(|(id, _, sheet, fighting)| (id.0, sheet, fighting))
             .ok_or(format!("seat {} has no character", seat.0))?;
-        let (mut made, career, unspent) =
-            crate::creation::sheet(&classes, creation, sheet.0.faction)
+        let (made, career, unspent) =
+            crate::creation::player(&classes, creation, sheet.0.faction, tsl)
                 .map_err(|refused| format!("creation refused: {refused:?}"))?;
-        if tsl {
-            made.flags |= crate::combat::sheet::flags::TSL;
-        }
-        made.flags |= crate::combat::sheet::flags::PLAYER_CHARACTER;
-        made.mastery = crate::combat::sheet::mastery::of_classes(&career, true);
-        made.force_levels = crate::combat::Sheet::force_levels_of(&career, Some(&classes));
         sheet.0 = made;
         fighting.0 = Fighter::of(&made);
         fighting.0.stance_set = stance;
@@ -1629,6 +1663,12 @@ impl SimWorld {
                 self.live_ids_scratch.clear();
                 self.live_ids_scratch
                     .extend(self.rows.iter(&self.world).map(|row| row.0.0));
+                // A mod can give a craft a component too.
+                let mut crafts = self
+                    .world
+                    .query_filtered::<&Id, With<sim_world::craft::CraftBody>>();
+                self.live_ids_scratch
+                    .extend(crafts.iter(&self.world).map(|id| id.0));
                 self.live_ids_scratch.sort_unstable_by_key(|id| id.0);
                 let live = &self.live_ids_scratch;
                 self.world

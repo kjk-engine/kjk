@@ -1,0 +1,10 @@
+# The drive of a large ship. Its jumps take half as long again as those of a small ship.
+schema = 1
+record = "kjk.vehicles:part/large_hyperdrive"
+
+[fields]
+name = "Large hyperdrive"
+kind = "hyperdrive"
+size = 5
+points = 2000
+jump_drive = 1.5

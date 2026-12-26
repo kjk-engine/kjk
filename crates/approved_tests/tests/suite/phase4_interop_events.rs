@@ -202,7 +202,7 @@ fn record_id_custom_tag_id_and_custom_record_pack() {
         id.to_string(),
         "tsl:custom/kjk.quest@1/quest/taris_bounty_01"
     );
-    assert_eq!(id.game(), Game::Kotor2);
+    assert_eq!(id.game(), Some(Game::Kotor2));
     assert_eq!(id.module(), None);
 
     // TagId is deterministic, lowercase-normalized, 64-bit BLAKE3 prefix.
