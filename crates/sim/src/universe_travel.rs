@@ -55,10 +55,6 @@ const MM_PER_KM: i64 = 1_000_000;
 /// Ships that arrive at the same place come out this far beside each other, in millimetres.
 const BESIDE_MM: f64 = 2_000_000.0;
 
-/// How far from the middle of a planet, a moon or a star the way of a ship on a fast flight
-/// is at least, in radii.
-const CLEARS_RADII: f64 = rules::space::travel::CLEARS_RADII;
-
 /// How much farther away from everything that way is, in millimetres. That is 50 kilometres.
 const CLEARS_MM: f64 = 50_000_000.0;
 
@@ -860,7 +856,8 @@ impl Universe {
                 ..cruise
             };
             self.put_travel(cell, id, Some(Travel::Cruise(cruise)));
-            let way = to.and_then(|to| way_to(&cruise, to, &sky));
+            let clears_radii = self.rules().space.travel.clears_radii;
+            let way = to.and_then(|to| way_to(&cruise, to, &sky, clears_radii));
             // An order for the helm that was about the old goal ends.
             self.point(cell, id, way);
             return Ok(());
@@ -1129,7 +1126,8 @@ impl Universe {
         match travel {
             Travel::Cruise(cruise) => {
                 if let Some(target) = cruise.target {
-                    self.point(home, id, way_to(&cruise, target, &sky));
+                    let clears_radii = self.rules().space.travel.clears_radii;
+                    self.point(home, id, way_to(&cruise, target, &sky, clears_radii));
                 }
                 self.told(id, TravelStep::Started(cruise.target));
             }
@@ -1206,7 +1204,8 @@ impl Universe {
             && ship.is_ordered
             && let Some(target) = cruise.target
         {
-            self.point(cell, id, way_to(&cruise, target, &sky));
+            let clears_radii = self.rules().space.travel.clears_radii;
+            self.point(cell, id, way_to(&cruise, target, &sky, clears_radii));
         }
     }
 
@@ -1457,7 +1456,7 @@ impl Universe {
 
 /// The way from a ship to its goal, along the axes of the system. When a planet, a moon, a
 /// star, a station or a point of interest is between the two, it is the way around that one.
-fn way_to(cruise: &Cruise, to: InternId, sky: &Sky) -> Option<DVec3> {
+fn way_to(cruise: &Cruise, to: InternId, sky: &Sky, clears_radii: f64) -> Option<DVec3> {
     let seen = |place: InternId| -> Option<DVec3> {
         let at = sky.catalog.place_mm(place, sky.galaxy_ms)?;
         let way = |axis: usize| (at[axis] - cruise.at_mm[axis]) as f64;
@@ -1485,7 +1484,7 @@ fn way_to(cruise: &Cruise, to: InternId, sky: &Sky) -> Option<DVec3> {
             // The goal can be closer to it than ships usually come.
             let left: DVec3 = std::array::from_fn(|axis| goal[axis] - middle[axis]);
             let left = dot(left, left).sqrt();
-            let clear = hull * CLEARS_RADII + CLEARS_MM;
+            let clear = hull * clears_radii + CLEARS_MM;
             let clear = if left < clear { left } else { clear };
             let past = dot(middle, middle) - along * along;
             (past < clear * clear).then_some((along, middle, hull, clear))

@@ -365,7 +365,7 @@ impl SeatCells {
     }
 
     /// The cell of the character.
-    fn home(&self) -> Option<CellId> {
+    pub(super) fn home(&self) -> Option<CellId> {
         self.set.first().map(|cell| cell.interest.cell)
     }
 

@@ -820,9 +820,8 @@ mod cap_stub {
     use script_host::{ScriptCaps, ScriptError, ScriptFilter, ScriptModule};
     use sim_core::SimId;
     use sim_core::campaign::{Campaign, ModRequest, Owner, PurseId, Stack, Whereabouts};
-    use sim_core::cold_cx::{
-        ColdCx, ColdCxBackend, DeferredModEvent, KvError, KvSync, KvValue, PendingModNotice,
-    };
+    use sim_core::cold_cx::{ColdCx, ColdCxBackend, DeferredModEvent, KvError, KvSync, KvValue};
+    use sim_core::hooks::PendingModNotice;
 
     pub struct StubCampaign;
 

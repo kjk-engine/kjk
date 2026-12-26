@@ -86,20 +86,11 @@ pub struct Shots {
     /// seen.
     looks: BTreeMap<InternId, Look>,
     /// The shots of the last frame.
-    flying: BTreeMap<ShotKey, FlyingShot>,
+    flying: BTreeMap<ShotKey, DrawnShot>,
     flashes: Vec<Flash>,
     /// The crafts of the last frame that are out of action and can break up.
     wrecks: BTreeMap<SimId, Wreck>,
     seed: u32,
-}
-
-/// A shot of the last frame, with its exact place in the area.
-struct FlyingShot {
-    shot: DrawnShot,
-    /// Where the shot left the gun, when known from a snapshot.
-    from: Option<DVec3>,
-    /// Where it was drawn last, in metres of the area.
-    exact: DVec3,
 }
 
 /// A craft that can break up soon.
@@ -263,37 +254,18 @@ fn shield_at(craft: &CraftState, at: Vec3, catalog: &VehicleCatalog) -> Option<I
     (systems.shields[side] > 0).then_some(generator.part)
 }
 
-/// Where the shot `key` left the gun, if `snapshot` still has it.
-fn shot_from(snapshot: &Snapshot, key: ShotKey) -> Option<DVec3> {
-    let live = snapshot
-        .shots
-        .iter()
-        .find(|shot| (shot.shooter, shot.gun, shot.start_ms) == key)?;
-    Some(DVec3::from_array(live.from.metres()))
-}
-
-/// Where `shot` is in the area in `f64` metres, preserving sub-millimetre
-/// alignment with hulls far from the origin when its starting point is known.
-fn shot_exact(shot: &DrawnShot, from: Option<DVec3>) -> DVec3 {
-    from.map_or_else(
-        || shot.at.as_dvec3(),
-        |from| from + shot.vel.as_dvec3() * (f64::from(shot.age_ms) / 1_000.0),
-    )
-}
-
 /// Where a shot that is gone hit something. That is a craft, or the place where
 /// the shot was drawn last.
 fn hit(
-    (key, flying): (ShotKey, &FlyingShot),
+    (key, shot): (ShotKey, &DrawnShot),
     crafts: &DrawnCrafts,
     snapshot: &Snapshot,
     catalog: &VehicleCatalog,
 ) -> Flash {
-    let shot = &flying.shot;
     let radius = (catalog.shot(shot.kind)).map_or(0.0, |shot| shot.record.radius_m);
     // The craft can be drawn at a slightly different time than the shot.
     let ends = [-LAST_WAY_S, LAST_WAY_S]
-        .map(|seconds| flying.exact + shot.vel.as_dvec3() * f64::from(seconds));
+        .map(|seconds| shot.exact + shot.vel.as_dvec3() * f64::from(seconds));
     let struck = (crafts.0.iter())
         .filter(|(id, _)| **id != key.0)
         .filter_map(|(id, craft)| {
@@ -311,7 +283,7 @@ fn hit(
     Flash {
         kind: shield.unwrap_or(shot.kind),
         on: struck.map(|(_, id, _)| id),
-        at: struck.map_or(flying.exact, |(.., at)| at.as_dvec3()),
+        at: struck.map_or(shot.exact, |(.., at)| at.as_dvec3()),
         age_s: 0.0,
         lasts_s: FLASH_S,
         wide: 1.0,
@@ -446,8 +418,7 @@ pub fn draw<H: RenderHub>(
     }
     shots.flashes.retain(|flash| flash.stays(&crafts));
     let snapshot = presented.0.current();
-    for (key, flying) in &old {
-        let shot = &flying.shot;
+    for (key, shot) in &old {
         let Some(record) = catalog.shot(shot.kind).map(|shot| &shot.record) else {
             continue;
         };
@@ -455,7 +426,7 @@ pub fn draw<H: RenderHub>(
         if drawn.0.contains_key(key) || left_ms <= LAST_WAY_S * 1_000.0 {
             continue;
         }
-        let flash = hit((*key, flying), &crafts, snapshot, catalog);
+        let flash = hit((*key, shot), &crafts, snapshot, catalog);
         hear(record.hit_sound.as_ref(), flash.exact(&crafts).as_vec3());
         let generator = catalog.part(flash.kind);
         if let Some(shield) = generator.and_then(|part| part.record.shield.as_ref()) {
@@ -474,19 +445,7 @@ pub fn draw<H: RenderHub>(
     }
     let mut last = None;
     for (key, shot) in &drawn.0 {
-        let from = old
-            .get(key)
-            .and_then(|was| was.from)
-            .or_else(|| shot_from(snapshot, *key));
-        let exact = shot_exact(shot, from);
-        shots.flying.insert(
-            *key,
-            FlyingShot {
-                shot: *shot,
-                from,
-                exact,
-            },
-        );
+        shots.flying.insert(*key, *shot);
         // The guns of a craft that fire together make one sound.
         let salvo = (key.0, key.2, shot.kind);
         if old.contains_key(key) || shot.age_ms > LATE_MS || last == Some(salvo) {
@@ -494,17 +453,13 @@ pub fn draw<H: RenderHub>(
         }
         last = Some(salvo);
         let record = catalog.shot(shot.kind).map(|shot| &shot.record);
-        hear(
-            record.and_then(|record| record.sound.as_ref()),
-            exact.as_vec3(),
-        );
+        hear(record.and_then(|record| record.sound.as_ref()), shot.at);
     }
 
     let eye = cameras.iter().next().map(GlobalTransform::translation);
     let to_space = game_to_bevy().inverse();
     let mut streaks: BTreeMap<InternId, Vec<Transform>> = BTreeMap::new();
-    for flying in shots.flying.values() {
-        let shot = &flying.shot;
+    for shot in shots.flying.values() {
         let way = shot.vel.normalize_or(Vec3::X);
         let Some(record) = catalog.shot(shot.kind).map(|shot| &shot.record) else {
             continue;
@@ -513,7 +468,7 @@ pub fn draw<H: RenderHub>(
         // drawn as long as it will be, so that nothing is seen behind the gun.
         let flown = shot.vel.length() * shot.age_ms / 1_000.0;
         let length = (flown / record.length_m.max(0.01)).clamp(0.05, 1.0);
-        let front = to_bevy_exact(flying.exact, origin.as_deref());
+        let front = to_bevy_exact(shot.exact, origin.as_deref());
         let far = eye.map_or(0.0, |eye| front.distance(eye));
         let wide = (far * LEAST_WIDE / record.width_m.max(0.01)).max(1.0);
         let at = to_space * front;

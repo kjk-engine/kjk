@@ -34,6 +34,9 @@ pub struct DrawnShot {
     pub kind: InternId,
     /// Where it is in the area, in metres.
     pub at: Vec3,
+    /// The same place with all its digits. Far from the middle of the area, `at`
+    /// steps by millimetres.
+    pub exact: DVec3,
     /// Metres per second, along the axes of the area.
     pub vel: Vec3,
     /// How long it has flown.
@@ -74,6 +77,7 @@ fn drawn(shot: &CraftShot, (at, age_ms): (DVec3, f64)) -> DrawnShot {
     DrawnShot {
         kind: shot.kind,
         at: at.as_vec3(),
+        exact: at,
         vel: Vec3::from_array(shot.vel),
         age_ms: age_ms as f32,
     }
@@ -139,18 +143,34 @@ impl OwnShots {
     ) -> impl Iterator<Item = (ShotKey, DrawnShot)> {
         let predicted = own.last().map_or(&[][..], |snapshot| &snapshot.shots);
         for shot in predicted.iter().filter(|shot| shot.shooter == craft) {
-            self.0.entry(key(shot)).or_insert(OwnShot {
-                shot: *shot,
-                last: (DVec3::from_array(shot.from.metres()), 0.0),
-                is_over: false,
-            });
+            let shot_key = key(shot);
+            self.0
+                .entry(shot_key)
+                .and_modify(|own| {
+                    if !known.contains_key(&shot_key) {
+                        let shift = DVec3::from_array(shot.from.metres())
+                            - DVec3::from_array(own.shot.from.metres());
+                        own.last.0 += shift;
+                        own.shot = *shot;
+                    }
+                })
+                .or_insert(OwnShot {
+                    shot: *shot,
+                    last: (DVec3::from_array(shot.from.metres()), 0.0),
+                    is_over: false,
+                });
         }
         let catalog = scene.level.vehicles();
         self.0.retain(|key, own| {
             let host = known.get(key);
             // The host's snapshots go past the shot, and it is not there.
             let is_gone = host.is_none() && newest_ms >= key.2 && ms >= key.2 as f64;
-            own.shot = host.copied().unwrap_or(own.shot);
+            if let Some(&host) = host {
+                let shift = DVec3::from_array(host.from.metres())
+                    - DVec3::from_array(own.shot.from.metres());
+                own.last.0 += shift;
+                own.shot = host;
+            }
             let life_ms = catalog.shot(own.shot.kind).map(|kind| kind.record.life_ms);
             let ends = life_ms.map(|life_ms| own.shot.from_ms() + u64::from(life_ms));
             key.0 == craft && !is_gone && ends.is_some_and(|ends| ms < ends as f64)
@@ -187,6 +207,7 @@ pub(crate) fn missiles(
             let drawn = DrawnShot {
                 kind: craft.class,
                 at: craft.at,
+                exact: craft.exact,
                 vel: craft.vel,
                 age_ms: (ms - missile.start_ms as f64).max(0.0) as f32,
             };

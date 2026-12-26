@@ -2575,7 +2575,9 @@ impl Universe {
                             flies: bolt.map(|bolt| {
                                 let velocity = bolt.0.velocity_at(now_ms);
                                 let door = speeds.get(&[src_cell, dst_cell]);
-                                door.map_or(velocity, |door| math::sub(velocity, *door))
+                                door.map_or(velocity, |door| {
+                                    math::sub(velocity, door.at_units(pos_units))
+                                })
                             }),
                         });
                     }

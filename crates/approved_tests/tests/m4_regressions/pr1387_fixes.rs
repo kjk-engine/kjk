@@ -52,6 +52,50 @@ fn sim_anchored_ship_rotated_portal_checks_bolt_in_local_frame() {
 }
 
 #[test]
+fn sim_spinning_anchored_ship_portal_accounts_for_tangential_velocity() {
+    sim::band_probes::spinning_anchored_ship_portal_accounts_for_tangential_velocity();
+}
+
+#[test]
+fn sim_world_history_undo_aligns_slots_after_mid_tick_fit_resize() {
+    let id = sim::SimId(7);
+    let body_at_10 = collision::Body {
+        entity: id.0,
+        min: [1.0, 2.0, 3.0],
+        max: [2.0, 3.0, 4.0],
+        contents: collision::Contents::BODY,
+    };
+    let body_at_74 = collision::Body {
+        entity: id.0,
+        min: [5.0, 6.0, 7.0],
+        max: [6.0, 7.0, 8.0],
+        contents: collision::Contents::BODY,
+    };
+
+    let mut history = sim::History::new(0);
+    history.record(10, id, Some(body_at_10), true);
+    // At initial len = 64, tick 74 shares slot 10 with tick 10.
+    let undo = history.before(74);
+
+    // Grow ring capacity mid-tick (1000 ms / 8 ms + 1 = 126 slots), then record tick 74.
+    let mut book = rules::RuleBook::default();
+    book.sabers.lag.rewind_ms = 1_000;
+    history.fit(8, &book);
+    history.record(74, id, Some(body_at_74), true);
+    assert_eq!(history.body_at(74, id), Some(body_at_74));
+    assert_eq!(history.body_at(10, id), Some(body_at_10));
+
+    // Undoing tick 74 after the resize must clear slot 74 and keep tick 10 at slot 10.
+    history.undo(undo);
+    assert_eq!(history.body_at(74, id), None);
+    assert_eq!(history.body_at(10, id), Some(body_at_10));
+
+    // Pruning to slot 74 must drop `id` (slot 74 is cleanly None, not misaligned tick 10).
+    history.prune_to_slot(74);
+    assert_eq!(history.body_at(10, id), None);
+}
+
+#[test]
 fn universe_host_change_cells_reports_living_occupancy_against_max_active() {
     universe_host::host::probes::change_cells_reports_living_occupancy_against_max_active();
 }

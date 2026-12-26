@@ -25,8 +25,31 @@ pub struct SeatedBodies {
     /// What seated bodies hang from when the render origin is shifted. It has
     /// the axes of the game, and its middle is the render origin (`looks.space`).
     space: Option<Entity>,
-    /// Original parent (`SceneRoot`) of each reparented body root.
-    reparented: BTreeMap<Entity, Entity>,
+    /// Original parent (`SceneRoot`, or `None` if unparented) of each reparented body root.
+    reparented: BTreeMap<Entity, Option<Entity>>,
+}
+
+/// Restores a reparented body to its original parent (or detaches it when it had none).
+fn restore_parent(
+    body: Entity,
+    old_parent: Option<Entity>,
+    transforms: &Query<&mut Transform>,
+    commands: &mut Commands,
+) {
+    if !transforms.contains(body) {
+        return;
+    }
+    match old_parent {
+        Some(parent) if transforms.contains(parent) => {
+            commands.entity(body).try_insert(ChildOf(parent));
+        }
+        Some(_) => {
+            commands.entity(body).try_despawn();
+        }
+        None => {
+            commands.entity(body).try_remove::<ChildOf>();
+        }
+    }
 }
 
 /// Ensures `body` is a child of the render-origin-centered `space`, remembering
@@ -45,13 +68,8 @@ fn attach_to_space(
             .id()
     });
     let current = parents.get(body).ok().map(ChildOf::parent);
-    if !state.reparented.contains_key(&body)
-        && let Some(parent) = current
-        && parent != space
-    {
-        state.reparented.insert(body, parent);
-    }
     if current != Some(space) {
+        state.reparented.entry(body).or_insert(current);
         commands.entity(body).try_insert(ChildOf(space));
     }
     kept.insert(body);
@@ -78,14 +96,7 @@ pub fn sit(
     if swap.generation != state.generation {
         state.generation = swap.generation;
         for (body, old_parent) in std::mem::take(&mut state.reparented) {
-            if !transforms.contains(body) {
-                continue;
-            }
-            if transforms.contains(old_parent) {
-                commands.entity(body).try_insert(ChildOf(old_parent));
-            } else {
-                commands.entity(body).try_despawn();
-            }
+            restore_parent(body, old_parent, &transforms, &mut commands);
         }
         if let Some(space) = state.space.take() {
             commands.entity(space).try_despawn();
@@ -146,13 +157,6 @@ pub fn sit(
         let Some(old_parent) = state.reparented.remove(&body) else {
             continue;
         };
-        if !transforms.contains(body) {
-            continue;
-        }
-        if transforms.contains(old_parent) {
-            commands.entity(body).try_insert(ChildOf(old_parent));
-        } else {
-            commands.entity(body).try_despawn();
-        }
+        restore_parent(body, old_parent, &transforms, &mut commands);
     }
 }
