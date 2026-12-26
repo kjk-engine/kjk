@@ -94,6 +94,6 @@ pub use msg::{
 };
 pub use server::{
     CopyRefusal, CopySent, EncodeJob, EncodedJob, MAX_QUEUED_COPIES,
-    MOD_COMPONENT_FRAME_WARN_BYTES, RECONNECT_US, Server, ServerConfig, ServerEvent, ServerStats,
-    TAKEOVER_QUIET_US,
+    MOD_COMPONENT_FRAME_WARN_BYTES, RECONNECT_US, SENT_AWAY_US, SeatKey, Server, ServerConfig,
+    ServerEvent, ServerStats, TAKEOVER_QUIET_US,
 };

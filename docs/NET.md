@@ -194,6 +194,13 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   hears the token's seat (`InUse`: another game on the same machine plays
   it), the game joins again without the token. Scripted and headless runs
   keep no tokens.
+- A server can send a player to another server with `Server::send_away`. The
+  player's connection ends with `Refusal::Moved`, which has the address of the
+  other server. The client joins that one with the token of its seat and tells
+  the game with `ClientEvent::Moved`. A player who did not hear the answer
+  gets it again after joining the old server once more. The old server
+  remembers this for 60 seconds. A client that is sent on more than 4 times
+  in a row gives up.
 - Actions name objects by their index in the module: those waiting are
   dropped when an install starts and when it commits, and none is taken
   while it loads or from a player not loaded in the current epoch.
@@ -715,13 +722,13 @@ the replay of the host's recording. It fails when a player saw a loading screen,
 when a scene was not spawned before its crossing, and when a frame around a
 crossing was too long.
 
-## Several universes of one server (`sim::handoff`, `universe_host::handoff`)
+## Several universes of one server (`sim::handoff`, `universe_host::ferry`)
 
 A server can run several universes, for example one for each planet. A ship goes from one
 to another with everybody and everything aboard. A character can also go alone. This is
-called a handoff. The simulation has it, and no host uses it yet. The connection of a
-player does not move to another host either. What is still missing is in
-`docs/superpowers/plans/2026-12-25-space-vehicles-handover.md`.
+called a handoff. `UniverseHost` carries it out, and the players then connect to the
+server of the other universe. No program starts several servers yet. What is still missing
+is in `docs/superpowers/plans/2026-12-25-space-vehicles-handover.md`.
 
 - **Numbers.** The universes of a server share one set of numbers for characters, items,
   effects, ships and parts. Each universe gives out only its own share (`IdShare`). A ship
@@ -767,9 +774,45 @@ crew dropped between the save and the next handoff can be lost.
 Two processes can use the same folder, because each file is written by only one of them.
 A file gets its name only after all of it is on the disk.
 
+### The host and the players
+
+`UniverseHost::sail_with` turns the handoffs on. It gets a `Ferry` and the address of each
+other server. The ferry is a thread that reads and writes the folder, so a slow disk does
+not stop the game. One ship after the other leaves or comes:
+
+1. The host takes a ship on its way out of the universe between two ticks. The ferry writes
+   it to the folder with the keys of its players. The players stay connected and see
+   nothing new until the ship has arrived.
+2. The ferry of the other universe looks at the folder every 50 milliseconds and finds the
+   ship. Its host chooses a seat for each player and keeps it with `Server::reserve`. A
+   player keeps the number of the seat when it is free. The ship comes into the universe
+   between two ticks, and the ferry writes the answer.
+3. The first host sees the answer and sends the players to the other server.
+
+The other host can refuse the ship, for example when it has no free seat or does not know
+the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the ship
+down. The ship comes back to its players, who are still connected. After 5 seconds it can
+leave again.
+
+The host changes its universe first, and the ferry writes the change afterwards. In between,
+the host does not copy the universe for the database, and no other ship leaves or comes. A
+server that stops in this moment starts again as if the change had not happened. A ship that
+cannot be written comes back at once. The recording has every handoff.
+
+A server that starts again calls `Handoffs::recover` first. Then it keeps the seats of the
+players in its last save, and after them the seats that `Handoffs::arrived` lists. These are
+the players whose ship came after the save.
+
+A player who is in the same process as the server cannot go to another server. So this is
+only for servers without a player of their own.
+
 The checks are the groups `two universes` and `jumps between servers` of
-`kjk sim probes`. One of them stops the server at each place where it writes something, and
-another one lets three ships fly between three universes that stop again and again.
+`kjk sim probes`. The second group also plays whole sessions with two servers and two
+players. In one of them the players follow their ship to the other server. In the others the
+ship is turned down, the disk does not work, or the other server stops when the ship has
+just arrived. One check of the first group stops the server at each place where it writes
+something, and another one lets three ships fly between three universes that stop again and
+again.
 
 ## Saving a universe while it runs (`universe_host::keeper`, `universe_host::storage`)
 
@@ -796,9 +839,9 @@ during that time.
   `Kept::Superseded` and stops the universe.
 - **After a failure.** When a commit fails, nobody knows whether the database has it. The
   next commit has the same number and every row, and it replaces the other one.
-- **Seats.** `Server::tokens` lists the players with their secret tokens, and
-  `Server::reserve` keeps their seats after a new start. The tokens are in the database in
-  readable form, so the database has to be kept secret.
+- **Seats.** `Server::seat_keys` lists the players, and `Server::reserve` keeps their seats
+  after a new start. A `SeatKey` is a hash of the player's secret token. So nobody can take
+  a seat with what is in the database.
 
 `UniverseHost::save_with` starts a keeper, `save_soon` asks for a commit, and `save_now`
 writes one and waits for it. What became of each copy is a `HostEvent::Kept`. The checks are

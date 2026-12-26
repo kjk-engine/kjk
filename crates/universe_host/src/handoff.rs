@@ -23,9 +23,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use net::session::SeatKey;
 use sim::handoff::{Arrival, Handoff, HandoffId, HandoffMarks, HandoffRefused};
-use sim::{CellId, Level, SimId, Universe};
+use sim::{CellId, Level, Seat, SimId, Universe};
 
 /// Makes the level of a cell. The name is that of its module.
 pub type Levels<'a> = &'a mut dyn FnMut(CellId, &str) -> Level;
@@ -43,6 +45,31 @@ pub trait Store {
 
     /// Removes what has this name. There can be nothing.
     fn remove(&mut self, name: &str) -> Result<(), String>;
+}
+
+/// A store that several universes of one process share.
+impl<S: Store> Store for Arc<Mutex<S>> {
+    fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        shared(self).put(name, bytes)
+    }
+
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        shared(self).get(name)
+    }
+
+    fn names(&self) -> Result<Vec<String>, String> {
+        shared(self).names()
+    }
+
+    fn remove(&mut self, name: &str) -> Result<(), String> {
+        shared(self).remove(name)
+    }
+}
+
+fn shared<S>(store: &Mutex<S>) -> MutexGuard<'_, S> {
+    store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A store in the memory, for a server that keeps nothing.
@@ -159,7 +186,7 @@ impl Store for Folder {
 /// The files of one handoff. The names are its number and the word here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum File {
-    /// The ship itself. The old universe writes it.
+    /// The ship itself, and the keys of its players ([`Crew`]). The old universe writes it.
     Ship,
     /// What the new universe says to it ([`Answer`]).
     Answer,
@@ -192,6 +219,57 @@ impl File {
         };
         format!("{id}.{word}")
     }
+}
+
+/// The players who go along, by their seats in the old universe. With the key, the new
+/// server knows a player who comes with the token of the old one.
+pub type Crew = BTreeMap<Seat, SeatKey>;
+
+const SHIP_MAGIC: &[u8; 4] = b"KJKS";
+const SHIP_FORMAT: u8 = 1;
+
+/// The bytes of the file of a ship. The handoff has its own checksum, and the players have
+/// one in front of it.
+fn ship_to_bytes(handoff: &Handoff, crew: &Crew) -> Vec<u8> {
+    let mut bytes = SHIP_MAGIC.to_vec();
+    bytes.push(SHIP_FORMAT);
+    // A universe has fewer seats than this byte can count.
+    bytes.push(crew.len() as u8);
+    for (seat, key) in crew {
+        bytes.push(seat.0);
+        bytes.extend(key.0);
+    }
+    let digest = *blake3::hash(&bytes).as_bytes();
+    bytes.extend(digest);
+    bytes.extend(handoff.encode());
+    bytes
+}
+
+fn ship_from_bytes(bytes: &[u8]) -> Result<(Handoff, Crew), String> {
+    let damaged = || "the file of a ship is damaged".to_string();
+    let (head, rest) = bytes.split_first_chunk::<6>().ok_or_else(damaged)?;
+    let [magic @ .., format, count] = head;
+    if magic != SHIP_MAGIC {
+        return Err(damaged());
+    }
+    if *format != SHIP_FORMAT {
+        return Err(format!(
+            "the file of a ship has the unknown format {format}"
+        ));
+    }
+    let one = 1 + size_of::<SeatKey>();
+    let (players, rest) = (rest.split_at_checked(usize::from(*count) * one)).ok_or_else(damaged)?;
+    let (digest, handoff) = rest.split_first_chunk::<32>().ok_or_else(damaged)?;
+    if blake3::hash(&bytes[..head.len() + players.len()]).as_bytes() != digest {
+        return Err(damaged());
+    }
+    let crew = players.chunks_exact(one).map(|player| {
+        let mut key = [0; size_of::<SeatKey>()];
+        key.copy_from_slice(&player[1..]);
+        (Seat(player[0]), SeatKey(key))
+    });
+    let handoff = Handoff::decode(handoff).map_err(|broken| broken.to_string())?;
+    Ok((handoff, crew.collect()))
 }
 
 /// What the new universe said to a handoff.
@@ -315,7 +393,7 @@ impl<S: Store> Handoffs<S> {
     ) -> Result<HandoffId, Failed> {
         let handoff = old.hand_off(lead, to)?;
         let id = handoff.id;
-        let Err(why) = self.put(id, File::Ship, &handoff.encode()) else {
+        let Err(why) = self.store_ship(&handoff, &Crew::new()) else {
             return Ok(id);
         };
         let back = handoff.left.clone();
@@ -347,8 +425,73 @@ impl<S: Store> Handoffs<S> {
 
     /// The ship with the number `id`, to see who and what comes.
     pub fn read(&self, id: HandoffId) -> Result<Handoff, Failed> {
+        self.read_with_crew(id).map(|(handoff, _)| handoff)
+    }
+
+    /// The same with the keys of the players.
+    pub fn read_with_crew(&self, id: HandoffId) -> Result<(Handoff, Crew), Failed> {
         let bytes = self.get(id, File::Ship)?.ok_or(Failed::Unknown(id))?;
-        Handoff::decode(&bytes).map_err(|broken| Failed::Store(broken.to_string()))
+        ship_from_bytes(&bytes).map_err(Failed::Store)
+    }
+
+    /// The numbers of everything on the way, or of what both universes have not saved yet.
+    pub fn all(&self) -> Result<Vec<HandoffId>, Failed> {
+        self.pick(|_| Ok(true))
+    }
+
+    /// The players who came to `universe` with a handoff that not both universes have saved
+    /// yet, with the seats that they got. After a new start the server keeps these seats for
+    /// them, because the last save can be older than their arrival.
+    pub fn arrived(&self, universe: &Universe) -> Result<Vec<(Seat, SeatKey)>, Failed> {
+        let mut came = Vec::new();
+        for id in self.pick(|id| Ok(id.to == universe.share().nth))? {
+            let Some(Answer::Taken(arrival)) = self.answer(id)? else {
+                continue;
+            };
+            let (handoff, crew) = self.read_with_crew(id)?;
+            let mut everybody = handoff.everybody.iter();
+            // They can have gone on to another universe since.
+            if everybody.any(|one| universe.entity_cell(*one).is_some()) {
+                let seats = crew.iter();
+                let seats = seats.filter_map(|(old, key)| Some((*arrival.seats.get(old)?, *key)));
+                came.push(((handoff.tick, id), seats.collect::<Vec<_>>()));
+            }
+        }
+        came.sort_unstable_by_key(|(order, _)| *order);
+        Ok(came.into_iter().flat_map(|(_, seats)| seats).collect())
+    }
+
+    /// Whether the new universe took the handoff `id`. None: it has not answered yet.
+    pub fn is_taken(&self, id: HandoffId) -> Result<Option<bool>, Failed> {
+        let answer = self.answer(id)?;
+        Ok(answer.map(|answer| matches!(answer, Answer::Taken(_))))
+    }
+
+    // The functions `send`, `receive`, `decline` and `take_back` change the universe and use
+    // the disk at once. A host with a thread for each of the two uses the four functions below
+    // (`crate::ferry`). It changes the universe first, and nobody may save the universe and
+    // nothing else may leave it until the change is on the disk. So a server that stops in
+    // between starts again as if the change had never been.
+
+    /// Writes a ship that has left its universe.
+    pub fn store_ship(&mut self, handoff: &Handoff, crew: &Crew) -> Result<(), Failed> {
+        self.put(handoff.id, File::Ship, &ship_to_bytes(handoff, crew))
+    }
+
+    /// Writes that the new universe has taken the ship in at `arrival`.
+    pub fn store_taken(&mut self, id: HandoffId, arrival: &Arrival) -> Result<(), Failed> {
+        let answer = Answer::Taken(arrival.clone());
+        self.put(id, File::Answer, &answer.to_bytes())
+    }
+
+    /// Writes that the new universe has turned the ship down.
+    pub fn store_declined(&mut self, id: HandoffId) -> Result<(), Failed> {
+        self.put(id, File::Answer, &Answer::Declined.to_bytes())
+    }
+
+    /// Writes that the old universe has the ship again at `arrival`.
+    pub fn store_back(&mut self, id: HandoffId, arrival: &Arrival) -> Result<(), Failed> {
+        self.put(id, File::Back, &arrival.to_bytes())
     }
 
     /// The ship comes into `new`. The answer is false when it did so before.
@@ -383,7 +526,7 @@ impl<S: Store> Handoffs<S> {
             if new.is_done(id) || self.went_on(&handoff)? {
                 return Err(Failed::Answered(id));
             }
-            self.put(id, File::Answer, &Answer::Declined.to_bytes())?;
+            self.store_declined(id)?;
         }
         new.turn_down(id);
         Ok(())

@@ -567,7 +567,7 @@ The checks are the groups `traffic`, `traffic near a player`, `raids near a play
   has the traffic and the markets, but the game does not turn them on yet.
 - Fights at a point of interest that go on while no player is there.
 - A server with a universe for each planet. The simulation can move a ship from one universe
-  to another (`docs/NET.md`), but no host does it yet.
+  to another (`docs/NET.md`), but no program starts several servers yet.
 - A galaxy map that shows the games' own planets from their records. It still takes
   them from `planetary.2da`.
 - Records of the Ebon Hawk and of the large ships of the two games.

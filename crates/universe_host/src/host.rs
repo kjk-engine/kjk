@@ -29,14 +29,18 @@ use sim::action::Action;
 use sim::interest::{AddedInterest, SeatInterest, Why};
 use sim::notice::Notice;
 use sim::{
-    CellFrame, CellId, CrossingEntry, InternId, Level, Seat, Snapshot, StepReason, TickInput,
-    TickRate, Universe, WorldConfig,
+    CellFrame, CellId, CrossingEntry, InternId, Level, Seat, SimId, Snapshot, StepReason,
+    TickInput, TickRate, Universe, WorldConfig,
 };
 
 use crate::keeper::{Keeper, Kept};
 use crate::stepper::{Failure, Tried, UniverseSlot, UniverseStepped, UniverseStepper};
 use crate::storage::{Guest, Reason};
 use crate::view::{Asks, Leaving, UniverseView, Viewer};
+
+mod harbour;
+
+pub use harbour::Passage;
 
 /// The cells of the players are read once in so many ticks.
 const INTEREST_EVERY: u64 = 8;
@@ -118,6 +122,21 @@ pub trait Cells: Send {
         let _ = (living, max_active);
     }
 
+    /// The level of the module `module`, which is the inside of a ship that comes from
+    /// another universe of the server. There is no answer when the game does not know the
+    /// module, or as long as it still loads it. The host then asks again, and turns the ship
+    /// down after some seconds.
+    fn level_of(&mut self, _module: &str) -> Option<Level> {
+        None
+    }
+
+    /// A ship came from another universe, and the cell of `frame` is its inside, which has
+    /// the module `module`. The cell runs already.
+    fn ship_came(&mut self, _frame: CellFrame, _module: &str) {}
+
+    /// The ship whose inside was `cell` left for another universe. The cell is gone.
+    fn ship_left(&mut self, _cell: CellId) {}
+
     /// `cell` could not become active.
     fn failed(&mut self, cell: CellId, error: &str);
 
@@ -168,6 +187,14 @@ pub enum HostEvent {
     /// What became of a copy for the database ([`UniverseHost::save_with`]). When another
     /// process has the universe, it takes no more ticks, and the caller stops this host.
     Kept(Kept),
+    /// A ship left for another universe of the server, or came from one
+    /// ([`UniverseHost::sail_with`]).
+    Ship { ship: SimId, what: Passage },
+    /// The universe `to` has the ship with these players, by their seats here. They were sent
+    /// to its server.
+    Handed { to: u16, players: Vec<Seat> },
+    /// The disk with the ships on their way does not work. The host tries again.
+    NoStore { error: String },
 }
 
 /// A finished tick, for a recording and for measurements.
@@ -244,6 +271,7 @@ pub struct UniverseHost {
     refused: Vec<(String, GroupMove)>,
     events: VecDeque<HostEvent>,
     keeper: Option<Keeper>,
+    harbour: Option<harbour::Harbour>,
 }
 
 impl UniverseHost {
@@ -307,6 +335,7 @@ impl UniverseHost {
             refused: Vec::new(),
             events: VecDeque::new(),
             keeper: None,
+            harbour: None,
         };
         host.stepper.check_in(&mut host.slot);
         if server.newest_tick() < Some(moment.tick) {
@@ -358,7 +387,16 @@ impl UniverseHost {
         if self.keeper.is_none() {
             return Vec::new();
         }
-        let (copy, landed) = self.with_universe(now, server, Universe::checkpoint);
+        let mut landed = Vec::new();
+        if !self.settle(now, server, &mut landed) {
+            self.note_kept(Kept::Failed {
+                tick: self.tick,
+                why: "a ship on its way could not be stored".to_string(),
+            });
+            return landed;
+        }
+        let (copy, more) = self.with_universe(now, server, Universe::checkpoint);
+        landed.extend(more);
         if let (Some(keeper), Some(copy)) = (&mut self.keeper, copy) {
             let mut kept = Vec::from_iter(keeper.wait());
             if !kept.contains(&Kept::Superseded) {
@@ -371,8 +409,18 @@ impl UniverseHost {
     }
 
     fn note_kept(&mut self, kept: Kept) {
-        if kept == Kept::Superseded {
-            self.state = State::Over;
+        match &kept {
+            // The other process has the ships on their way too.
+            Kept::Superseded => {
+                self.state = State::Over;
+                self.harbour = None;
+            }
+            Kept::Written(entry) => {
+                if let Some(harbour) = &self.harbour {
+                    harbour.saved(entry.handoffs.clone());
+                }
+            }
+            Kept::Failed { .. } => {}
         }
         self.events.push_back(HostEvent::Kept(kept));
     }
@@ -390,6 +438,7 @@ impl UniverseHost {
         if let Some(kept) = self.keeper.as_mut().and_then(Keeper::poll) {
             self.note_kept(kept);
         }
+        self.meet_ships(now, server);
         self.queue_due(now, server);
         landed
     }
@@ -410,7 +459,8 @@ impl UniverseHost {
         server: &mut Server,
         act: impl FnOnce(&mut Universe) -> R,
     ) -> (Option<R>, Vec<Landed>) {
-        let landed = self.wait(now, server);
+        let mut landed = Vec::new();
+        self.settle(now, server, &mut landed);
         self.stepper.check_out(&mut self.slot);
         let done = self.slot.universe_mut().map(act);
         if done.is_some() {
@@ -421,8 +471,10 @@ impl UniverseHost {
 
     /// Ends the loop. The universe is as it was after the last tick.
     pub fn stop(mut self, now: NetTime, server: &mut Server) -> (UniverseSlot, Vec<Landed>) {
+        let mut landed = Vec::new();
+        self.settle(now, server, &mut landed);
         let stepped = self.stepper.check_out(&mut self.slot);
-        let landed = self.land(now, server, stepped);
+        landed.extend(self.land(now, server, stepped));
         (self.slot, landed)
     }
 
@@ -476,7 +528,7 @@ impl UniverseHost {
         asks.copy = self
             .keeper
             .as_ref()
-            .is_some_and(|keeper| keeper.wants(tick));
+            .is_some_and(|keeper| keeper.wants(tick) && !self.is_unsettled());
         let msec = self.rate.msec(tick);
         self.tick = tick;
         self.queued.push_back((tick, msec, input.clone()));
@@ -603,7 +655,7 @@ impl UniverseHost {
             match tried {
                 Tried::Activate => self.cells.failed(cell, &error),
                 Tried::Store => self.cells.not_stored(cell, &error),
-                Tried::MoveOrigin | Tried::RefuseModule | Tried::Step => {}
+                Tried::MoveOrigin | Tried::RefuseModule | Tried::Sail | Tried::Step => {}
             }
             self.events.push_back(HostEvent::Failed { cell, error });
         }
@@ -657,6 +709,7 @@ impl UniverseHost {
             self.cells.sites_wanted(&view.wanted_sites);
         }
         self.change_cells(server, moment.tick);
+        self.let_leave(now, &view.departing);
         view.frames
     }
 
@@ -829,8 +882,8 @@ fn open_space() -> CellAbout {
 
 /// Everybody whose seat is kept when the server starts again.
 fn guests_of(server: &Server) -> Vec<Guest> {
-    let tokens = server.tokens().into_iter();
-    tokens.map(|(seat, token)| Guest { seat, token }).collect()
+    let keys = server.seat_keys().into_iter();
+    keys.map(|(seat, key)| Guest { seat, key }).collect()
 }
 
 /// The seats with a player, by rising number.

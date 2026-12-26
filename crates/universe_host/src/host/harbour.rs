@@ -1,0 +1,446 @@
+//! Lets the ships of a universe leave for the other universes of the server, and takes in
+//! those that come.
+//!
+//! One ship after the other leaves or comes, in these steps:
+//!
+//! 1. The worker takes a ship on its way (`UniverseView::departing`) out of the universe, and
+//!    the [`Ferry`] writes it to the disk with the keys of its players. These stay connected.
+//! 2. The host of the other universe sees the ship. It keeps a seat for each player
+//!    (`Server::reserve`), the worker puts the ship into the universe, and the ferry writes
+//!    the answer.
+//! 3. The first host sees the answer and sends the players to the other server
+//!    (`Server::send_player_away`). If the other universe turned the ship down, it comes back
+//!    to its players.
+//!
+//! From the moment when a ship leaves or comes until this is on the disk, the universe is not
+//! copied for the database, and no other ship leaves or comes.
+
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use net::NetTime;
+use net::session::server::{RECONNECT_US, Server};
+use sim::handoff::{Arrival, Handoff, HandoffId, HandoffMarks, HandoffRefused};
+use sim::{CellFrame, Level, Seat, SimId};
+
+use super::{HostEvent, Landed, State, UniverseHost};
+use crate::ferry::{Ferry, News};
+use crate::handoff::Crew;
+use crate::stepper::{Sail, Sailed};
+
+/// A ship that could not come is tried again for so long. Then it is turned down.
+const PATIENCE_US: u64 = 10_000_000;
+/// The time between two tries.
+const TRIES_EVERY_US: u64 = 100_000;
+/// A ship that could not leave, or that came back, stays for so long at least.
+const RESTS_US: u64 = 5_000_000;
+/// When the caller needs the universe, the host waits for the disk for so long.
+const SETTLES_WITHIN: Duration = Duration::from_secs(5);
+
+/// What happened to a ship on its way between two universes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Passage {
+    /// It left for the universe `to` with these players.
+    Left { to: u16, seats: Vec<Seat> },
+    /// It came from the universe `from`, and its players have these seats now.
+    Arrived { from: u16, seats: Vec<Seat> },
+    /// The universe `to` took it, and its players were sent there.
+    Taken { to: u16 },
+    /// It came from the universe `from` and was turned down.
+    TurnedDown { from: u16, why: HandoffRefused },
+    /// It is back, because the other universe did not take it or because it could not be
+    /// stored.
+    Returned,
+    /// It waits, because nobody knows the address of the universe `to`.
+    NoAddress { to: u16 },
+}
+
+/// A ship that wants to come into the universe.
+struct Coming {
+    handoff: Arc<Handoff>,
+    crew: Crew,
+    /// It comes back to the universe that it had left. Then it is never turned down.
+    is_back: bool,
+    /// It is on the disk, so the answer has to be written there too.
+    is_stored: bool,
+    /// When the host heard of it, and when it tries next.
+    since: NetTime,
+    next: NetTime,
+    /// The seats that have a character, as far as the host was told.
+    seated: BTreeSet<Seat>,
+}
+
+/// What is not on the disk yet.
+enum Unsettled {
+    /// The worker lets this ship leave.
+    Leaving,
+    /// The worker brings this ship in, or turns it down for this reason.
+    Coming(Box<Coming>, Option<HandoffRefused>),
+    /// The ferry writes it.
+    Writing,
+}
+
+/// The ships that leave a universe and come to it.
+pub(super) struct Harbour {
+    ferry: Ferry,
+    /// Where the players of each other universe connect.
+    addresses: BTreeMap<u16, SocketAddr>,
+    unsettled: Option<Unsettled>,
+    coming: VecDeque<Coming>,
+    /// The ships that may not leave before this time.
+    rests: BTreeMap<SimId, NetTime>,
+    /// The caller needs the universe, so nothing new begins.
+    is_closed: bool,
+}
+
+impl Harbour {
+    /// The database has a save of the universe, which remembers `marks` of its handoffs.
+    pub fn saved(&self, marks: HandoffMarks) {
+        self.ferry.saved(marks);
+    }
+}
+
+impl UniverseHost {
+    /// From now on ships leave for the other universes of the server and come from them. The
+    /// players of the universe `nth` connect to `addresses[&nth]`. A ship to a universe
+    /// without an address stays on its way.
+    ///
+    /// The universe has to know which places the others have (`Universe::set_elsewhere`).
+    /// This is for a server without a player of its own, because such a player cannot go to
+    /// another server.
+    pub fn sail_with(&mut self, ferry: Ferry, addresses: BTreeMap<u16, SocketAddr>) {
+        self.harbour = Some(Harbour {
+            ferry,
+            addresses,
+            unsettled: None,
+            coming: VecDeque::new(),
+            rests: BTreeMap::new(),
+            is_closed: false,
+        });
+    }
+
+    /// Where the players of the other universes connect now.
+    pub fn set_addresses(&mut self, addresses: BTreeMap<u16, SocketAddr>) {
+        if let Some(harbour) = &mut self.harbour {
+            harbour.addresses = addresses;
+        }
+    }
+
+    /// Whether a ship left or came and this is not on the disk yet. The universe must not be
+    /// saved then.
+    pub(super) fn is_unsettled(&self) -> bool {
+        (self.harbour.as_ref()).is_some_and(|harbour| harbour.unsettled.is_some())
+    }
+
+    /// Waits for the worker and until every ship that left or came is on the disk. The answer
+    /// is false when the disk does not work.
+    pub(super) fn settle(
+        &mut self,
+        now: NetTime,
+        server: &mut Server,
+        landed: &mut Vec<Landed>,
+    ) -> bool {
+        self.close_harbour(true);
+        let begun = Instant::now();
+        loop {
+            landed.extend(self.wait(now, server));
+            self.meet_ships(now, server);
+            if !self.is_unsettled() || begun.elapsed() > SETTLES_WITHIN {
+                break;
+            }
+            let ferry = self.harbour.as_ref().map(|harbour| &harbour.ferry);
+            let news = ferry.and_then(|ferry| ferry.wait(Duration::from_millis(20)));
+            if let Some(news) = news {
+                self.hear_news(now, server, news);
+            }
+        }
+        self.close_harbour(false);
+        !self.is_unsettled()
+    }
+
+    fn close_harbour(&mut self, is_closed: bool) {
+        if let Some(harbour) = &mut self.harbour {
+            harbour.is_closed = is_closed;
+        }
+    }
+
+    fn note_ship(&mut self, ship: SimId, what: Passage) {
+        self.events.push_back(HostEvent::Ship { ship, what });
+    }
+
+    /// The first of the ships `departing` that can leave does so.
+    pub(super) fn let_leave(&mut self, now: NetTime, departing: &[(SimId, u16)]) {
+        let Some(harbour) = &mut self.harbour else {
+            return;
+        };
+        harbour.rests.retain(|_, until| *until > now);
+        if harbour.unsettled.is_some() || harbour.is_closed || self.state != State::Running {
+            return;
+        }
+        for (lead, to) in departing.iter().copied() {
+            if harbour.rests.contains_key(&lead) {
+                continue;
+            }
+            if !harbour.addresses.contains_key(&to) {
+                harbour.rests.insert(lead, now.plus(RESTS_US));
+                return self.note_ship(lead, Passage::NoAddress { to });
+            }
+            if self.stepper.queue_sail(Sail::Leave { lead, to }) {
+                harbour.unsettled = Some(Unsettled::Leaving);
+            }
+            return;
+        }
+    }
+
+    /// Takes what the worker and the ferry did, and lets the next ship come.
+    pub(super) fn meet_ships(&mut self, now: NetTime, server: &mut Server) {
+        for sailed in self.stepper.take_sailed() {
+            self.hear_worker(now, server, sailed);
+        }
+        while let Some(news) = (self.harbour.as_ref()).and_then(|harbour| harbour.ferry.poll()) {
+            self.hear_news(now, server, news);
+        }
+        self.let_come(now, server);
+    }
+
+    fn hear_worker(&mut self, now: NetTime, server: &mut Server, sailed: Sailed) {
+        let Some(harbour) = &mut self.harbour else {
+            return;
+        };
+        let before = harbour.unsettled.take();
+        match (sailed, before) {
+            (Sailed::Left(handoff), _) => {
+                let seats: Vec<Seat> = handoff.seats().collect();
+                let crew: Crew = (server.seat_keys().into_iter())
+                    .filter(|(seat, _)| seats.contains(seat))
+                    .collect();
+                let (ship, to) = (handoff.lead, handoff.id.to);
+                for inside in &handoff.left.insides {
+                    self.cells.ship_left(*inside);
+                }
+                harbour.unsettled = Some(Unsettled::Writing);
+                harbour.ferry.send(handoff, crew);
+                self.note_ship(ship, Passage::Left { to, seats });
+            }
+            // Somebody aboard talks, or the ship has come out of its jump meanwhile.
+            (Sailed::Stayed { lead, .. }, _) => {
+                harbour.rests.insert(lead, now.plus(TRIES_EVERY_US));
+            }
+            (
+                Sailed::Came {
+                    arrival, insides, ..
+                },
+                Some(Unsettled::Coming(coming, _)),
+            ) => self.has_come(now, *coming, arrival, &insides),
+            (Sailed::NotCome { why, seated, .. }, Some(Unsettled::Coming(coming, _))) => {
+                self.has_not_come(now, server, *coming, why, seated);
+            }
+            (Sailed::TurnedDown(id), Some(Unsettled::Coming(coming, why))) => {
+                harbour.unsettled = Some(Unsettled::Writing);
+                harbour.ferry.declined(id);
+                let why = why.unwrap_or(HandoffRefused::NoRoom);
+                let from = id.from;
+                self.note_ship(coming.handoff.lead, Passage::TurnedDown { from, why });
+            }
+            // The worker answers only to what this host asked for.
+            (_, _) => {}
+        }
+    }
+
+    fn has_come(
+        &mut self,
+        now: NetTime,
+        coming: Coming,
+        arrival: Box<Arrival>,
+        insides: &[CellFrame],
+    ) {
+        let handoff = &coming.handoff;
+        for (frame, module) in insides.iter().zip(handoff.insides()) {
+            self.cells.ship_came(*frame, module);
+        }
+        let Some(harbour) = &mut self.harbour else {
+            return;
+        };
+        let seats = arrival.seats.values().copied().collect();
+        if coming.is_back {
+            harbour.rests.insert(handoff.lead, now.plus(RESTS_US));
+        }
+        if coming.is_stored {
+            harbour.unsettled = Some(Unsettled::Writing);
+            match coming.is_back {
+                true => harbour.ferry.took_back(handoff.id, arrival),
+                false => harbour.ferry.took(handoff.id, arrival),
+            }
+        }
+        let from = handoff.id.from;
+        let what = match coming.is_back {
+            true => Passage::Returned,
+            false => Passage::Arrived { from, seats },
+        };
+        self.note_ship(handoff.lead, what);
+        self.asks_now = true;
+    }
+
+    /// The universe refused the ship. It is tried again, or turned down.
+    fn has_not_come(
+        &mut self,
+        now: NetTime,
+        server: &mut Server,
+        mut coming: Coming,
+        why: HandoffRefused,
+        seated: Vec<Seat>,
+    ) {
+        if !coming.is_back {
+            for key in coming.crew.values() {
+                server.end_reserve(*key);
+            }
+        }
+        coming.seated = seated.into_iter().collect();
+        coming.next = now.plus(TRIES_EVERY_US);
+        let is_hopeless = matches!(why, HandoffRefused::Damaged(_));
+        let is_over = is_hopeless || now.since(coming.since) > PATIENCE_US;
+        let Some(harbour) = &mut self.harbour else {
+            return;
+        };
+        if !is_over || coming.is_back {
+            // The others are not held up by it. The one that could not be stored is only in
+            // this process, so nothing is saved before it is back.
+            if !coming.is_stored {
+                harbour.unsettled = Some(Unsettled::Writing);
+                harbour.coming.push_front(coming);
+            } else {
+                harbour.coming.push_back(coming);
+            }
+        } else if self.stepper.queue_sail(Sail::TurnDown(coming.handoff.id)) {
+            harbour.unsettled = Some(Unsettled::Coming(Box::new(coming), Some(why)));
+        }
+    }
+
+    fn hear_news(&mut self, now: NetTime, server: &mut Server, news: News) {
+        let Some(harbour) = &mut self.harbour else {
+            return;
+        };
+        let coming = |handoff: Box<Handoff>, crew, is_back, is_stored| Coming {
+            handoff: Arc::new(*handoff),
+            crew,
+            is_back,
+            is_stored,
+            since: now,
+            next: now,
+            seated: BTreeSet::new(),
+        };
+        match news {
+            News::Settled(_) => harbour.unsettled = None,
+            // It stays unsettled until the ship is back.
+            News::NotStored(handoff, error) => {
+                (harbour.coming).push_front(coming(handoff, Crew::new(), true, false));
+                self.events.push_back(HostEvent::NoStore { error });
+            }
+            News::Comes(handoff, crew) => {
+                (harbour.coming).push_back(coming(handoff, crew, false, true));
+            }
+            News::Declined(handoff) => {
+                (harbour.coming).push_back(coming(handoff, Crew::new(), true, true));
+            }
+            News::Taken(id, crew) => self.send_players(now, server, id, &crew),
+            News::Trouble(error) => self.events.push_back(HostEvent::NoStore { error }),
+        }
+    }
+
+    /// The other universe took the ship, so its players belong to the other server.
+    fn send_players(&mut self, now: NetTime, server: &mut Server, id: HandoffId, crew: &Crew) {
+        let addresses = self.harbour.as_ref().map(|harbour| &harbour.addresses);
+        let to = addresses.and_then(|addresses| addresses.get(&id.to));
+        if let Some(to) = to.copied() {
+            for key in crew.values() {
+                server.send_player_away(now, *key, to);
+            }
+        }
+        self.events.push_back(HostEvent::Handed {
+            to: id.to,
+            players: crew.keys().copied().collect(),
+        });
+    }
+
+    /// The first ship that can be tried comes in.
+    fn let_come(&mut self, now: NetTime, server: &mut Server) {
+        let Some(harbour) = &mut self.harbour else {
+            return;
+        };
+        if self.state == State::Over {
+            return;
+        }
+        // Only a ship that could not be stored comes while something is unsettled, and also
+        // when the caller waits for the universe.
+        let is_first = |coming: &Coming| !coming.is_stored;
+        let is_urgent = harbour.coming.front().is_some_and(is_first);
+        let is_held = harbour.unsettled.is_some() || harbour.is_closed;
+        if is_held && !is_urgent {
+            return;
+        }
+        // A worker that has a ship already is waited for.
+        if matches!(
+            harbour.unsettled,
+            Some(Unsettled::Leaving | Unsettled::Coming(..))
+        ) {
+            return;
+        }
+        let can_try = |coming: &Coming| coming.next <= now || harbour.is_closed;
+        let Some(at) = harbour.coming.iter().position(can_try) else {
+            return;
+        };
+        let Some(coming) = harbour.coming.remove(at) else {
+            return;
+        };
+        let insides = coming.handoff.insides();
+        let levels: Option<Vec<Level>> =
+            insides.map(|module| self.cells.level_of(module)).collect();
+        let seats = match coming.is_back {
+            true => Some(BTreeMap::new()),
+            false => keep_seats(now, server, &coming),
+        };
+        let (Some(levels), Some(seats)) = (levels, seats) else {
+            let seated = coming.seated.iter().copied().collect();
+            return self.has_not_come(now, server, coming, HandoffRefused::NoRoom, seated);
+        };
+        let handoff = Arc::clone(&coming.handoff);
+        let sail = match coming.is_back {
+            true => Sail::Return { handoff, levels },
+            false => Sail::Come {
+                handoff,
+                seats,
+                levels,
+            },
+        };
+        if self.stepper.queue_sail(sail) {
+            harbour.unsettled = Some(Unsettled::Coming(Box::new(coming), None));
+        }
+    }
+}
+
+/// Chooses a seat for each player of the ship, and keeps it for those with a key. They keep
+/// the numbers of their seats when they can. There is no answer when too few seats are free.
+fn keep_seats(now: NetTime, server: &mut Server, coming: &Coming) -> Option<BTreeMap<Seat, Seat>> {
+    let mut open: BTreeSet<Seat> = server.open_seats().into_iter().collect();
+    open.retain(|seat| !coming.seated.contains(seat));
+    let mut seats = BTreeMap::new();
+    let olds: Vec<Seat> = coming.handoff.seats().collect();
+    let kept = olds.iter().filter(|old| open.contains(old));
+    seats.extend(kept.map(|old| (*old, *old)));
+    open.retain(|seat| !seats.contains_key(seat));
+    for old in olds {
+        if let Entry::Vacant(seat) = seats.entry(old) {
+            seat.insert(open.pop_first()?);
+        }
+    }
+    let until = now.plus(RECONNECT_US);
+    for (old, key) in &coming.crew {
+        if let Some(new) = seats.get(old) {
+            server.reserve(*new, *key, until);
+        }
+    }
+    Some(seats)
+}
