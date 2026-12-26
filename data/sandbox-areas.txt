@@ -48,17 +48,17 @@ Star Forge|k1|Command Center|sta_m45ac|sta_m45ac|lbl_mapm45ac|
 Star Forge|k1|Deck 1|sta_m45aa|sta_m45aa|lbl_mapm45aa|
 Star Forge|k1|Deck 2|sta_m45ab|sta_m45ab|lbl_mapm45ab|
 Star Forge|k1|Viewing Platform|sta_m45ad|sta_m45ad|lbl_mapm45ad|sta_way_player
-Taris|k1|Black Vulkar Base, Upper Level|tar_m10aa|tar_m10aa|lbl_mapm10aa|
-Taris|k1|Black Vulkar Base, Lower Level|tar_m10ab|tar_m10ab|lbl_mapm10ab|
+Taris|k1|Black Vulkar Base, Main Level|tar_m10aa|tar_m10aa|lbl_mapm10aa|
+Taris|k1|Black Vulkar Base, Labs (Cut Area)|tar_m10ab|tar_m10ab|lbl_mapm10ab|
 Taris|k1|Black Vulkar Base, Garage|tar_m10ac|tar_m10ac|lbl_mapm10ac|
 Taris|k1|Davik's Estate|tar_m08aa|tar_m08aa|lbl_mapm08aa|
 Taris|k1|Hidden Bek Base, Main Level|tar_m11aa|tar_m11aa|lbl_mapm11aa|
-Taris|k1|Hidden Bek Base, Upper Level|tar_m11ab|tar_m11ab|lbl_mapm11ab|
+Taris|k1|Hidden Bek Base, Gadon's Quarters|tar_m11ab|tar_m11ab|lbl_mapm11ab|
 Taris|k1|Hideout|tar_m02af|tar_m02af|lbl_mapm02af|
 Taris|k1|Javyar's Cantina|tar_m03ae|tar_m03ae|lbl_mapm03ae|
 Taris|k1|Lower City|tar_m03aa|tar_m03aa|lbl_mapm03aa|
-Taris|k1|Lower City Apartments, East|tar_m03ab|tar_m03ab|lbl_mapm03ab|
-Taris|k1|Lower City Apartments, West|tar_m03ad|tar_m03ad|lbl_mapm03ad|
+Taris|k1|Lower City Apartments, West|tar_m03ab|tar_m03ab|lbl_mapm03ab|
+Taris|k1|Lower City Apartments, East|tar_m03ad|tar_m03ad|lbl_mapm03ad|
 Taris|k1|Lower Sewers|tar_m05aa|tar_m05aa|lbl_mapm05aa|
 Taris|k1|North Apartments|tar_m02ad|tar_m02ad|lbl_mapm02ad|
 Taris|k1|Sith Base, Main Level|tar_m09aa|tar_m09aa|lbl_mapm09aa|

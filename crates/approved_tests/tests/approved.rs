@@ -10518,6 +10518,19 @@ fn sandbox_picker_routes() {
     let mut vm = ui::vm::ViewModel::default();
     let mut out = Vec::new();
     let mut maps = open("sandbox_destination", &vm).unwrap();
+    maps.press("BTN_SAVELOAD", &vm, &mut out);
+    assert!(out.is_empty());
+    vm.sandbox.k1_modules = Some(["tat_m18aa".into()].into());
+    let mut pad = open("sandbox_travel:k1", &vm).unwrap();
+    vm.pad_playing = true;
+    pad.press("EDIT_SB_AREA", &vm, &mut out);
+    assert!(pad.reshapes());
+    assert_eq!(pad.focus_to(&vm).as_deref(), Some("BTN_KEY10"));
+    pad.press("BTN_KEY10", &vm, &mut out);
+    assert!(!pad.edit("EDIT_SB_AREA").unwrap().text.is_empty());
+    pad.press("BTN_KEYDONE", &vm, &mut out);
+    assert_eq!(pad.focus_to(&vm).as_deref(), Some("LB_GAMES"));
+    vm.pad_playing = false;
     let mut travel = open("sandbox_travel:k1", &vm).unwrap();
     maps.press("BTN_SAVELOAD", &vm, &mut out);
     assert!(
@@ -10538,7 +10551,7 @@ fn sandbox_picker_routes() {
         });
         assert_eq!(area, expected);
     }
-    vm.sandbox_k1_modules = Some(Default::default());
+    vm.sandbox.k1_modules = Some(Default::default());
     maps.press("BTN_SAVELOAD", &vm, &mut out);
     travel.press("BTN_SAVELOAD", &vm, &mut out);
     assert!(out.is_empty());
@@ -10546,7 +10559,8 @@ fn sandbox_picker_routes() {
     assert!(matches!(out.pop(), Some(Intent::Close)));
 
     for from_sandbox in [false, true] {
-        vm.sandbox_characters.push(SavedCharacter {
+        vm.sandbox.characters.push(SavedCharacter {
+            resume_only: false,
             compatible: true,
             game: vfs::Game::Kotor1,
             id: "0001".into(),
@@ -10562,7 +10576,17 @@ fn sandbox_picker_routes() {
     characters.press("BTN_RESUME", &vm, &mut out);
     assert!(matches!(
         out.pop(),
-        Some(Intent::Session(SessionIntent::SandboxQuickStart))
+        Some(Intent::Session(SessionIntent::SandboxQuickStart(
+            vfs::Game::Kotor1
+        )))
+    ));
+    let mut tsl = open("sandbox_character:101per:tsl", &vm).unwrap();
+    tsl.press("BTN_RESUME", &vm, &mut out);
+    assert!(matches!(
+        out.pop(),
+        Some(Intent::Session(SessionIntent::SandboxQuickStart(
+            vfs::Game::Kotor2
+        )))
     ));
     for (row, sandbox) in [(1, false), (2, true)] {
         characters.select("LB_GAMES", row, &vm);
@@ -10597,7 +10621,22 @@ fn sandbox_picker_routes() {
     assert!(
         matches!(out.as_slice(), [Intent::DeleteSandboxCharacter {id, ..}, Intent::Close] if id == "0001")
     );
-    vm.sandbox_characters.pop();
+    out.clear();
+    for slot in ["quick", "auto"] {
+        let save = vm.sandbox.characters.last_mut().unwrap();
+        save.resume_only = true;
+        save.id = slot.into();
+        let mut picker = open("sandbox_character:tat_m18aa:k1", &vm).unwrap();
+        picker.select("LB_GAMES", 2, &vm);
+        picker.press("BTN_DELETE", &vm, &mut out);
+        picker.press("BTN_SAVELOAD", &vm, &mut out);
+        assert!(out.is_empty());
+        picker.press("BTN_RESUME", &vm, &mut out);
+        assert!(
+            matches!(out.pop(),Some(Intent::Session(SessionIntent::SandboxSaved{resume:true,id,..})) if id==slot)
+        );
+    }
+    vm.sandbox.characters.pop();
     assert!(open("sandbox_delete:k1:0001", &vm).is_none());
 }
 
@@ -10606,16 +10645,21 @@ fn sandbox_picker_routes() {
 fn sandbox_terminal_navigation() {
     use ui::intent::Intent;
     let mut vm = ui::vm::ViewModel::default();
-    vm.sandbox_terminal
+    vm.sandbox
+        .terminal
         .choices
         .push((87, b"Fixture class".to_vec()));
     let mut out = Vec::new();
     let mut terminal = ui::screens::open("sandbox_computer:k1", &vm).unwrap();
+    terminal.row("LB_REPLIES", 3, &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::SandboxRefill)));
+    terminal.row("LB_REPLIES", 4, &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::Open("upgrade_select"))));
     assert!(!terminal.raw("Digit0", &vm, &mut out));
     assert!(terminal.raw("Digit1", &vm, &mut out));
     terminal.row("LB_REPLIES", 0, &vm, &mut out);
     assert!(matches!(out.pop(), Some(Intent::SandboxJedi(Some(87)))));
-    vm.sandbox_terminal.second_locked = true;
+    vm.sandbox.terminal.second_locked = true;
     terminal.row("LB_REPLIES", 0, &vm, &mut out);
     assert!(out.is_empty());
     terminal.back(&mut out);
@@ -10657,7 +10701,7 @@ fn sandbox_terminal_navigation() {
     ));
     terminal.back(&mut out);
     use ui::screen::Screen as _;
-    vm.sandbox_game = Some(vfs::Game::Kotor1);
+    vm.sandbox.game = Some(vfs::Game::Kotor1);
     let mut menu = ui::screens::sandbox_spawn::Menu::new(&vm);
     menu.press("BTN_SB_MAP", &vm, &mut out);
     assert!(matches!(out.pop(), Some(Intent::OpenFor("sandbox_travel", game)) if game=="k1"));
@@ -10747,12 +10791,16 @@ fn sandbox_picker_confirmation() {
     let mut picker = ui::screens::sandbox_spawn::Menu::new(&vm);
     let mut out = Vec::new();
     picker.press("BTN_CLEAR_SANDBOX_NPCS", &vm, &mut out);
-    assert_eq!(picker.focus_to(&vm).as_deref(), Some("BTN_NPC_CLEAR_NO"));
-    picker.press("BTN_NPC_CLEAR_NO", &vm, &mut out);
-    assert!(out.is_empty());
-    picker.press("BTN_CLEAR_SANDBOX_NPCS", &vm, &mut out);
-    picker.press("BTN_NPC_CLEAR_YES", &vm, &mut out);
-    assert!(matches!(out.as_slice(), [Intent::SandboxClearNpcs]));
+    assert!(matches!(out.pop(), Some(Intent::Open("sandbox_clear"))));
+    let mut confirm = ui::screens::open("sandbox_clear", &vm).unwrap();
+    assert_eq!(confirm.first_focus(), Some("BTN_CANCEL"));
+    confirm.press("BTN_CANCEL", &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::Close)));
+    confirm.press("BTN_OK", &vm, &mut out);
+    assert!(matches!(
+        out.as_slice(),
+        [Intent::SandboxClearNpcs, Intent::Close]
+    ));
     out.clear();
     picker.press("BTN_NPC_CUSTOM", &vm, &mut out);
     picker.press("BTN_COPY_TO_TOOL", &vm, &mut out);
@@ -10772,7 +10820,7 @@ fn sandbox_picker_confirmation() {
     picker.press("BTN_SAVELOAD", &vm, &mut out);
     assert!(out.is_empty());
     let mut roster = vm;
-    roster.sandbox_npcs.push(ui::screens::sandbox_spawn::Npc {
+    roster.sandbox.npcs.push(ui::screens::sandbox_spawn::Npc {
         template: "fixture".into(),
         loadout: String::new(),
         combat_key: "test".into(),
@@ -10810,10 +10858,10 @@ fn sandbox_picker_confirmation() {
     );
     picker.advance(0.016, &mut out);
     assert!(out.is_empty());
-    let mut first = roster.sandbox_npcs[0].clone();
+    let mut first = roster.sandbox.npcs[0].clone();
     first.name = "Earlier".into();
     first.template = "other".into();
-    roster.sandbox_npcs.insert(0, first);
+    roster.sandbox.npcs.insert(0, first);
     let mut restored = ui::screens::sandbox_spawn::Menu::new(&roster);
     restored.recall(stack.visit());
     restored.window((800.0, 600.0), &roster);
@@ -10846,9 +10894,9 @@ fn sandbox_picker_confirmation() {
             name: name.into(),
             icon: None,
         };
-        roster.sandbox_feats.push(option.clone());
-        roster.sandbox_powers.push(option);
-        roster.sandbox_weapons.push(WeaponChoice {
+        roster.sandbox.feats.push(option.clone());
+        roster.sandbox.powers.push(option);
+        roster.sandbox.weapons.push(WeaponChoice {
             template: name.into(),
             name: name.into(),
             icon: String::new(),

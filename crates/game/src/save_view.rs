@@ -264,21 +264,32 @@ struct PendingSaves {
     rerun: bool,
 }
 
+/// Switch the save list and screenshot cache together at a session boundary.
+pub(crate) fn switch_scope(ui: &mut Ui, scope: Option<vfs::Game>) {
+    if ui.sandbox_scope == scope {
+        return;
+    }
+    ui.sandbox_scope = scope;
+    ui.stack.forget_sandbox_picker();
+    ui.all_saves.clear();
+    if let Some(assets) = ui.assets.as_mut() {
+        crate::sandbox::tool_display(assets, scope);
+        assets.release_shots();
+        assets.set_shots_folder(folder_for(scope));
+    }
+    if scope.is_some() {
+        refresh(ui);
+    } else {
+        show(ui);
+    }
+}
+
 /// Clears in-flight save requests and starts an async save-list rescan when
 /// returning to the main menu so any saves made during the session appear.
 pub(crate) fn uninstall(world: &mut World) {
     world.remove_resource::<SandboxSession>();
-    if let Some(mut ui) = world.get_resource_mut::<Ui>()
-        && ui.sandbox_scope.take().is_some()
-    {
-        ui.stack.forget_sandbox_picker();
-        ui.all_saves.clear();
-        if let Some(assets) = ui.assets.as_mut() {
-            crate::sandbox::tool_display(assets, None);
-            assets.release_shots();
-            assets.set_shots_folder(folder());
-        }
-        show(&mut ui);
+    if let Some(mut ui) = world.get_resource_mut::<Ui>() {
+        switch_scope(&mut ui, None);
     }
     if let Some(mut r) = world.get_resource_mut::<SaveRequest>() {
         *r = SaveRequest::default();
@@ -527,12 +538,19 @@ fn manual_slot(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+fn resume_slot(id: &str) -> bool {
+    matches!(id, saves::QUICK | saves::TSL_QUICK)
+        || saves::AUTOS.contains(&id)
+        || saves::TSL_AUTOS.contains(&id)
+}
+
 pub(crate) fn sandbox_character(
     game: vfs::Game,
     id: &str,
     from_sandbox: bool,
+    resume: bool,
 ) -> Result<(sim::Save, saves::Meta), String> {
-    if !manual_slot(id) {
+    if !(manual_slot(id) || resume && from_sandbox && resume_slot(id)) {
         return Err("Select a manual save.".into());
     }
     let scope = from_sandbox.then_some(game);
@@ -559,7 +577,9 @@ fn scan_sandbox_characters(cache: &mut CharacterCache) -> Vec<ui::screens::Saved
         let listing = saves::list(&root);
         let source = if scope.is_some() { "Sandbox" } else { "Story" };
         for (id, meta) in listing.saves {
-            if !manual_slot(&id) || listing.damaged.contains(&id) {
+            if !(manual_slot(&id) || scope.is_some() && resume_slot(&id))
+                || listing.damaged.contains(&id)
+            {
                 continue;
             }
             let game = game_of(&root, &id, &meta);
@@ -607,6 +627,7 @@ fn scan_sandbox_characters(cache: &mut CharacterCache) -> Vec<ui::screens::Saved
                         (character.portrait, step)
                     }),
                     portrait: meta.character.map(|character| character.portrait),
+                    resume_only: resume_slot(&id),
                     id,
                     from_sandbox: scope.is_some(),
                 },
@@ -632,7 +653,7 @@ fn show_sandbox_characters(mut ui: ResMut<Ui>, mut scan: Local<CharacterScan>) {
     if open && !scan.open {
         let (tx, rx) = mpsc::channel();
         scan.pending = Some(Mutex::new(rx));
-        ui.vm.sandbox_characters.clear();
+        ui.vm.sandbox.characters.clear();
         let cache = std::sync::Arc::clone(&scan.cache);
         std::thread::spawn(move || {
             let mut cache = cache
@@ -668,7 +689,7 @@ fn show_sandbox_characters(mut ui: ResMut<Ui>, mut scan: Local<CharacterScan>) {
                 }
             }
         }
-        ui.vm.sandbox_characters = characters;
+        ui.vm.sandbox.characters = characters;
         scan.pending = None;
     }
 }
@@ -811,7 +832,8 @@ fn act(
                 let from_picker = ui.stack.has("sandbox_character");
                 let listed = ui
                     .vm
-                    .sandbox_characters
+                    .sandbox
+                    .characters
                     .iter()
                     .any(|save| save.from_sandbox && save.game == game && save.id == id);
                 if !from_picker || !listed || !manual_slot(&id) {
@@ -822,7 +844,7 @@ fn act(
                     .and_then(|root| saves::delete(&scoped_folder(root, Some(game)), &id));
                 match deleted {
                     Ok(()) => {
-                        ui.vm.sandbox_characters.retain(|save| {
+                        ui.vm.sandbox.characters.retain(|save| {
                             !(save.from_sandbox && save.game == game && save.id == id)
                         });
                         ui.stack.rewind("sandbox_character");

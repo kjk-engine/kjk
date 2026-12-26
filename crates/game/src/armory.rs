@@ -283,6 +283,7 @@ impl Armory {
         &self,
         sheet: Sheet,
         worn: [Option<String>; 2],
+        sandbox: bool,
         area_data: Arc<AreaData>,
     ) -> Option<Task<Result<Ready, String>>> {
         let resources = self.setup.resources.clone();
@@ -298,6 +299,7 @@ impl Armory {
             let owners = worn.each_ref().map(|template| {
                 template
                     .as_deref()
+                    .filter(|_| sandbox)
                     .and_then(|template| resources.owner(template))
             });
             let mut found = {
@@ -341,8 +343,12 @@ impl Armory {
             );
             let (mut textures, mut missing) =
                 viewer::drawn_textures(&resolver, &area_data, &models);
-            for owner in owners.iter().flatten() {
-                let (local, _) = viewer::drawn_textures(owner, &area_data, &models);
+            for (owner, slot) in owners.iter().zip(slots) {
+                let (Some(owner), Some(index)) = (owner, slot) else {
+                    continue;
+                };
+                let (local, _) =
+                    viewer::drawn_textures(owner, &area_data, std::slice::from_ref(&models[index]));
                 textures.extend(local);
             }
             missing.retain(|name| !textures.contains_key(name));
@@ -459,9 +465,7 @@ fn arm_with(
             continue;
         }
         let area_data = scene.map_or_else(Arc::default, |scene| Arc::clone(&scene.area_data));
-        if let Some(task) =
-            armory.load(*sheet, if sandbox { worn } else { [None, None] }, area_data)
-        {
+        if let Some(task) = armory.load(*sheet, worn, sandbox, area_data) {
             let draws = changed
                 || armory
                     .here

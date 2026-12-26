@@ -615,6 +615,9 @@ fn combat_tick(host: &mut Host<'_>, ctx: &CombatStepCtx) {
     for &(id, side) in &others {
         if side & combatant_flags::PASSIVE != 0 {
             if state::load_actor(host, id).is_some() {
+                cmd::stop(host, id);
+                cmd::cancel_item_exchange(host, id);
+                cmd::set_target(host, id, NO_ID);
                 state::remove_actor(host, id);
             }
             continue;

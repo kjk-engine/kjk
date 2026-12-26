@@ -77,12 +77,11 @@ impl Plugin for NetGraphPlugin {
 }
 
 fn toggle(
-    sandbox: Option<Res<crate::save_view::SandboxSession>>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
+    actions: Option<Res<crate::pad::Actions>>,
     mut requests: Option<ResMut<NetGraphRequests>>,
     mut graph: ResMut<NetGraph>,
 ) {
-    if sandbox.is_none() && keys.is_some_and(|keys| keys.just_pressed(KeyCode::F8)) {
+    if actions.is_some_and(|actions| actions.pressed(crate::settings::Action::NetGraph)) {
         graph.enabled = !graph.enabled;
         graph.last_sample = None;
     }

@@ -767,13 +767,12 @@ fn view(
     (hp, fp): (i32, i32),
     rules: sim::combat::saber::SaberRules,
     goods: &Goods,
-    (me, bao_dur_met, library, wearer, book, sandbox): (
+    (me, bao_dur_met, library, wearer, book): (
         u32,
         bool,
         Option<&Library>,
         Option<&Wearer>,
         &rules::RuleBook,
-        bool,
     ),
 ) -> CharacterView {
     let catalog = library.map(|library| library.items());
@@ -831,7 +830,7 @@ fn view(
             .find(|(_, item)| item.holder == me && item.slot == Some(right))
             .and_then(|(_, item)| weapon_of(assets, item))
     });
-    let mut carried: Vec<Owned> = goods
+    let carried: Vec<Owned> = goods
         .carried(PARTY)
         .map(|(id, item)| {
             let off = weapon_of(assets, item);
@@ -857,9 +856,6 @@ fn view(
             }
         })
         .collect();
-    if sandbox {
-        carried.sort_by_cached_key(|item| item.entry.name.to_ascii_lowercase());
-    }
     let worn = goods
         .items
         .iter()
@@ -1602,10 +1598,14 @@ fn show(
                 library_now,
                 Some(&member.wearer),
                 rulebook,
-                ui.sandbox_scope.is_some(),
             ),
         )
     });
+    if ui.sandbox_scope.is_some()
+        && let Some(character) = ui.vm.character.as_mut()
+    {
+        crate::sandbox::sort_inventory(character);
+    }
     let library = swap.as_ref().and_then(|swap| swap.level.scripts().cloned());
     let progress = &snapshot.progress;
     if let (Some(me), Some(library)) = (ui.vm.character.as_mut(), &library) {

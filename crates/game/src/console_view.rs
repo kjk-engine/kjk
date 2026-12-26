@@ -6,7 +6,7 @@
 //! overlay for each line the player enters. This plugin fills the table's
 //! `Facts` from what the game shows, runs each line, and carries out what
 //! each command asks for. An order goes to the simulation through
-//! `loot::Outgoing`, the list the arena's keys and the Debug Mode character
+//! `loot::Outgoing`, the list the arena's keys and the combat test character
 //! page write to. A line whose command needs a loaded game waits while a
 //! module loads, so a line that a script gives early runs once the world
 //! is up.
@@ -1255,7 +1255,9 @@ fn run_lines(
                                 mark.0 = true;
                                 SessionIntent::Warp { module, arrival }
                             }
-                            commands::Start::Sandbox => SessionIntent::SandboxQuickStart,
+                            commands::Start::Sandbox => {
+                                SessionIntent::SandboxQuickStart(vfs::Game::Kotor1)
+                            }
                             commands::Start::Load(id) => {
                                 if !save_exists(&id, sandbox_scope) {
                                     let text = format!(

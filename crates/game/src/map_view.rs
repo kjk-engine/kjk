@@ -18,11 +18,6 @@ fn picture(assets: &mut GuiAssets, module: &ModuleData, sandbox: bool) -> Option
         name
     } else {
         let owner = vfs::Game::from_key(game)?;
-        // Quick starts and save reloads may bypass the destination picker.
-        if owner == vfs::Game::Kotor1 && !assets.has_preview_source(owner) {
-            let install = crate::installs::open(&crate::discover(), owner).ok()?;
-            assets.set_preview_source(owner, install.base().ok()?.clone());
-        }
         ui::assets::preview(owner, &name)
     };
     assets.texture(ui::skin::Source::Campaign, &picture)?;

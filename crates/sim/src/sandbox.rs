@@ -380,8 +380,9 @@ pub(crate) struct Commands {
     pub stamp: Option<u64>,
 }
 
-pub(crate) use crate::world::scripts::placement::standing_shape;
-pub use crate::world::scripts::placement::{crosshair_floor, standing_position};
+mod placement;
+pub use placement::{crosshair_floor, standing_position};
+pub(crate) use placement::{safe_exit, standing_shape};
 
 /// Stable key for the combat template and visual appearance in a spawned object.
 pub(crate) fn appearance_key(template: &str, appearance: &str) -> String {

@@ -62,6 +62,7 @@ pub struct Ui {
     pub stack: Stack,
     pub assets: Option<GuiAssets>,
     pub vm: ViewModel,
+    picker_down: Option<std::time::Duration>,
     pub(crate) sandbox_scope: Option<vfs::Game>,
     pub(crate) layers: Vec<DrawList>,
     /// Semantic role of each entry in `layers` (1:1 with `layers`, Phase 3.3a).
@@ -196,6 +197,7 @@ impl Ui {
             stack,
             assets,
             vm,
+            picker_down: None,
             sandbox_scope: None,
             layers: Vec::new(),
             layer_roles: Vec::new(),
@@ -1212,7 +1214,11 @@ fn requests(
         let words: Vec<&str> = request.iter().map(String::as_str).collect();
         match words.as_slice() {
             ["noclip"] => {
-                if let Some(state) = noclip.as_mut() {
+                if ui.sandbox_scope.is_none() {
+                    ui.vm
+                        .feedback
+                        .push("Noclip is only available in Sandbox.".into());
+                } else if let Some(state) = noclip.as_mut() {
                     state.toggle = true;
                 }
             }
@@ -1655,12 +1661,22 @@ fn step(
         Some(crate::pad::Device::Pad(kind)) => {
             picker_pad.chord(action).map(|chord| kind.chord(chord))
         }
-        _ => key_map.binding(action).map(|binding| binding.name()),
+        _ => key_map.binding(action).map(|binding| {
+            let name = binding.name();
+            name.split('+')
+                .map(|key| {
+                    key.strip_prefix("Key")
+                        .filter(|letter| letter.len() == 1)
+                        .unwrap_or(key)
+                })
+                .collect::<Vec<_>>()
+                .join("+")
+        }),
     };
-    ui.vm.sandbox_game = ui.sandbox_scope;
-    ui.vm.sandbox_picker_hint = ui.sandbox_scope.and_then(|_| hint(picker));
-    ui.vm.sandbox_god_hint = ui.sandbox_scope.and_then(|_| hint(god));
-    let (picker_pressed, god_pressed) =
+    ui.vm.sandbox.game = ui.sandbox_scope;
+    ui.vm.sandbox.picker_hint = ui.sandbox_scope.and_then(|_| hint(picker));
+    ui.vm.sandbox.god_hint = ui.sandbox_scope.and_then(|_| hint(god));
+    let (picker_pressed, god_pressed, picker_held) =
         if ui.sandbox_scope.is_some() && !blind && presented.is_some() {
             let bindings = key_map.read(keys.as_deref(), mouse.as_deref());
             let pressed = |action| {
@@ -1675,20 +1691,35 @@ fn step(
                         })
                     })
             };
-            (pressed(picker), pressed(god))
+            (
+                pressed(picker),
+                pressed(god),
+                bindings.iter().any(|(a, held, _)| *a == picker && *held),
+            )
         } else {
-            (false, false)
+            (false, false, false)
         };
     if god_pressed && !ui.stack.is_open() {
         intents.0.push(Intent::SandboxToggleGod);
     }
-    if picker_pressed {
-        if ui.stack.has("sandbox_spawn") {
+    let picker_open = ui.stack.top().is_some_and(|s| s.0 == "sandbox_spawn");
+    if !picker_open || ui.stack.typing() {
+        ui.picker_down = None;
+    }
+    if picker_pressed && !ui.stack.typing() {
+        if picker_open {
+            ui.picker_down = None;
             ui.stack.close("sandbox_spawn");
         } else if !ui.stack.is_open() {
+            ui.picker_down = picker_held.then(|| time.elapsed());
             let view = &mut *ui;
             view.stack.open("sandbox_spawn", &view.vm);
         }
+    } else if !picker_held
+        && let Some(start) = ui.picker_down.take()
+        && time.elapsed().saturating_sub(start) >= std::time::Duration::from_millis(220)
+    {
+        ui.stack.close("sandbox_spawn");
     }
     // KOTOR 2's status summary waiting for its OK, shown over play: it
     // takes the keys, the pads and the pointer (`summary_input`).
@@ -1874,11 +1905,11 @@ fn step(
                 }),
                 "covers_world": ui.stack.covers_world(),
                 "combat_debug": ui.vm.arena_panel.is_some(),
-                "sandbox_god": ui.vm.sandbox_god,
-                "sandbox_god_hint": ui.vm.sandbox_god_hint,
-                "sandbox_picker_hint": ui.vm.sandbox_picker_hint,
+                "sandbox_god": ui.vm.sandbox.god,
+                "sandbox_god_hint": ui.vm.sandbox.god_hint,
+                "sandbox_picker_hint": ui.vm.sandbox.picker_hint,
                 "map_picture": ui.vm.map.as_ref().and_then(|map| map.picture.as_ref()),
-                "sandbox_characters": ui.stack.has("sandbox_character").then(|| ui.vm.sandbox_characters.iter().map(|save| &save.label).collect::<Vec<_>>()),
+                "sandbox_characters": ui.stack.has("sandbox_character").then(|| ui.vm.sandbox.characters.iter().map(|save| &save.label).collect::<Vec<_>>()),
                 "sandbox_weapon_lists": ui.stack.has("sandbox_spawn").then(|| {
                     ["LB_NPC_WEAPONS", "LB_NPC_MAIN_HAND", "LB_NPC_OFF_HAND"].into_iter().filter_map(|tag| {
                         let list = ui.stack.state_of(tag, &ui.vm)?.list?;
@@ -1895,7 +1926,7 @@ fn step(
                 }),
                 "sandbox_roster_view": ui.stack.top().filter(|screen| screen.0 == "sandbox_spawn").and_then(|_| ui.stack.list_at("LB_GAMES")),
                 "sandbox_roster": ui.stack.has("sandbox_spawn").then(|| {
-                    ui.vm.sandbox_npcs.iter().map(|npc| serde_json::json!({
+                    ui.vm.sandbox.npcs.iter().map(|npc| serde_json::json!({
                         "name": npc.name,
                         "template": fmt_odyssey::resref_of(&npc.template),
                         "source_module": fmt_odyssey::module_of(&npc.template),
@@ -2068,6 +2099,14 @@ fn step(
             }
             if let Some(heard) = heard.as_deref_mut() {
                 heard.0.push(hud_sound);
+            }
+            if ui.stack.has("sandbox_spawn") {
+                if matches!(click, ui::hud_layer::Click::SandboxSpawn)
+                    && ui.stack.top().is_some_and(|s| s.0 == "sandbox_spawn")
+                {
+                    ui.stack.close("sandbox_spawn");
+                }
+                continue;
             }
             match decided {
                 HudClick::AskMenu => {

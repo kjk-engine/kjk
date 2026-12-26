@@ -785,7 +785,7 @@ impl Recording {
     pub const CLASSIC_FORCE_PUSH: u32 = 71;
 
     /// First recording with the optional Sandbox block at the end of scripts.
-    pub const SANDBOX_PROGRESSION: u32 = 72;
+    pub const SANDBOX_PROGRESSION: u32 = 73;
 
     fn decode_inner(bytes: &[u8], converting: bool) -> Result<Self, DecodeError> {
         let mut input = Reader::new("recording", bytes);

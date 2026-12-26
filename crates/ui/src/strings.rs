@@ -871,7 +871,7 @@ pub fn leave(key: &[u8]) -> Vec<u8> {
     [b"Leave (", key, b")"].concat()
 }
 
-/// The Debug Mode character page's own words (`game::debug_terminal`).
+/// The combat test character page's own words (`game::debug_terminal`).
 /// The names of the attributes, skills, classes and alignment come from
 /// the game's talk table and tables.
 pub mod terminal {
@@ -880,7 +880,7 @@ pub mod terminal {
     pub const MEMBER_HELP: &str = "The party member to edit.";
     /// A party member with no name (a player who made no character).
     pub const UNNAMED: &str = "Player";
-    /// The class of a character the game made without one (the Debug Mode
+    /// The class of a character the game made without one (the combat test
     /// map's starting Jedi).
     pub const NO_CLASS: &str = "Custom";
     pub const CLASS_HELP: &str = "Changing the class rebuilds the character at the same level. The game chooses the feats, Force powers and skills for each level.";
@@ -970,16 +970,26 @@ pub fn answers(accept: &[u8], end: &[u8]) -> Vec<u8> {
 
 /// Sandbox screens and HUD. Native class names come from the active talk table.
 pub mod sandbox {
-    pub const SEARCH_ABILITY: &str = "Search feats or powers";
-    pub const SEARCH_WEAPON: &str = "Search weapons";
-    pub const SEARCH: &str = "Search";
+    pub use super::{BACK, CANCEL, DELETE, terminal::NONE};
+    pub const TOOL_SPAWN: &str = "Spawn NPC";
+    pub const TOOL_CUSTOMIZE: &str = "Customize NPC";
+    pub const FLIGHT_ON: &str = "Noclip: On";
+    pub const FLIGHT_OFF: &str = "Noclip: Off";
+    pub const GOD_FLIGHT: &[u8] = b"God Mode + Noclip";
+    pub const REFILL: &str = "Refill Vitality and Force";
+    pub const WORKBENCH: &str = "Workbench";
+
+    pub const SEARCH_AREA: &str = "Search areas...";
+    pub const SEARCH_POWER: &str = "Search Force powers...";
+    pub const SEARCH_ABILITY: &str = "Search feats...";
+    pub const SEARCH_WEAPON: &str = "Search weapons...";
+    pub const SEARCH: &str = "Search NPCs...";
     use super::bytes;
 
     pub const ADD_FEAT: &str = "Add Feat";
     pub const ADD_POWER: &str = "Add Force Power";
     pub const AI_OFF: &str = "AI: Off";
     pub const AI_ON: &str = "AI: On";
-    pub const CANCEL: &str = "Cancel";
     pub const CLEAR_ALL_NPCS: &str = "Remove All NPCs";
     pub const CONFIRM_CLEAR: &str = "Remove all spawned NPCs?";
     pub const CONTINUE: &str = "Continue";
@@ -987,7 +997,6 @@ pub mod sandbox {
     pub const CREATE_CHARACTER: &str = "Create Character";
     pub const CUSTOMIZE_NPCS: &str = "Customize NPCs";
     pub const DEFAULT: &str = "Default";
-    pub const DELETE: &str = "Delete";
     pub const DELETE_NPC: &str = "Remove NPC";
     pub const DUAL_WIELD: &str = "Dual Wield";
     pub const FEATS: &str = "Feats";
@@ -996,7 +1005,7 @@ pub mod sandbox {
     pub const HOSTILE: &str = "Hostile";
     pub const HOSTILITY_FRIENDLY: &str = "Faction: Friendly";
     pub const HOSTILITY_HOSTILE: &str = "Faction: Hostile";
-    pub const HOSTILITY_KEEP_CURRENT: &str = "Faction: No Change";
+    pub const HOSTILITY_KEEP_CURRENT: &str = "Faction: No change";
     pub const LOADING_NPC_CATALOGUE: &str = "Loading NPCs";
     pub const MAIN_HAND: &str = "Main Hand";
     pub const MAP: &str = "Location";
@@ -1020,6 +1029,7 @@ pub mod sandbox {
     pub const SPAWN: &str = "Spawn";
     pub const TARGET_PLAYER_OFF: &str = "Target Player: Off";
     pub const TARGET_PLAYER_ON: &str = "Target Player: On";
+    pub const QUICK_START_TSL: &str = "Quick Start (Level 20 Jedi, Peragus)";
     pub const QUICK_START: &str = "Quick Start (Level 20 Jedi, Star Forge)";
     pub const RESUME: &str = "Resume Sandbox Save";
     pub const USE_CHARACTER: &str = "Use Character";
@@ -1028,20 +1038,20 @@ pub mod sandbox {
     pub const TOOL: &[u8] = b"Tool Blaster";
     pub const TOOL_DAMAGE: &[u8] = b"Damage: 0";
     pub const TOOL_DESCRIPTION: &[u8] =
-        b"Copy an NPC from the Spawn Menu, then fire to spawn it. Deals no damage.";
+        b"Copy an NPC from the Sandbox Menu, then fire to spawn it. Deals no damage.";
     pub fn delete_character(name: &str) -> String {
         format!("Delete the entire saved game {name}?")
     }
     pub fn hp(value: u16) -> String {
         if value == 0 {
-            "Vitality unchanged".into()
+            "Vitality: --".into()
         } else {
             format!("Vitality {value}")
         }
     }
     pub fn fp(value: u16) -> String {
         if value == u16::MAX {
-            "Force unchanged".into()
+            "Force: --".into()
         } else {
             format!("Force {value}")
         }
@@ -1050,7 +1060,7 @@ pub mod sandbox {
         format!("Row {index}")
     }
     pub fn health(level: u8, health: u16) -> String {
-        format!("Level {level}    Vitality {health}")
+        format!("Level {level}  Vitality {health}")
     }
     pub fn feats(force: u16, feats: usize) -> String {
         format!("Force {force}    Feats {feats}")
@@ -1062,15 +1072,13 @@ pub mod sandbox {
         format!("Appearance {index}/{count}")
     }
     pub const COMPUTER: &str = "Sandbox Terminal";
-    pub const NONE: &str = "None";
-    pub const BACK: &str = "Back";
     pub const ALIGNMENT: &str = "Alignment";
     pub const LEVELS: &str = "Character level";
     pub const LOG_OUT: &str = "Log out";
     pub const CHANGE_MAP: &str = "Change Area";
     pub const UNDO: &str = "Undo one level";
-    pub const RESET: &str = "Undo all Sandbox levels";
-    pub const RESET_QUESTION: &str = "Undo all levels gained in Sandbox? This removes the feats and powers chosen at those levels.";
+    pub const RESET: &str = "Reset to level 1";
+    pub const RESET_QUESTION: &str = "Reset to level 1? Imported builds without level 1 history use class defaults. XP and equipment are kept.";
     pub const SPAWN_MENU: &[u8] = b"Sandbox Menu";
     pub const GOD_ON: &str = "God Mode: On";
     pub const GOD_OFF: &str = "God Mode: Off";

@@ -8,9 +8,10 @@ impl Menu {
     ) -> impl Iterator<Item = (usize, &'a WeaponChoice)> + 'a {
         let dual = self.edits.dual;
         let main = self.weapons[0]
-            .and_then(|index| vm.sandbox_weapons.get(index))
+            .and_then(|index| vm.sandbox.weapons.get(index))
             .map(|weapon| &weapon.partners);
-        vm.sandbox_weapons
+        vm.sandbox
+            .weapons
             .iter()
             .enumerate()
             .filter(move |(_, weapon)| {
@@ -58,13 +59,13 @@ impl Menu {
         hand: usize,
     ) -> &'a [(String, String)] {
         self.weapons[hand]
-            .and_then(|index| vm.sandbox_weapons.get(index))
+            .and_then(|index| vm.sandbox.weapons.get(index))
             .map_or(&[], |weapon| weapon.colours.as_slice())
     }
 
     pub(super) fn template<'a>(&self, vm: &'a ViewModel, hand: usize) -> &'a str {
         self.weapons[hand]
-            .and_then(|index| vm.sandbox_weapons.get(index))
+            .and_then(|index| vm.sandbox.weapons.get(index))
             .map_or("", |weapon| {
                 self.edits.colours[hand]
                     .checked_sub(1)

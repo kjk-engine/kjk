@@ -94,8 +94,6 @@ impl Story {
         let mut character = character.clone();
         character.locals = Default::default();
         character.flags = Default::default();
-        character.hp = i32::from(character.max_hp) * 100;
-        character.fp = i32::from(character.max_fp) * 100;
         let story = Self {
             party: vec![character],
             ..Self::default()
@@ -112,7 +110,7 @@ impl Story {
             personas: Vec::new(),
             lost: Vec::new(),
         };
-        restore.players();
+        restore.players(true);
         if !restore.lost.is_empty() {
             return Err(restore.lost.join("\n"));
         }
@@ -191,7 +189,7 @@ impl Story {
         };
         restore.globals();
         restore.balance();
-        restore.players();
+        restore.players(false);
         restore.companions();
         restore.switched();
         restore.puppets();
@@ -537,7 +535,7 @@ impl Restore<'_> {
 
     /// The players' characters, on their seats' bodies: sheet, points,
     /// career, persona; the party's XP.
-    fn players(&mut self) {
+    fn players(&mut self, refill: bool) {
         let story = self.story;
         for character in &story.party {
             let Some(seat) = character.seat else {
@@ -561,7 +559,11 @@ impl Restore<'_> {
             let sheet = self.sheet(base, &Career::new(), &[], character, &label);
             let entity = &mut self.snapshot.entities[at];
             entity.sheet = Some(sheet);
-            entity.fighter = Some(Self::fighter(&sheet, character));
+            entity.fighter = Some(if refill {
+                Fighter::of(&sheet)
+            } else {
+                Self::fighter(&sheet, character)
+            });
             put_flags(entity, None, &character.flags, &mut self.state);
             let id = entity.id.0;
             self.holders.insert(label, id);

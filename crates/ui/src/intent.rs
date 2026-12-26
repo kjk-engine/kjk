@@ -62,7 +62,7 @@ pub enum SessionIntent {
     /// is not written over.
     Restore { save: String },
     /// Start Sandbox on the Star Forge with a preset character.
-    SandboxQuickStart,
+    SandboxQuickStart(vfs::Game),
     /// Start a Sandbox using a newly created character.
     SandboxNew {
         game: vfs::Game,
@@ -422,6 +422,7 @@ pub enum Intent {
         decrease: bool,
     },
     /// Undo the latest level or all recorded levels.
+    SandboxRefill,
     SandboxRewind {
         all: bool,
     },
@@ -456,7 +457,7 @@ pub enum Intent {
         row: u8,
         back: bool,
     },
-    /// The Debug Mode character page's Restore button.
+    /// The combat test character page's Restore button.
     DebugRestore,
     /// Save the game as `name`, over the save `slot` (its id) or as a new
     /// one.

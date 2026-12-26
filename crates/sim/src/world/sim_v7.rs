@@ -356,23 +356,7 @@ impl<'a> WorldSimV7Host<'a> {
             } else {
                 flags |= combatant_flags::NEUTRAL;
             }
-            if let Some(settings) = self
-                .scripts_state
-                .sandbox
-                .as_ref()
-                .and_then(|state| state.actors.get(&snap.id.0))
-            {
-                if flags & combatant_flags::HOSTILE == 0 {
-                    flags &= !(combatant_flags::PARTY | combatant_flags::NEUTRAL);
-                    flags |= combatant_flags::ALLY;
-                }
-                if !settings.ai {
-                    flags |= combatant_flags::PASSIVE;
-                }
-                if !settings.target_player {
-                    flags |= combatant_flags::IGNORE_PARTY;
-                }
-            }
+            flags = actor_flags(self.scripts_state, snap.id.0, flags);
             match snap.fighter.life {
                 Life::Alive => flags |= combatant_flags::ALIVE,
                 Life::Downed => flags |= combatant_flags::DOWNED,
@@ -4011,6 +3995,13 @@ fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
 /// script-coupled commands in exact emission order without depending on `sim`.
 pub(crate) fn classic_sim_ops() -> ClassicSimOps {
     ClassicSimOps {
+        actor_flags: |world, id, flags| {
+            actor_flags(
+                &world.resource::<super::scripts::Scripts>().state,
+                id,
+                flags,
+            )
+        },
         actor_summary_info: classic_actor_summary_info,
         careers: classic_careers,
         is_perceived: classic_is_perceived,
@@ -4049,6 +4040,26 @@ fn classic_actor_summary_info(
         .map_or(0, |q| q.len().min(usize::from(u16::MAX)) as u16);
     let ai_style = state.party.ai_styles.get(&entity_id).copied().unwrap_or(0);
     (is_talking, queue_len, ai_style)
+}
+
+pub(super) fn actor_flags(state: &crate::script::State, id: u32, mut flags: u16) -> u16 {
+    if let Some(settings) = state
+        .sandbox
+        .as_ref()
+        .and_then(|state| state.actors.get(&id))
+    {
+        if flags & combatant_flags::HOSTILE == 0 {
+            flags &= !(combatant_flags::PARTY | combatant_flags::NEUTRAL);
+            flags |= combatant_flags::ALLY;
+        }
+        if !settings.ai {
+            flags |= combatant_flags::PASSIVE;
+        }
+        if !settings.target_player {
+            flags |= combatant_flags::IGNORE_PARTY;
+        }
+    }
+    flags
 }
 
 fn classic_careers(world: &World, entity_id: u32) -> Option<([u8; 3], [u8; 3])> {

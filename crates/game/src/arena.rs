@@ -428,7 +428,7 @@ fn keys(
         if let Some(ui) = ui.as_mut() {
             ui.vm.arena = None;
             ui.vm.arena_panel = None;
-            ui.vm.sandbox_god = None;
+            ui.vm.sandbox.god = None;
         }
         return;
     };
@@ -493,8 +493,8 @@ fn keys(
     let Some(ui) = ui.as_mut() else {
         return;
     };
-    ui.vm.sandbox_noclip = flight.is_some_and(|state| state.active);
-    ui.vm.sandbox_god = ui.sandbox_scope.is_some().then_some(god);
+    ui.vm.sandbox.noclip = flight.is_some_and(|state| state.active);
+    ui.vm.sandbox.god = ui.sandbox_scope.is_some().then_some(god);
     if swap.level.name() == crate::floor_arena::NAME {
         ui.vm.arena = Some(crate::floor_arena::line(at.unwrap_or([0.0; 3])).into_bytes());
         ui.vm.arena_panel = None;

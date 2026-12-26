@@ -1499,48 +1499,65 @@ pub(super) fn scripts(
             Some(body)
         };
         let orders = (input, used.0.as_slice());
-        arena_edits = super::arena::orders(
-            library,
-            &view,
-            state,
-            orders,
-            &bodies,
-            (rules, cheats, &mut out),
-            book,
-            |acting| {
-                let body = aim_body(acting)?;
-                level.with(states(), |world| {
-                    crate::sandbox::crosshair_floor(world, &body, book)
-                })
-            },
-            |acting| {
-                use collision::{Bodies, Contents, Extents, UNIT};
-                let body = aim_body(acting)?;
-                let targets: Vec<_> = things
-                    .iter()
-                    .filter_map(|(id, _, object, player, _, fighting, ..)| {
-                        let player = player?;
-                        fighting.filter(|f| f.0.alive())?;
-                        Some(super::body(id.0, &player.0, super::object_bulk(object)))
+        arena_edits =
+            super::arena::orders(
+                library,
+                &view,
+                state,
+                orders,
+                &bodies,
+                (rules, cheats, &mut out),
+                book,
+                |acting| {
+                    let body = aim_body(acting)?;
+                    level.with(states(), |world| {
+                        crate::sandbox::crosshair_floor(world, &body, book)
                     })
-                    .collect();
-                let start = scale(mind::crosshair(&body), UNIT);
-                let (forward, ..) = math::angle_vectors(body.view);
-                level.with(states(), |world| {
-                    let hit = Bodies::new(world, &targets)
-                        .skipping(acting.0 | super::BODY)
-                        .shot(
-                            start,
-                            math::mad(start, book.interaction.sandbox.tool_reach, forward),
-                            &Extents::POINT,
-                            Contents::SOLID | Contents::BODY,
-                        );
-                    hit.entity
-                        .filter(|id| id & super::BODY != 0)
-                        .map(|id| ObjectId(id & !super::BODY))
-                })
-            },
-        );
+                },
+                |acting, remove| {
+                    use collision::{Bodies, Contents, Extents, UNIT};
+                    let body = aim_body(acting)?;
+                    let mut targets: Vec<_> = things
+                        .iter()
+                        .filter_map(|(id, _, object, player, _, fighting, ..)| {
+                            let player = player?;
+                            fighting.filter(|f| remove || f.0.alive())?;
+                            Some(super::body(id.0, &player.0, super::object_bulk(object)))
+                        })
+                        .collect();
+                    if remove {
+                        // Faded bodies leave small bags without a fighter or motion state.
+                        for thing in view.things {
+                            if thing.facts.as_ref().is_some_and(|facts| {
+                                super::remains::bag_row(&facts.template).is_some()
+                            }) {
+                                let [x, y, z] = thing.position;
+                                targets.push(collision::Body {
+                                    entity: thing.id.0 | super::BODY,
+                                    min: [x - 0.25, y - 0.25, z],
+                                    max: [x + 0.25, y + 0.25, z + 0.45],
+                                    contents: Contents::BODY,
+                                });
+                            }
+                        }
+                    }
+                    let start = scale(mind::crosshair(&body), UNIT);
+                    let (forward, ..) = math::angle_vectors(body.view);
+                    level.with(states(), |world| {
+                        let hit = Bodies::new(world, &targets)
+                            .skipping(acting.0 | super::BODY)
+                            .shot(
+                                start,
+                                math::mad(start, book.interaction.sandbox.tool_reach, forward),
+                                &Extents::POINT,
+                                Contents::SOLID | Contents::BODY,
+                            );
+                        hit.entity
+                            .filter(|id| id & super::BODY != 0)
+                            .map(|id| ObjectId(id & !super::BODY))
+                    })
+                },
+            );
         let cheat_orders = (&inputs.0, bodies.as_slice());
         let arena = (rules.is_some(), cheats);
         arena_edits |=
@@ -3268,89 +3285,4 @@ fn float(
                     at_ms: now,
                 }),
         );
-}
-
-/// Checks for both targeted and nearby Sandbox spawns.
-pub(crate) mod placement {
-    /// Place an NPC only where the crosshair ray actually meets a floor.
-    pub fn crosshair_floor(
-        world: &dyn collision::CollisionWorld,
-        body: &crate::motion::MotionState,
-        book: &rules::RuleBook,
-    ) -> Option<[f32; 3]> {
-        use crate::math::{angle_vectors, mad, scale};
-        use collision::{Contents, Extents, UNIT};
-
-        let start = scale(crate::combat::mind::crosshair(body), UNIT);
-        let (forward, ..) = angle_vectors(body.view);
-        let hit = world.trace(
-            start,
-            mad(start, book.interaction.sandbox.tool_reach, forward),
-            &Extents::POINT,
-            Contents::SOLID,
-        );
-        (hit.hit()
-            && !hit.start_solid
-            && hit.plane.normal[2] >= book.movement.ground.walkable_normal_z)
-            .then_some(hit.end)
-    }
-
-    /// Validate a whole body at a picked floor point (metres). Return the
-    /// standing origin in motion units, keeping the horizontal aim unchanged.
-    /// Each occupied origin is in motion units with its radius in metres.
-    pub fn standing_position(
-        world: &dyn collision::CollisionWorld,
-        floor: [f32; 3],
-        personal_space: f32,
-        stood: &[([f32; 3], f32)],
-        book: &rules::RuleBook,
-    ) -> Option<[f32; 3]> {
-        use crate::math::scale;
-        let mut origin = scale(floor, 1.0 / collision::UNIT);
-        origin[2] += collision::CONTACT_GAP / collision::UNIT - crate::motion::SOLE_Z;
-        let space = crate::world::strikes::humanoid_space_with_rules(personal_space, book);
-        let shape = standing_shape(space, book);
-        let fit = if world.fits(
-            scale(origin, collision::UNIT),
-            &shape,
-            collision::Contents::PLAYER_SOLID,
-        ) {
-            Some(origin)
-        } else {
-            let point = scale(origin, collision::UNIT);
-            // A point ray can hit a sloping floor below the outer edge
-            // of a standing body. Settle the whole body at the same XY,
-            // from no more than one normal step above that hit.
-            let mut raised = point;
-            raised[2] += book.movement.body.step_height * collision::UNIT;
-            if !world.fits(raised, &shape, collision::Contents::PLAYER_SOLID) {
-                return None;
-            }
-            let hit = world.sweep(raised, point, &shape, collision::Contents::PLAYER_SOLID);
-            (!hit.start_solid
-                && hit.hit()
-                && hit.plane.normal[2] >= book.movement.ground.walkable_normal_z
-                && world.fits(hit.end, &shape, collision::Contents::PLAYER_SOLID))
-            .then(|| scale(hit.end, 1.0 / collision::UNIT))
-        };
-        fit.filter(|origin| {
-            stood.iter().all(|(other, theirs)| {
-                let delta = crate::math::sub(*origin, *other);
-                delta[2].abs() >= crate::motion::STAND_HEIGHT - crate::motion::SOLE_Z
-                    || crate::math::flat_length(delta) * collision::UNIT >= space + theirs
-            })
-        })
-    }
-
-    /// Collision footprint shared by crosshair and nearby Sandbox spawns.
-    pub(crate) fn standing_shape(space: f32, book: &rules::RuleBook) -> collision::Shape {
-        use crate::math::DetFloat as _;
-        let mut bounds = collision::player::body_extents(book, crate::motion::STAND_HEIGHT);
-        let radius = bounds.maxs[0].fmax(space);
-        for axis in 0..2 {
-            bounds.mins[axis] = -radius;
-            bounds.maxs[axis] = radius;
-        }
-        collision::Shape::Upright(bounds)
-    }
 }

@@ -25,11 +25,13 @@ pub struct SavedCharacter {
     pub id: String,
     pub label: String,
     pub from_sandbox: bool,
+    pub resume_only: bool,
     pub portrait_row: Option<(u16, u8)>,
     pub portrait: Option<String>,
 }
 
 pub struct Page {
+    pad_search: super::sandbox::SearchPad,
     search: crate::edit::EditBox,
     filter: String,
     selected_character: Option<(String, bool)>,
@@ -52,7 +54,8 @@ impl Default for Page {
             .position(|entry| entry.id == "tat_m18aa")
             .unwrap_or(0);
         Self {
-            search: crate::edit::EditBox::with(words::SEARCH, 40),
+            pad_search: Default::default(),
+            search: crate::edit::EditBox::new(40),
             filter: String::new(),
             character: None,
             selected_character: None,
@@ -78,19 +81,19 @@ impl Page {
     }
 
     fn quick_start(&self, vm: &ViewModel) -> bool {
-        self.game == vfs::Game::Kotor1 && self.character.is_some() && self.selected(vm).is_none()
+        self.character.is_some() && self.selected(vm).is_none()
     }
 
     fn available(destination: &Destination, vm: &ViewModel) -> bool {
         let modules = if destination.game == vfs::Game::Kotor2 {
-            &vm.sandbox_tsl_modules
+            &vm.sandbox.tsl_modules
         } else {
-            &vm.sandbox_k1_modules
+            &vm.sandbox.k1_modules
         };
         (vm.campaigns.is_empty() || vm.campaigns.contains(&destination.game))
             && modules
                 .as_ref()
-                .is_none_or(|modules| modules.contains(destination.module))
+                .is_some_and(|modules| modules.contains(destination.module))
     }
 
     fn matches(&self, map: usize, entry: &Destination, vm: &ViewModel) -> bool {
@@ -131,11 +134,28 @@ impl Page {
             ..Self::default()
         };
         if game == vfs::Game::Kotor2 {
-            page.map = MAPS
+            page.focus_module("101per");
+        }
+        page
+    }
+
+    fn focus_module(&mut self, module: &str) {
+        for (map, (_, entries)) in MAPS.iter().enumerate() {
+            if let Some(index) = entries
                 .iter()
-                .position(|(_, entries)| entries.iter().any(|entry| entry.id == "101per"))
-                .unwrap_or(0);
-            page.module = 0;
+                .position(|entry| entry.module.eq_ignore_ascii_case(module))
+            {
+                self.map = map;
+                self.module = index;
+                break;
+            }
+        }
+    }
+
+    pub fn travel_from(game: vfs::Game, vm: &ViewModel) -> Self {
+        let mut page = Self::travel(game);
+        if let Some(here) = &vm.here {
+            page.focus_module(&here.module);
         }
         page
     }
@@ -169,7 +189,8 @@ impl Page {
 
     fn saved_characters<'a>(&self, vm: &'a ViewModel) -> impl Iterator<Item = &'a SavedCharacter> {
         let game = self.game;
-        vm.sandbox_characters
+        vm.sandbox
+            .characters
             .iter()
             .filter(move |save| save.game == game)
     }
@@ -247,11 +268,36 @@ impl Screen for Page {
         "saveload"
     }
 
+    fn reshapes(&mut self) -> bool {
+        std::mem::take(&mut self.pad_search.changed)
+    }
+    fn pad_hints(&self, _: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        self.pad_search
+            .field
+            .map(|_| crate::keyboard::Keyboard::hints())
+    }
+    fn key(&mut self, key: crate::input::Key, _: &ViewModel, _: &mut Vec<Intent>) -> bool {
+        let Some(field) = self.pad_search.field else {
+            return false;
+        };
+        let mut keys = self.pad_search.keys;
+        let used = self.edit(field).is_some_and(|edit| keys.key(key, edit));
+        self.pad_search.keys = keys;
+        used
+    }
+    fn search_results(&self, tag: &str) -> Option<&'static str> {
+        (tag == SEARCH).then_some(MODULES)
+    }
     fn edit(&mut self, tag: &str) -> Option<&mut crate::edit::EditBox> {
         (self.character.is_none() && tag == SEARCH).then_some(&mut self.search)
     }
 
     fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        if !vm.pad_playing
+            && let Some(field) = self.pad_search.field
+        {
+            self.pad_search.dismiss(Some(field));
+        }
         if self.character.is_some() || self.search.untouched() {
             return;
         }
@@ -275,6 +321,11 @@ impl Screen for Page {
     }
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        if self.pad_search.field.is_some()
+            && let Some(state) = self.pad_search.keys.state(&control.tag, true)
+        {
+            return state;
+        }
         match control.tag.as_str() {
             "LBL_PANELNAME" => {
                 let title = if self.character.is_some() {
@@ -287,9 +338,13 @@ impl Screen for Page {
                 } else {
                     crate::strings::KOTOR_1
                 };
-                text(format!("{title} ({game})"))
+                if self.character.is_some() {
+                    text(format!("{title} ({game})"))
+                } else {
+                    text(title)
+                }
             }
-            SEARCH => text(words::SEARCH),
+            SEARCH => text(words::SEARCH_AREA),
             MAP_LIST => list(
                 self.visible_maps(vm).map(|(_, name)| name),
                 self.visible_maps(vm).position(|(map, _)| map == self.map),
@@ -338,6 +393,7 @@ impl Screen for Page {
             CONTINUE if self.character.is_none() && self.destination(vm).is_none() => {
                 crate::screens::tab::enabled(false)
             }
+            CONTINUE if self.selected(vm).is_some_and(|(_, save)| save.resume_only) => hidden(),
             CONTINUE => ControlState {
                 disabled: self.selected(vm).is_some_and(|(_, save)| !save.compatible),
                 ..text(if self.character.is_some() {
@@ -353,7 +409,11 @@ impl Screen for Page {
                 })
             },
             "LBL_BAR4" if self.character.is_some() => hidden(),
-            "BTN_RESUME" if self.quick_start(vm) => text(words::QUICK_START),
+            "BTN_RESUME" if self.quick_start(vm) => text(if self.game == vfs::Game::Kotor2 {
+                words::QUICK_START_TSL
+            } else {
+                words::QUICK_START
+            }),
             "BTN_RESUME"
                 if self
                     .selected(vm)
@@ -362,7 +422,11 @@ impl Screen for Page {
                 text(words::RESUME)
             }
             "BTN_RESUME" => hidden(),
-            DELETE if self.selected(vm).is_some_and(|(_, save)| save.from_sandbox) => {
+            DELETE
+                if self
+                    .selected(vm)
+                    .is_some_and(|(_, save)| save.from_sandbox && !save.resume_only) =>
+            {
                 text(words::DELETE)
             }
             BACK => text(words::BACK),
@@ -374,11 +438,28 @@ impl Screen for Page {
     }
 
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
+        if let Some(field) = self.pad_search.field {
+            let mut keys = self.pad_search.keys;
+            let pressed = self.edit(field).and_then(|edit| keys.press(tag, edit));
+            self.pad_search.keys = keys;
+            if matches!(pressed, Some(crate::keyboard::Pressed::Done)) {
+                self.pad_search.dismiss(self.search_results(field));
+            }
+            return;
+        }
+        if vm.pad_playing
+            && let Some(field) = [SEARCH].into_iter().find(|field| *field == tag)
+        {
+            self.pad_search.show(field);
+            return;
+        }
+
         match tag {
             "BTN_RESUME" if self.quick_start(vm) => out.push(Intent::Session(
-                crate::intent::SessionIntent::SandboxQuickStart,
+                crate::intent::SessionIntent::SandboxQuickStart(self.game),
             )),
             "BTN_RESUME" if !self.selected(vm).is_some_and(|(_, save)| save.from_sandbox) => {}
+            CONTINUE if self.selected(vm).is_some_and(|(_, save)| save.resume_only) => {}
             CONTINUE | "BTN_RESUME"
                 if self.selected(vm).is_some_and(|(_, save)| !save.compatible) => {}
             CONTINUE | "BTN_RESUME" => match self.character {
@@ -413,7 +494,10 @@ impl Screen for Page {
                 }
             },
             DELETE => {
-                if let Some((_, save)) = self.selected(vm).filter(|(_, save)| save.from_sandbox) {
+                if let Some((_, save)) = self
+                    .selected(vm)
+                    .filter(|(_, save)| save.from_sandbox && !save.resume_only)
+                {
                     out.push(Intent::OpenFor(
                         "sandbox_delete",
                         format!("{}:{}", save.game.key(), save.id),
@@ -464,7 +548,18 @@ impl Screen for Page {
     }
 
     fn primary(&self, list: &str) -> Option<&'static str> {
-        (list == MODULES).then_some(CONTINUE)
+        (list == MODULES).then_some(
+            if self.character.is_some()
+                && self
+                    .selected_character
+                    .as_ref()
+                    .is_some_and(|(_, sandbox)| *sandbox)
+            {
+                "BTN_RESUME"
+            } else {
+                CONTINUE
+            },
+        )
     }
 
     fn activates_primary(&self, list: &str) -> bool {
@@ -526,6 +621,7 @@ impl Screen for Page {
             }
             if let Some(mut search) = gui.find(CONTINUE).cloned() {
                 search.tag = SEARCH.into();
+                search.own.hint = Some(crate::strings::bytes(words::SEARCH_AREA));
                 search.id = maps_id + 3;
                 search.extent = map_label.extent;
                 map_label.extent.width /= 3;
@@ -549,7 +645,7 @@ impl Screen for Page {
             match control.tag.as_str() {
                 MODULES => {
                     if self.character.is_some() {
-                        control.extent.height -= maps_height;
+                        control.extent.height -= maps_height + 4;
                         control.extent.width += picker_width;
                         if let Some(row) = control.proto.as_mut() {
                             row.extent.width += picker_width;
@@ -560,6 +656,7 @@ impl Screen for Page {
                         }
                         if let Some(scrollbar) = control.scrollbar.as_mut() {
                             scrollbar.extent.left += picker_width;
+                            scrollbar.extent.height = control.extent.height;
                         }
                     }
                     control.moveto = moves(
@@ -597,8 +694,19 @@ impl Screen for Page {
                 _ => {}
             }
         }
+        self.pad_search.shape(gui);
     }
 
+    fn focus_to(&mut self, _: &ViewModel) -> Option<String> {
+        self.pad_search.focus.take().map(str::to_string)
+    }
+    fn back(&mut self, out: &mut Vec<Intent>) {
+        if let Some(field) = self.pad_search.field {
+            self.pad_search.dismiss(Some(field));
+        } else {
+            out.push(Intent::Close);
+        }
+    }
     fn first_focus(&self) -> Option<&str> {
         Some(if self.character.is_some() {
             MODULES
@@ -620,11 +728,9 @@ impl Delete {
         let mut parts = args.splitn(2, ':');
         let game = vfs::Game::from_key(parts.next()?)?;
         let save = match parts.next() {
-            Some(id) => Some(
-                vm.sandbox_characters
-                    .iter()
-                    .find(|save| save.from_sandbox && save.game == game && save.id == id)?,
-            ),
+            Some(id) => Some(vm.sandbox.characters.iter().find(|save| {
+                save.from_sandbox && !save.resume_only && save.game == game && save.id == id
+            })?),
             None => None,
         };
         Some(Self {
@@ -675,5 +781,96 @@ impl Screen for Delete {
         source: crate::skin::Source,
     ) {
         self.message.fit_drawn(gui, textures, source);
+    }
+}
+
+/// The pad keyboard temporarily replaces a picker while its filter is edited.
+#[derive(Default)]
+pub(super) struct SearchPad {
+    pub field: Option<&'static str>,
+    pub focus: Option<&'static str>,
+    pub keys: crate::keyboard::Keyboard,
+    pub changed: bool,
+}
+impl SearchPad {
+    pub fn show(&mut self, field: &'static str) {
+        self.field = Some(field);
+        self.focus = Some(crate::keyboard::first_key());
+        self.changed = true;
+    }
+    pub fn dismiss(&mut self, focus: Option<&'static str>) {
+        self.focus = focus;
+        self.field = None;
+        self.changed = true;
+    }
+    pub fn shape(&self, gui: &mut Gui) {
+        let Some(field) = self.field else { return };
+        let (w, h) = gui.frame();
+        gui.controls.retain(|control| control.tag == field);
+        if let Some(search) = gui.controls.first_mut() {
+            search.extent = fmt_odyssey::gui::Rect {
+                left: w / 4,
+                top: h / 5,
+                width: w / 2,
+                height: 34,
+            };
+            search.moveto = None;
+        }
+        crate::keyboard::shape(
+            gui,
+            field,
+            fmt_odyssey::gui::Rect {
+                left: w / 5,
+                top: h / 5 + 44,
+                width: w * 3 / 5,
+                height: h / 2,
+            },
+        );
+    }
+}
+
+/// A modal over the live picker. Back and the default selection both cancel.
+pub struct Clear(crate::screens::message::Message);
+impl Clear {
+    pub fn new() -> Self {
+        Self(crate::screens::message::Message::new(words::CONFIRM_CLEAR))
+    }
+}
+impl Screen for Clear {
+    fn id(&self) -> ScreenId {
+        ScreenId("sandbox_clear")
+    }
+    fn layout(&self) -> &str {
+        "confirm"
+    }
+    fn live_overlay(&self) -> bool {
+        true
+    }
+    fn first_focus(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+    fn state(&self, c: &Control, vm: &ViewModel) -> ControlState {
+        match c.tag.as_str() {
+            "LB_MESSAGE" => self.0.state(c, vm),
+            "BTN_OK" => text(words::YES),
+            "BTN_CANCEL" => text(words::NO),
+            _ => ControlState::default(),
+        }
+    }
+    fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
+        if tag == "BTN_OK" {
+            out.push(Intent::SandboxClearNpcs);
+        }
+        if matches!(tag, "BTN_CANCEL" | "BTN_OK") {
+            out.push(Intent::Close);
+        }
+    }
+    fn fit_drawn(
+        &mut self,
+        gui: &mut Gui,
+        textures: &mut dyn crate::draw::Textures,
+        source: crate::skin::Source,
+    ) {
+        self.0.fit_drawn(gui, textures, source);
     }
 }

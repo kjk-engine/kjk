@@ -250,7 +250,7 @@ source = "ours"
 see = "sim::world::arena::orders"
 
 [arena.terminal]
-title = "Debug Character Page"
+title = "Combat Test Character Page"
 summary = """
 The combat test editor can change a party member's
 class, level, attributes, skills and alignment. An attribute can be set from
@@ -268,7 +268,7 @@ name = "Lowest Attribute"
 type = "u8"
 value = 1
 range = [1, 10]
-summary = "The Debug character page sets an attribute no lower than {world.arena.terminal.ability_least:bare}."
+summary = "The combat test character page sets an attribute no lower than {world.arena.terminal.ability_least:bare}."
 source = "ours"
 see = "sim::world::arena::edits"
 
@@ -277,7 +277,7 @@ name = "Highest Attribute"
 type = "u8"
 value = 50
 range = [18, 100]
-summary = "The Debug character page sets an attribute no higher than {world.arena.terminal.ability_most:bare}."
+summary = "The combat test character page sets an attribute no higher than {world.arena.terminal.ability_most:bare}."
 source = "ours"
 see = "sim::world::arena::edits"
 
@@ -286,7 +286,7 @@ name = "Highest Skill Rank"
 type = "u8"
 value = 50
 range = [1, 100]
-summary = "The Debug character page sets a skill no higher than {world.arena.terminal.skill_most:bare} ranks."
+summary = "The combat test character page sets a skill no higher than {world.arena.terminal.skill_most:bare} ranks."
 source = "ours"
 see = "sim::world::arena::edits"
 

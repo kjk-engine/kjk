@@ -1510,10 +1510,24 @@ impl State {
             let Some(worn) = super::influence::sheet(view, out, ObjectId(who)) else {
                 continue;
             };
+            let sheet = self.redress(catalog, worn, &before, &after);
             out.changes.push(Change::Sheet {
                 who: ObjectId(who),
-                sheet: self.redress(catalog, worn, &before, &after),
+                sheet,
             });
+            if let Some(index) = out
+                .changes
+                .iter()
+                .rposition(|change| matches!(change,Change::Flinch{who:actor,..} if actor.0==who))
+                && let Change::Flinch { health, force, .. } = out.changes.remove(index)
+            {
+                out.changes.push(Change::Flinch {
+                    who: ObjectId(who),
+                    sheet,
+                    health,
+                    force,
+                });
+            }
         }
     }
 

@@ -110,20 +110,16 @@ pub fn draw(
 }
 
 /// The Sandbox button's bounds in the placed HUD, shared by drawing and clicks.
-pub fn sandbox_button_rect(hud: &fmt_odyssey::gui::Gui) -> Option<[f32; 4]> {
+pub fn sandbox_button_rect(hud: &fmt_odyssey::gui::Gui, hint: Option<&str>) -> Option<[f32; 4]> {
     let map = &hud.find(UNDER)?.extent;
+    let width = (178.0 + hint.map_or(0, |s| s.chars().count()) as f32 * 12.0).max(200.0);
+    let available = hud.frame().0 as f32 * 0.225 - (map.left as f32).max(GAP) - GAP;
     Some([
-        (map.left + map.width) as f32 + GAP,
-        (map.top as f32).max(GAP),
-        196.0,
-        30.0,
+        (map.left as f32).max(GAP),
+        (map.top + map.height) as f32 + GAP,
+        width.min(available),
+        if width > available { 54.0 } else { 30.0 },
     ])
-}
-
-/// Stack the status below the button to leave the target bar clear.
-pub fn status_rect(hud: &fmt_odyssey::gui::Gui) -> Option<[f32; 4]> {
-    let [x, y, w, h] = sandbox_button_rect(hud)?;
-    Some([x, y + h, w, h])
 }
 
 /// Draw the Sandbox menu binding and active toggles.
@@ -135,19 +131,28 @@ pub fn draw_sandbox_button(
     flying: bool,
     tool: Option<&str>,
 ) -> Option<DrawList> {
-    let rect = sandbox_button_rect(hud)?;
-    let status_area = status_rect(hud)?;
+    let rect = sandbox_button_rect(hud, hint)?;
+    let [x, y, w, h] = rect;
+    let status_area = [x, y + h, w, h];
     let (wide, tall) = hud.frame();
     let mut out = DrawList {
         size: (wide as f32, tall as f32),
         ..DrawList::default()
     };
     let status: &[u8] = match (god, flying) {
-        (true, true) => b"God Mode + Noclip",
+        (true, true) => crate::strings::sandbox::GOD_FLIGHT,
         (true, false) => b"God Mode",
         (false, true) => b"Noclip",
         _ => b"",
     };
+    let rows = usize::from(!status.is_empty()) + usize::from(tool.is_some());
+    if rows > 0 {
+        let [r, g, b] = painter.palette.panel;
+        out.quads.push(Quad::solid(
+            [x, y + h, w, h * rows as f32],
+            [r, g, b, FILL_ALPHA],
+        ));
+    }
     if !status.is_empty() {
         let [r, g, b] = painter.palette.hilight;
         painter.text(
@@ -193,7 +198,12 @@ pub fn draw_sandbox_button(
         painter.border(&border, rect, [base[0], base[1], base[2], 1.0], &mut out);
         let [r, g, b] = base;
         let mut text = key
-            .map(|key| crate::strings::bytes(&format!("{key} - ")))
+            .map(|key| {
+                crate::strings::bytes(&format!(
+                    "{key}{}",
+                    if height > 30.0 { "\n" } else { " - " }
+                ))
+            })
             .unwrap_or_else(Vec::new);
         text.extend_from_slice(label);
         painter.text(

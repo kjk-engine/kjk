@@ -464,7 +464,8 @@ fn press(stack: &mut Stack, assets: &mut Fake, vm: &ViewModel, tag: &str) -> Vec
 
 fn sandbox_windows() -> Result<(), String> {
     let mut vm = ViewModel::default();
-    vm.sandbox_characters.push(crate::screens::SavedCharacter {
+    vm.sandbox.characters.push(crate::screens::SavedCharacter {
+        resume_only: false,
         compatible: true,
         game: vfs::Game::Kotor1,
         id: "0001".into(),
@@ -475,7 +476,21 @@ fn sandbox_windows() -> Result<(), String> {
     });
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
-    assets.layouts.insert("kjk:sandbox_spawn", saveload());
+    use crate::layout_files::{Tokens, parse, standalone_gui, standalone_text};
+    let (file, text) = standalone_text("kjk:sandbox_spawn").ok_or("missing Sandbox layout")??;
+    let tokens = Tokens::read()?;
+    let parsed = parse(&file, &text, &tokens)?;
+    let spawn = standalone_gui(&file, &parsed, &tokens, &mut |_| Ok(saveload()))?;
+    for tag in [
+        "BTN_SB_CLOSE",
+        "BTN_SB_CHARACTER",
+        "EDIT_NPC_SEARCH",
+        "LB_NPC_WEAPONS",
+    ] {
+        expect(tag, spawn.find(tag).is_some())?;
+    }
+    assets.layouts.insert("kjk:sandbox_spawn", spawn);
+    vm.sandbox.k1_modules = Some(["tat_m18aa".into()].into());
     let mut computer = saveload();
     computer.controls[0].tag = "LB_REPLIES".into();
     assets.layouts.insert("computer", computer);
@@ -522,7 +537,8 @@ pub(super) fn new_or_load() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
     super::chargen::layouts(&mut assets);
-    let vm = super::chargen::chargen_vm();
+    let mut vm = super::chargen::chargen_vm();
+    vm.sandbox.k1_modules = Some(["tat_m18aa".into()].into());
     let mut solo = opened("solo", &mut assets, &vm);
     let no_delete = solo
         .state_of("BTN_DELETE", &vm)

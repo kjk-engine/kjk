@@ -1105,7 +1105,14 @@ pub fn load_for(
             if let Some(library) = world.level().scripts().cloned()
                 && world.level().arena_rules().is_some()
             {
-                let mut gear = crate::arena::gear(&library);
+                let named: Vec<&str> = options
+                    .items
+                    .iter()
+                    .map(|(name, _)| name)
+                    .chain(options.equip)
+                    .map(String::as_str)
+                    .collect();
+                let mut gear = crate::arena::gear(&library, &named);
                 if options.made.is_some() && crate::stage::sandbox_destination(stage_name).is_some()
                 {
                     gear.retain(|(template, _)| template != sim::inventory::TOOL_BLASTER);

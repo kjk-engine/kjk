@@ -1,8 +1,8 @@
-//! The Debug Mode character page (render side): the rows the page shows
+//! The combat test character page (render side): the rows the page shows
 //! (`ui::screens::debug_character`, an options list on the layout of kjk's
 //! Interface options) and what stepping them does.
 //!
-//! The sim opens the page for the player whose body used the Debug Mode
+//! The sim opens the page for the player whose body used the combat test
 //! map's computer (`Screen::DebugTerminal`, `sim::world::arena`). Its rows
 //! are the party member edited, the class, the total level, the second
 //! class (the specialization) and its levels, the six attributes, the eight
@@ -560,7 +560,7 @@ fn show(
 ) {
     let ui = &mut *ui;
     if !ui.stack.has(SCREEN) && !ui.stack.has("sandbox_computer") {
-        ui.vm.sandbox_terminal = Default::default();
+        ui.vm.sandbox.terminal = Default::default();
         ui.vm.debug_character = None;
         *menu = Menu::default();
         return;
@@ -579,7 +579,7 @@ fn show(
     if persistent {
         let class = menu.shown(&facts, Line::Class);
         let choices = facts.seconds_of(class);
-        ui.vm.sandbox_terminal = ui::sandbox::Terminal {
+        ui.vm.sandbox.terminal = ui::sandbox::Terminal {
             second_locked: facts.second.is_some_and(|(_, levels)| levels > 0),
             choices: choices.to_vec(),
             starting: facts
@@ -659,6 +659,9 @@ fn pick(
                 let (next, order) = stepped(&menu, &facts, line, decrease);
                 *menu = next;
                 order
+            }
+            Intent::SandboxRefill if persistent => {
+                Some(ArenaOrder::SandboxRefill { who: facts.who })
             }
             Intent::SandboxRewind { all } if persistent => {
                 menu.pending.clear();

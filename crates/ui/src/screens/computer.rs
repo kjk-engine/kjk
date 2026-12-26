@@ -201,66 +201,71 @@ impl SandboxComputer {
         }
     }
 
-    fn options(&self, vm: &ViewModel) -> Vec<Vec<u8>> {
+    fn options(&self, vm: &ViewModel) -> Vec<(Vec<u8>, SandboxPage, Option<Intent>)> {
+        use SandboxPage::*;
         use strings::sandbox as words;
-        let labels: &[&str] = match self.page {
-            SandboxPage::Main => &[
-                words::class_label(self.game),
-                words::ALIGNMENT,
-                words::LEVELS,
-                words::LOG_OUT,
+        let page = |label, next| (strings::bytes(label), next, None);
+        let action = |label, intent| (strings::bytes(label), self.page, Some(intent));
+        match self.page {
+            Main => vec![
+                page(words::class_label(self.game), Jedi),
+                page(words::ALIGNMENT, Alignment),
+                page(words::LEVELS, Levels),
+                action(words::REFILL, Intent::SandboxRefill),
+                action(words::WORKBENCH, Intent::Open("upgrade_select")),
+                action(words::LOG_OUT, Intent::Close),
             ],
-            SandboxPage::Jedi => {
-                return vm
-                    .sandbox_terminal
+            Jedi => {
+                let terminal = &vm.sandbox.terminal;
+                let select = |id| (!terminal.second_locked).then_some(Intent::SandboxJedi(id));
+                terminal
                     .choices
                     .iter()
-                    .map(|(_, name)| name.clone())
-                    .chain([strings::bytes(words::NONE), strings::bytes(words::BACK)])
-                    .collect();
+                    .map(|(row, name)| (name.clone(), Jedi, select(Some(*row))))
+                    .chain([
+                        (strings::bytes(words::NONE), Jedi, select(None)),
+                        page(words::BACK, Main),
+                    ])
+                    .collect()
             }
-            SandboxPage::Alignment => &["-10", "-1", "+1", "+10", words::BACK],
-            SandboxPage::ConfirmReset => &[words::NO, words::YES],
-            SandboxPage::Levels => &[words::UNDO, words::RESET, words::BACK],
-        };
-        labels.iter().map(|label| strings::bytes(label)).collect()
+            Alignment => {
+                let adjust = |label, ten, decrease| {
+                    action(label, Intent::SandboxAlignment { ten, decrease })
+                };
+                vec![
+                    adjust("-10", true, true),
+                    adjust("-1", false, true),
+                    adjust("+1", false, false),
+                    adjust("+10", true, false),
+                    page(words::BACK, Main),
+                ]
+            }
+            Levels => vec![
+                action(words::UNDO, Intent::SandboxRewind { all: false }),
+                page(words::RESET, ConfirmReset),
+                page(words::BACK, Main),
+            ],
+            ConfirmReset => vec![
+                page(words::NO, Levels),
+                (
+                    strings::bytes(words::YES),
+                    Levels,
+                    Some(Intent::SandboxRewind { all: true }),
+                ),
+            ],
+        }
     }
 
     fn choose(&mut self, index: usize, vm: &ViewModel, out: &mut Vec<Intent>) {
-        use SandboxPage::*;
-        match (self.page, index) {
-            (Main, 0) => self.page = Jedi,
-            (Main, 1) => self.page = Alignment,
-            (Main, 2) => self.page = Levels,
-            (Main, 3) => out.push(Intent::Close),
-            (Jedi, index) => {
-                let choices = &vm.sandbox_terminal.choices;
-                if index > choices.len() {
-                    self.page = Main;
-                } else if !vm.sandbox_terminal.second_locked {
-                    out.push(Intent::SandboxJedi(choices.get(index).map(|(row, _)| *row)));
-                }
-            }
-            (Alignment, 0..=3) => out.push(Intent::SandboxAlignment {
-                ten: matches!(index, 0 | 3),
-                decrease: index < 2,
-            }),
-            (Levels, 0) => out.push(Intent::SandboxRewind { all: false }),
-            (Levels, 1) => self.page = ConfirmReset,
-            (ConfirmReset, 0..=1) => {
-                if index == 1 {
-                    out.push(Intent::SandboxRewind { all: true });
-                }
-                self.page = Levels;
-            }
-            (Levels, 2) | (Alignment, 4) => self.page = Main,
-            _ => {}
+        if let Some((_, next, intent)) = self.options(vm).into_iter().nth(index) {
+            self.page = next;
+            out.extend(intent);
         }
     }
 
     fn computer(&self, vm: &ViewModel) -> ComputerView {
         use strings::sandbox as words;
-        let terminal = &vm.sandbox_terminal;
+        let terminal = &vm.sandbox.terminal;
         let message = match self.page {
             SandboxPage::Main => strings::bytes(words::COMPUTER),
             SandboxPage::Jedi => words::class_status(self.game, terminal),
@@ -270,7 +275,11 @@ impl SandboxComputer {
         };
         ComputerView {
             message,
-            replies: self.options(vm),
+            replies: self
+                .options(vm)
+                .into_iter()
+                .map(|(label, _, _)| label)
+                .collect(),
             host_only: Vec::new(),
             asking: false,
             computer_use: 0,
@@ -303,13 +312,13 @@ impl Screen for SandboxComputer {
             REPLIES => {
                 let mut state = replies(&self.computer(vm));
                 if matches!(self.page, SandboxPage::Jedi)
-                    && vm.sandbox_terminal.second_locked
+                    && vm.sandbox.terminal.second_locked
                     && let Some(list) = state.list.as_mut()
                 {
                     for row in list
                         .rows
                         .iter_mut()
-                        .take(vm.sandbox_terminal.choices.len() + 1)
+                        .take(vm.sandbox.terminal.choices.len() + 1)
                     {
                         row.look.dimmed = true;
                     }

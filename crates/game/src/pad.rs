@@ -964,7 +964,7 @@ pub struct Actions {
     pub mod_extra: u64,
     pub(crate) noclip: bool,
     pub(crate) flight_up: i8,
-    pub(crate) flight_speed: u8,
+    pub(crate) fast_flight: bool,
 }
 
 /// Mod inputs (`ModKeyMap::entries` indices) currently held or pressed this
@@ -3079,9 +3079,9 @@ pub(crate) struct Noclip {
 }
 
 fn noclip(
+    (pad_map, map): (Option<Res<PadMap>>, Res<KeyMap>),
     mut state: ResMut<Noclip>,
     mut actions: ResMut<Actions>,
-    map: Res<KeyMap>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     (view, pads): (Option<Res<crate::sim_host::PresentedSnapshot>>, Pads),
     (own, sandbox): (
@@ -3115,11 +3115,17 @@ fn noclip(
         sampled.held(action) || bindings.iter().any(|(of, down, _)| *of == action && *down)
     };
     actions.flight_up = (i8::from(held(Action::Jump)) - i8::from(held(Action::Crouch))) * 127;
-    let boost = pads.iter().any(|(_, pad, _)| pad.pressed(SHIFT));
+    let map = pad_map.as_deref().unwrap_or(PadMap::defaults());
+    let boost = pads.iter().any(|(_, pad, _)| {
+        pad.pressed(map.modifier())
+            && !map.chord(Action::SandboxPicker).is_some_and(|chord| {
+                crate::settings::ModPadMap::chord_held_with_modifier(chord, pad, map.modifier())
+            })
+    });
     if boost {
         actions.set_held(Action::Block, false);
     }
-    actions.flight_speed = if held(Action::Walk) || boost { 2 } else { 0 };
+    actions.fast_flight = held(Action::Walk) || boost;
     let axis = |plus, minus| f32::from(i8::from(held(plus)) - i8::from(held(minus)));
     let x = axis(Action::Right, Action::Left);
     let y = axis(Action::Forward, Action::Backward);

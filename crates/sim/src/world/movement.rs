@@ -1118,11 +1118,7 @@ pub(super) fn move_actors(
                 .arena_rules()
                 .is_none_or(|arena| origin[2] >= arena.pit / UNIT)
                 && level.0.with(states.as_deref(), |world| {
-                    world.fits(
-                        scale(origin, UNIT),
-                        &collision::Shape::Upright(motion::body_box(player.0.maxs_z)),
-                        Contents::PLAYER_SOLID,
-                    )
+                    crate::sandbox::safe_exit(world, &player.0, rulebook)
                 });
             if flight {
                 if safe || !sandbox.is_flying(id.0.0) {

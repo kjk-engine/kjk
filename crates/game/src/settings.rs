@@ -166,6 +166,8 @@ pub enum Action {
     SandboxPicker,
     /// Toggle invulnerability only while a Sandbox world is active.
     SandboxGod,
+    /// Toggle the network performance overlay.
+    NetGraph,
 }
 
 /// The action bar's slots, from the first to the tenth.
@@ -286,7 +288,7 @@ pub fn mod_key_binding(raw: &str) -> Option<Binding> {
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 72] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 73] = [
     (
         Action::Forward,
         "forward",
@@ -746,6 +748,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 72] = [
         false,
     ),
     (Action::Console, "console", "Console", None, false),
+    (
+        Action::NetGraph,
+        "net_graph",
+        "Network Graph",
+        Some(Input::Key(KeyCode::F8)),
+        false,
+    ),
     (Action::Noclip, "noclip", "Noclip", None, false),
     (
         Action::SandboxGod,
@@ -758,7 +767,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 72] = [
         Action::SandboxPicker,
         "sandbox_picker",
         "Sandbox Menu",
-        Some(Input::Key(KeyCode::F8)),
+        Some(Input::Key(KeyCode::KeyQ)),
         false,
     ),
 ];
@@ -1730,7 +1739,7 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// Layout 15 gave LB with the D-pad's right to Kick, as `main` binds it,
 /// and moved Saber style off it onto the camera's orbit chord, LB with the
 /// D-pad's left, which the two share (`ADDED_15`).
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "15");
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "16");
 
 /// The settings' names of the actions layout 9 added.
 const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
@@ -3291,7 +3300,8 @@ const STICK: [Action; 5] = [
 /// and the actions on the right mouse button, because a blaster ignores
 /// the alternate attack and only a blade blocks. A rebinding swaps with every other action on the binding asked
 /// for.
-pub(crate) const SHARES: [[Action; 2]; 8] = [
+pub(crate) const SHARES: [[Action; 2]; 9] = [
+    [Action::Solo, Action::SandboxPicker],
     [Action::AltAttack, Action::Block],
     [Action::Aim, Action::AltAttack],
     [Action::Aim, Action::Block],
@@ -3554,6 +3564,14 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     if saved < 14 {
         dead_zone_percent(read);
         ads_percent(read);
+    }
+    if saved < 16
+        && read
+            .get("key.sandbox_picker")
+            .is_none_or(|v| v.eq_ignore_ascii_case("F8"))
+    {
+        read.remove("key.sandbox_picker");
+        place_defaults(read, |name| name == "sandbox_picker", &["key."]);
     }
     if saved < 15 {
         // Each still on its old default chord takes its new one, Saber style
@@ -3898,6 +3916,16 @@ impl Settings {
             matches!(movie_duels_found(), vfs::MovieDuels::Incomplete { .. });
         ui.vm.keys = self.rows_with_mods(mod_inputs);
         ui.vm.pad_keys = self.pad_rows_with_mods(mod_inputs);
+        if ui.sandbox_scope.is_none() && ui.vm.here.is_some() {
+            for rows in [&mut ui.vm.keys, &mut ui.vm.pad_keys] {
+                rows.retain(|row| {
+                    !matches!(
+                        row.action.as_str(),
+                        "sandbox_picker" | "sandbox_god" | "noclip"
+                    )
+                });
+            }
+        }
     }
 }
 

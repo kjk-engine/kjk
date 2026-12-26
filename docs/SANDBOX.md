@@ -13,14 +13,21 @@ save into a fresh world. Resume Sandbox Save loads the complete saved
 world in its original area. Deleting a Sandbox entry deletes the entire
 save. Story saves can only be deleted through the regular save screen.
 
-For a quick start, select New Character in KOTOR 1 and press Quick Start.
-You can also enter `sandbox` in the console or
+Sandbox quicksaves and autosaves are available for Resume only.
+
+Select New Character and press Quick Start to play a level 20 Jedi.
+This starts on the Star Forge in KOTOR 1 or Peragus in KOTOR 2.
+For KOTOR 1, you can also enter `sandbox` in the console or
 launch with `kjk play --stage sandbox`. You start as a level 20 Jedi
 with a lightsaber on the Star Forge Viewing Platform.
 
 ## Sandbox Menu
 
-Press F8 or use the button beside the minimap. The world keeps running.
+Hold Q for a temporary menu. Tap Q or click Search to keep it open.
+To change Q, open Options, then Key Mapping, then Game and select Sandbox
+Menu. The button below the minimap shows the current binding.
+The world keeps running. Character offers the terminal controls, a
+vitality and Force refill, and access to the workbench.
 Use the keyboard to walk while the menu is open. The controller's left
 stick navigates the menu. God Mode and Noclip are available here.
 
@@ -38,17 +45,18 @@ flight. Turning it off restores gravity and keeps forward momentum.
 Use the Sandbox Terminal near the entry point to adjust alignment,
 choose a second class or undo levels. KOTOR 1 offers Guardian, Sentinel
 and Consular. KOTOR 2 offers prestige classes. Undo levels in the
-second class before changing it. Undo all Sandbox levels returns an
-imported character to its starting build. XP and equipment are kept.
+second class before changing it. Reset to level 1 restores the original
+level-one build. Imported characters without that history use the starting
+class defaults and can choose a new second class. XP and equipment are kept.
 The nearby workbench opens the upgrade screen when available.
 
 Select an NPC, build, appearance and faction. Use Search to filter the
-roster by name or weapon. A letter selects the first matching row.
-The area picker matches map names, module names and module IDs.
+roster by name or weapon.
+The area picker matches locations, area names and module IDs.
 In Customize NPCs, search weapons separately from feats or powers.
 Click outside Search to use movement keys again. Hold a vitality or
-Force arrow to repeat the adjustment. Spawn aims at the floor under the crosshair. If that
-position is blocked, try open ground. AI and Target Player affect
+Force arrow to repeat the adjustment. Spawn aims at the floor under
+the crosshair. If that position is blocked, try open ground. AI and Target Player affect
 existing NPCs and future spawns. Turn AI on and Target Player off to
 let opposing groups fight without attacking the party.
 

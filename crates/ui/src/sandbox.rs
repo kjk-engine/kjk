@@ -22,8 +22,8 @@ pub fn destination_for_module(module: &str, arrival: Option<&str>) -> Option<&'s
             .flat_map(|(_, destinations)| destinations.iter())
     };
     entries()
-        .find(|entry| entry.module == module && entry.arrival == arrival)
-        .or_else(|| entries().find(|entry| entry.id == module))
+        .find(|entry| entry.module.eq_ignore_ascii_case(module) && entry.arrival == arrival)
+        .or_else(|| entries().find(|entry| entry.id.eq_ignore_ascii_case(module)))
 }
 
 type Locations = Vec<(&'static str, Vec<Destination>)>;

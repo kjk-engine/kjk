@@ -22,6 +22,10 @@
 //!   rule lets cheat (`world::cheats`), and they mark the game as cheated.
 
 pub mod edits;
+mod sandbox;
+use sandbox::customize;
+pub use sandbox::sandbox_creature;
+pub(super) use sandbox::{is_tool, tool_commands};
 
 pub type LevelCheckpoint = (crate::combat::Sheet, crate::levels::Career, u8);
 
@@ -116,7 +120,7 @@ pub(super) fn orders(
     (rules, cheats, out): (Option<&Rules>, &mut super::cheats::Cheats, &mut Out),
     book: &rules::RuleBook,
     aim_at: impl Fn(ObjectId) -> Option<[f32; 3]>,
-    aimed_actor: impl Fn(ObjectId) -> Option<ObjectId>,
+    aimed_actor: impl Fn(ObjectId, bool) -> Option<ObjectId>,
 ) -> bool {
     if let Some(rules) = rules {
         for terminal in rules.terminal.iter().chain(&rules.workbench) {
@@ -180,6 +184,7 @@ pub(super) fn orders(
                 let Some(item) =
                     existing.or_else(|| state.make_item(library.items(), tool, holder, 1, None))
                 else {
+                    feedback(out, "Tool Blaster unavailable.");
                     continue;
                 };
                 use crate::inventory::slots::{LEFT_WEAPON, RIGHT_WEAPON};
@@ -191,11 +196,18 @@ pub(super) fn orders(
                 }
                 if let Some(sandbox) = &mut state.sandbox {
                     sandbox.tools.insert(seat.0, tool_selection.clone());
-                    feedback(out, "Copied to the Tool Blaster.");
+                    feedback(
+                        out,
+                        if matches!(tool_selection.operation, crate::sandbox::Operation::Delete) {
+                            "Shoot a spawned NPC to remove it."
+                        } else {
+                            "Copied to the Tool Blaster."
+                        },
+                    );
                 }
             }
             ArenaOrder::SandboxClearNpcs if state.sandbox.is_some() && rules.is_some() => {
-                feedback(out, "Cleared spawned NPCs on this map.");
+                feedback(out, "Removed all spawned NPCs in this area.");
                 // Sandbox areas start without native creatures. Their synthetic
                 // remains are separate placeables after a body fades away.
                 for actor in view.things {
@@ -260,7 +272,7 @@ pub(super) fn orders(
                 out.changes.push(Change::Sheet { who: made, sheet });
             }
             ArenaOrder::SandboxCustomize(customization) => {
-                let Some(target) = aimed_actor(acting) else {
+                let Some(target) = aimed_actor(acting, false) else {
                     feedback(out, "Aim at a spawned NPC.");
                     continue;
                 };
@@ -273,7 +285,7 @@ pub(super) fn orders(
                     && let Some(character) = actor.character
                     && !character.party
                 {
-                    customize(
+                    let valid = customize(
                         library,
                         state,
                         out,
@@ -282,24 +294,32 @@ pub(super) fn orders(
                         customization,
                         book,
                     );
-                    feedback(out, "NPC updated.");
+                    feedback(
+                        out,
+                        if valid {
+                            "NPC customized."
+                        } else {
+                            "Cannot apply these NPC changes."
+                        },
+                    );
                 } else {
                     feedback(out, "Aim at a spawned NPC.");
                 }
             }
             ArenaOrder::SandboxDelete => {
-                let Some(target) = aimed_actor(acting) else {
+                let Some(target) = aimed_actor(acting, true) else {
                     feedback(out, "Aim at a spawned NPC.");
                     continue;
                 };
-                if state
-                    .sandbox
-                    .as_ref()
-                    .is_some_and(|sandbox| sandbox.actors.contains_key(&target.0))
-                    && view.thing(target).is_some_and(|actor| {
-                        actor.character.is_some_and(|character| !character.party)
+                if state.sandbox.as_ref().is_some_and(|sandbox| {
+                    view.thing(target).is_some_and(|actor| {
+                        (sandbox.actors.contains_key(&target.0)
+                            && actor.character.is_some_and(|character| !character.party))
+                            || actor.facts.as_ref().is_some_and(|facts| {
+                                super::remains::bag_row(&facts.template).is_some()
+                            })
                     })
-                {
+                }) {
                     out.changes.push(Change::Destroy {
                         who: target,
                         ms: 0,
@@ -317,6 +337,7 @@ pub(super) fn orders(
                 target_player,
             } => {
                 if state.sandbox.is_none() || rules.is_none() {
+                    feedback(out, "NPC spawning requires Sandbox.");
                     continue;
                 }
                 let template = script::key(&spawn.template);
@@ -349,7 +370,7 @@ pub(super) fn orders(
                     None => script::make(library, state, out, &template, at, yaw),
                 };
                 let Some(made) = made else {
-                    feedback(out, "Cannot create another NPC.");
+                    feedback(out, "Cannot spawn another NPC.");
                     continue;
                 };
                 if let Some(put) = out.made.iter_mut().find(|put| put.id == made) {
@@ -387,6 +408,7 @@ pub(super) fn orders(
             }
             ArenaOrder::God => {
                 let Some(character) = body.character else {
+                    feedback(out, "God Mode unavailable.");
                     continue;
                 };
                 cheats.used |= rules.is_none();
@@ -421,6 +443,7 @@ fn off_arena_refusal(
         | ArenaOrder::Restore { .. }
         | ArenaOrder::Down(_)
         | ArenaOrder::SandboxJedi { .. }
+        | ArenaOrder::SandboxRefill { .. }
         | ArenaOrder::SandboxReset { .. } => {
             return Some(Outcome::ArenaOnly);
         }
@@ -522,6 +545,7 @@ fn edit(
         | ArenaOrder::Skill { who, .. }
         | ArenaOrder::Alignment { who, .. }
         | ArenaOrder::SandboxJedi { who, .. }
+        | ArenaOrder::SandboxRefill { who }
         | ArenaOrder::SandboxReset { who, .. }
         | ArenaOrder::Restore { who, .. } => ObjectId(who.0),
         ArenaOrder::Spawn(_)
@@ -581,14 +605,37 @@ fn edit(
             }
             return Some(true);
         }
+        ArenaOrder::SandboxRefill { .. } if persistent => {
+            out.changes.push(Change::Whole { who, sheet });
+            return Some(true);
+        }
         ArenaOrder::SandboxReset { all, .. } if persistent => {
             if view.thing(who).is_none_or(|thing| thing.kind.is_some()) {
                 return Some(false);
             }
-            let checkpoint = state
-                .sandbox
-                .as_mut()
-                .and_then(|sandbox| sandbox.rewind(who.0, *all));
+            let sandbox = state.sandbox.as_mut()?;
+            // Story saves have no Sandbox checkpoints. Rebuild from the
+            // original class only when we cannot recover an exact level one.
+            let checkpoint = if *all
+                && sandbox
+                    .levels
+                    .get(&who.0)
+                    .and_then(|levels| levels.first())
+                    .is_none_or(|(first, _, _)| first.level > 1)
+                && sheet.level > 1
+            {
+                let Some(&(base, _)) = state.careers.get(&who.0).and_then(|career| career.first())
+                else {
+                    return Some(false);
+                };
+                let rebuilt = edits::rebuild(library.classes(), &sheet, base, 1, None);
+                if rebuilt.is_some() {
+                    sandbox.levels.remove(&who.0);
+                }
+                rebuilt
+            } else {
+                sandbox.rewind(who.0, *all)
+            };
             let Some((before, career, banked)) = checkpoint else {
                 return Some(false);
             };
@@ -669,208 +716,3 @@ fn whole(library: &Library, state: &State, out: &mut Out, who: ObjectId, made: S
 
 /// The Sandbox order that clears an untrained Jedi class.
 pub const NO_JEDI_CLASS: u8 = u8::MAX;
-
-fn customize(
-    library: &Library,
-    state: &mut State,
-    out: &mut Out,
-    actor: &script::Thing,
-    mut sheet: Sheet,
-    data: &crate::sandbox::Customization,
-    book: &rules::RuleBook,
-) {
-    let mut chosen = crate::combat::sheet::Feats::default();
-    for &row in &data.feats {
-        if row >= crate::combat::sheet::Feats::ROWS {
-            return;
-        }
-        chosen.insert(row);
-    }
-    if data.feats.is_empty() {
-        chosen = sheet.feats;
-    }
-    let mut powers = crate::combat::sheet::Powers::default();
-    for &row in &data.powers {
-        if row >= crate::combat::sheet::Powers::ROWS {
-            return;
-        }
-        powers.insert(row);
-    }
-    if data.powers.is_empty() {
-        powers = sheet.powers;
-    }
-    let faction = match data.hostility {
-        crate::sandbox::Hostility::Friendly => factions::FRIENDLY_1,
-        crate::sandbox::Hostility::Hostile => factions::HOSTILE_1,
-        crate::sandbox::Hostility::Keep => sheet.faction,
-    };
-    use crate::inventory::slots::{LEFT_WEAPON, RIGHT_WEAPON};
-    let catalog = library.items();
-    let who = actor.id;
-    let (main, off) = match &data.weapons {
-        crate::sandbox::Weapons::Default => ("", ""),
-        crate::sandbox::Weapons::Single(main) => (main.as_str(), ""),
-        crate::sandbox::Weapons::Dual { main, off } => {
-            (main.as_deref().unwrap_or(""), off.as_deref().unwrap_or(""))
-        }
-    };
-    let valid = |template: &str, slot: u8| {
-        catalog.get(template).filter(|item| {
-            item.weapon.is_some()
-                && item.slots & (1u32 << slot) != 0
-                && item.template != crate::inventory::TOOL_BLASTER
-        })
-    };
-    let right = valid(main, RIGHT_WEAPON);
-    let left = valid(off, LEFT_WEAPON);
-    if (!main.is_empty() && right.is_none()) || (!off.is_empty() && left.is_none()) {
-        return;
-    }
-    if matches!(data.weapons, crate::sandbox::Weapons::Dual { .. }) {
-        let right = right.and_then(|item| item.weapon);
-        let left = left.and_then(|item| item.weapon);
-        if right.is_some_and(|weapon| !crate::inventory::pairs_with_rules(&weapon, &weapon, book))
-            || left
-                .is_some_and(|weapon| !crate::inventory::pairs_with_rules(&weapon, &weapon, book))
-            || right.zip(left).is_some_and(|(right, left)| {
-                !crate::inventory::pairs_with_rules(&right, &left, book)
-            })
-        {
-            return;
-        }
-    }
-    for (slot, item) in [(RIGHT_WEAPON, right), (LEFT_WEAPON, left)] {
-        if matches!(data.weapons, crate::sandbox::Weapons::Default) {
-            break;
-        }
-        let desired = item.map(|item| item.template.as_str());
-        let previous = state.in_slot(who.0, slot);
-        if previous
-            .and_then(|id| state.items.get(&id.0))
-            .map(|item| item.template.as_str())
-            == desired
-        {
-            continue;
-        }
-        if let Some(item) = previous {
-            state.destroy_item(out, item);
-        }
-        if let Some(template) = desired
-            && let Some(item) = state.make_item(catalog, template, who.0, 1, None)
-        {
-            state.equip(catalog, out, item, who.0, slot, who.0);
-        }
-    }
-    let health = data.hp != 0;
-    let force = data.fp != u16::MAX;
-    if health {
-        sheet.max_hp = data.hp;
-    }
-    if force {
-        // The picker specifies the visible maximum, which normally includes
-        // ability and mastery bonuses in addition to the sheet's base FP.
-        use crate::combat::sheet::Ability;
-        let mut per_level = sheet.modifier(Ability::Wisdom);
-        if sheet.flags & flags::TSL == 0 {
-            per_level += sheet.modifier(Ability::Charisma);
-        }
-        let bonus = per_level * i32::from(sheet.level) + sheet.mastery_fp_with_rules(book);
-        let base = (i32::from(data.fp) - bonus).clamp(1, i32::from(u16::MAX));
-        sheet.max_fp = if data.fp == 0 { 0 } else { base as u16 };
-        sheet.bonus_fp = if data.fp == 0 {
-            0
-        } else {
-            (i32::from(data.fp) - base - bonus).clamp(i32::from(i16::MIN), i32::from(i16::MAX))
-                as i16
-        };
-    }
-    sheet.feats = chosen;
-    sheet.powers = powers;
-    if sheet.faction != faction {
-        sheet.faction = faction;
-        out.changes.push(Change::CancelCombat { who });
-    }
-    out.changes.push(Change::Sheet { who, sheet });
-    out.changes.push(Change::Flinch {
-        who,
-        sheet,
-        health,
-        force,
-    });
-}
-
-/// A Tool Blaster equipped in the active weapon set.
-pub(super) fn is_tool(item: &crate::inventory::Item) -> bool {
-    item.template == crate::inventory::TOOL_BLASTER
-        && item
-            .slot
-            .is_some_and(|slot| crate::inventory::slots::SETS[0].contains(&slot))
-}
-
-/// Convert a fresh trigger press into an arena order without editing the recorded input.
-pub(super) fn tool_commands(
-    state: &mut State,
-    view: &View,
-    bodies: &[SeatBody],
-    sandbox_commands: &crate::sandbox::Commands,
-    inputs: &TickInput,
-    out: &mut Out,
-) -> Option<TickInput> {
-    if sandbox_commands.paused {
-        return None;
-    }
-    let mut tool_input = None;
-    if state.sandbox.is_some() {
-        for &(seat, _, body) in bodies {
-            let equipped = sandbox_commands.equipped.contains(&body.0);
-            let alive = view.thing(body).is_some_and(|actor| !actor.dead());
-            let pressed = sandbox_commands
-                .inputs
-                .get(&seat)
-                .is_some_and(|command| command.buttons & crate::input::buttons::ATTACK != 0);
-            let Some(sandbox) = &mut state.sandbox else {
-                continue;
-            };
-            if sandbox.trigger(body.0, equipped && alive && pressed) {
-                let Some(order) = tool_shot(state, seat) else {
-                    out.notices.push((
-                        None,
-                        crate::notice::Notice::Said(
-                            "Choose an NPC in the Sandbox menu first.".into(),
-                        ),
-                    ));
-                    continue;
-                };
-                tool_input
-                    .get_or_insert_with(|| inputs.clone())
-                    .act(seat, order);
-            }
-        }
-    }
-    tool_input
-}
-
-fn tool_shot(state: &State, seat: Seat) -> Option<Action> {
-    let tool = state.sandbox.as_ref()?.tools.get(&seat.0)?;
-    Some(Action::Arena(
-        tool.operation.order(tool.hostile, tool.settings),
-    ))
-}
-
-/// Resolve the combat template and the selected look from the native roster.
-pub fn sandbox_creature(
-    library: &Library,
-    template: &str,
-) -> Option<std::sync::Arc<crate::module::ObjectData>> {
-    let (combat, appearance) = crate::sandbox::appearance_parts(template)?;
-    let mut facts = library.creature(combat)?.as_ref().clone();
-    let look = library.creature(appearance)?;
-    let body = look.body?;
-    // Keep movement and combat facts from the selected combat build.
-    facts.body = Some(crate::module::Body {
-        appearance: body.appearance,
-        ..facts.body?
-    });
-    facts.template = template.into();
-    Some(std::sync::Arc::new(facts))
-}

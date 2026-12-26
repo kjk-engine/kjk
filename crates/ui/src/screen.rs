@@ -235,6 +235,10 @@ pub trait Screen: Send + Sync {
     fn key(&mut self, _key: Key, _vm: &ViewModel, _out: &mut Vec<Intent>) -> bool {
         false
     }
+    /// Result list to focus when leaving a search field with Enter or Down.
+    fn search_results(&self, _tag: &str) -> Option<&'static str> {
+        None
+    }
     /// The text a control edits, when it is an edit box.
     fn edit(&mut self, _tag: &str) -> Option<&mut EditBox> {
         None
@@ -2227,6 +2231,24 @@ impl Stack {
             // 16:9 window, because its right edge stood past 800. Its
             // message then showed a scroll bar though all its words fit.
             painter.menu = entry.gui.is_some() && !entry.popup;
+            if entry.screen.id().0 == "sandbox_spawn" {
+                let rect = [182., 49., 607., 474.];
+                let (w, h) = size.unwrap();
+                let rect = [
+                    rect[0] * w / 800.,
+                    rect[1] * h / 600.,
+                    rect[2] * w / 800.,
+                    rect[3] * h / 600.,
+                ];
+                let [r, g, b] = painter.palette.panel;
+                out.quads.push(Quad::solid(rect, [r, g, b, 1.]));
+                let base = painter.palette.base;
+                let border = fmt_odyssey::gui::Border {
+                    color: Some(base),
+                    ..painter.textures.tokens().border("rim").border()
+                };
+                painter.border(&border, rect, [base[0], base[1], base[2], 1.], &mut out);
+            }
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
             out.left = entry.dock == Some(Dock::Left);
             out.centre = entry.beside;
@@ -2793,6 +2815,15 @@ impl Entry {
             }
         }
         for key in &input.keys {
+            if (*key == Key::Down || (*key == Key::Activate && !vm.pad_playing))
+                && let Some(list) = self
+                    .focus
+                    .as_deref()
+                    .and_then(|tag| self.screen.search_results(tag))
+            {
+                self.focus = Some(list.to_owned());
+                continue;
+            }
             if self.screen.key(*key, vm, out) {
                 if self.screen.reset_lists() {
                     self.lists.clear();

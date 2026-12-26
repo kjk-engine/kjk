@@ -121,7 +121,7 @@ Reset your character to the combat arena default with full Vitality and Force.
 
 Aliases: `arena restore`.
 
-Available: Sandbox and combat test areas. Cheat. Example: `restore`
+Available: combat test areas only. Cheat. Example: `restore`
 
 ### `down DEATH`
 

@@ -601,9 +601,12 @@ impl Hud {
     ) -> Option<Click> {
         let gui = self.hit_gui(assets, vm, window)?;
         let at = in_frame(&gui, window, point);
-        if vm.sandbox_god.is_some()
+        if vm.sandbox.god.is_some()
             && let Some([left, top, width, height]) =
-                crate::screens::arena_panel::sandbox_button_rect(&gui)
+                crate::screens::arena_panel::sandbox_button_rect(
+                    &gui,
+                    vm.sandbox.picker_hint.as_deref(),
+                )
             && (left..left + width).contains(&at[0])
             && (top..top + height).contains(&at[1])
         {

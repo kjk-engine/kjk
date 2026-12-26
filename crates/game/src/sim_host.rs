@@ -1770,37 +1770,13 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
                 .and_then(|module| vfs::Game::from_key(&module.game))
         });
         if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
-            ui.vm.sandbox_tool_mode = world
-                .script_state()
-                .sandbox
-                .as_ref()
-                .and_then(|state| state.tools.get(&0))
-                .map(|tool| crate::sandbox::tool_label(&tool.operation));
-            ui.vm.sandbox_settings = world
-                .script_state()
-                .sandbox
-                .as_ref()
-                .and_then(|s| {
-                    s.actors
-                        .values()
-                        .next()
-                        .or_else(|| s.tools.values().next().map(|tool| &tool.settings))
-                })
-                .map(|settings| (settings.ai, settings.target_player));
+            refresh_sandbox(&mut ui, &world);
         }
         if let Some(game) = sandbox_scope {
             app.insert_resource(crate::save_view::SandboxSession(game));
         }
-        if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>()
-            && ui.sandbox_scope != sandbox_scope
-        {
-            ui.sandbox_scope = sandbox_scope;
-            if let Some(assets) = ui.assets.as_mut() {
-                crate::sandbox::tool_display(assets, sandbox_scope);
-                assets.release_shots();
-                assets.set_shots_folder(crate::save_view::folder_for(sandbox_scope));
-            }
-            crate::save_view::refresh(&mut ui);
+        if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
+            crate::save_view::switch_scope(&mut ui, sandbox_scope);
         }
         app.insert_resource(WorldHere { alone });
         app.init_resource::<SelectedPower>();
@@ -2012,7 +1988,17 @@ impl PlayerInput<'_, '_> {
                         .as_ref()
                         .is_some_and(|scripted| scripted.keys_scripted())
             })
-            .map(|actions| if held { Actions::default() } else { *actions });
+            .map(|actions| {
+                if held {
+                    {
+                        let mut still = Actions::default();
+                        still.noclip = actions.noclip;
+                        still
+                    }
+                } else {
+                    *actions
+                }
+            });
         // Running with Always Face Forward off, the character faces the way
         // the keys point (`camera_tune::Orbit::running`), so it runs that
         // way forward: never backward or aside. Minigames own their own
@@ -2020,7 +2006,7 @@ impl PlayerInput<'_, '_> {
         let minigame = snapshot.minigame.is_some();
         let running = !held && !minigame && self.orbit.as_ref().is_some_and(|orbit| orbit.running);
         let actions = actions.map(|actions| {
-            if running {
+            if running && !actions.noclip {
                 forward_only(actions)
             } else {
                 actions
@@ -2461,7 +2447,7 @@ pub fn player_command(
         command.up = actions.flight_up;
         command.holds |= sim::holds::NOCLIP;
         command.buttons &= !buttons::WALKING;
-        if actions.flight_speed == 2 {
+        if actions.fast_flight {
             command.holds |= sim::holds::NOCLIP_FAST;
         }
     }
@@ -3754,7 +3740,12 @@ fn ingest_landed(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn advance(
     time: Res<Time<Real>>,
-    (held, held_tick, mut world_tick): (Res<AnimationTime>, Res<HeldTick>, ResMut<WorldTick>),
+    (held, held_tick, mut world_tick, mut flight): (
+        Res<AnimationTime>,
+        Res<HeldTick>,
+        ResMut<WorldTick>,
+        Option<ResMut<crate::pad::Noclip>>,
+    ),
     input: PlayerInput,
     mut authority: ResMut<Authority>,
     (mut presented, mut authority_snapshot): (ResMut<PresentedSnapshot>, ResMut<AuthoritySnapshot>),
@@ -4045,6 +4036,12 @@ fn advance(
         });
         match committed {
             Ok((prepared, announcement, commit_ms)) => {
+                if let Some(ui) = ui.as_deref_mut() {
+                    refresh_sandbox(ui, &authority.world);
+                }
+                if let Some(flight) = flight.as_deref_mut() {
+                    *flight = Default::default();
+                }
                 let after = authority.world.snapshot();
                 let level = authority.world.level();
                 (authority.solo).installed(announcement.clone(), &after, level, was_reload);
@@ -5383,4 +5380,24 @@ pub(crate) fn uninstall(world: &mut World) {
         }
     }
     crate::pad::reset_session(world);
+}
+
+fn refresh_sandbox(ui: &mut crate::ui_view::Ui, world: &sim::SimWorld) {
+    ui.vm.sandbox.tool_mode = world
+        .script_state()
+        .sandbox
+        .as_ref()
+        .and_then(|state| state.tools.get(&0))
+        .map(|tool| crate::sandbox::tool_label(&tool.operation));
+    ui.vm.sandbox.settings = world
+        .script_state()
+        .sandbox
+        .as_ref()
+        .and_then(|s| {
+            s.actors
+                .values()
+                .next()
+                .or_else(|| s.tools.values().next().map(|tool| &tool.settings))
+        })
+        .map(|settings| (settings.ai, settings.target_player));
 }

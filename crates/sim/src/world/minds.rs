@@ -1469,17 +1469,7 @@ pub(super) fn think(
         // it, as KOTOR's attack does (reone's follows it until in range): a
         // Star Forge freezer told to attack lost the player behind a
         // railing, stood idle, and the door it held stayed shut.
-        let forced_player = (!combat_ai_replaced && sandbox_targets_party)
-            .then(|| {
-                seen.iter()
-                    .filter(|entry| entry.party && entry.alive && entry.id != id.0)
-                    .filter(|entry| sees(entry, fighter.combat_until > now))
-                    .min_by(|a, b| distance(&a.ps).total_cmp(&distance(&b.ps)))
-            })
-            .flatten();
-        let target = if let Some(player) = forced_player {
-            Some(*player)
-        } else {
+        let target = {
             match known {
                 _ if combat_ai_replaced => None,
                 Some(entry)
@@ -1493,7 +1483,7 @@ pub(super) fn think(
                 _ if looking && own_choice => seen
                     .iter()
                     .filter(|entry| {
-                        (sandbox.is_none() || !entry.party)
+                        (sandbox.is_none() || sandbox_targets_party || !entry.party)
                             && hostile(entry)
                             && sees(entry, fighter.combat_until > now)
                     })

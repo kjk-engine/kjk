@@ -464,6 +464,7 @@ pub enum ArenaOrder {
         class: u8,
     },
     /// Rewind this character by one level or to their starting level.
+    SandboxRefill { who: crate::snapshot::SimId },
     SandboxReset {
         who: crate::snapshot::SimId,
         all: bool,
@@ -1267,6 +1268,10 @@ impl Action {
                         out.u32(who.0);
                         out.u8(*class);
                     }
+                    ArenaOrder::SandboxRefill { who } => {
+                        out.u8(11);
+                        out.u32(who.0);
+                    }
                     ArenaOrder::SandboxReset { who, all } => {
                         out.u8(10);
                         out.u32(who.0);
@@ -1297,7 +1302,7 @@ impl Action {
                         out.u8(17);
                         customization.encode(out);
                     }
-                    ArenaOrder::SandboxDelete => out.u8(18),
+                    ArenaOrder::SandboxDelete => out.u8(13),
                 }
             }
             Action::Cheat(order) => {
@@ -1631,7 +1636,10 @@ impl Action {
                     17 => {
                         ArenaOrder::SandboxCustomize(crate::sandbox::Customization::decode(input)?)
                     }
-                    18 => ArenaOrder::SandboxDelete,
+                    13 => ArenaOrder::SandboxDelete,
+                    11 => ArenaOrder::SandboxRefill {
+                        who: crate::snapshot::SimId(input.u32()?),
+                    },
                     _ => return Err(input.invalid("arena order", at)),
                 })
             }

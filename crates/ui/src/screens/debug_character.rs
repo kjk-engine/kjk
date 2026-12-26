@@ -1,4 +1,4 @@
-//! The Debug Mode character page (`debug_character`): a list of options on
+//! The combat test character page (`debug_character`): a list of options on
 //! the layout kjk's Interface options use (KOTOR 2's feedback page), each
 //! row a value with KOTOR 2's minus and plus arrows. The game fills it from
 //! the chosen party member (`ViewModel::debug_character`,

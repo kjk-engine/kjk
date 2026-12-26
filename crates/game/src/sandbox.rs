@@ -19,6 +19,13 @@ use vfs::{Discovery, Game};
 /// Quick-start alias used by the console and launcher.
 pub const QUICK_START: &str = "sandbox";
 /// The default destination.
+pub(crate) fn quick_module(game: Game) -> &'static str {
+    if game == Game::Kotor2 {
+        "101per"
+    } else {
+        DEFAULT_MODULE
+    }
+}
 pub(crate) const DEFAULT_MODULE: &str = "sta_m45ad";
 
 /// Where the terminal stands from the player's arrival on the sandbox
@@ -337,11 +344,11 @@ fn spawn_catalogue(
     else {
         if work.identity.take().is_some() {
             work.task = None;
-            ui.vm.sandbox_npcs.clear();
-            ui.vm.sandbox_feats.clear();
-            ui.vm.sandbox_powers.clear();
-            ui.vm.sandbox_weapons.clear();
-            ui.vm.sandbox_catalogue_loading = false;
+            ui.vm.sandbox.npcs.clear();
+            ui.vm.sandbox.feats.clear();
+            ui.vm.sandbox.powers.clear();
+            ui.vm.sandbox.weapons.clear();
+            ui.vm.sandbox.catalogue_loading = false;
         }
         return;
     };
@@ -369,7 +376,7 @@ fn spawn_catalogue(
         }));
         work.mixed = mixed;
         work.identity = Some(identity);
-        ui.vm.sandbox_catalogue_loading = true;
+        ui.vm.sandbox.catalogue_loading = true;
     }
     let Some(task) = work.task.as_mut() else {
         return;
@@ -378,12 +385,12 @@ fn spawn_catalogue(
         return;
     };
     work.task = None;
-    ui.vm.sandbox_catalogue_revision = ui.vm.sandbox_catalogue_revision.wrapping_add(1);
-    ui.vm.sandbox_npcs = catalogue.npcs;
-    ui.vm.sandbox_feats = catalogue.feats;
-    ui.vm.sandbox_powers = catalogue.powers;
-    ui.vm.sandbox_weapons = catalogue.weapons;
-    ui.vm.sandbox_catalogue_loading = false;
+    ui.vm.sandbox.catalogue_revision = ui.vm.sandbox.catalogue_revision.wrapping_add(1);
+    ui.vm.sandbox.npcs = catalogue.npcs;
+    ui.vm.sandbox.feats = catalogue.feats;
+    ui.vm.sandbox.powers = catalogue.powers;
+    ui.vm.sandbox.weapons = catalogue.weapons;
+    ui.vm.sandbox.catalogue_loading = false;
 }
 
 fn build_catalogue(
@@ -391,6 +398,17 @@ fn build_catalogue(
     assets: &mut ui::assets::GuiAssets,
     mixed: bool,
 ) -> Catalogue {
+    let npcs = npc_choices(library, assets);
+    let (feats, powers) = ability_choices(library, assets);
+    let weapons = weapon_choices(library, assets, mixed);
+    Catalogue {
+        npcs,
+        feats,
+        powers,
+        weapons,
+    }
+}
+fn npc_choices(library: &sim::script::Library, assets: &mut ui::assets::GuiAssets) -> Vec<Npc> {
     use sim::inventory::slots::{BODY, LEFT_WEAPON, RIGHT_WEAPON};
     // Look up solid counterparts by model so modded row numbers work too.
     let appearances = assets.table("appearance");
@@ -505,6 +523,12 @@ fn build_catalogue(
             .cmp(&b.name.to_lowercase())
             .then(a.template.cmp(&b.template))
     });
+    entries
+}
+fn ability_choices(
+    library: &sim::script::Library,
+    assets: &mut ui::assets::GuiAssets,
+) -> (Vec<AbilityChoice>, Vec<AbilityChoice>) {
     let mut choices = |table, max, icon| {
         let mut choices: Vec<_> = (0..assets.rows(table).min(usize::from(max)))
             .filter_map(|row| {
@@ -525,6 +549,14 @@ fn build_catalogue(
         let power = library.spell(choice.row);
         power.shown && power.menu != sim::script::Menu::None
     });
+    (feats, powers)
+}
+fn weapon_choices(
+    library: &sim::script::Library,
+    assets: &mut ui::assets::GuiAssets,
+    mixed: bool,
+) -> Vec<WeaponChoice> {
+    use sim::inventory::slots::{LEFT_WEAPON, RIGHT_WEAPON};
     // A single representative per one-handed delivery type lets the UI
     // use the inventory rules without knowing about simulation weapons.
     let mut groups = Vec::<sim::combat::sheet::Weapon>::new();
@@ -594,30 +626,21 @@ fn build_catalogue(
                 .collect();
         }
     }
-    weapons.retain(|weapon| !weapon.name.trim().is_empty());
+    weapons.retain(|weapon| {
+        !weapon.name.trim().is_empty()
+            && !weapon.template.to_ascii_lowercase().starts_with("g_w_null")
+            && !weapon.name.eq_ignore_ascii_case("null")
+    });
     weapons.sort_by_cached_key(|weapon| weapon.name.to_lowercase());
-    // Distinct templates can share the same translated display name.
-    for group in weapons.chunk_by_mut(|a, b| a.name.eq_ignore_ascii_case(&b.name)) {
-        if group.len() > 1 {
-            for weapon in group {
-                weapon.name = format!("{} ({})", weapon.name, weapon.template);
-            }
-        }
-    }
-    Catalogue {
-        npcs: entries,
-        feats,
-        powers,
-        weapons,
-    }
+    weapons.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+    weapons
 }
-
 pub(crate) fn tool_label(operation: &sim::sandbox::Operation) -> &'static str {
     use sim::sandbox::Operation;
     match operation {
-        Operation::Spawn(_) => "Spawn NPC",
-        Operation::Customize(_) => "Customize NPC",
-        Operation::Delete => "Remove NPC",
+        Operation::Spawn(_) => ui::strings::sandbox::TOOL_SPAWN,
+        Operation::Customize(_) => ui::strings::sandbox::TOOL_CUSTOMIZE,
+        Operation::Delete => ui::strings::sandbox::DELETE_NPC,
     }
 }
 
@@ -722,10 +745,10 @@ fn spawn_order(
             _ => return true,
         };
         if allowed && let ArenaOrder::SandboxNpcSettings { ai, target_player } = &order {
-            ui.vm.sandbox_settings = Some((*ai, *target_player));
+            ui.vm.sandbox.settings = Some((*ai, *target_player));
         }
         if allowed && let ArenaOrder::SandboxTool(tool) = &order {
-            ui.vm.sandbox_tool_mode = Some(tool_label(&tool.operation));
+            ui.vm.sandbox.tool_mode = Some(tool_label(&tool.operation));
         }
         if allowed && let Some(outgoing) = outgoing.as_mut() {
             outgoing.0.push(Action::Arena(order));
@@ -750,4 +773,11 @@ fn crystal_colour(template: &str) -> Option<&'static str> {
         "g1_w_sbrcrstl20" => "Orange-Red",
         _ => return None,
     })
+}
+
+/// Alphabetize the full Sandbox inventory without changing Story order.
+pub(crate) fn sort_inventory(character: &mut ui::vm::CharacterView) {
+    character
+        .owned
+        .sort_by_cached_key(|item| item.entry.name.to_ascii_lowercase());
 }

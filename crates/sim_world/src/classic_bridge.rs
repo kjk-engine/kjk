@@ -228,6 +228,8 @@ pub type ExecScriptCmdFn = fn(&mut World, &BTreeMap<u32, Entity>, u32, u64, Clas
 /// emission order without depending on `sim`.
 #[derive(Resource, Clone, Copy)]
 pub struct ClassicSimOps {
+    /// Apply the simulation's per-actor targeting and participation policy.
+    pub actor_flags: fn(&World, u32, u16) -> u16,
     /// Reads `(is_talking, script_queue_len, npc_ai_style)` for one actor in a single lookup.
     pub actor_summary_info: ActorSummaryInfoFn,
     /// Reads up to three `(class_row, level)` entries from `scripts.state.careers`

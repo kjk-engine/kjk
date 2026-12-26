@@ -641,7 +641,7 @@ impl Level {
             ObjectKind::Creature => (self.companions.get(template).cloned())
                 .or_else(|| self.scripts()?.creature(template).cloned())
                 .or_else(|| {
-                    self.arena_rules()?.workbench.as_ref()?;
+                    self.arena_rules()?;
                     arena::sandbox_creature(self.scripts()?, template)
                 }),
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {

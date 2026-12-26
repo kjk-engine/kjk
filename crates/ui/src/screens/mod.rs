@@ -255,13 +255,15 @@ pub const SCREENS: &[Registered] = &[
     screen("pazaak_wager", |_| boxed(pazaak::Wager::default())),
     screen("pazaak_setup", |_| boxed(pazaak::Setup::default())),
     screen("pazaak_game", |_| boxed(pazaak::Game::default())).stands_in(pazaak::stand_in),
+    screen("sandbox_clear", |_| boxed(sandbox::Clear::new())),
     screen("sandbox_spawn", |vm| boxed(sandbox_spawn::Menu::new(vm))),
     screen("sandbox_destination", |vm| boxed(sandbox::Page::choose(vm))),
     worded("sandbox_travel", |game, vm| {
-        boxed(sandbox::Page::travel(
+        boxed(sandbox::Page::travel_from(
             game.and_then(vfs::Game::from_key)
                 .or(vm.session.campaign)
                 .unwrap_or(vfs::Game::Kotor1),
+            vm,
         ))
     }),
     worded("sandbox_delete", |args, vm| {

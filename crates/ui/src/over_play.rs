@@ -210,15 +210,15 @@ impl OverPlay {
     /// The combat arena's panel of keys for a window of `window` pixels, in
     /// the arena: in the HUD's frame, under its minimap.
     fn arena_panel(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<DrawList> {
-        if let Some(god) = frame.vm.sandbox_god {
+        if let Some(god) = frame.vm.sandbox.god {
             let hud = self.hud.gui(frame.assets, frame.vm, window)?.gui;
-            let hint = frame.vm.sandbox_picker_hint.clone();
-            let flying = frame.vm.sandbox_noclip;
+            let hint = frame.vm.sandbox.picker_hint.clone();
+            let flying = frame.vm.sandbox.noclip;
             let tool = frame
                 .vm
                 .reticle
                 .filter(|shown| shown.family == crate::screens::hud::Family::Tool)
-                .map(|_| frame.vm.sandbox_tool_mode.unwrap_or("Select an NPC"));
+                .map(|_| frame.vm.sandbox.tool_mode.unwrap_or("Select an NPC"));
             return arena_panel::draw_sandbox_button(
                 &mut frame.painter(Source::Skin),
                 &hud,
