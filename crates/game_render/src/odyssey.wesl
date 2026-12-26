@@ -2508,7 +2508,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let ddgi_lit_surf = (params.flags & ROOM) != 0u || (params.flags & UNLIT) == 0u;
     let ddgi_want_dyn = ddgi_lit_surf && linear_output
         && ((ddgi_flags & 16) != 0 || (!rt_direct_on && (ddgi_flags & 8) == 0 && (ddgi_flags & 33) == 33));
-    let ddgi_want_full = !ddgi_want_dyn && (rt_direct_on || (ddgi_lit_surf && linear_output && (ddgi_flags & 8) != 0));
+    // In a baked area the probes gather only the light of fights (flag 128 of
+    // `rt_gi.rs`) and hold no other light. The bake has it.
+    let ddgi_want_full = !ddgi_want_dyn && (ddgi_flags & 128) == 0 && (rt_direct_on || (ddgi_lit_surf && linear_output && (ddgi_flags & 8) != 0));
     var ddgi_res = vec4<f32>(0.0);
     if rt_gi_on && (ddgi_want_full || ddgi_want_dyn) {
         ddgi_res = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, ddgi_want_dyn);
