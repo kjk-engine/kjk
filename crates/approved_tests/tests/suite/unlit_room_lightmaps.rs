@@ -889,7 +889,7 @@ fn dim_room_glow_takes_baked_light_and_lit_windows_keep_their_look() {
     // The glows are those of the shipped meshes.
     let cases = [
         ("nar_tr03 floor grate", [0.298, 0.271, 0.314], true),
-        ("nar_fl04 floor", [0.298, 0.275, 0.318], true),
+        ("nar_fl04 floor", [0.298, 0.2745, 0.3176], true),
         ("per_eh2 hull", [0.251, 0.231, 0.263], true),
         ("neutral grey fill", [0.5, 0.5, 0.5], true),
         ("nar_wnd2 dimmest window", [0.33, 0.31, 0.35], false),
