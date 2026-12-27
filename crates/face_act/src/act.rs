@@ -328,6 +328,10 @@ const FALLS_DEG: f32 = 2.0;
 /// or a gasp in the recording needs an open mouth, and no word tells of it.
 const SIGH_DB: (f32, f32) = (-38.0, 18.0);
 const SIGH_GAP: f32 = 0.125;
+/// A gasp as loud as a voice opens the mouth further than a sigh, by this
+/// share. The share grows from the first loudness on, over the second (dB).
+const GASPS_MORE: f32 = 0.8;
+const GASP_DB: (f32, f32) = (-18.0, 14.0);
 /// A silence this long (seconds) may hold one.
 const SILENCE_S: f32 = 0.25;
 /// A sigh that the head and the eyes go along with is louder than this (dB).
@@ -918,9 +922,29 @@ fn shows(heard: &Heard, next: Option<f32>, t: f32) -> Shows {
     }
 }
 
+/// The face of a laugh with closed lips. It is a smile that is pressed
+/// together a little, with the cheeks and the eyes of a laugh.
+const CHUCKLE: &[(&str, f32)] = &[
+    ("lip_corner_puller", 0.84),
+    ("dimpler", 0.3),
+    ("lip_pressor", 0.12),
+    ("lips_toward", 0.13),
+    ("chin_raiser_b", 0.2),
+    ("cheek_raiser", 0.8),
+    ("lid_tightener", 0.07),
+    ("inner_brow_raiser", 0.18),
+    ("outer_brow_raiser", 0.24),
+    ("nose_wrinkler", 0.16),
+];
+
 /// Lays a laugh over the strengths `now` of a face.
-fn laugh_over(now: &mut Strengths, by: f32, shows: &Shows, laugh: &Laugh) {
-    let by = by.clamp(0.0, 1.0);
+fn laugh_over(now: &mut Strengths, heard: &Heard, shows: &Shows, laugh: &Laugh) {
+    let by = heard.by.clamp(0.0, 1.0);
+    let controls = if heard.closed {
+        CHUCKLE
+    } else {
+        Emotion::Laughing.controls()
+    };
     let [smiles, opens, _, squints] = LAUGH_LEAST.map(|least| least + (1.0 - least) * by);
     let share = |control: &str| if part(control) == 1 { squints } else { smiles };
     // What the mouth did before is gone, and the brows keep a part of it. The
@@ -934,7 +958,7 @@ fn laugh_over(now: &mut Strengths, by: f32, shows: &Shows, laugh: &Laugh) {
                 _ => shows.mouth,
             };
     }
-    for (control, strength) in Emotion::Laughing.controls() {
+    for (control, strength) in controls {
         let parts = ["jaw_drop", "lower_lip", "upper_lip", "lip_stretcher"];
         let is_open = parts.iter().any(|name| control.starts_with(name));
         let share = if is_open { opens } else { share(control) };
@@ -1540,7 +1564,7 @@ pub fn perform(line: &Line) -> Take {
             let shows = shows(heard, next, t);
             (shows.face > 0.0).then(|| {
                 let seed = laugh_seed.wrapping_add(n as u64);
-                (heard.by, shows, laugh::follow(seed, heard, t))
+                (heard, shows, laugh::follow(seed, heard, t))
             })
         })
     };
@@ -1947,7 +1971,8 @@ pub fn perform(line: &Line) -> Take {
             .fold(0.0, f32::max);
         let sighs = if sighs > 0.0 {
             let loud = slowly(|t| line.loudness_at(t), t, 0.06);
-            sighs * smooth((loud - SIGH_DB.0) / SIGH_DB.1)
+            let gasps = 1.0 + GASPS_MORE * smooth((loud - GASP_DB.0) / GASP_DB.1);
+            sighs * smooth((loud - SIGH_DB.0) / SIGH_DB.1) * gasps
         } else {
             0.0
         };
@@ -2033,8 +2058,8 @@ pub fn perform(line: &Line) -> Take {
             let nears = (meets - LIPS_MEET.1 * COVER_GAP).max(0.0);
             *whole -= (*whole - nears).max(0.0) * speaks;
         }
-        for (by, shows, laugh) in laughing(t) {
-            laugh_over(&mut now, by, &shows, &laugh);
+        for (heard, shows, laugh) in laughing(t) {
+            laugh_over(&mut now, heard, &shows, &laugh);
         }
         for (name, value) in &mut now {
             let left = match name.as_bytes() {
@@ -2140,10 +2165,10 @@ pub fn perform(line: &Line) -> Take {
         for (n, (&t, head)) in times.iter().zip(&mut take.head).enumerate() {
             let (mut trunk, mut shoulders) = ([0.0f32; 3], [0.0f32; 2]);
             let mut shown = 0.0f32;
-            for (by, shows, laugh) in laughing(t) {
+            for (heard, shows, laugh) in laughing(t) {
                 shown = shown.max(shows.face);
                 let least = LAUGH_LEAST[2];
-                let by = (least + (1.0 - least) * by.clamp(0.0, 1.0)) * shows.face;
+                let by = (least + (1.0 - least) * heard.by.clamp(0.0, 1.0)) * shows.face;
                 let add = |to: &mut [f32], of: &[f32]| {
                     to.iter_mut().zip(of).for_each(|(to, of)| *to += of * by);
                 };

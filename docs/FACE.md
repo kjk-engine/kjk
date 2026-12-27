@@ -339,7 +339,8 @@ A script stays short because the program does the rest.
   more time between two blinks.
 - **Breath.** Before a phrase the lips part, and the head and the brows rise a
   little. The lips also part when a breath, a sigh or a gasp is loud enough to
-  hear in a pause.
+  hear in a pause. A gasp that is as loud as the voice opens them up to 80%
+  further than a sigh.
 - **The end of a line.** The last blink often comes just after the last word. The
   lips close softly, also when the feeling holds them open, and the head drifts
   on until the take ends. A character whose script ends with the feeling
@@ -372,6 +373,7 @@ the recording. `laughs` in the line file says where.
 | `from`, `to` | When the laugh begins and ends, in seconds. |
 | `by` | How hard the character laughs. A quiet "heh" is 0.2, and a roaring laugh is 1. |
 | `beats` | When each "ha" begins, and how strong it is against the strongest one, from 0 to 1. |
+| `closed` | `true` for a soft chuckle through the nose, "hm hm hm". The mouth is open when the file does not say it. |
 
 - Each beat bends the trunk, lifts the shoulders, jolts the head and shakes the
   cheeks. A silence of more than 0.5 seconds between two beats is a breath, and a
@@ -387,6 +389,9 @@ the recording. `laughs` in the line file says where.
 - The mouth lets go of the laugh within 0.95 seconds at the end of a line. Before
   another word it takes the pause that the voice leaves, from 0.12 to 0.5 seconds.
   The cheeks and the eyes go on smiling for 1.3 seconds.
+- In a laugh with `closed`, the lips stay together and the smile is pressed
+  together a little. The cheeks, the eyes, the head and the trunk laugh as they do
+  with an open mouth.
 - The character does not blink from 0.3 seconds before a laugh until 0.35 seconds
   after it.
 - The feelings of `acting` and `moods` go on under the laugh. The brows keep 40%
@@ -403,6 +408,21 @@ a stammer in both games and never a laugh. In a test with 502 lines it found the
 laugh in 213 of the 214 lines whose text spells one, and none in the 256 lines
 without a word or a note about a laugh. Of 32 lines that have only a note, it
 found a laugh in 12. Most of the others have no laugh that can be heard.
+
+The tool also decides whether the mouth is closed. A voice that comes through the
+nose is dark, because little of it lies between 1300 and 3500 Hz. The mouth is
+closed when that part is at least 15 dB weaker than the part between 100 and
+700 Hz, and when the laugh is also darker than the vowels of the same speaker. The
+second condition keeps the mouth of a masked speaker open. In a test with 88
+laughs, 13 had a closed mouth.
+
+A character often gasps after a laugh. The network that names the sounds has no
+name for a gasp and counts it as a part of the next word. The mouth would then
+stand wide open until the second sound of that word. But there is a short silence
+between a gasp and a voice. `speech.py` looks for that silence, and the word begins
+after it. It does the same for every other breath before a word. There it also
+checks that nothing before the silence is as loud as a voice below 700 Hz, because
+"Oh ho" has a silence inside it too.
 
 ### Making a take by hand
 

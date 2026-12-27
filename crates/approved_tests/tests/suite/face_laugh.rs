@@ -129,6 +129,7 @@ fn heard() -> Heard {
         to: 4.0,
         by: 0.8,
         beats: first.chain(second).collect(),
+        closed: false,
     }
 }
 

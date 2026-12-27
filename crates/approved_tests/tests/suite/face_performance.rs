@@ -88,6 +88,30 @@ fn a_laugh_in_a_line_keeps_the_mouth_open_and_the_eyes_narrow() {
 }
 
 #[test]
+fn a_chuckle_with_closed_lips_keeps_them_together() {
+    let (open, mut line) = (perform(&laughing_line()), laughing_line());
+    line.laughs[0].closed = true;
+    let closed = perform(&line);
+    let most = |take: &Take, name: &str| {
+        let at = |t: f32| ((t + take.lead) * take.rate) as usize;
+        let curve = take.controls.get(name);
+        curve.map_or(0.0, |curve| {
+            curve[at(0.5)..at(1.3)].iter().copied().fold(0.0, f32::max)
+        })
+    };
+    for control in ["jaw_drop", "lower_lip_depressor_l", "upper_lip_raiser_l"] {
+        let part = most(&closed, control);
+        assert!(part < 0.05, "{control} opens the mouth by {part}");
+    }
+    assert!(most(&open, "jaw_drop") > 0.2);
+    // The eyes laugh as much as with an open mouth.
+    let [cheeks, usual] = [&closed, &open].map(|take| most(take, "cheek_raiser_l"));
+    assert!((cheeks - usual).abs() < 0.15, "{cheeks} and {usual}");
+    // The head and the trunk do not depend on the mouth.
+    assert_eq!((closed.head, closed.trunk), (open.head, open.trunk));
+}
+
+#[test]
 fn the_body_laughs_only_while_the_voice_does() {
     let take = perform(&laughing_line());
     assert_eq!(take.trunk.len(), take.head.len());

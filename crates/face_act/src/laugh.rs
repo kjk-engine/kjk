@@ -135,6 +135,9 @@ pub struct Heard {
     /// strongest one, from 0 to 1.
     #[serde(default)]
     pub beats: Vec<(f32, f32)>,
+    /// Whether the lips stay together, as in a soft chuckle through the nose.
+    #[serde(default)]
+    pub closed: bool,
 }
 
 impl Heard {

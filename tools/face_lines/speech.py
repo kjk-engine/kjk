@@ -28,6 +28,16 @@ FITS = -1.5
 CHANGE = 4.0
 # How much further the mouth opens per 10 dB of brighter vowels, and how bright an ordinary voice is. Both were fitted to CREMA-D.
 EFFORT, ORDINARY = 0.432, -1.144
+# These sounds hold a silence of their own, while the mouth is shut for them.
+STOPS = ("P", "T", "K", "B", "D", "G", "CH", "JH")
+# A sound has a silence in it when it gets this much quieter (dB) than what comes after, for this long (seconds). What is left of the
+# sound is at least the third number (seconds) long. A sound that would lose less than the last number (seconds) stays as it is, because the
+# mouth opens a little before the voice anyway.
+SILENT_DB, SILENT_S, LEFT_S, LOSES_S = 20.0, 0.025, 0.03, 0.1
+# A breath has nearly nothing below this tone (Hertz), and a voice has most of its strength there.
+VOICE_HZ = 700
+# A gasp after a laugh is as loud as a voice. A sound that begins this long (seconds) after a laugh at most can have one in it.
+GASP_S = 0.5
 # How many values of the loudness and the pitch there are in a second.
 CURVE_RATE = 50
 
@@ -250,6 +260,40 @@ def shut_lips(sounds: list, length: float, wave: np.ndarray, early=0.05, late=0.
     return out[:-1]
 
 
+def after_breath(heard: Heard, wave: np.ndarray, laughs: tuple[float, ...] = ()) -> Heard:
+    """Lets each sound after a pause begin with the voice and not with the breath before it.
+
+    The network has no name for a breath. A loud one before "an" becomes a part of the A, and the mouth then stands wide open until the
+    character says the N. But there is a short silence between the breath and the voice, and no sound besides a stop has a silence in it.
+    What comes before the silence can also be a voice, as in "oh ho". The sound then stays as it is, unless it follows one of the
+    `laughs`, which are the moments at which a laugh ends.
+    """
+    from scipy.signal import butter, sosfiltfilt
+
+    hop = int(0.005 * RATE)
+    deep = sosfiltfilt(butter(4, VOICE_HZ, fs=RATE, output="sos"), wave.astype(float))
+    loud, low = (10 * np.log10(np.convolve(part**2, np.ones(2 * hop) / (2 * hop), "same")[::hop] + 1e-10) for part in (wave.astype(float), deep))
+    voiced = np.percentile(low, 90)
+    sounds, moved = [list(sound) for sound in heard.sounds], {}
+    ends = [*[begin for _, begin in sounds[1:]], len(wave) / RATE]
+    for n, (name, begin) in enumerate(sounds):
+        if name == PAUSE or name in STOPS or (n and sounds[n - 1][0] != PAUSE):
+            continue
+        first, last = int(begin / 0.005), int((ends[n] - LEFT_S) / 0.005)
+        least = first + int(LOSES_S / 0.005)
+        gasps = any(abs(begin - end) < GASP_S for end in laughs)
+        # A stop after it is silent too, so only the sound itself counts.
+        voice = loud[first : int(ends[n] / 0.005) + 1]
+        for at in range(last, least, -1):
+            part = loud[max(first, at - int(SILENT_S / 0.005)) : at]
+            if len(part) * 0.005 >= SILENT_S and part.max() < voice[at - first :].max() - SILENT_DB:
+                if gasps or low[first:at].max() < voiced - SILENT_DB:
+                    moved[begin] = sounds[n][1] = round(at * 0.005, 3)
+                break
+    words = [[word, moved.get(begin, begin), end] for word, begin, end in heard.words]
+    return heard._replace(sounds=sounds, words=words)
+
+
 def curves(wave: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     """The loudness (dB against the loud syllables), the pitch (semitones around its middle), and the middle pitch in Hertz."""
     import parselmouth
@@ -296,6 +340,7 @@ def listen(wave: np.ndarray, text: str = "") -> Heard:
     if heard is None or heard.fits < FITS:
         fits = heard.fits if heard else 0.0
         heard = hear(wave)._replace(fits=fits)
+    heard = after_breath(heard, wave)
     return heard._replace(sounds=shut_lips(heard.sounds, len(wave) / RATE, wave))
 
 
