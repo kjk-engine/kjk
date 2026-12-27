@@ -58,6 +58,9 @@ pub struct Installer {
     /// Explicit stage plugins attached to every level planned by this
     /// installer, when set.
     stage_plugins: Option<Arc<[Arc<dyn sim::SimPlugin>]>>,
+    /// The star systems of every planned level, when they are not those of the
+    /// install (`with_stars`).
+    stars: Option<Arc<space_api::UniverseCatalog>>,
     /// Whether this session runs under a JA-free policy that locks
     /// Odyssey-native combat modes non-switchable on every planned level.
     odyssey_only: AtomicBool,
@@ -405,8 +408,23 @@ impl Installer {
             bake_folder: None,
             combat_modes: sim::CombatModeRegistry::new(),
             stage_plugins: None,
+            stars: None,
             odyssey_only: AtomicBool::new(false),
         })
+    }
+
+    /// Every level planned by this installer has the star systems `stars`. The areas of the
+    /// game then know the ports and the stage that a world has beside them.
+    pub fn with_stars(self, stars: Arc<space_api::UniverseCatalog>) -> Self {
+        Installer {
+            stars: Some(stars),
+            ..self
+        }
+    }
+
+    fn stars(&self) -> Arc<space_api::UniverseCatalog> {
+        let own = self.stars.as_ref().map(Arc::clone);
+        own.unwrap_or_else(|| self.install.universe())
     }
 
     /// Attaches `combat_modes` to every level planned by this installer.
@@ -578,7 +596,7 @@ impl Installer {
             .with_mods(self.install.mods()?)
             .with_combat_modes(self.combat_modes.clone())
             .with_vehicles(self.install.vehicles())
-            .with_universe(self.install.universe())
+            .with_universe(self.stars())
             .with_faction_records(self.install.factions())
             .with_animations(self.install.animations())
             .with_odyssey_only(self.odyssey_only());
@@ -849,7 +867,7 @@ impl Installer {
             .with_mods(self.install.mods()?)
             .with_combat_modes(self.combat_modes.clone())
             .with_vehicles(self.install.vehicles())
-            .with_universe(self.install.universe())
+            .with_universe(self.stars())
             .with_faction_records(self.install.factions())
             .with_animations(self.install.animations())
             .with_odyssey_only(self.odyssey_only());

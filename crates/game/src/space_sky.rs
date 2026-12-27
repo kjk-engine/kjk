@@ -6,8 +6,9 @@
 //! the camera (`asset_ja::sky`), with the stars of the galaxy and its clouds of
 //! gas behind them. No file of a game is used.
 //!
-//! The picture is that of one moment. A planet that turns while the player looks
-//! at it needs a model of its own.
+//! The picture is that of one moment. In open space the suns, the planets and the
+//! moons are models of their own (`space_bodies`), and [`Sky::stars_of`] paints the
+//! rest.
 
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
@@ -46,7 +47,17 @@ const SUN_TINT: f32 = 0.6;
 /// A planet with a larger radius than this has bands of clouds, as Jupiter has.
 const GIANT_KM: f64 = 20_000.0;
 
+/// How far the light of a star is seen around it, in the widths of the star.
+const GLOW_REACH: f32 = 40.0;
+
+/// How wide the picture of one body can be, as the tangent of half its angle.
+const WIDEST: f32 = 2.5;
+
+/// The smallest and the largest side of the picture of one body, in texels.
+const BODY_SIDES: [u32; 2] = [16, 1_024];
+
 /// Something bright that lights the bodies.
+#[derive(Clone)]
 struct Sun {
     way: Vec3,
     /// The sine of half the angle that it is seen at.
@@ -56,6 +67,7 @@ struct Sun {
 }
 
 /// A planet or a moon, seen from the place of the viewer.
+#[derive(Clone)]
 struct Ball {
     way: Vec3,
     /// How far its middle is, in its own radii.
@@ -74,11 +86,28 @@ struct Ball {
 }
 
 /// A star of the galaxy or a planet that is far away.
+#[derive(Clone)]
 struct Point {
     way: Vec3,
     /// How wide it is, as the tangent of half its angle.
     wide: f32,
     light: Vec3,
+}
+
+/// A star, a planet or a moon, seen from a place in its star system.
+#[derive(Clone)]
+pub struct Body {
+    pub id: InternId,
+    /// How far away it is, in millimetres.
+    pub distance: f64,
+    look: Look,
+}
+
+#[derive(Clone)]
+enum Look {
+    Sun(Sun),
+    Ball(Ball),
+    Point(Point),
 }
 
 /// What a place in a star system has around it.
@@ -149,71 +178,33 @@ impl Sky {
         here: [i64; 3],
         galaxy_ms: u64,
     ) -> Option<Self> {
+        let bodies = Body::all(catalog, system, here, galaxy_ms)?;
+        let mut sky = Self::stars_of(catalog, system)?;
+        let mut balls = Vec::new();
+        for body in bodies.into_iter().flatten() {
+            match body.look {
+                Look::Sun(sun) => sky.suns.push(sun),
+                Look::Ball(ball) => balls.push((body.distance, ball)),
+                Look::Point(point) => sky.points.push(point),
+            }
+        }
+        balls.sort_by(|(one, _), (other, _)| other.total_cmp(one));
+        sky.balls = balls.into_iter().map(|(_, ball)| ball).collect();
+        Some(sky)
+    }
+
+    /// The stars and the clouds of gas that are seen in the star system `system`, without its
+    /// own bodies.
+    pub fn stars_of(catalog: &UniverseCatalog, system: InternId) -> Option<Self> {
         let system = catalog.system(system)?;
         let look = catalog.look(system.record.look.as_deref());
         let plain = LookRecord::default();
         let look = look.map_or(&plain, |look| &look.record);
         let seed = system.id.0 as u32;
-        let main = InternId::of(system.record.stars.first()?);
-        let light_from = catalog.place_mm(main, galaxy_ms)?;
-
-        let (mut suns, mut balls, mut points) = (Vec::new(), Vec::new(), galaxy(look.stars, seed));
-        for id in &system.places {
-            let (Some(place), Some(body)) = (catalog.place(*id), catalog.body(*id)) else {
-                continue;
-            };
-            let at = catalog.place_mm(*id, galaxy_ms)?;
-            let to = away(here, at);
-            // The radius and the distance in millimetres.
-            let (radius, distance) = (body.record.radius_km * 1e6, to.length());
-            if distance <= radius {
-                continue;
-            }
-            let way = (to / distance).as_vec3();
-            let wide = (radius / distance) as f32;
-            let look = catalog.look(body.record.look.as_deref());
-            let look = look.map_or(&plain, |look| &look.record);
-            let color = Vec3::from_array(look.color);
-            let to_sun = away(at, light_from).normalize_or_zero().as_vec3();
-            match place.kind {
-                PlaceKind::Body(BodyKind::Star) => suns.push(Sun {
-                    way,
-                    wide,
-                    color,
-                    light: look.light,
-                }),
-                PlaceKind::Body(BodyKind::Planet | BodyKind::Moon) if wide < POINT => {
-                    // As much of it is lit as of the moon at the same angle.
-                    let lit = 0.5 - 0.5 * way.dot(to_sun);
-                    points.push(Point {
-                        way,
-                        wide: 0.0018,
-                        light: color * (0.35 + wide / POINT) * lit * 1.6,
-                    });
-                }
-                PlaceKind::Body(BodyKind::Planet | BodyKind::Moon) => {
-                    let ball = Ball {
-                        way,
-                        away: (distance / radius) as f32,
-                        to_sun,
-                        turned: turned(body.turned(galaxy_ms)),
-                        seed: id.0 as u32,
-                        color,
-                        second_color: Vec3::from_array(look.second_color),
-                        air_color: Vec3::from_array(look.air_color),
-                        air: look.air_km / body.record.radius_km as f32,
-                        giant: body.record.radius_km > GIANT_KM,
-                    };
-                    balls.push((distance, ball));
-                }
-                _ => {}
-            }
-        }
-        balls.sort_by(|(one, _), (other, _)| other.total_cmp(one));
         Some(Self {
-            suns,
-            balls: balls.into_iter().map(|(_, ball)| ball).collect(),
-            points,
+            suns: Vec::new(),
+            balls: Vec::new(),
+            points: galaxy(look.stars, seed),
             haze: Vec3::from_array(look.haze_color),
             seed,
         })
@@ -293,20 +284,230 @@ impl Sky {
                 texels.push(255);
             }
         }
-        TextureIr {
-            width: SKY_SIDE,
-            height: SKY_SIDE,
-            encoding: Encoding::Rgba8,
-            mips: vec![texels],
-            cube: false,
-            frames: 1,
-            facts: TextureFacts {
-                clamp: true,
-                ..TextureFacts::default()
-            },
-            faces: Vec::new(),
-            frame_mips: Vec::new(),
+        texture(SKY_SIDE, texels)
+    }
+}
+
+impl Body {
+    /// The bodies of the star system `system`, seen from `here` at `galaxy_ms`. They are in the
+    /// order of the records. A body that the viewer is inside of has an empty place. There are
+    /// none for a system that no record describes.
+    pub fn all(
+        catalog: &UniverseCatalog,
+        system: InternId,
+        here: [i64; 3],
+        galaxy_ms: u64,
+    ) -> Option<Vec<Option<Self>>> {
+        let system = catalog.system(system)?;
+        let main = InternId::of(system.record.stars.first()?);
+        let light_from = catalog.place_mm(main, galaxy_ms)?;
+        let plain = LookRecord::default();
+        let mut bodies = Vec::new();
+        for id in &system.places {
+            let (Some(place), Some(body)) = (catalog.place(*id), catalog.body(*id)) else {
+                continue;
+            };
+            let at = catalog.place_mm(*id, galaxy_ms)?;
+            let to = away(here, at);
+            // The radius and the distance in millimetres.
+            let (radius, distance) = (body.record.radius_km * 1e6, to.length());
+            if distance <= radius {
+                bodies.push(None);
+                continue;
+            }
+            let way = (to / distance).as_vec3();
+            let wide = (radius / distance) as f32;
+            let look = catalog.look(body.record.look.as_deref());
+            let look = look.map_or(&plain, |look| &look.record);
+            let color = Vec3::from_array(look.color);
+            let to_sun = away(at, light_from).normalize_or_zero().as_vec3();
+            let look = match place.kind {
+                PlaceKind::Body(BodyKind::Star) => Look::Sun(Sun {
+                    way,
+                    wide,
+                    color,
+                    light: look.light,
+                }),
+                PlaceKind::Body(BodyKind::Planet | BodyKind::Moon) if wide < POINT => {
+                    // As much of it is lit as of the moon at the same angle.
+                    let lit = 0.5 - 0.5 * way.dot(to_sun);
+                    Look::Point(Point {
+                        way,
+                        wide: 0.0018,
+                        light: color * (0.35 + wide / POINT) * lit * 1.6,
+                    })
+                }
+                PlaceKind::Body(BodyKind::Planet | BodyKind::Moon) => Look::Ball(Ball {
+                    way,
+                    away: (distance / radius) as f32,
+                    to_sun,
+                    turned: turned(body.turned(galaxy_ms)),
+                    seed: id.0 as u32,
+                    color,
+                    second_color: Vec3::from_array(look.second_color),
+                    air_color: Vec3::from_array(look.air_color),
+                    air: look.air_km / body.record.radius_km as f32,
+                    giant: body.record.radius_km > GIANT_KM,
+                }),
+                _ => continue,
+            };
+            bodies.push(Some(Self {
+                id: *id,
+                distance,
+                look,
+            }));
         }
+        Some(bodies)
+    }
+
+    /// The same body for a viewer who leans, as in [`Sky::leaning`].
+    pub fn leaning(mut self, lean: Quat) -> Self {
+        match &mut self.look {
+            Look::Sun(sun) => sun.way = lean * sun.way,
+            Look::Point(point) => point.way = lean * point.way,
+            Look::Ball(ball) => {
+                ball.way = lean * ball.way;
+                ball.to_sun = lean * ball.to_sun;
+                ball.turned = lean.as_dquat() * ball.turned;
+            }
+        }
+        self
+    }
+
+    /// The direction in which it is seen.
+    pub fn way(&self) -> Vec3 {
+        match &self.look {
+            Look::Sun(sun) => sun.way,
+            Look::Ball(ball) => ball.way,
+            Look::Point(point) => point.way,
+        }
+    }
+
+    /// Half of the width of its picture, as the tangent of the angle from its middle.
+    pub fn half(&self) -> f32 {
+        match &self.look {
+            Look::Sun(sun) => (sun.shown() * GLOW_REACH).min(WIDEST),
+            Look::Ball(ball) => {
+                // The edge of the air, and a little room around it.
+                let sine = ((1.0 + ball.air * AIR_SHOWN) / ball.away).min(0.92);
+                (sine / (1.0 - sine * sine).sqrt() * 1.02 + 0.0005).min(WIDEST)
+            }
+            Look::Point(point) => point.wide * 1.5,
+        }
+    }
+
+    /// The side of its picture in texels. A texel is as small as those of the sky's box.
+    pub fn side(&self) -> u32 {
+        let texels = (self.half() * SKY_SIDE as f32).ceil() as u32;
+        let [least, most] = BODY_SIDES;
+        texels.next_power_of_two().clamp(least, most)
+    }
+
+    /// By how many texels the picture of this body is wrong for `other`, which is the same body
+    /// seen from another place. `arc` turns the direction of this one into that of the other.
+    pub fn differs(&self, other: &Self, arc: Quat) -> f32 {
+        // The picture grows with the body. Then its texels are too large, or more is seen of it.
+        let grown = other.half() / self.half();
+        let size = grown.max(1.0 / grown) - 1.0;
+        let look = match (&self.look, &other.look) {
+            (Look::Sun(_), Look::Sun(_)) => 0.0,
+            (Look::Point(one), Look::Point(two)) => {
+                let most = one.light.max_element().max(0.05);
+                (one.light - two.light).abs().max_element() / most * 10.0
+            }
+            (Look::Ball(one), Look::Ball(two)) => {
+                let shade = (arc * one.to_sun).angle_between(two.to_sun);
+                let turn = (arc.as_dquat() * one.turned).angle_between(two.turned) as f32;
+                // The picture has the width of the ball, so its half is about one radius.
+                shade.max(turn) * self.side() as f32 * 0.5
+            }
+            _ => f32::INFINITY,
+        };
+        look.max(size * 6.0)
+    }
+
+    /// The light from the direction `way`, and how much of what is behind it is hidden. The light
+    /// is already as strong as it is seen.
+    fn light(&self, way: Vec3) -> (Vec3, f32) {
+        let glow = |light: Vec3| {
+            let light = light.clamp(Vec3::ZERO, Vec3::ONE);
+            (light, light.max_element())
+        };
+        match &self.look {
+            Look::Sun(sun) => glow(sun.light(way)),
+            Look::Ball(ball) => match ball.hit(way) {
+                Hit::Ground(light) => (light.clamp(Vec3::ZERO, Vec3::ONE), 1.0),
+                Hit::Air(light) => glow(light),
+                Hit::Nothing => (Vec3::ZERO, 0.0),
+            },
+            Look::Point(point) => {
+                let along = way.dot(point.way).max(0.1);
+                let far = (way / along - point.way).length() / point.wide;
+                glow(point.light * (1.0 - far).max(0.0).powi(2))
+            }
+        }
+    }
+
+    /// Its picture with `side` texels along each edge. `turn` turns X to the right side of the
+    /// picture and Y to its top. The picture is blended over what is behind the body.
+    pub fn picture(&self, turn: Quat, side: u32) -> TextureIr {
+        let (facing, right, top) = (self.way(), turn * Vec3::X, turn * Vec3::Y);
+        let half = self.half();
+        // A small body has a sharp edge between few texels, so each texel is looked at more often.
+        let looks = if side <= 256 { 3 } else { 1 };
+        let share = |texel: u32, look: u32| {
+            let at = texel as f32 + (look as f32 + 0.5) / looks as f32;
+            at / side as f32 * 2.0 - 1.0
+        };
+        let is_sun = matches!(self.look, Look::Sun(_));
+        let mut texels = Vec::with_capacity((side * side * 4) as usize);
+        for (y, x) in (0..side).flat_map(|y| (0..side).map(move |x| (y, x))) {
+            let (mut light, mut hides) = (Vec3::ZERO, 0.0);
+            for (down, across) in (0..looks).flat_map(|y| (0..looks).map(move |x| (y, x))) {
+                let (across, down) = (share(x, across), share(y, down));
+                let way = facing + (right * across - top * down) * half;
+                let (own, own_hides) = self.light(way.normalize());
+                // The glow of a star ends before the edge of the picture.
+                let kept = if is_sun {
+                    1.0 - smooth(0.6, 1.0, across.hypot(down))
+                } else {
+                    1.0
+                };
+                light += own * kept;
+                hides += own_hides * kept;
+            }
+            let count = (looks * looks) as f32;
+            let color = if hides > 0.0 { light / hides } else { light };
+            let noise = lattice([x as i32, y as i32, 1], self.id.0 as u32) - 0.5;
+            let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0 + noise + 0.5) as u8;
+            let hides = hides / count;
+            texels.extend(color.to_array().map(byte));
+            texels.push(if hides > 0.0 { byte(hides) } else { 0 });
+        }
+        texture(side, texels)
+    }
+
+    /// The picture of a slot without a body.
+    pub fn nothing() -> TextureIr {
+        texture(4, [0, 0, 0, 0].repeat(16))
+    }
+}
+
+/// A square picture with `side` texels along each edge.
+fn texture(side: u32, texels: Vec<u8>) -> TextureIr {
+    TextureIr {
+        width: side,
+        height: side,
+        encoding: Encoding::Rgba8,
+        mips: vec![texels],
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            clamp: true,
+            ..TextureFacts::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
     }
 }
 
@@ -327,14 +528,19 @@ fn turned(rotation: sim::DetQuat) -> DQuat {
 }
 
 impl Sun {
+    /// The sine of half the angle that its light comes from. A star that is seen small glows as
+    /// far as a larger one.
+    fn shown(&self) -> f32 {
+        self.wide.max(0.009)
+    }
+
     fn light(&self, way: Vec3) -> Vec3 {
         let along = way.dot(self.way);
         if along <= 0.0 {
             return Vec3::ZERO;
         }
-        // The distance from the middle in the widths of the star. A star that is
-        // seen small glows as far as a larger one.
-        let wide = self.wide.max(0.009);
+        // The distance from the middle in the widths of the star.
+        let wide = self.shown();
         let far = (way / along - self.way).length();
         let glow = 1.0 / (1.0 + (far / wide).powi(2) * 0.35);
         let wash = (-far / wide * 0.10).exp() * 0.12;

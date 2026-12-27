@@ -128,9 +128,11 @@ mod gpu_load;
 pub mod server_ports;
 pub mod ship_inside;
 pub mod space_arena;
+pub mod space_bodies;
 mod space_sky;
 pub mod space_trips;
 mod space_view;
+pub mod stage_cells;
 pub use gpu_load::{GpuLoad, gpu_pressure_bps, set_test_gpu_pressure_bps_override};
 pub mod graphics_guard;
 pub mod grapple_view;
@@ -216,6 +218,7 @@ pub mod net_join;
 mod net_thread;
 pub mod odyssey_anim;
 pub mod own_character;
+pub mod own_host;
 pub mod pad;
 mod party_calls;
 pub mod passes;
@@ -1088,6 +1091,51 @@ pub fn join_session(
         joining.brought = Some(own_character::Brought::new(creation));
     }
     loaded.sim.net = sim_host::Net::Join(Box::new(joining));
+    Ok(loaded)
+}
+
+/// How the player sees a session with a host of its own ([`own_host_session`]).
+pub struct OwnView<'a> {
+    pub sim_blades: bool,
+    pub trace: Option<&'a std::path::Path>,
+    /// The player's character by quick creation, as in [`JoinSpec::made`].
+    pub made: Option<(u8, &'a str, &'a str)>,
+    pub bake: Option<std::path::PathBuf>,
+}
+
+/// Starts a host inside of this program (`own_host`) and joins it. The host ends with the
+/// session.
+pub fn own_host_session(
+    discovery: &vfs::Discovery,
+    spec: &own_host::Spec<'_>,
+    view: OwnView<'_>,
+    status: &(dyn Fn(String) + Sync),
+) -> Result<play::Loaded, String> {
+    let host = own_host::OwnHost::start(discovery, spec)?;
+    let password = match spec.joins {
+        own_host::Joins::Players { password, .. } => password,
+        own_host::Joins::Nobody => None,
+    };
+    let join = JoinSpec {
+        host: &host.address().to_string(),
+        name: "player",
+        password,
+        conditions: net::netem::Conditions::default(),
+        moves: None,
+        sim_blades: view.sim_blades,
+        plan_delay: std::time::Duration::ZERO,
+        trace: view.trace,
+        made: view.made,
+        remember: false,
+        status,
+        profiles: spec.profile.into_iter().cloned().collect(),
+        bake: view.bake,
+        combat_modes: spec.combat_modes.clone(),
+    };
+    let mut loaded = join_session(discovery, join)?;
+    if let sim_host::Net::Join(joining) = &mut loaded.sim.net {
+        joining.own_host = Some(host);
+    }
     Ok(loaded)
 }
 

@@ -4,10 +4,16 @@
 //! star, and the ships in it are drawn as in every other level. The host tells the game where
 //! the cell is in the galaxy (`net::session::places`), and the sky is painted for that place.
 //!
-//! The scene is made before the player comes into the cell. After that the sky is painted again
-//! whenever the host tells another place, and all the time while a ship flies fast through a
-//! star system. One thread beside the game paints it. The new pictures take the place of the old
-//! ones in the scene, so nothing is spawned again.
+//! The scene is made before the player comes into the cell. The stars of the galaxy are on a box
+//! around the camera. The suns, the planets and the moons are models of their own
+//! (`space_bodies`). They move a little in every frame, so the sky changes smoothly while a ship
+//! flies fast through a star system. One thread beside the game paints new pictures of the bodies
+//! that look different from another place. When the ship comes into another star system, it paints
+//! the whole sky. The new pictures take the place of the old ones in the scene, so nothing is
+//! spawned again.
+//!
+//! The room inside of a ship has such a sky too (`ship_inside`). It is that of the cell in which
+//! the ship flies, and it is turned against the turn of the ship in every frame.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -17,17 +23,19 @@ use asset_odyssey::texture::TextureIr;
 use bevy::math::{DQuat, Quat, Vec3};
 use bevy::prelude::*;
 use level_data::area::Sun;
-use sim::{DetQuat, InGalaxy, Snapshot};
+use sim::{InGalaxy, Level, Snapshot};
 use space_api::{Spot, UniverseCatalog};
 
 use crate::active_scenes::{ActiveScenes, RenderCell};
 use crate::scene::{SceneLights, game_to_bevy};
+use crate::ship_inside;
 use crate::sim_host::{OwnView, SceneSwap};
+use crate::space_bodies::{self, Bodies, Order, Picture, SkyBodies};
 use crate::space_sky::Sky;
-use crate::viewer::LoadedScene;
+use crate::viewer::{LoadedScene, Placed};
 
 /// Half the size of the sky's box, in metres. Everything in a cell is nearer.
-pub const SKY_HALF: f32 = 60_000.0;
+pub const SKY_HALF: f32 = 200_000.0;
 
 /// How far the camera sees, in metres.
 pub const FAR: f32 = 20_000.0;
@@ -44,6 +52,9 @@ const NO_SUN: Sun = Sun {
     radius: 1.0e9,
 };
 
+/// The cosine of the angle by which the light of the star turns before the scene is lit again.
+const SAME_LIGHT: f32 = 0.999_99;
+
 /// The sky that a viewer sees whose cell is at `at`. Nothing is known of a cell without a place,
 /// and between the stars there is nothing near. Then only the stars of the galaxy are seen.
 pub fn sky(universe: &UniverseCatalog, at: Option<&InGalaxy>) -> Sky {
@@ -51,17 +62,32 @@ pub fn sky(universe: &UniverseCatalog, at: Option<&InGalaxy>) -> Sky {
         Spot::In { system, at_mm } => Sky::at(universe, system, at_mm, at.galaxy_ms),
         Spot::Between(_) => None,
     });
-    let turn = at.map_or(DetQuat::IDENTITY, |at| at.rot).inverse().unit();
-    let [x, y, z, w] = turn;
-    let lean: Quat = DQuat::from_xyzw(x, y, z, w).as_quat();
-    near.unwrap_or_else(Sky::between_the_stars).leaning(lean)
+    let sky = near.unwrap_or_else(Sky::between_the_stars);
+    sky.leaning(at.map_or(Quat::IDENTITY, lean))
+}
+
+/// How the sky is turned for a viewer in the cell at `at`.
+pub fn lean(at: &InGalaxy) -> Quat {
+    let [x, y, z, w] = at.rot.inverse().unit();
+    DQuat::from_xyzw(x, y, z, w).as_quat()
+}
+
+/// The sky at `at` without the bodies of the star system.
+fn stars(universe: &UniverseCatalog, at: Option<&InGalaxy>) -> Sky {
+    let near = at.and_then(|at| match at.spot? {
+        Spot::In { system, .. } => Sky::stars_of(universe, system),
+        Spot::Between(_) => None,
+    });
+    let stars = near.unwrap_or_else(Sky::between_the_stars);
+    stars.leaning(at.map_or(Quat::IDENTITY, lean))
 }
 
 /// The scene of a cell of open space with the name `name`.
 pub fn scene(name: &str, universe: &UniverseCatalog, at: Option<&InGalaxy>) -> LoadedScene {
-    let sky = sky(universe, at);
-    let sun = sky.sun().unwrap_or(NO_SUN);
-    let (box_model, pictures) = sky.model(name, SKY_HALF);
+    let sun = sky(universe, at).sun().unwrap_or(NO_SUN);
+    let (box_model, mut pictures) = stars(universe, at).model(name, SKY_HALF);
+    let (bodies, more) = space_bodies::models(name, universe, at);
+    pictures.extend(more);
     let textures: BTreeMap<String, TextureIr> = pictures.into_iter().collect();
     let mut scene = crate::viewer_ja::level_scene(
         name.into(),
@@ -72,6 +98,9 @@ pub fn scene(name: &str, universe: &UniverseCatalog, at: Option<&InGalaxy>) -> L
         None,
         Vec::new(),
     );
+    let of = scene.models[0].clone();
+    let placed = |ir| Placed { ir, ..of.clone() };
+    scene.models.extend(bodies.into_iter().map(placed));
     (scene.lit, scene.sun, scene.ambient) = (true, Some(sun), SHADE);
     let look = format!("view_far = {FAR:.1}\n");
     scene.look = crate::look_file::Look::parse(&look).ok().map(Into::into);
@@ -100,6 +129,16 @@ fn viewpoint(told: &InGalaxy, now_ms: u64, snapshot: &Snapshot) -> InGalaxy {
     }
 }
 
+/// The world around the player in the level `level`, and the turn from there to what the player
+/// sees. There is none when `level` has no space around it, or when the client does not have the
+/// cell around a ship.
+fn world_around<'a>(own: &'a OwnView, level: &Level) -> Option<(&'a Snapshot, Quat)> {
+    if level.is_open_space() {
+        return Some((own.presented.current(), Quat::IDENTITY));
+    }
+    ship_inside::world_around(own, level)
+}
+
 /// Whether the sky changes at once between two places, as after a jump.
 fn is_elsewhere(one: &InGalaxy, other: &InGalaxy) -> bool {
     let system = |at: &InGalaxy| match at.spot {
@@ -109,63 +148,46 @@ fn is_elsewhere(one: &InGalaxy, other: &InGalaxy) -> bool {
     system(one) != system(other) || one.rot != other.rot
 }
 
-/// A sky that is painted.
+/// What a thread has painted.
 struct Painted {
-    /// The pictures that are not in the scene yet.
-    pictures: Vec<(String, TextureIr)>,
-    sun: Sun,
+    /// The pictures of the box, when the whole sky is new.
+    stars: Vec<(String, TextureIr)>,
+    bodies: Vec<Picture>,
 }
 
 /// Paints the sky of the cell that is shown.
 #[derive(Resource, Default)]
 struct Painter {
-    /// The scene, and the place of its newest sky.
+    /// The scene, and the place that its box was painted for or is painted for now.
     of: Option<(RenderCell, InGalaxy)>,
+    bodies: Bodies,
     job: Option<Mutex<Receiver<Painted>>>,
-    /// What goes into the scene next, and whether all of it goes in at once.
-    ready: Option<(Painted, bool)>,
-    /// The next sky is that of another place.
-    jumps: bool,
+    /// The sun that lights the scene.
+    sun: Option<Sun>,
 }
 
 impl Painter {
-    /// Begins to paint the sky at `at` for the scene `cell` with the name `name`.
-    fn begin(
-        &mut self,
-        (cell, name): (RenderCell, &str),
-        universe: &Arc<UniverseCatalog>,
-        at: InGalaxy,
-    ) {
-        self.jumps = (self.of).is_none_or(|(of, had)| of != cell || is_elsewhere(&had, &at));
-        self.of = Some((cell, at));
+    /// Paints on a thread.
+    fn begin(&mut self, paint: impl FnOnce() -> Painted + Send + 'static) {
         let (sender, painted) = channel();
-        let (universe, name) = (Arc::clone(universe), name.to_string());
         let paint = move || {
-            let sky = sky(&universe, Some(&at));
-            let sun = sky.sun().unwrap_or(NO_SUN);
-            let pictures = sky.pictures(&name);
             // Nobody waits for it when the player left the cell.
-            let _ = sender.send(Painted { pictures, sun });
+            let _ = sender.send(paint());
         };
         let thread = std::thread::Builder::new().name("sky".into());
         self.job = thread.spawn(paint).ok().map(|_| Mutex::new(painted));
     }
 
-    /// Takes the sky that the thread has painted.
-    fn poll(&mut self) {
-        let Some(job) = &mut self.job else {
-            return;
-        };
-        match job
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .try_recv()
-        {
-            Ok(painted) => self.ready = Some((painted, self.jumps)),
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {}
+    /// Takes what the thread has painted.
+    fn poll(&mut self) -> Option<Painted> {
+        let job = self.job.as_mut()?.get_mut();
+        match job.unwrap_or_else(PoisonError::into_inner).try_recv() {
+            Err(TryRecvError::Empty) => None,
+            painted => {
+                self.job = None;
+                painted.ok()
+            }
         }
-        self.job = None;
     }
 }
 
@@ -173,7 +195,8 @@ pub struct SpaceViewPlugin;
 
 impl Plugin for SpaceViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Painter>().add_systems(
+        app.init_resource::<Painter>();
+        app.init_resource::<SkyBodies>().add_systems(
             Update,
             renew
                 .run_if(resource_exists::<OwnView>)
@@ -186,47 +209,93 @@ impl Plugin for SpaceViewPlugin {
 /// Keeps the sky of the cell that is shown as it is at the place of the cell.
 fn renew(
     mut painter: ResMut<Painter>,
-    own: Res<OwnView>,
-    swap: Res<SceneSwap>,
-    scenes: Res<ActiveScenes>,
+    mut places: ResMut<SkyBodies>,
+    time: Res<Time>,
+    (own, swap, scenes): (Res<OwnView>, Res<SceneSwap>, Res<ActiveScenes>),
     lights: Option<ResMut<SceneLights>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let entry = (scenes.primary_entry()).filter(|_| swap.scene && swap.level.is_open_space());
+    let level = &swap.level;
+    let has_sky = level.is_open_space() || sim::is_inside(level.name());
+    let entry = (scenes.primary_entry()).filter(|_| swap.scene && has_sky);
     let Some((entry, place)) = entry.zip(own.place.as_ref()) else {
         *painter = Painter::default();
+        places.0.clear();
         return;
     };
-    if painter.of.is_some_and(|(of, _)| of != entry.cell) {
-        *painter = Painter::default();
+    let mut models = entry.scene.models.iter();
+    let name = models.find_map(|placed| placed.ir.name.strip_suffix(asset_ja::sky::SUFFIX));
+    let Some(name) = name else {
+        return;
+    };
+    // Without the cell around a ship, its windows show what they showed last.
+    let Some((snapshot, turn)) = world_around(&own, level) else {
+        return;
+    };
+    let at = viewpoint(&place.told, place.now(snapshot.time_ms).galaxy_ms, snapshot);
+    let universe = level.universe();
+    let bodies = space_bodies::seen(universe, &at);
+
+    if painter.of.is_none_or(|(of, _)| of != entry.cell) {
+        // What the scene was made for is not known, so all of it is painted once more. The
+        // pictures of the scene are shown until then.
+        *painter = Painter {
+            bodies: Bodies::as_spawned(universe, Some(&at)),
+            ..Painter::default()
+        };
     }
-    painter.poll();
-    if let Some((painted, at_once)) = &mut painter.ready {
-        // One picture has a million texels. A slow change goes in over six frames.
-        let count = if *at_once { painted.pictures.len() } else { 1 };
-        for (name, picture) in painted.pictures.drain(..count.min(painted.pictures.len())) {
+    if let Some(painted) = painter.poll() {
+        let new = (painted.bodies.into_iter()).map(|picture| painter.bodies.take(name, picture));
+        for (name, picture) in new.chain(painted.stars) {
             entry
                 .scene
                 .images
                 .replace_variants(&name, &picture, &mut images);
         }
-        if painted.pictures.is_empty() {
-            if let Some(mut lights) = lights {
-                shine(&mut lights, &painted.sun);
-            }
-            painter.ready = None;
-        }
-        return;
     }
-    let snapshot = own.presented.current();
-    let at = viewpoint(&place.told, place.now(snapshot.time_ms).galaxy_ms, snapshot);
-    if painter.job.is_none() && painter.of.is_none_or(|(_, had)| had != at) {
-        let mut models = entry.scene.models.iter();
-        let name = models.find_map(|placed| placed.ir.name.strip_suffix(asset_ja::sky::SUFFIX));
-        if let Some(name) = name {
-            painter.begin((entry.cell, name), swap.level.universe(), at);
-        }
+    let is_elsewhere = (painter.of).is_none_or(|(_, had)| is_elsewhere(&had, &at));
+    if is_elsewhere && painter.job.is_none() {
+        painter.of = Some((entry.cell, at));
+        let (universe, name) = (Arc::clone(universe), name.to_string());
+        let orders = Bodies::orders(bodies.clone());
+        painter.begin(move || Painted {
+            stars: stars(&universe, Some(&at)).pictures(&name),
+            bodies: orders.into_iter().map(Order::paint).collect(),
+        });
     }
+    let is_fast = place.told.spot.is_none();
+    painter.bodies.follow(&bodies, is_fast, time.delta_secs());
+    if painter.job.is_none()
+        && let Some(order) = painter.bodies.order(&bodies)
+    {
+        painter.begin(move || Painted {
+            stars: Vec::new(),
+            bodies: vec![order.paint()],
+        });
+    }
+    places.0 = painter.bodies.places(name);
+    for place in places.0.values_mut() {
+        place.translation = turn * place.translation;
+        place.rotation = turn * place.rotation;
+    }
+    let stars = format!("{name}{}", asset_ja::sky::SUFFIX);
+    places.0.insert(stars, Transform::from_rotation(turn));
+
+    let mut sun = sky(universe, Some(&at)).sun().unwrap_or(NO_SUN);
+    sun.at = (turn * Vec3::from_array(sun.at)).to_array();
+    if (painter.sun.as_ref()).is_none_or(|had| is_other_light(had, &sun))
+        && let Some(mut lights) = lights
+    {
+        shine(&mut lights, &sun);
+        painter.sun = Some(sun);
+    }
+}
+
+/// Whether `new` lights the scene in a way that a player sees.
+fn is_other_light(had: &Sun, new: &Sun) -> bool {
+    let way = |sun: &Sun| Vec3::from_array(sun.at).normalize();
+    let is_same = had.colour == new.colour && had.multiplier == new.multiplier;
+    !is_same || way(had).dot(way(new)) < SAME_LIGHT
 }
 
 /// The light of the scene's sun is that of `sun` now.

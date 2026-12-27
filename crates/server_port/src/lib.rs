@@ -1,6 +1,10 @@
 //! The ports of a server that has no files of a game (`kjk_server`). A port is a flat field, and
 //! each planet, moon and station has one. New players begin there, and ships land on it.
 //!
+//! The space stage of the game has these ports too, except at the station that the stage itself
+//! belongs to ([`Area`]). Their names begin with other letters, because the star systems are
+//! different with the stage in them. [`cells`] decides when a port runs.
+//!
 //! The server and the game of each player make the port by themselves, and both get the same
 //! one. The server sends only its name. The name is made of the planet and of the
 //! [`fingerprint`] of the records of vehicles and star systems. A game whose records differ
@@ -20,11 +24,15 @@ use sim_core::InternId;
 use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
 use vehicle_api::{VehicleCatalog, VehicleModels};
 
+pub mod cells;
+
 /// The owner of the records of the ports.
 pub const OWNER: &str = "kjk.server";
 
-/// The name of every port begins with this.
+/// The name of every port of a server begins with this.
 const PREFIX: &str = "port";
+/// The name of every port in a world with an area of the program's own begins with this.
+const AREA_PREFIX: &str = "land";
 /// The planet and the fingerprint have so many digits in the name. A module has a name of at
 /// most 16 letters.
 const DIGITS: usize = 6;
@@ -82,10 +90,10 @@ pub fn fingerprint(records: &ContentRecords) -> Result<u64, String> {
     Ok(sum ^ (sum >> 32))
 }
 
-/// The name of the port on `planet`, on a server whose records have the fingerprint `print`.
-pub fn name(planet: InternId, print: u64) -> String {
+/// The name of the port on `planet`, in a world whose records have the fingerprint `print`.
+fn name(prefix: &str, planet: InternId, print: u64) -> String {
     let (planet, print) = (planet.0 & BITS, print & BITS);
-    format!("{PREFIX}{planet:0DIGITS$x}{print:0DIGITS$x}")
+    format!("{prefix}{planet:0DIGITS$x}{print:0DIGITS$x}")
 }
 
 /// Whether `level` is the name of a port.
@@ -93,13 +101,16 @@ pub fn is_port(level: &str) -> bool {
     parts(level).is_some()
 }
 
-/// The last digits of the planet and of the fingerprint in the name of a port.
-fn parts(level: &str) -> Option<(u64, u64)> {
-    let digits = level.strip_prefix(PREFIX)?;
+/// The first letters in the name of a port, and the last digits of the planet and of the
+/// fingerprint.
+fn parts(level: &str) -> Option<(&'static str, u64, u64)> {
+    let begins = |prefix: &&str| level.starts_with(*prefix);
+    let prefix = [PREFIX, AREA_PREFIX].into_iter().find(begins)?;
+    let digits = level.strip_prefix(prefix)?;
     let are_right = digits.len() == 2 * DIGITS && digits.bytes().all(|own| own.is_ascii_hexdigit());
     let (planet, print) = digits.split_at_checked(DIGITS).filter(|_| are_right)?;
     let number = |digits| u64::from_str_radix(digits, 16).ok();
-    Some((number(planet)?, number(print)?))
+    Some((prefix, number(planet)?, number(print)?))
 }
 
 /// The record of the port on `planet`, to which ships can fly down.
@@ -163,15 +174,28 @@ fn records_of(planet: &str, others: &[String], port: &str) -> String {
     text
 }
 
+/// An area that a program has beside the ports, such as the space stage of the game.
+#[derive(Clone, Copy)]
+pub struct Area<'a> {
+    /// The planet or the station that the area belongs to. It has no port.
+    pub planet: &'a str,
+    /// The owner of its records, and the records as TOML.
+    pub owner: &'a str,
+    pub records: &'a str,
+}
+
 /// What a program knows of vehicles and star systems.
 pub struct Content<'a> {
     pub records: ContentRecords,
     pub vehicles: &'a VehicleModels,
     pub space: &'a SpacePlugins,
+    /// A server has none.
+    pub area: Option<Area<'a>>,
 }
 
 /// Makes ports from the records of a program.
 pub struct Ports {
+    prefix: &'static str,
     print: u64,
     planets: Vec<String>,
     anims: Arc<AnimTable>,
@@ -186,10 +210,19 @@ impl Ports {
     pub fn new(content: Content<'_>, anims: Arc<AnimTable>) -> Result<Self, String> {
         let says = |problems: Vec<RecordProblem>| list_problems(&problems);
         let print = fingerprint(&content.records)?;
-        let planets = planets(&content.records)?;
-        let mut own = parse_record_toml(&without_landings(&content.records), OWNER)?;
+        let mut planets = planets(&content.records)?;
+        planets.retain(|planet| content.area.is_none_or(|area| area.planet != planet));
+        let prefix = match content.area {
+            Some(_) => AREA_PREFIX,
+            None => PREFIX,
+        };
+        let mut own = Vec::new();
+        if content.area.is_none() {
+            // A server has no files of a game.
+            own = parse_record_toml(&without_landings(&content.records), OWNER)?;
+        }
         for planet in &planets {
-            let port = name(InternId::of(planet), print);
+            let port = name(prefix, InternId::of(planet), print);
             let record = content.records.get(&RecordId::parse(planet)?);
             let fields = record.map(|record| record.json()).transpose()?;
             let others = fields
@@ -202,7 +235,12 @@ impl Ports {
             let text = records_of(planet, &others, &port);
             own.extend(parse_record_toml(&text, OWNER)?);
         }
-        let records = content.records.with(&[(OWNER.to_string(), own)])?;
+        let mut changes = vec![(OWNER.to_string(), own)];
+        if let Some(area) = content.area {
+            let records = parse_record_toml(area.records, area.owner)?;
+            changes.push((area.owner.to_string(), records));
+        }
+        let records = content.records.with(&changes)?;
         let vehicles = content_catalog::vehicles(&records, content.vehicles).map_err(says)?;
         let none = GeneratedGalaxies::default();
         let stars = content_catalog::universe(&records, &vehicles, content.space, &none);
@@ -210,6 +248,7 @@ impl Ports {
         let factions = faction_builtin::catalog(&records).map_err(says)?;
         let animations = record::animations(&records).map_err(says)?;
         Ok(Self {
+            prefix,
             print,
             planets,
             anims,
@@ -226,18 +265,18 @@ impl Ports {
         &self.planets
     }
 
-    pub fn vehicles(&self) -> &VehicleCatalog {
+    pub fn vehicles(&self) -> &Arc<VehicleCatalog> {
         &self.vehicles
     }
 
     /// The star systems with the ports in them.
-    pub fn stars(&self) -> &UniverseCatalog {
+    pub fn stars(&self) -> &Arc<UniverseCatalog> {
         &self.stars
     }
 
     /// The port on `planet`.
     pub fn level(&self, planet: &str) -> Level {
-        let name = name(InternId::of(planet), self.print);
+        let name = name(self.prefix, InternId::of(planet), self.print);
         let ground = BoxWorld::floor(GROUND_M, 0.0, THICK_M);
         Level::new(&name, Arc::new(ground), Arc::clone(&self.anims))
             .with_vehicles(Arc::clone(&self.vehicles))
@@ -247,13 +286,17 @@ impl Ports {
     }
 }
 
-/// The port with the name `port`, made from the records of a player's game.
+/// The port with the name `port`, made from the records of a player's game. The area in `content`
+/// counts only for a port in a world with an area.
 pub fn port_of(
-    content: Content<'_>,
+    mut content: Content<'_>,
     port: &str,
     anims: Arc<AnimTable>,
 ) -> Result<Level, PortError> {
-    let (planet, print) = parts(port).ok_or(PortError::NoPlanet)?;
+    let (prefix, planet, print) = parts(port).ok_or(PortError::NoPlanet)?;
+    if prefix == PREFIX {
+        content.area = None;
+    }
     let own = fingerprint(&content.records).map_err(PortError::Records)?;
     if own & BITS != print {
         return Err(PortError::OtherRecords);

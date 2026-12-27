@@ -291,6 +291,8 @@ pub struct UniverseHost {
     over_areas: BTreeSet<CellId>,
     /// Those of them that are the room inside of a ship, each with the ship's record.
     rooms: BTreeMap<CellId, InternId>,
+    /// No module starts ([`Self::stay`]).
+    stays: bool,
     /// The modules that were refused after the last tick.
     refused: Vec<(String, GroupMove)>,
     events: VecDeque<HostEvent>,
@@ -360,6 +362,7 @@ impl UniverseHost {
             living: BTreeMap::new(),
             over_areas: BTreeSet::new(),
             rooms: BTreeMap::new(),
+            stays: false,
             refused: Vec::new(),
             events: VecDeque::new(),
             keeper: None,
@@ -370,6 +373,14 @@ impl UniverseHost {
             host.tell(now, server, &TickInput::default(), &moment, view);
         }
         host
+    }
+
+    /// The players stay in this universe. A script that starts a new module is refused
+    /// ([`HostEvent::Refused`]), also when all players would go.
+    #[must_use]
+    pub fn stay(mut self) -> Self {
+        self.stays = true;
+        self
     }
 
     /// The last tick that was queued.
@@ -883,7 +894,14 @@ impl UniverseHost {
         let before = std::mem::take(&mut self.refused);
         for left in leaving {
             let module = left.module;
-            let why = match server.can_move(&left.movers) {
+            let can_move = match self.stays {
+                true => Err(GroupMove {
+                    movers: left.movers.clone(),
+                    stay: Vec::new(),
+                }),
+                false => server.can_move(&left.movers),
+            };
+            let why = match can_move {
                 Ok(()) => {
                     self.state = State::Over;
                     self.events.push_back(HostEvent::NewModule {

@@ -9,7 +9,8 @@
 //! barrier at a portal is not used here: in a session with several cells every
 //! portal waits for the players' clients (`sim::Universe::set_portals_wait`).
 //!
-//! No game mode starts this loop yet. The probes and the city experiment do.
+//! No game mode uses these cells yet. The probes and the city experiment do. The
+//! space stage has cells of its own (`server_port::cells`).
 //!
 //! [`UniverseHost`]: universe_host::host::UniverseHost
 

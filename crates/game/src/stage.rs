@@ -379,13 +379,14 @@ impl Stage {
         use crate::{arena, space_arena};
         let module = arena::BASE_MODULE;
         let game = crate::installs::game_of_module_for(discovery, module, profile);
-        let installer = Arc::new(
+        let installer =
             Installer::open_with_profile(discovery, game, anims.clone(), true, profile)?
-                .with_combat_modes(combat_modes.clone()),
-        );
+                .with_combat_modes(combat_modes.clone());
+        let universe = space_arena::universe(installer.install(), anims.clone());
+        // Ships fly from the stage to areas of the game and back.
+        let installer = Arc::new(installer.with_stars(Arc::clone(&universe)));
         let prepared = installer.prepare(&installer.request(module, None, seats), false)?;
         let world = space_arena::collision();
-        let universe = space_arena::universe(installer.install());
         let scene = space_arena::scene(&world, &universe);
         let base = &prepared.plan.level;
         let floor = (world, space_arena::nav());

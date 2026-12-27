@@ -191,9 +191,8 @@ impl LoadsModules for ModuleLoader {
     }
 
     fn start_space(&mut self, cell: CellId, space: &SpaceRequest, priority: StreamPriority) {
-        let is_same = |job: &Job| {
-            matches!(&job.wanted, Wanted::Space(had) if had.inside == space.inside)
-        };
+        let is_same =
+            |job: &Job| matches!(&job.wanted, Wanted::Space(had) if had.inside == space.inside);
         if !self.runs(cell, priority, is_same) {
             self.begin(cell, Wanted::Space(space.clone()), priority);
         }

@@ -3,37 +3,24 @@
 //! stand there. They board a ship, fly into space and jump to the star systems of the other
 //! universes. The other ports only run while somebody is there or flies down to them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use net::session::cells_msg::CellPlace;
-use net::session::server::CellAbout;
 use record::{ContentRecords, parse_record_toml};
 use server_port::Content;
+use server_port::cells::{self, FIRST as PORT, PortCells};
 use sim::motion::AnimTable;
-use sim::{
-    Beginning, CellFrame, CellId, DetQuat, Level, NewCharacter, Origin, Seat, Universe, WorldConfig,
-};
+use sim::{Beginning, CellFrame, CellId, DetQuat, Level, Origin, Seat, Universe, WorldConfig};
 use sim_core::{CraftPos, IdShare, InternId, Medium, PartInstanceId};
 use sim_world::craft::RigidState;
 use sim_world::engine::EngineBuilder;
 use space_api::SpacePlugins;
-use universe_host::host::{CellChange, Cells, NewCell, Used};
+use universe_host::host::Cells;
 
 use crate::{Settings, World};
 
 /// The owner of the records in the files that the settings name.
 const OWNER: &str = "kjk.settings";
-/// The cell of the port where the new players of a universe begin. The ports of the other
-/// planets have the numbers after it. The universe makes the cells in space.
-const PORT: CellId = CellId(0);
-/// The ports are so far apart in the coordinates of the universe, in millimetres.
-const PORTS_APART_MM: i64 = 100_000_000;
-/// A port in which nobody is ends after so many ticks.
-const UNUSED: u64 = 1_250;
-/// A port that could not run is tried again after so many ticks.
-const TRIES_AFTER: u64 = 125;
-
 /// The new players stand in rows of so many, so many metres apart.
 const IN_A_ROW: u8 = 8;
 const APART_M: f32 = 1.5;
@@ -73,6 +60,7 @@ impl Ports {
             records,
             vehicles: &vehicle_builtin::models(),
             space: &SpacePlugins::of(&engine.build()),
+            area: None,
         };
         let made = server_port::Ports::new(content, Arc::new(AnimTable::stand_in()))?;
         check_names(settings, &made)?;
@@ -90,11 +78,6 @@ impl Ports {
             ports: settings.universes.iter().map(first).collect(),
             others: made.planets().iter().map(other).collect(),
         })
-    }
-
-    /// The port with the number `cell`, which is not the first one of its universe.
-    fn other(&self, cell: CellId) -> Option<&(InternId, Level)> {
-        self.others.get((cell.0 as usize).checked_sub(1)?)
     }
 
     /// Puts the ships into the first port of a new universe. They are not a part of its level,
@@ -210,7 +193,7 @@ impl World for Ports {
     }
 
     fn level_of(&self, nth: u16, cell: CellId, _: &str) -> Level {
-        match (cell, self.other(cell)) {
+        match (cell, cells::other(&self.others, cell)) {
             (PORT, _) => self.port(nth).clone(),
             (_, Some((_, level))) => level.clone(),
             _ => self.port(nth).as_open_space(),
@@ -218,107 +201,13 @@ impl World for Ports {
     }
 
     fn cells(&self, nth: u16) -> Box<dyn Cells> {
-        let own = self.port(nth).name();
-        let others = (1..).map(CellId).zip(self.others.iter().cloned());
-        let others = others.filter(|(_, (_, level))| level.name() != own);
-        Box::new(PortCells {
-            port: own.to_string(),
-            others: others.collect(),
-            wanted: BTreeSet::new(),
-            unused: BTreeMap::new(),
-            failed: BTreeMap::new(),
-            tick: 0,
-        })
+        let begins = |seat| (player_at(seat), 90.0, WorldConfig::one_seat().sheet);
+        let first = self.port(nth).name();
+        Box::new(PortCells::new(first, &self.others, begins))
     }
 
     fn settle(&self, nth: u16, universe: &mut Universe) {
         universe.set_elsewhere(self.elsewhere(nth));
         universe.set_space_traffic(self.settings.traffic);
-    }
-}
-
-/// The port where the players begin always runs.
-struct PortCells {
-    port: String,
-    /// The ports of the other planets, each with the record of its landing places.
-    others: BTreeMap<CellId, (InternId, Level)>,
-    /// Ships fly down to these.
-    wanted: BTreeSet<CellId>,
-    /// Since when nobody is in a port that runs.
-    unused: BTreeMap<CellId, u64>,
-    /// When a port could not run.
-    failed: BTreeMap<CellId, u64>,
-    tick: u64,
-}
-
-impl PortCells {
-    fn new_cell(&self, cell: CellId) -> Option<CellChange> {
-        let (_, level) = self.others.get(&cell)?;
-        Some(CellChange::Activate(Box::new(NewCell {
-            cell,
-            frame: CellFrame::at_mm(cell, [i64::from(cell.0) * PORTS_APART_MM, 0, 0]),
-            level: level.clone(),
-            config: WorldConfig::one_seat(),
-            digest: level.id().digest,
-        })))
-    }
-}
-
-impl Cells for PortCells {
-    fn about(&mut self, cell: CellId) -> Option<CellAbout> {
-        let other = self.others.get(&cell);
-        let name = other.map_or(self.port.as_str(), |(_, level)| level.name());
-        Some(CellAbout {
-            place: CellPlace::Record(name.to_string()),
-            level: None,
-        })
-    }
-
-    fn choose(
-        &mut self,
-        tick: u64,
-        used: &BTreeMap<CellId, Used>,
-        active: &BTreeSet<CellId>,
-    ) -> Vec<CellChange> {
-        self.tick = tick;
-        let mut needed = std::mem::take(&mut self.wanted);
-        needed.extend(used.keys().filter(|cell| self.others.contains_key(cell)));
-        (self.failed).retain(|_, failed| tick - *failed < TRIES_AFTER);
-        let new = needed.difference(active);
-        let new = new.filter(|cell| !self.failed.contains_key(cell));
-        let mut changes: Vec<CellChange> = new.filter_map(|cell| self.new_cell(*cell)).collect();
-        (self.unused).retain(|cell, _| active.contains(cell) && !needed.contains(cell));
-        for cell in active.difference(&needed) {
-            if !self.others.contains_key(cell) {
-                continue;
-            }
-            let since = *self.unused.entry(*cell).or_insert(tick);
-            if tick - since >= UNUSED {
-                changes.push(CellChange::Store(*cell));
-            }
-        }
-        changes
-    }
-
-    fn sites_wanted(&mut self, sites: &[InternId]) {
-        let wanted = self
-            .others
-            .iter()
-            .filter(|(_, (site, _))| sites.contains(site));
-        self.wanted = wanted.map(|(cell, _)| *cell).collect();
-    }
-
-    fn new_character(&mut self, seat: Seat, active: &BTreeSet<CellId>) -> Option<NewCharacter> {
-        active.contains(&PORT).then(|| NewCharacter {
-            cell: PORT,
-            at: player_at(seat),
-            yaw: 90.0,
-            sheet: WorldConfig::one_seat().sheet,
-        })
-    }
-
-    // The host says it too (`HostEvent::Failed`).
-    fn failed(&mut self, cell: CellId, _: &str) {
-        self.failed.insert(cell, self.tick);
     }
 }

@@ -74,8 +74,8 @@ use crate::pad::Actions;
 use crate::profile::ActiveRules;
 use crate::scripted_input::ScriptedPlayInput;
 use crate::settings::Action as Key;
-use crate::sim_host::{Look, OwnSeat, OwnView, PresentedSnapshot, SceneSwap, look_view_angles};
 use crate::ship_inside;
+use crate::sim_host::{Look, OwnSeat, OwnView, PresentedSnapshot, SceneSwap, look_view_angles};
 use crate::space_trips;
 use crate::vehicle_shots::DrawnShots;
 

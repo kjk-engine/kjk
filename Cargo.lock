@@ -5059,6 +5059,7 @@ dependencies = [
  "script_ncs",
  "serde",
  "serde_json",
+ "server_port",
  "session",
  "sha2",
  "sim",
@@ -7650,10 +7651,12 @@ dependencies = [
  "faction_api",
  "faction_builtin",
  "kjk_anim",
+ "net",
  "record",
  "sim",
  "sim_core",
  "space_api",
+ "universe_host",
  "vehicle_api",
 ]
 

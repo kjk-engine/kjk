@@ -255,6 +255,12 @@ Launch the Debug Mode combat sandbox.
 
 Available: main menu. Example: `sandbox`
 
+### `space [HOST]`
+
+Start on a landing pad beside a space station, with a ship that can fly to other planets and star systems. "space host" lets other players join. This game cannot be saved.
+
+Available: main menu. Example: `space`
+
 ### `saves`
 
 List saved games and their IDs, newest first.

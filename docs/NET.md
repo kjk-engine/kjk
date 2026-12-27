@@ -360,8 +360,8 @@ A cell is one of the places that a universe simulates at once, such as a
 module, a ship's inside or a sector of space. This is the format for a session
 in which a player sees up to 4 cells (protocol 25). The server uses it when its
 universe has several active cells, and the next two sections say how the host and
-the client work. No game mode starts such a session yet. A session with one
-module has the same bytes as before.
+the client work. The space stage and `kjk-server` have such sessions. A session
+with one module has the same bytes as before.
 
 - Frames: the host sends `CELLS` (type 6) in place of `SNAPSHOT`, and the client
   sends `CELL_COMMANDS` (type 7) in place of `COMMANDS`. The messages 26 to 32
@@ -732,8 +732,9 @@ session in the classic form does not run this code.
   `rebuilt.txt` has a line `cell <cell> <epoch> <tick> <check>` for each snapshot of
   a cell.
 
-`kjk net host-space` is a host without a picture for the space stage, whose ships can leave
-the stage and travel (`docs/VEHICLES.md`). `space_stage` in the tests of `rig` flies its
+The space stage has a host inside of the player's program (`kjk_game::own_host`), and the
+player's own game joins it. `kjk net host-space` is the same host without a picture. The ships
+can leave the stage and travel (`docs/VEHICLES.md`). `space_stage` in the tests of `rig` flies its
 universe without a network.
 
 `kjk net host-cells` is a host without a picture for such a game. It runs two

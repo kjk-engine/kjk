@@ -131,6 +131,7 @@ impl GamePlayer {
                 .cloned()
                 .unwrap_or_else(VehicleModels::default),
             space: &SpacePlugins::of(engine()),
+            area: None,
         };
         self.made.push(name.to_string());
         let level = server_port::port_of(content, name, Arc::new(AnimTable::stand_in()));

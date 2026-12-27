@@ -56,19 +56,26 @@ again, how the power is shared, and which parts do not work.
 
 ### Travel to other places
 
-`kjk play --stage space` plays the stage alone, and no ship can leave it. These two
-commands start a game in which ships can leave it:
+Ships can leave the space stage. There are four ways to start it:
 
-```
-kjk net host-space
-kjk join 127.0.0.1
-```
+- The button "Space" in the options of the main menu starts it for one player. The console
+  command `space` at the main menu does the same.
+- `kjk play --stage space` starts it for one player from the command line.
+- The console command `space host` at the main menu starts it with room for four players. The
+  others join as in every game that a player hosts.
+- `kjk host --stage space` does the same from the command line. `--seats` sets the number of
+  players.
 
-The first one is only in a build with the checks (`cargo kjk-probes`). It hosts the space stage
-and shows no picture. Each player needs a game of their
-own, which the second one starts. With `--lan`, players on other computers can join too.
+A host runs inside of the player's program for this (`kjk_game::own_host`), and the player's
+own game joins it. The stage cannot be saved. The options of `kjk play` for scripts, such as
+`--moves`, `--aim`, `--at`, `--hostile`, `--ally` and `--replay`, start the stage without such a
+host. No ship can leave it then.
 
-The space stage then counts as an area of the station that is beside it. It has a landing
+`kjk net host-space` is a host without a picture. It is only in a build with the checks (`cargo
+kjk-probes`). Players join it with `kjk join`. With `--lan`, players on other computers can join
+too.
+
+The space stage counts as an area of the station that is beside it. It has a landing
 field next to the pad with four landing places. The pilot of a ship chooses an order with the
 keys for the previous and the next interaction, which are the comma and the period on a
 keyboard. The key that switches the party leader gives the order, which is Tab on a keyboard.
@@ -78,6 +85,14 @@ While nothing is chosen, this key still switches the leader.
 - A ship in space can land at the nearest planet or station. It can fly fast to every planet,
   moon and station of the star system, or straight ahead. It can jump to
   the 20 nearest star systems.
+- Every planet, moon and station without a ship's hull has a landing port in this game. A port
+  is a flat field with 16 landing places. The ports are those of `kjk-server`
+  (`docs/SERVER.md`).
+- A ship can also land in the areas of the game whose records have landing places. So far this is
+  the courtyard on Dantooine in KOTOR. The area loads while the ship flies down. The player can
+  get out and walk around. Doors and scripts that lead to another area do nothing in this game,
+  so the player flies away with the ship again. This was tried out only with an empty field in
+  place of the area.
 - A ship that prepares for a journey or flies fast can stop.
 
 When the ship cannot go there, the player reads why. For example, a ship has to fly away from
@@ -86,9 +101,9 @@ a planet before it can jump. The crew stays in its seats during the whole journe
 The console command `voyage` gives the same orders. Examples are `voyage launch`,
 `voyage cruise halvane_waystation` and `voyage stop`.
 
-With `--no-traffic` no other ships fly through the star systems. With `--record` the host
-keeps recordings of the last hour in its run folder. `kjk net host-space` cannot save the
-game. It was tried out only in checks without a picture so far.
+With `kjk net host-space --no-traffic` no other ships fly through the star systems. With
+`--record` that host keeps recordings of the last hour in its run folder. Travel was tried out
+only in checks without a picture so far.
 
 The courier has a room inside. While it flies in open space, everybody on board can leave the
 seat with the use key and walk about in the ship. The windows show space, the star and the other
@@ -1155,7 +1170,7 @@ The game writes these values for layouts and view mods. On foot only
 | `vehicle_handling` | The models `hover`, `wheeled`, `walker`, `rail`, `atmosphere` and `space`. |
 | `vehicle_ai` | The AI pilots `fighter` and `captain`, and `helm`, which carries out orders. |
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
-| `server_port` | The ports of a server without game files. The server and the game make the same port from its name (`docs/SERVER.md`). |
+| `server_port` | The ports of a server without game files and of the space stage, and which of them run. The server and the game make the same port from its name (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
 | `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |

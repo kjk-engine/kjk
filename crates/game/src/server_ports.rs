@@ -8,7 +8,7 @@ use asset_odyssey::texture::TextureIr;
 use collision::{Brush, BrushWorld};
 use level_data::area::Sun;
 use server_port::{GROUND_M, THICK_M};
-use sim::Level;
+use sim::{InternId, Level};
 
 use crate::lifecycle::Installer;
 use crate::space_sky::Sky;
@@ -33,16 +33,34 @@ const LAMP: Sun = Sun {
 /// The level of the port `name`, from the records of the player's game. The mods of the player
 /// can add vehicles or star systems that the server does not have. Then there is no level.
 pub fn level(installer: &Installer, name: &str) -> Result<Level, String> {
-    let level = installer
-        .install()
-        .port(name, Arc::clone(&installer.anims))?;
+    let install = installer.install();
+    Ok(own(
+        installer,
+        install.port(name, Arc::clone(&installer.anims))?,
+    ))
+}
+
+/// The ports of the planets in the world of the space stage, each with the record of its landing
+/// places.
+pub fn of_the_stage(installer: &Installer) -> Result<Vec<(InternId, Level)>, String> {
+    let install = installer.install();
+    let ports = install.stage_ports(Arc::clone(&installer.anims))?;
+    let levels = ports.planets().iter().map(|planet| {
+        let level = own(installer, ports.level(planet));
+        (server_port::site(planet), level)
+    });
+    Ok(levels.collect())
+}
+
+/// `level` with the fights of the player's game.
+fn own(installer: &Installer, level: Level) -> Level {
     let level = level
         .with_combat_modes(installer.combat_modes().clone())
         .with_odyssey_only(installer.odyssey_only());
-    Ok(match installer.stage_plugins() {
+    match installer.stage_plugins() {
         Some(plugins) => level.with_stage_plugins(Arc::clone(plugins)),
         None => level,
-    })
+    }
 }
 
 /// The port as a scene.
