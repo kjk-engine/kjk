@@ -7210,7 +7210,8 @@ impl Engine<'_> {
                 let now = global(&self.state.numbers, total).copied().unwrap_or(0);
                 if now != i32::from(i8::MAX) {
                     let to = (now + by).min(i32::from(i8::MAX));
-                    set_global(&mut self.state.numbers, total, i32::from(to as i8));
+                    let to = i32::from(to as i8);
+                    influence::set_number(self.view, self.state, self.out, total, to);
                 }
             }
         }
@@ -7226,21 +7227,7 @@ impl Engine<'_> {
             let to = moved(was);
             influence::set_alignment(self.view, self.out, who, to);
             if !quiet {
-                if declared(self.view.module, influence::PC_ALIGNMENT, Global::Number) {
-                    set_global(
-                        &mut self.state.numbers,
-                        influence::PC_ALIGNMENT,
-                        i32::from(to),
-                    );
-                }
-                let here: Vec<ObjectId> = (0..influence::NPC_TAGS.len() as u8)
-                    .filter_map(|npc| self.state.party.available.get(&npc)?.object)
-                    .map(ObjectId)
-                    .filter(|id| self.exists(*id))
-                    .collect();
-                for companion in here {
-                    self.follow_influence(companion);
-                }
+                influence::lead(self.library, self.view, self.state, self.out, to);
             }
         } else if let Some(npc) = member {
             if let Some(base) = influence::base(self.view, self.out, self.state, npc, who) {

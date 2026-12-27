@@ -7,6 +7,7 @@ mod classic_mock;
 #[path = "../vanilla_gff/mod.rs"]
 mod vanilla_gff;
 
+mod batch4_gameplay_and_arrivals;
 mod companion_maps;
 mod dialogue_voices;
 mod loose_cloth;
