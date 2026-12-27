@@ -202,6 +202,7 @@ fn signal() -> Result<Sound, String> {
         gain: 1.0,
         rate: 1.0,
         wall: 0.0,
+        heard_at: None,
         core: Vec3::ZERO,
     })
 }
@@ -644,6 +645,7 @@ impl Rig {
                 gain: 1.0,
                 rate: 1.0,
                 wall: 0.0,
+                heard_at: None,
             },
         );
         self.mixer

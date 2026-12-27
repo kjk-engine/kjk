@@ -1,17 +1,20 @@
 //! What stands between a sound and the listener. Five lines go from the
 //! listener to each sound, and how many of them a wall or a shut door blocks
-//! says how much of the sound it hides (`audio::Way::wall`). kjk Studio draws
-//! the same lines.
+//! says how much of the sound it hides (`audio::Way::wall`). A hidden sound can
+//! still come round the wall, through an open doorway (`round`). kjk Studio
+//! draws the same lines and the same way.
 
 use std::collections::BTreeMap;
 
-use audio::{Emitter, Falloff, Listener, Way};
+use audio::{Falloff, Way};
 use bevy::math::Vec3;
 use collision::{CollisionWorld, Contents, Extents};
 
+use super::round::{Reached, Round, Rounds, reached};
+
 /// Surfaces within this distance (metres) of a sound do not hide it: it lies
 /// on them.
-const SKIN_M: f32 = 0.20;
+pub(super) const SKIN_M: f32 = 0.20;
 /// How far round a sound (metres) the four outer lines go.
 const AROUND_M: f32 = 1.0;
 /// Where round it they go: turned so that no two of the five lie over each
@@ -29,6 +32,12 @@ const AROUND: [[f32; 2]; 4] = {
 const STEP_M: f32 = 0.15;
 /// How long (ms) a sound takes from fully in the clear to fully hidden.
 const RAMP_MS: f32 = 300.0;
+/// How long (ms) a sound takes to be heard from another way: it covers two
+/// thirds of it in this. Two ways round a pillar can be as long as each other.
+const TURN_MS: f32 = 100.0;
+/// A sound that no longer comes round is heard from its own place once it is
+/// this near to it (a share of how far off it is).
+const THERE: f32 = 0.02;
 /// The most sounds already playing whose lines are drawn in one frame. One
 /// that begins is always looked at first.
 pub(super) const MOST_CHECKS: usize = 8;
@@ -81,37 +90,40 @@ pub fn hidden(lines: &[Line; 5]) -> f32 {
 /// How a sound comes to a listener who stands still, for whoever shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heard {
-    /// How far off it is (metres).
+    /// Where the ear is, and how far off the sound (metres).
+    pub ear: [f32; 3],
     pub distance: f32,
     pub way: Way,
     pub lines: [Line; 5],
+    /// The way it comes round a wall, if it does, and where it is then heard
+    /// from (metres).
+    pub round: Option<(Round, Vec3)>,
 }
 
 /// How a sound at `at` that falls off by `falloff` is heard by an ear at
-/// `ear` (metres), as the game plays it.
+/// `ear` (metres), as the game plays it, with the ways `rounds` from there.
 pub fn heard(
     world: &dyn CollisionWorld,
     ear: [f32; 3],
     (at, falloff): ([f32; 3], Falloff),
+    rounds: Option<&Rounds>,
 ) -> Heard {
-    let listener = Listener {
-        origin: Vec3::from_array(ear) / collision::UNIT,
-        ..Listener::default()
-    };
-    let emitter = Emitter {
-        at: Vec3::from_array(at) / collision::UNIT,
-        entity: None,
-        falloff,
-    };
     let lines = lines(world, ear, at);
-    let placed = audio::spatial::placed(&listener, &emitter);
+    let hidden = match falloff {
+        Falloff::Everywhere | Falloff::Unplaced => 0.0,
+        _ => hidden(&lines),
+    };
+    let round = (rounds.filter(|_| hidden > 0.0)).and_then(|rounds| rounds.to(world, at));
+    let (from, to) = (Vec3::from_array(ear), Vec3::from_array(at));
+    let reached = reached(from, (to, falloff), hidden, (round.as_ref(), false));
     Heard {
-        distance: moved(ear, at),
-        way: Way {
-            volume: audio::spatial::volume(&listener, &emitter),
-            wall: if placed { hidden(&lines) } else { 0.0 },
-        },
+        ear,
+        distance: from.distance(to),
+        way: reached.way,
         lines,
+        round: round
+            .zip(reached.round)
+            .map(|(round, (way, long))| (round, from + way * long)),
     }
 }
 
@@ -122,52 +134,90 @@ pub(super) enum Before<'a> {
     Standing(&'a collision::Level),
 }
 
-/// Where the listener is and what the lines go through.
+/// Where the listener is (metres), what the lines go through, and the ways
+/// round it.
 pub(super) struct Hearing<'a> {
     pub level: Before<'a>,
     pub doors: Option<&'a [u8]>,
+    pub rounds: Option<Rounds<'a>>,
     pub ear: [f32; 3],
 }
 
 impl Hearing<'_> {
-    /// How much of a sound at `at` (metres) is hidden.
-    pub fn hides(&self, at: [f32; 3]) -> f32 {
-        let hidden = |world: &dyn CollisionWorld| hidden(&lines(world, self.ear, at));
+    /// How much of a sound at `at` (metres) is hidden, and the way round.
+    fn draw(&self, at: [f32; 3]) -> (f32, Option<Round>) {
+        let draw = |world: &dyn CollisionWorld| {
+            let hidden = hidden(&lines(world, self.ear, at));
+            let rounds = self.rounds.as_ref().filter(|_| hidden > 0.0);
+            (hidden, rounds.and_then(|rounds| rounds.to(world, at)))
+        };
         match (&self.level, self.doors) {
-            (Before::Playing(level), doors) => level.with_unremembered(doors, hidden),
+            (Before::Playing(level), doors) => level.with_unremembered(doors, draw),
             (Before::Standing(level), Some(doors)) => {
-                hidden(&level.with_states(doors).unremembered())
+                draw(&level.with_states(doors).unremembered())
             }
-            (Before::Standing(level), None) => hidden(&level.stated().unremembered()),
+            (Before::Standing(level), None) => draw(&level.stated().unremembered()),
         }
+    }
+
+    /// How much of a sound at `at` (metres) is hidden.
+    #[cfg(feature = "probes")]
+    pub fn hides(&self, at: [f32; 3]) -> f32 {
+        self.draw(at).0
+    }
+
+    /// How a sound that begins now is heard.
+    pub fn begins(&self, place: Place) -> Reach {
+        let mut hidden = Hidden::new(Reach::default());
+        hidden.draw(self, place.core, 0);
+        hidden.arrive(Vec3::from_array(self.ear), place);
+        hidden.now
     }
 }
 
-/// A sound already playing: its number in the mixer, where the lines go to
-/// (metres), and how much of it is hidden.
+/// How a sound is heard at one moment: how much of it a wall hides
+/// (`Way::wall`), and where it is heard from (metres) when it comes round.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Reach {
+    pub wall: f32,
+    pub heard_at: Option<Vec3>,
+}
+
+/// Where a sound is and where the lines to it go (metres), and how it falls
+/// off.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Place {
+    pub at: [f32; 3],
+    pub core: [f32; 3],
+    pub falloff: Falloff,
+}
+
+/// A sound already playing: its number in the mixer, where it is, and how it
+/// was heard last.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Playing {
     pub id: u64,
-    pub at: [f32; 3],
-    pub wall: f32,
+    pub place: Place,
+    pub reach: Reach,
 }
 
-/// A loop held this frame: its name, whose it is (if anyone's), where it is
-/// and where the lines to it go (metres), and whether a wall can come before
-/// it now (it has a place in the world, within earshot).
+/// A loop held this frame: its name, whose it is (if anyone's), where it is,
+/// and whether a wall can come before it now (it has a place in the world,
+/// within earshot).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Held<'a> {
     pub name: &'a str,
     pub who: Option<u64>,
-    pub at: [f32; 3],
-    pub core: [f32; 3],
+    pub place: Place,
     pub heard: bool,
 }
 
-/// How much of one sound is hidden, on the way to what its lines last said.
+/// How one sound is heard, on the way to what its lines last said.
 struct Hidden {
-    now: f32,
-    to: f32,
+    now: Reach,
+    /// How much of it the lines said is hidden, and the way round.
+    hidden: f32,
+    round: Option<Round>,
     /// From where, to where and with which doors its lines were last drawn.
     drawn: Option<Drawn>,
     /// Since which frame they are due to be drawn again.
@@ -180,17 +230,6 @@ struct Drawn {
     doors: u32,
 }
 
-impl Hidden {
-    fn new(wall: f32) -> Hidden {
-        Hidden {
-            now: wall,
-            to: wall,
-            drawn: None,
-            due: None,
-        }
-    }
-}
-
 struct HeldLoop {
     /// Its number, no other loop's (`audio::Holder::id`).
     id: u64,
@@ -201,7 +240,7 @@ struct HeldLoop {
     frame: u64,
 }
 
-/// How much of each sound is hidden, eased over `RAMP_MS`.
+/// How each sound is heard, eased over `RAMP_MS`.
 #[derive(Default)]
 pub(super) struct Walls {
     playing: BTreeMap<u64, Hidden>,
@@ -211,8 +250,10 @@ pub(super) struct Walls {
     numbered: u64,
     frame: u64,
     last_ms: Option<f64>,
-    /// The doors' states, and how often they have changed.
+    /// The doors' states, those shut to a way round, and how often either has
+    /// changed.
     doors: Option<Vec<u8>>,
+    shut: std::collections::BTreeSet<u32>,
     doors_changed: u32,
     /// The most sounds already playing that were looked at in one frame, and
     /// the longest one waited for it (frames).
@@ -230,16 +271,16 @@ impl Walls {
         *self = Walls::default();
     }
 
-    /// How much of each of `playing` and of each of `loops` is hidden at
-    /// `now_ms`, in their order, each loop with its number. With no `hearing`
-    /// (no level, no camera) nothing is hidden.
+    /// How each of `playing` and each of `loops` is heard at `now_ms`, in
+    /// their order, each loop with its number. With no `hearing` (no level, no
+    /// camera) nothing is hidden.
     pub fn step(
         &mut self,
         hearing: Option<&Hearing>,
         (now_ms, jumped): (f64, bool),
         playing: &[Playing],
         loops: &[Held],
-    ) -> (Vec<f32>, Vec<(u64, f32)>) {
+    ) -> (Vec<Reach>, Vec<(u64, Reach)>) {
         self.frame += 1;
         let frame = self.frame;
         // Those not held in the last frame have ended.
@@ -253,18 +294,25 @@ impl Walls {
             self.last_ms = None;
             let held = (loops.iter().zip(places)).map(|(held, place)| {
                 let same = self.loops.get_mut(held.name).expect("placed above");
-                same[place].hidden = Hidden::new(0.0);
-                (same[place].id, 0.0)
+                same[place].hidden = Hidden::new(Reach::default());
+                (same[place].id, Reach::default())
             });
-            return (vec![0.0; playing.len()], held.collect());
+            return (vec![Reach::default(); playing.len()], held.collect());
         };
-        let by = match self.last_ms {
-            Some(last) if !jumped && now_ms >= last => (now_ms - last) as f32 / RAMP_MS,
-            _ => 1.0,
+        let ear = Vec3::from_array(hearing.ear);
+        let passed = match self.last_ms {
+            Some(last) if !jumped && now_ms >= last => (now_ms - last) as f32,
+            _ => f32::INFINITY,
         };
         self.last_ms = Some(now_ms);
         if self.doors.as_deref() != hearing.doors {
             self.doors = hearing.doors.map(<[u8]>::to_vec);
+            self.doors_changed += 1;
+        }
+        if let Some(shut) = hearing.rounds.as_ref().map(Rounds::shut)
+            && self.shut != *shut
+        {
+            self.shut.clone_from(shut);
             self.doors_changed += 1;
         }
         let doors = self.doors_changed;
@@ -286,9 +334,9 @@ impl Walls {
         self.playing
             .retain(|id, _| playing.iter().any(|sound| sound.id == *id));
         for (at, sound) in playing.iter().enumerate() {
-            let new = || Hidden::new(sound.wall);
+            let new = || Hidden::new(sound.reach);
             let hidden = self.playing.entry(sound.id).or_insert_with(new);
-            look(hidden, sound.at, Which::Playing(at));
+            look(hidden, sound.place.core, Which::Playing(at));
         }
         for (at, (held, &place)) in loops.iter().zip(&places).enumerate() {
             let same = self.loops.get_mut(held.name).expect("placed above");
@@ -298,10 +346,10 @@ impl Walls {
             }
             if hidden.drawn.is_none() {
                 // It begins now.
-                hidden.draw(hearing, held.core, doors);
-                hidden.now = hidden.to;
+                hidden.draw(hearing, held.place.core, doors);
+                hidden.arrive(ear, held.place);
             } else {
-                look(hidden, held.core, Which::Held(at));
+                look(hidden, held.place.core, Which::Held(at));
             }
         }
 
@@ -311,10 +359,13 @@ impl Walls {
         for (since, which) in due {
             self.waited = self.waited.max(frame - since);
             let (hidden, at) = match which {
-                Which::Playing(at) => (self.playing.get_mut(&playing[at].id), playing[at].at),
+                Which::Playing(at) => (
+                    self.playing.get_mut(&playing[at].id),
+                    playing[at].place.core,
+                ),
                 Which::Held(at) => (
                     (self.loops.get_mut(loops[at].name)).map(|same| &mut same[places[at]].hidden),
-                    loops[at].core,
+                    loops[at].place.core,
                 ),
             };
             (hidden.expect("looked at above")).draw(hearing, at, doors);
@@ -322,12 +373,13 @@ impl Walls {
 
         let walls = playing.iter().map(|sound| {
             let hidden = self.playing.get_mut(&sound.id).expect("put in above");
-            hidden.ease(by)
+            hidden.ease(ear, sound.place, passed)
         });
         let walls = walls.collect();
         let held = (loops.iter().zip(places)).map(|(held, place)| {
             let same = self.loops.get_mut(held.name).expect("placed above");
-            (same[place].id, same[place].hidden.ease(by))
+            let reach = same[place].hidden.ease(ear, held.place, passed);
+            (same[place].id, reach)
         });
         (walls, held.collect())
     }
@@ -341,7 +393,7 @@ impl Walls {
         let same = self.loops.get_mut(held.name).expect("just put in");
         let place = (same.iter().enumerate())
             .filter(|(_, was)| was.frame != self.frame && was.who == held.who)
-            .map(|(place, was)| (place, moved(was.at, held.at)))
+            .map(|(place, was)| (place, moved(was.at, held.place.at)))
             .filter(|(_, away)| held.who.is_some() || *away <= SAME_LOOP_M)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(place, _)| place)
@@ -350,13 +402,13 @@ impl Walls {
                 same.push(HeldLoop {
                     id: self.numbered,
                     who: held.who,
-                    at: held.at,
-                    hidden: Hidden::new(0.0),
+                    at: held.place.at,
+                    hidden: Hidden::new(Reach::default()),
                     frame: self.frame,
                 });
                 same.len() - 1
             });
-        same[place].at = held.at;
+        same[place].at = held.place.at;
         same[place].frame = self.frame;
         place
     }
@@ -369,9 +421,19 @@ enum Which {
 }
 
 impl Hidden {
-    /// Draws its lines.
+    fn new(now: Reach) -> Hidden {
+        Hidden {
+            now,
+            hidden: now.wall,
+            round: None,
+            drawn: None,
+            due: None,
+        }
+    }
+
+    /// Draws its lines, and looks for the way round.
     fn draw(&mut self, hearing: &Hearing, at: [f32; 3], doors: u32) {
-        self.to = hearing.hides(at);
+        (self.hidden, self.round) = hearing.draw(at);
         self.due = None;
         self.drawn = Some(Drawn {
             ear: hearing.ear,
@@ -380,9 +442,53 @@ impl Hidden {
         });
     }
 
-    /// Moves on by at most `by` to what its lines said.
-    fn ease(&mut self, by: f32) -> f32 {
-        self.now += (self.to - self.now).clamp(-by, by);
+    /// What its lines say of it for an ear at `ear` (metres).
+    fn reached(&self, ear: Vec3, place: Place) -> Reached {
+        let came_round = self.now.heard_at.is_some();
+        let at = (Vec3::from_array(place.at), place.falloff);
+        reached(ear, at, self.hidden, (self.round.as_ref(), came_round))
+    }
+
+    /// Heard at once as its lines say.
+    fn arrive(&mut self, ear: Vec3, place: Place) {
+        let to = self.reached(ear, place);
+        self.now = Reach {
+            wall: to.way.wall,
+            heard_at: to.round.map(|(from, long)| ear + from * long),
+        };
+    }
+
+    /// Moves on to what its lines say, `passed` ms after the last time.
+    fn ease(&mut self, ear: Vec3, place: Place, passed: f32) -> Reach {
+        if self.drawn.is_none() {
+            return self.now;
+        }
+        if passed == f32::INFINITY {
+            self.arrive(ear, place);
+            return self.now;
+        }
+        let to = self.reached(ear, place);
+        let by = passed / RAMP_MS;
+        self.now.wall += (to.way.wall - self.now.wall).clamp(-by, by);
+        let own = Vec3::from_array(place.at);
+        self.now.heard_at = match (self.now.heard_at, to.round) {
+            (None, None) => None,
+            (now, to) => {
+                // Turned and moved off apart: straight from one side to the
+                // other the sound would pass through the listener.
+                let (goes, away) =
+                    to.unwrap_or(((own - ear).normalize_or_zero(), ear.distance(own)));
+                let now = now.unwrap_or(own);
+                let part = 1.0 - (-passed / TURN_MS).exp();
+                let was = (now - ear).normalize_or(goes);
+                let from = (was + (goes - was) * part).normalize_or(goes);
+                let far = ear.distance(now);
+                let far = far + (away - far) * part;
+                let heard_at = ear + from * far;
+                let there = to.is_none() && heard_at.distance(own) <= THERE * away;
+                (!there).then_some(heard_at)
+            }
+        };
         self.now
     }
 }

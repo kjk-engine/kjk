@@ -1,0 +1,286 @@
+//! The probes of the way a sound takes round a wall (`kjk sim probes`, group
+//! "doorways", `round`), on the proving ground: two halves of a room with a
+//! wall between them and a doorway 2 m wide in its middle. Everything is made
+//! here, with no install.
+
+use std::collections::BTreeSet;
+
+use audio::{CAPTURE_RATE, Falloff, Listener, Mixer, Output, Sound};
+use bevy::math::Vec3;
+use collision::UNIT;
+use collision::nav::NavMesh;
+use sim::determinism::{DOOR, ground_point, proving_ground};
+use sim::probe::{Checks, check};
+
+use super::echo_probes::{clip, jump};
+use super::round::{Floor, Rounds};
+use super::wall_probes::{FRAME_MS, doors, near, placed};
+use super::walls::{Before, Hearing, Place, Playing, Reach, Walls};
+
+pub fn probes() -> Checks {
+    vec![
+        ("an open doorway lets a hidden sound out", open_door()),
+        ("a shut door keeps it behind the wall", shut_door()),
+        ("a long way round leaves the wall louder", long_way()),
+        ("a sound in the clear stays where it is", in_the_clear()),
+        ("a sound that begins comes round at once", begins()),
+        (
+            "past a doorway a sound turns without a jump",
+            walking_past(),
+        ),
+        ("a door that opens lets a sound out", door_opens()),
+    ]
+}
+
+/// The proving ground's floor: its halves and the doorway, which the door
+/// stands in.
+fn floor() -> NavMesh {
+    let quad = |[x0, x1]: [f32; 2], [y0, y1]: [f32; 2]| {
+        let [a, b, c, d] =
+            [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[x, y]| ground_point(x, y, 0.0));
+        [[a, b, c], [a, c, d]]
+    };
+    let faces = [
+        quad([-8.0, -0.1], [-6.0, 6.0]),
+        quad([0.1, 8.0], [-6.0, 6.0]),
+        quad([-0.1, 0.1], [-1.0, 1.0]),
+    ]
+    .concat();
+    let mut mesh = NavMesh::build(&faces, 0.0);
+    let middle = Vec3::from_array(ground_point(0.0, 0.0, 0.0));
+    for face in &mut mesh.faces {
+        if middle.distance(Vec3::from_array(face.centre)) < 0.9 {
+            face.entity = Some(DOOR);
+        }
+    }
+    mesh
+}
+
+/// What stands round the listener of these probes.
+struct Ground {
+    level: sim::Level,
+    mesh: NavMesh,
+    /// The door shut, and open: its state, and the doors shut.
+    shut: (Vec<u8>, BTreeSet<u32>),
+    open: (Vec<u8>, BTreeSet<u32>),
+}
+
+impl Ground {
+    fn new() -> Result<Ground, String> {
+        let (shut, open) = doors()?;
+        Ok(Ground {
+            level: proving_ground(),
+            mesh: floor(),
+            shut: (shut, BTreeSet::from([DOOR])),
+            open: (open, BTreeSet::new()),
+        })
+    }
+
+    fn hearing(&self, open: bool, ear: [f32; 3]) -> Hearing<'_> {
+        let (states, shut) = if open { &self.open } else { &self.shut };
+        let floor = Floor {
+            mesh: &self.mesh,
+            shut,
+        };
+        Hearing {
+            level: Before::Playing(&self.level),
+            doors: Some(states),
+            rounds: Some(Rounds::new(floor, ear)),
+            ear,
+        }
+    }
+}
+
+/// The listener and the sound of most of these: 3 m from the wall on either
+/// side, and 3 m beside the doorway.
+fn ear() -> [f32; 3] {
+    ground_point(-3.0, -4.0, 1.5)
+}
+
+fn behind() -> [f32; 3] {
+    ground_point(3.0, -4.0, 1.5)
+}
+
+fn way(from: [f32; 3], to: [f32; 3]) -> Vec3 {
+    Vec3::from_array(to) - Vec3::from_array(from)
+}
+
+fn open_door() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let reach = ground.hearing(true, ear()).begins(near(behind()));
+    let heard_at = reach.heard_at.ok_or("it does not come round")?;
+    let from = heard_at - Vec3::from_array(ear());
+    // The corner of the doorway on this side of it.
+    let corner = way(ear(), ground_point(0.0, -1.0, 1.5));
+    let off = from.angle_between(corner).to_degrees();
+    let long = from.length();
+    check(
+        off < 3.0 && (8.3..8.8).contains(&long) && (0.4..0.6).contains(&reach.wall),
+        format!(
+            "heard {off:.1}° from the doorway's corner, as {long:.2} m off (6 m through the \
+             wall), {:.2} of the wall left",
+            reach.wall
+        ),
+    )
+}
+
+fn shut_door() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let reach = ground.hearing(false, ear()).begins(near(behind()));
+    check(
+        reach.heard_at.is_none() && reach.wall == 1.0,
+        format!("{reach:?}"),
+    )
+}
+
+/// A sound that carries 8 m, half a metre behind the wall and 5 m from the
+/// doorway.
+fn long_way() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let place = Place {
+        falloff: Falloff::Range {
+            near: 1.0 / UNIT,
+            far: 8.0 / UNIT,
+            placed: true,
+        },
+        ..near(ground_point(0.5, -5.5, 1.5))
+    };
+    let reach = (ground.hearing(true, ground_point(-0.5, -5.5, 1.5))).begins(place);
+    check(
+        reach.heard_at.is_none() && reach.wall == 1.0,
+        format!("{reach:?}"),
+    )
+}
+
+fn in_the_clear() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let places = [
+        (ear(), ground_point(-5.0, 3.0, 1.0)),
+        (ground_point(-3.0, 0.0, 1.5), ground_point(3.0, 0.0, 1.5)),
+    ];
+    let reach = places.map(|(ear, at)| ground.hearing(true, ear).begins(near(at)));
+    check(reach == [Reach::default(); 2], format!("{reach:?}"))
+}
+
+/// The first frame of a sound that begins, and the next.
+fn begins() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let mut walls = Walls::default();
+    let hearing = ground.hearing(true, ear());
+    let first = hearing.begins(near(behind()));
+    let playing = Playing {
+        id: 1,
+        place: near(behind()),
+        reach: first,
+    };
+    walls.step(Some(&hearing), (0.0, false), &[playing], &[]);
+    let next = walls
+        .step(Some(&hearing), (FRAME_MS, false), &[playing], &[])
+        .0[0];
+    let moved = (first.heard_at.zip(next.heard_at)).map(|(first, next)| first.distance(next));
+    check(
+        moved.is_some_and(|moved| moved < 0.01) && first.wall == next.wall,
+        format!("moved by {moved:?} m in the next frame"),
+    )
+}
+
+/// The listener walks along the wall at 4 m a second, past the doorway and
+/// on. The sound stands still behind the wall.
+fn walking_past() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let mut walls = Walls::default();
+    let mut reach = Reach::default();
+    let mut last: Option<Vec3> = None;
+    let (mut most, mut round) = (0.0f32, 0);
+    let frames = 150;
+    for frame in 0..frames {
+        let ear = ground_point(-2.0, -5.0 + frame as f32 * 4.0 / 60.0, 1.5);
+        let hearing = ground.hearing(true, ear);
+        let place = near(ground_point(4.0, -2.0, 1.5));
+        if frame == 0 {
+            reach = hearing.begins(place);
+        }
+        let playing = Playing {
+            id: 1,
+            place,
+            reach,
+        };
+        let now = f64::from(frame) * FRAME_MS;
+        reach = walls.step(Some(&hearing), (now, false), &[playing], &[]).0[0];
+        round += u32::from(reach.heard_at.is_some());
+        let at = reach.heard_at.unwrap_or(Vec3::from_array(place.at));
+        let from = at - Vec3::from_array(ear);
+        most = most.max(last.map_or(0.0, |last| last.angle_between(from).to_degrees()));
+        last = Some(from);
+    }
+    check(
+        most < 6.0 && round > 40 && round < frames,
+        format!("turns by at most {most:.1}° in a frame, comes round in {round} of {frames}"),
+    )
+}
+
+/// A steady tone behind the wall, and the door opens: how long it takes to
+/// come out, how much louder it is then, and whether that clicks.
+fn door_opens() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let turn = std::f32::consts::TAU * 300.0 / CAPTURE_RATE as f32;
+    let tone = clip((0..CAPTURE_RATE * 3).map(|at| (at as f32 * turn).sin() * 0.5))?;
+    let run = |opens: bool| -> Result<(Vec<f32>, Option<u32>), String> {
+        let mut walls = Walls::default();
+        let mut mixer = Mixer::new(Output::Capture)?;
+        let ear = ear();
+        mixer.listen(Listener {
+            origin: Vec3::from_array(ear) / UNIT,
+            ..Listener::default()
+        });
+        mixer.advance(0.0);
+        let at = Vec3::from_array(behind()) / UNIT;
+        mixer.play_at(
+            0.0,
+            Sound {
+                clip: tone.clone(),
+                ..placed(10, at, 1.0)?
+            },
+        );
+        let mut mix = mixer.advance(FRAME_MS);
+        let mut out = None;
+        for frame in 1..90u32 {
+            let hearing = ground.hearing(opens && frame >= 30, ear);
+            let sound = (mixer.hideable().next()).ok_or("the tone has ended")?;
+            let playing = Playing {
+                id: sound.id,
+                place: near(behind()),
+                reach: Reach {
+                    wall: sound.wall,
+                    heard_at: sound.heard_at.map(|at| at * UNIT),
+                },
+            };
+            let now = f64::from(frame) * FRAME_MS;
+            let reach = walls.step(Some(&hearing), (now, false), &[playing], &[]).0[0];
+            mixer.set_wall(sound.id, reach.wall);
+            mixer.set_heard_at(sound.id, reach.heard_at.map(|at| at / UNIT));
+            if reach.wall < 0.6 && out.is_none() {
+                out = Some(frame - 30);
+            }
+            mix.extend(mixer.advance(now + FRAME_MS));
+        }
+        Ok((mix, out))
+    };
+    let ((opens, out), (shut, _)) = (run(true)?, run(false)?);
+    let out = f64::from(out.ok_or("it never comes out")?) * FRAME_MS;
+    let late = CAPTURE_RATE as usize * 2;
+    let loud = |mix: &[f32]| {
+        mix.iter()
+            .fold(0.0f32, |most, sample| most.max(sample.abs()))
+    };
+    let louder = 20.0 * (loud(&opens[late..]) / loud(&shut[late..])).log10();
+    // Past the tone's own start.
+    let steps = jump(&opens[2000..]) / (loud(&opens) * turn);
+    check(
+        (50.0..350.0).contains(&out) && louder > 3.0 && steps < 1.3,
+        format!(
+            "out {out:.0} ms after the door opened, {louder:.1} dB louder, steps {steps:.2} \
+             times the tone's own"
+        ),
+    )
+}

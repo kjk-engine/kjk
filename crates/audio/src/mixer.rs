@@ -112,7 +112,10 @@ impl Channel {
 /// One sound to play: the clip, from where, in which slot, whether it
 /// follows its character (`Mixer::place`) or stays where it began, at what
 /// gain (1 as made) and speed (1 as made; faster is higher), and how much of
-/// it a wall hides as it begins (`Way::wall`; `Mixer::set_wall` later).
+/// it a wall hides as it begins (`Way::wall`; `Mixer::set_wall` later). One
+/// that comes round a corner is heard from another place than its own
+/// (`heard_at`, units; `Mixer::set_heard_at` later), as far off as its way is
+/// long.
 #[derive(Clone)]
 pub struct Sound {
     pub clip: Clip,
@@ -122,6 +125,7 @@ pub struct Sound {
     pub gain: f32,
     pub rate: f64,
     pub wall: f32,
+    pub heard_at: Option<Vec3>,
     /// Where walls are looked for: what of the sound can be behind one, such
     /// as its character's chest (units).
     pub core: Vec3,
@@ -145,7 +149,8 @@ pub struct Bed {
 
 /// A loop's holder: who it is (the same number from frame to frame, and no
 /// other holder's of that loop), where it has it, how it falls off there, at
-/// what gain and speed, and how much of it a wall hides.
+/// what gain and speed, how much of it a wall hides, and where it is heard
+/// from if not from there (`Sound::heard_at`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Holder {
     pub id: u64,
@@ -154,6 +159,7 @@ pub struct Holder {
     pub gain: f32,
     pub rate: f64,
     pub wall: f32,
+    pub heard_at: Option<Vec3>,
 }
 
 /// A sound playing that a wall can come before (`Mixer::hideable`).
@@ -165,6 +171,7 @@ pub struct Hideable {
     pub follows: bool,
     pub core: Vec3,
     pub wall: f32,
+    pub heard_at: Option<Vec3>,
 }
 
 /// A bed playing (or played to its end, while still held).
@@ -235,6 +242,7 @@ struct Voice {
     /// An interface sound (`play_now`), which a pause never stops.
     interface: bool,
     wall: f32,
+    heard_at: Option<Vec3>,
     core: Vec3,
     /// What it is told on its way; nothing for an interface sound, which
     /// comes from nowhere.
@@ -525,6 +533,7 @@ impl Mixer {
                 follows: voice.follows,
                 core: voice.core,
                 wall: voice.wall,
+                heard_at: voice.heard_at,
             })
     }
 
@@ -532,6 +541,13 @@ impl Mixer {
     pub fn set_wall(&mut self, id: u64, wall: f32) {
         if let Some(voice) = self.voices.iter_mut().find(|voice| voice.started == id) {
             voice.wall = wall;
+        }
+    }
+
+    /// Where the sound `id` is heard from now on (units), if not where it is.
+    pub fn set_heard_at(&mut self, id: u64, at: Option<Vec3>) {
+        if let Some(voice) = self.voices.iter_mut().find(|voice| voice.started == id) {
+            voice.heard_at = at;
         }
     }
 
@@ -839,7 +855,7 @@ impl Mixer {
     /// How `holder`'s loop is heard as a sound of its own.
     fn heard(&self, holder: &Holder) -> Heard {
         let emitter = Emitter {
-            at: holder.at,
+            at: holder.heard_at.unwrap_or(holder.at),
             entity: None,
             falloff: holder.falloff,
         };
@@ -1077,7 +1093,8 @@ impl Mixer {
     }
 
     fn start(&mut self, sound: Sound, interface: bool) {
-        let ((left, right), from) = self.placed(&sound.emitter);
+        let emitter = heard_from(sound.emitter, sound.heard_at);
+        let ((left, right), from) = self.placed(&emitter);
         if left == 0.0 && right == 0.0 {
             self.unheard += 1;
             return;
@@ -1105,7 +1122,7 @@ impl Mixer {
             Bus::Effects
         };
         let way = Way {
-            volume: spatial::volume(&self.listener, &sound.emitter),
+            volume: spatial::volume(&self.listener, &emitter),
             wall: sound.wall,
         };
         let told = (!interface).then(|| Told::new(way, self.echoed(bus), from));
@@ -1142,6 +1159,7 @@ impl Mixer {
             started: self.started,
             interface,
             wall: sound.wall,
+            heard_at: sound.heard_at,
             core: sound.core,
             told,
         });
@@ -1174,7 +1192,8 @@ impl Mixer {
             if voice.handle.state() == PlaybackState::Stopped {
                 return false;
             }
-            let ((left, right), from) = self.placed(&voice.emitter);
+            let emitter = heard_from(voice.emitter, voice.heard_at);
+            let ((left, right), from) = self.placed(&emitter);
             if left == 0.0 && right == 0.0 && !voice.channel.is_voice() {
                 voice.handle.stop(Tween::default());
                 return false;
@@ -1182,7 +1201,7 @@ impl Mixer {
             let mut gain = voice.gain;
             if let Some(told) = &voice.told {
                 let way = Way {
-                    volume: spatial::volume(&listener, &voice.emitter),
+                    volume: spatial::volume(&listener, &emitter),
                     wall: voice.wall,
                 };
                 gain *= way.through();
@@ -1202,6 +1221,14 @@ impl Mixer {
             true
         });
         self.voices = playing;
+    }
+}
+
+/// `emitter` where it is heard, if that is another place than its own.
+fn heard_from(emitter: Emitter, at: Option<Vec3>) -> Emitter {
+    Emitter {
+        at: at.unwrap_or(emitter.at),
+        ..emitter
     }
 }
 

@@ -453,6 +453,15 @@ pub(crate) const ECHO_FILLS: [(&str, [u8; 4]); 24] = [
     ("kjk-editor-echo-22", [0, 165, 185, 140]),
     ("kjk-editor-echo-23", [25, 25, 25, 140]),
 ];
+/// How loud a sound is on the floor, from the loudest
+/// (`crate::hearing::CARRY_STEPS`).
+pub(crate) const CARRY_FILLS: [(&str, [u8; 4]); 5] = [
+    ("kjk-editor-carry-0", [255, 235, 90, 160]),
+    ("kjk-editor-carry-1", [255, 160, 40, 160]),
+    ("kjk-editor-carry-2", [230, 70, 80, 160]),
+    ("kjk-editor-carry-3", [150, 50, 160, 160]),
+    ("kjk-editor-carry-4", [50, 60, 170, 160]),
+];
 pub(super) const SOLID_FILL: (&str, [u8; 4]) = ("kjk-editor-solid", [255, 130, 60, 60]);
 pub(super) const WALL_FILL: (&str, [u8; 4]) = ("kjk-editor-wall", [90, 120, 255, 80]);
 
@@ -757,6 +766,20 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
         }
         scene.models.push(Placed::at(overlay, [0.0; 3]));
     }
+    // How far the selected sound carries.
+    state.shown_carry = crate::hearing::carry_wanted(state);
+    if state.shown_carry.is_some() && !state.viewer {
+        textures.extend(CARRY_FILLS);
+        let mut overlay = flat_model("carry", &[], CARRY_FILLS[0].0, true);
+        overlay.meshes.clear();
+        for (step, triangles) in crate::hearing::carries(state).into_iter().enumerate() {
+            let lifted = |t: &[[f32; 3]; 3]| t.map(|[x, y, z]| [x, y, z + 0.03]);
+            let triangles: Vec<_> = triangles.iter().map(lifted).collect();
+            let mut part = flat_model("carry", &triangles, CARRY_FILLS[step].0, true);
+            overlay.meshes.append(&mut part.meshes);
+        }
+        scene.models.push(Placed::at(overlay, [0.0; 3]));
+    }
     // A bake asked for starts from the scene's lights, before the editor's
     // markers join the scene.
     if let Some(label) = state.bake_request.take() {
@@ -807,37 +830,10 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     if state.show_nav && !state.viewer {
         textures.extend(NAV_ISLANDS);
         textures.extend([NAV_COVERED, NAV_HELD]);
-        let boxes = state.editor.project.area_file.boxes.clone();
         let links = state.editor.project.area_file.links.clone();
         let entry = state.editor.project.map.as_ref().map(|map| map.entry);
-        // A new map's rooms cut from a Jedi Academy level are joined as
-        // play joins them.
-        let ja = (state.editor.project.map.iter())
-            .flat_map(|map| &map.rooms)
-            .any(|room| matches!(room.source, level_data::map::RoomSource::Ja { .. }));
-        if let Some(built) = state.collision() {
-            let floor = studio_core::nav::edited(built.collision.nav_faces(), &boxes);
-            let radius = sim::walk::CLEARANCE * collision::UNIT;
-            let mut nav = if ja {
-                asset_ja::level_collision::joined_nav(
-                    &floor,
-                    &built.collision.level,
-                    radius,
-                    collision::nav::DEFAULT_WALK_RADIUS_M,
-                )
-            } else {
-                collision::nav::NavMesh::build_unmeasured(
-                    &floor,
-                    radius,
-                    collision::nav::DEFAULT_WALK_RADIUS_M,
-                    collision::nav::SEAM_RISE,
-                )
-            };
-            if ja {
-                asset_ja::level_collision::mark_joined(&mut nav, &built.collision.level);
-            } else {
-                nav.mark(&built.collision.level);
-            }
+        let nav = state.floor_mesh();
+        if let (Some(nav), Some(built)) = (nav, state.collision()) {
             let mut checks: Vec<Result<studio_core::nav::LinkCheck, String>> =
                 Vec::with_capacity(links.len());
             let mut valid_edges: Vec<(u32, u32, bool)> = Vec::new();
@@ -1073,6 +1069,7 @@ pub(crate) fn redraw(
         && state.shown_viewer == state.viewer
         && state.shown_nav == state.show_nav
         && state.shown_echo == state.show_echo
+        && state.shown_carry == crate::hearing::carry_wanted(&state)
         && state.shown_lights == (state.light_view, state.bake.clone(), state.show_lights)
     {
         let label = state.bake_request.take().expect("checked above");
@@ -1092,6 +1089,7 @@ pub(crate) fn redraw(
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
         || state.shown_echo != state.show_echo
+        || state.shown_carry != crate::hearing::carry_wanted(&state)
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !stale || (!forced && (state.quiet < SETTLE_FRAMES || state.dragging)) {
         return;
@@ -1107,6 +1105,7 @@ pub(crate) fn redraw(
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
         || state.shown_echo != state.show_echo
+        || state.shown_carry != crate::hearing::carry_wanted(&state)
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !others_stale && state.followed == state.editor.changes() {
         state.drawn_exact = false;
@@ -1130,7 +1129,11 @@ pub(crate) fn redraw(
     let wanted: DrawWanted = (
         state.editor.changes(),
         state.show_collision,
-        (state.show_nav, state.show_echo),
+        (
+            state.show_nav,
+            state.show_echo,
+            crate::hearing::carry_wanted(&state),
+        ),
         (state.light_view, state.bake.clone(), state.show_lights),
         measure,
         state.viewer,
@@ -1206,6 +1209,7 @@ fn others_stale_but_lights(state: &EditorState, forced: bool, measure: bool, ask
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
         || state.shown_echo != state.show_echo
+        || state.shown_carry != crate::hearing::carry_wanted(state)
 }
 
 /// Each drawn thing's models and marker moved to where the project has it

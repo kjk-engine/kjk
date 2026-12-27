@@ -31,8 +31,9 @@ use crate::scene::Headless;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, Waited, shown_ms};
 use crate::viewer_ja::Files;
 
+pub mod round;
 pub mod walls;
-use walls::{Before, Hearing, Walls};
+use walls::{Before, Hearing, Place, Reach, Walls};
 
 const UNIT: f32 = asset_ja::UNIT;
 /// Where walls are looked for in front of a character's sound (metres): its
@@ -368,11 +369,42 @@ pub enum Headphones {
 #[derive(Resource, Default)]
 pub struct HeldListener(pub Option<Stands>);
 
-/// Where a `HeldListener` stands: the eye with its left and its up, and the
-/// level's walls with the state of each door.
+/// Where a `HeldListener` stands: the eye with its left and its up, and what
+/// is round them.
 pub struct Stands {
     pub eye: crate::scene_camera::Eye,
-    pub walls: Option<(std::sync::Arc<collision::Level>, Vec<u8>)>,
+    pub standing: Option<std::sync::Arc<Standing>>,
+}
+
+/// A level that stands still: its walls with the state of each door, and the
+/// floor that ways round them are looked for on, with the doors that are shut.
+pub struct Standing {
+    pub walls: std::sync::Arc<collision::Level>,
+    pub doors: Vec<u8>,
+    pub floor: Option<std::sync::Arc<collision::nav::NavMesh>>,
+    pub shut: BTreeSet<u32>,
+}
+
+impl Standing {
+    /// The floor for `round::Rounds`.
+    pub fn floor(&self) -> Option<round::Floor<'_>> {
+        let mesh = self.floor.as_deref()?;
+        let shut = &self.shut;
+        Some(round::Floor { mesh, shut })
+    }
+}
+
+/// The doors that are shut in `current`, by their number in the level.
+fn shut_doors(current: Option<&Snapshot>) -> BTreeSet<u32> {
+    let entities = current.iter().flat_map(|current| &current.entities);
+    entities
+        .filter_map(|entity| match (entity.kind, entity.object) {
+            (sim::Kind::Object(sim::module::ObjectKind::Door, index), Some(door)) => {
+                (door.state == 0).then_some(index)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// How far the camera moves before its room is looked for again (metres).
@@ -928,16 +960,27 @@ fn mix(
         .as_ref()
         .zip(current)
         .and_then(|(swap, current)| swap.level.states_in(current));
+    let shut = shut_doors(current);
     let before = match (stands, &swap) {
-        (Some(stands), _) => (stands.walls.as_ref())
-            .map(|(level, doors)| (Before::Standing(level), Some(doors.as_slice()))),
-        (None, Some(swap)) => Some((Before::Playing(&swap.level), doors.as_deref())),
+        (Some(stands), _) => (stands.standing.as_deref()).map(|standing| {
+            let doors = Some(standing.doors.as_slice());
+            (Before::Standing(&standing.walls), doors, standing.floor())
+        }),
+        (None, Some(swap)) => {
+            let mesh = swap.level.nav().map(|mesh| &**mesh);
+            let floor = mesh.map(|mesh| round::Floor { mesh, shut: &shut });
+            Some((Before::Playing(&swap.level), doors.as_deref(), floor))
+        }
         (None, None) => None,
     };
-    let hearing = (before.zip(eye)).map(|((level, doors), eye)| Hearing {
-        level,
-        doors,
-        ear: (eye.eye * UNIT).to_array(),
+    let hearing = (before.zip(eye)).map(|((level, doors, floor), eye)| {
+        let ear = (eye.eye * UNIT).to_array();
+        Hearing {
+            level,
+            doors,
+            rounds: floor.map(|floor| round::Rounds::new(floor, ear)),
+            ear,
+        }
     });
     for entity in current.iter().flat_map(|current| &current.entities) {
         mixer.place(entity.id.0, Vec3::from_array(entity.position) / UNIT);
@@ -975,12 +1018,17 @@ fn mix(
         }
         let core = (cue.entity.and_then(|who| chest(current, who)))
             .unwrap_or_else(|| (cue.at * UNIT).to_array());
-        let wall = (hearing.as_ref())
+        let place = Place {
+            at: (cue.at * UNIT).to_array(),
+            core,
+            falloff: cue.falloff,
+        };
+        let reach = (hearing.as_ref())
             .filter(|_| {
                 audio::spatial::placed(mixer.listener(), &emitter)
                     && audio::spatial::volume(mixer.listener(), &emitter) > 0.0
             })
-            .map_or(0.0, |hearing| hearing.hides(core));
+            .map_or(Reach::default(), |hearing| hearing.begins(place));
         let sound = Sound {
             clip: clip.clone(),
             emitter,
@@ -988,7 +1036,8 @@ fn mix(
             follows: cue.follows,
             gain: cue.gain,
             rate: cue.rate,
-            wall,
+            wall: reach.wall,
+            heard_at: reach.heard_at.map(|at| at / UNIT),
             core: Vec3::from_array(core) / UNIT,
         };
         mixer.play_at(at_ms, sound);
@@ -1023,6 +1072,7 @@ fn mix(
             gain: entry.gain,
             rate: entry.rate,
             wall: 0.0,
+            heard_at: None,
             core: Vec3::ZERO,
         });
         if mixing.cued.len() == CUED_KEPT {
@@ -1049,8 +1099,11 @@ fn mix(
             walls::Held {
                 name: &hold.name,
                 who: hold.who,
-                at: (hold.at * UNIT).to_array(),
-                core: (hold.core.unwrap_or(hold.at) * UNIT).to_array(),
+                place: Place {
+                    at: (hold.at * UNIT).to_array(),
+                    core: (hold.core.unwrap_or(hold.at) * UNIT).to_array(),
+                    falloff: hold.falloff,
+                },
                 heard: audio::spatial::placed(mixer.listener(), &emitter)
                     && audio::spatial::volume(mixer.listener(), &emitter) > 0.0,
             }
@@ -1061,27 +1114,35 @@ fn mix(
             let who = sound.emitter.entity.filter(|_| sound.follows);
             walls::Playing {
                 id: sound.id,
-                at: (who.and_then(|who| chest(current, SimId(who))))
-                    .unwrap_or_else(|| (sound.core * UNIT).to_array()),
-                wall: sound.wall,
+                place: Place {
+                    at: (sound.emitter.at * UNIT).to_array(),
+                    core: (who.and_then(|who| chest(current, SimId(who))))
+                        .unwrap_or_else(|| (sound.core * UNIT).to_array()),
+                    falloff: sound.emitter.falloff,
+                },
+                reach: Reach {
+                    wall: sound.wall,
+                    heard_at: sound.heard_at.map(|at| at * UNIT),
+                },
             }
         })
         .collect();
-    let (hidden, held_hidden) =
-        (mixing.walls).step(hearing.as_ref(), (now, jumped), &playing, &held);
-    for (sound, wall) in playing.iter().zip(&hidden) {
-        mixer.set_wall(sound.id, *wall);
+    let (reach, held_reach) = (mixing.walls).step(hearing.as_ref(), (now, jumped), &playing, &held);
+    for (sound, reach) in playing.iter().zip(&reach) {
+        mixer.set_wall(sound.id, reach.wall);
+        mixer.set_heard_at(sound.id, reach.heard_at.map(|at| at / UNIT));
     }
     // For a dump, which is written once the sounds have gone.
-    let walls_shown = (dump_due.0).then(|| shown_walls(mixer, &holds, &held_hidden, &hidden));
-    for (hold, (id, wall)) in holds.iter().zip(held_hidden) {
+    let walls_shown = (dump_due.0).then(|| shown_walls(mixer, &holds, &held_reach, &reach));
+    for (hold, (id, reach)) in holds.iter().zip(held_reach) {
         let holder = Holder {
             id,
             at: hold.at,
             falloff: hold.falloff,
             gain: hold.gain,
             rate: hold.rate,
-            wall,
+            wall: reach.wall,
+            heard_at: reach.heard_at.map(|at| at / UNIT),
         };
         mixer.hold(&hold.name, &mixing.bank.clips[&hold.name], holder);
     }
@@ -1138,35 +1199,44 @@ fn mix(
 
 /// The sounds with a place in the world and how each comes to the listener:
 /// the loops held, by name, and how much is hidden of each sound that plays
-/// once.
+/// once. One that comes round a wall is heard from `heard_at`.
 fn shown_walls(
     mixer: &Mixer,
     holds: &[Hold],
-    held_hidden: &[(u64, f32)],
-    hidden: &[f32],
+    held: &[(u64, Reach)],
+    once: &[Reach],
 ) -> serde_json::Value {
-    let loops: Vec<_> = (holds.iter().zip(held_hidden))
-        .map(|(hold, (id, wall))| {
+    let loops: Vec<_> = (holds.iter().zip(held))
+        .map(|(hold, (id, reach))| {
             let emitter = Emitter {
-                at: hold.at,
+                at: reach.heard_at.map_or(hold.at, |at| at / UNIT),
                 entity: None,
                 falloff: hold.falloff,
             };
             let way = Way {
                 volume: audio::spatial::volume(mixer.listener(), &emitter),
-                wall: *wall,
+                wall: reach.wall,
             };
             serde_json::json!({
                 "name": hold.name,
                 "id": id,
                 "at": (hold.at * UNIT).to_array(),
+                "heard_at": reach.heard_at.map(|at| at.to_array()),
                 "volume": way.volume,
                 "wall": way.wall,
                 "high": way.high(),
             })
         })
         .collect();
-    serde_json::json!({ "loops": loops, "once": hidden })
+    let once: Vec<_> = (once.iter())
+        .map(|reach| {
+            serde_json::json!({
+                "wall": reach.wall,
+                "heard_at": reach.heard_at.map(|at| at.to_array()),
+            })
+        })
+        .collect();
+    serde_json::json!({ "loops": loops, "once": once })
 }
 
 fn write(capture: &mut WavFile, samples: &[f32]) {
@@ -1184,6 +1254,8 @@ mod place_probes;
 #[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]
+mod round_probes;
+#[cfg(feature = "probes")]
 mod wall_probes;
 #[cfg(feature = "probes")]
 pub use echo_probes::probes as echo_probes;
@@ -1191,5 +1263,7 @@ pub use echo_probes::probes as echo_probes;
 pub use place_probes::{headphone_probes, own_loop_probes};
 #[cfg(feature = "probes")]
 pub use probes::pause_probes;
+#[cfg(feature = "probes")]
+pub use round_probes::probes as doorway_probes;
 #[cfg(feature = "probes")]
 pub use wall_probes::probes as wall_probes;

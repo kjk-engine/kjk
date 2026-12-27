@@ -118,6 +118,7 @@ fn empty_pcm_wav_probe() -> Result<String, String> {
             gain: 1.0,
             rate: 1.0,
             wall: 0.0,
+            heard_at: None,
             core: Vec3::ZERO,
         },
     );
@@ -292,6 +293,7 @@ fn tone() -> Result<Sound, String> {
         gain: 1.0,
         rate: 1.0,
         wall: 0.0,
+        heard_at: None,
         core: Vec3::ZERO,
     })
 }

@@ -1262,6 +1262,10 @@ pub static GROUPS: &[Group] = &[
                 "echo <switch:on|off>",
                 "Shows or hides the echo of the rooms, a colour for each kind of room.",
             ),
+            view(
+                "carry <switch:on|off>",
+                "Shows or hides how loud the selected sound object is on every part of the floor.",
+            ),
             view("listen stop", "Stops the sound that Studio plays."),
             view(
                 "listen music <when:day|night|battle>",

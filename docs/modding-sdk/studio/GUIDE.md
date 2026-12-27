@@ -163,11 +163,13 @@ Each room has a kind, such as a cave, a hangar, or a bathroom, and sounds in the
 
 ### Hearing a Sound from a Place
 
-In the game, a wall or a closed door makes a sound dull and quieter, and a far sound loses some of its treble. Studio shows how a sound reaches a place in your level.
+In the game, a wall or a closed door makes a sound dull and quieter, and a far sound loses some of its treble. A sound behind a wall can also come through an open doorway, and you then hear it from that doorway. Studio shows how a sound reaches a place in your level.
 
-- **See how far a sound carries.** Select a sound object. The inner sphere shows where you hear it at full volume, and the outer one where it falls silent. A sound that plays alike everywhere has no spheres.
+- **See how far a sound carries.** Select a sound object. The inner sphere shows where you hear it at full volume, and the outer one where it falls silent. A sound that plays equally loud everywhere has no spheres.
 - **Put a listener in the level.** Choose the **Listen** tool and click a floor, or drag. Studio puts the listener's ear 1.7 m above that spot. The listener is not saved with the level.
-- **Read the lines.** Five lines go from the listener to the selected sound: green where nothing is in the way, red where something is. The more lines are red, the duller the sound. The label shows the distance, the volume, and how much treble is left.
+- **Read the lines.** Five lines go from the listener to the selected sound: green where nothing is in the way, red where something is. The more lines are red, the duller the sound. The label shows the distance, the volume, and how much treble is left. A sound that plays equally loud everywhere, such as an alarm, has no lines, because walls do not change it.
+- **See the way round.** When the selected sound reaches the listener through a doorway, an orange line shows the way it takes. The label adds how long that way is and how much it turns. The more it turns, the duller the sound.
+- **See how loud a sound is everywhere.** Select a sound object and turn on **Sound map**, in the Details panel or the **View** menu. Studio colors the floor by how loud the sound is there, from yellow (loud) to dark blue (hardly heard). Turn on **Doors open** in the Details panel to see what an open door changes.
 - **See every sound.** Turn on **All sounds** in the Details panel for a line to each sound in earshot: green when it is clear, orange when it is partly hidden, and red when it is hidden.
 - **Open the doors.** Turn on **Doors open** in the Details panel to compare. When it is off, the doors are as the level starts.
 - **Turn the listener.** The arrow shows which way the listener faces. They turn with the view. To keep them still, clear **Turn with the view** in the Details panel, or type an angle under **Facing**.
@@ -175,7 +177,7 @@ In the game, a wall or a closed door makes a sound dull and quieter, and a far s
 - **Hear the whole level.** Turn on **Listen from here** in the Details panel. Every sound object plays as the listener hears it, as in the game when the level starts. Drag the listener to walk through the level. Sounds that a script has to start stay silent.
 - **Use headphones.** Turn on **Headphones** in the Details panel to hear whether a sound is in front, behind, above or below, as the game's own **Headphones** setting does. Leave it off for speakers.
 
-Windows and grates that the game draws see-through let sound pass, and so do placeables. A thin door muffles as much as a thick wall.
+Windows and grates that the game draws see-through let sound pass, and so do placeables. A thin door muffles as much as a thick wall. Studio looks for the way round over the floor that characters can walk on, so a sound does not find its way over a balcony.
 
 ### Quests, Items, Conversations, and Scripts
 

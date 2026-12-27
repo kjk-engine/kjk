@@ -78,6 +78,8 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
 - **Walls and distance** ("Walls and distance" below): a wall or a shut door
   makes a sound dull and quieter, and a far sound loses some of its high
   sounds.
+- **Doorways** ("Doorways" below): a sound behind a wall is heard from the open
+  doorway that leads to it.
 - **Headphones** ("Headphones" below): a second way to place a sound.
 - **Keyframed** (`animevents.cfg`, `asset_ja::events`). Each 60 Hz view
   step, a figure's legs (`model_root`) and torso (`lower_lumbar`) whole
@@ -203,11 +205,48 @@ whether the original games did anything about walls.
   0.18 ms with one line and no filters.
 
 A dump's `sound.walls` has each loop held with its volume, how much of it is
-hidden and what is left of its high sounds, and how much is hidden of each
-sound that plays once. `walls_drawn_most` is the most sounds looked at in one
+hidden, what is left of its high sounds and where it is heard from if it comes
+round ("Doorways"), and the same two of each sound that plays once. `walls_drawn_most` is the most sounds looked at in one
 frame, `walls_waited_most` the most frames one waited. `kjk sim probes` checks
 all of this in the group "walls and distance". kjk Studio puts a listener into
 a level and shows the same lines
+([its guide](modding-sdk/studio/GUIDE.md#hearing-a-sound-from-a-place)).
+
+## Doorways
+
+`game::sound::round`. A sound that a wall hides can still come round it,
+through an open doorway. It is then heard from the doorway, as far off as its
+way is long, and less dull than through the wall. The numbers are kjk's own.
+
+- **The way** is looked for over the floor where characters can walk
+  (`collision::nav::NavMesh::ways`), past placeables and through every door
+  that is not shut. One search from the listener finds the ways to all sounds
+  within 60 m. It is made in a frame in which a hidden sound is looked at
+  ("Walls and distance"), and a way turns tight round its corners.
+- **A sound off the floor** is on the way when it is seen from 1.5 m over the
+  floor under it, or from the way's last corner. The floor is looked for up to
+  8 m under it and 2 m beside it. A sound with no way is heard through the wall.
+- **Where it is heard from**: the way's next corner that is more than half a
+  metre off. A sound that is half hidden is heard from half way between its own
+  place and that corner.
+- **How dull it is**: a quarter of what the wall would do, and all of it once
+  the way has turned by 270 degrees. One open door between two rooms is about
+  100 degrees, which leaves a bit over half.
+- **Round or through**: the louder of the two is heard, and the one heard now
+  keeps its place until the other is a tenth louder. A sound close behind the
+  wall and far from the door comes through the wall.
+- **Changes** take 300 ms for how dull it is. For where it is heard from it is
+  two thirds of the way in 100 ms, first turned and then moved off, so that a
+  sound that changes sides does not pass through the listener.
+- **What it does not know**: a gap that nobody can walk through, such as a
+  balcony or a window that is solid to shots. The straight lines alone see
+  through those that are open.
+- **The cost**: the search from the listener takes 0.01 to 0.04 ms and a way
+  1 to 5 microseconds. With 29 sounds round a listener who walks, all of it
+  adds 0.05 ms to a frame.
+
+`kjk sim probes` checks this in the group "doorways". kjk Studio draws the way
+and a map of how loud a sound is on the floor
 ([its guide](modding-sdk/studio/GUIDE.md#hearing-a-sound-from-a-place)).
 
 ## Headphones

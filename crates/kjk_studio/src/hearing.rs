@@ -1,6 +1,7 @@
 //! A listener put into the level, and how each sound object comes to them:
-//! how loud its distance leaves it and how much of it a wall hides, by the
-//! game's own rules (`kjk_game::sound::walls`). The game's mixer can hear in
+//! how loud its distance leaves it, how much of it a wall hides, and the way it
+//! takes round that wall, by the game's own rules (`kjk_game::sound::walls`
+//! and `round`). The floor can show how far one sound carries. The game's mixer can hear in
 //! their place (`HeldListener`), and then every sound object plays as it does
 //! in play. The listener is part of the view, not of the level: they are not
 //! saved and have no undo.
@@ -12,6 +13,7 @@ use bevy_egui::egui;
 use kjk_game::ambience::ObjectSounds;
 use kjk_game::scene::{FlyCamera, game_to_bevy};
 use kjk_game::scene_camera::Eye;
+use kjk_game::sound::round::Rounds;
 use kjk_game::sound::walls::{self, Heard};
 use kjk_game::sound::{
     Added, Channel, Cues, Falloff, Forget, Headphones, HeldListener, HushAll, Loops, MixClock,
@@ -60,6 +62,8 @@ pub(crate) struct Hearing {
     /// area's list, and what that was worked out for.
     heard: Vec<(usize, Heard)>,
     heard_for: Option<HeardFor>,
+    /// How many pieces of the floor each step of the last map has (`carries`).
+    pub(crate) carried: [usize; CARRY_STEPS.len()],
 }
 
 type HeardFor = ([f32; 3], bool, u64, u64);
@@ -78,6 +82,14 @@ struct SoundAt {
     near: f32,
     far: f32,
     falloff: Falloff,
+}
+
+impl SoundAt {
+    /// Whether it is heard alike everywhere, so that no distance and no wall
+    /// takes anything from it.
+    fn everywhere(&self) -> bool {
+        matches!(self.falloff, Falloff::Everywhere | Falloff::Unplaced)
+    }
 }
 
 impl Hearing {
@@ -122,6 +134,40 @@ pub(crate) fn hear(mut state: ResMut<EditorState>) {
     if state.hearing.ear.is_none() && selected(state).is_none() {
         return;
     }
+    read_sounds(state);
+    let Some(ear) = state.hearing.ear else {
+        return;
+    };
+    let doors_open = state.hearing.doors_open;
+    let last = state.hearing.heard_for;
+    let sounds = match &state.hearing.sounds {
+        Some((_, sounds)) => sounds.clone(),
+        None => return,
+    };
+    let Some((standing, built)) = state.standing(doors_open) else {
+        state.hearing.heard.clear();
+        return;
+    };
+    let wanted = (ear, doors_open, changes, built);
+    if last == Some(wanted) {
+        return;
+    }
+    let world = standing.walls.with_states(&standing.doors).unremembered();
+    let rounds = standing.floor().map(|floor| Rounds::new(floor, ear));
+    let heard = (sounds.iter())
+        .map(|sound| {
+            let heard = walls::heard(&world, ear, (sound.at, sound.falloff), rounds.as_ref());
+            (sound.index, heard)
+        })
+        .filter(|(_, heard)| heard.way.volume > 0.0)
+        .collect();
+    state.hearing.heard = heard;
+    state.hearing.heard_for = Some(wanted);
+}
+
+/// Reads the area's sound objects, if the level has changed since.
+fn read_sounds(state: &mut EditorState) {
+    let changes = state.editor.changes();
     if (state.hearing.sounds.as_ref()).is_none_or(|(at, _)| *at != changes) {
         let (sounds, emitters) = (state.editor.entries().into_iter())
             .filter(|entry| entry.kind == Kind::Sound)
@@ -144,35 +190,91 @@ pub(crate) fn hear(mut state: ResMut<EditorState>) {
         state.hearing.emitters = Arc::new(emitters);
         state.hearing.heard_for = None;
     }
-    let Some(ear) = state.hearing.ear else {
-        return;
+}
+
+/// How loud a sound is at the least for each of `carries`' steps, 1 as made.
+pub(crate) const CARRY_STEPS: [f32; 5] = [0.7, 0.4, 0.2, 0.1, 0.02];
+/// How far apart the places are that `carries` hears it at (metres).
+const CARRY_M: f32 = 1.5;
+/// The most floor faces that it looks at, for a level as big as a race track.
+const CARRY_MOST: usize = 20_000;
+
+/// The sound object that the floor is to show the loudness of, and whether
+/// the doors are open for it.
+pub(crate) fn carry_wanted(state: &EditorState) -> Option<(usize, bool)> {
+    (selected(state).filter(|_| state.show_carry)).map(|index| (index, state.hearing.doors_open))
+}
+
+/// The floor by how loud the selected sound object is there, one step after
+/// another (`CARRY_STEPS`), for an ear at `EAR_M`.
+pub(crate) fn carries(state: &mut EditorState) -> [Vec<[[f32; 3]; 3]>; CARRY_STEPS.len()] {
+    let mut steps: [Vec<_>; CARRY_STEPS.len()] = Default::default();
+    let Some((index, doors_open)) = carry_wanted(state) else {
+        return steps;
     };
-    let doors_open = state.hearing.doors_open;
-    let last = state.hearing.heard_for;
-    let sounds = match &state.hearing.sounds {
-        Some((_, sounds)) => sounds.clone(),
-        None => return,
+    read_sounds(state);
+    let Some(sound) = state.hearing.sound(index) else {
+        return steps;
     };
-    let Some((level, doors, built)) = state.walls(doors_open) else {
-        state.hearing.heard.clear();
-        return;
+    let Some((standing, _)) = state.standing(doors_open) else {
+        return steps;
     };
-    let wanted = (ear, doors_open, changes, built);
-    if last == Some(wanted) {
-        return;
-    }
-    let world = level.with_states(&doors).unremembered();
-    let heard = (sounds.iter())
-        .map(|sound| {
-            (
-                sound.index,
-                walls::heard(&world, ear, (sound.at, sound.falloff)),
-            )
-        })
-        .filter(|(_, heard)| heard.way.volume > 0.0)
+    let Some(floor) = standing.floor() else {
+        return steps;
+    };
+    let reach = match sound.falloff {
+        Falloff::Range { .. } => sound.far,
+        _ => f32::INFINITY,
+    };
+    let world = standing.walls.with_states(&standing.doors).unremembered();
+    let mut faces: Vec<[Vec3; 3]> = (floor.mesh.faces.iter())
+        .map(|face| face.corners.map(Vec3::from_array))
         .collect();
-    state.hearing.heard = heard;
-    state.hearing.heard_for = Some(wanted);
+    let mut looked = 0;
+    while let Some([a, b, c]) = faces.pop() {
+        let middle = (a + b + c) / 3.0;
+        let longest = [(a, b), (b, c), (c, a)].map(|(from, to)| from.distance(to));
+        let widest = longest[0].max(longest[1]).max(longest[2]);
+        if middle.distance(Vec3::from_array(sound.at)) > reach + widest {
+            continue;
+        }
+        if widest > CARRY_M && faces.len() < CARRY_MOST {
+            // Halved across its longest side.
+            let [a, b, c] = match longest.iter().position(|side| *side == widest) {
+                Some(0) => [a, b, c],
+                Some(1) => [b, c, a],
+                _ => [c, a, b],
+            };
+            let half = a.midpoint(b);
+            faces.extend([[a, half, c], [half, b, c]]);
+            continue;
+        }
+        looked += 1;
+        if looked > CARRY_MOST {
+            break;
+        }
+        let ear = (middle + Vec3::Z * EAR_M).to_array();
+        let rounds = Rounds::new(floor, ear);
+        let loud = walls::heard(&world, ear, (sound.at, sound.falloff), Some(&rounds))
+            .way
+            .loud();
+        if let Some(step) = CARRY_STEPS.iter().position(|least| loud >= *least) {
+            steps[step].push([a, b, c].map(|corner| corner.to_array()));
+        }
+    }
+    state.hearing.carried = std::array::from_fn(|step| steps[step].len());
+    steps
+}
+
+/// How a sound comes round to the listener, in words, if it does.
+fn said_round(heard: &Heard) -> Option<String> {
+    let (round, at) = heard.round.as_ref()?;
+    let from = Vec3::from_array(heard.ear);
+    Some(format!(
+        "comes round, {:.1} m and {:.0}° of turns",
+        from.distance(*at),
+        round.turns
+    ))
 }
 
 /// Turns the listener as the view turns, gives the game's mixer their place,
@@ -229,19 +331,11 @@ pub(crate) fn listen_there(
     }
 
     let doors_open = state.hearing.doors_open;
-    let built =
-        (here.then(|| state.walls(doors_open)).flatten()).map(|(_, _, built)| (doors_open, built));
+    let standing = here.then(|| state.standing(doors_open)).flatten();
+    let built = (standing.as_ref()).map(|(_, built)| (doors_open, *built));
     let wanted = (ear, state.hearing.facing, built);
     if state.hearing.stands_for != Some(wanted) {
-        let last = state.hearing.stands_for.replace(wanted);
-        // The walls are kept while only the listener moves.
-        let kept = (stands.0.take())
-            .filter(|_| last.is_some_and(|(.., last)| last == built))
-            .and_then(|stands| stands.walls);
-        let walls = kept.or_else(|| {
-            let (level, doors, _) = here.then(|| state.walls(doors_open)).flatten()?;
-            Some((Arc::new(level.clone()), doors))
-        });
+        state.hearing.stands_for = Some(wanted);
         let ahead = state.hearing.ahead();
         stands.0 = Some(Stands {
             eye: Eye {
@@ -249,7 +343,7 @@ pub(crate) fn listen_there(
                 left: Vec3::Z.cross(ahead),
                 up: Vec3::Z,
             },
-            walls,
+            standing: standing.map(|(standing, _)| standing),
         });
     }
 
@@ -275,7 +369,10 @@ pub(crate) fn listen_there(
 }
 
 /// How a sound comes to the listener, in words.
-fn said(heard: &Heard) -> String {
+fn said(heard: &Heard, sound: Option<SoundAt>) -> String {
+    if sound.is_some_and(|sound| sound.everywhere()) {
+        return "Plays equally loud everywhere. Walls and distance do not change it.".to_string();
+    }
     let blocked = heard.lines.iter().filter(|line| !line.open).count();
     let percent = |part: f32| (part * 100.0).round();
     format!(
@@ -283,7 +380,7 @@ fn said(heard: &Heard) -> String {
         heard.distance,
         percent(heard.way.loud()),
         percent(heard.way.high()),
-    )
+    ) + &said_round(heard).map_or(String::new(), |round| format!("\n{round}"))
 }
 
 /// The colour of a line to a sound: `wall` of it is hidden.
@@ -332,7 +429,12 @@ pub(crate) fn in_view(
     if hearing.all {
         for (index, heard) in &hearing.heard {
             let chosen = chosen.is_some_and(|sound| sound.index == *index);
-            if chosen {
+            // Nothing leads to a sound that is heard alike everywhere.
+            if chosen
+                || hearing
+                    .sound(*index)
+                    .is_some_and(|sound| sound.everywhere())
+            {
                 continue;
             }
             if let Some(ends) = (to_screen(ear)).zip(to_screen(Vec3::from_array(heard.lines[0].to)))
@@ -342,7 +444,14 @@ pub(crate) fn in_view(
             }
         }
     }
-    if let Some(heard) = chosen.and_then(|sound| hearing.of(sound.index)) {
+    if let Some(sound) = chosen.filter(SoundAt::everywhere) {
+        if let (Some(at), Some(heard)) = (
+            to_screen(Vec3::from_array(sound.at)),
+            hearing.of(sound.index),
+        ) {
+            label(painter, at + egui::vec2(0.0, 34.0), &said(heard, chosen));
+        }
+    } else if let Some(heard) = chosen.and_then(|sound| hearing.of(sound.index)) {
         for line in &heard.lines {
             if let Some((from, to)) = to_screen(ear).zip(to_screen(Vec3::from_array(line.to))) {
                 let colour = if line.open { theme::OK } else { theme::ERROR };
@@ -350,9 +459,20 @@ pub(crate) fn in_view(
                 painter.circle_filled(to, 3.0, colour);
             }
         }
+        // The way round, over the lines.
+        if let Some((round, _)) = &heard.round {
+            let mut from = ear;
+            for point in &round.points {
+                if let Some(ends) = to_screen(from).zip(to_screen(*point)) {
+                    painter.line_segment([ends.0, ends.1], egui::Stroke::new(3.0, theme::WARN));
+                    painter.circle_filled(ends.1, 4.0, theme::WARN);
+                }
+                from = *point;
+            }
+        }
         let sound = Vec3::from_array(heard.lines[0].to);
         if let Some(middle) = to_screen((ear + sound) * 0.5) {
-            label(painter, middle, &said(heard));
+            label(painter, middle, &said(heard, chosen));
         }
     }
     let (ahead, tip) = (hearing.ahead(), ear + hearing.ahead() * ARROW_M);
@@ -404,6 +524,12 @@ fn sphere(
     }
 }
 
+/// Whether the doors are open for the listener and the sound map.
+pub(crate) fn doors_box(ui: &mut egui::Ui, state: &mut EditorState) {
+    ui.checkbox(&mut state.hearing.doors_open, "Doors open")
+        .on_hover_text("Open every door that can open. Off: as the level starts.");
+}
+
 /// The listener's part of the details panel.
 pub(crate) fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
     if state.hearing.ear.is_none() {
@@ -413,14 +539,13 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
     let shown = match selected(state) {
         None => "Select a sound to see how it is heard here.".to_string(),
         Some(index) => match state.hearing.of(index) {
-            Some(heard) => said(heard),
+            Some(heard) => said(heard, state.hearing.sound(index)),
             None => "The selected sound is out of earshot.".to_string(),
         },
     };
     ui.label(shown);
     ui.horizontal(|ui| {
-        ui.checkbox(&mut state.hearing.doors_open, "Doors open")
-            .on_hover_text("Open every door that can open. Off: as the level starts.");
+        doors_box(ui, state);
         ui.checkbox(&mut state.hearing.all, "All sounds")
             .on_hover_text("Show a line to every sound in earshot.");
     });
@@ -513,8 +638,14 @@ pub(crate) fn facts(state: &EditorState) -> serde_json::Value {
                 "volume": heard.way.volume,
                 "wall": heard.way.wall,
                 "loud": heard.way.loud(),
+                "everywhere": hearing.sound(*index).is_some_and(|sound| sound.everywhere()),
                 "high": heard.way.high(),
                 "lines": heard.lines.map(|line| line.open),
+                "round": heard.round.as_ref().map(|(round, at)| serde_json::json!({
+                    "points": round.points.iter().map(|at| at.to_array()).collect::<Vec<_>>(),
+                    "turns": round.turns,
+                    "heard_at": at.to_array(),
+                })),
             })
         })
         .collect();
@@ -544,6 +675,9 @@ pub(crate) fn way_from(state: &EditorState, index: Option<usize>) -> (Way, Optio
     };
     let placed = (state.hearing.sound(index))
         .filter(|sound| matches!(sound.falloff, Falloff::Range { placed: true, .. }))
-        .map(|sound| Vec3::from_array(sound.at) / collision::UNIT);
+        .map(|sound| {
+            let round = heard.round.as_ref().map(|(_, at)| *at);
+            round.unwrap_or(Vec3::from_array(sound.at)) / collision::UNIT
+        });
     (heard.way, placed)
 }

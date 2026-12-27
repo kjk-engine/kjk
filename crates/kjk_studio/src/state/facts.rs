@@ -347,6 +347,10 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                 })).collect::<Vec<_>>(),
             },
             "listener": crate::hearing::facts(state),
+            "carry": {
+                "overlay": state.show_carry,
+                "faces": state.hearing.carried,
+            },
             "prop_models": state.prop_models.iter().map(|(path, read)| match read {
                 Ok(model) => serde_json::json!({
                     "model": path,

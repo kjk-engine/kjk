@@ -203,6 +203,9 @@ pub(crate) fn details(
                     if state.show_echo {
                         crate::viewport::echo_legend(ui, state);
                     }
+                    if crate::hearing::carry_wanted(state).is_some() {
+                        crate::viewport::carry_legend(ui);
+                    }
                     crate::hearing::panel(ui, state);
                     let Some(target) = state.editor.selected else {
                         ui.label("Nothing selected. Click an object in the viewport or Outliner.");
@@ -1972,6 +1975,14 @@ fn listen_object(ui: &mut egui::Ui, state: &mut EditorState, template: &str) {
             .changed()
         {
             state.listening.dry = !echoes;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut state.show_carry, "Sound map")
+            .on_hover_text("Color the floor by how loud this sound is there.");
+        // The listener's part of the panel has this box, too.
+        if state.show_carry && state.hearing.ear.is_none() {
+            crate::hearing::doors_box(ui, state);
         }
     });
 }

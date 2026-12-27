@@ -532,6 +532,7 @@ These commands change what the player sees in the window, and nothing in the pro
 - `nav on|off` (view): Shows or hides the walkable floor.
 - `collision on|off` (view): Shows or hides the collision.
 - `echo on|off` (view): Shows or hides the echo of the rooms, a colour for each kind of room.
+- `carry on|off` (view): Shows or hides how loud the selected sound object is on every part of the floor.
 - `listen stop` (view): Stops the sound that Studio plays.
 - `listen music day|night|battle` (view): Plays the music of the area.
 - `listen ambience day|night` (view): Plays the background sound of the area.

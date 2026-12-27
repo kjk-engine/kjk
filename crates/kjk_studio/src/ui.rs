@@ -1390,8 +1390,8 @@ pub(crate) fn edit_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
     });
 }
 
-/// The View menu: the collision, navmesh and room echo overlays, and the
-/// Items and quests window.
+/// The View menu: the collision, navmesh, room echo and sound map overlays,
+/// and the Items and quests window.
 pub(crate) fn view_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
     ui.menu_button("View", |ui| {
         ui.checkbox(&mut state.show_collision, "Collision (F2)")
@@ -1404,6 +1404,8 @@ pub(crate) fn view_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
         );
         ui.checkbox(&mut state.show_echo, "Room echo (F8)")
             .on_hover_text("Color each room's floor by how the room echoes.");
+        ui.checkbox(&mut state.show_carry, "Sound map")
+            .on_hover_text("Color the floor by how loud the selected sound is there.");
         ui.separator();
         ui.checkbox(&mut ui_state.adventure_open, "Items & quests")
             .on_hover_text("Create and edit custom items and quests for this project.");

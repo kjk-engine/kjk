@@ -8,7 +8,7 @@ use bevy::math::{Quat, Vec3};
 use sim::probe::{Checks, check};
 
 use super::echo_probes::{HANGAR, clip, holder, jump, level, noise, run};
-use super::wall_probes::{NEAR, bands, placed};
+use super::wall_probes::{NEAR, bands, near, placed};
 use super::walls::{Held, Walls};
 
 pub fn own_loop_probes() -> Checks {
@@ -222,8 +222,7 @@ fn numbers() -> Result<String, String> {
         .map(|(who, at)| Held {
             name: "hum",
             who,
-            at,
-            core: at,
+            place: near(at),
             heard: true,
         });
         let numbered = walls

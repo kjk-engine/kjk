@@ -239,7 +239,7 @@ Straight lines help little, because the point itself and the ones above and belo
 
 **Branch:** `dansan96/sound-3d`, on top of step 2.
 
-**Built on 2026-12-27, to be judged by ear.** `docs/SOUND.md`, "Loops" and "Headphones", describes it as it is. It differs from the text below in these points:
+**Built and judged by ear.** The headphone mode was kept on 2026-12-27. `docs/SOUND.md`, "Loops" and "Headphones", describes it as it is. It differs from the text below in these points:
 
 - **Our own model of a head was built**, not a measured one. In the comparison by ear, front and back were harder to tell apart with MIT's head. So there is no data to ship, nothing to convert and no licence to settle.
 - **Only loops that several hold share the 16 places.** A loop with one holder always has its own sound. That keeps such a mix the same to the bit as before the step.
@@ -364,25 +364,36 @@ A second way to place a sound, for headphones only. Speakers keep today's rules.
 
 ## Step 4: doorways
 
-**Branch:** `dansan96/sound-doorways`, on top of step 2. It does not need step 3.
+**Branch:** `dansan96/sound-doorways`, on top of step 3.
 
-### In the game
+**Built on 2026-12-27, to be judged by ear.** `docs/SOUND.md`, "Doorways", describes it as it is. In short:
 
-1. When the straight line is blocked, a route is searched on the navigation mesh (`NavMesh::route`, `crates/collision/src/nav.rs:1915`), through open doors only.
-2. With a route, the sound comes from the last corner before the listener, at the distance of the whole route. Without one, it comes through the wall, muffled, as in step 2.
-3. The routes are kept until the listener, the sound or a door moves, with a limit for how many are searched in one frame.
+- **In the game.** A sound that a wall hides is looked for over the floor where characters can walk, through every door that is not shut. If a way leads to it, it is heard from the way's next corner, as far off as the way is long. If the wall lets more of it through than the way does, it comes through the wall as in step 2.
+- **How dull it is** goes by how much the way turns: a quarter of what the wall would do at the least, and all of it from 270 degrees on.
+- **One search for all sounds.** The outline searched a route for each sound (`NavMesh::route`). The build has a search of its own (`NavMesh::ways`), which finds the ways from the listener to every place within 60 m at once. So nothing has to wait for its turn beyond the 8 sounds a frame of step 2.
+- **In Studio.** The way is drawn from the listener to the selected sound. "Sound map" colours the floor by how loud the selected sound is there, with the doors as the level starts or open.
 
-The navigation mesh only knows where a character can walk. Windows, grates, force fields and balconies let sound through too. The straight line handles those it can see through. The rest stay muffled in this step.
+### What was measured
 
-### In kjk Studio
+In 14 levels, between places within 30 m of each other, with a small test program outside the repository:
 
-- The route a sound takes, drawn through the doors.
-- A map of the volume on the floor for a selected sound. Doors can be opened and closed to see the change.
+| | |
+|---|---|
+| Pairs with a wall between them | 12% to 91%, by level |
+| Of those, with a way round, doors as the level starts | 3% to 21% in nine levels, 45% to 96% in the five most open ones |
+| The same with every door open | 23% to 96% |
+| How much longer the way is than the straight line | 2% to 17% in the middle of the pairs |
+| One search | 0.01 to 0.04 ms, 0.12 ms at the most |
+| One way | 1 to 5 microseconds |
 
-### Checks
+Game and Studio gave the same values for the 17 loops compared in 3 levels, two of them heard round a corner.
 
-- Probes on a level of our own: a sound behind an open door comes from the door, and behind a closed door from the wall.
-- The cost for each frame in a busy area.
+### Known limits
+
+- The way goes where a character can walk. A sound does not come over a balcony, through a window that is solid to shots, or through a vent.
+- A listener with no floor within 4 m below or 2 m beside hears every hidden sound through the wall, such as a camera far out over a drop. At the edge of that, one sound in `231tel` came round in the game and not in Studio.
+- Two ways that are as long as each other, such as round both sides of a pillar, are heard as one. The sound moves from one side to the other within a few tenths of a second.
+- The echo stays that of the listener's room. A sound from a hangar next door does not bring the hangar's echo with it.
 
 ## Not in this plan
 

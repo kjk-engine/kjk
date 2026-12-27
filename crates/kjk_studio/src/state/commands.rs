@@ -1953,6 +1953,10 @@ pub(super) fn command_words(
             state.show_echo = *on == "on";
             state.quiet = SETTLE_FRAMES;
         }
+        ["carry", on @ ("on" | "off")] => {
+            state.show_carry = *on == "on";
+            state.quiet = SETTLE_FRAMES;
+        }
         ["collision", on @ ("on" | "off")] => {
             state.show_collision = *on == "on";
             state.quiet = SETTLE_FRAMES;

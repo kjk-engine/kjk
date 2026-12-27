@@ -9,7 +9,7 @@ use sim::determinism::{ground_point, proving_ground};
 use sim::probe::{Checks, check};
 
 use super::echo_probes::{HANGAR, clip, holder, level, noise, run, sound};
-use super::walls::{Before, Hearing, Held, MOST_CHECKS, Playing, Walls};
+use super::walls::{Before, Hearing, Held, MOST_CHECKS, Place, Playing, Reach, Walls};
 
 pub fn probes() -> Checks {
     vec![
@@ -40,6 +40,7 @@ pub(super) fn walls_and_doors() -> Result<String, String> {
         let hearing = Hearing {
             level: Before::Playing(&level),
             doors: Some(doors),
+            rounds: None,
             ear: left,
         };
         hearing.hides(at)
@@ -53,7 +54,7 @@ pub(super) fn walls_and_doors() -> Result<String, String> {
 }
 
 /// The proving ground's door shut and open, as the lines take them.
-fn doors() -> Result<(Vec<u8>, Vec<u8>), String> {
+pub(super) fn doors() -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), proving_ground())
         .map_err(|error| error.to_string())?;
     let snapshot = world.snapshot();
@@ -75,6 +76,7 @@ fn corner() -> Result<String, String> {
             let hearing = Hearing {
                 level: Before::Playing(&level),
                 doors: Some(&open),
+                rounds: None,
                 ear: ground_point(-3.0, 1.0 + step as f32 * 0.02, 1.0),
             };
             hearing.hides(ground_point(3.0, -1.5, 1.0))
@@ -93,7 +95,16 @@ fn corner() -> Result<String, String> {
     )
 }
 
-const FRAME_MS: f64 = 1000.0 / 60.0;
+pub(super) const FRAME_MS: f64 = 1000.0 / 60.0;
+
+/// A sound at `at` (metres) that falls off as most do.
+pub(super) fn near(at: [f32; 3]) -> Place {
+    Place {
+        at,
+        core: at,
+        falloff: Falloff::Normal,
+    }
+}
 
 /// A humming character walks behind the wall at 4.5 m a second, and back.
 fn moving_loop() -> Result<String, String> {
@@ -109,19 +120,19 @@ fn moving_loop() -> Result<String, String> {
         let held = Held {
             name: "hum",
             who: None,
-            at,
-            core: at,
+            place: near(at),
             heard: true,
         };
         let hearing = Hearing {
             level: Before::Playing(&level),
             doors: Some(&open),
+            rounds: None,
             ear: ground_point(-3.0, 0.0, 1.0),
         };
         let now = f64::from(frame) * FRAME_MS;
-        let (id, wall) = walls.step(Some(&hearing), (now, false), &[], &[held]).1[0];
+        let (id, reach) = walls.step(Some(&hearing), (now, false), &[], &[held]).1[0];
         numbers.insert(id);
-        shares.push(wall);
+        shares.push(reach.wall);
     }
     let most = (shares.windows(2))
         .map(|pair| (pair[1] - pair[0]).abs())
@@ -148,15 +159,19 @@ fn door_shuts() -> Result<String, String> {
         let hearing = Hearing {
             level: Before::Playing(&level),
             doors: Some(if frame < 10 { &open } else { &shut }),
+            rounds: None,
             ear: ground_point(-3.0, 0.0, 1.0),
         };
         let playing = Playing {
             id: 7,
-            at: ground_point(3.0, 0.0, 1.0),
-            wall,
+            place: near(ground_point(3.0, 0.0, 1.0)),
+            reach: Reach {
+                wall,
+                heard_at: None,
+            },
         };
         let now = f64::from(frame) * FRAME_MS;
-        wall = walls.step(Some(&hearing), (now, false), &[playing], &[]).0[0];
+        wall = walls.step(Some(&hearing), (now, false), &[playing], &[]).0[0].wall;
         if frame < 10 && wall != 0.0 {
             return Err(format!("hidden {wall} behind an open door"));
         }
@@ -180,8 +195,8 @@ fn turns() -> Result<String, String> {
     let playing: Vec<Playing> = (0..32)
         .map(|n| Playing {
             id: n,
-            at: ground_point(n as f32 * 0.4 - 6.0, 2.0, 1.0),
-            wall: 0.0,
+            place: near(ground_point(n as f32 * 0.4 - 6.0, 2.0, 1.0)),
+            reach: Reach::default(),
         })
         .collect();
     let held: Vec<Held> = (0..8)
@@ -191,8 +206,7 @@ fn turns() -> Result<String, String> {
             Held {
                 name: "hum",
                 who: None,
-                at,
-                core: at,
+                place: near(at),
                 heard: true,
             }
         })
@@ -201,6 +215,7 @@ fn turns() -> Result<String, String> {
         let hearing = Hearing {
             level: Before::Playing(&level),
             doors: Some(&shut),
+            rounds: None,
             // Running to and fro at 9 m a second: due again every frame.
             ear: ground_point(-1.5, ((frame % 40) as f32 - 20.0) * 0.15, 1.0),
         };
