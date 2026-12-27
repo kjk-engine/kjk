@@ -6,7 +6,8 @@ use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
 
 use super::gaze::Axes;
-use crate::scene::{SceneContent, SceneModel};
+use crate::active_scenes::ActiveScenes;
+use crate::scene::SceneModel;
 use crate::transforms::Transforms;
 
 /// The nodes that carry the left and the right arm.
@@ -66,13 +67,13 @@ impl Trunk {
         root: Entity,
         parents: &Query<&ChildOf>,
         models: &Query<&SceneModel>,
-        content: &SceneContent,
+        scenes: &ActiveScenes,
     ) -> Option<Trunk> {
         std::iter::once(root)
             .chain(parents.iter_ancestors(root))
             .filter_map(|entity| models.get(entity).ok())
             .find_map(|model| {
-                let placed = content.0.models.get(model.index)?;
+                let placed = scenes.scene_of(model.cell)?.models.get(model.index)?;
                 Trunk::of(&placed.ir, &model.nodes)
             })
     }

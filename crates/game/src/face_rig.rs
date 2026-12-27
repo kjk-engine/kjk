@@ -21,7 +21,8 @@ use bevy::camera::{Camera, Projection};
 use bevy::prelude::*;
 use fmt_odyssey::lip::Lip;
 
-use crate::scene::{SceneContent, SceneModel};
+use crate::active_scenes::ActiveScenes;
+use crate::scene::SceneModel;
 use crate::sim_host::PresentedSnapshot;
 use crate::speech::{Envelope, Visemes};
 use crate::transforms::Transforms;
@@ -1429,10 +1430,10 @@ fn pose_faces(
     ),
     cameras: Cameras,
     places: Query<&GlobalTransform>,
-    (parents, models, content): (
+    (parents, models, scenes): (
         Query<&ChildOf>,
         Query<&SceneModel>,
-        Option<Res<SceneContent>>,
+        Option<Res<ActiveScenes>>,
     ),
     mut rigs: Query<(Entity, &mut FaceRig, Option<&InheritedVisibility>)>,
     mut transforms: Query<&mut Transform>,
@@ -1516,8 +1517,8 @@ fn pose_faces(
             rig.pose(seconds, &mut transforms);
             if let Some((turn, up)) = rig.laughs_below() {
                 if !(rig.trunk.as_ref()).is_some_and(|trunk| trunk.stands(&transforms)) {
-                    rig.trunk = (content.as_ref())
-                        .and_then(|content| trunk::Trunk::under(root, &parents, &models, content));
+                    rig.trunk = (scenes.as_ref())
+                        .and_then(|scenes| trunk::Trunk::under(root, &parents, &models, scenes));
                 }
                 if let Some(trunk) = &mut rig.trunk {
                     trunk.shake(turn, up, &mut transforms);
