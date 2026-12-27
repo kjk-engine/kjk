@@ -19,7 +19,6 @@ use sim_core::{CraftPos, InternId, SimId};
 
 use super::Change;
 use super::actions::Action;
-use crate::notice::Notice;
 
 use super::engine::{Engine, float, int, maybe, object, seconds_ms, string, text, truth, walk};
 
@@ -54,12 +53,6 @@ pub trait Vehicles: Crafts {
     /// How a character at `from`, in metres, gets into the seat `seat` of `craft`. With
     /// [`InternId::NONE`] it is the first free one. `None` when nobody can get in there.
     fn way_in(&self, craft: SimId, seat: InternId, from: [f32; 3]) -> Option<WayIn>;
-    /// What the workshop that `craft` is docked at asks for this change of the part in a
-    /// hardpoint, in credits (`vehicle_api::VehicleCatalog::price`). Without a part the hardpoint
-    /// is empty after that. It is an error when there is no workshop or when the part does not
-    /// fit.
-    fn part_price(&self, craft: SimId, change: (InternId, Option<InternId>))
-    -> Result<i32, Notice>;
 }
 
 /// A cell without vehicles.
@@ -118,10 +111,6 @@ impl Vehicles for NoVehicles {
 
     fn way_in(&self, _: SimId, _: InternId, _: [f32; 3]) -> Option<WayIn> {
         None
-    }
-
-    fn part_price(&self, _: SimId, _: (InternId, Option<InternId>)) -> Result<i32, Notice> {
-        Err(Notice::NoWorkshop)
     }
 }
 
@@ -439,37 +428,6 @@ fn exact(engine: &mut Engine, args: &[Value]) -> Result<Exact, String> {
         at,
         turn: vehicle_api::turned([yaw, 0.0, 0.0]),
     })
-}
-
-/// The workshop changes a part of the vehicle in which `player` sits, and the player pays for
-/// it (`CraftOrder::Part`).
-pub(crate) fn buy_part(
-    view: &super::View,
-    state: &mut super::State,
-    out: &mut super::Out,
-    player: ObjectId,
-    (hardpoint, part): (InternId, Option<InternId>),
-) -> Result<(), Notice> {
-    let seat = view.vehicles.seat_of(SimId(player.0));
-    let (craft, _) = seat.ok_or(Notice::CannotUse)?;
-    // The price is that of the parts at the beginning of the step, so there is one change in a
-    // step.
-    let is_change = |change: &Change| matches!(change, Change::Craft(CraftRequest::Refit { craft: other, .. }) if *other == craft);
-    if out.changes.iter().any(is_change) {
-        return Err(Notice::CannotUse);
-    }
-    let price = view.vehicles.part_price(craft, (hardpoint, part))?;
-    let purse = state.payer(player.0);
-    if state.gold_of(purse) < price {
-        return Err(Notice::CannotAfford);
-    }
-    state.add_gold(purse, -price);
-    out.changes.push(Change::Craft(CraftRequest::Refit {
-        craft,
-        hardpoint,
-        part: part.unwrap_or(InternId::NONE),
-    }));
-    Ok(())
 }
 
 /// How many vehicles or objects the scripts of this step asked for.

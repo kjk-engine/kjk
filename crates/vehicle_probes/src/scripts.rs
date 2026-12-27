@@ -88,6 +88,8 @@ void DelayCommand(float fSeconds, action aActionToDelay);
 int AddAvailableNPCByObject(int nNPC, object oCreature);
 // 22
 int AddPartyMember(int nNPC, object oCreature);
+// 23
+void GiveGoldToCreature(object oCreature, int nGP);
 "#;
 
 /// What stands at the top of each script.

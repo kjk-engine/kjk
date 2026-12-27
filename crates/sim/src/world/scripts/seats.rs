@@ -120,9 +120,8 @@ pub(super) fn seat_actions(
             | Action::OrderCraft(CraftOrder::Ship { .. }) => continue,
             // Companions take their seats in `world::craft_seats`.
             Action::OrderCraft(CraftOrder::Crew { .. }) => continue,
-            Action::OrderCraft(CraftOrder::Part { hardpoint, part }) => {
-                script::vehicles::buy_part(view, state, out, player, (*hardpoint, *part))
-            }
+            // The workshops are `world::craft_repairs`'.
+            Action::OrderCraft(CraftOrder::Part { .. }) => continue,
             // The stage of the mods' systems takes these (`world::mod_campaign`).
             Action::AnswerTrade { .. } | Action::SkipTime { .. } => continue,
             // The stage of the mods' events takes this one (`world::mod_screens`).

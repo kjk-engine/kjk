@@ -1,4 +1,5 @@
-//! Repairs of the parts of crafts, and of the hull at a station.
+//! Repairs of the parts of crafts, and of the hull at a station. The workshop of a station also
+//! sells other parts ([`trade`]).
 //!
 //! There are three ways to repair a part. A crew member in a seat with the channel
 //! `repair` works on the part that is damaged the most ([`engineers`]). A character who
@@ -9,23 +10,32 @@
 //! The repair spots of a ship with an inside are in another cell than the ship. The
 //! universe finds the characters there before the cells step (`universe_aboard`), and
 //! the ship's cell gets their work in [`FromInside`].
+//!
+//! The workshop is no part of the scripts' stage, because open space has no scripts of KOTOR in
+//! most games.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::{DetectChangesMut, Resource, World};
 use collision::UNIT;
 use rules::RuleBook;
+use sim_core::campaign::Request;
+use sim_core::craft::CraftRequest;
 use sim_core::math::{dot, scale, sub};
 use sim_core::{InternId, SimId};
 use sim_world::craft::{Attached, Contact, CraftBody, CraftSystems, RigidState, Seats};
 use sim_world::{Clock, Id};
 use vehicle_api::{VehicleCatalog, VehicleDef};
 
-use super::craft_seats::Insides;
+use super::craft_seats::{Insides, Person};
+use super::mod_campaign::{Reader, ask_for_scripts};
 use super::scripts::Scripts;
 use super::{Avatar, Fighting, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, sheet_of};
+use crate::action::{Action, CraftOrder};
 use crate::combat::sheet::{Ability, Sheet, skills};
 use crate::input::{Seat, TickInput, buttons};
+use crate::notice::{Notice, Notices};
 
 /// A part without any damage has so many points.
 const WHOLE: u16 = 1_000;
@@ -290,4 +300,57 @@ pub(super) fn run(world: &mut World) {
             systems.set_changed();
         }
     }
+}
+
+/// Carries out what the players in `people` ordered from the workshops in this tick
+/// (`CraftOrder::Part`). The parts change at the end of the tick, and the price is that of the
+/// parts before it, so a craft gets one change in a tick.
+pub(super) fn trade(world: &mut World, people: &[Person]) {
+    let orders = world.resource::<Inputs>().0.actions().iter();
+    let orders = orders.filter_map(|(seat, action)| match action.bare() {
+        Action::OrderCraft(CraftOrder::Part { hardpoint, part }) => {
+            Some((*seat, (*hardpoint, *part)))
+        }
+        _ => None,
+    });
+    let orders: Vec<(Seat, (InternId, Option<InternId>))> = orders.collect();
+    let mut changed = BTreeSet::new();
+    for (seat, change) in orders {
+        if let Err(notice) = buy(world, people, seat, change, &mut changed) {
+            world.resource_mut::<Notices>().0.push((seat, notice));
+        }
+    }
+}
+
+/// The workshop changes a part of the craft in which the player `seat` sits, and that player
+/// pays for it.
+fn buy(
+    world: &mut World,
+    people: &[Person],
+    seat: Seat,
+    (hardpoint, part): (InternId, Option<InternId>),
+    changed: &mut BTreeSet<SimId>,
+) -> Result<(), Notice> {
+    let buyer = people.iter().find(|person| person.seat == Some(seat));
+    let sits = buyer.and_then(|buyer| Some((buyer.id, buyer.on?.parent)));
+    let (buyer, craft) = sits.ok_or(Notice::CannotUse)?;
+    if changed.contains(&craft) {
+        return Err(Notice::CannotUse);
+    }
+    let price = Reader::new(vec![&*world]).part_price(craft, (hardpoint, part))?;
+    let mut scripts = world.resource_mut::<Scripts>();
+    let purse = scripts.state.payer(buyer.0);
+    if scripts.state.gold_of(purse) < price {
+        return Err(Notice::CannotAfford);
+    }
+    scripts.state.add_gold(purse, -price);
+    scripts.gather_goods_again();
+    changed.insert(craft);
+    let request = CraftRequest::Refit {
+        craft,
+        hardpoint,
+        part: part.unwrap_or(InternId::NONE),
+    };
+    ask_for_scripts(world, Request::Craft(request));
+    Ok(())
 }

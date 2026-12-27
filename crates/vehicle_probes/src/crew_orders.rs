@@ -23,6 +23,9 @@ const JOINS: &str = r#"
     Thing("walker", oWalker);
 "#;
 
+/// The party gets 10,000 credits. The companion is a member of it by then.
+const RICH: &str = r#"    GiveGoldToCreature(GetObjectByTag("probe_walker"), 10000);"#;
+
 /// A drive on the ground, with a companion `at` metres from the player. The vehicle `class`
 /// stands at `place`.
 fn with_companion(
@@ -237,9 +240,18 @@ fn fitted(drive: &mut Drive, place: &str) -> Result<Option<(InternId, u16)>, Str
 
 /// A docked ship gets another gun for the price of the new one less half of the price of the old
 /// one. An old part that is broken is worth nothing. Without a workshop, without enough credits,
-/// and for a part that does not fit, nothing changes.
-fn workshop_changes_parts() -> Result<String, String> {
+/// and for a part that does not fit, nothing changes. The player always sees the credits that are
+/// left. `is_open` is for open space as most games have it, which is without scripts.
+fn workshop_changes_parts(is_open: bool) -> Result<String, String> {
     let level = level(BoxWorld::new(), vehicles()?, &[], Vec::new())?;
+    let level = if is_open {
+        level.as_open_space()
+    } else {
+        level
+    };
+    if level.scripts().is_none() != is_open {
+        return Err("the level has the wrong scripts".into());
+    }
     let mut voyage = Voyage::from_drive(Drive::in_level(level, true)?, GAP_M, 0.0)?;
     let far = voyage.drive.tells(part("gun_left", Some(ION)));
     voyage.dock()?;
@@ -258,6 +270,7 @@ fn workshop_changes_parts() -> Result<String, String> {
     let before = (credits(drive)?, fitted(drive, "gun_left")?);
     let done = drive.tells(part("gun_left", Some(ION)));
     let bought = (credits(drive)?, fitted(drive, "gun_left")?);
+    let mut shown = vec![drive.snapshot()?.goods.credits(PLAYER)];
     // Two changes at the same time count as one.
     let mut input = TickInput::default();
     input.insert(PLAYER, Command::default());
@@ -268,6 +281,7 @@ fn workshop_changes_parts() -> Result<String, String> {
     drive.tick(&input);
     let twice = drive.notices();
     let sold = (credits(drive)?, fitted(drive, "gun_right")?);
+    shown.push(drive.snapshot()?.goods.credits(PLAYER));
     let cell = drive.universe.cell_mut(CELL).ok_or("no cell")?;
     cell.sim_mut().change_craft(drive.craft, |craft| {
         let parts = craft
@@ -289,13 +303,14 @@ fn workshop_changes_parts() -> Result<String, String> {
             && bought == (8_500, Some((InternId::of(ION), 1_000)))
             && twice == [Notice::CannotUse]
             && sold == (9_500, None)
+            && shown == [8_500, 9_500]
             && broken.0 >= 7_500
             && broken.0 < 7_600
             && broken
                 .1
                 .is_some_and(|(part, _)| part == InternId::of(LASER)),
         format!(
-            "away from the station the player heard {far:?}, without credits {poor:?}, and for wrong parts {wrong:?}. An ion cannon in the place of a laser cannon left {} of 10,000 credits, a sold laser cannon made it {}, and a new one in the place of a broken gun {}",
+            "away from the station the player heard {far:?}, without credits {poor:?}, and for wrong parts {wrong:?}. An ion cannon in the place of a laser cannon left {} of 10,000 credits, a sold laser cannon made it {}, and a new one in the place of a broken gun {}. The player saw {shown:?} credits",
             bought.0, sold.0, broken.0
         ),
     )
@@ -305,7 +320,12 @@ fn workshop_changes_parts() -> Result<String, String> {
 /// the player.
 fn two_in_a_courier() -> Result<(Voyage, SimId), String> {
     let people = vec![walker([0.0, 1.0, 0.0])];
-    let level = level(BoxWorld::new(), vehicles()?, &[("joins", JOINS)], people)?;
+    let level = level(
+        BoxWorld::new(),
+        vehicles()?,
+        &[("joins", JOINS), ("rich", RICH)],
+        people,
+    )?;
     let mut voyage = Voyage::from_drive(Drive::in_level(level, true)?, GAP_M, 0.0)?;
     let drive = &mut voyage.drive;
     drive.script("joins")?;
@@ -351,8 +371,7 @@ pub fn at_the_station() -> Result<Drive, String> {
     let (mut voyage, _) = two_in_a_courier()?;
     voyage.dock()?;
     let mut drive = voyage.drive;
-    let give = |state: &mut sim::script::State| state.gold = 10_000;
-    (drive.universe.with_cell_script_state_mut(CELL, give)).ok_or("no cell")?;
+    drive.script("rich")?;
     let mut fight = Fight { drive };
     let own = fight.drive.craft;
     member(&mut fight, [-100.0, 60.0, 0.0], 0.0, (own, 1), ally())?;
@@ -375,6 +394,10 @@ pub fn probes() -> Checks {
         ("companions change their seats", companions_change_seats()),
         ("companions move inside of a ship", companions_move_inside()),
         ("one ship of a squad gets an order", one_ship_is_told()),
-        ("a workshop changes parts", workshop_changes_parts()),
+        ("a workshop changes parts", workshop_changes_parts(false)),
+        (
+            "a workshop in open space changes parts",
+            workshop_changes_parts(true),
+        ),
     ]
 }

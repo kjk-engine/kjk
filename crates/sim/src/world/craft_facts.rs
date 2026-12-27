@@ -330,6 +330,15 @@ impl<'a> Reader<'a> {
         self.seen().hull_percent(craft)
     }
 
+    /// The price of a change of a part at a workshop ([`Seen::part_price`]).
+    pub(super) fn part_price(
+        &self,
+        craft: SimId,
+        change: (InternId, Option<InternId>),
+    ) -> Result<i32, Notice> {
+        self.seen().part_price(craft, change)
+    }
+
     /// The characters in the seats of a craft.
     pub(super) fn crew(&self, craft: SimId) -> Vec<SimId> {
         let seen = self.seen();
@@ -533,34 +542,6 @@ impl Vehicles for ForScripts<'_> {
         self.around.ship_at(None, at, None).facts()
     }
 
-    fn part_price(
-        &self,
-        craft: SimId,
-        (hardpoint, part): (InternId, Option<InternId>),
-    ) -> Result<i32, Notice> {
-        let rows = self.seen();
-        let row = rows.row(craft).ok_or(Notice::NoWorkshop)?;
-        let Contact::Docked(at, _) = row.body.contact else {
-            return Err(Notice::NoWorkshop);
-        };
-        let workshop = rows.row(at).and_then(CraftRow::vehicle);
-        if !workshop.is_some_and(|workshop| workshop.record.repairs_docked) {
-            return Err(Notice::NoWorkshop);
-        }
-        let own = row.vehicle().zip(row.systems);
-        let (vehicle, systems) = own.ok_or(Notice::CannotUpgrade)?;
-        let catalog = self.around.level.vehicles();
-        let is_there = |fitted: &sim_world::craft::FittedPart| {
-            fitted.hardpoint == hardpoint && Some(fitted.part) == part
-        };
-        let fits = catalog.with_part(vehicle, systems, (hardpoint, part));
-        if fits.is_err() || systems.parts.iter().any(is_there) {
-            return Err(Notice::CannotUpgrade);
-        }
-        let trade_in = self.around.book.vehicles.workshop.trade_in;
-        Ok(catalog.price(systems, (hardpoint, part), trade_in))
-    }
-
     fn way_in(&self, craft: SimId, seat: InternId, from: Vec3) -> Option<WayIn> {
         // Nobody gets into a ship with an inside of its own from here.
         if self.cell.insides.has(craft) {
@@ -600,6 +581,37 @@ impl<'r, 'a> Seen<'r, 'a> {
     fn row(self, craft: SimId) -> Option<&'r CraftRow<'a>> {
         let at = self.rows.binary_search_by_key(&craft, |row| row.id).ok()?;
         Some(&self.rows[at])
+    }
+
+    /// What the workshop that `craft` is docked at asks for this change of the part in a
+    /// hardpoint, in credits (`vehicle_api::VehicleCatalog::price`). Without a part the hardpoint
+    /// is empty after that. It is an error when there is no workshop or when the part does not
+    /// fit.
+    fn part_price(
+        self,
+        craft: SimId,
+        (hardpoint, part): (InternId, Option<InternId>),
+    ) -> Result<i32, Notice> {
+        let row = self.row(craft).ok_or(Notice::NoWorkshop)?;
+        let Contact::Docked(at, _) = row.body.contact else {
+            return Err(Notice::NoWorkshop);
+        };
+        let workshop = self.row(at).and_then(CraftRow::vehicle);
+        if !workshop.is_some_and(|workshop| workshop.record.repairs_docked) {
+            return Err(Notice::NoWorkshop);
+        }
+        let own = row.vehicle().zip(row.systems);
+        let (vehicle, systems) = own.ok_or(Notice::CannotUpgrade)?;
+        let catalog = row.around.level.vehicles();
+        let is_there = |fitted: &sim_world::craft::FittedPart| {
+            fitted.hardpoint == hardpoint && Some(fitted.part) == part
+        };
+        let fits = catalog.with_part(vehicle, systems, (hardpoint, part));
+        if fits.is_err() || systems.parts.iter().any(is_there) {
+            return Err(Notice::CannotUpgrade);
+        }
+        let trade_in = row.around.book.vehicles.workshop.trade_in;
+        Ok(catalog.price(systems, (hardpoint, part), trade_in))
     }
 
     fn list(self, after: u32, most: usize) -> Vec<SimId> {

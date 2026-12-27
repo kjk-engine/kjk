@@ -62,16 +62,24 @@ impl Around<'_> {
         Some(name.unwrap_or_else(|| vehicle.name.clone()))
     }
 
-    /// The name of the character `who` in the cell of `snapshot`.
-    fn person(&self, snapshot: &Snapshot, who: SimId) -> Option<String> {
-        let entity = snapshot.get(who)?;
-        let persona = match entity.kind {
+    /// The name of the character `who` in the cell of `snapshot`. Somebody without a name can
+    /// still take a seat, so the player reads another word for that character.
+    fn person(&self, snapshot: &Snapshot, who: SimId) -> String {
+        let entity = snapshot.get(who);
+        let persona = entity.and_then(|entity| match entity.kind {
             Kind::Avatar(seat) => sim::persona::of(&snapshot.personas, seat),
             _ => None,
-        };
+        });
         let persona = persona.map(|persona| persona.name.clone());
-        let own = persona.filter(|name| !name.is_empty());
-        Some(own.unwrap_or_else(|| name_of(entity, &Instances::in_snapshot(self.level, snapshot))))
+        let known = || {
+            Some(name_of(
+                entity?,
+                &Instances::in_snapshot(self.level, snapshot),
+            ))
+        };
+        (persona.filter(|name| !name.is_empty()))
+            .or_else(|| known().filter(|name| !name.is_empty()))
+            .unwrap_or_else(|| "Somebody".into())
     }
 
     /// What the record calls a seat or a hardpoint. One without a name of its own is called as
@@ -125,16 +133,11 @@ fn seats(around: &Around<'_>, vehicle: &VehicleDef, craft: &CraftState) -> Vec<V
     let states = craft.seats.iter().flat_map(|seats| &seats.0);
     (vehicle.seats.iter().zip(states).enumerate())
         .map(|(nth, (seat, state))| {
-            let who = state.occupant;
-            let who = who.map(|who| around.person(around.snapshot, who));
+            let who = (state.occupant).map(|who| around.person(around.snapshot, who));
             VehicleSeatView {
                 id: InternId::of(&seat.name).0,
                 name: around.place(seat.record.name.as_ref(), &seat.name),
-                // Somebody without a name still takes the seat.
-                taken_by: who.map_or_else(Vec::new, |who| {
-                    let name = who.filter(|name| !name.is_empty());
-                    words(&name.unwrap_or_else(|| "Somebody".into()))
-                }),
+                taken_by: who.as_deref().map_or_else(Vec::new, words),
                 crew: seat.crew(state).is_some(),
                 pilot: vehicle.pilot_seat() == Some(nth),
                 locked: seat.is_shut(),
@@ -164,10 +167,9 @@ fn companions(
                 continue;
             }
             let own = (seats.iter()).find(|(_, state)| state.occupant == Some(entity.id));
-            let name = around.person(snapshot, entity.id);
             found.push(VehicleCompanionView {
                 id: entity.id.0,
-                name: words(&name.unwrap_or_else(String::new)),
+                name: words(&around.person(snapshot, entity.id)),
                 seat: own.map(|(seat, _)| InternId::of(&seat.name).0),
             });
         }
