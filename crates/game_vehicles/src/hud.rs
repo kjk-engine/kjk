@@ -64,6 +64,15 @@ pub struct DockLine;
 #[derive(Component)]
 pub struct Mark(usize);
 
+/// Where the lines are over the lower edge, in percent of the height. The bars and the items of
+/// the character are at the lower left, and they reach up to 10 percent.
+const OVER_BARS: i32 = 11;
+/// The line about ports, objects and escape pods, over the lines that begin with the speed. In a
+/// picture that is 720 pixels high there is room for six lines between them.
+const OVER_SPEED: i32 = 34;
+/// The line at a free seat. The lines with the speed are only there for somebody in a seat.
+const AT_SEAT: i32 = 24;
+
 /// Kilometres in an hour for each metre in a second.
 const KM_H: f32 = 3.6;
 
@@ -340,7 +349,7 @@ pub fn enter(
     if let Some((part, left)) = damage {
         let key = key_name(&prompts, KeyAction::Use, "Use");
         let words = format!("Hold {key}: Repair the {part} ({left}%)");
-        line.say(EnterLine, percent(24), Some(words));
+        line.say(EnterLine, percent(AT_SEAT), Some(words));
         if let Some(used) = &mut used {
             used.offers = true;
         }
@@ -371,7 +380,7 @@ pub fn enter(
         };
         format!("{key}: {does} the {name}")
     });
-    line.say(EnterLine, percent(24), words);
+    line.say(EnterLine, percent(AT_SEAT), words);
 }
 
 /// How far away each missile is that follows the craft `own`, in metres. The
@@ -551,7 +560,7 @@ pub fn dock(
             let lines: Vec<String> = lines.collect();
             (!lines.is_empty()).then(|| lines.join("\n"))
         });
-    line.say(DockLine, percent(24), words);
+    line.say(DockLine, percent(OVER_SPEED), words);
 }
 
 /// The words over a ship.
@@ -1058,7 +1067,7 @@ pub fn speed(
             }
             Some(words)
         });
-    line.say(SpeedLine, percent(6), words);
+    line.say(SpeedLine, percent(OVER_BARS), words);
 }
 
 /// Writes the values of the player's vehicle for layouts and mods.
