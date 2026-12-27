@@ -206,8 +206,10 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
     command
         .env("RUSTC_WRAPPER", me)
         .env(AS_WRAPPER, next)
-        .args(["rustc", "--release", "--target-dir"])
-        .arg(target.join("fast"))
+        // As a variable and not as `--target-dir`: kache reads this variable
+        // to leave the build folder's path out of its keys.
+        .env("CARGO_TARGET_DIR", target.join("fast"))
+        .args(["rustc", "--release"])
         .args(["-p", package, "--bin", name, "--features", "disk-shaders"])
         .args(rest);
     if cfg!(target_os = "macos") {
