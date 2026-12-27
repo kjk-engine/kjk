@@ -2798,6 +2798,7 @@ pub(super) fn bake_lights(
             probe_bounce_lamps: probe_bounce_lamps.clone(),
         }));
     }
+    let lamp_ways = added_to(direct_dir, bounce_dir);
     // The sun's and the sky's light with its own bounces.
     let mut sun_bounce_dir = Rc::new(vec![Vec3::ZERO; count]);
     let sun_light: Rc<Vec<Vec3>> = if let Some(part) = &sun_kept {
@@ -2847,6 +2848,7 @@ pub(super) fn bake_lights(
             sky_seen: sky_seen.clone(),
         }));
     }
+    let sun_ways = added_to(sky_dir_weighted, sun_bounce_dir);
     // An indirect bake keeps the suns' bounces, which started from their
     // direct light above, and leaves the direct light itself to the game.
     let sun_light: Rc<Vec<Vec3>> = if options.indirect_sun {
@@ -3491,7 +3493,7 @@ pub(super) fn bake_lights(
             };
             day::Lamps {
                 light: (0..count).map(|i| lamps_alone[i] * texel_scale(i) + texel_fill(i)).collect(),
-                ways: (0..count).map(|i| (direct_dir[i] + bounce_dir[i]) * rooms.scale[points[i].map()]).collect(),
+                ways: (0..count).map(|i| lamp_ways[i] * rooms.scale[points[i].map()]).collect(),
                 // The game draws the lamps live on a probe's people, so a
                 // probe's file holds their bounces alone.
                 places: (0..probe_range.1)
@@ -3557,10 +3559,10 @@ pub(super) fn bake_lights(
     let raw_dir: Vec<Vec3> = (0..count)
         .map(|i| {
             let scale = rooms_b.scale[points[i].map()];
-            (direct_dir[i] + bounce_dir[i]) * scale + sky_dir_weighted[i] + sun_bounce_dir[i]
+            lamp_ways[i] * scale + sun_ways[i]
         })
         .collect();
-    drop((direct_dir, bounce_dir, sky_dir_weighted, sun_bounce_dir));
+    drop((lamp_ways, sun_ways));
     let smoothed_dir = smoothed(&raw_dir)?;
     drop(raw_dir);
     lap("pictures: smoothing the light's ways".into(), &mut times);
@@ -4775,6 +4777,12 @@ fn nearest_texels(
             found[run]
         })
         .collect()
+}
+
+/// `to` with `from` added, in the memory of `to` where nothing else holds it.
+fn added_to(mut to: Rc<Vec<Vec3>>, from: Rc<Vec<Vec3>>) -> Rc<Vec<Vec3>> {
+    Rc::make_mut(&mut to).iter_mut().zip(from.iter()).for_each(|(to, from)| *to += *from);
+    to
 }
 
 /// The direction `way` as two numbers from -1 to 1: its point on an
