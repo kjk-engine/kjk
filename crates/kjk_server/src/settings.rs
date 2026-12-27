@@ -42,7 +42,7 @@ pub struct Settings {
     pub ships: u8,
     /// Players have to know it.
     pub password: Option<String>,
-    /// Players have to have the same build.
+    /// Players have to have the same build. Without the setting it is that of the program.
     pub build: String,
     /// Record files that change the star systems and the vehicles.
     pub records: Vec<PathBuf>,
@@ -82,7 +82,7 @@ impl Settings {
                 true => Some(all.text("password")?),
                 false => None,
             },
-            build: all.text_or("build", "kjk-server")?,
+            build: all.text_or("build", env!("KJK_GIT_SHA"))?,
             records: all.texts("records")?.into_iter().map(path).collect(),
             save_every_s: all.number("save_every_s", 30, 1..=3_600)?,
             recordings: all.number("recordings", 0, 0..=10_000)?,

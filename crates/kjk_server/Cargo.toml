@@ -13,7 +13,9 @@ path = "src/main.rs"
 
 # No Bevy app and no renderer.
 [dependencies]
-collision.workspace = true
+combat_builtin.workspace = true
+# The records of a player's game, for the checks.
+content_catalog = { workspace = true, optional = true }
 # Ctrl+C, and the signal with which systemd and Docker stop a program.
 ctrlc = { version = "3.5.2", features = ["termination"] }
 faction_builtin.workspace = true
@@ -21,6 +23,7 @@ getrandom.workspace = true
 net.workspace = true
 record.workspace = true
 rules.workspace = true
+server_port.workspace = true
 sim.workspace = true
 sim_core.workspace = true
 sim_world.workspace = true
@@ -35,7 +38,7 @@ vfs.workspace = true
 
 [features]
 # Players for the checks.
-probes = ["net/probes"]
+probes = ["net/probes", "dep:content_catalog"]
 
 [[example]]
 name = "proof"

@@ -294,7 +294,7 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
         credentials: Credentials {
             build: settings.build.clone(),
             rules_edition: rules::DEFAULTS.handshake_edition(),
-            combat_modes: Vec::new(),
+            combat_modes: combat_builtin::combat_modes().mode_versions(),
             sync_capable: false,
             games: Vec::new(),
             name: "server".to_string(),
@@ -307,7 +307,8 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
         quorum_percent: if is_crowd { 80 } else { 100 },
     };
     let level = LevelRequest::Stage(first.sim().level().id());
-    Ok(Server::new(config, level))
+    // The players need no Jedi Academy.
+    Ok(Server::new(config, level).with_ja_assets(false))
 }
 
 fn send(server: &mut Server, udp: &mut Udp, now: NetTime) {

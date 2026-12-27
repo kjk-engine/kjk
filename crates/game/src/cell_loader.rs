@@ -19,6 +19,7 @@ use crate::lifecycle::{Installer, LoadingScreen};
 use crate::light_probes::SampleHeights;
 use crate::net_join::planned;
 use crate::play::{BodyScene, Wear, compose};
+use crate::server_ports;
 use crate::stream_loader::{
     CellKey, FaultPhase, PlanTarget, PlanTicket, StreamLoader, StreamPriority, WarmOutcome,
     check_fault,
@@ -38,7 +39,7 @@ pub struct DressedScene {
 /// A module that is loaded for a cell.
 pub struct LoadedModule {
     pub level: Level,
-    /// `PreparedCellData::digest`. Open space has no files, and there it is zero.
+    /// `PreparedCellData::digest`. Open space and a port have no files, and there it is zero.
     pub digest: [u8; 32],
     /// None in a run that draws nothing.
     pub scene: Option<DressedScene>,
@@ -65,6 +66,9 @@ pub trait LoadsModules: Send + Sync {
     /// Makes the scene of `space` for `cell`, and its level if that is not known.
     fn start_space(&mut self, cell: CellId, space: &SpaceRequest, priority: StreamPriority);
 
+    /// Makes the port `name` of a server without game files for `cell` (`server_ports`).
+    fn start_port(&mut self, cell: CellId, name: &str, priority: StreamPriority);
+
     /// Nobody needs `cell` any more.
     fn cancel(&mut self, cell: CellId);
 
@@ -86,6 +90,8 @@ pub enum SpaceLevel {
     Known(Box<Level>),
     /// It is this module's level with nothing in it (`Level::as_open_space`).
     Like(InstallRequest),
+    /// It is that of a port with nothing in it.
+    LikePort(String),
 }
 
 /// What a job loads.
@@ -93,6 +99,7 @@ pub enum SpaceLevel {
 enum Wanted {
     Module(InstallRequest),
     Space(SpaceRequest),
+    Port(String),
 }
 
 /// What a job tells its loader.
@@ -141,19 +148,22 @@ impl ModuleLoader {
         let name = match &wanted {
             Wanted::Module(request) => request.module.clone(),
             Wanted::Space(_) => space_name(cell),
+            Wanted::Port(name) => name.clone(),
         };
         let target = PlanTarget {
             installer: installer.clone(),
             key: CellKey::module(installer.game, &name),
             want_scene: body.is_some(),
         };
-        let work = move |cancel: &AtomicBool| match &asked {
-            Wanted::Module(asked) => load(&installer, body.as_deref(), asked, cancel, &sender),
-            Wanted::Space(asked) => {
-                let loaded = prepare_space(&installer, body.as_deref(), &space_name(cell), asked);
-                if !cancel.load(Ordering::Acquire) {
-                    let _ = sender.send(News::Loaded(Box::new(loaded)));
-                }
+        let work = move |cancel: &AtomicBool| {
+            let body = body.as_deref();
+            let loaded = match &asked {
+                Wanted::Module(asked) => return load(&installer, body, asked, cancel, &sender),
+                Wanted::Space(asked) => prepare_space(&installer, body, &space_name(cell), asked),
+                Wanted::Port(name) => prepare_port(&installer, body, name),
+            };
+            if !cancel.load(Ordering::Acquire) {
+                let _ = sender.send(News::Loaded(Box::new(loaded)));
             }
         };
         let job = Job {
@@ -181,6 +191,13 @@ impl LoadsModules for ModuleLoader {
         let is_same = |job: &Job| matches!(job.wanted, Wanted::Space(_));
         if !self.runs(cell, priority, is_same) {
             self.begin(cell, Wanted::Space(space.clone()), priority);
+        }
+    }
+
+    fn start_port(&mut self, cell: CellId, name: &str, priority: StreamPriority) {
+        let is_same = |job: &Job| matches!(&job.wanted, Wanted::Port(had) if had == name);
+        if !self.runs(cell, priority, is_same) {
+            self.begin(cell, Wanted::Port(name.to_string()), priority);
         }
     }
 
@@ -304,19 +321,34 @@ fn prepare_space(
             let prepared = installer.prepare(&planned(request), false)?;
             prepared.plan.level.as_open_space()
         }
+        SpaceLevel::LikePort(port) => server_ports::level(installer, port)?.as_open_space(),
     };
+    let scene = || crate::space_view::scene(name, level.universe(), asked.at.as_ref());
+    let scene = body.map(|body| dress(scene(), body));
+    Ok(without_files(installer, level, scene))
+}
+
+/// Makes the port `name`.
+fn prepare_port(
+    installer: &Installer,
+    body: Option<&BodyScene>,
+    name: &str,
+) -> Result<LoadedModule, String> {
+    let level = server_ports::level(installer, name)?;
+    let scene = body.map(|body| dress(server_ports::scene(name), body));
+    Ok(without_files(installer, level, scene))
+}
+
+/// A cell that is not a module.
+fn without_files(installer: &Installer, level: Level, scene: Option<DressedScene>) -> LoadedModule {
     level.digests();
-    let scene = body.map(|body| {
-        let scene = crate::space_view::scene(name, level.universe(), asked.at.as_ref());
-        dress(scene, body)
-    });
-    Ok(LoadedModule {
+    LoadedModule {
         level,
         digest: [0; 32],
         scene,
         resolver: installer.base_resolver().ok().cloned().map(Arc::new),
         made: Vec::new(),
-    })
+    }
 }
 
 /// Loads the cells of a host's game (`host_cells::GameCells`), which are all

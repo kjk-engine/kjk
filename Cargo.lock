@@ -4057,6 +4057,7 @@ dependencies = [
  "script_ncs",
  "serde",
  "serde_json",
+ "server_port",
  "session",
  "sim",
  "sp-fidelity",
@@ -5088,13 +5089,15 @@ dependencies = [
 name = "kjk_server"
 version = "0.0.0"
 dependencies = [
- "collision",
+ "combat_builtin",
+ "content_catalog",
  "ctrlc",
  "faction_builtin",
  "getrandom 0.3.4",
  "net",
  "record",
  "rules",
+ "server_port",
  "sim",
  "sim_core",
  "sim_world",
@@ -7635,6 +7638,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "server_port"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "content_catalog",
+ "faction_api",
+ "faction_builtin",
+ "kjk_anim",
+ "record",
+ "sim",
+ "sim_core",
+ "space_api",
+ "vehicle_api",
 ]
 
 [[package]]
