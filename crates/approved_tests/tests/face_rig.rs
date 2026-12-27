@@ -534,6 +534,9 @@ fn controls_and_expressions_fade_in_and_out() {
     assert!(opened.windows(2).all(|two| (two[0] - two[1]).abs() < 0.12));
 
     // Another expression goes on from the strength the last one had.
+    let opens = |emotion: Emotion| emotion.strength("jaw_drop");
+    assert!(opens(Emotion::Surprised) > opens(Emotion::Afraid) + 0.1);
+    assert!(opens(Emotion::Afraid) > 0.1);
     let mut last = 0.0;
     head.rig.show(Emotion::Surprised, 1.0, Fade::default());
     for frame in 0..80 {
@@ -548,10 +551,10 @@ fn controls_and_expressions_fade_in_and_out() {
         assert!((now - last).abs() < 0.08, "jumps from {last} to {now}");
         last = now;
         if frame == 19 {
-            assert!((now - 0.4).abs() < 1e-4);
+            assert!((now - opens(Emotion::Surprised)).abs() < 1e-4);
         }
         if frame == 49 {
-            assert!((now - 0.15).abs() < 1e-4);
+            assert!((now - opens(Emotion::Afraid)).abs() < 1e-4);
         }
     }
     assert_eq!(last, 0.0);
@@ -567,7 +570,15 @@ fn every_expression_is_made_of_known_controls() {
             assert!((0.0..=1.0).contains(strength));
         }
     }
-    assert_eq!(Emotion::Smile.strength("lip_corner_puller_r"), 0.55);
+    // A name without its side counts for both sides, and one with a side only
+    // for its own.
+    let smile = (Emotion::Smile.controls().iter())
+        .find(|(name, _)| *name == "lip_corner_puller")
+        .expect("a smile lifts the corners of the mouth");
+    for side in ["lip_corner_puller_l", "lip_corner_puller_r"] {
+        assert_eq!(Emotion::Smile.strength(side), smile.1);
+    }
+    assert!(Emotion::Contempt.strength("lip_corner_puller_l") > 0.0);
     assert_eq!(Emotion::Contempt.strength("lip_corner_puller_r"), 0.0);
     let names: std::collections::BTreeSet<_> = file::CONTROLS.iter().collect();
     assert_eq!(names.len(), 68);

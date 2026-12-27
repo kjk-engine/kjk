@@ -27,7 +27,7 @@ use crate::speech::{Envelope, Visemes};
 use crate::transforms::Transforms;
 
 pub use face_act::cues::{self, Cue, Emotion, Fade};
-use face_act::laugh::{Laugh, laugh};
+use face_act::laugh::{Laugh, PARTS as LAUGH_PARTS, SHAKES as LAUGH_SHAKES, laugh};
 pub use face_act::{Line, Take, perform};
 use gaze::Axes;
 pub use gaze::Look;
@@ -106,11 +106,6 @@ const SWAY: f32 = 0.06;
 const SWAY_OPEN: f32 = 0.08;
 /// How fast (each second) a face gets into laughing and out of it again.
 const LAUGH_PACE: f32 = 5.0;
-/// How much less the lips part in a laugh than the jaw opens, as a share.
-const LAUGH_PARTS: f32 = 0.8;
-/// How much stronger the strongest "ha" makes the corners of the mouth than no
-/// "ha", as a share, and the same for the cheeks with the nose.
-const LAUGH_SHAKES: [f32; 2] = [0.22, 0.36];
 
 /// The node of a head that turns it (as in `head_look`).
 const HEAD_TURN_BONE: &str = "hturn_g";
@@ -896,15 +891,33 @@ impl FaceRig {
     }
 
     /// How the laugh moves the trunk (degrees to the left, up, and tilted) and
-    /// lifts the left and the right shoulder (metres). None for a face that
-    /// does not laugh.
+    /// lifts the left and the right shoulder (metres). It is the laugh of the
+    /// expression or the one in a performance. None for a face that does not
+    /// laugh.
     fn laughs_below(&self) -> Option<([f32; 3], [f32; 2])> {
-        let (by, laugh) = self.laughter.now(self.seed)?;
-        let by = by * self.life.saccades.clamp(0.0, 1.0);
-        Some((
-            laugh.trunk.map(|turn| turn * by),
-            laugh.shoulders.map(|up| up * by),
-        ))
+        let own = self.laughter.now(self.seed);
+        let mut below = own.map(|(by, laugh)| {
+            (
+                laugh.trunk.map(|turn| turn * by),
+                laugh.shoulders.map(|up| up * by),
+            )
+        });
+        for playing in [&self.fading, &self.playing].into_iter().flatten() {
+            let share = playing.share();
+            let told = playing.laughs();
+            if told.is_none() && below.is_none() {
+                continue;
+            }
+            let still = ([0.0; 3], [0.0; 2]);
+            let (turn, up) = below.unwrap_or(still);
+            let (to_turn, to_up) = told.unwrap_or(still);
+            below = Some((
+                std::array::from_fn(|n| turn[n] + (to_turn[n] - turn[n]) * share),
+                std::array::from_fn(|n| up[n] + (to_up[n] - up[n]) * share),
+            ));
+        }
+        let lively = self.life.saccades.clamp(0.0, 1.0);
+        below.map(|(turn, up)| (turn.map(|by| by * lively), up.map(|by| by * lively)))
     }
 
     /// Poses the eyes and the face bones. `seconds` is the time that blinks

@@ -136,6 +136,13 @@ impl Playing {
         sample_all(&self.take.head, self.at * self.take.rate)
     }
 
+    /// How a laugh in it moves the trunk and lifts the shoulders.
+    pub fn laughs(&self) -> Option<([f32; 3], [f32; 2])> {
+        let at = self.at * self.take.rate;
+        let shoulders = sample_all(&self.take.shoulders, at).unwrap_or([0.0; 2]);
+        Some((sample_all(&self.take.trunk, at)?, shoulders))
+    }
+
     /// Where the eyes point, if it says so.
     pub fn gaze(&self) -> Option<[f32; 2]> {
         sample_all(&self.take.gaze, self.at * self.take.rate)

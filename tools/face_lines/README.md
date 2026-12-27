@@ -14,7 +14,7 @@ mod for your own copy of the game and never into this repository.
 | Step | Tool | What it does |
 |---|---|---|
 | 1 | `games.py` | Lists every recording that a conversation uses, with its speaker, its text, the line before it and the direction that the writer left. KOTOR has 12,556 of them, and KOTOR II has 14,117. |
-| 2 | `lines.py` | Listens to each recording and writes a line file: the sounds and words with their times, the loudness and the pitch. |
+| 2 | `lines.py` | Listens to each recording and writes a line file: the sounds and words with their times, the loudness, the pitch and the laughs. |
 | 3 | `moods.py ask` | Writes batches of about 120 lines and a task text for agents. |
 | 4 | Agents | Read a batch each and say how every part of a line is meant. |
 | 5 | `moods.py read` | Checks the answers and puts them into the line files. |
@@ -33,6 +33,9 @@ python moods.py read lines room
 python check.py lines --out report.json
 python pack.py lines my_mod
 ```
+
+`python laughs.py k1.jsonl lines` finds only the laughs again, in line files that
+exist already.
 
 A step can be repeated. `lines.py` keeps the `moods` and the `acting` of a line
 that has a file already, so a line with a script written by hand stays as it is.
@@ -53,5 +56,8 @@ rooms with answers of different agents also show how often the agents agree.
 `requirements.txt` lists the Python packages. `ffmpeg` has to be on the path,
 because many recordings of the games are MP3 files. The first run of `lines.py`
 downloads the speech network
-[charsiu](https://github.com/lingjzhu/charsiu) (MIT license, about 720 MB). It
-runs on the processor, and a graphics card makes it faster.
+[charsiu](https://github.com/lingjzhu/charsiu) (MIT license, about 720 MB) and
+the sound network
+[Audio Spectrogram Transformer](https://github.com/YuanGongND/ast) (BSD license,
+about 350 MB), which hears the laughs. Both run on the processor, and a graphics
+card makes them faster.
