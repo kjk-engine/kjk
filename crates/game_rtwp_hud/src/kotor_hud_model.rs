@@ -1018,10 +1018,9 @@ fn gather_exact_items(
 
     if let Some(library) = library {
         let catalog = library.items();
-        // Consumables grouped by (spell_row, template) -> (min_item_id,
-        // total_count, kind, shelf, device).
-        let mut consumables: BTreeMap<(u16, String), (u32, u32, u8, items::Shelf, bool)> =
-            BTreeMap::new();
+        // Consumables grouped by (spell_row, template), each with its lowest
+        // item id and its total count.
+        let mut consumables: BTreeMap<(u16, String), ExactItem> = BTreeMap::new();
         // Mines grouped by (trap_row, template) -> (min_item_id, total_count).
         let mut mines: BTreeMap<(u8, String), (u32, u32)> = BTreeMap::new();
 
@@ -1072,30 +1071,26 @@ fn gather_exact_items(
             {
                 continue;
             }
-            let kind = consumable_kind_of(use_kind);
-            let shelf = use_kind.shelf();
             consumables
                 .entry((row, item.template.clone()))
-                .and_modify(|(min_id, count, ..)| {
-                    *min_id = (*min_id).min(item_id);
-                    *count = count.saturating_add(uses);
+                .and_modify(|listed| {
+                    listed.item_id = listed.item_id.min(item_id);
+                    listed.count = listed.count.saturating_add(uses);
                 })
-                .or_insert((item_id, uses, kind, shelf, device));
+                .or_insert_with(|| ExactItem {
+                    item_id,
+                    kind: consumable_kind_of(use_kind),
+                    shelf: Some(use_kind.shelf()),
+                    row,
+                    trap_row: None,
+                    count: uses,
+                    template: Some(item.template.clone()),
+                    device,
+                });
         }
 
-        for ((row, template), (item_id, count, kind, shelf, device)) in consumables {
-            seen_rows.push(row);
-            out.push(ExactItem {
-                item_id,
-                kind,
-                shelf: Some(shelf),
-                row,
-                trap_row: None,
-                count,
-                template: Some(template),
-                device,
-            });
-        }
+        seen_rows.extend(consumables.values().map(|listed| listed.row));
+        out.extend(consumables.into_values());
         for ((trap_row, template), (item_id, count)) in mines {
             out.push(ExactItem {
                 item_id,
