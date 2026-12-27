@@ -5648,7 +5648,10 @@ fn feat_picks() {
 /// client leaves it to the host. The power wheel lists offensive powers
 /// first. It leaves out what the player hid, lower tiers, and what is on
 /// the bar, except an item kind of which the character carries two or more
-/// different items. Mines are listed only with a rank in Demolitions. Choosing a feat
+/// different items. Mines are listed only with a rank in Demolitions. A
+/// device the party carries, such as the Sonic Emitter, is listed whenever
+/// it is not on the bar: when the bar was full as the device came, and after
+/// the player took it off the bar. Choosing a feat
 /// attack sets it for the weapon in hand. For two blades, a double-bladed
 /// weapon and empty hands, choosing it again turns it off. A single blade
 /// keeps no feat choice. A gun always uses a line the character
@@ -5661,7 +5664,7 @@ fn feat_picks() {
 #[test]
 fn action_bar_state() {
     approved_tests::init_stage_plugins();
-    probed("action bar", &sim::combat::bar_probes::probes(), 24);
+    probed("action bar", &sim::combat::bar_probes::probes(), 28);
 }
 
 /// The Force powers and feat attacks that the action bar and the power
