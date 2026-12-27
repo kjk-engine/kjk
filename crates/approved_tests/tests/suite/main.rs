@@ -125,6 +125,7 @@ mod replay_corpus;
 mod shader_lookdev_rewrite;
 mod sim_inputs_boundary;
 mod sim_inputs_golden;
+mod store_cache_recovery;
 mod studio_bake_serve;
 mod studio_editor;
 mod studio_formats_and_ja;

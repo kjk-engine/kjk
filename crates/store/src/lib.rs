@@ -211,6 +211,16 @@ impl Store {
         Ok(path)
     }
 
+    /// Removes `kind`'s file `key` if it exists.
+    pub fn remove(&self, kind: &str, key: &Key) -> io::Result<()> {
+        let path = self.path(kind, key);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
     /// `kind`'s file `key`: the one there, else what `make` makes, put.
     /// A store that cannot be written still answers with what `make` made.
     pub fn get_or_make<E>(
@@ -225,6 +235,33 @@ impl Store {
         let bytes = make()?;
         let _ = self.put(kind, key, &bytes);
         Ok(bytes)
+    }
+
+    /// `kind`'s file `key`, validated by `validate`. If the cached file fails
+    /// `validate`, `on_corrupt` receives its path and error, the corrupt file
+    /// is removed, `make` rebuilds it, and the validated output is stored back.
+    /// Returns `(made, value)`.
+    pub fn get_or_make_valid<T, E>(
+        &self,
+        kind: &str,
+        key: &Key,
+        mut validate: impl FnMut(&[u8]) -> Result<T, E>,
+        on_corrupt: impl FnOnce(&Path, &E),
+        make: impl FnOnce() -> Result<Vec<u8>, E>,
+    ) -> Result<(bool, T), E> {
+        if let Some(bytes) = self.get(kind, key) {
+            match validate(&bytes) {
+                Ok(value) => return Ok((false, value)),
+                Err(err) => {
+                    on_corrupt(&self.path(kind, key), &err);
+                    let _ = self.remove(kind, key);
+                }
+            }
+        }
+        let bytes = make()?;
+        let value = validate(&bytes)?;
+        let _ = self.put(kind, key, &bytes);
+        Ok((true, value))
     }
 
     /// A file of `kind` named `name` (not content-addressed: an index the
@@ -552,9 +589,13 @@ pub fn write_atomically_with(
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    // The file is closed before it gets its name.
+    // Flush file data to disk and close the handle before renaming into place,
+    // so an unclean shutdown cannot leave a zero-filled file at `path`.
     fs::File::create(&temporary)
-        .and_then(|mut file| write(&mut file))
+        .and_then(|mut file| {
+            write(&mut file)?;
+            file.sync_data()
+        })
         .and_then(|()| fs::rename(&temporary, path))
         .inspect_err(|_| {
             let _ = fs::remove_file(&temporary);

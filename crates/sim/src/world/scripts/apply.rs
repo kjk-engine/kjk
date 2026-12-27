@@ -1042,6 +1042,13 @@ pub(in crate::world) fn apply(
                     fighting.0.sheath = if held { Sheath::Lit } else { Sheath::Fight };
                 }
             }
+            Change::HoldWeapon { who } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && fighting.0.alive()
+                {
+                    fighting.0.sheath = Sheath::Lit;
+                }
+            }
             Change::Destroy { who, ms, going } => {
                 if let Some((entity, _)) = entities.iter().find(|(_, id)| id.0.0 == who.0)
                     && destroys

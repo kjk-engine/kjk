@@ -848,12 +848,15 @@ impl Installer {
             // preloads never mutate global state; record it now on commit.
             crate::lighting_bakes::note_played(self.game);
             warm.cutscene_models = self.cutscene_models(&resolver, &plan.level);
+            warm.stunt_placeables = self.stunt_placeables(&plan.level, &warm.instance_models);
             (Some(warm), ms)
         } else {
             match built_scene {
                 Some(built) => {
                     let (mut scene, ms) = built?;
                     scene.cutscene_models = self.cutscene_models(&resolver, &plan.level);
+                    scene.stunt_placeables =
+                        self.stunt_placeables(&plan.level, &scene.instance_models);
                     (Some(scene), ms)
                 }
                 None => (None, 0.0),
@@ -897,6 +900,37 @@ impl Installer {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// Scene model indices for placed placeables named by any staged
+    /// conversation's `StuntList`, even when the stunt model name is empty.
+    fn stunt_placeables(
+        &self,
+        level: &sim::Level,
+        instance_models: &std::collections::BTreeMap<u32, usize>,
+    ) -> std::collections::BTreeSet<usize> {
+        let tags: std::collections::BTreeSet<String> = level
+            .scripts()
+            .into_iter()
+            .flat_map(|library| library.dialogues())
+            .filter(|(_, dlg)| dlg.staged())
+            .flat_map(|(_, dlg)| dlg.stunts.iter())
+            .map(|(tag, _)| tag.to_ascii_lowercase())
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        if tags.is_empty() {
+            return std::collections::BTreeSet::new();
+        }
+        level
+            .module()
+            .into_iter()
+            .flat_map(|module| module.objects().enumerate())
+            .filter(|(_, object)| {
+                object.kind == sim::module::ObjectKind::Placeable
+                    && tags.contains(&object.tag.to_ascii_lowercase())
+            })
+            .filter_map(|(index, _)| instance_models.get(&(index as u32)).copied())
+            .collect()
     }
 
     /// `module`'s entry area as a scene, with its sound read, and how long
