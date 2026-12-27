@@ -360,8 +360,8 @@ A cell is one of the places that a universe simulates at once, such as a
 module, a ship's inside or a sector of space. This is the format for a session
 in which a player sees up to 4 cells (protocol 25). The server uses it when its
 universe has several active cells, and the next two sections say how the host and
-the client work. No game mode starts such a session yet. A session with one
-module has the same bytes as before.
+the client work. The space stage and `kjk-server` have such sessions. A session
+with one module has the same bytes as before.
 
 - Frames: the host sends `CELLS` (type 6) in place of `SNAPSHOT`, and the client
   sends `CELL_COMMANDS` (type 7) in place of `COMMANDS`. The messages 26 to 32
@@ -724,8 +724,9 @@ session in the classic form does not run this code.
   `rebuilt.txt` has a line `cell <cell> <epoch> <tick> <check>` for each snapshot of
   a cell.
 
-`kjk net host-space` is a host without a picture for the space stage, whose ships can leave
-the stage and travel (`docs/VEHICLES.md`). `space_stage` in the tests of `rig` flies its
+The space stage has a host inside of the player's program (`kjk_game::own_host`), and the
+player's own game joins it. `kjk net host-space` is the same host without a picture. The ships
+can leave the stage and travel (`docs/VEHICLES.md`). `space_stage` in the tests of `rig` flies its
 universe without a network.
 
 `kjk net host-cells` is a host without a picture for such a game. It runs two
@@ -779,7 +780,9 @@ server of the other universe. The program `kjk-server` starts such servers
 stops at any moment has every ship exactly once when it starts again.
 
 1. The old universe gives the ship away, and `Handoffs::send` writes it to the folder. The
-   old universe takes the ship back when that fails.
+   old universe takes the ship back when that fails. When the old universe is saved in a
+   database, the host calls `Handoffs::hold_ship` instead. Nobody else can take a held ship.
+   It is let go by the first save that knows that the ship has left.
 2. The new universe answers. `Handoffs::receive` writes where the ship arrives and then
    takes it in. `Handoffs::decline` writes that the ship cannot come.
 3. A ship that was turned down goes back with `Handoffs::take_back`.
@@ -788,8 +791,13 @@ stops at any moment has every ship exactly once when it starts again.
 
 A universe that is loaded can be older than some handoffs. `Handoffs::recover` does them
 again in the right order. It takes out ships that left after the save, and it brings in
-ships that arrived after it. It has to be the newest save of the universe. A thing that a
-crew dropped between the save and the next handoff can be lost.
+ships that arrived after it. It has to be the newest save of the universe. A held ship that
+the save does not know is removed, because in the save the ship has never left.
+
+Without held ships, what happened between the last save and the departure could happen twice
+or not at all. If somebody aboard paid somebody at the port and the server stopped before the
+next save, the other universe had the ship with the smaller amount, and the port had lost the
+payment. If somebody at the port paid somebody aboard, both of them had the credits.
 
 Two processes can use the same folder, because each file is written by only one of them.
 A file gets its name only after all of it is on the disk.
@@ -802,12 +810,14 @@ not stop the game. One ship after the other leaves or comes:
 
 1. The host takes a ship on its way out of the universe between two ticks. The ferry writes
    it to the folder with the keys of its players. The players stay connected and see
-   nothing new until the ship has arrived.
+   nothing new until the ship has arrived. With a database, the host then asks for a save,
+   and the ship waits in the folder until the save is written.
 2. The ferry of the other universe looks at the folder every 50 milliseconds and finds the
    ship. Its host chooses a seat for each player and keeps it with `Server::reserve`. A
    player keeps the number of the seat when it is free. The ship comes into the universe
    between two ticks, and the ferry writes the answer.
-3. The first host sees the answer and sends the players to the other server.
+3. The first host sees the answer and sends the players to the other server. It remembers for
+   a minute where they went.
 
 The other host can refuse the ship, for example when it has no free seat or does not know
 the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the ship
@@ -822,6 +832,13 @@ cannot be written comes back at once. The recording has every handoff.
 A server that starts again calls `Handoffs::recover` first. Then it keeps the seats of the
 players in its last save, and after them the seats that `Handoffs::arrived` lists. These are
 the players whose ship came after the save.
+
+The save also lists the players who left with a ship and may not know it yet (`Gone` in
+`universe_host::storage`). Such a player connects to the old server again when it stopped
+before it could send them away. `UniverseHost::remember_gone` sends them to the other server.
+It keeps their old seats as long as their ship can still come back. Without this list they
+would be new players and get new characters. The other server may not run yet at this moment,
+so the host also knows the usual address of each server (`UniverseHost::set_homes`).
 
 ### Where the other servers are
 
@@ -839,7 +856,8 @@ over TCP. `Member` is a thread in each process that rents a universe from it.
 - **Without the directory.** A process that cannot reach the directory goes on with what it
   heard last. `Database::claim` makes sure that only one process writes a universe, so the
   directory does not have to. A directory that starts again learns everything from the
-  processes within a second.
+  processes. In its first 3 seconds it gives a universe only to a process that had it already.
+  Without this rule, a process that waits could get the universe of one that runs.
 - **Secret.** The directory and the processes share a secret. Each message has a checksum
   that needs the secret, so nobody else can send players to a wrong address. The messages are
   not encrypted.
@@ -882,7 +900,7 @@ during that time.
   again.
 - **Commits.** A `Commit` has all rows that changed in all cells since the commit before it,
   so nothing can be in two places in the database. It also names its reasons, such as a
-  trade or a docking, and the players whose seats are kept.
+  trade or a docking, the players whose seats are kept, and the players who left with a ship.
 - **Pace.** `Pace` says when the universe is written. That is at least 30 ticks after the
   last time when something important happened, and 30 seconds after the last time in any
   case. A server that stops at once can lose what happened since the last commit.

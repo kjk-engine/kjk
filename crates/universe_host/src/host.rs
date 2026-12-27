@@ -35,11 +35,12 @@ use sim::{
 
 use crate::keeper::{Keeper, Kept};
 use crate::stepper::{Failure, Tried, UniverseSlot, UniverseStepped, UniverseStepper};
-use crate::storage::{Guest, Reason};
+use crate::storage::{Guest, Players, Reason};
 use crate::view::{Asks, Leaving, UniverseView, Viewer};
 
 mod harbour;
 
+use harbour::Harbour;
 pub use harbour::Passage;
 
 /// The cells of the players are read once in so many ticks.
@@ -286,11 +287,13 @@ pub struct UniverseHost {
     living: BTreeMap<CellId, CellId>,
     /// Those of them that are like an area but are open space.
     over_areas: BTreeSet<CellId>,
+    /// No module starts ([`Self::stay`]).
+    stays: bool,
     /// The modules that were refused after the last tick.
     refused: Vec<(String, GroupMove)>,
     events: VecDeque<HostEvent>,
     keeper: Option<Keeper>,
-    harbour: Option<harbour::Harbour>,
+    harbour: Option<Harbour>,
 }
 
 impl UniverseHost {
@@ -354,6 +357,7 @@ impl UniverseHost {
             max_active,
             living: BTreeMap::new(),
             over_areas: BTreeSet::new(),
+            stays: false,
             refused: Vec::new(),
             events: VecDeque::new(),
             keeper: None,
@@ -364,6 +368,14 @@ impl UniverseHost {
             host.tell(now, server, &TickInput::default(), &moment, view);
         }
         host
+    }
+
+    /// The players stay in this universe. A script that starts a new module is refused
+    /// ([`HostEvent::Refused`]), also when all players would go.
+    #[must_use]
+    pub fn stay(mut self) -> Self {
+        self.stays = true;
+        self
     }
 
     /// The last tick that was queued.
@@ -427,7 +439,7 @@ impl UniverseHost {
         if let (Some(keeper), Some(copy)) = (&mut self.keeper, copy) {
             let mut kept = Vec::from_iter(keeper.wait());
             if !kept.contains(&Kept::Superseded) {
-                keeper.keep(copy, guests_of(server));
+                keeper.keep(copy, players_of(server, self.harbour.as_ref()));
                 kept.extend(keeper.wait());
             }
             kept.into_iter().for_each(|kept| self.note_kept(kept));
@@ -737,7 +749,7 @@ impl UniverseHost {
         if let Some(keeper) = &mut self.keeper {
             keeper.hear(&view.events);
             if let Some(copy) = view.copy {
-                keeper.keep(*copy, guests_of(server));
+                keeper.keep(*copy, players_of(server, self.harbour.as_ref()));
             }
         }
         self.active = moment.snapshots.keys().copied().collect();
@@ -869,7 +881,14 @@ impl UniverseHost {
         let before = std::mem::take(&mut self.refused);
         for left in leaving {
             let module = left.module;
-            let why = match server.can_move(&left.movers) {
+            let can_move = match self.stays {
+                true => Err(GroupMove {
+                    movers: left.movers.clone(),
+                    stay: Vec::new(),
+                }),
+                false => server.can_move(&left.movers),
+            };
+            let why = match can_move {
                 Ok(()) => {
                     self.state = State::Over;
                     self.events.push_back(HostEvent::NewModule {
@@ -967,10 +986,17 @@ fn open_space(area: Option<CellAbout>) -> CellAbout {
     }
 }
 
-/// Everybody whose seat is kept when the server starts again.
-fn guests_of(server: &Server) -> Vec<Guest> {
+/// Everybody whose seat is kept when the server starts again, and those who left with a ship.
+/// Nobody is both. Who left has the old seat until the other server has the ship, but the
+/// character in this seat can soon be that of somebody who comes with another ship.
+fn players_of(server: &Server, harbour: Option<&Harbour>) -> Players {
+    let gone = harbour.map_or_else(Vec::new, Harbour::gone);
     let keys = server.seat_keys().into_iter();
-    keys.map(|(seat, key)| Guest { seat, key }).collect()
+    let guests = keys
+        .filter(|(_, key)| gone.iter().all(|one| one.key != *key))
+        .map(|(seat, key)| Guest { seat, key })
+        .collect();
+    Players { guests, gone }
 }
 
 /// The seats with a player, by rising number.

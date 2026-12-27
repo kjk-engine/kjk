@@ -28,6 +28,7 @@ mod pr1387_fixes;
 mod pushes;
 mod scripts;
 mod seams;
+mod server_stops;
 mod stops;
 mod threads;
 mod trades;

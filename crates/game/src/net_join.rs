@@ -128,6 +128,8 @@ pub struct Joining {
     pub brought: Option<crate::own_character::Brought>,
     /// The socket's receive buffer, as the OS gave it.
     recv_buffer: Option<usize>,
+    /// The host, when it runs inside of this program. It ends with the session.
+    pub own_host: Option<crate::own_host::OwnHost>,
 }
 
 impl Joining {
@@ -832,6 +834,7 @@ fn attempt_through_lobby(
                     rules: Arc::clone(&way.rules),
                     plan_delay: Duration::ZERO,
                     recv_buffer,
+                    own_host: None,
                 });
             }
             match event {

@@ -6,7 +6,11 @@
 //! has every ship exactly once when it starts again:
 //!
 //! 1. The old universe gives the ship away, and [`Handoffs::send`] writes it to the disk.
-//!    When that fails, the old universe has it back at once.
+//!    When that fails, the old universe has it back at once. A server with a database uses
+//!    [`Handoffs::hold_ship`] instead. The other universe does not see the ship then until a
+//!    save of the old universe knows that it left. Otherwise the old universe could start again
+//!    from an older save. For example, somebody would have the credits again that they gave to
+//!    a player aboard just before the ship left.
 //! 2. The new universe takes the ship in ([`Handoffs::receive`]) or turns it down
 //!    ([`Handoffs::decline`]). Its answer is on the disk before anything changes in it.
 //! 3. A ship that was turned down goes back to the old universe ([`Handoffs::take_back`]).
@@ -186,6 +190,9 @@ impl Store for Folder {
 /// The files of one handoff. The names are its number and the word here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum File {
+    /// The same bytes as those of the ship, while no save of the old universe knows that it
+    /// left. Nobody but the old universe looks at it.
+    Held,
     /// The ship itself, and the keys of its players ([`Crew`]). The old universe writes it.
     Ship,
     /// What the new universe says to it ([`Answer`]).
@@ -200,7 +207,8 @@ enum File {
 }
 
 impl File {
-    /// The ship is the first one that is removed, because the others mean nothing alone.
+    /// The files of a ship that the other universe can see. The ship is the first one that is
+    /// removed, because the others mean nothing alone.
     const ALL: [Self; 5] = [
         Self::Ship,
         Self::Answer,
@@ -211,6 +219,7 @@ impl File {
 
     fn of(self, id: HandoffId) -> String {
         let word = match self {
+            Self::Held => "held",
             Self::Ship => "ship",
             Self::Answer => "answer",
             Self::Back => "back",
@@ -478,6 +487,44 @@ impl<S: Store> Handoffs<S> {
         self.put(handoff.id, File::Ship, &ship_to_bytes(handoff, crew))
     }
 
+    /// Writes a ship that has left its universe, but the other universe does not see it before a
+    /// save of the old one knows that it left ([`Self::saved`]). When the old universe starts
+    /// again from a save that does not know it, the ship has never left ([`Self::recover`]).
+    pub fn hold_ship(&mut self, handoff: &Handoff, crew: &Crew) -> Result<(), Failed> {
+        self.put(handoff.id, File::Held, &ship_to_bytes(handoff, crew))
+    }
+
+    /// The ships of the universe `own` that the other universes do not see yet.
+    pub fn held(&self, own: u16) -> Result<Vec<HandoffId>, Failed> {
+        // One that was let go can have both files when the disk stopped working in between.
+        self.pick_files(File::Held, |id| {
+            Ok(id.from == own && self.get(id, File::Ship)?.is_none())
+        })
+    }
+
+    /// The handoffs of `own` with a file for a held ship.
+    fn holds(&self, own: u16) -> Result<Vec<HandoffId>, Failed> {
+        self.pick_files(File::Held, |id| Ok(id.from == own))
+    }
+
+    /// A ship that the other universe does not see yet.
+    pub fn read_held(&self, id: HandoffId) -> Result<Handoff, Failed> {
+        let bytes = self.get(id, File::Held)?.ok_or(Failed::Unknown(id))?;
+        let (handoff, _) = ship_from_bytes(&bytes).map_err(Failed::Store)?;
+        Ok(handoff)
+    }
+
+    /// The other universe can see the ship from now on.
+    fn let_go(&mut self, id: HandoffId) -> Result<(), Failed> {
+        // The ship is there already when the server stopped before it removed the other file.
+        if self.get(id, File::Ship)?.is_none()
+            && let Some(bytes) = self.get(id, File::Held)?
+        {
+            self.put(id, File::Ship, &bytes)?;
+        }
+        self.remove(id, File::Held)
+    }
+
     /// Writes that the new universe has taken the ship in at `arrival`.
     pub fn store_taken(&mut self, id: HandoffId, arrival: &Arrival) -> Result<(), Failed> {
         let answer = Answer::Taken(arrival.clone());
@@ -605,11 +652,16 @@ impl<S: Store> Handoffs<S> {
     }
 
     /// The newest save of a universe is on the disk, and `save` is what it remembers of its
-    /// handoffs (`UniverseHead::handoffs`). Handoffs that both universes have saved are
-    /// removed.
+    /// handoffs (`UniverseHead::handoffs`). The other universes see the ships that left before
+    /// it. Handoffs that both universes have saved are removed.
     pub fn saved(&mut self, save: &HandoffMarks) -> Result<(), Failed> {
         self.sweep()?;
         let own = save.share().nth;
+        for id in self.holds(own)? {
+            if save.wrote(id) {
+                self.let_go(id)?;
+            }
+        }
         for id in self.pick(|id| Ok(id.from == own || id.to == own))? {
             let Some(answer) = self.answer(id)? else {
                 continue;
@@ -652,6 +704,14 @@ impl<S: Store> Handoffs<S> {
         let alone = |why| Stuck { id: None, why };
         self.sweep().map_err(alone)?;
         let own = universe.share().nth;
+        for id in self.holds(own).map_err(alone)? {
+            let done = match universe.wrote(id) {
+                true => self.let_go(id),
+                // The save still has the ship, and nobody else has seen it.
+                false => self.remove(id, File::Held),
+            };
+            done.map_err(|why| Stuck { id: Some(id), why })?;
+        }
         let ids = self.pick(|id| Ok(id.from == own || id.to == own));
         let mut all = Vec::new();
         for id in ids.map_err(alone)? {
@@ -716,6 +776,7 @@ impl<S: Store> Handoffs<S> {
         for (name, parts) in ids {
             if let Some((id, _)) = parts
                 && let Ok(id) = HandoffId::from_str(id)
+                && *name != File::Held.of(id)
                 && names.binary_search(&File::Ship.of(id)).is_err()
                 && self.get(id, File::Ship)?.is_none()
             {
@@ -730,11 +791,20 @@ impl<S: Store> Handoffs<S> {
         &self,
         is_wanted: impl Fn(HandoffId) -> Result<bool, Failed>,
     ) -> Result<Vec<HandoffId>, Failed> {
+        self.pick_files(File::Ship, is_wanted)
+    }
+
+    /// The numbers of the handoffs with the file `file` that `is_wanted` chooses.
+    fn pick_files(
+        &self,
+        file: File,
+        is_wanted: impl Fn(HandoffId) -> Result<bool, Failed>,
+    ) -> Result<Vec<HandoffId>, Failed> {
         let mut found = Vec::new();
         for name in self.store.names().map_err(Failed::Store)? {
             let id = name.split_once('.').map(|(id, _)| HandoffId::from_str(id));
             if let Some(Ok(id)) = id
-                && File::Ship.of(id) == name
+                && file.of(id) == name
                 && is_wanted(id)?
             {
                 found.push(id);

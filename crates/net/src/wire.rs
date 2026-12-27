@@ -97,8 +97,9 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// (`Action::OrderWing`, tag 93), one for the helm of a ship
 /// (`Action::OrderHelm`, tag 94), one for where it travels
 /// (`Action::OrderTravel`, tag 95), the wish of a player to skip time
-/// (`Action::SkipTime`, tag 97), and what a player does on a screen of a mod
-/// (`Action::UseScreen`, tag 98). The tag 96 (`Action::AnswerTrade`) is only for
+/// (`Action::SkipTime`, tag 97), what a player does on a screen of a mod
+/// (`Action::UseScreen`, tag 98), and an order for the crew, the squad or the
+/// parts of a ship (`Action::OrderCraft`, tag 99). The tag 96 (`Action::AnswerTrade`) is only for
 /// recordings, because no client may send it. The host tells each player what
 /// the sensors of that player's craft have found (`Message::SeatContacts`,
 /// message 33). It tells the players of a session with several cells where their

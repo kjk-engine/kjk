@@ -7,6 +7,10 @@
 //! which only culls: the box is larger than the level, and may be larger
 //! than that plane's distance.
 //!
+//! The suns, planets and moons of open space are models of the same kind
+//! (`kjk_game::space_bodies`). Each of them stands in its own direction from the
+//! camera.
+//!
 //! A level without a sky box has no marked model, so the frame's step
 //! looks at nothing there.
 
@@ -14,6 +18,7 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::prelude::*;
 
 use kjk_game::scene::{DormantCell, RenderOrigin, SceneRoot, to_game_world};
+use kjk_game::space_bodies::{SkyBodies, is_body};
 
 pub struct SkyBoxPlugin;
 
@@ -44,7 +49,12 @@ type Cameras<'w, 's> =
 type Skies<'w, 's> = Query<
     'w,
     's,
-    (Entity, &'static mut Transform),
+    (
+        Entity,
+        &'static Name,
+        &'static mut Transform,
+        &'static mut Visibility,
+    ),
     (With<SkyBox>, Without<Camera3d>, Without<DormantCell>),
 >;
 
@@ -53,7 +63,7 @@ type Skies<'w, 's> = Query<
 fn follow_camera(
     mut commands: Commands,
     cameras: Cameras,
-    origin: Option<Res<RenderOrigin>>,
+    (origin, bodies): (Option<Res<RenderOrigin>>, Option<Res<SkyBodies>>),
     mut skies: Skies,
     children: Query<&Children>,
     meshes: Query<(), (With<Mesh3d>, Without<NoFrustumCulling>)>,
@@ -66,10 +76,20 @@ fn follow_camera(
         return;
     };
     let in_game = to_game_world(eye.translation, origin.as_deref());
-    for (sky, mut transform) in &mut skies {
-        if transform.translation != in_game {
-            transform.translation = in_game;
+    for (sky, name, mut transform, mut visibility) in &mut skies {
+        let mut place = Transform::from_translation(in_game);
+        if is_body(name) {
+            // A slot without a body is hidden.
+            let body = (bodies.as_ref()).and_then(|bodies| bodies.0.get(name.as_str()));
+            let shown = match body {
+                Some(_) => Visibility::Inherited,
+                None => Visibility::Hidden,
+            };
+            visibility.set_if_neq(shown);
+            place = body.copied().unwrap_or(Transform::IDENTITY);
+            place.translation += in_game;
         }
+        transform.set_if_neq(place);
         for below in children.iter_descendants(sky) {
             if meshes.contains(below) {
                 commands.entity(below).insert(NoFrustumCulling);

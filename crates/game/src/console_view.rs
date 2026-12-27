@@ -1266,6 +1266,9 @@ fn run_lines(
                                 SessionIntent::Warp { module, arrival }
                             }
                             commands::Start::Sandbox => SessionIntent::Sandbox,
+                            commands::Start::Space { is_hosted } => {
+                                SessionIntent::Space { is_hosted }
+                            }
                             commands::Start::Load(id) => {
                                 if !save_exists(&id) {
                                     let text = format!(

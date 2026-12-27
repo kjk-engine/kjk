@@ -1,6 +1,7 @@
 //! The processes of a server.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +32,8 @@ const SAYS_AGAIN_US: u64 = 10_000_000;
 const LOOKS_EVERY_US: u64 = 100_000;
 /// A process that waits for a universe looks so often whether it has it.
 const WAITS: Duration = Duration::from_millis(50);
+/// A process waits so long until the one that had the universe before gives the socket free.
+const FREES: Duration = Duration::from_secs(60);
 /// How long the players have to load the levels.
 const LOAD_WAIT_US: u64 = 30_000_000;
 
@@ -76,12 +79,20 @@ pub fn universe(
         universe: nth,
         address: own.address,
         tick: last.unwrap_or(0),
+        runs: false,
     };
     let secret = Secret::of(&settings.secret);
     let member = Member::start(settings.directory, secret, ask).map_err(text)?;
     if !waits_for_universe(&member, stops, say) {
         return Ok(());
     }
+    let started = Instant::now();
+    let now = move || NetTime(started.elapsed().as_micros() as u64);
+    let time: Clock = Arc::new(now);
+    // The process that had the universe before saves it until it notices that it has lost it.
+    let Some(mut udp) = opens(own.listen, &time, settings.seats, stops, say)? else {
+        return Ok(());
+    };
 
     let claim = database.claim(nth).map_err(text)?;
     for note in &claim.notes {
@@ -116,8 +127,6 @@ pub fn universe(
     world.settle(nth, &mut universe);
     universe.set_portals_wait(true);
 
-    let started = Instant::now();
-    let now = move || NetTime(started.elapsed().as_micros() as u64);
     let mut server = server_of(settings, &universe)?;
     // A player without a character comes as a new one.
     let arrived = handoffs.arrived(&universe).map_err(text)?.into_iter();
@@ -128,9 +137,6 @@ pub fn universe(
         }
     }
     let ferry = Ferry::start(handoffs, &universe).map_err(text)?;
-    let time: Clock = Arc::new(now);
-    let mut udp = Udp::bind_with(own.listen, time, SocketConfig::host(settings.seats))
-        .map_err(|why| format!("players cannot connect to {}: {why}", own.listen))?;
     let added = AddedInterest::default();
     let mut host = UniverseHost::start(now(), &mut server, universe, world.cells(nth), added);
     let writer = Writer::new(Box::new(database), nth, &claim, written);
@@ -140,6 +146,10 @@ pub fn universe(
     };
     host.save_with(now(), &mut server, Keeper::start(writer, pace));
     host.sail_with(ferry, others(&member.known().servers, nth));
+    let homes = (0..).zip(&settings.universes);
+    let homes = homes.map(|(nth, universe)| (nth, universe.address));
+    host.set_homes(others(&homes.collect(), nth));
+    host.remember_gone(now(), &mut server, &claim.gone);
     say(&format!(
         "the universe {nth} runs from tick {}, and players connect to {}",
         host.tick(),
@@ -238,6 +248,38 @@ fn record(
 
 fn text(why: impl ToString) -> String {
     why.to_string()
+}
+
+/// Opens the socket at `listen` for the players. The process that had the universe before can
+/// still have it, for example when it stood still for some seconds. It ends when it notices that
+/// it has lost the universe, and this process waits for that. There is no socket when this
+/// process has to stop before.
+fn opens(
+    listen: SocketAddr,
+    time: &Clock,
+    seats: u8,
+    stops: &AtomicBool,
+    say: Say<'_>,
+) -> Result<Option<Udp>, String> {
+    let begun = Instant::now();
+    let mut has_said = false;
+    while !stops.load(Ordering::Relaxed) {
+        let why = match Udp::bind_with(listen, Arc::clone(time), SocketConfig::host(seats)) {
+            Ok(udp) => return Ok(Some(udp)),
+            Err(why) => why,
+        };
+        if why.kind() != ErrorKind::AddrInUse || begun.elapsed() > FREES {
+            return Err(format!("players cannot connect to {listen}: {why}"));
+        }
+        if !has_said {
+            say(&format!(
+                "another process still uses {listen}. This one waits for it"
+            ));
+            has_said = true;
+        }
+        std::thread::sleep(WAITS);
+    }
+    Ok(None)
 }
 
 /// The tick of the last save of the universe `nth`.

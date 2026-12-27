@@ -1,24 +1,64 @@
 //! Checks of the universe that `kjk net host-space` hosts. The level is the stage's own one
 //! without the parts that come from a game.
 
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use kjk_game::{installs, space_arena};
+use kjk_game::host_cells::{LoadedCell, LoadsCells};
+use kjk_game::own_host::{self, Joins, OwnHost, PAD, Spec, begin};
+use kjk_game::stage_cells::{self, StageCells};
+use kjk_game::stream_loader::CellKey;
+use kjk_game::{installs, solo, space_arena, space_bodies};
+use net::io::Udp;
+use net::netem::Conditions;
+use net::session::cells_msg::CellPlace;
+use net::session::{Client, ClientConfig, ClientEvent};
+use net::{NetTime, Peer, Transport};
 use sim::action::{Action, Goal, TravelOrder};
 use sim::combat::Sheet;
 use sim::motion::AnimTable;
 use sim::notice::Notice;
 use sim::probe::{Checks, check};
 use sim::{
-    CellId, CellKind, InternId, Level, Origin, RuleBook, Seat, SimId, StepReason, TickInput,
-    TravelStep, Universe,
+    CellId, CellKind, Command, InternId, Level, Origin, RuleBook, Seat, SimId, Snapshot,
+    StepReason, TickInput, TravelStep, Universe, WorldConfig,
 };
-use universe_host::host::Cells as _;
-
-use crate::net_host_space_verb::{PAD, PadCells, begin};
 
 const PILOT: Seat = Seat(0);
 const COURIER: &str = "kjk.vehicles:vehicle/courier";
+/// The planet that the station of the space stage goes round.
+const PRIME: &str = "kjk.space:body/halvane_prime";
+const DANTOOINE: &str = "kjk.space:body/dantooine";
+/// The area of KOTOR where ships can land.
+const COURTYARD: &str = "kjk.space:site/dantooine_courtyard";
+const OPEN_SPACE: &str = "open space";
+
+/// The stage as a level, without a picture and without the files of a game.
+fn level(ports: &server_port::Ports) -> Level {
+    let (solids, anims) = (space_arena::collision(), AnimTable::stand_in());
+    Level::new(space_arena::NAME, Arc::new(solids), Arc::new(anims))
+        .with_stage_plugins(Vec::new())
+        .with_nav(Arc::new(space_arena::nav()))
+        .with_vehicles(Arc::clone(ports.vehicles()))
+        .with_universe(Arc::clone(ports.stars()))
+        .with_kind(CellKind::Space)
+        .with_crafts(space_arena::crafts())
+}
+
+fn ports() -> Result<server_port::Ports, String> {
+    installs::stage_ports_of(crate::engine())
+}
+
+/// The courier in `world`.
+fn courier(world: &Snapshot) -> Option<SimId> {
+    let courier = InternId::of(COURIER);
+    let mut crafts = world.crafts.iter();
+    crafts
+        .find(|(_, craft)| craft.body.is_some_and(|body| body.class == courier))
+        .map(|(id, _)| *id)
+}
 
 struct Stage {
     universe: Universe,
@@ -29,32 +69,18 @@ struct Stage {
 
 impl Stage {
     fn new() -> Result<Self, String> {
-        let (vehicles, stars) =
-            installs::content_with(crate::engine(), space_arena::OWNER, &space_arena::site())?;
-        let (solids, anims) = (space_arena::collision(), AnimTable::stand_in());
-        let level = Level::new(space_arena::NAME, Arc::new(solids), Arc::new(anims))
-            .with_stage_plugins(Vec::new())
-            .with_nav(Arc::new(space_arena::nav()))
-            .with_vehicles(vehicles)
-            .with_universe(stars)
-            .with_kind(CellKind::Space)
-            .with_crafts(space_arena::crafts());
+        let level = level(&ports()?);
         let sheet = Sheet::dev_jedi();
         let rules = Arc::new(RuleBook::defaults());
         let mut universe = begin((level, sheet), rules, 2, false)?;
-        let mut cells = PadCells { sheet };
+        let mut cells = own_host::cells(sheet, &Vec::new());
         for seat in [PILOT, Seat(1)] {
             let new = cells.new_character(seat, &[PAD].into());
             let new = new.ok_or("the pad does not run")?;
             universe.add_character(seat, &new)?;
         }
-        let courier = InternId::of(COURIER);
         let pad = universe.cell_mut(PAD).ok_or("there is no pad")?;
-        let crafts = &pad.snapshot().crafts;
-        let ship = crafts
-            .iter()
-            .find(|(_, craft)| craft.body.is_some_and(|body| body.class == courier));
-        let ship = ship.ok_or("there is no courier")?.0;
+        let ship = courier(&pad.snapshot()).ok_or("there is no courier")?;
         Ok(Self {
             universe,
             ship,
@@ -181,12 +207,269 @@ fn places() -> Result<String, String> {
     )
 }
 
+/// Loads a field for each area of a game, because the checks have no files of one.
+struct Fields {
+    level: Level,
+    asked: Vec<CellId>,
+}
+
+impl LoadsCells for Fields {
+    fn begin(&mut self, cell: CellId, _: &CellKey) {
+        self.asked.push(cell);
+    }
+
+    fn cancel(&mut self, cell: CellId) {
+        self.asked.retain(|asked| *asked != cell);
+    }
+
+    fn finished(&mut self) -> Vec<(CellId, Result<LoadedCell, String>)> {
+        let field = |cell| {
+            let loaded = LoadedCell {
+                level: self.level.clone(),
+                config: WorldConfig::one_seat(),
+                digest: self.level.id().digest,
+            };
+            (cell, Ok(loaded))
+        };
+        self.asked.drain(..).map(field).collect()
+    }
+}
+
+/// The game of one player, which has the host in the same program.
+struct Alone {
+    goals: Goals,
+    client: Client,
+    /// The space stage and the ports, by their names.
+    levels: BTreeMap<String, Level>,
+    /// Where each cell is that the player was in, in this order.
+    been: Vec<String>,
+    places: BTreeMap<CellId, String>,
+    ended: Option<String>,
+}
+
+impl Alone {
+    /// The level of the area `name`.
+    fn level(&self, name: &str) -> Result<Level, String> {
+        let known = self.levels.get(name).cloned();
+        known.ok_or_else(|| format!("there is no {name}"))
+    }
+
+    fn hear(&mut self, now: NetTime, event: ClientEvent) {
+        match event {
+            ClientEvent::NeedLevel(_) => {
+                self.places.insert(PAD, space_arena::NAME.into());
+                let level = self.level(space_arena::NAME);
+                self.client.provide_level(now, level);
+            }
+            ClientEvent::NeedCell { cell, place, .. } => {
+                let (name, level) = match &place {
+                    CellPlace::Record(name) => (name.clone(), self.level(name)),
+                    CellPlace::Space { like } => {
+                        let level = match like.as_deref() {
+                            Some(CellPlace::Record(name)) => self.level(name),
+                            Some(CellPlace::Module(request)) => self.level(&request.module),
+                            _ => Err("space that is like nothing".into()),
+                        };
+                        (
+                            "open space".into(),
+                            level.map(|level| level.as_open_space()),
+                        )
+                    }
+                    CellPlace::Module(request) => {
+                        (request.module.clone(), self.level(&request.module))
+                    }
+                };
+                self.places.insert(cell, name);
+                self.client.provide_cell(now, cell, level);
+            }
+            ClientEvent::Ended(why) => self.ended = Some(why.to_string()),
+            _ => {}
+        }
+    }
+
+    /// Flies from the pad to the planet, down to its area, and back into space. An order that
+    /// cannot be carried out is refused, so both orders in space are given in turns.
+    fn fly(&mut self, turn: u32) {
+        let Some((vehicle, is_going)) = self.client.authority().and_then(|world| {
+            let ship = courier(world)?;
+            let is_going = |(id, craft): &(SimId, sim::craft::CraftState)| {
+                *id == ship && craft.travel.is_some()
+            };
+            Some((ship, world.crafts.iter().any(is_going)))
+        }) else {
+            return;
+        };
+        if is_going {
+            return;
+        }
+        let goal = match (self.been.len(), turn % 2) {
+            (0 | 1, _) => {
+                self.client.act(Action::EnterSeat { vehicle, seat: 0 });
+                Goal::Launch
+            }
+            (3, _) => Goal::Launch,
+            (_, 0) => Goal::Land(self.goals.site),
+            (_, _) => self.goals.way,
+        };
+        self.client.act(Action::OrderTravel(TravelOrder::Go(goal)));
+    }
+}
+
+/// Where a player flies, and the name of the area there.
+#[derive(Clone)]
+struct Goals {
+    /// How the ship gets near the planet.
+    way: Goal,
+    site: InternId,
+    area: String,
+}
+
+/// The network client of one player joins the host in the same program, takes the helm of the
+/// courier, flies to another planet, lands there and takes off again. The host ends with the
+/// session. The planet is Halvane Prime with its port, or Dantooine with the `courtyard` of
+/// KOTOR. The jump to Dantooine takes most of a minute.
+fn alone(courtyard: bool) -> Result<String, String> {
+    let (ports, sheet) = (ports()?, Sheet::dev_jedi());
+    let areas = stage_cells::areas(ports.stars(), space_arena::NAME);
+    let goals = match courtyard {
+        true => {
+            let site = InternId::of(COURTYARD);
+            let area = areas.iter().find(|area| area.site == site);
+            Goals {
+                way: Goal::Jump(InternId::of(DANTOOINE)),
+                site,
+                area: area.ok_or("no landing in the courtyard")?.module.clone(),
+            }
+        }
+        false => Goals {
+            way: Goal::Cruise(Some(InternId::of(PRIME))),
+            site: server_port::site(PRIME),
+            area: ports.level(PRIME).name().to_string(),
+        },
+    };
+    let ground = collision::BoxWorld::floor(server_port::GROUND_M, 2.6, server_port::THICK_M);
+    let anims = Arc::new(AnimTable::stand_in());
+    let field = Level::new(&goals.area, Arc::new(ground), anims)
+        .with_stage_plugins(Vec::new())
+        .with_vehicles(Arc::clone(ports.vehicles()))
+        .with_universe(Arc::clone(ports.stars()));
+    let pad = level(&ports);
+    let rules = Arc::new(RuleBook::defaults());
+    let modes = crate::builtin_combat_modes();
+    let spec = Spec {
+        joins: Joins::Nobody,
+        sheet,
+        conditions: Conditions::default(),
+        profile: None,
+        combat_modes: &modes,
+        status: &|_| {},
+    };
+    let who = |name: &str| solo::credentials_with_rules(name, Vec::new(), &rules);
+    let server = own_host::server(&pad, &spec.joins, 1, who("host"));
+    let universe = begin((pad.clone(), sheet), Arc::clone(&rules), 1, false)?;
+    let planets = ports.planets().iter();
+    let planets: own_host::Ports = planets
+        .map(|planet| {
+            let level = ports.level(planet).with_stage_plugins(Vec::new());
+            (server_port::site(planet), level)
+        })
+        .collect();
+    let loader = Fields {
+        level: field.clone(),
+        asked: Vec::new(),
+    };
+    let key = |module: &str| CellKey::module(vfs::Game::Kotor1, module);
+    let cells = own_host::cells(sheet, &planets);
+    let cells = StageCells::with_loader(cells, &areas, ("k1", &key), Box::new(loader));
+    let mut host = Some(OwnHost::run(universe, server, Box::new(cells), &spec)?);
+
+    let clock = solo::clock();
+    let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let mut udp = Udp::bind(own, clock).map_err(|why| why.to_string())?;
+    let address = host.as_ref().map(OwnHost::address);
+    let address = Peer::Addr(address.ok_or("no host")?);
+    let config = ClientConfig::default();
+    let client = Client::connect(who("player"), address, 7, solo::now(), config);
+    let levels = planets.into_iter().map(|(_, level)| level);
+    let own = courtyard.then_some(field);
+    let levels = levels.chain([pad.clone()]).chain(own);
+    let way = [space_arena::NAME, OPEN_SPACE, &goals.area, OPEN_SPACE].map(str::to_string);
+    let mut player = Alone {
+        goals,
+        client: client.map_err(|why| why.to_string())?,
+        levels: levels
+            .map(|level| (level.name().to_string(), level))
+            .collect(),
+        been: Vec::new(),
+        places: BTreeMap::new(),
+        ended: None,
+    };
+    let begun = Instant::now();
+    for turn in 0u32.. {
+        let now = solo::now();
+        while let Some(datagram) = Transport::recv(&mut udp) {
+            let bytes = &datagram.bytes;
+            player.client.receive(now, datagram.from, bytes);
+        }
+        while let Some(event) = player.client.poll_event() {
+            player.hear(now, event);
+        }
+        let home = player.client.home_cell();
+        let place = home.and_then(|home| player.places.get(&home)).cloned();
+        if let Some(place) = place.filter(|place| player.been.last() != Some(place)) {
+            player.been.push(place);
+        }
+        if turn.is_multiple_of(250) {
+            player.fly(turn / 250);
+        }
+        player.client.frame(now, Command::default());
+        while let Some((to, bytes)) = player.client.poll_transmit(now) {
+            Transport::send(&mut udp, to, &bytes);
+        }
+        let is_done = player.been == way;
+        if is_done {
+            host = None;
+        }
+        if player.ended.is_some() || begun.elapsed() > Duration::from_secs(150) {
+            let is_right = is_done && host.is_none() && player.ended.is_some();
+            let took = begun.elapsed().as_secs_f32();
+            let (been, ended) = (&player.been, &player.ended);
+            return check(
+                is_right,
+                format!("the player was in {been:?} within {took:.0} s. Then: {ended:?}"),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Err("no turn is left".to_string())
+}
+
 pub fn probes() -> Checks {
-    vec![
+    // The flights take their time, so both of them go on at once.
+    let (planet, courtyard) = std::thread::scope(|scope| {
+        let flights = [false, true].map(|courtyard| scope.spawn(move || alone(courtyard)));
+        let flights = flights.map(|flight| {
+            let landed = flight.join();
+            landed.unwrap_or_else(|_| Err("the flight panicked".to_string()))
+        });
+        let [planet, courtyard] = flights;
+        (planet, courtyard)
+    });
+    let mut checks = vec![
         (
             "a ship leaves the space stage and lands on it",
             there_and_back(),
         ),
         ("the landing places of the space stage", places()),
-    ]
+        ("a player alone flies to another planet", planet),
+        ("a player alone lands in an area of a game", courtyard),
+    ];
+    match ports() {
+        Ok(ports) => checks.extend(space_bodies::probes::probes(
+            ports.stars(),
+            space_arena::beside(),
+        )),
+        Err(why) => checks.push(("the records of the sky", Err(why))),
+    }
+    checks
 }

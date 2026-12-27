@@ -65,6 +65,9 @@ pub enum SessionIntent {
     /// keys and panel in a partly lit KOTOR hall), played alone; the main
     /// menu options' Debug button.
     Sandbox,
+    /// The space stage, whose ships fly to other planets and star systems, played alone or with
+    /// room for other players (`is_hosted`). The main menu options' Space button plays it alone.
+    Space { is_hosted: bool },
     /// A new game in `module`, played alone with the quick character,
     /// arriving at `arrival` (its entry without): the console's `warp` at
     /// the main menu.

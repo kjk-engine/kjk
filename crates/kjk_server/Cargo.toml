@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 # No Bevy app and no renderer.
 [dependencies]
+blake3.workspace = true
 combat_builtin.workspace = true
 # The records of a player's game, for the checks.
 content_catalog = { workspace = true, optional = true }
@@ -42,6 +43,10 @@ probes = ["net/probes", "dep:content_catalog"]
 
 [[example]]
 name = "proof"
+required-features = ["probes"]
+
+[[example]]
+name = "endurance"
 required-features = ["probes"]
 
 [lints]

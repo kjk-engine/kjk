@@ -94,9 +94,10 @@ kjk join 203.0.113.5:7401
   one runs. When the first one stops or crashes, the second one gets the universe after at
   most 5 seconds and goes on from the last save. The players connect again and have the same
   characters. What happened after the last save is lost. A trade, a docking and a ship that
-  leaves for another universe are saved at once.
+  leaves for another universe are saved at once. The ship arrives there after this save, so
+  a crash cannot bring it back or double the credits of its crew.
 - **The directory.** The universes go on without it. No process can take over a universe until
-  the directory runs again.
+  the directory has run again for 3 seconds. A new server also needs these 3 seconds to start.
 - **Everything.** Start all processes again. A player who comes back gets the same character.
 
 ## Recordings
@@ -142,6 +143,11 @@ walk, board a ship, fly into space, jump to another star system and land in any 
 stand in the port where new players begin. The other ports only run while somebody is there or
 flies down to them.
 
+The space stage of the game has the same ports (`docs/VEHICLES.md`, "Travel to other places").
+Only the waystation of Halvane has none there, because the stage is an area of this station. The
+names of these ports begin with `land` instead of `port`. A ship can also land in areas of the
+game there, which a server without game files does not have.
+
 The server sends only the name of a port, and the game makes the port by itself. The crate
 `server_port` does this in both programs. The name has the planet in it and a number that is
 made from all records of vehicles and star systems. So the game finds out from the name when
@@ -183,3 +189,30 @@ recordings are replayed. On a computer with 4 cores that
 ran the server and all 64 players, every player got at least 122 ticks in a second out of 125,
 and at most 15 KiB in a second. The players of the killed process could play again after 5.6
 seconds. The whole proof takes about a minute.
+
+The example `endurance` looks for ships, players and credits that get lost or doubled when
+processes are killed. It takes the time in seconds, the number of players and a number from which
+all random choices follow:
+
+```sh
+cargo run --release -p kjk_server --features probes --example endurance -- 3600 12 1
+```
+
+It runs two universes with two processes each, and a directory. Two thirds of the players fly
+between the two universes in crews of two, and the others walk. All of them pay each other
+credits the whole time. In each round the check kills and restarts processes for 15 to 45
+seconds. Many of the kills happen right after a ship has left or arrived, because this is the
+moment in which the most can go wrong. After that every player has to get back to the own
+character within 90 seconds. Then everything is stopped, and the check reads the saves as a
+starting server does. Each ship and each character has to be there exactly once, and the sum of
+all credits has to be the same as at the start. When something is wrong, the check says so and
+keeps the saves and the messages of all processes in a folder of `/tmp`.
+
+## ARM Linux
+
+`kjk-server` and the example `proof` also run on Linux for 64-bit ARM (`aarch64-unknown-linux-gnu`).
+This was checked on a computer with an x86-64 processor, which emulated the ARM processor with
+QEMU. The proof passed with 4 players. The emulator does not show how fast a real ARM server is.
+It also does not show errors between threads that only a real ARM processor can have, because
+such a processor can write to its memory in another order. A real ARM server has not been tried
+yet.

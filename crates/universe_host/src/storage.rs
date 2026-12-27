@@ -54,6 +54,24 @@ pub struct Guest {
     pub key: SeatKey,
 }
 
+/// A player who went to another universe of the server with a ship. When the server starts again,
+/// it can still tell the player where their character is, and gives them no new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gone {
+    /// The seat that the player had.
+    pub seat: Seat,
+    pub key: SeatKey,
+    /// The other universe.
+    pub to: u16,
+}
+
+/// The players that a save knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Players {
+    pub guests: Vec<Guest>,
+    pub gone: Vec<Gone>,
+}
+
 /// What a universe is after a tick. Usually it is the difference from the commit before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit {
@@ -68,6 +86,8 @@ pub struct Commit {
     pub reasons: Vec<Reason>,
     /// The players who have a seat in the universe.
     pub guests: Vec<Guest>,
+    /// The players who left it with a ship not long ago.
+    pub gone: Vec<Gone>,
     /// `changes` are all rows of the universe, and every other row is gone.
     pub is_whole: bool,
     /// The rows that are new or different, and those that are gone.
@@ -84,6 +104,8 @@ pub struct Claim {
     pub rows: Rows,
     /// The players who had a seat then.
     pub guests: Vec<Guest>,
+    /// The players who had left with a ship not long before.
+    pub gone: Vec<Gone>,
     /// What somebody who looks after the server should know.
     pub notes: Vec<String>,
 }
@@ -152,6 +174,7 @@ impl Database for InMemory {
         check_next(kept.number, commit)?;
         kept.number = commit.number;
         kept.guests.clone_from(&commit.guests);
+        kept.gone.clone_from(&commit.gone);
         apply(&mut kept.rows, commit);
         Ok(())
     }
@@ -494,6 +517,7 @@ impl Files {
             time_ms: 0,
             reasons: vec![Reason::of_server(format!("server.went_back_to.{number}"))],
             guests: old.guests,
+            gone: old.gone,
             is_whole: true,
             changes: all_of(&old.rows),
         })
@@ -530,6 +554,7 @@ fn read_all(folder: &Path, listed: &Listed) -> Result<Found, DatabaseError> {
             Ok(state) => {
                 claim.number = state.number;
                 claim.guests.clone_from(&state.guests);
+                claim.gone.clone_from(&state.gone);
                 apply(&mut claim.rows, &state);
                 found.state_bytes = size(folder, named);
                 found.last_term = named.term;
@@ -551,6 +576,7 @@ fn read_all(folder: &Path, listed: &Listed) -> Result<Found, DatabaseError> {
             Ok(commit) => {
                 claim.number = commit.number;
                 claim.guests.clone_from(&commit.guests);
+                claim.gone.clone_from(&commit.gone);
                 apply(&mut claim.rows, &commit);
                 found.last_term = named.term;
                 found.since.0 += 1;
@@ -602,6 +628,7 @@ impl Database for Files {
             time_ms: 0,
             reasons: vec![Reason::of_server("server.claimed")],
             guests: claim.guests.clone(),
+            gone: claim.gone.clone(),
             is_whole: false,
             changes: Vec::new(),
         };
@@ -696,6 +723,7 @@ impl Open {
         let state = Commit {
             reasons: Vec::new(),
             guests: last.guests.clone(),
+            gone: last.gone.clone(),
             is_whole: true,
             changes: all_of(&self.rows),
             ..*last
@@ -767,6 +795,7 @@ pub mod probes {
             time_ms: number * 80,
             reasons: Vec::new(),
             guests: Vec::new(),
+            gone: Vec::new(),
             is_whole: false,
             changes: vec![(RowKey::Head, Some(Arc::from(value)))],
         }

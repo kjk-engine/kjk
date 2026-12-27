@@ -951,6 +951,12 @@ fn session() -> Result<String, String> {
                 refused("Only available from the main menu."),
             ),
             (("sandbox", &lobby), leave.clone()),
+            (("space", &menu), started(Start::Space { is_hosted: false })),
+            (
+                ("space host", &menu),
+                started(Start::Space { is_hosted: true }),
+            ),
+            (("space", &lobby), leave.clone()),
             (("load 0003", &menu), started(Start::Load("0003".into()))),
             (("load 0003", &story()), started(Start::Load("0003".into()))),
             (("load 0003", &guest), host_only),

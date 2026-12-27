@@ -68,6 +68,9 @@ enum Role {
     /// A button labelled ours that starts the combat sandbox
     /// (`SessionIntent::Sandbox`).
     Sandbox(&'static str),
+    /// Closes the screens and starts the space stage alone, labelled with this
+    /// (`SessionIntent::Space`).
+    Space(&'static str),
     /// Shown, not usable yet.
     Greyed,
     /// The role given, drawn grayed and not usable while the setting
@@ -341,8 +344,8 @@ pub struct Page {
 
 use Help::{Ours, Told};
 use Role::{
-    Back, Cycle, Defaults, Dial, Greyed, Hidden, List, Open, OpenAs, Sandbox, Slider, Stepped,
-    Text, Toggle, ToggleAs, Unless,
+    Back, Cycle, Defaults, Dial, Greyed, Hidden, List, Open, OpenAs, Sandbox, Slider, Space,
+    Stepped, Text, Toggle, ToggleAs, Unless,
 };
 
 /// The combat rules (`sim::combat::saber::SaberRules::name`), as the
@@ -1026,8 +1029,9 @@ enum Reshape {
 /// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
 /// and its Controller Settings button stands outside the box, under Mouse
 /// Settings.
-const RESHAPED: [(&str, Reshape); 42] = [
+const RESHAPED: [(&str, Reshape); 43] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
+    ("options", Reshape::Below("BTN_AUTOPAUSE", SPACE_BUTTON)),
     (
         "options_camera",
         Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), CAMERA_BUTTONS),
@@ -1205,6 +1209,9 @@ const CONTROLLER_CROUCH: &[&str] = &["CB_CROUCH"];
 /// under Sound, during play as well (`options_in_game`).
 pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
 
+/// The main options page's button that starts the space stage, which kjk adds under Debug.
+pub const SPACE_BUTTON: &str = "BTN_SPACE";
+
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
@@ -1222,6 +1229,7 @@ const PAGES: [Spec; 17] = [
                 OpenAs("options_interface", strings::INTERFACE),
             ),
             ("BTN_AUTOPAUSE", Sandbox(strings::DEBUG)),
+            (SPACE_BUTTON, Space(strings::SPACE_STAGE)),
             ("BTN_BACK", Back),
         ],
         first: "BTN_GAMEPLAY",
@@ -2762,7 +2770,7 @@ impl Page {
                 value: Some(number(vm, key)),
                 ..ControlState::default()
             },
-            Some(OpenAs(_, label) | Text(label) | Sandbox(label)) => ControlState {
+            Some(OpenAs(_, label) | Text(label) | Sandbox(label) | Space(label)) => ControlState {
                 text: Some(strings::bytes(label)),
                 ..ControlState::default()
             },
@@ -2845,6 +2853,10 @@ impl Page {
             Some(Sandbox(_)) => out.extend([
                 Intent::CloseAll,
                 Intent::Session(crate::intent::SessionIntent::Sandbox),
+            ]),
+            Some(Space(_)) => out.extend([
+                Intent::CloseAll,
+                Intent::Session(crate::intent::SessionIntent::Space { is_hosted: false }),
             ]),
             Some(Back) => out.push(Intent::Close),
             Some(Defaults) => out.push(Intent::Setting("reset".into(), self.spec.name.into())),

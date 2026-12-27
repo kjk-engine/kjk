@@ -18,8 +18,10 @@ crates" on, is for people who work on kjk.
   suns, planets and moons are where they are around the waystation.
 - Ships fly fast from one planet to another, and they jump to other star systems. This
   works only in a session whose host turned on cells in open space
-  (`Universe::set_space_lives`). `kjk net host-space` is such a host for the space stage
-  (`docs/VEHICLES.md`). A game that a player hosts from the menu does not do that yet.
+  (`Universe::set_space_lives`). The space stage has such a host (`docs/VEHICLES.md`,
+  "Travel to other places"). A campaign does not have it yet.
+- In open space the suns, planets and moons move smoothly over the sky, and they grow while
+  a ship flies to them.
 - A generator makes up star systems around Halvane. A ship can jump to them as to any
   other star system.
 - `kjk mod check` checks every record and names each mistake.
@@ -524,7 +526,8 @@ module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 None of the four depends on `sim`. `Level::with_universe` gives a level its catalogue.
 `crates/sim/src/script/sites.rs` decides which sites the galaxy map offers and takes
 the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
-`crates/game/src/space_sky.rs` paints the sky.
+`crates/game/src/space_sky.rs` paints the sky. In open space `crates/game/src/space_bodies.rs`
+moves the suns, planets and moons over it.
 
 The checks are the groups `star systems`, `mods and space` and `planets of the games` of `kjk sim
 probes`. The last one needs the installed games, because it compares the records with
@@ -624,12 +627,12 @@ The checks are the groups `traffic`, `traffic near a player`, `raids near a play
 
 ## What is not built yet
 
-- Fast flights and jumps in a game that a player hosts from the menu, and in a campaign.
-  Only `kjk net host-space` has them.
+- Fast flights and jumps in a campaign. Only the space stage has them (`docs/VEHICLES.md`,
+  "Travel to other places"). A ship from there can land in an area of a game, but the story does
+  not go on from it.
 - Landing places in most areas of the games.
 - `port` is read and checked, but nothing uses it in play.
-- Ships that fly on their own and trade for the player in a game that a player hosts from
-  the menu. `kjk net host-space` has the traffic.
+- Ships that fly on their own and trade in a campaign. The space stage has the traffic.
 - Fights at a point of interest that go on while no player is there.
 - A galaxy map that shows the games' own planets from their records. It still takes
   them from `planetary.2da`.
@@ -637,5 +640,3 @@ The checks are the groups `traffic`, `traffic near a player`, `raids near a play
 - The transition `masked`. It is loaded like `loading`. `seamless` is refused.
 - Traffic, markets and places to land in the star systems that a generator made.
 - Belts and rings in the sky.
-- A sky that moves smoothly. The game paints the sky of a cell in space again when the host
-  tells a new place, which it does after a large step or a minute.

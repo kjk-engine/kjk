@@ -579,6 +579,16 @@ pub(crate) fn run(
         combat_modes: crate::builtin_combat_modes(),
         force_stand_in: false,
     };
+    // The flags for scripts and for the start of the world need the plain stage.
+    let flies = kjk_game::own_host::has_travel(options.stage)
+        && options.replay.is_none()
+        && options.moves.is_none()
+        && options.aim.is_none()
+        && options.at.is_none()
+        && options.talk.is_none()
+        && options.hostile.is_empty()
+        && options.allies.is_empty()
+        && audit_log.is_none();
     kjk_game::screens::open_screens(installs::game_of_module_for(
         &discover(),
         options.stage,
@@ -592,12 +602,44 @@ pub(crate) fn run(
         run_profile,
         run_bake,
         || {
+            if flies {
+                return fly(&options);
+            }
             play::load(&discover(), &options).map(|mut loaded| {
                 loaded.view.audit_log = audit_log;
                 loaded
             })
         },
     )
+}
+
+/// The space stage with a host of its own, so that its ships can leave it
+/// (`kjk_game::own_host`).
+fn fly(options: &play::Options<'_>) -> Result<play::Loaded, String> {
+    use kjk_game::own_host::{Joins, Spec};
+    let spec = Spec {
+        joins: Joins::Nobody,
+        sheet: options.sheet,
+        conditions: crate::netem_conditions(None)?,
+        profile: options.profile.as_ref(),
+        combat_modes: &options.combat_modes,
+        status: &|_| {},
+    };
+    let made = match options.made {
+        Some(persona::Made::Quick {
+            class,
+            portrait,
+            name,
+        }) => Some((class, portrait, name)),
+        _ => None,
+    };
+    let view = kjk_game::OwnView {
+        sim_blades: options.sim_blades,
+        trace: options.trace,
+        made,
+        bake: options.bake.clone(),
+    };
+    kjk_game::own_host_session(&discover(), &spec, view, &|_| {})
 }
 
 /// The recording in the file at `path`.

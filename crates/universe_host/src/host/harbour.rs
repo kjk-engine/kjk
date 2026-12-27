@@ -13,7 +13,12 @@
 //!    to its players.
 //!
 //! From the moment when a ship leaves or comes until this is on the disk, the universe is not
-//! copied for the database, and no other ship leaves or comes.
+//! copied for the database, and no other ship leaves or comes. When the universe has a database,
+//! the other host sees a ship only after the next save of the universe that it left
+//! ([`crate::handoff::Handoffs::hold_ship`]). So this save is made soon.
+//!
+//! The database also remembers the players who left ([`Gone`]). A player whose old server ended
+//! before it could tell them where to go connects to it again, and the next process tells them.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -22,7 +27,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use net::NetTime;
-use net::session::server::{RECONNECT_US, Server};
+use net::session::SeatKey;
+use net::session::server::{RECONNECT_US, SENT_AWAY_US, Server};
 use sim::handoff::{Arrival, Handoff, HandoffId, HandoffMarks, HandoffRefused};
 use sim::{CellFrame, Level, Seat, SimId};
 
@@ -30,6 +36,7 @@ use super::{HostEvent, Landed, State, UniverseHost};
 use crate::ferry::{Ferry, News};
 use crate::handoff::Crew;
 use crate::stepper::{Sail, Sailed};
+use crate::storage::{Gone, Reason};
 
 /// A ship that could not come is tried again for so long. Then it is turned down.
 const PATIENCE_US: u64 = 10_000_000;
@@ -83,11 +90,32 @@ enum Unsettled {
     Writing,
 }
 
+/// A player who left with a ship.
+struct Away {
+    seat: Seat,
+    to: u16,
+    knows: Knows,
+}
+
+/// What such a player knows.
+enum Knows {
+    /// The other universe has not taken the ship yet, so the player waits here.
+    Nothing,
+    /// The player belongs to the other server, but nobody knows its address yet.
+    NoAddress,
+    /// The player was sent to the other server, and is sent there again until this time.
+    Everything(NetTime),
+}
+
 /// The ships that leave a universe and come to it.
 pub(super) struct Harbour {
     ferry: Ferry,
-    /// Where the players of each other universe connect.
+    /// Where the players of each other universe connect. A universe that does not run is not in
+    /// it.
     addresses: BTreeMap<u16, SocketAddr>,
+    /// Where they connect as soon as it runs.
+    homes: BTreeMap<u16, SocketAddr>,
+    away: BTreeMap<SeatKey, Away>,
     unsettled: Option<Unsettled>,
     coming: VecDeque<Coming>,
     /// The ships that may not leave before this time.
@@ -100,6 +128,33 @@ impl Harbour {
     /// The database has a save of the universe, which remembers `marks` of its handoffs.
     pub fn saved(&self, marks: HandoffMarks) {
         self.ferry.saved(marks);
+    }
+
+    /// The players who left with a ship, for the database.
+    pub fn gone(&self) -> Vec<Gone> {
+        let away = self.away.iter();
+        away.map(|(key, away)| Gone {
+            seat: away.seat,
+            key: *key,
+            to: away.to,
+        })
+        .collect()
+    }
+
+    /// Sends the players who belong to another server there, as soon as its address is known.
+    fn tell_away(&mut self, now: NetTime, server: &mut Server) {
+        (self.away)
+            .retain(|_, away| !matches!(away.knows, Knows::Everything(until) if until < now));
+        for (key, away) in &mut self.away {
+            if !matches!(away.knows, Knows::NoAddress) {
+                continue;
+            }
+            let to = self.addresses.get(&away.to);
+            if let Some(to) = to.or_else(|| self.homes.get(&away.to)) {
+                server.send_player_away(now, *key, *to);
+                away.knows = Knows::Everything(now.plus(SENT_AWAY_US));
+            }
+        }
     }
 }
 
@@ -115,6 +170,8 @@ impl UniverseHost {
         self.harbour = Some(Harbour {
             ferry,
             addresses,
+            homes: BTreeMap::new(),
+            away: BTreeMap::new(),
             unsettled: None,
             coming: VecDeque::new(),
             rests: BTreeMap::new(),
@@ -127,6 +184,42 @@ impl UniverseHost {
         if let Some(harbour) = &mut self.harbour {
             harbour.addresses = addresses;
         }
+    }
+
+    /// Where the players of the other universes connect as soon as these run. A player who went
+    /// to one of them is sent to this address when it does not run now.
+    pub fn set_homes(&mut self, homes: BTreeMap<u16, SocketAddr>) {
+        if let Some(harbour) = &mut self.harbour {
+            harbour.homes = homes;
+        }
+    }
+
+    /// The players `gone` had left with a ship when the universe was saved the last time. Those
+    /// who have a seat in the server now have come back since.
+    pub fn remember_gone(&mut self, now: NetTime, server: &mut Server, gone: &[Gone]) {
+        let Some(harbour) = &mut self.harbour else {
+            return;
+        };
+        let here: BTreeSet<SeatKey> = (server.seat_keys().into_iter())
+            .map(|(_, key)| key)
+            .collect();
+        for one in gone.iter().filter(|one| !here.contains(&one.key)) {
+            let waits = harbour.ferry.under_way().contains(&one.key);
+            if waits {
+                // The player gets no new character in this seat.
+                server.reserve(one.seat, one.key, now.plus(RECONNECT_US));
+            }
+            let away = Away {
+                seat: one.seat,
+                to: one.to,
+                knows: match waits {
+                    true => Knows::Nothing,
+                    false => Knows::NoAddress,
+                },
+            };
+            harbour.away.insert(one.key, away);
+        }
+        harbour.tell_away(now, server);
     }
 
     /// Whether a ship left or came and this is not on the disk yet. The universe must not be
@@ -203,6 +296,9 @@ impl UniverseHost {
         while let Some(news) = (self.harbour.as_ref()).and_then(|harbour| harbour.ferry.poll()) {
             self.hear_news(now, server, news);
         }
+        if let Some(harbour) = &mut self.harbour {
+            harbour.tell_away(now, server);
+        }
         self.let_come(now, server);
     }
 
@@ -221,9 +317,23 @@ impl UniverseHost {
                 for inside in &handoff.left.insides {
                     self.cells.ship_left(*inside);
                 }
+                for (seat, key) in &crew {
+                    let away = Away {
+                        seat: *seat,
+                        to,
+                        knows: Knows::Nothing,
+                    };
+                    harbour.away.insert(*key, away);
+                }
                 harbour.unsettled = Some(Unsettled::Writing);
-                harbour.ferry.send(handoff, crew);
+                harbour.ferry.send(handoff, crew, self.keeper.is_some());
                 self.note_ship(ship, Passage::Left { to, seats });
+                // The ship goes on when the universe is saved.
+                self.save_soon(Reason {
+                    tick: self.tick,
+                    who: vec![ship],
+                    ..Reason::of_server("ship.left")
+                });
             }
             // Somebody aboard talks, or the ship has come out of its jump meanwhile.
             (Sailed::Stayed { lead, .. }, _) => {
@@ -264,6 +374,9 @@ impl UniverseHost {
         let Some(harbour) = &mut self.harbour else {
             return;
         };
+        for key in coming.crew.values() {
+            harbour.away.remove(key);
+        }
         let seats = arrival.seats.values().copied().collect();
         if coming.is_back {
             harbour.rests.insert(handoff.lead, now.plus(RESTS_US));
@@ -335,15 +448,15 @@ impl UniverseHost {
         match news {
             News::Settled(_) => harbour.unsettled = None,
             // It stays unsettled until the ship is back.
-            News::NotStored(handoff, error) => {
-                (harbour.coming).push_front(coming(handoff, Crew::new(), true, false));
+            News::NotStored(handoff, crew, error) => {
+                (harbour.coming).push_front(coming(handoff, crew, true, false));
                 self.events.push_back(HostEvent::NoStore { error });
             }
             News::Comes(handoff, crew) => {
                 (harbour.coming).push_back(coming(handoff, crew, false, true));
             }
-            News::Declined(handoff) => {
-                (harbour.coming).push_back(coming(handoff, Crew::new(), true, true));
+            News::Declined(handoff, crew) => {
+                (harbour.coming).push_back(coming(handoff, crew, true, true));
             }
             News::Taken(id, crew) => self.send_players(now, server, id, &crew),
             News::Trouble(error) => self.events.push_back(HostEvent::NoStore { error }),
@@ -352,12 +465,16 @@ impl UniverseHost {
 
     /// The other universe took the ship, so its players belong to the other server.
     fn send_players(&mut self, now: NetTime, server: &mut Server, id: HandoffId, crew: &Crew) {
-        let addresses = self.harbour.as_ref().map(|harbour| &harbour.addresses);
-        let to = addresses.and_then(|addresses| addresses.get(&id.to));
-        if let Some(to) = to.copied() {
-            for key in crew.values() {
-                server.send_player_away(now, *key, to);
+        if let Some(harbour) = &mut self.harbour {
+            for (seat, key) in crew {
+                let away = Away {
+                    seat: *seat,
+                    to: id.to,
+                    knows: Knows::NoAddress,
+                };
+                harbour.away.insert(*key, away);
             }
+            harbour.tell_away(now, server);
         }
         self.events.push_back(HostEvent::Handed {
             to: id.to,
