@@ -1382,6 +1382,11 @@ unsafe impl Sync for CommandEncoder {}
 pub struct CommandBuffer {
     raw: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     queue_shared: Arc<QueueShared>,
+    /// The residency sets that keep the bottom levels of its acceleration
+    /// structures on the card. The command buffer retains nothing it is
+    /// given (`commandBufferWithUnretainedReferences`), so they must live
+    /// here until it is done.
+    residency_sets: Mutex<Vec<Retained<ProtocolObject<dyn objc2_metal::MTLResidencySet>>>>,
 }
 
 impl crate::DynCommandBuffer for CommandBuffer {}

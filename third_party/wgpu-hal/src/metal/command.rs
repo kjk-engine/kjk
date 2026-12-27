@@ -569,6 +569,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         Ok(super::CommandBuffer {
             raw: self.raw_cmd_buf.take().unwrap(),
             queue_shared: Arc::clone(&self.queue_shared),
+            residency_sets: Default::default(),
         })
     }
 
@@ -1907,13 +1908,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
             .device()
             .newResidencySetWithDescriptor_error(&desc)
             .unwrap();
-        for command_buffer in command_buffers {
-            command_buffer.raw.useResidencySet(&residency_set);
-        }
         for dependency in dependencies {
             residency_set.addAllocation(ProtocolObject::from_ref(&*dependency.raw));
         }
         residency_set.commit();
+        for command_buffer in command_buffers {
+            command_buffer.raw.useResidencySet(&residency_set);
+            command_buffer.residency_sets.lock().push(residency_set.clone());
+        }
     }
 
     unsafe fn begin_ray_tracing_pass(&mut self, _desc: &crate::RayTracingPassDescriptor) {
