@@ -264,6 +264,7 @@ pub(super) fn proving_ground_scene(
         own_fx: Vec::new(),
         instances: 0,
         creatures: 0,
+        creature_files: Default::default(),
         creature_refusals: Vec::new(),
         missing_clips: Vec::new(),
         creature_notes: Vec::new(),
