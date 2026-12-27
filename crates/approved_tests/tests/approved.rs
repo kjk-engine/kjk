@@ -468,7 +468,7 @@ fn view_stand_ins() {
     #[cfg(not(feature = "rig"))]
     println!("view_stand_ins skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("view stand-ins", &kjk_game::gui_scene::probes(), 6);
+    probed("view stand-ins", &kjk_game::gui_scene::probes(), 7);
 }
 
 /// Where a disruptor's beam aims from (`kjk_game::shot_fx::probes`). A

@@ -112,13 +112,17 @@ const STAGE: &str = "charrec_light";
 const STAGE_FOV: f32 = 22.726;
 /// How far a figure without a `camerahook` raises the camera: a human's.
 const STAGE_RAISE: f32 = 1.634;
-/// The members the sheet sees from a hook of their own, by tag (K1's
-/// executable: T3-M4 lower down, HK-47 and Zaalbar from further off), the
-/// lens the same; the others, and a stage without the hook, `camerahook`.
-const STAGE_HOOKS: [(&str, &str); 3] = [
-    ("t3m4", "camerahookt"),
-    ("hk47", "camerahookh"),
-    ("zaalbar", "camerahookz"),
+/// The members that the stage's cameras see from a hook of their own: each
+/// one's tag, the models of its body and the hook. K1's executable has the
+/// hooks of T3-M4 (lower down), HK-47 and Zaalbar (both from further off).
+/// Hanharr is as tall as Zaalbar and stands on the same stage in KOTOR 2,
+/// where the human hook would cut off his feet. The lens is the same for all.
+/// The others use `camerahook`, and so does a stage without the hook.
+const STAGE_HOOKS: [(&str, &[&str], &str); 4] = [
+    ("t3m4", &["p_t3m3", "p_t3m4"], "camerahookt"),
+    ("hk47", &["p_hk47"], "camerahookh"),
+    ("zaalbar", &["p_zaalbar"], "camerahookz"),
+    ("hanharr", &["p_hanharr"], "camerahookz"),
 ];
 /// Seconds the stage's emitters run before it shows, at least (a stage
 /// whose particles live longer runs until they are all out).
@@ -925,7 +929,7 @@ fn creature_figure(
         if on_the_stage {
             on_stage(
                 &resolver,
-                (ready, hooks::CAMERA_HOOK),
+                (ready, None),
                 good_evil.unwrap_or(sim::combat::sheet::NEUTRAL),
             )
         } else {
@@ -1059,8 +1063,8 @@ fn stance(alignment: u8) -> &'static str {
 /// `ready` on the character sheet's stage in `alignment`'s pose, read on
 /// the task pool: the body and the head both play the side's clip (`stance`;
 /// else the body stands in the clip the scene gave it, or `pause1`); seen
-/// from the stage's hook (`own_hook`, the member's own where the stage has
-/// it) raised to the figure's `camerahook` (`STAGE_FOV`); lit by the stage's
+/// from the stage's hook (`own_hook`, or the hook its body's model has in
+/// `STAGE_HOOKS`, where the stage has it) raised to the figure's `camerahook` (`STAGE_FOV`); lit by the stage's
 /// lights.
 ///
 /// Hydrates the member's textures (diffuse, lightmaps, envmaps, bumpmaps, and
@@ -1068,7 +1072,7 @@ fn stance(alignment: u8) -> &'static str {
 /// from a pixel-stripped active scene never fall back to 1x1 black textures.
 fn staged(
     resolver: Resolver,
-    (mut ready, own_hook): (Ready, &'static str),
+    (mut ready, own_hook): (Ready, Option<&'static str>),
     alignment: u8,
 ) -> Task<Result<Ready, String>> {
     AsyncComputeTaskPool::get().spawn(async move {
@@ -1154,7 +1158,7 @@ fn collect_model_texture_names(
 /// thread: `ready` on the character sheet's stage in `alignment`'s pose.
 fn on_stage(
     resolver: &Resolver,
-    (mut ready, own_hook): (Ready, &'static str),
+    (mut ready, own_hook): (Ready, Option<&'static str>),
     alignment: u8,
 ) -> Result<Ready, String> {
     let mut cache = BTreeMap::new();
@@ -1171,20 +1175,31 @@ fn on_stage(
         };
     }
     let stage = viewer::model(resolver, STAGE)?.ok_or(format!("{STAGE}.mdl: not found"))?;
-    let hook = stage
-        .node(own_hook)
-        .or_else(|| stage.node(hooks::CAMERA_HOOK))
-        .ok_or(format!("{STAGE}.mdl: no camerahook"))?;
-    let at = |world: &Matrix| to_mat4(world).transform_point3(Vec3::ZERO);
-    let raised = (ready.models.first())
-        .and_then(|body| body.ir.node(hooks::CAMERA_HOOK))
-        .map_or(STAGE_RAISE, |own| at(&own.world).z);
-    let eye = Mat4::from_translation(Vec3::Z * raised) * to_mat4(&hook.world);
-    ready.frame = through_lens(eye);
+    let body = ready.models.first().map(|body| &*body.ir);
+    ready.frame = through_lens(stage_eye(&stage, body, own_hook)?);
     let pose = pose(alignment);
     let clip = stage.animations.iter().find(|clip| clip.name == pose);
     ready.stage = Some(stage_of(resolver, &stage, clip));
     Ok(ready)
+}
+
+/// Where the camera of the character sheet's `stage` stands to see `body`:
+/// at the hook `own_hook`, or at the one its model has in `STAGE_HOOKS`,
+/// raised by the body's own `camerahook`.
+fn stage_eye(
+    stage: &asset_odyssey::model::ModelIr,
+    body: Option<&asset_odyssey::model::ModelIr>,
+    own_hook: Option<&str>,
+) -> Result<Mat4, String> {
+    let hook = own_hook
+        .or_else(|| stage_hook(&body?.name))
+        .and_then(|own| stage.node(own))
+        .or_else(|| stage.node(hooks::CAMERA_HOOK))
+        .ok_or(format!("{STAGE}.mdl: no camerahook"))?;
+    let raised = body
+        .and_then(|body| body.node(hooks::CAMERA_HOOK))
+        .map_or(STAGE_RAISE, |own| to_mat4(&own.world).w_axis.z);
+    Ok(Mat4::from_translation(Vec3::Z * raised) * to_mat4(&hook.world))
 }
 
 /// `stage`'s emitters and lights in the pose of `clip` (its rows set an
@@ -1391,16 +1406,19 @@ fn stand_in_figure(
             },
             stage: None,
         };
-        on_stage(&resolver, (ready, hooks::CAMERA_HOOK), alignment)
+        on_stage(&resolver, (ready, None), alignment)
     })
 }
 
-/// The sheet's hook for the member tagged `tag` (`STAGE_HOOKS`).
-fn stage_hook(tag: &str) -> Option<&'static str> {
+/// The stage's hook for the member with the tag `name`, or with a body of
+/// the model `name` (`STAGE_HOOKS`).
+fn stage_hook(name: &str) -> Option<&'static str> {
     STAGE_HOOKS
         .iter()
-        .find(|(member, _)| tag.eq_ignore_ascii_case(member))
-        .map(|(_, hook)| *hook)
+        .find(|(tag, models, _)| {
+            (std::iter::once(tag).chain(*models)).any(|known| name.eq_ignore_ascii_case(known))
+        })
+        .map(|(_, _, hook)| *hook)
 }
 
 /// Each view the screens draw this frame, and its image's size in window
@@ -1519,11 +1537,7 @@ fn want_with(
             stage_hook(instances.tag(index)?)
         })();
         match ready {
-            Some(ready) => State::Loading(staged(
-                gui.resolver().clone(),
-                (ready, hook.unwrap_or(hooks::CAMERA_HOOK)),
-                alignment,
-            )),
+            Some(ready) => State::Loading(staged(gui.resolver().clone(), (ready, hook), alignment)),
             None => State::Failed,
         }
     };
@@ -2281,7 +2295,59 @@ pub fn probes() -> sim::probe::Checks {
             "TextureIr metadata survives pixel stripping and retain_runtime_textures strips non-emitter copies",
             probe_metadata_and_runtime_retention(),
         ),
+        (
+            "each party member stands on the bottom of the picture",
+            probe_members_stand_on_the_bottom(),
+        ),
     ]
+}
+
+/// Members of each game's party, by the model of their body. The first is a
+/// human.
+#[cfg(feature = "probes")]
+const STANDING: [(Game, &[&str]); 2] = [
+    (
+        Game::Kotor1,
+        &["p_carthbb", "p_t3m3", "p_hk47", "p_zaalbar"],
+    ),
+    (
+        Game::Kotor2,
+        &["p_attonbb", "p_t3m4", "p_hk47", "p_hanharr"],
+    ),
+];
+
+/// On the character sheet's stage, the floor under each member is from 0 to
+/// 0.35 m above the bottom of the picture. Under the human camera it was
+/// 0.88 m above it for T3-M4, who seemed to float, and 0.29 m below it for
+/// Hanharr (#1389).
+#[cfg(feature = "probes")]
+fn probe_members_stand_on_the_bottom() -> Result<String, String> {
+    let installs = crate::discover();
+    let mut rows = Vec::new();
+    let mut wrong = false;
+    for (game, members) in STANDING {
+        let Some(install) = installs.get(game) else {
+            rows.push(crate::probe_kit::not_installed(game));
+            continue;
+        };
+        let index = vfs::DirIndex::build(&install.data_root).map_err(|e| format!("{e:?}"))?;
+        let quality = vfs::resolver::TextureQuality::High;
+        let resolver = Resolver::open(game, &index, None, quality).map_err(|e| format!("{e:?}"))?;
+        let model =
+            |name: &str| viewer::model(&resolver, name)?.ok_or(format!("{name}.mdl: not found"));
+        let stage = model(STAGE)?;
+        for name in members {
+            let eye = stage_eye(&stage, Some(&model(name)?), None)?.w_axis;
+            // The camera is level and looks at the figure along X.
+            let floor = eye.x * (STAGE_FOV / 2.0).to_radians().tan() - eye.z;
+            wrong |= !(0.0..=0.35).contains(&floor);
+            rows.push(format!("{name} {floor:.2} m"));
+        }
+    }
+    sim::probe::check(
+        !wrong,
+        format!("the floor above the picture's bottom: {}", rows.join(", ")),
+    )
 }
 
 #[cfg(feature = "probes")]
