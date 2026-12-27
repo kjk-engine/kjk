@@ -63,15 +63,43 @@ pub(super) struct Slide {
     pub most: f32,
 }
 
-/// A drawn point that lies beside a prime point: its place in the prime
-/// point's own axes.
-#[derive(Debug, Clone, Copy, Default)]
+/// The drawn points of one fine mesh, in the order of their prime points. `at` is the place of
+/// a point in the mesh's list in `Cut::drawn`.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Points {
+    pub plain: Vec<Plain>,
+    /// The prime points of the points in `beside`.
+    pub turning: Vec<Turning>,
+    pub beside: Vec<Beside>,
+}
+
+/// A drawn point right above or below its prime point, with the same normal or with the
+/// opposite one.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Plain {
+    pub at: u32,
+    pub prime: u32,
+    pub height: f32,
+    /// The side that the normal shows, 1 or -1.
+    pub side: f32,
+}
+
+/// A prime point with drawn points that lie beside it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Turning {
+    /// Its first axis at rest.
+    pub axis: Vec3A,
+    pub prime: u32,
+    /// How many points of the list `beside` belong to it.
+    pub count: u32,
+}
+
+/// A drawn point that lies beside its prime point: its place and its normal in the axes of the
+/// prime point.
+#[derive(Debug, Clone, Copy)]
 pub(super) struct Beside {
+    pub at: u32,
     pub offset: [f32; 3],
-    /// Whether the point lies right above or below the prime point, with the
-    /// same normal or with the opposite one. Nearly all points do.
-    pub plain: bool,
-    /// The normal in the axes of the prime point.
     pub normal: [f32; 3],
 }
 
@@ -107,10 +135,10 @@ pub(super) struct Carried {
 impl Carried {
     /// Prepares the sum that the guide points carry a point with.
     ///
-    /// The point lies at the sum of `weight * (place of the guide point + its turn
-    /// * way)`. With the whole way from the guide point to the point, cloth
-    /// between two guide points that are turned against each other would be too
-    /// long: a piece that is bent by 60 degrees would grow by 32%. Half of the way
+    /// Each guide point gives its place and the way to the point, turned as the guide point is
+    /// turned. The point lies at the sum of them, each times its weight. With the whole way from
+    /// the guide point to the point, cloth between two guide points that are turned against each
+    /// other would be too long: a piece that is bent by 60 degrees would grow by 32%. Half of the way
     /// gives an arc of the right length, with the right direction at both ends.
     /// The rest of the way is the part that no guide point explains, such as a
     /// pleat, and all guide points turn it alike.
@@ -202,6 +230,9 @@ pub struct Pattern {
     pub(super) hang: Vec<f32>,
     /// For each guide, what keeps a long skirt from folding up along its length.
     pub(super) struts: Vec<Vec<Strut>>,
+    /// For each guide, how much of a fold each pass takes back. Where it is `None`,
+    /// `Wool::fold` counts.
+    pub(super) stiff: Vec<Option<f32>>,
     /// The ways to the neighbours in `Cut::ring` at rest, and the normals.
     pub(super) ring: Vec<Vec3A>,
     pub(super) guide_normal: Vec<Vec3A>,
@@ -253,7 +284,7 @@ pub struct Pattern {
     pub(super) prime: Vec<Rest>,
     pub(super) carried: Vec<Carried>,
     pub(super) prime_load: Loads,
-    pub(super) beside: Vec<Vec<Beside>>,
+    pub(super) points: Vec<Points>,
     /// The cosine between the normal of each prime point and the way out of the triangles
     /// around it.
     pub(super) straight: Vec<f32>,
@@ -351,6 +382,7 @@ impl Pattern {
                 .collect(),
             hang: vec![0.0; guide.len()],
             struts: Vec::new(),
+            stiff: Vec::new(),
             fours: Vec::new(),
             closed: Vec::new(),
             flats: Vec::new(),
@@ -391,7 +423,7 @@ impl Pattern {
             prime: Vec::with_capacity(cut.prime.len()),
             prime_load: Loads::default(),
             carried: Vec::with_capacity(cut.prime.len()),
-            beside: Vec::with_capacity(cut.drawn.len()),
+            points: Vec::with_capacity(cut.drawn.len()),
             straight: Vec::new(),
             flock_size: Vec::with_capacity(cut.samples.len()),
             cut: cut.clone(),
@@ -473,6 +505,15 @@ impl Pattern {
     /// The number of drawn points that are worked out one by one.
     pub fn primes(&self) -> usize {
         self.prime.len()
+    }
+
+    /// Gives the guide `guide` its own `Wool::fold`, for cloth that is stiffer than wool, such
+    /// as leather.
+    pub fn stiffen(&mut self, guide: usize, fold: f32) {
+        if self.stiff.len() <= guide {
+            self.stiff.resize(guide + 1, None);
+        }
+        self.stiff[guide] = Some(fold);
     }
 
     /// The points of the fine mesh `mesh` that the cloth moves, by their
@@ -753,28 +794,39 @@ impl Pattern {
             })
             .collect();
         for (list, fine) in cut.drawn.iter().zip(&dress.fine) {
-            let beside = (list.iter())
-                .map(|drawn| {
-                    let rest = &self.prime[drawn.prime as usize];
-                    let i = drawn.point as usize;
-                    let axes = axes(self.carried[drawn.prime as usize].normal);
-                    let inside = |v: Vec3A| axes.map(|axis| axis.dot(v));
-                    let mut normal = inside(fine.mesh.normals[i].normalize_or(Vec3::Z).into());
-                    let mut offset = inside(Vec3A::from(fine.mesh.points[i]) - rest.place);
-                    let side = |v: [f32; 3]| v[0].hypot(v[1]);
-                    let plain = side(offset) < 0.0003 && side(normal) < 0.06;
-                    if plain {
-                        normal = [0.0, 0.0, normal[2].signum()];
-                        offset = [0.0, 0.0, offset[2]];
-                    }
-                    Beside {
-                        offset,
-                        plain,
-                        normal,
-                    }
-                })
-                .collect();
-            self.beside.push(beside);
+            let mut points = Points::default();
+            let mut order: Vec<usize> = (0..list.len()).collect();
+            order.sort_by_key(|&at| list[at].prime);
+            for at in order {
+                let drawn = &list[at];
+                let rest = &self.prime[drawn.prime as usize];
+                let i = drawn.point as usize;
+                let axes = axes(self.carried[drawn.prime as usize].normal);
+                let inside = |v: Vec3A| axes.map(|axis| axis.dot(v));
+                let normal = inside(fine.mesh.normals[i].normalize_or(Vec3::Z).into());
+                let offset = inside(Vec3A::from(fine.mesh.points[i]) - rest.place);
+                let side = |v: [f32; 3]| v[0].hypot(v[1]);
+                let (at, prime) = (at as u32, drawn.prime);
+                if side(offset) < 0.0003 && side(normal) < 0.06 {
+                    points.plain.push(Plain {
+                        at,
+                        prime,
+                        height: offset[2],
+                        side: normal[2].signum(),
+                    });
+                    continue;
+                }
+                match points.turning.last_mut() {
+                    Some(last) if last.prime == prime => last.count += 1,
+                    _ => points.turning.push(Turning {
+                        axis: axes[0],
+                        prime,
+                        count: 1,
+                    }),
+                }
+                points.beside.push(Beside { at, offset, normal });
+            }
+            self.points.push(points);
         }
         for sample in &cut.samples {
             let own = self.carried[sample.prime as usize];
@@ -904,10 +956,16 @@ impl Pattern {
             .collect();
         // How far the lining lies below each prime point.
         let mut inner = vec![0.0f32; cut.prime.len()];
-        for (list, beside) in cut.drawn.iter().zip(&self.beside) {
-            for (drawn, beside) in list.iter().zip(beside) {
-                let inner = &mut inner[drawn.prime as usize];
-                *inner = inner.max(-beside.offset[2]);
+        let mut below = |prime: u32, height: f32| {
+            let inner = &mut inner[prime as usize];
+            *inner = inner.max(-height);
+        };
+        for points in &self.points {
+            (points.plain.iter()).for_each(|point| below(point.prime, point.height));
+            let primes = (points.turning.iter())
+                .flat_map(|own| std::iter::repeat_n(own.prime, own.count as usize));
+            for (prime, point) in primes.zip(&points.beside) {
+                below(prime, point.offset[2]);
             }
         }
         for (at, prime) in cut.prime.iter().enumerate() {
@@ -919,11 +977,11 @@ impl Pattern {
             let p = self.prime[at].place;
             let (mut room, mut least) = (full, inner[at]);
             let guide = usize::from(cut.samples[sample].guide);
-            for limb in 0..LIMBS {
+            for (limb, &seed) in seeds[sample].iter().enumerate() {
                 if self.sample_rests[sample] >> limb & 1 == 0 {
                     continue;
                 }
-                let seed = usize::from(cut.skin.nearest(&self.skin.place, seeds[sample][limb], p));
+                let seed = usize::from(cut.skin.nearest(&self.skin.place, seed, p));
                 let (far, _) = self.height(&self.skin, guide, seed, p);
                 room = room.min(far - SOFT);
                 least = least.min(inner[at] - self.skin_up[seed].min(RAISED));
@@ -984,8 +1042,8 @@ fn bones(dress: &Dress) -> Result<Bones, String> {
     mark(&dress.skin)?;
     dress.guides.iter().try_for_each(|g| mark(&g.sheet))?;
     dress.fine.iter().try_for_each(|f| mark(&f.mesh))?;
-    for node in 0..count {
-        if carries[node] || node == dress.anchor {
+    for (node, &carries) in carries.iter().enumerate() {
+        if carries || node == dress.anchor {
             let mut at = Some(node);
             let mut steps = 0;
             while let Some(k) = at.filter(|&k| !used[k]) {

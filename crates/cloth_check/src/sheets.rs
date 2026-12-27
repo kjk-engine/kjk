@@ -236,7 +236,7 @@ impl Sheets {
             (of != NONE && of == sheet && (low - high).abs() < SAME).then_some(low - high)
         };
         let mut found = [0, 0, 0];
-        for at in 0..SIZE * SIZE {
+        for (at, wrong) in wrong.iter_mut().enumerate() {
             let ((out, one), (inside, two)) = (front.0[at], back.0[at]);
             if one == NONE || two == NONE || inside <= out.max(hidden(at)) || inside - out > SAME {
                 continue;
@@ -249,9 +249,9 @@ impl Sheets {
             // The game does not draw a triangle from behind. So the viewer sees the inner side
             // where the outer side is turned around, and otherwise only its shadow.
             let turned = two.outer && !one.outer;
-            wrong[at] = Wrong::Hardly;
+            *wrong = Wrong::Hardly;
             if turned || inside - out > SHADES {
-                wrong[at] = Wrong::Inner;
+                *wrong = Wrong::Inner;
                 found[0] += 1;
             }
         }

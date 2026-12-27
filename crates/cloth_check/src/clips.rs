@@ -23,6 +23,9 @@ const KYLE: &str = "models/players/kyle/model.glm";
 /// The time in which the body goes over to its last pose (`--then`), in seconds.
 const GOES_OVER: f32 = 0.25;
 
+/// What stands after the name of a clip that is played without the turn of the arms.
+pub const ARMS_DOWN: &str = " arms=0";
+
 /// A clip on the body.
 pub struct Clip {
     pub name: String,
