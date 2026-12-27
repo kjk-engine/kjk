@@ -74,6 +74,11 @@ dust_height_km = 0.8
 dust_forward = 0.76                  # more makes a brighter, smaller haze around the suns
 coarse_dust = 0.0                    # the share of the dust's light that coarse grains send almost straight on
 coarse_forward = 0.93                # more makes that glare brighter and smaller
+high_dust = 0.0                      # a second layer of dust high up; 0 leaves it out
+high_dust_colour = [1.0, 1.0, 1.0]   # the share of each colour it scatters; it absorbs the rest
+high_dust_height_km = 10.0           # where it is thickest
+high_dust_depth_km = 2.0             # how far above and below that it ends
+high_dust_forward = 0.7              # as `dust_forward`
 ozone = 1.5                          # deepens the blue overhead
 brightness = 1.0                     # the sky against the suns' light
 white_suns = 0.0                     # 1 lights the air with white suns, whatever their light on the ground
@@ -110,7 +115,7 @@ strength = 0.75                      # how far dark places lose their colour at 
 colour = [0.60, 0.74, 1.0]           # the hue of what the eye sees in the dark
 ```
 
-`gas`, `dust` and `ozone` are 1 for the air of the Earth. `[zenith]` is pulled after `[top]` and `[horizon]`, and it darkens the clear sky only. The light that the air scatters around the suns stays. Every key has a default, so a file may set only a few.
+`gas`, `dust` and `ozone` are 1 for the air of the Earth. Low dust that absorbs green and blue gives a dark, reddish horizon under a low sun. `high_dust` pales the sky high up and leaves the horizon to the low dust. It is measured against the Earth's dust at the ground. `[zenith]` is pulled after `[top]` and `[horizon]`, and it darkens the clear sky only. The light that the air scatters around the suns stays. Every key has a default, so a file may set only a few.
 
 ### Moons and planets that are only seen
 

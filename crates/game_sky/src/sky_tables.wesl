@@ -74,7 +74,7 @@ fn bounced(@builtin(global_invocation_id) id: vec3<u32>) {
             let place = vec3<f32>(0.0, radius, 0.0) + way * t;
             let r = length(place);
             let m = medium_at(air, r - air.planet.x);
-            let scattered = m.gas + m.dust;
+            let scattered = m.gas + m.dust + m.high;
             let kept = exp(-m.lost * step_km);
             let share = left * (1.0 - kept) / max(m.lost, vec3<f32>(1e-6));
             again += share * scattered;
@@ -127,10 +127,12 @@ fn view(@builtin(global_invocation_id) id: vec3<u32>) {
     let sun_ways = array<vec3<f32>, 2>(air.sun1_way.xyz, air.sun2_way.xyz);
     var gas_phases: array<f32, 2>;
     var dust_phases: array<f32, 2>;
+    var high_phases: array<f32, 2>;
     for (var s = 0u; s < 2u; s++) {
         let cosine = dot(way, sun_ways[s]);
         gas_phases[s] = gas_phase(cosine);
         dust_phases[s] = mix(dust_phase(cosine, air.dust_absorb.w), dust_phase(cosine, air.coarse.y), air.coarse.x);
+        high_phases[s] = dust_phase(cosine, air.coarse.z);
     }
     let steps = 40u;
     var left = vec3<f32>(1.0);
@@ -150,8 +152,8 @@ fn view(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var s = 0u; s < 2u; s++) {
             let mu = dot(place / r, sun_ways[s]);
             source += suns[s]
-                * (sun_through(r, mu) * (m.gas * gas_phases[s] + m.dust * dust_phases[s])
-                    + bounced_light(r, mu) * (m.gas + m.dust));
+                * (sun_through(r, mu) * (m.gas * gas_phases[s] + m.dust * dust_phases[s] + m.high * high_phases[s])
+                    + bounced_light(r, mu) * (m.gas + m.dust + m.high));
         }
         light += left * source * (1.0 - kept) / max(m.lost, vec3<f32>(1e-6));
         left *= kept;

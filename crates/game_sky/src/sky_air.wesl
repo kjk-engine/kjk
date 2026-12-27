@@ -40,13 +40,19 @@ struct Air {
     // x and y from what height on, and where that pull is whole (radians).
     zenith_from: vec4<f32>,
     // x the share of the dust's light that coarse grains scatter, y how far
-    // forward they do.
+    // forward they do, z how far forward the high dust does.
     coarse: vec4<f32>,
+    // rgb the high dust's scattering per km where it is thickest, w that
+    // height (km).
+    high: vec4<f32>,
+    // rgb the high dust's absorption there, w how far above and below it ends.
+    high_absorb: vec4<f32>,
 }
 
 struct Medium {
     gas: vec3<f32>,
     dust: vec3<f32>,
+    high: vec3<f32>,
     // What is lost to scattering and absorption together.
     lost: vec3<f32>,
 }
@@ -57,7 +63,10 @@ fn medium_at(air: Air, height: f32) -> Medium {
     let thin = exp(-h / air.dust.w);
     let dust = air.dust.rgb * thin;
     let ozone = air.ozone.rgb * max(0.0, 1.0 - abs(h - 25.0) / 15.0);
-    return Medium(gas, dust, gas + dust + air.dust_absorb.rgb * thin + ozone);
+    let veil = max(0.0, 1.0 - abs(h - air.high.w) / air.high_absorb.w);
+    let high = air.high.rgb * veil;
+    let lost = gas + dust + air.dust_absorb.rgb * thin + ozone + (high + air.high_absorb.rgb * veil);
+    return Medium(gas, dust, high, lost);
 }
 
 /// How far a ray from `radius` with the cosine `mu` to straight up goes to

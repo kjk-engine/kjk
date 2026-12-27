@@ -173,6 +173,14 @@ pub struct Air {
     /// fierce glare around a sun in a dusty sky.
     pub coarse_dust: f64,
     pub coarse_forward: f64,
+    /// A second layer of dust high up, against the Earth's dust at the ground.
+    /// 0 leaves it out. It is thickest at its height and ends its depth above
+    /// and below that.
+    pub high_dust: f64,
+    pub high_dust_colour: [f64; 3],
+    pub high_dust_height_km: f64,
+    pub high_dust_depth_km: f64,
+    pub high_dust_forward: f64,
     pub ozone: f64,
     /// How bright the sky is against the suns' light.
     pub brightness: f64,
@@ -195,6 +203,11 @@ impl Default for Air {
             dust_forward: 0.8,
             coarse_dust: 0.0,
             coarse_forward: 0.93,
+            high_dust: 0.0,
+            high_dust_colour: [1.0; 3],
+            high_dust_height_km: 10.0,
+            high_dust_depth_km: 2.0,
+            high_dust_forward: 0.7,
             ozone: 1.0,
             brightness: 1.0,
             white_suns: 0.0,
@@ -433,6 +446,11 @@ impl Sky {
             air.number("dust_forward", &mut own.dust_forward, 0.0..=0.98)?;
             air.number("coarse_dust", &mut own.coarse_dust, 0.0..=1.0)?;
             air.number("coarse_forward", &mut own.coarse_forward, 0.0..=0.98)?;
+            air.number("high_dust", &mut own.high_dust, 0.0..=200.0)?;
+            air.share("high_dust_colour", &mut own.high_dust_colour)?;
+            air.number("high_dust_height_km", &mut own.high_dust_height_km, 0.0..=60.0)?;
+            air.number("high_dust_depth_km", &mut own.high_dust_depth_km, 0.1..=30.0)?;
+            air.number("high_dust_forward", &mut own.high_dust_forward, 0.0..=0.98)?;
             air.number("ozone", &mut own.ozone, 0.0..=20.0)?;
             air.number("brightness", &mut own.brightness, 0.0..=20.0)?;
             air.number("white_suns", &mut own.white_suns, 0.0..=1.0)?;

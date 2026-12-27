@@ -858,6 +858,10 @@ fn look(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
                 ("air.dust_forward", "Dust glare", air.dust_forward, 0.0..=0.98, false, "More makes a brighter, smaller haze around the suns."),
                 ("air.coarse_dust", "Coarse dust", air.coarse_dust, 0.0..=1.0, false, "The share of the dust's light that coarse grains send almost straight on. It makes the fierce glare around a sun."),
                 ("air.coarse_forward", "Coarse glare", air.coarse_forward, 0.8..=0.98, false, "More makes that glare brighter and smaller."),
+                ("air.high_dust", "High dust", air.high_dust, 0.0..=50.0, true, "A second layer of dust high up, which pales the sky overhead. 0 leaves it out."),
+                ("air.high_dust_height_km", "High dust height", air.high_dust_height_km, 1.0..=40.0, false, "Where the high dust is thickest, in kilometers."),
+                ("air.high_dust_depth_km", "High dust depth", air.high_dust_depth_km, 0.1..=20.0, true, "How far above and below that height it ends, in kilometers."),
+                ("air.high_dust_forward", "High dust glare", air.high_dust_forward, 0.0..=0.98, false, "More makes the high dust brighter around the suns."),
                 ("air.ozone", "Ozone", air.ozone, 0.0..=10.0, true, "Deepens the blue overhead."),
                 ("air.gas_height_km", "Gas height", air.gas_height_km, 0.5..=30.0, true, "How high the gas reaches, in kilometers."),
                 ("air.planet_km", "Planet radius", air.planet_km, 500.0..=20_000.0, true, "In kilometers. A small planet has a thin band of haze."),
@@ -866,6 +870,7 @@ fn look(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
             }
             colour(ui, changes, ("air.gas_colour", "Gas color", "What the gas's own color is times. White is the Earth's air."), air.gas_colour);
             colour(ui, changes, ("air.dust_colour", "Dust color", "The share of each color the dust scatters, up to 1. It absorbs the rest."), air.dust_colour);
+            colour(ui, changes, ("air.high_dust_colour", "High dust color", "The share of each color the high dust scatters, up to 1. It absorbs the rest."), air.high_dust_colour);
         });
     });
     let stars = &sky.stars;

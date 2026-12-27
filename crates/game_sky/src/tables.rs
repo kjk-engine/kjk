@@ -48,6 +48,8 @@ pub struct Air {
     zenith: Vec4,
     zenith_from: Vec4,
     coarse: Vec4,
+    high: Vec4,
+    high_absorb: Vec4,
 }
 
 /// The Earth's air at the ground, per kilometre: what its gas scatters, what
@@ -80,6 +82,8 @@ impl Air {
         let air = &sky.air;
         let dust = DUST * air.dust as f32;
         let dust_colour = vec(air.dust_colour);
+        let high = DUST * air.high_dust as f32;
+        let high_colour = vec(air.high_dust_colour);
         let [(sun1_way, sun1), (sun2_way, sun2)] = over_air(sky, suns).packed();
         let planet = air.planet_km as f32;
         Air {
@@ -108,7 +112,14 @@ impl Air {
                 0.0,
                 0.0,
             ),
-            coarse: Vec4::new(air.coarse_dust as f32, air.coarse_forward as f32, 0.0, 0.0),
+            coarse: Vec4::new(
+                air.coarse_dust as f32,
+                air.coarse_forward as f32,
+                air.high_dust_forward as f32,
+                0.0,
+            ),
+            high: (high * high_colour).extend(air.high_dust_height_km as f32),
+            high_absorb: (high * (Vec3::ONE - high_colour)).extend(air.high_dust_depth_km as f32),
         }
     }
 
@@ -127,6 +138,8 @@ impl Air {
                 air.ozone,
                 air.planet,
                 air.ground,
+                air.high,
+                air.high_absorb,
             ]
         };
         of(self) != of(held)
