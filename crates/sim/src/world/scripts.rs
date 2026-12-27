@@ -803,6 +803,12 @@ pub(super) fn scripts(
                 clock.time_ms,
             );
         }
+        // An area without scripts shows no items, but its players have credits.
+        let (gold, purses) = (scripts.state.gold, scripts.state.player_purses());
+        if (holding.0.gold, &holding.0.purses) != (gold, &purses) {
+            let goods = std::sync::Arc::make_mut(&mut holding.0);
+            (goods.gold, goods.purses) = (gold, purses);
+        }
         return;
     };
     let scripts = &mut *scripts;

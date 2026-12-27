@@ -219,7 +219,8 @@ fn helm() -> Result<String, String> {
     let before = nose(&mut pilot)?;
     pilot.used.flight.throttle = Some(0.5);
     pilot.look.yaw += 90.0;
-    pilot.settle(4.0)?;
+    // The ship would reach the wall of this level after 4 s.
+    pilot.settle(3.0)?;
     let ordered = pilot.used.seated.and_then(|seated| seated.helm);
     let turned = nose(&mut pilot)?.angle_between(before).to_degrees();
     let speed = Vec3::from_array(pilot.drive.body()?.body.vel).length();
@@ -254,7 +255,7 @@ fn helm() -> Result<String, String> {
     check(
         ordered.is_some() && turned < NEAR_DEG && speed > 10.0 && after.is_none(),
         format!(
-            "4 s after the player looked to the side the ship flies on with {speed:.0} m/s and has turned by {turned:.2} degrees. The key for forward ended the order: {}",
+            "3 s after the player looked to the side the ship flies on with {speed:.0} m/s and has turned by {turned:.2} degrees. The key for forward ended the order: {}",
             after.is_none()
         ),
     )
@@ -415,21 +416,25 @@ fn screen() -> Result<String, String> {
             && seats.iter().filter(|(_, who)| !who.is_empty()).count() == 2
             && companions.len() == 1
             && companions[0].1
-            && !companions[0].0.is_empty()
+            && companions[0].0 == "Somebody"
             && other.companions.is_empty()
             && ships == ["Attacks freely"]
             && own.leads
             && own.workshop
             && own.credits == 10_000
-            && gun.worth == Some(500)
+            && gun.worth == Some(1_000)
             && price == Some((1_500, true))
             && !needed.is_empty()
             && own.places.iter().all(|place| !place.name.is_empty()),
         format!(
-            "{} with the seats {seats:?}, the companions {companions:?} and a squad that {ships:?}. The gun in \"{}\" is worth {:?}, and an ion cannon costs {price:?}. The parts in {needed:?} have to stay",
+            "{} with the seats {seats:?}, the companions {companions:?} and a squad that {ships:?}. The gun in \"{}\" is worth {:?}, and an ion cannon costs {price:?}. The parts in {needed:?} have to stay. The player leads: {}, there is a workshop: {}, and the party has {} credits. Another player commands {} companions",
             text(&own.name),
             text(&gun.name),
             gun.worth,
+            own.leads,
+            own.workshop,
+            own.credits,
+            other.companions.len(),
         ),
     )
 }

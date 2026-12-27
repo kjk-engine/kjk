@@ -95,6 +95,7 @@ pub(crate) mod craft_stages;
 pub(crate) mod craft_systems;
 pub(crate) mod craft_travel;
 mod craft_turrets;
+mod craft_workshop;
 pub(crate) mod crafts;
 mod cutscene_combat;
 pub mod drivers;
