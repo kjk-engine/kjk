@@ -100,7 +100,7 @@ fn twist(turn: Quat, axis: Vec3) -> f32 {
 /// origin places go with the legs' length.
 fn behind(y: f32, ratio: f32, at: Option<(f32, f32)>) -> f32 {
     match at {
-        Some((ours, theirs)) if y < 0.0 => y * theirs / ours,
+        Some((ours, theirs)) if y < 0.0 && ours != 0.0 => y * theirs / ours,
         _ => y * ratio,
     }
 }
@@ -213,7 +213,7 @@ impl Solver<'_> {
             self.arms(k, root, &mut turns, &mut pose);
             let more = self.leans(k, &pose);
             if more.length() < 1e-3 {
-                break;
+                return pose;
             }
             lean = (lean + more).clamp_length_max(FURTHEST_LEAN);
             self.trunk(k, lean, &mut turns, &mut pose);
@@ -305,10 +305,11 @@ impl Solver<'_> {
 
     /// Both arms.
     fn arms(&self, k: usize, root: Vec3, turns: &mut [Option<Quat>], pose: &mut Pose) {
-        // A hand that holds the other one is solved after it.
+        // A hand that holds the other arm is solved after it.
         let holds = |side: Side| {
             let hand = self.clip.hand(side);
-            [&hand.a, &hand.b].map(|held| held.space[k].starts_with("hand")) != [false; 2]
+            let arm = |space: &str| ["hand", "elbow"].iter().any(|part| space.starts_with(part));
+            [&hand.a, &hand.b].map(|held| arm(&held.space[k])) != [false; 2]
         };
         let order = match holds(Side::L) {
             true => [Side::R, Side::L],

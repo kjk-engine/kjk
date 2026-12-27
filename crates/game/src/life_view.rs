@@ -40,10 +40,7 @@ impl<H: RenderHub> Plugin for LifeViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.init_resource::<Crowd>()
             .add_plugins(ExtractResourcePlugin::<Crowd>::default())
-            .add_systems(
-                PostUpdate,
-                crowded.run_if(resource_exists_and_changed::<SceneContent>),
-            );
+            .add_systems(PostUpdate, crowded);
         app.add_systems(
             PostUpdate,
             draw::<H>
@@ -63,8 +60,8 @@ impl<H: RenderHub> Plugin for LifeViewPlugin<H> {
 #[extract_app(bevy::render::RenderApp)]
 pub struct Crowd(pub bool);
 
-fn crowded(scene: Res<SceneContent>, mut crowd: ResMut<Crowd>) {
-    crowd.set_if_neq(Crowd(scene.0.is_living()));
+fn crowded(scene: Option<Res<SceneContent>>, mut crowd: ResMut<Crowd>) {
+    crowd.set_if_neq(Crowd(scene.is_some_and(|scene| scene.0.is_living())));
 }
 
 /// What the area's people have in their hands and what their clips let one

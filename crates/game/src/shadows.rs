@@ -39,7 +39,7 @@ use bevy::render::storage::ShaderBuffer;
 use crate::light_mode::Mode;
 use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_SOURCE_ROOM_ANIMATED};
 use crate::shade_limbs::Limbs;
-use crate::shade_plan::{Body, COARSE, FINE, LAMPS, Lamp, Lamps, PAIRS, Plan, SunsOn};
+use crate::shade_plan::{Body, COARSE, FinePlan, Lamp, Lamps, Plan, SunsOn};
 use crate::sky_now::{Reader, SkyNow};
 
 // The tiles' atlas, as the plan below and the tile pass (`shadow_tiles`)
@@ -564,7 +564,8 @@ struct Boxes {
     placed: Vec<(Entity, Vec4, Vec4, Vec4)>,
 }
 
-/// The casters and their capsules, as the shader reads them.
+/// The casters and their capsules, as the shader reads them. In its buffer a
+/// `FinePlan` follows, which is only sent in a frame that has one.
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 pub struct ShadowList {
     /// 1 shows the rooms' shadows alone (`KJK_SHADOW_DEBUG`), for checking
@@ -612,12 +613,6 @@ pub struct ShadowList {
     /// when a fight's light shines then. z is the `LampFlicker` of the frame.
     pub planned: UVec4,
     pub plan_near: [UVec4; COARSE * COARSE / 2],
-    pub plan_cells: [UVec4; FINE * FINE / 4],
-    pub plan_pairs: [UVec4; PAIRS / 4],
-    pub plan_over: [UVec4; PAIRS / 4],
-    pub plan_lamps: [[UVec4; 2]; LAMPS],
-    /// How high the ground under each caster's feet is, when `planned`.
-    pub plan_levels: [Vec4; CASTERS / 4],
 }
 
 impl Default for ShadowList {
@@ -638,11 +633,6 @@ impl Default for ShadowList {
             ground: Vec4::ZERO,
             planned: UVec4::ZERO,
             plan_near: [UVec4::ZERO; COARSE * COARSE / 2],
-            plan_cells: [UVec4::ZERO; FINE * FINE / 4],
-            plan_pairs: [UVec4::ZERO; PAIRS / 4],
-            plan_over: [UVec4::ZERO; PAIRS / 4],
-            plan_lamps: [[UVec4::ZERO; 2]; LAMPS],
-            plan_levels: [Vec4::ZERO; CASTERS / 4],
         }
     }
 }
@@ -1190,7 +1180,10 @@ impl Plugin for ShadowsPlugin {
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &AREA_SHADOWS,
-                crate::shader_data::buffer_of(&ShadowList::default()),
+                ShaderBuffer::new(
+                    shadow_bytes(&ShadowList::default(), Some(&FinePlan::default())),
+                    default(),
+                ),
             );
         let _ = app
             .world_mut()
@@ -1268,27 +1261,34 @@ pub fn ground_planned() -> bool {
 /// find the crowd's shadows on the rooms' baked light at each pixel. Shadows
 /// at Low and Ultra have their own way.
 pub fn plan_ground(
-    scene: &crate::viewer::LoadedScene,
+    scene: Option<&crate::viewer::LoadedScene>,
     settings: ShadowSettings,
     traced: bool,
 ) -> bool {
     let planned = settings.drawn(traced) == ShadowSettings::High
-        && scene.lighting_mode == Mode::Baked
-        && scene.is_living();
+        && scene.is_some_and(|scene| scene.lighting_mode == Mode::Baked && scene.is_living());
     GROUND_PLANNED.swap(planned, Ordering::Relaxed) != planned
 }
 
-/// Lays the shadows of `list`'s casters out on the ground (`shade_plan`), the
-/// fine plan alone with the area's lamps and the ways to the suns that see
-/// each caster. Each caster's shadows are traced as far as `reaches` says, and
-/// the camera is at `eye`.
+/// What the fine plan needs besides the casters.
+struct Ground<'a> {
+    lamps: &'a [Lamp],
+    /// The ways to the suns that see each caster.
+    suns: &'a [SunsOn],
+    /// How high the ground under each caster's feet is.
+    levels: &'a [f32],
+}
+
+/// Lays the shadows of `list`'s casters out on the ground (`shade_plan`), on
+/// the coarse plan and, with `ground`, on the fine one. Each caster's shadows
+/// are traced as far as `reaches` says, and the camera is at `eye`.
 fn lay_out(
     list: &mut ShadowList,
     eye: Vec3,
     reaches: &[Vec4],
     lights: &[GpuLight],
-    fine: Option<(&[Lamp], &[SunsOn])>,
-) {
+    ground: Option<Ground>,
+) -> Option<Box<FinePlan>> {
     let capsules_of = |caster: &GpuCaster| {
         let first = caster.lights.y as usize;
         &list.capsules[first..first + caster.lights.z as usize]
@@ -1305,13 +1305,13 @@ fn lay_out(
                     .map(|c| c.a.y.max(c.b.y) + c.a.w)
                     .fold(f32::MIN, f32::max),
                 floor: f32::from_bits(caster.tiles.z),
-                level: list.plan_levels[slot / 4][slot % 4],
+                level: ground.as_ref().map_or(0.0, |ground| ground.levels[slot]),
                 unseen: caster.unseen,
             }
         })
         .collect();
     let mut plan = Plan::new(list.reach, eye, &bodies);
-    if let Some((lamps, suns)) = fine {
+    let fine = ground.map(|ground| {
         let limbs: Vec<Limbs> = (list.casters[..bodies.len()].iter())
             .map(|caster| Limbs::new(capsules_of(caster)))
             .collect();
@@ -1333,25 +1333,23 @@ fn lay_out(
                 }
             }
         }
-        plan.shade(&bodies, &limbs, lamps, suns);
-    }
+        plan.shade(&bodies, &limbs, ground.lamps, ground.suns)
+    });
     list.ground = plan.frame();
     for (to, two) in list.plan_near.iter_mut().zip(plan.near.as_chunks::<2>().0) {
         *to = two[0].extend(two[1].x).extend(two[1].y);
     }
-    words(&mut list.plan_cells, &plan.cells[..]);
-    words(&mut list.plan_pairs, &plan.pairs[..]);
-    words(&mut list.plan_over, &plan.over[..]);
-    for (to, lamp) in list.plan_lamps.iter_mut().zip(plan.lamps) {
-        *to = lamp;
-    }
+    fine
 }
 
-/// Writes `from` four words to an element.
-fn words(to: &mut [UVec4], from: &[u32]) {
-    for (to, four) in to.iter_mut().zip(from.as_chunks::<4>().0) {
-        *to = UVec4::from_array(*four);
+/// The bytes that `AREA_SHADOWS` starts with. Without a `fine` plan they are a
+/// small part of it.
+fn shadow_bytes(list: &ShadowList, fine: Option<&FinePlan>) -> Vec<u8> {
+    let mut bytes = crate::shader_data::encoded(list);
+    if let Some(fine) = fine {
+        bytes.extend(crate::shader_data::encoded(fine));
     }
+    bytes
 }
 
 /// The smallest sphere holding spheres `one` and `other` (xyz the centre,
@@ -1974,6 +1972,13 @@ fn kept_lights(
     chosen
 }
 
+/// What `upload` wrote last.
+#[derive(Default, PartialEq)]
+struct LastSent {
+    list: Box<ShadowList>,
+    fine: Option<Box<FinePlan>>,
+}
+
 /// The scene, the rooms that are drawn, and the lamps' flicker.
 type SceneNow<'w> = (
     Option<Res<'w, crate::scene::SceneContent>>,
@@ -1998,7 +2003,7 @@ fn upload(
     cameras: Query<(&GlobalTransform, Option<&Frustum>), With<crate::scene::FlyCamera>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<console::DumpFacts>,
-    (mut last, mut seen, mut frame): (Local<Box<ShadowList>>, Local<Seen>, Local<u32>),
+    (mut last, mut seen, mut frame): (Local<LastSent>, Local<Seen>, Local<u32>),
     (debug, mut doors, mut sticky): (
         Local<ShadowDebug>,
         Local<Option<Vec<u8>>>,
@@ -2042,16 +2047,17 @@ fn upload(
         planned: UVec4::Z * flicker.map_or(0, |flicker| flicker.0),
         ..default()
     });
-    let planned = ground_planned();
+    let ultra = settings == ShadowSettings::Ultra;
+    let planned = ground_planned() && !ultra;
     let suns = sky.map_or_else(default, |sky| {
         let lamps = scene_lights.as_ref().map_or(&[][..], |lights| &lights.all);
         sky.suns_or(Reader::Surfaces, lamps)
     });
-    // A legacy bake holds its suns' light in its probes alone.
-    let suns = [suns.first, suns.second].map(|sun| Some(sun.filter(|_| suns.curve.is_none())?.way));
+    // Only a sun that the bake holds has light on the rooms for a shadow to
+    // take (`odyssey_room_shadow.wesl`'s `use_probe_suns`).
+    let suns = [suns.first, suns.second].map(|sun| Some(sun.filter(|_| suns.curve.is_some())?.way));
     // The lights about the casters nearest the camera, for the dump.
     let mut about: Vec<serde_json::Value> = Vec::new();
-    let ultra = settings == ShadowSettings::Ultra;
     let mut merged: Vec<Caster> = Vec::new();
     let mut near: Vec<(&Caster, Vec3, f32)> = if settings.on() {
         // Merge severed limb casters back into their owner's model under Ultra
@@ -2109,8 +2115,10 @@ fn upload(
     });
     let mut placed = 0usize;
     let mut traced = Traced::default();
-    // The ways to the suns that see each caster of the fine plan.
+    // The ways to the suns that see each caster of the fine plan, and how high
+    // the ground under its feet is.
     let mut sunlit: Vec<SunsOn> = Vec::new();
+    let mut levels: Vec<f32> = Vec::new();
     plan.0.clear();
     slots.0.clear();
     // Under Ultra, select nearest casters first and then sort by stable model
@@ -2297,10 +2305,11 @@ fn upload(
                 };
             }
             if planned {
-                let slot = list.count as usize;
-                list.plan_levels[slot / 4][slot % 4] = (casters.sight.as_ref())
-                    .and_then(|sight| sight.floor_under(low + Vec3::Y * ANKLE, 2.0 * ANKLE))
-                    .unwrap_or(low.y);
+                levels.push(
+                    (casters.sight.as_ref())
+                        .and_then(|sight| sight.floor_under(low + Vec3::Y * ANKLE, 2.0 * ANKLE))
+                        .unwrap_or(low.y),
+                );
                 let chest = chest_of(centre, radius);
                 sunlit.push(suns.map(|way| {
                     way.filter(|&way| {
@@ -2432,13 +2441,12 @@ fn upload(
     });
     let reaches = &reaches[..list.count as usize];
     list.reach = reach_of(reaches.iter().copied(), 0.0);
-    lay_out(
-        &mut list,
-        eye,
-        reaches,
-        lights,
-        planned.then_some((&lamps.0, &sunlit)),
-    );
+    let ground = planned.then_some(Ground {
+        lamps: &lamps.0,
+        suns: &sunlit,
+        levels: &levels,
+    });
+    let fine = lay_out(&mut list, eye, reaches, lights, ground);
     {
         use crate::render_facts::{Fact, note};
         note(Fact::Lights, lights.len() as u32);
@@ -2458,14 +2466,15 @@ fn upload(
     // gone.
     let now = *frame;
     seen.0.retain(|_, (_, _, asked)| *asked == now);
-    if **last != *list
+    let sent = LastSent { list, fine };
+    if *last != sent
         && let Some(mut buffer) = buffers.get_mut(&AREA_SHADOWS)
     {
-        crate::shader_data::set(&mut buffer, &*list);
-        *last = list;
+        crate::shader_data::set_start(&mut buffer, shadow_bytes(&sent.list, sent.fine.as_deref()));
+        *last = sent;
     }
     if facts.wanted() {
-        let shown = &last;
+        let shown = &last.list;
         // The boxes nearest the camera. Each gives its centre and its half
         // sizes (Bevy world space, metres).
         let round = |x: f32| (x * 100.0).round() / 100.0;

@@ -60,6 +60,7 @@ struct Fitted {
     live_whole: vec3<f32>,
 }
 
+@if(FITTED_LIGHTS) {
 // The way from `position` to the nearest point of the light at `place`: on a
 // strip, the nearest of its line. `packed` is the light's radius and the way
 // its strip runs.
@@ -75,11 +76,10 @@ fn fitted_colour(packed: u32) -> vec3<f32> {
     return vec3<f32>(vec3<u32>(packed, packed >> 10u, packed >> 20u) & vec3<u32>(1023u)) * f32(1u << (2u * (packed >> 30u)));
 }
 
-// A fitted light as a surface sees it: the way to it, how far it is, and how
-// much of its colour arrives where the surface faces it.
+// A fitted light as a surface sees it: the way to it, and how much of its
+// colour arrives where the surface faces it.
 struct FittedRay {
     toward: vec3<f32>,
-    distance: f32,
     arrives: f32,
 }
 
@@ -90,10 +90,9 @@ fn fitted_ray(place: vec4<f32>, rest: vec4<u32>, position: vec3<f32>) -> FittedR
     let to_light = fitted_way(place, rest.yz, position);
     let square = max(dot(to_light, to_light), 1e-8);
     let edge = square / max(radius * radius, 1e-8);
-    let inverse = inverseSqrt(square);
-    let toward = to_light * inverse;
+    let toward = to_light * inverseSqrt(square);
     if edge >= 1.0 {
-        return FittedRay(toward, square * inverse, 0.0);
+        return FittedRay(toward, 0.0);
     }
     // A fitting's light shines mostly out of its fitting. What is
     // beside or behind it keeps a third, so the panel a lamp sits in
@@ -113,7 +112,7 @@ fn fitted_ray(place: vec4<f32>, rest: vec4<u32>, position: vec3<f32>) -> FittedR
     // `fight_falloff`, from the squares.
     let window = 1.0 - edge * edge;
     let falloff = window * window / (1.0 + edge / (FIGHT_CORE * FIGHT_CORE));
-    return FittedRay(toward, square * inverse, falloff * cone);
+    return FittedRay(toward, falloff * cone);
 }
 
 // Whether the fitted light with the words `rest` shines in a room whose lights
@@ -129,6 +128,7 @@ fn fitted_linked(room: u32) -> vec4<u32> {
         return fitted[2u + room];
     }
     return vec4<u32>(0xffffffffu);
+}
 }
 
 // How much of a light from `toward` a surface that faces `normal` takes. `wrap`
@@ -150,11 +150,10 @@ const FITTED_CAST: u32 = 3u;
 const FITTED_CAST_LOW: u32 = 2u;
 // A fitted light's source is this wide across its half (metres).
 const FITTED_SOURCE: f32 = 0.16;
-// A light that gives less than this share of what they all give casts no
-// shadow, because nobody would see it.
+// In a crowd (`shadows.planned`) a light that gives less than this share of what
+// they all give casts no shadow, and neither does one that gives less than
+// `FITTED_SHADED`. Nobody would see it.
 const FITTED_LEAST: f32 = 0.03;
-// Nor does one that gives less than this (`fitted_lights.rs`'s `SHADED`). The
-// plan of the ground leaves such lights out (`shade_plan.rs`).
 const FITTED_SHADED: f32 = 0.01;
 // The traced lights' shadows count for at most this many times their own
 // light, in the place of the lights not traced.
@@ -404,7 +403,8 @@ fn fitted_lights(
         var taken = vec3<f32>(0.0);
         var live_taken = vec3<f32>(0.0);
         var traced = 0.0;
-        let least = max(FITTED_LEAST * dot(sum, LUMA), FITTED_SHADED * 1023.0 / FITTED_COLOUR_MOST);
+        let unseen = max(FITTED_LEAST * dot(sum, LUMA), FITTED_SHADED * 1023.0 / FITTED_COLOUR_MOST);
+        let least = select(0.0, unseen, shadows.planned.x != 0u);
         for (var k = 0u; k < cast_limit; k++) {
             if weights.x <= least {
                 break;

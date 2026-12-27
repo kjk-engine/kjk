@@ -85,20 +85,6 @@ impl Side {
             Side::R => 1.0,
         }
     }
-
-    pub fn letter(self) -> char {
-        match self {
-            Side::L => 'l',
-            Side::R => 'r',
-        }
-    }
-
-    pub fn other(self) -> Side {
-        match self {
-            Side::L => Side::R,
-            Side::R => Side::L,
-        }
-    }
 }
 
 /// A thing in a hand, by the name the area's file gives its model.
@@ -214,6 +200,9 @@ impl Foot {
 impl Clip {
     pub fn read(json: &str) -> Result<Clip, String> {
         let clip: Clip = serde_json::from_str(json).map_err(|why| why.to_string())?;
+        if clip.length <= 0.0 {
+            return Err(format!("{}: it has no length", clip.name));
+        }
         match clip.short() {
             Some(list) => Err(format!("{}: {list} has not a row for each key", clip.name)),
             None => Ok(clip),

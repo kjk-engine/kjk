@@ -163,18 +163,24 @@ struct ShadowList {
     // The coarse cells, two to an element. For each, a bit for each caster
     // near it, and a bit for each one that a fight's light may shade it from.
     plan_near: array<vec4<u32>, 512>,
-    // The fine cells, four to an element: where a cell's pairs start, how many
-    // they are, and how high they shade anything (`plan_list`).
-    plan_cells: array<vec4<u32>, 9216>,
-    // The pairs of a lamp and a caster, four to an element.
-    plan_pairs: array<vec4<u32>, 8192>,
+    // Only as it should be while `planned.x` is 1.
+    fine: FinePlan,
+}
+
+// The lists of the fine plan of the ground (`shade_plan.rs`'s `FinePlan`).
+struct FinePlan {
+    // Where each cell's pairs start, how many they are, and how high they shade
+    // anything (`plan_list`).
+    cells: array<u32, 36864>,
+    // The pairs of a lamp and a caster (`plan_pair`).
+    pairs: array<u32, 32768>,
     // Beside each pair, the capsules of the caster that shade anything over the
     // ground there, and how high (`plan_over`).
-    plan_over: array<vec4<u32>, 8192>,
+    over: array<u32, 32768>,
     // The lamps that the pairs name, two elements each, as in `fitted`.
-    plan_lamps: array<vec4<u32>, 122>,
-    // How high the ground under each caster's feet is, four to an element.
-    plan_levels: array<vec4<f32>, 8>,
+    lamps: array<vec4<u32>, 122>,
+    // How high the ground under each caster's feet is.
+    levels: array<f32, 32>,
 }
 
 // A placeable's box (`shadows.rs`'s `GpuBox`). The centre's w is the

@@ -117,7 +117,7 @@ to them when it is locked, or when it has a script that runs as it opens, becaus
 no script may hear of these people. Put a place on the same side of such a door as
 the person's other places.
 
-An area can have at most 40 residents, and at most 20 boxes and tools. kjk refuses
+An area can have at most 36 residents, and at most 20 boxes and tools. kjk refuses
 a file with more, because each player of a co-op game receives what they all have
 in their hands. The game's own characters do not count.
 

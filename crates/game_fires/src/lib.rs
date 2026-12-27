@@ -18,10 +18,12 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use game_render::warmup::WarmupMesh;
 use game_render::water_falls::ReplacedEmitters;
 use kjk_game::area_builds::AreaBuilder;
+use kjk_game::fire_glow::Glow;
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::light_mode;
 use kjk_game::lights::{GpuLight, LIGHT_COMBAT};
+use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::LightingMode;
 use kjk_game::scene::{FireLights, LampFlicker, SceneContent, SceneEntity, game_to_bevy};
 use kjk_game::sky_now::{Reader, SkyNow};
@@ -30,7 +32,7 @@ use kjk_game::viewer::LoadedScene;
 mod draw;
 mod file;
 
-use file::{AreaFires, Glow, Place};
+use file::{AreaFires, Place};
 
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
     &[kjk_game::system_shader!("fires.wesl")];
@@ -64,8 +66,10 @@ struct FiresNow {
     fires: Option<Arc<AreaFires>>,
     places: Vec<Place>,
     glows: Vec<Glow>,
-    /// Whether the fitted lights draw the lamps among `glows`.
+    /// Whether the fitted lights draw the lamps among `glows`, and whether
+    /// they do while rays are traced.
     lamps_fitted: bool,
+    lamps_traced: bool,
     clock: f32,
     /// The area's wind in Bevy space, metres a second.
     wind: Vec3,
@@ -173,7 +177,8 @@ fn follow(
         }
         next.places = fires.places.clone();
         next.glows = fires.glows.clone();
-        next.lamps_fitted =
+        next.lamps_fitted = scene.lit && light_mode::wanted_in_mode(scene.lighting_mode);
+        next.lamps_traced =
             scene.lit && light_mode::wanted_in_rt_mode(scene.lighting_mode, scene.baked);
         next.fires = Some(fires);
     } else {
@@ -216,6 +221,7 @@ fn follow_file(mut now: ResMut<FiresNow>, mut seen: Local<Option<std::time::Syst
 fn tick(
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     sky: Res<SkyNow>,
+    rays: Option<Res<RayQueries>>,
     mut now: ResMut<FiresNow>,
     (mut lights, mut flicker): (ResMut<FireLights>, ResMut<LampFlicker>),
 ) {
@@ -237,16 +243,18 @@ fn tick(
         now.clock = clock;
     }
     let to_bevy = game_to_bevy();
+    let traced = rays.is_some_and(|rays| rays.traced);
+    let fitted = now.lamps_fitted || now.lamps_traced && traced;
     lights.set_if_neq(FireLights(
         now.glows
             .iter()
             .enumerate()
-            .filter(|(_, glow)| !(glow.fitted && now.lamps_fitted))
+            .filter(|(_, glow)| !(glow.fitted && fitted))
             .map(|(n, glow)| light(glow, to_bevy * glow.at, clock + n as f32 * APART))
             .collect(),
     ));
     let flickers = [0.0, 1.0, 2.0, 3.0].map(|n| (waver(clock + n * APART) * 127.0) as i8 as u8);
-    flicker.set_if_neq(LampFlicker(if now.lamps_fitted {
+    flicker.set_if_neq(LampFlicker(if fitted {
         u32::from_le_bytes(flickers)
     } else {
         0

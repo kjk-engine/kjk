@@ -377,7 +377,7 @@ fn body_visibility(position: vec3<f32>, direction: vec3<f32>, distance: f32, sou
     let beside = centre - direction * ahead;
     let at = clamp(-dot(beside, upright) / max(dot(upright, upright), 1e-6), -sphere.w, sphere.w);
     let apart = beside + upright * at;
-    let wide = bitcast<f32>(shadows.casters[c].tiles.w) + max(ahead + sphere.w, 0.0) * sin_s / max(cos_s, 1e-6);
+    let wide = (bitcast<f32>(shadows.casters[c].tiles.w) + max(ahead + sphere.w, 0.0) * sin_s) / max(cos_s, 1e-6);
     if ahead <= -sphere.w || ahead >= distance + sphere.w || dot(apart, apart) > wide * wide {
         return 1.0;
     }

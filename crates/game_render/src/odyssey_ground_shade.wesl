@@ -115,7 +115,7 @@ fn ground_shade(position: vec3<f32>, normal: vec3<f32>, room: u32, pixel: vec2<f
             last = named;
             if turn == mine {
                 let slot = (pair >> 6u) & 31u;
-                let level = shadows.plan_levels[slot / 4u][slot % 4u];
+                let level = shadows.fine.levels[slot];
                 limbs = select(plan_over(at, position), pair >> 16u, abs(level - position.y) < LEVEL);
             }
             at++;
@@ -141,8 +141,8 @@ fn ground_shade(position: vec3<f32>, normal: vec3<f32>, room: u32, pixel: vec2<f
                 source = SUN_SOURCE;
                 shines = dot(facing, toward) > 0.0;
             } else {
-                let words = shadows.plan_lamps[2u * named + 1u];
-                let way = fitted_way(bitcast<vec4<f32>>(shadows.plan_lamps[2u * named]), words.yz, position);
+                let words = shadows.fine.lamps[2u * named + 1u];
+                let way = fitted_way(bitcast<vec4<f32>>(shadows.fine.lamps[2u * named]), words.yz, position);
                 distance = max(length(way), 1e-4);
                 toward = way / distance;
                 source = max(atan(FITTED_SOURCE / distance), LEAST_SOURCE);
@@ -162,8 +162,8 @@ fn ground_shade(position: vec3<f32>, normal: vec3<f32>, room: u32, pixel: vec2<f
         }
         if !weighed {
             weighed = true;
-            let words = shadows.plan_lamps[2u * named + 1u];
-            let ray = fitted_ray(bitcast<vec4<f32>>(shadows.plan_lamps[2u * named]), words, position);
+            let words = shadows.fine.lamps[2u * named + 1u];
+            let ray = fitted_ray(bitcast<vec4<f32>>(shadows.fine.lamps[2u * named]), words, position);
             given = fitted_colour(words.x) * (ray.arrives * fitted_facing(facing, toward, COMBAT_WRAP));
             given *= smoothstep(FAINT, 2.0 * FAINT, dot(given, LUMA) * FITTED_COLOUR_MOST / 1023.0);
             live = f32(words.z >> 31u);

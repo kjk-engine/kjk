@@ -2528,26 +2528,23 @@ fn live_lamps(loaded: &LoadedScene) -> Vec<(Light, f32)> {
     let Ok(doc) = toml_edit::Document::parse(text.as_str()) else {
         return Vec::new();
     };
-    (doc.get("light")
-        .and_then(toml_edit::Item::as_array_of_tables))
-    .into_iter()
-    .flat_map(|tables| tables.iter())
-    .filter(|table| table.get("fitted").and_then(toml_edit::Item::as_bool) == Some(true))
-    .filter_map(|table| {
-        let light = Light {
-            at: three(table.get("at"))?,
-            colour: three(table.get("colour"))? * number(table.get("strength")).unwrap_or(1.0),
-            radius: number(table.get("reach")).unwrap_or(8.0).max(0.1),
-            way: Vec3::ZERO,
-            half: 0.0,
-            aim: Vec3::ZERO,
-            cone: 0.0,
-            air: number(table.get("air")).unwrap_or(1.0),
-            bright: true,
-        };
-        Some((light, number(table.get("waver")).unwrap_or(0.0)))
-    })
-    .collect()
+    (kjk_game::fire_glow::glows(doc.as_table()).into_iter())
+        .filter(|glow| glow.fitted)
+        .map(|glow| {
+            let light = Light {
+                at: glow.at,
+                colour: glow.colour * glow.strength,
+                radius: glow.reach,
+                way: Vec3::ZERO,
+                half: 0.0,
+                aim: Vec3::ZERO,
+                cone: 0.0,
+                air: glow.air,
+                bright: true,
+            };
+            (light, glow.waver)
+        })
+        .collect()
 }
 
 /// The text of the area's fires file, when a mod has one that reads.
@@ -3130,7 +3127,7 @@ fn shown_to(light: &GridLight) -> f32 {
 }
 
 /// The lights as the plan of the shadows on the ground takes them
-/// (`kjk_game::shade_plan`).
+/// (`kjk_game::shade_plan`). It has the suns apart from them.
 pub fn shadow_lamps(lights: &[GridLight]) -> kjk_game::shade_plan::Lamps {
     let lamp = |light: &GridLight| {
         let words = packed(light);
@@ -3138,7 +3135,7 @@ pub fn shadow_lamps(lights: &[GridLight]) -> kjk_game::shade_plan::Lamps {
             at: light.position_radius.truncate(),
             half: light.way.truncate() * light.way.w,
             radius: light.position_radius.w,
-            bright: light.colour.dot(LUMA),
+            bright: light.colour.dot(LUMA) * (1.0 + light.live.unwrap_or(0.0)),
             aim: light.aim,
             packed: [
                 UVec4::from_slice(&words[..4]),
@@ -3146,7 +3143,10 @@ pub fn shadow_lamps(lights: &[GridLight]) -> kjk_game::shade_plan::Lamps {
             ],
         }
     };
-    kjk_game::shade_plan::Lamps(lights.iter().map(lamp).collect())
+    let lamps = (lights.iter())
+        .filter(|light| light.position_radius.w < kjk_game::shadows::SUN_RADIUS)
+        .map(lamp);
+    kjk_game::shade_plan::Lamps(lamps.collect())
 }
 
 /// A light's two `vec4`, as a cell's list holds them (`grid`).

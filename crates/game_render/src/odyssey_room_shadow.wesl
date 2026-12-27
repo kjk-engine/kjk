@@ -237,12 +237,8 @@ fn room_light_weight(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, ro
 // character there blocks nothing of it.
 //
 // A `planned` surface takes `shade` in place of the shadows of the characters
-// `near` (`odyssey_ground_shade.wesl`). Without a lightmap it has no light of
-// the list in `lighting`, and only the bodies that touch it darken that.
+// `near` (`odyssey_ground_shade.wesl`). It is a `baked_room` too.
 fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3<f32>, near: Near, sunlit: f32, baked_room: bool, planned: bool, shade: GroundShade) -> vec3<f32> {
-    if planned && !baked_room {
-        return lighting * mix(1.0, shade.contact, CONTACT_KEPT);
-    }
     var cast_near = near;
     if baked_room {
         cast_near = characters_only(near);

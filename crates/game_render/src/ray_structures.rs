@@ -504,7 +504,7 @@ impl Plugin for RayStructuresPlugin {
 /// anti-aliasing blends the frames (TAA or DLSS). Each frame's ray goes to
 /// another point of a light's source, and only that blend makes a soft
 /// edge of them. Under MSAA, Ultra draws as High does.
-fn choose(
+pub(crate) fn choose(
     settings: Res<kjk_game::shadows::ShadowSettings>,
     temporal: Option<Res<kjk_game::temporal::Temporal>>,
     mut queries: ResMut<RayQueries>,

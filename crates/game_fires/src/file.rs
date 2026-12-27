@@ -5,7 +5,7 @@
 //! fires file, and the other keys set how it is drawn (`Look`). A volume made
 //! for no place of its own also takes `at`, `scale` and `delay`, so many small
 //! fires share one file. `[[light]]` is the light a fire throws on what stands
-//! round it, or that of a lamp (`Glow::fitted`). `[[embers]]` are glowing
+//! round it, or that of a lamp (`fire_glow`). `[[embers]]` are glowing
 //! specks or soot in the wind, and `[[shimmer]]` is hot air. `[replace]` lists
 //! the KOTOR emitters that the fires take the place of: the `room` that holds
 //! them and the names of their `nodes`. Places are in the area's space, in
@@ -21,6 +21,7 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
+use kjk_game::fire_glow::{Glow, glows};
 use kjk_game::look_file::{number, vec3};
 use kjk_game::viewer::LoadedScene;
 use record::ModSource;
@@ -78,21 +79,6 @@ pub struct Look {
     /// Whether the area's distance fog lies over it. KOTOR's own smoke takes
     /// none, and neither do models whose header does not ask for it.
     pub fogged: bool,
-}
-
-/// A light that a fire throws.
-#[derive(Clone, Debug)]
-pub struct Glow {
-    pub at: Vec3,
-    pub reach: f32,
-    pub colour: Vec3,
-    pub strength: f32,
-    /// How much it flickers.
-    pub waver: f32,
-    /// Where the fitted lights are drawn, it is one of them
-    /// (`fitted_lights::live_lamps`). It then takes far less of the graphics
-    /// card's time than a light of a fight, which every other one is.
-    pub fitted: bool,
 }
 
 /// One burning place: a volume, where it stands and how it is drawn.
@@ -188,7 +174,7 @@ pub fn again(text: &str, fires: &AreaFires) -> Result<(Vec<Place>, Vec<Glow>), S
     if names != fires.names {
         return Err("another volume needs the area to load again".into());
     }
-    Ok((places, glows(&document)))
+    Ok((places, glows(document.as_table())))
 }
 
 /// The files the volumes name, each once, and where they are played.
@@ -244,21 +230,6 @@ fn shimmers(document: &toml_edit::DocumentMut) -> Vec<Shimmer> {
                 at: Vec3::from_array(vec3(entry, "at")?),
                 width: number(entry, "width").unwrap_or(2.0).max(0.1),
                 height: number(entry, "height").unwrap_or(4.0).max(0.1),
-            })
-        })
-        .collect()
-}
-
-fn glows(document: &toml_edit::DocumentMut) -> Vec<Glow> {
-    tables(document, "light")
-        .filter_map(|entry| {
-            Some(Glow {
-                at: Vec3::from_array(vec3(entry, "at")?),
-                reach: number(entry, "reach").unwrap_or(8.0).max(0.1),
-                colour: Vec3::from_array(vec3(entry, "colour").unwrap_or([1.0, 0.55, 0.2])),
-                strength: number(entry, "strength").unwrap_or(1.0),
-                waver: number(entry, "waver").unwrap_or(0.3),
-                fitted: entry.get("fitted").and_then(toml_edit::Item::as_bool) == Some(true),
             })
         })
         .collect()

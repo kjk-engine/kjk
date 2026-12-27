@@ -51,6 +51,15 @@ pub fn replace_bytes(buffer: &mut ShaderBuffer, bytes: Vec<u8>) -> Option<Vec<u8
     }
 }
 
+/// Puts `bytes` at the start of `buffer`, which keeps its size. What lies
+/// after them is not sent again, so no shader may read it until it is.
+pub fn set_start(buffer: &mut ShaderBuffer, bytes: Vec<u8>) {
+    buffer.data = ShaderBufferData::Initialized {
+        buffer_size: buffer.buffer_size(),
+        data: AlignedVec::from(bytes),
+    };
+}
+
 /// The bytes `buffer` holds on the CPU, if any.
 pub fn bytes(buffer: &ShaderBuffer) -> Option<&[u8]> {
     match &buffer.data {

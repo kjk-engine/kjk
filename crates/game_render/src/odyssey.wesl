@@ -122,6 +122,7 @@ import kjk::odyssey_lightmap::{sample_lightmap_bicubic};
 
 // Whether the characters' shadows on this room come from the plan of the
 // ground (`odyssey_ground_shade.wesl`, `kjk_game::shadows::ground_planned`).
+// Such a room shows its bake (`baked_room`).
 @if(GROUND_PLAN) const PLANNED = true;
 @if(!GROUND_PLAN) const PLANNED = false;
 
@@ -2100,6 +2101,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if pbr_on {
                 pbr_spec = pbr_spec + fitted_res.spec * char_gain;
             }
+        } else if trial && !hybrid_probe && fitted_live() {
+            // The bake's own light on it lacks these lamps.
+            let live = fitted_live_lights(position, fight_normal, has_normal, VIS_ROOMS, COMBAT_WRAP);
+            fight = fight + live * params.diffuse.rgb;
         }
 }
         if hybrid_probe {
@@ -2358,17 +2363,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // The fittings' own shadows of the characters and placeables near.
 @if(FITTED_LIGHTS) {
         let surf_normal = select(vec3<f32>(0.0), fitted_normal, has_normal);
-        if trial && !baked_room {
-            var fitted_near = no_casters();
-            if !PLANNED {
-                fitted_near = near;
-            }
-            let fitted_res = fitted_lights(in.world_position.xyz, spec_normal, spec_normal, surf_normal, has_normal, room, fitted_near, 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
-            let left = max(fitted_res.lit - characters_shade.taken - characters_shade.live_taken, vec3<f32>(0.0));
-            fight = fight + left * unshadowed;
+        if trial && !baked_room && !PLANNED {
+            let fitted_res = fitted_lights(in.world_position.xyz, spec_normal, spec_normal, surf_normal, has_normal, room, near, 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
+            fight = fight + fitted_res.lit * unshadowed;
             if pbr_on && !is_room_emissive {
-                let spec_left = select(1.0, saturate(dot(left, LUMA) / max(dot(fitted_res.lit, LUMA), 1e-4)), PLANNED);
-                pbr_spec = pbr_spec + fitted_res.spec * (unshadowed * spec_left);
+                pbr_spec = pbr_spec + fitted_res.spec * unshadowed;
             }
         } else if baked_room {
             let do_shadow = !PLANNED && near.count != 0u;

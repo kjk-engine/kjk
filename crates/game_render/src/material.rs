@@ -400,6 +400,10 @@ const PLAIN_UNLIT_MASK: u32 = UNLIT
     | HAS_PBR_RM
     | OPAQUE_SURFACE;
 
+/// The flags of a surface that the plan of the ground is drawn on
+/// (`follow_ground_plan`): a room's, with a baked lightmap.
+const PLANNED: u32 = ROOM | SHADOWED | HAS_LIGHTMAP | ROOM_LIGHTMAP;
+
 /// What `OdysseyParams::self_illum`'s w part holds on a level editor
 /// project's Jedi Academy prop. Its glow is the room's light where it stands
 /// (`project_props`), which the light probes give it under Enhanced lighting
@@ -434,15 +438,18 @@ fn follow_lights(
 /// Every material prepared again when the characters' shadows on the rooms
 /// begin or cease to come from the plan of the ground
 /// (`kjk_game::shadows::plan_ground`). That changes with the area and with
-/// the player's shadow setting.
+/// the player's shadow setting. It runs once it is known whether rays are
+/// traced, and before the shadows are laid out and the materials are taken to
+/// the render world, so all of them change in the same frame.
 fn follow_ground_plan(
-    scene: Res<kjk_game::scene::SceneContent>,
+    scene: Option<Res<kjk_game::scene::SceneContent>>,
     settings: Res<kjk_game::shadows::ShadowSettings>,
     rays: Option<Res<kjk_game::render_options::RayQueries>>,
     materials: Option<ResMut<Assets<OdysseyMaterial>>>,
 ) {
     let traced = rays.is_some_and(|rays| rays.traced);
-    if kjk_game::shadows::plan_ground(&scene.0, *settings, traced)
+    let scene = scene.as_ref().map(|scene| &*scene.0);
+    if kjk_game::shadows::plan_ground(scene, *settings, traced)
         && let Some(mut materials) = materials
     {
         for _ in materials.iter_mut() {}
@@ -472,15 +479,18 @@ impl Plugin for OdysseyMaterialPlugin {
             );
         app.add_systems(
             Update,
-            (
-                follow_lights
-                    .run_if(resource_exists::<kjk_game::settings::Settings>)
-                    .after(kjk_game::settings::AreaFollowed),
-                follow_ground_plan
-                    .run_if(resource_exists::<kjk_game::scene::SceneContent>)
-                    .run_if(resource_exists::<kjk_game::shadows::ShadowSettings>),
-            )
+            follow_lights
+                .run_if(resource_exists::<kjk_game::settings::Settings>)
+                .after(kjk_game::settings::AreaFollowed)
                 .before(kjk_game::scene::SceneSpawn),
+        );
+        app.add_systems(
+            PostUpdate,
+            follow_ground_plan
+                .run_if(resource_exists::<kjk_game::shadows::ShadowSettings>)
+                .after(crate::ray_structures::choose)
+                .before(kjk_game::shadows::Uploaded)
+                .before(bevy::asset::AssetEventSystems),
         );
         #[cfg(feature = "disk-shaders")]
         crate::lookdev::install(app);
@@ -3973,8 +3983,9 @@ pub struct OdysseyKey {
     /// The shaders hold the fitted lights (`kjk_game::light_mode::in_shaders`) as
     /// the material is prepared.
     fitted: bool,
-    /// A room that takes the characters' shadows from the plan of the ground
-    /// (`kjk_game::shadows::ground_planned`) as the material is prepared.
+    /// A baked room (`PLANNED`) that takes the characters' shadows from the plan
+    /// of the ground (`kjk_game::shadows::ground_planned`) as the material is
+    /// prepared.
     planned: bool,
     /// Enhanced lighting is active (`rolloff::enhanced_in_shaders`), gating
     /// the ray-query shader variant so Classic + TAA stays on the main shader.
@@ -4121,7 +4132,7 @@ impl OdysseyKey {
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: kjk_game::light_mode::in_shaders(),
             planned: kjk_game::shadows::ground_planned()
-                && material.params.flags & (ROOM | SHADOWED) == (ROOM | SHADOWED)
+                && material.params.flags & PLANNED == PLANNED
                 && depth_write
                 && !particles,
             enhanced,

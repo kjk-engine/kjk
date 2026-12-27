@@ -34,8 +34,6 @@ pub struct Beam {
     pub distance: f32,
     /// The sine of half the angle that it spans.
     pub source: f32,
-    /// How far its place moves for each metre that the point moves.
-    pub follows: f32,
 }
 
 /// The light that the points over a place of the ground see, from above.
@@ -82,7 +80,9 @@ impl Limbs {
     /// metres of `at`, a bit for each (`LIMBS`).
     pub fn hiding(&self, at: Vec3, slack: f32, beam: &Beam) -> u32 {
         // How much farther the light is off its way at a metre from the point.
-        let turn = slack * (1.0 + beam.follows) / beam.distance.max(1e-3);
+        // The nearest point of a strip of light goes along with the point that
+        // sees it.
+        let turn = 2.0 * slack / beam.distance.max(1e-3);
         self.marked(|lanes| lanes.hiding(at, slack, turn, beam))
     }
 

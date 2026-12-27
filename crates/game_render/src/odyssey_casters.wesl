@@ -83,7 +83,7 @@ const COARSE: u32 = 32u;
 fn casters_about(position: vec3<f32>, fights: bool) -> u32 {
     let at = clamp(plan_place(position) * (f32(COARSE) / f32(FINE)), vec2<f32>(0.0), vec2<f32>(f32(COARSE) - 1.0));
     let cell = u32(at.y) * COARSE + u32(at.x);
-    let two = shadows.plan_near[cell / 2u];
+    let two = shadows.plan_near[min(cell / 2u, COARSE * COARSE / 2u - 1u)];
     let near = select(two.xy, two.zw, (cell & 1u) != 0u);
     if !fights && shadows.planned.x != 0u {
         return casters_planned(position) | near.y;
@@ -94,7 +94,9 @@ fn casters_about(position: vec3<f32>, fights: bool) -> u32 {
 // How many cells the fine plan has along each side, how far from its middle
 // they are twice as wide as there (metres), and how many steps to a metre a
 // cell's height has (`shade_plan.rs`'s `FINE`, `STRETCH` and `HEIGHT_STEPS`).
+// All of its lists together have `PAIRS` pairs.
 const FINE: u32 = 192u;
+const PAIRS: u32 = 32768u;
 const STRETCH: f32 = 12.0;
 const HEIGHT_STEPS: f32 = 16.0;
 
@@ -109,11 +111,11 @@ fn plan_place(position: vec3<f32>) -> vec2<f32> {
 // shades anything, as on a ceiling.
 fn plan_list(position: vec3<f32>) -> vec2<u32> {
     let place = plan_place(position);
-    if any(place < vec2<f32>(0.0)) || any(place >= vec2<f32>(f32(FINE))) {
+    // Asked this way round, a place that is no number has no list either.
+    if !(all(place >= vec2<f32>(0.0)) && all(place < vec2<f32>(f32(FINE)))) {
         return vec2<u32>(0u);
     }
-    let cell = u32(place.y) * FINE + u32(place.x);
-    let listed = shadows.plan_cells[cell / 4u][cell % 4u];
+    let listed = shadows.fine.cells[min(u32(place.y) * FINE + u32(place.x), FINE * FINE - 1u)];
     if position.y > shadows.ground.w + f32(listed >> 21u) / HEIGHT_STEPS {
         return vec2<u32>(0u);
     }
@@ -124,13 +126,13 @@ fn plan_list(position: vec3<f32>) -> vec2<u32> {
 // the next 5 its caster, the next 5 its strength and the last 16 the capsules
 // that shade the caster's own ground there (`shade_plan.rs`).
 fn plan_pair(at: u32) -> u32 {
-    return shadows.plan_pairs[min(at / 4u, 8191u)][at % 4u];
+    return shadows.fine.pairs[min(at, PAIRS - 1u)];
 }
 
 // The capsules of the pair at `at` that shade anything over the ground there,
 // if `position` is no higher than they do.
 fn plan_over(at: u32, position: vec3<f32>) -> u32 {
-    let over = shadows.plan_over[min(at / 4u, 8191u)][at % 4u];
+    let over = shadows.fine.over[min(at, PAIRS - 1u)];
     return select(0u, over & ALL_LIMBS, position.y <= shadows.ground.w + f32(over >> 16u) / HEIGHT_STEPS);
 }
 

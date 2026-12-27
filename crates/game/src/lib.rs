@@ -99,6 +99,7 @@ mod face;
 mod fade_view;
 pub mod fight_effects;
 pub mod fight_rooms;
+pub mod fire_glow;
 pub mod first_person;
 pub mod fixed_bounds;
 pub mod flight_writer;

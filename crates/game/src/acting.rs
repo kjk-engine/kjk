@@ -2080,8 +2080,8 @@ fn shown<'a>(
     let fade_in = ((fade_in_ms - shown_since.unwrap_or(since)) / 1000.0).max(0.0) as f32;
     let (end, out) = clip_end(acting, animator, broke);
     let left = ((end - at_ms) / out).clamp(0.0, 1.0) as f32;
-    // People of a living area go over from one thing into the next at an even
-    // rate, for the poses are far apart.
+    // People of a living area ease from one thing into the next, for the poses
+    // are far apart.
     let weight = match sim::combat::idle::of_life(acting.animation) {
         true => smoothstep(fade_in / transition.max(f32::EPSILON)) * smoothstep(left),
         false => blended_in(fade_in, transition) * left,

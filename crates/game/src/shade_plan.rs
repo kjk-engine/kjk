@@ -11,19 +11,21 @@
 //! The coarse plan (`Plan::near`) says which characters a pixel may be near.
 //! It leaves out no character that the shader would find by itself.
 //!
-//! The fine plan (`Plan::cells`) lists, for each cell, which characters shade
+//! The fine plan (`FinePlan`) lists, for each cell, which characters shade
 //! it under which lamps. It has only the lamps that matter most where a
 //! character stands (`strongest`). In a living area it takes the place of the
 //! coarse one. The rooms with baked light read the lamps and the characters
 //! from it (`odyssey_ground_shade.wesl`). Everything else only reads from it
 //! which characters to trace (`odyssey_casters.wesl`'s `casters_planned`).
 
-use std::ops::Range;
-
 use bevy::prelude::*;
+use bevy::render::render_resource::ShaderType;
+use bevy::tasks::{ComputeTaskPool, ParallelSlice, TaskPool};
 
+use crate::fp_hands::smoothstep;
 use crate::lights::VIS_ROOMS;
 use crate::shade_limbs::{Above, Beam, Limbs};
+use crate::shadows::CASTERS;
 
 /// How many cells the coarse and the fine plan have along each side.
 pub const COARSE: usize = 32;
@@ -31,6 +33,9 @@ pub const FINE: usize = 192;
 
 /// How many pairs of a lamp and a character all of the cells list together.
 pub const PAIRS: usize = 32768;
+
+/// How many pairs one task works out.
+const PAIRS_AT_ONCE: usize = 4;
 
 /// How a cell of the fine plan is packed: the bits of the place where its
 /// pairs start, of how many they are, and how many steps to a metre the
@@ -95,6 +100,10 @@ const SUN_AWAY: f32 = 500.0;
 const MOST: usize = 3;
 const LEAST_SHARE: f32 = 0.1;
 
+/// How much of a lamp's light reaches a surface that faces away from it
+/// (`odyssey_bindings.wesl`'s `COMBAT_WRAP`).
+const WRAP: f32 = 0.3;
+
 /// Where a lamp gives less light than this it shades nothing. The shader lets
 /// its shadows fade out by there (`odyssey_ground_shade.wesl`'s `FAINT`).
 const FAINT: f32 = 0.03;
@@ -107,7 +116,7 @@ pub struct Lamp {
     pub half: Vec3,
     /// How far it shines (metres).
     pub radius: f32,
-    /// How bright it is.
+    /// How bright it is at most, when it flickers.
     pub bright: f32,
     /// The way it shines, and how narrow. It shines all round at 0.
     pub aim: Vec4,
@@ -362,7 +371,7 @@ impl Square {
 /// (metres).
 const ROUNDING: f32 = 0.01;
 
-/// The plans of one frame, as the shader reads them.
+/// The plans of one frame.
 pub struct Plan {
     coarse: Square,
     fine: Square,
@@ -370,23 +379,42 @@ pub struct Plan {
     /// near enough to shade something over it, and in y a bit for each one
     /// that a fight's light may shade it from.
     pub near: Box<[UVec2; COARSE * COARSE]>,
-    /// For each cell of the fine plan, where its pairs start in `pairs`, how
-    /// many they are, and how high over `base` they shade anything
-    /// (`START_BITS`).
-    pub cells: Box<[u32; FINE * FINE]>,
-    /// The height that the cells' heights are counted from.
+    /// The height that the fine cells' heights are counted from.
     base: f32,
+}
+
+/// The lists of the fine plan, as the shader reads them
+/// (`odyssey_bindings.wesl`'s `FinePlan`).
+#[derive(Clone, Debug, PartialEq, ShaderType)]
+pub struct FinePlan {
+    /// For each cell, where its pairs start in `pairs`, how many they are, and
+    /// how high over the plan's `base` they shade anything (`START_BITS`).
+    pub cells: [u32; FINE * FINE],
     /// The pairs. The lowest 6 bits of each are the lamp, or `TOUCHES` or one
     /// of `SUNS`. The next 5 are the character, and the next 5 the strength of
     /// the shadow in `STRENGTH`s. The last 16 are the capsules that shade the
     /// character's own ground there (`LEVEL`).
-    pub pairs: Box<[u32; PAIRS]>,
+    pub pairs: [u32; PAIRS],
     /// What each of `pairs` shades over the ground, as on a wall: the lowest 16
     /// bits are the capsules that shade anything there, and those above them
     /// how high over `base` they do (`HEIGHT_STEPS`).
-    pub over: Box<[u32; PAIRS]>,
-    /// The lamps that the pairs name, `LAMPS` at most.
-    pub lamps: Vec<[UVec4; 2]>,
+    pub over: [u32; PAIRS],
+    /// The lamps that the pairs name.
+    pub lamps: [[UVec4; 2]; LAMPS],
+    /// How high the ground under each character's feet is (`Body::level`).
+    pub levels: [f32; CASTERS],
+}
+
+impl Default for FinePlan {
+    fn default() -> FinePlan {
+        FinePlan {
+            cells: [0; FINE * FINE],
+            pairs: [0; PAIRS],
+            over: [0; PAIRS],
+            lamps: [[UVec4::ZERO; 2]; LAMPS],
+            levels: [0.0; CASTERS],
+        }
+    }
 }
 
 /// What throws a shadow, or that a body only touches the ground.
@@ -409,7 +437,6 @@ impl By<'_> {
                     toward,
                     distance: f32::MAX,
                     source: SUN_SOURCE,
-                    follows: 1.0,
                 },
             ),
             By::Lamp(lamp) => {
@@ -423,8 +450,6 @@ impl By<'_> {
                         toward: way / distance,
                         distance,
                         source: (SOURCE / nearest).clamp(LEAST_SOURCE, 1.0),
-                        // The nearest point of a strip goes along with it.
-                        follows: 1.0,
                     },
                 )
             }
@@ -483,7 +508,7 @@ struct Mark {
     cell: u32,
     /// How high it does.
     height: f32,
-    /// The pair's words there (`Plan::pairs` and `Plan::over`).
+    /// The pair's words there (`FinePlan::pairs` and `FinePlan::over`).
     limbs: u32,
     over: u32,
 }
@@ -501,19 +526,15 @@ struct Pair<'a> {
 
 impl Plan {
     /// The plans of the ground under the sphere `all`, for a camera at `eye`.
-    /// The coarse one has `bodies`, and the fine one is empty.
+    /// The coarse one has `bodies`.
     pub fn new(all: Vec4, eye: Vec3, bodies: &[Body]) -> Plan {
         let mut plan = Plan {
             coarse: Square::new(all, eye, COARSE),
             fine: Square::new(all, eye, FINE),
             near: Box::new([UVec2::ZERO; COARSE * COARSE]),
-            cells: Box::new([0; FINE * FINE]),
             base: (bodies.iter())
                 .map(|body| body.floor - LEDGE)
                 .fold(f32::MAX, f32::min),
-            pairs: Box::new([0; PAIRS]),
-            over: Box::new([0; PAIRS]),
-            lamps: Vec::new(),
         };
         for (slot, body) in bodies.iter().enumerate() {
             let near = Spread::round(body, body.reach - body.breadth);
@@ -540,7 +561,13 @@ impl Plan {
     /// Lays out the fine plan: `bodies`, of `limbs` each, under `lamps`. Each
     /// is also under those of the two suns that see it, which lie that way in
     /// `suns`.
-    pub fn shade(&mut self, bodies: &[Body], limbs: &[Limbs], lamps: &[Lamp], suns: &[SunsOn]) {
+    pub fn shade(
+        &self,
+        bodies: &[Body],
+        limbs: &[Limbs],
+        lamps: &[Lamp],
+        suns: &[SunsOn],
+    ) -> Box<FinePlan> {
         let half = self.fine.cells.last().map_or(0.0, |last| last.x + last.y);
         let near: Vec<&Lamp> = (lamps.iter())
             .filter(|lamp| {
@@ -576,6 +603,7 @@ impl Plan {
             for (index, strength, weight) in strongest(&near, body) {
                 let lamp = near[index];
                 let named = slots.iter().position(|&other| other == index);
+                // The lamps of the characters nearest the camera come first.
                 let named = match named {
                     Some(named) => named,
                     None if slots.len() < LAMPS => {
@@ -594,62 +622,49 @@ impl Plan {
                 });
             }
         }
-        self.lamps = slots.iter().map(|&index| near[index].packed).collect();
-        self.list(pairs, bodies, limbs);
+        let mut plan = self.lists(pairs, bodies, limbs);
+        for (to, index) in plan.lamps.iter_mut().zip(slots) {
+            *to = near[index].packed;
+        }
+        for (to, body) in plan.levels.iter_mut().zip(bodies) {
+            *to = body.level;
+        }
+        plan
     }
 
-    /// Writes the cells' lists. The pairs of one lamp lie together in each.
-    fn list(&mut self, mut pairs: Vec<Pair>, bodies: &[Body], limbs: &[Limbs]) {
+    /// The cells' lists. The pairs of one lamp lie together in each.
+    fn lists(&self, mut pairs: Vec<Pair>, bodies: &[Body], limbs: &[Limbs]) -> Box<FinePlan> {
         // The strongest come first, so the weakest are left out when there
         // are too many.
         pairs.sort_by(|a, b| b.weight.total_cmp(&a.weight));
-        let mut marked: Vec<Mark> = Vec::with_capacity(PAIRS);
-        let mut kept: Vec<(&Pair, Range<usize>)> = Vec::with_capacity(pairs.len());
-        for pair in &pairs {
-            let mut parts: Vec<(u32, f32)> = Vec::new();
-            let (limbs, body) = (&limbs[pair.slot], &bodies[pair.slot]);
-            for spread in &pair.spreads {
-                (self.fine).cover(spread, body, |cell, height| {
-                    parts.push((cell as u32, height));
-                });
-            }
-            // The parts of a strip's shadow lie over each other.
-            if pair.spreads.len() > 1 {
-                parts.sort_unstable_by(|a, b| (a.0.cmp(&b.0)).then(b.1.total_cmp(&a.1)));
-                parts.dedup_by_key(|&mut (cell, _)| cell);
-            }
-            let from = marked.len();
-            marked.extend(parts.into_iter().filter_map(|(cell, high)| {
-                let (at, slack) = self.fine.cell(cell as usize);
-                let (slack, low) = (slack + ROUNDING, body.floor - LEDGE);
-                let (over, height) = pair.by.hidden_over(limbs, at, slack, low, high);
-                (over != 0).then(|| {
-                    let level = at.xxy().with_y(body.level);
-                    let hidden = pair.by.hidden_by(limbs, level, slack.hypot(LEVEL));
-                    let height = height.min(high);
-                    Mark {
-                        cell,
-                        height,
-                        limbs: hidden << 16,
-                        over: over & 0xffff | steps_over(self.base, height, 16) << 16,
-                    }
-                })
-            }));
-            if marked.len() > PAIRS {
-                marked.truncate(from);
+        // This takes most of the plan's time, and no pair needs another one.
+        let pool = ComputeTaskPool::get_or_init(TaskPool::new);
+        let marked = pairs.par_chunk_map(pool, PAIRS_AT_ONCE, |_, pairs| {
+            (pairs.iter())
+                .map(|pair| self.marks(pair, &bodies[pair.slot], &limbs[pair.slot]))
+                .collect::<Vec<_>>()
+        });
+        let mut room = PAIRS;
+        let mut kept: Vec<(&Pair, Vec<Mark>)> = Vec::with_capacity(pairs.len());
+        for (pair, marks) in pairs.iter().zip(marked.into_iter().flatten()) {
+            let Some(left) = room.checked_sub(marks.len()) else {
                 break;
-            }
-            kept.push((pair, from..marked.len()));
+            };
+            room = left;
+            kept.push((pair, marks));
         }
-        kept.sort_by_key(|(pair, _)| pair.lamp);
+        // The touches and the suns come first. A cell with too many pairs then
+        // leaves out lamps.
+        kept.sort_by_key(|(pair, _)| (pair.lamp < TOUCHES, pair.lamp));
         let mut heights = vec![f32::MIN; FINE * FINE];
         let mut counts = vec![0u32; FINE * FINE];
-        for mark in &marked {
+        for mark in kept.iter().flat_map(|(_, marks)| marks) {
             counts[mark.cell as usize] += 1;
             heights[mark.cell as usize] = heights[mark.cell as usize].max(mark.height);
         }
+        let mut plan = Box::<FinePlan>::default();
         let mut start = 0;
-        for ((list, count), height) in self.cells.iter_mut().zip(&mut counts).zip(heights) {
+        for ((list, count), height) in plan.cells.iter_mut().zip(&mut counts).zip(heights) {
             if *count == 0 {
                 continue;
             }
@@ -662,13 +677,46 @@ impl Plan {
         for (pair, marks) in kept {
             let strength = (pair.strength * STRENGTH).round().clamp(0.0, 31.0) as u32;
             let word = u32::from(pair.lamp) | (pair.slot as u32) << 6 | strength << 11;
-            for mark in &marked[marks] {
+            for mark in marks {
                 let to = counts[mark.cell as usize] as usize;
                 counts[mark.cell as usize] += 1;
-                self.pairs[to] = word | mark.limbs;
-                self.over[to] = mark.over;
+                plan.pairs[to] = word | mark.limbs;
+                plan.over[to] = mark.over;
             }
         }
+        plan
+    }
+
+    /// The cells that `pair` shades, a character of `limbs` with its lamp.
+    fn marks(&self, pair: &Pair, body: &Body, limbs: &Limbs) -> Vec<Mark> {
+        let mut parts: Vec<(u32, f32)> = Vec::new();
+        for spread in &pair.spreads {
+            (self.fine).cover(spread, body, |cell, height| {
+                parts.push((cell as u32, height));
+            });
+        }
+        // The parts of a strip's shadow lie over each other.
+        if pair.spreads.len() > 1 {
+            parts.sort_unstable_by(|a, b| (a.0.cmp(&b.0)).then(b.1.total_cmp(&a.1)));
+            parts.dedup_by_key(|&mut (cell, _)| cell);
+        }
+        let marks = parts.into_iter().filter_map(|(cell, high)| {
+            let (at, slack) = self.fine.cell(cell as usize);
+            let (slack, low) = (slack + ROUNDING, body.floor - LEDGE);
+            let (over, height) = pair.by.hidden_over(limbs, at, slack, low, high);
+            (over != 0).then(|| {
+                let level = at.xxy().with_y(body.level);
+                let hidden = pair.by.hidden_by(limbs, level, slack.hypot(LEVEL));
+                let height = height.min(high);
+                Mark {
+                    cell,
+                    height,
+                    limbs: hidden << 16,
+                    over: over & 0xffff | steps_over(self.base, height, 16) << 16,
+                }
+            })
+        });
+        marks.collect()
     }
 }
 
@@ -738,7 +786,8 @@ impl Lamp {
         } else {
             1.0
         };
-        self.bright * falloff(edge) * cone * toward.y.max(0.0)
+        let faces = WRAP + (1.0 - WRAP) * toward.y.max(0.0);
+        self.bright * falloff(edge) * cone * faces
     }
 
     /// How far the lamp gives anything as much light as `FAINT` (metres).
@@ -790,11 +839,6 @@ const FIGHT_CORE: f32 = 0.45;
 fn falloff(edge: f32) -> f32 {
     let window = 1.0 - edge * edge;
     window * window / (1.0 + edge / (FIGHT_CORE * FIGHT_CORE))
-}
-
-fn smoothstep(from: f32, to: f32, at: f32) -> f32 {
-    let t = ((at - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 impl Body {
