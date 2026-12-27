@@ -369,7 +369,9 @@ impl UniverseHost {
     ) {
         let handoff = &coming.handoff;
         for (frame, module) in insides.iter().zip(handoff.insides()) {
-            self.cells.ship_came(*frame, module);
+            if !sim::is_inside(module) {
+                self.cells.ship_came(*frame, module);
+            }
         }
         let Some(harbour) = &mut self.harbour else {
             return;
@@ -513,8 +515,13 @@ impl UniverseHost {
             return;
         };
         let insides = coming.handoff.insides();
-        let levels: Option<Vec<Level>> =
-            insides.map(|module| self.cells.level_of(module)).collect();
+        // The universe makes the rooms of its ships by itself.
+        let levels: Option<Vec<Option<Level>>> = insides
+            .map(|module| match sim::is_inside(module) {
+                true => Some(None),
+                false => self.cells.level_of(module).map(Some),
+            })
+            .collect();
         let seats = match coming.is_back {
             true => Some(BTreeMap::new()),
             false => keep_seats(now, server, &coming),

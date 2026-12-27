@@ -13,8 +13,8 @@ use net::session::cells_client::{CellClient, Rings};
 use net::{NetTime, Peer, Transport};
 use sim::action::{Action, Goal, TravelOrder};
 use sim::moves::view_angles;
-use sim::{CellId, Command, Kind, SimId, Snapshot};
-use sim_core::InternId;
+use sim::{CellId, Command, Kind, SimId, Snapshot, buttons};
+use sim_core::{CellKind, InternId};
 use sim_world::craft::AttachSlot;
 use universe_host::recorder::recordings;
 
@@ -92,6 +92,8 @@ pub struct Player {
     pub server: SocketAddr,
     /// The player walks in this direction, in degrees, or flies ahead.
     pub walks: Option<f32>,
+    /// The player presses the key that leaves a seat in the next frame.
+    gets_up: bool,
     heard: NetTime,
     /// The player does not connect again before this time.
     again_at: NetTime,
@@ -101,6 +103,8 @@ pub struct Player {
     newest: (u64, NetTime),
     /// How often the player was sent to another server, and connected again.
     pub moves: u32,
+    /// How many of these times the character was on foot in the room of a ship.
+    pub moves_on_foot: u32,
     pub returns: u32,
     /// The bytes of the connections before this one.
     received: usize,
@@ -117,12 +121,14 @@ impl Player {
             udp: Udp::bind(own, clock).map_err(|why| why.to_string())?,
             server,
             walks: None,
+            gets_up: false,
             heard: now,
             again_at: now,
             frame_at: now,
             asked_at: now,
             newest: (0, now),
             moves: 0,
+            moves_on_foot: 0,
             returns: 0,
             received: 0,
             told: String::new(),
@@ -147,6 +153,7 @@ impl Player {
                 Some(to) => {
                     self.server = to;
                     self.moves += 1;
+                    self.moves_on_foot += u32::from(self.is_in_room());
                 }
                 None => self.returns += 1,
             }
@@ -164,6 +171,7 @@ impl Player {
             let (tick, since) = self.newest;
             let tick = tick + now.since(since) / FRAME_US + LEAD;
             self.client.frame(now, tick, self.command());
+            self.gets_up = false;
         }
         while let Some(bytes) = self.client.poll_transmit(now) {
             Transport::send(&mut self.udp, Peer::Addr(self.server), &bytes);
@@ -172,9 +180,11 @@ impl Player {
 
     fn command(&self) -> Command {
         let forward = if self.walks.is_some() { 127 } else { 0 };
+        let buttons = if self.gets_up { buttons::USE } else { 0 };
         Command {
             angles: view_angles(0.0, self.walks.unwrap_or(90.0)),
             forward,
+            buttons,
             ..Command::default()
         }
     }
@@ -209,6 +219,22 @@ impl Player {
         let (_, craft) = world.crafts.iter().find(|(id, _)| *id == own)?;
         let attached = craft.attached.as_ref()?;
         matches!(attached.slot, AttachSlot::Seat(_)).then_some(attached.parent)
+    }
+
+    /// Whether the character walks about in the room inside of a ship.
+    pub fn is_in_room(&self) -> bool {
+        let home = self.client.home();
+        let cell = home.and_then(|home| self.client.cells.cells.get(&home));
+        let newest = cell.and_then(|cell| cell.ring.newest());
+        newest.is_some_and(|newest| newest.frame.kind == CellKind::Interior)
+    }
+
+    /// Presses the key that leaves a seat, but not much more often than twice in a second.
+    pub fn stands_up(&mut self, now: NetTime) {
+        if now >= self.asked_at {
+            self.asked_at = now.plus(ASKS_EVERY_US);
+            self.gets_up = true;
+        }
     }
 
     /// How many ships and how many characters of players are in the cell.

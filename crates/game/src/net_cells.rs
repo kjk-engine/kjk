@@ -200,11 +200,20 @@ impl Cell {
     fn module(&self) -> Option<&str> {
         match &self.place {
             CellPlace::Module(request) => Some(&request.module),
-            CellPlace::Record(_) | CellPlace::Space { .. } => None,
+            CellPlace::Record(_) | CellPlace::Space { .. } | CellPlace::Inside { .. } => None,
         }
     }
 
-    /// Whether `level` is the level of its place. Open space has no name of its own.
+    /// Whether the game makes its level from the level of another place.
+    fn is_made(&self) -> bool {
+        matches!(
+            self.place,
+            CellPlace::Space { .. } | CellPlace::Inside { .. }
+        )
+    }
+
+    /// Whether `level` is the level of its place. No run begins in open space or in the room
+    /// inside of a ship, because their levels are made from another one.
     fn is_of(&self, level: &Level) -> bool {
         let is_it = |name: &str| name.eq_ignore_ascii_case(level.name());
         match &self.place {
@@ -213,7 +222,7 @@ impl Cell {
                 module.is_some_and(|name| name.eq_ignore_ascii_case(&request.module))
             }
             CellPlace::Record(name) => is_it(name),
-            CellPlace::Space { .. } => false,
+            CellPlace::Space { .. } | CellPlace::Inside { .. } => false,
         }
     }
 
@@ -583,7 +592,8 @@ impl NetCells {
         let is_here = |cell: &CellId| self.cells.get(cell).is_some_and(|had| had.is_of(here));
         let first = all.find(is_here).or_else(|| {
             // The session is on a test's level.
-            here.module().is_none().then_some(home)
+            let is_made = self.cells.get(&home).is_some_and(Cell::is_made);
+            (here.module().is_none() && !is_made).then_some(home)
         });
         if let Some(first) = first {
             self.adopt(first, here.clone());
@@ -646,12 +656,17 @@ impl NetCells {
                 false => StreamPriority::P2Normal,
             };
             let own = had.level.as_ref().and_then(|level| level.as_ref().ok());
+            let mut inside = None;
             let like = match &had.place {
                 CellPlace::Module(request) => {
                     loader.start(*cell, request, priority);
                     continue;
                 }
                 CellPlace::Space { like } => like.as_deref(),
+                CellPlace::Inside { ship, like } => {
+                    inside = Some(*ship);
+                    like.as_deref()
+                }
                 CellPlace::Record(name) if server_port::is_port(name) => {
                     loader.start_port(*cell, name, priority);
                     continue;
@@ -672,7 +687,8 @@ impl NetCells {
                 }
             };
             let at = had.in_galaxy;
-            loader.start_space(*cell, &SpaceRequest { level, at }, priority);
+            let space = SpaceRequest { level, inside, at };
+            loader.start_space(*cell, &space, priority);
         }
     }
 
@@ -848,12 +864,12 @@ fn name_of(place: &CellPlace) -> Option<String> {
     match place {
         CellPlace::Module(request) => Some(request.module.to_ascii_lowercase()),
         CellPlace::Record(name) => Some(name.to_ascii_lowercase()),
-        CellPlace::Space { .. } => None,
+        CellPlace::Space { .. } | CellPlace::Inside { .. } => None,
     }
 }
 
 fn remember(spaces: &mut BTreeMap<String, Level>, level: &Level) {
-    if !level.is_open_space() {
+    if !level.is_open_space() && !sim::is_inside(level.name()) {
         let name = level.name().to_ascii_lowercase();
         spaces.entry(name).or_insert_with(|| level.as_open_space());
     }

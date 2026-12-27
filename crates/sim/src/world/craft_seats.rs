@@ -650,6 +650,13 @@ fn stand(world: &dyn CollisionWorld, from: Option<Vec3>, soles: Vec3) -> Option<
     })
 }
 
+/// The crafts in whose seats the characters of players sit.
+pub(crate) fn with_players(world: &mut World) -> BTreeSet<SimId> {
+    let mut all = world.query_filtered::<&Attached, With<Avatar>>();
+    let seated = (all.iter(world)).filter(|on| matches!(on.slot, AttachSlot::Seat(_)));
+    seated.map(|on| on.parent).collect()
+}
+
 /// The character that the player `seat` moves in this cell.
 pub(crate) fn person(world: &mut World, seat: Seat) -> Option<Person> {
     (people(world).into_iter()).find(|person| person.seat == Some(seat))

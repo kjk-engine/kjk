@@ -15,10 +15,11 @@ use kjk_game::hud_api::{
     Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
     OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SceneSwap,
     Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party, is_enemy_craft,
-    known, leader_busy, lock_of, photo_mode_off, text_of,
+    known, leader_busy, lock_of, nearby, photo_mode_off, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
+use kjk_game::ship_inside::around;
 use sim::action::{Action, HelmSide, TravelOrder, WingOrder};
 use sim::contacts::ContactLevel;
 use sim::craft::{
@@ -236,10 +237,11 @@ fn shields_of(
     (whole, left)
 }
 
-/// The first free seat that the character `who` reaches, of the vehicle that is
-/// the nearest.
+/// The first free seat that the character `who` reaches, of the vehicle that is the nearest.
+/// `around` is the ship that the character is inside of.
 fn free_seat<'c>(
     snapshot: &Snapshot,
+    around: Option<&(SimId, CraftState)>,
     level: &'c Level,
     who: SimId,
 ) -> Option<(SimId, u8, &'c VehicleDef)> {
@@ -248,7 +250,7 @@ fn free_seat<'c>(
     let from = from.map(|units| units * collision::UNIT);
     let reach = rules::vehicles::seats::REACH_M;
     let mut nearest: Option<(f32, SimId, u8, &VehicleDef)> = None;
-    for (id, state) in &snapshot.crafts {
+    for (id, state) in nearby(snapshot, around) {
         let (Some(craft), Some(seats)) = (&state.body, &state.seats) else {
             continue;
         };
@@ -258,21 +260,25 @@ fn free_seat<'c>(
         let Some(vehicle) = catalog.vehicle(craft.class) else {
             continue;
         };
+        let reaches = |nth| match around.is_some_and(|(ship, _)| *ship == id) {
+            true => vehicle.in_reach_inside(nth, &craft.body, from, reach),
+            false => vehicle.in_reach(nth, &craft.body, from, reach),
+        };
         let free = (vehicle.seats.iter().zip(&seats.0))
             .enumerate()
             .find(|(nth, (seat, taken))| {
                 taken.occupant.is_none()
                     && !seat.is_shut()
-                    && vehicle.in_reach(*nth, &craft.body, from, reach)
+                    && reaches(*nth)
             });
         let Some((seat, _)) = free else { continue };
         let middle = Vec3::from_array(craft.body.pos.metres_f32());
         let away = middle.distance_squared(Vec3::from_array(from));
         let is_creature = catalog.mount(craft.class).is_some();
         if nearest.is_none_or(|(least, ..)| away < least)
-            && !(is_creature && is_enemy(snapshot, level, *id, who))
+            && !(is_creature && is_enemy(snapshot, level, id, who))
         {
-            nearest = Some((away, *id, seat as u8, vehicle));
+            nearest = Some((away, id, seat as u8, vehicle));
         }
     }
     nearest.map(|(_, id, seat, vehicle)| (id, seat, vehicle))
@@ -287,13 +293,13 @@ pub fn key_name(prompts: &Prompts, action: KeyAction, other: &str) -> String {
 }
 
 /// The name of the part that the player could repair, and how many percent of it are left.
-fn damage_of(
-    snapshot: &Snapshot,
+fn damage_of<'a>(
+    mut crafts: impl Iterator<Item = (SimId, &'a CraftState)>,
     catalog: &VehicleCatalog,
     repair: Repair,
     resolver: Option<&Resolver>,
 ) -> Option<(String, u16)> {
-    let (_, craft) = (snapshot.crafts.iter()).find(|(id, _)| *id == repair.vehicle)?;
+    let (_, craft) = crafts.find(|(id, _)| *id == repair.vehicle)?;
     let mut parts = craft.systems.as_ref()?.parts.iter();
     let own = parts.find(|part| part.hardpoint == repair.hardpoint)?;
     let part = catalog.part(own.part)?;
@@ -304,10 +310,12 @@ fn damage_of(
 /// Says that a vehicle can be entered, and enters it when the use key is
 /// pressed. When the crosshair is on something that can be used or talked to, that
 /// goes first. A damaged part that the character is close enough to for a repair goes
-/// before the seats.
+/// before the seats. In the room inside of a ship these are the seats and the parts of that
+/// ship.
 #[allow(clippy::too_many_arguments)]
 pub fn enter(
     (presented, seat, swap): (Res<PresentedSnapshot>, Option<Res<OwnSeat>>, Res<SceneSwap>),
+    joined: Option<Res<OwnView>>,
     (targeted, prompts, actions): (Option<Res<Targeted>>, Prompts, Option<Res<Actions>>),
     (taken, photo, used): (Busy, Option<Res<PhotoMode>>, Option<Res<VehicleUse>>),
     mut outgoing: Option<ResMut<Outgoing>>,
@@ -319,17 +327,19 @@ pub fn enter(
         || targeted
             .is_some_and(|targeted| targeted.object.is_some() && !targeted.choices.is_empty());
     let resolver = swap.resolver.as_deref();
+    let around = joined.and_then(|joined| around(&joined, &swap.level));
+    let crafts = || nearby(snapshot, around.as_ref());
     let damage = (used.filter(|_| !busy).and_then(|used| used.repair))
-        .and_then(|repair| damage_of(snapshot, swap.level.vehicles(), repair, resolver));
+        .and_then(|repair| damage_of(crafts(), swap.level.vehicles(), repair, resolver));
     if let Some((part, left)) = damage {
         let key = key_name(&prompts, KeyAction::Use, "Use");
         let words = format!("Hold {key}: Repair the {part} ({left}%)");
         line.say(EnterLine, percent(24), Some(words));
         return;
     }
-    let found = (seat.filter(|_| !busy && !snapshot.crafts.is_empty()))
+    let found = (seat.filter(|_| !busy && crafts().next().is_some()))
         .and_then(|seat| snapshot.standing(seat.0))
-        .and_then(|me| free_seat(snapshot, &swap.level, me.id));
+        .and_then(|me| free_seat(snapshot, around.as_ref(), &swap.level, me.id));
     if let (Some((vehicle, seat, _)), Some(outgoing)) = (&found, &mut outgoing)
         && actions.is_some_and(|actions| actions.pressed(KeyAction::Use))
     {

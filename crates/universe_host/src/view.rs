@@ -8,8 +8,8 @@ use net::session::places;
 use sim::interest::{AddedInterest, Doors, SeatInterest};
 use sim::notice::Notice;
 use sim::{
-    CellFrame, CellId, CellKind, CellWorld, Checkpoint, DeferredModEvent, InGalaxy, InternId,
-    Portal, Seat, SimId, Snapshot, Universe,
+    CellFrame, CellId, CellKind, CellWorld, Checkpoint, DeferredModEvent, FrameMotion, InGalaxy,
+    InternId, Portal, Seat, SimId, Snapshot, Universe,
 };
 
 /// Whom a host asks about.
@@ -50,6 +50,9 @@ pub struct UniverseView {
     /// Those of them that are like an area, because a ship took off from there. They are
     /// open space with the vehicles and the star systems of that area.
     pub over_areas: BTreeSet<CellId>,
+    /// Those of them that are the room inside of a ship, each with the ship's record
+    /// (`Universe::rooms`).
+    pub rooms: BTreeMap<CellId, InternId>,
     /// The areas that ships fly down to and that do not run (`Universe::wanted_sites`).
     pub wanted_sites: Vec<InternId>,
     /// The ships that are on their way to a place of another universe of the server, each
@@ -57,7 +60,8 @@ pub struct UniverseView {
     pub departing: Vec<(SimId, u16)>,
     /// The portals that each player's character can go through now.
     pub gates: BTreeMap<Seat, Vec<u32>>,
-    /// Where the cells with a player's character are in the galaxy (`Universe::in_galaxy`).
+    /// Where the cells with a player's character are in the galaxy (`Universe::in_galaxy`). The
+    /// room inside of a ship has the place of the cell in which the ship flies.
     /// They are read as often as the server tells them (`net::session::places::EVERY`).
     pub places: BTreeMap<CellId, InGalaxy>,
     /// The cells of each player, when they were wanted.
@@ -80,7 +84,7 @@ pub struct UniverseView {
 }
 
 /// Where the cells with the characters of `seats` are in the galaxy, in a tick in which the
-/// server tells it.
+/// server tells it. The room inside of a ship is where the cell of the ship is.
 fn places(
     universe: &Universe,
     snapshots: &BTreeMap<CellId, Arc<Snapshot>>,
@@ -93,8 +97,14 @@ fn places(
     let cells: BTreeSet<CellId> = (seats.iter())
         .filter_map(|seat| universe.seat_cell(*seat))
         .collect();
+    // The room inside of a ship turns with it. The game knows how, so it is told the place of
+    // the cell in which the ship flies.
+    let outside = |cell: CellId| match universe.frames().get(&cell).map(|frame| frame.motion) {
+        Some(FrameMotion::Anchored { cell, .. }) => cell,
+        _ => cell,
+    };
     (cells.into_iter())
-        .filter_map(|cell| Some((cell, universe.in_galaxy(cell)?)))
+        .filter_map(|cell| Some((cell, universe.in_galaxy(outside(cell))?)))
         .collect()
 }
 
@@ -148,6 +158,7 @@ impl Viewer {
                 .filter(|(_, like)| is_area(like))
                 .map(|(cell, _)| *cell)
                 .collect(),
+            rooms: universe.rooms(),
             living,
             wanted_sites,
             departing,

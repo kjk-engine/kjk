@@ -126,6 +126,7 @@ pub mod gait_probes;
 pub mod going_view;
 mod gpu_load;
 pub mod server_ports;
+pub mod ship_inside;
 pub mod space_arena;
 mod space_sky;
 pub mod space_trips;
@@ -1009,7 +1010,9 @@ pub fn join_session(
         net_join::Begins::Cell(_, place) => match place.files() {
             Some(CellPlace::Module(install)) => Ok(install),
             Some(CellPlace::Record(name)) => Err(name.clone()),
-            Some(CellPlace::Space { .. }) | None => return Err(net_cells::CANNOT_LOAD.into()),
+            Some(CellPlace::Space { .. } | CellPlace::Inside { .. }) | None => {
+                return Err(net_cells::CANNOT_LOAD.into());
+            }
         },
     };
     let (stage, arrive, seats, players, announced) = match place {

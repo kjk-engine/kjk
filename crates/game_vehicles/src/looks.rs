@@ -21,12 +21,13 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
-use kjk_game::hud_api::{DrawnCrafts, PresentedSnapshot, SceneSwap};
+use kjk_game::hud_api::{DrawnCrafts, OwnView, PresentedSnapshot, SceneSwap};
 use kjk_game::model_fx::ModelFx;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact};
 use kjk_game::viewer::Placed;
-use sim::{DetQuat, InternId, SimId};
+use sim::craft::CraftSystems;
+use sim::{DetQuat, InternId, SimId, Snapshot};
 use vehicle_api::{HardpointDef, PartDef, VehicleDef, model_place, turned};
 use vfs::resolver::Resolver;
 
@@ -205,13 +206,18 @@ pub fn uninstall(world: &mut World) {
     }
 }
 
+fn systems_of(snapshot: &Snapshot, id: SimId) -> Option<&CraftSystems> {
+    let at = (snapshot.crafts).binary_search_by_key(&id, |(id, _)| *id);
+    snapshot.crafts[at.ok()?].1.systems.as_ref()
+}
+
 /// Reads the models of the crafts that came into view and of their parts, and makes
 /// and removes their copies.
 #[allow(clippy::too_many_arguments)]
 pub fn load<H: RenderHub>(
     mut looks: ResMut<Looks>,
     (crafts, presented): (Res<DrawnCrafts>, Res<PresentedSnapshot>),
-    swap: Res<SceneSwap>,
+    (swap, joined): (Res<SceneSwap>, Option<Res<OwnView>>),
     primary: PrimaryScene,
     mut models: StaticSystemParam<H::Models>,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
@@ -292,9 +298,11 @@ pub fn load<H: RenderHub>(
         let Some(shown) = looks.crafts.get_mut(id) else {
             continue;
         };
-        let crafts = &presented.0.current().crafts;
-        let systems = (crafts.binary_search_by_key(id, |(id, _)| *id).ok())
-            .and_then(|at| crafts[at].1.systems.as_ref());
+        // A ship that is seen from the room inside of another one is in another cell.
+        let others = joined.iter().flat_map(|joined| &joined.others);
+        let mut all = std::iter::once(presented.0.current())
+            .chain(others.map(|other| other.shown.current()));
+        let systems = all.find_map(|snapshot| systems_of(snapshot, *id));
         let whole = |hardpoint: &InternId| {
             let part = systems?.parts.iter().find(|p| p.hardpoint == *hardpoint);
             part.filter(|part| part.integrity > 0).map(|part| part.part)

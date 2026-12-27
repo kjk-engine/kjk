@@ -1967,8 +1967,9 @@ fn wander(
 }
 
 /// Authority only: a new wanderer each time sim time passes a multiple of
-/// `SPAWN_EVERY_MS`, in the placeholder world. A module has none, and open
-/// space neither, because the walls that they turn at stay at the origin.
+/// `SPAWN_EVERY_MS`, in the placeholder world. A module and the room inside of
+/// a ship have none. Open space has none either, because the walls that they turn
+/// at stay at the origin.
 fn spawn_wanderers(
     clock: Res<Clock>,
     level: Res<Static>,
@@ -1976,7 +1977,8 @@ fn spawn_wanderers(
     mut next_id: ResMut<NextId>,
     mut commands: Commands,
 ) {
-    if level.0.module.is_some() || level.0.is_open_space() {
+    let is_real = level.0.module.is_some() || is_inside(level.0.name());
+    if is_real || level.0.is_open_space() {
         return;
     }
     let before = clock.time_ms - u64::from(clock.msec);

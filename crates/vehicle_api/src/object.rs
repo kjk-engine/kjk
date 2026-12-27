@@ -81,6 +81,7 @@ pub(crate) fn object(
         max_mass_kg: None,
         hull: record.hull,
         collision: record.collision,
+        inside: None,
         tuning: TuningRecord {
             air: None,
             vacuum: None,

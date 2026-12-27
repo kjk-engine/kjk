@@ -138,6 +138,11 @@ impl GamePlayer {
         match place {
             CellPlace::Record(name) => self.port(name),
             CellPlace::Space { like: Some(like) } => Ok(self.level(like)?.as_open_space()),
+            CellPlace::Inside {
+                ship,
+                like: Some(like),
+            } => (self.level(like)?.inside_of(*ship))
+                .ok_or_else(|| format!("the ship {ship:?} has no room")),
             other => Err(format!("no game can load {other:?}")),
         }
     }

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use sim_core::{CellFrame, CellId, CellKind};
+use sim_core::{CellFrame, CellId, CellKind, InternId};
 use sim_world::object::Repute;
 
 use super::*;
@@ -187,6 +187,25 @@ pub struct Digests {
     /// The script library's digests, if the level has scripts. They are
     /// boxed so an announcement, which carries them, stays small.
     pub scripts: Option<Box<crate::script::LibraryDigests>>,
+}
+
+/// The name of every level that is the room inside of a ship begins with this.
+const INSIDE: &str = "inside";
+/// The record of the ship has so many digits in the name, because the name of a module
+/// has at most 16 letters.
+const INSIDE_DIGITS: usize = 10;
+
+fn inside_name(ship: InternId) -> String {
+    let digits = ship.0 & ((1 << (4 * INSIDE_DIGITS)) - 1);
+    format!("{INSIDE}{digits:0INSIDE_DIGITS$x}")
+}
+
+/// Whether `level` is the name of the room inside of a ship ([`Level::inside_of`]).
+pub fn is_inside(level: &str) -> bool {
+    let digits = level.strip_prefix(INSIDE);
+    digits.is_some_and(|digits| {
+        digits.len() == INSIDE_DIGITS && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    })
 }
 
 impl Level {
@@ -758,6 +777,40 @@ impl Level {
             digests: Arc::new(OnceLock::new()),
             ..self.clone()
         }
+    }
+
+    /// The room inside of the ship with the record `ship`, with the vehicles, the star
+    /// systems and the mods of this level. The middle of the room is the middle of the ship.
+    /// There is none when the record describes no room.
+    pub fn inside_of(&self, ship: InternId) -> Option<Level> {
+        let vehicle = self.vehicles.vehicle(ship)?;
+        let room = vehicle.record.inside.as_ref()?;
+        let solids = room
+            .solids()
+            .map(|one| collision::Solid::level(one.from, one.to));
+        let solids = solids.fold(collision::BoxWorld::new(), collision::BoxWorld::with);
+        Some(Level {
+            name: inside_name(ship),
+            collision: Arc::new(solids),
+            kind: CellKind::Interior,
+            crafts: Arc::new([]),
+            digests: Arc::new(OnceLock::new()),
+            ..self.as_open_space()
+        })
+    }
+
+    /// The record of the ship around this level, when it is a room ([`Level::inside_of`]).
+    pub fn ship_around(&self) -> Option<InternId> {
+        self.ship_with_room(&self.name)
+    }
+
+    /// The record of the ship whose room has the name `name`.
+    pub(crate) fn ship_with_room(&self, name: &str) -> Option<InternId> {
+        if !is_inside(name) {
+            return None;
+        }
+        let mut ships = self.vehicles.vehicles().map(|vehicle| vehicle.id);
+        ships.find(|ship| inside_name(*ship) == name)
     }
 
     /// What the scripts read of the module: that of the level, or the

@@ -28,6 +28,7 @@ mod pushes;
 mod scripts;
 mod seams;
 mod server_stops;
+mod ship_rooms;
 mod stops;
 mod threads;
 mod trades;

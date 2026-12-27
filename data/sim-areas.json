@@ -120,6 +120,7 @@
       "universe_encounters",
       "universe_checkpoint",
       "universe_handoff",
+      "universe_insides",
       "universe_riders",
       "universe_space",
       "universe_landing",

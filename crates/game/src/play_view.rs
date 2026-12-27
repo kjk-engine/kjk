@@ -2784,7 +2784,7 @@ fn prepare_hidden(
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn draw(
+pub(crate) fn draw(
     presented: Res<PresentedSnapshot>,
     (seat, mut own, mut contacts, bolt_hits): (
         Res<OwnSeat>,

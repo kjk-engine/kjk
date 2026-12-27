@@ -33,15 +33,16 @@ pub enum Sail {
     Leave { lead: SimId, to: u16 },
     /// The ship comes from another universe (`Universe::take_in`). Its players get the seats
     /// `seats`, by those that they had. `levels` are those of its insides.
+    /// The universe makes some insides by itself, and there is none for these.
     Come {
         handoff: Arc<Handoff>,
         seats: BTreeMap<Seat, Seat>,
-        levels: Vec<Level>,
+        levels: Vec<Option<Level>>,
     },
     /// The ship comes back to the universe that it left.
     Return {
         handoff: Arc<Handoff>,
-        levels: Vec<Level>,
+        levels: Vec<Option<Level>>,
     },
     /// The universe does not take the ship (`Universe::turn_down`).
     TurnDown(HandoffId),
@@ -656,7 +657,7 @@ fn come_in(
     universe: &mut Universe,
     handoff: &Handoff,
     arrival: Result<Arrival, HandoffRefused>,
-    levels: Vec<Level>,
+    levels: Vec<Option<Level>>,
     events: &Sender<UniverseWorkerEvent>,
     lifecycle: &mut Vec<RecordedCellLifecycle>,
 ) -> Sailed {
@@ -667,8 +668,10 @@ fn come_in(
                 "the ship has another number of insides".to_string(),
             ));
         }
-        let levels: BTreeMap<CellId, Level> =
-            (arrival.insides.iter().copied()).zip(levels).collect();
+        let levels: BTreeMap<CellId, Level> = (arrival.insides.iter().copied())
+            .zip(levels)
+            .filter_map(|(cell, level)| Some((cell, level?)))
+            .collect();
         universe.take_in(handoff, &arrival, |cell| levels[&cell].clone())?;
         Ok((arrival, levels))
     });

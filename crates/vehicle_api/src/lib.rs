@@ -50,6 +50,7 @@ mod fitting;
 mod guidance;
 mod handling;
 mod hull;
+mod inside;
 mod mount;
 mod object;
 mod path;

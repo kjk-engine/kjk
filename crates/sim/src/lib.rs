@@ -105,6 +105,7 @@ mod universe_crossing;
 mod universe_docks;
 mod universe_encounters;
 mod universe_handoff;
+mod universe_insides;
 pub mod universe_io;
 mod universe_landing;
 mod universe_near;
@@ -344,8 +345,8 @@ pub use world::{
 pub use world::{
     BODY, Digests, Guests, HEARTBEAT_MS, KeyUse, Level, LevelId, MAX_SEATS, REWIND_MS, RewindPoint,
     SHOT, SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body,
-    bulk_of, hand_muzzle, lent, muzzle, party_member, personal_space_of, seen_cuts, shot_muzzle,
-    step,
+    bulk_of, hand_muzzle, is_inside, lent, muzzle, party_member, personal_space_of, seen_cuts,
+    shot_muzzle, step,
 };
 #[cfg(feature = "probes")]
 pub use world::{

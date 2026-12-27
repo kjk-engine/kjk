@@ -75,6 +75,7 @@ use crate::profile::ActiveRules;
 use crate::scripted_input::ScriptedPlayInput;
 use crate::settings::Action as Key;
 use crate::sim_host::{Look, OwnSeat, OwnView, PresentedSnapshot, SceneSwap, look_view_angles};
+use crate::ship_inside;
 use crate::space_trips;
 use crate::vehicle_shots::DrawnShots;
 
@@ -467,6 +468,17 @@ fn craft_of(snapshot: &Snapshot, id: SimId) -> Option<&CraftState> {
     Some(&snapshot.crafts[at].1)
 }
 
+/// The crafts that a character on foot can be at: those of its own area, and the ship
+/// `around` the room that it is in (`ship_inside::around`).
+pub fn nearby<'a>(
+    snapshot: &'a Snapshot,
+    around: Option<&'a (SimId, CraftState)>,
+) -> impl Iterator<Item = (SimId, &'a CraftState)> {
+    let around = around.map(|(id, craft)| (*id, craft));
+    let here = snapshot.crafts.iter().map(|(id, craft)| (*id, craft));
+    here.chain(around)
+}
+
 /// Whether other crafts are in a squad that `craft` leads.
 fn leads_wing(snapshot: &Snapshot, craft: SimId) -> bool {
     (snapshot.crafts.iter())
@@ -570,17 +582,18 @@ fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Option<S
     })
 }
 
-/// The nearest part that the character `who` could repair where it stands. The sim has the
-/// same rule (`sim::world::craft_repairs`).
-fn repair(
+/// The nearest part of `crafts` that the character `who` could repair where it stands. The sim
+/// has the same rule (`sim::world::craft_repairs`).
+fn repair<'a>(
     snapshot: &Snapshot,
+    crafts: impl Iterator<Item = (SimId, &'a CraftState)>,
     catalog: &VehicleCatalog,
     who: SimId,
     rules: &rules::VehiclesRepairRules,
 ) -> Option<Repair> {
     let from = Vec3::from_array(snapshot.get(who)?.player?.origin) * collision::UNIT;
     let mut nearest: Option<(f32, Repair)> = None;
-    for (id, state) in &snapshot.crafts {
+    for (id, state) in crafts {
         let (Some(craft), Some(systems)) = (&state.body, &state.systems) else {
             continue;
         };
@@ -600,7 +613,7 @@ fn repair(
             let away = place.distance(from);
             if away <= rules.reach_m && nearest.is_none_or(|(least, _)| away < least) {
                 let found = Repair {
-                    vehicle: *id,
+                    vehicle: id,
                     hardpoint: part.hardpoint,
                 };
                 nearest = Some((away, found));
@@ -677,11 +690,13 @@ fn take_keys(
     used.trip = used.trip.filter(|trip| trips.contains(trip));
     let Some(now) = now else {
         (used.by_stick, used.leans) = (false, None);
+        let around = (own.as_ref()).and_then(|own| ship_inside::around(own, &swap.level));
         if let (Some(body), Some(book)) = (snapshot.standing(seat.0), book)
-            && !snapshot.crafts.is_empty()
+            && (around.is_some() || !snapshot.crafts.is_empty())
             && !busy(taken)
         {
-            used.repair = repair(snapshot, catalog, body.id, &book.0.vehicles.repair);
+            let crafts = nearby(snapshot, around.as_ref());
+            used.repair = repair(snapshot, crafts, catalog, body.id, &book.0.vehicles.repair);
         }
         return;
     };
@@ -1004,7 +1019,7 @@ pub(crate) fn drawn(
 
 /// The craft `id` between two snapshots. A craft that is new in the second one
 /// stands where that one has it.
-fn between(
+pub(crate) fn between(
     catalog: &VehicleCatalog,
     (from, to, t): (&Snapshot, &Snapshot, f32),
     id: SimId,

@@ -463,7 +463,9 @@ module has the same bytes as before.
   stars, or neither. It also has how the axes of the cell are turned, and the time of the
   galaxy. A client cannot work this out, because no snapshot has it. The host looks every 25
   ticks. It tells the place again after a step of more than 1,000 km, in another star system,
-  after a turn, and after a minute. The message goes inside message 32 too.
+  after a turn, and after a minute. The message goes inside message 32 too. For the room
+  inside of a ship, the host tells the place of the cell in which the ship flies. The game
+  turns the sky itself while the ship turns.
 - Hold: message 14 stops the world. In a session with one module it has the whole
   last snapshot. In this form it has only the tick (`msg::cells_hold`), and
   each reader refuses the other form. The host first sends the last state of every
@@ -708,6 +710,12 @@ session in the classic form does not run this code.
   that area and removes everything that has a place. It loads the area for this only when it
   has never had it. The scene has nothing but the sky. The sky is painted for the place that
   message 34 tells, and it is painted again when the host tells another place.
+- The room inside of a ship (`CellPlace::Inside`): the host names the record of the ship, and
+  the area as for a cell of open space. The game makes the walls and the windows from the
+  record. The scene also has the sky and the light of the star. The player also gets the
+  cell in which the ship flies, and the game draws the ships and the shots of that cell
+  outside of the windows. The scene of that cell itself stays hidden until the player sits
+  down in a seat again.
 - A place that only a record names (`CellPlace::Record`), and open space that is like no
   area, cannot be loaded yet. When a character needs such a place, the session ends with a
   message.

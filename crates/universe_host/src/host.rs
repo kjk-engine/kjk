@@ -287,6 +287,8 @@ pub struct UniverseHost {
     living: BTreeMap<CellId, CellId>,
     /// Those of them that are like an area but are open space.
     over_areas: BTreeSet<CellId>,
+    /// Those of them that are the room inside of a ship, each with the ship's record.
+    rooms: BTreeMap<CellId, InternId>,
     /// The modules that were refused after the last tick.
     refused: Vec<(String, GroupMove)>,
     events: VecDeque<HostEvent>,
@@ -355,6 +357,7 @@ impl UniverseHost {
             max_active,
             living: BTreeMap::new(),
             over_areas: BTreeSet::new(),
+            rooms: BTreeMap::new(),
             refused: Vec::new(),
             events: VecDeque::new(),
             keeper: None,
@@ -744,6 +747,7 @@ impl UniverseHost {
         self.active = moment.snapshots.keys().copied().collect();
         self.living = view.living;
         self.over_areas = view.over_areas;
+        self.rooms = view.rooms;
         if let Some(interest) = &view.interest {
             self.need(server, interest, &view.inhabited);
         }
@@ -828,9 +832,10 @@ impl UniverseHost {
                 continue;
             }
             let about = (self.cells).about(*self.living.get(cell).unwrap_or(cell));
-            let about = match self.over_areas.contains(cell) {
-                true => Some(open_space(about)),
-                false => about,
+            let about = match (self.rooms.get(cell), self.over_areas.contains(cell)) {
+                (Some(ship), _) => Some(room(*ship, about)),
+                (None, true) => Some(open_space(about)),
+                (None, false) => about,
             };
             if let Some(about) = about {
                 self.described.insert(*cell);
@@ -963,6 +968,19 @@ fn open_space(area: Option<CellAbout>) -> CellAbout {
     CellAbout {
         place: CellPlace::Space {
             like: area.map(|area| Box::new(area.place)),
+        },
+        level: None,
+    }
+}
+
+/// What players are told of the room inside of a ship with the record `ship`. Their
+/// computers take the vehicles from the area that `like` is or that it is like.
+fn room(ship: InternId, like: Option<CellAbout>) -> CellAbout {
+    let area = like.and_then(|like| like.place.files().cloned());
+    CellAbout {
+        place: CellPlace::Inside {
+            ship,
+            like: area.map(Box::new),
         },
         level: None,
     }

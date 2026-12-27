@@ -67,7 +67,7 @@ pub struct SpaceLife {
     /// universe's clock.
     apart: BTreeMap<CellId, u64>,
     /// Since when no player needs a cell.
-    unused: BTreeMap<CellId, u64>,
+    pub(crate) unused: BTreeMap<CellId, u64>,
     /// The cells that the universe stored.
     asleep: BTreeMap<CellId, Asleep>,
     /// The ships that will go from the first cell into the second.
@@ -83,6 +83,9 @@ pub struct SpaceLife {
     pub(crate) skyways: Skyways,
     /// The ships at the points of interest.
     pub(crate) scenes: Scenes,
+    /// The insides of ships that the universe made, each with the record of its ship
+    /// (`crate::universe_insides`).
+    pub(crate) rooms: BTreeMap<CellId, InternId>,
 }
 
 /// Ships that will go into another cell soon.
@@ -169,6 +172,11 @@ impl SpaceLife {
             out.u16(*universe);
         }
         self.handoffs.encode(out);
+        out.u32(self.rooms.len() as u32);
+        for (cell, ship) in &self.rooms {
+            out.u32(cell.0);
+            ship.encode(out);
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -215,6 +223,9 @@ impl SpaceLife {
                 .map(|_| Ok((InternId::decode(input)?, input.u16()?)))
                 .collect::<Result<_, DecodeError>>()?,
             handoffs: HandoffMarks::decode(input)?,
+            rooms: (0..input.u32()?)
+                .map(|_| Ok((CellId(input.u32()?), InternId::decode(input)?)))
+                .collect::<Result<_, DecodeError>>()?,
             skyways: Skyways::decode(input)?,
             scenes: Scenes::decode(input)?,
         })
@@ -235,6 +246,7 @@ impl SpaceLife {
     pub(crate) fn end(&mut self, cell: CellId) {
         self.forget(cell);
         self.like.remove(&cell);
+        self.rooms.remove(&cell);
     }
 
     /// The number of a new cell that the universe makes by itself. There is none when all
@@ -427,16 +439,18 @@ impl Universe {
         self.space.on = on;
     }
 
-    /// The active cells that meet and part by themselves and those of travelling
-    /// ships, each with the host's cell that has the same level. The host does not
-    /// store them.
+    /// The active cells that meet and part by themselves, those of travelling ships and
+    /// the insides that the universe made, each with the host's cell that it is like. The
+    /// host does not store them.
     pub fn living_cells(&self) -> BTreeMap<CellId, CellId> {
         if !self.space.on {
             return BTreeMap::new();
         }
         (self.frames().values())
             .filter(|frame| self.is_open(frame))
-            .map(|frame| (frame.id, self.space.like(frame.id)))
+            .map(|frame| frame.id)
+            .chain(self.rooms().into_keys())
+            .map(|cell| (cell, self.space.like(cell)))
             .collect()
     }
 
@@ -497,11 +511,12 @@ impl Universe {
         if !self.space.on || before / LOOKS_MS == clock.time_ms / LOOKS_MS {
             return Vec::new();
         }
+        let now = clock.time_ms;
         let known: Vec<CellId> = self.bubbles().iter().map(|bubble| bubble.cell).collect();
         if known.is_empty() {
+            self.live_in_ships(now);
             return Vec::new();
         }
-        let now = clock.time_ms;
         let mut went = Vec::new();
         self.wake_cells();
         // Who waited until now and does not have to any longer is not in the new
@@ -513,6 +528,7 @@ impl Universe {
         for cell in known {
             self.centre(cell);
         }
+        self.live_in_ships(now);
         went
     }
 
@@ -646,12 +662,12 @@ impl Universe {
     }
 
     /// Whether a player's client has `cell`.
-    fn has_client(&self, cell: CellId) -> bool {
+    pub(crate) fn has_client(&self, cell: CellId) -> bool {
         self.waits.ready.iter().any(|(_, has)| *has == cell)
     }
 
     /// Ends a cell with nothing in it for good.
-    fn end_cell(&mut self, cell: CellId) {
+    pub(crate) fn end_cell(&mut self, cell: CellId) {
         let ended = (self.demote_cell(cell)).and_then(|()| self.discard_stored_cell(cell));
         if ended.is_ok() {
             self.space.end(cell);

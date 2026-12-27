@@ -363,8 +363,12 @@ pub struct OwnView {
     /// What the sensors of the craft in which this player's character sits have found. The host
     /// tells it, because no snapshot for a client contains it.
     pub contacts: Option<net::session::contacts::SeatContacts>,
-    /// Where the cell that is shown is in the galaxy. Only the host knows it.
+    /// Where the cell that is shown is in the galaxy. Only the host knows it. For the room
+    /// inside of a ship it is where the cell is in which the ship flies.
     pub place: Option<PlaceTold>,
+    /// The other cells that the client has, such as the one in which the ship around the
+    /// player's character flies.
+    pub others: Vec<net::session::client::CellPicture>,
 }
 
 /// A place in the galaxy that the host told, and the time of the game when it came.

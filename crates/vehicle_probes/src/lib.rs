@@ -55,6 +55,7 @@ pub mod ramps;
 pub mod regions;
 pub mod repairs;
 pub mod rolling;
+pub mod rooms;
 #[cfg(feature = "mods")]
 mod salvage;
 pub mod scripts;

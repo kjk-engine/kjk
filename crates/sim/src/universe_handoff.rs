@@ -44,7 +44,7 @@ use crate::universe_space::FIRST_OWN_CELL;
 use crate::universe_stash::StashedCellEntry;
 use crate::world::craft_seats;
 use crate::world::scripts::Scripts;
-use crate::world::{Level, WorldConfig};
+use crate::world::{Level, WorldConfig, is_inside};
 
 /// The cell that a new universe has before its first one.
 const BEFORE: CellId = CellId(u32::MAX);
@@ -185,6 +185,9 @@ impl Universe {
         for cell in cells.iter().rev() {
             let ids = self.drop_cell(*cell);
             self.return_ids(&ids);
+            if self.is_room(*cell) {
+                self.space.end(*cell);
+            }
         }
         let Packed {
             cells: entries,
@@ -263,8 +266,9 @@ impl Universe {
 
     /// Brings in what another universe handed off, or takes back what this one handed off
     /// and the other one turned down. `level_for` makes the levels of the insides, by the
-    /// numbers that they get here. The answer is false when the handoff was done before, and
-    /// then nothing happens. Nothing happens either when it is refused.
+    /// numbers that they get here. It is not asked for those that the universe makes by itself.
+    /// The answer is false when the handoff was done before, and then nothing happens. Nothing
+    /// happens either when it is refused.
     pub fn take_in(
         &mut self,
         handoff: &Handoff,
@@ -293,7 +297,7 @@ impl Universe {
             .collect();
         let nothing = (self.open_level(like)).ok_or(Refused::NotActive(like))?;
         let held = self.campaign().seats_held;
-        let mut worlds = Vec::new();
+        let (mut worlds, mut rooms) = (Vec::new(), Vec::new());
         for (entry, new) in handoff.cells.iter().zip(&numbers) {
             let mut state = entry.decompress().map_err(|why| damaged(why.to_string()))?;
             rename(&mut state, (entry.cell_id, *new), &arrival.seats);
@@ -302,9 +306,18 @@ impl Universe {
                 ids: CellIds::EMPTY,
                 ..entry.sources
             };
-            let level = match *new == carrier {
-                true => nothing.clone(),
-                false => level_for(*new),
+            let level = if *new == carrier {
+                nothing.clone()
+            } else if is_inside(&entry.module_name) {
+                let ship = nothing.ship_with_room(&entry.module_name);
+                let room = ship.and_then(|ship| Some((ship, nothing.inside_of(ship)?)));
+                let (ship, level) = room.ok_or_else(|| {
+                    damaged("no ship here has a room like the one inside of this ship".to_string())
+                })?;
+                rooms.push((*new, ship));
+                level
+            } else {
+                level_for(*new)
             };
             let scripts = self.campaign().scripts.clone();
             let cell = CellWorld::restore(*new, state, &sources, scripts, level, self.rules());
@@ -353,6 +366,10 @@ impl Universe {
         }
         for new in &numbers {
             self.space.note_number(*new);
+        }
+        for (room, ship) in rooms {
+            self.space.note_like(room, like);
+            self.space.rooms.insert(room, ship);
         }
         if handoff.travels {
             let seats = arrival.seats.values().copied().collect();
@@ -423,6 +440,9 @@ impl Universe {
         for inside in insides {
             let ids = self.drop_cell(inside);
             self.return_ids(&ids);
+            if self.is_room(inside) {
+                self.space.end(inside);
+            }
         }
         self.space.journeys.forget(&handoff.everybody);
         let everybody: BTreeSet<SimId> = handoff.everybody.iter().copied().collect();
@@ -451,7 +471,9 @@ impl Universe {
             let mut all = state.snapshot.entities.iter();
             if all.any(|entity| everybody.contains(&entity.id)) {
                 let frame = entry.frame;
-                self.bring_up(cell, frame, level_for(cell), WorldConfig::one_seat())?;
+                let level = level_for(self.space.like(cell));
+                let level = self.room_level(cell, &level).unwrap_or(level);
+                self.bring_up(cell, frame, level, WorldConfig::one_seat())?;
             }
         }
         Ok(())

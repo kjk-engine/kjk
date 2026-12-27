@@ -50,6 +50,9 @@ const FIRST_CREDITS: i64 = 10_000;
 /// A player pays at most so much at once.
 const MOST_PAID: u32 = 99;
 
+/// How long a member of a crew stays on foot in the ship, and then in the seat, in seconds.
+const ON_FOOT_S: f32 = 7.0;
+
 /// The universes of the server.
 const UNIVERSES: [u16; 2] = [0, 1];
 /// A player who got nothing new for so long does not play.
@@ -378,6 +381,10 @@ struct Cast {
     pays_at: Vec<NetTime>,
     begun: Instant,
     paid: u64,
+    /// Who of the crews walks about in the ship.
+    on_foot: BTreeSet<usize>,
+    /// How often somebody stood up in a ship.
+    stood_up: u32,
 }
 
 impl Cast {
@@ -400,6 +407,8 @@ impl Cast {
             pays_at: vec![NetTime(0); players],
             begun: Instant::now(),
             paid: 0,
+            on_foot: BTreeSet::new(),
+            stood_up: 0,
         }
     }
 
@@ -409,14 +418,17 @@ impl Cast {
         nth.unwrap_or(0) as u16
     }
 
-    /// The crews go to their ships, and the others walk in circles.
+    /// The crews go to their ships, and the others walk in circles. The second player of each
+    /// crew stands up again and again while the ship flies, and stays on foot for a few seconds.
     fn walk(&mut self, players: &mut [Player], now: NetTime) {
-        let turned = self.begun.elapsed().as_secs_f32() * 90.0;
+        let seconds = self.begun.elapsed().as_secs_f32();
+        let turned = seconds * 90.0;
         for (nth, player) in players.iter_mut().enumerate() {
             player.walks = Some((turned + nth as f32 * 37.0) % 360.0 - 180.0);
         }
         let mut taken: BTreeSet<SimId> = self.crews.iter().filter_map(|crew| crew.ship).collect();
-        for crew in &mut self.crews {
+        for (nth, crew) in self.crews.iter_mut().enumerate() {
+            let stands = (seconds / ON_FOOT_S) as usize % 2 == nth % 2;
             let pair = &mut players[crew.first..crew.first + 2];
             if crew.ship.is_none() {
                 crew.ship = pair[0].closest_ship_but(&taken);
@@ -424,6 +436,22 @@ impl Cast {
             }
             for (seat, player) in (0..).zip(pair) {
                 player.walks = None;
+                let was_on_foot = self.on_foot.contains(&(crew.first + 1));
+                if seat == 1 && player.is_in_room() {
+                    self.stood_up += u32::from(!was_on_foot);
+                    self.on_foot.insert(crew.first + 1);
+                    if stands {
+                        // The circle is small, so the seat stays close.
+                        player.walks = Some((turned * 4.0) % 360.0 - 180.0);
+                        continue;
+                    }
+                } else if seat == 1 && player.ship().is_some() {
+                    self.on_foot.remove(&(crew.first + 1));
+                    if stands && !player.is_in_port() {
+                        player.stands_up(now);
+                        continue;
+                    }
+                }
                 if let (Some(ship), None) = (crew.ship, player.ship()) {
                     player.walks = player.way_to(ship);
                     player.ask(
@@ -461,15 +489,29 @@ impl Cast {
         }
     }
 
-    /// Now and then each player pays another one, wherever that one is.
+    /// The players whom one in the universe `here` can pay, and who get it some day. Credits for
+    /// a character in the other universe wait until that character comes. The players who are in
+    /// no crew stay in their universe, so nobody in the other one pays them. Otherwise all
+    /// credits would wait for them after a while.
+    fn can_be_paid(&self, here: u16) -> Vec<usize> {
+        let half = self.characters.len() / 2;
+        let all = 0..self.characters.len();
+        let travels =
+            |nth| (self.crews.iter()).any(|crew| (crew.first..crew.first + 2).contains(&nth));
+        all.filter(|nth| travels(*nth) || nth / half == usize::from(here))
+            .collect()
+    }
+
+    /// Now and then each player pays another one, who can also be in the other universe.
     fn pay(&mut self, players: &mut [Player], now: NetTime, random: &mut SimRng) {
         for (nth, player) in players.iter_mut().enumerate() {
             if now < self.pays_at[nth] || !player.plays(now) {
                 continue;
             }
             self.pays_at[nth] = now.plus(200_000 + u64::from(random.below(600_000)));
-            let all = self.characters.len();
-            let other = (nth + 1 + random.below(all as u32 - 1) as usize) % all;
+            let mut others = self.can_be_paid(self.universe_of(player));
+            others.retain(|other| *other != nth);
+            let other = others[random.below(others.len() as u32) as usize];
             let row = TableRow {
                 table: "characters".to_string(),
                 key: i64::from(self.characters[other].0),
@@ -764,10 +806,12 @@ pub fn endures(plan: &Plan, say: Say<'_>) -> Result<String, String> {
         return Err(format!("wrong packets: {errors:?}"));
     }
     let moves: u32 = players.all.iter().map(|one| one.moves).sum();
+    let on_foot: u32 = players.all.iter().map(|one| one.moves_on_foot).sum();
     Ok(format!(
-        "{rounds} rounds in {} s. Players paid {} times and moved to the other universe {moves} times. {under_way} ships were on their way when everything stood still. {:?}. Processes that ended by themselves: {:?}",
+        "{rounds} rounds in {} s. Players asked {} times to pay another one and moved to the other universe {moves} times, {on_foot} times of them on foot in the room of a ship. They stood up in flight {} times. {under_way} ships were on their way when everything stood still. {:?}. Processes that ended by themselves: {:?}",
         begun.elapsed().as_secs(),
         cast.paid,
+        cast.stood_up,
         fate.harm,
         fate.ended
     ))

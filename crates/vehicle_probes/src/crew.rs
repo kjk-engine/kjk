@@ -535,16 +535,27 @@ impl Walk {
 /// seconds.
 pub struct StandUp {
     player: usize,
+    /// The inside of the ship.
+    into: CellId,
     frames: u32,
 }
 
 impl StandUp {
     pub const fn of(player: usize) -> Self {
-        Self { player, frames: 0 }
+        Self::into(player, ABOARD)
+    }
+
+    /// The same in a ship whose inside is the cell `into`.
+    pub const fn into(player: usize, into: CellId) -> Self {
+        Self {
+            player,
+            into,
+            frames: 0,
+        }
     }
 
     pub fn next(&mut self, crew: &Crew) -> Doing {
-        if (crew.own(self.player)).is_some_and(|own| own.cell == ABOARD) {
+        if (crew.own(self.player)).is_some_and(|own| own.cell == self.into) {
             return Doing::done();
         }
         self.frames += 1;

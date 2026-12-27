@@ -157,7 +157,8 @@ saved one. `World::cells` says which cells run, and where a new player begins.
 - Nobody has joined such a server with the whole game yet. The checks join with the network
   client of the game, and they do not draw anything.
 - The areas of the KOTOR games are not in the world of the program.
-- The ships of the program have no inside. The crew sits in them.
+- Only the couriers have a room inside, because only their record describes one. A player who
+  walks about in this room does not see the people in the seats.
 - When a new player gets a free seat whose old player left a character behind, that
   character becomes the new player's.
 - The messages between the processes have a checksum but are not encrypted. Do not put the
@@ -195,7 +196,8 @@ cargo run --release -p kjk_server --features probes --example endurance -- 3600 
 
 It runs two universes with two processes each, and a directory. Two thirds of the players fly
 between the two universes in crews of two, and the others walk. All of them pay each other
-credits the whole time. In each round the check kills and restarts processes for 15 to 45
+credits the whole time. Credits for a character in the other universe wait there until the
+character comes, so nobody pays a player in the other universe who never travels. In each round the check kills and restarts processes for 15 to 45
 seconds. Many of the kills happen right after a ship has left or arrived, because this is the
 moment in which the most can go wrong. After that every player has to get back to the own
 character within 90 seconds. Then everything is stopped, and the check reads the saves as a

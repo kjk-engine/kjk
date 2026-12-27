@@ -113,8 +113,12 @@ fn cells(rng: &mut SimRng, count: usize) -> Vec<CellId> {
 }
 
 fn place(rng: &mut SimRng) -> CellPlace {
-    match rng.below(3) {
+    match rng.below(4) {
         2 => CellPlace::Space {
+            like: yes(rng).then(|| Box::new(with_files(rng))),
+        },
+        3 => CellPlace::Inside {
+            ship: sim::InternId(number(rng)),
             like: yes(rng).then(|| Box::new(with_files(rng))),
         },
         _ => with_files(rng),
@@ -504,7 +508,7 @@ const KINDS: [Kind; 3] = [
                         small_texts(&[&request.game, &request.module, &request.arrival])
                     }
                     Some(CellPlace::Record(key)) => small_texts(&[key]),
-                    Some(CellPlace::Space { .. }) | None => true,
+                    Some(CellPlace::Space { .. } | CellPlace::Inside { .. }) | None => true,
                 },
                 Message::CellActivate(activate) => activate.portals.len() <= MAX_GATES,
                 Message::CellNotice(notice) => can_be_inside(&notice.message),

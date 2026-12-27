@@ -169,6 +169,7 @@ impl MountDef {
                 mass_kg: 1.0,
                 hull: Vec::new(),
                 collision: Vec::new(),
+                inside: None,
                 tuning: TuningRecord {
                     air: None,
                     vacuum: None,

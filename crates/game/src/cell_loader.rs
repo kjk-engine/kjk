@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use net::session::InstallRequest;
-use sim::{CellId, InGalaxy, Level, WorldConfig};
+use sim::{CellId, InGalaxy, InternId, Level, WorldConfig};
 use vfs::resolver::Resolver;
 
 use crate::drawn_floor::DrawnFloor;
@@ -63,7 +63,8 @@ pub trait LoadsModules: Send + Sync {
     /// module changes at most the priority.
     fn start(&mut self, cell: CellId, request: &InstallRequest, priority: StreamPriority);
 
-    /// Makes the scene of `space` for `cell`, and its level if that is not known.
+    /// Makes the scene of `space` for `cell`, and its level if that is not known. The cell is
+    /// open space or the room inside of a ship.
     fn start_space(&mut self, cell: CellId, space: &SpaceRequest, priority: StreamPriority);
 
     /// Makes the port `name` of a server without game files for `cell` (`server_ports`).
@@ -75,10 +76,12 @@ pub trait LoadsModules: Send + Sync {
     fn poll(&mut self) -> Progress;
 }
 
-/// A cell of open space to load.
+/// A cell of open space to load, or the room inside of a ship that flies there.
 #[derive(Clone)]
 pub struct SpaceRequest {
     pub level: SpaceLevel,
+    /// The record of the ship, when the cell is its room.
+    pub inside: Option<InternId>,
     /// Where the cell is in the galaxy, if the host has told it.
     pub at: Option<InGalaxy>,
 }
@@ -188,7 +191,9 @@ impl LoadsModules for ModuleLoader {
     }
 
     fn start_space(&mut self, cell: CellId, space: &SpaceRequest, priority: StreamPriority) {
-        let is_same = |job: &Job| matches!(job.wanted, Wanted::Space(_));
+        let is_same = |job: &Job| {
+            matches!(&job.wanted, Wanted::Space(had) if had.inside == space.inside)
+        };
         if !self.runs(cell, priority, is_same) {
             self.begin(cell, Wanted::Space(space.clone()), priority);
         }
@@ -308,7 +313,7 @@ fn space_name(cell: CellId) -> String {
     format!("space{}", cell.0)
 }
 
-/// Makes a cell of open space.
+/// Makes a cell of open space or the room inside of a ship.
 fn prepare_space(
     installer: &Installer,
     body: Option<&BodyScene>,
@@ -323,7 +328,15 @@ fn prepare_space(
         }
         SpaceLevel::LikePort(port) => server_ports::level(installer, port)?.as_open_space(),
     };
-    let scene = || crate::space_view::scene(name, level.universe(), asked.at.as_ref());
+    let level = match asked.inside {
+        Some(ship) => (level.inside_of(ship)).ok_or("this game has no room for the ship")?,
+        None => level,
+    };
+    let at = asked.at.as_ref();
+    let scene = || match asked.inside {
+        Some(ship) => crate::ship_inside::scene(name, &level, ship, at),
+        None => crate::space_view::scene(name, level.universe(), at),
+    };
     let scene = body.map(|body| dress(scene(), body));
     Ok(without_files(installer, level, scene))
 }

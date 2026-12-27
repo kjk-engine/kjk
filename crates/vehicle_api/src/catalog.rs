@@ -1564,6 +1564,9 @@ pub(crate) fn with_seats(
             ));
         }
     }
+    if let Some(inside) = &record.inside {
+        inside.check()?;
+    }
     if record.hull_points < 0 {
         return Err(FieldError::new(
             "hull_points",

@@ -1063,6 +1063,7 @@ pub fn install(
         followed: None,
         contacts: None,
         place: None,
+        others: Vec::new(),
     });
     app.insert_resource(OwnSeat(seat));
     app.init_resource::<SelectedPower>();
@@ -1085,8 +1086,9 @@ pub fn install(
         cells.hear(&event);
     }
     let begins_in_cell = match &joining.begins {
-        // The run has loaded the area that this space is like. The cell itself comes next.
-        Begins::Cell(cell, place @ CellPlace::Space { .. }) => {
+        // The run has loaded the area that this space or this ship is like. The cell itself
+        // comes next.
+        Begins::Cell(cell, place @ (CellPlace::Space { .. } | CellPlace::Inside { .. })) => {
             cells.remember(&level);
             cells.hear(&ClientEvent::NeedCell {
                 cell: *cell,
@@ -1804,6 +1806,8 @@ pub(crate) fn advance(
         }
         own.presented.set_alpha(frame.predicted.alpha());
         own.correction = frame.correction;
+        own.others.clear();
+        own.others.extend_from_slice(frame.cells);
     }
     if let Some(snap) = client.authority_arc().filter(|_| shows) {
         authority.0 = snap;

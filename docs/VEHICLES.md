@@ -90,6 +90,12 @@ With `--no-traffic` no other ships fly through the star systems. With `--record`
 keeps recordings of the last hour in its run folder. `kjk net host-space` cannot save the
 game. It was tried out only in checks without a picture so far.
 
+The courier has a room inside. While it flies in open space, everybody on board can leave the
+seat with the use key and walk about in the ship. The windows show space, the star and the other
+ships. A ship that nobody steers comes to a stop. If it should fly on, give it an order before
+you get up, for example with the key "Power Wheel". A journey to another place also goes on
+without a pilot in the seat. To sit down again, go to a seat and press the use key.
+
 The console command `vehicle courier regular` calls a second courier with an enemy
 pilot. The command `refit courier_scout` gives the courier that you sit in other parts.
 It then has ion cannons, a sensor cloak and a shield overcharger. `refit courier` brings
@@ -241,6 +247,7 @@ forward, the second is to the left and the third is up.
 | `loadout` | The part that a new vehicle has in each hardpoint. |
 | `autopilot`, `on_disconnect` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
+| `inside` | The room inside of a ship, with its walls and windows. See "The room inside of a ship". |
 | `repairs_docked` | Whether the vehicle repairs the ships that are docked at it. |
 | `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
 | `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
@@ -284,6 +291,46 @@ Shots and other vehicles meet the baked shape in place of the boxes in `hull`. T
 record still needs `hull`. A character on foot runs into those boxes, and the ship's
 own movement uses them when it flies into something. A server does not need the model,
 because it reads only the baked file.
+
+### The room inside of a ship
+
+A player can stand up from a seat while the ship flies, when the record describes the room
+inside of the ship. The game then makes this room by itself. Without the field `inside`
+nobody can stand up in open space, unless the server has made an inside for the ship.
+
+The room is made of boxes. Their sides are parallel to the sides of the ship, and their
+places count from the middle of the ship like all other places of the record. So the exits of
+the seats, the doorways and the spots for repairs have to be inside of the room and on its
+floor.
+
+```toml
+[fields.inside]
+walls = [
+    # The floor, and a wall in green.
+    { from = [-9.0, -3.0, -1.5], to = [9.0, 3.0, -1.0] },
+    { from = [-9.0, 2.6, -1.0], to = [7.0, 3.0, 1.5], color = [0.2, 0.5, 0.3] },
+]
+windows = [
+    { from = [7.0, 2.75, -1.0], to = [9.0, 2.85, 1.5] },
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `walls` | The floor, the ceiling, the walls and everything that stands in the room. There has to be at least one box. |
+| `windows` | The windows. Players see space through them, and nobody gets through them. |
+| `from`, `to` | The corner of a box with the smallest numbers, and the corner with the largest numbers. |
+| `color` | How much red, green and blue light the box reflects, each from 0 to 1. |
+
+The walls and the windows can have 512 boxes together. Let the floor go on for about 1.3 m
+behind a dock port and behind the door to a ramp, and put a wall there. A character then has
+room to walk through the doorway while the ship is docked, and it cannot fall out of the ship
+at other times.
+
+The room exists while a player is aboard and the ship is in open space, and it stays after
+the ship has landed. All of these rooms together can use half of the cells that a game runs
+at once. The rule `space.insides.most_share` sets this share. A player whose ship has no room
+yet stays in the seat.
 
 ### Fields of a seat
 
@@ -1110,7 +1157,7 @@ The game writes these values for layouts and view mods. On foot only
 | `server_port` | The ports of a server without game files. The server and the game make the same port from its name (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), what a shot can meet
@@ -1122,10 +1169,11 @@ and the orders for a ship (`world/craft_pilots.rs`), the repairs
 squads (`world/craft_squads.rs`), the functions of mods for parts and AI pilots
 (`world/craft_hooks.rs`, `world/craft_parts.rs`, `world/craft_plans.rs`), the escape pods and wrecks (`world/craft_pods.rs`), the objects in space (`world/craft_objects.rs`), the ship fights that take the place of turret fights
 (`world/ship_fight.rs`), the mounts (`world/craft_mounts.rs`) and what a vehicle can
-run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`), the crews that board each other's ships (`universe_boarding.rs`), the ramps of ships that have landed (`universe_ramps.rs`) and the seats inside a ship
-(`universe_aboard.rs`). `docs/SIM.md` describes these two.
+run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`), the crews that board each other's ships (`universe_boarding.rs`), the ramps of ships that have landed (`universe_ramps.rs`) the seats inside a ship
+(`universe_aboard.rs`) and the rooms that ships get by themselves (`universe_insides.rs`). `docs/SIM.md` describes these two.
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
-`crates/game/src/vehicle_use.rs` has the keys, the camera and the poses, and
+`crates/game/src/ship_inside.rs` draws the room inside of a ship and what is outside of its
+windows. `crates/game/src/vehicle_use.rs` has the keys, the camera and the poses, and
 `crates/game/src/joystick.rs` has the joysticks.
 
 ## How a vehicle runs
@@ -1192,6 +1240,13 @@ and moves with it. A doorway between two docked ships is a portal between their
 insides, and it is open only while the ship is in its place at the port. The
 character of a player who sits in a seat is in the cell in which the ship flies,
 because the ship's controls are there.
+
+The universe makes the cell of the inside by itself when the record of the ship describes the
+room (`universe_insides.rs`). The game of a player in this room draws the walls and the
+windows of the record (`ship_inside.rs` in `game`). It also has the snapshots of the cell in
+which the ship flies. From these it draws the other ships and their shots, and it turns the
+sky and the light of the star in each frame as the ship turns. The people who sit in the seats
+of the own ship are in the other cell, and a player in the room does not see them yet.
 
 The computer of the player who steers predicts the vehicle, so the controls
 answer at once. The host sends the exact state, and the prediction starts again
@@ -1297,8 +1352,9 @@ records whose IDs give the same number are refused when the game loads.
   leave an object behind in its place.
 - AI crews who leave their ship in an escape pod.
 - A screen for the orders to a squad, and companions who get into a seat when they are told to.
-- Walking through a ship in the game. The simulation has it, but the game draws only
-  one cell with ships in it.
+- A room inside of the freighter, the frigate and the other ships of kjk. Only the courier has one,
+  and its walls are plain boxes without furniture.
+- The people in the seats of a ship, as somebody who walks about in the same ship sees them.
 - A cockpit around the view from a seat, and cameras on rails.
 - Hands and feet that hold on to the vehicle (`ik`), and the animations of
   entering and leaving.

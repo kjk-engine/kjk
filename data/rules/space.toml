@@ -134,6 +134,26 @@ summary = "A cell that no player needs is stored after {space.cells.empty_after_
 source = "ours"
 see = "sim::universe_space"
 
+[insides]
+title = "Rooms Inside of Ships"
+summary = """
+The record of a ship can describe the room inside of it. While a player is aboard of such a
+ship in open space, the room has a cell of its own, in which the crew walks about. All of
+these rooms together have at most {space.insides.most_share:pct} of the cells that can be active
+at the same time. A player in another ship cannot stand up from the seat until a room is
+free.
+"""
+
+[insides.most_share]
+name = "Most Cells for Rooms"
+type = "u64"
+value = 500
+unit = "‰"
+range = [0, 1000]
+summary = "The rooms inside of ships have at most {space.insides.most_share:pct} of the active cells of a game."
+source = "ours"
+see = "sim::universe_insides"
+
 [traffic]
 title = "Ships on Their Own"
 summary = """

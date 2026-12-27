@@ -283,6 +283,7 @@ const GROUPS: &[Group] = &[
     ("a crew in a fight", vehicle_probes::hawk::probes),
     ("docking as a group", vehicle_probes::boarding::probes),
     ("six pilots", vehicle_probes::squadron::probes),
+    ("rooms in ships", vehicle_probes::rooms::probes),
     ("vehicle guns", vehicle_probes::guns::probes),
     ("vehicle pilots", vehicle_probes::pilots::probes),
     ("choices of pilots", vehicle_probes::choices::probes),

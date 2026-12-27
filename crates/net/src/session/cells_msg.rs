@@ -70,7 +70,7 @@
 use std::borrow::Cow;
 
 use sim::action::{Action, ActionRoute, TargetRef};
-use sim::{Announcement, CellFrame, CellId, Kind, Portal, SimId, Snapshot};
+use sim::{Announcement, CellFrame, CellId, InternId, Kind, Portal, SimId, Snapshot};
 
 use super::msg::{
     CommandRun, InstallRequest, MAX_FRAGMENTS, Message, announcement, can_be_of_a_cell,
@@ -149,17 +149,25 @@ fn option(input: &mut Reader<'_>, what: &'static str) -> Result<Option<u32>, Wir
 pub enum CellPlace {
     /// A module of a game.
     Module(InstallRequest),
-    /// An entry of the catalog, such as a ship's inside.
+    /// An entry of the catalog, such as the port of a server.
     Record(String),
     /// Open space. It has no files. Its level is that of `like` with nothing in it
     /// (`Level::as_open_space`), and `like` is a module or a record. A host whose players
     /// have only the level of space sends none.
     Space { like: Option<Box<CellPlace>> },
+    /// The room inside of a ship. It has no files either. Its level is made from the record
+    /// `ship` of the ship and from the level of `like` (`Level::inside_of`).
+    Inside {
+        ship: InternId,
+        like: Option<Box<CellPlace>>,
+    },
 }
 
 /// The number of open space among the kinds of places.
 const SPACE: u8 = 2;
-/// The number that says that open space is like no other place.
+/// The number of the room inside of a ship among them.
+const INSIDE: u8 = 3;
+/// The number that says that a place without files is like no other place.
 const NOTHING: u8 = 255;
 
 impl CellPlace {
@@ -175,12 +183,33 @@ impl CellPlace {
             }
             CellPlace::Space { like } => {
                 out.push(SPACE);
-                match like.as_deref() {
-                    None | Some(CellPlace::Space { .. }) => out.push(NOTHING),
-                    Some(like) => like.put(out),
-                }
+                Self::put_like(like.as_deref(), out);
+            }
+            CellPlace::Inside { ship, like } => {
+                out.push(INSIDE);
+                out.extend_from_slice(&ship.0.to_le_bytes());
+                Self::put_like(like.as_deref(), out);
             }
         }
+    }
+
+    fn put_like(like: Option<&CellPlace>, out: &mut Vec<u8>) {
+        match like.filter(|like| like.has_files()) {
+            None => out.push(NOTHING),
+            Some(like) => like.put(out),
+        }
+    }
+
+    fn read_like(input: &mut Reader<'_>) -> Result<Option<Box<CellPlace>>, WireError> {
+        match input.u8("place like this one")? {
+            NOTHING => Ok(None),
+            kind => Ok(Some(Box::new(CellPlace::with_files(kind, input)?))),
+        }
+    }
+
+    /// Whether the place itself has files.
+    fn has_files(&self) -> bool {
+        matches!(self, CellPlace::Module(_) | CellPlace::Record(_))
     }
 
     /// Reads a place of a kind that has files.
@@ -192,11 +221,11 @@ impl CellPlace {
         }
     }
 
-    /// The place with files that a game loads for this one. There is none for open space
-    /// that is like no other place.
+    /// The place with files that a game loads for this one. There is none for a place
+    /// without files that is like no other one.
     pub fn files(&self) -> Option<&CellPlace> {
         match self {
-            CellPlace::Space { like } => like.as_deref(),
+            CellPlace::Space { like } | CellPlace::Inside { like, .. } => like.as_deref(),
             place => Some(place),
         }
     }
@@ -225,10 +254,11 @@ impl CellPrepare {
             urgent: input.flag("urgency")?,
             place: match input.u8("place")? {
                 SPACE => CellPlace::Space {
-                    like: match input.u8("place like space")? {
-                        NOTHING => None,
-                        kind => Some(Box::new(CellPlace::with_files(kind, input)?)),
-                    },
+                    like: CellPlace::read_like(input)?,
+                },
+                INSIDE => CellPlace::Inside {
+                    ship: InternId(input.u64("ship")?),
+                    like: CellPlace::read_like(input)?,
                 },
                 kind => CellPlace::with_files(kind, input)?,
             },

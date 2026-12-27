@@ -98,6 +98,8 @@ crates/sim/src/action.rs USE  # a player action's wire tag
 crates/sim/src/action.rs USE_ITEM  # a player action's wire tag
 crates/sim/src/action.rs WATCH  # a player action's wire tag
 crates/sim/src/action.rs SUB_SCREEN  # a player action's wire tag
+crates/sim/src/world/level.rs INSIDE  # The name of every level that is the room inside of a ship begins with this
+crates/sim/src/world/level.rs INSIDE_DIGITS  # The number of digits of the ship's record in the name of such a level
 crates/sim_world/src/combat/ai.rs TASKS  # the tasks' wire order
 crates/sim_world/src/combat/bar.rs ALL  # table width: the FeatLine enum's variants
 crates/sim_world/src/combat/bar.rs DEVICE  # a device slot's wire tag
@@ -2061,6 +2063,8 @@ crates/vehicle_api/src/docking.rs MOST_RAMPS  # How many ramps a vehicle can hav
 crates/vehicle_api/src/encounter.rs LATEST_S  # How long after the beginning of a fight its last group can come, in seconds
 crates/vehicle_api/src/encounter.rs MOST_SHIPS  # The most ships that one group can have
 crates/vehicle_api/src/hull.rs LINES  # How many lines along each side of a hull say how large it is
+crates/vehicle_api/src/inside.rs FAR_M  # record validation upper bound: how far from the middle of a ship a box of its room can be
+crates/vehicle_api/src/inside.rs MOST_BOXES  # record validation upper bound: how many boxes the room of a ship can have
 crates/vehicle_api/src/mount.rs FULL_ROTATE  # The largest value of [`ControlFrame::rotate`]
 crates/vehicle_api/src/mount.rs FULL_TRANSLATE  # The largest value of [`ControlFrame::translate`]
 crates/vehicle_api/src/mount.rs HELD_BACK_M_S  # How much slower than it wants to be a creature can go before it gives up its speed, in metres per second. Something is in its way then

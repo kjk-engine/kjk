@@ -86,6 +86,8 @@ record! {
         /// `collision/station.kjkcol` of the mod `my_mod`. Shots and other vehicles
         /// then meet this shape, and not the boxes in `hull`.
         collision: Vec<String> = Vec::new(),
+        /// The room inside of a ship in which its crew walks about while the ship flies.
+        inside: Option<InsideRecord> = None,
         /// The handling record for each medium that the vehicle can move in.
         tuning: TuningRecord = TuningRecord { air: None, vacuum: None, water: None },
         /// The wheels, each under its own name. A vehicle with the handling
@@ -215,6 +217,30 @@ choice! {
         /// Every ship that comes close enough, as with a mine. A ship uses it again only after
         /// it was farther away.
         Near = "near",
+    }
+}
+
+record! {
+    /// The inside of a ship. All places are in metres from the middle of the ship. X is
+    /// forward, Y is left and Z is up, as for the hull.
+    pub struct InsideRecord {
+        /// The floor, the ceiling, the walls and what stands in the room.
+        walls: Vec<RoomBox>,
+        /// The windows. Nobody gets through them, and space is seen through them.
+        windows: Vec<RoomBox> = Vec::new(),
+    }
+}
+
+record! {
+    /// One box inside of a ship. Its sides are parallel to those of the ship.
+    pub struct RoomBox {
+        /// The rear right corner at the bottom of the box.
+        from: [f32; 3],
+        /// The front left corner at the top of the box.
+        to: [f32; 3],
+        /// How much red, green and blue light the box reflects, each from 0 to 1. Without
+        /// this field it is grey.
+        color: Option<[f32; 3]> = None,
     }
 }
 
