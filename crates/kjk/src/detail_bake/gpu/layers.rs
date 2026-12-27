@@ -11,7 +11,7 @@ use bevy::math::{IVec3, Vec3};
 
 use super::super::{FILL_RINGS, Point, Stored, parallel};
 use super::{
-    BOUNCE_RAYS, BOUNCE_RINGS, Gpu, MODE_BOUNCE_NEW, MODE_SKY, PLACE_REACH, Passes, Places, SMOOTH_RINGS, TRIES,
+    BOUNCE_RAYS, BOUNCE_RINGS, Gpu, MODE_BOUNCE_NEW, MODE_SKY, PLACE_CELL, PLACE_REACH, Passes, SMOOTH_RINGS, TRIES,
     float_bytes, laps, word_bytes,
 };
 
@@ -113,7 +113,7 @@ fn around(texel: usize, (w, h): (usize, usize), mut each: impl FnMut(usize)) {
 
 /// The cells of `PLACE_CELL` that hold a counted texel, as the shader
 /// looks them up: an open table by the cell's place, and each cell's
-/// texels in the order of their numbers, as `Places` holds them.
+/// texels in the order of their numbers.
 struct Cells {
     pub keys: Vec<[i32; 4]>,
     pub starts: Vec<u32>,
@@ -128,26 +128,56 @@ fn cell_hash(cell: IVec3) -> u32 {
 }
 
 impl Cells {
-    /// The table of the cells of `places`, the index the smoothing on the
-    /// main processor uses too.
-    fn new(points: &[Point], places: &Places) -> Cells {
-        let by_cell = &places.cells;
-        let size = (by_cell.len() * 2).next_power_of_two().max(2);
-        let mask = (size - 1) as u32;
-        let mut keys = vec![[0i32; 4]; size];
-        let mut starts = vec![0u32; size];
-        let mut items = Vec::with_capacity(points.len());
-        for (&cell, texels) in by_cell {
-            let mut h = cell_hash(cell) & mask;
-            while keys[h as usize][3] != 0 {
-                h = (h + 1) & mask;
+    fn new(points: &[Point], counts: &[bool]) -> Cells {
+        let counted = || (points.iter().enumerate()).filter(|(index, _)| counts[*index]);
+        let cell_of = |point: &Point| (point.at / PLACE_CELL).floor().as_ivec3();
+        // How many texels each cell holds. The table stays at most half full.
+        let mut keys = vec![[0i32; 4]; 1 << 16];
+        let mut cells = 0;
+        for (_, point) in counted() {
+            let cell = cell_of(point);
+            let mut slot = slot_of(&keys, cell);
+            if keys[slot][3] == 0 {
+                cells += 1;
+                if 2 * cells > keys.len() {
+                    let mut larger = vec![[0i32; 4]; 2 * keys.len()];
+                    for key in keys.into_iter().filter(|key| key[3] != 0) {
+                        let slot = slot_of(&larger, IVec3::new(key[0], key[1], key[2]));
+                        larger[slot] = key;
+                    }
+                    keys = larger;
+                    slot = slot_of(&keys, cell);
+                }
+                keys[slot] = [cell.x, cell.y, cell.z, 0];
             }
-            keys[h as usize] = [cell.x, cell.y, cell.z, texels.len() as i32];
-            starts[h as usize] = items.len() as u32;
-            items.extend(texels.iter().copied());
+            keys[slot][3] += 1;
         }
-        Cells { keys, starts, items, mask }
+        let mut total = 0;
+        let starts: Vec<u32> = (keys.iter())
+            .map(|key| {
+                total += key[3] as u32;
+                total - key[3] as u32
+            })
+            .collect();
+        let mut next = starts.clone();
+        let mut items = vec![0u32; total as usize];
+        for (index, point) in counted() {
+            let slot = slot_of(&keys, cell_of(point));
+            items[next[slot] as usize] = index as u32;
+            next[slot] += 1;
+        }
+        Cells { mask: (keys.len() - 1) as u32, keys, starts, items }
     }
+}
+
+/// Where `cell` lies in the table `keys`, or the free slot it would take.
+fn slot_of(keys: &[[i32; 4]], cell: IVec3) -> usize {
+    let mask = keys.len() - 1;
+    let mut slot = cell_hash(cell) as usize & mask;
+    while keys[slot][3] != 0 && keys[slot][..3] != cell.to_array() {
+        slot = (slot + 1) & mask;
+    }
+    slot
 }
 
 /// How far a smoothing over `rings` texels reaches from `point`
@@ -223,7 +253,7 @@ impl Texels {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         (gpu, passes): (&Rc<Gpu>, &Passes),
-        (maps, points, counts, near, rings): (&[Stored], &[Point], &[bool], &Places, &Rings),
+        (maps, points, counts, rings): (&[Stored], &[Point], &[bool], &Rings),
         (map_words, field_size): (&[u32], usize),
         (places, map_buffer): (&wgpu::Buffer, &wgpu::Buffer),
         most: usize,
@@ -231,7 +261,7 @@ impl Texels {
         let info_values: Vec<[f32; 4]> = (texel_info(maps, points, counts, map_words).into_iter().zip(points))
             .map(|([near, reach, _, slot], point)| [near, reach, reach_of(point, SMOOTH_RINGS), slot])
             .collect();
-        let cells = Cells::new(points, near);
+        let cells = Cells::new(points, counts);
         // The slots that hold light, in the order they get it, and each
         // slot's place among them.
         let mut held = vec![NONE; field_size];

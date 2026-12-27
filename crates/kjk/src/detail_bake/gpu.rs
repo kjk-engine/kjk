@@ -40,7 +40,7 @@ use super::{
     Point, SHORT, Still, Stored, Texels, WALL_RAYS, bounds, direct, directions, points,
     room_of_name, still_placeables, stored_level, texels, write_sets,
 };
-use crate::light_probes::{Level, Surface};
+use crate::light_probes::Level;
 use crate::room_lights::Reader;
 
 /// How long the bake waits for the graphics card to finish one pass before
@@ -1233,7 +1233,7 @@ const SAME_CORNER: f32 = 1e-4;
 /// as surely as triangles with equal corners (`one_of_each`). A corner
 /// takes the number of the first corner within `SAME_CORNER` of it, in the
 /// order of the triangles, so the numbers are the same in every bake.
-fn welded_corners(surfaces: &[Surface]) -> Vec<[u32; 3]> {
+fn welded_corners(surfaces: &[super::Corners]) -> Vec<[u32; 3]> {
     // A cell is larger than `SAME_CORNER`, so a corner within it of
     // another lies in the other's cell or in a cell next to it on a side
     // that it is near.
@@ -1283,7 +1283,7 @@ fn welded_corners(surfaces: &[Surface]) -> Vec<[u32; 3]> {
         exact.insert(corner_bits(corner), id);
         id
     };
-    surfaces.iter().map(|surface| surface.corners.map(&mut number)).collect()
+    surfaces.iter().map(|corners| corners.map(&mut number)).collect()
 }
 
 /// The values of four floats of one triangle in the shader (`Tri` in
@@ -1336,9 +1336,6 @@ pub(crate) struct Kept {
     scene: Option<Rc<Scene>>,
     buffers: Option<SceneBuffers>,
     pipeline: Option<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
-    /// The index of the counted texels by place and the field passes, for
-    /// the texels that counted in the last bake.
-    smoothing: Option<Smoothing>,
     /// The lamps' light of the last bake, for the same lights.
     lamps: Option<Rc<LampPart>>,
     /// The sun's and the sky's light of the last bake, for the same counted
@@ -1370,19 +1367,6 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
-    /// The index of the counted texels by place (`Places`), kept while the
-    /// same texels count, and made again where they changed.
-    fn near(&mut self, points: &[Point], counts: &[bool]) -> Rc<Places> {
-        if let Some((kept_counts, near)) = &self.smoothing
-            && kept_counts.as_slice() == counts
-        {
-            return near.clone();
-        }
-        let near = Rc::new(Places::new(points, counts));
-        self.smoothing = Some((counts.to_vec(), near.clone()));
-        near
-    }
-
     /// The order in which the holes of a field fill (`layers::Rings`), kept
     /// while the same texels count.
     fn rings(&mut self, maps: &[Stored], points: &[Point], counts: &[bool]) -> Rc<layers::Rings> {
@@ -1506,7 +1490,7 @@ struct Scene {
     texel_box: (Vec3, Vec3),
     reach: (Vec3, Vec3),
     maps: Vec<Stored>,
-    surfaces: Vec<super::Surface>,
+    surfaces: Vec<super::Corners>,
     facts: Vec<super::Facts>,
     unwalked: Vec<String>,
     names: Vec<String>,
@@ -1544,7 +1528,7 @@ impl Scene {
         let (at, normal) = if index < self.probe_first {
             let triangle = index - self.points.len();
             let normal = self.facts[triangle].normal;
-            (self.surfaces[triangle].corners.iter().sum::<Vec3>() / 3.0 + normal * LIFT, normal)
+            (self.surfaces[triangle].iter().sum::<Vec3>() / 3.0 + normal * LIFT, normal)
         } else {
             let number = index - self.probe_first;
             match number.checked_sub(6 * self.probes.len()) {
@@ -1611,6 +1595,7 @@ fn make_scene(
     }
     let level = Level::new(&surfaces, reach);
     let points = points(claims, &level);
+    give_back();
     // The probes' places, six to a probe, one facing each of `PROBE_AXES`.
     // They follow the triangles' middles, and every pass that lights them
     // runs over them alone (`run_from`).
@@ -1793,7 +1778,6 @@ pub(super) fn bake_lights(
             )?);
             kept.scene = Some(scene.clone());
             kept.buffers = None;
-            kept.smoothing = None;
             kept.lamps = None;
             kept.sun = None;
             kept.stored = None;
@@ -2067,7 +2051,7 @@ pub(super) fn bake_lights(
                 .iter()
                 .map(|(part, mask)| {
                     let corners: Vec<u8> = (ids[part.clone()].iter())
-                        .flat_map(|&t| surfaces[t as usize].corners)
+                        .flat_map(|&t| surfaces[t as usize])
                         .flat_map(|corner| corner.to_array())
                         .flat_map(|value| value.to_le_bytes())
                         .collect();
@@ -2132,6 +2116,8 @@ pub(super) fn bake_lights(
             gpu.checked("building the acceleration structure", &[], |encoder| {
                 encoder.build_acceleration_structures(&entries, [&tlas]);
             })?;
+            // The build is done, so its input can go.
+            built.iter().for_each(|level| level.corners.destroy());
             let tlas = Rc::new((tlas, built));
             kept.tlas = Some((tlas_key.clone(), tlas.clone()));
             tlas
@@ -2190,6 +2176,7 @@ pub(super) fn bake_lights(
         kept.tris_for = Some(tri_key.clone());
     }
     drop(tri_values);
+    give_back();
     // An edit that keeps the lamps' part binds no cells, as no pass of the
     // lamps runs.
     let place_cell_buffer = gpu.storage("detail_bake_place_cells", &word_bytes(&place_cells));
@@ -2329,7 +2316,7 @@ pub(super) fn bake_lights(
 
     // The texels as the layers' passes and the smoothings on the graphics
     // card read them, kept while the same texels count.
-    let layer_texels = |kept: &mut Kept, counts: &[bool], near: &Places| -> Rc<layers::Texels> {
+    let layer_texels = |kept: &mut Kept, counts: &[bool]| -> Rc<layers::Texels> {
         if let Some((kept_counts, texels)) = &kept.texels
             && kept_counts.as_slice() == counts
         {
@@ -2338,7 +2325,7 @@ pub(super) fn bake_lights(
         let rings = kept.rings(maps, points, counts);
         let texels = Rc::new(layers::Texels::new(
             (&gpu, &passes),
-            (maps, points, counts, near, &rings),
+            (maps, points, counts, &rings),
             (&map_words, field_size),
             (&place_buffer, &map_buffer),
             probe_range.1,
@@ -2420,10 +2407,7 @@ pub(super) fn bake_lights(
                     }
                 }
             }
-            // The counted texels by their place, for every smoothing of the bake.
-            // It is kept while the same texels count (`Kept`).
-            let near = kept.near(points, &counts);
-            let texels = layer_texels(kept, &counts, &near);
+            let texels = layer_texels(kept, &counts);
             smooth_shadows(&texels, &counts, &mut shadowed, &open)?;
             lap("smoothing the shadows".into(), &mut times);
             let direct_light: Vec<Vec3> = shadowed[..count].iter().map(|sum| direct(*sum)).collect();
@@ -2458,9 +2442,7 @@ pub(super) fn bake_lights(
         }
     };
     let count = points.len();
-    // The index of the texels, made where the direct pass did not run.
-    let near = kept.near(points, &counts);
-    let texels = layer_texels(kept, &counts, &near);
+    let texels = layer_texels(kept, &counts);
     let smoothed = |values: &[Vec3]| texels.smoothed(values, layers::Reach::Bounces);
     // The sun's part of the last bake is kept for the same counted texels and
     // the same triangles (`Kept::sun`). A lamp's edit that changes neither
@@ -2697,7 +2679,7 @@ pub(super) fn bake_lights(
                     pane_maps.contains(&point.map)
                         && panes.iter().any(|&t| {
                             facts[t].normal.dot(point.normal) > 0.9
-                                && super::closest(surfaces[t].corners, point.at).distance(point.at) < 4.0 * LIFT
+                                && super::closest(surfaces[t], point.at).distance(point.at) < 4.0 * LIFT
                         })
                 })
                 .collect();
@@ -2775,13 +2757,13 @@ pub(super) fn bake_lights(
         let lights: Vec<(&[Vec3], (Vec3, bool))> = glows.iter().map(|&glow| (&direct_light[..], (Vec3::ZERO, glow))).collect();
         let mut made = bounced(&lights, (1.0, BOUNCES), (10, 40), &mut |pass| lap(format!("bounce {pass}"), &mut times))?;
         let bounce_b = made.light.pop().unwrap_or_default();
-        let bounce_a = made.light.pop().unwrap_or_else(|| vec![Vec3::ZERO; count]);
+        let bounce_a = made.light.pop().unwrap_or_default();
         (Rc::new(bounce_a), Rc::new(bounce_b), Rc::new(made.ways), Rc::new(made.probes))
     };
     let probe_lamps: Vec<Vec3> = (0..probe_range.1)
         .map(|j| probe_direct[j] + probe_bounce_lamps[j])
         .collect();
-    if lamp_kept.is_none() {
+    if lamp_kept.is_none() && options.day.is_none() {
         kept.lamps = Some(Rc::new(LampPart {
             lights: lamp_key,
             counts: counts.clone(),
@@ -2829,11 +2811,11 @@ pub(super) fn bake_lights(
     } else {
         sky_light.clone()
     };
-    if sun_kept.is_none() {
+    if sun_kept.is_none() && options.day.is_none() {
         kept.sun = Some(Rc::new(SunPart {
             counts: counts.clone(),
             tris: tri_key.clone(),
-            sky_light,
+            sky_light: sky_light.clone(),
             sun_light: sun_light.clone(),
             sun_direct: sun_direct.clone(),
             sun_bounce_dir: sun_bounce_dir.clone(),
@@ -2854,6 +2836,7 @@ pub(super) fn bake_lights(
     } else {
         sun_light
     };
+    drop((sky_light, sun_direct));
 
     // Each texel's stored lightmap, read between texels as the GPU reads it.
     let stored_at = |point: &Point| {
@@ -2956,12 +2939,19 @@ pub(super) fn bake_lights(
                 vec![1.0f32; count]
             };
             let stored = Rc::new((base, lit_weights));
-            kept.stored = Some(stored.clone());
+            if options.day.is_none() {
+                kept.stored = Some(stored.clone());
+            }
             stored
         }
     };
     let (base, lit_weights) = (&stored_light.0, &stored_light.1);
-    let added: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_a[i]).collect();
+    // Without set `a` its levels are not used, and the lamps' direct light
+    // stands in for them.
+    let added: Rc<Vec<Vec3>> = match options.b_only {
+        true => direct_light.clone(),
+        false => Rc::new((0..count).map(|i| direct_light[i] + bounce_a[i]).collect()),
+    };
     let of_unshadowed = unshadowed;
     let unshadowed: &[Vec3] = &of_unshadowed;
     let shown_live: Vec<Vec3> = super::parallel(count, |i| stored_level(base[i] + unshadowed[i]));
@@ -2992,6 +2982,7 @@ pub(super) fn bake_lights(
     let shown_a: Vec<Vec3> = if options.b_only {
         Vec::new()
     } else {
+        let added = &added[..];
         super::parallel(count, |i| stored_level(base[i] + added[i] * rooms_a.scale[points[i].map]))
     };
     lap("levels: set a's room scales".into(), &mut times);
@@ -3119,7 +3110,7 @@ pub(super) fn bake_lights(
         // Only rooms explicitly asking for `--fill-stored` take a stored-light fill;
         // otherwise linear 3-bounce GI and `--ambient-floor` preserve natural contrast.
         let texels_of_room = texels_by_room(maps, points, &counted);
-        let mut pattern = vec![Vec3::ONE; count];
+        let mut pattern = vec![Vec3::ONE; if options.fill_stored { count } else { 0 }];
         let mut pattern_mean: HashMap<String, f32> = HashMap::new();
         if options.fill_stored {
             for (room, texels) in &texels_of_room {
@@ -3135,6 +3126,7 @@ pub(super) fn bake_lights(
                 }
             }
         }
+        let pattern_of = |i: usize| pattern.get(i).copied().unwrap_or(Vec3::ONE);
         let fill_most = 4.0f32;
         let mut even_of_room: HashMap<String, (f32, f32)> = HashMap::new();
         for room in &rooms.rooms {
@@ -3158,7 +3150,7 @@ pub(super) fn bake_lights(
                     .iter()
                     .map(|&i| {
                         lit_weights[i]
-                            * luma(stored_level(sun_light[i] + lamps_alone[i] * scale + pattern[i] * fill))
+                            * luma(stored_level(sun_light[i] + lamps_alone[i] * scale + pattern_of(i) * fill))
                     })
                     .sum::<f32>()
                     / weight
@@ -3225,7 +3217,7 @@ pub(super) fn bake_lights(
                         .iter()
                         .map(|&i| {
                             let scale = even[points[i].map].map_or(rooms.scale[points[i].map], |(_, scale)| scale);
-                            luma(stored_level(sun_light[i] + lamps_alone[i] * scale + pattern[i] * fill))
+                            luma(stored_level(sun_light[i] + lamps_alone[i] * scale + pattern_of(i) * fill))
                         })
                         .sum::<f32>()
                         / group.len() as f32
@@ -3267,13 +3259,13 @@ pub(super) fn bake_lights(
                 }
             }
         }
-        let shown: Vec<Vec3> = (0..count)
+        let shown: Rc<Vec<Vec3>> = Rc::new((0..count)
             .map(|i| {
                 let map = points[i].map;
                 let scale = even[map].map_or(rooms.scale[map], |(_, scale)| scale);
-                (sun_light[i] + lamps_alone[i] * scale + pattern[i] * fill_of_map[map]).max(floor_lin)
+                (sun_light[i] + lamps_alone[i] * scale + pattern_of(i) * fill_of_map[map]).max(floor_lin)
             })
-            .collect();
+            .collect());
         let mut fills: std::collections::BTreeMap<String, f32> = Default::default();
         for (map, name) in maps.iter().map(|map| &map.name).enumerate() {
             // A prop's lightmap gets no stored light when the game loads
@@ -3289,7 +3281,8 @@ pub(super) fn bake_lights(
                 fills.insert(name.clone(), fill_of_map[map] / mean);
             }
         }
-        let written: Vec<Vec3> = (0..count)
+        // Without a fill the files hold what the rooms show.
+        let written: Rc<Vec<Vec3>> = if fills.is_empty() { shown.clone() } else { Rc::new((0..count)
             .map(|i| {
                 let map = points[i].map;
                 if fills.contains_key(&maps[map].name) {
@@ -3299,7 +3292,7 @@ pub(super) fn bake_lights(
                     shown[i]
                 }
             })
-            .collect();
+            .collect()) };
         lap("levels: set b's fills".into(), &mut times);
         // Kept for the same counted texels (`Kept::nearest`).
         let nearest = match &kept.nearest {
@@ -3377,7 +3370,7 @@ pub(super) fn bake_lights(
                     for &k in group.iter().step_by((group.len() / 4).max(1)).take(4) {
                         let j = 6 * probes.len() + k;
                         let texel = nearest[j].map_or("none".to_string(), |i| {
-                            format!("{} at {} facing {}, {:.2} m off, pattern {}", maps[points[i].map].name, v3(points[i].at), v3(points[i].normal), points[i].at.distance(vertices.places[k].0), v3(pattern[i]))
+                            format!("{} at {} facing {}, {:.2} m off, pattern {}", maps[points[i].map].name, v3(points[i].at), v3(points[i].normal), points[i].at.distance(vertices.places[k].0), v3(pattern_of(i)))
                         });
                         outln!(
                             "      vertex at {}: direct {}, bounce {}, fill part {}, after the curve {}; nearest texel {texel}",
@@ -3409,7 +3402,7 @@ pub(super) fn bake_lights(
                         "    texels {} ({}, rooms {:?}): direct {}, bounce {}, sky {}, fill part {}, after the curve {}, stored {}",
                         axes[axis], group.len(), by_room,
                         v3(sum(&|i| direct_light[i] * fs(i).1)), v3(sum(&|i| bounce_b[i] * fs(i).1)), v3(sum(&|i| sun_light[i])),
-                        v3(sum(&|i| pattern[i] * fs(i).0)), v3(sum(&|i| shown[i])), v3(sum(&|i| stored_at(&points[i])))
+                        v3(sum(&|i| pattern_of(i) * fs(i).0)), v3(sum(&|i| shown[i])), v3(sum(&|i| stored_at(&points[i])))
                     );
                 }
             }
@@ -3463,7 +3456,7 @@ pub(super) fn bake_lights(
             };
             let texel_fill = |i: usize| match fills.contains_key(&maps[points[i].map].name) {
                 true => Vec3::ZERO,
-                false => pattern[i] * fill_of_map[points[i].map],
+                false => pattern_of(i) * fill_of_map[points[i].map],
             };
             let place_fill = |j: usize| {
                 let in_files = fill_maps[j].is_some_and(|map| fills.contains_key(&maps[map].name));
@@ -3499,6 +3492,44 @@ pub(super) fn bake_lights(
         )
     };
     lap("levels".into(), &mut times);
+    // The report's means are taken here, and then the light that no file
+    // needs goes.
+    let mean_abs = |a: &[Vec3], b: &[Vec3]| {
+        counted
+            .iter()
+            .map(|&i| (luma(a[i]) - luma(b[i])).abs())
+            .sum::<f32>()
+            / counted.len().max(1) as f32
+    };
+    // A number of set `a`, or a note that it was not baked.
+    let a_or_none = |number: &dyn Fn() -> f32| {
+        if shown_a.is_empty() { "not baked".to_string() } else { format!("{:.4}", number()) }
+    };
+    let mut light_means = String::new();
+    let _ = writeln!(
+        light_means,
+        "  mean stored level: live {:.4}, a {}, b {:.4}",
+        mean(&|i| shown_live[i]),
+        a_or_none(&|| mean(&|i| shown_a[i])),
+        mean(&|i| shown_b[i])
+    );
+    let _ = writeln!(
+        light_means,
+        "  mean of the lights' added light (linear): without shadows {:.4}, with shadows {:.4}, a's bounces {}, b's bounces and glow {:.4}",
+        mean(&|i| unshadowed[i]),
+        mean(&|i| direct_light[i]),
+        a_or_none(&|| mean(&|i| bounce_a[i])),
+        mean(&|i| bounce_b[i])
+    );
+    let _ = writeln!(
+        light_means,
+        "  mean difference live to a {}, live to b {:.4}",
+        a_or_none(&|| mean_abs(&shown_live, &shown_a)),
+        mean_abs(&shown_live, &shown_b)
+    );
+    drop((shown_live, added, lamps_alone, direct_light, of_unshadowed, stored_light));
+    drop((bounce_a, bounce_b, sun_light, lamp_kept, sun_kept));
+    give_back();
 
     let raw_dir: Vec<Vec3> = (0..count)
         .map(|i| {
@@ -3506,9 +3537,12 @@ pub(super) fn bake_lights(
             (direct_dir[i] + bounce_dir[i]) * scale + sky_dir_weighted[i] + sun_bounce_dir[i]
         })
         .collect();
+    drop((direct_dir, bounce_dir, sky_dir_weighted, sun_bounce_dir));
     let smoothed_dir = smoothed(&raw_dir)?;
+    drop(raw_dir);
     lap("pictures: smoothing the light's ways".into(), &mut times);
     let (dir_vecs, dir_strengths) = main_ways(points, &smoothed_dir, &shown_b);
+    drop(smoothed_dir);
 
     let rings = kept.rings(maps, points, &counts);
     let only_b = [("b", &written_b[..], false)];
@@ -3735,17 +3769,6 @@ pub(super) fn bake_lights(
     lap("pictures".into(), &mut times);
 
     // The report.
-    let mean_abs = |a: &[Vec3], b: &[Vec3]| {
-        counted
-            .iter()
-            .map(|&i| (luma(a[i]) - luma(b[i])).abs())
-            .sum::<f32>()
-            / counted.len().max(1) as f32
-    };
-    // A number of set `a`, or a note that it was not baked.
-    let a_or_none = |number: &dyn Fn() -> f32| {
-        if shown_a.is_empty() { "not baked".to_string() } else { format!("{:.4}", number()) }
-    };
     let mut report = String::new();
     let _ = writeln!(
         report,
@@ -3801,27 +3824,7 @@ pub(super) fn bake_lights(
         lights.len(),
         groups.glass
     );
-    let _ = writeln!(
-        report,
-        "  mean stored level: live {:.4}, a {}, b {:.4}",
-        mean(&|i| shown_live[i]),
-        a_or_none(&|| mean(&|i| shown_a[i])),
-        mean(&|i| shown_b[i])
-    );
-    let _ = writeln!(
-        report,
-        "  mean of the lights' added light (linear): without shadows {:.4}, with shadows {:.4}, a's bounces {}, b's bounces and glow {:.4}",
-        mean(&|i| unshadowed[i]),
-        mean(&|i| direct_light[i]),
-        a_or_none(&|| mean(&|i| bounce_a[i])),
-        mean(&|i| bounce_b[i])
-    );
-    let _ = writeln!(
-        report,
-        "  mean difference live to a {}, live to b {:.4}",
-        a_or_none(&|| mean_abs(&shown_live, &shown_a)),
-        mean_abs(&shown_live, &shown_b)
-    );
+    report.push_str(&light_means);
     let _ = writeln!(
         report,
         "  where the lights' light goes, over {} texels and one ray to each light's nearest place: {:.1}% reaches the texel, {:.1}% is behind the texel's own surface, {:.1}% is blocked by a glowing surface, {:.1}% by another surface",
@@ -3865,11 +3868,8 @@ pub(super) fn bake_lights(
     if let (Some(day), Some(sun)) = (&options.day, &options.sun) {
         // Nothing after this reads the normal bake's light. A day needs the
         // room, so an open bake keeps none of it either.
-        (kept.lamps, kept.sun, kept.stored) = (None, None, None);
-        drop((lamp_kept, sun_kept, stored_light, kinds));
-        drop((shown_live, shown_a, shown_b, written_b, raw_dir, smoothed_dir, dir_vecs, dir_strengths));
-        drop((added, lamps_alone, counted, even_weights, direct_light, of_unshadowed, direct_dir));
-        drop((bounce_a, bounce_b, bounce_dir, sun_light, sun_direct, sunlit, sky_dir_weighted, sun_bounce_dir));
+        drop((kinds, shown_a, shown_b, written_b, dir_vecs, dir_strengths, counted, even_weights, sunlit));
+        give_back();
         let sky_seen = sky_seen.as_deref().ok_or("a day needs what the sky's rays gave")?;
         day::bake(
             day,
@@ -3964,9 +3964,6 @@ struct Vertices {
 /// instances, its model's name, the mesh's number, where its vertices start
 /// in `Vertices::places`, and its triangles.
 type VertexMesh = (usize, String, usize, usize, Vec<[u32; 3]>);
-/// The counted texels and their index by place.
-type Smoothing = (Vec<bool>, Rc<Places>);
-
 /// The bounces of some lights (`bake_lights`).
 struct Bounced {
     /// Each light's bounces on each texel, without what it started from.
@@ -4429,7 +4426,7 @@ const PROBE_STOREY: f32 = 1.5;
 /// Where the area's probes stand, with the name of each one's room: on a
 /// grid `PROBE_SPACING` apart, at dual heights over each walkable face of a
 /// room's walkmesh (skipping or clamping against low ceilings via `level`).
-fn probe_places(reader: &Reader, area: &AreaIr, level: &Level) -> Vec<(String, Vec3)> {
+fn probe_places(reader: &Reader, area: &AreaIr, level: &Level<super::Corners>) -> Vec<(String, Vec3)> {
     let mut places = Vec::new();
     for room in &area.rooms {
         let floor = reader.walkable_faces(&room.model);
@@ -4763,13 +4760,28 @@ fn nearest_texels(
         .collect()
 }
 
+/// Gives the memory of freed lists back to the system. macOS otherwise keeps
+/// large freed blocks for the program, gigabytes of them after a stage of
+/// a large level.
+fn give_back() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: the function takes a null zone for all zones and a goal of
+        // 0 for as much as it can, and touches only freed memory.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+}
+
 fn luma(c: Vec3) -> f32 {
     0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
 }
 
 /// Smooths the share of the lights each texel sees over its neighbours on
 /// the same surface, as far as `SMOOTH_RINGS` texels around it
-/// (`Places::mean`). A neighbour counts when it faces the same way and lies
+/// (`smoothing` in `layers.wgsl`). A neighbour counts when it faces the same way and lies
 /// on the same plane.
 /// The light without shadows is kept as it is, so a pool of light keeps its
 /// shape and only a shadow's edge is softened. `shadowed` and `open` hold
@@ -5093,7 +5105,7 @@ fn probe(
     maps: &[Stored],
     facts: &[super::Facts],
     names: &[String],
-    level: &Level,
+    level: &Level<super::Corners>,
     points: &[Point],
     lights: &[Fitted],
     (at, radius): (Vec3, f32),
@@ -5261,7 +5273,7 @@ fn with_lights((least, most): (Vec3, Vec3), lights: &[Fitted]) -> (Vec3, Vec3) {
     (least - spare, most + spare)
 }
 
-fn losses(facts: &[super::Facts], level: &Level, points: &[Point], grid: &LightGrid) -> Losses {
+fn losses(facts: &[super::Facts], level: &Level<super::Corners>, points: &[Point], grid: &LightGrid) -> Losses {
     let sample: Vec<usize> = (0..points.len()).step_by(64).filter(|&i| points[i].inside).collect();
     let each: Vec<[f32; 4]> = super::parallel(sample.len(), |k| {
         let point = &points[sample[k]];
@@ -5348,7 +5360,7 @@ fn to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
 /// its rays stop `SHORT` short of them.
 fn lamps(
     lights: &[Fitted],
-    surfaces: &[crate::light_probes::Surface],
+    surfaces: &[super::Corners],
     facts: &[super::Facts],
 ) -> Lamps {
     let glowing: Vec<usize> = (0..facts.len())
@@ -5365,7 +5377,7 @@ fn lamps(
         // mesh near the lamp. A glowing strip that runs past the lamp is
         // another mesh, so it is left out.
         let gap = |t: usize| {
-            let [p, q, r] = surfaces[t].corners;
+            let [p, q, r] = surfaces[t];
             [p, q, r, (p + q + r) / 3.0]
                 .iter()
                 .map(|corner| to_segment(*corner, a, b))
@@ -5380,7 +5392,7 @@ fn lamps(
             Some((_, first)) => (glowing.iter().copied())
                 .filter(|&t| {
                     facts[t].mesh == facts[first].mesh
-                        && (surfaces[t].corners.iter())
+                        && (surfaces[t].iter())
                             .all(|corner| to_segment(*corner, a, b) <= LAMP_REACH)
                 })
                 .collect(),
@@ -5391,7 +5403,7 @@ fn lamps(
         if !mine.is_empty() {
             let areas: Vec<f32> = (mine.iter())
                 .map(|&t| {
-                    let [p, q, r] = surfaces[t].corners;
+                    let [p, q, r] = surfaces[t];
                     0.5 * (q - p).cross(r - p).length()
                 })
                 .collect();
@@ -5409,7 +5421,7 @@ fn lamps(
                     }
                 }
                 let t = mine[chosen];
-                let [p, q, r] = surfaces[t].corners;
+                let [p, q, r] = surfaces[t];
                 let (mut u, mut v) = (random.next(), random.next());
                 if u + v > 1.0 {
                     (u, v) = (1.0 - u, 1.0 - v);
@@ -5465,73 +5477,7 @@ fn lamps(
     }
 }
 
-/// The texels that count, by their place in the area, so a smoothing can
-/// gather a texel's neighbours on the same surface across the patches of
-/// its lightmap and across lightmaps (`Places::mean`). Smoothed by their
-/// neighbours in the lightmap, the walkway of tar_m03aa, whose floor tiles
-/// each have their own small patch, took one level of bounced light for
-/// each tile, and the tiles met at hard straight edges (22 November 2026).
-struct Places {
-    /// Each cell of `PLACE_CELL` that holds a counted texel, with its
-    /// texels in the order of their numbers.
-    cells: super::FastMap<IVec3, Vec<u32>>,
-}
-
-/// The side of a cell of `Places` (metres).
+/// The side of a cell of the smoothings' table (`layers::Cells`), in metres.
 const PLACE_CELL: f32 = 0.5;
 /// The widest a smoothing reaches (metres).
 const PLACE_REACH: f32 = 1.0;
-
-impl Places {
-    fn new(points: &[Point], counts: &[bool]) -> Places {
-        let mut cells: super::FastMap<IVec3, Vec<u32>> = super::FastMap::default();
-        for (index, point) in points.iter().enumerate().filter(|(i, _)| counts[*i]) {
-            let cell = (point.at / PLACE_CELL).floor().as_ivec3();
-            cells.entry(cell).or_default().push(index as u32);
-        }
-        Places { cells }
-    }
-
-    /// The mean of `value` over the texels near texel `index` that face the
-    /// same way and lie on its plane, each weighted by its distance. The
-    /// width is `rings` texels at the bake's usual 4 to a stored texel, as
-    /// the smoothing in the lightmap had, and at most `PLACE_REACH`.
-    fn mean(
-        &self,
-        maps: &[Stored],
-        points: &[Point],
-        index: usize,
-        rings: i64,
-        value: &dyn Fn(usize) -> Vec3,
-    ) -> Option<Vec3> {
-        let point = &points[index];
-        let map = &maps[point.map];
-        let near = (point.size / map.scale as f32 * 0.5).max(0.01);
-        let reach = (rings as f32 * point.size / 4.0).clamp(1e-3, PLACE_REACH);
-        let low = ((point.at - Vec3::splat(reach)) / PLACE_CELL).floor().as_ivec3();
-        let high = ((point.at + Vec3::splat(reach)) / PLACE_CELL).floor().as_ivec3();
-        let mut sum = Vec3::ZERO;
-        let mut total = 0.0f32;
-        for x in low.x..=high.x {
-            for y in low.y..=high.y {
-                for z in low.z..=high.z {
-                    for &other in self.cells.get(&IVec3::new(x, y, z)).into_iter().flatten() {
-                        let them = &points[other as usize];
-                        let way = them.at - point.at;
-                        let d2 = way.length_squared();
-                        if d2 > reach * reach
-                            || them.normal.dot(point.normal) < 0.9
-                            || way.dot(point.normal).abs() > near
-                        {
-                            continue;
-                        }
-                        let weight = (-d2 / (reach * reach)).exp();
-                        sum += value(other as usize) * weight;
-                        total += weight;
-                    }
-                }
-            }
-        }
-        (total > 0.0).then(|| sum / total)
-    }
-}

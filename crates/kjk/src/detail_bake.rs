@@ -31,7 +31,7 @@ use kjk_game::profile::LoadedProfile;
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
-use crate::light_probes::{Level, Surface};
+use crate::light_probes::Level;
 use crate::modules::ResolverSource;
 use crate::room_light_fit::{linear, parallel};
 use crate::room_lights::{self, Owner, Placement, Reader};
@@ -1410,6 +1410,9 @@ pub(crate) fn still_placeables(
     }
     found
 }
+/// The corners of a triangle that blocks rays.
+type Corners = [Vec3; 3];
+
 /// The triangle a new texel belongs to, while the triangles are read.
 #[derive(Clone, Copy)]
 struct Claim {
@@ -1515,7 +1518,7 @@ struct Texels {
     maps: Vec<Stored>,
     /// The opaque triangles of those rooms, which block rays, and what
     /// each one is.
-    surfaces: Vec<Surface>,
+    surfaces: Vec<Corners>,
     facts: Vec<Facts>,
     claims: Claims,
     /// The lightmaps of rooms with no walkable face (a sky, a backdrop).
@@ -1533,8 +1536,8 @@ struct Texels {
 }
 
 /// The box around every corner of `surfaces`.
-fn bounds(surfaces: &[Surface]) -> (Vec3, Vec3) {
-    surfaces.iter().flat_map(|s| s.corners).fold(
+fn bounds(surfaces: &[Corners]) -> (Vec3, Vec3) {
+    surfaces.iter().flatten().copied().fold(
         (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
         |(low, high), p| (low.min(p), high.max(p)),
     )
@@ -1583,7 +1586,7 @@ fn texels(
     // triangles to give texels once its scale is known.
     let mut densities: Vec<(f32, f32)> = Vec::new();
     let mut pending: Vec<Waiting> = Vec::new();
-    let mut surfaces: Vec<Surface> = Vec::new();
+    let mut surfaces: Vec<Corners> = Vec::new();
     let mut facts: Vec<Facts> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     // The room each room of the layout is, by its first lightmap's name
@@ -1762,14 +1765,7 @@ fn texels(
                 let normal = front.normalize();
                 let uv2 = |i: u32| mesh.uv2.get(i as usize).map(|uv| Vec2::from_array(*uv));
                 if opaque {
-                    surfaces.push(Surface {
-                        corners: [pa, pb, pc],
-                        uv: [Vec2::ZERO; 3],
-                        lightmap: None,
-                        texture: None,
-                        texture_uv: [Vec2::ZERO; 3],
-                        glow: Vec3::ZERO,
-                    });
+                    surfaces.push([pa, pb, pc]);
                     facts.push(Facts {
                         normal,
                         albedo: colour,
@@ -1833,14 +1829,7 @@ fn texels(
                 if front.length() < 1e-8 {
                     continue;
                 }
-                surfaces.push(Surface {
-                    corners: [pa, pb, pc],
-                    uv: [Vec2::ZERO; 3],
-                    lightmap: None,
-                    texture: None,
-                    texture_uv: [Vec2::ZERO; 3],
-                    glow: Vec3::ZERO,
-                });
+                surfaces.push([pa, pb, pc]);
                 facts.push(Facts {
                     normal: front.normalize(),
                     albedo: colour,
@@ -1955,7 +1944,7 @@ fn prop_texels(
     module: &str,
     (placement, room_names): (&Placement, &[Option<String>]),
     (maps, claims, densities): (&mut Vec<Stored>, &mut Claims, &mut Vec<(f32, f32)>),
-    (surfaces, facts, names): (&mut Vec<Surface>, &mut Vec<Facts>, &mut Vec<String>),
+    (surfaces, facts, names): (&mut Vec<Corners>, &mut Vec<Facts>, &mut Vec<String>),
     pending: &mut Vec<Waiting>,
 ) -> Vec<(String, Vec3, Vec3)> {
     use kjk_game::project_props::{self, SceneProp};
@@ -2076,14 +2065,7 @@ fn prop_texels(
                 }
                 let normal = front.normalize();
                 if opaque {
-                    surfaces.push(Surface {
-                        corners: [pa, pb, pc],
-                        uv: [Vec2::ZERO; 3],
-                        lightmap: None,
-                        texture: None,
-                        texture_uv: [Vec2::ZERO; 3],
-                        glow: Vec3::ZERO,
-                    });
+                    surfaces.push([pa, pb, pc]);
                     facts.push(Facts {
                         normal,
                         albedo: colour,
@@ -2290,7 +2272,7 @@ fn grass_texels(
 }
 
 /// The new texels on the surfaces, from the triangles they belong to.
-fn points(claims: Claims, level: &Level) -> Vec<Point> {
+fn points(claims: Claims, level: &Level<Corners>) -> Vec<Point> {
     // The texels' places. A texel outside its triangle keeps its place on
     // the triangle's plane when nothing lies between the triangle and that
     // place. That is so where the next triangle carries the surface on.

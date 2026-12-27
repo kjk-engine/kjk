@@ -840,8 +840,8 @@ struct Hit {
 /// The level's surfaces, each with the way its front faces, in a grid of
 /// cells to find the ones along a ray. `kjk room-light-fit` casts its rays
 /// with it too.
-pub struct Level<'s> {
-    surfaces: &'s [Surface],
+pub struct Level<'s, T = Surface> {
+    surfaces: &'s [T],
     /// Each triangle's front (`(b − a) × (c − a)`, as the games wind a
     /// face drawn from its front), taken from its corners: some models
     /// store no normals.
@@ -853,16 +853,33 @@ fn cell_of(at: Vec3) -> IVec3 {
     (at / CELL).floor().as_ivec3()
 }
 
-impl<'s> Level<'s> {
+/// A triangle that `Level` can cast rays at.
+pub trait Triangle {
+    fn corners(&self) -> [Vec3; 3];
+}
+
+impl Triangle for Surface {
+    fn corners(&self) -> [Vec3; 3] {
+        self.corners
+    }
+}
+
+impl Triangle for [Vec3; 3] {
+    fn corners(&self) -> [Vec3; 3] {
+        *self
+    }
+}
+
+impl<'s, T: Triangle> Level<'s, T> {
     /// The grid of `surfaces`, over the box from `least` to `most` alone:
     /// no ray reaches past it. A backdrop's triangles span hundreds of
     /// metres (the space outside the Ebon Hawk's cockpit), and the cells
     /// they would fill outside the box cost seconds.
-    pub fn new(surfaces: &'s [Surface], (least, most): (Vec3, Vec3)) -> Level<'s> {
+    pub fn new(surfaces: &'s [T], (least, most): (Vec3, Vec3)) -> Level<'s, T> {
         let mut cells: HashMap<IVec3, Vec<u32>> = HashMap::new();
         let mut facing = Vec::with_capacity(surfaces.len());
         for (index, surface) in surfaces.iter().enumerate() {
-            let [a, b, c] = surface.corners;
+            let [a, b, c] = surface.corners();
             facing.push((b - a).cross(c - a).normalize_or_zero());
             let (low, high) = (a.min(b).min(c), a.max(b).max(c));
             if low.cmpgt(most).any() || high.cmplt(least).any() {
@@ -935,7 +952,7 @@ impl<'s> Level<'s> {
         loop {
             for &index in self.cells.get(&cell).into_iter().flatten() {
                 if let Some((t, u, v)) =
-                    ray_hit_uv(from, direction, &self.surfaces[index as usize].corners)
+                    ray_hit_uv(from, direction, &self.surfaces[index as usize].corners())
                     && t <= reach
                     && best.as_ref().is_none_or(|hit| t < hit.t)
                 {
