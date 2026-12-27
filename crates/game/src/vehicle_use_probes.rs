@@ -4,14 +4,17 @@
 //! command that [`steer`] makes from the keys that are held and from where the
 //! player looks, as the host's own ticks do.
 
+use std::sync::Arc;
+
 use bevy::math::{DVec3, Vec3};
 use bevy::prelude::World;
+use net::session::client::CellPicture;
 use sim::action::TravelOrder;
 use sim::probe::{Checks, check};
-use sim::{Command, UniverseStep, buttons};
+use sim::{Command, RigidXform, UniverseStep, buttons};
 use vehicle_probes::{Drive, TICK_MS};
 
-use crate::sim_host::{PresentedSnapshot, SceneSwap};
+use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 
 use super::{
     Action, Actions, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide, Key, Look,
@@ -475,6 +478,57 @@ fn generated_goals() -> Result<String, String> {
     )
 }
 
+/// The pilot stands up above Halvane Prime. The room has no ship with charts in it, and its
+/// windows still show the generated systems around the ship. They stay while the client does not
+/// have the cell around the room.
+fn stars_of_a_room() -> Result<String, String> {
+    let (snapshot, level, _) = vehicle_probes::charts::above_halvane()?;
+    let mut bodies = snapshot.crafts.iter().filter_map(|(_, craft)| craft.body);
+    let courier = bodies.find(|body| level.inside_of(body.class).is_some());
+    let courier = courier.ok_or("no ship has a room")?;
+    let level = level.inside_of(courier.class).ok_or("no room")?;
+    let mut nobody = (*snapshot).clone();
+    nobody.crafts.clear();
+    let own = OwnView {
+        presented: sim::Presented::shared(Arc::new(nobody)),
+        fresh: Vec::new(),
+        correction: [0.0; 3],
+        followed: None,
+        contacts: None,
+        place: None,
+        others: vec![CellPicture {
+            cell: sim::CellId(1),
+            shown: sim::Presented::shared(snapshot),
+            way: RigidXform::by_mm(courier.pos.to_mm().map(|mm| -mm)),
+        }],
+    };
+    let mut world = World::new();
+    world.insert_resource(PresentedSnapshot(own.presented.clone(), Vec::new()));
+    world.insert_resource(own);
+    world.insert_resource(SceneSwap {
+        generation: 1,
+        session_generation: 1,
+        cell_rev: 0,
+        body: None,
+        level,
+        scene: true,
+        resolver: None,
+    });
+    let mut systems = |has_ship: bool| {
+        if !has_ship {
+            world.resource_mut::<OwnView>().others.clear();
+        }
+        (world.run_system_cached(crate::charts::follow)).map_err(|error| error.to_string())?;
+        let level = &world.resource::<SceneSwap>().level;
+        Ok::<_, String>(level.universe().systems().count())
+    };
+    let (seen, kept) = (systems(true)?, systems(false)?);
+    check(
+        seen > 100 && kept == seen,
+        format!("the room knows {seen} systems, and {kept} without the cell around it"),
+    )
+}
+
 /// The probe group `vehicle keys`.
 pub fn probes() -> Checks {
     vec![
@@ -493,6 +547,10 @@ pub fn probes() -> Checks {
             screen(),
         ),
         ("the pilot can jump to generated systems", generated_goals()),
+        (
+            "the room of a ship knows generated systems",
+            stars_of_a_room(),
+        ),
         ("a passenger and a character on foot do not steer", others()),
     ]
 }
