@@ -282,22 +282,20 @@ crates without rustc's local ThinLTO. In the release profile, rustc runs
 ThinLTO over all of a crate's code generation units after every edit,
 however small the edit. For the game, that is most of what a one-line
 change costs. The aliases run `crates/dev_build`, which builds with
-`-C lto=off` for the workspace's own crates only, through cargo's workspace
-wrapper. The dependencies keep their release flags. The code is the
-release code except for inlining between a crate's code generation units,
-so it runs slower by an amount nobody has measured.
+`-C lto=off` for our own crates only. The outside crates and `third_party/`
+keep their release flags, so the compile cache shares them with the release
+build. The code is the release code except for inlining between a crate's
+code generation units, so it runs slower by an amount nobody has measured.
 
-These builds go into `target/dev/`, so a release build never picks up a
-crate built without ThinLTO. The first time, `target/dev/release` starts as
-a copy of `target/release`: an APFS clone on macOS, which takes seconds and
-no disk. So the dependencies are never compiled again, and the first build
-compiles only our own crates. On Linux the copy shares its blocks with
-`target/release` only on a file system that can, such as Btrfs or XFS. On
-other file systems, such as ext4, it is a full copy of `target/release`,
-which can take tens of gigabytes. On Windows it is always a full copy. Build once with `cargo build --release`
-before the first `cargo kjk-dev` in a new worktree. After a change to
-`Cargo.lock` or to the toolchain, each folder compiles the changed
-dependencies once.
+`dev_build` adds the flag as cargo's `RUSTC_WRAPPER` and then calls the
+wrapper that was set before, such as `kache`. It is not a workspace wrapper,
+because `kache` stores nothing that is built through one. It is not a cargo
+profile either, because cargo accepts `lto` only for a whole profile, and
+the outside crates would then compile a second time.
+
+Cargo builds into `target/fast/release/`. `dev_build` then copies the
+finished program to `target/dev/release/`, so a release build never picks up
+a crate built without ThinLTO.
 
 On macOS, each of the two programs also carries an Info.plist with a
 bundle identifier of its own: `io.github.kjk.dev` for `kjk` and
