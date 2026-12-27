@@ -300,8 +300,8 @@ pub fn load<H: RenderHub>(
         };
         // A ship that is seen from the room inside of another one is in another cell.
         let others = joined.iter().flat_map(|joined| &joined.others);
-        let mut all = std::iter::once(presented.0.current())
-            .chain(others.map(|other| other.shown.current()));
+        let mut all =
+            std::iter::once(presented.0.current()).chain(others.map(|other| other.shown.current()));
         let systems = all.find_map(|snapshot| systems_of(snapshot, *id));
         let whole = |hardpoint: &InternId| {
             let part = systems?.parts.iter().find(|p| p.hardpoint == *hardpoint);

@@ -41,6 +41,7 @@ use sim::hooks::{ModeCaps, SimModeSpec};
 use crate::loot::Outgoing;
 use crate::sim_host::{OwnSeat, PresentedSnapshot};
 use crate::ui_view::Ui;
+use crate::vehicle_use::{self, VehicleUse};
 
 /// Each switchable `[sim]` mode of the session's profile: its mod id, by
 /// its sim mod index.
@@ -171,6 +172,21 @@ impl ActiveModeCapabilities {
             }
         }
         active
+    }
+
+    /// The same capabilities for a player whose character sits in a vehicle. The keys, the
+    /// mouse and the camera belong to the vehicle there, so the game's own controls and its
+    /// own screen take the place of those of the mode.
+    fn seated(mut self) -> Self {
+        let own = ModeCaps::KOTOR_HUD
+            | ModeCaps::KOTOR_CONTROLS
+            | ModeCaps::KOTOR_RIG
+            | ModeCaps::FREE_CURSOR;
+        self.caps = self.caps.without(own);
+        for (_, caps) in &mut self.providers {
+            *caps = caps.without(own);
+        }
+        self
     }
 
     /// Whether an active mod replaces or provides `caps`.
@@ -863,7 +879,8 @@ pub fn track_mode_generation(
 }
 
 /// Resets mode-scoped client resources whenever [`ModeGeneration`] reports a
-/// scene change or mode switch. Runs right after `publish_modes` and before
+/// scene change or mode switch, and when the player sits down in a vehicle or
+/// leaves it while a mode has its own camera. Runs right after `publish_modes` and before
 /// HUD, UI, input, view-mod and camera systems.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn reset_mode_client_state(
@@ -885,7 +902,9 @@ pub fn reset_mode_client_state(
         Option<ResMut<crate::view_mods::ViewModRuntime>>,
     ),
 ) {
-    if !mode_gen.scene_changed && !mode_gen.session_changed && !mode_gen.mode_changed {
+    let camera_changed = rig.active != caps.has(ModeCaps::KOTOR_RIG);
+    let changed = mode_gen.scene_changed || mode_gen.session_changed || mode_gen.mode_changed;
+    if !changed && !camera_changed {
         return;
     }
     if let Some(sel) = classic_selection.as_deref_mut() {
@@ -928,6 +947,7 @@ fn publish_modes(
     presented: Option<Res<PresentedSnapshot>>,
     inputs: Option<Res<crate::settings::ActiveModInputs>>,
     ids: Res<CombatModeIds>,
+    vehicle: Option<Res<VehicleUse>>,
     (mut active, mut caps): (ResMut<ActiveCombatModes>, ResMut<ActiveModeCapabilities>),
     ui: Option<ResMut<Ui>>,
     mut base_fixed: Local<Option<bool>>,
@@ -946,7 +966,12 @@ fn publish_modes(
                 })
                 .map(|(_, id)| id.clone())
                 .collect();
-            (now, ActiveModeCapabilities::of(specs, on, &ids))
+            let caps = ActiveModeCapabilities::of(specs, on, &ids);
+            let caps = match vehicle_use::sits(vehicle.as_deref()) {
+                true => caps.seated(),
+                false => caps,
+            };
+            (now, caps)
         }
         _ => (Vec::new(), ActiveModeCapabilities::default()),
     };
@@ -1341,6 +1366,7 @@ fn classic_controls(
         Option<Res<crate::photo_mode::PhotoMode>>,
     ),
     (presented, mut outgoing): (Option<Res<PresentedSnapshot>>, Option<ResMut<Outgoing>>),
+    vehicle: Option<Res<VehicleUse>>,
     mut actions: Option<ResMut<crate::pad::Actions>>,
     mut rig: ResMut<HostCameraRig>,
     mut classic_target: ResMut<ClassicTarget>,
@@ -1431,6 +1457,12 @@ fn classic_controls(
             session::view_rig::ControlsPreset::parse(controls_preset(&ui.vm))
         });
     let hud_captured = hud_events.is_some_and(|h| h.captured);
+    let keymap = keymap
+        .as_deref()
+        .unwrap_or_else(|| crate::settings::KeyMap::defaults());
+    // E boards the vehicle that the screen offers. It picks no target then.
+    let boards = keymap.key(crate::settings::Action::Use) == Some(KeyCode::KeyE)
+        && vehicle.is_some_and(|vehicle| vehicle.offers);
 
     let out = session::view_rig::resolve_controls(session::view_rig::ClassicControlsInput {
         mode_active: true,
@@ -1445,7 +1477,7 @@ fn classic_controls(
         key_z_held: key_held(KeyCode::KeyZ),
         key_c_held: key_held(KeyCode::KeyC),
         key_q_pressed: key_pressed(KeyCode::KeyQ),
-        key_e_pressed: key_pressed(KeyCode::KeyE),
+        key_e_pressed: key_pressed(KeyCode::KeyE) && !boards,
         lmb_held: mouse_held(MouseButton::Left),
         rmb_held: mouse_held(MouseButton::Right),
     });
@@ -1466,15 +1498,15 @@ fn classic_controls(
     // Suppress stock JA actions bound to Z / C / Q / E only when those
     // keyboard keys are actually down or pressed, so gamepad bindings for
     // Use (`X`) and Solo (`LB+LT`) still pass through cleanly.
-    let keymap = keymap
-        .as_deref()
-        .unwrap_or_else(|| crate::settings::KeyMap::defaults());
     for (action, key) in [
         (crate::settings::Action::Break, KeyCode::KeyZ),
         (crate::settings::Action::Crouch, KeyCode::KeyC),
         (crate::settings::Action::Solo, KeyCode::KeyQ),
         (crate::settings::Action::Use, KeyCode::KeyE),
     ] {
+        if boards && action == crate::settings::Action::Use {
+            continue;
+        }
         if keymap.key(action) == Some(key) && (key_held(key) || key_pressed(key)) {
             actions.set_held(action, false);
             actions.clear_pressed(action);
@@ -2496,3 +2528,10 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
 
     checks
 }
+
+#[cfg(feature = "probes")]
+#[path = "classic_seat_probes.rs"]
+mod seat_probes;
+
+#[cfg(feature = "probes")]
+pub use seat_probes::probes as seat_probes;

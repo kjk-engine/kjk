@@ -312,6 +312,7 @@ const GROUPS: &[Group] = &[
     ("squads", vehicle_probes::squads::probes),
     ("ship fights", vehicle_probes::encounters::probes),
     ("vehicle keys", kjk_game::vehicle_use::probes),
+    ("vehicles in KOTOR's mode", kjk_game::combat_modes::seat_probes),
     ("joystick", kjk_game::joystick::probes),
     ("vehicle network", vehicle_probes::network::probes),
     ("vehicle crew", vehicle_probes::crew::probes),

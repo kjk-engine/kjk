@@ -267,9 +267,7 @@ fn free_seat<'c>(
         let free = (vehicle.seats.iter().zip(&seats.0))
             .enumerate()
             .find(|(nth, (seat, taken))| {
-                taken.occupant.is_none()
-                    && !seat.is_shut()
-                    && reaches(*nth)
+                taken.occupant.is_none() && !seat.is_shut() && reaches(*nth)
             });
         let Some((seat, _)) = free else { continue };
         let middle = Vec3::from_array(craft.body.pos.metres_f32());
@@ -317,7 +315,7 @@ pub fn enter(
     (presented, seat, swap): (Res<PresentedSnapshot>, Option<Res<OwnSeat>>, Res<SceneSwap>),
     joined: Option<Res<OwnView>>,
     (targeted, prompts, actions): (Option<Res<Targeted>>, Prompts, Option<Res<Actions>>),
-    (taken, photo, used): (Busy, Option<Res<PhotoMode>>, Option<Res<VehicleUse>>),
+    (taken, photo, mut used): (Busy, Option<Res<PhotoMode>>, Option<ResMut<VehicleUse>>),
     mut outgoing: Option<ResMut<Outgoing>>,
     mut line: Line<EnterLine>,
 ) {
@@ -329,17 +327,24 @@ pub fn enter(
     let resolver = swap.resolver.as_deref();
     let around = joined.and_then(|joined| around(&joined, &swap.level));
     let crafts = || nearby(snapshot, around.as_ref());
-    let damage = (used.filter(|_| !busy).and_then(|used| used.repair))
+    let repair = used.as_ref().filter(|_| !busy);
+    let damage = (repair.and_then(|used| used.repair))
         .and_then(|repair| damage_of(crafts(), swap.level.vehicles(), repair, resolver));
     if let Some((part, left)) = damage {
         let key = key_name(&prompts, KeyAction::Use, "Use");
         let words = format!("Hold {key}: Repair the {part} ({left}%)");
         line.say(EnterLine, percent(24), Some(words));
+        if let Some(used) = &mut used {
+            used.offers = true;
+        }
         return;
     }
     let found = (seat.filter(|_| !busy && crafts().next().is_some()))
         .and_then(|seat| snapshot.standing(seat.0))
         .and_then(|me| free_seat(snapshot, around.as_ref(), &swap.level, me.id));
+    if let Some(used) = &mut used {
+        used.offers = found.is_some();
+    }
     if let (Some((vehicle, seat, _)), Some(outgoing)) = (&found, &mut outgoing)
         && actions.is_some_and(|actions| actions.pressed(KeyAction::Use))
     {

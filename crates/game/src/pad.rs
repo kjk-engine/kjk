@@ -1724,6 +1724,16 @@ pub(crate) fn sample(
         next.pressed &= !mask;
     }
     next.pressed = fresh_actions(&mut echoes, next.pressed, Source::Keys);
+    // Whether an input of a mod works in the mode that is on, and in the seat of a vehicle.
+    let plays = |input: &session::mod_hooks::ResolvedModInput| {
+        let of_mode =
+            (mode_ids.as_deref()).is_some_and(|ids| ids.index_of(&input.mod_id).is_some());
+        crate::combat_modes::mod_input_active(
+            &input.mod_id,
+            mode_ids.as_deref(),
+            active_modes.as_deref(),
+        ) && crate::vehicle_use::reaches(vehicle.as_deref(), input, of_mode)
+    };
     let mut active_mod_pad_chords: Vec<Chord> = Vec::new();
     let mut raw_held = Vec::new();
     if let Some(mod_keys) = mod_key_map.as_deref()
@@ -1732,12 +1742,7 @@ pub(crate) fn sample(
         let base_bindings = key_map.bindings();
         for (idx, on, went) in mod_keys.read_with_extra(desk.keys.as_deref(), mouse, &base_bindings)
         {
-            if !crate::combat_modes::mod_input_active(
-                &mod_keys.entries[idx].0.mod_id,
-                mode_ids.as_deref(),
-                active_modes.as_deref(),
-            ) || !crate::vehicle_use::reaches(vehicle.as_deref(), &mod_keys.entries[idx].0)
-            {
+            if !plays(&mod_keys.entries[idx].0) {
                 continue;
             }
             if on {
@@ -1761,12 +1766,7 @@ pub(crate) fn sample(
         // for every active mod input (Action, Cast, Held, and View) through
         // `ModActions` so gameplay & pause-safe mod actions work on controller.
         for (idx, (entry, _)) in mod_keys.entries.iter().enumerate() {
-            if !crate::combat_modes::mod_input_active(
-                &entry.mod_id,
-                mode_ids.as_deref(),
-                active_modes.as_deref(),
-            ) || !crate::vehicle_use::reaches(vehicle.as_deref(), entry)
-            {
+            if !plays(entry) {
                 continue;
             }
             let chord = if let Some(pad_map) = mod_pad_map.as_deref() {

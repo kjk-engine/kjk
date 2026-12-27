@@ -281,6 +281,9 @@ pub struct VehicleUse {
     channels: Vec<String>,
     /// What the character on foot can repair where it stands.
     pub repair: Option<Repair>,
+    /// Whether the use key has something to do with a vehicle here, such as a free seat
+    /// or a damaged part. The screen tells the player so.
+    pub offers: bool,
     /// Whether the use key was up since the character sat down. The press that
     /// got the character in does not get it out again. The sim has this rule
     /// too, but a player who joined learns of the seat later than the host.
@@ -313,11 +316,19 @@ pub struct VehicleUse {
 
 /// Whether an input of a mod works now. One that belongs to a channel of a seat works only
 /// while the player's character sits in such a seat. The host has the same rule for actions.
-pub(crate) fn reaches(used: Option<&VehicleUse>, input: &ResolvedModInput) -> bool {
+/// The other inputs of a combat mode (`of_mode`) work only on foot, because the vehicle has
+/// the same keys and buttons.
+pub(crate) fn reaches(used: Option<&VehicleUse>, input: &ResolvedModInput, of_mode: bool) -> bool {
     let Some(channel) = &input.channel else {
-        return true;
+        return !(of_mode && sits(used));
     };
     used.is_some_and(|used| used.seated.is_some() && used.channels.contains(channel))
+}
+
+/// Whether the player's character sits in a vehicle. Then the keys, the mouse and the camera
+/// belong to the vehicle in each combat mode (`combat_modes`).
+pub fn sits(used: Option<&VehicleUse>) -> bool {
+    used.is_some_and(|used| used.seated.is_some())
 }
 
 #[cfg(feature = "probes")]

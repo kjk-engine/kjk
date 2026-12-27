@@ -50,6 +50,13 @@ handling record for air, as the courier does.
 | Switch party leader | | Set out for the chosen place, in a game with travel |
 | Security, held for one second | | Leave the ship in an escape pod |
 
+These keys are the same in every combat mode. The classic combat mode uses many of them for
+itself on foot, frees the mouse pointer and has a camera of its own. While the character
+sits in a vehicle, all of these belong to the vehicle, and the screen of the classic mode is
+hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot this
+mode picks the next target with E. When the screen offers to enter a vehicle or to repair
+one, E does that instead.
+
 In a vehicle with more than six seats the keys 7 to 10 change to those seats first. The
 lines at the bottom of the screen show the keys of the parts, when each part is ready
 again, how the power is shared, and which parts do not work.
