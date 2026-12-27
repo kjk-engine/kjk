@@ -314,10 +314,10 @@ fn light(baked: &Baked, sources: &[Source]) -> Result<Option<Vec<Lit>>, String> 
             light.iter_mut().zip(start).for_each(|(light, start)| *light += start);
             let mut ways = layer.ways(k)?;
             if let Source::Sky { high, colour } = source {
-                for (i, way) in ways.iter_mut().enumerate() {
+                ways = super::super::parallel(count, |i| {
                     let of_high = sky_ways.high_ways[i];
-                    *way += luma(*colour) * if *high { of_high } else { sky_ways.ways[i] - of_high };
-                }
+                    ways[i] + luma(*colour) * if *high { of_high } else { sky_ways.ways[i] - of_high }
+                });
             }
             let places = (0..scene.probe_range.1)
                 .map(|j| {

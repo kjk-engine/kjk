@@ -3997,18 +3997,16 @@ pub(super) fn bake_lights(
 /// of the texel's light `shown` comes that way, from the sum of the ways of
 /// its light, each times its level (`ways`).
 fn main_ways(points: &[Point], ways: &[Vec3], shown: &[Vec3]) -> (Vec<Vec3>, Vec<f32>) {
-    let mut dir_vecs = Vec::with_capacity(points.len());
-    let mut dir_strengths = Vec::with_capacity(points.len());
-    for (i, &vec) in ways.iter().enumerate() {
-        let bevy_n = Vec3::new(points[i].normal.x, points[i].normal.z, -points[i].normal.y);
+    super::parallel(points.len(), |i| {
+        let (normal, vec) = (points[i].normal, ways[i]);
+        let bevy_n = Vec3::new(normal.x, normal.z, -normal.y);
         let bevy_v = Vec3::new(vec.x, vec.z, -vec.y);
         let mag = bevy_v.length();
         let unit = if mag > 1e-5 { bevy_v / mag } else { bevy_n };
-        let strength = (mag / luma(shown[i]).max(1e-4)).clamp(0.0, 1.0);
-        dir_vecs.push(unit);
-        dir_strengths.push(strength);
-    }
-    (dir_vecs, dir_strengths)
+        (unit, (mag / luma(shown[i]).max(1e-4)).clamp(0.0, 1.0))
+    })
+    .into_iter()
+    .unzip()
 }
 
 /// A placeable that holds a fitted light this near its box blocks no ray

@@ -1,0 +1,44 @@
+machine-pool: queued 1798403965-9957-day-bake-compile; its log is /Users/david/perso/kjk-support/tools/machine-pool/state/logs/1798403965-9957-day-bake-compile.log
+== 21:39:25 queued: cmd day-bake-compile (it usually runs about 40 s on the Mac)
+== 21:39:25 waiting for the scheduler
+== 21:39:37 waits for mac, starts in about 3 min and ends in about 4 min
+== 21:39:48 cmd job day-bake-compile starts on mac
+== 21:39:48 waiting for the Mac (shared), then: /bin/zsh -c export PATH=/Users/david/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH; cd /Users/david/perso/kjk/.claude/worktrees/day-bake && cargo kjk-dev
+warning: this lint expectation is unfulfilled
+  --> third_party/wgpu-core/src/lock/ranked.rs:83:34
+   |
+83 |     #[cfg_attr(not(miri), expect(unused))] // but `Drop` has important side effects
+   |                                  ^^^^^^
+   |
+   = note: `#[warn(unfulfilled_lint_expectations)]` on by default
+
+warning: `wgpu-core` (lib) generated 1 warning
+warning: unreachable pattern
+   --> crates/game/src/video_memory.rs:259:13
+    |
+258 |             Source::Allocator(_) => READ_ALLOCATOR_EVERY,
+    |             -------------------- matches all the relevant values
+259 |             _ => READ_EVERY,
+    |             ^ no value can reach this
+    |
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `present_id_for` is never used
+   --> crates/game/src/latency/mod.rs:249:15
+    |
+249 | pub(crate) fn present_id_for(frame: u64, generated: bool) -> u64 {
+    |               ^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `game` (lib) generated 2 warnings
+   Compiling launcher v0.0.0 (/Users/david/perso/kjk/.claude/worktrees/day-bake/crates/launcher)
+   Compiling kjk v0.0.0 (/Users/david/perso/kjk/.claude/worktrees/day-bake/crates/kjk)
+warning: linker stderr: ld: __eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table, performance of exception handling might be affected
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `launcher` (bin "kjk") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 17.74s
+dev-build: /Users/david/perso/kjk/.claude/worktrees/day-bake/target/dev/release/kjk
+== 21:40:08 done after 20 s: the command succeeded
