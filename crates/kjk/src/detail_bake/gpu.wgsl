@@ -89,10 +89,6 @@ struct Params {
 // Each lightmap: where its texels start in a field, its width, its height,
 // and 1 when it clamps.
 @group(0) @binding(9) var<storage, read> maps: array<vec4<u32>>;
-// The light on each new texel that a bounce gathers from, for `a` and for
-// `b`. A texel with no value has `w` 0.
-@group(0) @binding(10) var<storage, read> field_a: array<vec4<f32>>;
-@group(0) @binding(11) var<storage, read> field_b: array<vec4<f32>>;
 // The direct light at the middle of each triangle, for a ray that meets a
 // surface whose texel has no value.
 @group(0) @binding(12) var<storage, read> tri_light: array<vec4<f32>>;
@@ -683,58 +679,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         results[4u * index + 2u] = vec4<f32>(high_dir, 0.0);
         return;
     }
-
-    // A bounce: the light the surfaces the rays meet send back.
-    let side = side_of(normal);
-    let up = cross(normal, side);
-    let total = params.rays;
-    // One random shift of the whole grid of directions for each texel, so
-    // neighbouring texels do not share the same pattern.
-    let shift = vec2<f32>(random(&seed), random(&seed));
-    let across = u32(round(sqrt(f32(total))));
-    var a = vec3<f32>(0.0);
-    var b = vec3<f32>(0.0);
-    var glow = vec3<f32>(0.0);
-    var dir_b = vec3<f32>(0.0);
-    for (var k = 0u; k < total; k++) {
-        let u1 = fract((f32(k / across) + 0.5) / f32(across) + shift.x);
-        let u2 = fract((f32(k % across) + 0.5) / f32(across) + shift.y);
-        let r = sqrt(u1);
-        let phi = TAU * u2;
-        let d = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(1.0 - u1));
-        let direction = side * d.x + up * d.y + normal * d.z;
-        let met = bounced_off(at, direction);
-        if met.number == NOTHING {
-            continue;
-        }
-        let number = met.number;
-        let tri = tris[number];
-        var from_a = tri_light[number].xyz;
-        var from_b = from_a;
-        let at_field = met.at_field;
-        // A skylight (`w` is 2) gives its own light, whatever its texels hold.
-        if at_field >= 0 && tri_light[number].w < 1.5 {
-            let value_a = field_a[at_field];
-            if value_a.w > 0.0 {
-                from_a = value_a.xyz;
-            }
-            let value_b = field_b[at_field];
-            if value_b.w > 0.0 {
-                from_b = value_b.xyz;
-            }
-        }
-        a += from_a * tri.albedo.xyz;
-        let contrib_b = from_b * tri.albedo.xyz;
-        b += contrib_b;
-        glow += tri.glow.xyz;
-        let lum_b = 0.2126 * (contrib_b.x + tri.glow.x) + 0.7152 * (contrib_b.y + tri.glow.y) + 0.0722 * (contrib_b.z + tri.glow.z);
-        dir_b += direction * lum_b;
-    }
-    let n = f32(max(total, 1u));
-    results[4u * index] = vec4<f32>(a / n, 0.0);
-    results[4u * index + 1u] = vec4<f32>(b / n, 0.0);
-    results[4u * index + 2u] = vec4<f32>(glow / n, 0.0);
-    results[4u * index + 3u] = vec4<f32>(dir_b / n, 0.0);
 }
 
 // The bounce of many lights at once (`layers.rs`). A texel's rays are those
@@ -750,8 +694,9 @@ const LAYERS_MOST: u32 = 16u;
 // Each slot's place in `layer_field`, `NOTHING` for one that holds no light
 // (`held` in `layers.wgsl`).
 @group(1) @binding(1) var<storage, read> layer_held: array<u32>;
-// What falls on a skylight from above in each layer. The array's length is
-// the number of layers.
+// What falls on a skylight from above in each layer, and in `w` 1 for a layer
+// that takes the light of glowing surfaces. The array's length is the number
+// of layers.
 @group(1) @binding(2) var<storage, read> layer_skylight: array<vec4<f32>>;
 @group(1) @binding(3) var<storage, read_write> layer_light: array<f32>;
 // The way each layer's light came from.
@@ -841,24 +786,26 @@ fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
             continue;
         }
         let albedo = tris[met.number].albedo.xyz;
-        let skylight = tri_light[met.number].w > 1.5;
+        let glow = tris[met.number].glow.xyz;
+        // The triangle's own light, for one with no light in the fields.
+        let own = tri_light[met.number];
+        let skylight = own.w > 1.5;
         var place = NOTHING;
         if met.at_field >= 0 {
             place = layer_held[met.at_field];
-        }
-        if !skylight && place == NOTHING {
-            continue;
         }
         let first = 3u * place * layers;
         for (var l = 0u; l < layers; l++) {
             var sent: vec3<f32>;
             if skylight {
                 sent = layer_skylight[l].xyz / max(albedo, vec3<f32>(0.05));
+            } else if place == NOTHING {
+                sent = own.xyz;
             } else {
                 let source = first + 3u * l;
                 sent = vec3<f32>(layer_field[source], layer_field[source + 1u], layer_field[source + 2u]);
             }
-            let given = sent * albedo;
+            let given = sent * albedo + glow * layer_skylight[l].w;
             light[l] += given;
             ways[l] += direction * (0.2126 * given.x + 0.7152 * given.y + 0.0722 * given.z);
         }

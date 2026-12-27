@@ -7,8 +7,7 @@
 // - `fill` gives the empty slots of one ring the mean of their neighbours
 //   in the rings before it;
 // - `smooth_light` and `smooth_ways` take each texel's mean over its
-//   neighbours on the same surface, as `smooth_bounce` in
-//   `field_passes.wgsl` does.
+//   neighbours on the same surface.
 //
 // `field`, `gathered` and `ways` hold a place's layers side by side, because
 // one place is read for all layers at once. `base` and `acc` hold
@@ -47,8 +46,10 @@ struct Ops {
 
 @group(0) @binding(0) var<uniform> ops: Ops;
 @group(0) @binding(1) var<storage, read> points: array<Point>;
-// `texel_info` in `field_passes.wgsl`, whose third number is here how far
-// the shadows' smoothing reaches. It is negative for a texel on a skylight.
+// Each texel: how far off its plane a neighbour may lie, how far the bounces'
+// smoothing reaches, how far the shadows' does, and its slot in the fields as
+// bits (`texel_info` in `layers.rs`). The third number is negative for a
+// texel on a skylight.
 @group(0) @binding(2) var<storage, read> texel_info: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> base: array<f32>;
 @group(0) @binding(4) var<storage, read_write> acc: array<f32>;

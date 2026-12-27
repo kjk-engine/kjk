@@ -18,7 +18,6 @@
 //!   (`room_levels`).
 
 mod day;
-mod field_passes;
 mod layers;
 pub(super) use layers::Rings;
 
@@ -277,9 +276,6 @@ pub(crate) struct GpuOptions {
     /// Each room is held to a share of its own level, worked out in this
     /// bake, in place of a levels file from a first bake.
     pub levels_of: Option<LevelsOf>,
-    /// The bounces' fields stay on the graphics card from one bounce to the
-    /// next (`field_passes`).
-    pub gpu_fields: bool,
     /// Only set `b` is baked, for a person who edits the lights in the
     /// editor: no set `a`, no probes as text (the game reads
     /// `probes-hybrid.bin`), and the fastest compression for the files.
@@ -1007,8 +1003,6 @@ struct Passes<'g> {
     /// (`Params::first_run`). It is the number of texels when the bake works
     /// out its levels, and 0 otherwise.
     first_run: u32,
-    field_a: wgpu::Buffer,
-    field_b: wgpu::Buffer,
     tri_light: wgpu::Buffer,
     results: wgpu::Buffer,
 }
@@ -1144,11 +1138,6 @@ impl Passes<'_> {
             self.gpu.resolve_timestamps(&mut encoder);
         }
         self.gpu.submit(encoder)
-    }
-
-    fn write_fields(&self, a: &[[f32; 4]], b: &[[f32; 4]]) {
-        self.gpu.queue.write_buffer(&self.field_a, 0, &float_bytes(a));
-        self.gpu.queue.write_buffer(&self.field_b, 0, &float_bytes(b));
     }
 }
 
@@ -1353,13 +1342,13 @@ impl Kept {
     /// The index of the counted texels by place (`Places`), kept while the
     /// same texels count, and made again where they changed.
     fn near(&mut self, points: &[Point], counts: &[bool]) -> Rc<Places> {
-        if let Some((kept_counts, near, _)) = &self.smoothing
+        if let Some((kept_counts, near)) = &self.smoothing
             && kept_counts.as_slice() == counts
         {
             return near.clone();
         }
         let near = Rc::new(Places::new(points, counts));
-        self.smoothing = Some((counts.to_vec(), near.clone(), None));
+        self.smoothing = Some((counts.to_vec(), near.clone()));
         near
     }
 
@@ -1514,8 +1503,6 @@ struct SceneBuffers {
     places: wgpu::Buffer,
     wall: wgpu::Buffer,
     maps: wgpu::Buffer,
-    field_a: wgpu::Buffer,
-    field_b: wgpu::Buffer,
     tri_light: wgpu::Buffer,
 }
 
@@ -2159,8 +2146,6 @@ pub(super) fn bake_lights(
                 tris: gpu.storage("detail_bake_tris", &float_bytes(tri_values.as_deref().unwrap_or(&[]))),
                 wall: gpu.storage("detail_bake_wall_dirs", &float_bytes(&wall_dirs)),
                 maps: gpu.storage("detail_bake_maps", &word_bytes(&map_words)),
-                field_a: blank("detail_bake_field_a", field_size * FIELD_BYTES, storage),
-                field_b: blank("detail_bake_field_b", field_size * FIELD_BYTES, storage),
                 tri_light: blank("detail_bake_tri_light", facts.len() * 16, storage),
             };
             kept.buffers = Some(buffers.clone());
@@ -2184,8 +2169,6 @@ pub(super) fn bake_lights(
         places: place_buffer,
         wall: wall_buffer,
         maps: map_buffer,
-        field_a,
-        field_b,
         tri_light,
     } = buffers;
     let light_buffer = gpu.storage("detail_bake_lights", &float_bytes(&light_values));
@@ -2233,7 +2216,7 @@ pub(super) fn bake_lights(
             },
             count: None,
         });
-        layout_entries.extend((7..=12).map(|binding| storage(binding, true)));
+        layout_entries.extend([7, 8, 9, 12].map(|binding| storage(binding, true)));
         layout_entries.push(storage(13, false));
         layout_entries.extend((14..=15).map(|binding| storage(binding, true)));
         layout_entries.push(storage(16, false));
@@ -2270,7 +2253,7 @@ pub(super) fn bake_lights(
             (layout, pipeline)
         }
     };
-    let bound: [(u32, &wgpu::Buffer); 16] = [
+    let bound: [(u32, &wgpu::Buffer); 14] = [
         (1, &tris),
         (2, &place_buffer),
         (3, &light_buffer),
@@ -2280,8 +2263,6 @@ pub(super) fn bake_lights(
         (7, &place_cell_buffer),
         (8, &wall_buffer),
         (9, &map_buffer),
-        (10, &field_a),
-        (11, &field_b),
         (12, &tri_light),
         (13, &results),
         (14, &lamp_buffer),
@@ -2310,24 +2291,18 @@ pub(super) fn bake_lights(
         params,
         sky: options.sun.map_or([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], |sun| sun.sky_shape()),
         first_run: if options.levels_of.is_some() { points.len() as u32 } else { 0 },
-        field_a,
-        field_b,
         tri_light,
         results,
     };
     lap("acceleration structure and buffers".into(), &mut times);
 
     // The texels as the layers' passes and the smoothings on the graphics
-    // card read them, kept while the same texels count. None where the bake
-    // smooths on the main processor (`GpuOptions::gpu_fields`).
-    let layer_texels = |kept: &mut Kept, counts: &[bool], near: &Places| -> Option<Rc<layers::Texels>> {
-        if !options.gpu_fields {
-            return None;
-        }
+    // card read them, kept while the same texels count.
+    let layer_texels = |kept: &mut Kept, counts: &[bool], near: &Places| -> Rc<layers::Texels> {
         if let Some((kept_counts, texels)) = &kept.texels
             && kept_counts.as_slice() == counts
         {
-            return Some(texels.clone());
+            return texels.clone();
         }
         let rings = kept.rings(maps, points, counts);
         let texels = Rc::new(layers::Texels::new(
@@ -2336,10 +2311,9 @@ pub(super) fn bake_lights(
             (&map_words, field_size),
             (&place_buffer, &map_buffer),
             probe_range.1,
-            options.sky_bounce_gain,
         ));
         kept.texels = Some((counts.to_vec(), texels.clone()));
-        Some(texels)
+        texels
     };
     // The vertices under a smaller placeable (`covered_vertices`).
     let covered = covered_vertices(vertices, &still, &own_lights);
@@ -2406,7 +2380,7 @@ pub(super) fn bake_lights(
             // It is kept while the same texels count (`Kept`).
             let near = kept.near(points, &counts);
             let texels = layer_texels(kept, &counts, &near);
-            smooth_shadows((maps, points, &counts, &near), texels.as_deref(), &mut shadowed, &open)?;
+            smooth_shadows(&texels, &counts, &mut shadowed, &open)?;
             lap("smoothing the shadows".into(), &mut times);
             let direct_light: Vec<Vec3> = shadowed[..count].iter().map(|sum| direct(*sum)).collect();
             let probe_direct: Vec<Vec3> = (shadowed[probe_first..probe_first + probe_range.1].iter())
@@ -2443,13 +2417,7 @@ pub(super) fn bake_lights(
     // The index of the texels, made where the direct pass did not run.
     let near = kept.near(points, &counts);
     let texels = layer_texels(kept, &counts, &near);
-    // `smooth_values`, on the graphics card where the bake smooths there.
-    let smoothed = |values: &[Vec3]| -> Result<Vec<Vec3>, String> {
-        match &texels {
-            Some(texels) => texels.smoothed(values, layers::Reach::Bounces),
-            None => Ok(smooth_values(maps, points, &counts, &near, values)),
-        }
-    };
+    let smoothed = |values: &[Vec3]| texels.smoothed(values, layers::Reach::Bounces);
     // The sun's part of the last bake is kept for the same counted texels and
     // the same triangles (`Kept::sun`). A lamp's edit that changes neither
     // casts no ray of the sun or the sky.
@@ -2695,142 +2663,54 @@ pub(super) fn bake_lights(
         (None, None) => Rc::new(vec![Vec3::ZERO; count]),
     };
 
-    // With `--gpu-fields` the fields stay on the graphics card from one
-    // bounce to the next (`field_passes`).
-    // They are kept with the index of the texels (`Kept`).
-    let kept_fields = kept.smoothing.as_ref().and_then(|(_, _, fields)| fields.clone());
-    let fields = match kept_fields {
-        Some(fields) if options.gpu_fields => Some(fields),
-        _ if options.gpu_fields => {
-            let fields = Rc::new(field_passes::FieldPasses::new(
-                gpu.clone(),
-                (maps, points, &counts, &near),
-                (&map_words, field_size),
-                (&place_buffer, &passes.results, &map_buffer),
-                (&passes.field_a, &passes.field_b),
-                options.sky_bounce_gain,
-            ));
-            if let Some(smoothing) = kept.smoothing.as_mut() {
-                smoothing.2 = Some(fields.clone());
-            }
-            Some(fields)
+    // The bounces of `lights`, each in its own layer from where it starts,
+    // with random rays from `seed` on. A layer that takes the glow gathers
+    // it with each bounce. Every layer's bounces come back, and the last
+    // layer's ways and what the probes' places gather from it.
+    let bounced = |lights: &[(&[Vec3], (Vec3, bool))],
+                   (gain, bounces): (f32, usize),
+                   (seed, probe_seed): (u32, u32),
+                   lap: &mut dyn FnMut(usize)|
+     -> Result<Bounced, String> {
+        let layer = layers::LayerPasses::new(&texels, lights.len(), Some(gain))
+            .ok_or("the graphics card has no room for the light's bounces")?;
+        layer.lit_by(&lights.iter().map(|(_, by)| *by).collect::<Vec<_>>());
+        for (number, (start, _)) in lights.iter().enumerate() {
+            layer.start_from(number, start);
         }
-        _ => None,
-    };
-    // The way the light of the last bounce came from, for each texel.
-    let last_ways = || -> Result<Vec<Vec3>, String> {
-        gpu.read_places(&passes.results, (0, count), |[_, _, _, way]| Vec3::from_slice(&way))
-    };
-    // What the probes' places gather from the fields as they stand.
-    let probe_results = |seed: u32| -> Result<Vec<[Vec3; 2]>, String> {
-        if probe_range.1 == 0 {
-            return Ok(Vec::new());
+        for pass in 0..bounces {
+            layer.fields(&format!("the fields of bounce {}", pass + 1))?;
+            layer.gather(&passes, (0, count), seed + pass as u32)?;
+            layer.smooth(&format!("smoothing bounce {}", pass + 1))?;
+            lap(pass + 1);
         }
-        passes.run_from(MODE_BOUNCE_NEW, probe_range, (0, BOUNCE_RAYS, seed), Vec3::Z, 0.0)?;
-        gpu.read_places(&passes.results, probe_range, |[_, b, glow, _]| [b, glow].map(|value| Vec3::from_slice(&value)))
-    };
-
-    // The bounces. Each pass gathers from field a and field b at once.
-    let gather = |a: &[Vec3], b: &[Vec3], mode: u32, seed: u32| -> Result<Vec<[Vec3; 4]>, String> {
-        let field_a = flat(&field_of(maps, points, &counts, a));
-        let field_b = flat(&field_of(maps, points, &counts, b));
-        passes.write_fields(&field_a, &field_b);
-        passes.run(mode, count, 0, BOUNCE_RAYS, seed)?;
-        gpu.read_places(&passes.results, (0, count), |values| values.map(|value| Vec3::from_slice(&value)))
-    };
-    // What the probes' places gather from field `b`, and from the glow.
-    let probe_gather = |b: &[Vec3], seed: u32| -> Result<Vec<[Vec3; 2]>, String> {
-        if probe_range.1 == 0 {
-            return Ok(Vec::new());
-        }
-        let field_b = flat(&field_of(maps, points, &counts, b));
-        passes.write_fields(&field_b, &field_b);
-        probe_results(seed)
-    };
-    let (bounce_a, bounce_b, bounce_dir) = if let Some(part) = &lamp_kept {
-        (part.bounce_a.clone(), part.bounce_b.clone(), part.bounce_dir.clone())
-    } else if let Some(fields) = &fields {
-        fields.start_from(&direct_light);
-        let mut bounce_dir = vec![Vec3::ZERO; count];
-        for pass in 0..BOUNCES {
-            // Without set `a`, field a's light is not smoothed, and the
-            // fields both take field b's.
-            fields.fields(options.b_only, &format!("the fields of bounce {}", pass + 1))?;
-            passes.run(MODE_BOUNCE_NEW, count, 0, BOUNCE_RAYS, 10 + pass as u32)?;
-            if !options.b_only {
-                fields.smooth(field_passes::Smooth::A, &format!("smoothing field a of bounce {}", pass + 1))?;
-            }
-            fields.smooth(field_passes::Smooth::BAndGlow, &format!("smoothing field b of bounce {}", pass + 1))?;
-            if pass + 1 == BOUNCES {
-                bounce_dir = last_ways()?;
-            }
-            lap(format!("bounce {}", pass + 1), &mut times);
-        }
-        // Without set `a`, field a is not read back.
-        let bounce_a = match options.b_only {
-            true => vec![Vec3::ZERO; count],
-            false => fields.read(field_passes::Field::A)?,
+        let last = lights.len() - 1;
+        let ways = layer.noisy_ways(last)?;
+        // The probes gather from the light as it stands after the last
+        // bounce.
+        let probes = if probe_range.1 > 0 {
+            layer.fields("the probes' fields")?;
+            layer.gather(&passes, probe_range, probe_seed)?;
+            layer.gathered(probe_range.1)?.into_iter().skip(last).step_by(lights.len()).collect()
+        } else {
+            Vec::new()
         };
-        (Rc::new(bounce_a), Rc::new(fields.read(field_passes::Field::B)?), Rc::new(bounce_dir))
-    } else {
-        let mut bounce_a = vec![Vec3::ZERO; count];
-        let mut bounce_b = vec![Vec3::ZERO; count];
-        let mut bounce_dir = vec![Vec3::ZERO; count];
-        for pass in 0..BOUNCES {
-            let from_a: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_a[i]).collect();
-            let from_b: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_b[i]).collect();
-            let gathered = gather(&from_a, &from_b, MODE_BOUNCE_NEW, 10 + pass as u32)?;
-            // Bounced light changes slowly over a surface, so the noise of
-            // its random rays is smoothed away over the texels around.
-            if !options.b_only {
-                bounce_a = smooth_values(
-                    maps,
-                    points,
-                    &counts,
-                    &near,
-                    &gathered.iter().map(|[a, _, _, _]| *a).collect::<Vec<_>>(),
-                );
-            }
-            bounce_b = smooth_values(
-                maps,
-                points,
-                &counts,
-                &near,
-                &gathered
-                    .iter()
-                    .map(|[_, b, glow, _]| *b + *glow)
-                    .collect::<Vec<_>>(),
-            );
-            if pass + 1 == BOUNCES {
-                bounce_dir = gathered.iter().map(|[_, _, _, dir]| *dir).collect();
-            }
-            lap(format!("bounce {}", pass + 1), &mut times);
-        }
-        (Rc::new(bounce_a), Rc::new(bounce_b), Rc::new(bounce_dir))
+        layer.free_fields();
+        let light = (0..lights.len()).map(|number| layer.bounced(number)).collect::<Result<_, _>>()?;
+        Ok(Bounced { light, ways, probes })
     };
-    // The lamps' light on the probes: direct, and what the texels lit by
-    // them and their bounces send back (kept apart for `probes-hybrid.txt`).
-    let probe_bounce_lamps: Rc<Vec<Vec3>> = if let Some(part) = &lamp_kept {
-        part.probe_bounce_lamps.clone()
+    // The lamps' bounces: set `a` without the glow, where it is baked, and
+    // set `b` with it. The lamps' light on the probes is kept apart from
+    // the direct light for `probes-hybrid.txt`.
+    let (bounce_a, bounce_b, bounce_dir, probe_bounce_lamps) = if let Some(part) = &lamp_kept {
+        (part.bounce_a.clone(), part.bounce_b.clone(), part.bounce_dir.clone(), part.probe_bounce_lamps.clone())
     } else {
-        let gathered = match &fields {
-            // The fields' light is the lamps' direct light and field b's
-            // bounces, as they stand after the last bounce.
-            Some(fields) if probe_range.1 > 0 => {
-                fields.fields(true, "the probes' field of the lamps")?;
-                probe_results(40)?
-            }
-            Some(_) => Vec::new(),
-            None => {
-                let from_b: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_b[i]).collect();
-                probe_gather(&from_b, 40)?
-            }
-        };
-        Rc::new(
-            (0..probe_range.1)
-                .map(|j| gathered.get(j).map_or(Vec3::ZERO, |[b, glow]| *b + *glow))
-                .collect(),
-        )
+        let glows: &[bool] = if options.b_only { &[true] } else { &[false, true] };
+        let lights: Vec<(&[Vec3], (Vec3, bool))> = glows.iter().map(|&glow| (&direct_light[..], (Vec3::ZERO, glow))).collect();
+        let mut made = bounced(&lights, (1.0, BOUNCES), (10, 40), &mut |pass| lap(format!("bounce {pass}"), &mut times))?;
+        let bounce_b = made.light.pop().unwrap_or_default();
+        let bounce_a = made.light.pop().unwrap_or_else(|| vec![Vec3::ZERO; count]);
+        (Rc::new(bounce_a), Rc::new(bounce_b), Rc::new(made.ways), Rc::new(made.probes))
     };
     let probe_lamps: Vec<Vec3> = (0..probe_range.1)
         .map(|j| probe_direct[j] + probe_bounce_lamps[j])
@@ -2859,74 +2739,30 @@ pub(super) fn bake_lights(
         part.sun_light.clone()
     } else if let Some(sun) = &options.sun {
         // What a bounce ray takes from a skylight is the light that falls
-        // on it from above, whatever its lightmap holds (`w` is 2). The
-        // shader multiplies it by the triangle's colour, so it is divided
-        // by that here. Any other triangle without a lightmap gives nothing.
+        // on it from above, whatever its lightmap holds (`w` is 2). Any
+        // other triangle without a lightmap gives nothing.
         let on_skylight = sun.on_level_ground();
-        let tri_sun: Vec<[f32; 4]> = (facts.iter().zip(&skylight))
-            .map(|(fact, &skylight)| {
-                let sent = if skylight { on_skylight / fact.albedo.max(Vec3::splat(0.05)) } else { Vec3::ZERO };
-                four(sent, if skylight { 2.0 } else { 1.0 })
-            })
-            .collect();
+        let tri_sun: Vec<[f32; 4]> =
+            skylight.iter().map(|&skylight| four(Vec3::ZERO, if skylight { 2.0 } else { 1.0 })).collect();
         gpu.queue
             .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_sun));
-        let mut bounced = vec![Vec3::ZERO; count];
-        let sky_bounces = options.sky_bounces.unwrap_or(BOUNCES);
-        if let Some(fields) = &fields {
-            fields.start_from(&sky_light);
-            for pass in 0..sky_bounces {
-                fields.fields(true, &format!("the fields of the sun's bounce {}", pass + 1))?;
-                passes.run(MODE_BOUNCE_NEW, count, 0, BOUNCE_RAYS, 30 + pass as u32)?;
-                fields.smooth(
-                    field_passes::Smooth::BTimesGain,
-                    &format!("smoothing the sun's bounce {}", pass + 1),
-                )?;
-                if pass + 1 == sky_bounces {
-                    sun_bounce_dir = Rc::new(last_ways()?);
-                }
-                lap(format!("the sun's bounce {}", pass + 1), &mut times);
-            }
-            bounced = fields.read(field_passes::Field::B)?;
-        }
-        for pass in (0..sky_bounces).filter(|_| fields.is_none()) {
-            let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
-            let gathered = gather(&from, &from, MODE_BOUNCE_NEW, 30 + pass as u32)?;
-            let gain = options.sky_bounce_gain;
-            bounced = smooth_values(maps, points, &counts, &near,
-                &gathered.iter().map(|[_, b, _, _]| *b * gain).collect::<Vec<_>>(),
-            );
-            if pass + 1 == sky_bounces {
-                sun_bounce_dir = Rc::new(gathered.iter().map(|[_, _, _, dir]| *dir).collect());
-            }
-            lap(format!("the sun's bounce {}", pass + 1), &mut times);
-        }
-        let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
         // The glow was gathered with the lamps' light already.
-        let gathered = match &fields {
-            // The fields' light is the sun's and the sky's light and its
-            // bounces, as they stand after the last bounce.
-            Some(fields) if probe_range.1 > 0 => {
-                fields.fields(true, "the probes' field of the sun")?;
-                probe_results(42)?
-            }
-            Some(_) => Vec::new(),
-            None => probe_gather(&from, 42)?,
-        };
-        for (light, [b, _]) in Rc::make_mut(&mut probe_sky).iter_mut().zip(gathered) {
-            *light += b;
+        let mut made = bounced(
+            &[(&sky_light[..], (on_skylight, false))],
+            (options.sky_bounce_gain, options.sky_bounces.unwrap_or(BOUNCES)),
+            (30, 42),
+            &mut |pass| lap(format!("the sun's bounce {pass}"), &mut times),
+        )?;
+        sun_bounce_dir = Rc::new(made.ways);
+        for (light, gathered) in Rc::make_mut(&mut probe_sky).iter_mut().zip(made.probes) {
+            *light += gathered;
         }
+        let mut from = made.light.pop().unwrap_or_default();
+        from.iter_mut().zip(sky_light.iter()).for_each(|(light, start)| *light += *start);
         Rc::new(from)
     } else {
         sky_light.clone()
     };
-    // A day's own passes need the room of the fields' buffers.
-    if options.day.is_some() {
-        if let Some(smoothing) = kept.smoothing.as_mut() {
-            smoothing.2 = None;
-        }
-        drop(fields);
-    }
     if sun_kept.is_none() {
         kept.sun = Some(Rc::new(SunPart {
             counts: counts.clone(),
@@ -3833,7 +3669,7 @@ pub(super) fn bake_lights(
             &day::Baked {
                 passes: &passes,
                 scene: &scene,
-                texels: texels.as_deref().ok_or("a day needs --gpu-fields")?,
+                texels: &texels,
                 counts: &counts,
                 vertex_counts: &vertex_counts,
                 rings: &rings,
@@ -4050,12 +3886,18 @@ struct Vertices {
 /// instances, its model's name, the mesh's number, where its vertices start
 /// in `Vertices::places`, and its triangles.
 type VertexMesh = (usize, String, usize, usize, Vec<[u32; 3]>);
-/// The counted texels, their index by place and the field passes.
-type Smoothing = (
-    Vec<bool>,
-    Rc<Places>,
-    Option<Rc<field_passes::FieldPasses>>,
-);
+/// The counted texels and their index by place.
+type Smoothing = (Vec<bool>, Rc<Places>);
+
+/// The bounces of some lights (`bake_lights`).
+struct Bounced {
+    /// Each light's bounces on each texel, without what it started from.
+    light: Vec<Vec<Vec3>>,
+    /// The ways the last bounce of the last light came from, on each texel.
+    ways: Vec<Vec3>,
+    /// What the probes' and the vertices' places gather of the last light.
+    probes: Vec<Vec3>,
+}
 /// The counted texels and the counted texel nearest each probe's place.
 type Nearest = (Vec<bool>, Rc<Vec<Option<usize>>>);
 
@@ -4855,8 +4697,8 @@ fn luma(c: Vec3) -> f32 {
 /// shape and only a shadow's edge is softened. `shadowed` and `open` hold
 /// the texels first; the triangles' middles after them are left alone.
 fn smooth_shadows(
-    (maps, points, counts, places): (&[Stored], &[Point], &[bool], &Places),
-    texels: Option<&layers::Texels>,
+    texels: &layers::Texels,
+    counts: &[bool],
     shadowed: &mut [Vec3],
     open: &[Vec3],
 ) -> Result<(), String> {
@@ -4869,23 +4711,10 @@ fn smooth_shadows(
             if o.z > 1e-6 { s.z / o.z } else { 1.0 },
         )
     };
-    if let Some(texels) = texels {
-        let shares = super::parallel(points.len(), &share);
-        let shares = texels.smoothed(&shares, layers::Reach::Shadows)?;
-        let counted = (shadowed.iter_mut().zip(shares).zip(open).zip(counts)).filter(|(_, counts)| **counts);
-        counted.for_each(|(((shadowed, share), open), _)| *shadowed = *open * share);
-        return Ok(());
-    }
-    let smoothed: Vec<Vec3> = super::parallel(points.len(), |index| {
-        if !counts[index] {
-            return shadowed[index];
-        }
-        match places.mean(maps, points, index, SMOOTH_RINGS, &share) {
-            Some(mean) => open[index] * mean,
-            None => shadowed[index],
-        }
-    });
-    shadowed[..points.len()].copy_from_slice(&smoothed);
+    let shares = super::parallel(counts.len(), &share);
+    let shares = texels.smoothed(&shares, layers::Reach::Shadows)?;
+    let counted = (shadowed.iter_mut().zip(shares).zip(open).zip(counts)).filter(|(_, counts)| **counts);
+    counted.for_each(|(((shadowed, share), open), _)| *shadowed = *open * share);
     Ok(())
 }
 
@@ -5556,20 +5385,6 @@ fn lamps(
         glass,
         on_glass,
     }
-}
-
-/// The values of the texels, each the mean of its neighbours on the same
-/// surface as far as `BOUNCE_RINGS` texels around it (`Places::mean`),
-/// weighted to fall off with distance.
-fn smooth_values(maps: &[Stored], points: &[Point], counts: &[bool], places: &Places, values: &[Vec3]) -> Vec<Vec3> {
-    super::parallel(points.len(), |index| {
-        if !counts[index] {
-            return values[index];
-        }
-        places
-            .mean(maps, points, index, BOUNCE_RINGS, &|other| values[other])
-            .unwrap_or(values[index])
-    })
 }
 
 /// The texels that count, by their place in the area, so a smoothing can

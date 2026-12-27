@@ -282,12 +282,12 @@ fn start(baked: &Baked, source: &Source) -> Result<Vec<Vec3>, String> {
 fn light<'a>(baked: &Baked<'a>, sources: &[Source]) -> Result<Option<Traced<'a>>, String> {
     let Baked { passes, scene, sun, options, .. } = *baked;
     let count = scene.points.len();
-    let Some(layer) = LayerPasses::new(baked.texels, sources.len(), true) else {
+    let Some(layer) = LayerPasses::new(baked.texels, sources.len(), Some(options.sky_bounce_gain)) else {
         return Ok(None);
     };
     let (sun_rays, width) = sun.width.map_or((SUN_RAYS, 0.0), |width| (SHARP_SUN_RAYS, width));
-    let levels: Vec<Vec3> = sources.iter().map(|source| source.on_level_ground(sun)).collect();
-    layer.skylights(&levels);
+    let levels: Vec<(Vec3, bool)> = sources.iter().map(|source| (source.on_level_ground(sun), false)).collect();
+    layer.lit_by(&levels);
     // Only a skylight sends light that no lightmap holds.
     let tri_light: Vec<[f32; 4]> =
         baked.skylight.iter().map(|&skylight| four(Vec3::ZERO, if skylight { 2.0 } else { 1.0 })).collect();

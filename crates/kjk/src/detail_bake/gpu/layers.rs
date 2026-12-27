@@ -1,17 +1,18 @@
-//! The bounces of many lights at once (`layers.wgsl` and `gather_layers` in
+//! The bounces of every light (`layers.wgsl` and `gather_layers` in
 //! `gpu.wgsl`). A texel's bounce rays meet the same surfaces whatever the
-//! suns do, so one trace serves every layer. A layer is the light of the
-//! suns of one moment, or one part of the sky. Each layer comes out as a
+//! lights do, so one trace serves every layer. A layer is the light of the
+//! lamps, of the sun and the sky, of the suns of one moment, or of one part
+//! of the sky. Each layer comes out as a
 //! bake of its light alone gives it.
 
 use std::rc::Rc;
 
-use bevy::math::Vec3;
+use bevy::math::{IVec3, Vec3};
 
 use super::super::{FILL_RINGS, Point, Stored, parallel};
-use super::field_passes::{Cells, NONE, reach_of, texel_info};
 use super::{
-    BOUNCE_RAYS, Gpu, MODE_BOUNCE_NEW, MODE_SKY, Passes, Places, SMOOTH_RINGS, TRIES, float_bytes, laps, word_bytes,
+    BOUNCE_RAYS, BOUNCE_RINGS, Gpu, MODE_BOUNCE_NEW, MODE_SKY, PLACE_REACH, Passes, Places, SMOOTH_RINGS, TRIES,
+    float_bytes, laps, word_bytes,
 };
 
 /// The most layers one trace carries (`LAYERS_MOST` in both shaders).
@@ -21,6 +22,10 @@ const LAYERS_MOST: usize = 16;
 /// much memory a card has. A card that refuses this much gets fewer layers
 /// (`LayerPasses::new`).
 const LAYERS_BYTES: usize = 7 << 30;
+/// A texel that does not count has no slot.
+const NONE: u32 = u32::MAX;
+/// How many places `LayerPasses::noisy_ways` reads at a time.
+const WAYS_READ: usize = 1 << 21;
 /// The room each pass's `Ops` takes in their buffer.
 const OPS_STRIDE: usize = 256;
 
@@ -106,6 +111,67 @@ fn around(texel: usize, (w, h): (usize, usize), mut each: impl FnMut(usize)) {
     }
 }
 
+/// The cells of `PLACE_CELL` that hold a counted texel, as the shader
+/// looks them up: an open table by the cell's place, and each cell's
+/// texels in the order of their numbers, as `Places` holds them.
+struct Cells {
+    pub keys: Vec<[i32; 4]>,
+    pub starts: Vec<u32>,
+    pub items: Vec<u32>,
+    pub mask: u32,
+}
+
+fn cell_hash(cell: IVec3) -> u32 {
+    (cell.x as u32).wrapping_mul(73_856_093)
+        ^ (cell.y as u32).wrapping_mul(19_349_663)
+        ^ (cell.z as u32).wrapping_mul(83_492_791)
+}
+
+impl Cells {
+    /// The table of the cells of `places`, the index the smoothing on the
+    /// main processor uses too.
+    fn new(points: &[Point], places: &Places) -> Cells {
+        let by_cell = &places.cells;
+        let size = (by_cell.len() * 2).next_power_of_two().max(2);
+        let mask = (size - 1) as u32;
+        let mut keys = vec![[0i32; 4]; size];
+        let mut starts = vec![0u32; size];
+        let mut items = Vec::with_capacity(points.len());
+        for (&cell, texels) in by_cell {
+            let mut h = cell_hash(cell) & mask;
+            while keys[h as usize][3] != 0 {
+                h = (h + 1) & mask;
+            }
+            keys[h as usize] = [cell.x, cell.y, cell.z, texels.len() as i32];
+            starts[h as usize] = items.len() as u32;
+            items.extend(texels.iter().copied());
+        }
+        Cells { keys, starts, items, mask }
+    }
+}
+
+/// How far a smoothing over `rings` texels reaches from `point`
+/// (`Places::mean`).
+fn reach_of(point: &Point, rings: i64) -> f32 {
+    (rings as f32 * point.size / 4.0).clamp(1e-3, PLACE_REACH)
+}
+
+/// Each texel's own facts as the shader reads them (`texel_info`).
+fn texel_info(maps: &[Stored], points: &[Point], counts: &[bool], map_words: &[u32]) -> Vec<[f32; 4]> {
+    (points.iter().zip(counts))
+        .map(|(point, &counts)| {
+            let map = &maps[point.map];
+            let near = (point.size / map.scale as f32 * 0.5).max(0.01);
+            let slot = if counts {
+                map_words[4 * point.map] + point.texel as u32
+            } else {
+                NONE
+            };
+            [near, reach_of(point, BOUNCE_RINGS), 0.0, f32::from_bits(slot)]
+        })
+        .collect()
+}
+
 /// What every layer of a scene shares: its texels, the holes of its fields
 /// and the cells its smoothings look neighbours up in. It is made once for
 /// the counted texels.
@@ -136,6 +202,7 @@ pub(super) struct Texels {
 
 /// Where the numbers of `Ops` lie that a pass or its layers set.
 const OPS_LAYERS: usize = 1;
+const OPS_GAIN: usize = 4;
 const OPS_RING: usize = 5;
 const OPS_SHADOWS: usize = 8;
 const OPS_TALLY: usize = 9;
@@ -160,7 +227,6 @@ impl Texels {
         (map_words, field_size): (&[u32], usize),
         (places, map_buffer): (&wgpu::Buffer, &wgpu::Buffer),
         most: usize,
-        gain: f32,
     ) -> Texels {
         let info_values: Vec<[f32; 4]> = (texel_info(maps, points, counts, map_words).into_iter().zip(points))
             .map(|([near, reach, _, slot], point)| [near, reach, reach_of(point, SMOOTH_RINGS), slot])
@@ -198,7 +264,7 @@ impl Texels {
         let keys: Vec<u8> = cells.keys.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
         let mut words = [0; 12];
         words[OPS_COUNTED] = counted_slots;
-        words[..5].copy_from_slice(&[points.len() as u32, 0, (map_words.len() / 4) as u32, cells.mask, gain.to_bits()]);
+        words[..4].copy_from_slice(&[points.len() as u32, 0, (map_words.len() / 4) as u32, cells.mask]);
         Texels {
             pipelines: Pipelines::new(passes),
             places: places.clone(),
@@ -242,7 +308,7 @@ impl Texels {
     /// `values` smoothed over the texels, as `smooth_values` does on the
     /// main processor.
     pub(super) fn smoothed(&self, values: &[Vec3], reach: Reach) -> Result<Vec<Vec3>, String> {
-        let layer = LayerPasses::new(self, 1, false).ok_or("the graphics card has no room to smooth the light")?;
+        let layer = LayerPasses::new(self, 1, None).ok_or("the graphics card has no room to smooth the light")?;
         self.gpu.queue.write_buffer(&layer.ways, 0, &vec_bytes(values));
         layer.smooth_with(&self.pipelines.smooth_ways, reach, "smoothing on the graphics card")?;
         layer.ways(0)
@@ -344,13 +410,15 @@ pub(super) struct LayerPasses<'t> {
     ways: wgpu::Buffer,
     skylight: wgpu::Buffer,
     layers: usize,
+    gain: f32,
 }
 
 impl<'t> LayerPasses<'t> {
     /// Makes the buffers, or gives nothing where the card has no room for so
-    /// many layers. Without `bounces` they are for a smoothing alone
-    /// (`Texels::smoothed`).
-    pub(super) fn new(texels: &'t Texels, layers: usize, bounces: bool) -> Option<Self> {
+    /// many layers. `gain` is what each bounce keeps. Without one they are
+    /// for a smoothing alone (`Texels::smoothed`).
+    pub(super) fn new(texels: &'t Texels, layers: usize, gain: Option<f32>) -> Option<Self> {
+        let bounces = gain.is_some();
         let (device, count) = (&texels.gpu.device, texels.count);
         let room = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let storage = |label: &str, words: usize| {
@@ -429,6 +497,7 @@ impl<'t> LayerPasses<'t> {
             ways,
             skylight,
             layers,
+            gain: gain.unwrap_or(1.0),
         })
     }
 
@@ -441,9 +510,10 @@ impl<'t> LayerPasses<'t> {
         self.texels.gpu.queue.write_buffer(&self.base, (12 * layer * self.texels.count) as u64, &vec_bytes(light));
     }
 
-    /// What falls on a skylight from above in each layer.
-    pub(super) fn skylights(&self, levels: &[Vec3]) {
-        let values: Vec<[f32; 4]> = levels.iter().map(|v| [v.x, v.y, v.z, 0.0]).collect();
+    /// What falls on a skylight from above in each layer, and whether the
+    /// layer takes the light of glowing surfaces.
+    pub(super) fn lit_by(&self, lights: &[(Vec3, bool)]) {
+        let values: Vec<[f32; 4]> = lights.iter().map(|(v, glow)| [v.x, v.y, v.z, f32::from(u8::from(*glow))]).collect();
         self.texels.gpu.queue.write_buffer(&self.skylight, 0, &float_bytes(&values));
     }
 
@@ -470,6 +540,7 @@ impl<'t> LayerPasses<'t> {
     fn write_ops(&self, at: usize, set: &[(usize, u32)]) {
         let mut words = self.texels.words;
         words[OPS_LAYERS] = self.layers as u32;
+        words[OPS_GAIN] = self.gain.to_bits();
         words[OPS_TALLY] = at as u32;
         set.iter().for_each(|&(word, value)| words[word] = value);
         self.texels.gpu.queue.write_buffer(&self.ops, (at * OPS_STRIDE) as u64, &word_bytes(&words));
@@ -552,6 +623,19 @@ impl<'t> LayerPasses<'t> {
     /// The ways the last bounce of layer `layer` came from (`smooth_ways`).
     pub(super) fn ways(&self, layer: usize) -> Result<Vec<Vec3>, String> {
         self.vectors(&self.base, layer * self.texels.count, self.texels.count)
+    }
+
+    /// The ways the last bounce of layer `layer` came from, as its rays gave
+    /// them. The next `gather` writes over them.
+    pub(super) fn noisy_ways(&self, layer: usize) -> Result<Vec<Vec3>, String> {
+        let mut ways = Vec::with_capacity(self.texels.count);
+        // Read in pieces, as a place's layers lie side by side.
+        for first in (0..self.texels.count).step_by(WAYS_READ) {
+            let places = WAYS_READ.min(self.texels.count - first);
+            let all = self.vectors(&self.ways, first * self.layers, places * self.layers)?;
+            ways.extend(all.into_iter().skip(layer).step_by(self.layers));
+        }
+        Ok(ways)
     }
 
     /// The share of layer `layer`'s suns that reaches each texel.

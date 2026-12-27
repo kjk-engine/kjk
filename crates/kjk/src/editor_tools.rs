@@ -240,9 +240,8 @@ pub(crate) struct DetailBakeArgs {
     /// levels file for --levels
     #[arg(long)]
     pub(crate) levels_out: Option<std::path::PathBuf>,
-    /// Keep the bounces' light fields on the graphics card from one
-    /// bounce to the next. The fill of their holes and their smoothing run
-    /// there too, with the same rules as on the CPU
+    /// Accepted for older commands. The bounces' light always stays on the
+    /// graphics card from one bounce to the next
     #[arg(long)]
     pub(crate) gpu_fields: bool,
     /// Bake set b alone, as the editor shows it. The bake then writes no
@@ -262,7 +261,7 @@ pub(crate) struct DetailBakeArgs {
     /// and a [[moment.sun]] for each sun or moon, whose toward and colour
     /// are those of a sky file. A file without a moment is right for an
     /// area without a sun
-    #[arg(long, value_name = "DAY_TOML", requires_all = ["sun", "gpu_fields"])]
+    #[arg(long, value_name = "DAY_TOML", requires = "sun")]
     pub(crate) day: Option<std::path::PathBuf>,
     /// Bake nothing. Print the module's bake settings as kjk Studio reads
     /// them, one setting a line. They come from the [bake] table of the
@@ -329,7 +328,7 @@ pub(crate) fn detail_bake(
         share,
         ceiling,
         levels_out,
-        gpu_fields,
+        gpu_fields: _,
         b_only,
         indirect_sun,
         day,
@@ -445,7 +444,6 @@ pub(crate) fn detail_bake(
         sky_bounces: sky_bounces.map(|count| count as usize),
         sky_bounce_gain,
         levels_of,
-        gpu_fields,
         b_only,
         indirect_sun,
         day,
