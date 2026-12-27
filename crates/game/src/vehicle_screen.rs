@@ -1,0 +1,317 @@
+//! What the screen for a vehicle shows (`ui::screens::vehicle`), and the key that opens it.
+//!
+//! [`show`] opens the screen when the player presses [`SCREEN_KEY`] in a seat of a vehicle, and
+//! closes it when the character leaves the seat. While the screen is open it fills
+//! `ViewModel::vehicle` in every frame from the newest snapshot. The orders of the player go
+//! through `loot::action` to the simulation, which decides about them.
+
+use bevy::prelude::*;
+use sim::craft::{Contact, CraftState, Order};
+use sim::{Instances, InternId, Kind, Level, Seat, SimId, Snapshot};
+use ui::vm::{
+    PartChoiceView, PartPlaceView, SquadShipView, VehicleCompanionView, VehicleSeatView,
+    VehicleView,
+};
+use vehicle_api::{HardpointDef, Misfit, ShownText, VehicleCatalog, VehicleDef};
+use vfs::resolver::Resolver;
+
+use crate::leader_view::{Busy, busy};
+use crate::pad::Actions;
+use crate::photo_mode::{PhotoMode, off as photo_mode_off};
+use crate::presented_universe::PresentedUniverse;
+use crate::profile::ActiveRules;
+use crate::settings::Action as Key;
+use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
+use crate::target_view::name_of;
+use crate::ui_view::Ui;
+use crate::vehicle_use::{Seated, VehicleUse, text_of};
+
+/// The key that opens the screen. A player who only watches follows the next character with it.
+pub const SCREEN_KEY: Key = Key::Follow;
+
+/// The area as the player's game knows it.
+pub struct Around<'a> {
+    /// The cell of the vehicle.
+    pub snapshot: &'a Snapshot,
+    /// The other cells, such as the inside of the ship.
+    pub others: &'a [&'a Snapshot],
+    pub level: &'a Level,
+    pub resolver: Option<&'a Resolver>,
+    /// What a workshop pays for an old part, as a share of its price.
+    pub trade_in: f32,
+}
+
+impl Around<'_> {
+    fn catalog(&self) -> &VehicleCatalog {
+        self.level.vehicles()
+    }
+
+    fn craft(&self, id: SimId) -> Option<&CraftState> {
+        let mut crafts = self.snapshot.crafts.iter();
+        crafts.find(|(own, _)| *own == id).map(|(_, craft)| craft)
+    }
+
+    fn vehicle(&self, craft: &CraftState) -> Option<&VehicleDef> {
+        self.catalog().vehicle(craft.body.as_ref()?.class)
+    }
+
+    /// The name of the vehicle `craft`.
+    fn name(&self, craft: &CraftState) -> Option<String> {
+        let vehicle = self.vehicle(craft)?;
+        let name = text_of(&vehicle.record.name, self.resolver);
+        Some(name.unwrap_or_else(|| vehicle.name.clone()))
+    }
+
+    /// The name of the character `who` in the cell of `snapshot`.
+    fn person(&self, snapshot: &Snapshot, who: SimId) -> Option<String> {
+        let entity = snapshot.get(who)?;
+        let persona = match entity.kind {
+            Kind::Avatar(seat) => sim::persona::of(&snapshot.personas, seat),
+            _ => None,
+        };
+        let persona = persona.map(|persona| persona.name.clone());
+        let own = persona.filter(|name| !name.is_empty());
+        Some(own.unwrap_or_else(|| name_of(entity, &Instances::in_snapshot(self.level, snapshot))))
+    }
+
+    /// What the record calls a seat or a hardpoint. One without a name of its own is called as
+    /// its key says it, so that `gun_left` is "Gun left".
+    fn place(&self, name: Option<&ShownText>, key: &str) -> Vec<u8> {
+        let own = name.and_then(|name| text_of(name, self.resolver));
+        words(&own.unwrap_or_else(|| sentence(&key.replace('_', " "))))
+    }
+}
+
+fn words(text: &str) -> Vec<u8> {
+    ui::strings::bytes(text)
+}
+
+/// `text` with a capital letter at its start.
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next();
+    first
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .chain(letters)
+        .collect()
+}
+
+/// What the screen shows to the player `seat`, who sits in `seated`.
+pub fn view(around: &Around<'_>, seat: Seat, seated: &Seated) -> Option<VehicleView> {
+    let craft = around.craft(seated.vehicle)?;
+    let vehicle = around.vehicle(craft)?;
+    let workshop = match craft.body.as_ref()?.contact {
+        Contact::Docked(at, _) => (around.craft(at))
+            .and_then(|at| around.vehicle(at))
+            .is_some_and(|at| at.record.repairs_docked),
+        _ => false,
+    };
+    Some(VehicleView {
+        name: words(&around.name(craft)?),
+        seats: seats(around, vehicle, craft),
+        companions: companions(around, vehicle, craft, seat),
+        squad: squad(around, seated.vehicle),
+        leads: seated.steers,
+        places: (vehicle.hardpoints.iter())
+            .filter_map(|place| part_place(around, (vehicle, craft), place))
+            .collect(),
+        credits: around.snapshot.goods.credits(seat),
+        workshop,
+    })
+}
+
+fn seats(around: &Around<'_>, vehicle: &VehicleDef, craft: &CraftState) -> Vec<VehicleSeatView> {
+    let states = craft.seats.iter().flat_map(|seats| &seats.0);
+    (vehicle.seats.iter().zip(states).enumerate())
+        .map(|(nth, (seat, state))| {
+            let who = state.occupant;
+            let who = who.map(|who| around.person(around.snapshot, who));
+            VehicleSeatView {
+                id: InternId::of(&seat.name).0,
+                name: around.place(seat.record.name.as_ref(), &seat.name),
+                // Somebody without a name still takes the seat.
+                taken_by: who.map_or_else(Vec::new, |who| {
+                    let name = who.filter(|name| !name.is_empty());
+                    words(&name.unwrap_or_else(|| "Somebody".into()))
+                }),
+                crew: seat.crew(state).is_some(),
+                pilot: vehicle.pilot_seat() == Some(nth),
+                locked: seat.is_shut(),
+            }
+        })
+        .collect()
+}
+
+/// The companions whom the player `seat` commands. Only the first player does that.
+fn companions(
+    around: &Around<'_>,
+    vehicle: &VehicleDef,
+    craft: &CraftState,
+    seat: Seat,
+) -> Vec<VehicleCompanionView> {
+    if seat != Seat(0) {
+        return Vec::new();
+    }
+    let seats = craft.seats.iter().flat_map(|seats| &seats.0);
+    let seats: Vec<_> = (vehicle.seats.iter().zip(seats)).collect();
+    let cells = std::iter::once(around.snapshot).chain(around.others.iter().copied());
+    let mut found: Vec<VehicleCompanionView> = Vec::new();
+    for snapshot in cells {
+        for entity in &snapshot.entities {
+            let is_known = found.iter().any(|known| known.id == entity.id.0);
+            if is_known || !snapshot.follows(entity, seat) {
+                continue;
+            }
+            let own = (seats.iter()).find(|(_, state)| state.occupant == Some(entity.id));
+            let name = around.person(snapshot, entity.id);
+            found.push(VehicleCompanionView {
+                id: entity.id.0,
+                name: words(&name.unwrap_or_else(String::new)),
+                seat: own.map(|(seat, _)| InternId::of(&seat.name).0),
+            });
+        }
+    }
+    found.sort_by_key(|companion| companion.id);
+    found
+}
+
+/// The ships of the squad that the vehicle `leader` leads, by their places in the formation.
+fn squad(around: &Around<'_>, leader: SimId) -> Vec<SquadShipView> {
+    let place = |craft: &CraftState| Some(craft.body.as_ref()?.body.pos);
+    let own = around.craft(leader).and_then(place);
+    let mut ships: Vec<(u8, SquadShipView)> = (around.snapshot.crafts.iter())
+        .filter_map(|(id, craft)| {
+            let pilot = craft.pilot?;
+            let wing = pilot.wing.filter(|wing| wing.leader == leader)?;
+            let whole = around.vehicle(craft)?.record.hull_points.max(1);
+            let hull = craft.systems.as_ref().map_or(whole, |systems| systems.hull);
+            let way = place(craft)?.minus(own?);
+            let does = match pilot.order {
+                Order::Free => "Attacks freely".into(),
+                Order::Follow => "Follows you".into(),
+                Order::Hold(_) => "Stays there".into(),
+                Order::Go(_) => "Flies to its goal".into(),
+                Order::Attack(target) => {
+                    let name = around.craft(target).and_then(|craft| around.name(craft));
+                    let name = name.map(|name| format!("Attacks the {name}"));
+                    name.unwrap_or_else(|| "Attacks your target".into())
+                }
+            };
+            let ship = SquadShipView {
+                id: id.0,
+                name: words(&around.name(craft)?),
+                hull: (hull.clamp(0, whole) * 100 / whole) as u8,
+                far_m: Vec3::from_array(way).length() as u32,
+                does: words(&does),
+            };
+            Some((wing.slot, ship))
+        })
+        .collect();
+    ships.sort_by_key(|(slot, ship)| (*slot, ship.id));
+    ships.into_iter().map(|(_, ship)| ship).collect()
+}
+
+/// A place for a part. There is nothing to show for a dock port and other places that no part
+/// fits into.
+fn part_place(
+    around: &Around<'_>,
+    (vehicle, craft): (&VehicleDef, &CraftState),
+    place: &HardpointDef,
+) -> Option<PartPlaceView> {
+    let catalog = around.catalog();
+    let systems = craft.systems.as_ref()?;
+    let own = systems.parts.iter().find(|own| own.hardpoint == place.id);
+    let part = own.and_then(|own| catalog.part(own.part));
+    let name = |part: &vehicle_api::PartDef| {
+        let own = text_of(&part.record.name, around.resolver);
+        words(&own.unwrap_or_else(|| part.name.clone()))
+    };
+    let price = |part: Option<InternId>| catalog.price(systems, (place.id, part), around.trade_in);
+    let with = |part: Option<InternId>| catalog.with_part(vehicle, systems, (place.id, part));
+    let choices: Vec<PartChoiceView> = (catalog.parts_for(&place.record).into_iter())
+        .filter(|new| own.is_none_or(|own| own.part != new.id))
+        .map(|new| PartChoiceView {
+            id: new.id.0,
+            name: name(new),
+            price: price(Some(new.id)),
+            refused: with(Some(new.id))
+                .err()
+                .map_or_else(Vec::new, |says| why(&says)),
+        })
+        .collect();
+    if choices.is_empty() && own.is_none() {
+        return None;
+    }
+    Some(PartPlaceView {
+        id: place.id.0,
+        name: around.place(place.record.name.as_ref(), &place.name),
+        part: part.map_or_else(Vec::new, name),
+        condition: own.map_or(0, |own| (own.integrity / 10) as u8),
+        worth: own.filter(|_| with(None).is_ok()).map(|_| -price(None)),
+        choices,
+    })
+}
+
+/// The first reason why a vehicle cannot have a part, as a sentence.
+fn why(says: &[Misfit]) -> Vec<u8> {
+    says.first().map_or_else(Vec::new, |first| {
+        words(&format!("{}.", sentence(&first.says.replace('`', ""))))
+    })
+}
+
+/// Opens the screen, fills it, and closes it.
+pub(crate) fn show(
+    (presented, universe, seat): (
+        Res<PresentedSnapshot>,
+        Option<Res<PresentedUniverse>>,
+        Res<OwnSeat>,
+    ),
+    (swap, used, book): (Res<SceneSwap>, Res<VehicleUse>, Option<Res<ActiveRules>>),
+    (actions, photo): (Option<Res<Actions>>, Option<Res<PhotoMode>>),
+    taken: ParamSet<(Busy, Option<ResMut<Ui>>)>,
+) {
+    let mut taken = taken;
+    let is_busy = busy(taken.p0()) || !photo_mode_off(photo);
+    let Some(mut ui) = taken.p1() else { return };
+    let ui = ui.bypass_change_detection();
+    let is_open = ui
+        .stack
+        .screens()
+        .any(|open| open.0 == ui::screens::vehicle::NAME);
+    let opens = !is_open
+        && !is_busy
+        && used.seated.is_some()
+        && actions.is_some_and(|actions| actions.pressed(SCREEN_KEY));
+    if !is_open && !opens {
+        ui.vm.vehicle = None;
+        return;
+    }
+    let snapshot = presented.0.current();
+    let trade_in = book.map(|book| book.0.vehicles.workshop.trade_in);
+    let primary = universe.as_ref().map(|universe| universe.primary_cell());
+    let others: Vec<&Snapshot> = (universe.iter())
+        .flat_map(|universe| {
+            let cells = universe.active_cell_ids().into_iter();
+            cells
+                .filter(|cell| Some(*cell) != primary)
+                .filter_map(|cell| universe.cell_history(cell)?.latest())
+        })
+        .map(|snapshot| &**snapshot)
+        .collect();
+    let around = Around {
+        snapshot,
+        others: &others,
+        level: &swap.level,
+        resolver: swap.resolver.as_deref(),
+        trade_in: trade_in.unwrap_or(rules::vehicles::workshop::TRADE_IN),
+    };
+    ui.vm.vehicle = (used.seated.as_ref()).and_then(|seated| view(&around, seat.0, seated));
+    match (&ui.vm.vehicle, opens) {
+        (Some(_), true) => {
+            ui.stack.open(ui::screens::vehicle::NAME, &ui.vm);
+        }
+        (None, _) => ui.stack.close(ui::screens::vehicle::NAME),
+        (Some(_), false) => {}
+    }
+}

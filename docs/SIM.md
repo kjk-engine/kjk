@@ -170,7 +170,7 @@ of the host.
 | 30 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
 | 31 | `combat.grapples` | `grapples::grapples` | ActionCombat | Yes |
 | 32 | `combat.bolts` | `fly` | ActionCombat | |
-| 33 | `combat.vehicle_weapons` | `craft_ramming::run_over`, `craft_guns::vehicle_weapons` | ActionCombat | |
+| 33 | `combat.vehicle_weapons` | `craft_guns::vehicle_weapons` | ActionCombat | |
 | 34 | `hit.hurt` | `hurt` | HitResolution | |
 | 35 | `hit.objects` | `objects::objects` | HitResolution | |
 | 36 | `hit.party_combat` | `party::combat` | HitResolution | |

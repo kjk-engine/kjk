@@ -365,6 +365,71 @@ fn far() -> Result<String, String> {
     )
 }
 
+/// What the screen for a vehicle shows of a docked courier with a companion and a squad.
+fn screen() -> Result<String, String> {
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let snapshot = drive.snapshot()?;
+    let seat = seated(&snapshot, drive.catalog(), drive.player());
+    let seat = seat.ok_or("the player sits in no vehicle")?;
+    let around = crate::vehicle_screen::Around {
+        snapshot: &snapshot,
+        others: &[],
+        level: drive.level(),
+        resolver: None,
+        trade_in: 0.5,
+    };
+    let of = |player: u8| crate::vehicle_screen::view(&around, sim::Seat(player), &seat);
+    let (own, other) = (
+        of(0).ok_or("nothing to show")?,
+        of(1).ok_or("nothing to show")?,
+    );
+    let text = |words: &[u8]| String::from_utf8_lossy(words).into_owned();
+    let seats: Vec<(String, String)> = (own.seats.iter())
+        .map(|seat| (text(&seat.name), text(&seat.taken_by)))
+        .collect();
+    let gun = own
+        .places
+        .iter()
+        .find(|place| text(&place.part) == "Light laser cannon");
+    let gun = gun.ok_or("there is no laser cannon")?;
+    let other_gun = gun
+        .choices
+        .iter()
+        .find(|part| text(&part.name) == "Light ion cannon");
+    let price = other_gun.map(|part| (part.price, part.refused.is_empty()));
+    let companions: Vec<(String, bool)> = (own.companions.iter())
+        .map(|one| (text(&one.name), one.seat.is_some()))
+        .collect();
+    let ships: Vec<String> = own.squad.iter().map(|ship| text(&ship.does)).collect();
+    let needed = own
+        .places
+        .iter()
+        .filter(|place| place.worth.is_none() && !place.part.is_empty());
+    let needed: Vec<String> = needed.map(|place| text(&place.name)).collect();
+    check(
+        seats.first().is_some_and(|(_, who)| who == "Player 1")
+            && seats.iter().filter(|(_, who)| !who.is_empty()).count() == 2
+            && companions.len() == 1
+            && companions[0].1
+            && !companions[0].0.is_empty()
+            && other.companions.is_empty()
+            && ships == ["Attacks freely"]
+            && own.leads
+            && own.workshop
+            && own.credits == 10_000
+            && gun.worth == Some(500)
+            && price == Some((1_500, true))
+            && !needed.is_empty()
+            && own.places.iter().all(|place| !place.name.is_empty()),
+        format!(
+            "{} with the seats {seats:?}, the companions {companions:?} and a squad that {ships:?}. The gun in \"{}\" is worth {:?}, and an ion cannon costs {price:?}. The parts in {needed:?} have to stay",
+            text(&own.name),
+            text(&gun.name),
+            gun.worth,
+        ),
+    )
+}
+
 /// The probe group `vehicle keys`.
 pub fn probes() -> Checks {
     vec![
@@ -378,6 +443,10 @@ pub fn probes() -> Checks {
         ("a ship with an order flies by itself", helm()),
         ("a ship far away does not tremble", far()),
         ("the use key leaves on its second press", use_key()),
+        (
+            "the screen shows the crew, the squad and the parts",
+            screen(),
+        ),
         ("a passenger and a character on foot do not steer", others()),
     ]
 }

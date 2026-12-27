@@ -351,6 +351,7 @@ pub mod ui_sounds;
 pub mod ui_view;
 pub mod upscale;
 mod use_view;
+pub mod vehicle_screen;
 mod vehicle_shots;
 pub mod vehicle_use;
 pub mod video_effect;

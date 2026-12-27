@@ -1,0 +1,17 @@
+# The stories of the screens in crates/ui/src/screens/vehicle.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "The screen for the vehicle that the player's character sits in. The story stage shows a freighter that is docked at a station, with two companions and a squad of two ships."
+
+[[story]]
+name = "Crew"
+screen = "vehicle"
+
+[[story]]
+name = "Squad"
+screen = "vehicle"
+steps = ["press BTN_TAB1"]
+
+[[story]]
+name = "Parts"
+screen = "vehicle"
+steps = ["press BTN_TAB2"]

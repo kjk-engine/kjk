@@ -49,10 +49,43 @@ handling record for air, as the courier does.
 | Swap to previous interaction, Swap to next interaction | | Choose where the ship flies to, in a game with travel |
 | Switch party leader | | Set out for the chosen place, in a game with travel |
 | Security, held for one second | | Leave the ship in an escape pod |
+| Follow the next (watching) | Open the vehicle screen | Open the vehicle screen |
+
+"Follow the next (watching)" is the N key on a keyboard. The section "The vehicle screen" explains
+what the screen does.
 
 In a vehicle with more than six seats the keys 7 to 10 change to those seats first. The
 lines at the bottom of the screen show the keys of the parts, when each part is ready
 again, how the power is shared, and which parts do not work.
+
+### The vehicle screen
+
+The key N opens this screen in every seat of a vehicle. The screen closes when the character
+leaves the seat. In a game that one person plays alone, the world stands still while the screen is
+open. The screen has three pages.
+
+**Crew** lists the seats and who sits in them. Choose a seat and a companion, and the companion
+takes the seat. A companion who is outside walks to the vehicle and gets in. In a ship that
+characters can walk in, the companion can be in any room and sits down at once. The page can also
+tell a companion to get up. The companion then gets out of the vehicle, or stands in the room
+beside the seat. These rules apply.
+
+- A companion cannot take the seat of the pilot, a seat that is taken, or a seat that is shut for
+  the companion.
+- A companion can take only a seat of the vehicle that the player sits in.
+- Only the first player can give these orders, and only to companions whom nobody plays.
+- The companions get out by themselves when the last player leaves the vehicle.
+
+**Squad** lists the ships of the player's squad. The player can order one ship, or the whole squad,
+to attack, to choose its own enemies, to follow, or to stay where it is. An order for one ship
+stays until the ship or the whole squad gets another order. Only the pilot of the ship that leads
+the squad can give these orders.
+
+**Parts** lists the places for parts of the vehicle. While the vehicle is docked at a station with
+a workshop, the player can buy another part for a place, or sell the part that is there. The
+waystation has a workshop. The workshop takes the old part for half of its price, and for less
+when the part is damaged. A part that does not fit is shown with the reason. A place that must have
+a part cannot be emptied. Every player in the vehicle can change its parts.
 
 ### Travel to other places
 
@@ -241,7 +274,7 @@ forward, the second is to the left and the third is up.
 | `loadout` | The part that a new vehicle has in each hardpoint. |
 | `autopilot`, `on_disconnect` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
-| `repairs_docked` | Whether the vehicle repairs the ships that are docked at it. |
+| `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
 | `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
 | `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
 | `breaks_up_empty` | Whether the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. |
@@ -290,6 +323,7 @@ because it reads only the baked file.
 | Field | Meaning |
 |---|---|
 | `order` | The place of the seat in lists. The seat with the smallest number is the first one. |
+| `name` | The name of the seat that the player reads on the vehicle screen. Without it the player reads the seat's name in the record. |
 | `kind` | `pilot`, `copilot`, `gunner`, `engineer`, `operator`, `passenger` or `rider`. |
 | `at`, `facing_deg` | Where the character sits, and which way the character looks. |
 | `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. A character whose model lacks it sits as on a chair. |
@@ -323,6 +357,7 @@ A hardpoint is a place for a part. These are its fields.
 | Field | Meaning |
 |---|---|
 | `order` | The place of the hardpoint in lists. |
+| `name` | The name of the place that the player reads on the vehicle screen. Without it the player reads the hardpoint's name in the record. |
 | `kinds` | What fits here, such as `weapon`, `dock`, `breach`, `ramp` or `pod`. |
 | `size` | The largest part that fits. |
 | `at`, `turn_deg` | Where the hardpoint is, and which way it looks. |
@@ -400,6 +435,7 @@ A part is a record of the kind `part`. Every part has these fields.
 | `name` | The name that the player reads. |
 | `kind`, `size` | Where the part fits. A hardpoint takes the kinds in its list `kinds`, up to its `size`. |
 | `mass_kg` | The mass of the part. |
+| `price` | How many credits a workshop asks for the part. Without this field the part costs nothing. |
 | `points` | How much damage the part takes. A part with less than half of its points works worse, and a part without any points does not work. |
 | `power_output` | How much power the part makes. A part with this field is a reactor. |
 | `power_draw` | How much power the part needs. |
@@ -821,6 +857,9 @@ is out of action, the next ship leads.
 | `engage_m` | How far from the leader an enemy can be at most for the squad to attack it. |
 
 Every ship of a squad knows the enemies that the sensors of the others have found.
+
+A player who leads a squad can order all of its ships at once with keys. The vehicle screen can
+also give an order to one ship of the squad.
 
 ### Ship fights in the place of the turret fights
 
@@ -1317,10 +1356,9 @@ records whose IDs give the same number are refused when the game loads.
 ## What is not built yet
 
 - Another gunner crew for the guns of an empty seat because a mod wants it.
-- A screen that changes the parts of a vehicle. The console command `refit` does it.
+- A workshop for vehicles on the ground. The console command `refit` changes their parts.
 - Pieces of a ship that breaks up, and bodies that drift in space. The ship is only gone. A mod can
   leave an object behind in its place.
-- A screen for the orders to a squad, and companions who get into a seat when they are told to.
 - Walking through a ship in the game. The simulation has it, but the game draws only
   one cell with ships in it.
 - A cockpit around the view from a seat, and cameras on rails.

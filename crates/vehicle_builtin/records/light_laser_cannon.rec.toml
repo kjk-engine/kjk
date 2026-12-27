@@ -6,6 +6,7 @@ name = "Light laser cannon"
 kind = "weapon"
 size = 1
 mass_kg = 180
+price = 2000
 points = 150
 power_draw = 3
 heat_per_s = 14

@@ -6,6 +6,7 @@ name = "Chaff launcher"
 kind = "utility"
 size = 1
 mass_kg = 120
+price = 800
 points = 100
 power_draw = 1
 

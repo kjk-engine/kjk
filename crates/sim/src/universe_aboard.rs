@@ -8,9 +8,11 @@
 //! The numbers of a vehicle's record are right for both cells, because the middle
 //! of the inside is the middle of the ship.
 
+use std::collections::BTreeMap;
+
 use sim_core::math::Vec3;
 use sim_core::universe::CrossingEntry;
-use sim_core::{CellId, CraftPos, DetQuat, Medium, SimId};
+use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, SimId};
 use sim_world::craft::RigidState;
 
 use crate::action::Action;
@@ -54,6 +56,17 @@ impl Universe {
         if !ejecting.is_empty() {
             for (&craft, &inside) in &insides {
                 went.extend(self.leave_in_pods((craft, inside), &ejecting));
+            }
+        }
+        let told: Vec<_> = craft_seats::crew_orders(input.actions()).collect();
+        for (seat, who, place) in told {
+            match self.send_inside(&insides, seat, (who, place)) {
+                Ok(sent) => went.extend(sent),
+                Err(notice) => {
+                    if let Some(here) = self.seat_cell(seat) {
+                        self.tell(here, seat, notice);
+                    }
+                }
             }
         }
         for (seat, craft, nth) in asked {
@@ -193,6 +206,75 @@ impl Universe {
         let cell = self.cell_mut(home).ok_or(Notice::CannotUse)?;
         let place = craft_seats::sits_down(cell.peek(), &person, (craft, nth))?;
         self.carry_over(person.id, (inside, home), place)
+            .ok_or(Notice::CannotUse)
+    }
+
+    /// The player `seat`, who sits in a ship with an inside, tells the companion `who` to take the
+    /// seat `place` of the ship, or to stand up from its own. The companion comes from the inside
+    /// or from another seat. Every other order is one for the ship's cell (`craft_seats`).
+    fn send_inside(
+        &mut self,
+        insides: &BTreeMap<SimId, CellId>,
+        seat: Seat,
+        (who, place): (SimId, Option<InternId>),
+    ) -> Result<Option<CrossingEntry>, Notice> {
+        let home = self.seat_cell(seat).ok_or(Notice::CannotUse)?;
+        let cell = self.cell_mut(home).ok_or(Notice::CannotUse)?;
+        let own = craft_seats::person(cell.peek(), seat).and_then(|person| person.on);
+        let Some((craft, &inside)) = own.and_then(|on| Some((on.parent, insides.get(&on.parent)?)))
+        else {
+            return Ok(None);
+        };
+        let from = self.entity_cell(who).ok_or(Notice::CannotUse)?;
+        if from != inside && from != home {
+            return Err(Notice::CannotUse);
+        }
+        let cell = self.cell_mut(from).ok_or(Notice::CannotUse)?;
+        let person = craft_seats::person_of(cell.peek(), who).ok_or(Notice::CannotUse)?;
+        craft_seats::commands(seat, &person)?;
+        if from == home && person.on.is_none_or(|on| on.parent != craft) {
+            // Somebody on foot beside the ship. The ship's cell says that this is too far away.
+            return Ok(None);
+        }
+        let Some(place) = place else {
+            return match from == home {
+                true => self.stand_one_up((craft, home, inside), who).map(Some),
+                false => Ok(None),
+            };
+        };
+        let cell = self.cell_mut(home).ok_or(Notice::CannotUse)?;
+        let (nth, at) = craft_seats::place_for(cell.peek(), &person, (craft, place))?;
+        if from == home {
+            let world = &mut cell.sim_mut().world;
+            craft_seats::let_out(world, who);
+            craft_seats::sit(world, who, (craft, nth));
+            return Ok(None);
+        }
+        let went = self.carry_over(who, (inside, home), at);
+        if let Some(cell) = self.cell_mut(home) {
+            craft_seats::sit(&mut cell.sim_mut().world, who, (craft, nth));
+        }
+        went.map(Some).ok_or(Notice::CannotUse)
+    }
+
+    /// The character `who` stands up from its seat in `craft`, which is in the cell `home`, and
+    /// goes into the cell `inside`.
+    fn stand_one_up(
+        &mut self,
+        (craft, home, inside): (SimId, CellId, CellId),
+        who: SimId,
+    ) -> Result<CrossingEntry, Notice> {
+        let cell = self.cell_mut(home).ok_or(Notice::CannotUse)?;
+        let body = cell.craft_body(craft).ok_or(Notice::CannotUse)?;
+        let catalog = std::sync::Arc::clone(cell.sim().level().vehicles());
+        let one = craft_seats::seated_as(cell.peek(), who).ok_or(Notice::CannotUse)?;
+        let place = (self.cell_mut(inside).zip(catalog.vehicle(body.class)))
+            .and_then(|(cell, def)| craft_seats::way_inside(cell.peek(), def, &one))
+            .ok_or(Notice::CannotUse)?;
+        if let Some(cell) = self.cell_mut(home) {
+            craft_seats::let_out(&mut cell.sim_mut().world, who);
+        }
+        self.carry_over(who, (home, inside), place)
             .ok_or(Notice::CannotUse)
     }
 

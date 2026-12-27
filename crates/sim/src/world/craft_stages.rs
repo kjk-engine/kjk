@@ -184,7 +184,7 @@ fn takeover(
                     stands_in: true,
                     ..CraftPilot::new(
                         InternId::of(skill),
-                        (first.faction).unwrap_or(crate::combat::sheet::factions::NEUTRAL),
+                        super::craft_spawn::faction_or_neutral(first.faction),
                     )
                 }));
             }

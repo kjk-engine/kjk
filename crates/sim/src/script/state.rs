@@ -1355,6 +1355,16 @@ impl State {
         });
     }
 
+    /// `who` no longer walks to a seat of a vehicle, or not to one of `vehicle`.
+    pub(crate) fn forget_seat(&mut self, who: ObjectId, vehicle: Option<ObjectId>) {
+        if let Some(queue) = self.actions.get_mut(&who.0) {
+            queue.retain(|queued| match queued.action {
+                Action::EnterSeat { vehicle: to, .. } => vehicle.is_some_and(|only| only != to),
+                _ => true,
+            });
+        }
+    }
+
     /// `who`'s queue cleared (`host` the host's two bodies, `View::host`).
     /// A pause in it stays: the executables' `ActionPauseConversation`
     /// queues nothing, it sets the object's pause at once, and

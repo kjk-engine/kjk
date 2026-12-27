@@ -9,12 +9,13 @@ use sim::probe::Checks;
 
 fn main() -> ExitCode {
     #[allow(clippy::type_complexity)]
-    let groups: [(&str, fn() -> Checks); 61] = [
+    let groups: [(&str, fn() -> Checks); 62] = [
         ("seats", vehicle_probes::seats),
         ("hover", vehicle_probes::hover),
         ("wheels and legs", vehicle_probes::rolling::probes),
         ("mounts", vehicle_probes::mounts::probes),
         ("run over", vehicle_probes::run_over::probes),
+        ("vehicle orders", vehicle_probes::crew_orders::probes),
         ("dunes", || {
             let games = vfs::discover(|name| std::env::var(name).ok());
             vehicle_probes::dunes::probes(&games)

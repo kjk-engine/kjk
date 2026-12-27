@@ -368,7 +368,7 @@ fn steer_away(
     };
     let out = craft.body.rot.turn([f64::from(far_m), 0.0, 0.0]);
     let place = craft.body.pos.past(out).unwrap_or(craft.body.pos);
-    let faction = faction.unwrap_or(crate::combat::sheet::factions::NEUTRAL);
+    let faction = super::craft_spawn::faction_or_neutral(faction);
     let pilot = CraftPilot {
         party,
         order: Order::Hold(place),

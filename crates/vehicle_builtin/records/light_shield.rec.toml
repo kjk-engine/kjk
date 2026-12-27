@@ -6,6 +6,7 @@ name = "Light shield generator"
 kind = "shield"
 size = 1
 mass_kg = 250
+price = 3000
 points = 200
 power_draw = 6
 

@@ -2070,11 +2070,7 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::SimPlugin>]) -> Sched
         core(super::craft_pilots::vehicle_steer, Stage::MoveVehicleSteer),
         core(craft_stages::vehicles, Stage::MoveVehicles),
         core(
-            (
-                super::craft_ramming::run_over,
-                super::craft_guns::vehicle_weapons,
-            )
-                .chain(),
+            super::craft_guns::vehicle_weapons,
             Stage::CombatVehicleWeapons,
         ),
         core(super::craft_guns::vehicle_hits, Stage::HitVehicles),

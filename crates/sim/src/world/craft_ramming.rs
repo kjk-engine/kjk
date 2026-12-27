@@ -11,6 +11,7 @@
 //! rules for friendly fire are those for the shots of the driver.
 
 use bevy_ecs::prelude::{Mut, Query, Res, ResMut};
+use bevy_ecs::system::SystemParam;
 use collision::player::body_extents;
 use collision::{CollisionWorld, Contents, Extents, UNIT};
 use sim_core::SimId;
@@ -107,22 +108,35 @@ type Walker<'a> = (
     Mut<'a, Fighting>,
 );
 
+/// Everybody whom a vehicle can drive into, and the vehicles.
+#[derive(SystemParam)]
+pub(super) struct Street<'w, 's> {
+    modes: Res<'w, ActiveSimModes>,
+    scenes: Res<'w, scene::Held>,
+    talking: Res<'w, Talking>,
+    scripts: Res<'w, Scripts>,
+    objects: Query<'w, 's, &'static Object>,
+    crafts: Crafts<'w, 's>,
+    actors: Query<'w, 's, Parts>,
+    hits: ResMut<'w, Hits>,
+}
+
 /// The first part of `Stage::CombatVehicleWeapons`: vehicles hurt and push aside whom they
 /// drove into in this tick.
-#[allow(clippy::type_complexity)]
 pub(super) fn run_over(
-    (clock, level, rulebook, modes): (
-        Res<Clock>,
-        Res<Static>,
-        Res<RuleBookRes>,
-        Res<ActiveSimModes>,
-    ),
-    (scenes, talking, scripts): (Res<scene::Held>, Res<Talking>, Res<Scripts>),
-    objects: Query<&Object>,
-    crafts: Crafts<'_, '_>,
-    mut actors: Query<Parts>,
-    mut hits: ResMut<Hits>,
+    (clock, level, rulebook): (&Clock, &Static, &RuleBookRes),
+    street: Street<'_, '_>,
 ) {
+    let Street {
+        modes,
+        scenes,
+        talking,
+        scripts,
+        objects,
+        crafts,
+        mut actors,
+        mut hits,
+    } = street;
     if clock.msec == 0
         || clock.reason == StepReason::Predict
         || actors.iter().all(|(.., on)| on.is_some())

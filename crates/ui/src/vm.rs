@@ -1309,6 +1309,96 @@ pub struct GalaxyView {
     pub host: bool,
 }
 
+/// The vehicle that the player's character sits in, as its screen shows it
+/// (`screens::vehicle`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VehicleView {
+    pub name: Vec<u8>,
+    pub seats: Vec<VehicleSeatView>,
+    /// The companions whom this player can tell where to sit.
+    pub companions: Vec<VehicleCompanionView>,
+    /// The ships of the squad that this vehicle leads.
+    pub squad: Vec<SquadShipView>,
+    /// Whether this player sits in the pilot's seat and so gives orders to the squad.
+    pub leads: bool,
+    pub places: Vec<PartPlaceView>,
+    pub credits: i32,
+    /// Whether the vehicle is docked where a workshop changes its parts.
+    pub workshop: bool,
+}
+
+/// A seat of a vehicle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VehicleSeatView {
+    pub id: u64,
+    pub name: Vec<u8>,
+    /// The name of who sits there. It is empty for a free seat.
+    pub taken_by: Vec<u8>,
+    /// Somebody of the vehicle's own crew works there while nobody else sits there.
+    pub crew: bool,
+    /// The seat is the pilot's. A companion never takes it.
+    pub pilot: bool,
+    pub locked: bool,
+}
+
+/// A companion on the screen for a vehicle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VehicleCompanionView {
+    /// Its body (`sim::SimId`).
+    pub id: u32,
+    pub name: Vec<u8>,
+    /// The seat of this vehicle that it sits in.
+    pub seat: Option<u64>,
+}
+
+/// A ship of the squad.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SquadShipView {
+    /// Its body (`sim::SimId`).
+    pub id: u32,
+    pub name: Vec<u8>,
+    /// What is left of its hull, in percent.
+    pub hull: u8,
+    /// How far away it is, in metres.
+    pub far_m: u32,
+    /// What it does now, such as "Follows you".
+    pub does: Vec<u8>,
+}
+
+/// A place for a part in a vehicle (a hardpoint).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PartPlaceView {
+    pub id: u64,
+    pub name: Vec<u8>,
+    /// The part that is there. It is empty when there is none.
+    pub part: Vec<u8>,
+    /// How much of the part is whole, in percent.
+    pub condition: u8,
+    /// What the workshop pays for the part that is there. `None` when there is no part, or
+    /// when the vehicle needs it.
+    pub worth: Option<i32>,
+    /// The other parts for this place.
+    pub choices: Vec<PartChoiceView>,
+}
+
+/// A part that a workshop can put into a place of a vehicle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PartChoiceView {
+    pub id: u64,
+    pub name: Vec<u8>,
+    /// What the workshop asks when it takes the old part in payment. Below zero, it is what the
+    /// workshop pays.
+    pub price: i32,
+    /// Why the vehicle cannot have the part, such as its mass. It is empty when it can.
+    pub refused: Vec<u8>,
+}
+
 /// The co-op lobby as the lobby screen shows it, made by the game from the
 /// host's lobby state. Game text (names, classes, the area) is in the
 /// game's code page. Player names are shown as their games sent them.
@@ -2102,6 +2192,10 @@ pub struct ViewModel {
     pub calls: CallsView,
     /// The galaxy map a script showed (`screens::galaxy_map`).
     pub galaxy: Option<GalaxyView>,
+    /// The vehicle that the player's character sits in, while its screen is open
+    /// (`screens::vehicle`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vehicle: Option<VehicleView>,
     /// The party table the host last told this player
     /// (`screens::party`).
     pub party_selection: Option<PartySelectionView>,

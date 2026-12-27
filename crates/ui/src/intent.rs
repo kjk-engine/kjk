@@ -212,12 +212,40 @@ pub enum GameAction {
     /// What the player does on the screen of a mod that is open
     /// (`screens::mod_screen`).
     Screen(ScreenAct),
+    /// An order from the screen for a vehicle (`screens::vehicle`).
+    Vehicle(VehicleAct),
     /// An event for the view mods, as a HUD control with `on_press =
     /// "view:<input_id>:<arg>"` sends it.
     ViewEvent {
         input_id: String,
         arg: i32,
     },
+}
+
+/// An order that a player gives on the screen for a vehicle (`sim::action::CraftOrder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VehicleAct {
+    /// One ship of the own squad gets the order, or all of them when `ship` is `None`.
+    Squad {
+        ship: Option<u32>,
+        order: SquadOrder,
+    },
+    /// The companion `who` takes the seat, or gets out when there is none. A seat is named by
+    /// the number that the game gave it (`vm::VehicleSeatView::id`).
+    Crew { who: u32, seat: Option<u64> },
+    /// The workshop puts the part into the place, or takes the old one out when there is none.
+    Part { place: u64, part: Option<u64> },
+}
+
+/// What the ships of a squad do (`sim::action::WingOrder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SquadOrder {
+    /// They attack the enemy that the pilot of the first ship aims at.
+    Attack,
+    /// Each of them picks its own enemies.
+    Free,
+    Follow,
+    Hold,
 }
 
 /// What a player does on the screen of a mod (`sim::action::ScreenUse`).

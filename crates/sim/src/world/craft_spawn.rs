@@ -61,6 +61,11 @@ pub struct Called {
     pub yaw: f32,
 }
 
+/// The faction of whoever flew a vehicle before. A vehicle that nobody flew is neutral.
+pub(super) fn faction_or_neutral(faction: Option<u8>) -> u8 {
+    faction.unwrap_or(factions::NEUTRAL)
+}
+
 /// Puts the vehicle in front of the player's character. When it has no room there, it
 /// goes to the nearest side of the character that has. The player is told when there
 /// is no room at all, or when the vehicle cannot move here. A station cannot move

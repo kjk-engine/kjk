@@ -627,6 +627,23 @@ summary = "A station gives the hull and each part of a docked ship {vehicles.rep
 source = "ours"
 see = "sim::world::craft_repairs::run"
 
+[workshop]
+title = "Workshops"
+summary = """
+A player can change the parts of a vehicle that is docked at a station with a workshop. The
+player pays the price of the new part. The workshop takes the old part for
+{vehicles.workshop.trade_in} of its price. It pays less when the part is damaged.
+"""
+
+[workshop.trade_in]
+name = "Value of Old Parts"
+value = 0.5
+unit = "×"
+range = [0.0, 1.0]
+summary = "A workshop takes an old part for {vehicles.workshop.trade_in} of its price."
+source = "ours"
+see = "vehicle_api::fitting::price"
+
 [console]
 title = "Vehicles from the Console"
 summary = """
