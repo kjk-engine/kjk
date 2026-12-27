@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use asset_odyssey::model::{MeshIr, ModelIr};
+use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use collision::Brush;
@@ -35,6 +36,18 @@ use crate::viewer::LoadedScene;
 
 /// The light in a room without windows.
 const LAMPS: [f32; 3] = [0.62, 0.62, 0.66];
+
+/// The pictures of the walls, which show plates of 1 by 1 metres. The first one is for floors
+/// and ceilings, and the others are for walls that face along the ship and to its sides. Each
+/// has another shade of grey, so that the edges can be seen.
+const PLATES: [(&str, u8); 3] = [
+    ("kjk_ship_inside_top", 235),
+    ("kjk_ship_inside_x", 196),
+    ("kjk_ship_inside_y", 214),
+];
+
+/// The width and the height of such a picture in texels. It shows 2 by 2 plates.
+const PLATES_SIDE: u32 = 128;
 
 /// The colour of a wall that has none in the record.
 const WALL: [f32; 3] = [0.82, 0.84, 0.9];
@@ -62,16 +75,50 @@ pub fn scene(name: &str, level: &Level, ship: InternId, at: Option<&InGalaxy>) -
         // It has no lightmap, and a static model without one stays black.
         room.is_static = false;
         scene.models.push(room);
-        scene.textures.extend(course::check_textures());
+        scene.textures.extend(plates());
     }
     scene.ambient = LAMPS;
     scene
 }
 
+/// The pictures of [`PLATES`].
+fn plates() -> impl Iterator<Item = (String, TextureIr)> {
+    let shade = |grey: u8, x: u32, y: u32| {
+        // How far the texel is from the nearest edge of its plate.
+        let edge = |at: u32| {
+            let at = at % (PLATES_SIDE / 2);
+            at.min(PLATES_SIDE / 2 - 1 - at)
+        };
+        match edge(x).min(edge(y)) {
+            0 => grey / 2,
+            1 => grey - grey / 8,
+            _ => grey,
+        }
+    };
+    PLATES.into_iter().map(move |(name, grey)| {
+        let texels = (0..PLATES_SIDE).flat_map(|y| (0..PLATES_SIDE).map(move |x| (x, y)));
+        let texels = texels.flat_map(|(x, y)| {
+            let grey = shade(grey, x, y);
+            [grey, grey, grey.saturating_add(6), 255]
+        });
+        let picture = TextureIr {
+            width: PLATES_SIDE,
+            height: PLATES_SIDE,
+            encoding: Encoding::Rgba8,
+            mips: vec![texels.collect()],
+            cube: false,
+            frames: 1,
+            facts: TextureFacts::default(),
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+        };
+        (name.to_string(), picture)
+    })
+}
+
 /// The walls and the windows of a room.
 fn model(inside: &InsideRecord) -> ModelIr {
     let mut meshes: BTreeMap<([u32; 3], bool, usize), MeshIr> = BTreeMap::new();
-    let textures = course::check_textures();
     let walls = inside.walls.iter().map(|wall| (wall, false));
     let windows = inside.windows.iter().map(|window| (window, true));
     for (RoomBox { from, to, color }, is_glass) in walls.chain(windows) {
@@ -85,7 +132,7 @@ fn model(inside: &InsideRecord) -> ModelIr {
                 diffuse: color,
                 alpha: if is_glass { GLASS_HIDES } else { 1.0 },
                 shadow: !is_glass,
-                ..course::mesh(&textures[which].0)
+                ..course::mesh(PLATES[which].0)
             });
             course::add_face(mesh, &brush, nth, axes);
         }
