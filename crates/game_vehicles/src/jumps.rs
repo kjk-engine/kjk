@@ -8,11 +8,10 @@ use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use kjk_game::fx_model::Spawning;
 use kjk_game::heat_haze::HeatHazeMaterial;
-use kjk_game::hud_api::{DrawnCrafts, OwnView, SceneSwap};
+use kjk_game::hud_api::{DrawnCrafts, Jumping, OwnView, SceneSwap, jumping};
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, SceneEntity, game_to_bevy, to_bevy_exact};
-use kjk_game::space_view::{self, Jumping};
 
 use crate::shots::Look;
 
@@ -112,7 +111,7 @@ pub fn draw<H: RenderHub>(
             commands.entity(entity).try_despawn();
         }
     }
-    let jumping = space_view::jumping(&own, &swap.level);
+    let jumping = jumping(&own, &swap.level);
     let ship = jumping.as_ref().and_then(|jumping| {
         if jumping.is_inside {
             return Some((Vec3::ZERO, Quat::IDENTITY));
