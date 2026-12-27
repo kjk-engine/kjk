@@ -1175,7 +1175,7 @@ fn on_stage(
         };
     }
     let stage = viewer::model(resolver, STAGE)?.ok_or(format!("{STAGE}.mdl: not found"))?;
-    let body = ready.models.first().map(|body| &*body.ir);
+    let body = ready.models.first().map(|body| &body.ir);
     ready.frame = through_lens(stage_eye(&stage, body, own_hook)?);
     let pose = pose(alignment);
     let clip = stage.animations.iter().find(|clip| clip.name == pose);
