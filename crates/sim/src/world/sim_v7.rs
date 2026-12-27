@@ -3559,11 +3559,11 @@ fn combat_use_item_kind(
     let library = level.scripts()?;
     let held = scripts_state.items.get(&item)?;
     let facts = scripts_state.item_facts(library.items(), &held.template)?;
-    if facts.plot {
-        return None;
-    }
-    let (kind, _) = classify_item_consumable(facts)?;
-    (kind != consumable_kind::MINE).then_some(kind)
+    facts
+        .used_by_combat_mode()
+        .then(|| classify_item_consumable(facts))
+        .flatten()
+        .map(|(kind, _)| kind)
 }
 
 fn exec_switch_weapon_set(

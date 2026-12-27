@@ -3285,6 +3285,9 @@ struct Clips {
     rest: Vec<(Option<usize>, Vec3, Quat)>,
     /// The nodes left as the last clip put them (`held_nodes`).
     held: Vec<bool>,
+    /// The nodes its death clips throw out of sight
+    /// (`ragdolls::thrown_nodes`).
+    thrown: Vec<bool>,
     lean: Option<Lean>,
     /// How far down into its crouch it is (0 to 1), and when (sim ms) that
     /// was last eased (`acting::CROUCH`).
@@ -3370,6 +3373,8 @@ struct Body {
     nodes: Vec<Entity>,
     look: Look,
     doll: Option<Arc<Doll>>,
+    /// Whether it has fallen as a ragdoll (`at_rest`).
+    fell: bool,
     /// Its `camerahook` node, its model's else the head's hung on it:
     /// where the dialog camera finds its head (`play_view::head_point`);
     /// without one, `talk_height`.
@@ -5091,6 +5096,10 @@ impl Cast {
                 cycled_ms: None,
                 rest: rest_of(&placed.ir),
                 held: held_nodes(&placed.ir, pause.as_deref()),
+                thrown: ragdolls::thrown_nodes(
+                    &placed.ir,
+                    [die, dead].into_iter().filter_map(Option::as_deref),
+                ),
                 lean: Lean::new(view.ground_tilt),
                 kneel: 0.0,
                 kneel_ms: None,
@@ -5221,6 +5230,7 @@ impl Cast {
             nodes,
             look,
             doll,
+            fell: false,
             camera: None,
             facing: None,
             bullets: [None; 2],
@@ -6053,6 +6063,7 @@ impl Cast {
             // must get up, and one dying in place lies as its clip leaves it.
             let in_place = dying_in_place(&at);
             let falls = (at.dead || blasted.is_some()) && member.body.doll.is_some() && !in_place;
+            member.body.fell |= falls;
             let death_plays = member.playing_death(ms);
             // Holstered guns drawn or put away as the body readies them
             // (`draw_anim`): only a body that carries them.
@@ -6236,9 +6247,11 @@ impl Cast {
                 staged,
                 // One in its rig mode cross-fade is posed in full every
                 // frame until the fade ends, standing still too, so the
-                // fade blends a fresh pose each frame.
+                // fade blends a fresh pose each frame. So is one that gets
+                // up from a fall, which eases into this frame's pose.
                 full: posing.contains(&id)
                     || falls
+                    || self.ragdolls.is_rising(id)
                     || in_place
                     || death_plays
                     || self.odyssey_anim.is_cross_fading(id, ms),
@@ -7160,7 +7173,12 @@ fn as_drawn_dead(
                 .map(|s| f64::from(s.frame_count) * 1000.0 / f64::from(s.frames_per_second));
             (Lengths::Rest(moved), length_ms)
         }
-        Look::Clips(clips) => (Lengths::Drawn, clips.die_ms()),
+        Look::Clips(clips) => (
+            Lengths::Drawn {
+                thrown: &clips.thrown,
+            },
+            clips.die_ms(),
+        ),
         Look::Ja => return None,
     };
     let root = transforms.get(member.body.root).ok()?;
@@ -7240,12 +7258,20 @@ pub fn held_nodes(ir: &ModelIr, pause: Option<&AnimationIr>) -> Vec<bool> {
 /// set it, never as a clip since ended left it (a lying clip's turn of the
 /// root dummy, which would tilt the whole body once it stands again). Only
 /// a node that moved is written.
+///
+/// `fell` is the ragdoll of a body that has fallen as one. The nodes that a
+/// fall places go back to rest too, `held` or not, because the fall moved
+/// them and no clip did. A head that is a model of its own hangs on
+/// `headhook`, which no standing clip keys. It would keep the place and the
+/// turn that the fall gave it, and sink into the chest as the body got up.
 pub(crate) fn at_rest(
     (nodes, rest, held): (&[Entity], &Rest, &[bool]),
+    fell: Option<&Doll>,
     transforms: &mut impl Transforms,
 ) {
     for (index, (&entity, &(_, translation, rotation))) in nodes.iter().zip(rest).enumerate() {
-        if held.get(index).copied().unwrap_or(false) {
+        if held.get(index).copied().unwrap_or(false) && !fell.is_some_and(|doll| doll.places(index))
+        {
             continue;
         }
         // Read first, so a node is marked changed only when it is written.
@@ -10148,7 +10174,11 @@ fn place<T: Transforms>(
             if let Some(bone) = &body.head {
                 figure.head.undo(bone, transforms);
             }
-            at_rest((&body.nodes, &rig.rest, &rig.held), transforms);
+            at_rest(
+                (&body.nodes, &rig.rest, &rig.held),
+                body.doll.as_deref().filter(|_| body.fell),
+                transforms,
+            );
             let face = body.face.as_ref();
             if let Some(face) = face {
                 face.stand((ms, at.alive), transforms);
@@ -10852,7 +10882,11 @@ fn place<T: Transforms>(
                 if let Some(bone) = &body.head {
                     figure.head.undo(bone, transforms);
                 }
-                at_rest((&body.nodes, &clips.rest, &clips.held), transforms);
+                at_rest(
+                    (&body.nodes, &clips.rest, &clips.held),
+                    body.doll.as_deref().filter(|_| body.fell),
+                    transforms,
+                );
                 let playing = body.playing.as_mut();
                 let face = body.face.as_ref();
                 clips.pose(

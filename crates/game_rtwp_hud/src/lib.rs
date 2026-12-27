@@ -843,7 +843,14 @@ fn handle_classic_hud_view_event(
         }
     };
 
-    let handled = model.handle_ui_event(kind, input_id, arg, own_entity, send);
+    // A device's use is the engine's own action, not a mod input.
+    let mut used = Vec::new();
+    let handled = model.handle_ui_event(kind, input_id, arg, own_entity, send, |action| {
+        used.push(action);
+    });
+    if let Some(out) = outgoing {
+        out.0.extend(used);
+    }
     if handled && let Some(mod_id) = hud_mod {
         model.publish_to_bus(bus, mod_id);
     }
@@ -940,7 +947,20 @@ fn navigate_kotor_hud(
         let down = presses.any_shifted(&[GamepadButton::DPadDown]);
         let confirm = presses.any_shifted(&[GamepadButton::South]);
         if left || right || up || down || confirm {
-            hud_model.handle_bar_gamepad_nav(left, right, up, down, confirm, own_entity, &mut send);
+            let mut used = Vec::new();
+            hud_model.handle_bar_gamepad_nav(
+                left,
+                right,
+                up,
+                down,
+                confirm,
+                own_entity,
+                &mut send,
+                |action| used.push(action),
+            );
+            if let Some(out) = outgoing.as_deref_mut() {
+                out.0.extend(used);
+            }
             if let Some(ui) = ui.as_deref_mut() {
                 if let Some(mod_id) = hud_mod.as_deref() {
                     hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
