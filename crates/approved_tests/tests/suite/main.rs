@@ -7,6 +7,7 @@ mod classic_mock;
 #[path = "../vanilla_gff/mod.rs"]
 mod vanilla_gff;
 
+mod batch2_classic_combat_and_recovery;
 mod batch4_gameplay_and_arrivals;
 mod companion_maps;
 mod dialogue_voices;
@@ -126,6 +127,7 @@ mod replay_corpus;
 mod shader_lookdev_rewrite;
 mod sim_inputs_boundary;
 mod sim_inputs_golden;
+mod store_cache_recovery;
 mod studio_bake_serve;
 mod studio_editor;
 mod studio_formats_and_ja;

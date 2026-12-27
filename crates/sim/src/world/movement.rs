@@ -1974,8 +1974,7 @@ pub(super) fn move_actors(
         // replaces what a script or a line played on it, as reone's creature
         // takes its move clip and plays no other while it moves. A death's
         // clip and a scene's blow play on.
-        if routed
-            && fighting.0.alive()
+        if fighting.0.alive()
             && math::flat_distance(before, player.0.origin) > WALKED
             && fighting.0.acting.is_some_and(|acting| {
                 acting.playing(clock.time_ms)

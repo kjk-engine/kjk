@@ -93,6 +93,10 @@ const PROBES: &[Probe] = &[
         "cutscene_saber_ignites_on_anim_and_fake_combat",
         cutscene_saber_ignites_on_anim_and_fake_combat,
     ),
+    (
+        "equipped_saber_in_talk_held_unlit",
+        equipped_saber_in_talk_held_unlit,
+    ),
     ("party_sheathes_in_talk", party_sheathes_in_talk),
     ("equipped_in_talk_stays_out", equipped_in_talk_stays_out),
     ("drawn_put_away_in_talk", drawn_put_away_in_talk),
@@ -3783,7 +3787,9 @@ fn equipped_in_talk_stays_out() -> Found {
         )
         .ok_or("no blade made")?;
     ground.world.set_script_state(state);
-    let out = |ground: &mut Ground| ground.fighter(companion, |f| f.saber.on) == Some(true);
+    let out = |ground: &mut Ground| {
+        ground.fighter(companion, |f| f.sheath) == Some(crate::combat::Sheath::Lit)
+    };
     ground.run_by("probe_begin", companion);
     ground.idle(1000);
     let away = !out(&mut ground);
@@ -3801,6 +3807,42 @@ fn equipped_in_talk_stays_out() -> Found {
         format!(
             "away in its talk {away}; out after the script from step {came:?}, out since {stayed}; the talk still on {talks}"
         ),
+    )
+}
+
+/// Equipping a lightsaber during a conversation holds it in hand
+/// (`Sheath::Lit`) without forcing `saber.on = true`, so a practice or
+/// modded saber is visible in hand while a lighting animation can still
+/// ignite it.
+fn equipped_saber_in_talk_held_unlit() -> Found {
+    let (mut ground, companion) = jedi_companion()?;
+    let mut facts = crate::inventory::ItemFacts::plain("probe_blade");
+    facts.weapon = Some(crate::combat::Weapon {
+        delivery: crate::combat::sheet::Delivery::Saber(crate::combat::sheet::SaberShape::Single),
+        ..crate::combat::Weapon::UNARMED
+    });
+    let catalog = crate::inventory::Catalog::new([facts]);
+    let mut state = ground.world.script_state().clone();
+    state
+        .make_item(
+            &catalog,
+            "probe_blade",
+            companion.0,
+            1,
+            Some(RIGHT_HAND as u8),
+        )
+        .ok_or("no saber made")?;
+    ground.world.set_script_state(state);
+    ground.run_by("probe_begin", companion);
+    ground.idle(1000);
+    ground.run_by("probe_equip_own", companion);
+    ground.idle(200);
+    let sheath = ground.fighter(companion, |f| f.sheath);
+    let on = ground.fighter(companion, |f| f.saber.on);
+    let talks = ground.last.talk.party().is_some();
+    check(
+        talks && sheath == Some(crate::combat::Sheath::Lit) && on == Some(false),
+        format!("talks={talks}, sheath={sheath:?}, saber.on={on:?}"),
     )
 }
 

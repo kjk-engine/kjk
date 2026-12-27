@@ -801,7 +801,9 @@ fn effect_type(modifies: Modifies, amount: i16) -> &'static str {
         | Modifies::PsychicStatic
         | Modifies::Faction
         | Modifies::VpRegen
-        | Modifies::FpRegen => "EFFECT_TYPE_INVALIDEFFECT",
+        | Modifies::FpRegen
+        | Modifies::Knockdown => "EFFECT_TYPE_INVALIDEFFECT",
+        Modifies::Hold => "EFFECT_TYPE_PARALYZE",
     }
 }
 
@@ -4447,6 +4449,9 @@ impl Engine<'_> {
             GetEffectType => Value::Int(match self.slot(args, 0) {
                 // A state's by its number (the executable's table).
                 Some((_, l)) if l.modifies == Modifies::State => state::effect_type(l.of),
+                Some((_, l)) if l.modifies == Modifies::Hold && state::effect_type(l.of) != 0 => {
+                    state::effect_type(l.of)
+                }
                 Some((_, l)) => self
                     .library
                     .constant(effect_type(l.modifies, l.amount))
@@ -6570,27 +6575,17 @@ impl Engine<'_> {
                     // `k_pdan_cut01`). The executables never put a weapon
                     // away. kjk puts a party member's away in a conversation
                     // (`Arms::at_rest`), and this keeps that rule from hiding
-                    // the weapon the scene asked for. A lightsaber is left to
-                    // that rule, because out here means lit.
+                    // the weapon the scene asked for without changing
+                    // `saber.on` or blocking `light_cutscene_sabers`.
                     use crate::inventory::slots;
                     let host = view.host(&self.state.party);
                     let hand = matches!(slot, slots::RIGHT_WEAPON | slots::LEFT_WEAPON);
-                    let saber = facts(self.state, catalog, item)
-                        .and_then(|facts| facts.weapon)
-                        .is_some_and(|weapon| {
-                            matches!(weapon.delivery, crate::combat::sheet::Delivery::Saber(_))
-                        });
                     if hand
-                        && !saber
                         && self.state.items.get(&item.0).map(|held| held.slot) == Some(Some(slot))
                         && self.character(caller).is_some_and(|c| c.party)
                         && self.state.talk.with(caller, host).is_some()
                     {
-                        self.out.changes.push(Change::SaberPower {
-                            who: caller,
-                            on: true,
-                            held: true,
-                        });
+                        self.out.changes.push(Change::HoldWeapon { who: caller });
                     }
                 }
                 Value::Int(0)
@@ -6750,6 +6745,7 @@ impl Engine<'_> {
     fn exists(&self, id: ObjectId) -> bool {
         (self.view.thing(id).is_some() || self.out.made.iter().any(|made| made.id == id))
             && !self.out.deleted.contains(&id)
+            && !self.out.destroyed.contains(&id)
     }
 
     /// Whether a script destroyed `id` this step (`DestroyObject` with no

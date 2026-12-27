@@ -937,35 +937,16 @@ fn draw(
         let Some(def) = current.entities.iter().find(|e| e.id == def_id) else {
             continue;
         };
-        let from_u = gun_muzzle(&guns, &places, (ex.attacker, 0))
-            .unwrap_or_else(|| Vec3::from_array(att.position) / UNIT + Vec3::new(0.0, 0.0, 42.0));
         let to_u = Vec3::from_array(def.position) / UNIT + Vec3::new(0.0, 0.0, 42.0);
-        let delta = to_u - from_u;
-        let dist_u = delta.length();
-        if dist_u < 1.0 {
+        let fallback_from_u = gun_muzzle(&guns, &places, (ex.attacker, 0))
+            .unwrap_or_else(|| Vec3::from_array(att.position) / UNIT + Vec3::new(0.0, 0.0, 42.0));
+        let dist_check = (to_u - fallback_from_u).length();
+        if dist_check < 1.0 {
             continue;
         }
-        let dist_m = dist_u * UNIT;
+        let dist_m = dist_check * UNIT;
         let flight_ms = (dist_m / 36.0 * 1000.0).clamp(60.0, 450.0);
-        let main_weapon = att.sheet.map(|s| s.main_weapon());
-        let model_and_tint = main_weapon
-            .as_ref()
-            .and_then(|w| bolt_model(kotor, w, false))
-            .or_else(|| {
-                let ammo = kotor?.ammo(12)?;
-                let model = ammo.models[0].clone()?;
-                Some((model, Vec3::new(1.0, 0.25, 0.15)))
-            });
-        let Some((model, tint)) = model_and_tint else {
-            continue;
-        };
-        let base_item = main_weapon.map_or(12, |w| w.base_item);
-        let blaster = main_weapon
-            .and_then(|w| match w.delivery {
-                Delivery::Blaster(b) => Some(b),
-                _ => None,
-            })
-            .unwrap_or(sim::combat::sheet::Blaster::Pistol);
+        let fallback_weapon = att.sheet.map(|s| s.main_weapon());
         // The swing's shots (`weapondischarge.2da`), by the shooter's body:
         // a droid's own row first, then the row every body shares.
         let look = att
@@ -976,9 +957,40 @@ fn draw(
         let quiet_carrier = carrier_heard_elsewhere(ex);
         let mut carrier = None;
         for bolt in exchange_bolts(ex, shots.as_ref(), flight_ms) {
+            let hand = shots
+                .as_ref()
+                .map_or(0, |s| s.hand(usize::from(bolt.index)));
+            let weapon = att
+                .sheet
+                .and_then(|s| s.weapons[usize::from(hand)].or(s.weapons[0]))
+                .or(fallback_weapon);
+            let model_and_tint = weapon
+                .as_ref()
+                .and_then(|w| bolt_model(kotor, w, false))
+                .or_else(|| {
+                    let ammo = kotor?.ammo(12)?;
+                    let model = ammo.models[0].clone()?;
+                    Some((model, Vec3::new(1.0, 0.25, 0.15)))
+                });
+            let Some((model, tint)) = model_and_tint else {
+                continue;
+            };
+            let base_item = weapon.map_or(12, |w| w.base_item);
+            let blaster = weapon
+                .and_then(|w| match w.delivery {
+                    Delivery::Blaster(b) => Some(b),
+                    _ => None,
+                })
+                .unwrap_or(sim::combat::sheet::Blaster::Pistol);
+            let from_u = gun_muzzle(&guns, &places, (ex.attacker, hand)).unwrap_or(fallback_from_u);
+            let delta = to_u - from_u;
+            let dist_u = delta.length();
+            if dist_u < 1.0 {
+                continue;
+            }
             let shot = Shot {
                 by: ex.attacker,
-                hand: 0,
+                hand,
                 base_item,
                 blaster,
                 special: None,
@@ -1022,14 +1034,14 @@ fn draw(
                 cues.push(cue);
             }
             if bolt.carries {
-                carrier = Some(bolt);
+                carrier = Some((bolt, from_u, model, tint));
             }
         }
         // A deflected bolt leaves the target's lightsaber as the carrier bolt
         // arrives: a reflected shot flies straight back into the shooter's
         // chest (matching the delayed reflected impact), while a harmless
         // deflection ricochets off at a sideways/upward angle.
-        let Some(carrier) = carrier else {
+        let Some((carrier, from_u, model, tint)) = carrier else {
             continue;
         };
         let (hit_ms, travel_ms) = (carrier.until, carrier.until - carrier.fired);
