@@ -31,6 +31,9 @@ pub const PLAN: &str = "plan.json";
 /// The name of the close-up picture of the item in the hand.
 pub const CLOSE_UP: &str = "hand";
 
+/// How the names of the pictures of a new game begin.
+pub const NEW_GAME_SHOT: &str = "new-game-";
+
 /// The item in what a picture shows, when its template has no ordinary name.
 const ITEM: &str = "The item";
 const ITEMS: &str = "The two items";
@@ -55,7 +58,8 @@ const MOST_REPLIES: usize = 4;
 /// The most things of a mod in an area that get pictures.
 const MOST_THINGS: usize = 4;
 
-/// What to try. Without a wish, kjk tries the first thing that the mod adds.
+/// What to try. Without a wish, kjk tries the first thing that the mod adds,
+/// or starts a new game when it cannot tell what to show.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrialWish {
@@ -81,6 +85,20 @@ pub struct TrialWish {
     pub module: Option<String>,
     /// Whether to show the main menu and the other screens.
     pub menus: bool,
+    /// Where the game starts, when the wish names nothing else to show.
+    pub start: Option<Start>,
+}
+
+/// Where the game of a trial starts. The names are those of
+/// [`mod_manager::projects::STARTS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Start {
+    /// A new game, with the scripts of the mod
+    NewGame,
+    /// A small area with an enemy, where the character has the first item or
+    /// Force power of the mod
+    TestArea,
 }
 
 /// What the child process does, as its parent writes it.
@@ -166,6 +184,7 @@ enum Subject {
     Item(String),
     Area(String),
     Menus,
+    NewGame,
     Fight,
 }
 
@@ -226,6 +245,7 @@ impl Trial<'_> {
             Subject::Item(item) => self.item(&item)?,
             Subject::Area(module) => self.area(&module)?,
             Subject::Menus => self.menus(),
+            Subject::NewGame => self.new_game(),
             Subject::Fight => self.fight(),
         }
         if !self.job.window && self.changes_movement()? {
@@ -265,7 +285,8 @@ impl Trial<'_> {
 
     /// What the caller asked for, or else the first of these that the mod
     /// has: an item, a Force power, a character with a conversation, a change
-    /// of an area, or a file for the menus. Any other mod is tried in a fight.
+    /// of an area, or a file for the menus. A mod that changes fights or the
+    /// look of things is tried in a fight, and any other mod in a new game.
     fn subject(&mut self) -> Result<Subject, String> {
         let wish = self.wish;
         if wish.menus {
@@ -278,6 +299,21 @@ impl Trial<'_> {
                 return Err("The menus are tried alone. Leave out the item, the power, the script, the module and the character to talk to.".into());
             }
             return Ok(Subject::Menus);
+        }
+        let started_alone = TrialWish {
+            start: Some(Start::NewGame),
+            ..TrialWish::default()
+        };
+        if wish.start == Some(Start::NewGame) {
+            if *wish != started_alone {
+                return Err("A new game is tried alone. Leave out the item, the power, the script, the module and the character to talk to.".into());
+            }
+            return Ok(Subject::NewGame);
+        }
+        if wish.start.is_some()
+            && (wish.talk.is_some() || wish.script.is_some() || wish.module.is_some())
+        {
+            return Err("The test area shows an item, a Force power or a fight. Leave out the script, the module and the character to talk to.".into());
         }
         if let Some(script) = &wish.script {
             if wish.talk.is_some() || wish.power.is_some() || !wish.give.is_empty() {
@@ -310,14 +346,25 @@ impl Trial<'_> {
             Subject::Item(item.template)
         } else if let Some(power) = powers.next() {
             Subject::Power(power)
+        } else if wish.start == Some(Start::TestArea) {
+            Subject::Fight
         } else if let Some((tag, module)) = talkers.next() {
             Subject::Talk { tag, module }
         } else if let Some(module) = modules.first() {
             Subject::Area(module.clone())
         } else if menus {
             Subject::Menus
-        } else {
+        } else if self.changes_fights() {
             Subject::Fight
+        } else {
+            let how = match self.job.mcp {
+                true => "with the argument talk, script or module",
+                false => "with --talk, --script or --module",
+            };
+            self.plan.notes.push(format!(
+                "kjk cannot tell where in the game the changes of this mod show, so it started a new game. Name a character, a script or an area {how} to see something else."
+            ));
+            Subject::NewGame
         };
         // What the caller could ask for too.
         let asked = |name, value| self.asked(name, value);
@@ -417,6 +464,27 @@ impl Trial<'_> {
     /// Whether the mod changes the menus or the music.
     fn changes_menus(&self) -> bool {
         self.has_folder("ui") || self.has_folder("streammusic") || self.checked.has_type("gui")
+    }
+
+    /// Whether a fight shows something of the mod: a rule, a number of a table,
+    /// a picture, a model or the code of a hook. A fight does not run the
+    /// scripts and the conversations of a mod, so a mod with one of them is
+    /// better seen in the game itself.
+    fn changes_fights(&self) -> bool {
+        let in_fights = (["rules", "wasm", "view_wasm"].iter())
+            .any(|folder| self.has_folder(folder))
+            || !self.checked.textures().is_empty()
+            || !self.checked.models().is_empty()
+            || (self.checked.patches.iter())
+                .any(|(_, patch)| matches!(patch.record, RecordId::TwoDa { .. }));
+        let in_story = (["nss", "ncs", "dlg", "mod"].iter()).any(|own| self.checked.has_type(own))
+            || (self.checked.patches.iter()).any(|(_, patch)| {
+                matches!(
+                    patch.record,
+                    RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. }
+                )
+            });
+        in_fights && !in_story
     }
 
     fn has_folder(&self, name: &str) -> bool {
@@ -851,6 +919,30 @@ impl Trial<'_> {
         self.game_run(args, script);
     }
 
+    /// The start of a new game, where the scripts of the mod run. A person
+    /// starts at the main menu, so that they make their character first.
+    fn new_game(&mut self) {
+        let game = self.game();
+        if self.job.window {
+            self.plan.tried = "The game opens its main menu, where a new game starts.".into();
+            self.game_run(words(&["--game", game.key()]), Script::default());
+            return;
+        }
+        let module = ui::intent::new_game_module(game);
+        self.plan.tried = format!("A new game starts in the module {module}.");
+        let mut script = Script::default();
+        script.run("wait world");
+        let mut before = 0;
+        for (nth, second) in NEW_GAME_SHOTS.into_iter().enumerate() {
+            script.run(format!("wait {}s", second - before)).shot(
+                &format!("{NEW_GAME_SHOT}{}", nth + 1),
+                format!("The new game after {second} seconds"),
+            );
+            before = second;
+        }
+        self.game_run(words(&["play", "--stage", module]), script);
+    }
+
     /// A fight in the test area.
     fn fight(&mut self) {
         self.plan.tried = "A character in a test area fights an enemy.".into();
@@ -896,6 +988,9 @@ const READY: u32 = 330;
 
 /// The steps for the pictures of the strikes after that.
 const STRIKES: [u32; 3] = [540, 600, 750];
+
+/// The seconds of a new game that have a picture.
+const NEW_GAME_SHOTS: [u32; 4] = [2, 8, 20, 40];
 
 /// The steps for the pictures of a Force power. The character casts it from
 /// step 375 on.

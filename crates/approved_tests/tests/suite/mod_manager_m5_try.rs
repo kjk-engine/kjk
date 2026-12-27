@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use fmt_odyssey::CodePage;
 use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue};
 use kjk::mod_making::trial_profile;
-use kjk::mod_trial::{Job, Plan, TrialWish, plan};
+use kjk::mod_trial::{Job, Plan, Start, TrialWish, plan};
 use kjk::mod_try::{TryWish, for_card, read_log, try_mod};
 use kjk_game::arena;
 use kjk_game::profile::LoadedProfile;
@@ -175,7 +175,17 @@ fn a_trial_shows_what_the_mod_adds() {
         Vec<Vec<&'a str>>,
     );
     let arena = ("--stage", "arena:001ebo");
-    let cases: [Case; 10] = [
+    let new_game = || vec![vec!["new-game-1", "new-game-2", "new-game-3", "new-game-4"]];
+    let fight = || vec![joined(&[&["start"], &FIGHT, &["character"]])];
+    let start = |start| TrialWish {
+        start: Some(start),
+        ..TrialWish::default()
+    };
+    let story = mod_with(&[("override/ours_go.ncs", b"")]);
+    // The scripts of a mod do not run in a fight, also when it has a picture.
+    let mut painted = story.clone();
+    painted.extend(paint.clone());
+    let cases: [Case; 15] = [
         (
             &whole,
             nothing.clone(),
@@ -256,10 +266,50 @@ fn a_trial_shows_what_the_mod_adds() {
         (
             &mod_with(&[]),
             nothing.clone(),
+            "new game",
+            &[],
+            new_game(),
+            new_game(),
+        ),
+        (
+            &story,
+            nothing.clone(),
+            "new game",
+            &[],
+            new_game(),
+            new_game(),
+        ),
+        (
+            &painted,
+            nothing.clone(),
+            "new game",
+            &[],
+            new_game(),
+            new_game(),
+        ),
+        (
+            &story,
+            start(Start::TestArea),
             "fights an enemy",
             &[arena],
-            vec![joined(&[&["start"], &FIGHT, &["character"]])],
-            vec![joined(&[&["start"], &FIGHT, &["character"]])],
+            fight(),
+            fight(),
+        ),
+        (
+            &whole,
+            start(Start::NewGame),
+            "new game",
+            &[],
+            new_game(),
+            new_game(),
+        ),
+        (
+            &whole,
+            start(Start::TestArea),
+            "fights with my_saber",
+            &[arena, ("--equip", "my_saber")],
+            vec![joined(&[&IN_HAND[..3], &FIGHT, &IN_HAND[3..]])],
+            vec![IN_HAND.to_vec(), FIGHT.to_vec()],
         ),
     ];
     for (n, (files, wish, tried, options, with_academy, without)) in cases.iter().enumerate() {
@@ -343,11 +393,26 @@ fn a_trial_shows_what_the_mod_adds() {
         (&music, "has no music"),
         (&paint, "kjk mod preview"),
         (&menus, ""),
+        (&story, "kjk cannot tell where"),
     ] {
         let note = notes(files, &nothing);
         assert!(note.contains(words), "{note}");
         assert_eq!(note.is_empty(), words.is_empty(), "{note}");
     }
+    // kjk plays the first module of a new game with the scripts of the mod. A
+    // person gets the main menu, and makes their character first.
+    for (window, want) in [
+        (false, ["play", "--stage", "001ebo"]),
+        (true, ["--game", "tsl", ""]),
+    ] {
+        let plan = planned(&classic, &whole, window, &start(Start::NewGame)).expect("a plan");
+        let args = &plan.runs[0].args;
+        let want: Vec<&str> = want.into_iter().filter(|word| !word.is_empty()).collect();
+        assert_eq!(args[..want.len()], want, "{args:?}");
+        assert!(!args.contains(&"--walk".to_string()), "{args:?}");
+        assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    }
+
     let note = notes(&whole, &power("my_power"));
     assert!(note.contains("only with Jedi Academy"), "{note}");
 
@@ -468,6 +533,7 @@ fn the_test_area_adds_none_of_an_item_that_a_trial_names() {
 /// the player's own games.
 #[test]
 fn a_trial_says_how_fast_the_player_runs() {
+    approved_tests::init_stage_plugins();
     let here = kjk_game::discover();
     for game in [Game::Kotor1, Game::Kotor2] {
         if here.get(game).is_none() {
@@ -566,6 +632,20 @@ fn a_trial_says_what_it_does_not_find() {
                 wish.give = vec!["my_saber".into()];
             }),
             "The menus are tried alone",
+        ),
+        (
+            wish(&|wish| {
+                wish.start = Some(Start::NewGame);
+                wish.give = vec!["my_saber".into()];
+            }),
+            "A new game is tried alone",
+        ),
+        (
+            wish(&|wish| {
+                wish.start = Some(Start::TestArea);
+                wish.script = Some("known".into());
+            }),
+            "The test area shows",
         ),
         (
             wish(&|wish| {
@@ -758,6 +838,7 @@ fn the_card_shows_the_close_up_of_an_item() {
     for (names, want) in [
         (&["front", "side", "hand", "equipment"][..], Some("hand")),
         (&["front", "side"], Some("front")),
+        (&["new-game-1", "new-game-2"], Some("new-game-2")),
         (&[], None),
     ] {
         let files: Vec<String> = (names.iter())

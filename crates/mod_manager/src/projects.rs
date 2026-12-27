@@ -145,6 +145,9 @@ pub struct MyMod {
     pub template: Option<String>,
     /// Whether kjk Studio can open the mod with something of it on the screen.
     pub studio: bool,
+    /// Where `kjk mod try --start` can start with the mod, the best place
+    /// first ([`starts_of`]). It is empty for a mod that kjk cannot try.
+    pub starts: Vec<&'static str>,
     /// The slugs of the profiles that use the mod.
     pub used_by: Vec<String>,
     /// The small picture of the mod's last preview or trial. Its name has the
@@ -174,6 +177,7 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
                 version: None,
                 template: template_of(&folder),
                 studio: false,
+                starts: Vec::new(),
                 used_by: profiles.using(&folder),
                 picture: None,
                 untrusted_metadata: Value::Null,
@@ -181,7 +185,9 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
             };
             match read {
                 Ok(Project { manifest, folder }) => {
-                    row.studio = in_studio(&folder, &manifest);
+                    let shown = Shown::of(&ModSource::Dir(folder.clone()));
+                    row.studio = in_studio(&folder, &manifest, &shown);
+                    row.starts = starts_of(&manifest, &shown);
                     row.game = Some(manifest.game.key());
                     row.picture = Some(trials::cover(paths, &manifest.id)).filter(|p| p.is_file());
                     row.untrusted_metadata = untrusted::metadata([
@@ -205,14 +211,30 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
         .collect()
 }
 
+/// The places where `kjk mod try --start` starts: a new game, and the test
+/// area with an enemy.
+pub const NEW_GAME: &str = "new-game";
+pub const TEST_AREA: &str = "test-area";
+pub const STARTS: [&str; 2] = [NEW_GAME, TEST_AREA];
+
+/// Where a trial of the mod can start. The test area is the best place for an
+/// item or a Force power, because the character has it there at once. Every
+/// other mod is best seen in the game itself.
+fn starts_of(manifest: &ModManifest, shown: &Shown) -> Vec<&'static str> {
+    match manifest.game {
+        Game::JediAcademy => Vec::new(),
+        _ if shown.has_item_or_power() => vec![TEST_AREA, NEW_GAME],
+        _ => STARTS.to_vec(),
+    }
+}
+
 /// Whether kjk Studio has something to show of the mod in `folder`. Studio
 /// opens a level of Jedi Academy only from a project that it saved before. It
 /// does not open a mod that is over one of the limits of kjk.
-fn in_studio(folder: &Path, manifest: &ModManifest) -> bool {
-    let shown = || Shown::of(&ModSource::Dir(folder.to_path_buf()));
+fn in_studio(folder: &Path, manifest: &ModManifest, shown: &Shown) -> bool {
     record::limits::check_files(folder).is_ok()
         && (folder.join(STUDIO_FILE).is_file()
-            || (manifest.game != Game::JediAcademy && !shown().is_empty()))
+            || (manifest.game != Game::JediAcademy && !shown.is_empty()))
 }
 
 /// The name of the template that the mod in `folder` was made from.
