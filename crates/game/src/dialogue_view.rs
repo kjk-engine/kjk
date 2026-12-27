@@ -51,7 +51,7 @@ use audio::{Channel, Clip};
 use bevy::input::gamepad::GamepadButton;
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use bevy::tasks::{IoTaskPool, Task, TaskPool, block_on, poll_once};
 use fmt_odyssey::ResType;
 use fmt_odyssey::dlg::Node;
 use fmt_odyssey::lip::{self, Lip};
@@ -1224,7 +1224,7 @@ fn show(
         let task_name = name.clone();
         let resolver = resolver.clone();
         let other = other.clone();
-        let task = AsyncComputeTaskPool::get().spawn(async move {
+        let task = on_voice_thread(move || {
             let _audio_io = rules::task_budget::enter_audio_io();
             let clip = if load_clip {
                 voice_clip(&resolver, &task_name)
@@ -1768,6 +1768,14 @@ pub(crate) fn module_resolver(screen: &mut Screen, swap: &SceneSwap) -> Option<R
 /// decoded, and a game speaks thousands.
 const VOICES_KEPT: usize = 16;
 
+/// Reads a line's voice and lips with `read`, on a thread that builds no
+/// shaders. The shaders are built on the threads of `AsyncComputeTaskPool`.
+/// On a slow machine without a shader cache they keep all of those busy for
+/// 40 seconds, and the lines spoken in that time had no voice (issue 1354).
+fn on_voice_thread<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Task<T> {
+    IoTaskPool::get_or_init(TaskPool::new).spawn(async move { read() })
+}
+
 /// A voiced line's clip (`Clip::kotor`).
 fn voice_clip(resolver: &Resolver, name: &str) -> Option<Clip> {
     Clip::kotor(&resolver.voice(name)?.read().ok()?).ok()
@@ -2098,13 +2106,41 @@ pub fn name_probes() -> sim::probe::Checks {
     .collect()
 }
 
+/// Whether a voice is read within a second while shaders keep every thread
+/// of `AsyncComputeTaskPool` busy.
+#[cfg(feature = "probes")]
+fn voice_read_beside_shaders() -> bool {
+    use bevy::tasks::AsyncComputeTaskPool;
+    use std::sync::{Arc, mpsc};
+    let pool = AsyncComputeTaskPool::get_or_init(TaskPool::new);
+    let built = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shaders: Vec<_> = (0..pool.thread_num() * 2)
+        .map(|_| {
+            let built = built.clone();
+            pool.spawn(async move {
+                while !built.load(std::sync::atomic::Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            })
+        })
+        .collect();
+    let (sender, voice) = mpsc::channel();
+    on_voice_thread(move || sender.send(())).detach();
+    let read = voice
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .is_ok();
+    built.store(true, std::sync::atomic::Ordering::Release);
+    for shader in shaders {
+        block_on(shader);
+    }
+    read
+}
+
 /// Probes that `stop_active_line` cancels an in-flight `PendingVoice` decode
 /// even before playback has started (`speaking` is `None`), and hushes a
 /// speaking entity when playback has started.
 #[cfg(feature = "probes")]
 pub fn stop_line_probes() -> sim::probe::Checks {
-    use bevy::tasks::TaskPool;
-
     let test_screen = || Screen {
         tlk: None,
         showing: Some((1, 0, 100, false)),
@@ -2129,7 +2165,7 @@ pub fn stop_line_probes() -> sim::probe::Checks {
             cue: "vo/test".into(),
             name: "test".into(),
             load_clip: true,
-            task: AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async { (None, None) }),
+            task: on_voice_thread(|| (None, None)),
         }),
         warned_voices: BTreeSet::new(),
         face: None,
@@ -2154,6 +2190,10 @@ pub fn stop_line_probes() -> sim::probe::Checks {
         && speaking_hush == vec![(SimId(42), Channel::Voice)];
 
     vec![
+        ("voice read while every shader thread is busy", {
+            let read = voice_read_beside_shaders();
+            sim::probe::check(read, format!("read within a second: {read}"))
+        }),
         (
             "stop_active_line cancels pending decode before playback starts",
             sim::probe::check(
