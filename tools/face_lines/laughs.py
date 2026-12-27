@@ -44,13 +44,14 @@ STEP_S, SINKS_DB, CLOSE_S = 0.005, 2.5, 0.1
 BREATH_DB, ENDS_DB = 15.0, 14.0
 # How hard the character laughs: with one "ha", for each further one, at most from their number, and for the loudness.
 HARD = (0.2, 0.1, 0.8, 0.2)
-# How much louder (dB) the voice is between the first two numbers (Hz) than between the other two tells whether the mouth is open. A chuckle
-# through the nose, "hm hm hm", is hardly brighter than a hum. Only the loudest moments of a laugh count, which are at most so many dB
-# quieter than the loudest one, and of those the brightest fifth.
-BRIGHT_HZ, DARK_HZ, LOUDEST_DB, BRIGHTEST = (1300, 3500), (100, 700), 6.0, 80
-# The mouth is closed in a laugh that is darker than this (dB) and darker than the vowels of the same speaker. Six laughs were
-# judged by ear. Three with a closed mouth lay below -17 and three with an open one above -12.9.
-CLOSED_DB = -15.0
+# Whether the mouth is open shows in how much weaker (dB) the bright part of the voice and its hiss are than the dark part. These are the
+# parts between the two numbers (Hz). A chuckle through the nose, "hm hm hm", is hardly brighter than a hum and has no hiss. Only the
+# loudest moments of a laugh count, which are at most so many dB quieter than the loudest one, and of those the brightest fifth.
+BRIGHT_HZ, HISS_HZ, DARK_HZ, LOUDEST_DB, BRIGHTEST = (1300, 3500), (3500, 7000), (100, 700), 6.0, 80
+# The mouth is closed in a laugh that is darker than the first number (dB) and darker than the vowels of the same speaker. Between the two
+# numbers the lips are a little apart. A single puff of air shorter than the third number (seconds) also parts them. Fifteen laughs were
+# judged by ear. The five closed ones lay below -22.1, those with a relaxed mouth between -22.6 and -18.9, and the open ones above -17.5.
+CLOSED_DB, PARTED_DB, PUFF_S = -22.05, -18.0, 0.25
 
 
 class Stretch(NamedTuple):
@@ -167,26 +168,34 @@ def beats(wave: np.ndarray, begin: float, end: float) -> tuple[list[list[float]]
 
 
 def brightness(wave: np.ndarray, begin: float, end: float) -> tuple[np.ndarray, np.ndarray]:
-    """How bright and how loud (dB) the voice is between the two moments, every 5 milliseconds."""
+    """How bright the voice is between the two moments and how much hiss it has, and how loud it is (dB), every 5 milliseconds."""
     size, hop = int(0.02 * speech.RATE), int(STEP_S * speech.RATE)
     part = np.r_[np.zeros(size), wave, np.zeros(size)][int(begin * speech.RATE) + size // 2 : int(end * speech.RATE) + 2 * size].astype(float)
     cut = np.stack([part[at : at + size] for at in range(0, max(1, len(part) - size), hop)]) * np.hanning(size)
     power, tones = np.abs(np.fft.rfft(cut, 1024, axis=1)) ** 2, np.fft.rfftfreq(1024, 1 / speech.RATE)
-    bright, dark, all_of_it = (power[:, (tones >= low) & (tones < high)].sum(1) + 1e-9 for low, high in (BRIGHT_HZ, DARK_HZ, (80, 7000)))
-    return 10 * np.log10(bright / dark), 10 * np.log10(all_of_it)
+    bands = (BRIGHT_HZ, HISS_HZ, DARK_HZ, (80, 7000))
+    bright, hiss, dark, all_of_it = (power[:, (tones >= low) & (tones < high)].sum(1) + 1e-9 for low, high in bands)
+    return 10 * np.log10(np.stack([bright, hiss]) / dark), 10 * np.log10(all_of_it)
 
 
-def is_closed(wave: np.ndarray, begin: float, end: float, line: dict) -> bool:
-    """Whether the lips stay together in the laugh between the two moments."""
+def openness(wave: np.ndarray, begin: float, end: float) -> float:
+    """How open the mouth sounds between the two moments (dB). A hum lies near -25 and an open "ha" above -15."""
     bright, loud = brightness(wave, begin, end)
-    laugh = np.percentile(bright[loud > loud.max() - LOUDEST_DB], BRIGHTEST)
-    if laugh > CLOSED_DB:
-        return False
+    return float(np.percentile(bright[:, loud > loud.max() - LOUDEST_DB], BRIGHTEST, axis=1).mean())
+
+
+def mouth_of(wave: np.ndarray, begin: float, end: float, line: dict) -> str:
+    """How far the mouth is open in the laugh between the two moments: "open", "parted" or "closed"."""
+    laugh = openness(wave, begin, end)
+    if laugh > PARTED_DB:
+        return "open"
+    if laugh > CLOSED_DB or end - begin < PUFF_S:
+        return "parted"
     # Somebody behind a mask sounds dark in every word.
     ends = [*[at for _, at in line["sounds"][1:]], line["length"]]
     vowels = [(at, over) for (name, at), over in zip(line["sounds"], ends) if name in speech.VOWELS and over - at > 0.03]
-    each = [np.median(brightness(wave, at + 0.25 * (over - at), at + 0.75 * (over - at))[0]) for at, over in vowels]
-    return len(each) < 3 or bool(laugh < np.median(each))
+    each = [openness(wave, at + 0.25 * (over - at), at + 0.75 * (over - at)) for at, over in vowels]
+    return "closed" if len(each) < 3 or laugh < np.median(each) else "parted"
 
 
 def pulses(found: list[list[float]]) -> bool:
@@ -224,7 +233,7 @@ def find(wave: np.ndarray, line: dict, text: str) -> list[dict]:
                 "to": round(min(over, line["length"]), 3),
                 "by": round(min(max(by, 0.1), 1.0), 2),
                 "beats": [[round(at, 3), round(size, 2)] for at, size in found],
-                **({"closed": True} if is_closed(wave, max(begin, found[0][0] - 0.05), min(over, line["length"]), line) else {}),
+                "mouth": mouth_of(wave, max(begin, found[0][0] - 0.05), min(over, line["length"]), line),
             }
         )
     if out:

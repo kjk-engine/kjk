@@ -1,7 +1,7 @@
 //! How somebody laughs, with and without a recording (`face_act::laugh`,
 //! docs/FACE.md).
 
-use face_act::laugh::{Heard, LIDS, LIDS_BACK, Laugh, follow, laugh};
+use face_act::laugh::{Heard, LIDS, LIDS_BACK, Laugh, Mouth, follow, laugh};
 
 const RATE: usize = 120;
 
@@ -129,7 +129,7 @@ fn heard() -> Heard {
         to: 4.0,
         by: 0.8,
         beats: first.chain(second).collect(),
-        closed: false,
+        mouth: Mouth::Open,
     }
 }
 

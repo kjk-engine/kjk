@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::cues::Emotion;
 use crate::direct::direct;
-use crate::laugh::{self, Heard, Laugh};
+use crate::laugh::{self, Heard, Laugh, Mouth};
 use crate::line::{Line, Moment};
 use crate::lips::{
     self, CORNER, GAP, JAW, LOWER, OUT, THICK_LOWER, THICK_UPPER, UPPER, WIDTH, plateau, smooth,
@@ -922,8 +922,8 @@ fn shows(heard: &Heard, next: Option<f32>, t: f32) -> Shows {
     }
 }
 
-/// The face of a laugh with closed lips. It is a smile that is pressed
-/// together a little, with the cheeks and the eyes of a laugh.
+/// The face of a soft laugh whose lips stay together. It is a smile that is
+/// pressed together a little, with the cheeks and the eyes of a laugh.
 const CHUCKLE: &[(&str, f32)] = &[
     ("lip_corner_puller", 0.84),
     ("dimpler", 0.3),
@@ -937,15 +937,30 @@ const CHUCKLE: &[(&str, f32)] = &[
     ("nose_wrinkler", 0.16),
 ];
 
+/// The same with a relaxed mouth. The lips are a few millimetres apart.
+const HEH: &[(&str, f32)] = &[
+    ("lip_corner_puller", 0.84),
+    ("dimpler", 0.25),
+    ("lower_lip_depressor", 0.1),
+    ("upper_lip_raiser", 0.04),
+    ("jaw_drop", 0.06),
+    ("cheek_raiser", 0.8),
+    ("lid_tightener", 0.07),
+    ("inner_brow_raiser", 0.18),
+    ("outer_brow_raiser", 0.24),
+    ("nose_wrinkler", 0.16),
+];
+
 /// Lays a laugh over the strengths `now` of a face.
 fn laugh_over(now: &mut Strengths, heard: &Heard, shows: &Shows, laugh: &Laugh) {
     let by = heard.by.clamp(0.0, 1.0);
-    let controls = if heard.closed {
-        CHUCKLE
-    } else {
-        Emotion::Laughing.controls()
-    };
     let [smiles, opens, _, squints] = LAUGH_LEAST.map(|least| least + (1.0 - least) * by);
+    // A relaxed mouth opens as far in a quiet laugh as in a louder one.
+    let (controls, opens) = match heard.mouth {
+        Mouth::Open => (Emotion::Laughing.controls(), opens),
+        Mouth::Parted => (HEH, 1.0),
+        Mouth::Closed => (CHUCKLE, opens),
+    };
     let share = |control: &str| if part(control) == 1 { squints } else { smiles };
     // What the mouth did before is gone, and the brows keep a part of it. The
     // muscle that holds the eyes wide open lets go.

@@ -373,7 +373,7 @@ the recording. `laughs` in the line file says where.
 | `from`, `to` | When the laugh begins and ends, in seconds. |
 | `by` | How hard the character laughs. A quiet "heh" is 0.2, and a roaring laugh is 1. |
 | `beats` | When each "ha" begins, and how strong it is against the strongest one, from 0 to 1. |
-| `closed` | `true` for a soft chuckle through the nose, "hm hm hm". The mouth is open when the file does not say it. |
+| `mouth` | `open`, `parted` or `closed`. It is `open` when the file does not say it. |
 
 - Each beat bends the trunk, lifts the shoulders, jolts the head and shakes the
   cheeks. A silence of more than 0.5 seconds between two beats is a breath, and a
@@ -389,9 +389,11 @@ the recording. `laughs` in the line file says where.
 - The mouth lets go of the laugh within 0.95 seconds at the end of a line. Before
   another word it takes the pause that the voice leaves, from 0.12 to 0.5 seconds.
   The cheeks and the eyes go on smiling for 1.3 seconds.
-- In a laugh with `closed`, the lips stay together and the smile is pressed
-  together a little. The cheeks, the eyes, the head and the trunk laugh as they do
-  with an open mouth.
+- The mouth `open` is the one of the expression `laughing`. With `parted` the mouth
+  is relaxed and the lips are a few millimetres apart, as in a soft "heh". With
+  `closed` the lips stay together and the smile is pressed together a little, as in
+  a chuckle through the nose, "hm hm hm". The cheeks, the eyes, the head and the
+  trunk laugh in the same way with all three.
 - The character does not blink from 0.3 seconds before a laugh until 0.35 seconds
   after it.
 - The feelings of `acting` and `moods` go on under the laugh. The brows keep 40%
@@ -409,12 +411,21 @@ laugh in 213 of the 214 lines whose text spells one, and none in the 256 lines
 without a word or a note about a laugh. Of 32 lines that have only a note, it
 found a laugh in 12. Most of the others have no laugh that can be heard.
 
-The tool also decides whether the mouth is closed. A voice that comes through the
-nose is dark, because little of it lies between 1300 and 3500 Hz. The mouth is
-closed when that part is at least 15 dB weaker than the part between 100 and
-700 Hz, and when the laugh is also darker than the vowels of the same speaker. The
-second condition keeps the mouth of a masked speaker open. In a test with 88
-laughs, 13 had a closed mouth.
+The tool also decides how far the mouth is open. A voice that comes through the
+nose is dark and has no hiss. So the tool compares the part of the voice between
+1300 and 3500 Hz and the hiss between 3500 and 7000 Hz with the part between 100
+and 700 Hz, and takes the mean of the two.
+
+- The mouth is `closed` when this mean is below -22 dB and the laugh is also darker
+  than the vowels of the same speaker. The second condition keeps the lips of a
+  masked speaker apart. A single puff of air shorter than 0.25 seconds is never
+  `closed`.
+- It is `parted` between -22 and -18 dB.
+- It is `open` above -18 dB.
+
+The limits come from 15 laughs that were judged by ear, and the tool agrees with
+all of them. Of 88 laughs from both games, 13 are `closed`, 12 are `parted` and 63
+are `open`.
 
 A character often gasps after a laugh. The network that names the sounds has no
 name for a gasp and counts it as a part of the next word. The mouth would then

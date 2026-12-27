@@ -2,6 +2,7 @@
 //! feelings, its stresses, its laughs, and the file that holds the result.
 
 use face_act::act::{phrases, stresses};
+use face_act::laugh::Mouth;
 use face_act::take::{sample, sample_all};
 use face_act::{Line, Take, perform};
 
@@ -88,10 +89,12 @@ fn a_laugh_in_a_line_keeps_the_mouth_open_and_the_eyes_narrow() {
 }
 
 #[test]
-fn a_chuckle_with_closed_lips_keeps_them_together() {
-    let (open, mut line) = (perform(&laughing_line()), laughing_line());
-    line.laughs[0].closed = true;
-    let closed = perform(&line);
+fn a_soft_laugh_keeps_the_lips_together_or_a_little_apart() {
+    let [open, parted, closed] = [Mouth::Open, Mouth::Parted, Mouth::Closed].map(|mouth| {
+        let mut line = laughing_line();
+        line.laughs[0].mouth = mouth;
+        perform(&line)
+    });
     let most = |take: &Take, name: &str| {
         let at = |t: f32| ((t + take.lead) * take.rate) as usize;
         let curve = take.controls.get(name);
@@ -99,16 +102,20 @@ fn a_chuckle_with_closed_lips_keeps_them_together() {
             curve[at(0.5)..at(1.3)].iter().copied().fold(0.0, f32::max)
         })
     };
-    for control in ["jaw_drop", "lower_lip_depressor_l", "upper_lip_raiser_l"] {
-        let part = most(&closed, control);
-        assert!(part < 0.05, "{control} opens the mouth by {part}");
+    for control in ["jaw_drop", "lower_lip_depressor_l"] {
+        let [wide, little, none] = [&open, &parted, &closed].map(|take| most(take, control));
+        assert!(none < 0.03, "{control} opens the closed mouth by {none}");
+        assert!(
+            little > 0.03 && little < 0.6 * wide,
+            "{control} opens the mouth by {little} and {wide}"
+        );
     }
-    assert!(most(&open, "jaw_drop") > 0.2);
-    // The eyes laugh as much as with an open mouth.
-    let [cheeks, usual] = [&closed, &open].map(|take| most(take, "cheek_raiser_l"));
-    assert!((cheeks - usual).abs() < 0.15, "{cheeks} and {usual}");
-    // The head and the trunk do not depend on the mouth.
-    assert_eq!((closed.head, closed.trunk), (open.head, open.trunk));
+    // The eyes, the head and the trunk laugh as much as with an open mouth.
+    for take in [&parted, &closed] {
+        let [cheeks, usual] = [take, &open].map(|take| most(take, "cheek_raiser_l"));
+        assert!((cheeks - usual).abs() < 0.15, "{cheeks} and {usual}");
+        assert_eq!((&take.head, &take.trunk), (&open.head, &open.trunk));
+    }
 }
 
 #[test]

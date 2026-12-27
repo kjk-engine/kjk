@@ -135,9 +135,23 @@ pub struct Heard {
     /// strongest one, from 0 to 1.
     #[serde(default)]
     pub beats: Vec<(f32, f32)>,
-    /// Whether the lips stay together, as in a soft chuckle through the nose.
+    /// How far the mouth opens for it.
     #[serde(default)]
-    pub closed: bool,
+    pub mouth: Mouth,
+}
+
+/// The mouth of somebody who laughs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mouth {
+    /// The open mouth of a real laugh. A harder laugh opens it further.
+    #[default]
+    Open,
+    /// A relaxed mouth. The lips are a few millimetres apart, as in a soft
+    /// "heh".
+    Parted,
+    /// The lips stay together, as in a chuckle through the nose.
+    Closed,
 }
 
 impl Heard {
