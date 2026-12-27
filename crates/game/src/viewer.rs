@@ -5227,8 +5227,10 @@ pub fn module_scene_with(
         .iter()
         .map(|entry| entry.folder.source.clone())
         .collect();
+    // An area that asks for its surfaces with no lightmap to be dark
+    // (`dark_unlit`) keeps that rule, so it takes no lightmaps for them.
     let unlit = crate::unlit_lightmap::load_for_scene(
-        area_baked,
+        area_baked && !dark,
         &used_bake_sources,
         &area_data,
         &rooms,

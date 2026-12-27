@@ -38,11 +38,12 @@ pub(crate) struct LoadedUnlit {
 /// inserting matching `.klm`/`.png` and optional `.dir.png` lightmaps into
 /// `textures` and returning the corresponding patched room meshes.
 ///
-/// When `area_baked` is false or no source carries a valid manifest, nothing
+/// When `takes_maps` is false (the area is not baked, or its bake asks for
+/// surfaces with no lightmap to be dark) or no source carries a valid manifest, nothing
 /// is modified and an empty [`LoadedUnlit`] is returned.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn load_for_scene(
-    area_baked: bool,
+    takes_maps: bool,
     sources: &[BakeSource],
     area_data: &AreaData,
     rooms: &[RoomView],
@@ -52,7 +53,7 @@ pub(crate) fn load_for_scene(
     tex_provenance: &mut BTreeMap<String, TextureProvenance>,
 ) -> LoadedUnlit {
     let mut loaded = LoadedUnlit::default();
-    if !area_baked || sources.is_empty() {
+    if !takes_maps || sources.is_empty() {
         return loaded;
     }
 
