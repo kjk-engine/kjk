@@ -483,6 +483,7 @@ pub(crate) fn build_character_scene(
             pull_backs: Vec::new(),
             map: None,
             cutscene_models: BTreeMap::new(),
+            stunt_placeables: Default::default(),
             lit: true,
             blades: Vec::new(),
             shown: Vec::new(),

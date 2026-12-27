@@ -300,6 +300,10 @@ pub fn probes() -> Checks {
             ),
         ),
         ("jump_onto_destroyed", jump_onto_destroyed()),
+        (
+            "destroy_then_respawn_same_tag_lookup",
+            destroy_then_respawn_same_tag_lookup(),
+        ),
     ]
 }
 
@@ -332,6 +336,218 @@ fn jump_onto_destroyed() -> Result<String, String> {
     check(
         gone && off <= ON_MARK_M,
         format!("{off:.2} m from the mark, the destroyed one out of the world: {gone}"),
+    )
+}
+
+/// Same-step `DestroyObject(self, 0.0)` followed by `CreateObject` with the
+/// same tag: `GetIsObjectValid(self)` and `GetObjectByTag(tag)` must skip the
+/// destroyed object immediately so `ActionStartConversation` binds to the new
+/// entity (K1 Revan reveal on `ebo_m40ad`, issue 1171).
+fn destroy_then_respawn_same_tag_lookup() -> Result<String, String> {
+    use fmt_odyssey::dlg::Dlg;
+    use fmt_odyssey::gff::{GffField, GffStruct, GffValue, LocString};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    const CAT: &str = r#"
+int OBJECT_TYPE_CREATURE = 1;
+// 0
+void DestroyObject(object oDestroy, float fDelay=0.0f, int bNoFade = FALSE, float fDelayUntilFade = 0.0f);
+// 1
+object GetObjectByTag(string sTag, int nNth=0);
+// 2
+int GetIsObjectValid(object oObject);
+// 3
+void SetGlobalNumber(string sIdentifier, int nValue);
+// 4
+location GetLocation(object oObject);
+// 5
+object CreateObject(int nObjectType, string sTemplate, location lLocation, int bUseAppearAnimation=FALSE);
+// 6
+object GetFirstPC();
+// 7
+void ActionStartConversation(object oObjectToConverse, string sDialogResRef="", int bPrivateConversation=FALSE, int nConversationType=0, int bIgnoreStartRange=FALSE);
+// 8
+void AssignCommand(object oActionSubject, action aActionToAssign);
+"#;
+    let me = Op::Const(Const::Object(0));
+    let mut asm = Asm::default();
+    // DestroyObject(OBJECT_SELF)
+    asm.op(me.clone()).op(Op::Action {
+        routine: 0,
+        args: 1,
+    });
+    // SetGlobalNumber("self_valid", GetIsObjectValid(OBJECT_SELF))
+    asm.op(me.clone())
+        .op(Op::Action {
+            routine: 2,
+            args: 1,
+        })
+        .op(text("self_valid"))
+        .op(Op::Action {
+            routine: 3,
+            args: 2,
+        });
+    // SetGlobalNumber("tag_valid_before", GetIsObjectValid(GetObjectByTag("same_tag", 0)))
+    for op in by_tag("same_tag") {
+        asm.op(op);
+    }
+    asm.op(Op::Action {
+        routine: 2,
+        args: 1,
+    })
+    .op(text("tag_valid_before"))
+    .op(Op::Action {
+        routine: 3,
+        args: 2,
+    });
+    // CreateObject(OBJECT_TYPE_CREATURE=1, "respawn_body", GetLocation(OBJECT_SELF), 0)
+    asm.op(Op::Const(Const::Int(0)))
+        .op(me)
+        .op(Op::Action {
+            routine: 4,
+            args: 1,
+        })
+        .op(text("respawn_body"))
+        .op(Op::Const(Const::Int(1)))
+        .op(Op::Action {
+            routine: 5,
+            args: 4,
+        });
+    // SetGlobalNumber("tag_valid_after", GetIsObjectValid(GetObjectByTag("same_tag", 0)))
+    for op in by_tag("same_tag") {
+        asm.op(op);
+    }
+    asm.op(Op::Action {
+        routine: 2,
+        args: 1,
+    })
+    .op(text("tag_valid_after"))
+    .op(Op::Action {
+        routine: 3,
+        args: 2,
+    });
+    // AssignCommand(GetObjectByTag("same_tag", 0), ActionStartConversation(GetFirstPC(), "respawn_dlg", 0, 0, 1))
+    asm.op(Op::StoreState { bp: 0, sp: 0 })
+        .to(Op::Jmp, "assign")
+        .op(Op::Const(Const::Int(1)))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::Int(0)))
+        .op(text("respawn_dlg"))
+        .op(Op::Action {
+            routine: 6,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 7,
+            args: 5,
+        })
+        .op(Op::Retn)
+        .label("assign");
+    for op in by_tag("same_tag") {
+        asm.op(op);
+    }
+    asm.op(Op::Action {
+        routine: 8,
+        args: 2,
+    })
+    .op(Op::Retn);
+
+    let dlg = Dlg::read(&GffStruct {
+        id: 0,
+        fields: vec![
+            GffField {
+                label: b"StartingList".to_vec(),
+                value: GffValue::List(vec![GffStruct {
+                    id: 0,
+                    fields: vec![GffField {
+                        label: b"Index".to_vec(),
+                        value: GffValue::Dword(0),
+                    }],
+                }]),
+            },
+            GffField {
+                label: b"EntryList".to_vec(),
+                value: GffValue::List(vec![GffStruct {
+                    id: 0,
+                    fields: vec![
+                        GffField {
+                            label: b"Text".to_vec(),
+                            value: GffValue::LocString(LocString {
+                                strref: u32::MAX,
+                                strings: vec![(0, b"Respawned.".to_vec())],
+                            }),
+                        },
+                        GffField {
+                            label: b"RepliesList".to_vec(),
+                            value: GffValue::List(vec![GffStruct {
+                                id: 0,
+                                fields: vec![GffField {
+                                    label: b"Index".to_vec(),
+                                    value: GffValue::Dword(0),
+                                }],
+                            }]),
+                        },
+                    ],
+                }]),
+            },
+            GffField {
+                label: b"ReplyList".to_vec(),
+                value: GffValue::List(vec![GffStruct {
+                    id: 0,
+                    fields: vec![GffField {
+                        label: b"Text".to_vec(),
+                        value: GffValue::LocString(LocString {
+                            strref: u32::MAX,
+                            strings: vec![(0, b"Ok.".to_vec())],
+                        }),
+                    }],
+                }]),
+            },
+        ],
+    });
+    let respawn_body =
+        ObjectData::creature("same_tag", "respawn_body", [0.0; 3], Sheet::commoner());
+    let library = crate::probe::library(CAT, [("probe_respawn", asm.build())])
+        .with_creatures(BTreeMap::from([(
+            "respawn_body".into(),
+            Arc::new(respawn_body),
+        )]))
+        .with_dialogues(
+            BTreeMap::from([("respawn_dlg".into(), dlg)]),
+            BTreeMap::new(),
+        );
+
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let first = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData::creature(
+        "same_tag",
+        "old_body",
+        by_entry(2.0, 0.0),
+        Sheet::commoner(),
+    )));
+    let level = ground.with_module(data).with_scripts(library);
+    let mut world =
+        SimWorld::new(crate::WorldConfig::one_seat(), level).map_err(|error| error.to_string())?;
+    let old_id = ids(&mut world, first, 1)?[0];
+    run(&mut world, "probe_respawn", old_id);
+    let mut last = world.snapshot();
+    for tick in 1..=10 {
+        last = step(&mut world, tick, &TickInput::default());
+    }
+    let numbers = &world.script_state().numbers;
+    let self_valid = crate::script::global(numbers, "self_valid").copied();
+    let before = crate::script::global(numbers, "tag_valid_before").copied();
+    let after = crate::script::global(numbers, "tag_valid_after").copied();
+    let talking = last.talk.party().is_some_and(|talk| {
+        talk.dialog.eq_ignore_ascii_case("respawn_dlg") && talk.owner.0 != old_id
+    });
+    check(
+        self_valid == Some(0) && before == Some(0) && after == Some(1) && talking,
+        format!(
+            "self_valid={self_valid:?}, tag_valid_before={before:?}, tag_valid_after={after:?}, talking={talking}"
+        ),
     )
 }
 

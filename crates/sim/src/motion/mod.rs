@@ -1187,7 +1187,8 @@ impl Move<'_, '_> {
     /// first, so a body wedged into a ceiling is freed under it. A body
     /// whose middle is shut in, such as inside a ramp's drawn shell, reaches
     /// no spot. It is put at the nearest spot level with it or up to a step
-    /// higher where its box fits, as before reaching counted.
+    /// higher where its box fits, on its own side of the walkmesh's edge
+    /// (`crosses_edge`).
     fn free_spot(&self) -> Option<Vec3> {
         let step_height = self.rules.movement.body.step_height;
         let level_or_up = [0.0, step_height / 2.0, step_height];
@@ -1224,6 +1225,7 @@ impl Move<'_, '_> {
                     if self.fits(spot) {
                         if let Some(slot) = first_fit.as_deref_mut()
                             && slot.is_none()
+                            && !self.crosses_edge(spot)
                         {
                             *slot = Some(spot);
                         }
@@ -1246,6 +1248,16 @@ impl Move<'_, '_> {
         let solid = Contents(Contents::PLAYER_SOLID.0 & !Contents::BODY.0);
         let hit = self.trace_masked(self.ps.origin, spot, [0.0; 3], [0.0; 3], solid);
         !hit.all_solid && hit.fraction >= 1.0
+    }
+
+    /// Whether a wall of the walkmesh's edge stands between the origin and
+    /// `spot`. That wall is thinner than the search's reach, and beyond it
+    /// is no floor: a body freed past a window of TSL's Citadel Station
+    /// stood outside the station and could not come back in.
+    fn crosses_edge(&self, spot: Vec3) -> bool {
+        let edge = Contents(Contents::WALK_CLIP.0);
+        let hit = self.trace_masked(self.ps.origin, spot, [0.0; 3], [0.0; 3], edge);
+        hit.all_solid || hit.fraction < 1.0
     }
 
     // --- Moving -----------------------------------------------------------

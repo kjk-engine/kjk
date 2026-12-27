@@ -172,6 +172,37 @@ fn runs_into(
     );
 }
 
+/// A companion on the player's own place, as an arrival with no room round
+/// it puts one (`install::inside_of`): the player walks out of it at once,
+/// and it is solid again once they have parted.
+fn stacked() -> Result<String, String> {
+    let mut run = Run::new(true)?;
+    let place = run.origin(run.host).ok_or("no place")?;
+    let level = run.world.level().clone();
+    for entity in &mut run.last.entities {
+        if entity.id == run.other
+            && let Some(player) = entity.player.as_mut()
+        {
+            player.origin = place;
+            player.jam.passing = [run.host.0 | BODY, 0];
+            entity.position = crate::math::scale(place, collision::UNIT);
+        }
+    }
+    run.world = SimWorld::from_snapshot(&run.last, level).map_err(|e| e.to_string())?;
+    run.run(90.0, STUCK_MS / 2);
+    let out = run.past();
+    run.run(90.0, 500);
+    run.run(270.0, 700);
+    let back = run.past().map(|past| -past);
+    check(
+        out.is_some_and(|past| past > 0.5) && held(back),
+        format!(
+            "{out:?} m out after {} ms, {back:?} m past it on the way back",
+            STUCK_MS / 2
+        ),
+    )
+}
+
 /// The rule's bookkeeping, step by step.
 fn bookkeeping(put: &mut impl FnMut(&'static str, Result<String, String>)) {
     let [a, b, c, d] = [1, 2, 3, 4].map(|id| BODY | id);
@@ -245,6 +276,7 @@ pub fn probes() -> Checks {
             "creature_solid_again_once_parted",
         ],
     );
+    put("player_walks_out_of_a_companion_on_its_place", stacked());
     bookkeeping(&mut put);
     checks
 }

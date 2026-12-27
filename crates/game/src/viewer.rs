@@ -277,6 +277,10 @@ pub struct LoadedScene {
     /// carries an animated line's camera) and their cutscenes' stunt models
     /// (`StuntList`), by lowercase name.
     pub cutscene_models: BTreeMap<String, Arc<ModelIr>>,
+    /// Scene model indices for placed placeables named by a staged dialogue's
+    /// `StuntList`, even when the stunt model name is empty, so `prop_merge`
+    /// keeps their root transform movable.
+    pub stunt_placeables: std::collections::BTreeSet<usize>,
     /// Whether runtime lighting applies; a lone model (`kjk view`) has no
     /// area or lights and is drawn unlit.
     pub lit: bool,
@@ -4149,6 +4153,7 @@ pub fn load_model_playing(
         cameras: Vec::new(),
         map: None,
         cutscene_models: BTreeMap::new(),
+        stunt_placeables: Default::default(),
         lit: false,
         blades: Vec::new(),
         shown: Vec::new(),
@@ -5327,6 +5332,7 @@ pub fn module_scene_with(
         pull_backs: pull_backs(resolver),
         map: area.map,
         cutscene_models: BTreeMap::new(),
+        stunt_placeables: Default::default(),
         lit: true,
         blades: Vec::new(),
         shown: Vec::new(),

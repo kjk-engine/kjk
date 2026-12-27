@@ -3907,7 +3907,10 @@ pub(crate) fn build_cell(
         });
         spawner.solid = false;
         spawner.bakes = !is_room && !placeables.contains(&index) && !doors.contains(&index);
-        spawner.merge_prop = !is_room && placeables.contains(&index) && !doors.contains(&index);
+        spawner.merge_prop = !is_room
+            && placeables.contains(&index)
+            && !doors.contains(&index)
+            && !loaded.stunt_placeables.contains(&index);
         spawner.room_referenced = referenced_models.contains(&index);
         spawner.vertex_light = loaded.probes.placeables.get(&index).cloned();
         spawner.light_model = index;

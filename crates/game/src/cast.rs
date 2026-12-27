@@ -5982,6 +5982,25 @@ impl Cast {
                 .collect()
         });
         let render_ms = ms;
+        let peer_catalogs: BTreeMap<SimId, crate::odyssey_anim::OdysseyClipCatalog> = newest
+            .filter(|newest| odyssey_native && !newest.combat_exchanges.is_empty())
+            .map(|newest| {
+                let mut needed = std::collections::BTreeSet::new();
+                for ex in &newest.combat_exchanges {
+                    needed.insert(ex.attacker);
+                    if let Some(def) = ex.defender {
+                        needed.insert(def);
+                    }
+                }
+                needed
+                    .into_iter()
+                    .filter_map(|actor_id| {
+                        let member = self.members.get(&actor_id)?.as_ref()?;
+                        Some((actor_id, actor_catalog(member)))
+                    })
+                    .collect()
+            })
+            .unwrap_or(BTreeMap::new());
         let mut placing = Vec::new();
         for (&id, member) in &mut self.members {
             let Some(member) = member else {
@@ -6196,6 +6215,8 @@ impl Cast {
                         member,
                         id,
                         (is_k1, free_look),
+                        ms,
+                        &peer_catalogs,
                     )
                 })
                 .unwrap_or(OdysseyClips::NONE);
@@ -6627,16 +6648,33 @@ impl OdysseyClips {
 /// weapon, hit points and state. The gait draws the base clip, and the
 /// one-shot clip is laid over it. `free_look` is true while the camera looks
 /// through the eyes of character `id`, the camera's player.
+fn actor_catalog(member: &Member) -> crate::odyssey_anim::OdysseyClipCatalog {
+    let acted: &acting::Bound = match &member.body.look {
+        Look::Retargeted { acted, .. } => acted,
+        Look::Clips(clips) => &clips.acted,
+        Look::Ja => return crate::odyssey_anim::OdysseyClipCatalog::default(),
+    };
+    let mut catalog = crate::odyssey_anim::OdysseyClipCatalog::default();
+    for &(row, ref clip) in acted {
+        catalog.insert_row(row, clip.clip().name.as_str());
+    }
+    catalog
+}
+
 fn odyssey_clips(
     runtime: &mut crate::odyssey_anim::OdysseyAnimRuntime,
     (newest, objects): (&Snapshot, &Instances),
     member: &Member,
     id: SimId,
     (is_k1, free_look): (bool, bool),
+    ms: f64,
+    peer_catalogs: &BTreeMap<SimId, crate::odyssey_anim::OdysseyClipCatalog>,
 ) -> OdysseyClips {
-    use crate::odyssey_anim::{GaitRole, OdysseyActorState, OdysseyClipCatalog};
-    let Look::Retargeted { acted, .. } = &member.body.look else {
-        return OdysseyClips::NONE;
+    use crate::odyssey_anim::{GaitRole, OdysseyActorState};
+    let (acted, is_retargeted): (&acting::Bound, bool) = match &member.body.look {
+        Look::Retargeted { acted, .. } => (acted, true),
+        Look::Clips(clips) => (&clips.acted, false),
+        Look::Ja => return OdysseyClips::NONE,
     };
     let Some(entity) = entity(newest, id) else {
         return OdysseyClips::NONE;
@@ -6671,9 +6709,19 @@ fn odyssey_clips(
             _ => {}
         }
     }
-    let catalog =
-        OdysseyClipCatalog::from_names(acted.iter().map(|(_, clip)| clip.clip().name.as_str()));
-    let paired = paired_clip(runtime, (newest, entity), acted, &state, &catalog);
+    let catalog = actor_catalog(member);
+    let paired = paired_clip(
+        runtime,
+        (newest, entity),
+        acted,
+        &state,
+        &catalog,
+        peer_catalogs,
+        ms,
+    );
+    if !is_retargeted {
+        return OdysseyClips { paired, base: None };
+    }
     // `place` lays the fall over this clip.
     let state = state.under_its_fall(&catalog);
     let role = match state.gait_role() {
@@ -6698,6 +6746,8 @@ fn paired_clip(
     acted: &acting::Bound,
     state: &crate::odyssey_anim::OdysseyActorState,
     catalog: &crate::odyssey_anim::OdysseyClipCatalog,
+    peer_catalogs: &BTreeMap<SimId, crate::odyssey_anim::OdysseyClipCatalog>,
+    ms: f64,
 ) -> Option<PairedClip> {
     let id = entity.id;
     let force_leaping = newest.force_leaps.iter().any(|l| l.actor == id);
@@ -6715,7 +6765,7 @@ fn paired_clip(
                 .map_or(newest.time_ms, |l| l.start_ms);
             return Some(PairedClip {
                 name: name.to_string(),
-                seconds: newest.time_ms.saturating_sub(start) as f32 / 1000.0,
+                seconds: (ms - start as f64).max(0.0) as f32 / 1000.0,
                 ends: None,
                 is_force_cast: false,
                 force_leaping: true,
@@ -6725,12 +6775,13 @@ fn paired_clip(
     // The runtime remembers the chosen clip, the exchange's or else the base
     // clip, for the diagnostics. Only an exchange's clip is laid here: the
     // gait draws the base clip.
+    let now_ms = ms.max(0.0) as u64;
     let chosen = runtime.resolve_actor_clip(
         state,
         &newest.combat_exchanges,
         catalog,
-        &BTreeMap::new(),
-        newest.time_ms,
+        peer_catalogs,
+        now_ms,
     )?;
     let ex_id = chosen.exchange_id?;
     let start = chosen.start_ms?;
@@ -6740,7 +6791,7 @@ fn paired_clip(
         .any(|ex| ex.exchange_id == ex_id && ex.kind == sim::CombatExchangeKind::ForceCast);
     Some(PairedClip {
         name: chosen.clip,
-        seconds: newest.time_ms.saturating_sub(start) as f32 / 1000.0,
+        seconds: (ms - start as f64).max(0.0) as f32 / 1000.0,
         ends: chosen.duration_ms.map(|ms| f32::from(ms) / 1000.0),
         is_force_cast,
         force_leaping: false,
@@ -10040,10 +10091,7 @@ fn place<T: Transforms>(
             // `shows_shown` (`fighter.acting` with `ActingOrigin::Combat`) on
             // top of an active paired exchange (ForceCast, BlasterFire, etc.),
             // while still preserving non-combat scripted/death clips.
-            let suppress_shows = paired.as_ref().is_some_and(|p| {
-                p.is_force_cast
-                    || acting.is_some_and(|a| a.origin == sim::combat::idle::ActingOrigin::Combat)
-            });
+            let paired_is_force_cast = paired.as_ref().is_some_and(|p| p.is_force_cast);
             let paired = paired
                 .filter(|_| odyssey_native && at.alive)
                 .and_then(|paired| {
@@ -10061,6 +10109,9 @@ fn place<T: Transforms>(
                         one_shot_weight(clip.length(), transition, paired.seconds, paired.ends);
                     Some((clip, paired.seconds, weight))
                 });
+            let suppress_shows = paired.is_some()
+                && (paired_is_force_cast
+                    || acting.is_some_and(|a| a.origin == sim::combat::idle::ActingOrigin::Combat));
             let fall = (fall.and_then(|fall| fall.layers(acted))).unwrap_or(Vec::new());
             let on_feet = on_feet && fall.is_empty();
             body.drawn.extend(
@@ -10808,6 +10859,7 @@ fn place<T: Transforms>(
                     figure,
                     at,
                     (ms, world_held, armed),
+                    (odyssey_native, paired, acting),
                     fall,
                     transforms,
                     playing,
@@ -10883,6 +10935,7 @@ impl Clips {
         figure: &Figure,
         at: &Blended,
         (ms, held, armed): (f64, bool, bool),
+        (odyssey_native, paired, acting): (bool, Option<&PairedClip>, Option<Acting>),
         fall: Option<Fall>,
         transforms: &mut impl Transforms,
         mut playing: Option<&mut Vec<(Arc<AnimationIr>, f32)>>,
@@ -10928,18 +10981,41 @@ impl Clips {
             let share = self.kneel * self.kneel * (3.0 - 2.0 * self.kneel);
             kneel.pose_over(0.0, share, transforms);
         }
-        let attack = self
-            .attack
-            .shown(&self.acted, ms, (wield, moving || crouched))
-            .filter(|_| at.alive);
+        let paired_is_force_cast = paired.is_some_and(|p| p.is_force_cast);
+        let paired_layer = paired
+            .filter(|_| odyssey_native && at.alive)
+            .and_then(|paired| {
+                let named = |(_, clip): &&(u16, Animator)| {
+                    clip.clip().name.eq_ignore_ascii_case(&paired.name)
+                };
+                let clip = &self.acted.iter().find(named)?.1;
+                let transition = clip.transition().min(MAX_EXCHANGE_TRANSITION_S);
+                let weight =
+                    one_shot_weight(clip.length(), transition, paired.seconds, paired.ends);
+                Some((clip, paired.seconds, weight))
+            });
+        let suppress_shows = paired_layer.is_some()
+            && (paired_is_force_cast
+                || acting.is_some_and(|a| a.origin == sim::combat::idle::ActingOrigin::Combat));
+        let attack = paired_layer
+            .is_none()
+            .then(|| {
+                self.attack
+                    .shown(&self.acted, ms, (wield, moving || crouched))
+                    .filter(|_| at.alive)
+            })
+            .flatten();
         let flinch = self
             .flinch
             .shown(&self.acted, ms, wield)
             .filter(|_| at.alive);
         let throw = self.throw.shown(&self.acted, ms);
-        for (clip, seconds, weight) in self
-            .shows
-            .shown(&self.acted, ms, (wield, None))
+        let shows_iter = (!suppress_shows)
+            .then(|| self.shows.shown(&self.acted, ms, (wield, None)))
+            .into_iter()
+            .flatten();
+        for (clip, seconds, weight) in shows_iter
+            .chain(paired_layer)
             .chain(attack)
             .chain(flinch)
             .chain(throw)

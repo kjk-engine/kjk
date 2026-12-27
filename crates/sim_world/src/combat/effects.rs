@@ -56,6 +56,8 @@ pub enum Modifies {
     DamageShield,
     BlasterDeflection,
     AssuredDeflection,
+    Hold,
+    Knockdown,
 }
 
 /// `INVISIBILITY_TYPE_NORMAL`: the invisibility its bearer's attacks end.
@@ -65,7 +67,7 @@ pub const INVISIBLE_NORMAL: i16 = 1;
 pub const POISON_ID: u32 = u32::MAX - 1;
 
 impl Modifies {
-    const ALL: [Modifies; 39] = [
+    const ALL: [Modifies; 41] = [
         Modifies::Ability,
         Modifies::Defence,
         Modifies::Save,
@@ -105,6 +107,8 @@ impl Modifies {
         Modifies::DamageShield,
         Modifies::BlasterDeflection,
         Modifies::AssuredDeflection,
+        Modifies::Hold,
+        Modifies::Knockdown,
     ];
 
     #[inline]
@@ -589,10 +593,18 @@ pub fn remove(fighter: &mut Fighter, id: Option<u32>, now: u64) {
         },
         id => id,
     };
+    let mut removed_hold = false;
+    let mut removed_knockdown = false;
     for slot in &mut fighter.effects.lasting {
         let Some(lasting) = slot.filter(|l| id.is_none_or(|id| l.id == id)) else {
             continue;
         };
+        if lasting.modifies == Modifies::Hold {
+            removed_hold = true;
+        }
+        if lasting.modifies == Modifies::Knockdown {
+            removed_knockdown = true;
+        }
         match slot.as_mut() {
             Some(faction) if faction.modifies == Modifies::Faction => {
                 faction.until = faction.until.min(now);
@@ -604,6 +616,12 @@ pub fn remove(fighter: &mut Fighter, id: Option<u32>, now: u64) {
         {
             *until = (*until).min(now);
         }
+    }
+    if removed_hold && !fighter.effects.has(Modifies::Hold, now) {
+        fighter.force.stunned_until = fighter.force.stunned_until.min(now);
+    }
+    if removed_knockdown && !fighter.effects.has(Modifies::Knockdown, now) {
+        fighter.saber.stand_up();
     }
 }
 
@@ -745,7 +763,9 @@ pub fn sheet_now_with_rules(
             | Modifies::DamageReduction
             | Modifies::DamageShield
             | Modifies::BlasterDeflection
-            | Modifies::AssuredDeflection => {}
+            | Modifies::AssuredDeflection
+            | Modifies::Hold
+            | Modifies::Knockdown => {}
         }
     }
     sheet.defence = sheet.defence.saturating_add(defence);

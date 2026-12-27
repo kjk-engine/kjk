@@ -8,13 +8,16 @@
 //! Sith Lord's or Jedi Master's presence multiplies the pull with their
 //! level. The arithmetic is the executable's, single floats in its order.
 
+use std::collections::BTreeMap;
+
 use script_ncs::vm::ObjectId;
 
-use super::state::global;
+use super::engine::declared;
+use super::state::{global, set_global};
 use super::{Change, Library, Out, State, View};
 use crate::combat::Sheet;
 use crate::combat::sheet::Ability;
-use crate::module::ObjectData;
+use crate::module::{Global, ObjectData};
 use crate::snapshot::StatusKind;
 use rules::progression::influence;
 
@@ -209,21 +212,57 @@ pub(super) fn start(library: &Library, state: &mut State, npc: u8, tag: &str) ->
     Some(i32::from(starts))
 }
 
-/// What the player pushes the companions with: the first seat's own
-/// character's (`Presence`), none without one.
-fn push(view: &View, out: &Out) -> (f32, i32) {
-    let pc = view.party.first().copied();
-    let presence = pc.and_then(|pc| {
-        let character = view.thing(pc)?.character?;
-        let sheet = out.sheet(pc, character.worn);
-        Some(Presence {
-            good_evil: sheet.good_evil,
-            charisma: sheet.modifier(Ability::Charisma),
-            feats: character.feats,
-            classes: character.classes,
-        })
-    });
-    presence.map_or((1.0, 0), |presence| presence.push())
+/// The first seat's own character as it pushes the companions, none
+/// without one.
+fn presence(view: &View, out: &Out) -> Option<Presence> {
+    let pc = view.party.first().copied()?;
+    let character = view.thing(pc)?.character?;
+    let sheet = out.sheet(pc, character.worn);
+    Some(Presence {
+        good_evil: sheet.good_evil,
+        charisma: sheet.modifier(Ability::Charisma),
+        feats: character.feats,
+        classes: character.classes,
+    })
+}
+
+/// The alignment the companions follow: the global the scripts keep it in
+/// (`PC_ALIGNMENT`). A story without that global (a save made before it was
+/// kept, a mod's own `globalcat.2da`) uses the player's sheet. Read as 0, a
+/// missing global made every companion follow a fully dark player.
+fn followed(numbers: &BTreeMap<String, i32>, presence: Option<&Presence>) -> i32 {
+    global(numbers, PC_ALIGNMENT).copied().unwrap_or_else(|| {
+        i32::from(presence.map_or(crate::combat::sheet::NEUTRAL, |presence| presence.good_evil))
+    })
+}
+
+/// A number global set by the rules, told to the campaign as well where the
+/// party's cell is one of several.
+pub(super) fn set_number(view: &View, state: &mut State, out: &mut Out, name: &str, value: i32) {
+    set_global(&mut state.numbers, name, value);
+    if view.party_view.is_some() {
+        out.campaign_intents
+            .push(sim_world::CampaignIntent::SetGlobalNumber {
+                name: name.to_string(),
+                value,
+            });
+    }
+}
+
+/// The player's alignment is now `to`: the global the companions follow
+/// says so, and every companion here follows it.
+pub(crate) fn lead(library: &Library, view: &View, state: &mut State, out: &mut Out, to: u8) {
+    if declared(view.module, PC_ALIGNMENT, Global::Number) {
+        set_number(view, state, out, PC_ALIGNMENT, i32::from(to));
+    }
+    let companions: Vec<ObjectId> = (0..NPC_TAGS.len() as u8)
+        .filter_map(|npc| state.party.available.get(&npc)?.object)
+        .map(ObjectId)
+        .filter(|id| !out.deleted.contains(id))
+        .collect();
+    for companion in companions {
+        follow(library, view, state, out, companion);
+    }
 }
 
 /// TSL's companion `who` takes the alignment its influence gives it (the
@@ -257,8 +296,9 @@ pub(super) fn follow(
     let Some(npc) = npc else {
         return;
     };
-    let pc = global(&state.numbers, PC_ALIGNMENT).copied().unwrap_or(0);
-    let push = push(view, out);
+    let presence = presence(view, out);
+    let pc = followed(&state.numbers, presence.as_ref());
+    let push = presence.map_or((1.0, 0), |presence| presence.push());
     let Some(influence) = start(library, state, npc, &tag) else {
         return;
     };
@@ -337,6 +377,20 @@ pub fn probes() -> crate::probe::Checks {
         check(
             fallen.push().0 == 1.0,
             format!("a light Sith Lord's push {:?}", fallen.push()),
+        ),
+    ));
+    let dark = BTreeMap::from([(PC_ALIGNMENT.to_string(), 10)]);
+    let unset = BTreeMap::new();
+    let seen = [
+        followed(&dark, Some(&master)),
+        followed(&unset, Some(&master)),
+        followed(&unset, None),
+    ];
+    checks.push((
+        "a story without the alignment global follows the player's sheet",
+        check(
+            seen == [10, 80, 50] && alignment(50, 80, seen[1], none) > 50,
+            format!("(the global at 10, a light player without it, no player) {seen:?}"),
         ),
     ));
     checks

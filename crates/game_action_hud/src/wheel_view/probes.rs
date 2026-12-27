@@ -20,6 +20,7 @@ pub fn probes() -> Checks {
         ("second_seat_ends_slow", second_seat_ends_slow()),
         ("the highlight holds near its edge", highlight_holds()),
         ("grenades are readied from the wheel", grenades_readied()),
+        ("a device is used once from the wheel", device_used_once()),
         (
             "an item kind stays while any of it is carried",
             carried_item_stays(),
@@ -59,6 +60,7 @@ fn due(content: Content, pick: Option<Pick>) -> Due {
         hand: 0,
         target: None,
         pick,
+        device: None,
         sent: false,
         waited: 0.0,
         down: None,
@@ -115,6 +117,67 @@ fn grenades_readied() -> Result<String, String> {
     check(
         wrong.is_empty(),
         format!("{} cases, wrong {wrong:?}", cases.len()),
+    )
+}
+
+/// Letting go on a device (K1's Sonic Emitter) uses its item on the
+/// character, as the inventory's Use button does. The use waits while the
+/// character's hand is out. It goes out once, on the press, and not again
+/// while the press is held or after it. A device the party no longer
+/// carries sends nothing.
+fn device_used_once() -> Result<String, String> {
+    let sonic = sim::inventory::Device {
+        row: 68,
+        item: 9,
+        template: "man28_sonic".into(),
+    };
+    let used = Action::UseItem {
+        who: ME.0,
+        item: sonic.item,
+        target: ME.0,
+    };
+    let fighter = sim::combat::Fighter::fresh(100, 100);
+    let frames = |devices: Vec<sim::inventory::Device>| {
+        let means = Means {
+            sheet: sim::combat::Sheet::dev_soldier(),
+            fighter: &fighter,
+            me: ME,
+            cost: &|_| None,
+            barred: &|_| false,
+            choices: Vec::new(),
+            assignable: Vec::new(),
+            devices,
+            now_ms: 0,
+        };
+        let mut due = Due::new(Content::Device(sonic.row), &means, Some(ME.0), None);
+        // The hand is out, then free from 100 ms on. The press goes down at
+        // 100 ms and is let go once a step has seen it.
+        let seen_at = [
+            (false, 0),
+            (true, 100),
+            (true, 100),
+            (true, 116),
+            (true, 132),
+        ];
+        let sent: Vec<Vec<Action>> = seen_at
+            .into_iter()
+            .map(|(ready, now_ms)| {
+                let seen = Seen {
+                    ready,
+                    now_ms,
+                    ..SEEN
+                };
+                due.step(seen, 0.016).0
+            })
+            .collect();
+        (sent, due.done())
+    };
+    let (carried, carried_over) = frames(vec![sonic.clone()]);
+    let (gone, _) = frames(Vec::new());
+    let want: [Vec<Action>; 5] = [vec![], vec![used], vec![], vec![], vec![]];
+    check(
+        carried == want && carried_over && gone.iter().all(Vec::is_empty),
+        format!("carried sends {carried:?}, over {carried_over}, gone sends {gone:?}"),
     )
 }
 

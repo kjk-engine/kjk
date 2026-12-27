@@ -1651,3 +1651,317 @@ Not a slot=1
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn gff_nested_lists_list_index_and_unprefixed_directives() {
+    approved_tests::init_stage_plugins();
+    let root = make_temp_root("gff_nested_unprefixed");
+    let install_dir = root.join("install");
+    let mod_dir = root.join("mod");
+    let store_dir = root.join("store");
+
+    let base_gff = Gff {
+        file_type: *b"DLG ",
+        root: GffStruct {
+            id: u32::MAX,
+            fields: vec![GffField {
+                label: b"Tag".to_vec(),
+                value: GffValue::String(b"base".to_vec()),
+            }],
+        },
+    };
+    let base_2da = make_two_da(&["label", "val"], &[("0", &["ZERO", "0"])]);
+    let base_ssf = Ssf {
+        offset: 12,
+        strrefs: vec![u32::MAX; 28],
+    };
+    write_fixture_files(
+        &install_dir,
+        &[
+            ("chitin.key", &empty_chitin_key()),
+            ("override/target.dlg", &base_gff.write()),
+            ("override/test.2da", &base_2da.write()),
+            ("override/test.ssf", &base_ssf.write()),
+            ("override/hack.bin", &[0u8; 8]),
+            ("override/nwscript.nss", b""),
+        ],
+    );
+
+    let ini = br#"[Settings]
+FileExists=1
+
+[InstallList]
+DefaultDestination=Override\
+install_folder0=Override\
+
+[install_folder0]
+File0=plain.txt
+Replace0=rep.txt
+
+[plain.txt]
+Destination=Override\
+Filename=renamed_plain.txt
+ReplaceFile=1
+
+[2DAList]
+DefaultDestination=Override\
+Table0=test.2da
+
+[test.2da]
+Destination=Override\
+ReplaceFile=0
+AddRow0=row_add
+
+[row_add]
+ExclusiveColumn=label
+label=ONE
+val=1
+
+[GFFList]
+DefaultDestination=Override\
+File0=target.dlg
+
+[target.dlg]
+Destination=Override\
+ReplaceFile=0
+AddField0=outer_list
+AddField1=second_outer_slash
+AddField2=second_outer_paren
+AddField3=neg_type_struct
+
+[outer_list]
+FieldType=List
+Label=OuterList
+AddField0=outer_item_0
+AddField1=outer_item_1
+
+[outer_item_0]
+FieldType=Struct
+TypeId=ListIndex
+2DAMEMORY0=ListIndex
+AddField0=mid_list
+
+[outer_item_1]
+FieldType=Struct
+TypeId=ListIndex
+2DAMEMORY1=ListIndex
+AddField0=item_1_label
+
+[item_1_label]
+FieldType=CExoString
+Label=Name
+Value=second
+
+[mid_list]
+FieldType=List
+Label=MidList
+AddField0=mid_item
+
+[mid_item]
+FieldType=Struct
+TypeId=ListIndex
+AddField0=leaf_list
+
+[leaf_list]
+FieldType=List
+Label=LeafList
+AddField0=leaf_item
+
+[leaf_item]
+FieldType=Struct
+TypeId=ListIndex
+AddField0=leaf_val
+
+[leaf_val]
+FieldType=INT
+Label=DeepValue
+Value=42
+
+[second_outer_slash]
+Path=OuterList\2DAMEMORY0
+FieldType=CExoString
+Label=ByPathSlash
+Value=slash_ok
+
+[second_outer_paren]
+Path=OuterList(2DAMEMORY1)
+FieldType=CExoString
+Label=ByPathParen
+Value=paren_ok
+
+[neg_type_struct]
+FieldType=Struct
+Label=NegStruct
+TypeId=-1
+
+[CompileList]
+DefaultDestination=Override\
+File0=hello.nss
+
+[hello.nss]
+SourceFile=hello.nss
+SaveName=hello_out.ncs
+ReplaceFile=1
+
+[HACKList]
+DefaultDestination=Override\
+File0=hack.bin
+
+[hack.bin]
+Destination=Override\
+ReplaceFile=0
+0x00=0x01020304
+
+[SSFList]
+DefaultDestination=Override\
+File0=test.ssf
+
+[test.ssf]
+Destination=Override\
+ReplaceFile=0
+Battlecry 1=77
+"#;
+    write_fixture_files(
+        &mod_dir,
+        &[
+            ("tslpatchdata/changes.ini", ini),
+            ("tslpatchdata/plain.txt", b"PLAIN"),
+            ("tslpatchdata/rep.txt", b"REPLACED"),
+            ("tslpatchdata/hello.nss", b"void main() {}"),
+        ],
+    );
+
+    let index = DirIndex::build(&install_dir).expect("index");
+    let resolver = Resolver::base(Game::Kotor1, &index, TextureQuality::High).expect("resolver");
+    let world = BaseWorld {
+        index: &index,
+        resolver: &resolver,
+        mount: None,
+    };
+
+    let out = run_mod(&world, &mod_dir, None).expect("nested GFF lists and unprefixed keys pass");
+    assert_eq!(
+        out.files
+            .get("override/renamed_plain.txt")
+            .map(Vec::as_slice),
+        Some(b"PLAIN".as_slice())
+    );
+    assert_eq!(
+        out.files.get("override/rep.txt").map(Vec::as_slice),
+        Some(b"REPLACED".as_slice())
+    );
+    assert!(out.files.contains_key("override/hello_out.ncs"));
+    assert_eq!(
+        &out.files.get("override/hack.bin").expect("hack.bin")[0..4],
+        &0x0102_0304u32.to_be_bytes()
+    );
+    let patched_ssf =
+        Ssf::parse(out.files.get("override/test.ssf").expect("patched ssf")).expect("parse ssf");
+    assert_eq!(patched_ssf.strrefs[0], 77);
+
+    let patched_gff =
+        Gff::parse(out.files.get("override/target.dlg").expect("patched dlg")).expect("parse dlg");
+    let outer = match &patched_gff
+        .root
+        .fields
+        .iter()
+        .find(|f| f.label == b"OuterList")
+        .expect("OuterList present")
+        .value
+    {
+        GffValue::List(items) => items,
+        other => panic!("expected OuterList to be List, got {other:?}"),
+    };
+    assert_eq!(outer.len(), 2);
+    assert_eq!(outer[0].id, 0);
+    assert_eq!(outer[1].id, 1);
+    let slash = outer[0]
+        .fields
+        .iter()
+        .find(|f| f.label == b"ByPathSlash")
+        .expect("2DAMEMORY backslash path edited outer[0]");
+    assert_eq!(slash.value, GffValue::String(b"slash_ok".to_vec()));
+    let paren = outer[1]
+        .fields
+        .iter()
+        .find(|f| f.label == b"ByPathParen")
+        .expect("2DAMEMORY paren path edited outer[1]");
+    assert_eq!(paren.value, GffValue::String(b"paren_ok".to_vec()));
+    let mid = match &outer[0]
+        .fields
+        .iter()
+        .find(|f| f.label == b"MidList")
+        .expect("MidList present")
+        .value
+    {
+        GffValue::List(items) => items,
+        other => panic!("expected MidList to be List, got {other:?}"),
+    };
+    assert_eq!(mid.len(), 1);
+    assert_eq!(mid[0].id, 0);
+    let leaf = match &mid[0]
+        .fields
+        .iter()
+        .find(|f| f.label == b"LeafList")
+        .expect("LeafList present")
+        .value
+    {
+        GffValue::List(items) => items,
+        other => panic!("expected LeafList to be List, got {other:?}"),
+    };
+    assert_eq!(leaf.len(), 1);
+    assert_eq!(leaf[0].id, 0);
+    let deep = leaf[0]
+        .fields
+        .iter()
+        .find(|f| f.label == b"DeepValue")
+        .expect("DeepValue present");
+    assert_eq!(deep.value, GffValue::Int(42));
+    let neg = match &patched_gff
+        .root
+        .fields
+        .iter()
+        .find(|f| f.label == b"NegStruct")
+        .expect("NegStruct present")
+        .value
+    {
+        GffValue::Struct(st) => st,
+        other => panic!("expected NegStruct to be Struct, got {other:?}"),
+    };
+    assert_eq!(neg.id, u32::MAX);
+
+    // TypeId=ListIndex outside a list must fail.
+    let bad_dir = root.join("bad_listindex");
+    write_fixture_files(
+        &bad_dir,
+        &[(
+            "tslpatchdata/changes.ini",
+            b"[Settings]\nFileExists=1\n[GFFList]\nFile0=target.dlg\n\
+              [target.dlg]\nAddField0=bad_struct\n\
+              [bad_struct]\nFieldType=Struct\nLabel=Bad\nTypeId=ListIndex\n",
+        )],
+    );
+    let err = run_mod(&world, &bad_dir, None).expect_err("ListIndex outside list must fail");
+    assert!(
+        matches!(err, PatchError::InvalidGffField { .. }),
+        "got {err:?}"
+    );
+
+    // Stale `kjk-vpatch-meta-v3` entry must be rebuilt on `materialize_cached`.
+    let store = Store::at(&store_dir);
+    let steps = [ModStep {
+        mod_root: &mod_dir,
+        selector: None,
+    }];
+    let first = materialize_cached(&store, &world, &steps).expect("cold patch");
+    assert!(!first.cache_hit);
+    let meta_path = first.dir.parent().expect("entry dir").join("meta.json");
+    let meta_text = fs::read_to_string(&meta_path).expect("read meta.json");
+    let stale_meta = meta_text.replace("kjk-vpatch-meta-v4", "kjk-vpatch-meta-v3");
+    assert_ne!(stale_meta, meta_text);
+    fs::write(&meta_path, stale_meta).expect("write stale meta.json");
+    let rebuilt = materialize_cached(&store, &world, &steps).expect("rebuild stale meta");
+    assert!(!rebuilt.cache_hit);
+
+    let _ = fs::remove_dir_all(&root);
+}

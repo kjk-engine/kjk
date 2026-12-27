@@ -38,6 +38,7 @@ pub(super) fn tell(
             "fsr".into(),
             serde_json::json!({
                 "state": state,
+                "holds_context": status.holds_context(),
                 "failures": status.failures(),
                 "reason": failure.as_ref().map(|failure| failure.reason.clone()),
                 "fallback": failure.as_ref().map(|_| fallback.name()),
