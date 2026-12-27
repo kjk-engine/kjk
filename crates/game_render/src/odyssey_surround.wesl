@@ -76,20 +76,29 @@ fn sides_on(sides: Sides, y: f32) -> vec3<f32> {
     return mix(sides.below, sides.above, clamp(0.5 + 0.5 * y, 0.0, 1.0));
 }
 
-// How many times the light of the flat surface `flat` the bump facing `bump`
-// takes from above and below. 1 where the bump is flat.
-fn sides_on_bump(sides: Sides, flat: vec3<f32>, bump: vec3<f32>) -> vec3<f32> {
-    if sides.known < 0.5 {
-        return vec3<f32>(1.0);
-    }
-    return sides_on(sides, bump.y) / max(sides_on(sides, flat.y), vec3<f32>(0.02));
-}
-
 // `lean` without its part up or down along a surface facing `normal`, which
 // `room_sides` has taken.
 fn sideways(lean: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let up = vec3<f32>(0.0, 1.0, 0.0) - normal * normal.y;
     return lean - up * (dot(lean, up) / max(dot(up, up), 1e-3));
+}
+
+// How many times the baked light of the flat surface `flat` a bump facing `bump`
+// takes. In the shade it takes the colour of the light above or below it, as
+// much as it leans that way, and the rest of the baked light shapes it sideways.
+// `sunlit` is the share of the suns that reaches it, and there it keeps `in_sun`.
+fn light_on_bump(room: u32, lean: vec3<f32>, flat: vec3<f32>, bump: vec3<f32>, in_sun: vec3<f32>, sunlit: f32) -> vec3<f32> {
+    let sides = room_sides(room, flat, lean);
+    if sides.known < 0.5 {
+        return in_sun;
+    }
+    let side = sideways(lean, flat);
+    let strength = length(side);
+    let way = side / max(strength, 1e-3);
+    let turned = clamp(max(dot(bump, way), 0.0) / max(dot(flat, way), 0.15), 0.35, 1.85);
+    let sidelong = mix(1.0, turned, min(strength, 1.0) * 0.85);
+    let upright = sides_on(sides, bump.y) / max(sides_on(sides, flat.y), vec3<f32>(0.02));
+    return mix(upright * sidelong, in_sun, sunlit);
 }
 
 // How bright the surroundings are along `way`, over their mean on the surface.

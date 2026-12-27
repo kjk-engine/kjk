@@ -98,7 +98,7 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
     character_lamp_limit, fitted_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
-import kjk::odyssey_surround::{Sides, room_sides, sideways, surround_mirror};
+import kjk::odyssey_surround::{Sides, light_on_bump, room_sides, sideways, surround_mirror};
 @if(SUN_STENCIL) import kjk::odyssey_sun_stencil::{sun_stencil};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{
     COAT_SSR, ROCK_FILM_LAMP_GLINT, coat, rock_film_glint, rock_film_glint_at, rock_film_sky_glint
@@ -1626,10 +1626,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     var pbr_spec = vec3<f32>(0.0);
 @if(HAS_DIR_LIGHTMAP_TEX) {
-    var dir_mod = 1.0;
+    var dir_mod = vec3<f32>(1.0);
     var dom_dir = geom_normal;
     var dir_str = 0.0;
 @if(ENHANCED_LIGHTING) {
+    // KOTOR's own bump maps keep their look (`has_roughness` below).
+    var own_maps = (params.flags & (HAS_PBR_RM | HAS_NORMAL_MAP)) != 0u;
+@if(BUILT_SURFACE) {
+    own_maps = true;
+}
+@if(GROUND_LAYERS) {
+    own_maps = own_maps || ground_on;
+}
     if pbr_on && (params.flags & HAS_DIR_LIGHTMAP) != 0u && raw_has_normal {
         let diff_dir = dir_lm_texel.rgb - vec3<f32>(0.5);
         dir_str = dir_lm_texel.a;
@@ -1638,9 +1646,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let ndotl_geom = max(dot(geom_normal, dom_dir), 0.15);
             let ndotl_shade = max(dot(shade_normal, dom_dir), 0.0);
 @if(BARK) {
-            dir_mod = mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.25, 1.65), clamp(dir_str * 1.15, 0.25, 0.92));
+            dir_mod = vec3<f32>(mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.25, 1.65), clamp(dir_str * 1.15, 0.25, 0.92)));
 } @else {
-            dir_mod = mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.35, 1.85), dir_str * 0.85);
+            dir_mod = vec3<f32>(mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.35, 1.85), dir_str * 0.85));
+            if light_trial() == 8u && (params.flags & ROOM_LIGHTMAP) != 0u && own_maps {
+                let sunlit = select(0.0, clamp(lightmap_texel.a, 0.0, 1.0), probe_list.sun_way.w > 0.5);
+                dir_mod = light_on_bump(mesh_room(in.instance_index), dom_dir * dir_str, geom_normal, shade_normal, dir_mod, sunlit);
+            }
 }
         }
 @if(BARK) {
@@ -1652,7 +1664,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
 } @else {
-    let dir_mod = 1.0;
+    let dir_mod = vec3<f32>(1.0);
     let dom_dir = geom_normal;
     let dir_str = 0.0;
 }
@@ -1755,7 +1767,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         var lm_rgb = lightmap;
 @if(ENHANCED_LIGHTING) {
 @if(HAS_DIR_LIGHTMAP_TEX) {
-        if pbr_on && dir_mod != 1.0 {
+        if pbr_on && any(dir_mod != vec3<f32>(1.0)) {
             lm_rgb = encode_22(decode_22(lightmap) * dir_mod);
         }
 }
