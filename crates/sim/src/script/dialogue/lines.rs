@@ -264,7 +264,10 @@ impl Step<'_> {
         {
             self.out
                 .changes
-                .push(crate::script::Change::ResetDialogPose { who: owner });
+                .push(crate::script::Change::ResetDialogPose {
+                    who: owner,
+                    keep_posture: false,
+                });
         }
         // A lying or sitting gesture lasts through the lines that leave its
         // body out (`combat::gesture::posture`). The party knocked out on

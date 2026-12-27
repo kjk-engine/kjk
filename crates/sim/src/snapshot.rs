@@ -923,10 +923,9 @@ impl Fade {
     /// Whether this fade currently holds the screen black (actively fading
     /// out, or paused before fading in from full black).
     pub fn holds_black(&self, now_ms: u64) -> bool {
-        self.out
-            || (self.wait_ms > 0
-                && now_ms < self.start_ms + u64::from(self.wait_ms)
-                && self.from >= Self::FULL_BLACK)
+        let elapsed = now_ms >= self.start_ms.saturating_add(u64::from(self.wait_ms));
+        (self.out && (elapsed || self.from >= Self::FULL_BLACK))
+            || (!self.out && self.wait_ms > 0 && !elapsed && self.from >= Self::FULL_BLACK)
     }
 
     /// Whether the screen is clear at `now_ms` and stays so: a fade in run
