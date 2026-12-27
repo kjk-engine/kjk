@@ -3350,6 +3350,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             var rt_dom = rt_di.dom_packed * room_gain;
             var rt_sun1_vis = rt_di.sun1_vis;
             var rt_sun2_vis = rt_di.sun2_vis;
+@if(SKIPS_PREPASS) {
+            // Only a surface that the prepass leaves out can miss its light
+            // here. No visible pixel of another surface comes in. With this
+            // branch in its shader, though, such a surface was black along its
+            // edges on Apple's GPUs, whether or not the branch traced a ray.
             if rt_di.weight < 0.05 {
                 rt_fitted = vec3<f32>(0.0);
                 rt_dom = vec3<f32>(0.0);
@@ -3358,6 +3363,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 rt_sun1_vis = 1.0;
                 rt_sun2_vis = 1.0;
             }
+}
 @if(SUN_STENCIL) {
             rt_sun1_vis *= sun_stencil(in.world_position.xyz);
 }

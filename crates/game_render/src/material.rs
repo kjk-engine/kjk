@@ -5446,6 +5446,11 @@ impl Material for OdysseyMaterial {
             }
             if use_rays && key.rt_direct && !key.non_room && !key.particles {
                 fragment.shader_defs.push("RT_DIRECT_SHADING".into());
+                // A blended surface writes no depth before the main pass, so
+                // `rt_direct.wesl` can have no light for it.
+                if key.blend.is_some() {
+                    fragment.shader_defs.push("SKIPS_PREPASS".into());
+                }
             }
             if shadow_debug_in_shaders() {
                 fragment.shader_defs.push("SHADOW_DEBUG".into());
