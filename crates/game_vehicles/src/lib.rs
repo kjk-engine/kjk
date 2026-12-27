@@ -6,6 +6,7 @@
 //! - [`moving`] turns the wheels of vehicles and moves the legs of walkers.
 //! - [`shots`] draws what the guns of vehicles fire, with a flash where it hits,
 //!   and asks for the sounds of both.
+//! - [`jumps`] draws the streaks of light that fly past a ship while it jumps.
 //! - [`riders`] puts each character in a seat where the seat is drawn.
 //! - [`hud`] says which key enters a vehicle nearby and which key docks, shows the
 //!   speed and the hull to the character who steers, and marks where the guns
@@ -19,13 +20,14 @@
 pub mod boxes;
 mod hud;
 mod hud_parts;
+mod jumps;
 mod looks;
 mod moving;
 mod riders;
 mod shots;
 
 use bevy::prelude::*;
-use kjk_game::hud_api::{PlayViewDrawn, PresentedSnapshot};
+use kjk_game::hud_api::{OwnView, PlayViewDrawn, PresentedSnapshot};
 use kjk_game::model_spawn::RenderHub;
 use kjk_game::teardown;
 
@@ -44,6 +46,7 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
         teardown::add(app, teardown::Step::PlayEffects, looks::uninstall);
         app.init_resource::<looks::Looks>()
             .init_resource::<shots::Shots>()
+            .init_resource::<jumps::Streaks>()
             .add_systems(
                 PostUpdate,
                 (
@@ -51,6 +54,7 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
                     looks::place,
                     riders::sit,
                     shots::draw::<H>,
+                    jumps::draw::<H>.run_if(resource_exists::<OwnView>),
                 )
                     .chain()
                     .run_if(resource_exists::<PresentedSnapshot>)

@@ -23,7 +23,8 @@ use asset_odyssey::texture::TextureIr;
 use bevy::math::{DQuat, Quat, Vec3};
 use bevy::prelude::*;
 use level_data::area::Sun;
-use sim::{InGalaxy, Level, Snapshot};
+use sim::travel::{Jump, Travel};
+use sim::{InGalaxy, InternId, Level, SimId, Snapshot};
 use space_api::{Spot, UniverseCatalog};
 
 use crate::active_scenes::{ActiveScenes, RenderCell};
@@ -112,7 +113,7 @@ pub fn scene(name: &str, universe: &UniverseCatalog, at: Option<&InGalaxy>) -> L
 fn viewpoint(told: &InGalaxy, now_ms: u64, snapshot: &Snapshot) -> InGalaxy {
     let cruise = || {
         (snapshot.crafts.iter()).find_map(|(_, craft)| match craft.travel {
-            Some(sim::travel::Travel::Cruise(cruise)) => Some(cruise),
+            Some(Travel::Cruise(cruise)) => Some(cruise),
             _ => None,
         })
     };
@@ -137,6 +138,35 @@ fn world_around<'a>(own: &'a OwnView, level: &Level) -> Option<(&'a Snapshot, Qu
         return Some((own.presented.current(), Quat::IDENTITY));
     }
     ship_inside::world_around(own, level)
+}
+
+/// A ship that jumps.
+pub struct Jumping {
+    pub ship: SimId,
+    /// The record of the ship.
+    pub class: InternId,
+    pub jump: Jump,
+    pub now_ms: u64,
+    /// Whether the player sees the room inside of the ship.
+    pub is_inside: bool,
+}
+
+/// The ship in the level `level`, or around it, while it jumps. The cell of such a ship has no
+/// other ship that does something else.
+pub fn jumping(own: &OwnView, level: &Level) -> Option<Jumping> {
+    let (snapshot, _) = world_around(own, level)?;
+    snapshot.crafts.iter().find_map(|(id, craft)| {
+        let Some(Travel::Jump(jump)) = craft.travel else {
+            return None;
+        };
+        Some(Jumping {
+            ship: *id,
+            class: craft.body?.class,
+            jump,
+            now_ms: snapshot.time_ms,
+            is_inside: !level.is_open_space(),
+        })
+    })
 }
 
 /// Whether the sky changes at once between two places, as after a jump.

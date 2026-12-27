@@ -100,16 +100,16 @@ struct Wreck {
 }
 
 /// How the shots of one record look.
-struct Look {
-    textures: BTreeMap<String, TextureIr>,
-    streak: Copies,
+pub(crate) struct Look {
+    pub(crate) textures: BTreeMap<String, TextureIr>,
+    pub(crate) streak: Copies,
     flash: Copies,
 }
 
 /// A model and its copies in the scene. The first ones are used in every frame.
-struct Copies {
-    model: Model,
-    made: Vec<Spawned>,
+pub(crate) struct Copies {
+    pub(crate) model: Model,
+    pub(crate) made: Vec<Spawned>,
 }
 
 /// A hit.
@@ -185,7 +185,7 @@ impl Look {
         Self::new(FIRE, [1.0 / FLASH_WIDE, 0.1])
     }
 
-    fn new(color: [f32; 3], [length_m, width_m]: [f32; 2]) -> Self {
+    pub(crate) fn new(color: [f32; 3], [length_m, width_m]: [f32; 2]) -> Self {
         let bytes = color.map(|part| (part.clamp(0.0, 1.0) * 255.0) as u8);
         let paint = boxes::paint_name(bytes);
         let (line, spot) = (format!("{paint}_line"), format!("{paint}_spot"));
@@ -214,12 +214,18 @@ impl Look {
             ]),
         }
     }
+
+    /// The entities of all copies.
+    pub(crate) fn roots(&self) -> impl Iterator<Item = Entity> {
+        let copies = self.streak.made.iter().chain(&self.flash.made);
+        copies.map(|copy| copy.root)
+    }
 }
 
 impl Copies {
     /// Shows a copy at each of `places` and hides the others. Returns how many
     /// more copies are needed.
-    fn show(
+    pub(crate) fn show(
         &self,
         places: &[Transform],
         transforms: &mut Query<(&mut Transform, &mut Visibility)>,
@@ -399,9 +405,9 @@ pub fn draw<H: RenderHub>(
             commands.entity(space).try_despawn();
         }
         for look in last.looks.into_values() {
-            for copy in look.streak.made.iter().chain(&look.flash.made) {
+            for root in look.roots() {
                 // A scene that went took its models with it.
-                commands.entity(copy.root).try_despawn();
+                commands.entity(root).try_despawn();
             }
         }
     }

@@ -141,7 +141,8 @@ A ship has two ways to travel far.
   around their star at many kilometres per second.
 - A **jump** goes to another star system. The ship needs a part with `jump_drive`, such as
   `kjk.vehicles:part/hyperdrive`. It cannot begin a jump close to a planet, a moon, a star
-  or a station.
+  or a station. Streaks of light fly past the ship during the jump. The crew also sees them
+  through the windows of the ship's room.
 
 Both begin with a charge of a few seconds. During that time the ship flies as usual, and
 others can shoot at it. The charge ends early when the ship docks, when it is out of
