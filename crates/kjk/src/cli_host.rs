@@ -148,7 +148,7 @@ fn parse_guests(text: &str) -> Result<sim::Guests, String> {
 /// module, a player each on the course, the duel floor and the ring.
 fn guests_on(stage: &str) -> sim::Guests {
     match stage {
-        "course" | "duel" | "ring" => sim::Guests::Avatars,
+        "course" | "duel" | "ring" | "space" => sim::Guests::Avatars,
         _ => sim::Guests::Companions,
     }
 }
@@ -280,6 +280,10 @@ pub(crate) fn run(
         force_stand_in: false,
     };
     let (lobby, id, port) = (args.lobby, args.load.clone(), args.port);
+    let flies = kjk_game::own_host::has_travel(stage)
+        && spec.moves.is_none()
+        && spec.aim.is_none()
+        && !spec.relay;
     launch(
         args.cmds.as_deref().unwrap_or(""),
         args.headless,
@@ -313,6 +317,30 @@ pub(crate) fn run(
                         ..spec
                     },
                 )
+            }
+            _ if flies => {
+                use kjk_game::own_host::{Joins, Spec};
+                let own = Spec {
+                    joins: Joins::Players {
+                        seats: spec.seats,
+                        address: spec.address,
+                        password: spec.password,
+                        steam: spec.steam,
+                        allow_client_mods: spec.allow_client_mods,
+                    },
+                    sheet: spec.sheet,
+                    conditions: spec.conditions,
+                    profile: spec.profile.as_ref(),
+                    combat_modes: &spec.combat_modes,
+                    status: &|_| {},
+                };
+                let view = kjk_game::OwnView {
+                    sim_blades: spec.sim_blades,
+                    trace: None,
+                    made: None,
+                    bake: spec.bake.clone(),
+                };
+                kjk_game::own_host_session(&discover(), &own, view, &|_| {})
             }
             _ => host_session(&discover(), spec),
         },

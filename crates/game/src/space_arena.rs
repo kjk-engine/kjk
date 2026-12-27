@@ -163,13 +163,27 @@ pub fn site() -> String {
     text + "]\n"
 }
 
-/// The star systems of `install` with the stage as an area of the station. A mod can take the
-/// station out of the records. The stage is then no area, and no ship can leave it.
-pub fn universe(install: &Install) -> Arc<UniverseCatalog> {
-    install.universe_with(OWNER, &site()).unwrap_or_else(|why| {
-        bevy::log::warn!("no ship can leave the space stage: {why}");
-        install.universe()
-    })
+/// The stage as an area beside the ports of the planets. `records` is [`site`].
+pub fn area(records: &str) -> server_port::Area<'_> {
+    server_port::Area {
+        planet: BESIDE,
+        owner: OWNER,
+        records,
+    }
+}
+
+/// The star systems of `install` with the stage as an area of the station, and with a port on
+/// every other planet, moon and station. A mod can take the station out of the records. The
+/// stage is then no area, and no ship can leave it.
+pub fn universe(install: &Install, anims: Arc<sim::motion::AnimTable>) -> Arc<UniverseCatalog> {
+    let ports = install.stage_ports(anims);
+    ports.map_or_else(
+        |why| {
+            bevy::log::warn!("no ship can leave the space stage: {why}");
+            install.universe()
+        },
+        |ports| Arc::clone(ports.stars()),
+    )
 }
 
 /// How the axes of the stage are turned in the galaxy. The sky leans one way, so the stage

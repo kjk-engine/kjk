@@ -52,6 +52,7 @@ ui.workspace = true
 # The screens' checks (`kjk gui probes`).
 ui_probes = { workspace = true, optional = true }
 # The sessions with several cells (`kjk net probes`).
+server_port = { workspace = true, optional = true }
 universe_host = { workspace = true, optional = true }
 # The vehicles in a real simulation (`kjk sim probes`).
 vehicle_probes = { workspace = true, optional = true }
@@ -133,6 +134,7 @@ probes = [
     "dep:original_hook",
     "dep:sha2",
     "dep:ui_probes",
+    "dep:server_port",
     "dep:universe_host",
     "universe_host/probes",
     "dep:vehicle_probes",

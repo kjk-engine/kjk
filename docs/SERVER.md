@@ -143,6 +143,11 @@ walk, board a ship, fly into space, jump to another star system and land in any 
 stand in the port where new players begin. The other ports only run while somebody is there or
 flies down to them.
 
+The space stage of the game has the same ports (`docs/VEHICLES.md`, "Travel to other places").
+Only the waystation of Halvane has none there, because the stage is an area of this station. The
+names of these ports begin with `land` instead of `port`. A ship can also land in areas of the
+game there, which a server without game files does not have.
+
 The server sends only the name of a port, and the game makes the port by itself. The crate
 `server_port` does this in both programs. The name has the planet in it and a number that is
 made from all records of vehicles and star systems. So the game finds out from the name when

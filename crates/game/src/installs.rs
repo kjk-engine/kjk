@@ -812,25 +812,17 @@ fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Cont
     })
 }
 
-/// The vehicles and the star systems of `engine` with the records in `text`, which belong
-/// to `owner`.
+/// The ports of [`Install::stage_ports`] with the records of `engine` alone, for the checks.
 #[cfg(feature = "probes")]
-pub fn content_with(
-    engine: &sim::Engine,
-    owner: &str,
-    text: &str,
-) -> Result<
-    (
-        Arc<vehicle_api::VehicleCatalog>,
-        Arc<space_api::UniverseCatalog>,
-    ),
-    String,
-> {
-    let own = record::parse_record_toml(text, owner)?;
-    let records =
-        content_catalog::records_of(engine, Game::Kotor1)?.with(&[(owner.to_string(), own)])?;
-    let made = catalogue(&records, &Plugins::of(engine))?;
-    Ok((made.vehicles, made.universe))
+pub fn stage_ports_of(engine: &sim::Engine) -> Result<server_port::Ports, String> {
+    let (plugins, site) = (Plugins::of(engine), crate::space_arena::site());
+    let content = server_port::Content {
+        records: content_catalog::records_of(engine, Game::Kotor1)?,
+        vehicles: &plugins.vehicles,
+        space: &plugins.space,
+        area: Some(crate::space_arena::area(&site)),
+    };
+    server_port::Ports::new(content, Arc::new(sim::motion::AnimTable::stand_in()))
 }
 
 /// The vehicles and the star systems of the program with what the mods of
@@ -2133,18 +2125,6 @@ impl Install {
         }
     }
 
-    /// The star systems of [`Self::universe`] with the records in `text`, which belong to a
-    /// stage of kjk with the name `owner`.
-    pub fn universe_with(
-        &self,
-        owner: &str,
-        text: &str,
-    ) -> Result<Arc<space_api::UniverseCatalog>, String> {
-        let own = record::parse_record_toml(text, owner)?;
-        let records = self.content_records()?.with(&[(owner.to_string(), own)])?;
-        Ok(catalogue(&records, &self.plugins)?.universe)
-    }
-
     /// The port `name` of a server without game files, from the records of the game and of the
     /// profile's mods (`server_port`).
     pub fn port(
@@ -2152,12 +2132,28 @@ impl Install {
         name: &str,
         anims: Arc<sim::motion::AnimTable>,
     ) -> Result<sim::Level, String> {
-        let content = server_port::Content {
+        let site = crate::space_arena::site();
+        let content = self.port_content(&site)?;
+        server_port::port_of(content, name, anims).map_err(|why| why.to_string())
+    }
+
+    /// The ports of the planets in the world of the space stage. Their star systems have the
+    /// stage as an area of its station.
+    pub fn stage_ports(
+        &self,
+        anims: Arc<sim::motion::AnimTable>,
+    ) -> Result<server_port::Ports, String> {
+        let site = crate::space_arena::site();
+        server_port::Ports::new(self.port_content(&site)?, anims)
+    }
+
+    fn port_content<'a>(&'a self, site: &'a str) -> Result<server_port::Content<'a>, String> {
+        Ok(server_port::Content {
             records: self.content_records()?,
             vehicles: &self.plugins.vehicles,
             space: &self.plugins.space,
-        };
-        server_port::port_of(content, name, anims).map_err(|why| why.to_string())
+            area: Some(crate::space_arena::area(site)),
+        })
     }
 
     /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.

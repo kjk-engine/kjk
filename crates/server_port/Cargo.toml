@@ -14,10 +14,12 @@ content_catalog.workspace = true
 faction_api.workspace = true
 faction_builtin.workspace = true
 kjk_anim.workspace = true
+net.workspace = true
 record.workspace = true
 sim.workspace = true
 sim_core.workspace = true
 space_api.workspace = true
+universe_host.workspace = true
 vehicle_api.workspace = true
 
 [lints]

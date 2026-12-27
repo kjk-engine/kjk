@@ -25,6 +25,8 @@ pub const RESUME: &str = "Resume";
 pub const INVERT_CAMERA: &str = "Invert camera";
 /// The main menu options' way into the combat sandbox.
 pub const DEBUG: &str = "Debug";
+/// The button in the main menu's options that starts the space stage.
+pub const SPACE_STAGE: &str = "Space";
 pub const CONTROLLER: &str = "Controller";
 pub const CONTROLLER_SETTINGS: &str = "Controller Settings";
 pub const CONTROLLER_OPTIONS: &str = "Controller Options";

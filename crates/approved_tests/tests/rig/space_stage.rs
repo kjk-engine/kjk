@@ -3,7 +3,7 @@
 #[test]
 fn a_ship_leaves_the_space_stage_and_lands_on_it() {
     let checks = kjk::probes::space_stage();
-    assert_eq!(checks.len(), 2);
+    assert_eq!(checks.len(), 6);
     for (name, result) in checks {
         println!("{name}: {result:?}");
         assert!(result.is_ok(), "{name}: {result:?}");
@@ -21,9 +21,8 @@ fn the_pilot_chooses_from_what_the_ship_can_do() {
     use space_api::Spot;
     use std::sync::Arc;
 
-    let (_, stars) =
-        installs::content_with(kjk::engine(), space_arena::OWNER, &space_arena::site())
-            .expect("the records");
+    let ports = installs::stage_ports_of(kjk::engine()).expect("the records");
+    let stars = Arc::clone(ports.stars());
     let level = |solids: collision::BoxWorld| {
         let anims = Arc::new(sim::motion::AnimTable::stand_in());
         Level::new(space_arena::NAME, Arc::new(solids), anims)

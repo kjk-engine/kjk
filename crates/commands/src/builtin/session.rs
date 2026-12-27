@@ -1,5 +1,5 @@
 //! Commands that start, load or join a game, and list the saves and the
-//! mods: warp, sandbox, saves, load, mods, reloadvehicles, host and join.
+//! mods: warp, sandbox, space, saves, load, mods, reloadvehicles, host and join.
 
 use super::Ran;
 use crate::{Arg, ArgKind, Effect, Facts, Group, Kind, Parsed, Place, Refusal, Spec, Start};
@@ -29,6 +29,17 @@ pub static SPECS: &[Spec] = &[
         place: Place::Menu,
         kind: Kind::Session,
         run: sandbox,
+    },
+    Spec {
+        name: "space",
+        aliases: &[],
+        args: &[Arg::optional("HOST", ArgKind::Word)],
+        help: "Start on a landing pad beside a space station, with a ship that can fly to other planets and star systems. \"space host\" lets other players join. This game cannot be saved.",
+        example: "space",
+        group: Group::Session,
+        place: Place::Menu,
+        kind: Kind::Session,
+        run: space,
     },
     Spec {
         name: "saves",
@@ -131,6 +142,21 @@ fn warp(parsed: &Parsed, facts: &Facts) -> Ran {
 
 fn sandbox(_: &Parsed, _: &Facts) -> Ran {
     started(Start::Sandbox, "Loading Debug Mode map.".into())
+}
+
+fn space(parsed: &Parsed, _: &Facts) -> Ran {
+    let is_hosted = match parsed.word(0) {
+        None => false,
+        Some(word) if word.eq_ignore_ascii_case("host") => true,
+        Some(word) => {
+            let text = format!("\"{word}\" is not an option. Type \"space\" or \"space host\".");
+            return Err(Refusal::new(&text));
+        }
+    };
+    started(
+        Start::Space { is_hosted },
+        "Loading the space stage.".into(),
+    )
 }
 
 fn saves(_: &Parsed, _: &Facts) -> Ran {

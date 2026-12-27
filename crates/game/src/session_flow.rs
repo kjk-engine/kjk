@@ -736,6 +736,8 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                     play::load(&discovery, &options)
                 })
             }
+            SessionIntent::Space { is_hosted } => conditions
+                .and_then(|conditions| space(&discovery, is_hosted, conditions, &context, &status)),
             SessionIntent::Warp { module, arrival } => {
                 status(format!("Loading {module}"));
                 let game = context.game_of_module(&discovery, &module);
@@ -752,6 +754,47 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
         let _ = sender.send(Progress::Ready(Box::new(result)));
     });
     receiver
+}
+
+/// How many players the space stage has room for when it is hosted from the menu or the console.
+const SPACE_SEATS: u8 = 4;
+
+/// The space stage, whose ships fly to other planets and star systems. A host inside of the
+/// program plays it (`own_host`), for this player alone or for others too.
+fn space(
+    discovery: &vfs::Discovery,
+    is_hosted: bool,
+    conditions: net::netem::Conditions,
+    context: &RunContext,
+    status: &(dyn Fn(String) + Sync),
+) -> Result<play::Loaded, String> {
+    use crate::own_host::{Joins, Spec};
+    let joins = match is_hosted {
+        false => Joins::Nobody,
+        true => Joins::Players {
+            seats: SPACE_SEATS,
+            address: (std::net::Ipv6Addr::UNSPECIFIED, ui::intent::DEFAULT_PORT).into(),
+            password: None,
+            steam: true,
+            allow_client_mods: None,
+        },
+    };
+    let profile = context.loaded_profile(Some(vfs::Game::Kotor1));
+    let spec = Spec {
+        joins,
+        sheet: crate::arena::sheet(),
+        conditions,
+        profile: profile.as_ref(),
+        combat_modes: &context.combat_modes,
+        status: &|text| status(text),
+    };
+    let view = crate::OwnView {
+        sim_blades: false,
+        trace: None,
+        made: None,
+        bake: context.bake.clone(),
+    };
+    crate::own_host_session(discovery, &spec, view, status)
 }
 
 /// The host's lobby started: the world of `save` (none: a new game of
@@ -968,7 +1011,9 @@ fn start(
                 }
                 info!(target: "session", ?session, "starting");
                 flow.pending_played = match &session {
-                    SessionIntent::Join { .. } | SessionIntent::Sandbox => Some(None),
+                    SessionIntent::Join { .. }
+                    | SessionIntent::Sandbox
+                    | SessionIntent::Space { .. } => Some(None),
                     _ => None,
                 };
                 if !matches!(session, SessionIntent::Warp { .. })

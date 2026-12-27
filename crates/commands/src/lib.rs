@@ -388,6 +388,8 @@ pub enum Start {
     },
     /// The Debug Mode map, played alone.
     Sandbox,
+    /// The space stage, played alone or hosted for other players (`is_hosted`).
+    Space { is_hosted: bool },
     /// The save with this number loaded.
     Load(String),
     /// A co-op lobby for a new game, or for the save with this number.
