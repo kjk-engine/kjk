@@ -578,6 +578,10 @@ def build(folder: Path, gender: str, look: Look, source: Path | None = None) -> 
             (first / f"{n}.png").write_bytes((own / f"layers/{n}.png").read_bytes())
     skin = skin_of(gender)
     s = structure(look, skin)
+    # These go first, because they need much memory.
+    for n, slope in s.pop("folds").items():
+        save_folds(folder / f"layers/{n}_n.png", skin, slope)
+    del slope
     lips = skin.picture(s["lip"])
     save(folder / "layers/lipstick.png", half(skin.picture(s["mouth"]["stick"])) * 255)
 
@@ -631,8 +635,6 @@ def build(folder: Path, gender: str, look: Look, source: Path | None = None) -> 
     smoky = grey(first / "smoky_eye.png")
     save(folder / "layers/smoky_eye.png", half(np.maximum(smoky, skin.picture(eye["smoke"])) * skin.picture(0.12 + 0.88 * eye["free"])) * 255)
     save(folder / "layers/freckles.png", half(skin.picture(s["freckles"])) * 255)
-    for n, slope in s.pop("folds").items():
-        save_folds(folder / f"layers/{n}_n.png", skin, slope)
     # What the last pictures need is little, and the rest makes room.
     del eye, smoky, w, mouth
     s = {k: s[k] for k in ("height", "hole", "furrow", "crease", "fold", "sunk")}

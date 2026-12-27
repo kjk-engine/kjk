@@ -44,6 +44,9 @@ def natural_tone(face: Path, gender: str) -> np.ndarray:
     sys.path.insert(0, str(Path(__file__).with_name("textures")))
     from skin_surface import neck_colour
 
+    if not (face / "notes.json").is_file():
+        # A skin that names no neck colour (`Look.neck`) keeps the neck of the plain skin, and it has no notes.
+        return np.ones(3)
     neck = json.loads((face / "notes.json").read_text(encoding="utf8")).get("neck_rgb")
     if not neck:
         raise SystemExit(f"{face}/notes.json has no neck_rgb")
