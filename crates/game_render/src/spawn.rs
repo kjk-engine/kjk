@@ -2517,7 +2517,16 @@ impl<'t> Spawner<'t> {
                         (true, Surface::OpaqueAlpha) => texture
                             .and_then(|name| self.irs.get(name))
                             .map_or(0.0, |texture| 1.0 - texture.sort_key().clamp(0.0, 1.0)),
-                        (false, Surface::OpaqueAlpha) => crate::material::OBJECTS_RANK,
+                        (false, Surface::OpaqueAlpha) => {
+                            let key = texture
+                                .and_then(|name| self.irs.get(name))
+                                .map_or(1.0, |texture| texture.sort_key());
+                            if key == asset_odyssey::texture::ON_THE_FLOOR {
+                                crate::material::FLOOR_RANK
+                            } else {
+                                crate::material::OBJECTS_RANK
+                            }
+                        }
                         _ => 0.0,
                     })
                 };

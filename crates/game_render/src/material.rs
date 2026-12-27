@@ -3581,6 +3581,10 @@ pub const RANK_STEP: f32 = 1.0e4;
 /// see-through texels write depth, so one drawn before the room hid the wall
 /// behind it.
 pub const OBJECTS_RANK: f32 = 2.0;
+/// The same of a see-through layer on the floor
+/// (`asset_odyssey::texture::ON_THE_FLOOR`), such as kjk Studio's sound map:
+/// after the rooms and the grass, and before the objects.
+pub const FLOOR_RANK: f32 = 1.5;
 /// `depth_bias` of the grass. It sorts after every blended opaque surface of
 /// a room, whose ranks run from 0 to 1.
 pub const GRASS_AFTER_MESHES: f32 = OPAQUE_FIRST + RANK_STEP;

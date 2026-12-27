@@ -62,7 +62,7 @@ pub(crate) struct Hearing {
     /// area's list, and what that was worked out for.
     heard: Vec<(usize, Heard)>,
     heard_for: Option<HeardFor>,
-    /// How many pieces of the floor each step of the last map has (`carries`).
+    /// How many squares of the floor each step of the last map has (`carries`).
     pub(crate) carried: [usize; CARRY_STEPS.len()],
 }
 
@@ -192,12 +192,32 @@ fn read_sounds(state: &mut EditorState) {
     }
 }
 
-/// How loud a sound is at the least for each of `carries`' steps, 1 as made.
+/// How loud a sound is at the least in each step of the sound map, 1 as made.
 pub(crate) const CARRY_STEPS: [f32; 5] = [0.7, 0.4, 0.2, 0.1, 0.02];
-/// How far apart the places are that `carries` hears it at (metres).
-const CARRY_M: f32 = 1.5;
-/// The most floor faces that it looks at, for a level as big as a race track.
-const CARRY_MOST: usize = 20_000;
+/// The squares that `carries` cuts the floor into: this share of how far the
+/// sound carries, within these sizes (metres).
+const CARRY_SQUARE: f32 = 1.0 / 30.0;
+const CARRY_SQUARES: [f32; 2] = [0.5, 1.0];
+/// A sound that carries very far has bigger ones: no more than this many from
+/// itself to where it falls silent.
+const CARRY_MOST: f32 = 100.0;
+
+/// Where a sound of `loud` is on the sound map's colours: each of
+/// `CARRY_STEPS` is one long, from 0 at the full volume on. Within a step it
+/// goes by how many times quieter the sound gets, as one hears it. Past the
+/// last step it goes on for one more, where nothing is drawn.
+pub(crate) fn carry_place(loud: f32) -> f32 {
+    let mut above = 1.0;
+    for (step, least) in CARRY_STEPS.into_iter().enumerate() {
+        if loud >= least {
+            return step as f32 + (above / loud.min(above)).ln() / (above / least).ln();
+        }
+        above = least;
+    }
+    // Silent a twentieth of the last step on.
+    let gone = (above / loud.max(f32::EPSILON)).ln() / 20.0f32.ln();
+    CARRY_STEPS.len() as f32 + gone.min(1.0)
+}
 
 /// The sound object that the floor is to show the loudness of, and whether
 /// the doors are open for it.
@@ -205,65 +225,108 @@ pub(crate) fn carry_wanted(state: &EditorState) -> Option<(usize, bool)> {
     (selected(state).filter(|_| state.show_carry)).map(|index| (index, state.hearing.doors_open))
 }
 
-/// The floor by how loud the selected sound object is there, one step after
-/// another (`CARRY_STEPS`), for an ear at `EAR_M`.
-pub(crate) fn carries(state: &mut EditorState) -> [Vec<[[f32; 3]; 3]>; CARRY_STEPS.len()] {
-    let mut steps: [Vec<_>; CARRY_STEPS.len()] = Default::default();
+/// `piece` of the floor cut into squares of `side` along x and y, those near
+/// `middle` alone (within `reach` of it along both).
+fn squares(piece: [Vec3; 3], side: f32, middle: Vec3, reach: f32) -> Vec<Vec<Vec3>> {
+    let mut parts = vec![piece.to_vec()];
+    for axis in 0..2 {
+        let line = |at: f32| (at / side).floor() as i32;
+        let cut = |part: Vec<Vec3>| -> Vec<Vec<Vec3>> {
+            let (least, most) = (part.iter())
+                .fold((f32::MAX, f32::MIN), |(least, most), corner| {
+                    (least.min(corner[axis]), most.max(corner[axis]))
+                });
+            let from = line(least.max(middle[axis] - reach));
+            let to = line(most.min(middle[axis] + reach));
+            (from..=to)
+                .map(|n| {
+                    let past = above(&part, axis, n as f32 * side, 1.0);
+                    above(&past, axis, (n + 1) as f32 * side, -1.0)
+                })
+                .filter(|part| part.len() > 2)
+                .collect()
+        };
+        parts = parts.into_iter().flat_map(cut).collect();
+    }
+    parts
+}
+
+/// What of `part` lies past `line` on `axis`, towards `way` (1 or -1).
+fn above(part: &[Vec3], axis: usize, line: f32, way: f32) -> Vec<Vec3> {
+    let mut kept = Vec::with_capacity(part.len() + 1);
+    for (at, corner) in part.iter().enumerate() {
+        let next = part[(at + 1) % part.len()];
+        let (here, there) = ((corner[axis] - line) * way, (next[axis] - line) * way);
+        if here >= 0.0 {
+            kept.push(*corner);
+        }
+        if here * there < 0.0 {
+            kept.push(corner.lerp(next, here / (here - there)));
+        }
+    }
+    kept
+}
+
+/// The floor that the selected sound object is heard on, by an ear at `EAR_M`:
+/// triangles, each corner with where it is on the sound map's colours
+/// (`carry_place`). The sound is heard at each corner and blended between
+/// them.
+pub(crate) fn carries(state: &mut EditorState) -> Vec<[(Vec3, f32); 3]> {
+    state.hearing.carried = Default::default();
     let Some((index, doors_open)) = carry_wanted(state) else {
-        return steps;
+        return Vec::new();
     };
     read_sounds(state);
     let Some(sound) = state.hearing.sound(index) else {
-        return steps;
+        return Vec::new();
     };
     let Some((standing, _)) = state.standing(doors_open) else {
-        return steps;
+        return Vec::new();
     };
     let Some(floor) = standing.floor() else {
-        return steps;
+        return Vec::new();
     };
-    let reach = match sound.falloff {
-        Falloff::Range { .. } => sound.far,
-        _ => f32::INFINITY,
-    };
-    let world = standing.walls.with_states(&standing.doors).unremembered();
-    let mut faces: Vec<[Vec3; 3]> = (floor.mesh.faces.iter())
-        .map(|face| face.corners.map(Vec3::from_array))
-        .collect();
-    let mut looked = 0;
-    while let Some([a, b, c]) = faces.pop() {
-        let middle = (a + b + c) / 3.0;
-        let longest = [(a, b), (b, c), (c, a)].map(|(from, to)| from.distance(to));
-        let widest = longest[0].max(longest[1]).max(longest[2]);
-        if middle.distance(Vec3::from_array(sound.at)) > reach + widest {
-            continue;
-        }
-        if widest > CARRY_M && faces.len() < CARRY_MOST {
-            // Halved across its longest side.
-            let [a, b, c] = match longest.iter().position(|side| *side == widest) {
-                Some(0) => [a, b, c],
-                Some(1) => [b, c, a],
-                _ => [c, a, b],
-            };
-            let half = a.midpoint(b);
-            faces.extend([[a, half, c], [half, b, c]]);
-            continue;
-        }
-        looked += 1;
-        if looked > CARRY_MOST {
-            break;
-        }
-        let ear = (middle + Vec3::Z * EAR_M).to_array();
-        let rounds = Rounds::new(floor, ear);
-        let loud = walls::heard(&world, ear, (sound.at, sound.falloff), Some(&rounds))
-            .way
-            .loud();
-        if let Some(step) = CARRY_STEPS.iter().position(|least| loud >= *least) {
-            steps[step].push([a, b, c].map(|corner| corner.to_array()));
-        }
+    let faces = (floor.mesh.faces.iter()).map(|face| face.corners.map(Vec3::from_array));
+    if sound.everywhere() {
+        state.hearing.carried[0] = floor.mesh.faces.len();
+        return faces.map(|face| face.map(|corner| (corner, 0.0))).collect();
     }
-    state.hearing.carried = std::array::from_fn(|step| steps[step].len());
-    steps
+    let at = Vec3::from_array(sound.at);
+    let side = (sound.far * CARRY_SQUARE)
+        .clamp(CARRY_SQUARES[0], CARRY_SQUARES[1])
+        .max(sound.far / CARRY_MOST);
+    let world = standing.walls.with_states(&standing.doors).unremembered();
+    // Squares side by side share their corners.
+    let mut heard = std::collections::HashMap::new();
+    let mut hears = |corner: Vec3| {
+        let place = (corner * 1000.0).round().as_ivec3();
+        *heard.entry(place).or_insert_with(|| {
+            let ear = (corner + Vec3::Z * EAR_M).to_array();
+            let rounds = Rounds::new(floor, ear);
+            let heard = walls::heard(&world, ear, (sound.at, sound.falloff), Some(&rounds));
+            carry_place(heard.way.loud())
+        })
+    };
+    let last = CARRY_STEPS.len() as f32;
+    let mut pieces = Vec::new();
+    for square in faces.flat_map(|face| squares(face, side, at, sound.far)) {
+        if (square.iter()).all(|corner| corner.distance(at) > sound.far + EAR_M) {
+            continue;
+        }
+        let square: Vec<(Vec3, f32)> = (square.into_iter())
+            .map(|corner| (corner, hears(corner)))
+            .collect();
+        let middle = square.iter().map(|(_, place)| place).sum::<f32>() / square.len() as f32;
+        if let Some(step) = state.hearing.carried.get_mut(middle as usize) {
+            *step += 1;
+        }
+        if square.iter().all(|(_, place)| *place > last + 0.5) {
+            continue;
+        }
+        let fan = (1..square.len() - 1).map(|n| [square[0], square[n], square[n + 1]]);
+        pieces.extend(fan);
+    }
+    pieces
 }
 
 /// How a sound comes round to the listener, in words, if it does.

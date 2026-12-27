@@ -778,7 +778,7 @@ pub(crate) fn echo_legend(ui: &mut egui::Ui, state: &EditorState) {
 /// What each colour of the sound map means.
 pub(crate) fn carry_legend(ui: &mut egui::Ui) {
     ui.label(egui::RichText::new("Sound map").strong());
-    for (least, (_, [r, g, b, _])) in crate::hearing::CARRY_STEPS.iter().zip(state::CARRY_FILLS) {
+    for (least, [r, g, b]) in (crate::hearing::CARRY_STEPS.iter()).zip(state::CARRY_COLOURS) {
         ui.horizontal(|ui| {
             let (square, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
             (ui.painter()).rect_filled(square, 2.0, egui::Color32::from_rgb(r, g, b));

@@ -307,6 +307,13 @@ pub(super) fn colour_texture(rgba: [u8; 4]) -> TextureIr {
     }
 }
 
+/// `texture` for a see-through layer on the floor. It is drawn before the
+/// triggers', which lie over it and would hide it otherwise.
+fn on_the_floor(mut texture: TextureIr) -> TextureIr {
+    texture.facts.sort_key = Some(asset_odyssey::texture::ON_THE_FLOOR);
+    texture
+}
+
 /// A model of one node and one mesh of `triangles` in its own space,
 /// coloured by `texture`.
 pub(super) fn flat_model(
@@ -455,13 +462,51 @@ pub(crate) const ECHO_FILLS: [(&str, [u8; 4]); 24] = [
 ];
 /// How loud a sound is on the floor, from the loudest
 /// (`crate::hearing::CARRY_STEPS`).
-pub(crate) const CARRY_FILLS: [(&str, [u8; 4]); 5] = [
-    ("kjk-editor-carry-0", [255, 235, 90, 160]),
-    ("kjk-editor-carry-1", [255, 160, 40, 160]),
-    ("kjk-editor-carry-2", [230, 70, 80, 160]),
-    ("kjk-editor-carry-3", [150, 50, 160, 160]),
-    ("kjk-editor-carry-4", [50, 60, 170, 160]),
+pub(crate) const CARRY_COLOURS: [[u8; 3]; 5] = [
+    [255, 235, 90],
+    [255, 160, 40],
+    [230, 70, 80],
+    [150, 50, 160],
+    [50, 60, 170],
 ];
+const CARRY_ALPHA: f32 = 160.0;
+/// The texture that has these colours side by side.
+const CARRY_STRIP: &str = "kjk-editor-carry";
+/// How wide it is, and how many of its texels each colour has. After the last
+/// colour there is as much of nothing.
+const CARRY_WIDE: u32 = CARRY_EACH * (CARRY_COLOURS.len() as u32 + 1);
+const CARRY_EACH: u32 = 64;
+/// How far on either side of its edge a colour goes over into the next, as a
+/// share of its width.
+const CARRY_SOFT: f32 = 0.15;
+
+/// The sound map's colours from left to right, each going over into the next.
+fn carry_strip() -> TextureIr {
+    let last = CARRY_COLOURS.len() - 1;
+    let colour = |step: usize| {
+        let [r, g, b] = CARRY_COLOURS[step.min(last)].map(f32::from);
+        [r, g, b, if step > last { 0.0 } else { CARRY_ALPHA }]
+    };
+    let texel = |at: u32| {
+        let place = (at as f32 + 0.5) / CARRY_EACH as f32;
+        // The edge nearest to it, and how far past that edge it is.
+        let edge = place.round();
+        let past = (((place - edge) / CARRY_SOFT + 1.0) * 0.5).clamp(0.0, 1.0);
+        let (from, to) = (
+            colour((edge as usize).saturating_sub(1)),
+            colour(edge as usize),
+        );
+        std::array::from_fn::<u8, 4, _>(|part| {
+            (from[part] + (to[part] - from[part]) * past).round() as u8
+        })
+    };
+    let mut strip = colour_texture([0; 4]);
+    strip.width = CARRY_WIDE;
+    strip.height = 1;
+    strip.mips = vec![(0..CARRY_WIDE).flat_map(texel).collect()];
+    strip.facts.clamp = true;
+    strip
+}
 pub(super) const SOLID_FILL: (&str, [u8; 4]) = ("kjk-editor-solid", [255, 130, 60, 60]);
 pub(super) const WALL_FILL: (&str, [u8; 4]) = ("kjk-editor-wall", [90, 120, 255, 80]);
 
@@ -749,7 +794,9 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
         .map(|(room, kind)| (room.name.clone(), *kind))
         .collect();
     if state.show_echo && !state.viewer {
-        textures.extend(ECHO_FILLS);
+        for (name, rgba) in ECHO_FILLS {
+            (scene.textures).insert(name.to_string(), on_the_floor(colour_texture(rgba)));
+        }
         let mut floors: BTreeMap<u8, Vec<[[f32; 3]; 3]>> = BTreeMap::new();
         for (room, kind) in scene.rooms.iter().zip(&scene.acoustics) {
             let lifted = |t: &[[f32; 3]; 3]| t.map(|[x, y, z]| [x, y, z + 0.03]);
@@ -769,15 +816,17 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     // How far the selected sound carries.
     state.shown_carry = crate::hearing::carry_wanted(state);
     if state.shown_carry.is_some() && !state.viewer {
-        textures.extend(CARRY_FILLS);
-        let mut overlay = flat_model("carry", &[], CARRY_FILLS[0].0, true);
-        overlay.meshes.clear();
-        for (step, triangles) in crate::hearing::carries(state).into_iter().enumerate() {
-            let lifted = |t: &[[f32; 3]; 3]| t.map(|[x, y, z]| [x, y, z + 0.03]);
-            let triangles: Vec<_> = triangles.iter().map(lifted).collect();
-            let mut part = flat_model("carry", &triangles, CARRY_FILLS[step].0, true);
-            overlay.meshes.append(&mut part.meshes);
-        }
+        let pieces = crate::hearing::carries(state);
+        let lifted = |(corner, _): &(Vec3, f32)| (*corner + Vec3::Z * 0.03).to_array();
+        let triangles: Vec<_> = (pieces.iter())
+            .map(|piece| std::array::from_fn(|n| lifted(&piece[n])))
+            .collect();
+        let mut overlay = flat_model("carry", &triangles, CARRY_STRIP, true);
+        let whole = CARRY_COLOURS.len() as f32 + 1.0;
+        overlay.meshes[0].uv1 = (pieces.iter().flatten())
+            .map(|(_, place)| [place / whole, 0.5])
+            .collect();
+        (scene.textures).insert(CARRY_STRIP.to_string(), on_the_floor(carry_strip()));
         scene.models.push(Placed::at(overlay, [0.0; 3]));
     }
     // A bake asked for starts from the scene's lights, before the editor's

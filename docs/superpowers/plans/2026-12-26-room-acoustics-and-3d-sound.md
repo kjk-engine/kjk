@@ -1,7 +1,7 @@
 # Room acoustics and 3D sound plan
 
 **Date:** 2026-12-26
-**Code checked:** `origin/main` at `93948d613`. Every file and line below refers to that commit.
+**Code checked:** `origin/main` at `93948d613`. Every file and line below refers to that commit. The work was moved onto `5530d711e` on 2026-12-27, so some lines have moved since.
 **Versions:** kira 0.12.5.
 
 ## Goal
@@ -371,7 +371,7 @@ A second way to place a sound, for headphones only. Speakers keep today's rules.
 - **In the game.** A sound that a wall hides is looked for over the floor where characters can walk, through every door that is not shut. If a way leads to it, it is heard from the way's next corner, as far off as the way is long. If the wall lets more of it through than the way does, it comes through the wall as in step 2.
 - **How dull it is** goes by how much the way turns: a quarter of what the wall would do at the least, and all of it from 270 degrees on.
 - **One search for all sounds.** The outline searched a route for each sound (`NavMesh::route`). The build has a search of its own (`NavMesh::ways`), which finds the ways from the listener to every place within 60 m at once. So nothing has to wait for its turn beyond the 8 sounds a frame of step 2.
-- **In Studio.** The way is drawn from the listener to the selected sound. "Sound map" colours the floor by how loud the selected sound is there, with the doors as the level starts or open.
+- **In Studio.** The way is drawn from the listener to the selected sound. "Sound map" colours the floor by how loud the selected sound is there, with the doors as the level starts or open. The floor is cut into squares of half a metre to a metre. The sound is heard at each corner, and the five colours blend from one corner to the next. At first each triangle of the floor had one colour, which made jagged edges, and 13% of a small sound's map was in the wrong step. It is 4% now. Such layers are drawn before the triggers' areas (`asset_odyssey::texture::ON_THE_FLOOR`), which hid parts of the map.
 
 ### What was measured
 
