@@ -4,6 +4,7 @@
 
 #[path = "../classic_mock/mod.rs"]
 mod classic_mock;
+mod fsr_context;
 #[path = "../vanilla_gff/mod.rs"]
 mod vanilla_gff;
 
