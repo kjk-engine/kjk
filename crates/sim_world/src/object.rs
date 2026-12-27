@@ -22,6 +22,8 @@ pub const RESIDENT: &str = "kjkl_";
 /// Whose goals the walks of a living area's people are among the
 /// simulation's (no mod has this number).
 pub const LIVING_GOALS: u16 = u16::MAX - 1;
+/// Whose values a living area's own are among the store of mod values.
+pub const LIVING_STORE: &str = "kjk.living";
 
 /// What an object is: the GIT's lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

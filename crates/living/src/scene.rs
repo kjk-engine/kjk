@@ -178,7 +178,7 @@ impl Day<'_> {
             person.tries = 0;
             let next = usize::from(std::mem::replace(&mut person.next, NONE));
             let sits = self.stays(actor);
-            if !sits && next < self.area.places.len() {
+            if !sits && next < self.area.places.len() && self.free(actor, next) {
                 self.take(actor, next);
             }
             if self.actors[actor].person.place == NONE {
@@ -240,8 +240,10 @@ impl Day<'_> {
                     return Some(false);
                 }
                 if cue.leaves {
+                    let next = self.actors[actor].person.next;
                     self.person(actor).tries = 0;
                     self.stand(actor, SOON);
+                    self.person(actor).next = next;
                     return Some(true);
                 }
                 let z = self.body(actor).at[2];

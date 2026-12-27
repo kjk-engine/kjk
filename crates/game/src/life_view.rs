@@ -15,6 +15,7 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::transform::helper::TransformHelper;
 use living::Living;
+use living::area::GRAVITY;
 use living::state::Lies;
 use sim::SimId;
 
@@ -167,8 +168,7 @@ pub(crate) fn uninstall(world: &mut World) {
 
 /// A number in [0, 1) for `of` at the time `now`.
 fn chance(now: u64, of: u32) -> f32 {
-    let mixed = (now ^ (u64::from(of) << 40)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    ((mixed ^ (mixed >> 29)) >> 40) as f32 / (1u64 << 24) as f32
+    sim::rng::hashed(now, of, 0)
 }
 
 fn one_of(names: &[String], chance: f32) -> Option<&String> {
@@ -196,9 +196,8 @@ fn falls(since: f32, [from, turned]: [f32; 2]) -> (f32, f32) {
     /// How fast (metres a second) it jumps, and how far it tips on its edge.
     const JUMPS: f32 = 0.9;
     const TIPS: f32 = 0.16;
-    const GRAVITY: f32 = 9.81;
     let turned = turned.to_radians();
-    let lands = (2.0 * from / GRAVITY).sqrt();
+    let lands = living::area::falls_for(from);
     let rests = 2.0 * JUMPS / GRAVITY;
     if since < lands {
         let fallen = since / lands;

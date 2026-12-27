@@ -129,7 +129,7 @@ impl<'a> Day<'a> {
     }
 
     /// The place that the tool in `actor`'s hand belongs to: the nearest one
-    /// that has none.
+    /// that has none and that nobody else goes to.
     pub fn brings_back(&self, actor: usize) -> Option<usize> {
         let keeps = self.actors[actor].person.keeps;
         let body = self.body(actor);
@@ -137,6 +137,7 @@ impl<'a> Day<'a> {
             .filter(|_| keeps != NOTHING)
             .filter_map(|at| Some((at, self.home(at)?)))
             .filter(|(_, home)| home.thing == keeps && self.standing(home).is_none())
+            .filter(|&(at, _)| self.is_left_to(actor, at))
             .min_by(|(_, a), (_, b)| body.way(a.at).0.total_cmp(&body.way(b.at).0))
             .map(|(at, _)| at)
     }
@@ -302,7 +303,7 @@ impl<'a> Day<'a> {
         };
         let dropped = |lies: &Lying| lies.lies == Lies::Fallen && lies.thing == home.thing;
         let has = |keeps: u8| keeps == home.thing;
-        if self.boxes.len() >= crate::haul::MOST
+        if !self.has_room_for_more()
             || !self.boxes.iter().any(dropped)
             || (self.actors.iter()).any(|them| has(them.person.keeps))
         {
@@ -315,6 +316,15 @@ impl<'a> Day<'a> {
         let over = self.play(actor, Some(clip));
         self.person(actor).turn = over;
         true
+    }
+
+    /// Whether there can be one thing more, on the ground or in hands
+    /// (`haul::MOST`).
+    fn has_room_for_more(&self) -> bool {
+        let in_hands = (self.actors.iter())
+            .flat_map(|them| [them.person.keeps, them.person.boxed])
+            .filter(|thing| *thing != NOTHING);
+        self.boxes.len() + in_hands.count() < crate::haul::MOST
     }
 
     /// While `actor` does that: its clip says when it has the bowl in the
@@ -333,7 +343,11 @@ impl<'a> Day<'a> {
         if person.keeps == home.thing && there {
             self.boxes.push(home);
             self.person(actor).keeps = NOTHING;
-        } else if person.keeps == NOTHING && !there && self.comes(actor, &TAKES) {
+        } else if person.keeps == NOTHING
+            && !there
+            && self.comes(actor, &TAKES)
+            && self.has_room_for_more()
+        {
             self.person(actor).keeps = home.thing;
         }
     }
@@ -435,6 +449,24 @@ impl<'a> Day<'a> {
         }
     }
 
+    /// A place where a tool like `thing` stood and none does, when there are
+    /// more of those than people who bring one back.
+    fn empty_home(&self, thing: u8) -> Option<Lying> {
+        let keepers: Vec<usize> = (0..self.actors.len())
+            .filter(|&actor| self.actors[actor].person.keeps == thing)
+            .collect();
+        let brought: Vec<usize> = (keepers.iter())
+            .filter_map(|&actor| self.brings_back(actor))
+            .collect();
+        let empty: Vec<(usize, Lying)> = (0..self.area.places.len())
+            .filter_map(|at| Some((at, self.home(at)?)))
+            .filter(|(_, home)| home.thing == thing && self.standing(home).is_none())
+            .collect();
+        (empty.iter())
+            .find(|(at, _)| empty.len() > keepers.len() && !brought.contains(at))
+            .map(|(_, home)| *home)
+    }
+
     /// Boxes and tools that were dropped are where they belong again after a
     /// while, once no player is near enough to see how. One that has been
     /// replaced is cleared away.
@@ -461,9 +493,7 @@ impl<'a> Day<'a> {
                 let is_box = self.area.is_box(lies.thing);
                 let home = match is_box {
                     true => self.empty_stock(),
-                    false => (0..self.area.places.len())
-                        .filter_map(|at| self.home(at))
-                        .find(|home| home.thing == lies.thing && self.standing(home).is_none()),
+                    false => self.empty_home(lies.thing),
                 };
                 let kept = home.as_ref().map_or(is_box, |home| seen(home.at));
                 (!kept).then_some((at, home))

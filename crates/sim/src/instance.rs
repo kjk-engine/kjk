@@ -174,6 +174,15 @@ impl Instances {
         }
     }
 
+    /// Nothing is made of `template` any more in the place of instance
+    /// `number`, which is gone, so that another can be made from its own.
+    pub fn retire(&mut self, number: u32, template: &str) {
+        if let Some(at) = self.made_at(number) {
+            Arc::make_mut(&mut self.made)[at].template = template.to_string();
+            Arc::make_mut(&mut self.made_facts)[at] = None;
+        }
+    }
+
     /// Where instance `number` is in `made`, if play made it.
     fn made_at(&self, number: u32) -> Option<usize> {
         let at = (number as usize).checked_sub(self.placed.len())?;

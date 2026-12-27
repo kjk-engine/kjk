@@ -659,6 +659,11 @@ pub(super) fn scripts(
         .map(|(id, ..)| id.0)
         .collect();
     let known = |id: SimId| !residents.contains(&id);
+    // Whoever a script is told did something: nobody, if it was a resident.
+    let named = |id: SimId| match known(id) {
+        true => id,
+        false => SimId(ObjectId::INVALID.0),
+    };
     for (id, avatar, object, player, placed, fighting, sheet, benched, away) in rows {
         // One that talks is taken off the list again below.
         let resident = !known(id.0);
@@ -760,7 +765,7 @@ pub(super) fn scripts(
             (fighting.and_then(|fighting| fighting.0.last_attacker)).filter(|(by, _)| known(*by));
         let character = fighter.map(|(fighter, sheet, affected)| Character {
             faction: faction_of(fighter, &sheet),
-            poisoned: fighter.pack.poison.map(|poison| ObjectId(poison.by.0)),
+            poisoned: (fighter.pack.poison).map(|poison| ObjectId(named(poison.by).0)),
             race: sheet.race,
             level: sheet.level,
             party: in_party(avatar, fighter),
@@ -1440,10 +1445,7 @@ pub(super) fn scripts(
         .chain(bolt_casts)
         .chain(used_items)
         .chain(talents)
-        .map(|mut cast| {
-            cast.caught.retain(|id| known(SimId(id.0)));
-            cast
-        })
+        .filter_map(|cast| super::residents::heard(&residents, &cast))
         .collect();
     // TSL: a party member's player ordering a Force power in a duel that
     // forbids them.
@@ -1533,7 +1535,7 @@ pub(super) fn scripts(
     // A state that ended runs its bearer's end-of-round script: its AI
     // takes up the fight again. The dead have no round (`rounds`).
     for id in std::mem::take(&mut states_ended.0) {
-        if view.thing(ObjectId(id.0)).is_some_and(Thing::dead) {
+        if !known(id) || view.thing(ObjectId(id.0)).is_some_and(Thing::dead) {
             continue;
         }
         raise(&view, state, ObjectId(id.0), Hook::EndRound, None);
@@ -1560,10 +1562,7 @@ pub(super) fn scripts(
         removed,
     } in &battered.0
     {
-        let by = match known(by) {
-            true => by,
-            false => SimId(ObjectId::INVALID.0),
-        };
+        let by = named(by);
         if attacked {
             state.last.insert((object.0, script::last::ATTACKER), by.0);
             struck_with(state, by.0);
@@ -1699,8 +1698,8 @@ pub(super) fn scripts(
     // Powers that reached someone (C15): at most every `DAMAGED_EVERY_MS`
     // per target and caster, a channel's ticks so one event.
     let damaged_every_ms = book.world.timings.damaged_every_ms;
-    for spell in &spells.0 {
-        let (target, caster) = (spell.target.0, spell.caster.0);
+    for spell in spells.0.iter().filter(|spell| known(spell.target)) {
+        let (target, caster) = (spell.target.0, named(spell.caster).0);
         let last = state.watch.spelled.get(&(target, caster));
         if last.is_some_and(|last| now < last + damaged_every_ms) {
             continue;
@@ -2024,7 +2023,10 @@ pub(super) fn scripts(
     // The power hooks on the casts of mod rows that have a shape and no
     // impact script. Each such row is a Force power, since its shape is one.
     if !hooks.power.is_empty() && !shaped.0.is_empty() {
-        crate::hooks::run_power(&hooks.power, &shaped.0, |_| true, &mut scripts.state, now);
+        let heard: Vec<script::Cast> = (shaped.0.iter())
+            .filter_map(|cast| super::residents::heard(&residents, cast))
+            .collect();
+        crate::hooks::run_power(&hooks.power, &heard, |_| true, &mut scripts.state, now);
     }
     // A co-op race leaves once its runs have finished, or the first long
     // enough ago (M10).

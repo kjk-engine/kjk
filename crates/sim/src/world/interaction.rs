@@ -182,10 +182,11 @@ pub(super) fn interact(
             .map(|(_, body, ..)| (id, body.0))
     });
     let bulks = bulks(objects.iter().map(|(id, object)| (*id, &**object)));
+    let residents = residents::ids(objects.iter().map(|(id, object)| (*id, &**object)));
     let talkers = talkers(
         clock.time_ms,
         lent.map(|(id, _)| id),
-        creatures.iter(),
+        (creatures.iter()).filter(|(id, ..)| !residents.contains(&id.0)),
         &bulks,
     );
     // The seats' bodies, the companion leading among them (R36), for those
@@ -479,7 +480,8 @@ pub enum UseCame {
 /// (`interact`): none in a fight (KOTOR's click on one attacks; a use would
 /// start a hostile's conversation), and none of the party's, whose bodies
 /// a use passes through (a companion beside the Ebon Hawk's ramp takes no
-/// use meant for it), the companion leading (`lent`) among them.
+/// use meant for it), the companion leading (`lent`) among them. `creatures`
+/// has none of a living area's residents: no use talks to them.
 pub(super) fn talkers<'a>(
     time_ms: u64,
     lent: Option<SimId>,

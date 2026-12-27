@@ -64,7 +64,7 @@ impl Day<'_> {
     pub fn live(&mut self, actor: usize) {
         let body = self.body(actor).clone();
         if !body.alive || body.floored {
-            if self.person(actor).doing != Doing::Down {
+            if self.doing(actor) != Doing::Down {
                 let now = self.now;
                 let person = self.person(actor);
                 person.leaves();
@@ -73,12 +73,12 @@ impl Day<'_> {
                 self.lets_go(actor);
                 self.halt(actor);
                 self.rest(actor);
-                if !body.alive {
-                    // Whatever it meant to do, somebody else may.
-                    let person = self.person(actor);
-                    (person.next, person.back, person.brings) = (NONE, NONE, NONE);
-                    person.load = Load::None;
-                }
+            }
+            if !body.alive {
+                // Whatever it meant to do, somebody else may.
+                let person = self.person(actor);
+                (person.next, person.back, person.brings) = (NONE, NONE, NONE);
+                person.load = Load::None;
             }
             return;
         }
@@ -280,9 +280,14 @@ impl Day<'_> {
             && self.within_reach(actor, place.at)
             && !self.occupied(actor, place.at, TAKEN)
             && !self.somebody_lies_near(place.at)
-            && self.actors.iter().enumerate().all(|(other, them)| {
-                other == actor || !them.person.keeps_free().map(usize::from).contains(&at)
-            })
+            && self.is_left_to(actor, at)
+    }
+
+    /// Whether nobody else has taken the place `at` or keeps it free.
+    pub fn is_left_to(&self, actor: usize, at: usize) -> bool {
+        self.actors.iter().enumerate().all(|(other, them)| {
+            other == actor || !them.person.keeps_free().map(usize::from).contains(&at)
+        })
     }
 
     /// Whether `place` is as near to `actor`'s home as its kind goes. One who
@@ -961,13 +966,7 @@ impl Day<'_> {
             })
         });
         legs.filter(|(_, out, _)| body.way(*out).0 > PASSES)
-            .map(|(begins, out, [x, y, _])| {
-                let ([dx, dy], [bx, by]) =
-                    ([out[0] - x, out[1] - y], [body.at[0] - x, body.at[1] - y]);
-                let along = (bx * dx + by * dy) / (dx * dx + dy * dy).max(0.001);
-                let along = along.clamp(0.0, 1.0);
-                (flat(bx - along * dx, by - along * dy), (begins, out))
-            })
+            .map(|(begins, out, inner)| (off_leg(inner, out, body.at), (begins, out)))
             .filter(|(off, _)| *off < OFF)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, steps)| steps)
@@ -1520,10 +1519,14 @@ impl Day<'_> {
         if self.on_guard(actor) {
             return;
         }
-        if person.load == Load::Dropped && self.fetches(actor) {
-            return self.rest(actor);
+        if person.load == Load::Dropped {
+            if self.fetches(actor) {
+                return self.rest(actor);
+            }
+            // Without its box it has nothing to do where it brought it.
+            self.person(actor).leaves();
         }
-        if person.place == NONE {
+        if self.actors[actor].person.place == NONE {
             return self.stand(actor, [0.1, 0.5]);
         }
         self.rest(actor);

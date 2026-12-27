@@ -15,7 +15,7 @@ pub struct Hail {
     pub dialog: String,
 }
 
-/// Put in by the first who has something to say (`Parley::hail`).
+/// Every level that residents live in has one (`sim`'s `residents::await_all`).
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
 pub struct Parley {
     /// Those who begin a conversation in the next step of the scripts.

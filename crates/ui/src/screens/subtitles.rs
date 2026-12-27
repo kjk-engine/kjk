@@ -150,7 +150,11 @@ impl Clock {
                     true => out(TAKEN_S),
                     false => out(0.0),
                 };
-                (view.clone(), (0..view.replies.len()).map(opacity).collect())
+                // The row after the replies is the one that leaves.
+                (
+                    view.clone(),
+                    (0..=view.replies.len()).map(opacity).collect(),
+                )
             }),
         }
     }

@@ -1302,6 +1302,7 @@ impl SimWorld {
         let mut placed = self.world.query::<(&Id, &Object)>();
         let world = &self.world;
         let bulks = interaction::bulks(placed.iter(world));
+        let residents = residents::ids(placed.iter(world));
         let lent_fighter = lent.and_then(|id| {
             (creatures.iter(world))
                 .find(|(of, ..)| of.0 == id)
@@ -1331,7 +1332,7 @@ impl SimWorld {
         let talkers = talkers(
             time_ms,
             lent.map(|(id, _)| id),
-            creatures.iter(world),
+            (creatures.iter(world)).filter(|(id, ..)| !residents.contains(&id.0)),
             &bulks,
         );
         let seats: Vec<(Seat, SimId, Option<&Fighter>)> = (players.iter(world))

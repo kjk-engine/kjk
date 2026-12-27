@@ -351,14 +351,7 @@ impl SimWorld {
                 .state
                 .sanitize_weapon_pairs(catalog, &book, &party_holders);
         }
-        if residents::unsettled(&level, snapshot) {
-            world.insert_resource(residents::Unsettled);
-        }
-        if !level.residents.0.is_empty() {
-            // What they have been told is read from the scripts' own state,
-            // which a save has (`residents::listen`).
-            world.init_resource::<sim_world::parley::Parley>();
-        }
+        residents::await_all(&mut world, &level, snapshot);
         let stage_plugins = level.stage_plugins();
         world.insert_resource(combat_level(&level));
         world.insert_resource(Static(level));
@@ -876,6 +869,7 @@ impl SimWorld {
             );
         }
         self.world.resource_mut::<DespawnedIds>().ids.clear();
+        residents::await_all(&mut self.world, level, snapshot);
         // Only sanitize script inventory pairs when restoring a snapshot that
         // actually carries an illegal hybrid weapon pair under the active rules
         // (zero cost on ordinary vanilla client rewinds).

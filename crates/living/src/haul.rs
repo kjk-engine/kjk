@@ -309,13 +309,12 @@ impl<'a> Day<'a> {
 
     /// What was dropped is heard when it meets the ground.
     pub fn lands(&mut self) {
-        let step = (self.dt * 1000.0) as u64;
         let sound = (self.area.sounds.get("drop")).and_then(|sounds| sounds.first());
         let landed = (self.boxes.iter()).find(|lies| {
             let falls = (self.area.thing(lies.thing)).and_then(|(_, thing)| thing.falls_for());
             let lands = falls.map(|falls| lies.since + (falls * 1000.0) as u64);
             lies.lies == Lies::Fallen
-                && lands.is_some_and(|lands| (lands..lands + step).contains(&self.now))
+                && lands.is_some_and(|lands| (lands..lands + self.msec).contains(&self.now))
         });
         let Some((sound, lies)) = sound.zip(landed) else {
             return;

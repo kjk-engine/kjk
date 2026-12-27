@@ -36,7 +36,8 @@ impl Living {
     pub fn read(module: &str, text: &str, clips: &[u8]) -> Result<Living, String> {
         let area = Area::read(module, text)?;
         let book = Book::read(clips)?;
-        let missing = (area.clip_names().into_iter().chain(REACTS))
+        let missing = (area.clip_names().into_iter())
+            .chain(REACTS.map(str::to_string))
             .find(|name| book.family(name).parts().next().is_none());
         if let Some(name) = missing {
             return Err(format!("living/{module}.toml: no clip {name}"));
@@ -162,7 +163,7 @@ pub(crate) struct Actor {
 
 /// The clip families that people play in every area, whatever its file says:
 /// how they walk, take a fright, and see to a crime.
-const REACTS: [&str; 44] = [
+const REACTS: [&str; 46] = [
     "aid",
     "argue_a",
     "back_off",
@@ -200,6 +201,8 @@ const REACTS: [&str; 44] = [
     "stumble_fwd",
     "stumble_l",
     "stumble_r",
+    "talk_b",
+    "talk_c",
     "tell_back",
     "turn_l",
     "turn_r",
@@ -225,7 +228,8 @@ pub(crate) struct Day<'a> {
     pub costs: WalkmeshCosts,
     pub now: u64,
     pub tick: u64,
-    /// The step's length (seconds).
+    /// The step's length, in ms and in seconds.
+    pub msec: u64,
     pub dt: f32,
     /// A conversation holds the world: nobody sets out on anything new
     /// (`Day::others_wait`).
@@ -714,8 +718,11 @@ fn step(world: &mut World, query: &mut Bodies, things: &mut Things, living: &Liv
             })
         })
         .collect();
-    if away > LEFT {
-        memory.tidies(&actors.iter().map(|actor| &*actor.name).collect());
+    // Those who came back at once find nothing told, or another area.
+    let entered = away > LEFT || !memory.is_told();
+    if entered {
+        let people = actors.iter().map(|actor| &*actor.name).collect();
+        memory.tidies(area, &people);
     }
     let shown: Vec<Option<Showing>> = (area.scenes.iter())
         .map(|scene| memory.showing(&scene.id).filter(|_| same))
@@ -736,6 +743,7 @@ fn step(world: &mut World, query: &mut Bodies, things: &mut Things, living: &Liv
         },
         now,
         tick,
+        msec: msec.into(),
         dt: msec as f32 / 1000.0,
         held: world.resource::<SceneHeld>().world,
         away,
@@ -783,24 +791,29 @@ fn step(world: &mut World, query: &mut Bodies, things: &mut Things, living: &Liv
             memory.keep_showing(&scene.id, showing);
         }
     }
-    // The game's own characters come last, because they never have anything in
-    // their hands. Without room for all, one of their glances is left out.
-    let is_native = |actor: &&Actor| matches!(day.bodies[actor.body].who, Who::Native(_));
-    let (natives, others): (Vec<_>, Vec<_>) = day.actors.iter().partition(is_native);
-    let shown: Vec<Shown> = (others.into_iter().chain(natives))
-        .map(|actor| Shown {
-            id: day.bodies[actor.body].id,
-            looks: actor.person.looks,
-            keeps: match actor.person.boxed {
-                NOTHING => actor.person.keeps,
-                boxed => boxed,
-            },
+    let mut shown: Vec<(bool, Shown)> = (day.actors.iter())
+        .map(|actor| {
+            let body = &day.bodies[actor.body];
+            let shown = Shown {
+                id: body.id,
+                looks: actor.person.looks,
+                keeps: match actor.person.boxed {
+                    NOTHING => actor.person.keeps,
+                    boxed => boxed,
+                },
+            };
+            (matches!(body.who, Who::Native(_)), shown)
         })
-        .filter(|shown| shown.looks != NOBODY || shown.keeps != NOTHING)
+        .filter(|(_, shown)| shown.looks != NOBODY || shown.keeps != NOTHING)
+        .collect();
+    // Without room for all, first a glance of one of the game's own
+    // characters is left out.
+    shown.sort_by_key(|(native, shown)| (shown.keeps == NOTHING, *native));
+    let shown: Vec<Shown> = (shown.into_iter().map(|(_, shown)| shown))
         .take(MOST_SHOWN)
         .collect();
     memory.show(&shown);
-    if away > LEFT || boxes.as_ref() != Some(&day.boxes) {
+    if entered || boxes.as_ref() != Some(&day.boxes) {
         memory.keep_boxes(&day.boxes);
     }
     if trouble.unwrap_or(Trouble::default()) != day.trouble {

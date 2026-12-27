@@ -86,7 +86,8 @@ impl Day<'_> {
             }
             return;
         }
-        if self.away > LEFT {
+        // A player who leaves the game is not looked for either.
+        if self.away > LEFT || self.body_with(self.trouble.culprit).is_none() {
             return self.settled(law);
         }
         let due = self.now >= self.trouble.until;
@@ -157,11 +158,10 @@ impl Day<'_> {
 
     /// The player who strikes `body` in this step, or shoots at it.
     fn struck_by(&self, body: &Body) -> Option<u32> {
-        let step = (self.dt * 1000.0) as u64;
         let hits = |other: &&Body| {
             let (away, yaw) = other.way(body.at);
             let off = other.off(yaw).abs();
-            let shoots = other.fired != 0 && self.now.saturating_sub(other.fired) <= step;
+            let shoots = other.fired != 0 && self.now.saturating_sub(other.fired) <= self.msec;
             other.leads
                 && (other.strikes && away < REACH && off < SWINGS
                     || shoots && away < SHOOTS && off < AIMS && self.sees(other, body))
@@ -205,6 +205,7 @@ impl Day<'_> {
         let shows = ["knocked_down", "lying_hurt", "get_up"];
         self.play_all(victim, &shows, lies, (yaw, now));
         self.play_next(victim);
+        self.person(victim).of = culprit;
         self.voice(victim, "hurt");
         self.shocks(victim, culprit);
         Some((victim, culprit))
@@ -249,8 +250,7 @@ impl Day<'_> {
         const LONGEST: u64 = 260_000;
         const LOOKS_AGAIN: u64 = 1_500;
         let person = self.actors[actor].person;
-        let near = (self.bodies.iter())
-            .find(|other| other.id == person.of)
+        let near = (self.body_with(person.of))
             .filter(|of| of.alive)
             .is_some_and(|of| self.body(actor).way(of.at).0 < NEAR[usize::from(!of.dangerous())]);
         let helped = self.is_helped(actor);
@@ -268,10 +268,7 @@ impl Day<'_> {
         (self.actors.iter().enumerate()).find_map(|(actor, them)| {
             let [since, last] = them.person.menaced;
             let now = last != 0 && self.now.saturating_sub(last) < 200;
-            let culprit = self
-                .bodies
-                .iter()
-                .find(|other| other.id == them.person.of)?;
+            let culprit = self.body_with(them.person.of)?;
             (now && last - since >= MENACES && culprit.leads).then_some((actor, culprit.id))
         })
     }
@@ -284,10 +281,7 @@ impl Day<'_> {
         /// can tell, it chooses from.
         const WITNESSES_ASKED: usize = 5;
         const TOLD_ASKED: usize = 2;
-        let Some(done) = (self.bodies.iter())
-            .find(|body| body.id == culprit)
-            .cloned()
-        else {
+        let Some(done) = self.body_with(culprit).cloned() else {
             return;
         };
         let tells = |actor: &usize| {
@@ -392,10 +386,7 @@ impl Day<'_> {
     pub fn reports(&mut self, actor: usize) {
         let person = self.actors[actor].person;
         let body = self.body(actor).clone();
-        let told = self
-            .bodies
-            .iter()
-            .find(|other| other.id == self.trouble.speaker);
+        let told = (self.body_with(self.trouble.speaker)).filter(|told| told.alive);
         let Some(told) = told.cloned() else {
             return self.stand(actor, [1.0, 3.0]);
         };
@@ -544,13 +535,10 @@ impl Day<'_> {
 
     /// What one of the law's people does while there is trouble.
     pub fn on_duty(&mut self, officer: usize) {
-        let culprit = (self.bodies.iter())
-            .find(|body| body.id == self.trouble.culprit && body.alive)
-            .cloned();
-        let speaker = (self.bodies.iter())
-            .find(|body| body.id == self.trouble.speaker && body.alive)
-            .filter(|speaker| speaker.id != self.body(officer).id)
-            .cloned();
+        let alive = |id: u32| self.body_with(id).filter(|body| body.alive).cloned();
+        let culprit = alive(self.trouble.culprit);
+        let speaker =
+            alive(self.trouble.speaker).filter(|speaker| speaker.id != self.body(officer).id);
         match (self.trouble.stage, culprit) {
             (Stage::Hunt, Some(culprit)) => self.hunts(officer, speaker.as_ref(), &culprit),
             (Stage::Talk, Some(culprit)) => {
@@ -923,8 +911,8 @@ impl Day<'_> {
     /// Whether `officer` sees the culprit, who is alive.
     fn has_in_sight(&self, officer: usize) -> bool {
         let body = self.body(officer);
-        (self.bodies.iter())
-            .find(|other| other.id == self.trouble.culprit && other.alive)
+        (self.body_with(self.trouble.culprit))
+            .filter(|culprit| culprit.alive)
             .is_some_and(|culprit| body.way(culprit.at).0 < SEES && self.sees(body, culprit))
     }
 

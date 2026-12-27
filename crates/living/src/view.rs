@@ -165,14 +165,7 @@ pub fn within(gap: [f32; 2], speed: [f32; 2], room: f32, mut ends: f32) -> Optio
 
 /// The turn from `from` to `to` (degrees), in (-180, 180].
 pub fn turn(from: f32, to: f32) -> f32 {
-    let mut by = to - from;
-    while by > 180.0 {
-        by -= 360.0;
-    }
-    while by <= -180.0 {
-        by += 360.0;
-    }
-    by
+    sim_world::combat::ai::turn(to, from)
 }
 
 pub type Bodies = QueryState<(

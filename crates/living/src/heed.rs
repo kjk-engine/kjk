@@ -12,6 +12,7 @@ use sim_world::math::Vec3;
 use sim_world::motion::{HALF_WIDTH, SOLE_Z, STAND_HEIGHT};
 
 use crate::area::Temper;
+use crate::danger::off_leg;
 use crate::plugin::Day;
 use crate::react::HEARS;
 use crate::state::{Doing, Lies, NOBODY, Stage};
@@ -122,7 +123,7 @@ impl Day<'_> {
             Temper::Calm => 4.6,
             Temper::Timid => 5.6,
         };
-        // Nor does anybody go near one whom the Exchange looks for.
+        // Nor does anybody go near one whom the law looks for.
         let wanted = matches!(self.trouble.stage, Stage::Hunt | Stage::Talk);
         let wary = self.now < self.trouble.wary || wanted;
         let person = &self.actors[actor].person;
@@ -722,8 +723,5 @@ impl Day<'_> {
 fn over(lies: &Body, from: Vec3, to: Vec3) -> bool {
     /// How far (metres) from the middle of them the feet pass.
     const PASSES: f32 = 0.35;
-    let [x, y] = [lies.at[0] - from[0], lies.at[1] - from[1]];
-    let [dx, dy] = [to[0] - from[0], to[1] - from[1]];
-    let along = ((x * dx + y * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0.0, 1.0);
-    flat(x - along * dx, y - along * dy) < PASSES.min(flat(x, y) - 0.01)
+    off_leg(from, to, lies.at) < PASSES.min(lies.way(from).0 - 0.01)
 }

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use sim_core::cold_cx::MAX_KV_BYTES_PER_MOD;
 
 /// The file's folder in a mod.
 pub const FOLDER: &str = "living/";
@@ -323,7 +324,9 @@ pub struct Resident {
     pub voice: BTreeMap<String, Vec<String>>,
     /// The conversation it begins when it speaks for the law (a DLG). Its
     /// scripts set one of the speaker's local booleans: 1 when the player
-    /// has paid, 2 when the player has talked it round. Else it attacks.
+    /// has paid, 2 when the player has talked it round, and 3 when the player
+    /// refuses, and then it attacks. When they set none, the player has only
+    /// gone, and is looked for again.
     #[serde(default)]
     pub talk: String,
 }
@@ -349,7 +352,7 @@ pub struct Native {
 /// clips use.
 pub const BOX: &str = "crate";
 
-/// A thing in a hand (`models/<model>.glb` of the mod), drawn there while a
+/// A thing in a hand (`shared/<model>.glb` of the mod), drawn there while a
 /// clip has it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -379,11 +382,18 @@ pub struct Thing {
     pub like: Option<String>,
 }
 
+/// How fast (metres a second squared) things fall.
+pub const GRAVITY: f32 = 9.81;
+
+/// How long (seconds) something falls that was so high (metres).
+pub fn falls_for(high: f32) -> f32 {
+    (2.0 * high / GRAVITY).sqrt()
+}
+
 impl Thing {
     /// How long (seconds) it falls before it meets the ground.
     pub fn falls_for(&self) -> Option<f32> {
-        const GRAVITY: f32 = 9.81;
-        self.falls.map(|[from, _]| (2.0 * from / GRAVITY).sqrt())
+        self.falls.map(|[from, _]| falls_for(from))
     }
 }
 
@@ -509,6 +519,12 @@ impl Area {
         if people > most {
             return Some(format!("{people} residents, and there can be {most}"));
         }
+        let takes = crate::state::takes(self, people + self.natives.len());
+        if takes > MAX_KV_BYTES_PER_MOD {
+            return Some(format!(
+                "its people and scenes take {takes} bytes, and there are {MAX_KV_BYTES_PER_MOD}"
+            ));
+        }
         let lie = crate::plugin::Day::stocked(self).len();
         if lie > crate::haul::MOST {
             let most = crate::haul::MOST;
@@ -517,9 +533,14 @@ impl Area {
         if !self.residents.is_empty() && self.refuges.is_empty() {
             return Some("there are residents, and no refuges".to_string());
         }
+        let silent = "a noise without a sound".to_string();
         let ranges = (self.activities.iter().map(|(name, does)| (name, does.stay)))
             .chain((self.roles.iter()).filter_map(|(kind, role)| Some((kind, role.breaks?))))
-            .chain(self.scenes.iter().map(|scene| (&scene.id, scene.gap)));
+            .chain(self.scenes.iter().map(|scene| (&scene.id, scene.gap)))
+            .chain(
+                (self.noises.iter())
+                    .map(|noise| (noise.sounds.first().unwrap_or(&silent), noise.every)),
+            );
         if let Some((name, [least, most])) = { ranges }.find(|(_, range)| !Area::range(*range)) {
             return Some(format!("{name}: {least} to {most} seconds is no time"));
         }
@@ -582,7 +603,16 @@ impl Area {
             let number = self.thing_number(thing);
             !number.is_some_and(|number| self.is_box(number))
         };
+        if let Some((name, like)) = (self.things.iter())
+            .filter_map(|(name, thing)| Some((name, thing.like.as_ref()?)))
+            .find(|(_, like)| no_thing(like))
+        {
+            return Some(format!("thing {name}: no thing {like}"));
+        }
         for (name, does) in &self.activities {
+            if let Some(served) = does.served.as_ref().filter(|served| unknown(&served.by)) {
+                return Some(format!("activity {name}: no activity {}", served.by));
+            }
             let things = (does.tool.iter().map(|tool| &tool.thing)).chain(&does.brought);
             if let Some(thing) = { things }.find(no_thing) {
                 return Some(format!("activity {name}: no thing {thing}"));
@@ -665,7 +695,7 @@ impl Area {
     }
 
     /// Every clip family it names, for a check against the clips there are.
-    pub fn clip_names(&self) -> Vec<&str> {
+    pub fn clip_names(&self) -> Vec<String> {
         let of_activities = self.activities.values().flat_map(|activity| {
             let haul = activity.haul.iter();
             (activity.clips.iter())
@@ -676,13 +706,19 @@ impl Area {
                 .chain(&activity.jumps)
                 .chain(&activity.rises)
                 .chain(&activity.greets)
+                .chain((activity.served.iter()).flat_map(|served| {
+                    [&served.asks, &served.with].into_iter().chain(&served.anew)
+                }))
         });
         let of_things = (self.things.values()).flat_map(|thing| &thing.walk);
+        let turns = (self.things.values())
+            .filter_map(|thing| thing.turn.as_ref())
+            .flat_map(|turn| ["l", "r"].map(|side| format!("{turn}_{side}")));
         let of_scenes = (self.scenes.iter())
             .flat_map(|scene| scene.beats.iter().flatten())
             .filter_map(|cue| cue.clip.as_ref());
-        (of_activities.chain(of_scenes).chain(of_things))
-            .map(String::as_str)
+        (of_activities.chain(of_scenes).chain(of_things).cloned())
+            .chain(turns)
             .collect()
     }
 }

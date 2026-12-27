@@ -58,9 +58,13 @@ impl Day<'_> {
             }
             // It gets up, unless it is wanted at once.
             Doing::Stay if free => self.get_up(actor),
-            Doing::Leave if free && self.now < person.until => self.finishes(actor),
+            Doing::Leave if free && self.now < person.until => {
+                self.handles(actor);
+                self.finishes(actor);
+            }
             _ => {
                 self.halt(actor);
+                self.lets_go(actor);
                 self.person(actor).leaves();
                 self.stand(actor, SETTLES);
             }

@@ -58,9 +58,7 @@ impl Day<'_> {
     pub fn feared(&self, actor: usize) -> Option<&Body> {
         const STILL: f32 = 80.0;
         let person = &self.actors[actor].person;
-        (self.bodies.iter())
-            .find(|other| other.id == person.of)
-            .filter(|_| person.fear(self.now) > STILL)
+        (self.body_with(person.of)).filter(|_| person.fear(self.now) > STILL)
     }
 
     /// Those who are dangerous now and whom `actor` keeps away from.

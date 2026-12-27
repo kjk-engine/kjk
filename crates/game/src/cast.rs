@@ -6319,11 +6319,12 @@ impl Cast {
                 && self
                     .camera
                     .is_some_and(|eye| stands_in(eye, at.origin, too_near));
-            show(
-                props.visibility,
-                member.body.root,
-                !(body_hidden || in_the_way),
-            );
+            let seen = !(body_hidden || in_the_way);
+            show(props.visibility, member.body.root, seen);
+            if !seen {
+                // Nor is what it has in its hands.
+                self.in_hands.held.retain(|(who, _), _| *who != id);
+            }
             member.last_head_offset = if !still && at.alive && !body_hidden {
                 member.body.head.as_ref().and_then(|bone| {
                     let root = transforms.read(member.body.root)?;

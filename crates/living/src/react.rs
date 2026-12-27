@@ -258,12 +258,11 @@ impl Day<'_> {
     /// Whether the clip that `actor` plays once passes `ms` in this step.
     fn passes(&self, actor: usize, ms: u32) -> bool {
         let person = &self.actors[actor].person;
-        let Some(clip) = (self.book.played_by(person.clip)).filter(|clip| !clip.loops) else {
+        if !self.plays_once(actor) {
             return false;
-        };
-        let at = (person.turn + u64::from(ms)).saturating_sub(clip.ms.into());
-        let step = (self.dt * 1000.0) as u64;
-        (at..at + step).contains(&self.now)
+        }
+        let at = person.began + u64::from(ms);
+        (at..at + self.msec).contains(&self.now)
     }
 
     /// It is heard when it laughs or sighs, in its own voice.

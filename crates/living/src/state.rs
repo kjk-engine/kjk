@@ -2,18 +2,20 @@
 //! is doing, and how far each scene is. It is kept in the simulation's store
 //! of mod values, so saves, recordings and a module left behind have it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use sim_core::cold_cx::{KvSync, KvValue, MAX_KV_VALUE_BYTES};
+use sim_core::cold_cx::{
+    KvSync, KvValue, MAX_ALL_PEERS_KV_BYTES_PER_MOD, MAX_KV_BYTES_PER_MOD, MAX_KV_VALUE_BYTES,
+};
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 use sim_world::ModKvStore;
 use sim_world::kv::KvSection;
+use sim_world::object::LIVING_STORE;
 
-use crate::Living;
+use crate::haul;
 use crate::stance::STANCES;
+use crate::{Area, Living};
 
-/// Whose values these are in the store.
-const OWNER: &str = "kjk.living";
 /// No place, clip or person.
 pub const NONE: u16 = u16::MAX;
 /// How many clips in a row a person can have waiting.
@@ -140,7 +142,7 @@ pub struct Lying {
 /// Of how many people at most the views get what they look at and what they
 /// have in their hands: a mod may send each player only so much
 /// (`MAX_ALL_PEERS_KV_BYTES_PER_MOD`).
-pub const MOST_SHOWN: usize = 40;
+pub const MOST_SHOWN: usize = 36;
 
 /// What the views draw of a person beside its clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +287,10 @@ impl Person {
 
     /// Begins `doing` now, for `ms`.
     pub fn begin(&mut self, doing: Doing, now: u64, ms: u64) {
+        if self.doing == Doing::Scene && doing != Doing::Scene {
+            // The scene had it take that place.
+            self.next = NONE;
+        }
         self.doing = doing;
         self.since = now;
         self.until = now.saturating_add(ms);
@@ -486,11 +492,11 @@ impl Showing {
 pub enum Stage {
     #[default]
     Quiet,
-    /// A witness is on the way to tell the Exchange.
+    /// A witness is on the way to tell somebody of it.
     Seen,
     /// It tells them.
     Told,
-    /// The Exchange's people look for the culprit.
+    /// The law's people look for the culprit.
     Hunt,
     /// They have stopped them, and talk.
     Talk,
@@ -606,7 +612,9 @@ pub struct Memory<'a> {
 /// What everybody in `living`'s area does, by name, for a test's log. Only
 /// the authority knows.
 pub fn doings(sections: &[KvSection], living: &Living) -> Vec<(String, String)> {
-    let own = sections.iter().find(|section| section.mod_id == OWNER);
+    let own = sections
+        .iter()
+        .find(|section| section.mod_id == LIVING_STORE);
     let of_module = own
         .into_iter()
         .flat_map(|own| &own.entries)
@@ -653,7 +661,9 @@ pub fn shown_in(sections: &[KvSection], module: &str) -> Vec<Shown> {
 }
 
 fn seen_by_all<T: Listed>(sections: &[KvSection], module: &str, name: &str) -> Vec<T> {
-    let own = sections.iter().find(|section| section.mod_id == OWNER);
+    let own = sections
+        .iter()
+        .find(|section| section.mod_id == LIVING_STORE);
     let value = |nth: usize| {
         let key = list_key(module, name, nth);
         let (_, value) = own?.entries.iter().find(|(name, _)| *name == key)?;
@@ -725,6 +735,49 @@ fn list_key(module: &str, name: &str, nth: usize) -> String {
     format!("{module}/{name}{nth}")
 }
 
+/// How many bytes the store counts for a value of `bytes` whose key has so
+/// many letters (`KvValue::encoded_len`).
+const fn entry(key: usize, bytes: usize) -> usize {
+    2 + key + 3 + bytes
+}
+
+/// How many bytes a list of `count` takes there.
+const fn list_bytes<T: Listed>(count: usize) -> usize {
+    const KEY: usize = MODULE + "/boxes 0".len();
+    count * T::BYTES + count.div_ceil(per_value::<T>()) * entry(KEY, 1)
+}
+
+/// How many of a list one value has.
+const fn per_value<T: Listed>() -> usize {
+    (MAX_KV_VALUE_BYTES - 1) / T::BYTES
+}
+
+/// The most letters a module's name has, and a template's.
+const MODULE: usize = 16;
+
+const _: () = assert!(
+    list_bytes::<Lying>(haul::MOST) + list_bytes::<Shown>(MOST_SHOWN)
+        <= MAX_ALL_PEERS_KV_BYTES_PER_MOD,
+    "the views get everything that they draw"
+);
+
+/// How many bytes of the store `area` takes at most with so many `people`,
+/// companions who come later among them.
+pub fn takes(area: &Area, people: usize) -> usize {
+    /// So many more may come.
+    const COME: usize = 4;
+    /// The most letters a person's name has (`plugin::step`).
+    const NAME: usize = 20;
+    let person = entry(MODULE + 1 + NAME, Person::default().encode().len());
+    let showing = Showing::default().encode().len();
+    let scenes: usize = (area.scenes.iter())
+        .map(|scene| entry(MODULE + 1 + SCENE.len() + scene.id.len(), showing))
+        .sum();
+    // What the views get, the same boxes as the authority has them, and the
+    // crimes and the visit.
+    (people + COME) * person + scenes + 3 * MAX_ALL_PEERS_KV_BYTES_PER_MOD
+}
+
 /// The list that `value` has the values of, by their numbers. An empty list
 /// has a value too.
 fn read_list<'a, T: Listed>(value: impl Fn(usize) -> Option<&'a KvValue>) -> Option<Vec<T>> {
@@ -752,15 +805,16 @@ pub struct Visit {
 
 impl Memory<'_> {
     fn get(&self, sync: KvSync, name: &str) -> Option<&KvValue> {
-        (self.store).get(OWNER, sync, &format!("{}/{name}", self.module))
+        (self.store).get(LIVING_STORE, sync, &format!("{}/{name}", self.module))
     }
 
-    /// Everything fits by the numbers that `Area::read` lets a file have.
-    /// What does not is said once, and is as it was when it is read.
+    /// Everything fits, by the numbers that `Area::read` lets a file have and
+    /// because `tidies` makes room. What does not is said once, and is as it
+    /// was when it is read.
     fn set(&mut self, sync: KvSync, name: &str, value: KvValue) {
         static SAID: std::sync::Once = std::sync::Once::new();
         let key = format!("{}/{name}", self.module);
-        if let Err(why) = self.store.set(OWNER, sync, &key, value) {
+        if let Err(why) = self.store.set(LIVING_STORE, sync, &key, value) {
             SAID.call_once(|| eprintln!("living: {key} is not kept: {why}"));
         }
     }
@@ -783,7 +837,7 @@ impl Memory<'_> {
     }
 
     fn keep_list<T: Listed>(&mut self, sync: KvSync, name: &str, list: &[T]) {
-        let most = (MAX_KV_VALUE_BYTES - 1) / T::BYTES;
+        let most = per_value::<T>();
         let count = list.len().div_ceil(most).max(1);
         for nth in 0..count {
             let part = list.chunks(most).nth(nth).unwrap_or(&[]);
@@ -797,42 +851,71 @@ impl Memory<'_> {
         }
         let mut nth = count;
         while (self.store)
-            .remove(OWNER, sync, &list_key(self.module, name, nth))
+            .remove(LIVING_STORE, sync, &list_key(self.module, name, nth))
             .is_some()
         {
             nth += 1;
         }
     }
 
-    /// Forgets what nobody asks for any more when the area is entered: what
+    /// Whether the views are told of this area, and of no other.
+    pub fn is_told(&self) -> bool {
+        let first = list_key(self.module, BOXES, 0);
+        let own = self.store.namespaces().get(LIVING_STORE);
+        own.is_some_and(|own| {
+            own.all_peers.contains_key(&first)
+                && (own.all_peers.keys())
+                    .all(|key| split(key).is_some_and(|(module, _)| module == self.module))
+        })
+    }
+
+    /// Forgets what nobody asks for any more when `area` is entered: what
     /// the views saw of other areas, those of `people` who are gone, and all
-    /// but the crimes of areas that were left long ago.
-    pub fn tidies(&mut self, people: &BTreeSet<&str>) {
-        /// So many other areas are remembered: the store has a most size, and
-        /// after a while the people there have begun something else anyway.
-        const OTHERS: usize = 2;
-        let Some(own) = self.store.namespaces().get(OWNER) else {
+    /// but the crimes of the areas that were left longest ago, for which
+    /// there is no room beside this one.
+    pub fn tidies(&mut self, area: &Area, people: &BTreeSet<&str>) {
+        /// An area that was left: when, and how many bytes it takes.
+        #[derive(Default)]
+        struct Left {
+            played: u64,
+            bytes: usize,
+        }
+        let Some(own) = self.store.namespaces().get(LIVING_STORE) else {
             return;
         };
-        let split = |key: &str| {
-            let (module, name) = key.split_once('/')?;
-            Some((module.to_string(), name.to_string()))
-        };
-        let mut left: Vec<(u64, String)> = (own.authority_only.iter())
-            .filter_map(|(key, value)| Some((split(key)?, value)))
-            .filter(|((module, name), _)| name == VISIT && module != self.module)
-            .filter_map(|((module, _), value)| Some((read_visit(value)?.played, module)))
-            .collect();
-        left.sort_unstable_by(|a, b| b.cmp(a));
-        let kept: Vec<&String> = left.iter().take(OTHERS).map(|(_, module)| module).collect();
-        let area = |name: &str| {
+        let mut room = MAX_KV_BYTES_PER_MOD.saturating_sub(takes(area, people.len()));
+        let mut left: BTreeMap<&str, Left> = BTreeMap::new();
+        for (key, value) in &own.authority_only {
+            let Some((module, name)) = split(key).filter(|(module, _)| *module != self.module)
+            else {
+                continue;
+            };
+            let bytes = 2 + key.len() + value.encoded_len();
+            if name == TROUBLE {
+                room = room.saturating_sub(bytes);
+                continue;
+            }
+            let left = left.entry(module).or_default();
+            left.bytes += bytes;
+            if name == VISIT {
+                left.played = read_visit(value).map_or(0, |visit| visit.played);
+            }
+        }
+        let mut kept: Vec<(&str, Left)> = left.into_iter().collect();
+        kept.sort_by_key(|(_, left)| std::cmp::Reverse(left.played));
+        kept.retain(|(_, left)| {
+            let fits = left.bytes <= room;
+            room -= if fits { left.bytes } else { 0 };
+            fits
+        });
+        let of_area = |name: &str| {
             [VISIT, TROUBLE].contains(&name)
                 || [SCENE, BOXES].iter().any(|list| name.starts_with(list))
         };
         let goes = |key: &&String| {
             split(key).is_none_or(|(module, name)| match module == self.module {
-                true => !area(&name) && !people.contains(&*name),
-                false => name != TROUBLE && !kept.contains(&&module),
+                true => !of_area(name) && !people.contains(name),
+                false => name != TROUBLE && !kept.iter().any(|(kept, _)| *kept == module),
             })
         };
         let gone: Vec<String> = own.authority_only.keys().filter(goes).cloned().collect();
@@ -843,7 +926,7 @@ impl Memory<'_> {
             .collect();
         for (sync, keys) in [(KvSync::AuthorityOnly, gone), (KvSync::AllPeers, unseen)] {
             for key in keys {
-                self.store.remove(OWNER, sync, &key);
+                self.store.remove(LIVING_STORE, sync, &key);
             }
         }
     }
@@ -893,6 +976,11 @@ impl Memory<'_> {
     pub fn keep_showing(&mut self, scene: &str, showing: &Showing) {
         self.write(&format!("{SCENE}{scene}"), showing.encode());
     }
+}
+
+/// The module and the name in it that `key` is of.
+fn split(key: &str) -> Option<(&str, &str)> {
+    key.split_once('/')
 }
 
 fn read_visit(value: &KvValue) -> Option<Visit> {

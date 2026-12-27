@@ -49,6 +49,7 @@ use sim::combat::fighter::Fists;
 use sim::combat::idle::{Acting, FIRE_AND_FORGET};
 use sim::script::effects::blows;
 
+use crate::gait::smoothstep;
 use crate::scene::Animator;
 
 /// A wield's ready stance, by wield number added (`ready`); a creature
@@ -2082,7 +2083,7 @@ fn shown<'a>(
     // People of a living area go over from one thing into the next at an even
     // rate, for the poses are far apart.
     let weight = match sim::combat::idle::of_life(acting.animation) {
-        true => smoothed(fade_in / transition.max(f32::EPSILON)) * smoothed(left),
+        true => smoothstep(fade_in / transition.max(f32::EPSILON)) * smoothstep(left),
         false => blended_in(fade_in, transition) * left,
     };
     let at = if plays_once(acting.animation) {
@@ -2091,12 +2092,6 @@ fn shown<'a>(
         clip_at % length
     };
     (weight > 0.0).then_some((animator, at, weight))
-}
-
-/// `part` (0 to 1) of the way, with a slow beginning and end.
-fn smoothed(part: f32) -> f32 {
-    let part = part.clamp(0.0, 1.0);
-    part * part * (3.0 - 2.0 * part)
 }
 
 /// How much of a scripted clip shows `seconds` after it began, of
