@@ -398,7 +398,11 @@ fn blend(share: f32, turn: f32) -> f32 {
 
 /// The first prime from `from` on, so no two lines come round together.
 fn next_prime(from: usize) -> usize {
-    let prime = |n: usize| (2..).take_while(|by| by * by <= n).all(|by| n % by != 0);
+    let prime = |n: usize| {
+        (2..)
+            .take_while(|by| by * by <= n)
+            .all(|by| !n.is_multiple_of(by))
+    };
     (from.max(2)..).find(|&n| prime(n)).expect("primes go on")
 }
 

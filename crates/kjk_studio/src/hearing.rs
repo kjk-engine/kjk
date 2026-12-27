@@ -349,19 +349,23 @@ fn said_round(heard: &Heard) -> Option<String> {
     ))
 }
 
+/// What the game's mixer is asked to play, to read, to forget and to stop. There
+/// is none of it where no mixer runs.
+type Asked<'w> = (
+    Option<ResMut<'w, Loops>>,
+    Option<ResMut<'w, Cues>>,
+    Option<ResMut<'w, Added>>,
+    Option<ResMut<'w, Forget>>,
+    Option<ResMut<'w, HushAll>>,
+);
+
 /// Turns the listener as the view turns, gives the game's mixer their place,
 /// and plays every sound object while that is wanted (`Hearing::here`).
 pub(crate) fn listen_there(
     mut state: ResMut<EditorState>,
     cameras: Query<&GlobalTransform, With<FlyCamera>>,
     (time, clock): (Res<Time<Real>>, Option<Res<MixClock>>),
-    (loops, cues, added, forget, hush): (
-        Option<ResMut<Loops>>,
-        Option<ResMut<Cues>>,
-        Option<ResMut<Added>>,
-        Option<ResMut<Forget>>,
-        Option<ResMut<HushAll>>,
-    ),
+    (loops, cues, added, forget, hush): Asked<'_>,
     (stands, headphones): (Option<ResMut<HeldListener>>, Option<ResMut<Headphones>>),
 ) {
     let (Some(mut loops), Some(mut cues), Some(mut added), Some(mut forget)) =

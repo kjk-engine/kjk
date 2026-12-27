@@ -3914,7 +3914,12 @@ impl Settings {
 /// The screens' setting changes, applied, saved and shown back.
 pub(crate) fn apply(
     (mut intents, primary): (ResMut<UiIntents>, crate::scene::PrimaryScene),
-    (mut settings, area_visual): (ResMut<Settings>, Res<crate::visual_settings::AreaVisual>),
+    (mut settings, mut camera, mut visual, area_visual): (
+        ResMut<Settings>,
+        ResMut<camera_tune::CameraTune>,
+        ResMut<crate::visual_settings::VisualSettings>,
+        Res<crate::visual_settings::AreaVisual>,
+    ),
     (mut keys, mut mod_keys, mod_inputs, mut mouse): (
         ResMut<KeyMap>,
         ResMut<ModKeyMap>,
@@ -3927,13 +3932,11 @@ pub(crate) fn apply(
         ResMut<ModPadMap>,
         ResMut<crate::aim_assist_tune::AimAssistTune>,
     ),
-    (mut volumes, mut echo, mut headphones, mut display, mut camera, mut visual): (
+    (mut volumes, mut echo, mut headphones, mut display): (
         ResMut<Volumes>,
         ResMut<RoomEcho>,
         ResMut<Headphones>,
         ResMut<Display>,
-        ResMut<camera_tune::CameraTune>,
-        ResMut<crate::visual_settings::VisualSettings>,
     ),
     (mut shadows, mut lighting, mut effects, mut duel): (
         ResMut<crate::shadows::ShadowSettings>,

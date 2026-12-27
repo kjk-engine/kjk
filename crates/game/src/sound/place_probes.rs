@@ -405,7 +405,7 @@ fn as_loud() -> Result<String, String> {
         mixer.set_headphones(headphones);
         mixer.advance(0.0);
         for n in 0..12 {
-            let way = Quat::from_rotation_z(n as f32 * 0.5236) * AHEAD;
+            let way = Quat::from_rotation_z(n as f32 * std::f32::consts::FRAC_PI_6) * AHEAD;
             mixer.play_at(f64::from(n) * 200.0, placed(200, way * 100.0, 0.0)?);
         }
         Ok(level(&run(&mut mixer, 2400.0), 0, 2400))
