@@ -32,8 +32,12 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   both ears 0.75. Others: full volume to 256 units, then 0.0008 less a unit;
   each ear `0.5 ± 0.5 × side` (`side`: the cosine of the camera's right and
   the way to the sound) times that, in 1/255ths. Voices: full three times
-  as far; `Falloff::Far` eight. Placed again every frame; one following its
-  character moves with it; one gone silent stops (not a voice).
+  as far; `Falloff::Far` eight. A sound heard alike everywhere
+  (`Falloff::Everywhere`: a sound object that is not `Positional`, thunder, an
+  area's script sound, a bark from nobody, the player's own craft in a
+  minigame) is 0.5 in each ear, whatever place it is given. Placed again every
+  frame; one following its character moves with it; one gone silent stops (not
+  a voice).
 - **Brought and hushed.** A view may bring clips it read itself
   (`sound::Added`, a conversation's voiced lines) into the bank before the
   frame's cues, and silence a character's slot at once (`sound::Hush`,

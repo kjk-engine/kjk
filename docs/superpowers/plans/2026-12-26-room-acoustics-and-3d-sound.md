@@ -395,6 +395,12 @@ Game and Studio gave the same values for the 17 loops compared in 3 levels, two 
 - Two ways that are as long as each other, such as round both sides of a pillar, are heard as one. The sound moves from one side to the other within a few tenths of a second.
 - The echo stays that of the listener's room. A sound from a hangar next door does not bring the hangar's echo with it.
 
+## A fix on the way: sounds heard everywhere
+
+**Built on 2026-12-27.** Some sounds are equally loud everywhere: sound objects that are not `Positional` (alarms, a ship's rumbling), thunder, an area's script sounds, barks from nobody, and the player's own craft in a minigame. kjk still panned them to the side of the place they were given, so one straight to the right was in the right ear alone. Several of them have no place and were given the level's zero point. They are now in both ears alike (`crates/audio/src/spatial.rs`, `gains`), as `docs/SOUND.md` already said of the sound objects.
+
+This was so before step 1, and it does not need any of the steps. It can be a small pull request of its own.
+
 ## Not in this plan
 
 - **Surround output (5.1 and 7.1).** kira mixes in stereo, so this means a mixer of our own. It is worth a plan of its own after step 3.

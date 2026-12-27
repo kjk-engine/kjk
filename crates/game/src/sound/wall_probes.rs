@@ -25,6 +25,7 @@ pub fn probes() -> Checks {
         ("a wall does not click", quiet_change()),
         ("a loop's holders share their walls", shared_loop()),
         ("far off a sound is duller and echoes more", far_off()),
+        ("heard everywhere is in both ears alike", everywhere()),
     ]
 }
 
@@ -429,5 +430,27 @@ fn far_off() -> Result<String, String> {
              and the echo is {echoes:.2} times as loud against the sound (set to {:.2})",
             way.echo()
         ),
+    )
+}
+
+/// A sound that is heard alike everywhere, given places all round the
+/// listener, near and far.
+fn everywhere() -> Result<String, String> {
+    let listener = Listener::default();
+    let heard: Vec<(f32, f32)> = (0..8)
+        .map(|turn| {
+            let way = bevy::math::Quat::from_rotation_z(turn as f32 * 0.8) * Vec3::X;
+            let emitter = Emitter {
+                at: way * 10.0f32.powi(turn),
+                entity: None,
+                falloff: Falloff::Everywhere,
+            };
+            audio::spatial::gains(&listener, &emitter)
+        })
+        .collect();
+    let share = audio::spatial::EAR_SHARE;
+    check(
+        heard.iter().all(|ears| *ears == (share, share)),
+        format!("left and right {heard:?}"),
     )
 }

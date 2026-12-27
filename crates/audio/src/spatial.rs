@@ -59,7 +59,7 @@ pub enum Falloff {
     Voice,
     /// A voice that fades quickly past 1.35 times as far.
     VoiceNear,
-    /// Heard alike everywhere.
+    /// Heard alike everywhere, and in both ears alike.
     Everywhere,
     /// Not placed: heard alike everywhere and in both ears alike (a
     /// conversation's voice, as reone and xoreos play it).
@@ -165,7 +165,9 @@ pub fn from(listener: &Listener, emitter: &Emitter) -> Option<Vec3> {
 /// The volumes `(left, right)` at which `listener` hears `emitter`.
 ///
 /// The listener's own character's sounds play at a fixed volume in both
-/// ears, wherever they are. An unplaced sound is half volume in each ear. A
+/// ears, wherever they are. An unplaced sound and one heard alike everywhere
+/// are half volume in each ear: thunder, for one, is nowhere, and the place it
+/// is given would put it in one ear. A
 /// sound object's range holds full volume within `near` and attenuates by
 /// normalized inverse-distance rolloff to silence at `far`, unstepped. Every
 /// other sound keeps full volume to its kind's distance, then fades, and
@@ -178,7 +180,7 @@ pub fn gains(listener: &Listener, emitter: &Emitter) -> (f32, f32) {
     let distance = offset.length();
     let side = listener.right.dot(offset.normalize_or_zero());
     let (full, fade) = match emitter.falloff {
-        Falloff::Unplaced => return (ear(-1.0, 0.0), ear(1.0, 0.0)),
+        Falloff::Everywhere | Falloff::Unplaced => return (ear(-1.0, 0.0), ear(1.0, 0.0)),
         Falloff::Range { near, far, placed } => {
             let volume = range_volume(distance, near, far);
             let side = if placed { side } else { 0.0 };
