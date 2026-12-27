@@ -6,11 +6,12 @@
 //! screen says the same things, with its stamina in place of a hull. The lines about
 //! the parts of the own ship are in `hud_parts`.
 
-use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
+use bevy::camera::{CameraOutputMode, RenderTarget};
 use bevy::ecs::system::SystemParam;
 use bevy::math::DVec3;
 use bevy::prelude::*;
+use bevy::render::render_resource::BlendState;
 use kjk_game::hud_api::{
     Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
     OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SceneSwap,
@@ -96,8 +97,8 @@ const NO_ROOM: &str = "\u{2022}";
 const PLAIN: Color = Color::srgb(0.85, 0.93, 1.0);
 const HOSTILE: Color = Color::srgb(1.0, 0.42, 0.34);
 
-/// Makes the [`Screen`] and its camera, which draws into the same picture as the
-/// camera of the scene. The camera rests while there is nothing to show.
+/// Makes the [`Screen`] and its camera, which draws over the picture of the scene's
+/// camera. The camera rests while there is nothing to show.
 pub fn screen(
     scene: Query<Option<&RenderTarget>, SceneCamera>,
     mut cameras: Query<(Entity, &mut Camera), With<ScreenCamera>>,
@@ -119,7 +120,13 @@ pub fn screen(
             Camera2d,
             Camera {
                 order: ORDER,
-                clear_color: ClearColorConfig::None,
+                // The camera has a picture of its own. It is wiped in each frame, or old
+                // lines would stay, and laid over the picture of the game.
+                clear_color: ClearColorConfig::Custom(Color::NONE),
+                output_mode: CameraOutputMode::Write {
+                    blend_state: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    clear_color: ClearColorConfig::None,
+                },
                 is_active: false,
                 ..default()
             },
@@ -357,7 +364,11 @@ pub fn enter(
         let name = name_of(vehicle, resolver);
         let key = key_name(&prompts, KeyAction::Use, "Use");
         let is_creature = swap.level.vehicles().mount(vehicle.id).is_some();
-        let does = if is_creature { "Ride" } else { "Enter" };
+        let does = match (is_creature, around.is_some()) {
+            (true, _) => "Ride",
+            (false, true) => "Sit down in",
+            (false, false) => "Enter",
+        };
         format!("{key}: {does} the {name}")
     });
     line.say(EnterLine, percent(24), words);
