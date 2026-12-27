@@ -91,8 +91,8 @@ fn square(name: String, picture: String) -> ModelIr {
         indices: vec![0, 1, 2, 0, 2, 3],
         texture: Some(picture),
         lightmap: None,
-        // It is blended over what is behind it.
-        transparency_hint: 1,
+        // It is blended over what is behind it (`surface::surface`).
+        transparency_hint: 2,
         skinned: false,
         shadow: false,
         self_illum: [1.0; 3],

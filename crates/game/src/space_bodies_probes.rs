@@ -6,6 +6,7 @@ use space_api::PlaceKind;
 
 use super::*;
 use crate::space_sky::Sky;
+use crate::surface::Surface;
 
 /// How many directions along each edge of a side of the sky are compared.
 const LOOKS: usize = 160;
@@ -231,12 +232,32 @@ fn smooth(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String>
     )
 }
 
+/// What is around a body in its picture stays free, so no square is in front of the stars.
+fn see_through(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String> {
+    let (models, pictures) = super::models("sky", universe, Some(&flight.at(0)));
+    let surface = |(model, (_, picture)): (&ModelIr, &(String, TextureIr))| {
+        let hint = (model.meshes[0].transparency_hint, false);
+        let facts = &picture.facts;
+        crate::surface::surface(hint, 1.0, (Some(facts), &[facts]))
+    };
+    let blended = (models.iter().zip(&pictures)).map(surface);
+    let blended = blended.filter(|surface| *surface == Surface::Blend).count();
+    check(
+        blended == models.len(),
+        format!("{blended} of {} pictures are blended", models.len()),
+    )
+}
+
 /// The checks. `station` is where the flight begins.
 pub fn probes(universe: &UniverseCatalog, station: InternId) -> Checks {
     let of = |probe: fn(&UniverseCatalog, &Flight) -> Result<String, String>| {
         probe(universe, &Flight::new(universe, station)?)
     };
     vec![
+        (
+            "the stars are seen around a planet and not a square",
+            of(see_through),
+        ),
         (
             "the bodies in the sky look as in a painted sky",
             of(same_sky),

@@ -484,13 +484,19 @@ impl Body {
             texels.extend(color.to_array().map(byte));
             texels.push(if hides > 0.0 { byte(hides) } else { 0 });
         }
-        texture(side, texels)
+        see_through(texture(side, texels))
     }
 
     /// The picture of a slot without a body.
     pub fn nothing() -> TextureIr {
-        texture(4, [0, 0, 0, 0].repeat(16))
+        see_through(texture(4, [0, 0, 0, 0].repeat(16)))
     }
+}
+
+/// The picture with its alpha in use. What is around the body stays free then.
+fn see_through(mut picture: TextureIr) -> TextureIr {
+    picture.facts.alpha = true;
+    picture
 }
 
 /// A square picture with `side` texels along each edge.
