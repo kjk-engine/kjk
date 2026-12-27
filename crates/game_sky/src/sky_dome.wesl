@@ -31,14 +31,25 @@ struct Body {
     way: vec4<f32>,
     // rgb its light where it is lit squarely, w the share its dark side shows.
     light: vec4<f32>,
-    // The way toward what lights it, w how strong the dark plains on it are.
+    // The way toward what lights it, w how evenly its lit side shines
+    // (`moonshine`).
     lit: vec4<f32>,
+    // The way to the right on its face, w the layer of its face in `faces`.
+    right: vec4<f32>,
+    // rgb the light of its dark plains, against `light`.
+    plain: vec4<f32>,
 }
+
+// What a full slope and a full brightness of a face stand for (`surface.rs`).
+const SLOPE: f32 = 1.0;
+const BRIGHTEST: f32 = 2.0;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> dome: Dome;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var sky_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var sky_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<storage, read> bodies: array<Body>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var faces: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var face_sampler: sampler;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -134,6 +145,13 @@ fn sun_light(way: vec3<f32>, sun: vec4<f32>, disc: vec4<f32>, glare: vec4<f32>, 
     return disc.rgb * (inside * limb + halo + glow);
 }
 
+/// The light of ground covered in dust, 1 where it is lit and seen squarely.
+/// `even` is 1 for the flat look of a full moon and 0 for a plain matt ball
+/// (McEwen's lunar-Lambert law).
+fn moonshine(to_light: f32, to_eye: f32, even: f32) -> f32 {
+    return mix(to_light, 2.0 * to_light / max(to_light + to_eye, 1e-3), even);
+}
+
 /// The bodies' light over `behind`, which they hide. The air in front of them
 /// is the sky's own light, so a dark side has the sky's colour.
 fn over_bodies(way: vec3<f32>, behind: vec3<f32>) -> vec3<f32> {
@@ -150,14 +168,22 @@ fn over_bodies(way: vec3<f32>, behind: vec3<f32>) -> vec3<f32> {
             continue;
         }
         let inside = (1.0 - smoothstep(1.0 - edge, 1.0 + edge, across)) * risen;
-        let ball = normalize((way - toward * dot(way, toward)) / sin(half_width)
-            - toward * sqrt(max(1.0 - across * across, 0.0)));
-        // Each body has marks of its own.
-        let own = ball + 7.3 * f32(i);
-        let plains = smoothstep(0.42, 0.62, clouds(own * 1.7 + 11.0));
-        let ground = mix(1.0, mix(1.0, 0.45, plains) * (0.85 + 0.3 * clouds(own * 7.0)), body.lit.w);
-        let lit = mix(body.light.w, 1.0, max(dot(ball, body.lit.xyz), 0.0));
-        light = mix(light, body.light.rgb * ground * lit, inside);
+        let flat_way = (way - toward * dot(way, toward)) / sin(half_width);
+        let ball = normalize(flat_way - toward * sqrt(max(1.0 - across * across, 0.0)));
+        let right = body.right.xyz;
+        let up = cross(right, toward);
+        let at = vec2<f32>(dot(flat_way, right), -dot(flat_way, up)) * 0.5 + 0.5;
+        // `pixel` is about 1.4 times as wide as a pixel.
+        let texels = 0.35 * f32(textureDimensions(faces).x) * pixel / sin(half_width);
+        let face = textureSampleLevel(faces, face_sampler, at, i32(body.right.w), log2(max(texels, 1.0)));
+        let slope = (face.x * 2.0 - 1.0) * SLOPE * right + (face.y * 2.0 - 1.0) * SLOPE * up;
+        let ground = normalize(ball - slope + ball * dot(ball, slope));
+        // High ground catches the light a little way into the night.
+        let day = smoothstep(-0.10, 0.04, dot(ball, body.lit.xyz));
+        let shine = moonshine(max(dot(ground, body.lit.xyz), 0.0) * day, max(dot(ground, -toward), 0.05), body.lit.w);
+        let bright = face.z * BRIGHTEST * mix(vec3<f32>(1.0), body.plain.rgb, face.w);
+        let lit = mix(body.light.w, 1.0, shine);
+        light = mix(light, body.light.rgb * bright * lit, inside);
     }
     return light;
 }

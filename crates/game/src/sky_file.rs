@@ -64,8 +64,20 @@ pub struct Body {
     pub lit_from: Option<[f64; 3]>,
     /// The share of its light that its dark side shows too, from 0 to 1.
     pub dark_side: f64,
-    /// How strong the dark plains on it are, from 0 to 1.
-    pub marks: f64,
+    /// The share of its face that dark plains cover, about.
+    pub plains: f64,
+    /// What the plains show, against `colour`.
+    pub plains_colour: [f64; 3],
+    /// How many craters it has, against the Earth's moon.
+    pub craters: f64,
+    /// How high its ground stands, against the Earth's moon.
+    pub relief: f64,
+    /// How far time has worn the craters down, from 0 to 1.
+    pub wear: f64,
+    /// How many long, fine cracks run through its ice. 0 is a moon of rock.
+    pub cracks: f64,
+    /// Another number gives another face.
+    pub seed: f64,
 }
 
 impl Body {
@@ -78,6 +90,11 @@ impl Body {
     /// Without any light it is seen full.
     pub fn light_way(&self, sun: Option<Vec3>) -> Vec3 {
         self.lit_from.map(way).or(sun).unwrap_or(-self.way())
+    }
+
+    /// The linear light of the plains, against `linear`.
+    pub fn plains_linear(&self) -> Vec3 {
+        vec3(self.plains_colour).powf(crate::stored_fill::GAMMA)
     }
 
     /// Its linear light where its own light meets it squarely.
@@ -365,7 +382,8 @@ impl Sky {
             ));
         }
         let bodies = (tables(table, "body")?.into_iter())
-            .map(body)
+            .zip(1..)
+            .map(|(table, number)| body(table, number))
             .collect::<Result<_, _>>()?;
         let shadow_width = match table.get("shadow_width") {
             None => None,
@@ -684,7 +702,7 @@ impl<'a> Keys<'a> {
     }
 }
 
-fn body(table: &Table) -> Result<Body, String> {
+fn body(table: &Table, number: u32) -> Result<Body, String> {
     let keys = Keys::over(table, "[[body]]".into());
     let direction =
         |item: &Item| numbers(item).filter(|direction| vec3(*direction).length_squared() > 1e-6);
@@ -702,12 +720,24 @@ fn body(table: &Table) -> Result<Body, String> {
         colour: [0.7; 3],
         lit_from,
         dark_side: 0.0,
-        marks: 0.5,
+        plains: 0.35,
+        plains_colour: [0.73, 0.74, 0.78],
+        craters: 1.0,
+        relief: 1.0,
+        wear: 0.0,
+        cracks: 0.0,
+        seed: f64::from(number),
     };
     keys.number("size_deg", &mut body.size_deg, 0.01..=90.0)?;
     keys.colour("colour", &mut body.colour)?;
     keys.number("dark_side", &mut body.dark_side, 0.0..=1.0)?;
-    keys.number("marks", &mut body.marks, 0.0..=1.0)?;
+    keys.number("plains", &mut body.plains, 0.0..=1.0)?;
+    keys.colour("plains_colour", &mut body.plains_colour)?;
+    keys.number("craters", &mut body.craters, 0.0..=4.0)?;
+    keys.number("relief", &mut body.relief, 0.0..=4.0)?;
+    keys.number("wear", &mut body.wear, 0.0..=1.0)?;
+    keys.number("cracks", &mut body.cracks, 0.0..=4.0)?;
+    keys.number("seed", &mut body.seed, 0.0..=1e6)?;
     keys.done()?;
     Ok(body)
 }

@@ -123,12 +123,21 @@ size_deg = 3.0                       # how wide it is seen, in degrees; 0.53 by 
 colour = [0.70, 0.70, 0.78]          # the level its lit side shows
 lit_from = [0.1, -0.4, 0.9]          # the way from it toward its light; without it the first sun lights it
 dark_side = 0.0                      # the share of its light that its dark side shows too
-marks = 0.5                          # how strong the dark plains on it are; 0 leaves an even disc
+plains = 0.35                        # the share of its face that dark plains cover, about; 0 leaves none
+plains_colour = [0.73, 0.74, 0.78]   # what the plains show, against `colour`
+craters = 1.0                        # how many craters it has; the Earth's moon is 1, and 0 leaves none
+relief = 1.0                         # how high its ground stands; the Earth's moon is 1, and 0 is flat
+wear = 0.0                           # how far time has worn the craters down; a worn moon has no bright rays
+cracks = 0.0                         # how many long, fine cracks run through its ice; 0 is a moon of rock, and 1 is like Europa
+seed = 1                             # another whole number gives another face; without it, the body's place in the file
 ```
 
 - Without `lit_from` the body has the phase that its place and the sun's give it, and the phase changes when the sun moves. `lit_from` sets the phase by hand, for example to keep a crescent far from the sun.
 - `colour` is added to the sky in front of it, so by day the dark side has the colour of the sky.
 - `colour` is what arrives at the ground. The game does not dim or redden a body that stands low over the horizon, so give such a body the colour it should show.
+- The game makes the face of each body once, as a small picture, when the area loads or when its size, `plains`, `craters`, `relief`, `wear`, `cracks` or `seed` changes. This runs in the background, and the body is a plain ball until its picture is ready. The game lights the picture from where the sun stands, so the phase can change without a new picture.
+- The lit side is shaded as the Earth's moon is, which is covered in dust. A full moon is almost evenly bright, and craters throw the longest shades where day meets night. `[[moon]]`, which gives light, keeps its simpler face.
+- `plains_colour` is also the colour of the cracks. A moon of ice has few craters, no plains and a light surface, such as `craters = 0.1`, `plains = 0`, `wear = 0.85` and `cracks = 1`.
 - A body hides the stars behind it, and a later body of the file stands in front of an earlier one. The discs of the suns are drawn over all bodies.
 - The ground hides the part of a body that is below the horizon.
 

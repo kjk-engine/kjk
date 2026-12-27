@@ -612,6 +612,14 @@ fn bodies(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
                     phase(ui, changes, &at, body, sky);
                     let hint = "What its lit side shows.";
                     colour(ui, changes, (&place("colour"), "Color", hint), body.colour);
+                    let hint = "What its dark plains show, against its color.";
+                    let plains = place("plains_colour");
+                    colour(
+                        ui,
+                        changes,
+                        (&plains, "Plains color", hint),
+                        body.plains_colour,
+                    );
                     for (key, label, value, range, hint) in [
                         (
                             "size_deg",
@@ -628,11 +636,46 @@ fn bodies(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
                             "The share of its light that its dark side shows too.",
                         ),
                         (
-                            "marks",
-                            "Marks",
-                            body.marks,
+                            "plains",
+                            "Plains",
+                            body.plains,
                             0.0..=1.0,
-                            "How strong the dark plains on it are.",
+                            "The share of its face that dark plains cover, about.",
+                        ),
+                        (
+                            "craters",
+                            "Craters",
+                            body.craters,
+                            0.0..=4.0,
+                            "How many craters it has. The Earth's moon is 1.",
+                        ),
+                        (
+                            "relief",
+                            "Relief",
+                            body.relief,
+                            0.0..=4.0,
+                            "How high its ground stands. The Earth's moon is 1.",
+                        ),
+                        (
+                            "wear",
+                            "Wear",
+                            body.wear,
+                            0.0..=1.0,
+                            "How far time has worn the craters down. A worn moon has no bright rays.",
+                        ),
+                        (
+                            "cracks",
+                            "Cracks",
+                            body.cracks,
+                            0.0..=4.0,
+                            "How many long, fine cracks run through its ice. 0 is a moon of rock.",
+                        ),
+                        (
+                            "seed",
+                            "Face",
+                            body.seed,
+                            0.0..=100.0,
+                            "Another whole number gives another face.",
                         ),
                     ] {
                         slider(

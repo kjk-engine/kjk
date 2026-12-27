@@ -29,6 +29,8 @@ use kjk_game::scene::{Culling, RoomOf, RoomsCulled, PrimaryScene};
 use kjk_game::sky_file::Sky;
 use kjk_game::sky_now::{Reader, SkyNow, SkySet, Suns};
 
+mod faces;
+mod surface;
 mod tables;
 mod traffic;
 
@@ -76,6 +78,7 @@ impl Plugin for SkyPlugin {
                     hide_rooms.after(follow).after(RoomsCulled),
                 ),
             );
+        faces::add(app);
         tables::add(app);
         traffic::add(app);
     }
@@ -124,8 +127,12 @@ struct BodyNow {
     way: Vec4,
     /// Its light where it is lit squarely, w the share its dark side shows.
     light: Vec4,
-    /// The way toward what lights it, w how strong its marks are.
+    /// The way toward what lights it, w how evenly its lit side shines.
     lit: Vec4,
+    /// The way to the right on its face, w the layer of its face.
+    right: Vec4,
+    /// The light of its dark plains, against `light`.
+    plain: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -137,6 +144,9 @@ struct DomeMaterial {
     table: Handle<Image>,
     #[storage(3, read_only, visibility(fragment))]
     bodies: Handle<ShaderBuffer>,
+    #[texture(4, dimension = "2d_array")]
+    #[sampler(5)]
+    faces: Handle<Image>,
 }
 
 /// What the warm-up calls the calculated sky's mesh.
@@ -152,6 +162,7 @@ fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
             params: DomeParams::default(),
             table: SKY_TABLE,
             bodies,
+            faces: faces::BLANK,
         });
     world.entity_mut(entity).insert(MeshMaterial3d(material));
 }
@@ -244,17 +255,31 @@ fn dome_params(sky: &Sky, suns: &Suns, linear: bool) -> DomeParams {
     }
 }
 
+/// How evenly the lit side of a moon shines when its light comes from
+/// `phase` degrees beside the eye: 1 for a full moon, less toward a crescent
+/// (McEwen 1996, fitted to the Earth's moon).
+fn evenness(phase: f32) -> f32 {
+    let fitted = 1.0 + phase * (-0.019 + phase * (2.42e-4 - phase * 1.46e-6));
+    fitted.clamp(0.0, 1.0)
+}
+
 /// The bodies of `sky` as the box's shader takes them. A buffer cannot be
 /// empty, so a sky without any has one that is not drawn.
 fn bodies_now(sky: &Sky, suns: &Suns) -> Vec<BodyNow> {
     let sun = (suns.first)
         .filter(|_| sky.lights.first().is_some_and(|light| !light.moon))
         .map(|sun| sun.way);
-    let mut bodies: Vec<BodyNow> = (sky.bodies.iter())
-        .map(|body| BodyNow {
-            way: body.way().extend((0.5 * body.size_deg as f32).to_radians()),
-            light: body.linear().extend(body.dark_side as f32),
-            lit: body.light_way(sun).extend(body.marks as f32),
+    let mut bodies: Vec<BodyNow> = (sky.bodies.iter().enumerate())
+        .map(|(layer, body)| {
+            let (way, lit) = (body.way(), body.light_way(sun));
+            let right = way.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+            BodyNow {
+                way: way.extend((0.5 * body.size_deg as f32).to_radians()),
+                light: body.linear().extend(body.dark_side as f32),
+                lit: lit.extend(evenness(lit.angle_between(-way).to_degrees())),
+                right: right.extend(layer as f32),
+                plain: body.plains_linear().extend(0.0),
+            }
         })
         .collect();
     if bodies.is_empty() {
@@ -275,6 +300,7 @@ fn follow(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<DomeMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
+    faces: Res<faces::Faces>,
     mut shown: Local<Vec<BodyNow>>,
     mut commands: Commands,
 ) {
@@ -304,10 +330,12 @@ fn follow(
             material.bodies = buffers.add(kjk_game::shader_data::buffer_of(&bodies));
             *shown = bodies;
         }
-        if (materials.get(&material.0)).is_some_and(|material| material.params != params)
+        if (materials.get(&material.0))
+            .is_some_and(|material| material.params != params || material.faces != faces.0)
             && let Some(mut material) = materials.get_mut(&material.0)
         {
             material.params = params;
+            material.faces = faces.0.clone();
         }
         return;
     }
@@ -322,6 +350,7 @@ fn follow(
             params,
             table: SKY_TABLE,
             bodies: buffer,
+            faces: faces.0.clone(),
         })),
         NoFrustumCulling,
         NotShadowCaster,
