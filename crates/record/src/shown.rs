@@ -37,6 +37,9 @@ pub struct Shown {
     /// container there.
     pub near: Option<String>,
     pub things: Vec<Thing>,
+    /// Whether a record adds or changes a Force power. Studio has no window
+    /// for powers, so this does not count for [`Shown::is_empty`].
+    pub powers: bool,
 }
 
 impl Shown {
@@ -88,6 +91,9 @@ impl Shown {
                             });
                         }
                     }
+                    RecordId::TwoDa { table, .. } if table == "spells" && !patch.deleted => {
+                        shown.powers = true;
+                    }
                     RecordId::ModuleGff { kind, module, .. } => {
                         let place = match kind {
                             ResType::GIT => &mut shown.changed,
@@ -100,6 +106,11 @@ impl Shown {
             }
         }
         shown
+    }
+
+    /// Whether the mod has an item, or adds or changes a Force power.
+    pub fn has_item_or_power(&self) -> bool {
+        self.powers || self.things.iter().any(|thing| thing.kind == ResType::UTI)
     }
 
     /// Whether the mod has nothing that Studio can show.
