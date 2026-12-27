@@ -11,6 +11,7 @@ use bevy::prelude::World;
 use net::session::client::CellPicture;
 use sim::action::TravelOrder;
 use sim::probe::{Checks, check};
+use sim::travel::Cruise;
 use sim::{Command, RigidXform, UniverseStep, buttons};
 use vehicle_probes::{Drive, TICK_MS};
 
@@ -18,7 +19,8 @@ use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 
 use super::{
     Action, Actions, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide, Key, Look,
-    Quat, VehicleUse, angles_of, look_view_angles, looking, seated, side_turn, steer, turn_rates,
+    Quat, Seated, Travel, VehicleUse, angles_of, look_view_angles, looking, seated, side_turn,
+    steer, turn_rates, turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -268,6 +270,47 @@ fn helm() -> Result<String, String> {
     })
 }
 
+/// In a fast flight to a place the view turns as far as the ship turns by itself. In another
+/// cell, whose axes are different, and in a flight without a goal it stays.
+fn turns_along() -> Result<String, String> {
+    let mut pilot = Pilot::new(Drive::flying()?);
+    pilot.command()?;
+    let seated = pilot.used.seated.ok_or("the player sits in no vehicle")?;
+    let cruise = |target| {
+        Some(Travel::Cruise(Cruise {
+            system: sim::InternId::NONE,
+            at_mm: [0; 3],
+            vel_mm_s: [0; 3],
+            target,
+        }))
+    };
+    let half = |yaw: f32| (f64::from(yaw) / 2.0).to_radians();
+    let looks = |yaw: f32, travel| Seated {
+        helm: Some(Helm {
+            course: Course::Heading(DetQuat::IDENTITY),
+            speed: u8::MAX,
+            is_let_go: true,
+        }),
+        travel,
+        rot: DetQuat::about([0.0, 0.0, 1.0], half(yaw).sin(), half(yaw).cos()),
+        ..seated
+    };
+    let goal = cruise(Some(sim::InternId::of("probe:body/goal")));
+    let turned = |yaw, travel| turned_on_way(&looks(10.0, travel), &looks(yaw, travel));
+    let (left, far, free) = (
+        turned(13.0, goal),
+        turned(120.0, goal),
+        turned(13.0, cruise(None)),
+    );
+    let is_right = left.is_some_and(|left| (left.x + 3.0).abs() < 0.01 && left.y.abs() < 0.01);
+    check(
+        is_right && far.is_none() && free.is_none(),
+        format!(
+            "a turn of 3 degrees to the left turns the view by {left:?}, another cell by {far:?}, and a flight without a goal by {free:?}"
+        ),
+    )
+}
+
 /// A joystick flies a whole loop and a whole roll, which the view of the mouse
 /// cannot do. The camera's angles show each of the ship's directions.
 fn stick() -> Result<String, String> {
@@ -504,7 +547,7 @@ fn stars_of_a_room() -> Result<String, String> {
         others: vec![CellPicture {
             cell: sim::CellId(1),
             shown: sim::Presented::shared(snapshot),
-            way: RigidXform::by_mm(courier.pos.to_mm().map(|mm| -mm)),
+            way: RigidXform::by_mm(courier.body.pos.to_mm().map(|mm| -mm)),
         }],
     };
     let mut world = World::new();
@@ -545,6 +588,7 @@ pub fn probes() -> Checks {
         ),
         ("a joystick flies a loop and a roll", stick()),
         ("a ship with an order flies by itself", helm()),
+        ("the view turns with a ship in a fast flight", turns_along()),
         ("a ship far away does not tremble", far()),
         ("the use key leaves on its second press", use_key()),
         (

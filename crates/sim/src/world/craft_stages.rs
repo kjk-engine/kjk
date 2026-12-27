@@ -219,7 +219,7 @@ type Manned = (
 
 /// Whether a player steers by hand. An order for the helm ends when the player begins
 /// to do so.
-fn is_by_hand(control: &ControlFrame) -> bool {
+pub(super) fn is_by_hand(control: &ControlFrame) -> bool {
     control.translate != [0; 3]
         || control.rotate != [0; 3]
         || control.buttons & (vehicle_buttons::BOOST | vehicle_buttons::BRAKE) != 0

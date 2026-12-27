@@ -50,7 +50,7 @@ const PILOT_AT: [f32; 2] = [6.0, 0.6];
 pub(crate) const FIELD: CellId = CellId(20);
 
 pub(crate) const DANTOOINE: &str = "kjk.space:body/dantooine";
-const DANTOOINE_SUN: &str = "kjk.space:body/dantooine_sun";
+pub(crate) const DANTOOINE_SUN: &str = "kjk.space:body/dantooine_sun";
 pub(crate) const TATOOINE: &str = "kjk.space:body/tatooine";
 const TATOO: &str = "kjk.space:body/tatoo_1";
 pub(crate) const TATOO_SYSTEM: &str = "kjk.space:system/tatooine";
@@ -743,6 +743,40 @@ fn to_the_sun() -> Result<String, String> {
     )
 }
 
+/// The pilot steers by hand in a fast flight and lets go again. The ship then turns to its goal
+/// again and flies on.
+fn finds_its_way() -> Result<String, String> {
+    let sun = id(DANTOOINE_SUN);
+    let mut trip = Trip::new(true)?;
+    trip.goes(Goal::Cruise(Some(sun)))?;
+    trip.until_told(10.0, TravelStep::Started(Some(sun)))?;
+    trip.fly(Command::default(), 6.0)?;
+    let is_ordered = |trip: &mut Trip| -> Result<bool, String> {
+        let craft = trip.drive.universe.craft(trip.ship).ok_or("no ship")?;
+        Ok(craft.helm.is_some())
+    };
+    let before = is_ordered(&mut trip)?;
+    let pushes = Command {
+        forward: 127,
+        vehicle_axes: VehicleAxes::new([0.0, 1.0, 0.0]),
+        ..Command::default()
+    };
+    trip.fly(pushes, 2.0)?;
+    let by_hand = !is_ordered(&mut trip)?;
+    let nose = trip.nose()?;
+    trip.fly(Command::default(), 6.0)?;
+    let turned_deg = apart(nose, trip.nose()?);
+    let again = is_ordered(&mut trip)?;
+    let ended = TravelStep::Ended(Some(sun));
+    trip.until_told(300.0, ended)?;
+    check(
+        before && by_hand && again && turned_deg > 20.0,
+        format!(
+            "the ship had a course: {before}. The pilot ended it by hand: {by_hand}. After the pilot let go, the ship turned by {turned_deg:.0} degrees, had a course again: {again}, and arrived"
+        ),
+    )
+}
+
 /// Every way in which a ship cannot go, and what its pilot is told.
 fn refuses() -> Result<String, String> {
     let mut trip = Trip::new(true)?;
@@ -918,6 +952,7 @@ pub fn probes() -> Checks {
         ("a ship is pulled out of its jump to Tatooine", proof()),
         ("a mod ends the journey of a ship", interrupted()),
         ("a ship flies to the sun", to_the_sun()),
+        ("a ship finds its way again", finds_its_way()),
         ("ships that cannot go", refuses()),
         (
             "a flight that is saved, turned round and replayed",

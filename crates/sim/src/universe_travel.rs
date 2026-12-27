@@ -442,7 +442,10 @@ impl Sky {
                 let plan = rules.plans(&self.departure(ship, spot, to))?;
                 Ok((Goal::Jump(to), plan))
             }
-            Goal::Land(site) => Ok((goal, self.plan_landing(spot, ship, site)?)),
+            Goal::Land(to) => {
+                let site = self.landing_at(to).ok_or(Refusal::NoSuchPlace)?;
+                Ok((Goal::Land(site), self.plan_landing(spot, ship, site)?))
+            }
             // The ship is in space already.
             Goal::Launch => Err(Refusal::NotNow),
         }
@@ -1202,9 +1205,10 @@ impl Universe {
         self.put_travel(cell, id, Some(Travel::Cruise(cruise)));
         let before = clock.time_ms.saturating_sub(u64::from(clock.msec));
         if before / LOOKS_MS != clock.time_ms / LOOKS_MS
-            && ship.is_ordered
+            && (ship.is_ordered || ship.is_let_go)
             && let Some(target) = cruise.target
         {
+            // A pilot who steered by hand and let go again leaves the ship to find its way.
             let clears_radii = self.rules().space.travel.clears_radii;
             self.point(cell, id, way_to(&cruise, target, &sky, clears_radii));
         }

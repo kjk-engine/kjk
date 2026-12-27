@@ -15,7 +15,7 @@ use sim_world::travel::Travel;
 use sim_world::{Avatar, Id};
 
 use super::scripts::Scripts;
-use super::{RuleBookRes, Static, craft_systems};
+use super::{RuleBookRes, Static, craft_stages, craft_systems};
 use crate::input::Seat;
 
 /// A ship as the universe sees it when it travels.
@@ -38,6 +38,8 @@ pub(crate) struct Ship {
     pub pace: f32,
     /// Whether an order for the helm points its nose.
     pub is_ordered: bool,
+    /// Whether nobody steers it by hand, and its throttle is at zero.
+    pub is_let_go: bool,
 }
 
 /// How much of the speed `control` asks for. The forward key and the throttle lever both
@@ -148,6 +150,7 @@ pub(crate) fn ship(world: &mut World, id: SimId) -> Option<Ship> {
             None => pace(&craft.control),
         },
         is_ordered: helm.is_some(),
+        is_let_go: !craft_stages::is_by_hand(&craft.control) && craft.control.throttle == 0,
     })
 }
 

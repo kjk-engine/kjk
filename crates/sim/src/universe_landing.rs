@@ -50,6 +50,15 @@ impl Sky {
         })
     }
 
+    /// The site where a ship lands that is sent to `to`. That is a site, or a body or a station
+    /// that has one. Of several sites it is the first one by name.
+    pub(crate) fn landing_at(&self, to: InternId) -> Option<InternId> {
+        let own = self.landable(to);
+        let sites = || self.catalog.landable().filter(|site| site.of == to);
+        own.or_else(|| sites().min_by(|a, b| a.name.cmp(&b.name)))
+            .map(|site| site.id)
+    }
+
     fn landable(&self, site: InternId) -> Option<&SiteDef> {
         let site = self.catalog.site(site)?;
         (site.of.is_some() && !site.record.landings.is_empty()).then_some(site)

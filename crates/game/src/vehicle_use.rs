@@ -189,6 +189,9 @@ pub const EJECT_KEY: Key = Key::Security;
 /// How long this key has to be held, in seconds.
 const EJECT_HELD_S: f32 = 1.0;
 
+/// A ship turns by less than this between two frames, in degrees.
+const MOST_TURN_DEG: f32 = 30.0;
+
 /// The sides of a ship in the order in which the key goes through them.
 const HELM_SIDES: [HelmSide; 4] = [
     HelmSide::Left,
@@ -661,6 +664,28 @@ fn turn_to_the_front(snapshot: &Snapshot, seat: sim::Seat, rot: DetQuat) -> Opti
     Some(Vec2::new(turn(view[1], yaw), turn(down, view[0])))
 }
 
+/// How far the ship has turned by itself between two frames of a fast flight to a place, in
+/// degrees to the right and down. The view turns along, so the player sees where the ship flies.
+/// When the flight is over, the ship keeps its direction, because the player already looks there.
+fn turned_on_way(had: &Seated, now: &Seated) -> Option<Vec2> {
+    use sim::combat::mind::turn;
+    let is_on_way = had.vehicle == now.vehicle
+        && matches!(had.helm?.course, Course::Heading(_))
+        && matches!(had.travel?, Travel::Cruise(cruise) if cruise.target.is_some());
+    let front = |seated: &Seated| {
+        let front = seated.rot.turn_f32([1.0, 0.0, 0.0]);
+        let yaw = front[1].atan2(front[0]).to_degrees();
+        [
+            yaw,
+            (-front[2]).atan2(front[0].hypot(front[1])).to_degrees(),
+        ]
+    };
+    let ([from_yaw, from_down], [yaw, down]) = (front(had), front(now));
+    let turned = Vec2::new(turn(from_yaw, yaw), turn(down, from_down));
+    // A larger step is another cell with other axes, and not a turn.
+    (is_on_way && turned.length() < MOST_TURN_DEG).then_some(turned)
+}
+
 /// Finds the seat of the player's character, takes the keys away that do
 /// nothing in it, and turns the view with the keys that turn a ground vehicle.
 #[allow(clippy::too_many_arguments)]
@@ -699,6 +724,8 @@ fn take_keys(
         let front = (now.as_ref()).and_then(|now| turn_to_the_front(snapshot, seat.0, now.rot));
         actions.look += front.unwrap_or_else(Vec2::default);
     }
+    let turned = (used.seated.zip(now)).and_then(|(had, now)| turned_on_way(&had, &now));
+    actions.look += turned.unwrap_or_else(Vec2::default);
     used.seated = now;
     (used.fires, used.docks, used.picks) = ([false; 2], false, false);
     used.parts = 0;

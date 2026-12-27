@@ -277,6 +277,8 @@ fn refuses() -> Result<String, String> {
     told("an unknown area", none, &mut trip, nowhere)?;
     let cave = Goal::Land(id(CAVE));
     told("an area without a landing place", cave, &mut trip, nowhere)?;
+    let sun = Goal::Land(id(super::travel::DANTOOINE_SUN));
+    told("a star", sun, &mut trip, nowhere)?;
     told("a launch in space", Goal::Launch, &mut trip, not_now)?;
     // Too far away from the planet.
     trip.goes(Goal::Cruise(None))?;
@@ -285,6 +287,13 @@ fn refuses() -> Result<String, String> {
     })?;
     let far = Some(Refusal::TooFar(id(DANTOOINE)));
     told("an area far away", Goal::Land(id(SITE)), &mut trip, far)?;
+    // The planet stands for its landing place.
+    told(
+        "a planet far away",
+        Goal::Land(id(DANTOOINE)),
+        &mut trip,
+        far,
+    )?;
 
     let mut meadow = Trip::in_area("meadow")?;
     let no_way = Some(Refusal::NoWay);
