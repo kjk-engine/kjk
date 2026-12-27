@@ -14,7 +14,10 @@
 //! HDR (TAA/upscalers), the core sets `HDR_GLOW` and decodes gamma-to-linear
 //! directly like JA's sprite core so core and glow never add in gamma space
 //! before the `^2.2` decode. Both tubes round over at the tip and fade out
-//! just behind the emitter, so no glow reaches into the hilt.
+//! just behind the emitter, so no glow reaches into the hilt. On a hilt whose
+//! guard runs on around the blade (`BladeSpec::guard`), the glow and the core's
+//! coloured edge start at the guard's end. They are wider than the guard, and
+//! would otherwise show as a bright block around it.
 //!
 //! Each tube is its own draw, a unit cube that its transform scales around
 //! the tube (`placed`). Blades of the same look share their box and their
@@ -39,7 +42,7 @@ use std::sync::OnceLock;
 use bevy::core_pipeline::core_3d::main_transparent_pass_3d;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
-use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey, main_transmissive_pass_3d};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
@@ -312,6 +315,14 @@ impl Material for CapsuleMaterial {
 /// The cube from -1 to 1 on each axis that every tube is drawn in.
 pub fn unit_box() -> Mesh {
     Mesh::from(Cuboid::from_length(2.0))
+}
+
+/// The tag that tells the shader how long the guard around a blade's foot is
+/// (`BladeSpec::guard`, metres). It is in tenths of a millimetre, which stays
+/// clear of the high bits that mark other meshes' tags
+/// (`kjk_game::shadows::OWNER_TAG`).
+pub fn guard_tag(guard: f32) -> MeshTag {
+    MeshTag::new((guard.clamp(0.0, 1.0) * 10_000.0).round() as u32)
 }
 
 /// Where `unit_box` sits for a tube `radius` around the line from `emitter`

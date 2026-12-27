@@ -3154,6 +3154,7 @@ impl<'t> Spawner<'t> {
                             .spawn((
                                 Mesh3d(mesh.clone()),
                                 MeshMaterial3d(material.clone()),
+                                crate::saber_capsule::guard_tag(spec.guard),
                                 Transform::IDENTITY,
                                 Visibility::Hidden,
                                 UNIT_BOX,

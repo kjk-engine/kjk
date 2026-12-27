@@ -749,6 +749,11 @@ pub struct BladeSpec {
     /// stretched along the blade so the core ends where the blade does.
     /// 0 for a blade drawn as JA's.
     pub reach: f32,
+    /// How far past `origin` the hilt's guard reaches (metres): metal around
+    /// most of the blade, as on KOTOR's short and double-bladed hilts. The
+    /// blade's glow and coloured edge start at its end, and only the white
+    /// core shows inside it. 0 for a hilt without one.
+    pub guard: f32,
     /// For a crossguard's side blade, the main blade it is lit with (its
     /// index among the hilt's blades); `None` for a main blade
     /// (`weapons::kotor_blades`).
@@ -787,6 +792,7 @@ impl BladeSpec {
             own: None,
             meshes: Vec::new(),
             reach: 0.0,
+            guard: 0.0,
             follows: None,
             trail_only: false,
         }
