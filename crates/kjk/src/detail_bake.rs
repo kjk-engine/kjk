@@ -115,6 +115,8 @@ fn fit_field(area: &str, maps: &mut [Stored], middles: usize, most: usize, mut c
     );
 }
 
+/// How many lightmaps have their texels claimed at a time (`texels`).
+const CLAIMED_AT_ONCE: usize = 3;
 /// How far outside its triangle (in new texels) a texel still belongs to
 /// it. The sampler reads the four texels around a point, so a point on a
 /// triangle's edge reads texels whose centres lie up to one texel outside.
@@ -1515,8 +1517,7 @@ struct Texels {
     /// each one is.
     surfaces: Vec<Surface>,
     facts: Vec<Facts>,
-    /// For each lightmap, the triangle each new texel belongs to.
-    claims: Vec<Vec<Option<Claim>>>,
+    claims: Claims,
     /// The lightmaps of rooms with no walkable face (a sky, a backdrop).
     /// They are not baked.
     unwalked: Vec<String>,
@@ -1577,7 +1578,7 @@ fn texels(
     let mut solids: HashMap<String, Option<Solid>> = HashMap::new();
     let mut maps: Vec<Stored> = Vec::new();
     let mut map_of: BTreeMap<String, Option<usize>> = BTreeMap::new();
-    let mut claims: Vec<Vec<Option<Claim>>> = Vec::new();
+    let mut claims: Claims = Vec::new();
     // Each lightmap's surface in square metres and in stored texels, and the
     // triangles to give texels once its scale is known.
     let mut densities: Vec<(f32, f32)> = Vec::new();
@@ -1875,28 +1876,30 @@ fn texels(
         let metres = if texels > 0.0 { (world / texels).sqrt() } else { 0.0 };
         stored.scale = scale_for(metres, stored.width.max(stored.height));
     }
+    // The triangles of each lightmap, in the order they were read. A few
+    // lightmaps at a time have a place for every texel, and only the texels
+    // on a triangle are kept.
+    let mut waiting: Vec<Vec<u32>> = vec![Vec::new(); maps.len()];
+    for (number, (map, ..)) in pending.iter().enumerate() {
+        waiting[*map].push(number as u32);
+    }
     let claim_all = |maps: &[Stored]| -> Claims {
-        let mut claims: Claims = (maps.iter())
-            .map(|stored| vec![None; stored.width * stored.height * stored.scale * stored.scale])
-            .collect();
-        for (map, corners, uv, normals) in &pending {
-            let stored = &maps[*map];
-            claim_triangle(
-                &mut claims[*map],
-                (stored.width * stored.scale, stored.height * stored.scale),
-                stored.scale,
-                *corners,
-                *uv,
-                *normals,
-            );
-        }
-        claims
+        crate::room_light_fit::parallel_on((CLAIMED_AT_ONCE, 1), maps.len(), |map| {
+            let stored = &maps[map];
+            let (w, h) = (stored.width * stored.scale, stored.height * stored.scale);
+            let mut claims = vec![None; if waiting[map].is_empty() { 0 } else { w * h }];
+            for &number in &waiting[map] {
+                let (_, corners, uv, normals) = pending[number as usize];
+                claim_triangle(&mut claims, (w, h), stored.scale, corners, uv, normals);
+            }
+            claimed(claims)
+        })
     };
     let scales = |maps: &[Stored]| -> Vec<usize> { maps.iter().map(|map| map.scale).collect() };
     let mut counted: Option<(Vec<usize>, Claims)> = None;
     fit_field(&area.resref, &mut maps, surfaces.len(), binding_most, |maps| {
         let claims = claim_all(maps);
-        let places = claims.iter().flatten().flatten().count();
+        let places = claims.iter().map(Vec::len).sum();
         counted = Some((scales(maps), claims));
         places
     });
@@ -1904,6 +1907,7 @@ fn texels(
         Some((of_scales, claims)) if of_scales == scales(&maps) => claims,
         _ => claim_all(&maps),
     };
+    drop((pending, waiting));
     let grass = grass_texels(
         resolver,
         area,
@@ -1930,8 +1934,9 @@ fn texels(
     })
 }
 
-/// For each lightmap, the triangle each new texel belongs to.
-type Claims = Vec<Vec<Option<Claim>>>;
+/// For each lightmap, its new texels that belong to a triangle, in their
+/// order. On danm14aa they are three in ten.
+type Claims = Vec<Vec<(u32, Claim)>>;
 
 /// One entry of `texels`'s list of triangles to give texels: the lightmap,
 /// the corners, their places on the lightmap and their normals.
@@ -2219,7 +2224,7 @@ fn grass_texels(
     (objects, walkable, sky_rooms): (&[room_lights::Object], &[bool], &[String]),
     maps: &mut Vec<Stored>,
     map_of: &mut BTreeMap<String, Option<usize>>,
-    claims: &mut Vec<Vec<Option<Claim>>>,
+    claims: &mut Claims,
 ) -> usize {
     if area.grass.is_none() {
         return 0;
@@ -2249,7 +2254,7 @@ fn grass_texels(
         };
         let Some(map) = *map_of.entry(name.to_ascii_lowercase()).or_insert_with(|| {
             let stored = read_stored(resolver, name)?;
-            claims.push(vec![None; stored.width * stored.height * stored.scale * stored.scale]);
+            claims.push(Vec::new());
             maps.push(stored);
             Some(maps.len() - 1)
         }) else {
@@ -2274,56 +2279,59 @@ fn grass_texels(
     }
     let mut taken = 0;
     for (map, theirs) in under {
-        for (texel, claim) in theirs.into_iter().enumerate() {
-            if claim.is_some() && claims[map][texel].is_none() {
-                claims[map][texel] = claim;
-                taken += 1;
-            }
-        }
+        let mine = &mut claims[map];
+        let mut theirs = claimed(theirs);
+        theirs.retain(|(texel, _)| mine.binary_search_by_key(texel, |(texel, _)| *texel).is_err());
+        taken += theirs.len();
+        mine.extend(theirs);
+        mine.sort_unstable_by_key(|(texel, _)| *texel);
     }
     taken
 }
 
 /// The new texels on the surfaces, from the triangles they belong to.
-fn points(claims: Vec<Vec<Option<Claim>>>, level: &Level) -> Vec<Point> {
+fn points(claims: Claims, level: &Level) -> Vec<Point> {
     // The texels' places. A texel outside its triangle keeps its place on
     // the triangle's plane when nothing lies between the triangle and that
     // place. That is so where the next triangle carries the surface on.
     // Where a wall stands there, the texel moves back onto its triangle.
-    let claimed: Vec<(usize, usize, Claim)> = claims
-        .iter()
-        .enumerate()
-        .flat_map(|(map, claims)| {
-            (claims.iter().enumerate())
-                .filter_map(move |(texel, claim)| claim.map(|claim| (map, texel, claim)))
-        })
-        .collect();
-    drop(claims);
-    parallel(claimed.len(), |index| {
-        let (map, texel, claim) = claimed[index];
-        let lift = claim.normal * LIFT;
-        let mut at = claim.at;
-        if claim.outside > 0.0 {
-            let way = claim.at - claim.anchor;
-            let far = way.length();
-            if far < 1e-4
-                || level
-                    .first_hit(claim.anchor + lift, way / far, far + LIFT)
-                    .is_some()
-            {
-                at = claim.anchor;
+    let mut points = Vec::with_capacity(claims.iter().map(Vec::len).sum());
+    // Each lightmap's claims go as soon as its points are made.
+    for (map, claims) in claims.into_iter().enumerate() {
+        points.extend(parallel(claims.len(), |index| {
+            let (texel, claim) = claims[index];
+            let lift = claim.normal * LIFT;
+            let mut at = claim.at;
+            if claim.outside > 0.0 {
+                let way = claim.at - claim.anchor;
+                let far = way.length();
+                if far < 1e-4
+                    || level
+                        .first_hit(claim.anchor + lift, way / far, far + LIFT)
+                        .is_some()
+                {
+                    at = claim.anchor;
+                }
             }
-        }
-        Point {
-            at: at + lift,
-            normal: claim.normal,
-            map,
-            texel,
-            inside: claim.outside <= 0.0,
-            size: claim.size,
-            shading: claim.shading,
-        }
-    })
+            Point {
+                at: at + lift,
+                normal: claim.normal,
+                map,
+                texel: texel as usize,
+                inside: claim.outside <= 0.0,
+                size: claim.size,
+                shading: claim.shading,
+            }
+        }));
+    }
+    points
+}
+
+/// The texels of one lightmap that belong to a triangle.
+fn claimed(claims: Vec<Option<Claim>>) -> Vec<(u32, Claim)> {
+    let mut kept = Vec::with_capacity(claims.iter().flatten().count());
+    kept.extend((0..).zip(claims).filter_map(|(texel, claim)| claim.map(|claim| (texel, claim))));
+    kept
 }
 
 fn to_byte(v: f32) -> u8 {

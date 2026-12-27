@@ -5240,9 +5240,9 @@ struct Losses {
 /// 201tel. Its triangles span a box 3.4 km wide, and the bake filled 15 GB
 /// of memory with cells of 2 metres in its first minutes and never
 /// finished (23 November 2026). Its texels and lights span 1.9 km.
-fn claims_box(claims: &[Vec<Option<super::Claim>>]) -> (Vec3, Vec3) {
-    (claims.iter().flatten().flatten())
-        .flat_map(|claim| [claim.at, claim.anchor])
+fn claims_box(claims: &super::Claims) -> (Vec3, Vec3) {
+    (claims.iter().flatten())
+        .flat_map(|(_, claim)| [claim.at, claim.anchor])
         .fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(least, most), p| {
             (least.min(p), most.max(p))
         })
