@@ -53,6 +53,8 @@ BROKEN = [
     ("a movement where the original game moves the bodies", lambda s, f: [c["meta"].update(staging_mode="staged") for c in (s, f)], "direct only faces and eyes"),
     ("a script that puts somebody far away", lambda s, f: f["lines"][E3].update(script_state={"player": {"spot": "gangway"}}) or s["lines"][E3].update(variants=[]), "too far away from player"),
     ("a line that is not still and has no rule", lambda s, f: s["lines"][E3].update(weight="small") or s["lines"][E3].pop("rule"), "'rule' is a required property"),
+    ("a serious person who smiles", lambda s, f: s["lines"][E0]["face"][0].update(way="formal"), "smiles and is formal"),
+    ("a smirk that lasts for minutes", lambda s, f: s["lines"][E3]["waits"]["tara"].update(feel={"smirk": 0.2}), "holds smirk while the player chooses"),
     ("a prop in two places", lambda s, f: s["props"]["spanner"].update(starts_at={"spot": "crate"}), "does not begin there"),
 ]
 
@@ -83,6 +85,7 @@ RIGHT = [
     ("an old name of a movement", renamed),
     ("the second part of a long conversation", later_part),
     ("work with a tool while the player chooses", works_while_waiting),
+    ("a serious person with a calm face", lambda s, f, m: s["lines"][E0]["face"][0].update(feel={}, way="formal")),
     ("a still line without a rule", lambda s, f, m: s["lines"][E3].update(weight="still") or s["lines"][E3].pop("rule")),
     ("a variant in which only one person waits differently", lambda s, f, m: s["lines"][E3]["variants"][0]["override"].update(waits={"tara": s["lines"][E3]["waits"]["tara"]})),
 ]
@@ -127,6 +130,16 @@ def main() -> int:
         if not any(part in what for _, what in warnings):
             print("no warning about the rhythm:", part, warnings)
             bad += 1
+    # One side of the mouth rises in two lines, and twice in one of them.
+    scene = copy.deepcopy(SCENE)
+    for line in (E0, E2):
+        scene["lines"][line]["face"] = [{"who": "tara", "at": "start", "feel": {"contempt": 0.3}}]
+    scene["lines"][E2]["face"].append({"who": "tara", "at": 3, "feel": {"angry": 0.2}, "way": "mocks"})
+    faults, warnings = check(scene, FACTS, MOVES)
+    for part in ("has smirk, contempt or mocks in 2 lines", "lifts one side of the mouth 2 times"):
+        if faults or not any(part in what for _, what in warnings):
+            print("no warning about the mouth:", part, faults, warnings)
+            bad += 1
     for name, change in RIGHT:
         scene, facts, moves = copy.deepcopy((SCENE, FACTS, MOVES))
         change(scene, facts, moves)
@@ -141,7 +154,7 @@ def main() -> int:
         if not any(expected in what for _, what in faults):
             print(f"not found: {name}. The faults were {faults}")
             bad += 1
-    count = len(BROKEN) + len(RIGHT) + 6
+    count = len(BROKEN) + len(RIGHT) + 8
     print(count - bad, "of", count, "tests passed")
     return bool(bad)
 

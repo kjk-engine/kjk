@@ -200,8 +200,8 @@ A moment is one of these.
 | `rule` | The rule of the character sheet, such as `KREIA-R1`. A line without a note needs it when it is `small` or `large`. Do not invent a rule for a still line. |
 | `mode` | How the voice reaches the listener. CRAFT.md explains the modes. |
 | `pacing` | `entry` is `takes_a_beat` when the speaker hesitates, and `cuts_in` when they interrupt. `hold_after_s` holds the picture after the last word, for at most 6 seconds. |
-| `face` | Who feels what, from which moment. `feel` holds at most two of these with a strength from 0.1 to 1: smile, polite, shy, smirk, happy, grin, laughing, sad, angry, afraid, surprised, disgusted, contempt, pain. `{}` is a calm face. |
-| `way` | Only for the speaker, and only where it fits: recalls, hesitates, orders, threatens, confides or mocks |
+| `face` | Who feels what, from which moment. `feel` holds at most two of these with a strength from 0.1 to 1: smile, polite, shy, smirk, happy, grin, laughing, sad, angry, afraid, surprised, disgusted, contempt, pain. `{}` is a calm face. `polite` is a smile out of politeness, with the mouth alone. `smirk` and `contempt` lift one side of the mouth, and the engine shows that at most once in a line and only for a moment. Do not use these two in `waits`, because the player can wait for minutes. |
+| `way` | Only for the speaker, and only where it fits: recalls, hesitates, orders, threatens, confides, mocks or formal. `formal` is for somebody who stays serious, as most people on duty do. They look away less, and the head moves less. It cannot stand together with any kind of smile. A guard who is friendly in a line has the smile there and not `formal`. Each entry has its own `way`, so write `formal` again when the feeling changes and the person stays serious. |
 | `nuance` | Everything that the fixed names cannot say. The face has no name for tired, curious, proud or numb. Use a calm face or a weak feeling, and describe the rest here. |
 | `stress` | At most three words that the actor really stresses |
 | `heard` | Sounds that are not words, with the second at which they begin |

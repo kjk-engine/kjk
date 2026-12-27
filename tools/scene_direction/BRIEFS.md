@@ -57,7 +57,7 @@
 
 > You write the sheet of one area. You get the list of its objects, doors and people, and the spots with their distances. Write the light, the noise, the temperature, the smell and the danger. Say who passes by and what they do. Say for each spot what a person can lean on, sit on, use, hide behind or look at. Give three things that people do only here. Do not invent objects that are not in the list. Use at most 500 words.
 >
-> Then read all conversations of this area. Write five sentences about each speaker who has no sheet of their own, with one or two rules with numbers, what their body cannot do, and a description without a name. Make sure that no two of them have the same habit.
+> Then read all conversations of this area. Write five sentences about each speaker who has no sheet of their own, with one or two rules with numbers, what their body cannot do, and a description without a name. Say who of them is on duty. Most of these people are stoic and get the way `formal`. Say it when one of them is friendly, and why. Make sure that no two of them have the same habit.
 
 ### Listening leader
 
@@ -73,7 +73,7 @@
 >
 > **Do not open the facts, the notes or the pictures of the film yet.** Open the film **with its sound only** first. `listen.json` says when each recording begins and ends. Write `first_hearing` and `first_feel` for each recording now and save the file. Say what the voice does. Say where it gets louder, softer, higher, lower, faster or slower. Say whether this person speaks to somebody near, somebody far or themselves, and what they try not to show.
 >
-> Then open `words.json` and the film with its pictures, which show the numbered words, and listen again. Name the words that the actor stresses, at most three in a line. Name each breath, sigh, laugh, sob, swallow and pause, with its second in the recording. Name the words that the actor leaves out or says differently, also by their numbers. Compare each line with the calm voice of this person in the character sheet.
+> Then open `words.json` and the film with its pictures, which show the numbered words, and listen again. Name the words that the actor stresses, at most three in a line. Name each breath, sigh, laugh, sob, swallow and pause, with its second in the recording. Name the words that the actor leaves out or says differently, also by their numbers. Write `polite`, `smirk` or `contempt` into `feels` only when you clearly hear a smile, a tease or open scorn. A cool, dry or bored voice is `{}`. Compare each line with the calm voice of this person in the character sheet.
 >
 > Only then open the facts, which hold the notes, and say whether the voice carries them.
 >
@@ -154,6 +154,8 @@ The job names one of these tasks. `brief.py` gives them out in turn, so that eve
 >
 > Give the speaker and the listeners their feelings, at the word where the voice or the thought really changes. Most lines need one or two changes. Begin weaker than you think, so that the feeling can grow. Keep the strength near what you hear. A strength over 0.6 is for moments in which somebody loses control.
 >
+> Most guards, officers, officials and droids are stoic on duty. Give them a calm face and the way `formal`. A smile is never their usual face. A guard whose voice is friendly may smile, and that line has the smile and not the way `formal`. Nobody keeps a smirk or a polite smile through a whole conversation. Use `smirk`, `contempt` and the way `mocks` in about one of ten lines of a person at most, because all three lift one side of the mouth. A cool, dry or bored line has a calm face, also when the report names contempt.
+>
 > Let the eyes go before the head and the body. Someone who thinks looks away, and someone who wants to know whether a lie worked looks back too early. Decide what the listener looks at when they understand.
 >
 > Take `stress` from the report. Take `heard` and `unspoken_words` from it too, with the same `id`, and correct what you hear differently. Say in `nuance` what the fixed names cannot say, in one short sentence, and only where they are not enough.
@@ -190,7 +192,7 @@ The proof is something that anybody can check, such as a word that one can hear,
 
 > Hear every recording again with the finished scene beside it. Read FORMAT.md chapter 6.
 >
-> Check each note first. Would an audience see what the writers asked for, and at which word? Then look for places where the face or the body does something that the voice does not support. Look for feelings that are too strong, too weak, too early or too late. Look for a breath, a laugh or a sigh that everyone can hear and nobody plays.
+> Check each note first. Would an audience see what the writers asked for, and at which word? Then look for places where the face or the body does something that the voice does not support. Look for feelings that are too strong, too weak, too early or too late. Look for a smirk or contempt that the voice does not clearly have, for a guard or an official who smiles although the voice is not friendly, and for a smirk or a polite smile that stays through a whole conversation. Look for a breath, a laugh or a sigh that everyone can hear and nobody plays.
 
 ### Critic of the acting and the staging
 

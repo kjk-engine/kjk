@@ -316,6 +316,7 @@ A production like this does not fail with a crash. It gets a little duller with 
 | How many faults lie in the last quarter of a job, compared with its first quarter | The jobs are too long |
 | How often the pitch from each of the five tasks is chosen | A task that never wins, or always wins, makes the scenes alike |
 | The share of `still`, `small` and `large` lines | The directors do too much or too little |
+| The share of lines with `smirk`, `contempt` or the way `mocks`. It should stay under one in ten. | The mouth that rises on one side becomes a gimmick, which the owner does not want |
 | How many of all movements the ten most common ones make up | The scenes begin to look alike |
 
 When a number gets clearly worse than in the pilot, start no new jobs. Find the reason in three bad scenes, repair the brief or the program, and direct one job again to see whether it helped. Tell the owner when it did not.

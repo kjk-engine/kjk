@@ -111,7 +111,8 @@ class Script:
             found.append((*self.time(line, cue["at"]), f"{self.names[cue['who']]} {style} {self.thing(cue['to'])}."))
         for cue in line["face"]:
             feel = ", ".join(f"{name} {strength}" for name, strength in cue["feel"].items()) or "calm"
-            found.append((*self.time(line, cue["at"]), f"{self.names[cue['who']]} looks {feel}.{self.why(cue, 'nuance')}"))
+            way = f" and {cue['way']}" if cue.get("way") and not self.silent else ""
+            found.append((*self.time(line, cue["at"]), f"{self.names[cue['who']]} looks {feel}{way}.{self.why(cue, 'nuance')}"))
         for act in line["actions"]:
             found.append(self.act(line, act))
         head = f"{line['node']}  {self.names.get(line['speaker'], line['speaker'])}, {line['duration_s']} s, {line['weight']}"

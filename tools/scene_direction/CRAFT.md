@@ -205,6 +205,8 @@ A program prints the scene without names, words and reasons, and an agent that k
 - Every sad person looks down, and every angry person clenches a fist.
 - Crossed arms, a hand on the hip and a sigh as the answer to everything.
 - A face that shows the whole feeling at the first word, so that nothing can grow.
+- A smirk or a look of contempt in every cool line.
+- A guard who smiles or smirks all the time.
 - An invented task that hides an important line.
 - Pacing without a reason.
 - A character who acts for the camera and not for the other person.
@@ -212,7 +214,10 @@ A program prints the scene without names, words and reasons, and an agent that k
 - A change on every third word. The audience sees one or two things in a sentence, and not seven.
 - The same idea in two scenes that follow each other.
 
-The owner's taste is known from earlier work. The owner likes a calm head, no pout, no toothy smile at the end of a line, and a face that neither freezes nor snaps from one feeling to the next.
+The owner's taste is known from earlier work. The owner likes a calm head, no pout, no toothy smile at the end of a line, and a face that neither freezes nor snaps from one feeling to the next. On 25 and 27 December 2026 the owner said more about polite faces and smirks. Two rules follow from it.
+
+- **Polite does not mean smiling.** The owner does not want a polite, stiff guard who smirks all the time. Most guards, officers, officials and droids are stoic on duty, and a smile is never their usual face. When such a person is polite only out of duty, write `"feel": {}` and `"way": "formal"`. A guard who is friendly for some reason may smile. Listen to the voice, and give that line the smile and not the way `formal`. Use `polite` only for somebody who really smiles out of politeness, and only when the voice is friendly. Nobody keeps a polite smile through a whole conversation.
+- **A smirk and contempt are rare.** Both lift one side of the mouth, and that becomes a gimmick when it comes often. The owner likes them as a short expression on a few syllables, and not as a face that stays. Keep them for moments that matter, in about one of ten lines of a person at most. This number is a guide and does not come from the owner. A cool, dry or bored line has a calm face. Show disdain with stillness, with distance, or with a look that comes too late. Some notes of the writers ask for contempt or mockery in one line after another. Follow them in this way too, and keep the mouth for the strongest of these lines. In both trials of one scene, Kreia had a smirk, contempt or mockery in 10 of the 12 lines that she speaks, which is far too much.
 
 ## 6. What other games teach
 

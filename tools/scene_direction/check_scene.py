@@ -21,6 +21,8 @@ SAME = 5  # so many words in a row count as a quotation
 STILL = 3  # so many changes of one person are allowed in a still line, a feeling and a look can belong together
 MOST = 64  # so many different situations at one line are followed
 HANDS = ("left", "right")
+SMILES = {"smile", "polite", "shy", "smirk", "happy", "grin", "laughing"}
+ONE_SIDED = {"smirk", "contempt"}  # they lift one side of the mouth, which looks like a gimmick when it comes often
 ORIGINAL_BODIES = ("animated_cut", "staged", "computer")  # here the original game moves the people and the camera
 
 
@@ -214,6 +216,8 @@ class Check:
                 self.fault(f"{node} face", f"nobody can see the face of {cue['who']}")
             if "way" in cue and cue["who"] != line["speaker"]:
                 self.fault(f"{node} face", "way is only for the speaker")
+            if cue.get("way") == "formal" and SMILES & set(cue["feel"]):
+                self.fault(f"{node} face", f"{cue['who']} smiles and is formal, so leave out the way when the voice is friendly, and the smile when it is not")
             if someone["binding"]["kind"] == "player" and not cue.get("optional"):
                 self.fault(f"{node} face", "a face of the player has to be optional")
         for cue in line["eyes"]:
@@ -437,6 +441,8 @@ class Check:
                     self.fault(place, "every_s begins with the longer time")
             for look in wait["looks"]:
                 self.target(place, look)
+            for name in sorted(ONE_SIDED & set(wait.get("feel") or {})):
+                self.fault(place, f"holds {name} while the player chooses, but it is only for a short moment")
         for who, someone in self.cast.items():
             if someone["presence"] == "always" and who not in waits and state["people"][who]["spot"] != "off_camera":
                 self.fault(f"{line['node']} waits", f"{who} has nothing to do")
@@ -565,9 +571,22 @@ class Check:
                 cues = sum(cue["who"] == who and cue["at"] != "start" for cue in line["face"] + line["eyes"])
                 if line["weight"] == "still" and acts + cues > STILL:
                     self.warn(line["node"], f"is still, but {who} changes {acts + cues} times")
+        for who in self.cast:
+            spoken = [line for line in acted if line["speaker"] == who]
+            lifts = [sum(self.one_sided(cue) for cue in line["face"] if cue["who"] == who) for line in acted]
+            for line, times in zip(acted, lifts):
+                if times > 1:
+                    self.warn(line["node"], f"{who} lifts one side of the mouth {times} times, but the engine shows it once")
+            often = sum(map(bool, lifts))
+            if often > max(1, 0.1 * len(spoken)):
+                self.warn("face", f"{who} has smirk, contempt or mocks in {often} lines and speaks {len(spoken)}, and about one in ten at most should have it")
         for (who, move), often in used.items():
             if len(acted) >= 10 and often > 0.2 * len(acted):
                 self.warn("moves", f"{who} does {move} in {often} of {len(acted)} lines")
+
+    @staticmethod
+    def one_sided(cue: dict) -> bool:
+        return bool(ONE_SIDED & set(cue["feel"])) or cue.get("way") == "mocks"
 
     def run(self) -> bool:
         self.facts_kept()
