@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
 use collision::{Contents, UNIT};
@@ -853,11 +854,28 @@ pub struct Doll {
 
 /// How a dying body's nodes stand apart in its death animation: at rest
 /// length but for the one node a retarget moved (it and its place), or as
-/// its clip drew them.
+/// its clips drew them, but for the nodes those clips throw out of sight
+/// (`thrown_nodes`), which stay at their rest length. A body that fell from
+/// where a clip threw it would start up to 10 km away.
 #[derive(Clone, Copy)]
-pub enum Lengths {
+pub enum Lengths<'a> {
     Rest(Option<(usize, Vec3)>),
-    Drawn,
+    Drawn { thrown: &'a [bool] },
+}
+
+/// Which of `ir`'s nodes any of `clips` throws out of sight
+/// (`AnimationIr::thrown`).
+pub(crate) fn thrown_nodes<'a>(
+    ir: &ModelIr,
+    clips: impl IntoIterator<Item = &'a AnimationIr>,
+) -> Vec<bool> {
+    let mut thrown = vec![false; ir.nodes.len()];
+    for clip in clips {
+        for (any, throws) in thrown.iter_mut().zip(clip.thrown(ir, ir.animation_scale)) {
+            *any |= throws;
+        }
+    }
+    thrown
 }
 
 /// A dying character this frame, as its view has it: its body's doll, the
@@ -989,14 +1007,18 @@ pub fn drawn_pose(
     rest: &Rest,
     nodes: &[Entity],
     transforms: &Query<&mut Transform>,
-    lengths: Lengths,
+    lengths: Lengths<'_>,
 ) -> Vec<Frame> {
     model_space(rest, |index, _, rest| {
         let drawn = nodes.get(index).and_then(|&node| transforms.get(node).ok());
         let rotation = drawn.map_or(rest.rotation, |t| t.rotation);
         let translation = match (lengths, drawn) {
             (Lengths::Rest(Some((node, place))), _) if node == index => place,
-            (Lengths::Drawn, Some(t)) => t.translation,
+            (Lengths::Drawn { thrown }, Some(t))
+                if !thrown.get(index).copied().unwrap_or(false) =>
+            {
+                t.translation
+            }
             _ => rest.translation,
         };
         Frame::new(translation, rotation)
