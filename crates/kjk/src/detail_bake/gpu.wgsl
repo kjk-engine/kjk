@@ -34,6 +34,32 @@ struct Point {
     shading: vec4<f32>,
 }
 
+// A place as the buffer holds it: `at.w` is its texel's side, and `ways` the
+// normal and the mesh's own normal, each folded onto a square
+// (`folded` in `gpu.rs`). `ways.z` is above 1 where the mesh has none.
+struct Sent {
+    at: vec4<f32>,
+    ways: vec4<f32>,
+}
+
+fn unfolded(v: vec2<f32>) -> vec3<f32> {
+    var way = vec3<f32>(v, 1.0 - abs(v.x) - abs(v.y));
+    if way.z < 0.0 {
+        way = vec3<f32>((1.0 - abs(v.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0)), way.z);
+    }
+    return normalize(way);
+}
+
+fn point_of(index: u32) -> Point {
+    let sent = points[index];
+    let shaded = sent.ways.z <= 1.0;
+    var shading = vec3<f32>(0.0);
+    if shaded {
+        shading = unfolded(sent.ways.zw);
+    }
+    return Point(vec4<f32>(sent.at.xyz, 0.0), vec4<f32>(unfolded(sent.ways.xy), select(0.0, 1.0, shaded)), vec4<f32>(shading, sent.at.w));
+}
+
 // A fitted light. `at.w` is its radius, `colour.w` half its length along
 // `way` (zero for a light at one place) and `way.w` its cone.
 struct Light {
@@ -77,7 +103,7 @@ struct Params {
 
 @group(0) @binding(0) var scene: acceleration_structure;
 @group(0) @binding(1) var<storage, read> tris: array<Tri>;
-@group(0) @binding(2) var<storage, read> points: array<Point>;
+@group(0) @binding(2) var<storage, read> points: array<Sent>;
 @group(0) @binding(3) var<storage, read> lights: array<Light>;
 // Each cell of the light grid: where its list starts in `cell_lights` and
 // how long it is.
@@ -593,7 +619,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     count_place();
     let index = params.first + id.x;
-    let point = points[index];
+    let point = point_of(index);
     let at = point.at.xyz;
     let normal = point.normal.xyz;
     var seed = hash(index * 9781u + params.seed * 6271u + 1u);
@@ -748,7 +774,7 @@ fn sun_of_layer(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     var seed = hash(index * 9781u + params.seed * 6271u + 1u);
-    let point = points[index];
+    let point = point_of(index);
     let seen = sun_share(point, &seed);
     let at = layer_sun.first + index;
     // `w` is the share of the layer's suns that reaches the texel.
@@ -776,7 +802,7 @@ fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let at = points[index].at.xyz;
-    let normal = points[index].normal.xyz;
+    let normal = unfolded(points[index].ways.xy);
     var seed = hash(index * 9781u + params.seed * 6271u + 1u);
     let layers = arrayLength(&layer_skylight);
     let side = side_of(normal);

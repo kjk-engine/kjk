@@ -14,10 +14,20 @@
 // one layer after the other, because a layer is written and read back
 // alone. `smooth_ways` runs last and writes over `base`.
 
-struct Point {
+// A place as the buffer holds it: `at.w` is its texel's side, and `ways` the
+// normal and the mesh's own normal, each folded onto a square
+// (`folded` in `gpu.rs`). `ways.z` is above 1 where the mesh has none.
+struct Sent {
     at: vec4<f32>,
-    normal: vec4<f32>,
-    shading: vec4<f32>,
+    ways: vec4<f32>,
+}
+
+fn unfolded(v: vec2<f32>) -> vec3<f32> {
+    var way = vec3<f32>(v, 1.0 - abs(v.x) - abs(v.y));
+    if way.z < 0.0 {
+        way = vec3<f32>((1.0 - abs(v.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0)), way.z);
+    }
+    return normalize(way);
 }
 
 struct Ops {
@@ -45,7 +55,7 @@ struct Ops {
 }
 
 @group(0) @binding(0) var<uniform> ops: Ops;
-@group(0) @binding(1) var<storage, read> points: array<Point>;
+@group(0) @binding(1) var<storage, read> points: array<Sent>;
 // Each texel: how far off its plane a neighbour may lie, how far the bounces'
 // smoothing reaches, how far the shadows' does, and its slot in the fields as
 // bits (`texel_info` in `layers.rs`). The third number is negative for a
@@ -174,7 +184,7 @@ fn smoothing(i: u32, of_ways: bool) {
     let info = texel_info[i];
     if bitcast<u32>(info.w) != NONE {
         let at = points[i].at.xyz;
-        let normal = points[i].normal.xyz;
+        let normal = unfolded(points[i].ways.xy);
         let near = info.x;
         let reach = select(info.y, abs(info.z), ops.shadows == 1u);
         let low = vec3<i32>(floor((at - vec3<f32>(reach)) / PLACE_CELL));
@@ -203,7 +213,7 @@ fn smoothing(i: u32, of_ways: bool) {
                         let them = points[other];
                         let way = them.at.xyz - at;
                         let d2 = dot(way, way);
-                        if d2 > reach * reach || dot(them.normal.xyz, normal) < 0.9 || abs(dot(way, normal)) > near {
+                        if d2 > reach * reach || abs(dot(way, normal)) > near || dot(unfolded(them.ways.xy), normal) < 0.9 {
                             continue;
                         }
                         let weight = exp(-d2 / (reach * reach));

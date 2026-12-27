@@ -534,7 +534,7 @@ struct Receipts {
 /// The most chunks of one pass, each of which counts its places.
 const CHUNKS_MOST: usize = 4096;
 /// The bytes of one place in the buffer the passes read (`Scene::place`).
-const PLACE_SENT: usize = 48;
+const PLACE_SENT: usize = 32;
 /// The most submissions between two looks at the receipts.
 const RECEIPTS_MOST: u32 = 4096;
 /// How many times work that the card stopped is given to it.
@@ -2166,9 +2166,8 @@ pub(super) fn bake_lights(
             let buffers = SceneBuffers {
                 places: gpu.filled("detail_bake_places", scene.places(), |index| -> [f32; PLACE_SENT / 4] {
                     let place = of_scene.place(index);
-                    let (at, normal, shading) = (place.at, place.normal, place.shading.unwrap_or(Vec3::ZERO));
-                    let shaded = if place.shading.is_some() { 1.0 } else { 0.0 };
-                    [at.x, at.y, at.z, 0.0, normal.x, normal.y, normal.z, shaded, shading.x, shading.y, shading.z, place.side]
+                    let ([x, y], [u, v]) = (folded(place.normal), place.shading.map_or([2.0; 2], folded));
+                    [place.at.x, place.at.y, place.at.z, place.side, x, y, u, v]
                 })?,
                 results: blank(
                     "detail_bake_results",
@@ -4776,6 +4775,20 @@ fn nearest_texels(
             found[run]
         })
         .collect()
+}
+
+/// The direction `way` as two numbers from -1 to 1: its point on an
+/// octahedron, whose lower half is folded out (`unfolded` in `gpu.wgsl`).
+fn folded(way: Vec3) -> [f32; 2] {
+    let sum = way.abs().element_sum();
+    if sum <= 0.0 {
+        return [0.0; 2];
+    }
+    let [x, y, z] = (way / sum).to_array();
+    if z >= 0.0 {
+        return [x, y];
+    }
+    [(1.0 - y.abs()) * 1f32.copysign(x), (1.0 - x.abs()) * 1f32.copysign(y)]
 }
 
 fn luma(c: Vec3) -> f32 {
