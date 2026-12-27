@@ -5040,13 +5040,13 @@ fn room_levels(
     level: &(dyn Fn(Vec3) -> Vec3 + Sync),
 ) -> RoomLevels {
     let by_room = texels_by_room(maps, points, counted);
-    // The rooms are worked out on the machine's threads, a room at a time
-    // on each. A mean's terms are worked out on the threads left over for
-    // its room, and then added up in the texels' order, so the sums are
-    // those of one texel after the other.
-    let rooms_at_once = crate::room_light_fit::threads().min(by_room.len()).max(1);
-    let threads_of_room = (crate::room_light_fit::threads() / rooms_at_once).max(1);
-    let work = |(name, texels): (&String, &Vec<usize>)| {
+    // A room with more than a thread's share of the texels is worked out on
+    // all threads, one such room after the other. The other rooms take a
+    // thread each, side by side. A mean's terms are added up in the texels'
+    // order, so the sums are those of one texel after the other.
+    let threads = crate::room_light_fit::threads();
+    let share = counted.len() / threads.max(1);
+    let work = |(name, texels): (&String, &Vec<usize>), threads_of_room: usize| {
         let weight = texels.iter().map(|&i| weights[i]).sum::<f32>().max(1e-9);
         let mean = |k: f32| {
             let terms =
@@ -5087,10 +5087,13 @@ fn room_levels(
         }
     };
     let by_room: Vec<(&String, &Vec<usize>)> = by_room.iter().collect();
-    let rooms: Vec<RoomLevel> =
-        crate::room_light_fit::parallel_on((rooms_at_once, 1), by_room.len(), |room| {
-            work(by_room[room])
-        });
+    let large = |room: usize| by_room[room].1.len() > share;
+    let small = crate::room_light_fit::parallel_on((threads, 1), by_room.len(), |room| {
+        (!large(room)).then(|| work(by_room[room], 1))
+    });
+    let rooms: Vec<RoomLevel> = (small.into_iter().enumerate())
+        .map(|(room, level)| level.unwrap_or_else(|| work(by_room[room], threads)))
+        .collect();
     let scale_of_room: HashMap<String, f32> = rooms
         .iter()
         .map(|room| (room.name.clone(), room.scale))
