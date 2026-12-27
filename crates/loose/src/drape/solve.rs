@@ -1005,6 +1005,11 @@ impl Drape {
                     self.ways[s][limb] = way.into();
                 }
                 if let Seen::At(far, normal) = seen {
+                    // A limb that was out of reach for a moment has no first point any more, and
+                    // the other searches of this step need one.
+                    if self.seeds[s][limb] == NONE {
+                        self.seeds[s][limb] = found.point;
+                    }
                     let mut room = pattern.sample_room[s][limb];
                     if far <= touches {
                         if limb == arm {
