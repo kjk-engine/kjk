@@ -247,6 +247,8 @@ pub(super) fn proving_ground_scene(
         area_data: Default::default(),
         dark_unlit: false,
         stored_lightmaps: BTreeMap::new(),
+        unlit_lightmaps: Default::default(),
+        unlit_room_meshes: BTreeMap::new(),
         water_sdf: None,
         surroundings: None,
         look: None,

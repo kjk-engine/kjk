@@ -246,6 +246,7 @@ pub mod surroundings;
 pub mod systems;
 pub mod teardown;
 pub mod tone;
+pub mod unlit_lightmap;
 pub mod view_mods;
 pub mod vram_pool;
 pub mod water_sdf;

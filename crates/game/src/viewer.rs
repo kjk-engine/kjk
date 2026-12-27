@@ -348,6 +348,12 @@ pub struct LoadedScene {
     /// (`fitted_lights::level`), whichever lightmap the rooms show. Empty
     /// for an area that shows no bake.
     pub stored_lightmaps: BTreeMap<String, TextureIr>,
+    /// Synthesized lightmaps loaded from `unlit_maps.txt` for room meshes that
+    /// shipped without a lightmap, by name in lower case.
+    pub unlit_lightmaps: BTreeSet<String>,
+    /// Drawn room meshes with synthesized unlit lightmap coordinates applied,
+    /// keyed by room model index in `models`.
+    pub unlit_room_meshes: BTreeMap<usize, Arc<Vec<MeshIr>>>,
     /// What a viewer draws over the first model to show its loose parts.
     pub loose: Option<crate::loose_view::Loose>,
     /// The area water SDF texture and params prebuilt off the main thread.
@@ -1756,6 +1762,9 @@ impl LoadedScene {
     /// lightmap is drawn in the place of (`stored_lightmaps`), or the one
     /// the area draws.
     pub fn stored_lightmap(&self, name: &str) -> Option<&TextureIr> {
+        if self.unlit_lightmaps.contains(&name.to_ascii_lowercase()) {
+            return None;
+        }
         stored_or_drawn(&self.stored_lightmaps, &self.textures, name)
     }
 
@@ -3084,7 +3093,10 @@ fn baked_lightmaps(
     (stored, dead_klms)
 }
 
-fn load_dir_lightmap(source: &crate::level_data::BakeSource, file: &str) -> Option<TextureIr> {
+pub(crate) fn load_dir_lightmap(
+    source: &crate::level_data::BakeSource,
+    file: &str,
+) -> Option<TextureIr> {
     let bytes = source.read(file)?;
     let rgba = match image::load_from_memory(&bytes) {
         Ok(img) => img.into_rgba8(),
@@ -5211,6 +5223,20 @@ pub fn module_scene_with(
         tex_provenance.remove(&lm.to_ascii_lowercase());
     }
     tex_provenance.retain(|k, _| !k.ends_with("_dir"));
+    let used_bake_sources: Vec<crate::level_data::BakeSource> = used
+        .iter()
+        .map(|entry| entry.folder.source.clone())
+        .collect();
+    let unlit = crate::unlit_lightmap::load_for_scene(
+        area_baked,
+        &used_bake_sources,
+        &area_data,
+        &rooms,
+        &models,
+        &lm_names,
+        &mut textures,
+        &mut tex_provenance,
+    );
     laps.lap("textures");
     let stored = Stored {
         resolver,
@@ -5244,10 +5270,6 @@ pub fn module_scene_with(
         .area(module)
         .map_or_else(Vec::new, |area| area.effects.clone());
     let sun = crate::sun::of_area(&level_data, module);
-    let used_bake_sources: Vec<crate::level_data::BakeSource> = used
-        .iter()
-        .map(|entry| entry.folder.source.clone())
-        .collect();
     let mut scene = LoadedScene {
         game: Some(game),
         loose: None,
@@ -5259,6 +5281,8 @@ pub fn module_scene_with(
         area_data: Arc::clone(&area_data),
         dark_unlit: dark,
         stored_lightmaps,
+        unlit_lightmaps: unlit.lightmaps,
+        unlit_room_meshes: unlit.room_meshes,
         water_sdf: None,
         surroundings: None,
         look: crate::look_file::Look::read(resolver, module),

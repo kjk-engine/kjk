@@ -137,5 +137,6 @@ mod studio_nav_links;
 mod studio_new_maps;
 mod studio_release;
 mod studio_sdk_core;
+mod unlit_room_lightmaps;
 mod vanilla_save_import;
 mod vanilla_save_reader;
