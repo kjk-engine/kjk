@@ -1597,7 +1597,6 @@ fn make_scene(
     }
     let level = Level::new(&surfaces, reach);
     let points = points(claims, &level);
-    give_back();
     // The probes' places, six to a probe, one facing each of `PROBE_AXES`.
     // They follow the triangles' middles, and every pass that lights them
     // runs over them alone (`run_from`).
@@ -1692,6 +1691,7 @@ pub(super) fn bake_lights(
             );
         }
         times.push((name, last.elapsed().as_secs_f64()));
+        give_back();
         last = Instant::now();
     };
     // The placeables with a mesh the bake may light. Those that hold a
@@ -1783,7 +1783,6 @@ pub(super) fn bake_lights(
             let area_data = kjk_game::area_data::AreaData::load(level_data, module);
             kept.current = Some(Rc::new(kjk_game::bake_fingerprint::current_drawn(resolver, area, &area_data)));
             kjk_game::replacement::forget_built();
-            give_back();
             kept.scene = Some(scene.clone());
             kept.buffers = None;
             kept.lamps = None;
@@ -2184,7 +2183,6 @@ pub(super) fn bake_lights(
         kept.tris_for = Some(tri_key.clone());
     }
     drop(tri_values);
-    give_back();
     // An edit that keeps the lamps' part binds no cells, as no pass of the
     // lamps runs.
     let place_cell_buffer = gpu.storage("detail_bake_place_cells", &word_bytes(&place_cells));
@@ -3543,7 +3541,6 @@ pub(super) fn bake_lights(
     );
     drop((shown_live, added, lamps_alone, direct_light, of_unshadowed, stored_light));
     drop((bounce_a, bounce_b, sun_light, lamp_kept, sun_kept));
-    give_back();
 
     let raw_dir: Vec<Vec3> = (0..count)
         .map(|i| {
@@ -3883,7 +3880,6 @@ pub(super) fn bake_lights(
         // Nothing after this reads the normal bake's light. A day needs the
         // room, so an open bake keeps none of it either.
         drop((kinds, shown_a, shown_b, written_b, dir_vecs, dir_strengths, counted, even_weights, sunlit));
-        give_back();
         let sky_seen = sky_seen.as_deref().ok_or("a day needs what the sky's rays gave")?;
         day::bake(
             day,

@@ -21,7 +21,7 @@ const LAYERS_MOST: usize = 16;
 /// day with more layers is traced in several rounds. wgpu does not tell how
 /// much memory a card has. A card that refuses this much gets fewer layers
 /// (`LayerPasses::new`).
-const LAYERS_BYTES: usize = 3 << 30;
+const LAYERS_BYTES: usize = 1800 << 20;
 /// A texel that does not count has no slot.
 const NONE: u32 = u32::MAX;
 /// How many places `LayerPasses::noisy_ways` reads at a time.

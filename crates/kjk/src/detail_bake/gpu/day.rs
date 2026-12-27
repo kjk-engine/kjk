@@ -522,7 +522,7 @@ pub(super) struct Files<'a> {
 
 /// How many files of a set are made at a time. The largest pictures take
 /// about 120 MB each while they are made.
-const FILES_AT_ONCE: usize = 6;
+const FILES_AT_ONCE: usize = 4;
 
 /// Writes `set` into its folder of `out`, its files side by side.
 fn write(files: &Files, set: &Set, out: &Path, fast: bool) -> Result<(), String> {
