@@ -1005,6 +1005,12 @@ pub struct ForceLights(pub Vec<GpuLight>);
 #[derive(Resource, Default, PartialEq)]
 pub struct FireLights(pub Vec<GpuLight>);
 
+/// How far from its mean brightness each of four flickers is as of this frame,
+/// a signed byte each, written by `game_fires`. A lamp that the fitted lights
+/// draw (`fitted_lights::live_lamps`) follows one of them.
+#[derive(Resource, Default, PartialEq)]
+pub struct LampFlicker(pub u32);
+
 /// The images an area's textures were uploaded as, by texture name. Every
 /// creature, placeable, weapon, change of clothes, visual effect and
 /// blaster bolt spawned in the area takes an image that is still loaded

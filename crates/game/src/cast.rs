@@ -4398,9 +4398,7 @@ impl Cast {
     ) {
         self.in_hands.held.clear();
         self.heeds.clear();
-        let areas = &scene.level_data.living;
-        let here = (areas.iter()).find(|(module, _)| module.eq_ignore_ascii_case(level.name()));
-        let Some((_, living)) = here else {
+        let Some(living) = scene.level_data.living_in(level.name()) else {
             if self.lives.take().is_some() {
                 self.members_calm(|_| false);
             }

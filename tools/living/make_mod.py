@@ -74,6 +74,7 @@ def main():
     args.add_argument("out")
     args.add_argument("--clips", required=True)
     args.add_argument("--props", help="a folder with models and textures to use instead of the mod's own")
+    args.add_argument("--light", default="", help="a bake's folder `b`, whose pictures light the things, or `new` for the mod that such a bake is made from")
     args.add_argument("--layout", action="append", help="an area's file, in place of all in tools/living/areas")
     args.add_argument("--pack", default=os.path.join(ROOT, "target", "release", "pack-clips"))
     args = args.parse_args()
@@ -83,6 +84,9 @@ def main():
     shutil.copytree(SOURCE, args.out)
     for kind in ("shared", "override") if args.props else ():
         shutil.copytree(os.path.join(args.props, kind), os.path.join(args.out, kind), dirs_exist_ok=True)
+    for picture in glob.glob(os.path.join(args.light, "*_life_*")) if args.light not in ("", "new") else ():
+        os.makedirs(os.path.join(args.out, "rooms", "light"), exist_ok=True)
+        shutil.copy(picture, os.path.join(args.out, "rooms", "light"))
     with open(os.path.join(HERE, "bodies.toml"), "rb") as file:
         bodies = tomllib.load(file)["body"]
     folder = os.path.join(args.out, "override")
@@ -98,7 +102,7 @@ def main():
         tongues = tomllib.load(file)
     voices = {body["template"]: tongues[body["tongue"]] for body in bodies}
     areas = args.layout or sorted(glob.glob(os.path.join(HERE, "areas", "*.toml")))
-    places = sum(len(lay_out(area, args.out, voices)) for area in areas)
+    places = sum(len(lay_out(area, args.out, voices, args.light == "new")) for area in areas)
     subprocess.run([args.pack, args.clips, os.path.join(args.out, "living", "clips.bin"), *WALKING], check=True)
     print(f"{args.out}: {len(bodies)} bodies, {len(areas)} areas, {places} places")
 

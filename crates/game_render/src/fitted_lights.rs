@@ -34,7 +34,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use asset_odyssey::texture::{Encoding, TextureIr};
-use bevy::math::{Mat4, Vec2, Vec3};
+use bevy::math::{Mat4, UVec4, Vec2, Vec3};
 use fmt_odyssey::dxt;
 
 use kjk_game::scene::{placement, to_mat4};
@@ -2382,6 +2382,9 @@ const SCALES_AT: usize = LINKS_AT + 4 * kjk_game::lights::VIS_ROOMS;
 const CELLS_AT: usize = SCALES_AT + kjk_game::lights::VIS_ROOMS;
 /// How many words a light takes in a cell's list: two `vec4`.
 const ENTRY_WORDS: usize = 8;
+/// The bit of a light's cone byte that says that the bake lacks its light
+/// (`GridLight::live`). A cone runs from 0 to 127 and leaves it free.
+const LIVE: u32 = 1 << 31;
 /// The strongest colour a list can hold. A channel has 10 bits.
 const COLOUR_MOST: f32 = 4.0;
 
@@ -2410,6 +2413,9 @@ const NO_ROOM: u32 = 255;
 /// A light is left out of a cell where it gives less than this
 /// (`odyssey_bindings.wesl`, `FAINT`).
 const FAINT: f32 = 0.002;
+/// How much each part of a colour adds to how bright it looks
+/// (`odyssey_bindings.wesl`, `LUMA`).
+const LUMA: Vec3 = Vec3::new(0.299, 0.587, 0.114);
 
 /// A fitted light as the grid holds it, in Bevy world space
 /// (`kjk_game::lights::GpuLight`'s fields of the same names).
@@ -2425,6 +2431,9 @@ pub struct GridLight {
     pub air: f32,
     /// Whether its colour may pass `COLOUR_MOST` (`Light::bright`).
     pub bright: bool,
+    /// Set when the area's bake lacks its light (`live_lamps`): how much it
+    /// flickers, from 0 to 1. A room with baked light takes it on top of that.
+    pub live: Option<f32>,
 }
 
 /// The grid with no light in it.
@@ -2470,8 +2479,13 @@ pub(crate) fn prebuild_from_lights(
     fitted: &[Light],
 ) -> Prebuilt {
     let to_bevy = kjk_game::scene::game_to_bevy();
-    let placed: Vec<GridLight> = (fitted.iter())
-        .map(|light| GridLight {
+    let live = live_lamps(loaded);
+    if !live.is_empty() {
+        bevy::log::info!("fitted lights: {} lamps that no bake holds", live.len());
+    }
+    let placed: Vec<GridLight> = (fitted.iter().map(|light| (light, None)))
+        .chain(live.iter().map(|(light, waver)| (light, Some(*waver))))
+        .map(|(light, live)| GridLight {
             position_radius: (to_bevy * light.at).extend(light.radius),
             colour: light.colour,
             way: (to_bevy * light.way).normalize_or_zero().extend(light.half),
@@ -2479,6 +2493,7 @@ pub(crate) fn prebuild_from_lights(
             room: fight.room_of(&loaded.rooms, light.at),
             air: light.air,
             bright: light.bright,
+            live,
         })
         .collect();
     let rooms = loaded.rooms.len().min(kjk_game::lights::VIS_ROOMS);
@@ -2499,6 +2514,45 @@ pub(crate) fn prebuild_from_lights(
         grid: grid(&placed, &linked, &scales),
         placed,
     }
+}
+
+/// The lamps that the area's fires file adds (`fires/<area>.toml`), each with
+/// how much it flickers: its lights with `fitted = true`. A mod may add them
+/// to an area whose bake was made without them. `game_fires` draws the file's
+/// other lights itself.
+fn live_lamps(loaded: &LoadedScene) -> Vec<(Light, f32)> {
+    let Some(text) = fires_text(loaded) else {
+        return Vec::new();
+    };
+    // `game_fires` says what is wrong with a file that does not parse.
+    let Ok(doc) = toml_edit::Document::parse(text.as_str()) else {
+        return Vec::new();
+    };
+    (doc.get("light")
+        .and_then(toml_edit::Item::as_array_of_tables))
+    .into_iter()
+    .flat_map(|tables| tables.iter())
+    .filter(|table| table.get("fitted").and_then(toml_edit::Item::as_bool) == Some(true))
+    .filter_map(|table| {
+        let light = Light {
+            at: three(table.get("at"))?,
+            colour: three(table.get("colour"))? * number(table.get("strength")).unwrap_or(1.0),
+            radius: number(table.get("reach")).unwrap_or(8.0).max(0.1),
+            way: Vec3::ZERO,
+            half: 0.0,
+            aim: Vec3::ZERO,
+            cone: 0.0,
+            air: number(table.get("air")).unwrap_or(1.0),
+            bright: true,
+        };
+        Some((light, number(table.get("waver")).unwrap_or(0.0)))
+    })
+    .collect()
+}
+
+/// The text of the area's fires file, when a mod has one that reads.
+fn fires_text(loaded: &LoadedScene) -> Option<String> {
+    String::from_utf8(loaded.area_data.fires_file()?.read().ok()?).ok()
 }
 
 /// Computes each room's receiving direct-light linear scale (`0.5..=6.0`),
@@ -2675,12 +2729,11 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
     scales
 }
 
-/// v7: a light's colour word holds its range in the top two bits
-/// (`colour_range`), so a grid of v5 would show its bright lights at 4, and
-/// each placed light keeps `GridLight::bright`.
-const GRID_CACHE_FORMAT: &str = "fitted-lights-v7";
+/// v9: the grid holds the lamps that no bake holds (`GridLight::live`). Test
+/// builds wrote v8, which lacks how much those flicker.
+const GRID_CACHE_FORMAT: &str = "fitted-lights-v9";
 /// The bytes of one placed light in the grid's cache.
-const PLACED_BYTES: usize = 72;
+const PLACED_BYTES: usize = 76;
 
 fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
     let used = prebuilt
@@ -2704,7 +2757,9 @@ fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
         push_vec4(&mut out, light.aim);
         out.extend_from_slice(&light.room.map_or(u32::MAX, |r| r as u32).to_le_bytes());
         out.extend_from_slice(&light.air.to_le_bytes());
-        out.extend_from_slice(&u32::from(light.bright).to_le_bytes());
+        let flags = u32::from(light.bright) | (u32::from(light.live.is_some()) << 1);
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&light.live.unwrap_or(0.0).to_le_bytes());
     }
     out.extend_from_slice(&prebuilt.grid[..used]);
     out
@@ -2756,7 +2811,8 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
             aim,
             room,
             air: read_f32(c, 64)?,
-            bright: c[68] != 0,
+            bright: c[68] & 1 != 0,
+            live: (c[68] & 2 != 0).then_some(read_f32(c, 72)?),
         });
     }
     let mut grid = bytes[body_end..].to_vec();
@@ -2843,6 +2899,7 @@ pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> s
         hasher.update(level);
     }
     hash_str(&mut hasher, loaded.area_data.light_file().unwrap_or(""));
+    hash_str(&mut hasher, fires_text(loaded).as_deref().unwrap_or(""));
 
     hasher.update(&(loaded.rooms.len() as u64).to_le_bytes());
     for room in &loaded.rooms {
@@ -3072,6 +3129,71 @@ fn shown_to(light: &GridLight) -> f32 {
         .unwrap_or(0.0)
 }
 
+/// The lights as the plan of the shadows on the ground takes them
+/// (`kjk_game::shade_plan`).
+pub fn shadow_lamps(lights: &[GridLight]) -> kjk_game::shade_plan::Lamps {
+    let lamp = |light: &GridLight| {
+        let words = packed(light);
+        kjk_game::shade_plan::Lamp {
+            at: light.position_radius.truncate(),
+            half: light.way.truncate() * light.way.w,
+            radius: light.position_radius.w,
+            bright: light.colour.dot(LUMA),
+            aim: light.aim,
+            packed: [
+                UVec4::from_slice(&words[..4]),
+                UVec4::from_slice(&words[4..]),
+            ],
+        }
+    };
+    kjk_game::shade_plan::Lamps(lights.iter().map(lamp).collect())
+}
+
+/// A light's two `vec4`, as a cell's list holds them (`grid`).
+fn packed(light: &GridLight) -> [u32; ENTRY_WORDS] {
+    let place = (light.position_radius.truncate())
+        .extend(light.position_radius.w + light.way.w)
+        .to_array()
+        .map(f32::to_bits);
+    // A remaster's placed light brighter than `COLOUR_MOST` takes a
+    // wider range, written in the two top bits (`colour_range`).
+    // Every other light is packed as before, bit for bit.
+    let range = if light.bright {
+        colour_range(light.colour.max_element())
+    } else {
+        0
+    };
+    let most = COLOUR_MOST * (1u32 << (2 * range)) as f32;
+    let channel = |v: f32| ((v / most).clamp(0.0, 1.0) * 1023.0).round() as u32;
+    let colour = channel(light.colour.x)
+        | (channel(light.colour.y) << 10)
+        | (channel(light.colour.z) << 20)
+        | (range << 30);
+    let cone = (light.aim.w.clamp(0.0, 1.0) * 127.0).round() as u32;
+    let room = light
+        .room
+        .map_or(NO_ROOM, |room| (room as u32).min(NO_ROOM));
+    [
+        place[0],
+        place[1],
+        place[2],
+        place[3],
+        colour,
+        light.position_radius.w.to_bits(),
+        bytes_of(light.way.truncate()) | (cone << 24) | light.live.map_or(0, |_| LIVE),
+        // A lamp that the bake lacks shines all round. The place of its aim
+        // holds how much it flickers, and which flicker it follows
+        // (`LampFlicker`), so that two lamps side by side differ.
+        light.live.map_or_else(
+            || bytes_of(light.aim.truncate()),
+            |waver| {
+                let follows = light.position_radius.x.rem_euclid(4.0) as u32;
+                (waver.clamp(0.0, 1.0) * 127.0).round() as u32 | (follows << 8)
+            },
+        ) | (room << 24),
+    ]
+}
+
 /// A direction as three signed bytes in the low bytes of a word, which
 /// `odyssey.wesl` reads back with `unpack4x8snorm`.
 fn bytes_of(way: Vec3) -> u32 {
@@ -3122,8 +3244,8 @@ fn apart(from: Vec2, to: Vec2, low: Vec2, high: Vec2) -> f32 {
 
 /// The grid's buffer for `lights`. `linked` has, for each room, a bit for
 /// each room whose lights reach it. The buffer holds, in this order:
-/// - two heads: how many columns and rows, where the lists start, the
-///   grid's corner and one over a cell's width;
+/// - two heads: how many columns and rows, where the lists start, how many
+///   lights the bake lacks, the grid's corner and one over a cell's width;
 /// - the rooms' links;
 /// - a word for each cell: where its list starts and how long it is;
 /// - the cells' lists. A light in a list is two `vec4` side by side. The
@@ -3131,12 +3253,16 @@ fn apart(from: Vec2, to: Vec2, low: Vec2, high: Vec2) -> f32 {
 ///   outside that reads no more of the light. The second is the rest,
 ///   packed: its colour (10 bits a channel, up to `COLOUR_MOST` times its
 ///   range, `colour_range`, in the top two bits), its
-///   radius, the way a strip runs with its cone, and the way it shines
-///   with its room.
+///   radius, the way a strip runs with its cone (and `LIVE` when the bake
+///   lacks its light), and the way it shines (or how much it flickers, in
+///   the first byte, when the bake lacks its light) with its room.
 ///
 /// A cell lists a light that shows anywhere over it. A strip shows
 /// around its line, not around its middle, so it is left out of the cells
 /// off its ends' sides.
+///
+/// The lights that the bake lacks come first in each list, so a surface that
+/// needs only those stops at the first other light.
 ///
 /// A light is written into every list that holds it. A surface then
 /// reads memory that lies together, which the graphics card does much
@@ -3172,49 +3298,15 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
             (at, reach, Vec2::new(way.x, way.z) * light.way.w)
         })
         .collect();
-    let shown: Vec<usize> = (0..lights.len())
+    let mut shown: Vec<usize> = (0..lights.len())
         .filter(|index| covers[*index].1 > 0.0)
         .collect();
+    shown.sort_by_key(|index| lights[*index].live.is_none());
     if shown.is_empty() {
         return bytes(&words);
     }
     // Each light's two `vec4`.
-    let packed: Vec<[u32; ENTRY_WORDS]> = (lights.iter())
-        .map(|light| {
-            let place = (light.position_radius.truncate())
-                .extend(light.position_radius.w + light.way.w)
-                .to_array()
-                .map(f32::to_bits);
-            // A remaster's placed light brighter than `COLOUR_MOST` takes a
-            // wider range, written in the two top bits (`colour_range`).
-            // Every other light is packed as before, bit for bit.
-            let range = if light.bright {
-                colour_range(light.colour.max_element())
-            } else {
-                0
-            };
-            let most = COLOUR_MOST * (1u32 << (2 * range)) as f32;
-            let channel = |v: f32| ((v / most).clamp(0.0, 1.0) * 1023.0).round() as u32;
-            let colour = channel(light.colour.x)
-                | (channel(light.colour.y) << 10)
-                | (channel(light.colour.z) << 20)
-                | (range << 30);
-            let cone = (light.aim.w.clamp(0.0, 1.0) * 127.0).round() as u32;
-            let room = light
-                .room
-                .map_or(NO_ROOM, |room| (room as u32).min(NO_ROOM));
-            [
-                place[0],
-                place[1],
-                place[2],
-                place[3],
-                colour,
-                light.position_radius.w.to_bits(),
-                bytes_of(light.way.truncate()) | (cone << 24),
-                bytes_of(light.aim.truncate()) | (room << 24),
-            ]
-        })
-        .collect();
+    let packed: Vec<[u32; ENTRY_WORDS]> = lights.iter().map(packed).collect();
     let low = (shown.iter())
         .map(|index| covers[*index].0 - covers[*index].1)
         .fold(Vec2::MAX, Vec2::min);
@@ -3260,6 +3352,7 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
         words[0] = columns as u32;
         words[1] = rows as u32;
         words[2] = (lists_at / 4) as u32;
+        words[3] = lights.iter().filter(|light| light.live.is_some()).count() as u32;
         words[4] = low.x.to_bits();
         words[5] = low.y.to_bits();
         words[6] = (1.0 / cell).to_bits();

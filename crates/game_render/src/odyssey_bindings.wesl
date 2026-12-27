@@ -90,7 +90,9 @@ struct GpuCaster {
     unseen: vec4<u32>,
     // Its shadow tiles. The x part is its first tile in `tiles`. Bit i of y
     // is set when light i of the list has a tile of it. Its tiles follow
-    // one another in the order of their lights.
+    // one another in the order of their lights. z is the height of the floor
+    // under it (the bits of an `f32`), and w how far its capsules reach from
+    // the upright line through the sphere's centre (likewise).
     tiles: vec4<u32>,
 }
 
@@ -148,6 +150,31 @@ struct ShadowList {
     // the list plus 1, or 0 when that light is not in the list now.
     near_boxes: array<vec4<u32>, 64>,
     tiles: array<GpuTile, 64>,
+    // The plans of the ground, which say what shades a pixel
+    // (`shade_plan.rs`'s `Plan`). The xy part of `ground` is their middle, z
+    // is how many fine cells one `STRETCH` more of the way takes, and w is the
+    // height that the fine cells' heights are counted from (`plan_place`).
+    ground: vec4<f32>,
+    // x is 1 when the characters' shadows come from the fine plan
+    // (`odyssey_ground_shade.wesl` and `casters_planned`), and y is 1 when a
+    // fight's light shines then. z is how far from its mean each of four
+    // flickers is, for the lamps that the bake lacks (`scene::LampFlicker`).
+    planned: vec4<u32>,
+    // The coarse cells, two to an element. For each, a bit for each caster
+    // near it, and a bit for each one that a fight's light may shade it from.
+    plan_near: array<vec4<u32>, 512>,
+    // The fine cells, four to an element: where a cell's pairs start, how many
+    // they are, and how high they shade anything (`plan_list`).
+    plan_cells: array<vec4<u32>, 9216>,
+    // The pairs of a lamp and a caster, four to an element.
+    plan_pairs: array<vec4<u32>, 8192>,
+    // Beside each pair, the capsules of the caster that shade anything over the
+    // ground there, and how high (`plan_over`).
+    plan_over: array<vec4<u32>, 8192>,
+    // The lamps that the pairs name, two elements each, as in `fitted`.
+    plan_lamps: array<vec4<u32>, 122>,
+    // How high the ground under each caster's feet is, four to an element.
+    plan_levels: array<vec4<f32>, 8>,
 }
 
 // A placeable's box (`shadows.rs`'s `GpuBox`). The centre's w is the

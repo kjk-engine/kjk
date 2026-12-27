@@ -9,8 +9,8 @@ import kjk::odyssey_bindings::{
 import kjk::odyssey_helpers::{max3};
 import kjk::odyssey_light_list::{light_at, light_count, light_trial, reaches_room};
 import kjk::odyssey_casters::{
-    BOXES, BOX_REACH, CASTERS, Near, SHADOW_EASE, box_at, box_distance, capsule_at, capsules_end,
-    caster_at, caster_reach, inside_box, near_box_at, near_box_count, near_count
+    ALL_LIMBS, BOXES, BOX_REACH, CASTERS, Near, SHADOW_EASE, box_at, box_distance, capsule_at, capsules_end,
+    caster_at, caster_reach, inside_box, limb_from, near_box_at, near_box_count, near_count
 };
 import kjk::odyssey_shadows::{
     BOX_CONTACT, CONTACT_DARKNESS, CONTACT_REACH, FILL_WEIGHT, OVERHEAD_SOURCE, OVERHEAD_WEIGHT,
@@ -18,6 +18,7 @@ import kjk::odyssey_shadows::{
     capsule_occlusion, characters_only, light_visibility, near_lights_mask
 };
 import kjk::odyssey_ambient::{CONTACT_KEPT};
+import kjk::odyssey_ground_shade::{GroundShade};
 import kjk::odyssey_fitted_lights::{FITTED_BOX_SOURCE};
 
 // The source of the room's light that model `model` keeps off the floor
@@ -116,40 +117,7 @@ fn contact_shade(position: vec3<f32>, normal: vec3<f32>, near: Near) -> f32 {
     var casters = near.at;
     var kept = 1.0;
     for (var k = 0u; k < near_count(near); k++) {
-        let ci = casters[k];
-        let sphere = shadows.casters[min(ci, CASTERS - 1u)].sphere;
-        let reach = sphere.w + CONTACT_REACH;
-        let off = position - sphere.xyz;
-        if dot(off, off) >= reach * reach {
-            continue;
-        }
-        let c_lights = shadows.casters[min(ci, CASTERS - 1u)].lights;
-        let first = c_lights.y;
-        let end = capsules_end(first, c_lights.z);
-        for (var j = first; j < end; j++) {
-            let capsule = capsule_at(j);
-            let a = capsule.a.xyz;
-            let ba = capsule.b.xyz - a;
-            let s = saturate(dot(position - a, ba) / max(dot(ba, ba), 1e-8));
-            let to_body = a + ba * s - position;
-            let facing_raw = dot(normal, to_body);
-            if facing_raw <= 0.0 {
-                continue;
-            }
-            let radius = capsule.a.w;
-            let max_d = radius + CONTACT_REACH;
-            let gap2 = dot(to_body, to_body);
-            if gap2 >= max_d * max_d {
-                continue;
-            }
-            let inv_gap = inverseSqrt(max(gap2, 1e-8));
-            let gap = gap2 * inv_gap;
-            let clearance = gap - radius;
-            let facing = min(facing_raw * inv_gap, 1.0);
-            let near_body = 1.0 - smoothstep(0.0, CONTACT_REACH, clearance);
-            let seen = min(1.0, (radius * radius) / max(gap2, 1e-8));
-            kept *= 1.0 - CONTACT_DARKNESS * facing * near_body * seen;
-        }
+        kept *= body_contact(position, normal, casters[k], ALL_LIMBS);
     }
     var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
@@ -177,6 +145,46 @@ fn contact_shade(position: vec3<f32>, normal: vec3<f32>, near: Near) -> f32 {
         let facing = min(facing_raw * inverseSqrt(max(dot(to_box, to_box), 1e-8)), 1.0);
         let near_box = 1.0 - smoothstep(0.0, CONTACT_REACH, clearance);
         kept *= 1.0 - CONTACT_DARKNESS * BOX_CONTACT * facing * near_box;
+    }
+    return kept;
+}
+
+// What a surface keeps of that light beside the capsules `limbs`
+// (`limb_from`) of the character `slot` alone.
+fn body_contact(position: vec3<f32>, normal: vec3<f32>, slot: u32, limbs: u32) -> f32 {
+    let caster = min(slot, CASTERS - 1u);
+    let sphere = shadows.casters[caster].sphere;
+    let reach = sphere.w + CONTACT_REACH;
+    let off = position - sphere.xyz;
+    if dot(off, off) >= reach * reach {
+        return 1.0;
+    }
+    var kept = 1.0;
+    let first = shadows.casters[caster].lights.y;
+    let end = capsules_end(first, shadows.casters[caster].lights.z);
+    for (var j = limb_from(limbs, first, first); j < end; j = limb_from(limbs, first, j + 1u)) {
+        let capsule = capsule_at(j);
+        let a = capsule.a.xyz;
+        let ba = capsule.b.xyz - a;
+        let s = saturate(dot(position - a, ba) / max(dot(ba, ba), 1e-8));
+        let to_body = a + ba * s - position;
+        let facing_raw = dot(normal, to_body);
+        if facing_raw <= 0.0 {
+            continue;
+        }
+        let radius = capsule.a.w;
+        let max_d = radius + CONTACT_REACH;
+        let gap2 = dot(to_body, to_body);
+        if gap2 >= max_d * max_d {
+            continue;
+        }
+        let inv_gap = inverseSqrt(max(gap2, 1e-8));
+        let gap = gap2 * inv_gap;
+        let clearance = gap - radius;
+        let facing = min(facing_raw * inv_gap, 1.0);
+        let near_body = 1.0 - smoothstep(0.0, CONTACT_REACH, clearance);
+        let seen = min(1.0, (radius * radius) / max(gap2, 1e-8));
+        kept *= 1.0 - CONTACT_DARKNESS * facing * near_body * seen;
     }
     return kept;
 }
@@ -227,12 +235,19 @@ fn room_light_weight(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, ro
 // lightmap knows it, and 1 elsewhere. A sun's shadow takes that share of the
 // sun's light alone: in the shade of a house the sun gives nothing, so a
 // character there blocks nothing of it.
-fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3<f32>, near: Near, sunlit: f32, baked_room: bool) -> vec3<f32> {
+//
+// A `planned` surface takes `shade` in place of the shadows of the characters
+// `near` (`odyssey_ground_shade.wesl`). Without a lightmap it has no light of
+// the list in `lighting`, and only the bodies that touch it darken that.
+fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3<f32>, near: Near, sunlit: f32, baked_room: bool, planned: bool, shade: GroundShade) -> vec3<f32> {
+    if planned && !baked_room {
+        return lighting * mix(1.0, shade.contact, CONTACT_KEPT);
+    }
     var cast_near = near;
     if baked_room {
         cast_near = characters_only(near);
     }
-    if cast_near.count == 0u && cast_near.boxes == 0u {
+    if !planned && cast_near.count == 0u && cast_near.boxes == 0u {
         return lighting;
     }
     var weights = vec3<f32>(FILL_WEIGHT);
@@ -248,7 +263,10 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
         if max3(weight1) >= 1e-3 {
             weights = weights + weight1 * (1.0 + SKY_FILL);
             if sunlit > 1e-3 {
-                let vis1 = baked_sun_visibility(position, normal, probe_list.sun_way.xyz, cast_near);
+                var vis1 = shade.suns.x;
+                if !planned {
+                    vis1 = baked_sun_visibility(position, normal, probe_list.sun_way.xyz, cast_near);
+                }
                 blocked = blocked + weight1 * sunlit * (1.0 - vis1);
             }
         }
@@ -258,7 +276,10 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
             if max3(weight2) >= 1e-3 {
                 weights = weights + weight2 * (1.0 + SKY_FILL);
                 if sunlit > 1e-3 {
-                    let vis2 = baked_sun_visibility(position, normal, probe_list.sun2_way.xyz, cast_near);
+                    var vis2 = shade.suns.y;
+                    if !planned {
+                        vis2 = baked_sun_visibility(position, normal, probe_list.sun2_way.xyz, cast_near);
+                    }
                     blocked = blocked + weight2 * sunlit * (1.0 - vis2);
                 }
             }
@@ -337,6 +358,9 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
     if shadows.debug == 2u {
         return vec3<f32>(max3(blocked / weights), max3(weights), f32(cast_near.count) / 6.0);
     }
-    let contact = mix(1.0, contact_shade(position, normal, cast_near), CONTACT_KEPT);
-    return max(lighting - taken, lighting * ROOM_KEPT) * contact;
+    var contact = shade.contact;
+    if !planned {
+        contact = contact_shade(position, normal, cast_near);
+    }
+    return max(lighting - taken, lighting * ROOM_KEPT) * mix(1.0, contact, CONTACT_KEPT);
 }

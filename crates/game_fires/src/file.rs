@@ -5,9 +5,9 @@
 //! fires file, and the other keys set how it is drawn (`Look`). A volume made
 //! for no place of its own also takes `at`, `scale` and `delay`, so many small
 //! fires share one file. `[[light]]` is the light a fire throws on what stands
-//! round it, `[[embers]]` are glowing specks or soot in the wind, and
-//! `[[shimmer]]` is hot air. `[replace]` lists the
-//! KOTOR emitters that the fires take the place of: the `room` that holds
+//! round it, or that of a lamp (`Glow::fitted`). `[[embers]]` are glowing
+//! specks or soot in the wind, and `[[shimmer]]` is hot air. `[replace]` lists
+//! the KOTOR emitters that the fires take the place of: the `room` that holds
 //! them and the names of their `nodes`. Places are in the area's space, in
 //! metres.
 //!
@@ -87,7 +87,12 @@ pub struct Glow {
     pub reach: f32,
     pub colour: Vec3,
     pub strength: f32,
+    /// How much it flickers.
     pub waver: f32,
+    /// Where the fitted lights are drawn, it is one of them
+    /// (`fitted_lights::live_lamps`). It then takes far less of the graphics
+    /// card's time than a light of a fight, which every other one is.
+    pub fitted: bool,
 }
 
 /// One burning place: a volume, where it stands and how it is drawn.
@@ -145,20 +150,11 @@ pub struct AreaFires {
 }
 
 pub fn read(scene: &LoadedScene) -> Option<AreaFires> {
-    let relative = format!("fires/{}.toml", scene.area_data.area());
-    let source = scene
-        .area_data
-        .mods()
-        .iter()
-        .rev()
-        .find(|source| match source {
-            ModSource::Dir(root) => root.join(&relative).is_file(),
-            ModSource::Archive(archive) => archive.entry(&relative).is_some(),
-        })?;
-    match parse(source, &relative, scene) {
+    let file = scene.area_data.fires_file()?;
+    match parse(&file.source, &file.path, scene) {
         Ok(fires) => Some(fires),
         Err(why) => {
-            warn!("fires {relative}: {why}");
+            warn!("fires {}: {why}", file.label());
             None
         }
     }
@@ -262,6 +258,7 @@ fn glows(document: &toml_edit::DocumentMut) -> Vec<Glow> {
                 colour: Vec3::from_array(vec3(entry, "colour").unwrap_or([1.0, 0.55, 0.2])),
                 strength: number(entry, "strength").unwrap_or(1.0),
                 waver: number(entry, "waver").unwrap_or(0.3),
+                fitted: entry.get("fitted").and_then(toml_edit::Item::as_bool) == Some(true),
             })
         })
         .collect()

@@ -431,6 +431,24 @@ fn follow_lights(
     }
 }
 
+/// Every material prepared again when the characters' shadows on the rooms
+/// begin or cease to come from the plan of the ground
+/// (`kjk_game::shadows::plan_ground`). That changes with the area and with
+/// the player's shadow setting.
+fn follow_ground_plan(
+    scene: Res<kjk_game::scene::SceneContent>,
+    settings: Res<kjk_game::shadows::ShadowSettings>,
+    rays: Option<Res<kjk_game::render_options::RayQueries>>,
+    materials: Option<ResMut<Assets<OdysseyMaterial>>>,
+) {
+    let traced = rays.is_some_and(|rays| rays.traced);
+    if kjk_game::shadows::plan_ground(&scene.0, *settings, traced)
+        && let Some(mut materials) = materials
+    {
+        for _ in materials.iter_mut() {}
+    }
+}
+
 /// Whether the shaders held the fitted lights the frame before
 /// (`follow_lights`). It starts at what they held when the app was built,
 /// so that a change in the first frame is seen too.
@@ -454,9 +472,14 @@ impl Plugin for OdysseyMaterialPlugin {
             );
         app.add_systems(
             Update,
-            follow_lights
-                .run_if(resource_exists::<kjk_game::settings::Settings>)
-                .after(kjk_game::settings::AreaFollowed)
+            (
+                follow_lights
+                    .run_if(resource_exists::<kjk_game::settings::Settings>)
+                    .after(kjk_game::settings::AreaFollowed),
+                follow_ground_plan
+                    .run_if(resource_exists::<kjk_game::scene::SceneContent>)
+                    .run_if(resource_exists::<kjk_game::shadows::ShadowSettings>),
+            )
                 .before(kjk_game::scene::SceneSpawn),
         );
         #[cfg(feature = "disk-shaders")]
@@ -3950,6 +3973,9 @@ pub struct OdysseyKey {
     /// The shaders hold the fitted lights (`kjk_game::light_mode::in_shaders`) as
     /// the material is prepared.
     fitted: bool,
+    /// A room that takes the characters' shadows from the plan of the ground
+    /// (`kjk_game::shadows::ground_planned`) as the material is prepared.
+    planned: bool,
     /// Enhanced lighting is active (`rolloff::enhanced_in_shaders`), gating
     /// the ray-query shader variant so Classic + TAA stays on the main shader.
     enhanced: bool,
@@ -4094,6 +4120,10 @@ impl OdysseyKey {
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: kjk_game::light_mode::in_shaders(),
+            planned: kjk_game::shadows::ground_planned()
+                && material.params.flags & (ROOM | SHADOWED) == (ROOM | SHADOWED)
+                && depth_write
+                && !particles,
             enhanced,
             traced: kjk_game::render_options::traced_in_shaders(),
             room_unlit: material.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT)
@@ -4757,6 +4787,9 @@ impl Material for OdysseyMaterial {
             // brawl's 930 particles took 0.75 ms of GPU time against 0.15 ms.
             if (key.fitted || use_rays) && !key.particles {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
+                if key.planned {
+                    fragment.shader_defs.push("GROUND_PLAN".into());
+                }
             }
             let split = split_shaders_enabled();
             if key.enhanced {

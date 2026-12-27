@@ -411,7 +411,7 @@ fn parallax_lamp_share(position: vec3<f32>, normal: vec3<f32>, room: u32) -> vec
         if radius >= SUN_RADIUS {
             continue;
         }
-        let way = unpack4x8snorm(rest.z);
+        let way = unpack4x8snorm(rest.z & 0x7fffffffu);
         let half = place.w - radius;
         let to_light = away + way.xyz * clamp(-dot(away, way.xyz), -half, half);
         let square = dot(to_light, to_light);

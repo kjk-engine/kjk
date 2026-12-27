@@ -38,7 +38,8 @@ struct SsrParams {
     surroundings_sphere: vec4<f32>,
     // x: how much the area's reflections are water's (`surroundings.rs`'s
     // `water_fresnel`). y: how many times their light the probes' pictures
-    // hold (`exposure`). zw: unused.
+    // hold (`exposure`). z: 1 in a living area, whose crowd a ray passes in
+    // leaps (`ssr_march.wesl`'s `leaps`). w: unused.
     area: vec4<f32>,
     // xyz: the sky the area's bake lit it with, the light a level surface
     // under the whole sky takes; w: its brightness at the horizon over
@@ -1076,7 +1077,10 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
 @if(RAY_QUERIES) {
     rays_for_water = is_water_ssr && ssr.surroundings.y > 0.5 && ssr.frame_debug.z != 0u;
 }
-    let max_steps = select(select(64u, 40u, half_mode), select(72u, 48u, half_mode), is_water_ssr);
+    let leaps = ssr.area.z > 0.5 && !is_water_ssr;
+    // A ray that leaps comes as far in 56 steps as another one in 64.
+    let steps = select(64u, 56u, leaps);
+    let max_steps = select(select(steps, 40u, half_mode), select(72u, 48u, half_mode), is_water_ssr);
     let max_dist = select(select(18.0, 12.0, half_mode), 140.0, is_water_ssr);
     let space = MarchView(
         view.clip_from_world,
@@ -1094,6 +1098,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
         select(0.18, 0.32, is_water_ssr),
         select(0.02, 0.03, is_water_ssr),
         select(1.35, 4.0, is_water_ssr),
+        leaps,
     );
     let marched = march(
         depth_tex,

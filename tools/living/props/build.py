@@ -6,7 +6,9 @@ lighter versions and their textures.
 It writes `shared/<name>.glb`, `override/<sheet>*.tpc` and the cloth's
 `surface/301nar.materials.toml` under `--out`.
 
-    --only a,b      builds these models or sheets alone (`models.py`)
+    --only a,b      builds these models or sheets alone (`models.py`), for a
+                    quick look. Their sheets then hold nothing else, so this
+                    needs an `--out` without sheets.
     --side 1024     smaller sheets, and `--samples 8`: a quick look
     --pictures DIR  also writes the sheets as pictures, for `look.py`
 """
@@ -39,8 +41,14 @@ CLOTH, LIT = "life_cloth", "life_glow"
 OWN_SHEET = {"cloth": CLOTH, "glow": LIT, "screen": LIT, "embers": LIT}
 # Sheets at half the size of the others.
 HALF = (LIT, "life_held")
-# A model with more triangles than this gets a lighter version.
-MANY = 4000
+# A mesh of a standing thing with more triangles than this gets lighter
+# versions for the distance. These are the ends of their names, and how many of
+# the triangles each keeps.
+MANY = 500
+LIGHTER = {"-near": 0.5, "-mid": 0.3, "-far": 0.17}
+# A lighter version whose surface lies further than this from the full one
+# (metres) is left out.
+WORST = 0.03
 # A face that sees less than this of the sky and the room is left out.
 HIDDEN, LEAST = 0.004, 0.02
 # How brightly a glow map's white shines (`docs/TEXTURE-MAPS.md`).
@@ -405,14 +413,26 @@ def corners_of(o, wind=None):
     return corners, triangles[np.linalg.norm(np.cross(b - a, c - a), axis=1) > 1e-9]
 
 
-def lighter(full, name):
-    """A copy of `full` with about a third of its triangles, and how far its
-    surface lies from the full one."""
+def on_surface(mesh, count=4000):
+    """Points spread evenly over a mesh of triangles."""
+    points = np.array([v.co[:] for v in mesh.vertices])
+    a, b, c = (points[[p.vertices[k] for p in mesh.polygons]] for k in range(3))
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    dice = np.random.default_rng(1)
+    at = dice.choice(len(area), count, p=area / area.sum())
+    u, v = np.sqrt(dice.random((count, 1))), dice.random((count, 1))
+    return a[at] * (1 - u) + b[at] * u * (1 - v) + c[at] * u * v
+
+
+def lighter(full, share):
+    """A copy of `full` with `share` of its triangles, and how far its surface
+    lies from the full one. A hundredth of the surface may lie further, such
+    as the head of a bolt."""
     o = full.copy()
     o.data = full.data.copy()
     bpy.context.scene.collection.objects.link(o)
     fewer = o.modifiers.new("fewer", "DECIMATE")
-    fewer.ratio, fewer.use_collapse_triangulate = 0.34, True
+    fewer.ratio, fewer.use_collapse_triangulate = share, True
     bpy.context.view_layer.objects.active = o
     bpy.ops.object.modifier_apply(modifier=fewer.name)
     o.data.shade_smooth()
@@ -420,8 +440,8 @@ def lighter(full, name):
     gaps = []
     for a, b in ((full, o), (o, full)):
         tree = BVHTree.FromPolygons([v.co[:] for v in b.data.vertices], [p.vertices[:] for p in b.data.polygons])
-        gaps += [tree.find_nearest(v.co)[3] for v in a.data.vertices]
-    return o, float(np.max(gaps))
+        gaps += [tree.find_nearest(point)[3] for point in on_surface(a.data)]
+    return o, float(np.percentile(gaps, 99))
 
 
 def export(model, placed, places, folder):
@@ -438,7 +458,6 @@ def export(model, placed, places, folder):
             at += size
         light[id(one)] = own
     meshes, count, fewer = [], 0, 0
-    total = sum(len(one.shape.faces[n]) - 2 for one, keep in rows for n in keep)
     groups = {}
     for one in placed:
         groups.setdefault((one.mesh, one.sheet), []).append(one)
@@ -454,12 +473,19 @@ def export(model, placed, places, folder):
         meshes.append({"name": name, "material": material, "extras": {}, "corners": corners, "triangles": triangles})
         count += len(triangles)
         # A lighter cloth would cut through the patches that lie on it.
-        if total > MANY and len(triangles) > 300 and sheet != CLOTH:
-            less, gap = lighter(o, name)
-            corners, triangles = corners_of(less)
-            meshes.append({"name": name + "-far", "material": material, "extras": {"kjk_lod": {"of": name, "error_m": round(max(gap, 0.002), 4)}}, "corners": corners, "triangles": triangles})
-            fewer += len(triangles)
-            bpy.data.objects.remove(less)
+        if model.standing and len(triangles) > MANY and sheet != CLOTH:
+            least = 0.0
+            for suffix, share in LIGHTER.items():
+                less, gap = lighter(o, share)
+                # Each version must be at least a little further off than the
+                # one before it, or the game could not put them in order.
+                gap = max(gap, least + 0.0005)
+                if gap < WORST:
+                    corners, triangles = corners_of(less)
+                    meshes.append({"name": name + suffix, "material": material, "extras": {"kjk_lod": {"of": name, "error_m": round(gap, 4)}}, "corners": corners, "triangles": triangles})
+                    fewer += len(triangles)
+                    least = gap
+                bpy.data.objects.remove(less)
         bpy.data.objects.remove(o)
     glb.write(os.path.join(folder, model.name + ".glb"), meshes)
     every = np.concatenate([m["corners"]["POSITION"] for m in meshes])
@@ -482,7 +508,7 @@ def ready_cycles():
     scene.cycles.use_denoising = False
     scene.cycles.seed = 1
     settings = bpy.context.preferences.addons["cycles"].preferences
-    settings.compute_device_type = "METAL" if sys.platform == "darwin" else "NONE"
+    settings.compute_device_type = "METAL" if sys.platform == "darwin" else "OPTIX"
     settings.get_devices()
     for device in settings.devices:
         device.use = device.type != "CPU"
@@ -500,9 +526,11 @@ def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     ready_cycles()
     shared, override = (os.path.join(said.out, name) for name in ("shared", "override"))
+    only = [name for name in said.only.split(",") if name]
+    if only and os.path.exists(override):
+        sys.exit("--only paints sheets that hold the chosen models alone, and the other models need theirs. Choose a new --out.")
     for folder in filter(None, (shared, override, said.pictures)):
         os.makedirs(folder, exist_ok=True)
-    only = [name for name in said.only.split(",") if name]
     drawn, where = pictures.sheet()
     for name in surfaces.SURFACES:
         surfaces.make(name, drawn)
@@ -513,12 +541,13 @@ def main():
         placed = [Placed(model, part, n) for n, part in enumerate(model.build())]
         openness(model, placed)
         everything += placed
-        print(f"BUILT {model.name}: {len(placed)} parts, {sum(len(p.shape.faces) for p in placed)} faces")
+        print(f"BUILT {model.name}: {len(placed)} parts, {sum(len(p.shape.faces) for p in placed)} faces", flush=True)
     places = {}
     for sheet in dict.fromkeys(one.sheet for one in everything):
         first, places[sheet] = lay_out_sheet(sheet, [one for one in everything if one.sheet == sheet])
         baked = bake(sheet, everything, first, places, where, said.side, said.samples) if said.samples else {}
         write_sheet(sheet, {k: np.array(v, float) for k, v in baked.items()}, override, said.pictures)
+        print(f"PAINTED {sheet}", flush=True)
     for model in dict.fromkeys(one.model for one in everything):
         export(model, [one for one in everything if one.model is model], places, shared)
     weave.write(os.path.join(said.out, "surface"))

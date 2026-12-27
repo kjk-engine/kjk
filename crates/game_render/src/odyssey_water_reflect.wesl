@@ -66,7 +66,7 @@ fn water_mirror(world: vec3<f32>, n: vec3<f32>, v_dir: vec3<f32>, cam_dist: f32)
         dir,
         80.0,
         0.15,
-        MarchThickness(0.3, 0.03, 3.0),
+        MarchThickness(0.3, 0.03, 3.0, false),
         64u,
     );
     if hit.kind == MARCH_HIDDEN {

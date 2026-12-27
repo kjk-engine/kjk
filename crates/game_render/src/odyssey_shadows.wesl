@@ -10,8 +10,8 @@ import kjk::odyssey_helpers::{max3};
 import kjk::odyssey_light_list::{NO_OWNER, fight_point};
 import kjk::odyssey_casters::{
     BOXES, BOX_REACH, CASTERS, NEAR_BOXES, NEAR_BOX_SLOTS, NEAR_CASTERS, Near, SHADOW_EASE,
-    SHADOW_REACH, TILES, box_at, box_distance, capsule_at, capsules_end, caster_at, caster_reach,
-    inside_box, kept_tile_at, near_box_at, near_box_count, near_count, tile_at
+    SHADOW_REACH, TILES, box_at, box_distance, capsule_at, capsules_end, caster_at, caster_reach, casters_about,
+    inside_box, kept_tile_at, limb_from, near_box_at, near_box_count, near_count, tile_at
 };
 
 // How wide a light's source is, which sets how soft its shadows are. A
@@ -175,15 +175,17 @@ fn may_shade(sphere: vec4<f32>, unseen: vec4<u32>, position: vec3<f32>, normal: 
 // Character-caster variant of `may_shade`: tests `STOREY` against the caster's
 // supporting floor height (`tiles.z`) rather than its airborne feet, so jumping
 // over outdoor dunes keeps its shadow while upper-storey balconies stay blocked.
-fn may_shade_caster(caster: GpuCaster, position: vec3<f32>, normal: vec3<f32>, room: u32) -> bool {
-    if room < VIS_ROOMS && (caster.unseen[room / 32u] & (1u << (room % 32u))) != 0u {
+fn may_shade_caster(slot: u32, position: vec3<f32>, normal: vec3<f32>, room: u32) -> bool {
+    let c = min(slot, CASTERS - 1u);
+    if room < VIS_ROOMS && (shadows.casters[c].unseen[room / 32u] & (1u << (room % 32u))) != 0u {
         return false;
     }
-    let floor_y = bitcast<f32>(caster.tiles.z);
+    let floor_y = bitcast<f32>(shadows.casters[c].tiles.z);
     if floor_y - position.y > STOREY + 0.5 {
         return false;
     }
-    return dot(normal, caster.sphere.xyz - position) >= -caster.sphere.w;
+    let sphere = shadows.casters[c].sphere;
+    return dot(normal, sphere.xyz - position) >= -sphere.w;
 }
 
 // Puts caster `c`, `apart2` from the point (squared), among the nearest
@@ -231,7 +233,7 @@ fn in_tiles(position: vec3<f32>, caster: GpuCaster) -> bool {
 // boxes, the nearest `NEAR_BOX_SLOTS` of those within `BOX_REACH`. The
 // mesh's own model `owner`, and any caster `may_shade` turns away, are left
 // out.
-fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -> Near {
+fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32, fights: bool) -> Near {
     var near = no_casters();
     near.owner = owner;
     var far = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -239,8 +241,10 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
     if dot(all, all) < shadows.reach.w * shadows.reach.w {
         var at = array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u);
         var count = 0u;
-        for (var c = 0u; c < min(shadows.count, CASTERS); c++) {
-            let idx = min(c, CASTERS - 1u);
+        var about = casters_about(position, fights);
+        for (var tried = 0u; tried < CASTERS && about != 0u; tried++) {
+            let idx = firstTrailingBit(about);
+            about = about & (about - 1u);
             let sphere = shadows.casters[idx].sphere;
             let off = position - sphere.xyz;
             let apart2 = dot(off, off);
@@ -268,7 +272,7 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
             if shadows.low != 0u && apart2 >= contact_reach * contact_reach && !in_tiles(position, shadows.casters[idx]) {
                 continue;
             }
-            hold_nearest(&count, &at, &far, NEAR_CASTERS, c, apart2);
+            hold_nearest(&count, &at, &far, NEAR_CASTERS, idx, apart2);
         }
         near.count = count;
         near.at = at;
@@ -352,6 +356,41 @@ fn capsule_occlusion(position: vec3<f32>, direction: vec3<f32>, distance: f32, s
     // little, so it does not end at a hard line where it passes behind.
     let in_front = smoothstep(0.0, radius, ahead);
     return smoothstep(0.0, 1.0, overlap) * covered * in_front;
+}
+
+// How much of a light's source reaches `position` past the capsules `limbs`
+// (`limb_from`) of the caster at `slot`. The light is given as in
+// `capsule_occlusion`.
+fn body_visibility(position: vec3<f32>, direction: vec3<f32>, distance: f32, source: f32, slot: u32, limbs: u32) -> f32 {
+    let c = min(slot, CASTERS - 1u);
+    let sphere = shadows.casters[c].sphere;
+    let cos_s = cos(source);
+    let sin_s = sin(source);
+    // The capsules lie in an upright cylinder about the sphere's centre
+    // (`GpuCaster::tiles`). A cone toward the light that passes it by meets
+    // none of them, so they are not read. `apart` is the gap between the
+    // line toward the light and the cylinder's own line, where they pass
+    // nearest each other.
+    let centre = sphere.xyz - position;
+    let ahead = dot(centre, direction);
+    let upright = vec3<f32>(0.0, 1.0, 0.0) - direction * direction.y;
+    let beside = centre - direction * ahead;
+    let at = clamp(-dot(beside, upright) / max(dot(upright, upright), 1e-6), -sphere.w, sphere.w);
+    let apart = beside + upright * at;
+    let wide = bitcast<f32>(shadows.casters[c].tiles.w) + max(ahead + sphere.w, 0.0) * sin_s / max(cos_s, 1e-6);
+    if ahead <= -sphere.w || ahead >= distance + sphere.w || dot(apart, apart) > wide * wide {
+        return 1.0;
+    }
+    var lit = 1.0;
+    let first = shadows.casters[c].lights.y;
+    let end = capsules_end(first, shadows.casters[c].lights.z);
+    for (var j = limb_from(limbs, first, first); j < end; j = limb_from(limbs, first, j + 1u)) {
+        lit *= 1.0 - capsule_occlusion(position, direction, distance, source, cos_s, sin_s, capsule_at(j));
+        if lit <= 0.002 {
+            break;
+        }
+    }
+    return lit;
 }
 
 // A surface this much nearer the light than a tile's depth (in the tile's

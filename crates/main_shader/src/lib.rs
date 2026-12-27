@@ -36,6 +36,7 @@ pub const MODULES: &[&str] = &[
     "odyssey_fight_lights.wesl",
     "odyssey_fitted_lights.wesl",
     "odyssey_ground.wesl",
+    "odyssey_ground_shade.wesl",
     "odyssey_helpers.wesl",
     "odyssey_light_list.wesl",
     "odyssey_lightmap.wesl",

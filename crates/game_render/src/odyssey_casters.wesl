@@ -53,11 +53,100 @@ fn kept_tile_at(slot: u32) -> GpuTile {
 fn capsules_end(first: u32, count: u32) -> u32 {
     return min(first + min(count, CAPSULES), CAPSULES);
 }
+
+// A pair of the fine plan has a bit for each of the caster's capsules
+// (`shade_limbs.rs`'s `LIMBS`). The last bit stands for all capsules from
+// there on.
+const LIMBS: u32 = 16u;
+const ALL_LIMBS: u32 = 0xffffu;
+
+// The first capsule from `at` on that `limbs` names, of the caster whose first
+// capsule is `first`. It is past the end of the list when there is none.
+fn limb_from(limbs: u32, first: u32, at: u32) -> u32 {
+    let left = limbs >> min(at - first, LIMBS - 1u);
+    return select(at + firstTrailingBit(left), CAPSULES, left == 0u);
+}
+
 // How far a character's shadow is traced past its bounding sphere
 // (metres). Over the last `SHADOW_EASE` of that it eases away, so no edge
 // shows where the trace stops. A shadow that far is faint already.
 const SHADOW_REACH: f32 = 6.0;
 const SHADOW_EASE: f32 = 2.0;
+
+// How many cells the coarse plan of the ground has along each side
+// (`shade_plan.rs`'s `COARSE`).
+const COARSE: u32 = 32u;
+
+// The casters near the ground under or over `position`, a bit for each. With
+// `fights`, only those that a fight's light may shade it from. In a crowd the
+// fine plan names the others, if there is one.
+fn casters_about(position: vec3<f32>, fights: bool) -> u32 {
+    let at = clamp(plan_place(position) * (f32(COARSE) / f32(FINE)), vec2<f32>(0.0), vec2<f32>(f32(COARSE) - 1.0));
+    let cell = u32(at.y) * COARSE + u32(at.x);
+    let two = shadows.plan_near[cell / 2u];
+    let near = select(two.xy, two.zw, (cell & 1u) != 0u);
+    if !fights && shadows.planned.x != 0u {
+        return casters_planned(position) | near.y;
+    }
+    return select(near.x, near.y, fights);
+}
+
+// How many cells the fine plan has along each side, how far from its middle
+// they are twice as wide as there (metres), and how many steps to a metre a
+// cell's height has (`shade_plan.rs`'s `FINE`, `STRETCH` and `HEIGHT_STEPS`).
+const FINE: u32 = 192u;
+const STRETCH: f32 = 12.0;
+const HEIGHT_STEPS: f32 = 16.0;
+
+// How many cells of the fine plan `position` lies from its corner.
+fn plan_place(position: vec3<f32>) -> vec2<f32> {
+    let off = position.xz - shadows.ground.xy;
+    return f32(FINE) * 0.5 + sign(off) * log(1.0 + abs(off) / STRETCH) * shadows.ground.z;
+}
+
+// The fine plan's list for the ground under or over `position`: where its
+// pairs start and how many they are. It is empty higher up than any of them
+// shades anything, as on a ceiling.
+fn plan_list(position: vec3<f32>) -> vec2<u32> {
+    let place = plan_place(position);
+    if any(place < vec2<f32>(0.0)) || any(place >= vec2<f32>(f32(FINE))) {
+        return vec2<u32>(0u);
+    }
+    let cell = u32(place.y) * FINE + u32(place.x);
+    let listed = shadows.plan_cells[cell / 4u][cell % 4u];
+    if position.y > shadows.ground.w + f32(listed >> 21u) / HEIGHT_STEPS {
+        return vec2<u32>(0u);
+    }
+    return vec2<u32>(listed & 0x7fffu, (listed >> 15u) & 0x3fu);
+}
+
+// The pair at `at` of the fine plan's lists. The lowest 6 bits are its lamp,
+// the next 5 its caster, the next 5 its strength and the last 16 the capsules
+// that shade the caster's own ground there (`shade_plan.rs`).
+fn plan_pair(at: u32) -> u32 {
+    return shadows.plan_pairs[min(at / 4u, 8191u)][at % 4u];
+}
+
+// The capsules of the pair at `at` that shade anything over the ground there,
+// if `position` is no higher than they do.
+fn plan_over(at: u32, position: vec3<f32>) -> u32 {
+    let over = shadows.plan_over[min(at / 4u, 8191u)][at % 4u];
+    return select(0u, over & ALL_LIMBS, position.y <= shadows.ground.w + f32(over >> 16u) / HEIGHT_STEPS);
+}
+
+// The casters that shade the ground under `position`, a bit for each. A
+// shadow in the air lies between its caster and the ground that it reaches,
+// so the cell below lists that caster too.
+fn casters_planned(position: vec3<f32>) -> u32 {
+    let list = plan_list(position);
+    var casters = 0u;
+    for (var i = 0u; i < list.y; i++) {
+        if plan_over(list.x + i, position) != 0u {
+            casters |= 1u << ((plan_pair(list.x + i) >> 6u) & 31u);
+        }
+    }
+    return casters;
+}
 
 // The characters near a fragment whose shadows are traced there, by their
 // place in `shadows.casters`. The placeables' boxes near it, by their place

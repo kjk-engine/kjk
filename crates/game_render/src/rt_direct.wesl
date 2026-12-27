@@ -178,7 +178,7 @@ fn eval_fitted_entry(base_word: u32, pos: vec3<f32>, surf_n: vec3<f32>, len_word
     if radius >= SUN_RADIUS && di_params.header.sun1_dir_on.w > 0.5 {
         return zero;
     }
-    let way = unpack4x8snorm(rest.z);
+    let way = unpack4x8snorm(rest.z & 0x7fffffffu);
     let half = place.w - radius;
     let to_light = away + way.xyz * clamp(-dot(away, way.xyz), -half, half);
     let sq = dot(to_light, to_light);

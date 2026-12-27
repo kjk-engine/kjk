@@ -29,8 +29,7 @@ type Measured = Option<Arc<(Body, Skin)>>;
 
 /// What each of the people of `module` does in `snapshot`, by name.
 pub fn doings(data: &LevelData, module: &str, snapshot: &sim::Snapshot) -> Vec<(String, String)> {
-    let living = data.living.get(&module.to_ascii_lowercase());
-    living.map_or(Vec::new(), |living| {
+    data.living_in(module).map_or(Vec::new(), |living| {
         living::state::doings(&snapshot.authority_kv, living)
     })
 }

@@ -1181,6 +1181,12 @@ fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
 }
 
 impl LoadedScene {
+    /// Whether people live in the scene's area (`crates/living`).
+    pub fn is_living(&self) -> bool {
+        let module = crate::pipelines::module_of(&self.name);
+        self.level_data.living_in(&module).is_some()
+    }
+
     /// The lightmap the game's data stores under `name`: the one a baked
     /// lightmap is drawn in the place of (`stored_lightmaps`), or the one
     /// the area draws.

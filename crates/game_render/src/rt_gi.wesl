@@ -305,7 +305,7 @@ fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>, hit_room: u32, max_eval: u3
             }
         }
         let radius = bitcast<f32>(rest.y);
-        let way = unpack4x8snorm(rest.z);
+        let way = unpack4x8snorm(rest.z & 0x7fffffffu);
         let half = place.w - radius;
         let to_light = away + way.xyz * clamp(-dot(away, way.xyz), -half, half);
         let sq = dot(to_light, to_light);

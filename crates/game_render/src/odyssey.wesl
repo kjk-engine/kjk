@@ -77,13 +77,15 @@ import kjk::odyssey_probes::{
 import kjk::odyssey_ambient::{
     LIGHTMAP_OCCLUDED, ambient_open, apply_dark_room_lift, dark_room_light, room_light_kept
 };
+import kjk::odyssey_ground_shade::{no_shade};
+@if(GROUND_PLAN) import kjk::odyssey_ground_shade::{ground_shade};
 import kjk::odyssey_room_shadow::{room_shadow};
 import kjk::odyssey_fight_lights::{
     add_fight_light, combat_lights_fused, fight_highlights, fight_highlights_pbr
 };
 import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
 @if(FITTED_LIGHTS) import kjk::odyssey_fitted_lights::{
-    fitted_lights, fitted_room_scale, fitted_visibility
+    fitted_lights, fitted_live, fitted_live_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{
@@ -117,6 +119,11 @@ import kjk::odyssey_lightmap::{sample_lightmap_bicubic};
 @if(!PARTICLE_SURFACE && WOUND_CAP) import kjk::odyssey_wound::{eval_wound_cap};
 
 @if(RAY_QUERIES) enable wgpu_ray_query;
+
+// Whether the characters' shadows on this room come from the plan of the
+// ground (`odyssey_ground_shade.wesl`, `kjk_game::shadows::ground_planned`).
+@if(GROUND_PLAN) const PLANNED = true;
+@if(!GROUND_PLAN) const PLANNED = false;
 
 @if(DETAIL_NORMAL) {
 // The normal the surface is shaded with, for the reflections
@@ -645,6 +652,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 @if(RAY_QUERIES) {
     ray_pixel = floor(in.position.xy);
+}
+@if(GROUND_PLAN) {
+    // Worked out first. Later the shader has much more to keep at hand
+    // meanwhile, which made every room slower.
+    let characters_shade = ground_shade(in.world_position.xyz, in.world_normal, mesh_room(in.instance_index), in.position.xy);
+} @else {
+    let characters_shade = no_shade();
 }
     // Its slot's values over its own (slot 0, none, leaves them).
     let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
@@ -1917,7 +1931,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if near_owner == NO_OWNER {
                 near_owner = untagged_owner(origin);
             }
-            near = near_casters(position, select(vec3<f32>(0.0), normal, has_normal), VIS_ROOMS, near_owner);
+            near = near_casters(position, select(vec3<f32>(0.0), normal, has_normal), VIS_ROOMS, near_owner, false);
         }
 }
 }
@@ -2263,7 +2277,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // share of it. A mesh without normals (some rooms' walls) takes no
         // shadow. A fight's light is shadowed where it is added (below).
         let normal = select(vec3<f32>(0.0), geom_normal, raw_has_normal);
-        near = near_casters(in.world_position.xyz, normal, mesh_room(in.instance_index), NO_OWNER);
+        // With a plan of the ground only a fight's lights need the characters
+        // near.
+        if !PLANNED || shadows.planned.y != 0u {
+            near = near_casters(in.world_position.xyz, normal, mesh_room(in.instance_index), NO_OWNER, PLANNED);
+        }
         var shaded = lighting;
         if raw_has_normal {
             let room = mesh_room(in.instance_index);
@@ -2271,7 +2289,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // the share of the area's suns that reaches the texel
             // (`detail_bake`'s `write_sets`).
             let sunlit = select(1.0, lightmap_texel.a, baked_room);
-            shaded = room_shadow(in.world_position.xyz, geom_normal, room, lighting, near, sunlit, baked_room);
+            var room_near = no_casters();
+            if !PLANNED {
+                room_near = near;
+            }
+            shaded = room_shadow(in.world_position.xyz, geom_normal, room, lighting, room_near, sunlit, baked_room, PLANNED, characters_shade);
         }
         if shadows.debug == 2u {
             return vec4<f32>(shaded, 1.0);
@@ -2337,18 +2359,27 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(FITTED_LIGHTS) {
         let surf_normal = select(vec3<f32>(0.0), fitted_normal, has_normal);
         if trial && !baked_room {
-            let fitted_res = fitted_lights(in.world_position.xyz, spec_normal, spec_normal, surf_normal, has_normal, room, near, 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
-            fight = fight + fitted_res.lit * unshadowed;
+            var fitted_near = no_casters();
+            if !PLANNED {
+                fitted_near = near;
+            }
+            let fitted_res = fitted_lights(in.world_position.xyz, spec_normal, spec_normal, surf_normal, has_normal, room, fitted_near, 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
+            let left = max(fitted_res.lit - characters_shade.taken - characters_shade.live_taken, vec3<f32>(0.0));
+            fight = fight + left * unshadowed;
             if pbr_on && !is_room_emissive {
-                pbr_spec = pbr_spec + fitted_res.spec * unshadowed;
+                let spec_left = select(1.0, saturate(dot(left, LUMA) / max(dot(fitted_res.lit, LUMA), 1e-4)), PLANNED);
+                pbr_spec = pbr_spec + fitted_res.spec * (unshadowed * spec_left);
             }
         } else if baked_room {
-            let do_shadow = near.count != 0u;
+            let do_shadow = !PLANNED && near.count != 0u;
+            let shaded_lamps = PLANNED && max3(characters_shade.taken) > 0.0;
             let base_baked_lin = decode_22(min(baked, vec3<f32>(1.0)) * unshadowed)
                 + baked_linear_hdr * unshadowed;
             let want_spec = pbr_on && has_normal && !is_room_emissive
                 && dot(base_baked_lin, LUMA) * 1.6 > 0.01;
-            if do_shadow || want_spec {
+            // The lamps that the bake lacks light the room on top of it.
+            var live = vec3<f32>(0.0);
+            if do_shadow || shaded_lamps || want_spec {
                 // The bake holds the fittings' light and static placeables' shadows,
                 // so only dynamic character casters shadow the fitted lights here.
                 let room_sunlit = select(0.0, lightmap_texel.a, do_shadow && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5);
@@ -2357,24 +2388,29 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     room_near = characters_only(near);
                 }
                 let given = fitted_lights(in.world_position.xyz, fitted_normal, spec_normal, surf_normal, has_normal, room, room_near, room_sunlit, 0.0, COMBAT_WRAP, false, want_spec, false, view_dir, pbr.roughness, pbr.f0);
-                if do_shadow {
+                if do_shadow || shaded_lamps {
                     // Where no fitting reaches, nothing is blocked.
-                    let whole = dot(given.whole, LUMA);
+                    let whole = dot(given.whole - given.live_whole, LUMA);
                     if whole > 1e-4 {
-                        let share = saturate(dot(given.lit, LUMA) / whole);
+                        let share = saturate(dot(given.lit - given.live - characters_shade.taken, LUMA) / whole);
                         fitted_kept = mix(FITTED_BOUNCE, 1.0, share);
                     }
                     lighting = lighting * fitted_kept;
                 }
+                live = max(given.live - characters_shade.live_taken, vec3<f32>(0.0));
                 if want_spec {
                     let baked_ext_lin = decode_22(min(baked, vec3<f32>(1.0)) * (unshadowed * fitted_kept))
-                        + baked_linear_hdr * (unshadowed * fitted_kept);
+                        + baked_linear_hdr * (unshadowed * fitted_kept)
+                        + live;
                     let room_spec_vis = clamp(dot(baked_ext_lin, LUMA) * 1.6, 0.0, 1.35);
                     if room_spec_vis > 0.01 {
                         pbr_spec = pbr_spec + given.spec * room_spec_vis;
                     }
                 }
+            } else if fitted_live() {
+                live = max(fitted_live_lights(in.world_position.xyz, fitted_normal, has_normal, room, COMBAT_WRAP) - characters_shade.live_taken, vec3<f32>(0.0));
             }
+            fight = fight + live;
         }
 }
 @if(WET_SURFACE && OWN_SURFACE && ROCK_WALL) {

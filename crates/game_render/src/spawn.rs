@@ -251,12 +251,16 @@ impl Plugin for ScenePlugin {
 /// The hub's part of the scene's teardown on return to the menu
 /// (`kjk_game::teardown::Step::Scene`), after the game's own
 /// (`kjk_game::scene::uninstall`): the animated materials, the fitted volume
-/// lights, the fitted lights' grid and the main material's animation.
+/// lights, the lamps of the ground's plan (`shade_plan`), the fitted lights'
+/// grid and the main material's animation.
 pub(crate) fn uninstall(world: &mut World) {
     if let Some(mut r) = world.get_resource_mut::<AnimatedMaterials>() {
         *r = AnimatedMaterials::default();
     }
     if let Some(mut r) = world.get_resource_mut::<crate::volumetrics::FittedVolumeLights>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<kjk_game::shade_plan::Lamps>() {
         *r = Default::default();
     }
     if kjk_game::light_mode::note_grid(false)
@@ -4109,8 +4113,10 @@ pub(crate) fn spawn_scene(
         };
         crate::fitted_lights::fill_grid(stores.buffers, prebuilt.grid);
         kjk_game::light_mode::note_grid(true);
+        commands.insert_resource(crate::fitted_lights::shadow_lamps(&prebuilt.placed));
         commands.insert_resource(crate::volumetrics::FittedVolumeLights(prebuilt.placed));
     } else {
+        commands.insert_resource(kjk_game::shade_plan::Lamps::default());
         commands.insert_resource(crate::volumetrics::FittedVolumeLights::default());
         if kjk_game::light_mode::note_grid(false)
             && let Some(mut buffer) = stores.buffers.get_mut(&crate::fitted_lights::GRID)

@@ -572,8 +572,7 @@ impl Installer {
 
     /// The conversations that the people who live in `module` start.
     fn living_talks(&self, module: &str) -> Vec<String> {
-        let areas = &self.install.level_data().living;
-        (areas.get(&module.to_ascii_lowercase()).into_iter())
+        (self.install.level_data().living_in(module).into_iter())
             .flat_map(|living| &living.area.residents)
             .filter(|resident| !resident.talk.is_empty())
             .map(|resident| resident.talk.to_ascii_lowercase())
@@ -590,12 +589,12 @@ impl Installer {
         resolver: &Resolver,
         module: &str,
     ) -> Result<sim::Level, String> {
-        let areas = &self.install.level_data().living;
-        if areas.is_empty() {
+        let data = self.install.level_data();
+        if data.living.is_empty() {
             return Ok(level);
         }
         let mut plugins = level.stage_plugins().to_vec();
-        let Some(living) = areas.get(&module.to_ascii_lowercase()) else {
+        let Some(living) = data.living_in(module) else {
             return Ok(level.with_stage_plugins(plugins));
         };
         plugins.push(Arc::new(living::LivingPlugin::new(Arc::clone(living))));

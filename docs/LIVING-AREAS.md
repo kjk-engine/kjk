@@ -50,6 +50,14 @@ say with `spots` where its people go.
    move it.
 7. Play the area without pictures and check it with `tools/living/watch.py`
    (see "Looking at it").
+8. If the area is drawn under a light bake, bake the light of the new things
+   too. Without it they are lit as characters are, so a thing in a bright spot
+   can look too dark. First run `make_mod.py OUT --clips FOLDER --light new`,
+   which names a light picture for every thing. Then run `kjk detail-bake` with
+   this mod and with the settings of the area's own bake. Last, run
+   `make_mod.py OUT --clips FOLDER --light BAKE/MODULE/b`. It copies the pictures
+   of the things into the mod's `rooms/light`. The rooms keep their own bake. Do
+   this again when a thing moves or when its model changes.
 
 ## Files in the mod
 

@@ -754,6 +754,11 @@ impl LevelData {
         any.then(|| *hasher.finalize().as_bytes())
     }
 
+    /// The people who live in `module`, when a mod has any.
+    pub fn living_in(&self, module: &str) -> Option<&Arc<living::Living>> {
+        self.living.get(&module.to_ascii_lowercase())
+    }
+
     /// Digest of the living areas, or `None` when no mod has any.
     pub fn living_digest(&self) -> Option<[u8; 32]> {
         let mut hasher = blake3::Hasher::new();

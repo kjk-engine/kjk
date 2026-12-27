@@ -26,6 +26,7 @@
 //! light's own (`GpuLight::unseen`).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::asset::uuid_handle;
 use bevy::camera::primitives::{Aabb, Frustum};
@@ -35,7 +36,11 @@ use bevy::render::extract_resource::ExtractResource;
 use bevy::render::render_resource::{ShaderType, VertexFormat};
 use bevy::render::storage::ShaderBuffer;
 
+use crate::light_mode::Mode;
 use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_SOURCE_ROOM_ANIMATED};
+use crate::shade_limbs::Limbs;
+use crate::shade_plan::{Body, COARSE, FINE, LAMPS, Lamp, Lamps, PAIRS, Plan, SunsOn};
+use crate::sky_now::{Reader, SkyNow};
 
 // The tiles' atlas, as the plan below and the tile pass (`shadow_tiles`)
 // both lay it out.
@@ -265,7 +270,9 @@ pub struct GpuCaster {
     /// `ShadowList::tiles`. Bit i of y is set when light i of the light
     /// list has a tile of it. Its tiles follow one another in the order of
     /// their lights in the list. A light with a tile reads the tile, and
-    /// does not trace the capsules.
+    /// does not trace the capsules. z is the height of the floor under it
+    /// (the bits of an `f32`), and w how far its capsules reach from the
+    /// upright line through the sphere's centre (`breadth`, likewise).
     pub tiles: UVec4,
 }
 
@@ -597,6 +604,20 @@ pub struct ShadowList {
     pub near_boxes: [UVec4; NEAR_BOXES],
     /// The shadow tiles drawn this frame (`GpuCaster::tiles`).
     pub tiles: [GpuTile; TILES],
+    /// The plans of the ground, which say what shades a pixel
+    /// (`shade_plan::Plan`). `ground` is `Plan::frame`. `plan_near` is
+    /// `Plan::near`, two cells to an element.
+    pub ground: Vec4,
+    /// x is 1 when the characters' shadows come from the fine plan, and y is 1
+    /// when a fight's light shines then. z is the `LampFlicker` of the frame.
+    pub planned: UVec4,
+    pub plan_near: [UVec4; COARSE * COARSE / 2],
+    pub plan_cells: [UVec4; FINE * FINE / 4],
+    pub plan_pairs: [UVec4; PAIRS / 4],
+    pub plan_over: [UVec4; PAIRS / 4],
+    pub plan_lamps: [[UVec4; 2]; LAMPS],
+    /// How high the ground under each caster's feet is, when `planned`.
+    pub plan_levels: [Vec4; CASTERS / 4],
 }
 
 impl Default for ShadowList {
@@ -614,6 +635,14 @@ impl Default for ShadowList {
             capsules: [GpuCapsule::default(); CAPSULES],
             near_boxes: [UVec4::ZERO; NEAR_BOXES],
             tiles: [GpuTile::default(); TILES],
+            ground: Vec4::ZERO,
+            planned: UVec4::ZERO,
+            plan_near: [UVec4::ZERO; COARSE * COARSE / 2],
+            plan_cells: [UVec4::ZERO; FINE * FINE / 4],
+            plan_pairs: [UVec4::ZERO; PAIRS / 4],
+            plan_over: [UVec4::ZERO; PAIRS / 4],
+            plan_lamps: [[UVec4::ZERO; 2]; LAMPS],
+            plan_levels: [Vec4::ZERO; CASTERS / 4],
         }
     }
 }
@@ -747,6 +776,10 @@ pub struct Casters {
     pub sight: Option<Sight>,
 }
 
+/// The ground under a character is looked for from this far over its lowest
+/// point (metres), and as far below that.
+const ANKLE: f32 = 0.3;
+
 /// The level's walls and floors, and its doors as they stand, for the
 /// lines from the lights to the characters.
 pub struct Sight {
@@ -813,18 +846,21 @@ impl Sight {
     /// no surface lies within that drop.
     fn floor_y(&self, centre: Vec3, fallback: f32) -> f32 {
         const MAX_JUMP_DROP: f32 = 16.0;
+        (self.floor_under(centre, MAX_JUMP_DROP)).map_or(fallback, |floor| floor.min(fallback))
+    }
+
+    /// How high the floor under `from` is, if there is any within `drop`
+    /// metres.
+    fn floor_under(&self, from: Vec3, drop: f32) -> Option<f32> {
         let to_game = crate::scene::game_to_bevy().inverse();
         let to_bevy = crate::scene::game_to_bevy();
-        let end = centre - Vec3::Y * MAX_JUMP_DROP;
+        let end = from - Vec3::Y * drop;
         let met = self.level.line(
             self.doors.as_deref(),
-            (to_game * centre).to_array(),
+            (to_game * from).to_array(),
             (to_game * end).to_array(),
         );
-        if met.start_solid || met.fraction >= 1.0 {
-            return fallback;
-        }
-        (to_bevy * Vec3::from_array(met.end)).y.min(fallback)
+        (!met.start_solid && met.fraction < 1.0).then(|| (to_bevy * Vec3::from_array(met.end)).y)
     }
 }
 
@@ -835,12 +871,23 @@ fn airborne_reach(sphere: Vec4, floor_y: f32) -> f32 {
     (aloft * 2.5).min(14.0)
 }
 
+/// Where the line to a character's chest starts from a sun that lies `way` of
+/// it.
+fn toward_sun(chest: Vec3, way: Vec3) -> Vec3 {
+    chest + way * 60.0
+}
+
+/// The chest of a character whose sphere is `radius` wide about `centre`.
+fn chest_of(centre: Vec3, radius: f32) -> Vec3 {
+    centre + Vec3::Y * (radius - SIGHT_BELOW_TOP).max(0.0)
+}
+
 /// `Sight::sees`'s rule. `line` says what the line from a point to the
 /// chest meets.
 fn sight_of(light: &GpuLight, chest: Vec3, line: impl Fn(Vec3) -> Line) -> Line {
     let at = light.position_radius.truncate();
     if is_sun(light) {
-        return line(chest + (at - chest).normalize_or_zero() * 60.0);
+        return line(toward_sun(chest, (at - chest).normalize_or_zero()));
     }
     let met = line(at);
     let under = chest.y + SIGHT_ABOVE;
@@ -905,6 +952,41 @@ impl Default for ShadowDebug {
 /// frame it was last asked for.
 #[derive(Default)]
 struct Seen(HashMap<(Entity, [i32; 3]), (Vec3, bool, u32)>);
+
+impl Seen {
+    /// Whether the light at `at` sees the character `root`, whose chest is at
+    /// `chest`. `line` traces the line between them. It is asked only when the
+    /// answer is not known, and then no more often than `SIGHT_TESTS` in the
+    /// frame `frame`.
+    fn clear(
+        &mut self,
+        (root, at): (Entity, Vec3),
+        chest: Vec3,
+        frame: u32,
+        traced: &mut Traced,
+        line: impl FnOnce() -> Line,
+    ) -> bool {
+        let key = (root, (at / SIGHT_MOVE).round().as_ivec3().to_array());
+        match self.0.get_mut(&key) {
+            Some((was, clear, asked)) if was.distance(chest) < SIGHT_MOVE => {
+                *asked = frame;
+                *clear
+            }
+            _ if traced.tested >= SIGHT_TESTS => {
+                traced.deferred += 1;
+                false
+            }
+            _ => {
+                traced.tested += 1;
+                let line = line();
+                traced.solid += usize::from(line == Line::Solid);
+                let clear = line != Line::Blocked;
+                self.0.insert(key, (chest, clear, frame));
+                clear
+            }
+        }
+    }
+}
 
 /// The lines traced this frame and what they met, for the budget and the
 /// dump.
@@ -1120,6 +1202,7 @@ impl Plugin for ShadowsPlugin {
         app.init_resource::<RoomSurfaces>()
             .init_resource::<ShadowSettings>()
             .init_resource::<Casters>()
+            .init_resource::<Lamps>()
             .init_resource::<Boxes>()
             .init_resource::<TilePlan>()
             .init_resource::<CasterSlots>()
@@ -1155,6 +1238,120 @@ fn bounds(capsules: &[(Vec3, Vec3, f32)]) -> (Vec3, f32) {
         .map(|&(a, b, r)| centre.distance(a).max(centre.distance(b)) + r)
         .fold(0.0, f32::max);
     (centre, radius)
+}
+
+/// How far `capsules` reach from the upright line through `centre` (metres).
+/// A standing body is far slimmer than the sphere that holds it, so the shader
+/// passes over most of the bodies near a pixel without reading their capsules.
+fn breadth(capsules: &[(Vec3, Vec3, f32)], centre: Vec3) -> f32 {
+    capsules
+        .iter()
+        .flat_map(|&(a, b, r)| [(a, r), (b, r)])
+        .map(|(end, r)| end.xz().distance(centre.xz()) + r)
+        .fold(0.0, f32::max)
+}
+
+/// What `plan_ground` found last.
+static GROUND_PLANNED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the characters' shadows on the rooms come from the fine plan of the
+/// ground (`shade_plan`). The rooms' shaders then hold the plan's code in the
+/// place of the code that looks for the characters near each pixel
+/// (`odyssey.wesl`'s `GROUND_PLAN`). Next to it that code took another
+/// millisecond of the graphics card's time, although none of it ran.
+pub fn ground_planned() -> bool {
+    GROUND_PLANNED.load(Ordering::Relaxed)
+}
+
+/// Finds whether `scene`'s shadows come from the plan of the ground, and says
+/// whether that changed. They do in a living area, where it takes too long to
+/// find the crowd's shadows on the rooms' baked light at each pixel. Shadows
+/// at Low and Ultra have their own way.
+pub fn plan_ground(
+    scene: &crate::viewer::LoadedScene,
+    settings: ShadowSettings,
+    traced: bool,
+) -> bool {
+    let planned = settings.drawn(traced) == ShadowSettings::High
+        && scene.lighting_mode == Mode::Baked
+        && scene.is_living();
+    GROUND_PLANNED.swap(planned, Ordering::Relaxed) != planned
+}
+
+/// Lays the shadows of `list`'s casters out on the ground (`shade_plan`), the
+/// fine plan alone with the area's lamps and the ways to the suns that see
+/// each caster. Each caster's shadows are traced as far as `reaches` says, and
+/// the camera is at `eye`.
+fn lay_out(
+    list: &mut ShadowList,
+    eye: Vec3,
+    reaches: &[Vec4],
+    lights: &[GpuLight],
+    fine: Option<(&[Lamp], &[SunsOn])>,
+) {
+    let capsules_of = |caster: &GpuCaster| {
+        let first = caster.lights.y as usize;
+        &list.capsules[first..first + caster.lights.z as usize]
+    };
+    let bodies: Vec<Body> = (list.casters.iter().zip(reaches))
+        .enumerate()
+        .map(|(slot, (caster, reach))| {
+            let capsules = capsules_of(caster);
+            Body {
+                centre: caster.sphere.truncate(),
+                reach: reach.w,
+                breadth: f32::from_bits(caster.tiles.w),
+                top: (capsules.iter())
+                    .map(|c| c.a.y.max(c.b.y) + c.a.w)
+                    .fold(f32::MIN, f32::max),
+                floor: f32::from_bits(caster.tiles.z),
+                level: list.plan_levels[slot / 4][slot % 4],
+                unseen: caster.unseen,
+            }
+        })
+        .collect();
+    let mut plan = Plan::new(list.reach, eye, &bodies);
+    if let Some((lamps, suns)) = fine {
+        let limbs: Vec<Limbs> = (list.casters[..bodies.len()].iter())
+            .map(|caster| Limbs::new(capsules_of(caster)))
+            .collect();
+        let fight = lights.iter().any(|light| light.kind.z == LIGHT_COMBAT);
+        list.planned.x = 1;
+        list.planned.y = u32::from(fight);
+        for (slot, (body, caster)) in bodies.iter().zip(&list.casters).enumerate() {
+            // A fight's light may read a tile, which holds the robe's hem and
+            // the caster's weapon too (`GpuCaster::tiles`).
+            let whole = Body {
+                breadth: caster.sphere.w,
+                top: caster.sphere.y + caster.sphere.w,
+                ..*body
+            };
+            for (index, light) in lights.iter().enumerate() {
+                if light.kind.z == LIGHT_COMBAT && caster.lights.x & (1 << index) != 0 {
+                    let (at, reach) = (light.position_radius.truncate(), light.position_radius.w);
+                    plan.fight(slot, &whole, at, light.way.w, reach);
+                }
+            }
+        }
+        plan.shade(&bodies, &limbs, lamps, suns);
+    }
+    list.ground = plan.frame();
+    for (to, two) in list.plan_near.iter_mut().zip(plan.near.as_chunks::<2>().0) {
+        *to = two[0].extend(two[1].x).extend(two[1].y);
+    }
+    words(&mut list.plan_cells, &plan.cells[..]);
+    words(&mut list.plan_pairs, &plan.pairs[..]);
+    words(&mut list.plan_over, &plan.over[..]);
+    for (to, lamp) in list.plan_lamps.iter_mut().zip(plan.lamps) {
+        *to = lamp;
+    }
+}
+
+/// Writes `from` four words to an element.
+fn words(to: &mut [UVec4], from: &[u32]) {
+    for (to, four) in to.iter_mut().zip(from.as_chunks::<4>().0) {
+        *to = UVec4::from_array(*four);
+    }
 }
 
 /// The smallest sphere holding spheres `one` and `other` (xyz the centre,
@@ -1240,7 +1437,7 @@ fn casting_lights(
     (sight, seen, frame): (Option<&Sight>, &mut Seen, u32),
     traced: &mut Traced,
 ) -> u32 {
-    let chest = centre + Vec3::Y * (radius - SIGHT_BELOW_TOP).max(0.0);
+    let chest = chest_of(centre, radius);
     let mut bits = 0u32;
     // The fight's lights that cast, each with how much it lights the
     // character.
@@ -1264,25 +1461,9 @@ fn casting_lights(
         }
         let clear = fight
             || sight.is_none_or(|sight| {
-                let key = (root, (at / SIGHT_MOVE).round().as_ivec3().to_array());
-                match seen.0.get_mut(&key) {
-                    Some((was, clear, asked)) if was.distance(chest) < SIGHT_MOVE => {
-                        *asked = frame;
-                        *clear
-                    }
-                    _ if traced.tested >= SIGHT_TESTS => {
-                        traced.deferred += 1;
-                        false
-                    }
-                    _ => {
-                        traced.tested += 1;
-                        let line = sight.sees(light, chest, radius);
-                        traced.solid += usize::from(line == Line::Solid);
-                        let clear = line != Line::Blocked;
-                        seen.0.insert(key, (chest, clear, frame));
-                        clear
-                    }
-                }
+                seen.clear((root, at), chest, frame, traced, || {
+                    sight.sees(light, chest, radius)
+                })
             });
         if !clear {
             traced.blocked += 1;
@@ -1793,6 +1974,13 @@ fn kept_lights(
     chosen
 }
 
+/// The scene, the rooms that are drawn, and the lamps' flicker.
+type SceneNow<'w> = (
+    Option<Res<'w, crate::scene::SceneContent>>,
+    Option<Res<'w, crate::scene::Culling>>,
+    Option<Res<'w, crate::scene::LampFlicker>>,
+);
+
 /// Writes the casters nearest the camera and their capsules for the
 /// shader.
 #[allow(clippy::too_many_arguments)]
@@ -1802,6 +1990,7 @@ fn upload(
     (held, atlas_cfg): (Res<HeldReach>, Res<ShadowAtlasConfig>),
     scene_lights: Option<Res<crate::scene::SceneLights>>,
     area: Res<AreaLights>,
+    (lamps, sky): (Res<Lamps>, Option<Res<SkyNow>>),
     (settings, rays): (
         Res<ShadowSettings>,
         Option<Res<crate::render_options::RayQueries>>,
@@ -1815,10 +2004,7 @@ fn upload(
         Local<Option<Vec<u8>>>,
         Local<StickyTileSlots>,
     ),
-    (scene, culling): (
-        Option<Res<crate::scene::SceneContent>>,
-        Option<Res<crate::scene::Culling>>,
-    ),
+    (scene, culling, flicker): SceneNow,
 ) {
     *frame = frame.wrapping_add(1);
     if scene.as_ref().is_some_and(|s| s.is_changed()) {
@@ -1853,8 +2039,16 @@ fn upload(
         }),
         low: u32::from(settings.low()),
         rays: u32::from(settings == ShadowSettings::Ultra),
+        planned: UVec4::Z * flicker.map_or(0, |flicker| flicker.0),
         ..default()
     });
+    let planned = ground_planned();
+    let suns = sky.map_or_else(default, |sky| {
+        let lamps = scene_lights.as_ref().map_or(&[][..], |lights| &lights.all);
+        sky.suns_or(Reader::Surfaces, lamps)
+    });
+    // A legacy bake holds its suns' light in its probes alone.
+    let suns = [suns.first, suns.second].map(|sun| Some(sun.filter(|_| suns.curve.is_none())?.way));
     // The lights about the casters nearest the camera, for the dump.
     let mut about: Vec<serde_json::Value> = Vec::new();
     let ultra = settings == ShadowSettings::Ultra;
@@ -1915,6 +2109,8 @@ fn upload(
     });
     let mut placed = 0usize;
     let mut traced = Traced::default();
+    // The ways to the suns that see each caster of the fine plan.
+    let mut sunlit: Vec<SunsOn> = Vec::new();
     plan.0.clear();
     slots.0.clear();
     // Under Ultra, select nearest casters first and then sort by stable model
@@ -2087,13 +2283,35 @@ fn upload(
                 sphere,
                 lights: UVec4::new(bits, placed as u32, count as u32, caster.model as u32),
                 unseen,
-                tiles: UVec4::new(first_tile, tile_bits, floor_y.to_bits(), 0),
+                tiles: UVec4::new(
+                    first_tile,
+                    tile_bits,
+                    floor_y.to_bits(),
+                    breadth(&caster.capsules, sphere.truncate()).to_bits(),
+                ),
             };
             for (slot, &(a, b, r)) in list.capsules[placed..].iter_mut().zip(&caster.capsules) {
                 *slot = GpuCapsule {
                     a: a.extend(r),
                     b: b.extend(0.0),
                 };
+            }
+            if planned {
+                let slot = list.count as usize;
+                list.plan_levels[slot / 4][slot % 4] = (casters.sight.as_ref())
+                    .and_then(|sight| sight.floor_under(low + Vec3::Y * ANKLE, 2.0 * ANKLE))
+                    .unwrap_or(low.y);
+                let chest = chest_of(centre, radius);
+                sunlit.push(suns.map(|way| {
+                    way.filter(|&way| {
+                        casters.sight.as_ref().is_none_or(|sight| {
+                            // A sun is told from a lamp by how far off it is.
+                            let sun = (caster.root, way * SUN_RADIUS);
+                            let line = || sight.line(toward_sun(chest, way), chest, radius);
+                            seen.clear(sun, chest, *frame, &mut traced, line)
+                        })
+                    })
+                }));
             }
             placed += count;
             list.count += 1;
@@ -2111,7 +2329,12 @@ fn upload(
                 sphere,
                 lights: UVec4::new(bits, ultra_placed as u32, count as u32, caster.model as u32),
                 unseen,
-                tiles: UVec4::new(0, 0, floor_y.to_bits(), 0),
+                tiles: UVec4::new(
+                    0,
+                    0,
+                    floor_y.to_bits(),
+                    breadth(&caster.capsules, sphere.truncate()).to_bits(),
+                ),
             };
             for (slot, &(a, b, r)) in list.capsules[ultra_placed..]
                 .iter_mut()
@@ -2203,13 +2426,18 @@ fn upload(
             UVec4::new(index as u32, bits, model as u32, packed);
         list.box_count += 1;
     }
-    list.reach = reach_of(
-        list.casters[..list.count as usize].iter().map(|caster| {
-            let floor_y = f32::from_bits(caster.tiles.z);
-            let extra = airborne_reach(caster.sphere, floor_y);
-            caster.sphere.truncate().extend(caster.sphere.w + extra)
-        }),
-        SHADOW_REACH,
+    let reaches = list.casters.map(|caster| {
+        let extra = airborne_reach(caster.sphere, f32::from_bits(caster.tiles.z));
+        caster.sphere + Vec4::W * (extra + SHADOW_REACH)
+    });
+    let reaches = &reaches[..list.count as usize];
+    list.reach = reach_of(reaches.iter().copied(), 0.0);
+    lay_out(
+        &mut list,
+        eye,
+        reaches,
+        lights,
+        planned.then_some((&lamps.0, &sunlit)),
     );
     {
         use crate::render_facts::{Fact, note};

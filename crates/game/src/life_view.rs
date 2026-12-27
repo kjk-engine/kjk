@@ -11,6 +11,7 @@ use std::time::Duration;
 use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::transform::helper::TransformHelper;
 use living::Living;
@@ -36,6 +37,12 @@ impl<H> Default for LifeViewPlugin<H> {
 
 impl<H: RenderHub> Plugin for LifeViewPlugin<H> {
     fn build(&self, app: &mut App) {
+        app.init_resource::<Crowd>()
+            .add_plugins(ExtractResourcePlugin::<Crowd>::default())
+            .add_systems(
+                PostUpdate,
+                crowded.run_if(resource_exists_and_changed::<SceneContent>),
+            );
         app.add_systems(
             PostUpdate,
             draw::<H>
@@ -45,6 +52,18 @@ impl<H: RenderHub> Plugin for LifeViewPlugin<H> {
                 .before(bevy::transform::TransformSystems::Propagate),
         );
     }
+}
+
+/// Whether the area drawn is a living one. Its crowd stands and sits among the
+/// things that they use, so the reflections take a shorter way to the same
+/// picture there (`ssr_march.wesl`), as the shadows do
+/// (`shadows::ground_planned`). Every other area is drawn as it always was.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, ExtractResource)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct Crowd(pub bool);
+
+fn crowded(scene: Res<SceneContent>, mut crowd: ResMut<Crowd>) {
+    crowd.set_if_neq(Crowd(scene.0.is_living()));
 }
 
 /// What the area's people have in their hands and what their clips let one

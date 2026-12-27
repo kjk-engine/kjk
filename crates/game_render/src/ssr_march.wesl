@@ -30,12 +30,26 @@ struct MarchView {
 }
 
 // How thick a surface is taken to be behind its front, in metres:
-// x + y times its distance from the eye, at most z.
+// `base` + `per_metre` times its distance from the eye, at most `most`.
 struct MarchThickness {
     base: f32,
     per_metre: f32,
     most: f32,
+    // Whether the ray leaps ahead where it would go cell by cell. It starts
+    // with the larger cells of `LEAP_LEVEL`. In front of a cell's nearest part
+    // it goes on at once to where it is as deep as that part. Behind something
+    // it goes on in leaps that grow. The pyramid holds only the front of
+    // things, so a ray cannot skip its cells there, and behind a crowd's legs
+    // and stools most rays spend most of their steps.
+    leaps: bool,
 }
+
+// A ray's first leap behind something in pixels, and how much longer each
+// next one is.
+const LEAP: f32 = 4.0;
+const LEAP_GROWS: f32 = 2.0;
+// The level of the pyramid that a ray which leaps starts at.
+const LEAP_LEVEL: i32 = 3;
 
 struct MarchHit {
     kind: u32,
@@ -52,6 +66,11 @@ fn march_distance(mv: MarchView, depth: f32) -> f32 {
         return mv.projection.x / max(depth, 1e-9);
     }
     return (mv.projection.x - depth) / mv.projection.y;
+}
+
+// How thick a surface `away` metres from the eye is taken to be.
+fn march_thick(thickness: MarchThickness, away: f32) -> f32 {
+    return clamp(thickness.base + thickness.per_metre * away, thickness.base, thickness.most);
 }
 
 fn march_frame(c: vec4<f32>) -> vec3<f32> {
@@ -146,13 +165,34 @@ fn march(
     let back_q = -normalize(dq);
 
     var s = min(1.5 / px_len, s_end);
-    var level = 0;
+    var level = select(0, min(LEAP_LEVEL, top), thickness.leaps);
     var hidden = false;
+    var leap = LEAP / px_len;
     var d1 = 0.0;
     var d2 = 0.0;
     for (var i = 0u; i < max_steps; i++) {
         if s >= s_end {
             break;
+        }
+        if hidden && thickness.leaps {
+            s = min(s + leap, s_end);
+            leap *= LEAP_GROWS;
+            let depth = march_depth_at(depth_tex, mv, q0 + dq * s);
+            let z = p0.z + d.z * s;
+            if depth <= sky || z >= depth {
+                hidden = false;
+                leap = LEAP / px_len;
+                d1 = 0.0;
+                d2 = 0.0;
+                continue;
+            }
+            let occ_m = march_distance(mv, depth);
+            if march_distance(mv, z) - occ_m < march_thick(thickness, occ_m) {
+                out.kind = MARCH_HIDDEN;
+                out.t = s * t_end * iw1 / mix(iw0, iw1, s);
+                return out;
+            }
+            continue;
         }
         let p = p0 + d * s;
         let cells = vec2<f32>(textureDimensions(hiz_tex, level));
@@ -171,6 +211,11 @@ fn march(
             s = s_out;
             level = min(level + 1, top);
             continue;
+        }
+        // The ray is in front of the whole cell as far as the depth of its
+        // nearest part.
+        if thickness.leaps && d.z < 0.0 {
+            s = clamp((nearest * 1.0001 - p0.z) / d.z, s, s_out);
         }
         if level > 0 {
             level = level - 1;
@@ -208,7 +253,7 @@ fn march(
                 // The ray is behind this pixel's surface where it enters it.
                 let occ_m = march_distance(mv, depth);
                 let behind = march_distance(mv, za) - occ_m;
-                let thick = clamp(thickness.base + thickness.per_metre * occ_m, thickness.base, thickness.most);
+                let thick = march_thick(thickness, occ_m);
                 if t_a < min_t {
                     hidden = true;
                 } else if !hidden {

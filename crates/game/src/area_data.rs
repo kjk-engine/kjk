@@ -392,6 +392,12 @@ impl AreaData {
         self.lights.text.as_deref()
     }
 
+    /// The area's fires file (`fires/<area>.toml`, `game_fires`), when a mod
+    /// has one.
+    pub fn fires_file(&self) -> Option<ModFileRef> {
+        latest_file(&self.mods, "fires", &self.area, "toml")
+    }
+
     /// Whether a mod has a ground file for the area (`ground`).
     pub fn has_ground(&self) -> bool {
         self.ground.file.is_some()

@@ -70,8 +70,8 @@ struct SsrParams {
     surroundings_sphere: Vec4,
     /// x: how much the area's reflections are water's
     /// (`AreaSurroundings::water_fresnel`). y: how many times their light
-    /// the probes' pictures hold (`AreaSurroundings::probe_exposure`). zw:
-    /// unused.
+    /// the probes' pictures hold (`AreaSurroundings::probe_exposure`). z: 1
+    /// in a living area (`life_view::Crowd`), else 0. w: unused.
     area: Vec4,
     /// xyz: the sky the area's bake lit it with, w: its horizon gain
     /// (`AreaSurroundings::sky`), or zero.
@@ -617,6 +617,13 @@ type SsrRainRes<'w> = (
     Option<Res<'w, crate::rain::RainClock>>,
 );
 
+/// What the area reflects, its water, and whether a crowd lives in it.
+type SsrAreaRes<'w> = (
+    Option<Res<'w, kjk_game::surroundings::AreaSurroundings>>,
+    Option<Res<'w, kjk_game::water_field::WaterLive>>,
+    Option<Res<'w, kjk_game::life_view::Crowd>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn pass(
     view: ViewQuery<SsrView, With<SsrEnabled>>,
@@ -628,10 +635,7 @@ fn pass(
     gpu_images: Res<RenderAssets<GpuImage>>,
     (shader_buffers, rain, rain_clock): SsrRainRes<'_>,
     (queries, structures, rt_gi): SsrRtRes<'_>,
-    (surroundings, water_live): (
-        Option<Res<kjk_game::surroundings::AreaSurroundings>>,
-        Option<Res<kjk_game::water_field::WaterLive>>,
-    ),
+    (surroundings, water_live, crowd): SsrAreaRes<'_>,
     compiled: Res<kjk_game::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
@@ -758,7 +762,7 @@ fn pass(
         area: Vec4::new(
             surroundings.as_deref().map_or(0.0, |area| area.water_fresnel),
             surroundings.as_deref().map_or(1.0, |area| area.probe_exposure),
-            0.0,
+            f32::from(u8::from(crowd.is_some_and(|crowd| crowd.0))),
             0.0,
         ),
         sky: surroundings.as_deref().map_or(Vec4::ZERO, |area| area.sky),

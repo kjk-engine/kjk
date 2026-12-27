@@ -16,8 +16,8 @@ and size), `closed` boxes (the same, where nobody plans a way, round seats that
 stand close to a table), `places` for its users (`id`, `at`, `yaw`, `does`, ...; `steps`, the
 points one steps along between things that stand close, inward; `out`, other
 such ways that lead out), `lamps`
-(`at`, `colour`, `reach`, `strength`, `waver`), `embers` and `shimmers` (as a
-fires file has them), `noises` (`at`, `sounds`, `every`) and `effects` (`at`,
+(`at`, `colour`, `reach`, `strength` and `waver`, how much it flickers),
+`embers` and `shimmers` (as a fires file has them), `noises` (`at`, `sounds`, `every`) and `effects` (`at`,
 `effect`, `every`), and which other models stand `with` it, all in the
 model's own space. A `[[thing]]` puts one of them into the area. A thing whose
 model is not in the mod is left out, with its places. A `[[closed]]` of the
@@ -161,7 +161,9 @@ def planned(source):
     return {**own, **tables, "scene": [played(scene, known) for scene in own.get("scene", [])]}
 
 
-def lay_out(source, out, voices):
+def lay_out(source, out, voices, every_light=False):
+    """Writes an area's files into the mod `out`. A thing names its light
+    picture where `rooms/light` has one, or always with `every_light`."""
     plan = planned(source)
     area, floor = plan["area"], plan["floor"]
     places = [dict(place) for place in plan.get("place", [])]
@@ -181,8 +183,10 @@ def lay_out(source, out, voices):
         within = next(room for room, of in plan["room"].items()
                     if of["low"][0] <= x <= of["high"][0] and of["low"][1] <= y <= of["high"][1])
         origin = plan["room"][within]["at"]
+        light = f"{area}_life_{name}"
+        lit = every_light or os.path.isfile(os.path.join(out, "rooms", "light", light + ".klm"))
         drawn[within].append({"model": thing["model"], "at": [round(a - b, 3) for a, b in zip((x, y, z), origin)],
-                            "turn": yaw, **thing.get("draw", {})})
+                            "turn": yaw, **({"light": light} if lit else {}), **thing.get("draw", {})})
         # A walker cuts the corner of its way. Whoever uses a thing has to get
         # near it.
         room = 0.03 if "places" in model else 0.12
@@ -243,7 +247,7 @@ def lay_out(source, out, voices):
               {"name": f"living.effect-{number}", "source": "ja", "yaw": 0.0, "pitch": 90.0, **effect}
               for number, effect in enumerate(extra["effect"])])])
     write(os.path.join(out, "fires", f"{area}.toml"),
-          [*listed("light", extra["lamp"]), *listed("embers", extra["ember"]), *listed("shimmer", extra["shimmer"])])
+          [*listed("light", [{"air": 0.35, **lamp, "fitted": True} for lamp in extra["lamp"]]), *listed("embers", extra["ember"]), *listed("shimmer", extra["shimmer"])])
     for room, things in drawn.items():
         if things:
             write(os.path.join(out, "rooms", room, "living.toml"), ["solid = true\n", *listed("place", things)])

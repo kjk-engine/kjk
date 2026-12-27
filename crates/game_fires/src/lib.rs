@@ -20,9 +20,10 @@ use game_render::water_falls::ReplacedEmitters;
 use kjk_game::area_builds::AreaBuilder;
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::lifecycle_view::SceneCamera;
+use kjk_game::light_mode;
 use kjk_game::lights::{GpuLight, LIGHT_COMBAT};
 use kjk_game::rolloff::LightingMode;
-use kjk_game::scene::{FireLights, SceneContent, SceneEntity, game_to_bevy};
+use kjk_game::scene::{FireLights, LampFlicker, SceneContent, SceneEntity, game_to_bevy};
 use kjk_game::sky_now::{Reader, SkyNow};
 use kjk_game::viewer::LoadedScene;
 
@@ -63,6 +64,8 @@ struct FiresNow {
     fires: Option<Arc<AreaFires>>,
     places: Vec<Place>,
     glows: Vec<Glow>,
+    /// Whether the fitted lights draw the lamps among `glows`.
+    lamps_fitted: bool,
     clock: f32,
     /// The area's wind in Bevy space, metres a second.
     wind: Vec3,
@@ -88,6 +91,7 @@ impl Plugin for FiresPlugin {
         app.init_resource::<FiresNow>()
             .init_resource::<CanDraw>()
             .init_resource::<FireLights>()
+            .init_resource::<LampFlicker>()
             .init_resource::<ReplacedEmitters>()
             .add_plugins(ExtractResourcePlugin::<FiresNow>::default())
             .add_systems(
@@ -130,7 +134,7 @@ fn follow(
     can: Res<CanDraw>,
     mut now: ResMut<FiresNow>,
     mut replaced: ResMut<ReplacedEmitters>,
-    mut lights: ResMut<FireLights>,
+    (mut lights, mut flicker): (ResMut<FireLights>, ResMut<LampFlicker>),
 ) {
     let enhanced = lighting.is_some_and(|mode| mode.enhanced());
     let scene = scene.as_deref().map(|scene| &scene.0);
@@ -169,9 +173,12 @@ fn follow(
         }
         next.places = fires.places.clone();
         next.glows = fires.glows.clone();
+        next.lamps_fitted =
+            scene.lit && light_mode::wanted_in_rt_mode(scene.lighting_mode, scene.baked);
         next.fires = Some(fires);
     } else {
         lights.set_if_neq(FireLights::default());
+        flicker.set_if_neq(LampFlicker::default());
     }
     *now = next;
 }
@@ -210,7 +217,7 @@ fn tick(
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     sky: Res<SkyNow>,
     mut now: ResMut<FiresNow>,
-    mut lights: ResMut<FireLights>,
+    (mut lights, mut flicker): (ResMut<FireLights>, ResMut<LampFlicker>),
 ) {
     if now.fires.is_none() {
         return;
@@ -234,9 +241,16 @@ fn tick(
         now.glows
             .iter()
             .enumerate()
-            .map(|(n, glow)| light(glow, to_bevy * glow.at, clock + n as f32 * 13.7))
+            .filter(|(_, glow)| !(glow.fitted && now.lamps_fitted))
+            .map(|(n, glow)| light(glow, to_bevy * glow.at, clock + n as f32 * APART))
             .collect(),
     ));
+    let flickers = [0.0, 1.0, 2.0, 3.0].map(|n| (waver(clock + n * APART) * 127.0) as i8 as u8);
+    flicker.set_if_neq(LampFlicker(if now.lamps_fitted {
+        u32::from_le_bytes(flickers)
+    } else {
+        0
+    }));
 }
 
 /// The hot air over a fire, a card that `face` turns to the camera. What it
@@ -310,6 +324,10 @@ fn light(glow: &Glow, at: Vec3, clock: f32) -> GpuLight {
         ..default()
     }
 }
+
+/// How far apart the clocks of two lights are (seconds), so that they do not
+/// flicker as one.
+const APART: f32 = 13.7;
 
 /// A fire's unsteady brightness, from -1 to 1. The shader has the same.
 fn waver(t: f32) -> f32 {
