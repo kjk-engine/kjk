@@ -338,15 +338,12 @@ pub(crate) fn carries(state: &mut EditorState) -> Vec<[(Vec3, f32); 3]> {
     pieces
 }
 
-/// How a sound comes round to the listener, in words, if it does.
-fn said_round(heard: &Heard) -> Option<String> {
-    let (round, at) = heard.round.as_ref()?;
-    let from = Vec3::from_array(heard.ear);
-    Some(format!(
-        "comes round, {:.1} m and {:.0}° of turns",
-        from.distance(*at),
-        round.turns
-    ))
+/// The length of a sound's route to the listener and how far it turns, in
+/// words, if it takes one.
+fn said_route(heard: &Heard) -> Option<String> {
+    let (route, _) = heard.round.as_ref()?;
+    let (_, length) = route.heard_from(Vec3::from_array(heard.ear));
+    Some(format!("Route: {length:.1} m, turns {:.0}°", route.turns))
 }
 
 /// What the game's mixer is asked to play, to read, to forget and to stop. There
@@ -461,7 +458,7 @@ fn said(heard: &Heard, sound: Option<SoundAt>, walls: bool) -> String {
         heard.distance,
         percent(heard.way.loud()),
         percent(heard.way.high()),
-    ) + &said_round(heard).map_or(String::new(), |round| format!("\n{round}"))
+    ) + &said_route(heard).map_or(String::new(), |route| format!("\n{route}"))
 }
 
 /// The colour of a line to a sound: `wall` of it is hidden.
