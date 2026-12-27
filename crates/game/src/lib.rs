@@ -119,6 +119,8 @@ pub mod fp_tune;
 pub mod frame_gen;
 mod frames_in_flight;
 mod fsr_pass;
+#[cfg(feature = "probes")]
+pub use fsr_pass::release_probes as fsr_release_probes;
 pub mod fx_model;
 mod gait;
 #[cfg(feature = "probes")]

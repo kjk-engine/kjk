@@ -22,6 +22,12 @@
 //! context is made, the camera also draws with kjk's upscaler
 //! (`FsrStarting`), so the smaller frame never stays in the window's corner.
 //!
+//! FSR's context and its textures take hundreds of megabytes of video memory
+//! at a large window. The render world tells the FSR thread to destroy the
+//! context once the player has picked another choice than FSR and no scene
+//! camera draws with FSR or waits for it (`Contexts::let_go`). Picking FSR
+//! again makes a new context.
+//!
 //! `KJK_FSR_FP16=off` makes the thread use FSR's 32-bit shaders on a card
 //! that has 16-bit ones. `KJK_FSR_COPY=1` makes FSR's context only as large
 //! as the drawn frame, and copies the drawn frame into a texture of that
@@ -98,6 +104,8 @@ struct Shared {
     /// Raised each time the player picks FSR again after a failure. The
     /// render world asks for its context anew when it changes.
     attempt: AtomicU32,
+    /// Whether the FSR thread keeps a context, or is making one.
+    holds_context: AtomicBool,
 }
 
 #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
@@ -154,4 +162,221 @@ impl FsrStatus {
     fn attempt(&self) -> u32 {
         self.0.attempt.load(Ordering::Acquire)
     }
+
+    /// Whether the FSR thread keeps a context, or is making one. A bug
+    /// report's dump shows it, so that a context kept after the player left
+    /// FSR can be seen.
+    pub fn holds_context(&self) -> bool {
+        self.0.holds_context.load(Ordering::Acquire)
+    }
+
+    fn set_holds_context(&self, holds: bool) {
+        self.0.holds_context.store(holds, Ordering::Release);
+    }
+}
+
+/// What the render world knows of the FSR thread's context: the context it
+/// asked for last, the one the thread has made, and the answers still to
+/// come. It is kept apart from the thread and its keys, so that a probe can
+/// follow it without a GPU (`release_probes`).
+#[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+#[derive(Debug)]
+struct Contexts<K> {
+    /// The context last asked for.
+    asked: Option<K>,
+    /// The context the thread has made.
+    ready: Option<K>,
+    /// Whether the thread may keep a context: a context was asked for since
+    /// the last one was let go.
+    held: bool,
+    /// Requests for a context that the thread has not answered yet.
+    unanswered: u32,
+    /// How many of the unanswered requests were sent before the context was
+    /// let go. The thread answers in the order it was asked, so the next
+    /// answers are theirs, and they are dropped.
+    stale: u32,
+}
+
+impl<K> Default for Contexts<K> {
+    fn default() -> Self {
+        Self {
+            asked: None,
+            ready: None,
+            held: false,
+            unanswered: 0,
+            stale: 0,
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+impl<K: Copy + PartialEq> Contexts<K> {
+    /// Asks for the context `key` names, unless it was asked for last.
+    /// Returns true when the request is to be sent to the thread.
+    fn ask(&mut self, key: K) -> bool {
+        if self.asked == Some(key) {
+            return false;
+        }
+        self.asked = Some(key);
+        self.held = true;
+        self.unanswered += 1;
+        true
+    }
+
+    /// Takes the thread's answer to a request: whether it made the context
+    /// `key` names. Returns false when the answer is for a request sent
+    /// before the context was let go, and does not count.
+    fn answered(&mut self, key: K, made: bool) -> bool {
+        self.unanswered = self.unanswered.saturating_sub(1);
+        if self.stale > 0 {
+            self.stale -= 1;
+            return false;
+        }
+        if made {
+            self.ready = Some(key);
+        }
+        true
+    }
+
+    /// Forgets the contexts asked for, so that the next request is sent
+    /// again. The player picked FSR again after it failed.
+    fn forget(&mut self) {
+        self.asked = None;
+        self.ready = None;
+    }
+
+    /// Lets the context go when the player has not chosen FSR and no camera
+    /// draws with FSR or waits for its context. Returns true when the thread
+    /// is to destroy the context it keeps.
+    fn let_go(&mut self, chosen: bool, in_use: bool) -> bool {
+        if chosen || in_use || !self.held {
+            return false;
+        }
+        self.forget();
+        self.held = false;
+        self.stale = self.unanswered;
+        true
+    }
+
+    /// Whether the context asked for last is made.
+    fn is_ready(&self) -> bool {
+        self.asked.is_some() && self.ready == self.asked
+    }
+
+    /// Whether `key` is the context asked for last, and it is made.
+    fn ready_for(&self, key: K) -> bool {
+        self.asked == Some(key) && self.ready == Some(key)
+    }
+}
+
+/// What happens to FSR's context when the player leaves FSR (issue 1220),
+/// followed without a GPU (`kjk sim probes --only "fsr context"`). Each
+/// check starts from a context for one window size that the FSR thread
+/// has made.
+#[cfg(feature = "probes")]
+pub fn release_probes() -> sim::probe::Checks {
+    use sim::probe::check;
+    /// The context the cameras ask for, and one for another window size.
+    const KEY: u32 = 1;
+    const OTHER: u32 = 2;
+    let made = || {
+        let mut contexts = Contexts::default();
+        contexts.ask(KEY);
+        contexts.answered(KEY, true);
+        contexts
+    };
+    let left = || {
+        let mut contexts = made();
+        let released = contexts.let_go(false, false);
+        (contexts, released)
+    };
+    vec![
+        ("the context is let go when the player leaves FSR", {
+            let (contexts, released) = left();
+            check(
+                released && !contexts.held && !contexts.is_ready(),
+                format!("released {released}, {contexts:?}"),
+            )
+        }),
+        (
+            "the context is kept while FSR is chosen and no camera draws, as on a loading screen",
+            {
+                let mut contexts = made();
+                let released = contexts.let_go(true, false);
+                check(
+                    !released && contexts.is_ready(),
+                    format!("released {released}, {contexts:?}"),
+                )
+            },
+        ),
+        (
+            "the context is kept while a camera still draws with FSR or waits for it",
+            {
+                let mut contexts = made();
+                let released = contexts.let_go(false, true);
+                check(
+                    !released && contexts.is_ready(),
+                    format!("released {released}, {contexts:?}"),
+                )
+            },
+        ),
+        (
+            "a context is let go once, and none is let go before one is asked for",
+            {
+                let (mut contexts, _) = left();
+                let again = contexts.let_go(false, false);
+                let never = Contexts::<u32>::default().let_go(false, false);
+                check(
+                    !again && !never,
+                    format!("again {again}, never asked {never}"),
+                )
+            },
+        ),
+        (
+            "an answer to a request sent before the context was let go does not count",
+            {
+                let mut contexts = Contexts::default();
+                contexts.ask(KEY);
+                contexts.let_go(false, false);
+                let counted = contexts.answered(KEY, false);
+                let asked_again = contexts.ask(KEY);
+                let early = contexts.is_ready();
+                contexts.answered(KEY, true);
+                check(
+                    !counted && asked_again && !early && contexts.ready_for(KEY),
+                    format!(
+                        "counted {counted}, asked again {asked_again}, ready early {early}, {contexts:?}"
+                    ),
+                )
+            },
+        ),
+        (
+            "picking FSR again makes a new context, for any window size",
+            {
+                let (mut contexts, _) = left();
+                let same = contexts.ask(KEY);
+                contexts.answered(KEY, true);
+                let other = contexts.ask(OTHER);
+                contexts.answered(OTHER, true);
+                check(
+                    same && other && contexts.held && contexts.ready_for(OTHER),
+                    format!("same {same}, other {other}, {contexts:?}"),
+                )
+            },
+        ),
+        (
+            "picking FSR again after it failed asks once more without letting the context go",
+            {
+                let mut contexts = Contexts::default();
+                contexts.ask(KEY);
+                contexts.answered(KEY, false);
+                contexts.forget();
+                let asked_again = contexts.ask(KEY);
+                check(
+                    asked_again && contexts.held && contexts.stale == 0,
+                    format!("asked again {asked_again}, {contexts:?}"),
+                )
+            },
+        ),
+    ]
 }
