@@ -71,6 +71,8 @@ struct Params {
     // is against the sky (`sky_ray`), 1 the same, and z 1 when the least
     // share adds nothing to the main light's direction (`sky_dir`).
     sky2: vec4<f32>,
+    // x is the place whose results lie first in `results` (`Passes::read`).
+    window: vec4<u32>,
 }
 
 @group(0) @binding(0) var scene: acceleration_structure;
@@ -622,11 +624,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             open += given;
             lit += contrib;
         }
-        results[4u * index] = vec4<f32>(lit, select(0.0, 1.0, counts(at, normal, false)));
-        results[4u * index + 1u] = vec4<f32>(open, 0.0);
-        results[4u * index + 2u] = vec4<f32>(dir_sum, 0.0);
+        results[4u * (index - params.window.x)] = vec4<f32>(lit, select(0.0, 1.0, counts(at, normal, false)));
+        results[4u * (index - params.window.x) + 1u] = vec4<f32>(open, 0.0);
+        results[4u * (index - params.window.x) + 2u] = vec4<f32>(dir_sum, 0.0);
         if index < params.first_run {
-            results[4u * index + 3u] = vec4<f32>(select(0.0, 1.0, counts(at, normal, true)), 0.0, 0.0, 0.0);
+            results[4u * (index - params.window.x) + 3u] = vec4<f32>(select(0.0, 1.0, counts(at, normal, true)), 0.0, 0.0, 0.0);
         }
         return;
     }
@@ -674,9 +676,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             high = high / f32(params.rays);
             high_dir = high_dir / f32(params.rays);
         }
-        results[4u * index] = vec4<f32>(sun, sky, high, 0.0);
-        results[4u * index + 1u] = vec4<f32>(sky_dir, 0.0);
-        results[4u * index + 2u] = vec4<f32>(high_dir, 0.0);
+        results[4u * (index - params.window.x)] = vec4<f32>(sun, sky, high, 0.0);
+        results[4u * (index - params.window.x) + 1u] = vec4<f32>(sky_dir, 0.0);
+        results[4u * (index - params.window.x) + 2u] = vec4<f32>(high_dir, 0.0);
         return;
     }
 }

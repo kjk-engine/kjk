@@ -171,7 +171,6 @@ pub(super) struct Baked<'a> {
     pub skylight: &'a [bool],
     pub sun: &'a Sun,
     pub sky_seen: &'a SkySeen,
-    pub lamps: Lamps,
     pub probe_scales: &'a [f32],
     pub probe_refs: StoredRefs,
     pub vertex_stored: &'a [Option<usize>],
@@ -300,9 +299,16 @@ fn light<'a>(baked: &Baked<'a>, sources: &[Source]) -> Result<Option<Traced<'a>>
         for (number, &(toward, colour)) in suns.iter().enumerate() {
             layer.add_sun(passes, k, (toward, colour, width), sun_rays, 1.0 / suns.len() as f32)?;
             if number < 2 && scene.probe_range.1 > 0 {
-                passes.run_from(MODE_SKY, scene.probe_range, (sun_rays, 0, 21), toward, width)?;
-                let probes = (scene.probe_first, 6 * scene.probes.len());
-                probe_suns[k].push(passes.gpu.read_places(&passes.results, probes, |[seen, ..]| colour * seen[0])?);
+                let mut seen = Vec::with_capacity(6 * scene.probes.len());
+                passes.read(
+                    MODE_SKY,
+                    (scene.probe_first, 6 * scene.probes.len()),
+                    (sun_rays, 0, 21),
+                    (toward, width),
+                    |[seen, ..]| colour * seen[0],
+                    |read| seen.extend(read),
+                )?;
+                probe_suns[k].push(seen);
             }
         }
     }
@@ -379,6 +385,7 @@ struct Set<'a> {
 pub(super) fn bake(
     day: &Day,
     baked: &Baked,
+    lamps: Lamps,
     folder: &Path,
     kept: &mut KeptDay,
     lap: &mut dyn FnMut(String),
@@ -419,6 +426,14 @@ pub(super) fn bake(
         let (vecs, strengths) = main_ways(&scene.points, &std::mem::take(&mut lit.ways), &lit.light);
         Set { name, lit, suns, vecs, strengths }
     };
+    // The lamps' set goes first, because its light then makes room.
+    let any_lamps = lamps.light.iter().chain(&lamps.places).any(|light| *light != Vec3::ZERO);
+    if any_lamps {
+        let ways = baked.texels.smoothed(&lamps.ways, layers::Reach::Bounces)?;
+        let lit = Lit { light: lamps.light, ways, sunlit: None, places: lamps.places, probe_suns: Vec::new() };
+        write(baked, &set(LAMPS, lit, Vec::new()), &out, options.b_only)?;
+        lap("the day: the lamps' set".into());
+    }
     if !missing.is_empty() {
         let mut at_once = baked.texels.layers_at_once();
         let mut left = &missing[..];
@@ -447,19 +462,6 @@ pub(super) fn bake(
             }
             lap(format!("the day: writing {} sets", part.len()));
         }
-    }
-    let lamps = &baked.lamps;
-    let any_lamps = lamps.light.iter().chain(&lamps.places).any(|light| *light != Vec3::ZERO);
-    if any_lamps {
-        let lit = Lit {
-            light: lamps.light.clone(),
-            ways: baked.texels.smoothed(&lamps.ways, layers::Reach::Bounces)?,
-            sunlit: None,
-            places: lamps.places.clone(),
-            probe_suns: Vec::new(),
-        };
-        write(baked, &set(LAMPS, lit, Vec::new()), &out, options.b_only)?;
-        lap("the day: the lamps' set".into());
     }
     let path = out.join(INDEX);
     std::fs::write(&path, index_text(day, sun, any_lamps)).map_err(|error| format!("{}: {error}", path.display()))
