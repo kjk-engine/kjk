@@ -98,6 +98,7 @@ impl World for Bank {
             config: WorldConfig::one_seat(),
             rules: Arc::new(rules::RuleBook::defaults()),
         })?;
+        self.ports.add_ships(&mut universe)?;
         universe.set_space_lives(true);
         universe.set_home_in_space(Some(Origin::At(InternId::of(&settings.planet))));
         Ok(universe)

@@ -99,7 +99,7 @@ impl Ports {
 
     /// Puts the ships into the first port of a new universe. They are not a part of its level,
     /// because the game of a player makes the level without the settings.
-    fn add_ships(&self, universe: &mut Universe) -> Result<(), String> {
+    pub(crate) fn add_ships(&self, universe: &mut Universe) -> Result<(), String> {
         let catalog = Arc::clone(self.port(0).vehicles());
         let ship = catalog.vehicle(InternId::of(&self.settings.ship));
         let ship = ship.ok_or("the vehicle for the ports is gone")?;
