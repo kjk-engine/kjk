@@ -196,9 +196,11 @@ always throws the same dice.
   time a smirk is a small smile with both corners, and scorn is a cold look. In a
   trial of 722 lines, 9% have a one-sided mouth, for half a second.
 - A character who mocks narrows the eyes.
-- A character with the way `formal` is on duty, such as a guard or an officer.
-  They do not smile, even if the notes say `polite`. They look away a third as
-  often as others, and the head moves half as much.
+- The way `formal` is for a character who stays serious, as most guards and
+  officers do on duty. It belongs to a line and not to a profession. A guard who
+  is friendly for some reason has a smile in that line and not this way. A
+  character with this way does not smile, even if the notes say `polite`. They
+  look away a third as often as others, and the head moves half as much.
 - A line that begins neutrally already shows 45% of its first feeling.
 - The head shakes on some of the words such as "no" and "never", and it nods on
   some of the words such as "yes". It does this at most once in 4 seconds.
