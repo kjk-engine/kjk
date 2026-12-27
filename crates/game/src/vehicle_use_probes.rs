@@ -499,7 +499,7 @@ fn stars_of_a_room() -> Result<String, String> {
         others: vec![CellPicture {
             cell: sim::CellId(1),
             shown: sim::Presented::shared(snapshot),
-            way: RigidXform::by_mm(courier.pos.to_mm().map(|mm| -mm)),
+            way: RigidXform::by_mm(courier.body.pos.to_mm().map(|mm| -mm)),
         }],
     };
     let mut world = World::new();

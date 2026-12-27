@@ -262,18 +262,23 @@ impl Alone {
                 self.client.provide_level(now, level);
             }
             ClientEvent::NeedCell { cell, place, .. } => {
+                let level_like = |like: &Option<Box<CellPlace>>| match like.as_deref() {
+                    Some(CellPlace::Record(name)) => self.level(name),
+                    Some(CellPlace::Module(request)) => self.level(&request.module),
+                    _ => Err("a place that is like nothing".into()),
+                };
                 let (name, level) = match &place {
                     CellPlace::Record(name) => (name.clone(), self.level(name)),
-                    CellPlace::Space { like } => {
-                        let level = match like.as_deref() {
-                            Some(CellPlace::Record(name)) => self.level(name),
-                            Some(CellPlace::Module(request)) => self.level(&request.module),
-                            _ => Err("space that is like nothing".into()),
-                        };
-                        (
-                            "open space".into(),
-                            level.map(|level| level.as_open_space()),
-                        )
+                    CellPlace::Space { like } => (
+                        "open space".into(),
+                        level_like(like).map(|level| level.as_open_space()),
+                    ),
+                    CellPlace::Inside { ship, like } => {
+                        let level = level_like(like).and_then(|level| {
+                            let room = level.inside_of(*ship);
+                            room.ok_or_else(|| "a ship without a room".to_string())
+                        });
+                        ("the room of the ship".into(), level)
                     }
                     CellPlace::Module(request) => {
                         (request.module.clone(), self.level(&request.module))
