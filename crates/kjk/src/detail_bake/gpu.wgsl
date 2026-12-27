@@ -776,8 +776,8 @@ fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
             if skylight {
                 sent = layer_skylight[l].xyz / max(albedo, vec3<f32>(0.05));
             } else {
-                let from = first + 3u * l;
-                sent = vec3<f32>(layer_field[from], layer_field[from + 1u], layer_field[from + 2u]);
+                let source = first + 3u * l;
+                sent = vec3<f32>(layer_field[source], layer_field[source + 1u], layer_field[source + 2u]);
             }
             let given = sent * albedo;
             light[l] += given;

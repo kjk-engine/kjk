@@ -106,11 +106,11 @@ fn scatter(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
         return;
     }
     for (var k = 0u; k < ops.layers; k++) {
-        let from = 3u * (k * ops.count + i);
+        let source = 3u * (k * ops.count + i);
         let to = 3u * (slot * ops.layers + k);
-        field[to] = base[from] + acc[from];
-        field[to + 1u] = base[from + 1u] + acc[from + 1u];
-        field[to + 2u] = base[from + 2u] + acc[from + 2u];
+        field[to] = base[source] + acc[source];
+        field[to + 1u] = base[source + 1u] + acc[source + 1u];
+        field[to + 2u] = base[source + 2u] + acc[source + 2u];
     }
 }
 
@@ -156,8 +156,8 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     for (var k = 0u; k < ops.layers; k++) {
         var sum = vec3<f32>(0.0);
         for (var j = 0u; j < found; j++) {
-            let from = 3u * (near[j] * ops.layers + k);
-            sum += vec3<f32>(field[from], field[from + 1u], field[from + 2u]);
+            let source = 3u * (near[j] * ops.layers + k);
+            sum += vec3<f32>(field[source], field[source + 1u], field[source + 2u]);
         }
         let mean = sum / f32(found);
         let to = 3u * (s * ops.layers + k);
