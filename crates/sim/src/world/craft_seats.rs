@@ -142,7 +142,7 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 /// - The key for the escape pod leaves a craft in space (`craft_pods`).
 /// - `CraftOrder::Crew` sends a companion to a seat or out of one ([`send`]). When the last
 ///   player leaves a vehicle, the companions get out too.
-/// - `CraftOrder::Part` changes a part at a workshop (`craft_workshop`).
+/// - `CraftOrder::Part` changes a part at a workshop (`craft_repairs`).
 ///
 /// Nobody leaves a craft with an inside here, except in an escape pod.
 pub(super) fn vehicle_seats(world: &mut World) {
@@ -200,7 +200,7 @@ pub(super) fn vehicle_seats(world: &mut World) {
             world.resource_mut::<Notices>().0.push((seat, notice));
         }
     }
-    super::craft_workshop::trade(world, &people);
+    super::craft_repairs::trade(world, &people);
 }
 
 /// The orders of the players to their companions: who gives it, to whom, and for which seat.
