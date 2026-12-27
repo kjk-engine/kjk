@@ -408,14 +408,14 @@ fn upgrade_tells(assets: &mut Fake) -> Check {
         ..UpgradePart::default()
     };
     let vm = ViewModel {
-        upgrades: vec![UpgradeItem {
+        upgrades: [UpgradeItem {
             id: 7,
             item: named("Pistol", "", None),
             kind: UpgradeKind::Ranged,
             slots: vec![UpgradeSlot {
                 choices: vec![UpgradeChoice {
                     id: 41,
-                    part: scope,
+                    part: scope.into(),
                     fits: true,
                 }],
                 name: b"Scope".to_vec(),
@@ -429,7 +429,8 @@ fn upgrade_tells(assets: &mut Fake) -> Check {
                 ..ItemText::default()
             },
             ..UpgradeItem::default()
-        }],
+        }]
+        .into(),
         ..ViewModel::default()
     };
     let mut bench = opened("upgrade:7", assets, &vm);
@@ -488,7 +489,7 @@ fn upgrade_back(assets: &mut Fake) -> Check {
         ..UpgradePart::default()
     };
     let vm = ViewModel {
-        upgrades: vec![UpgradeItem {
+        upgrades: [UpgradeItem {
             id: 7,
             item: named("Lightsaber", "", None),
             kind: UpgradeKind::Lightsaber,
@@ -496,13 +497,14 @@ fn upgrade_back(assets: &mut Fake) -> Check {
                 fitted: Some((Some(3), part("Krayt Dragon Pearl", 3))),
                 choices: vec![UpgradeChoice {
                     id: 41,
-                    part: part("Opila", 4),
+                    part: part("Opila", 4).into(),
                     fits: true,
                 }],
                 ..UpgradeSlot::default()
             }],
             ..UpgradeItem::default()
-        }],
+        }]
+        .into(),
         ..ViewModel::default()
     };
     let mut bench = opened("upgrade:7", assets, &vm);
@@ -558,12 +560,13 @@ fn upgrade_wearer(assets: &mut Fake) -> Check {
         ..UpgradeItem::default()
     };
     let vm = ViewModel {
-        upgrades: vec![
+        upgrades: [
             saber(7, Some("Visas")),
             saber(8, Some("Meetra Surik")),
             saber(9, None),
             saber(10, Some("  ")),
-        ],
+        ]
+        .into(),
         ..ViewModel::default()
     };
     let mut bench = opened("upgrade_select", assets, &vm);
@@ -623,7 +626,7 @@ pub(super) fn all() -> Vec<Check> {
     };
     let choice = |id, name: &str, fits| UpgradeChoice {
         id,
-        part: part(shown(name, &format!("i_{}", name.to_lowercase()))),
+        part: part(shown(name, &format!("i_{}", name.to_lowercase()))).into(),
         fits,
     };
     let rubat = choice(41, "Rubat", true);
@@ -672,13 +675,14 @@ pub(super) fn all() -> Vec<Check> {
             level: 4,
             ..MemberView::default()
         }],
-        upgrades: vec![
+        upgrades: [
             UpgradeItem {
                 item: named("Blaster", "", None),
                 ..UpgradeItem::default()
             },
             saber,
-        ],
+        ]
+        .into(),
         // Its own scores: the level-up screen builds on these, not on the
         // Strength and Intelligence its items add (issue 339).
         levelup: Some(LevelUpView {

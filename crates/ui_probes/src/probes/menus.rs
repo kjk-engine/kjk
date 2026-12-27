@@ -6532,7 +6532,7 @@ fn trask_page(
     let vm = ViewModel {
         character: Some(CharacterView {
             id: 7,
-            owned,
+            owned: owned.into(),
             ..CharacterView::default()
         }),
         party: vec![
@@ -7477,6 +7477,163 @@ pub(super) fn inventory_uses_items() -> Vec<Check> {
             )
         })
         .map(|()| "Use Item uses a medpac on the member shown; greyed for a grenade and for a member another plays".into())
+    })]
+}
+
+/// The inventory page's list, description and Use Item button. The list
+/// shows each item's name, icon and count. The description tells of the row
+/// the cursor is on, then of the row chosen, as the filter counts them. Use
+/// Item is lit only on an item the member may use on itself.
+pub(super) fn inventory_describes_rows() -> Vec<Check> {
+    use crate::vm::{Entry, ItemKind, Owned};
+    let owns = |item: u32, name: &str, kind: ItemKind| Owned {
+        entry: Entry {
+            icon: Some(format!("i{item}")),
+            count: Some(item),
+            description: format!("About the {name}.").into_bytes(),
+            kind: Some(kind),
+            ..trask_owns(item, name.as_bytes(), 0, false).entry
+        },
+        ..trask_owns(item, name.as_bytes(), 0, kind == ItemKind::Useable)
+    };
+    let (mut assets, vm) = trask_page(
+        "inventory",
+        &["BTN_ALL", "BTN_WEAPONS", "BTN_USEITEM", "LB_DESCRIPTION"],
+        vec![
+            owns(41, "Medpac", ItemKind::Useable),
+            owns(42, "Rifle", ItemKind::Weapon),
+            owns(43, "Sword", ItemKind::Weapon),
+        ],
+        true,
+    );
+    let mut stack = opened("inventory", &mut assets, &vm);
+    let seen = |stack: &Stack| {
+        let list = |tag| stack.state_of(tag, &vm).and_then(|state| state.list);
+        let rows: Vec<(String, Option<String>, Option<u32>)> =
+            list("LB_ITEMS").map_or(Vec::new(), |list| {
+                (list.rows.into_iter())
+                    .map(|row| {
+                        let name = String::from_utf8_lossy(&row.text).into_owned();
+                        (name, row.icon, row.count)
+                    })
+                    .collect()
+            });
+        let told = list("LB_DESCRIPTION")
+            .and_then(|list| list.rows.into_iter().next())
+            .map_or(String::new(), |row| {
+                String::from_utf8_lossy(&row.text).into_owned()
+            });
+        let greyed = (stack.state_of("BTN_USEITEM", &vm)).is_some_and(|state| state.disabled);
+        (rows, told, greyed)
+    };
+    let opened = seen(&stack);
+    press(&mut stack, &mut assets, &vm, "BTN_WEAPONS");
+    let weapons = seen(&stack);
+    stack.click_row("LB_ITEMS", 1);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let chosen = seen(&stack);
+    let row = |name: &str, item: u32| (name.to_string(), Some(format!("i{item}")), Some(item));
+    let told = |name: &str| format!("{name}\n\nAbout the {name}.");
+    vec![check("inventory_describes_rows", {
+        let all = vec![row("Medpac", 41), row("Rifle", 42), row("Sword", 43)];
+        let of_weapons = vec![row("Rifle", 42), row("Sword", 43)];
+        expect(
+            &format!("as it opens: {opened:?}"),
+            opened.0 == all && opened.1 == told("Medpac"),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the weapons: {weapons:?}"),
+                weapons == (of_weapons.clone(), told("Rifle"), true),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the second weapon chosen: {chosen:?}"),
+                chosen == (of_weapons, told("Sword"), true),
+            )
+        })
+        .map(|()| "names, icons, counts and the row's description, by the filter".into())
+    })]
+}
+
+/// The body slot's list tells what each row would do. The "None" row and
+/// the worn row tell of what is worn. A row of the party's tells how the
+/// member's numbers change with it on, then its description.
+pub(super) fn equip_describes_rows() -> Vec<Check> {
+    use crate::vm::{Owned, Preview};
+    let body = 1 << 1;
+    let owns = |item: u32, name: &str| {
+        let mut owned = trask_owns(item, name.as_bytes(), body, false);
+        owned.entry.description = format!("About the {name}.").into_bytes();
+        owned
+    };
+    let robe = Owned {
+        previews: vec![Preview {
+            slot: 1,
+            defence: 15,
+            ..Preview::default()
+        }],
+        ..owns(31, "Robe")
+    };
+    let (mut assets, mut vm) = trask_page("equip", &["BTN_INV_BODY", "LB_DESC"], vec![robe], true);
+    if let Some(me) = vm.character.as_mut() {
+        me.worn = vec![(1, owns(30, "Jacket"))];
+        me.defence = 12;
+    }
+    let mut stack = opened("equip", &mut assets, &vm);
+    press(&mut stack, &mut assets, &vm, "BTN_INV_BODY");
+    let told: Vec<String> = (0..3)
+        .map(|row| {
+            stack.click_row("LB_ITEMS", row);
+            stack.step(&mut assets, &vm, &keys(&[]));
+            stack
+                .state_of("LB_DESC", &vm)
+                .and_then(|state| state.list?.rows.into_iter().next())
+                .map_or(String::new(), |row| {
+                    String::from_utf8_lossy(&row.text).into_owned()
+                })
+        })
+        .collect();
+    let wanted = [
+        "Jacket\n\nAbout the Jacket.",
+        "Jacket\n\nAbout the Jacket.",
+        "Robe\n\nDefense: 12 -> 15\n\nAbout the Robe.",
+    ];
+    vec![check("equip_describes_rows", {
+        expect(&format!("{told:?}"), told == wanted)
+            .map(|()| "None and the worn row tell the worn item, a new one its changes".into())
+    })]
+}
+
+/// With no member to show, as on a page's first frame, the pages that read
+/// the member's items show empty lists and greyed buttons.
+pub(super) fn pages_without_a_member() -> Vec<Check> {
+    let shown = |page: &'static str, buttons: &[&str], watched: &str| {
+        let (mut assets, mut vm) = trask_page(page, buttons, Vec::new(), true);
+        vm.character = None;
+        let mut stack = opened(page, &mut assets, &vm);
+        for button in buttons {
+            press(&mut stack, &mut assets, &vm, button);
+        }
+        let list = stack.state_of("LB_ITEMS", &vm).and_then(|state| state.list);
+        let greyed = stack
+            .state_of(watched, &vm)
+            .is_some_and(|state| state.disabled);
+        (list.map(|list| list.rows.len()), greyed)
+    };
+    let inventory = shown(
+        "inventory",
+        &["BTN_USEITEM", "LB_DESCRIPTION"],
+        "BTN_USEITEM",
+    );
+    let equip = shown("equip", &["BTN_INV_BODY", "BTN_EQUIP"], "BTN_EQUIP");
+    vec![check("pages_without_a_member", {
+        expect(
+            &format!("inventory {inventory:?}, equip {equip:?}"),
+            inventory == (Some(0), true) && equip == (Some(0), true),
+        )
+        .map(|()| "no rows, and the buttons greyed".into())
     })]
 }
 

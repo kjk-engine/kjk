@@ -270,7 +270,8 @@ impl Plugin for DialogueViewPlugin {
                 Update,
                 // Photo mode takes the conversation's keys and pointer.
                 (
-                    item_words,
+                    // Before the pages list the items by name.
+                    item_words.before(crate::character::Viewed),
                     answer.run_if(crate::photo_mode::off),
                     requests_keys,
                     talk_options,
