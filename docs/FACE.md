@@ -115,8 +115,10 @@ The file is JSON.
 | `effort` | How much further the mouth opens than in an ordinary voice. It is 1 when the file does not say it. |
 | `acting` | What the actor does at which word. |
 | `moods` | How the parts of the line are meant. The program writes the script from these when `acting` is empty. |
+| `laughs` | Where the character laughs in the recording. See "Laughs in a line". |
 
-The sounds, the loudness and the pitch are measured in the voice recording.
+The sounds, the loudness, the pitch and the laughs are measured in the voice
+recording.
 Only `acting` is written by hand, or `moods` in its place. Each entry of
 `acting` belongs to one word.
 Everything in it stays until a later entry changes it.
@@ -339,7 +341,8 @@ A script stays short because the program does the rest.
   hear in a pause.
 - **The end of a line.** The last blink often comes just after the last word. The
   lips close softly, also when the feeling holds them open, and the head drifts
-  on until the take ends. A laughing character keeps an open mouth. A character
+  on until the take ends. A character whose script ends with the feeling
+  `laughing` keeps an open mouth. A character
   with a strong happy feeling goes on beaming with open lips, as two thirds of
   the filmed glad speakers did. A weaker smile that showed the teeth gets smaller
   as the lips close, because a full smile on shut lips is a long slit. Filmed
@@ -350,6 +353,55 @@ A script stays short because the program does the rest.
 
 A line without `acting` works too. The program then moves the mouth and the
 head from the sound alone and shows no feeling.
+
+### Laughs in a line
+
+A character who laughs in the recording does not speak the "ha ha" of the text.
+The mouth would close and open with every "ha", and that looks like a machine.
+The face laughs instead, as "Expressions" describes it, and the laugh follows
+the recording. `laughs` in the line file says where.
+
+```json
+"laughs": [{"from": 0.4, "to": 1.7, "by": 0.7,
+            "beats": [[0.42, 0.8], [0.7, 1.0], [0.95, 0.9], [1.2, 0.6], [1.45, 0.5]]}]
+```
+
+| Key | What it holds |
+|---|---|
+| `from`, `to` | When the laugh begins and ends, in seconds. |
+| `by` | How hard the character laughs. A quiet "heh" is 0.2, and a roaring laugh is 1. |
+| `beats` | When each "ha" begins, and how strong it is against the strongest one, from 0 to 1. |
+
+- Each beat bends the trunk, lifts the shoulders, jolts the head and shakes the
+  cheeks. A silence of more than 0.5 seconds between two beats is a breath, and a
+  new bout begins after it.
+- The laugh comes into the face 0.26 seconds before the first "ha".
+- In the quietest laugh the smile has 50% of its full strength, and the open mouth
+  and the movement of the body have 30%. The squint keeps 90%, because wide eyes
+  do not laugh.
+- The upper lids come down by 5% more than in the expression `laughing`, because a
+  short laugh is over before its squint gets tight. The eyes of a bowed head look
+  up at the listener, and that raises the lids. So the lids come down by another
+  1.5% for each degree, up to 10 degrees.
+- The mouth lets go of the laugh within 0.95 seconds at the end of a line. Before
+  another word it takes the pause that the voice leaves, from 0.12 to 0.5 seconds.
+  The cheeks and the eyes go on smiling for 1.3 seconds.
+- The character does not blink from 0.3 seconds before a laugh until 0.35 seconds
+  after it.
+- The feelings of `acting` and `moods` go on under the laugh. The brows keep 40%
+  of them, so someone who laughs bitterly goes on frowning. A note `laughing` in
+  `moods` counts as `happy`, because the recording says where the laugh is.
+
+The take of such a line also holds the turn of the trunk (`trunk`) and the height
+of the shoulders (`shoulders`), and the game moves the body with them.
+
+`tools/face_lines/laughs.py` finds the laughs. It reads the text ("Ha ha!",
+"Heh.") and the notes of the writer (`*chuckle*`), and a network that knows 527
+kinds of sound looks for laughs that nobody wrote down. The words "he... he" are
+a stammer in both games and never a laugh. In a test with 502 lines it found the
+laugh in 213 of the 214 lines whose text spells one, and none in the 256 lines
+without a word or a note about a laugh. Of 32 lines that have only a note, it
+found a laugh in 12. Most of the others have no laugh that can be heard.
 
 ### Making a take by hand
 

@@ -205,6 +205,11 @@ fn shown(mood: &Mood) -> BTreeMap<String, f32> {
         .filter(|(name, _)| fits(name))
         .map(shown)
         .collect();
+    // The recording says where the character laughs. Around that they are glad.
+    if let Some(laughs) = all.remove(Emotion::Laughing.name()) {
+        let glad = all.entry(Emotion::Happy.name().into()).or_insert(0.0);
+        *glad = glad.max(laughs);
+    }
     if mood.way == Some(Way::Mocks) {
         let smirk = all.entry("smirk".into()).or_insert(0.0);
         *smirk = smirk.max(MOCKS_SMIRK);
@@ -351,6 +356,7 @@ fn called(line: &Line, at: usize) -> String {
 
 /// The script of `line`, from its moods.
 pub fn direct(line: &Line) -> Vec<Moment> {
+    let line = &line.without_laughs();
     if line.words.is_empty() {
         return opens(line).into_iter().collect();
     }
@@ -395,6 +401,24 @@ pub fn direct(line: &Line) -> Vec<Moment> {
     let mut asked = false;
     let tilt = if dice.roll() < 0.5 { -1.0f32 } else { 1.0 };
     let last_phrase = phrases.len().saturating_sub(1);
+    // Every change from one note to the next, and the moment that it becomes.
+    let turns = line.moods.windows(2);
+    let turn = |two: &[Mood], dice: &mut Dice| {
+        let mood = &two[1];
+        let to = manner(strongest(&mood.feel).0);
+        Moment {
+            at: called(line, mood.at),
+            early: 0.22,
+            over: 0.45,
+            feel: Some(level(after(&two[0], mood))),
+            lively: Some(to.lively),
+            sways: sways(two[0].way, mood.way),
+            head: Some([2.5 * dice.side(), to.head[0], to.head[1] * dice.side()]),
+            ..Moment::default()
+        }
+    };
+    // The first word whose notes the script does not have yet.
+    let mut told = 0;
     for (n, (start, end)) in phrases.iter().enumerate() {
         let words: Vec<usize> = (0..line.words.len())
             .filter(|at| {
@@ -426,25 +450,12 @@ pub fn direct(line: &Line) -> Vec<Moment> {
                 .unwrap_or(to)
         };
 
-        // The feeling changes where the notes say so.
-        for two in line
-            .moods
-            .windows(2)
-            .filter(|two| words.contains(&two[1].at))
-        {
-            let mood = &two[1];
-            let to = self::manner(strongest(&mood.feel).0);
-            script.push(Moment {
-                at: called(line, mood.at),
-                early: 0.22,
-                over: 0.45,
-                feel: Some(level(after(&two[0], mood))),
-                lively: Some(to.lively),
-                sways: sways(two[0].way, mood.way),
-                head: Some([2.5 * dice.side(), to.head[0], to.head[1] * dice.side()]),
-                ..Moment::default()
-            });
+        // The feeling changes where the notes say so, also at a laugh before
+        // this phrase.
+        for two in turns.clone().filter(|two| (told..=to).contains(&two[1].at)) {
+            script.push(turn(two, &mut dice));
         }
+        told = to + 1;
 
         // The eyes leave the listener at the start of a thought and come back
         // with the word that counts.
@@ -674,6 +685,11 @@ pub fn direct(line: &Line) -> Vec<Moment> {
                 ..Moment::default()
             });
         }
+    }
+    // A line may end in a laugh, with a feeling of its own.
+    let count = line.words.len();
+    for two in turns.filter(|two| (told..count).contains(&two[1].at)) {
+        script.push(turn(two, &mut dice));
     }
     // Someone who sighs in scorn rolls the eyes, and everyone else looks down.
     let sighs = sighs(line);

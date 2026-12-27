@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::cues::Emotion;
 use crate::direct::direct;
+use crate::laugh::{self, Heard, Laugh};
 use crate::line::{Line, Moment};
 use crate::lips::{
     self, CORNER, GAP, JAW, LOWER, OUT, THICK_LOWER, THICK_UPPER, UPPER, WIDTH, plateau, smooth,
@@ -399,6 +400,36 @@ const BLINK_STRESS_S: f32 = 0.22;
 
 /// How much further a vowel opens the mouth under a full stress.
 const STRESS_OPENS: f32 = 0.3;
+
+/// A laugh comes into the face this long (seconds) before its first "ha", and
+/// it takes this long to be there.
+const LAUGH_COMES_S: (f32, f32) = (0.26, 0.3);
+/// How long (seconds) the mouth takes to let go of a laugh at the end of a
+/// line and before the next word, and how long it takes at least.
+const LAUGH_SHUTS_S: (f32, f32, f32) = (0.95, 0.5, 0.12);
+/// How long (seconds) the eyes and the cheeks go on smiling, and how much of
+/// the smile the mouth keeps for that time.
+const LAUGH_FADES_S: f32 = 1.3;
+const LAUGH_SMILES_ON: f32 = 0.45;
+/// How strong the smile, the open mouth, the movement of the body and the
+/// squint are in the quietest laugh, as shares of those in the loudest one. The
+/// squint loses the least, because wide eyes do not laugh.
+const LAUGH_LEAST: [f32; 4] = [0.5, 0.3, 0.3, 0.9];
+/// How much further the upper lids come down in a laugh of a line than in
+/// `laugh`, because its bouts are often too short for the eyes to get narrow.
+/// The second number adds to it for each degree that the eyes look up, to a
+/// most of `LAUGH_BOWED_DEG`. The eyes of a bowed head look up at the listener,
+/// and that raises the lids.
+const LAUGH_NARROWS: [f32; 2] = [0.05, 0.015];
+const LAUGH_BOWED_DEG: f32 = 10.0;
+/// Eyes that look down so far (degrees) are narrow already.
+const LAUGH_BACK_DEG: f32 = 9.0;
+/// How much of the brows of another feeling stays in a laugh. Someone who
+/// laughs bitterly goes on frowning.
+const LAUGH_BROWS_STAY: f32 = 0.4;
+/// Nobody blinks from this long (seconds) before a laugh until this long after
+/// it. Eyes that open or shut look as if they had stopped laughing.
+const LAUGH_STARES_S: (f32, f32) = (0.3, 0.35);
 
 /// The share of the first feeling that shows before the character draws
 /// breath to speak. The rest comes with the breath.
@@ -845,12 +876,94 @@ fn softened(curve: &[f32], wide: f32) -> Vec<f32> {
         .collect()
 }
 
-/// The silences of the line that may hold a breath, with the one at its end.
+/// The silences of the line that may hold a breath, with the one at its end. A
+/// laugh is none.
 fn silences(line: &Line) -> Vec<(f32, f32)> {
-    (line.spans())
-        .filter(|(name, start, end)| *name == lips::PAUSE && end - start > SILENCE_S)
+    let mut found: Vec<(f32, f32)> = (line.spans())
+        .filter(|(name, ..)| *name == lips::PAUSE)
         .map(|(_, start, end)| (start, end))
-        .collect()
+        .collect();
+    for laugh in &line.laughs {
+        found = (found.into_iter())
+            .flat_map(|(start, end)| {
+                if laugh.to <= start || end <= laugh.from {
+                    [(start, end), (end, end)]
+                } else {
+                    [(start, laugh.from), (laugh.to, end)]
+                }
+            })
+            .collect();
+    }
+    found.retain(|(start, end)| end - start > SILENCE_S);
+    found
+}
+
+/// How much of a laugh shows at one moment.
+struct Shows {
+    /// In the mouth, and in the rest of the face and the body.
+    mouth: f32,
+    face: f32,
+}
+
+/// How much of `heard` shows at `t`. `next` is when the next word begins.
+fn shows(heard: &Heard, next: Option<f32>, t: f32) -> Shows {
+    let comes = smooth((t - heard.from + LAUGH_COMES_S.0) / LAUGH_COMES_S.1);
+    let (at_end, before_word, least) = LAUGH_SHUTS_S;
+    let shuts = next.map_or(at_end, |next| (next - heard.to).clamp(least, before_word));
+    // The last "ha" already fades while the mouth begins to close.
+    let from = heard.to - 0.25 * shuts;
+    Shows {
+        mouth: comes * (1.0 - smooth((t - from) / shuts)),
+        face: comes * (1.0 - smooth((t - heard.to) / LAUGH_FADES_S)),
+    }
+}
+
+/// Lays a laugh over the strengths `now` of a face.
+fn laugh_over(now: &mut Strengths, by: f32, shows: &Shows, laugh: &Laugh) {
+    let by = by.clamp(0.0, 1.0);
+    let [smiles, opens, _, squints] = LAUGH_LEAST.map(|least| least + (1.0 - least) * by);
+    let share = |control: &str| if part(control) == 1 { squints } else { smiles };
+    // What the mouth did before is gone, and the brows keep a part of it. The
+    // muscle that holds the eyes wide open lets go.
+    for (name, value) in now.iter_mut() {
+        *value *= 1.0
+            - match part(name) {
+                0 => shows.face * (1.0 - LAUGH_BROWS_STAY),
+                1 if name.starts_with("upper_lid_raiser") => shows.face,
+                1 => 0.0,
+                _ => shows.mouth,
+            };
+    }
+    for (control, strength) in Emotion::Laughing.controls() {
+        let parts = ["jaw_drop", "lower_lip", "upper_lip", "lip_stretcher"];
+        let is_open = parts.iter().any(|name| control.starts_with(name));
+        let share = if is_open { opens } else { share(control) };
+        let strength = strength * laugh.factor(control) * share;
+        for side in sides(control) {
+            let value = now.entry(side).or_default();
+            match part(control) {
+                // Brows and cheeks that are up already go no higher and do not
+                // come down for a laugh.
+                0 | 1 => *value += (strength - *value).max(0.0) * shows.face,
+                _ if is_open => *value += strength * shows.mouth,
+                _ => {
+                    *value += strength * shows.mouth;
+                    // The smile stays for a while after the mouth has closed.
+                    let stays = LAUGH_SMILES_ON * strength * shows.face;
+                    *value += (stays - *value).max(0.0);
+                }
+            }
+        }
+    }
+    for (control, strength) in laugh.more() {
+        for side in sides(control) {
+            let value = now.entry(side).or_default();
+            *value += strength * share(control) * shows.face * (1.0 - value.clamp(0.0, 1.0));
+        }
+    }
+    for value in now.values_mut() {
+        *value = value.min(1.0);
+    }
 }
 
 /// When the character sighs or gasps aloud between the words.
@@ -1249,6 +1362,11 @@ impl Acting {
 /// Plays `line` as its script says. A line that has only notes about its moods
 /// gets a script made from them.
 pub fn perform(line: &Line) -> Take {
+    if (line.spans())
+        .any(|(name, start, end)| name != lips::PAUSE && line.laughs_at(0.5 * (start + end)))
+    {
+        return perform(&line.without_laughs());
+    }
     if line.acting.is_empty() && !line.moods.is_empty() {
         return perform(&Line {
             acting: direct(line),
@@ -1262,6 +1380,12 @@ pub fn perform(line: &Line) -> Take {
     let phrases = phrases(line);
     let stresses = stresses(line, &phrases);
     let mut acting = Acting::read(line);
+    for laugh in &line.laughs {
+        let (before, after) = LAUGH_STARES_S;
+        let quiet = (laugh.from - before, laugh.to + after);
+        acting.blinks.retain(|at| *at < quiet.0 || *at > quiet.1);
+        acting.stares.push(quiet);
+    }
     acting.fill(line, &phrases, &stresses, &mut dice);
     let lids = if directed(line) {
         acting.glance(line, &mut dice);
@@ -1401,6 +1525,25 @@ pub fn perform(line: &Line) -> Take {
             mouth[m] *= effort;
         }
     }
+    // Every laugh, and when the next word begins after it.
+    let laughs: Vec<(&Heard, Option<f32>)> = (line.laughs.iter())
+        .map(|heard| {
+            let speaks = |(name, start, _): &(&str, f32, f32)| {
+                *name != lips::PAUSE && *start > heard.to - 0.05
+            };
+            (heard, line.spans().find(speaks).map(|span| span.1))
+        })
+        .collect();
+    let laugh_seed = Dice::new(line).0;
+    let laughing = |t: f32| {
+        (laughs.iter().enumerate()).filter_map(move |(n, &(heard, next))| {
+            let shows = shows(heard, next, t);
+            (shows.face > 0.0).then(|| {
+                let seed = laugh_seed.wrapping_add(n as u64);
+                (heard.by, shows, laugh::follow(seed, heard, t))
+            })
+        })
+    };
     // The place around which speech moves each measure.
     let middle = middle_of(&moved);
     let mut muscles = Muscles::default();
@@ -1890,6 +2033,9 @@ pub fn perform(line: &Line) -> Take {
             let nears = (meets - LIPS_MEET.1 * COVER_GAP).max(0.0);
             *whole -= (*whole - nears).max(0.0) * speaks;
         }
+        for (by, shows, laugh) in laughing(t) {
+            laugh_over(&mut now, by, &shows, &laugh);
+        }
         for (name, value) in &mut now {
             let left = match name.as_bytes() {
                 [.., b'_', b'l'] => 1.0,
@@ -1988,6 +2134,39 @@ pub fn perform(line: &Line) -> Take {
             head[axis] = short(turn);
         }
     }
+    // A laugh has the movement of a heavy head already.
+    if !laughs.is_empty() {
+        let mut narrows = vec![0.0f32; count];
+        for (n, (&t, head)) in times.iter().zip(&mut take.head).enumerate() {
+            let (mut trunk, mut shoulders) = ([0.0f32; 3], [0.0f32; 2]);
+            let mut shown = 0.0f32;
+            for (by, shows, laugh) in laughing(t) {
+                shown = shown.max(shows.face);
+                let least = LAUGH_LEAST[2];
+                let by = (least + (1.0 - least) * by.clamp(0.0, 1.0)) * shows.face;
+                let add = |to: &mut [f32], of: &[f32]| {
+                    to.iter_mut().zip(of).for_each(|(to, of)| *to += of * by);
+                };
+                add(head, &laugh.head);
+                add(&mut trunk, &laugh.trunk);
+                add(&mut shoulders, &laugh.shoulders);
+            }
+            let up = take.gaze[n][1] - head[1] - trunk[1];
+            let bowed = LAUGH_NARROWS[1] * up.clamp(0.0, LAUGH_BOWED_DEG);
+            let back = 1.0 - smooth(-up / LAUGH_BACK_DEG);
+            narrows[n] = shown * (LAUGH_NARROWS[0] + bowed) * back;
+            *head = head.map(short);
+            take.trunk.push(trunk.map(short));
+            take.shoulders
+                .push(shoulders.map(|up| (up * 1e4).round() / 1e4));
+        }
+        for side in sides("eyes_closed") {
+            let curve = (take.controls.entry(side)).or_insert_with(|| vec![0.0; count]);
+            for (shut, narrows) in curve.iter_mut().zip(&narrows) {
+                *shut += narrows * (1.0 - *shut);
+            }
+        }
+    }
     for (name, curve) in &mut take.controls {
         let soft = if part(name) == 2 {
             LIPS_SOFT_S
@@ -2045,6 +2224,97 @@ mod tests {
         assert!(at("lip_corner_puller_l", 0.0) < 0.1);
         assert!(at("lip_corner_puller_l", 1.1) > 0.3);
         assert!(take.gaze[((1.0 + take.lead) * RATE) as usize][1] < -10.0);
+    }
+
+    /// "Ha ha" with four beats, and then the line from above.
+    fn laughing_line() -> Line {
+        Line::parse(
+            r#"{"text": "Ha ha! my papa", "length": 3.4, "rate": 10,
+              "sounds": [["SIL", 0], ["HH", 0.3], ["AA", 0.4], ["HH", 0.8], ["AA", 0.9], ["SIL", 1.5],
+                ["M", 2.2], ["AY", 2.28], ["P", 2.45], ["AA", 2.53], ["P", 2.7], ["AH", 2.78], ["SIL", 2.9]],
+              "words": [["Ha", 0.3, 0.8], ["ha", 0.8, 1.5], ["my", 2.2, 2.45], ["papa", 2.45, 2.9]],
+              "loudness": [-50, -50, -50, -3, -6, -4, -7, -5, -8, -6, -9, -8, -12, -20, -30, -40, -50, -50, -50,
+                -50, -50, -50, -6, -2, -8, -1, 0, -6, -3, -30, -50, -50, -50, -50],
+              "pitch": [0, 0, 0, 5, 4, 5, 4, 4, 3, 3, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 5, 3, -2, -3, 0, 0, 0, 0, 0],
+              "laughs": [{"from": 0.3, "to": 1.6, "by": 0.8,
+                "beats": [[0.32, 1.0], [0.55, 0.8], [0.8, 0.7], [1.05, 0.5]]}],
+              "moods": [{"at": 0, "feel": {"laughing": 0.7}}, {"at": 2, "feel": {"sad": 0.6}}]}"#,
+        )
+        .unwrap()
+    }
+
+    fn at(take: &Take, name: &str, seconds: f32) -> f32 {
+        let n = ((seconds + take.lead) * RATE) as usize;
+        take.controls.get(name).map_or(0.0, |curve| curve[n])
+    }
+
+    #[test]
+    fn a_laugh_in_a_line_keeps_the_mouth_open_and_the_eyes_narrow() {
+        let line = laughing_line();
+        let take = perform(&line);
+        let film = |name: &str| -> Vec<f32> {
+            (0..100)
+                .map(|n| at(&take, name, 0.55 + 0.009 * n as f32))
+                .collect()
+        };
+        let jaw = film("jaw_drop");
+        let (least, most) =
+            (jaw.iter()).fold((f32::MAX, 0.0f32), |(a, b), x| (a.min(*x), b.max(*x)));
+        // Spoken as words, "ha ha" would shut and open the mouth.
+        assert!(least > 0.12 && least > 0.6 * most, "from {least} to {most}");
+        assert!(film("lip_corner_puller_l").iter().all(|by| *by > 0.3));
+        // Nobody blinks, and nothing pulls the eyes wide open.
+        let eyes = film("eyes_closed_l");
+        assert!(eyes.iter().all(|by| *by < 0.35), "{eyes:?}");
+        assert!(film("upper_lid_raiser_l").iter().all(|by| *by < 0.03));
+        assert!(film("cheek_raiser_l").iter().all(|by| *by > 0.6));
+    }
+
+    #[test]
+    fn the_body_laughs_only_while_the_voice_does() {
+        let take = perform(&laughing_line());
+        assert_eq!(take.trunk.len(), take.head.len());
+        assert_eq!(take.shoulders.len(), take.head.len());
+        let up = |from: f32, to: f32| {
+            let n = |t: f32| ((t + take.lead) * RATE) as usize;
+            (take.shoulders[n(from)..n(to)].iter()).fold(0.0f32, |most, up| most.max(up[0].abs()))
+        };
+        assert!(up(0.3, 1.6) > 0.004, "{}", up(0.3, 1.6));
+        assert!(up(3.0, 3.3) < 0.001, "{}", up(3.0, 3.3));
+        let quiet = perform(&line());
+        assert!(quiet.trunk.is_empty() && quiet.shoulders.is_empty());
+    }
+
+    #[test]
+    fn the_lips_meet_for_the_word_after_a_laugh() {
+        let take = perform(&laughing_line());
+        let seal = |t: f32| take.seal[((t + take.lead) * RATE) as usize];
+        assert!(seal(2.24) > 0.5, "{}", seal(2.24));
+        // The sadness of the note after the laugh has come.
+        assert!(at(&take, "inner_brow_raiser_l", 2.6) > 0.12);
+    }
+
+    #[test]
+    fn a_line_may_be_only_a_laugh() {
+        let line = Line::parse(
+            r#"{"text": "Ha ha ha!", "length": 1.6, "rate": 10,
+              "sounds": [["SIL", 0]], "words": [],
+              "loudness": [-50, -3, -6, -4, -7, -5, -8, -6, -9, -8, -12, -20, -30, -40, -50, -50],
+              "pitch": [0, 5, 4, 5, 4, 4, 3, 3, 2, 2, 1, 0, 0, 0, 0, 0],
+              "laughs": [{"from": 0.1, "to": 1.2, "by": 0.9, "beats": [[0.1, 1.0], [0.35, 0.8], [0.6, 0.7]]}],
+              "moods": [{"at": 0, "feel": {"happy": 0.7}}]}"#,
+        )
+        .unwrap();
+        let take = perform(&line);
+        assert!(at(&take, "jaw_drop", 0.7) > 0.12);
+        assert!(at(&take, "jaw_drop", 1.55) < 0.5 * at(&take, "jaw_drop", 0.7));
+    }
+
+    #[test]
+    fn a_laugh_outside_of_the_line_is_refused() {
+        let wrong = r#"{"text": "", "length": 1, "sounds": [], "words": [],
+          "laughs": [{"from": 0.5, "to": 2.0, "by": 1.0}]}"#;
+        assert!(Line::parse(wrong).is_err());
     }
 
     #[test]

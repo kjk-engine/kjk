@@ -1,6 +1,7 @@
 numpy
 scipy
 torch
+torchaudio
 transformers
 g2p-en
 librosa

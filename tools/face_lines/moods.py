@@ -50,6 +50,7 @@ For every row write one row into `answer_NN.txt`:
 - Then one or two feelings with a strength from .1 to 1. The feelings are: smile (warm), polite (a small smile out of politeness, and only if the voice is friendly), shy, smirk (teases or enjoys an own joke), happy, grin, laughing, sad, angry, afraid (also worried, nervous), surprised, disgusted, contempt (openly looks down on someone), pain. Write `calm` with no number for a neutral, matter-of-fact phrase.
 - Strengths: .2 a hint, .4 clearly there, .6 strong, .8 very strong, 1 at the limit. Real people hold back. Most dialogue lies between .2 and .5. Loud, high and quick phrases are stronger, and quiet, low and slow ones are weaker or sad.
 - Then, only if it fits, one way: recalls (sees something of the past again), hesitates (searches for words, is unsure), orders, threatens, confides (quiet, secret or intimate), mocks, formal (keeps a serious face on duty, such as a guard, an officer, an official or a droid).
+- The program hears a laugh in the recording and plays it by itself. For words such as "ha ha" or "heh", write the feeling behind the laugh, for example happy, contempt or sad.
 - Being polite does not mean smiling. Someone who only does their duty politely is `calm formal`, without any smile.
 - A smirk and contempt lift one side of the mouth. They look like a caricature when they come often. Use them only where the voice clearly has them. A cool, dry or bored phrase is `calm`, or a weak `angry` if it is hostile.
 

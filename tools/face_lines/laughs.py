@@ -1,0 +1,231 @@
+"""Finds the laughs in a voice recording: when each begins and ends, how hard the character laughs, and when each "ha" comes.
+
+    python laughs.py FILE.wav ["the text"]            prints the laughs
+    python laughs.py LIST.jsonl LINES_FOLDER          finds them again for line files that exist already
+
+Three things tell of a laugh. The text may spell it ("Ha ha!", "Heh."), the writer may ask for it ("*chuckle*", "{Laughs}"), or the
+recording has one that nobody wrote down. A network that knows 527 kinds of sound decides about the last two (Audio Spectrogram
+Transformer, https://github.com/YuanGongND/ast, BSD license). The mouth of the character does not speak a laugh. It opens and stays open
+(docs/FACE.md).
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from functools import lru_cache
+from pathlib import Path
+from typing import NamedTuple
+
+import numpy as np
+
+import speech
+
+NETWORK = "MIT/ast-finetuned-audioset-10-10-0.4593"
+KINDS = ("Laughter", "Giggle", "Snicker", "Belly laugh", "Chuckle, chortle")
+# How sure the network has to be of a laugh that nobody wrote down, and of one that the writer asked for somewhere in the line. In 170
+# wordless stretches of ordinary lines it was never surer than the first number.
+SURE, SURE_IF_ASKED = 0.1, 0.02
+# Words that are a laugh, and words that are one only when they are said twice. "He... he cried" is a stammer. In both games no laugh is
+# written as "he he".
+LAUGH = re.compile(r"(a|b?w?a|mu?w?a)?(ha){2,}h*|ha+h*|he+h+|(he){2,}h?|(hee){2,}|(ho){2,}h?", re.I)
+TWICE = {"ho", "hee"}
+# What a writer notes about a laugh. Someone who only sounds amused does not laugh.
+NOTE = re.compile(r"\b(laugh(s|ing|ter)?|chuckl(e|es|ing)|giggl(e|es|ing)|snicker(s|ing)?|cackl(e|es|ing)|guffaws?)\b", re.I)
+# A stretch in a line with such a note is also a laugh when it has this many "ha", and each comes within so many seconds after the last.
+PULSES, PULSE_S = 3, 0.4
+# Nothing in a pause that is quieter than this (dB against the loud syllables) belongs to a laugh, and a pause of the second number
+# (seconds) between two parts of it ends the laugh.
+QUIET_DB, APART_S = -30.0, 0.9
+SHORTEST_S = 0.12
+# One value of the loudness curve for the "ha" (seconds), how far (dB) the voice sinks between two of them, and how close they get.
+STEP_S, SINKS_DB, CLOSE_S = 0.005, 2.5, 0.1
+# A sound this much quieter (dB) than the loudest "ha" is a breath, and the laugh ends where the last "ha" has sunk by so much.
+BREATH_DB, ENDS_DB = 15.0, 14.0
+# How hard the character laughs: with one "ha", for each further one, at most from their number, and for the loudness.
+HARD = (0.2, 0.1, 0.8, 0.2)
+
+
+class Stretch(NamedTuple):
+    begin: float
+    end: float
+    asked: bool  # the writer asks for a laugh somewhere in the line
+
+
+def is_laugh(words: list, at: int) -> bool:
+    word = words[at][0].lower()
+    if word in TWICE:
+        return any(0 <= n < len(words) and words[n][0].lower() == word for n in (at - 1, at + 1))
+    return LAUGH.fullmatch(word) is not None
+
+
+def asked(text: str) -> tuple[set[int], bool]:
+    """Before which words the writer asks for a laugh, and whether a note about the whole line does."""
+    places, whole, count, last = set(), False, 0, 0
+    for note in re.finditer(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>|\*[^*]{1,40}\*", text):
+        said = re.sub(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>", " ", text[last : note.start()])
+        count, last = count + len(re.findall(r"[A-Za-z']+", said)), note.end()
+        if NOTE.search(note[0]):
+            if note[0][0] in "*[":
+                places.add(count)
+            whole = True
+        elif note[0][0] == "*":
+            # A stressed word.
+            count += len(re.findall(r"[A-Za-z']+", note[0]))
+    return places, whole
+
+
+def stretches(line: dict, text: str) -> tuple[list[Stretch], list[Stretch]]:
+    """The parts of the recording that are a laugh for sure, and those that the network has to hear."""
+    words, length = line["words"], line["length"]
+    places, whole = asked(text)
+    loud = np.array(line["loudness"])
+    times = np.arange(len(loud)) / line["rate"]
+    laughs = [is_laugh(words, at) for at in range(len(words))]
+    said = [at for at, laugh in enumerate(laughs) if not laugh]
+    sure, others = [], []
+    # Between two words that are no laugh, everything that sounds is one stretch.
+    for before, after in zip([-1, *said], [*said, len(words)]):
+        begin = words[before][2] if before >= 0 else 0.0
+        end = words[after][1] if after < len(words) else length
+        spelled = after - before > 1
+        inside = (times >= begin) & (times <= end) & (loud > QUIET_DB)
+        if spelled:
+            inside |= (times >= words[before + 1][1]) & (times <= words[after - 1][2])
+        heard = times[inside]
+        if not len(heard):
+            continue
+        for part in np.split(heard, np.nonzero(np.diff(heard) > APART_S)[0] + 1):
+            a, b = max(begin, part[0] - 0.02), min(end, part[-1] + 0.03)
+            holds = spelled and a <= words[after - 1][2] and b >= words[before + 1][1]
+            if b - a < SHORTEST_S and not holds:
+                continue
+            known = holds or (after in places and b - a > 2 * SHORTEST_S)
+            (sure if known else others).append(Stretch(float(a), float(b), whole))
+    return sure, others
+
+
+@lru_cache(maxsize=1)
+def network():
+    import torch
+    from transformers import ASTFeatureExtractor, ASTForAudioClassification
+
+    where = "cuda" if torch.cuda.is_available() else "cpu"
+    net = ASTForAudioClassification.from_pretrained(NETWORK).eval().to(where)
+    kinds = [at for at, name in net.config.id2label.items() if name in KINDS]
+    return net, ASTFeatureExtractor.from_pretrained(NETWORK), kinds, where
+
+
+def sureness(parts: list[np.ndarray]) -> list[float]:
+    """How sure the network is that each part of a recording is a laugh."""
+    import torch
+
+    if not parts:
+        return []
+    net, prepare, kinds, where = network()
+    even = [np.pad(part, (0, max(0, 2400 - len(part)))) for part in parts]
+    even = [0.5 * part / (np.abs(part).max() + 1e-6) for part in even]
+    with torch.no_grad():
+        out = net(prepare(even, sampling_rate=speech.RATE, return_tensors="pt")["input_values"].to(where)).logits
+    return torch.sigmoid(out.float())[:, kinds].max(1).values.cpu().tolist()
+
+
+def beats(wave: np.ndarray, begin: float, end: float) -> tuple[list[list[float]], float]:
+    """When each "ha" between the two moments begins, how strong it is against the strongest one, and when the last one has ended."""
+    from scipy.ndimage import gaussian_filter1d
+    from scipy.signal import find_peaks
+
+    part = wave[max(0, int(begin * speech.RATE)) : int(end * speech.RATE)].astype(float)
+    hop = int(STEP_S * speech.RATE)
+    count = len(part) // hop
+    if count < 6:
+        return [[begin, 1.0]], end
+    power = np.array([np.mean(part[max(0, (n - 1) * hop) : (n + 2) * hop] ** 2) for n in range(count)])
+    curve = gaussian_filter1d(10 * np.log10(power + 1e-10), 0.016 / STEP_S)
+    most = curve.max()
+    # The stretch begins and ends in silence, so that a "ha" at its edge is a peak too.
+    curve = np.r_[most - 60, np.maximum(curve, most - 45), most - 60]
+    peaks, _ = find_peaks(curve, prominence=SINKS_DB, distance=max(1, int(CLOSE_S / STEP_S)), height=most - BREATH_DB)
+    out = []
+    for n, peak in enumerate(peaks):
+        floor = peaks[n - 1] if n else 0
+        low = floor + int(np.argmin(curve[floor : peak + 1]))
+        # It begins where the voice has come up halfway.
+        up = low + int(np.argmax(curve[low : peak + 1] >= max(0.5 * (curve[low] + curve[peak]), curve[peak] - 9)))
+        out.append([begin + (up - 1) * STEP_S, float(np.clip(1 + (curve[peak] - most) / 18, 0.1, 1))])
+    if not out:
+        return [[begin, 1.0]], end
+    sunk = np.nonzero(curve[peaks[-1] :] < curve[peaks[-1]] - ENDS_DB)[0]
+    return out, min(end, begin + (peaks[-1] + int(sunk[0])) * STEP_S + 0.03)
+
+
+def pulses(found: list[list[float]]) -> bool:
+    """Whether the beats follow each other like those of a laugh."""
+    return len(found) >= PULSES and all(b[0] - a[0] < PULSE_S for a, b in zip(found, found[1:]))
+
+
+def find(wave: np.ndarray, line: dict, text: str) -> list[dict]:
+    """The laughs of a line file, as docs/FACE.md describes them. `text` has the notes of the writer. Every sound of `line` that is a
+    laugh becomes a pause."""
+    bare = [[word, 0.0, line["length"]] for word in re.findall(r"[A-Za-z']+", re.sub(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>|\*[^*]*\*", " ", text))]
+    if not line["words"] and not (bare and all(is_laugh(bare, at) for at in range(len(bare)))):
+        # The recording does not say its text, so nobody knows where the speech is.
+        return []
+    laughs, others = stretches(line if line["words"] else {**line, "words": bare}, text)
+    parts = [wave[int(s.begin * speech.RATE) : int(s.end * speech.RATE)] for s in others]
+    for stretch, sure in zip(others, sureness(parts)):
+        heard = sure > (SURE_IF_ASKED if stretch.asked else SURE)
+        if heard or (stretch.asked and pulses(beats(wave, stretch.begin, stretch.end)[0])):
+            laughs.append(stretch)
+    loud = np.array(line["loudness"])
+    ends = [*[begin for _, begin in line["sounds"][1:]], line["length"]]
+    out = []
+    for begin, end, _ in sorted(laughs):
+        for sound, over in zip(line["sounds"], ends):
+            if begin <= (sound[1] + over) / 2 <= end:
+                sound[0] = speech.PAUSE
+        found, over = beats(wave, begin, end)
+        level = float(np.percentile(loud[int(begin * line["rate"]) : int(over * line["rate"]) + 2], 85))
+        one, more, most, louder = HARD
+        by = min(one + more * (len(found) - 1), most) + louder * float(np.clip((level + 6) / 6, -1, 1))
+        out.append(
+            {
+                "from": round(max(begin, found[0][0] - 0.05), 3),
+                "to": round(min(over, line["length"]), 3),
+                "by": round(min(max(by, 0.1), 1.0), 2),
+                "beats": [[round(at, 3), round(size, 2)] for at, size in found],
+            }
+        )
+    if out:
+        # Two pauses in a row are one.
+        sounds = line["sounds"]
+        line["sounds"] = [s for n, s in enumerate(sounds) if not n or s[0] != speech.PAUSE or sounds[n - 1][0] != speech.PAUSE]
+    return out
+
+
+def again(rows: list[dict], folder: Path):
+    """Finds the laughs of line files that exist already."""
+    import lines
+
+    count = lines_with = 0
+    for row in rows:
+        path = folder / f"{row['voice']}.json"
+        if not path.exists():
+            continue
+        line = json.loads(path.read_text(encoding="utf8"))
+        line["laughs"] = find(lines.decode(Path(row["wav"])), line, row["text"])
+        path.write_text(json.dumps(line), encoding="utf8")
+        count += 1
+        lines_with += bool(line["laughs"])
+    print(lines_with, "of", count, "lines have a laugh")
+
+
+if __name__ == "__main__":
+    if sys.argv[1].endswith(".jsonl"):
+        again([json.loads(row) for row in open(sys.argv[1], encoding="utf8")], Path(sys.argv[2]))
+    else:
+        import lines
+
+        said = " ".join(sys.argv[2:])
+        for laugh in lines.line(speech.load(sys.argv[1]), said)["laughs"]:
+            print(laugh)

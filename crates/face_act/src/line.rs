@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::laugh::Heard;
+use crate::lips::PAUSE;
 use crate::take::sample;
 
 /// One thing that the actor does, from a word on.
@@ -173,6 +175,10 @@ pub struct Line {
     /// `acting` is empty.
     #[serde(default)]
     pub moods: Vec<Mood>,
+    /// Where the character laughs in the recording. The face laughs there, and
+    /// it does not speak the "ha ha" of the text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub laughs: Vec<Heard>,
 }
 
 fn ordinary() -> f32 {
@@ -192,7 +198,37 @@ impl Line {
         if line.sounds.windows(2).any(|pair| pair[1].1 < pair[0].1) {
             return Err("the sounds are not in order".into());
         }
+        if (line.laughs.iter()).any(|laugh| {
+            let fits = laugh.from < laugh.to && laugh.to <= line.length + 0.1;
+            !(fits && laugh.from >= 0.0 && laugh.by.is_finite())
+        }) {
+            return Err("a laugh lies outside of the line".into());
+        }
         Ok(line)
+    }
+
+    /// The same line with a pause in place of every sound that is a laugh.
+    pub fn without_laughs(&self) -> Line {
+        let mut sounds: Vec<(String, f32)> = Vec::new();
+        for (name, start, end) in self.spans() {
+            let name = if self.laughs_at(0.5 * (start + end)) {
+                PAUSE
+            } else {
+                name
+            };
+            if name != PAUSE || sounds.last().is_none_or(|last| last.0 != PAUSE) {
+                sounds.push((name.to_string(), start));
+            }
+        }
+        Line {
+            sounds,
+            ..self.clone()
+        }
+    }
+
+    /// Whether the character laughs at that moment.
+    pub fn laughs_at(&self, seconds: f32) -> bool {
+        (self.laughs.iter()).any(|laugh| laugh.from <= seconds && seconds <= laugh.to)
     }
 
     /// Each sound with its beginning and end.

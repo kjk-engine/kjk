@@ -34,6 +34,12 @@ pub struct Take {
     /// and tilted to the left ear.
     #[serde(default)]
     pub head: Vec<[f32; 3]>,
+    /// The same for the trunk of someone who laughs, and how far (metres) the
+    /// left and the right shoulder go up. Empty in a line without a laugh.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trunk: Vec<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shoulders: Vec<[f32; 2]>,
     /// How far (degrees) the eyes point to the left and up. This counts from
     /// what the face looks at, and the eyes stay there while the head moves.
     /// With `free_eyes` it counts from straight ahead of the head.

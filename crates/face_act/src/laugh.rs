@@ -11,9 +11,16 @@
 //! than 18. Ours swings about half as much, because the character may stand in
 //! a conversation. The opening of the mouth beat by 7% of its size, and the
 //! largest jolts of a head were four to five times as large as the small ones.
+//!
+//! A laugh in a voice line has the bouts and the "ha" of its recording
+//! (`Heard`). Everything else about it is the same.
+
+use serde::{Deserialize, Serialize};
 
 use crate::act::Dice;
 
+/// How long (seconds) after the start of a bout its first "ha" comes.
+const FIRST_S: f32 = 0.08;
 /// The least and the most seconds of a bout and of the breath after it.
 const BOUT_S: [f32; 2] = [1.2, 2.3];
 const BREATH_S: [f32; 2] = [0.35, 0.75];
@@ -67,6 +74,10 @@ const LOOKS_UP: f32 = 0.6;
 /// expression's own jaw is 1. Every laugh has one opening of its own.
 const MOUTH_BEGINS: f32 = 0.5;
 const MOUTH_HOLDS: [f32; 2] = [1.05, 1.45];
+/// How long (seconds) after the start of a bout the mouth is at its widest. A
+/// laugh in a recording begins with an open mouth.
+const OPENS_S: [f32; 2] = [0.24, 0.5];
+const OPENS_HEARD_S: [f32; 2] = [0.12, 0.3];
 /// What share of this opening the mouth has at the top of the first bout and
 /// of a later one, at the end of a bout, and in a breath.
 const MOUTH_FIRST: [f32; 2] = [1.12, 1.25];
@@ -90,6 +101,157 @@ const LIDS_BACK: f32 = 0.1;
 const LIFTS: f32 = 0.24;
 const PRESSES: f32 = 0.26;
 
+/// How much less the lips part in a laugh than the jaw opens, as a share.
+pub const PARTS: f32 = 0.8;
+/// How much stronger the strongest "ha" makes the corners of the mouth than no
+/// "ha", as a share, and the same for the cheeks with the nose.
+pub const SHAKES: [f32; 2] = [0.22, 0.36];
+
+/// A face opens the mouth this long (seconds) before the first "ha" of a
+/// recording.
+const LEADS_S: f32 = 0.22;
+/// A silence longer than this (seconds) between two "ha" is a breath. A bout
+/// longer than the second number is cut in two where it pauses longest.
+const BREATH_FROM_S: f32 = 0.5;
+const BOUT_MOST_S: f32 = 2.8;
+/// How long (seconds) a bout goes on after its last "ha" began.
+const LAST_S: f32 = 0.22;
+/// How much less the head swings in a bout of one single "ha" than in one of
+/// the second number (seconds).
+const SHORT: f32 = 0.45;
+const SHORT_S: f32 = 1.3;
+
+/// A laugh that is heard in a recording.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Heard {
+    /// When it begins and ends (seconds).
+    pub from: f32,
+    pub to: f32,
+    /// How hard the character laughs. A quiet "heh" is 0.2 and a roaring laugh
+    /// is 1.
+    pub by: f32,
+    /// When each "ha" begins (seconds), and how strong it is against the
+    /// strongest one, from 0 to 1.
+    #[serde(default)]
+    pub beats: Vec<(f32, f32)>,
+}
+
+impl Heard {
+    /// The bouts of the laugh. Their times count from `LEADS_S` before it.
+    fn bouts(&self) -> Vec<Bout> {
+        let start = self.from - LEADS_S;
+        let mut beats: Vec<(f32, f32)> = (self.beats.iter())
+            .filter(|(at, by)| at.is_finite() && by.is_finite())
+            .map(|(at, by)| (at - start, by.clamp(0.0, 1.0)))
+            .collect();
+        if beats.is_empty() {
+            beats.push((LEADS_S, 1.0));
+        }
+        beats.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut groups: Vec<Vec<(f32, f32)>> = Vec::new();
+        for beat in beats {
+            match groups.last_mut() {
+                Some(group)
+                    if (group.last()).is_some_and(|last| beat.0 - last.0 < BREATH_FROM_S) =>
+                {
+                    group.push(beat);
+                }
+                _ => groups.push(vec![beat]),
+            }
+        }
+        let mut at = 0;
+        while let Some(group) = groups.get_mut(at) {
+            let long = group[group.len() - 1].0 - group[0].0;
+            // Not at the edges, so that both halves are bouts.
+            let cuts = 2..group.len().saturating_sub(1);
+            let pause = |n: &usize| group[*n].0 - group[*n - 1].0;
+            let cut = cuts.max_by(|a, b| pause(a).total_cmp(&pause(b)));
+            match cut {
+                Some(cut) if long > BOUT_MOST_S => {
+                    let rest = group.split_off(cut);
+                    groups.insert(at + 1, rest);
+                }
+                _ => at += 1,
+            }
+        }
+        let begins: Vec<f32> = groups.iter().map(|group| group[0].0 - FIRST_S).collect();
+        (groups.into_iter().enumerate())
+            .map(|(n, beats)| {
+                let next = begins.get(n + 1).copied();
+                let ends = beats[beats.len() - 1].0 + LAST_S;
+                let ends = next.map_or(ends, |next| ends.min(next - 0.1));
+                let long = (ends - begins[n]).max(0.15);
+                let most = beats.iter().map(|beat| beat.1).fold(0.0, f32::max);
+                let short = SHORT + (1.0 - SHORT) * smooth(long / SHORT_S);
+                Bout {
+                    begins: begins[n],
+                    long,
+                    breath: next.map_or(BREATH_S[1], |next| (next - begins[n] - long).max(0.1)),
+                    strong: (0.6 + 0.4 * most) * short,
+                    beats: Some(beats),
+                }
+            })
+            .collect()
+    }
+}
+
+/// A part of a laugh between two breaths.
+struct Bout {
+    begins: f32,
+    long: f32,
+    /// How long the breath after it is.
+    breath: f32,
+    strong: f32,
+    /// The "ha" of a recording. Without one, dice throw them.
+    beats: Option<Vec<(f32, f32)>>,
+}
+
+/// One "ha": when it begins, how strong it is, and what is different about it.
+struct Jolt {
+    at: f32,
+    size: f32,
+    rolls: [f32; 6],
+}
+
+impl Bout {
+    /// Every "ha" of the bout. Most of them are weak and a few are strong. The
+    /// first ones of a bout are the strongest, and some stay away.
+    fn jolts(&self, seed: u64) -> Vec<Jolt> {
+        let mut uneven = Dice(seed ^ u64::from(self.begins.to_bits()));
+        let mut roll = || std::array::from_fn(|_| uneven.roll());
+        if let Some(beats) = &self.beats {
+            return (beats.iter())
+                .map(|&(at, by)| Jolt {
+                    at,
+                    size: JOLT_LEAST + (1.0 - JOLT_LEAST) * by * by,
+                    rolls: roll(),
+                })
+                .collect();
+        }
+        let ends = self.begins + self.long;
+        let mut jolts = Vec::new();
+        let mut at = self.begins + FIRST_S;
+        let mut leads = true;
+        while at < ends {
+            let along = (at - self.begins) / self.long;
+            let rolls: [f32; 6] = roll();
+            let size = if leads { 0.8 } else { rolls[0].powi(2) };
+            if leads || rolls[1] > JOLT_SKIPS {
+                let size = between([JOLT_LEAST, 1.0], size);
+                jolts.push(Jolt {
+                    at,
+                    size: self.strong * size * (1.0 - 0.6 * along),
+                    rolls,
+                });
+            }
+            at += between(JOLT_S, rolls[5]) + JOLT_SLOWS_S * along;
+            leads = false;
+        }
+        jolts
+    }
+}
+
 /// What a laugh adds to its expression at one moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Laugh {
@@ -110,6 +272,43 @@ pub struct Laugh {
     pub lids: f32,
     pub lifts: f32,
     pub presses: f32,
+}
+
+impl Laugh {
+    /// How much stronger or weaker than in the expression `control` is now.
+    pub fn factor(&self, control: &str) -> f32 {
+        let is = |names: &[&str]| names.iter().any(|name| control.starts_with(name));
+        let opens = |least: f32| 1.0 + (1.0 - least) * (self.mouth - 1.0);
+        let shakes = |n: usize| 1.0 + SHAKES[n] * (self.shakes[n] - 0.4);
+        if is(&["jaw_drop"]) {
+            opens(0.0)
+        } else if is(&["lower_lip_depressor"]) {
+            opens(PARTS)
+        } else if is(&["upper_lip_raiser"]) {
+            opens(PARTS) * shakes(1)
+        } else if is(&["lip_corner_puller"]) {
+            shakes(0)
+        } else if is(&["cheek_raiser", "nose_wrinkler"]) {
+            shakes(1)
+        } else {
+            1.0
+        }
+    }
+
+    /// The controls that it moves besides those of its expression.
+    pub fn more(&self) -> [(&'static str, f32); 5] {
+        [
+            ("eyes_closed", self.eyes),
+            ("lid_tightener", self.lids),
+            ("inner_brow_raiser", self.lifts),
+            ("outer_brow_raiser", self.lifts),
+            ("brow_lowerer", self.presses),
+        ]
+    }
+}
+
+fn between([least, most]: [f32; 2], roll: f32) -> f32 {
+    least + (most - least) * roll
 }
 
 fn smooth(t: f32) -> f32 {
@@ -155,8 +354,17 @@ fn through(knots: &[(f32, f32)], t: f32) -> f32 {
 
 /// The laugh number `seed` at `t` seconds after it began.
 pub fn laugh(seed: u64, t: f32) -> Laugh {
+    play(seed, t, None)
+}
+
+/// The movement for `heard` at the moment `t` of its recording. `seed` decides
+/// what the recording does not tell.
+pub fn follow(seed: u64, heard: &Heard, t: f32) -> Laugh {
+    play(seed, t - heard.from + LEADS_S, Some(heard.bouts()))
+}
+
+fn play(seed: u64, t: f32, heard: Option<Vec<Bout>>) -> Laugh {
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x1a06);
-    let between = |[least, most]: [f32; 2], roll: f32| least + (most - least) * roll;
     let mut now = Laugh {
         head: [0.0; 3],
         trunk: [0.0; 3],
@@ -178,16 +386,37 @@ pub fn laugh(seed: u64, t: f32) -> Laugh {
     let (mut jaw, mut raised) = (0.0, 0.0);
     let mut side = if dice.roll() < 0.5 { -1.0 } else { 1.0 };
     let holds = between(MOUTH_HOLDS, dice.roll());
-    let (mut begins, mut first, mut filled) = (0.0f32, true, 0.0);
-    // Two bouts more than needed, because the curve looks ahead.
-    while begins < t + 2.0 * (BOUT_S[1] + BREATH_S[1]) {
-        let long = between(BOUT_S, dice.roll());
-        let breath = between(BREATH_S, dice.roll());
-        let strong = if first {
-            1.0
-        } else {
-            between([0.6, 1.0], dice.roll())
+    let opens_s = if heard.is_some() {
+        OPENS_HEARD_S
+    } else {
+        OPENS_S
+    };
+    let (mut after, mut first, mut filled) = (0.0f32, true, 0.0);
+    let mut told = heard.map(Vec::into_iter);
+    loop {
+        let bout = match &mut told {
+            Some(bouts) => bouts.next(),
+            // Two bouts more than needed, because the curve looks ahead.
+            None => (after < t + 2.0 * (BOUT_S[1] + BREATH_S[1])).then(|| Bout {
+                begins: after,
+                long: between(BOUT_S, dice.roll()),
+                breath: between(BREATH_S, dice.roll()),
+                strong: if first {
+                    1.0
+                } else {
+                    between([0.6, 1.0], dice.roll())
+                },
+                beats: None,
+            }),
         };
+        let Some(bout) = bout else { break };
+        let &Bout {
+            begins,
+            long,
+            breath,
+            strong,
+            ..
+        } = &bout;
         let ends = begins + long;
 
         // The head goes back, falls forward and comes up for the breath. It
@@ -219,7 +448,7 @@ pub fn laugh(seed: u64, t: f32) -> Laugh {
 
         // The mouth springs open and then only wanders a little.
         let top = between(if first { MOUTH_FIRST } else { MOUTH_TOP }, dice.roll());
-        let opened = begins + between([0.24, 0.5], dice.roll());
+        let opened = begins + between(opens_s, dice.roll());
         opens.extend([
             (opened, holds * top),
             (
@@ -254,33 +483,20 @@ pub fn laugh(seed: u64, t: f32) -> Laugh {
         raised += FILLS_M * fills - SLUMPS_M * slumps;
 
         if (begins..ends + breath + 0.3).contains(&t) {
-            // Most jolts are weak and a few are strong. The first ones of a
-            // bout are the strongest, and some stay away.
-            let mut uneven = Dice(seed ^ u64::from(begins.to_bits()));
-            let mut at = begins + 0.08;
-            let mut leads = true;
-            while at < ends {
-                let along = (at - begins) / long;
-                let rolls: [f32; 6] = std::array::from_fn(|_| uneven.roll());
-                let size = if leads { 0.8 } else { rolls[0].powi(2) };
-                let size = strong * between([JOLT_LEAST, 1.0], size) * (1.0 - 0.6 * along);
-                if leads || rolls[1] > JOLT_SKIPS {
-                    let by = size * jolt(JOLT_SHAPE_S, t - at);
-                    now.head[1] -= JOLT_DEG[1] * by;
-                    now.head[0] += JOLT_DEG[0] * (2.0 * rolls[2] - 1.0) * by;
-                    now.head[2] += JOLT_DEG[2] * (2.0 * rolls[3] - 1.0) * by;
-                    // The jaw goes its own way, up or down.
-                    jaw += JOLT_JAW * (1.6 * rolls[4] - 1.0) * jolt(JOLT_SHAPE_S, t - at - 0.02);
-                    for (shakes, late) in now.shakes.iter_mut().zip(JOLT_LATE_S) {
-                        *shakes += size * jolt(JOLT_SHAPE_S, t - at - late);
-                    }
-                    let shake = (SHAKE_LEAST + (1.0 - SHAKE_LEAST) * size.min(0.7))
-                        * jolt(SHAKE_SHAPE_S, t - at + 0.03);
-                    now.trunk[1] -= SHAKE_DEG * shake;
-                    raised += SHAKE_M * shake;
+            for Jolt { at, size, rolls } in bout.jolts(seed) {
+                let by = size * jolt(JOLT_SHAPE_S, t - at);
+                now.head[1] -= JOLT_DEG[1] * by;
+                now.head[0] += JOLT_DEG[0] * (2.0 * rolls[2] - 1.0) * by;
+                now.head[2] += JOLT_DEG[2] * (2.0 * rolls[3] - 1.0) * by;
+                // The jaw goes its own way, up or down.
+                jaw += JOLT_JAW * (1.6 * rolls[4] - 1.0) * jolt(JOLT_SHAPE_S, t - at - 0.02);
+                for (shakes, late) in now.shakes.iter_mut().zip(JOLT_LATE_S) {
+                    *shakes += size * jolt(JOLT_SHAPE_S, t - at - late);
                 }
-                at += between(JOLT_S, rolls[5]) + JOLT_SLOWS_S * along;
-                leads = false;
+                let shake = (SHAKE_LEAST + (1.0 - SHAKE_LEAST) * size.min(0.7))
+                    * jolt(SHAKE_SHAPE_S, t - at + 0.03);
+                now.trunk[1] -= SHAKE_DEG * shake;
+                raised += SHAKE_M * shake;
             }
         }
         if ends + breath < t - 8.0 {
@@ -290,7 +506,7 @@ pub fn laugh(seed: u64, t: f32) -> Laugh {
                 knots.drain(..last);
             }
         }
-        begins = ends + breath;
+        after = ends + breath;
         filled = breath;
         first = false;
     }
@@ -430,6 +646,68 @@ mod tests {
         sizes.sort_by(f32::total_cmp);
         let at = |share: f32| sizes[(share * sizes.len() as f32) as usize];
         assert!(at(0.9) > 3.0 * at(0.25), "{} and {}", at(0.25), at(0.9));
+    }
+
+    /// Seven "ha", a breath, and four more.
+    fn heard() -> Heard {
+        let first = (0..7).map(|n| (1.0 + 0.2 * n as f32, 1.0 - 0.1 * n as f32));
+        let second = (0..4).map(|n| (3.1 + 0.22 * n as f32, 0.6 - 0.1 * n as f32));
+        Heard {
+            from: 1.0,
+            to: 4.0,
+            by: 0.8,
+            beats: first.chain(second).collect(),
+        }
+    }
+
+    #[test]
+    fn a_heard_laugh_has_the_bouts_of_its_recording() {
+        let bouts = heard().bouts();
+        assert_eq!(bouts.len(), 2);
+        let counts: Vec<usize> = (bouts.iter()).map(|bout| bout.jolts(1).len()).collect();
+        assert_eq!(counts, [7, 4]);
+        // A roaring laugh without a breath still has more than one bout.
+        let long = Heard {
+            to: 7.0,
+            beats: (0..30).map(|n| (1.0 + 0.2 * n as f32, 1.0)).collect(),
+            ..heard()
+        };
+        assert!(long.bouts().iter().all(|bout| bout.long < 3.2));
+        // A single "heh", and a laugh in which no "ha" was found.
+        for beats in [vec![(1.0, 1.0)], Vec::new()] {
+            assert_eq!(Heard { beats, ..heard() }.bouts().len(), 1);
+        }
+    }
+
+    #[test]
+    fn every_strong_ha_of_a_recording_shakes_the_face() {
+        let heard = heard();
+        for seed in 0..60 {
+            for &(at, by) in heard.beats.iter().filter(|beat| beat.1 > 0.5) {
+                let shakes = |t: f32| follow(seed, &heard, t).shakes[0];
+                let peak = (0..30).map(|n| shakes(at + 0.01 * n as f32));
+                let peak = peak.fold(0.0, f32::max);
+                assert!(peak > 0.6 * by * by, "{seed}: {peak} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_heard_laugh_never_jumps() {
+        let heard = heard();
+        for seed in 0..60 {
+            let film: Vec<Laugh> = (0..6 * RATE)
+                .map(|n| follow(seed, &heard, n as f32 / RATE as f32))
+                .collect();
+            for pair in film.windows(2) {
+                for axis in 0..3 {
+                    let speed = (pair[1].head[axis] - pair[0].head[axis]).abs() * RATE as f32;
+                    assert!(speed < 140.0, "{seed}: {speed} degrees a second");
+                }
+                let opens = (pair[1].mouth - pair[0].mouth).abs() * RATE as f32;
+                assert!(opens < 14.0, "{seed}: the mouth opens by {opens} a second");
+            }
+        }
     }
 
     #[test]

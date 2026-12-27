@@ -2,8 +2,8 @@
 
     python lines.py LIST.jsonl LINES_FOLDER [--from N] [--count N]
 
-LIST.jsonl comes from `games.py`. Each recording gets LINES_FOLDER/<voice>.json with its text, sounds, words, loudness and pitch, as
-docs/FACE.md describes it. A line that has a file already keeps its `moods` and its `acting`. One process does about 65 lines a minute.
+LIST.jsonl comes from `games.py`. Each recording gets LINES_FOLDER/<voice>.json with its text, sounds, words, laughs, loudness and
+pitch, as docs/FACE.md describes it. A line that has a file already keeps its `moods` and its `acting`. One process does about 65 lines a minute.
 Several can share the work with `--from` and `--count`.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
+import laughs
 import speech
 
 # Noises that a writer puts between stars. Every other word between stars is a word that the speaker stresses.
@@ -49,11 +50,12 @@ def decode(path: Path) -> np.ndarray:
     return speech.load(io.BytesIO(subprocess.run(command, input=raw, capture_output=True, check=True).stdout))
 
 
-def line(wave: np.ndarray, text: str) -> dict:
-    length = len(wave) / speech.RATE
+def line(wave: np.ndarray, written: str) -> dict:
+    """The line file of a recording. `written` is its text with the directions of the writer."""
+    length, text = len(wave) / speech.RATE, spoken(written)
     heard = speech.listen(wave, text)
     loud, pitch, middle = speech.curves(wave)
-    return {
+    made = {
         "text": text,
         "length": round(length, 3),
         "sounds": [[name, round(begin, 3)] for name, begin in heard.sounds],
@@ -67,6 +69,8 @@ def line(wave: np.ndarray, text: str) -> dict:
         "hz": round(middle, 1),
         "level": round(float(20 * np.log10(np.percentile(np.abs(wave), 98) + 1e-6)), 1),
     }
+    made["laughs"] = laughs.find(wave, made, written)
+    return made
 
 
 def main():
@@ -82,7 +86,7 @@ def main():
     for i, row in enumerate(rows, 1):
         out = given.out / f"{row['voice']}.json"
         try:
-            made = line(decode(Path(row["wav"])), spoken(row["text"]))
+            made = line(decode(Path(row["wav"])), row["text"])
         except (subprocess.CalledProcessError, ValueError, RuntimeError) as error:
             print(row["voice"], repr(error)[:160], flush=True)
             failed += 1
