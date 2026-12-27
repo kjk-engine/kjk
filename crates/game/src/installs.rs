@@ -2145,6 +2145,21 @@ impl Install {
         Ok(catalogue(&records, &self.plugins)?.universe)
     }
 
+    /// The port `name` of a server without game files, from the records of the game and of the
+    /// profile's mods (`server_port`).
+    pub fn port(
+        &self,
+        name: &str,
+        anims: Arc<sim::motion::AnimTable>,
+    ) -> Result<sim::Level, String> {
+        let content = server_port::Content {
+            records: self.content_records()?,
+            vehicles: &self.plugins.vehicles,
+            space: &self.plugins.space,
+        };
+        server_port::port_of(content, name, anims).map_err(|why| why.to_string())
+    }
+
     /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.
     pub fn record_db(&self) -> Option<&record::RecordDB> {
         self.record_db.as_deref()

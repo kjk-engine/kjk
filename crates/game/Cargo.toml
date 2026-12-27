@@ -32,6 +32,7 @@ level_data.workspace = true
 record.workspace = true
 vehicle_api.workspace = true
 faction_api.workspace = true
+server_port.workspace = true
 faction_builtin.workspace = true
 kjk_anim.workspace = true
 space_api.workspace = true

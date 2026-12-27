@@ -125,6 +125,7 @@ mod gait;
 pub mod gait_probes;
 pub mod going_view;
 mod gpu_load;
+pub mod server_ports;
 pub mod space_arena;
 mod space_sky;
 pub mod space_trips;

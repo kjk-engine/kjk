@@ -277,8 +277,9 @@ impl Player {
 }
 
 fn client(now: NetTime, nonce: u64, token: Option<u64>) -> CellClient {
-    let edition = rules::DEFAULTS.handshake_edition();
-    let mut client = CellClient::connect_with_rules(now, nonce, token, edition);
+    let modes = combat_builtin::combat_modes().mode_versions();
+    let rules = (rules::DEFAULTS.handshake_edition(), modes);
+    let mut client = CellClient::connect_with_rules(now, nonce, token, rules);
     client.rings = Rings::SHORT;
     client
 }
@@ -398,7 +399,7 @@ impl Players {
         let landed = self.until(
             "the ship stands in the other port",
             60,
-            flies(Goal::Land(Ports::site(1))),
+            flies(Goal::Land(server_port::site(&settings.universes[1].planet))),
             both(|one| one.is_in_port() && one.ship().is_some()),
         )?;
         let same = crew

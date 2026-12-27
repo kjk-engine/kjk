@@ -410,6 +410,37 @@ impl Stage {
         })
     }
 
+    /// The port `name` of a server without game files (`crate::server_ports`). The characters
+    /// come from KOTOR 1, whose star systems the server has too.
+    fn server_port(
+        discovery: &Discovery,
+        name: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        use crate::server_ports;
+        let installer = Arc::new(
+            Installer::open_with_profile(discovery, vfs::Game::Kotor1, anims, true, profile)?
+                .with_combat_modes(combat_modes.clone()),
+        );
+        Ok(Stage {
+            name: name.into(),
+            level: server_ports::level(&installer, name)?,
+            spawn: [0.0; 3],
+            yaw: server_ports::YAW,
+            model: None,
+            scene: Some(Box::new(server_ports::scene(name))),
+            plan: None,
+            installer: Some(installer),
+            seats,
+            sheet: sim::combat::Sheet::dev_soldier(),
+            guests: sim::Guests::Avatars,
+            face_off: None,
+        })
+    }
+
     /// The arena's rules and Jedi on a real area (`arena@MODULE`, and the
     /// sandbox): the module's rooms, lightmaps and lights as they are, its
     /// event scripts gone, so fights and their lights can be tried in a lit
@@ -576,6 +607,9 @@ impl Stage {
             }
             crate::space_arena::NAME => {
                 Stage::space(discovery, anims, seats, profile, combat_modes)
+            }
+            _ if server_port::is_port(name) => {
+                Stage::server_port(discovery, name, anims, seats, profile, combat_modes)
             }
             crate::arena::SANDBOX => Stage::module_arena_with_profile(
                 discovery,

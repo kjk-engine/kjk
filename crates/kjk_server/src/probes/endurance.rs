@@ -450,13 +450,11 @@ impl Cast {
                 self.crews[at].to = 1 - here;
             }
             let to = self.crews[at].to;
+            let there = &self.settings.universes[usize::from(to)];
             let goal = match () {
                 () if pilot.is_in_port() => Goal::Launch,
-                () if to == here => Goal::Land(Ports::site(to)),
-                () => {
-                    let systems = &self.settings.universes[usize::from(to)].systems;
-                    Goal::Jump(InternId::of(&systems[0]))
-                }
+                () if to == here => Goal::Land(server_port::site(&there.planet)),
+                () => Goal::Jump(InternId::of(&there.systems[0])),
             };
             players[self.crews[at].first].travels(now, goal);
         }

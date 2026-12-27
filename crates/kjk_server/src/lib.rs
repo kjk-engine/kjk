@@ -6,6 +6,8 @@
 //! has the star systems and the vehicles that come with kjk and needs no files of a game
 //! ([`Ports`]).
 
+#[cfg(feature = "probes")]
+pub mod game_probes;
 mod ports;
 #[cfg(feature = "probes")]
 pub mod probes;
