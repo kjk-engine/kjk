@@ -512,6 +512,13 @@ struct Gpu {
     /// How many places each chunk of the pass that runs worked on
     /// (`counted` in `gpu.wgsl`).
     counted: wgpu::Buffer,
+    /// How many chunks of a pass the card holds at once. On Metal it is one.
+    /// With many at once, an M4 Max left out whole chunks, and some rays met
+    /// nothing where a surface stood, which no count shows. With one at a
+    /// time, two bakes of the Dune Sea gave the same light, as fast as
+    /// before (27 December 2026). Vulkan on an RTX 4080 gave the same files
+    /// twice with no limit.
+    at_once: usize,
 }
 
 /// A sign that the card came to the end of each submission. wgpu takes a
@@ -631,6 +638,7 @@ impl Gpu {
             timer,
             receipts,
             counted,
+            at_once: if info.backend == wgpu::Backend::Metal { 1 } else { usize::MAX },
         })
     }
 
@@ -806,6 +814,13 @@ impl Gpu {
     /// never finished, and that panic would hide the message.
     fn wait(&self, step: &str) -> Result<(), String> {
         self.wait_each(Vec::new(), step)
+    }
+
+    /// Waits for one submission of `step`.
+    fn wait_for(&self, submission: wgpu::SubmissionIndex, step: &str) -> Result<(), String> {
+        (self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(WAIT_LIMIT) }))
+            .map(|_| ())
+            .map_err(|error| format!("waiting for the graphics card to finish {step}: {error}"))
     }
 
     /// `wait`, with `WAIT_LIMIT` for each submission of `submitted` in turn
@@ -1025,7 +1040,7 @@ impl Passes<'_> {
     /// that adds to what is there has one try.
     ///
     /// The chunks are submitted one after the other with no wait between
-    /// them, so the card is kept busy and works at its full speed. Each
+    /// them, up to `Gpu::at_once`, so the card is kept busy. Each
     /// chunk is still a submission of its own, short enough for the two
     /// seconds Windows gives a submission.
     fn run_with(
@@ -1046,13 +1061,17 @@ impl Passes<'_> {
         for _ in 0..tries {
             self.gpu.forget_timestamps();
             self.gpu.checked("clearing the counts", &[], |encoder| encoder.clear_buffer(&self.gpu.counted, 0, None))?;
-            let submitted = (chunks.iter().enumerate())
-                .map(|(k, &first)| {
-                    let last = k + 1 == chunks.len();
-                    self.submit((pipeline, own), mode, (first, CHUNK.min(end - first), k, last), numbers, sun)
-                })
-                .collect();
-            if let Err(error) = self.gpu.wait_each(submitted, &step) {
+            let mut waiting = std::collections::VecDeque::new();
+            for (k, &first) in chunks.iter().enumerate() {
+                if waiting.len() >= self.gpu.at_once
+                    && let Some(oldest) = waiting.pop_front()
+                {
+                    self.gpu.wait_for(oldest, &step)?;
+                }
+                let last = k + 1 == chunks.len();
+                waiting.push_back(self.submit((pipeline, own), mode, (first, CHUNK.min(end - first), k, last), numbers, sun));
+            }
+            if let Err(error) = self.gpu.wait_each(waiting.into(), &step) {
                 self.gpu.forget_timestamps();
                 return Err(error);
             }
