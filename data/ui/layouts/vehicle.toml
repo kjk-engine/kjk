@@ -1,0 +1,124 @@
+# The screen for the vehicle that the player's character sits in. Its three pages
+# (Crew, Squad and Parts) share this layout: a list, a text about the chosen row,
+# a button that goes through the companions or the parts, and four buttons for
+# orders. The screen crates/ui/src/screens/vehicle.rs names it as "kjk:vehicle"
+# and gives the controls their words. docs/UI-LAYOUTS.md describes the format.
+layout = "vehicle"
+frame = [800, 600]
+
+[root]
+like = "optionsmain"
+
+[[control]]
+tag = "LBL_TITLE"
+part = "optionsmain:LBL_TITLE"
+
+[[control]]
+tag = "LBL_BAR1"
+part = "optionsmain:LBL_BAR1"
+
+[[control]]
+tag = "LBL_BAR2"
+part = "optionsmain:LBL_BAR2"
+
+[[control]]
+tag = "BTN_TAB0"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 76
+top = 96
+width = 209
+height = 24
+text = ""
+move_to = { left = "BTN_TAB2", right = "BTN_TAB1", down = "LB_ROWS" }
+
+[[control]]
+tag = "BTN_TAB1"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 295
+top = 96
+width = 210
+height = 24
+text = ""
+move_to = { left = "BTN_TAB0", right = "BTN_TAB2", down = "LB_ROWS" }
+
+[[control]]
+tag = "BTN_TAB2"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 515
+top = 96
+width = 209
+height = 24
+text = ""
+move_to = { left = "BTN_TAB1", right = "BTN_TAB0", down = "LB_ROWS" }
+
+[[control]]
+tag = "LB_ROWS"
+part = "saveload:LB_GAMES"
+left = 76
+top = 132
+width = 648
+height = 226
+move_to = { up = "BTN_TAB0", down = "BTN_CHOICE" }
+
+[[control]]
+tag = "LB_DESC"
+part = "optfeedback:LB_DESC"
+left = 76
+top = 368
+width = 648
+height = 62
+
+[[control]]
+tag = "BTN_CHOICE"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 236
+top = 440
+width = 328
+height = 24
+text = ""
+move_to = { up = "LB_ROWS", down = "BTN_ACT0" }
+
+[[control]]
+tag = "BTN_ACT0"
+part = "optionsmain:BTN_BACK"
+left = 76
+top = 476
+width = 209
+text = ""
+move_to = { up = "BTN_CHOICE", right = "BTN_ACT1", down = "BTN_ACT2" }
+
+[[control]]
+tag = "BTN_ACT1"
+part = "optionsmain:BTN_BACK"
+left = 295
+top = 476
+width = 210
+text = ""
+move_to = { up = "BTN_CHOICE", left = "BTN_ACT0", down = "BTN_ACT3" }
+
+[[control]]
+tag = "BTN_ACT2"
+part = "optionsmain:BTN_BACK"
+left = 76
+top = 516
+width = 209
+text = ""
+move_to = { up = "BTN_ACT0", right = "BTN_ACT3" }
+
+[[control]]
+tag = "BTN_ACT3"
+part = "optionsmain:BTN_BACK"
+left = 295
+top = 516
+width = 210
+text = ""
+move_to = { up = "BTN_ACT1", left = "BTN_ACT2", right = "BTN_BACK" }
+
+[[control]]
+tag = "BTN_BACK"
+part = "optionsmain:BTN_BACK"
+left = 515
+top = 516
+width = 209
+text = "Close"
+move_to = { up = "BTN_CHOICE", left = "BTN_ACT3" }

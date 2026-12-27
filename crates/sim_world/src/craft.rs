@@ -14,7 +14,7 @@ use sim_core::{
     CraftPos, DetQuat, GravityField, InternId, Medium, PartInstanceId, Rebase, RigidXform, SimId,
 };
 
-use crate::travel::Travel;
+use crate::travel::{Charts, Travel};
 
 /// How many seats a vehicle has at most.
 pub const MAX_SEATS: usize = 64;
@@ -619,6 +619,9 @@ pub struct CraftSystems {
     pub spent_ms: u32,
     /// The craft whose shot put it out of action last.
     pub felled_by: Option<SimId>,
+    /// How many of its crew without a body have left it in escape pods since it was put out
+    /// of action.
+    pub crew_gone: u8,
     /// What mods change about its numbers, sorted.
     pub effects: Vec<StatEffect>,
 }
@@ -703,6 +706,7 @@ impl CraftSystems {
         out.u32(self.spent_ms);
         // An object that does not exist has the highest number.
         out.u32(self.felled_by.map_or(u32::MAX, |id| id.0));
+        out.u8(self.crew_gone);
         out.u8(self.effects.len().min(MOST_STAT_EFFECTS) as u8);
         for effect in self.effects.iter().take(MOST_STAT_EFFECTS) {
             effect.of.encode(out);
@@ -783,6 +787,7 @@ impl CraftSystems {
             shield_wait_ms: [input.u16()?, input.u16()?, input.u16()?, input.u16()?],
             spent_ms: input.u32()?,
             felled_by: Some(input.u32()?).filter(|id| *id != u32::MAX).map(SimId),
+            crew_gone: input.u8()?,
             effects: Self::decode_effects(input)?,
         })
     }
@@ -1336,6 +1341,7 @@ pub struct CraftState {
     pub helm: Option<Helm>,
     pub travel: Option<Travel>,
     pub object: Option<SpaceObject>,
+    pub charts: Option<Charts>,
 }
 
 impl CraftState {
@@ -1385,6 +1391,7 @@ impl CraftState {
             self.helm.is_some(),
             self.travel.is_some(),
             self.object.is_some(),
+            self.charts.is_some(),
         ];
         out.u16((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u16::from(*has) << bit));
         if let Some(body) = &self.body {
@@ -1417,12 +1424,15 @@ impl CraftState {
         if let Some(object) = &self.object {
             object.encode(out);
         }
+        if let Some(charts) = &self.charts {
+            charts.encode(out);
+        }
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
         let at = input.at();
         let mask = input.u16()?;
-        if mask == 0 || mask >> 10 != 0 {
+        if mask == 0 || mask >> 11 != 0 {
             return Err(input.invalid("parts of a craft", at));
         }
         let has = |bit: u8| mask & 1 << bit != 0;
@@ -1437,6 +1447,7 @@ impl CraftState {
             helm: has(7).then(|| Helm::decode(input)).transpose()?,
             travel: has(8).then(|| Travel::decode(input)).transpose()?,
             object: has(9).then(|| SpaceObject::decode(input)).transpose()?,
+            charts: has(10).then(|| Charts::decode(input)).transpose()?,
         })
     }
 }

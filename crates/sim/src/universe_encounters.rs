@@ -296,10 +296,10 @@ impl Universe {
     /// The part of a second in which the scenes are set, shown and kept.
     pub(crate) fn play_scenes(&mut self, (skies, now_ms): (Skies<'_>, u64), watchers: &[Watcher]) {
         let mut scenes = std::mem::take(&mut self.space.scenes);
-        // The records of the place can be gone. Its crafts are like all others then.
-        scenes
-            .0
-            .retain(|place, _| skies.catalog.poi(*place).is_some());
+        // The records of the place can be gone. Its crafts are like all others then. A place
+        // in a system of a generator is unknown only as long as nobody is near.
+        let own = |place: InternId| skies.catalog.poi(place).is_some();
+        (scenes.0).retain(|place, _| skies.catalog.grows() || own(*place));
         let far_m = self.rules().space.traffic.far_m;
         let ids: BTreeSet<SimId> = (scenes.0.values().flat_map(|scene| &scene.ships))
             .filter_map(|ship| ship.craft.map(|(id, _)| id))
@@ -310,8 +310,11 @@ impl Universe {
         }
         let mut visited: BTreeMap<InternId, Vec<Watcher>> = BTreeMap::new();
         for watcher in watchers {
+            let Some(catalog) = self.sky(watcher.cell).map(|sky| sky.catalog) else {
+                continue;
+            };
             let poi = match watcher.origin {
-                Origin::At(place) => skies.catalog.poi(place),
+                Origin::At(place) => catalog.poi(place),
                 _ => None,
             };
             let radius_m = poi.map(|poi| (poi.record.radius_km * 1_000.0) as f32);
@@ -322,7 +325,11 @@ impl Universe {
             }
         }
         for (place, watchers) in visited {
-            let Some(poi) = skies.catalog.poi(place) else {
+            let sky = watchers.first().and_then(|one| self.sky(one.cell));
+            let Some(catalog) = sky.map(|sky| sky.catalog) else {
+                continue;
+            };
+            let Some(poi) = catalog.poi(place) else {
                 continue;
             };
             let scene = scenes.0.entry(place).or_default();
@@ -333,14 +340,14 @@ impl Universe {
             });
             if scene.times == 0 || again {
                 let visit = Visit {
-                    catalog: skies.catalog,
+                    catalog: &catalog,
                     vehicles: skies.vehicles,
                     poi,
                     galaxy_ms: now_ms,
                     times: scene.times,
                     seed: mix64(mix64(skies.seed ^ place.0) ^ u64::from(scene.times)),
                 };
-                let groups = skies.catalog.encounters().create(&visit);
+                let groups = catalog.encounters().create(&visit);
                 scene.ships = ships_of(skies, &groups.unwrap_or_else(BTreeMap::new), now_ms);
                 scene.ships.extend(objects_of(&visit));
                 scene.times = scene.times.saturating_add(1);

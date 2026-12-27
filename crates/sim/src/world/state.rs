@@ -512,7 +512,7 @@ impl SimWorld {
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
         let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
         let craft_rows = world.query_filtered::<crafts::CraftRow, crafts::HasCraft>();
-        Ok(SimWorld {
+        let mut world = SimWorld {
             cell_id: crate::CellId::ROOT,
             world,
             schedule,
@@ -521,7 +521,9 @@ impl SimWorld {
             craft_rows,
             live_ids_scratch: Vec::new(),
             needs_full_prune,
-        })
+        };
+        world.follow_charts();
+        Ok(world)
     }
 
     /// Builder-style setter replacing the world's runtime [`rules::RuleBook`].
@@ -1157,6 +1159,7 @@ impl SimWorld {
             );
             crafts::put(&mut em, crafts::of(&snapshot.crafts, entity.id));
         }
+        self.follow_charts();
         self.world.resource_mut::<DespawnedIds>().ids.clear();
         // Only sanitize script inventory pairs when restoring a snapshot that
         // actually carries an illegal hybrid weapon pair under the active rules

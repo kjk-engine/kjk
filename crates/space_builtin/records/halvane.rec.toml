@@ -2,10 +2,20 @@
 # beside its station.
 schema = 1
 
+# The systems around Halvane come from a generator. A ship can jump to them.
+[[records]]
+record = "kjk.space:galaxy/frontier"
+[records.fields]
+name = "The frontier"
+generator = "kjk.space:frontier"
+generator_version = 1
+seed = 4_051
+
 [[records]]
 record = "kjk.space:system/halvane"
 [records.fields]
 name = "Halvane"
+galaxy = "kjk.space:galaxy/frontier"
 galaxy_km = [212_000_000_000_000_000, -84_000_000_000_000_000, 1_100_000_000_000_000]
 stars = ["kjk.space:body/halvane_sun"]
 look = "kjk.space:look/halvane_sky"

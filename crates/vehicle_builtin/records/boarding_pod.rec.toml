@@ -23,30 +23,35 @@ channels = ["flight"]
 camera = "chase"
 
 [fields.seats.left_front]
+name = "Front left seat"
 order = 1
 kind = "passenger"
 at = [0.4, 0.6, 0.0]
 camera = "chase"
 
 [fields.seats.right_front]
+name = "Front right seat"
 order = 2
 kind = "passenger"
 at = [0.4, -0.6, 0.0]
 camera = "chase"
 
 [fields.seats.left_rear]
+name = "Rear left seat"
 order = 3
 kind = "passenger"
 at = [-0.8, 0.6, 0.0]
 camera = "chase"
 
 [fields.seats.right_rear]
+name = "Rear right seat"
 order = 4
 kind = "passenger"
 at = [-0.8, -0.6, 0.0]
 camera = "chase"
 
 [fields.seats.rear]
+name = "Rear seat"
 order = 5
 kind = "passenger"
 at = [-2.0, 0.0, 0.0]

@@ -1037,6 +1037,9 @@ pub enum Notice {
     /// The seat or the dock port is only for members of a faction, and the character is none or
     /// has a lower rank than it needs.
     NotAMember,
+    /// The vehicle is not at a station with a workshop, so nobody can change its parts
+    /// (`CraftOrder::Part`).
+    NoWorkshop,
     /// The time cannot be skipped now (`Action::SkipTime`).
     CannotWait,
     /// The player of `by` wants to rest or wait. The clock goes on as soon as somebody in each

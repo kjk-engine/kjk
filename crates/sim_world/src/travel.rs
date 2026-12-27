@@ -4,6 +4,9 @@
 //! The ship and everybody in it have a cell of their own on the way, where the ship rests. So
 //! the crew can walk around in it.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
 use bevy_ecs::prelude::Component;
 use sim_core::InternId;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
@@ -196,6 +199,96 @@ impl Travel {
             }),
             _ => return Err(input.invalid("journey of a ship", at)),
         })
+    }
+}
+
+/// What made a galaxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeBy {
+    /// The id of the generator.
+    pub generator: String,
+    pub version: u32,
+    pub seed: u32,
+}
+
+/// Parts of the galaxies that a generator fills with star systems. A save keeps those that
+/// somebody was in, so they stay the same when their records or their generators change later.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GeneratedGalaxies {
+    /// What made each galaxy, by the id of the galaxy's record.
+    pub made_by: BTreeMap<String, MadeBy>,
+    /// The sectors, each with the number of its galaxy's record.
+    pub sectors: BTreeSet<(InternId, [i32; 3])>,
+}
+
+impl GeneratedGalaxies {
+    /// Adds what is in `other` and not in here.
+    pub fn join(&mut self, other: &Self) {
+        for (galaxy, made_by) in &other.made_by {
+            if !self.made_by.contains_key(galaxy) {
+                self.made_by.insert(galaxy.clone(), made_by.clone());
+            }
+        }
+        self.sectors.extend(&other.sectors);
+    }
+
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.made_by.len() as u32);
+        for (galaxy, made_by) in &self.made_by {
+            out.string(galaxy);
+            out.string(&made_by.generator);
+            out.u32(made_by.version);
+            out.u32(made_by.seed);
+        }
+        out.u32(self.sectors.len() as u32);
+        for (galaxy, sector) in &self.sectors {
+            out.u64(galaxy.0);
+            sector.iter().for_each(|part| out.u32(*part as u32));
+        }
+    }
+
+    pub fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        let mut own = Self::default();
+        for _ in 0..input.u32()? {
+            let galaxy = input.string()?;
+            let made_by = MadeBy {
+                generator: input.string()?,
+                version: input.u32()?,
+                seed: input.u32()?,
+            };
+            own.made_by.insert(galaxy, made_by);
+        }
+        for _ in 0..input.u32()? {
+            let galaxy = InternId(input.u64()?);
+            let sector = [input.u32()?, input.u32()?, input.u32()?];
+            (own.sectors).insert((galaxy, sector.map(|part| part as i32)));
+        }
+        Ok(own)
+    }
+}
+
+/// So many sectors are in the charts of a ship at most.
+const MOST_CHARTED: usize = 16;
+
+/// The charts of generated star systems that a ship has on board: the sectors that it is in or
+/// on its way to. The cell of the ship knows every system in these sectors and around them.
+#[derive(Debug, Clone, PartialEq, Eq, Component)]
+pub struct Charts(pub Arc<GeneratedGalaxies>);
+
+impl Charts {
+    pub fn encode(&self, out: &mut Writer) {
+        self.0.encode(out);
+    }
+
+    /// A client gets the charts from its host. Too many of them would make the client busy for
+    /// a long time.
+    pub fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        let at = input.at();
+        let own = GeneratedGalaxies::decode(input)?;
+        if own.sectors.len() > MOST_CHARTED {
+            return Err(input.invalid("number of charted sectors", at));
+        }
+        Ok(Self(Arc::new(own)))
     }
 }
 

@@ -22,6 +22,8 @@ crates" on, is for people who work on kjk.
   "Travel to other places"). A campaign does not have it yet.
 - In open space the suns, planets and moons move smoothly over the sky, and they grow while
   a ship flies to them.
+- A generator makes up star systems around Halvane. A ship can jump to them as to any
+  other star system.
 - `kjk mod check` checks every record and names each mistake.
 
 "What is not built yet" at the end of this page says what is missing.
@@ -462,16 +464,53 @@ sector at a time from the galaxy's `seed`. A sector is a cube with sides of 100 
 years. The same seed always gives the same systems, on every computer. Records that a
 person wrote and records of a generator can be mixed.
 
+The galaxy of kjk is `kjk.space:galaxy/frontier`. Halvane is in it. About 170 generated
+star systems are close to Halvane. The planets of KOTOR and TSL are in no such galaxy, so
+nothing was added around them.
+
+A star system that a person wrote belongs to a galaxy when its field `galaxy` names one.
+This is how a mod makes a galaxy of its own.
+
+```toml
+[[records]]
+record = "my_mod:galaxy/reach"
+[records.fields]
+name = "The reach"
+generator = "kjk.space:frontier"
+generator_version = 1
+seed = 12
+
+[[records]]
+record = "my_mod:system/port"
+[records.fields]
+name = "Port"
+galaxy = "my_mod:galaxy/reach"
+galaxy_km = [0, 0, 0]
+stars = ["my_mod:body/port_sun"]
+```
+
+A galaxy has far more star systems than a computer can hold. The game therefore makes only
+those that a ship can reach. A ship with a player on board has charts. They name the sector
+of the star system in which the ship is. The game knows every star system in that sector and
+in the 26 sectors around it. While a ship jumps, its charts have the sectors of both ends of
+the jump. A ship that arrives in another sector can go on from there, so a journey can lead
+through the whole galaxy. A ship that comes to a star system without such a galaxy has no
+charts any more.
+
+A generated system has the same things as one that a person wrote. A ship can fly to its
+planets and dock at its stations. Two things are missing. The ships that fly on their own do
+not go to generated systems, and the stations there have no markets. A generated system has no
+places to land either.
+
 A generator has a version. A better version of a generator would change a galaxy that
 someone already plays in. kjk therefore keeps every version that a release had, and
 the record's `generator_version` names the one to use.
 
-A game remembers the generator, the version and the seed of each galaxy that it began
-with, and its save has them too. They win over the record. When a mod asks for a newer
+A game remembers the generator, the version and the seed of each galaxy in which a player
+was, and its save has them too. They win over the record. When a mod asks for a newer
 version later, old saves keep their galaxy and new games get the new one.
 
-kjk has one generator, `kjk.space:frontier`. No galaxy of kjk uses it yet. A program
-that is built on kjk can add its own (`space_api::SystemGenerator`), and so can a mod with a WASM
+kjk has one generator, `kjk.space:frontier`. A program that is built on kjk can add its own (`space_api::SystemGenerator`), and so can a mod with a WASM
 module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 
 ## The crates
@@ -536,6 +575,30 @@ probes`. The last one needs the installed games, because it compares the records
 
 The checks are the group `travel` of `kjk sim probes`.
 
+### Star systems of a generator in the simulation
+
+`UniverseCatalog::charted` makes the catalogue for the charts of a ship. It has the systems of
+the records and every system of the sectors nearby. The same charts always give the same
+catalogue. This takes about 50 milliseconds for 170 systems in a build without optimization, and
+the catalogues in use are kept, so the host and the clients of one program share them.
+
+`crates/sim/src/universe_charts.rs` looks once a second where the ships with players are, and
+gives them their charts (`sim_world::travel::Charts`). The charts are a component of the ship.
+They are therefore in snapshots, saves and recordings, and a ship takes them along to another
+cell and to another server. They need 87 bytes in a snapshot, and nothing for a ship without
+charts. `crates/sim/src/world/craft_charts.rs` gives the level of a cell the systems in the
+charts of its ships at the beginning of each tick, after a load, and when a ship arrives in the
+cell. In the game, `crates/game/src/charts.rs` does the same for the level that the views read.
+
+The traffic uses the systems of the records alone (`UniverseCatalog::by_hand`), because it has
+to be the same wherever the players are. The campaign keeps which sectors a player was in and
+what made their galaxies (`script::state::Galaxy::generated`).
+
+A server can have several universes (`docs/SERVER.md`). A ship that jumps to a generated system
+stays in the universe in which it is.
+
+The checks are the group `generated systems` of `kjk sim probes`.
+
 ### Ships that fly on their own in the simulation
 
 `space_api::Traffic` knows where every group of ships is at each moment, and what the markets
@@ -575,6 +638,5 @@ The checks are the groups `traffic`, `traffic near a player`, `raids near a play
   them from `planetary.2da`.
 - Records of the Ebon Hawk and of the large ships of the two games.
 - The transition `masked`. It is loaded like `loading`. `seamless` is refused.
-- Visiting a system that a generator made. A save can hold the sectors that somebody
-  was in, but no player can get into one yet.
+- Traffic, markets and places to land in the star systems that a generator made.
 - Belts and rings in the sky.

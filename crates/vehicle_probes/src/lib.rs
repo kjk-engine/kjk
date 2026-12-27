@@ -5,9 +5,11 @@ pub mod air;
 pub mod baked;
 pub mod battle;
 pub mod boarding;
+pub mod charts;
 pub mod choices;
 pub mod components;
 pub mod crew;
+pub mod crew_orders;
 #[cfg(feature = "mods")]
 mod crowd;
 #[cfg(feature = "mods")]
@@ -56,6 +58,7 @@ pub mod regions;
 pub mod repairs;
 pub mod rolling;
 pub mod rooms;
+pub mod run_over;
 #[cfg(feature = "mods")]
 mod salvage;
 pub mod scripts;
@@ -399,6 +402,11 @@ impl Drive {
     pub fn snapshot(&mut self) -> Result<sim::Snapshot, String> {
         let cell = self.universe.cell_mut(CELL).ok_or("no cell")?;
         Ok(cell.snapshot())
+    }
+
+    /// The level of the first cell.
+    pub const fn level(&self) -> &Level {
+        &self.level
     }
 
     /// The vehicles that the level knows.

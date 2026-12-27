@@ -798,7 +798,8 @@ struct Content {
 fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Content, String> {
     let says = |problems: Vec<record::RecordProblem>| record::list_problems(&problems);
     let vehicles = content_catalog::vehicles(records, &plugins.vehicles).map_err(says)?;
-    // Nobody can visit a generated system yet, so no sector is in it.
+    // A new game knows no sector of a generated galaxy. The catalogue grows when a ship flies
+    // there (`charts`).
     let kept = space_api::GeneratedGalaxies::default();
     let universe = content_catalog::universe(records, &vehicles, &plugins.space, &kept);
     let universe = universe.map_err(says)?;

@@ -199,6 +199,7 @@ impl Plugin for SpaceViewPlugin {
         app.init_resource::<SkyBodies>().add_systems(
             Update,
             renew
+                .after(crate::charts::follow)
                 .run_if(resource_exists::<OwnView>)
                 .run_if(resource_exists::<SceneSwap>)
                 .run_if(resource_exists::<ActiveScenes>),

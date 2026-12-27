@@ -49,6 +49,10 @@ handling record for air, as the courier does.
 | Swap to previous interaction, Swap to next interaction | | Choose where the ship flies to, in a game with travel |
 | Switch party leader | | Set out for the chosen place, in a game with travel |
 | Security, held for one second | | Leave the ship in an escape pod |
+| Follow the next (watching) | Open the vehicle screen | Open the vehicle screen |
+
+"Follow the next (watching)" is the N key on a keyboard. The section "The vehicle screen" explains
+what the screen does.
 
 These keys are the same in every combat mode. The classic combat mode uses many of them for
 itself on foot, frees the mouse pointer and has a camera of its own. While the character
@@ -60,6 +64,37 @@ one, E does that instead.
 In a vehicle with more than six seats the keys 7 to 10 change to those seats first. The
 lines at the bottom of the screen show the keys of the parts, when each part is ready
 again, how the power is shared, and which parts do not work.
+
+### The vehicle screen
+
+The key N opens this screen in every seat of a vehicle. The screen closes when the character
+leaves the seat. In a game that one person plays alone, the world stands still while the screen is
+open. The screen has three pages.
+The pilot's display names the key while the ship is at a dock port, and while the player leads
+a squad.
+
+**Crew** lists the seats and who sits in them. Choose a seat and a companion, and the companion
+takes the seat. A companion who is outside walks to the vehicle and gets in. In a ship that
+characters can walk in, the companion can be in any room and sits down at once. The page can also
+tell a companion to get up. The companion then gets out of the vehicle, or stands in the room
+beside the seat. These rules apply.
+
+- A companion cannot take the seat of the pilot, a seat that is taken, or a seat that is shut for
+  the companion.
+- A companion can take only a seat of the vehicle that the player sits in.
+- Only the first player can give these orders, and only to companions whom nobody plays.
+- The companions get out by themselves when the last player leaves the vehicle.
+
+**Squad** lists the ships of the player's squad. The player can order one ship, or the whole squad,
+to attack, to choose its own enemies, to follow, or to stay where it is. An order for one ship
+stays until the ship or the whole squad gets another order. Only the pilot of the ship that leads
+the squad can give these orders.
+
+**Parts** lists the places for parts of the vehicle. While the vehicle is docked at a station with
+a workshop, the player can buy another part for a place, or sell the part that is there. The
+waystation has a workshop. The workshop takes the old part for half of its price, and for less
+when the part is damaged. A part that does not fit is shown with the reason. A place that must have
+a part cannot be emptied. Every player in the vehicle can change its parts.
 
 ### Travel to other places
 
@@ -270,7 +305,7 @@ forward, the second is to the left and the third is up.
 | `autopilot`, `on_disconnect` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
 | `inside` | The room inside of a ship, with its walls and windows. See "The room inside of a ship". |
-| `repairs_docked` | Whether the vehicle repairs the ships that are docked at it. |
+| `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
 | `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
 | `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
 | `breaks_up_empty` | Whether the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. |
@@ -360,6 +395,7 @@ whose ship has no room at the moment stays in the seat.
 | Field | Meaning |
 |---|---|
 | `order` | The place of the seat in lists. The seat with the smallest number is the first one. |
+| `name` | The name of the seat that the player reads on the vehicle screen. Without it the player reads the seat's name in the record. |
 | `kind` | `pilot`, `copilot`, `gunner`, `engineer`, `operator`, `passenger` or `rider`. |
 | `at`, `facing_deg` | Where the character sits, and which way the character looks. |
 | `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. A character whose model lacks it sits as on a chair. |
@@ -393,6 +429,7 @@ A hardpoint is a place for a part. These are its fields.
 | Field | Meaning |
 |---|---|
 | `order` | The place of the hardpoint in lists. |
+| `name` | The name of the place that the player reads on the vehicle screen. Without it the player reads the hardpoint's name in the record. |
 | `kinds` | What fits here, such as `weapon`, `dock`, `breach`, `ramp` or `pod`. |
 | `size` | The largest part that fits. |
 | `at`, `turn_deg` | Where the hardpoint is, and which way it looks. |
@@ -470,6 +507,7 @@ A part is a record of the kind `part`. Every part has these fields.
 | `name` | The name that the player reads. |
 | `kind`, `size` | Where the part fits. A hardpoint takes the kinds in its list `kinds`, up to its `size`. |
 | `mass_kg` | The mass of the part. |
+| `price` | How many credits a workshop asks for the part. Without this field the part costs nothing. |
 | `points` | How much damage the part takes. A part with less than half of its points works worse, and a part without any points does not work. |
 | `power_output` | How much power the part makes. A part with this field is a reactor. |
 | `power_draw` | How much power the part needs. |
@@ -698,6 +736,16 @@ by another ship stay too. The ships of kjk do not have this field, so their wrec
 the escape pod has it. It breaks up ten seconds after nobody is in it any more, so that it does not
 block a dock port.
 
+The crew of a ship leaves it too when the ship is out of action and no player is aboard. That is
+the AI pilot, the crew of the guns, and every character in a seat who has no player. One of them
+leaves every 1.5 seconds until everybody is out or the ship has no more pods. Each pod flies 2,000
+metres away from the wreck and waits there. Nobody attacks it. An AI pilot or gunner has no body
+in the game, so its pod is gone after 60 seconds, as if somebody had picked it up. A pod with a
+character in it stays. The crew stays in the ship while another ship holds it, while its inside
+is in use, and while a player is aboard. The numbers `crew_every_ms`, `away_m` and
+`crew_adrift_ms` are in the section `vehicles.pods` of the rules. The record of a pod needs the
+field `autopilot`, which names the pilot who flies it, or else the pilot of the ship flies it.
+
 ### Objects in space
 
 A cargo capsule, a mine, a buoy or a large rock is an object in space. Nobody flies it. A record of
@@ -882,6 +930,9 @@ is out of action, the next ship leads.
 
 Every ship of a squad knows the enemies that the sensors of the others have found.
 
+A player who leads a squad can order all of its ships at once with keys. The vehicle screen can
+also give an order to one ship of the squad.
+
 ### Ship fights in the place of the turret fights
 
 KOTOR has a turret fight in the module `m12ab`, and TSL has two in `421dxn` and
@@ -1045,6 +1096,22 @@ record = "my_mod:path/round_trip"
 closed = true
 points = [[60.0, 0.0, 1.0], [0.0, 60.0, 1.0], [-60.0, 0.0, 1.0], [0.0, -60.0, 1.0]]
 ```
+
+### Running people over
+
+A vehicle that drives into a character at 5 metres per second or more hurts the character. The
+damage is 4 points for every metre per second above that speed. At 30 metres per second that is
+100 points. The damage is bludgeoning damage, so resistances to it help. The character is also knocked
+down for 1 second and thrown away from the vehicle. The same driver cannot hurt the character
+again within 1 second.
+
+A slower vehicle only pushes the character aside. So does a ship that lands on somebody. A
+vehicle passes over a character that already lies on the ground. A creature that is ridden does
+not run anybody over.
+
+The driver counts as the attacker, so the victim's friends know whom to attack. With friendly
+fire off, a vehicle does not hurt the driver's own party. A vehicle that rolls without a driver
+hurts everybody. The numbers are in the section `vehicles.run_over` of the rules.
 
 ### Mounts
 
@@ -1370,17 +1437,14 @@ records whose IDs give the same number are refused when the game loads.
 ## What is not built yet
 
 - Another gunner crew for the guns of an empty seat because a mod wants it.
-- A screen that changes the parts of a vehicle. The console command `refit` does it.
+- A workshop for vehicles on the ground. The console command `refit` changes their parts.
 - Pieces of a ship that breaks up, and bodies that drift in space. The ship is only gone. A mod can
   leave an object behind in its place.
-- AI crews who leave their ship in an escape pod.
-- A screen for the orders to a squad, and companions who get into a seat when they are told to.
 - A room inside of the freighter, the frigate and the other ships of kjk. Only the courier has one,
   and its walls are plain boxes without furniture.
 - The people in the seats of a ship, as somebody who walks about in the same ship sees them.
 - A cockpit around the view from a seat, and cameras on rails.
 - Hands and feet that hold on to the vehicle (`ik`), and the animations of
   entering and leaving.
-- Damage to a character that a vehicle runs over.
 - Vehicles that follow a path from one cell into the next.
 - Mounts that come along with the party into another area.

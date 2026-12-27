@@ -360,7 +360,7 @@ fn crafts_in<'c>(
 /// Where a craft is at the start and at the end of the tick. A craft that flies by
 /// itself has moved already. One that is held is moved later in the tick, and
 /// until then it is where it was.
-fn way_of(body: &RigidState, is_held: bool, msec: u32) -> [RigidState; 2] {
+pub(super) fn way_of(body: &RigidState, is_held: bool, msec: u32) -> [RigidState; 2] {
     let seconds = f64::from(msec) / 1_000.0;
     let sign = if is_held { 1.0 } else { -1.0 };
     let by = body.vel.map(|speed| f64::from(speed) * seconds * sign);

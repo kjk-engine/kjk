@@ -7,5 +7,6 @@ record = "kjk.vehicles:part/hyperdrive"
 name = "Hyperdrive"
 kind = "hyperdrive"
 size = 2
+price = 10000
 points = 200
 jump_drive = 1.0

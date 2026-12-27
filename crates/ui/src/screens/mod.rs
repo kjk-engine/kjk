@@ -50,6 +50,7 @@ pub mod tab;
 pub mod tabs;
 pub mod transition;
 pub mod upgrade;
+pub mod vehicle;
 pub mod wheel;
 pub mod workbench;
 
@@ -242,6 +243,7 @@ pub const SCREENS: &[Registered] = &[
     screen("lost", |vm| boxed(lost::Lost::new(vm))).stands_in(lost::stand_in),
     screen("party", |vm| boxed(party::Party::new(vm))).stands_in(party::stand_in),
     screen("galaxymap", |vm| boxed(galaxy_map::GalaxyMap::new(vm)?)),
+    screen(vehicle::NAME, |_| boxed(vehicle::Vehicle::default())).stands_in(vehicle::stand_in),
     screen("credits", |_| boxed(credits::Credits::default())).stands_in(credits::stand_in),
     screen("pazaak_wager", |_| boxed(pazaak::Wager::default())),
     screen("pazaak_setup", |_| boxed(pazaak::Setup::default())),

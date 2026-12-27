@@ -295,7 +295,7 @@ pub(crate) struct Bubble {
 
 /// The ships in `cell` that are not docked or carried, by rising number, and whether each of
 /// them is big.
-fn ships_in(cell: &mut CellWorld) -> Vec<(SimId, CraftPos, bool)> {
+pub(crate) fn ships_in(cell: &mut CellWorld) -> Vec<(SimId, CraftPos, bool)> {
     let level = cell.sim().level().clone();
     let world = cell.peek();
     let from_m = world.resource::<RuleBookRes>().0.space.cells.big_m;

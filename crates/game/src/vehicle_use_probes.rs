@@ -5,9 +5,13 @@
 //! player looks, as the host's own ticks do.
 
 use bevy::math::{DVec3, Vec3};
+use bevy::prelude::World;
+use sim::action::TravelOrder;
 use sim::probe::{Checks, check};
 use sim::{Command, UniverseStep, buttons};
 use vehicle_probes::{Drive, TICK_MS};
+
+use crate::sim_host::{PresentedSnapshot, SceneSwap};
 
 use super::{
     Action, Actions, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide, Key, Look,
@@ -365,6 +369,112 @@ fn far() -> Result<String, String> {
     )
 }
 
+/// What the screen for a vehicle shows of a docked courier with a companion and a squad.
+fn screen() -> Result<String, String> {
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let snapshot = drive.snapshot()?;
+    let seat = seated(&snapshot, drive.catalog(), drive.player());
+    let seat = seat.ok_or("the player sits in no vehicle")?;
+    let around = crate::vehicle_screen::Around {
+        snapshot: &snapshot,
+        others: &[],
+        level: drive.level(),
+        resolver: None,
+        trade_in: 0.5,
+    };
+    let of = |player: u8| crate::vehicle_screen::view(&around, sim::Seat(player), &seat);
+    let (own, other) = (
+        of(0).ok_or("nothing to show")?,
+        of(1).ok_or("nothing to show")?,
+    );
+    let text = |words: &[u8]| String::from_utf8_lossy(words).into_owned();
+    let seats: Vec<(String, String)> = (own.seats.iter())
+        .map(|seat| (text(&seat.name), text(&seat.taken_by)))
+        .collect();
+    let gun = own
+        .places
+        .iter()
+        .find(|place| text(&place.part) == "Light laser cannon");
+    let gun = gun.ok_or("there is no laser cannon")?;
+    let other_gun = gun
+        .choices
+        .iter()
+        .find(|part| text(&part.name) == "Light ion cannon");
+    let price = other_gun.map(|part| (part.price, part.refused.is_empty()));
+    let companions: Vec<(String, bool)> = (own.companions.iter())
+        .map(|one| (text(&one.name), one.seat.is_some()))
+        .collect();
+    let ships: Vec<String> = own.squad.iter().map(|ship| text(&ship.does)).collect();
+    let needed = own
+        .places
+        .iter()
+        .filter(|place| place.worth.is_none() && !place.part.is_empty());
+    let needed: Vec<String> = needed.map(|place| text(&place.name)).collect();
+    check(
+        seats.first().is_some_and(|(_, who)| who == "Player 1")
+            && seats.iter().filter(|(_, who)| !who.is_empty()).count() == 2
+            && companions.len() == 1
+            && companions[0].1
+            && !companions[0].0.is_empty()
+            && other.companions.is_empty()
+            && ships == ["Attacks freely"]
+            && own.leads
+            && own.workshop
+            && own.credits == 10_000
+            && gun.worth == Some(500)
+            && price == Some((1_500, true))
+            && !needed.is_empty()
+            && own.places.iter().all(|place| !place.name.is_empty()),
+        format!(
+            "{} with the seats {seats:?}, the companions {companions:?} and a squad that {ships:?}. The gun in \"{}\" is worth {:?}, and an ion cannon costs {price:?}. The parts in {needed:?} have to stay",
+            text(&own.name),
+            text(&gun.name),
+            gun.worth,
+        ),
+    )
+}
+
+/// A pilot above Halvane Prime chooses a goal. The view begins with the star systems of the
+/// records, and it finds the generated ones around the ship in the snapshot.
+fn generated_goals() -> Result<String, String> {
+    let (snapshot, level, place) = vehicle_probes::charts::above_halvane()?;
+    let mut world = World::new();
+    let presented = sim::Presented::shared(snapshot);
+    world.insert_resource(PresentedSnapshot(presented, Vec::new()));
+    world.insert_resource(SceneSwap {
+        generation: 1,
+        session_generation: 1,
+        cell_rev: 0,
+        body: None,
+        level,
+        scene: true,
+        resolver: None,
+    });
+    let jumps = |world: &World| {
+        let level = &world.resource::<SceneSwap>().level;
+        let goals = crate::space_trips::choices(level, &place, None);
+        let is_jump =
+            |order: &TravelOrder| matches!(order, TravelOrder::Go(sim::action::Goal::Jump(_)));
+        let systems = level.universe().systems().count();
+        (goals.iter().filter(|order| is_jump(order)).count(), systems)
+    };
+    let before = jumps(&world);
+    world.clear_trackers();
+    let mut run = || {
+        (world.run_system_cached(crate::charts::follow)).map_err(|error| error.to_string())?;
+        Ok::<_, String>((jumps(&world), world.is_resource_changed::<SceneSwap>()))
+    };
+    let (after, begins_anew) = run()?;
+    let again = run()?;
+    check(
+        before == (1, 2) && after.0 == 20 && after.1 > 100 && !begins_anew && again.0 == after,
+        format!(
+            "the pilot could jump to {} of {} systems, and with the charts of the ship to the nearest {} of {}. The views begin anew: {begins_anew}",
+            before.0, before.1, after.0, after.1
+        ),
+    )
+}
+
 /// The probe group `vehicle keys`.
 pub fn probes() -> Checks {
     vec![
@@ -378,6 +488,11 @@ pub fn probes() -> Checks {
         ("a ship with an order flies by itself", helm()),
         ("a ship far away does not tremble", far()),
         ("the use key leaves on its second press", use_key()),
+        (
+            "the screen shows the crew, the squad and the parts",
+            screen(),
+        ),
+        ("the pilot can jump to generated systems", generated_goals()),
         ("a passenger and a character on foot do not steer", others()),
     ]
 }

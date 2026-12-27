@@ -156,7 +156,9 @@ fn score(
     let mut fighting = 0;
     let mut is_lost = true;
     for (id, craft, systems, pilot) in crafts.iter(world) {
-        let is_out = is_out(craft, systems);
+        // A pod with somebody of the crew of an enemy is no enemy.
+        let is_spared = (catalog.vehicle(craft.class)).is_some_and(|own| own.record.spared);
+        let is_out = is_spared || is_out(craft, systems);
         if ship == Some(id.0) {
             is_lost = is_out;
         } else if !is_out && pilot.is_some_and(|pilot| !pilot.party && !pilot.stands_in) {

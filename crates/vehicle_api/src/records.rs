@@ -448,6 +448,9 @@ record! {
         /// The place of the seat in lists. The seat with the smallest number is
         /// the first one.
         order: i32 = 0,
+        /// The name of the seat that the player reads. Without it the player reads the name
+        /// of the seat in the record.
+        name: Option<ShownText> = None,
         /// What the seat is for.
         kind: SeatKind,
         /// Where the character sits, in metres from the middle of the vehicle.
@@ -526,6 +529,9 @@ record! {
         order: i32 = 0,
         /// Which kinds of parts fit, such as `engine`, `booster` or `weapon`.
         kinds: Vec<String>,
+        /// The name of the place that the player reads. Without it the player reads the
+        /// name of the hardpoint in the record.
+        name: Option<ShownText> = None,
         /// The largest part that fits, from 1 to 5.
         size: u8 = 1,
         /// Where the part is, in metres from the middle of the vehicle.
@@ -807,6 +813,8 @@ record! {
         size: u8 = 1,
         /// How much heavier the part makes the vehicle.
         mass_kg: f32 = 0.0,
+        /// How many credits a workshop asks for the part.
+        price: u32 = 0,
         /// How much damage the part takes until it breaks.
         points: u16 = 100,
         /// How much power the part uses. This matters only in a vehicle with a part

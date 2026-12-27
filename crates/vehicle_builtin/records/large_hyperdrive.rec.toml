@@ -6,5 +6,6 @@ record = "kjk.vehicles:part/large_hyperdrive"
 name = "Large hyperdrive"
 kind = "hyperdrive"
 size = 5
+price = 60000
 points = 2000
 jump_drive = 1.5

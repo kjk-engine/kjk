@@ -84,6 +84,10 @@ int GetTotalDamageDealt();
 object GetLastUsedBy();
 // 20
 void DelayCommand(float fSeconds, action aActionToDelay);
+// 21
+int AddAvailableNPCByObject(int nNPC, object oCreature);
+// 22
+int AddPartyMember(int nNPC, object oCreature);
 "#;
 
 /// What stands at the top of each script.
@@ -109,7 +113,7 @@ fn library(scripts: &[(&str, &str)]) -> Result<Library, String> {
 }
 
 /// A level of `solids` with `scripts`, the vehicles of `catalog` and `people`.
-fn level(
+pub(crate) fn level(
     solids: impl CollisionWorld + Send + Sync + 'static,
     catalog: VehicleCatalog,
     scripts: &[(&str, &str)],
@@ -141,7 +145,7 @@ impl Drive {
     }
 
     /// Runs `script` in the next step, called by the player.
-    fn script(&mut self, script: &str) -> Result<(), String> {
+    pub(crate) fn script(&mut self, script: &str) -> Result<(), String> {
         let player = self.player;
         self.calls(CELL, script, player)?;
         self.step(Command::default(), None);
@@ -149,7 +153,7 @@ impl Drive {
     }
 
     /// What a script wrote down under `name`.
-    fn said(&self, name: &str) -> String {
+    pub(crate) fn said(&self, name: &str) -> String {
         self.said_in(CELL, name)
     }
 
@@ -168,12 +172,12 @@ impl Drive {
         self.said(name).trim().parse().unwrap_or(f64::NAN)
     }
 
-    fn thing(&self, name: &str) -> SimId {
+    pub(crate) fn thing(&self, name: &str) -> SimId {
         SimId(u32::from_str_radix(&self.said(name), 16).unwrap_or(u32::MAX))
     }
 
     /// The lines of the scripts' log that have `word` in them.
-    fn log(&self, word: &str) -> Vec<String> {
+    pub(crate) fn log(&self, word: &str) -> Vec<String> {
         let cell = self.universe.cell(CELL);
         let report = cell.map(|cell| cell.sim().script_report());
         let lines = report.into_iter().flat_map(|report| report.trace_lines());
@@ -181,7 +185,7 @@ impl Drive {
     }
 
     /// What went wrong with the scripts.
-    fn faults(&self) -> Vec<String> {
+    pub(crate) fn faults(&self) -> Vec<String> {
         let mut faults = Vec::new();
         for cell in self.universe.active_cell_ids() {
             let Some(cell) = self.universe.cell(cell) else {
@@ -510,7 +514,7 @@ fn changes() -> Result<String, String> {
 }
 
 /// A creature that stands `at`, in metres from the player.
-fn walker(at: [f32; 3]) -> ObjectData {
+pub(crate) fn walker(at: [f32; 3]) -> ObjectData {
     let sheet = Sheet {
         faction: factions::NEUTRAL,
         ..Sheet::commoner()
@@ -524,7 +528,7 @@ fn walker(at: [f32; 3]) -> ObjectData {
 }
 
 /// The floor around the start on which a creature finds its way.
-fn floor() -> NavMesh {
+pub(crate) fn floor() -> NavMesh {
     let [p, q, r, s] =
         [[-30.0, -30.0], [30.0, -30.0], [30.0, 30.0], [-30.0, 30.0]].map(|[x, y]| [x, y, 0.0]);
     NavMesh::build(

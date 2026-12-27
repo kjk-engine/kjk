@@ -166,6 +166,70 @@ impl VehicleCatalog {
             .collect()
     }
 
+    /// The parts of a craft after `part` took the place of the one in `hardpoint`. Without
+    /// `part` the hardpoint is empty after that. It is an error when the vehicle cannot have
+    /// these parts, or when one of the two does not exist.
+    pub fn with_part(
+        &self,
+        vehicle: &VehicleDef,
+        systems: &CraftSystems,
+        (hardpoint, part): (InternId, Option<InternId>),
+    ) -> Result<PartNames, Vec<Misfit>> {
+        let no = |says: &str| {
+            vec![Misfit {
+                hardpoint: String::new(),
+                says: says.to_string(),
+            }]
+        };
+        let name = |id: InternId| self.part(id).map(|part| part.name.clone());
+        let place = |id: InternId| vehicle.hardpoints.iter().find(|place| place.id == id);
+        let own = place(hardpoint).ok_or_else(|| no("the vehicle has no such hardpoint"))?;
+        let mut parts: PartNames = (systems.parts.iter())
+            .filter_map(|fitted| Some((place(fitted.hardpoint)?.name.clone(), name(fitted.part)?)))
+            .collect();
+        match part {
+            Some(part) => {
+                let part = name(part).ok_or_else(|| no("there is no such part"))?;
+                parts.insert(own.name.clone(), part);
+            }
+            None => {
+                parts.remove(&own.name);
+            }
+        }
+        let misfits = self.misfits(vehicle, &parts);
+        match misfits.is_empty() {
+            true => Ok(parts),
+            false => Err(misfits),
+        }
+    }
+
+    /// What a workshop asks for the change of the part in `hardpoint` to `part`, in credits. It
+    /// takes the old part for `trade_in` of its price, and for less when the part is damaged. A
+    /// number below zero is what the workshop pays.
+    pub fn price(
+        &self,
+        systems: &CraftSystems,
+        (hardpoint, part): (InternId, Option<InternId>),
+        trade_in: f32,
+    ) -> i32 {
+        let of = |id: InternId| self.part(id).map_or(0, |part| part.record.price);
+        let old = (systems.parts.iter()).find(|fitted| fitted.hardpoint == hardpoint);
+        let worth = old.map_or(0.0, |old| {
+            of(old.part) as f32 * trade_in * f32::from(old.integrity) / 1_000.0
+        });
+        let asked = i32::try_from(part.map_or(0, of)).unwrap_or(i32::MAX);
+        asked.saturating_sub(worth as i32)
+    }
+
+    /// The parts that fit into `hardpoint` by their kind and size, by their names.
+    pub fn parts_for(&self, hardpoint: &HardpointRecord) -> Vec<&PartDef> {
+        let mut found: Vec<&PartDef> = (self.parts())
+            .filter(|part| fits(hardpoint, &part.record).is_ok())
+            .collect();
+        found.sort_by(|a, b| (a.record.size, &a.name).cmp(&(b.record.size, &b.name)));
+        found
+    }
+
     /// Changes the parts of a craft to `parts`. A part that stays in its hardpoint
     /// keeps its number and its damage. The shields of a craft with other shield
     /// generators have to charge again. `number` gives each new part its permanent

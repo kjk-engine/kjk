@@ -257,6 +257,8 @@ const GROUPS: &[Group] = &[
     ("hover", vehicle_probes::hover),
     ("wheels and legs", vehicle_probes::rolling::probes),
     ("mounts", vehicle_probes::mounts::probes),
+    ("run over", vehicle_probes::run_over::probes),
+    ("vehicle orders", vehicle_probes::crew_orders::probes),
     ("dunes", || {
         vehicle_probes::dunes::probes(&kjk_game::discover())
     }),
@@ -318,6 +320,7 @@ const GROUPS: &[Group] = &[
     ("vehicle network", vehicle_probes::network::probes),
     ("vehicle crew", vehicle_probes::crew::probes),
     ("star systems", vehicle_probes::systems::probes),
+    ("generated systems", vehicle_probes::charts::probes),
     ("planets of the games", crate::space_probes::probes),
     ("bulks", sim::bulk_probes::probes),
     ("instances", sim::instance_probes::probes),

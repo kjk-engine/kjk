@@ -221,8 +221,40 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
             edit: bar_edit_of(edit)?,
         },
         GameAction::Screen(act) => crate::mod_screens::used(act),
+        GameAction::Vehicle(act) => vehicle_order(act),
         // `send` resolves it with `ActiveModInputs`, or gives it to the view mods.
         GameAction::ModInput { .. } | GameAction::ViewEvent { .. } => return None,
+    })
+}
+
+/// The sim's order for one from the screen for a vehicle.
+fn vehicle_order(act: ui::intent::VehicleAct) -> Action {
+    use sim::action::{CraftOrder, WingOrder};
+    use ui::intent::{SquadOrder, VehicleAct};
+    Action::OrderCraft(match act {
+        VehicleAct::Squad { ship, order } => {
+            let order = match order {
+                SquadOrder::Attack => WingOrder::Attack,
+                SquadOrder::Free => WingOrder::Free,
+                SquadOrder::Follow => WingOrder::Follow,
+                SquadOrder::Hold => WingOrder::Hold,
+            };
+            match ship {
+                Some(ship) => CraftOrder::Ship {
+                    ship: sim::SimId(ship),
+                    order,
+                },
+                None => return Action::OrderWing(order),
+            }
+        }
+        VehicleAct::Crew { who, seat } => CraftOrder::Crew {
+            who: sim::SimId(who),
+            seat: seat.map(sim::InternId),
+        },
+        VehicleAct::Part { place, part } => CraftOrder::Part {
+            hardpoint: sim::InternId(place),
+            part: part.map(sim::InternId),
+        },
     })
 }
 
@@ -902,6 +934,10 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         Notice::CannotTravel(why) => cannot_travel(*why).into(),
         Notice::NotAMember => {
             "Only members of a certain faction with a high enough rank can do that.".into()
+        }
+        Notice::NoWorkshop => {
+            "The parts of a vehicle can only be changed while it is docked at a station with a workshop."
+                .into()
         }
         Notice::CannotWait => "You cannot skip time now.".into(),
         Notice::WantsToWait { by, seconds } => format!(

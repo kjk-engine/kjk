@@ -1505,6 +1505,7 @@ crates/sim_core/src/craft_pos.rs UM_PER_M  # unit conversion, micrometres in a m
 crates/sim_core/src/quat.rs MOST_TURN  # a bound of the arithmetic, the largest turn of one step for which the series is exact
 crates/sim_core/src/quat.rs ONE  # the number that stands for 1 in a rotation
 crates/sim_core/src/quat.rs UNIT_SLACK  # a check of decoded bytes, how far a rotation's length may be from 1
+crates/sim/src/world/craft_ramming.rs LOOKS_M  # how far apart the places are that are looked at beside a vehicle that stands on a character
 crates/sim/src/world/craft_stages.rs MAX_DEPTH  # how many crafts can hold one another in a chain
 crates/sim/src/action.rs ENTER_SEAT  # a player action's wire tag
 crates/sim/src/action.rs MAKE_CHARACTER  # a player action's wire tag
@@ -1828,6 +1829,7 @@ crates/mod_abi/src/view_vehicle.rs WING  # a bit flag of the interface for WASM 
 crates/sim/src/action.rs ANSWER_TRADE  # a player action's wire tag
 crates/sim/src/action.rs ORDER_HELM  # a player action's wire tag
 crates/sim/src/action.rs ORDER_TRAVEL  # a player action's wire tag
+crates/sim/src/action.rs ORDER_CRAFT  # a player action's wire tag
 crates/sim/src/action.rs ORDER_WING  # a player action's wire tag
 crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
 crates/sim/src/action.rs USE_SCREEN  # a player action's wire tag
@@ -1907,6 +1909,7 @@ crates/sim_world/src/craft.rs LEAST  # a bound of the arithmetic, the least mass
 crates/sim_world/src/craft.rs MOST  # a bound of the arithmetic, the largest mass of a craft
 crates/sim_world/src/craft.rs MOST_PIPS  # the most pips of power that the engines, the shields, the weapons or the systems of a craft can have
 crates/sim_world/src/craft.rs USE_OBJECT  # uses the nearest object in space, such as a cargo capsule, or the one that the missiles are being locked on
+crates/sim_world/src/travel.rs MOST_CHARTED  # a damaged or forged ship cannot make the computer fill more sectors of a galaxy than this
 crates/space_api/src/catalog.rs FARTHEST_LANDING_M  # How far from the middle of an area a ship can land, in metres
 crates/space_api/src/catalog.rs MM_PER_KM  # unit conversion: millimetres in a kilometre
 crates/space_api/src/catalog.rs MOST_FILE_NAME  # The most letters in the name of a file in a game's archives
