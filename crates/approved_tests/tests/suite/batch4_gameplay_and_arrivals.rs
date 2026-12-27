@@ -3,9 +3,12 @@
 
 type Checks = Vec<(&'static str, Result<String, String>)>;
 
+/// A suite's name and what runs its probes.
+type Suite = (&'static str, fn() -> Checks);
+
 #[test]
 fn arrivals_and_companion_alignment() {
-    let suites: [(&str, fn() -> Checks); 2] = [
+    let suites: [Suite; 2] = [
         ("arrivals", sim::arrival_probes::probes),
         ("influence", sim::script::influence::probes),
     ];
