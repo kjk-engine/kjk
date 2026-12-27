@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::math::Vec3;
 
-use super::super::{LinearSet, counted_by_map, each_parallel_on, write_linear};
+use super::super::{LinearSet, counted_by_map, each_parallel_within, write_linear};
 use super::layers::{self, LayerPasses};
 use super::{
     BOUNCES, GAIN, GAMMA, GpuOptions, MODE_SKY, PROBES_HYBRID_BIN, Passes,
@@ -56,6 +56,9 @@ const INDEX: &str = "day.toml";
 pub(crate) struct Day {
     #[serde(default, rename = "moment")]
     moments: Vec<Moment>,
+    /// The file it was read from.
+    #[serde(skip)]
+    file: PathBuf,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -77,7 +80,13 @@ impl Day {
     /// The day in the file `path`.
     pub(crate) fn read(path: &Path) -> Result<Day, String> {
         let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        Day::parse(&text).map_err(|error| format!("{}: {error}", path.display()))
+        let day = Day::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Day { file: path.to_path_buf(), ..day })
+    }
+
+    /// The day as its file holds it now.
+    pub(crate) fn again(&self) -> Result<Day, String> {
+        Day::read(&self.file)
     }
 
     pub(crate) fn parse(text: &str) -> Result<Day, String> {
@@ -210,6 +219,39 @@ pub(super) struct KeptDay {
     /// The numbers of the suns' width and the sky's shape.
     shape: Vec<u32>,
     written: Vec<(PathBuf, Source)>,
+    /// The folder of the lamps' set, where the area has lamps.
+    lamps: Option<PathBuf>,
+}
+
+impl KeptDay {
+    /// Whether the sky's sets and the lamps' in `folder` stand as this bake
+    /// would make them, so that only suns can be missing.
+    pub(super) fn only_suns_missing(&self, counts: &[bool], tris: &[u32], sun: &Sun, folder: &Path) -> bool {
+        let out = folder.join(FOLDER);
+        self.is_for(counts, tris, sun)
+            && self.lamps.as_ref().is_none_or(|lamps| lamps.exists())
+            && sky_sources(sun).iter().all(|(name, source)| self.stands(&out.join(name), source))
+    }
+
+    fn is_for(&self, counts: &[bool], tris: &[u32], sun: &Sun) -> bool {
+        self.counts == counts && self.tris == tris && self.shape == shape_of(sun)
+    }
+
+    /// Whether the set in `path` was made from `source`.
+    fn stands(&self, path: &Path, source: &Source) -> bool {
+        self.written.iter().any(|(written, of)| written == path && of == source && path.exists())
+    }
+}
+
+/// The numbers of the suns' width and the sky's shape.
+fn shape_of(sun: &Sun) -> Vec<u32> {
+    (sun.sky_shape().iter()).chain(&sun.width).map(|value| value.to_bits()).collect()
+}
+
+/// The sky's two sets.
+fn sky_sources(sun: &Sun) -> Vec<(&'static str, Source)> {
+    let colour = sun.sky.powf(GAMMA);
+    vec![(SKY_HIGH, Source::Sky { high: true, colour }), (SKY_LOW, Source::Sky { high: false, colour })]
 }
 
 /// The share of the high part in the sky's light on level open ground, which
@@ -432,18 +474,18 @@ fn trace<'a>(
     Ok(())
 }
 
-/// Makes the day's sets into `folder/day`, reusing what `kept` holds.
+/// Makes the day's sets into `folder/day`, reusing what `kept` holds. Without
+/// `lamps`, the lamps' set stands already (`KeptDay::only_suns_missing`).
 pub(super) fn bake(
     day: &Day,
     baked: &Baked,
-    lamps: Lamps,
+    lamps: Option<Lamps>,
     folder: &Path,
     kept: &mut KeptDay,
     lap: &mut dyn FnMut(String),
 ) -> Result<(), String> {
     let (scene, sun, options) = (baked.scene, baked.sun, baked.options);
-    let colour = sun.sky.powf(GAMMA);
-    let mut sources = vec![(SKY_HIGH, Source::Sky { high: true, colour }), (SKY_LOW, Source::Sky { high: false, colour })];
+    let mut sources: Vec<(&str, Source)> = sky_sources(sun);
     sources.extend(day.moments.iter().map(|moment| {
         let suns = (moment.suns.iter())
             .map(|sun| (Vec3::from_array(sun.toward).normalize(), Vec3::from_array(sun.colour).powf(GAMMA)))
@@ -451,22 +493,24 @@ pub(super) fn bake(
         (moment.name.as_str(), Source::Suns(suns))
     }));
     let out = folder.join(FOLDER);
-    let shape: Vec<u32> = (sun.sky_shape().iter()).chain(&sun.width).map(|value| value.to_bits()).collect();
-    if kept.counts != baked.counts || kept.tris != baked.tris || kept.shape != shape {
-        kept.written.clear();
-        kept.counts = baked.counts.to_vec();
-        kept.tris = baked.tris.to_vec();
-        kept.shape = shape;
+    if !kept.is_for(baked.counts, baked.tris, sun) {
+        *kept = KeptDay {
+            counts: baked.counts.to_vec(),
+            tris: baked.tris.to_vec(),
+            shape: shape_of(sun),
+            ..KeptDay::default()
+        };
     }
-    let stands = |written: &[(PathBuf, Source)], name: &str, source: &Source| {
-        written.iter().any(|(path, of)| *path == out.join(name) && of == source && path.exists())
-    };
+    if lamps.is_some() {
+        kept.lamps = None;
+    }
     let missing: Vec<&(&str, Source)> =
-        sources.iter().filter(|(name, source)| !stands(&kept.written, name, source)).collect();
+        sources.iter().filter(|(name, source)| !kept.stands(&out.join(name), source)).collect();
     // Every other set in the folder is another day's, or older than this one.
     for entry in std::fs::read_dir(&out).into_iter().flatten().flatten() {
         let path = entry.path();
-        let stays = sources.iter().any(|(name, source)| path == out.join(name) && stands(&kept.written, name, source));
+        let stays = kept.lamps.as_ref() == Some(&path)
+            || sources.iter().any(|(name, source)| path == out.join(name) && kept.stands(&path, source));
         if path.is_dir() && !stays {
             std::fs::remove_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         }
@@ -478,11 +522,12 @@ pub(super) fn bake(
         Set { name, lit, suns, vecs, strengths }
     };
     // The lamps' set goes first, because its light then makes room.
-    let any_lamps = lamps.light.iter().chain(&lamps.places).any(|light| *light != Vec3::ZERO);
-    if any_lamps {
+    let lamps = lamps.filter(|lamps| lamps.light.iter().chain(&lamps.places).any(|light| *light != Vec3::ZERO));
+    if let Some(lamps) = lamps {
         let ways = baked.texels.smoothed(&lamps.ways, layers::Reach::Bounces)?;
         let lit = Lit { light: lamps.light, ways, sunlit: None, places: lamps.places, probe_suns: Vec::new() };
         write(&baked.files, &set(LAMPS, lit, Vec::new()), &out, options.b_only)?;
+        kept.lamps = Some(out.join(LAMPS));
         lap("the day: the lamps' set".into());
     }
     // One thread writes a set while the card traces the next ones. It takes
@@ -502,9 +547,10 @@ pub(super) fn bake(
     });
     written?;
     lap("the day: writing the last sets".into());
+    kept.written.retain(|(path, _)| !missing.iter().any(|(name, _)| *path == out.join(name)));
     kept.written.extend(missing.iter().map(|(name, source)| (out.join(name), source.clone())));
     let path = out.join(INDEX);
-    std::fs::write(&path, index_text(day, sun, any_lamps)).map_err(|error| format!("{}: {error}", path.display()))
+    std::fs::write(&path, index_text(day, sun, kept.lamps.is_some())).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// What the files of a set take beside its light. A thread of its own
@@ -514,15 +560,15 @@ pub(super) struct Files<'a> {
     pub counts: &'a [bool],
     pub rings: &'a layers::Rings,
     pub probe_scales: &'a [f32],
-    pub probe_refs: StoredRefs,
+    pub probe_refs: &'a StoredRefs,
     pub vertex_counts: &'a [bool],
     pub vertex_stored: &'a [Option<usize>],
     pub area: &'a str,
 }
 
-/// How many files of a set are made at a time. The largest pictures take
-/// about 120 MB each while they are made.
-const FILES_AT_ONCE: usize = 4;
+/// How many texels of a set's lightmaps are worked on at a time. A file takes
+/// about 30 bytes for each texel while it is made.
+const TEXELS_AT_ONCE: usize = 1 << 24;
 
 /// Writes `set` into its folder of `out`, its files side by side.
 fn write(files: &Files, set: &Set, out: &Path, fast: bool) -> Result<(), String> {
@@ -534,10 +580,12 @@ fn write(files: &Files, set: &Set, out: &Path, fast: bool) -> Result<(), String>
     let no_refs = StoredRefs { maps: Vec::new(), at: vec![None; scene.probes.len()] };
     // The largest lightmaps go first, so the threads end together. The
     // probes and the placeables follow as two more files.
+    let size = |number: usize| scene.maps[number].width * scene.maps[number].height * scene.maps[number].scale.pow(2);
     let mut order: Vec<usize> = (0..scene.maps.len()).collect();
-    order.sort_by_key(|&number| std::cmp::Reverse(scene.maps[number].width * scene.maps[number].height * scene.maps[number].scale.pow(2)));
+    order.sort_by_key(|&number| std::cmp::Reverse(size(number)));
     let jobs: Vec<Option<usize>> = order.into_iter().map(Some).chain([None]).collect();
-    each_parallel_on(FILES_AT_ONCE, jobs.len(), |job| {
+    let sizes: Vec<usize> = jobs.iter().map(|job| job.map_or(0, size)).collect();
+    each_parallel_within(TEXELS_AT_ONCE, &sizes, |job| {
         let Some(number) = jobs[job] else {
             return write_places(files, set, &folder, &no_refs, fast);
         };
@@ -563,7 +611,7 @@ fn write_places(baked: &Files, set: &Set, folder: &Path, no_refs: &StoredRefs, f
             &folder.join(PROBES_HYBRID_BIN),
             &scene.probes,
             (&set.lit.places[..sides], baked.probe_scales, sun(0), sun(1)),
-            if lamps { &baked.probe_refs } else { no_refs },
+            if lamps { baked.probe_refs } else { no_refs },
             [set.suns.first().copied(), set.suns.get(1).copied()],
             if fast { asset_odyssey::lightmap::KLM_DEFLATE_FAST } else { asset_odyssey::lightmap::KLM_DEFLATE },
         )?;

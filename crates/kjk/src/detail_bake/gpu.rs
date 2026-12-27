@@ -159,7 +159,7 @@ const ROOF_GAIN: f32 = 8.0;
 const FIT_OPEN: f32 = 0.3;
 
 /// What the bake on the graphics card was asked for.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct GpuOptions {
     /// Print what the texels near this place see of each light, and what
     /// blocks it, on the CPU (metres: x, y, z and a radius).
@@ -306,7 +306,7 @@ pub const INDIRECT_FILE: &str = "indirect.txt";
 /// levels of the held bake, which lets the placeables block the wall rays,
 /// were those of the first bake to the last of the four decimals the log
 /// gives (20 December 2026).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct LevelsOf {
     pub of: LevelKind,
     pub share: f32,
@@ -317,7 +317,7 @@ pub(crate) struct LevelsOf {
 }
 
 /// Which level of each room a bake holds it to (`LevelsOf`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum LevelKind {
     /// The mean of the stored lightmaps over the room's counted texels.
     Original,
@@ -353,7 +353,7 @@ impl std::fmt::Display for LevelKind {
 /// An area's sun and sky for set `b`. The games' files hold neither. The
 /// owner walked the Dantooine enclave's first bake on 18 November 2026 and
 /// said: "without the sun its all very dark" and "we should add the sun".
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Sun {
     /// The way to the sun, a unit vector in game space.
     pub toward: Vec3,
@@ -1355,6 +1355,8 @@ pub(crate) struct Kept {
     texels: Option<(Vec<bool>, Rc<layers::Texels>)>,
     /// The parts of a day that were written (`day`).
     day: day::KeptDay,
+    /// What the suns of a day need of the last bake (`Before`).
+    before: Option<Rc<Before>>,
     /// The counted texel nearest each probe's place, for the counted
     /// texels.
     nearest: Option<Nearest>,
@@ -1381,6 +1383,31 @@ impl Kept {
         self.rings = Some((counts.to_vec(), rings.clone()));
         rings
     }
+}
+
+/// What the suns of a day take from the bake before them. When only suns of
+/// the day have moved since, they start from here, and the bake's own sets,
+/// the sky's and the lamps' stay as they are.
+struct Before {
+    /// All that the bake was made from but its day (`made_from`), and the
+    /// folder it was written into.
+    made_from: String,
+    folder: std::path::PathBuf,
+    counts: Rc<Vec<bool>>,
+    vertex_counts: Rc<Vec<bool>>,
+    sky_seen: Rc<day::SkySeen>,
+    probe_scales: Vec<f32>,
+    probe_refs: StoredRefs,
+    vertex_stored: Vec<Option<usize>>,
+    report: String,
+}
+
+/// All that a bake of a scene is made from but its day, as text. A module
+/// whose files change is opened again, so they are not in it.
+fn made_from(options: &GpuOptions, lights: &[Fitted], far: &[Fitted]) -> Result<String, String> {
+    let options = GpuOptions { day: None, ..options.clone() };
+    let levels: std::collections::BTreeMap<String, f32> = read_levels(options.levels.as_deref())?.into_iter().collect();
+    Ok(format!("{options:?} {levels:?} {:?} {:?}", lights_key(lights), lights_key(far)))
 }
 
 /// The triangles in the groups that block rays alike (`Kept::groups`), and
@@ -1804,6 +1831,7 @@ pub(super) fn bake_lights(
             kept.rings = None;
             kept.texels = None;
             kept.day = day::KeptDay::default();
+            kept.before = None;
             kept.nearest = None;
             kept.tlas = None;
             kept.groups = None;
@@ -2351,6 +2379,52 @@ pub(super) fn bake_lights(
         kept.texels = Some((counts.to_vec(), texels.clone()));
         texels
     };
+    // The day's sets after a bake, from what it left (`Before`).
+    let day_after = |before: &Before,
+                     (day, sun): (&Day, &Sun),
+                     lamps: Option<day::Lamps>,
+                     texels: &layers::Texels,
+                     rings: &layers::Rings,
+                     kept_day: &mut day::KeptDay,
+                     lap: &mut dyn FnMut(String)| {
+        let baked = day::Baked {
+            passes: &passes,
+            scene: &scene,
+            texels,
+            counts: &before.counts,
+            tris: tri_key,
+            skylight: &skylight,
+            sun,
+            sky_seen: &before.sky_seen,
+            options,
+            files: day::Files {
+                scene: &scene,
+                counts: &before.counts,
+                rings,
+                probe_scales: &before.probe_scales,
+                probe_refs: &before.probe_refs,
+                vertex_counts: &before.vertex_counts,
+                vertex_stored: &before.vertex_stored,
+                area: &area.resref,
+            },
+        };
+        day::bake(day, &baked, lamps, folder, kept_day, lap)
+    };
+    if let (Some(day), Some(sun), Some(before)) = (&options.day, &options.sun, kept.before.take())
+        && before.folder == folder
+        && folder.join("b").is_dir()
+        && options.probe.is_none()
+        && options.levels_of.as_ref().is_none_or(|levels_of| levels_of.out.is_none())
+        && before.made_from == made_from(options, lights, far)?
+        && kept.day.only_suns_missing(&before.counts, tri_key, sun, folder)
+    {
+        let texels = layer_texels(kept, &before.counts);
+        let rings = kept.rings(maps, points, &before.counts);
+        day_after(&before, (day, sun), None, &texels, &rings, &mut kept.day, &mut |name| lap(name, &mut times))?;
+        let report = with_times(before.report.clone(), &times, started);
+        kept.before = Some(before);
+        return Ok(report);
+    }
     // The vertices under a smaller placeable (`covered_vertices`).
     let covered = covered_vertices(vertices, &still, &own_lights);
     let (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds, first_run_counts) = match &lamp_kept {
@@ -3894,41 +3968,32 @@ pub(super) fn bake_lights(
         // Nothing after this reads the normal bake's light. A day needs the
         // room, so an open bake keeps none of it either.
         drop((kinds, shown_a, shown_b, written_b, dir_vecs, dir_strengths, counted, even_weights, sunlit));
-        let sky_seen = sky_seen.as_deref().ok_or("a day needs what the sky's rays gave")?;
-        day::bake(
-            day,
-            &day::Baked {
-                passes: &passes,
-                scene: &scene,
-                texels: &texels,
-                counts: &counts,
-                tris: tri_key,
-                skylight: &skylight,
-                sun,
-                sky_seen,
-                options,
-                files: day::Files {
-                    scene: &scene,
-                    counts: &counts,
-                    rings: &rings,
-                    probe_scales: &probe_scales,
-                    probe_refs: refs(&(0..probes.len()).map(|k| probe_stored.get(6 * k).copied().flatten()).collect::<Vec<_>>()),
-                    vertex_counts: &vertex_counts,
-                    vertex_stored: &probe_stored[probe_stored.len().min(6 * probes.len())..],
-                    area: &area.resref,
-                },
-            },
-            lamps_b.ok_or("a day needs the lamps' light")?,
-            folder,
-            &mut kept.day,
-            &mut |name| lap(name, &mut times),
-        )?;
+        let probe_texels: Vec<Option<usize>> = (0..probes.len()).map(|k| probe_stored.get(6 * k).copied().flatten()).collect();
+        let before = Rc::new(Before {
+            made_from: made_from(options, lights, far)?,
+            folder: folder.to_path_buf(),
+            counts: counts.clone(),
+            vertex_counts: vertex_counts.clone(),
+            sky_seen: sky_seen.ok_or("a day needs what the sky's rays gave")?,
+            probe_scales,
+            probe_refs: refs(&probe_texels),
+            vertex_stored: probe_stored[probe_stored.len().min(6 * probes.len())..].to_vec(),
+            report: report.clone(),
+        });
+        let lamps = lamps_b.ok_or("a day needs the lamps' light")?;
+        day_after(&before, (day, sun), Some(lamps), &texels, &rings, &mut kept.day, &mut |name| lap(name, &mut times))?;
+        kept.before = Some(before);
     }
-    for (name, seconds) in &times {
+    Ok(with_times(report, &times, started))
+}
+
+/// `report` with how long each step took.
+fn with_times(mut report: String, times: &[(String, f64)], started: Instant) -> String {
+    for (name, seconds) in times {
         let _ = writeln!(report, "  {name}: {seconds:.1} seconds");
     }
     let _ = write!(report, "  {:.1} seconds in all", started.elapsed().as_secs_f64());
-    Ok(report)
+    report
 }
 
 /// The main way each texel's light comes from in Bevy's space, and how much

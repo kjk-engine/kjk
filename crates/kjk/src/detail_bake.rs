@@ -362,6 +362,14 @@ pub fn serve(
                 };
                 asked.sun = Some(*read);
             }
+            // The day's file may have changed since the last request.
+            match asked.day.as_ref().map(Day::again).transpose() {
+                Ok(day) => asked.day = day,
+                Err(error) => {
+                    answer(Answer::Failed(error));
+                    continue;
+                }
+            }
             match levels {
                 RequestLevels::FromOptions => {}
                 RequestLevels::File(file) => asked.levels = Some(file),
@@ -2567,12 +2575,7 @@ type Field = Vec<Vec<Option<Vec3>>>;
 /// Runs `work` for each of `count` items on all cores, an item to a thread
 /// at a time, and gives the first error.
 fn each_parallel(count: usize, work: impl Fn(usize) -> Result<(), String> + Sync) -> Result<(), String> {
-    each_parallel_on(usize::MAX, count, work)
-}
-
-/// `each_parallel` with at most `most` items at a time.
-fn each_parallel_on(most: usize, count: usize, work: impl Fn(usize) -> Result<(), String> + Sync) -> Result<(), String> {
-    let threads = std::thread::available_parallelism().map_or(4, usize::from).min(most).clamp(1, count.max(1));
+    let threads = std::thread::available_parallelism().map_or(4, usize::from).clamp(1, count.max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     std::thread::scope(|scope| {
@@ -2597,6 +2600,31 @@ fn each_parallel_on(most: usize, count: usize, work: impl Fn(usize) -> Result<()
         Some(error) => Err(error),
         None => Ok(()),
     }
+}
+
+/// `each_parallel` over items of the given `sizes`, of which at most `most`
+/// is worked on at a time. A thread takes the first item that still fits, and
+/// an item larger than `most` runs alone.
+fn each_parallel_within(most: usize, sizes: &[usize], work: impl Fn(usize) -> Result<(), String> + Sync) -> Result<(), String> {
+    let left = std::sync::Mutex::new(((0..sizes.len()).collect::<Vec<usize>>(), 0usize));
+    let freed = std::sync::Condvar::new();
+    each_parallel(sizes.len(), |_| {
+        let mut held = left.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let item = loop {
+            let (items, used) = &mut *held;
+            if let Some(at) = items.iter().position(|&item| *used == 0 || *used + sizes[item] <= most) {
+                let item = items.remove(at);
+                *used += sizes[item];
+                break item;
+            }
+            held = freed.wait(held).unwrap_or_else(std::sync::PoisonError::into_inner);
+        };
+        drop(held);
+        let done = work(item);
+        left.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 -= sizes[item];
+        freed.notify_all();
+        done
+    })
 }
 
 /// Gives each texel without a value the mean of its neighbours that have
