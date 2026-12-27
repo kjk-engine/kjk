@@ -720,12 +720,8 @@ fn draw(
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
-    (mut facts, dump_due, own, origin): (
-        ResMut<console::DumpFacts>,
-        Res<console::DumpDue>,
-        Option<Res<OwnSeat>>,
-        Option<Res<RenderOrigin>>,
-    ),
+    (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
+    (own, origin): (Option<Res<OwnSeat>>, Option<Res<RenderOrigin>>),
 ) {
     let view = &mut *view;
     let State::Drawn(drawn) = &mut view.state else {
