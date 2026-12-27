@@ -248,13 +248,40 @@ impl Source {
     }
 }
 
+/// The light of some sources as the card holds it after their trace. Each
+/// source's light is read back by itself (`Traced::lit`), so the main
+/// processor never holds the light of two.
+struct Traced<'a> {
+    layer: LayerPasses<'a>,
+    /// Each source's `Lit::probe_suns`.
+    probe_suns: Vec<Vec<Vec<Vec3>>>,
+    /// The bounces on the probes' and the vertices' places, each place's
+    /// sources side by side.
+    gathered: Vec<Vec3>,
+}
+
+/// What `source` lights each texel with before the first bounce, without the
+/// suns' direct light. A sun gives only direct light where nothing lies
+/// under a roof or on a skylight, so there its texels start from nothing and
+/// the list is empty.
+fn start(baked: &Baked, source: &Source) -> Result<Vec<Vec3>, String> {
+    let (sun, sky_seen, sky_ways) = (baked.sun, baked.sky_seen, baked.sky()?);
+    let sun_enters = sky_seen.on_pane.contains(&true) || sky_seen.roofed.iter().any(|roofed| *roofed > 0.0);
+    if matches!(source, Source::Suns(_)) && !sun_enters {
+        return Ok(Vec::new());
+    }
+    let level = source.on_level_ground(sun);
+    Ok(super::super::parallel(baked.scene.points.len(), |i| match sky_seen.on_pane[i] {
+        true => level,
+        false => source.from_sky(sun, (sky_seen.whole[i], sky_ways.high[i]), sky_seen.roofed[i]),
+    }))
+}
+
 /// Makes the light of `sources` in one trace for each bounce, or gives
 /// nothing where the card has no room for so many.
-fn light(baked: &Baked, sources: &[Source]) -> Result<Option<Vec<Lit>>, String> {
-    let Baked { passes, scene, sun, sky_seen, options, .. } = *baked;
-    let points = &scene.points;
-    let count = points.len();
-    let sky_ways = baked.sky()?;
+fn light<'a>(baked: &Baked<'a>, sources: &[Source]) -> Result<Option<Traced<'a>>, String> {
+    let Baked { passes, scene, sun, options, .. } = *baked;
+    let count = scene.points.len();
     let Some(layer) = LayerPasses::new(baked.texels, sources.len(), true) else {
         return Ok(None);
     };
@@ -266,24 +293,9 @@ fn light(baked: &Baked, sources: &[Source]) -> Result<Option<Vec<Lit>>, String> 
         baked.skylight.iter().map(|&skylight| four(Vec3::ZERO, if skylight { 2.0 } else { 1.0 })).collect();
     passes.gpu.queue.write_buffer(&passes.tri_light, 0, &float_bytes(&tri_light));
 
-    // What each layer starts from, without the suns' direct light.
-    // A sun gives only direct light where nothing lies under a roof or on a
-    // skylight, so its layer then starts from nothing.
-    let sun_enters = sky_seen.on_pane.contains(&true) || sky_seen.roofed.iter().any(|roofed| *roofed > 0.0);
-    let starts: Vec<Vec<Vec3>> = (sources.iter().zip(&levels))
-        .map(|(source, level)| {
-            if matches!(source, Source::Suns(_)) && !sun_enters {
-                return Vec::new();
-            }
-            super::super::parallel(count, |i| match sky_seen.on_pane[i] {
-                true => *level,
-                false => source.from_sky(sun, (sky_seen.whole[i], sky_ways.high[i]), sky_seen.roofed[i]),
-            })
-        })
-        .collect();
     let mut probe_suns: Vec<Vec<Vec<Vec3>>> = vec![Vec::new(); sources.len()];
-    for (k, (source, start)) in sources.iter().zip(&starts).enumerate() {
-        layer.start_from(k, start);
+    for (k, source) in sources.iter().enumerate() {
+        layer.start_from(k, &start(baked, source)?);
         let Source::Suns(suns) = source else { continue };
         for (number, &(toward, colour)) in suns.iter().enumerate() {
             layer.add_sun(passes, k, (toward, colour, width), sun_rays, 1.0 / suns.len() as f32)?;
@@ -308,28 +320,33 @@ fn light(baked: &Baked, sources: &[Source]) -> Result<Option<Vec<Lit>>, String> 
     } else {
         Vec::new()
     };
-    (sources.iter().zip(starts).zip(probe_suns).enumerate())
-        .map(|(k, ((source, start), probe_suns))| {
-            let mut light = layer.bounced(k)?;
-            light.iter_mut().zip(start).for_each(|(light, start)| *light += start);
-            let mut ways = layer.ways(k)?;
-            if let Source::Sky { high, colour } = source {
-                ways = super::super::parallel(count, |i| {
-                    let of_high = sky_ways.high_ways[i];
-                    ways[i] + luma(*colour) * if *high { of_high } else { sky_ways.ways[i] - of_high }
-                });
-            }
-            let places = (0..scene.probe_range.1)
-                .map(|j| {
-                    let sky = (sky_seen.place_whole[j], sky_seen.place_high[j]);
-                    source.from_sky(sun, sky, sky_seen.place_roofed[j]) + gathered[j * sources.len() + k]
-                })
-                .collect();
-            let sunlit = matches!(source, Source::Suns(_)).then(|| layer.sunlit(k)).transpose()?;
-            Ok(Lit { light, ways, sunlit, places, probe_suns })
-        })
-        .collect::<Result<_, _>>()
-        .map(Some)
+    layer.free_fields();
+    Ok(Some(Traced { layer, probe_suns, gathered }))
+}
+
+impl Traced<'_> {
+    /// The light of the source at `k` of those that were traced.
+    fn lit(&mut self, baked: &Baked, k: usize, source: &Source) -> Result<Lit, String> {
+        let (scene, sun, sky_seen, sky_ways) = (baked.scene, baked.sun, baked.sky_seen, baked.sky()?);
+        let mut light = self.layer.bounced(k)?;
+        light.iter_mut().zip(start(baked, source)?).for_each(|(light, start)| *light += start);
+        let mut ways = self.layer.ways(k)?;
+        if let Source::Sky { high, colour } = source {
+            ways = super::super::parallel(ways.len(), |i| {
+                let of_high = sky_ways.high_ways[i];
+                ways[i] + luma(*colour) * if *high { of_high } else { sky_ways.ways[i] - of_high }
+            });
+        }
+        let layers = self.probe_suns.len();
+        let places = (0..scene.probe_range.1)
+            .map(|j| {
+                let sky = (sky_seen.place_whole[j], sky_seen.place_high[j]);
+                source.from_sky(sun, sky, sky_seen.place_roofed[j]) + self.gathered[j * layers + k]
+            })
+            .collect();
+        let sunlit = matches!(source, Source::Suns(_)).then(|| self.layer.sunlit(k)).transpose()?;
+        Ok(Lit { light, ways, sunlit, places, probe_suns: std::mem::take(&mut self.probe_suns[k]) })
+    }
 }
 
 impl Baked<'_> {
@@ -414,7 +431,7 @@ pub(super) fn bake(
                 eprintln!("detail-bake: {error}. The {} parts of the day are made again", of.len());
                 light(baked, &of)
             })?;
-            let Some(lit) = lit else {
+            let Some(mut traced) = lit else {
                 if part.len() == 1 {
                     return Err("the graphics card has no room for one part of the day".into());
                 }
@@ -423,13 +440,11 @@ pub(super) fn bake(
             };
             left = &left[part.len()..];
             lap(format!("the day: the light of {} parts in one trace", part.len()));
-            let sets: Vec<Set> = (part.iter().zip(lit))
-                .map(|((name, source), lit)| {
-                    set(*name, lit, if let Source::Suns(suns) = source { suns.clone() } else { Vec::new() })
-                })
-                .collect();
-            write(baked, &sets, &out, options.b_only)?;
-            kept.written.extend(part.iter().map(|(name, source)| (out.join(name), source.clone())));
+            for (k, (name, source)) in part.iter().enumerate() {
+                let suns = if let Source::Suns(suns) = source { suns.clone() } else { Vec::new() };
+                write(baked, &set(*name, traced.lit(baked, k, source)?, suns), &out, options.b_only)?;
+                kept.written.push((out.join(name), source.clone()));
+            }
             lap(format!("the day: writing {} sets", part.len()));
         }
     }
@@ -443,25 +458,23 @@ pub(super) fn bake(
             places: lamps.places.clone(),
             probe_suns: Vec::new(),
         };
-        write(baked, &[set(LAMPS, lit, Vec::new())], &out, options.b_only)?;
+        write(baked, &set(LAMPS, lit, Vec::new()), &out, options.b_only)?;
         lap("the day: the lamps' set".into());
     }
     let path = out.join(INDEX);
     std::fs::write(&path, index_text(day, sun, any_lamps)).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Writes `sets` into folders of `out`, all files of all sets side by side.
-fn write(baked: &Baked, sets: &[Set], out: &Path, fast: bool) -> Result<(), String> {
+/// Writes `set` into its folder of `out`, its files side by side.
+fn write(baked: &Baked, set: &Set, out: &Path, fast: bool) -> Result<(), String> {
     let scene = baked.scene;
-    for set in sets {
-        let folder = out.join(set.name);
-        std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
-    }
+    let folder = out.join(set.name);
+    std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let levels = super::super::file_levels(fast);
     let by_map = counted_by_map(scene.maps.len(), &scene.points, baked.counts);
     let no_refs = StoredRefs { maps: Vec::new(), at: vec![None; scene.probes.len()] };
-    // The largest lightmaps go first, so the threads end together. Each
-    // set's probes and placeables follow as two more files.
+    // The largest lightmaps go first, so the threads end together. The
+    // probes and the placeables follow as two more files.
     let mut order: Vec<usize> = (0..scene.maps.len()).collect();
     order.sort_by_key(|&number| std::cmp::Reverse(scene.maps[number].texels.len() * scene.maps[number].scale.pow(2)));
     let files: Vec<Option<usize>> = order.into_iter().map(Some).chain([None]).collect();
@@ -473,10 +486,8 @@ fn write(baked: &Baked, sets: &[Set], out: &Path, fast: bool) -> Result<(), Stri
         vertex_stored: baked.vertex_stored,
         area: baked.area,
     });
-    each_parallel(files.len() * sets.len(), |job| {
-        let (file, set) = (files[job / sets.len()], &sets[job % sets.len()]);
-        let folder = out.join(set.name);
-        let Some(number) = file else {
+    each_parallel(files.len(), |file| {
+        let Some(number) = files[file] else {
             return write_places(&places, set, &folder, &no_refs, fast);
         };
         let linear = LinearSet {

@@ -338,6 +338,7 @@ pub(super) struct LayerPasses<'t> {
     sun: wgpu::Buffer,
     base: wgpu::Buffer,
     acc: wgpu::Buffer,
+    field: wgpu::Buffer,
     sunlit: wgpu::Buffer,
     light: wgpu::Buffer,
     ways: wgpu::Buffer,
@@ -422,6 +423,7 @@ impl<'t> LayerPasses<'t> {
             sun,
             base,
             acc,
+            field,
             sunlit,
             light,
             ways,
@@ -533,6 +535,13 @@ impl<'t> LayerPasses<'t> {
         self.texels.gpu.read_as(buffer, (12 * first, 12 * count), |bytes: &[u8; 12]| {
             Vec3::from_array(std::array::from_fn(|k| f32::from_le_bytes(std::array::from_fn(|b| bytes[4 * k + b]))))
         })
+    }
+
+    /// Gives the card back what only a trace needs, once every bounce, the
+    /// smoothed ways and the last `gathered` are done.
+    pub(super) fn free_fields(&self) {
+        self.field.destroy();
+        self.light.destroy();
     }
 
     /// Layer `layer`'s bounces on each texel, without what it started from.
