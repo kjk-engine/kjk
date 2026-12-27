@@ -98,8 +98,7 @@ crates/sim/src/action.rs USE  # a player action's wire tag
 crates/sim/src/action.rs USE_ITEM  # a player action's wire tag
 crates/sim/src/action.rs WATCH  # a player action's wire tag
 crates/sim/src/action.rs SUB_SCREEN  # a player action's wire tag
-crates/sim/src/world/level.rs INSIDE  # The name of every level that is the room inside of a ship begins with this
-crates/sim/src/world/level.rs INSIDE_DIGITS  # The number of digits of the ship's record in the name of such a level
+crates/sim/src/world/level.rs INSIDE_DIGITS  # The number of digits of the ship's record in the name of the level that is the room inside of it
 crates/sim_world/src/combat/ai.rs TASKS  # the tasks' wire order
 crates/sim_world/src/combat/bar.rs ALL  # table width: the FeatLine enum's variants
 crates/sim_world/src/combat/bar.rs DEVICE  # a device slot's wire tag

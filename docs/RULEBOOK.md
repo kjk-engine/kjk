@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `6bb014d9a84bd4a6`.
+Edition `88213661737c86ba`.
 
 ## Contents
 
@@ -340,6 +340,7 @@ Edition `6bb014d9a84bd4a6`.
   - [Mounts](#vehicles-mounts)
 - [Open Space](#space)
   - [Cells in Open Space](#space-cells)
+  - [Rooms Inside of Ships](#space-insides)
   - [Ships on Their Own](#space-traffic)
   - [Fights Between Ships on Their Own](#space-fights)
   - [Fast Flight](#space-travel)
@@ -14351,6 +14352,20 @@ The origin of a cell moves to the middle of its ships when one of them is more t
 A cell that no player needs is stored after 10 seconds.
 
 <sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+### <a id="space-insides"></a>Rooms Inside of Ships
+
+The record of a ship can describe the room inside of it. While a player is aboard of such a
+ship in open space, the room has a cell of its own, in which the crew walks about. All of
+these rooms together have at most 50% of the cells that can be active
+at the same time. A player in another ship cannot stand up from the seat until a room is
+free.
+
+<a id="space-insides-most-share"></a>**Most Cells for Rooms** = **50%** (`500 ‰`) · `space.insides.most_share`
+
+The rooms inside of ships have at most 50% of the active cells of a game.
+
+<sub>Source: ours. Code: `sim::universe_insides`.</sub>
 
 ### <a id="space-traffic"></a>Ships on Their Own
 
