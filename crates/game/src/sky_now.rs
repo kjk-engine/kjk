@@ -277,9 +277,9 @@ pub fn light_placed(bearing: f32, height: f32) -> Vec3 {
     )
 }
 
-/// Where `light` stands, as `light_placed` takes it.
-pub fn light_seen_at(light: &crate::sky_file::Light) -> (f32, f32) {
-    let [x, y, z] = light.toward;
+/// Where the way `toward` (game space) points, as `light_placed` takes it.
+pub fn seen_at(toward: [f64; 3]) -> (f32, f32) {
+    let [x, y, z] = toward;
     (
         y.atan2(x).to_degrees() as f32,
         z.atan2(x.hypot(y)).to_degrees() as f32,

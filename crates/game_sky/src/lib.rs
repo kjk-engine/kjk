@@ -5,7 +5,8 @@
 //! The air is worked out into small tables (`tables`), which are made again
 //! only when the air, a sun or a colour of the file has changed. A box around
 //! the eye then reads the last table once for each pixel that nothing else
-//! covers, and draws the suns' discs on it (`sky_dome.wesl`).
+//! covers, and draws the suns' discs and the bodies that are only seen on it
+//! (`sky_dome.wesl`).
 //!
 //! The box writes no depth, so every other pass sees an empty sky there.
 
@@ -20,6 +21,7 @@ use bevy::render::render_resource::{
     AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
     TextureDimension, TextureFormat, TextureUsages,
 };
+use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
@@ -33,7 +35,7 @@ mod traffic;
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] = &[
     kjk_game::system_shader!("sky_air.wesl"),
     kjk_game::system_shader!("sky_tables.wesl"),
-    kjk_game::system_shader!("sky_dome.wesl"),
+    kjk_game::system_shader!("sky_dome.wesl", clamped = ["bodies["]),
     kjk_game::system_shader!("sky_ship.wesl", clamped = ["ships["]),
     kjk_game::system_shader!("sky_trail.wesl", clamped = ["points["]),
 ];
@@ -115,6 +117,17 @@ struct DomeParams {
     stars: Vec4,
 }
 
+/// A body that is only seen (`Body` in `sky_dome.wesl`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+struct BodyNow {
+    /// The way toward it, w half its width (radians). 0 draws none.
+    way: Vec4,
+    /// Its light where it is lit squarely, w the share its dark side shows.
+    light: Vec4,
+    /// The way toward what lights it, w how strong its marks are.
+    lit: Vec4,
+}
+
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 struct DomeMaterial {
     #[uniform(0)]
@@ -122,17 +135,23 @@ struct DomeMaterial {
     #[texture(1)]
     #[sampler(2)]
     table: Handle<Image>,
+    #[storage(3, read_only, visibility(fragment))]
+    bodies: Handle<ShaderBuffer>,
 }
 
 /// What the warm-up calls the calculated sky's mesh.
 const WARMUP_KIND: &str = "sky_dome";
 
 fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
+    let bodies = world
+        .resource_mut::<Assets<ShaderBuffer>>()
+        .add(kjk_game::shader_data::buffer_of(&vec![BodyNow::default()]));
     let material = world
         .resource_mut::<Assets<DomeMaterial>>()
         .add(DomeMaterial {
             params: DomeParams::default(),
             table: SKY_TABLE,
+            bodies,
         });
     world.entity_mut(entity).insert(MeshMaterial3d(material));
 }
@@ -225,6 +244,25 @@ fn dome_params(sky: &Sky, suns: &Suns, linear: bool) -> DomeParams {
     }
 }
 
+/// The bodies of `sky` as the box's shader takes them. A buffer cannot be
+/// empty, so a sky without any has one that is not drawn.
+fn bodies_now(sky: &Sky, suns: &Suns) -> Vec<BodyNow> {
+    let sun = (suns.first)
+        .filter(|_| sky.lights.first().is_some_and(|light| !light.moon))
+        .map(|sun| sun.way);
+    let mut bodies: Vec<BodyNow> = (sky.bodies.iter())
+        .map(|body| BodyNow {
+            way: body.way().extend((0.5 * body.size_deg as f32).to_radians()),
+            light: body.linear().extend(body.dark_side as f32),
+            lit: body.light_way(sun).extend(body.marks as f32),
+        })
+        .collect();
+    if bodies.is_empty() {
+        bodies.push(BodyNow::default());
+    }
+    bodies
+}
+
 /// Puts the box up while the shown area draws a calculated sky, and hands the
 /// air and the suns now to the tables and to the box.
 #[allow(clippy::too_many_arguments)]
@@ -236,6 +274,8 @@ fn follow(
     mut wanted: ResMut<tables::Wanted>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<DomeMaterial>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut shown: Local<Vec<BodyNow>>,
     mut commands: Commands,
 ) {
     let sky = now
@@ -255,7 +295,15 @@ fn follow(
         &suns,
         linear_main_active(lighting.as_deref(), &cameras),
     );
+    let bodies = bodies_now(sky, &suns);
     if let Some((_, material)) = domes.iter().next() {
+        // Another number of bodies needs another buffer, so each change makes one.
+        if *shown != bodies
+            && let Some(mut material) = materials.get_mut(&material.0)
+        {
+            material.bodies = buffers.add(kjk_game::shader_data::buffer_of(&bodies));
+            *shown = bodies;
+        }
         if (materials.get(&material.0)).is_some_and(|material| material.params != params)
             && let Some(mut material) = materials.get_mut(&material.0)
         {
@@ -263,6 +311,8 @@ fn follow(
         }
         return;
     }
+    let buffer = buffers.add(kjk_game::shader_data::buffer_of(&bodies));
+    *shown = bodies;
     commands.spawn((
         Dome,
         Name::new("calculated sky"),
@@ -271,6 +321,7 @@ fn follow(
         MeshMaterial3d(materials.add(DomeMaterial {
             params,
             table: SKY_TABLE,
+            bodies: buffer,
         })),
         NoFrustumCulling,
         NotShadowCaster,

@@ -1,5 +1,6 @@
 // The calculated sky as it is seen (`lib.rs`): one read of the view's table
-// for each pixel that nothing else covers, and the suns' own discs.
+// for each pixel that nothing else covers, the suns' own discs, and the
+// moons and planets that are only seen.
 
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
@@ -25,9 +26,19 @@ struct Dome {
     stars: vec4<f32>,
 }
 
+struct Body {
+    // The way toward it (Bevy space), w half its width (radians), 0 for none.
+    way: vec4<f32>,
+    // rgb its light where it is lit squarely, w the share its dark side shows.
+    light: vec4<f32>,
+    // The way toward what lights it, w how strong the dark plains on it are.
+    lit: vec4<f32>,
+}
+
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> dome: Dome;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var sky_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var sky_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var<storage, read> bodies: array<Body>;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -123,6 +134,34 @@ fn sun_light(way: vec3<f32>, sun: vec4<f32>, disc: vec4<f32>, glare: vec4<f32>, 
     return disc.rgb * (inside * limb + halo + glow);
 }
 
+/// The bodies' light over `behind`, which they hide. The air in front of them
+/// is the sky's own light, so a dark side has the sky's colour.
+fn over_bodies(way: vec3<f32>, behind: vec3<f32>) -> vec3<f32> {
+    let pixel = length(fwidth(way));
+    let risen = smoothstep(-pixel, pixel, way.y);
+    var light = behind;
+    for (var i = 0u; i < arrayLength(&bodies); i++) {
+        let body = bodies[min(i, arrayLength(&bodies) - 1u)];
+        let toward = body.way.xyz;
+        let half_width = body.way.w;
+        let across = 2.0 * asin(min(0.5 * length(way - toward), 1.0)) / max(half_width, 1e-5);
+        let edge = max(pixel / max(half_width, 1e-5), 1e-4);
+        if half_width <= 0.0 || across >= 1.0 + edge {
+            continue;
+        }
+        let inside = (1.0 - smoothstep(1.0 - edge, 1.0 + edge, across)) * risen;
+        let ball = normalize((way - toward * dot(way, toward)) / sin(half_width)
+            - toward * sqrt(max(1.0 - across * across, 0.0)));
+        // Each body has marks of its own.
+        let own = ball + 7.3 * f32(i);
+        let plains = smoothstep(0.42, 0.62, clouds(own * 1.7 + 11.0));
+        let ground = mix(1.0, mix(1.0, 0.45, plains) * (0.85 + 0.3 * clouds(own * 7.0)), body.lit.w);
+        let lit = mix(body.light.w, 1.0, max(dot(ball, body.lit.xyz), 0.0));
+        light = mix(light, body.light.rgb * ground * lit, inside);
+    }
+    return light;
+}
+
 @fragment
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let way = normalize(in.way);
@@ -130,7 +169,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     var light = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
     light += sun_light(way, dome.way1, dome.disc1, dome.glare1, dome.more.x, dome.more.w == 1.0 || dome.more.w == 3.0);
     light += sun_light(way, dome.way2, dome.disc2, dome.glare2, dome.more.y, dome.more.w >= 2.0);
-    light += star_light(way);
+    light += over_bodies(way, star_light(way));
     if dome.more.z < 0.5 {
         light = encode_22(min(light, vec3<f32>(1.0)));
     }

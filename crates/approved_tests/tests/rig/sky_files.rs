@@ -134,6 +134,30 @@ fn the_bake_gets_the_numbers_a_light_file_gave_it() {
     assert_eq!(Sky::parse("", None).unwrap().bake_args(), None);
 }
 
+/// Any number of moons that are only seen leave the lights, the bake's numbers
+/// and the bake's record as they were.
+#[test]
+fn bodies_that_are_only_seen_change_no_light() {
+    let moon = "[[body]]\ntoward = [-0.6, 0.55, 0.58]\nsize_deg = 3\n";
+    let with = Sky::parse(&format!("{SKY}{}", moon.repeat(5)), Some(PRESETS)).unwrap();
+    assert_eq!(with.bodies.len(), 5);
+    assert_eq!(with.lights, sky().lights);
+    assert_eq!(with.bake_args(), sky().bake_args());
+    assert_eq!(Record::of(&sky()).misfit(&with), None);
+
+    // The first sun lights a body, unless the file says from where.
+    let body = &with.bodies[0];
+    assert_eq!(body.light_way(Some(Vec3::Y)), Vec3::Y);
+    assert_eq!(body.light_way(None), -body.way());
+    let turned = Sky::parse(&format!("{moon}lit_from = [0, 0, 2]\n"), None).unwrap();
+    assert_eq!(turned.bodies[0].light_way(Some(Vec3::X)), Vec3::Y);
+
+    let refused = |text: &str| Sky::parse(text, None).unwrap_err();
+    assert!(refused("[[body]]\nsize_deg = 3").contains("toward"));
+    assert!(refused(&format!("{moon}lit_from = [0, 0, 0]")).contains("lit_from"));
+    assert!(refused(&format!("{moon}glow = 1")).contains("glow"));
+}
+
 fn baked() -> Suns {
     Suns {
         first: Some(Sun {

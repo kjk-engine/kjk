@@ -17,7 +17,7 @@ toward = [0.444, -0.289, 0.848]      # the way toward it, in game space (Z is up
 colour = [0.743, 0.662, 0.532]       # what a surface that faces it shows of it
 ```
 
-- `[[moon]]` takes the same keys as `[[sun]]`. An area has two suns and moons at most, because the shaders have room for two lights with shadows.
+- `[[moon]]` takes the same keys as `[[sun]]`. An area has two suns and moons at most, because the shaders have room for two lights with shadows. A moon that is only seen is a `[[body]]` (see "Moons and planets that are only seen").
 - Colours are stored levels. The linear light is the level to the power 2.2, as in `[bake.sun]` of a light file.
 - `like` names a table of `sky/presets.toml` in the same mod. The preset fills in what the file leaves out, table by table. A list such as `[[sun]]` is taken whole from the file or from the preset.
 - A key that the game does not know is an error, so that a mistyped key is not missed. The last file that parsed stays in use.
@@ -111,6 +111,26 @@ colour = [0.60, 0.74, 1.0]           # the hue of what the eye sees in the dark
 ```
 
 `gas`, `dust` and `ozone` are 1 for the air of the Earth. `[zenith]` is pulled after `[top]` and `[horizon]`, and it darkens the clear sky only. The light that the air scatters around the suns stays. Every key has a default, so a file may set only a few.
+
+### Moons and planets that are only seen
+
+A `[[body]]` stands in a calculated sky and gives the area no light. An area may have any number of them. The bake does not know them, so adding or moving one never makes a bake out of date.
+
+```toml
+[[body]]
+toward = [-0.60, 0.55, 0.58]         # the way toward it, in game space
+size_deg = 3.0                       # how wide it is seen, in degrees; 0.53 by default, as the Earth's moon
+colour = [0.70, 0.70, 0.78]          # the level its lit side shows
+lit_from = [0.1, -0.4, 0.9]          # the way from it toward its light; without it the first sun lights it
+dark_side = 0.0                      # the share of its light that its dark side shows too
+marks = 0.5                          # how strong the dark plains on it are; 0 leaves an even disc
+```
+
+- Without `lit_from` the body has the phase that its place and the sun's give it, and the phase changes when the sun moves. `lit_from` sets the phase by hand, for example to keep a crescent far from the sun.
+- `colour` is added to the sky in front of it, so by day the dark side has the colour of the sky.
+- `colour` is what arrives at the ground. The game does not dim or redden a body that stands low over the horizon, so give such a body the colour it should show.
+- A body hides the stars behind it, and a later body of the file stands in front of an earlier one. The discs of the suns are drawn over all bodies.
+- The ground hides the part of a body that is below the horizon.
 
 ### The night eye
 

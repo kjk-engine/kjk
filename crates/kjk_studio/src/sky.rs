@@ -14,8 +14,8 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy_egui::egui;
 use kjk_game::scene::ActiveScenes;
-use kjk_game::sky_file::Sky;
-use kjk_game::sky_now::{Reader, SkyNow, Suns, light_placed, light_seen_at};
+use kjk_game::sky_file::{Body, Sky};
+use kjk_game::sky_now::{Reader, SkyNow, Suns, light_placed, seen_at};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
 use crate::state::EditorState;
@@ -109,10 +109,14 @@ fn numbers(values: &[f64]) -> Item {
 pub(crate) enum Change {
     /// The key at a place such as `air.dust`, `soft_light` or `sun.1.colour`.
     Set(String, Item),
-    /// The sun or moon put at a bearing and a height over the horizon, in
+    /// Takes the key at a place out of the file, so it has its default again.
+    Unset(String),
+    /// The sun, moon or body put at a bearing and a height over the horizon, in
     /// degrees.
     Place(String, f32, f32),
     AddSun,
+    /// A moon or a planet that is only seen.
+    AddBody,
     Remove(String),
     Lane(lanes::LaneChange),
 }
@@ -131,7 +135,7 @@ fn table_at<'a>(
     let words: Vec<&str> = place.split('.').collect();
     match words.as_slice() {
         [key] => Ok((document.as_table_mut(), key.to_string())),
-        [list @ ("sun" | "moon" | "lane" | "ship"), at, key] => Ok((
+        [list @ ("sun" | "moon" | "body" | "lane" | "ship"), at, key] => Ok((
             light_at(document, &format!("{list}.{at}"))?,
             key.to_string(),
         )),
@@ -147,7 +151,7 @@ fn table_at<'a>(
     }
 }
 
-/// The table `sun.1`, `moon.1`, `lane.2`, `ship.1` and so on.
+/// The table `sun.1`, `moon.1`, `body.1`, `lane.2`, `ship.1` and so on.
 fn light_at<'a>(document: &'a mut DocumentMut, place: &str) -> Result<&'a mut Table, String> {
     let missing = || format!("The sky has no {}.", place.replace('.', " "));
     let (list, at) = place.split_once('.').ok_or_else(missing)?;
@@ -159,11 +163,25 @@ fn light_at<'a>(document: &'a mut DocumentMut, place: &str) -> Result<&'a mut Ta
         .ok_or_else(missing)
 }
 
+fn push(document: &mut DocumentMut, list: &str, table: Table) -> Result<(), String> {
+    document
+        .entry(list)
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+        .as_array_of_tables_mut()
+        .ok_or_else(|| format!("`{list}` is not a list"))?
+        .push(table);
+    Ok(())
+}
+
 fn change_document(document: &mut DocumentMut, change: &Change) -> Result<(), String> {
     match change {
         Change::Set(place, value) => {
             let (table, key) = table_at(document, place)?;
             table[&key] = value.clone();
+        }
+        Change::Unset(place) => {
+            let (table, key) = table_at(document, place)?;
+            table.remove(&key);
         }
         Change::Place(light, bearing, height) => {
             let toward = light_placed(*bearing, *height).to_array().map(f64::from);
@@ -174,12 +192,14 @@ fn change_document(document: &mut DocumentMut, change: &Change) -> Result<(), St
             let toward = light_placed(0.0, 45.0).to_array().map(f64::from);
             table["toward"] = numbers(&toward);
             table["colour"] = numbers(&[0.7, 0.65, 0.55]);
-            document
-                .entry("sun")
-                .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
-                .as_array_of_tables_mut()
-                .ok_or("`sun` is not a list")?
-                .push(table);
+            push(document, "sun", table)?;
+        }
+        Change::AddBody => {
+            let mut table = Table::new();
+            let toward = light_placed(0.0, 35.0).to_array().map(f64::from);
+            table["toward"] = numbers(&toward);
+            table["size_deg"] = numbers(&[3.0]);
+            push(document, "body", table)?;
         }
         Change::Lane(change) => lanes::change(document, change)?,
         Change::Remove(light) => {
@@ -278,7 +298,7 @@ pub(crate) fn show_draft(
 }
 
 /// What the `sky` commands take.
-const USAGE: &str = "sky set PLACE VALUE... (such as sky set air.dust 4, sky set sun.1.colour 0.7 0.6 0.5, sky set draw calculated), sky place sun.1 BEARING HEIGHT, sky add sun, sky add lane X Y Z, sky remove sun.2, sky point LANE POINT X Y Z, sky lane 2 or sky lane off, sky show, sky save or sky revert";
+const USAGE: &str = "sky set PLACE VALUE... (such as sky set air.dust 4, sky set sun.1.colour 0.7 0.6 0.5, sky set draw calculated), sky unset PLACE, sky place sun.1 BEARING HEIGHT, sky add sun, sky add body, sky add lane X Y Z, sky remove sun.2, sky point LANE POINT X Y Z, sky lane 2 or sky lane off, sky show, sky save or sky revert";
 
 /// `sky ...`, from the console and the agent link. Gives what to answer.
 pub(crate) fn command(state: &mut EditorState, words: &[&str]) -> Result<String, String> {
@@ -295,6 +315,7 @@ pub(crate) fn command(state: &mut EditorState, words: &[&str]) -> Result<String,
             return Ok("the sky is as its file has it".into());
         }
         ["add", "sun"] => Change::AddSun,
+        ["add", "body"] => Change::AddBody,
         ["add", "lane", x, y, z] => {
             Change::Lane(lanes::LaneChange::Add([read(x)?, read(y)?, read(z)?]))
         }
@@ -321,6 +342,7 @@ pub(crate) fn command(state: &mut EditorState, words: &[&str]) -> Result<String,
             read(bearing)? as f32,
             read(height)? as f32,
         ),
+        ["unset", place] => Change::Unset(place.to_string()),
         ["set", "draw", how] => Change::Set("draw".into(), toml_edit::value(*how)),
         ["set", "replaces", rooms @ ..] => Change::Set(
             "replaces".into(),
@@ -471,6 +493,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
                     return;
                 }
                 lights(ui, &mut changes, sky);
+                bodies(ui, &mut changes, sky);
                 egui::CollapsingHeader::new("Soft light").show(ui, |ui| {
                     grid(ui, "sky soft light", |ui| {
                         colour(
@@ -511,6 +534,135 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
     }
 }
 
+/// The sliders of a direction. Gives its new bearing and height after a change.
+fn direction_sliders(
+    ui: &mut egui::Ui,
+    [azimuth, elevation]: [&str; 2],
+    lowest: f32,
+    toward: [f64; 3],
+) -> Option<(f32, f32)> {
+    let (mut bearing, mut height) = seen_at(toward);
+    ui.label(azimuth)
+        .on_hover_text("Horizontal angle in degrees (counter-clockwise from east).");
+    let turned = ui.add(
+        egui::Slider::new(&mut bearing, -180.0..=180.0)
+            .suffix("°")
+            .max_decimals(1)
+            .clamping(egui::SliderClamping::Never),
+    );
+    ui.end_row();
+    ui.label(elevation)
+        .on_hover_text("Angle above the horizon (90° = directly overhead).");
+    let raised = ui.add(
+        egui::Slider::new(&mut height, lowest..=89.9)
+            .suffix("°")
+            .max_decimals(1)
+            .clamping(egui::SliderClamping::Never),
+    );
+    ui.end_row();
+    (turned.changed() || raised.changed()).then_some((bearing, height))
+}
+
+/// Where the light or body `at` stands.
+fn place_sliders(ui: &mut egui::Ui, changes: &mut Vec<Change>, at: &str, toward: [f64; 3]) {
+    if let Some((bearing, height)) = direction_sliders(ui, ["Azimuth", "Elevation"], -20.0, toward)
+    {
+        changes.push(Change::Place(at.to_string(), bearing, height));
+    }
+}
+
+/// What lights the body `at`: the first sun, or a direction of its own.
+fn phase(ui: &mut egui::Ui, changes: &mut Vec<Change>, at: &str, body: &Body, sky: &Sky) {
+    let place = format!("{at}.lit_from");
+    let mut own = body.lit_from.is_some();
+    ui.label("Own light")
+        .on_hover_text("Sets the phase by hand. Without it the first sun lights the body.");
+    if ui.checkbox(&mut own, "").changed() {
+        changes.push(if own {
+            let sun = sky.lights.first().filter(|light| !light.moon);
+            let from = sun.map_or(body.toward.map(|part| -part), |sun| sun.toward);
+            Change::Set(place.clone(), numbers(&from))
+        } else {
+            Change::Unset(place.clone())
+        });
+    }
+    ui.end_row();
+    if let Some(from) = body.lit_from
+        && let Some((bearing, height)) =
+            direction_sliders(ui, ["Light azimuth", "Light elevation"], -89.9, from)
+    {
+        let from = light_placed(bearing, height).to_array().map(f64::from);
+        changes.push(Change::Set(place, numbers(&from)));
+    }
+}
+
+/// The moons and planets that are only seen.
+fn bodies(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
+    if !sky.calculated && sky.bodies.is_empty() {
+        return;
+    }
+    for (index, body) in sky.bodies.iter().enumerate() {
+        let at = format!("body.{}", index + 1);
+        egui::CollapsingHeader::new(format!("Body {}", index + 1))
+            .default_open(true)
+            .show(ui, |ui| {
+                grid(ui, &at, |ui| {
+                    place_sliders(ui, changes, &at, body.toward);
+                    let place = |key: &str| format!("{at}.{key}");
+                    phase(ui, changes, &at, body, sky);
+                    let hint = "What its lit side shows.";
+                    colour(ui, changes, (&place("colour"), "Color", hint), body.colour);
+                    for (key, label, value, range, hint) in [
+                        (
+                            "size_deg",
+                            "Size",
+                            body.size_deg,
+                            0.1..=20.0,
+                            "How wide it is seen, in degrees. The Earth's moon is 0.53.",
+                        ),
+                        (
+                            "dark_side",
+                            "Dark side",
+                            body.dark_side,
+                            0.0..=1.0,
+                            "The share of its light that its dark side shows too.",
+                        ),
+                        (
+                            "marks",
+                            "Marks",
+                            body.marks,
+                            0.0..=1.0,
+                            "How strong the dark plains on it are.",
+                        ),
+                    ] {
+                        slider(
+                            ui,
+                            changes,
+                            value,
+                            Slider {
+                                place: &place(key),
+                                label,
+                                hint,
+                                range,
+                                log: false,
+                            },
+                        );
+                    }
+                });
+                if ui.small_button("Remove").clicked() {
+                    changes.push(Change::Remove(at.clone()));
+                }
+            });
+    }
+    if ui
+        .button("Add body")
+        .on_hover_text("A moon or a planet that is seen and gives the area no light.")
+        .clicked()
+    {
+        changes.push(Change::AddBody);
+    }
+}
+
 /// The suns and the moons.
 fn lights(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
     let mut counts = [0; 2];
@@ -526,31 +678,8 @@ fn lights(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
         egui::CollapsingHeader::new(title)
             .default_open(true)
             .show(ui, |ui| {
-                let (bearing, height) = light_seen_at(light);
                 grid(ui, &at, |ui| {
-                    let (mut b, mut h) = (bearing, height);
-                    ui.label("Azimuth").on_hover_text(
-                        "Horizontal angle in degrees (counter-clockwise from east).",
-                    );
-                    let turned = ui.add(
-                        egui::Slider::new(&mut b, -180.0..=180.0)
-                            .suffix("°")
-                            .max_decimals(1)
-                            .clamping(egui::SliderClamping::Never),
-                    );
-                    ui.end_row();
-                    ui.label("Elevation")
-                        .on_hover_text("Angle above the horizon (90° = directly overhead).");
-                    let raised = ui.add(
-                        egui::Slider::new(&mut h, -20.0..=89.9)
-                            .suffix("°")
-                            .max_decimals(1)
-                            .clamping(egui::SliderClamping::Never),
-                    );
-                    ui.end_row();
-                    if turned.changed() || raised.changed() {
-                        changes.push(Change::Place(at.clone(), b, h));
-                    }
+                    place_sliders(ui, changes, &at, light.toward);
                     let place = |key: &str| format!("{at}.{key}");
                     colour(
                         ui,
