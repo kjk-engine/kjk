@@ -311,7 +311,7 @@ fn mismatched_lengths() -> Vec<String> {
     let source = &main_source();
     let prepass = &ODYSSEY_PREPASS.text();
     let shadow_rays = &SHADOW_RAYS.text();
-    let wanted: [(&str, Option<usize>, usize); 49] = [
+    let wanted: [(&str, Option<usize>, usize); 50] = [
         ("CASTERS", wgsl_const(source, "CASTERS"), shadows::CASTERS),
         (
             "NEAR_BOXES",

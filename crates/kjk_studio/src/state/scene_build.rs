@@ -253,6 +253,7 @@ pub(super) fn proving_ground_scene(
         water_sdf: None,
         surroundings: None,
         ground: None,
+        creature_files: Default::default(),
         walls: None,
         floor_shapes: None,
         hanging: None,
