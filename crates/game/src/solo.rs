@@ -1669,7 +1669,7 @@ fn break_keeps_device_uses() -> Result<String, String> {
         fitted: Vec::new(),
     });
     let library = sim::script::Library::new(
-        sim::script::ScriptCatalog::default(),
+        script_ncs::catalog::Catalog::default(),
         BTreeMap::new(),
         sim::script::Talents::default(),
     )
