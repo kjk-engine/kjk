@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::math::Vec3;
 
-use super::super::{LinearSet, counted_by_map, each_parallel, write_linear};
+use super::super::{LinearSet, counted_by_map, each_parallel_on, write_linear};
 use super::layers::{self, LayerPasses};
 use super::{
     BOUNCES, GAIN, GAMMA, GpuOptions, MODE_SKY, PROBES_HYBRID_BIN, Passes,
@@ -135,7 +135,9 @@ impl SkySeen {
         (roofed, on_pane): (&[f32], Vec<bool>),
         (places, place_roofed): (&[[f32; 3]], &[f32]),
     ) -> SkySeen {
-        let (light, high_ways) = high.into_iter().map(|(light, way)| (Vec3::splat(light), way)).unzip();
+        // Written out, as an `into_iter` would keep the larger list's memory.
+        let (light, high_ways) = high.iter().map(|(light, way)| (Vec3::splat(*light), *way)).unzip();
+        drop(high);
         SkySeen {
             whole: whole.iter().map(|share| share.x).collect(),
             noisy: std::sync::Mutex::new(Some([light, ways.to_vec(), high_ways])),
@@ -355,7 +357,7 @@ impl Baked<'_> {
     fn sky(&self) -> Result<&SkyWays, String> {
         let noisy = self.sky_seen.noisy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         if let Some(noisy) = noisy {
-            self.texels.mark_panes(&self.sky_seen.on_pane);
+            self.texels.mark_panes(&self.sky_seen.on_pane)?;
             let smoothed = |values: &[Vec3]| self.texels.smoothed(values, layers::Reach::Bounces);
             let [high, ways, high_ways] = noisy;
             let (high, ways, high_ways) = (smoothed(&high)?, smoothed(&ways)?, smoothed(&high_ways)?);
@@ -502,6 +504,10 @@ pub(super) struct Files<'a> {
     pub area: &'a str,
 }
 
+/// How many files of a set are made at a time. The largest pictures take
+/// about 120 MB each while they are made.
+const FILES_AT_ONCE: usize = 6;
+
 /// Writes `set` into its folder of `out`, its files side by side.
 fn write(files: &Files, set: &Set, out: &Path, fast: bool) -> Result<(), String> {
     let scene = files.scene;
@@ -513,9 +519,9 @@ fn write(files: &Files, set: &Set, out: &Path, fast: bool) -> Result<(), String>
     // The largest lightmaps go first, so the threads end together. The
     // probes and the placeables follow as two more files.
     let mut order: Vec<usize> = (0..scene.maps.len()).collect();
-    order.sort_by_key(|&number| std::cmp::Reverse(scene.maps[number].texels.len() * scene.maps[number].scale.pow(2)));
+    order.sort_by_key(|&number| std::cmp::Reverse(scene.maps[number].width * scene.maps[number].height * scene.maps[number].scale.pow(2)));
     let jobs: Vec<Option<usize>> = order.into_iter().map(Some).chain([None]).collect();
-    each_parallel(jobs.len(), |job| {
+    each_parallel_on(FILES_AT_ONCE, jobs.len(), |job| {
         let Some(number) = jobs[job] else {
             return write_places(files, set, &folder, &no_refs, fast);
         };

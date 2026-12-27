@@ -1334,6 +1334,8 @@ pub(crate) struct Kept {
     still: Option<Rc<Vec<Still>>>,
     gpu: Option<Rc<Gpu>>,
     scene: Option<Rc<Scene>>,
+    /// The fingerprint of the files the scene was made from.
+    pub(super) current: Option<Rc<kjk_game::bake_fingerprint::Current>>,
     buffers: Option<SceneBuffers>,
     pipeline: Option<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
     /// The lamps' light of the last bake, for the same lights.
@@ -1602,7 +1604,7 @@ fn make_scene(
     let probes = probe_places(reader, area, &level);
     let floorless = floorless_rooms(&probes, |at| {
         let (tri, _) = level.first_hit(at, -Vec3::Z, 3.0)?;
-        Some(room_name(&maps[facts[tri].map?]))
+        Some(room_name(&maps[usize::from(facts[tri].map?)]))
     });
     // The triangles' middles come after the texels (`Scene::place`).
     let probe_first = points.len() + surfaces.len();
@@ -1626,7 +1628,7 @@ fn make_scene(
     let floor_map = |at: Vec3| {
         level
             .first_hit(at, -Vec3::Z, 3.0)
-            .and_then(|(tri, _)| facts[tri].map)
+            .and_then(|(tri, _)| facts[tri].map.map(usize::from))
     };
     let probe_maps: Vec<Option<usize>> = (probes.iter())
         .flat_map(|(room, at)| [map_of_room(room).or_else(|| floor_map(*at)); 6])
@@ -1776,6 +1778,12 @@ pub(super) fn bake_lights(
                 lights,
                 gpu.binding_most(),
             )?);
+            // The fingerprint reads the rooms' models once more. After that
+            // nothing does, and they take up to a gigabyte.
+            let area_data = kjk_game::area_data::AreaData::load(level_data, module);
+            kept.current = Some(Rc::new(kjk_game::bake_fingerprint::current_drawn(resolver, area, &area_data)));
+            kjk_game::replacement::forget_built();
+            give_back();
             kept.scene = Some(scene.clone());
             kept.buffers = None;
             kept.lamps = None;
@@ -1946,7 +1954,7 @@ pub(super) fn bake_lights(
             let group_of_tri = |t: u32| {
                 facts[t as usize]
                     .prop
-                    .and_then(|prop| group_of(prop as usize))
+                    .and_then(|prop| group_of(usize::from(prop)))
             };
             let blocking: Vec<u32> = solid.iter().copied().filter(|&t| group_of_tri(t).is_none()).collect();
             let held: Vec<Vec<u32>> = (0..HOLDER_GROUPS)
@@ -1988,12 +1996,12 @@ pub(super) fn bake_lights(
                 .flat_map(|(number, fact)| {
                     let twin = twins[number].map_or(0, |twin| twin + 1);
                     [
-                        four(fact.normal, fact.map.map_or(-1.0, |map| map as f32)),
+                        four(fact.normal, fact.map.map_or(-1.0, f32::from)),
                         four(fact.albedo, if fact.solid.is_some() { 1.0 } else { 0.0 }),
                         four(fact.glow, if fact.placeable { 1.0 } else { 0.0 }),
                         [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
                         [fact.uv[2].x, fact.uv[2].y, f32::from_bits(twin), f32::from_bits(sides[number])],
-                        fact.solid.unwrap_or([0; 4]).map(f32::from_bits),
+                        fact.solid.as_deref().copied().unwrap_or([0; 4]).map(f32::from_bits),
                     ]
                 })
                 .collect();
@@ -2537,7 +2545,7 @@ pub(super) fn bake_lights(
         }
         (Some(sun), None) => {
             let (sun_rays, width) = sun.width.map_or((SUN_RAYS, 0.0), |width| (SHARP_SUN_RAYS, width));
-            let mut high = options.day.is_some().then(Vec::new);
+            let mut high = options.day.is_some().then(|| Vec::with_capacity(count));
             let (seen, sky_dirs) = sun_and_sky(sun.toward, (sun_rays, SKY_RAYS), width, high.as_mut())?;
             let mut shares = reached(&seen, sun.toward);
             // Nothing else holds these yet, so they are written in place.
@@ -2630,7 +2638,7 @@ pub(super) fn bake_lights(
             // triangles and faces the triangle's way.
             let on_skylight = sun.on_level_ground();
             let panes: Vec<usize> = (0..facts.len()).filter(|&t| skylight[t]).collect();
-            let pane_maps: std::collections::HashSet<usize> = panes.iter().filter_map(|&t| facts[t].map).collect();
+            let pane_maps: std::collections::HashSet<usize> = panes.iter().filter_map(|&t| facts[t].map.map(usize::from)).collect();
             let mut probe_roofs = vec![0.0f32; probe_range.1];
             if probe_range.1 > 0 {
                 let seen = &probes_seen;
@@ -5130,7 +5138,7 @@ fn probe(
         };
         let fact = &facts[surface];
         let hit = at + direction * t;
-        let read = fact.map.map(|map| {
+        let read = fact.map.map(usize::from).map(|map| {
             let stored = &maps[map];
             let uv = fact.uv[0] * (1.0 - u - v) + fact.uv[1] * u + fact.uv[2] * v;
             let (w, h) = ((stored.width * stored.scale) as i64, (stored.height * stored.scale) as i64);

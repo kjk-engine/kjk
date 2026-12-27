@@ -676,7 +676,6 @@ fn bake_areas(
     {
         std::fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
-    let area_data = kjk_game::area_data::AreaData::load(install.level_data(), &built.name);
     for (number, area) in built.areas.iter().enumerate() {
         let folder = out.join(&area.resref);
         std::fs::create_dir_all(&folder)
@@ -694,6 +693,7 @@ fn bake_areas(
             &folder,
             kept,
         )?;
+        let current = kept.current.clone();
         drop(own);
         outln!("{report}");
         std::fs::write(folder.join("detail-bake.txt"), &report)
@@ -703,14 +703,14 @@ fn bake_areas(
         // set's exact lines name the lightmaps of its own PNGs. A bake of
         // set `b` alone leaves an older set `a` in the same folder as it
         // was, with its own fingerprint (`--stamp` stamps it again).
-        let current = kjk_game::bake_fingerprint::current_drawn(resolver, area, &area_data);
+        let current = current.as_deref().ok_or("the bake kept no fingerprint of its files")?;
         let written = match options.b_only {
             true => vec![folder.join("b")],
             false => vec![folder.clone(), folder.join("a"), folder.join("b")],
         };
         for set in written {
             if holds_lightmaps(&set) {
-                stamp_set(&set, &current)?;
+                stamp_set(&set, current)?;
             }
         }
         outln!("wrote into {}", folder.display());
@@ -874,7 +874,10 @@ struct Stored {
     name: String,
     width: usize,
     height: usize,
-    texels: Vec<[f32; 4]>,
+    texels: Vec<[u8; 4]>,
+    /// The colour of every texel of a lightmap that has no stored picture,
+    /// whose `texels` is empty.
+    flat: Option<[f32; 4]>,
     clamp: bool,
     /// How many new texels the bake writes to each side of a stored texel
     /// (`SCALE`, or more under `KJK_BAKE_TEXEL`).
@@ -911,6 +914,9 @@ impl Stored {
     /// The value at `uv`, read between the four nearest texels as the GPU's
     /// sampler reads it.
     fn sample(&self, uv: Vec2) -> [f32; 4] {
+        if let Some(flat) = self.flat {
+            return flat;
+        }
         let x = uv.x * self.width as f32 - 0.5;
         let y = uv.y * self.height as f32 - 0.5;
         let (x0, y0) = (x.floor(), y.floor());
@@ -922,7 +928,7 @@ impl Stored {
             } else {
                 (tx.rem_euclid(w), ty.rem_euclid(h))
             };
-            self.texels[(ty * w + tx) as usize]
+            self.texels[(ty * w + tx) as usize].map(|v| f32::from(v) / 255.0)
         };
         let (x0, y0) = (x0 as i64, y0 as i64);
         let (a, b, c, d) = (
@@ -949,18 +955,19 @@ fn read_stored(resolver: &Resolver, name: &str) -> Option<Stored> {
         Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
         Encoding::Bc3 => dxt::decode(data, width, height, true)?,
     };
-    let texels: Vec<[f32; 4]> = rgba
+    let texels: Vec<[u8; 4]> = rgba
         .as_chunks::<4>()
         .0
         .iter()
         .take(width * height)
-        .map(|texel| texel.map(|v| f32::from(v) / 255.0))
+        .copied()
         .collect();
     (texels.len() == width * height && width > 0 && height > 0).then_some(Stored {
         name: name.to_ascii_lowercase(),
         width,
         height,
         texels,
+        flat: None,
         clamp: texture.facts.clamp,
         scale: SCALE,
         prop: None,
@@ -1081,7 +1088,8 @@ fn new_lightmaps(
                 name: new.name,
                 width: side,
                 height: side,
-                texels: vec![[r, g, b, 1.0]; side * side],
+                texels: Vec::new(),
+                flat: Some([r, g, b, 1.0]),
                 clamp: true,
                 scale: SCALE,
                 prop: None,
@@ -1267,7 +1275,7 @@ const LAYER_ALPHA: f32 = 0.9;
 struct Facts {
     normal: Vec3,
     albedo: Vec3,
-    map: Option<usize>,
+    map: Option<u16>,
     uv: [Vec2; 3],
     /// The light the surface gives off by itself, in linear light: its
     /// texture's mean colour times its own glow.
@@ -1276,7 +1284,7 @@ struct Facts {
     mesh: u32,
     /// The prop it belongs to, by its number among `Texels::props`.
     /// `None` for a room's or a placeable's.
-    prop: Option<u32>,
+    prop: Option<u16>,
     /// Whether it is a placeable's that blocks rays (`occluders`).
     placeable: bool,
     /// The cells where its texture is solid (`solid_mask`), for a room
@@ -1284,7 +1292,7 @@ struct Facts {
     /// effective coverage under `LAYER_ALPHA`, such as a shrub's leaves. A
     /// ray toward a light, the sun or the sky passes it elsewhere. `None`
     /// for a triangle that is solid all over.
-    solid: Option<[u32; 4]>,
+    solid: Option<Box<[u32; 4]>>,
 }
 
 /// A placeable with a mesh the bake may light
@@ -1769,13 +1777,14 @@ fn texels(
                     facts.push(Facts {
                         normal,
                         albedo: colour,
-                        map,
+                        map: map.map(|map| map as u16),
                         uv: [a, b, c].map(|i| uv2(i).unwrap_or(Vec2::ZERO)),
                         glow: colour * glow,
                         mesh: mesh_number,
                         prop: None,
                         placeable: false,
-                        solid: solid.map(|solid| solid_mask(solid, [a, b, c].map(|i| Vec2::from_array(mesh.uv1[i as usize])))),
+                        solid: solid
+                            .map(|solid| Box::new(solid_mask(solid, [a, b, c].map(|i| Vec2::from_array(mesh.uv1[i as usize]))))),
                     });
                 }
                 let Some(map) = map else {
@@ -1908,6 +1917,11 @@ fn texels(
     if maps.is_empty() {
         return Err(format!("{}: no lightmap on a room", area.resref));
     }
+    if maps.len() > usize::from(u16::MAX) {
+        return Err(format!("{}: {} lightmaps are more than the bake can number", area.resref, maps.len()));
+    }
+    surfaces.shrink_to_fit();
+    facts.shrink_to_fit();
     unwalked.sort();
     unwalked.dedup();
     unwalked.retain(|name| !map_of.contains_key(name));
@@ -2023,7 +2037,8 @@ fn prop_texels(
             name: name.clone(),
             width: side,
             height: side,
-            texels: vec![[0.0; 4]; side * side],
+            texels: Vec::new(),
+            flat: Some([0.0; 4]),
             clamp: true,
             scale: 1,
             prop: Some(PropMap {
@@ -2069,11 +2084,11 @@ fn prop_texels(
                     facts.push(Facts {
                         normal,
                         albedo: colour,
-                        map: Some(map),
+                        map: Some(map as u16),
                         uv: uv.map(Vec2::from_array),
                         glow: Vec3::ZERO,
                         mesh: mesh_number,
-                        prop: Some(number),
+                        prop: Some(number as u16),
                         placeable: false,
                         solid: None,
                     });
@@ -2533,7 +2548,12 @@ type Field = Vec<Vec<Option<Vec3>>>;
 /// Runs `work` for each of `count` items on all cores, an item to a thread
 /// at a time, and gives the first error.
 fn each_parallel(count: usize, work: impl Fn(usize) -> Result<(), String> + Sync) -> Result<(), String> {
-    let threads = std::thread::available_parallelism().map_or(4, usize::from).clamp(1, count.max(1));
+    each_parallel_on(usize::MAX, count, work)
+}
+
+/// `each_parallel` with at most `most` items at a time.
+fn each_parallel_on(most: usize, count: usize, work: impl Fn(usize) -> Result<(), String> + Sync) -> Result<(), String> {
+    let threads = std::thread::available_parallelism().map_or(4, usize::from).min(most).clamp(1, count.max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     std::thread::scope(|scope| {
@@ -2707,6 +2727,7 @@ fn write_linear(
     rings.fill(number, w, &mut pixels, &mut valid, LINEAR_RINGS);
     let encoded = asset_odyssey::lightmap::encode_klm_at(w as u32, h as u32, &pixels, None, klm_level)
         .map_err(|error| format!("{}: {error}", map.name))?;
+    drop((pixels, valid));
     let path = out.join(format!("{}.klm", map.name));
     std::fs::write(&path, encoded).map_err(|error| format!("{}: {error}", path.display()))?;
     let _ = std::fs::remove_file(out.join(format!("{}.png", map.name)));
@@ -2842,11 +2863,12 @@ fn write_sets(
             };
             let mut picture = image::RgbaImage::new(stored.width as u32, stored.height as u32);
             for (i, [r, g, b, a]) in stored.texels.iter().enumerate() {
+                let [r, g, b, a] = [r, g, b, a].map(|v| f32::from(*v) / 255.0);
                 let [r, g, b] = [r, g, b].map(|v| to_byte(v / 2.0 / GAIN));
                 picture.put_pixel(
                     (i % stored.width) as u32,
                     (i / stored.width) as u32,
-                    image::Rgba([r, g, b, to_byte(*a)]),
+                    image::Rgba([r, g, b, to_byte(a)]),
                 );
             }
             let path = out.join(format!("{name}.png"));
@@ -3045,6 +3067,7 @@ pub fn probes() -> sim::probe::Checks {
                 width: side,
                 height: side,
                 texels: Vec::new(),
+                flat: None,
                 clamp: false,
                 scale,
                 prop: None,

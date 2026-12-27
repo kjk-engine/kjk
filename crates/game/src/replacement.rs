@@ -107,6 +107,14 @@ const CACHE_MOST: (usize, usize) = (4096, 1 << 30);
 static CACHE: LazyLock<Mutex<LruCache<String, Built>>> =
     LazyLock::new(|| Mutex::new(LruCache::new(CACHE_MOST.0, CACHE_MOST.1)));
 
+/// Forgets the replacements built so far. A long bake that has read the rooms
+/// it needs gives back their memory this way.
+pub fn forget_built() {
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = LruCache::new(CACHE_MOST.0, CACHE_MOST.1);
+    }
+}
+
 /// A replacement's meshes, and by the same index the generated trunks among
 /// them, their lighter versions, how the wind moves them and how they move by
 /// themselves.

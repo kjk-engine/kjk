@@ -210,7 +210,6 @@ pub(super) struct Texels {
     pipelines: Pipelines,
     places: wgpu::Buffer,
     maps: wgpu::Buffer,
-    info_values: Vec<[f32; 4]>,
     info: wgpu::Buffer,
     held: wgpu::Buffer,
     slots: wgpu::Buffer,
@@ -299,8 +298,11 @@ impl Texels {
             pipelines: Pipelines::new(passes),
             places: places.clone(),
             maps: map_buffer.clone(),
-            info: gpu.storage("detail_bake_layer_info", &float_bytes(&info_values)),
-            info_values,
+            info: gpu.buffer(
+                "detail_bake_layer_info",
+                &float_bytes(&info_values),
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            ),
             held: gpu.storage("detail_bake_layer_held", &word_bytes(&held)),
             slots: gpu.storage("detail_bake_layer_slots", &word_bytes(&slots)),
             ring_slots,
@@ -317,13 +319,13 @@ impl Texels {
 
     /// Marks the texels that lie on a skylight, whose light is what falls on
     /// it and no sun's direct light.
-    pub(super) fn mark_panes(&self, on_pane: &[bool]) {
+    pub(super) fn mark_panes(&self, on_pane: &[bool]) -> Result<(), String> {
         if on_pane.iter().any(|on_pane| *on_pane) {
-            let marked: Vec<[f32; 4]> = (self.info_values.iter().zip(on_pane))
-                .map(|(&[near, reach, shadows, slot], &on_pane)| [near, reach, if on_pane { -shadows } else { shadows }, slot])
-                .collect();
-            self.gpu.queue.write_buffer(&self.info, 0, &float_bytes(&marked));
+            let mut info = self.gpu.read(&self.info)?;
+            info.iter_mut().zip(on_pane).filter(|(_, on_pane)| **on_pane).for_each(|(info, _)| info[2] = -info[2].abs());
+            self.gpu.queue.write_buffer(&self.info, 0, &float_bytes(&info));
         }
+        Ok(())
     }
 
     /// How many layers fit in one trace on this card.
