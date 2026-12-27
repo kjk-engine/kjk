@@ -583,6 +583,7 @@ pub(super) fn vehicle_systems(world: &mut World) {
     if world.resource::<Clock>().reason != StepReason::Predict {
         super::craft_repairs::run(world);
         super::craft_objects::run(world);
+        super::craft_pods::crews_leave(world);
         super::craft_pods::break_up(world);
     }
     super::ship_fight::step(world);

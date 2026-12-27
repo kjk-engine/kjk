@@ -619,6 +619,9 @@ pub struct CraftSystems {
     pub spent_ms: u32,
     /// The craft whose shot put it out of action last.
     pub felled_by: Option<SimId>,
+    /// How many of its crew without a body have left it in escape pods since it was put out
+    /// of action.
+    pub crew_gone: u8,
     /// What mods change about its numbers, sorted.
     pub effects: Vec<StatEffect>,
 }
@@ -703,6 +706,7 @@ impl CraftSystems {
         out.u32(self.spent_ms);
         // An object that does not exist has the highest number.
         out.u32(self.felled_by.map_or(u32::MAX, |id| id.0));
+        out.u8(self.crew_gone);
         out.u8(self.effects.len().min(MOST_STAT_EFFECTS) as u8);
         for effect in self.effects.iter().take(MOST_STAT_EFFECTS) {
             effect.of.encode(out);
@@ -783,6 +787,7 @@ impl CraftSystems {
             shield_wait_ms: [input.u16()?, input.u16()?, input.u16()?, input.u16()?],
             spent_ms: input.u32()?,
             felled_by: Some(input.u32()?).filter(|id| *id != u32::MAX).map(SimId),
+            crew_gone: input.u8()?,
             effects: Self::decode_effects(input)?,
         })
     }

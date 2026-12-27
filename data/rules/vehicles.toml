@@ -150,6 +150,11 @@ out. Only a station with a workshop gives the ship a new pod.
 Some ships break up a while after they were put out of action in space. Everybody in
 their seats leaves in a pod before that. A wreck with somebody aboard and without a
 pod for them stays as it is.
+
+The crew of a ship leaves it when the ship is out of action and no player is aboard. One
+of them leaves every {vehicles.pods.crew_every_ms:s} for as long as the ship has pods. Their pods
+fly {vehicles.pods.away_m:bare} meters away and wait there. A pod with somebody of the crew who has no body in
+the game is gone after {vehicles.pods.crew_adrift_ms:s}, because somebody picked it up.
 """
 
 [pods.speed_m_s]
@@ -160,6 +165,35 @@ range = [1.0, 200.0]
 summary = "An escape pod leaves its ship with {vehicles.pods.speed_m_s} on top of the speed of the ship."
 source = "ours"
 see = "sim::world::craft_pods::launch"
+
+[pods.crew_every_ms]
+name = "Time between Pods of a Crew"
+type = "u64"
+value = 1500
+unit = "ms"
+range = [8, 60000]
+summary = "When a crew leaves a ship that is out of action, one pod leaves every {vehicles.pods.crew_every_ms:s}."
+source = "ours"
+see = "sim::world::craft_pods::crews_leave"
+
+[pods.away_m]
+name = "Distance of a Waiting Pod"
+value = 2000.0
+unit = "m"
+range = [0.0, 20000.0]
+summary = "A pod with an AI crew member flies {vehicles.pods.away_m:bare} meters away from the wreck and waits there."
+source = "ours"
+see = "sim::world::craft_pods::steer_away"
+
+[pods.crew_adrift_ms]
+name = "Time until a Crew Is Picked Up"
+type = "u32"
+value = 60000
+unit = "ms"
+range = [1000, 3600000]
+summary = "A pod with a crew member who has no body in the game is gone {vehicles.pods.crew_adrift_ms:s} after its launch."
+source = "ours"
+see = "sim::world::craft_pods::break_up"
 
 [guns]
 title = "Guns and Damage"
@@ -771,6 +805,92 @@ range = [1, 120]
 summary = "An AI pilot updates its plan and sensors once every {vehicles.pilots.plan_ticks} ticks."
 source = "ours"
 see = "sim::world::craft_pilots::vehicle_pilots"
+
+[run_over]
+title = "Running People Over"
+summary = """
+A vehicle that drives into a character at {vehicles.run_over.least_m_s:bare} metres per second or more
+hurts the character. It also knocks the character down and throws it out of the way. The
+damage is {vehicles.run_over.damage_per_m_s:bare} points for every metre per second above that speed. A character
+with resistance to bludgeoning damage takes less. A slower vehicle only pushes the
+character aside. A character that already lies on the ground is not hurt, and the vehicle
+passes over it. The driver counts as the attacker, so with friendly fire off a vehicle
+does not hurt the driver's own party.
+"""
+
+[run_over.least_m_s]
+name = "Slowest Speed that Hurts"
+value = 5.0
+unit = "m/s"
+range = [0.5, 100.0]
+summary = "A vehicle hurts a character that it drives into at {vehicles.run_over.least_m_s:bare} metres per second or more."
+source = "ours"
+see = "sim::world::craft_ramming::run_over"
+
+[run_over.damage_per_m_s]
+name = "Damage per Speed"
+value = 4.0
+unit = "points"
+range = [0.0, 100.0]
+summary = "A character that is run over takes {vehicles.run_over.damage_per_m_s:bare} points of bludgeoning damage for every metre per second above {vehicles.run_over.least_m_s:bare} metres per second."
+source = "ours"
+see = "sim::world::craft_ramming::run_over"
+
+[run_over.again_ms]
+name = "Time until the Same Vehicle Hurts Again"
+type = "u64"
+value = 1000
+unit = "ms"
+range = [0, 10000]
+summary = "The same driver cannot run over a character again within {vehicles.run_over.again_ms:s}."
+source = "ours"
+see = "sim::world::craft_ramming::run_over"
+
+[run_over.knockdown_ms]
+name = "Knockdown Time"
+type = "u64"
+value = 1000
+unit = "ms"
+range = [0, 10000]
+summary = "A character that is run over cannot get up for {vehicles.run_over.knockdown_ms:s}. A character that is immune to knockdown stays on its feet."
+source = "ours"
+see = "sim::world::craft_ramming::run_over"
+
+[run_over.throw]
+name = "Throw Speed"
+value = 1.1
+unit = "×"
+range = [0.0, 5.0]
+summary = "A character that is run over flies away at {vehicles.run_over.throw:bare} times the speed at which the vehicle came at it."
+source = "ours"
+see = "sim::world::craft_ramming::run_over"
+
+[run_over.throw_most_m_s]
+name = "Fastest Throw"
+value = 15.0
+unit = "m/s"
+range = [0.0, 100.0]
+summary = "A character that is run over flies away at no more than {vehicles.run_over.throw_most_m_s:bare} metres per second."
+source = "ours"
+see = "sim::world::craft_ramming::run_over"
+
+[run_over.lift_m_s]
+name = "Throw Lift"
+value = 2.5
+unit = "m/s"
+range = [0.0, 50.0]
+summary = "A character that is run over is thrown upward at {vehicles.run_over.lift_m_s:bare} metres per second."
+source = "ours"
+see = "sim::world::craft_ramming::run_over"
+
+[run_over.push_m_s]
+name = "Push Speed"
+value = 3.0
+unit = "m/s"
+range = [0.1, 50.0]
+summary = "A character that a vehicle stands on, such as a ship that lands on it, is pushed out from under it at {vehicles.run_over.push_m_s:bare} metres per second."
+source = "ours"
+see = "sim::world::craft_ramming::run_over"
 
 [mounts]
 title = "Mounts"

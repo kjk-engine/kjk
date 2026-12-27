@@ -1504,6 +1504,10 @@ crates/sim_core/src/craft_pos.rs UM_PER_M  # unit conversion, micrometres in a m
 crates/sim_core/src/quat.rs MOST_TURN  # a bound of the arithmetic, the largest turn of one step for which the series is exact
 crates/sim_core/src/quat.rs ONE  # the number that stands for 1 in a rotation
 crates/sim_core/src/quat.rs UNIT_SLACK  # a check of decoded bytes, how far a rotation's length may be from 1
+crates/sim/src/world/craft_ramming.rs DIRECTIONS  # the directions in which a free place beside a vehicle that stands on a character is looked for
+crates/sim/src/world/craft_ramming.rs HALF  # the sine and the cosine of 45 degrees
+crates/sim/src/world/craft_ramming.rs LOOKS_M  # how far apart the places are that are looked at beside a vehicle that stands on a character
+crates/sim/src/world/craft_ramming.rs STOPS_A_PUSH  # a set of collision flags
 crates/sim/src/world/craft_stages.rs MAX_DEPTH  # how many crafts can hold one another in a chain
 crates/sim/src/action.rs ENTER_SEAT  # a player action's wire tag
 crates/sim/src/action.rs MAKE_CHARACTER  # a player action's wire tag

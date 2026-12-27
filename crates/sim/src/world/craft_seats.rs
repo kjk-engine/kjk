@@ -97,6 +97,11 @@ impl Person {
         self.able && !self.grapples && !self.talks
     }
 
+    /// The faction of the character, and whether it is in the party.
+    pub fn stands_with(&self) -> (Option<u8>, bool) {
+        (Some(self.side.faction), self.side.party)
+    }
+
     /// Where the character is, in metres.
     pub fn at(&self) -> Vec3 {
         scale(self.origin, UNIT)

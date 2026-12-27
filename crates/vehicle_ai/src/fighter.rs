@@ -226,7 +226,13 @@ impl PilotModel for Fighter {
         match pilot.choice {
             Choice::Fight | Choice::CallForHelp => {}
             Choice::Surrender => {
-                (pilot.target, pilot.mode) = (None, mode::WAIT);
+                // An escape pod takes no part in a fight, and flies out of its way.
+                let is_pod = own.vehicle.record.spared && view.orders.place.is_some();
+                pilot.target = None;
+                pilot.mode = match is_pod {
+                    true => mode::FORM_UP,
+                    false => mode::WAIT,
+                };
                 return;
             }
             Choice::Flee | Choice::DropCargo => {

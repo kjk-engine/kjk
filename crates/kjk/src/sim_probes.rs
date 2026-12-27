@@ -256,6 +256,7 @@ const GROUPS: &[Group] = &[
     ("hover", vehicle_probes::hover),
     ("wheels and legs", vehicle_probes::rolling::probes),
     ("mounts", vehicle_probes::mounts::probes),
+    ("run over", vehicle_probes::run_over::probes),
     ("dunes", || {
         vehicle_probes::dunes::probes(&kjk_game::discover())
     }),

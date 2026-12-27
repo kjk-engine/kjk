@@ -628,6 +628,16 @@ by another ship stay too. The ships of kjk do not have this field, so their wrec
 the escape pod has it. It breaks up ten seconds after nobody is in it any more, so that it does not
 block a dock port.
 
+The crew of a ship leaves it too when the ship is out of action and no player is aboard. That is
+the AI pilot, the crew of the guns, and every character in a seat who has no player. One of them
+leaves every 1.5 seconds until everybody is out or the ship has no more pods. Each pod flies 2,000
+metres away from the wreck and waits there. Nobody attacks it. An AI pilot or gunner has no body
+in the game, so its pod is gone after 60 seconds, as if somebody had picked it up. A pod with a
+character in it stays. The crew stays in the ship while another ship holds it, while its inside
+is in use, and while a player is aboard. The numbers `crew_every_ms`, `away_m` and
+`crew_adrift_ms` are in the section `vehicles.pods` of the rules. The record of a pod needs the
+field `autopilot`, which names the pilot who flies it, or else the pilot of the ship flies it.
+
 ### Objects in space
 
 A cargo capsule, a mine, a buoy or a large rock is an object in space. Nobody flies it. A record of
@@ -976,6 +986,22 @@ closed = true
 points = [[60.0, 0.0, 1.0], [0.0, 60.0, 1.0], [-60.0, 0.0, 1.0], [0.0, -60.0, 1.0]]
 ```
 
+### Running people over
+
+A vehicle that drives into a character at 5 metres per second or more hurts the character. The
+damage is 4 points for every metre per second above that speed. At 30 metres per second that is
+100 points. The damage is bludgeoning damage, so resistances to it help. The character is also knocked
+down for 1 second and thrown away from the vehicle. The same driver cannot hurt the character
+again within 1 second.
+
+A slower vehicle only pushes the character aside. So does a ship that lands on somebody. A
+vehicle passes over a character that already lies on the ground. A creature that is ridden does
+not run anybody over.
+
+The driver counts as the attacker, so the victim's friends know whom to attack. With friendly
+fire off, a vehicle does not hurt the driver's own party. A vehicle that rolls without a driver
+hurts everybody. The numbers are in the section `vehicles.run_over` of the rules.
+
 ### Mounts
 
 A record of the kind `mount` lets characters ride a creature. The creature stays an
@@ -1294,13 +1320,11 @@ records whose IDs give the same number are refused when the game loads.
 - A screen that changes the parts of a vehicle. The console command `refit` does it.
 - Pieces of a ship that breaks up, and bodies that drift in space. The ship is only gone. A mod can
   leave an object behind in its place.
-- AI crews who leave their ship in an escape pod.
 - A screen for the orders to a squad, and companions who get into a seat when they are told to.
 - Walking through a ship in the game. The simulation has it, but the game draws only
   one cell with ships in it.
 - A cockpit around the view from a seat, and cameras on rails.
 - Hands and feet that hold on to the vehicle (`ik`), and the animations of
   entering and leaving.
-- Damage to a character that a vehicle runs over.
 - Vehicles that follow a path from one cell into the next.
 - Mounts that come along with the party into another area.

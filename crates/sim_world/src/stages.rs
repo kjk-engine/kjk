@@ -152,7 +152,7 @@ stages! {
     CombatGrapples => ("combat.grapples", ActionCombat, true),
     /// `fly`, the flight of bolts and thrown objects.
     CombatBolts => ("combat.bolts", ActionCombat, false),
-    /// `craft_guns::vehicle_weapons`.
+    /// `craft_ramming::run_over`, then `craft_guns::vehicle_weapons`.
     CombatVehicleWeapons => ("combat.vehicle_weapons", ActionCombat, false),
     /// `hurt`.
     HitHurt => ("hit.hurt", HitResolution, false),

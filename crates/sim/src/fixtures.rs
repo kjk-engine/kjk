@@ -210,6 +210,7 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 shield_wait_ms: [900, 0, 0, 0],
                 spent_ms: 1_250,
                 felled_by: Some(crate::SimId(43)),
+                crew_gone: 2,
                 effects: vec![sim_world::craft::StatEffect {
                     of: crate::InternId(0x0123_4567_89ab_cdef),
                     key: 3,

@@ -14,6 +14,8 @@ use sim_world::notice::Notice;
 use crate::docks::{INSIDE, STATION, frame_of, level_at};
 use crate::forced::{MATE, OWNER, Raid};
 use crate::guns::{Fight, put_as};
+use crate::repairs::{sit_down, with_gunner};
+use crate::turrets::{FREIGHTER, aboard_of};
 use crate::{
     CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, holding, length, soles, vehicles,
 };
@@ -308,6 +310,111 @@ fn breaks_up() -> Result<String, String> {
     )
 }
 
+/// The pods in the cell, each with whether somebody sits in it.
+fn pods_in(drive: &mut Drive) -> Result<Vec<(SimId, bool)>, String> {
+    let crafts = drive.snapshot()?.crafts;
+    let pods = crafts.into_iter().filter(|(_, state)| is_a(state, POD));
+    Ok(pods
+        .map(|(id, state)| {
+            let mut seats = state.seats.into_iter().flat_map(|seats| seats.0);
+            (id, seats.any(|seat| seat.occupant.is_some()))
+        })
+        .collect())
+}
+
+/// The pilot and the two gunners of an AI ship leave it one after the other when it is out of
+/// action. Their pods wait a little way off, nobody attacks them, and later they are gone.
+fn ai_crews_leave() -> Result<String, String> {
+    let mut drive = Drive::on_foot(BoxWorld::new(), vehicles()?, true)?;
+    let regular = InternId::of("kjk.vehicles:pilot/regular");
+    let still = (0.0, [0.0; 3]);
+    let ship = put_as(&mut drive, FREIGHTER, [500.0, 0.0, 0.0], still, |craft| {
+        craft.pilot = Some(CraftPilot::new(regular, factions::HOSTILE_1));
+        wreck(craft);
+    })?;
+    let whole = put_as(&mut drive, FREIGHTER, [500.0, 400.0, 0.0], still, |craft| {
+        craft.pilot = Some(CraftPilot::new(regular, factions::HOSTILE_1));
+    })?;
+    // An enemy of the crew, who sees the pods.
+    put_as(&mut drive, COURIER, [500.0, -900.0, 0.0], still, |craft| {
+        craft.pilot = Some(CraftPilot {
+            party: true,
+            ..CraftPilot::new(regular, factions::PLAYER)
+        });
+    })?;
+    let (mut left_at, mut far, mut hurt) = (Vec::new(), 0.0_f32, false);
+    let mut before = 0;
+    for tick in 0..40 * TICKS_A_SECOND {
+        drive.step(Command::default(), None);
+        if tick % 25 != 0 {
+            continue;
+        }
+        let pods = pods_in(&mut drive)?;
+        for _ in before..pods.len() {
+            left_at.push(tick as f32 / TICKS_A_SECOND as f32);
+        }
+        before = pods.len();
+        let wreck = drive.universe.craft(ship).and_then(|craft| craft.body);
+        let wreck = wreck.ok_or("the wreck is gone")?.body.pos.metres_f32();
+        for (pod, _) in pods {
+            let craft = drive.universe.craft(pod).ok_or("a pod is gone")?;
+            let at = craft.body.ok_or("no body")?.body.pos.metres_f32();
+            far = far.max(length(sub(at, wreck)));
+            hurt |= craft.systems.is_none_or(|systems| systems.hull < 150);
+        }
+    }
+    let (pods, of_wreck) = (pods_in(&mut drive)?, pods_of(&mut drive, ship)?);
+    let of_whole = pods_of(&mut drive, whole);
+    drive.run(Command::default(), 40.0);
+    let later = pods_in(&mut drive)?.len();
+    let is_apart = left_at
+        .windows(2)
+        .all(|two| (1.3..1.7).contains(&(two[1] - two[0])));
+    check(
+        pods.len() == 3
+            && pods.iter().all(|(_, is_taken)| !is_taken)
+            && of_wreck == 1
+            && of_whole.as_ref().is_ok_and(|left| *left == 4)
+            && is_apart
+            && (1_500.0..2_300.0).contains(&far)
+            && !hurt
+            && later == 0
+            && drive.universe.craft(ship).is_some(),
+        format!(
+            "{} of the crew left after {left_at:?} s, and {of_wreck} pod stayed behind. The pods were {far:.0} m away at most, and hurt: {hurt}. After 80 s {later} of them were left. The other ship still has {of_whole:?} pods",
+            pods.len()
+        ),
+    )
+}
+
+/// The crew stays with a player who is aboard a wreck, and leaves after the player did.
+fn crews_wait_for_players() -> Result<String, String> {
+    let mut fight = aboard_of(with_gunner()?, 0, 0.0)?;
+    let gunner = sit_down(&mut fight)?;
+    let ship = fight.drive.craft;
+    let cell = fight.drive.universe.cell_mut(SPACE).ok_or("no cell")?;
+    cell.sim_mut().change_craft(ship, wreck);
+    fight.drive.run(Command::default(), 6.0);
+    let stayed = pods_in(&mut fight.drive)?.len();
+    fight.drive.step(ejecting(), None);
+    fight.drive.run(Command::default(), 6.0);
+    let pods = pods_in(&mut fight.drive)?;
+    let on = fight.drive.universe.craft(gunner);
+    let on = on.and_then(|state| state.attached).map(|on| on.parent);
+    let is_in_pod = pods.iter().any(|(pod, _)| Some(*pod) == on);
+    let taken = pods.iter().filter(|(_, is_taken)| *is_taken).count();
+    // Nobody picks up a character who has a body.
+    fight.drive.run(Command::default(), 80.0);
+    let later = pods_in(&mut fight.drive)?.len();
+    check(
+        stayed == 0 && pods.len() == 3 && taken == 2 && is_in_pod && later == 2,
+        format!(
+            "{stayed} pods left while the player was aboard. Then {} left, {taken} of them with a character who has a body, and {later} are there after 80 s",
+            pods.len()
+        ),
+    )
+}
+
 /// Pods work only in space.
 fn on_the_ground() -> Result<String, String> {
     let mut drive = Drive::new(COURIER, [-6.5, -0.6, 2.2], false)?;
@@ -358,6 +465,8 @@ pub fn probes() -> Checks {
         ("a crew leaves from the inside of a ship", from_inside()),
         ("a pod docks at a station", at_a_station()),
         ("wrecks break up", breaks_up()),
+        ("AI crews leave their wrecks", ai_crews_leave()),
+        ("a crew waits for its player", crews_wait_for_players()),
         ("no pod leaves a ship on the ground", on_the_ground()),
         (
             "an escape that is saved, turned round and replayed",
