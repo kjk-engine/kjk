@@ -375,7 +375,7 @@ windows = [
 | Field | Meaning |
 |---|---|
 | `walls` | The floor, the ceiling, the walls and everything that stands in the room. There has to be at least one box. |
-| `windows` | The windows. Players see space through them, and nobody gets through them. |
+| `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. |
 | `from`, `to` | The corner of a box with the smallest numbers, and the corner with the largest numbers. |
 | `color` | How much red, green and blue light the box reflects, each from 0 to 1. |
 

@@ -10,6 +10,10 @@
 //! seen from the room ([`look_out`]). The own ship is left out, because the room is drawn in
 //! its place.
 //!
+//! A ship that has landed keeps its room. The game draws one area at a time, so the windows
+//! cannot show the ground around the ship. They have shutters, which are closed there
+//! ([`close_windows`]).
+//!
 //! The character finds the seats and the damaged parts of the ship from the room. Their
 //! places count from the middle of the ship, which is the middle of the room ([`around`]).
 
@@ -28,13 +32,14 @@ use vehicle_api::VehicleCatalog;
 use vehicle_api::records::{InsideRecord, RoomBox};
 
 use crate::course;
+use crate::net_join::Joined;
 use crate::sim_host::{OwnView, SceneSwap};
 use crate::space_view;
 use crate::vehicle_shots::{self, DrawnShot, DrawnShots, OwnShots};
 use crate::vehicle_use::{self, DrawnCraft, DrawnCrafts};
 use crate::viewer::LoadedScene;
 
-/// The light in a room without windows.
+/// The light of the lamps in a room.
 const LAMPS: [f32; 3] = [0.62, 0.62, 0.66];
 
 /// The pictures of the walls, which show plates of 1 by 1 metres. The first one is for floors
@@ -58,6 +63,15 @@ const GLASS: [f32; 3] = [0.55, 0.7, 0.8];
 /// How much of what is behind it a window hides.
 const GLASS_HIDES: f32 = 0.08;
 
+/// The name of the model with the shutters of all windows.
+const SHUTTERS: &str = "ship_inside_shutters";
+
+/// The colour of the shutters.
+const SHUTTER: [f32; 3] = [0.3, 0.32, 0.36];
+
+/// A shutter goes this far around the glass on each side, in metres.
+const SHUTTER_OVER_M: f32 = 0.02;
+
 /// The own ship is at most so far from the middle of its room, in metres. It is not exactly
 /// there while the client moves the ship and the room on between two snapshots.
 const SAME_PLACE_M: f64 = 3.0;
@@ -71,9 +85,11 @@ pub fn scene(name: &str, level: &Level, ship: InternId, at: Option<&InGalaxy>) -
         vehicle.and_then(|vehicle| vehicle.record.inside.as_ref()),
         scene.models.first().cloned(),
     ) {
-        room.ir = model(inside);
         // It has no lightmap, and a static model without one stays black.
         room.is_static = false;
+        room.ir = shutters(inside);
+        scene.models.push(room.clone());
+        room.ir = model(inside);
         scene.models.push(room);
         scene.textures.extend(plates());
     }
@@ -118,18 +134,36 @@ fn plates() -> impl Iterator<Item = (String, TextureIr)> {
 
 /// The walls and the windows of a room.
 fn model(inside: &InsideRecord) -> ModelIr {
+    let walls = inside.walls.iter().map(|wall| (wall.clone(), false));
+    let windows = inside.windows.iter().map(|window| (window.clone(), true));
+    of_boxes("ship_inside", walls.chain(windows))
+}
+
+/// The shutters of the windows of a room.
+fn shutters(inside: &InsideRecord) -> ModelIr {
+    let around = |window: &RoomBox| RoomBox {
+        from: window.from.map(|at| at - SHUTTER_OVER_M),
+        to: window.to.map(|at| at + SHUTTER_OVER_M),
+        color: Some(SHUTTER),
+    };
+    let shutters = inside.windows.iter().map(|window| (around(window), false));
+    of_boxes(SHUTTERS, shutters)
+}
+
+/// Boxes as a model. With each box comes whether it is of glass.
+fn of_boxes(name: &str, boxes: impl Iterator<Item = (RoomBox, bool)>) -> ModelIr {
     let mut meshes: BTreeMap<([u32; 3], bool, usize), MeshIr> = BTreeMap::new();
-    let walls = inside.walls.iter().map(|wall| (wall, false));
-    let windows = inside.windows.iter().map(|window| (window, true));
-    for (RoomBox { from, to, color }, is_glass) in walls.chain(windows) {
+    for (RoomBox { from, to, color }, is_glass) in boxes {
         let color = color.unwrap_or(if is_glass { GLASS } else { WALL });
-        let brush = Brush::cuboid(*from, *to);
+        let brush = Brush::cuboid(from, to);
         for nth in 0..brush.planes.len() {
             let (which, axes) = course::facing(&brush, nth);
             let key = (color.map(f32::to_bits), is_glass, which);
             let mesh = meshes.entry(key).or_insert_with(|| MeshIr {
                 ambient: color,
-                diffuse: color,
+                // Only the lamps light the room. The scene also has the light of the star, for
+                // the ships outside, and nothing would keep that light from going through a wall.
+                diffuse: [0.0; 3],
                 alpha: if is_glass { GLASS_HIDES } else { 1.0 },
                 shadow: !is_glass,
                 ..course::mesh(PLATES[which].0)
@@ -137,7 +171,7 @@ fn model(inside: &InsideRecord) -> ModelIr {
             course::add_face(mesh, &brush, nth, axes);
         }
     }
-    course::model_of("ship_inside", meshes.into_values().collect())
+    course::model_of(name, meshes.into_values().collect())
 }
 
 /// How the entity `id` of `picture` is at the moment that is drawn, in the cell of the picture.
@@ -251,15 +285,45 @@ pub(crate) fn look_out(
     }));
 }
 
+/// Closes the shutters of the windows while the ship is not in open space, and opens them there.
+/// While the client does not have the cell around the ship, they stay as they are.
+fn close_windows(
+    (own, swap): (Res<OwnView>, Res<SceneSwap>),
+    joined: Option<Res<Joined>>,
+    mut models: Query<(&Name, &mut Visibility), Without<Camera>>,
+) {
+    let level = &swap.level;
+    if !sim::is_inside(level.name()) {
+        return;
+    }
+    let around = own_ship(&own, level).map(|(picture, _)| picture.cell);
+    let is_space = around.and_then(|cell| joined?.cells.is_open_space(cell));
+    let shown = match is_space {
+        Some(true) => Visibility::Hidden,
+        Some(false) => Visibility::Inherited,
+        None => return,
+    };
+    let shutters = models
+        .iter_mut()
+        .filter(|(name, _)| name.as_str() == SHUTTERS);
+    for (_, mut visibility) in shutters {
+        visibility.set_if_neq(shown);
+    }
+}
+
 pub struct ShipInsidePlugin;
 
 impl Plugin for ShipInsidePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            look_out
-                .in_set(crate::play_view::Drawn)
-                .after(crate::play_view::draw)
+            (
+                look_out
+                    .in_set(crate::play_view::Drawn)
+                    .after(crate::play_view::draw),
+                close_windows
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            )
                 .run_if(resource_exists::<OwnView>)
                 .run_if(resource_exists::<SceneSwap>),
         );

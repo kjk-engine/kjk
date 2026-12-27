@@ -610,6 +610,12 @@ impl NetCells {
         self.cells.get(&self.shown?)?.in_galaxy
     }
 
+    /// Whether `cell` is open space. The client may not know the cell.
+    pub fn is_open_space(&self, cell: CellId) -> Option<bool> {
+        let place = &self.cells.get(&cell)?.place;
+        Some(matches!(place, CellPlace::Space { .. }))
+    }
+
     /// Why the scene of `home`, the cell with the player's character, cannot be
     /// shown, after the last try.
     pub fn gave_up(&self, home: Option<CellId>) -> Option<&str> {
