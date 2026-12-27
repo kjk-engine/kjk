@@ -785,9 +785,14 @@ fn a_test_game_has_the_right_mods() {
     };
     assert_eq!(mods("ours", false).expect("runs alone"), ["ours"]);
     assert_eq!(mods("ours", true).expect("runs"), ["alpha", "ours"]);
-    let refused = mods("needy", false).expect_err("needs another mod");
-    let hint = refused.hint.expect("a hint");
-    assert!(hint.contains("--in-profile"), "{hint}");
+    // The mod that it needs comes from the profile, also when it is off there.
+    assert_eq!(mods("needy", false).expect("runs"), ["alpha", "needy"]);
+    let lost = kjk.paths().projects.join("lost");
+    let needs = manifest("lost", "\n[requires]\nmods = [\"nowhere\"]\n");
+    write_files(&lost, &[("mod.toml", &needs)]);
+    let refused = mods("lost", false).expect_err("needs a mod that is not there");
+    assert!(refused.message.contains("does not have it"), "{refused:?}");
+    assert_eq!(refused.quoted.as_deref(), Some("nowhere"));
     assert_eq!(
         mods("needy", true).expect("runs"),
         ["alpha", "ours", "needy"]
