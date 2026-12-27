@@ -280,6 +280,26 @@ pub(crate) struct DetailBakeArgs {
     pub(crate) out: std::path::PathBuf,
 }
 
+/// Starts the program again with `MallocLargeCache=0`, unless it runs that way
+/// already. macOS otherwise keeps large freed blocks for the program and
+/// counts them as its memory. A bake of danm14aa then held 2 GB that it had
+/// freed. The setting is read when a program starts, so it cannot be changed
+/// from within.
+#[cfg(target_os = "macos")]
+fn free_at_once() {
+    use std::os::unix::process::CommandExt as _;
+    const SETTING: &str = "MallocLargeCache";
+    if std::env::var_os(SETTING).is_some() {
+        return;
+    }
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    // `exec` comes back only when it fails. The bake then runs as it is.
+    let error = std::process::Command::new(program).args(std::env::args_os().skip(1)).env(SETTING, "0").exec();
+    eprintln!("detail-bake: freed memory stays with the program, because it did not start again: {error}");
+}
+
 /// Runs `kjk detail-bake`.
 pub(crate) fn detail_bake(
     args: DetailBakeArgs,
@@ -290,6 +310,8 @@ pub(crate) fn detail_bake(
         Err(code) => return code,
     };
     let profile = profile.as_deref();
+    #[cfg(target_os = "macos")]
+    free_at_once();
     let DetailBakeArgs {
         module,
         game,

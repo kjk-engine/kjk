@@ -569,7 +569,7 @@ impl Gpu {
             // SAFETY: the ray queries are an experimental feature of wgpu.
             // The game's Ultra shadows use the same feature on this device.
             experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
-            memory_hints: wgpu::MemoryHints::Performance,
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             trace: wgpu::Trace::Off,
         }))
         .map_err(|error| format!("{}: {error}", info.name))?;
@@ -1597,6 +1597,9 @@ fn make_scene(
     }
     let level = Level::new(&surfaces, reach);
     let points = points(claims, &level);
+    if laps() {
+        eprintln!("  {} points of {} bytes, with room for {}", points.len(), size_of::<Point>(), points.capacity());
+    }
     // The probes' places, six to a probe, one facing each of `PROBE_AXES`.
     // They follow the triangles' middles, and every pass that lights them
     // runs over them alone (`run_from`).
@@ -1690,8 +1693,18 @@ pub(super) fn bake_lights(
                 last.elapsed().as_secs_f64()
             );
         }
+        #[cfg(target_os = "macos")]
+        if laps() && wgpu::hal::tally::on() {
+            // What the graphics card holds (`KJK_GPU_TALLY`), the largest first.
+            let mut held = wgpu::hal::tally::report();
+            held.sort_by_key(|line| std::cmp::Reverse(line.bytes));
+            let all: u64 = held.iter().map(|line| line.bytes).sum();
+            let list: Vec<String> = (held.iter().take(16))
+                .map(|line| format!("{} {:.0}", line.label, line.bytes as f64 / f64::from(1 << 20)))
+                .collect();
+            eprintln!("  the card holds {:.0} MB after {name}: {}", all as f64 / f64::from(1 << 20), list.join(", "));
+        }
         times.push((name, last.elapsed().as_secs_f64()));
-        give_back();
         last = Instant::now();
     };
     // The placeables with a mesh the bake may light. Those that hold a
@@ -4763,21 +4776,6 @@ fn nearest_texels(
             found[run]
         })
         .collect()
-}
-
-/// Gives the memory of freed lists back to the system. macOS otherwise keeps
-/// large freed blocks for the program, gigabytes of them after a stage of
-/// a large level.
-fn give_back() {
-    #[cfg(target_os = "macos")]
-    {
-        unsafe extern "C" {
-            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-        }
-        // SAFETY: the function takes a null zone for all zones and a goal of
-        // 0 for as much as it can, and touches only freed memory.
-        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
-    }
 }
 
 fn luma(c: Vec3) -> f32 {
