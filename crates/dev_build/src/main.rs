@@ -2,17 +2,17 @@
 //! for look work (docs/BUILD.md, "A build for look work").
 //!
 //! In the release profile, rustc runs its local ThinLTO over all of a
-//! crate's code generation units after every edit, however small. For the
-//! game that is most of what a one-line edit costs. These builds turn it
-//! off (`-C lto=off`) for the workspace's own crates only, through cargo's
-//! workspace wrapper, which is this program itself. The dependencies keep
-//! their release flags, so they are the release build's own files.
+//! crate's code generation units after every edit, however small. These
+//! builds turn it off (`-C lto=off`) for our own crates only. The outside
+//! crates and `third_party/` keep their release flags, so a compile cache
+//! shares them with the release build. This program does it as cargo's
+//! `RUSTC_WRAPPER`, and then calls the wrapper that was set before, such as
+//! kache. It is not a workspace wrapper, because kache stores nothing that
+//! is built through one. The programs also read their shaders from disk
+//! (`disk-shaders`).
 //!
-//! The build goes into `target/dev/`, never `target/release/`: a release
-//! build must never pick up a crate built without ThinLTO. When
-//! `target/dev/release` is missing, it starts as a copy of
-//! `target/release` (an APFS clone on macOS), so no dependency is compiled
-//! again. The programs also read their shaders from disk (`disk-shaders`).
+//! Cargo builds into `target/fast/release/`. The finished program is then copied to
+//! `target/dev/release/`, where scripts and people run it from.
 //!
 //! On macOS each program carries an Info.plist with a bundle identifier of
 //! its own (`io.github.kjk.dev` and `io.github.kjk.dev.studio`), written
@@ -22,30 +22,29 @@
 //! missed often: a start paid up to 7 s of Metal compiles that a cache of
 //! its own reduces to nothing.
 //!
-//! On macOS each program is also signed again by `codesign` right after its
-//! link. macOS checks every program it has not run before, once per file,
-//! and every link makes a new file. In our measurements, a program signed
-//! again by `codesign` passed that check faster than one that kept the
-//! linker's own ad hoc signature (docs/BUILD.md, "The first launch of a new
-//! program"). `KJK_DEV_STRIP_SYMBOLS=1` also leaves the local symbols out of
-//! the programs, which makes them smaller, at the cost of function names in
-//! a panic's backtrace.
+//! On macOS the copy is also signed again by `codesign`. macOS checks every
+//! program it has not run before, once per file, and every link makes a new
+//! file. In our measurements, a program signed again by `codesign` passed
+//! that check faster than one that kept the linker's own ad hoc signature
+//! (docs/BUILD.md, "The first launch of a new program").
+//! `KJK_DEV_STRIP_SYMBOLS=1` also leaves the local symbols out of the
+//! programs, which makes them smaller, at the cost of function names in a
+//! panic's backtrace.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// Set for the inner cargo, so that this program knows it runs as cargo's
-/// workspace wrapper. Its value is the folder that holds the programs'
-/// Info.plist files.
+/// `RUSTC_WRAPPER`. Its value is the wrapper to call next, or empty.
 const AS_WRAPPER: &str = "KJK_DEV_BUILD_WRAPPER";
 
 /// Set to 1 by a person or a script to leave the local symbols out of the
-/// programs (`-Wl,-x`). Its value is passed on to the wrapper.
+/// programs (`-Wl,-x`).
 const STRIP_SYMBOLS: &str = "KJK_DEV_STRIP_SYMBOLS";
 
-/// The programs that get an Info.plist of their own: rustc's crate name of
-/// each and its bundle identifier.
+/// The programs that get an Info.plist of their own: the name of each
+/// Info.plist file and its bundle identifier.
 const BUNDLES: [(&str, &str); 2] = [
     ("kjk", "io.github.kjk.dev"),
     ("kjk_studio", "io.github.kjk.dev.studio"),
@@ -53,8 +52,8 @@ const BUNDLES: [(&str, &str); 2] = [
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if let Some(plists) = std::env::var_os(AS_WRAPPER) {
-        return wrap_rustc(&args, Path::new(&plists));
+    if let Some(next) = std::env::var_os(AS_WRAPPER) {
+        return wrap_rustc(&args, &next);
     }
     match build(&args) {
         Ok(code) => code,
@@ -65,40 +64,73 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs rustc as cargo asked, without local ThinLTO. Cargo passes rustc's
-/// path first. A `RUSTC_WRAPPER` such as sccache, which cargo puts in front
-/// of this program, may call it with rustc's arguments alone. On macOS the
-/// link of `kjk` and `kjk-studio` also writes the program's Info.plist from
-/// `plists` into it, and the program is then signed again (`sign`).
-fn wrap_rustc(args: &[OsString], plists: &Path) -> ExitCode {
-    let names_rustc = args.first().is_some_and(|first| {
-        Path::new(first)
-            .file_stem()
-            .is_some_and(|stem| stem.to_string_lossy().starts_with("rustc"))
-    });
-    let (rustc, rest) = match args.split_first() {
-        Some((first, rest)) if names_rustc => (first.clone(), rest),
-        _ => (OsString::from("rustc"), args),
+/// Runs rustc through the wrapper `next`, if there is one, and adds
+/// `-C lto=off` when it compiles one of our own crates.
+fn wrap_rustc(args: &[OsString], next: &OsString) -> ExitCode {
+    let mut words = args.iter();
+    let mut rustc = if next.is_empty() {
+        let Some(rustc) = words.next() else {
+            return ExitCode::FAILURE;
+        };
+        Command::new(rustc)
+    } else {
+        Command::new(next)
     };
-    let mut rustc = Command::new(rustc);
-    rustc.args(rest).args(["-C", "lto=off"]);
-    let parsed = RustcArgs::parse(rest);
-    let program = parsed.program().filter(|_| cfg!(target_os = "macos"));
-    if let Some(name) = program {
-        let plist = plists.join(format!("{name}.plist"));
-        rustc.arg("-C").arg(format!(
-            "link-arg=-Wl,-sectcreate,__TEXT,__info_plist,{}",
-            plist.display()
-        ));
-        if strip_symbols() {
-            rustc.args(["-C", "link-arg=-Wl,-x"]);
-        }
+    rustc.args(words).env_remove(AS_WRAPPER);
+    // Cargo's own question about the compiler names its crate `___`.
+    let compiles = args
+        .windows(2)
+        .any(|pair| pair[0] == "--crate-name" && pair[1] != "___");
+    if compiles && is_ours() {
+        rustc.args(["-C", "lto=off"]);
     }
-    let status = rustc.status();
-    if program.is_some() && status.as_ref().is_ok_and(std::process::ExitStatus::success) {
-        sign(&parsed);
+    exit_code(rustc.status())
+}
+
+/// Whether cargo compiles one of our own crates: one that is neither in
+/// cargo's folder of downloaded crates nor in `third_party/`.
+fn is_ours() -> bool {
+    let Some(folder) = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from) else {
+        return false;
+    };
+    let downloaded = cargo_home().is_some_and(|home| folder.starts_with(home));
+    !downloaded && !folder.iter().any(|part| part == "third_party")
+}
+
+/// Cargo's own folder.
+fn cargo_home() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+            Some(Path::new(&home).join(".cargo"))
+        })
+}
+
+/// The compiler wrapper to call after this one: `RUSTC_WRAPPER`, or the
+/// `build.rustc-wrapper` of cargo's configuration.
+fn next_wrapper(cargo: &OsString) -> OsString {
+    if let Some(set) = std::env::var_os("RUSTC_WRAPPER") {
+        return set;
     }
-    exit_code(status)
+    let asked = Command::new(cargo)
+        .args([
+            "config",
+            "get",
+            "--format",
+            "json-value",
+            "build.rustc-wrapper",
+        ])
+        .env("RUSTC_BOOTSTRAP", "1")
+        .args(["-Z", "unstable-options"])
+        .output();
+    match asked {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .trim_matches('"')
+            .into(),
+        _ => OsString::new(),
+    }
 }
 
 /// Whether `KJK_DEV_STRIP_SYMBOLS` asks for the programs without their
@@ -107,22 +139,13 @@ fn strip_symbols() -> bool {
     std::env::var(STRIP_SYMBOLS).is_ok_and(|value| value == "1")
 }
 
-/// Signs the program that rustc, called with `rustc`, just linked with an
-/// ad hoc signature of `codesign`'s, in place of the linker's. Cargo then
-/// copies it to where it is run. A failure is said loudly and leaves the
-/// program as the linker signed it, which runs as well.
-fn sign(rustc: &RustcArgs) {
-    let Some(program) = rustc.output() else {
-        eprintln!(
-            "dev-build: WARNING: the program was not signed again, as rustc was not \
-             given --out-dir and --crate-name. It keeps the linker's signature and \
-             runs, but its first launch may take longer."
-        );
-        return;
-    };
+/// Signs `program` with an ad hoc signature of `codesign`'s, in place of the
+/// linker's. A failure is said loudly and leaves the program as the linker
+/// signed it, which runs as well.
+fn sign(program: &Path) {
     let signed = Command::new("codesign")
         .args(["--force", "--sign", "-"])
-        .arg(&program)
+        .arg(program)
         .output();
     let why = match signed {
         Ok(out) if out.status.success() => return,
@@ -135,77 +158,6 @@ fn sign(rustc: &RustcArgs) {
          longer.",
         program.display()
     );
-}
-
-/// What the wrapper reads of rustc's arguments.
-struct RustcArgs {
-    /// Every value of `--crate-name`.
-    crate_names: Vec<String>,
-    /// Every value of `--crate-type`, a list split at its commas.
-    crate_types: Vec<String>,
-    /// The value of `--out-dir`.
-    out_dir: Option<String>,
-    /// The value of `-C extra-filename=`.
-    extra_filename: Option<String>,
-}
-
-impl RustcArgs {
-    fn parse(args: &[OsString]) -> Self {
-        let mut parsed = RustcArgs {
-            crate_names: Vec::new(),
-            crate_types: Vec::new(),
-            out_dir: None,
-            extra_filename: None,
-        };
-        for pair in args.windows(2) {
-            let value = pair[1].to_string_lossy();
-            match pair[0].to_str() {
-                Some("--crate-name") => parsed.crate_names.push(value.into_owned()),
-                Some("--crate-type") => {
-                    (parsed.crate_types).extend(value.split(',').map(str::to_string));
-                }
-                Some("--out-dir") if parsed.out_dir.is_none() => {
-                    parsed.out_dir = Some(value.into_owned());
-                }
-                Some("-C") if parsed.extra_filename.is_none() => {
-                    let extra = value.strip_prefix("extra-filename=");
-                    parsed.extra_filename = extra.map(str::to_string);
-                }
-                _ => {}
-            }
-        }
-        parsed
-    }
-
-    /// The crate name when rustc builds one of `BUNDLES`' programs.
-    fn program(&self) -> Option<&'static str> {
-        if !self.crate_types.iter().any(|kind| kind == "bin") {
-            return None;
-        }
-        BUNDLES
-            .iter()
-            .map(|(name, _)| *name)
-            .find(|name| self.crate_names.iter().any(|given| given == name))
-    }
-
-    /// The file rustc writes the program to: `<out-dir>/<crate
-    /// name><extra-filename>`.
-    fn output(&self) -> Option<PathBuf> {
-        let folder = self.out_dir.as_ref()?;
-        let name = self.crate_names.first()?;
-        let extra = self.extra_filename.as_deref().unwrap_or("");
-        Some(Path::new(folder).join(format!("{name}{extra}")))
-    }
-}
-
-/// Whether the program at `path` carries an Info.plist. A Mach-O file
-/// lists its sections' names in its load commands, at its start.
-fn has_plist(path: &Path) -> bool {
-    use std::io::Read;
-    let mut start = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(256 * 1024).read_to_end(&mut start))
-        .is_ok_and(|_| start.windows(12).any(|bytes| bytes == b"__info_plist"))
 }
 
 /// Writes each program's Info.plist into `folder`, with its bundle
@@ -238,127 +190,97 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
     let (program, rest) = args
         .split_first()
         .ok_or("say which program to build: kjk or studio")?;
-    let package: &[&str] = match program.to_str() {
-        Some("kjk") => &["-p", "launcher", "--bin", "kjk"],
-        Some("studio") => &["-p", "studio"],
+    let (package, name, bundle) = match program.to_str() {
+        Some("kjk") => ("launcher", "kjk", "kjk"),
+        Some("studio") => ("studio", "kjk-studio", "kjk_studio"),
         _ => return Err("say which program to build: kjk or studio".into()),
     };
     let target = target_folder();
-    let dev = target.join("dev");
-    let release = target.join("release");
-    let started = dev.join("release");
-    if !started.is_dir() {
-        if !release.join(".fingerprint").is_dir() {
-            return Err(format!(
-                "{} holds no release build to start from. Build once with \
-                 `cargo build --release` first, or the first build compiles \
-                 every dependency again.",
-                release.display()
-            ));
-        }
-        copy_release(&release, &started)?;
-    }
-    let plists = dev.join("plists");
-    if cfg!(target_os = "macos") {
-        write_plists(&plists)?;
-    }
-    let name = if package[1] == "studio" {
-        "kjk-studio"
-    } else {
-        "kjk"
-    };
-    let program_path = started.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    if cfg!(target_os = "macos") {
-        relink_on_strip_change(&started, name)?;
-    }
-    if cfg!(target_os = "macos") && program_path.is_file() && !has_plist(&program_path) {
-        // Built before the programs carried an Info.plist: cargo does not
-        // know the link changed, so it links the program again only if
-        // rustc's own output in `deps` is gone. Without it, cargo would put
-        // the old program back from there.
-        remove_program(&started, name)?;
-    }
-    let me = std::env::current_exe().map_err(|error| format!("this program's path: {error}"))?;
+    let run_from = target.join("dev/release");
+    std::fs::create_dir_all(&run_from)
+        .map_err(|error| format!("making {}: {error}", run_from.display()))?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let status = Command::new(cargo)
-        .args(["build", "--release", "--target-dir"])
-        .arg(&dev)
-        .args(package)
-        .args(["--features", "disk-shaders", "--config"])
-        .arg(format!(
-            "build.rustc-workspace-wrapper={}",
-            toml_string(&me.to_string_lossy())
-        ))
-        .args(rest)
-        .env(AS_WRAPPER, &plists)
-        .status();
+    let me = std::env::current_exe().map_err(|error| format!("this program's path: {error}"))?;
+    let next = next_wrapper(&cargo);
+    let mut command = Command::new(cargo);
+    command
+        .env("RUSTC_WRAPPER", me)
+        .env(AS_WRAPPER, next)
+        .args(["rustc", "--release", "--target-dir"])
+        .arg(target.join("fast"))
+        .args(["-p", package, "--bin", name, "--features", "disk-shaders"])
+        .args(rest);
+    if cfg!(target_os = "macos") {
+        let plists = target.join("dev/plists");
+        write_plists(&plists)?;
+        command.args(["--", "-C"]).arg(format!(
+            "link-arg=-Wl,-sectcreate,__TEXT,__info_plist,{}",
+            plists.join(format!("{bundle}.plist")).display()
+        ));
+        if strip_symbols() {
+            command.args(["-C", "link-arg=-Wl,-x"]);
+        }
+    }
+    let status = command.status();
     let built = status.as_ref().is_ok_and(std::process::ExitStatus::success);
-    let code = exit_code(status);
     if built {
-        eprintln!("dev-build: {}", program_path.display());
+        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let program = install(&target.join("fast/release"), &run_from, &file)?;
+        eprintln!("dev-build: {}", program.display());
     }
-    Ok(code)
+    Ok(exit_code(status))
 }
 
-/// Makes cargo link the program `name` in `folder` again when
-/// `KJK_DEV_STRIP_SYMBOLS` asks for another choice than the one its last
-/// link made. The file `strip-symbols-<name>` beside the program holds that
-/// choice, one for each program, so deleting the folder takes the record
-/// with it. A program with no such file was linked with its symbols. Cargo
-/// does not see the choice, since only this program's wrapper passes it to
-/// the linker. The other program is left as it is, and its own choice is
-/// checked when it is built.
-fn relink_on_strip_change(folder: &Path, name: &str) -> Result<(), String> {
-    let record = folder.join(format!("strip-symbols-{name}"));
-    let wanted = if strip_symbols() { "on" } else { "off" };
-    let had = std::fs::read_to_string(&record).unwrap_or_else(|_| "off".into());
-    if had.trim() == wanted {
-        return Ok(());
-    }
-    remove_program(folder, name)?;
-    std::fs::write(&record, wanted)
-        .map_err(|error| format!("writing {}: {error}", record.display()))
-}
-
-/// Removes the program `name` from the build folder `folder`, and rustc's
-/// outputs of its crate in `deps` (`kjk-<hash>`, without an extension), so
-/// that cargo links it again. A file that is already gone counts as
-/// removed.
-fn remove_program(folder: &Path, name: &str) -> Result<(), String> {
-    let crate_name = name.replace('-', "_");
-    let mut doomed = vec![folder.join(name)];
-    let deps = folder.join("deps");
-    let listed = match std::fs::read_dir(&deps) {
-        Ok(listed) => listed,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return remove_files(doomed),
-        Err(error) => return Err(format!("reading {}: {error}", deps.display())),
+/// Copies the program `file` and the shared libraries beside it from `built`
+/// to `run_from`, and on macOS signs the program again. The program is
+/// written beside its place and renamed, so one that is running keeps its
+/// own file. A program that has not changed since the last copy is left
+/// alone, so macOS does not check it again.
+fn install(built: &Path, run_from: &Path, file: &str) -> Result<PathBuf, String> {
+    let copy = |from: &Path, to: &Path| {
+        std::fs::copy(from, to)
+            .map_err(|error| format!("copying {} to {}: {error}", from.display(), to.display()))
     };
-    for entry in listed.flatten() {
-        let path = entry.path();
-        let file = entry.file_name().to_string_lossy().into_owned();
-        let ours = file
-            .strip_prefix(&crate_name)
-            .and_then(|rest| rest.strip_prefix('-'))
-            .is_some_and(|hash| !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()));
-        if ours && path.extension().is_none() {
-            doomed.push(path);
+    let listed = std::fs::read_dir(built)
+        .map_err(|error| format!("reading {}: {error}", built.display()))?;
+    for path in listed.flatten().map(|entry| entry.path()) {
+        let library = path
+            .extension()
+            .is_some_and(|kind| kind == "dylib" || kind == "dll" || kind == "so");
+        if let Some(name) = path.file_name().filter(|_| library) {
+            let to = run_from.join(name);
+            if modified(&to) < modified(&path) {
+                copy(&path, &to)?;
+            }
         }
     }
-    remove_files(doomed)
+    let from = built.join(file);
+    let program = run_from.join(file);
+    if modified(&program) >= modified(&from) && modified(&program).is_some() {
+        return Ok(program);
+    }
+    let copying = run_from.join(format!("{file}.copying"));
+    copy(&from, &copying)?;
+    if cfg!(target_os = "macos") {
+        sign(&copying);
+    }
+    // `fs::copy` may keep the time of the build, and the check above needs
+    // the time of the copy.
+    std::fs::File::options()
+        .write(true)
+        .open(&copying)
+        .and_then(|copied| copied.set_modified(std::time::SystemTime::now()))
+        .map_err(|error| format!("dating {}: {error}", copying.display()))?;
+    std::fs::rename(&copying, &program)
+        .map_err(|error| format!("renaming {}: {error}", copying.display()))?;
+    Ok(program)
 }
 
-/// Removes every file of `paths`. A file that is already gone counts as
-/// removed, as another build may have removed it first.
-fn remove_files(paths: Vec<PathBuf>) -> Result<(), String> {
-    for path in paths {
-        match std::fs::remove_file(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("removing {}: {error}", path.display()));
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+/// When a file was last written, or `None` when it is not there.
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|file| file.modified())
+        .ok()
 }
 
 /// The folder cargo builds into: `CARGO_TARGET_DIR`, or the workspace's
@@ -372,97 +294,6 @@ fn target_folder() -> PathBuf {
             workspace.join("target")
         }
     }
-}
-
-/// Copies the release build into the development folder, without its
-/// incremental state, which a copy never reuses. The copy is made in a
-/// folder beside `to` and renamed once it is complete, so a copy that is
-/// stopped or fails never leaves `to` half filled.
-fn copy_release(release: &Path, to: &Path) -> Result<(), String> {
-    eprintln!(
-        "dev-build: {} starts as a copy of {}",
-        to.display(),
-        release.display()
-    );
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("making {}: {error}", parent.display()))?;
-    }
-    let copying = to.with_extension("copying");
-    let clear = |folder: &Path| -> Result<(), String> {
-        if folder.exists() {
-            std::fs::remove_dir_all(folder)
-                .map_err(|error| format!("removing {}: {error}", folder.display()))?;
-        }
-        Ok(())
-    };
-    clear(&copying)?;
-    // On macOS an APFS clone takes seconds and no disk. A volume that is not
-    // APFS refuses the clone, and the files are then copied. Elsewhere a copy
-    // that shares blocks when the file system can.
-    let copied = if cfg!(target_os = "macos") {
-        let cloned = Command::new("/bin/cp")
-            .args(["-c", "-R"])
-            .arg(release)
-            .arg(&copying)
-            .status()
-            .is_ok_and(|status| status.success());
-        cloned || {
-            eprintln!("dev-build: the files cannot be cloned here, so they are copied");
-            clear(&copying)?;
-            Command::new("/bin/cp")
-                .arg("-R")
-                .arg(release)
-                .arg(&copying)
-                .status()
-                .is_ok_and(|status| status.success())
-        }
-    } else if cfg!(windows) {
-        Command::new("xcopy")
-            .args(["/E", "/I", "/Q", "/H"])
-            .arg(release)
-            .arg(&copying)
-            .status()
-            .is_ok_and(|status| status.success())
-    } else {
-        Command::new("cp")
-            .args(["--reflink=auto", "-R"])
-            .arg(release)
-            .arg(&copying)
-            .status()
-            .is_ok_and(|status| status.success())
-    };
-    if !copied {
-        clear(&copying)?;
-        return Err(format!(
-            "copying {} to {} failed",
-            release.display(),
-            to.display()
-        ));
-    }
-    clear(&copying.join("incremental"))?;
-    std::fs::rename(&copying, to).map_err(|error| {
-        format!(
-            "renaming {} to {}: {error}",
-            copying.display(),
-            to.display()
-        )
-    })
-}
-
-/// A TOML basic string, for cargo's `--config`.
-fn toml_string(text: &str) -> String {
-    let mut quoted = String::with_capacity(text.len() + 2);
-    quoted.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => quoted.push_str("\\\""),
-            '\\' => quoted.push_str("\\\\"),
-            c => quoted.push(c),
-        }
-    }
-    quoted.push('"');
-    quoted
 }
 
 fn exit_code(status: std::io::Result<std::process::ExitStatus>) -> ExitCode {
