@@ -2,11 +2,11 @@
 //! a folder made here (no install).
 
 use asset_odyssey::texture::{Encoding, TextureIr};
-use bevy::math::Vec3;
+use bevy::math::{Vec2, Vec3};
 
 use super::{
-    STORED_FILE, StoredMap, backdrop, map_line, parse_word, stored_names, stored_text, with_fill,
-    word,
+    STORED_FILE, StoredMap, StoredTexels, backdrop, map_line, parse_word, stored_names,
+    stored_text, with_fill, word,
 };
 use crate::probe_kit::{Checks, check};
 
@@ -19,6 +19,10 @@ pub fn probes() -> Checks {
             a_stored_backdrop_is_named_and_halved(),
         ),
         ("no_fill_keeps_the_level", no_fill_keeps_the_level()),
+        (
+            "a_floor_tile_takes_no_light_from_outside_it",
+            a_floor_tile_takes_no_light_from_outside_it(),
+        ),
     ]
 }
 
@@ -97,5 +101,58 @@ fn no_fill_keeps_the_level() -> Result<String, String> {
     check(
         (kept - level).abs().max_element() < 1e-5,
         format!("{level} became {kept}"),
+    )
+}
+
+/// A dark floor tile covers the middle of a stored lightmap of 16 by 16
+/// texels, and the texels around the tile are bright. The tile's corners are
+/// at the middles of stored texels, so the original game never reads a
+/// bright one. A lightmap four times as large has texels on and past the
+/// tile's edge. They read the tile's own light too, up to 2 stored texels
+/// away. Further out, and without the tile's triangles, a texel reads its
+/// own place.
+fn a_floor_tile_takes_no_light_from_outside_it() -> Result<String, String> {
+    const SIDE: usize = 16;
+    const LARGE: usize = 4 * SIDE;
+    let tile = 4..12;
+    let (dark, bright) = ([13, 13, 13, 255], [128, 230, 255, 255]);
+    let pixels = (0..SIDE * SIDE)
+        .flat_map(|texel| {
+            let inside = tile.contains(&(texel % SIDE)) && tile.contains(&(texel / SIDE));
+            if inside { dark } else { bright }
+        })
+        .collect();
+    let stored = TextureIr {
+        width: SIDE as u32,
+        height: SIDE as u32,
+        encoding: Encoding::Rgba8,
+        mips: vec![pixels],
+        cube: false,
+        frames: 1,
+        facts: Default::default(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    let texels = StoredTexels::of(&stored).ok_or("the stored lightmap does not decode")?;
+    let (low, high) = (4.5 / SIDE as f32, 11.5 / SIDE as f32);
+    let [a, b, c, d] = [[low, low], [high, low], [high, high], [low, high]].map(Vec2::from_array);
+    let faces = [[a, b, c], [a, c, d]];
+    // The brightest blue on the tile and up to 1.5 stored texels around it.
+    let brightest = |levels: &[Vec3]| {
+        (12..52)
+            .flat_map(|y| (12..52).map(move |x| y * LARGE + x))
+            .map(|texel| levels[texel].z)
+            .fold(0.0f32, f32::max)
+    };
+    let with_faces = texels.levels(&faces, (LARGE, LARGE));
+    let without = texels.levels(&[], (LARGE, LARGE));
+    let (inside, before) = (brightest(&with_faces), brightest(&without));
+    let corner = with_faces[0].z;
+    check(
+        inside < 0.06 && before > 0.9 && corner > 0.99,
+        format!(
+            "the brightest blue on the tile and around it is {inside}, without its triangles \
+             {before}, and {corner} at the lightmap's corner"
+        ),
     )
 }

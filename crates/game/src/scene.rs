@@ -117,6 +117,8 @@ pub struct Culling {
     /// is) last stood in. It stays when that character steps off every
     /// floor, as the original keeps its last room.
     controlled_room: Option<usize>,
+    /// Whether every room shows, as in a minigame (`show_every_room`).
+    every_room: bool,
     /// What the rooms give a fight's light (its room, the rooms it does
     /// not reach), worked out when the scene is spawned.
     pub fight: crate::fight_rooms::FightRooms,
@@ -145,7 +147,21 @@ impl Culling {
             picked: Vec::new(),
             picked_at: None,
             controlled_room: None,
+            every_room: false,
         }
+    }
+
+    /// Shows every room while `on`, wherever the camera is, or goes back to
+    /// picking them. Returns whether this changed.
+    ///
+    /// A minigame needs it. A swoop bike passes 10 metres of track in the
+    /// few frames that an occlusion query takes to answer, so a room of the
+    /// track could still be hidden when the bike reaches it (#1147). The
+    /// controlled character is parked in the first room for the whole race
+    /// and does not say which rooms show. A track has about 12 rooms, and
+    /// each mesh outside the camera's view is still left out.
+    fn show_every_room(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.every_room, on) != on
     }
 
     /// Shifts cached camera pose inside `Culling` by `-shift_bevy` on a
@@ -248,9 +264,10 @@ impl Culling {
     /// counts too. The controlled character's room always counts, so a
     /// camera in a neighbouring room never hides what the controlled
     /// character's room lists. A camera in no room (a cutscene or a free
-    /// camera) gives `None`, and then every room shows.
+    /// camera) gives `None`, and so does a minigame (`show_every_room`). Then
+    /// every room shows.
     fn shown_from(&self, camera: Option<Vec<usize>>) -> Option<Vec<usize>> {
-        let mut here = camera?;
+        let mut here = camera.filter(|_| !self.every_room)?;
         if let Some(controlled) = self.controlled_room
             && !here.contains(&controlled)
         {
@@ -2430,7 +2447,11 @@ pub fn cull_rooms(
     (origin, frames): (Option<Res<RenderOrigin>>, Option<Res<ActiveFrameResolver>>),
     cameras: Query<(Ref<Transform>, &bevy::camera::primitives::Frustum), With<FlyCamera>>,
     mut rooms: Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
-    (mut culling, controlled): (ResMut<Culling>, Res<ControlledRoom>),
+    (mut culling, controlled, minigame): (
+        ResMut<Culling>,
+        Res<ControlledRoom>,
+        Option<Res<crate::minigame_view::MinigameView>>,
+    ),
     mut occlusion: crate::room_queries::Occlusion,
     mut facts: ResMut<DumpFacts>,
     (casters, pose_epoch, mut doors, mut last_epoch, mut exempt): (
@@ -2467,7 +2488,12 @@ pub fn cull_rooms(
     // the new scene's room; skip `see_controlled` only while the scene itself
     // just changed and `culling.picked` is being rebuilt.
     let controlled_moved = !scene.is_changed() && culling.see_controlled(controlled.0, all.len());
-    let moved = camera.is_changed() || controlled_moved || culling.picked.len() != all.len();
+    let minigame = minigame.is_some_and(|view| view.is_drawn());
+    let every_room_changed = culling.show_every_room(minigame);
+    let moved = camera.is_changed()
+        || controlled_moved
+        || every_room_changed
+        || culling.picked.len() != all.len();
     let current = moved.then(|| culling.eye_rooms(all, eye));
     culling.picked_at = Some((camera.translation, camera.rotation));
     let mut picked_changed = false;
