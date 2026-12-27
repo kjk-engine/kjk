@@ -83,6 +83,9 @@ pub struct BodySurface {
     cut: Arc<Cut>,
 }
 
+/// A point of the full model: its place, its normal, and its mesh and its number there.
+type Known = (Vec3, Vec3, [u32; 2]);
+
 impl BodySurface {
     /// Looks at the body `ir` in its clothes. `worn` has the places of the
     /// meshes of each outfit, as `dressing::add_outfit` gives them. This
@@ -290,7 +293,13 @@ impl BodySurface {
     /// The cloth on the body `ir` with its present shape.
     pub fn garments(&self, ir: &ModelIr, guides: &[WornGuide]) -> Result<Garments, String> {
         let dress = self.dress(ir, guides, false)?;
-        let pattern = Arc::new(Pattern::new(&self.cut, &dress)?);
+        let mut pattern = Pattern::new(&self.cut, &dress)?;
+        for (at, worn) in guides.iter().enumerate() {
+            if let Some(fold) = worn.guide.fold {
+                pattern.stiffen(at, fold);
+            }
+        }
+        let pattern = Arc::new(pattern);
         let meshes = (self.fine.iter().enumerate())
             .map(|(k, &mesh)| ClothMesh {
                 mesh,
@@ -367,7 +376,7 @@ impl Model {
         };
         let place_of = |ir: &ModelIr, mesh: usize| to_mat4(&ir.nodes[ir.meshes[mesh].node].world);
         // The points of the full model that the cloth moves, by their places.
-        let mut known: HashMap<[i32; 3], Vec<(Vec3, Vec3, [u32; 2])>> = HashMap::new();
+        let mut known: HashMap<[i32; 3], Vec<Known>> = HashMap::new();
         let mut names = Vec::new();
         for (k, cloth) in garments.meshes.iter().enumerate() {
             let Some(mesh) = own.meshes.get(cloth.mesh) else {

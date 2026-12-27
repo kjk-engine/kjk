@@ -340,14 +340,16 @@ impl Drape {
                 }
                 let counts = side.signum() * smooth((side.abs() - SIDE) / SIDE);
                 points.clear();
-                for at in start as usize..end as usize {
-                    let (samples, weights) = &cut.blend[at];
+                let own = start as usize..end as usize;
+                for ((at, prime), (samples, weights)) in
+                    own.clone().zip(&prime[own.clone()]).zip(&cut.blend[own])
+                {
                     let way = (samples.iter().zip(weights).filter(|(s, _)| **s != NONE))
                         .map(|(&s, &w)| outer(usize::from(s)) * w)
                         .sum::<Vec3A>()
                         .normalize_or(way)
                         * side.signum();
-                    let (p, rest) = (prime[at].place, &pattern.prime[at]);
+                    let (p, rest) = (prime.place, &pattern.prime[at]);
                     let ([px, py, pz], up) = (p.to_array(), way.to_array().map(f32x4::splat));
                     let own = [px, py, pz].map(f32x4::splat);
                     if reach(&near, &own, &up) + rest.room > 0.0 {

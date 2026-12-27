@@ -72,11 +72,14 @@ pub(super) struct Bones<'a> {
     pub slot: &'a [u16],
 }
 
+/// How a joint turns: the bones that begin there, the turn, and the place of the joint at rest.
+type Turn<'a> = (&'a [(u16, Vec3A)], Quat, Vec3A);
+
 impl Bones<'_> {
     /// The matrices of the bones in a pose.
     fn posed(&self, pose: &Pose) -> Vec<Affine3A> {
         // How each joint turns, and where it lies at rest.
-        let mut turns: Vec<(&[(u16, Vec3A)], Quat, Vec3A)> = Vec::new();
+        let mut turns: Vec<Turn> = Vec::new();
         for (at, joints) in self.axes.iter().enumerate() {
             let line = line(joints, |_, rest| rest);
             if joints.len() < 3 {

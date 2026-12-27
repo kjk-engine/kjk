@@ -62,6 +62,8 @@ pub(crate) struct GuideHead {
     #[serde(default)]
     moves: Option<ArrayAt>,
     thickness: f32,
+    #[serde(default)]
+    fold: Option<f32>,
     meshes: Vec<FollowHead>,
 }
 
@@ -105,6 +107,8 @@ pub struct Guide {
     pub moves: Vec<(String, Vec<Vec3>)>,
     /// Half of the thickness of the cloth, in metres.
     pub thickness: f32,
+    /// How firmly the cloth keeps itself flat, from 0 to 1. `None` stands for soft wool.
+    pub fold: Option<f32>,
     pub meshes: Vec<Follower>,
 }
 
@@ -212,6 +216,11 @@ impl Guide {
         if !(head.thickness > 0.0 && head.thickness <= MOST_THICKNESS) {
             return Err(format!("the thickness {} is not usable", head.thickness));
         }
+        if let Some(fold) = head.fold
+            && !(0.0..=1.0).contains(&fold)
+        {
+            return Err(format!("the stiffness {fold} is not usable"));
+        }
         let meshes = (head.meshes.iter())
             .map(|mesh| {
                 Follower::read(mesh, data, n)
@@ -229,6 +238,7 @@ impl Guide {
             weights,
             moves,
             thickness: head.thickness,
+            fold: head.fold,
             meshes,
         })
     }

@@ -136,6 +136,18 @@ pub(super) const AWAY: f32 = 1.0e6;
 /// second.
 const PULL: f32 = 20.0;
 
+/// A point that is held by less than this is held weakly. A stiff skirt keeps its shape at rest
+/// in this way, and it still gives way to the legs and to a hilt on the belt.
+const WEAK: f32 = 0.5;
+
+/// The bones pull a point that is held weakly with at most this acceleration times `held`, in
+/// metres per second squared. The first number counts in motion, and the second one on a body
+/// that stands still.
+const WEAK_PULL: [f32; 2] = [5.0, 20.0];
+
+/// The pull has its full strength once `Drape::stirred` fell by this much.
+const SETTLES: f32 = 0.3;
+
 /// The way out of an arm beside a skirt leads to the body. This is the least cosine between
 /// the two.
 const FACES: f32 = 0.5;
@@ -491,6 +503,8 @@ impl Drape {
         self.start.clone_from(&self.place);
         self.pushed.fill(Vec3A::ZERO);
         self.eased.fill(Vec3A::ZERO);
+        let [moves, rests] = WEAK_PULL;
+        let weak = moves + (rests - moves) * smooth((1.0 - self.stirred) / SETTLES);
         for k in 0..self.place.len() {
             let held = pattern.cut.held[k];
             if held >= 1.0 {
@@ -517,7 +531,12 @@ impl Drape {
             let mut next = p + v * TICK;
             if held > 0.0 {
                 let pull = 1.0 - (-PULL * TICK * held / (1.0 - held)).exp();
-                next += (self.target[k] - next) * pull;
+                let way = (self.target[k] - next) * pull;
+                next += if held < WEAK {
+                    limit(way, weak * held * TICK * TICK)
+                } else {
+                    way
+                };
             }
             self.place[k] = next;
         }
@@ -1980,9 +1999,9 @@ impl Drape {
         let was = std::mem::take(&mut self.start);
         let mut fastest = 0.0f32;
         let mut next = was;
-        for k in 0..self.place.len() {
+        for (k, next) in next.iter_mut().enumerate() {
             if free(cut.held[k]) == 0.0 {
-                next[k] = self.speed[k];
+                *next = self.speed[k];
                 continue;
             }
             let own = self.own[k];
@@ -2003,7 +2022,7 @@ impl Drape {
             against *= keep * (-(wool.damping + 5.0 * slow) * TICK).exp();
             against = limit(against, FASTEST);
             fastest = fastest.max(against.length_squared());
-            next[k] = own + against;
+            *next = own + against;
         }
         self.start = std::mem::replace(&mut self.speed, next);
         self.fastest = fastest.sqrt();
@@ -2136,7 +2155,7 @@ fn axes_of([x, y, z, w]: &[f32x4; 4]) -> [[f32x4; 3]; 3] {
 }
 
 #[inline]
-fn cross(a: &[f32x4; 3], b: &[f32x4; 3]) -> [f32x4; 3] {
+pub(super) fn cross(a: &[f32x4; 3], b: &[f32x4; 3]) -> [f32x4; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],

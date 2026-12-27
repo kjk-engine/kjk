@@ -13,13 +13,13 @@ use wide::f32x4;
 
 use super::cut::{Hangs, LIMBS, NONE};
 use super::limb::smooth;
-use super::pattern::{Carried, Pattern, Rest, SOFT, axes, walk};
+use super::pattern::{Carried, Pattern, Rest, SOFT, walk};
 use super::relax::{LAST, LONGEST, strain};
 use super::skin::{
     Field, Found, Patch, Seen, Wide, at_least, bend, dot, measure, out, spread, unit, widen,
 };
 use super::solve::{
-    AWAY, BELOW, DIFFERS, HIDDEN, below, free, held_on, limit, seams, turns, walk_side,
+    AWAY, BELOW, DIFFERS, HIDDEN, below, cross, free, held_on, limit, seams, turns, walk_side,
 };
 use super::{Drape, TICK, orthogonal};
 use crate::Frame;
@@ -464,6 +464,73 @@ impl Shown {
     }
 }
 
+/// Four vectors side by side. All of this gives the same numbers as `Vec3A` does.
+#[derive(Clone, Copy)]
+struct Four([f32x4; 3]);
+
+impl Four {
+    #[inline]
+    fn of(get: impl Fn(usize) -> Vec3A) -> Four {
+        let [x, y, z, _] = f32x4::transpose(std::array::from_fn(|k| {
+            f32x4::new(get(k).extend(0.0).to_array())
+        }));
+        Four([x, y, z])
+    }
+
+    #[inline]
+    fn each(&self) -> [Vec3A; 4] {
+        let [x, y, z] = self.0;
+        f32x4::transpose([x, y, z, f32x4::ZERO]).map(|v| Vec3A::from_vec4(v.to_array().into()))
+    }
+
+    #[inline]
+    fn by(&self, scale: f32x4) -> Four {
+        Four(self.0.map(|v| v * scale))
+    }
+
+    #[inline]
+    fn and(&self, other: &Four) -> Four {
+        Four(std::array::from_fn(|k| self.0[k] + other.0[k]))
+    }
+
+    #[inline]
+    fn less(&self, other: &Four) -> Four {
+        Four(std::array::from_fn(|k| self.0[k] - other.0[k]))
+    }
+
+    /// Each vector with the length 1, and which of them have no direction.
+    #[inline]
+    fn unit(&self) -> (Four, f32x4) {
+        let scale = f32x4::ONE / dot(self.0, self.0).sqrt();
+        let lost = !(scale.simd_gt(f32x4::ZERO) & scale.simd_lt(f32x4::splat(f32::INFINITY)));
+        (self.by(scale), lost)
+    }
+
+    /// Each vector with the length 1, or the other one where it has no direction.
+    #[inline]
+    fn unit_or(&self, other: &Four) -> Four {
+        let (unit, lost) = self.unit();
+        Four(std::array::from_fn(|k| lost.select(other.0[k], unit.0[k])))
+    }
+
+    /// The same with any vector across `normal` in the place of one without a direction.
+    #[inline]
+    fn unit_or_else(&self, normal: &Four) -> Four {
+        let (unit, lost) = self.unit();
+        if lost.to_bitmask() == 0 {
+            return unit;
+        }
+        let (own, normal) = (unit.each(), normal.each());
+        Four::of(|k| {
+            if lost.to_bitmask() & (1 << k) == 0 {
+                own[k]
+            } else {
+                normal[k].any_orthonormal_vector()
+            }
+        })
+    }
+}
+
 /// How the guide points turn a point of the cloth, each by its weight.
 #[inline]
 fn turned(own: &Carried, carry: &[Affine3A]) -> Mat3A {
@@ -625,7 +692,7 @@ impl Drape {
                 };
             }
             for pass in 0..PASSES {
-                let down = Some(&cut.fours_down[..]).filter(|_| pass % 2 == 0);
+                let down = (pass % 2 == 0).then_some(&cut.fours_down[..]);
                 let apart = self.lift_layers(pattern, &mut shown.guide);
                 let long = strain(&mut shown.guide, &cut.fours, down, &shown.lengths, most);
                 if apart && long == 0.0 {
@@ -633,7 +700,7 @@ impl Drape {
                 }
             }
             for pass in 0..LAST {
-                let down = Some(&cut.fours_down[..]).filter(|_| pass % 2 == 0);
+                let down = (pass % 2 == 0).then_some(&cut.fours_down[..]);
                 if strain(&mut shown.guide, &cut.fours, down, &shown.lengths, most) == 0.0 {
                     break;
                 }
@@ -944,35 +1011,59 @@ impl Drape {
         cut.add_faces(|k| shown.prime[k].place, &mut shown.across);
         // The inner side lies below the triangles of the outer side. In a tight fold the
         // smooth normal can point somewhere else.
-        for ((way, placed), straight) in
-            (shown.across.iter_mut().zip(&shown.prime)).zip(&pattern.straight)
+        for ((ways, flock), straight) in (shown.across.chunks_mut(4))
+            .zip(shown.prime.chunks(4))
+            .zip(pattern.straight.chunks(4))
         {
-            let real = way.normalize_or(placed.normal);
-            let bent = smooth((straight - real.dot(placed.normal)) / STRAIGHT);
-            *way = placed.normal.lerp(real, bent).normalize_or(real);
+            let normal = Four::of(|k| flock.get(k).map_or(Vec3A::Z, |placed| placed.normal));
+            let real = Four::of(|k| ways.get(k).copied().unwrap_or(Vec3A::Z)).unit_or(&normal);
+            let straight = f32x4::new(std::array::from_fn(|k| straight.get(k).map_or(0.0, |s| *s)));
+            let bent = ((straight - dot(real.0, normal.0)) / f32x4::splat(STRAIGHT))
+                .fast_max(f32x4::ZERO)
+                .fast_min(f32x4::ONE);
+            let bent = bent * bent * (f32x4::splat(3.0) - f32x4::splat(2.0) * bent);
+            let way = normal
+                .by(f32x4::ONE - bent)
+                .and(&real.by(bent))
+                .unit_or(&real);
+            ways.iter_mut()
+                .zip(way.each())
+                .for_each(|(own, way)| *own = way);
         }
-        for ((list, beside), drawn) in cut.drawn.iter().zip(&pattern.beside).zip(&mut shown.drawn) {
-            for ((point, beside), drawn) in list.iter().zip(beside).zip(drawn) {
-                let placed = &shown.prime[point.prime as usize];
-                let n = placed.normal;
-                *drawn = if beside.plain {
-                    (
-                        out(placed.place + shown.across[point.prime as usize] * beside.offset[2]),
-                        out(n * beside.normal[2]),
-                    )
-                } else {
-                    let own = &pattern.carried[point.prime as usize];
-                    let along = turned(own, &shown.carry) * axes(own.normal)[0];
-                    let turn = |n: Vec3A, v: [f32; 3]| {
-                        let x = (along - n * n.dot(along)).normalize_or(n.any_orthonormal_vector());
-                        x * v[0] + n.cross(x) * v[1] + n * v[2]
-                    };
-                    let across = shown.across[point.prime as usize];
-                    (
-                        out(placed.place + turn(across, beside.offset)),
-                        out(turn(n, beside.normal).normalize_or(n)),
-                    )
+        let turn = |[x, y, n]: [Vec3A; 3], v: [f32; 3]| x * v[0] + y * v[1] + n * v[2];
+        for (points, drawn) in pattern.points.iter().zip(&mut shown.drawn) {
+            for point in &points.plain {
+                let (placed, k) = (&shown.prime[point.prime as usize], point.prime as usize);
+                drawn[point.at as usize] = (
+                    out(placed.place + shown.across[k] * point.height),
+                    out(placed.normal * point.side),
+                );
+            }
+            // The outer side, the inner side and the border of a plate share their prime
+            // points, so the turn of each prime point is worked out once.
+            let mut beside = points.beside.iter();
+            for four in points.turning.chunks(4) {
+                let get = |k: usize| four.get(k).unwrap_or(&four[0]);
+                let along = Four::of(|k| {
+                    let own = get(k);
+                    turned(&pattern.carried[own.prime as usize], &shown.carry) * own.axis
+                });
+                let around = |n: Four| {
+                    let x = along.less(&n.by(dot(n.0, along.0))).unit_or_else(&n);
+                    [x.each(), Four(cross(&n.0, &x.0)).each(), n.each()]
                 };
+                let across = around(Four::of(|k| shown.across[get(k).prime as usize]));
+                let normal = around(Four::of(|k| shown.prime[get(k).prime as usize].normal));
+                for (k, own) in four.iter().enumerate() {
+                    let place = shown.prime[own.prime as usize].place;
+                    let [across, normal] = [&across, &normal].map(|axes| axes.map(|axis| axis[k]));
+                    for point in beside.by_ref().take(own.count as usize) {
+                        drawn[point.at as usize] = (
+                            out(place + turn(across, point.offset)),
+                            out(turn(normal, point.normal).normalize_or(normal[2])),
+                        );
+                    }
+                }
             }
         }
         self.shown = shown;
@@ -1011,12 +1102,15 @@ impl Drape {
             if still(s as u16) && cut.sample_near[s].iter().all(|&s| still(s)) {
                 continue;
             }
-            for at in start as usize..end as usize {
-                let (samples, weights) = &cut.blend[at];
+            let own = start as usize..end as usize;
+            let rests = cut.blend[own.clone()]
+                .iter()
+                .zip(&pattern.prime[own.clone()]);
+            for (prime, ((samples, weights), rest)) in prime[own].iter_mut().zip(rests) {
                 let way = (samples.iter().zip(weights).filter(|(s, _)| **s != NONE))
                     .map(|(&s, &w)| gaps[usize::from(s)] * w)
                     .sum::<Vec3A>();
-                prime[at].place += way * pattern.prime[at].share;
+                prime.place += way * rest.share;
             }
         }
     }
@@ -1121,6 +1215,11 @@ impl Drape {
         } else {
             walk_side(&own.near, skin, seed, middle, side)
         });
+        // Skin that no cloth is near has no place. The distance to it says nothing about the
+        // time when it has one again.
+        if skin.place[k].x > 0.5 * AWAY {
+            return None;
+        }
         let far = middle.distance(skin.place[k]);
         // The search went over to another limb, which has its own search.
         let other = usize::from(own.limb[k]);

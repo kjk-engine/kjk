@@ -53,7 +53,8 @@ struct Cli {
     /// A slider and its value, such as weight=1
     #[arg(long)]
     slider: Vec<String>,
-    /// A file with the list `clips`, such as tools/equipment/clips.json
+    /// A file with the list `clips`, such as tools/equipment/cloth_clips.json. The clips in its
+    /// list `attacks` play again with the name `<clip> arms=0` when the outfit turns the arms
     #[arg(long)]
     clips: Option<PathBuf>,
     /// A clip by its name. ja: before the name means Jedi Academy
@@ -157,6 +158,16 @@ struct Cli {
     sliders: bool,
 }
 
+/// The file of `--clips`.
+#[derive(serde::Deserialize)]
+struct ClipList {
+    clips: Vec<String>,
+    /// The attacks and kicks among them. When an outfit turns the arms outward, they are played
+    /// a second time without this turn, because the game takes it back during an attack.
+    #[serde(default)]
+    attacks: Vec<String>,
+}
+
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -211,14 +222,19 @@ fn run(cli: &Cli) -> Result<(), String> {
     if let Some(path) = &cli.record {
         return replay::play(&cast, path, cli.until, &cli.weapon);
     }
-    let names = match (&cli.clips, cli.clip.is_empty()) {
+    let degrees = cli.arms.unwrap_or(cast.arms_out);
+    // The clips that play a second time without the turn of the arms.
+    let mut attacks = Vec::new();
+    let mut names = match (&cli.clips, cli.clip.is_empty()) {
         (_, false) => cli.clip.clone(),
         (Some(path), _) => {
             let text = std::fs::read_to_string(path)
                 .map_err(|why| format!("{}: {why}", path.display()))?;
-            let list: serde_json::Value =
-                serde_json::from_str(&text).map_err(|why| why.to_string())?;
-            serde_json::from_value(list["clips"].clone()).map_err(|why| why.to_string())?
+            let list: ClipList = serde_json::from_str(&text).map_err(|why| why.to_string())?;
+            if cli.arms.is_none() && degrees > 0.0 && !cli.time {
+                attacks = list.attacks;
+            }
+            list.clips
         }
         _ => return Err("give --clips or --clip".into()),
     };
@@ -226,6 +242,8 @@ fn run(cli: &Cli) -> Result<(), String> {
         "tsl" | "k2" => Game::Kotor2,
         _ => Game::Kotor1,
     };
+    let usual = names.len();
+    names.append(&mut attacks);
     let mut clips = clips::load(&cast, &names, game)?;
     if let Some(name) = &cli.then {
         let last = clips::load(&cast, std::slice::from_ref(name), game)?;
@@ -234,10 +252,13 @@ fn run(cli: &Cli) -> Result<(), String> {
             .iter_mut()
             .for_each(|clip| clip.then.clone_from(&pose));
     }
-    let degrees = cli.arms.unwrap_or(cast.arms_out);
-    for clip in &mut clips {
+    for (at, clip) in clips.iter_mut().enumerate() {
         clip.yaw = cli.yaw.to_radians();
+        let degrees = if at < usual { degrees } else { 0.0 };
         clip.turn_arms(&cast.ir, degrees, !cli.bare);
+        if at >= usual {
+            clip.name.push_str(clips::ARMS_DOWN);
+        }
     }
     let mut stage = Stage::new(&cast)?;
     let (sheets, covered) = stage.sheets();

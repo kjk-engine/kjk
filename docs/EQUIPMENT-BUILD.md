@@ -73,11 +73,12 @@ A list with one entry for each part that hangs loose. The simulation moves a sim
 | `kind` | `skirt`, `cape` or `sleeve`. A coat that hangs over a skirt is a `cape`. When all of its held points lie more than 10 cm below the shoulder joints, the arms can never get below it, so the engine moves it by the rules of a skirt. |
 | `points` | `f4`, points x 3. The guide on the base body, in metres and in the axes of our bodies. |
 | `triangles` | `u4`, triangles x 3. The front faces away from the body. |
-| `held` | `f4`, one number for each point. 1 means that the point always stays where the body carries it. 0 means that it is free. |
+| `held` | `f4`, one number for each point. 1 means that the point always stays where the body carries it. 0 means that it is free. The bones pull a point with 0.5 or more firmly to its place. They pull a point with less than 0.5 only weakly, with at most 5 m/s² times `held` in motion and 20 m/s² times `held` on a body that stands still. |
 | `bones` | The names of the bones that `joints` counts. A bone that carries a point must be a bone of the packed body model. The weight of any other bone, such as a twist bone, goes to its parent. |
 | `joints`, `weights` | `u4` and `f4`, points x 4. How the body would carry each point without a simulation. |
 | `channels`, `moves` | The names of the slider channels, and `f4`, channels x points x 3. How each slider moves each point. |
 | `thickness` | Half of the thickness of the cloth, in metres. |
+| `fold` | How firmly the cloth keeps itself flat, a number from 0 to 1. A file may leave it out, and the cloth is then soft wool with 0.06. Leather needs more. The skirt of armor M crumpled on the raised heel of a kneeling body with 0.06, and it lies flat there with 0.5. |
 | `meshes` | The meshes of the full model that follow this guide. |
 
 Each entry of `meshes` has these keys.
@@ -139,7 +140,7 @@ These functions change a model or its cloth later.
 ### What a good guide looks like
 
 - The points lie 6 to 12 cm apart. A sleeve needs at least 8 points around the arm.
-- The first row is held. The other rows are free, with `held` 0.
+- The first row is held. The other rows are free, with `held` 0. A stiff skirt that must keep its width at rest, such as the leather of armor M, can have a weak hold in the lower rows, with numbers below 0.5 that grow towards the hem. It also needs a larger `fold`.
 - The weights of `links` change evenly between the guide points. A point halfway between two guide points has half of its weight on each one. Weights that change in jumps show as edges, and weights that favour the nearest guide point show as bumps.
 - The held row lies on a part of the body that keeps its length. Where the bones pull the held points apart by more than about 20%, the free row below them cannot keep its length. `cloth-check` writes the largest growth of a held row to the numbers as `held_stretch`.
 - `share` goes from 0 to 1 over 3 to 5 cm at the seam. A point in between lies between the place that the bones give it and the place that the guide gives it.

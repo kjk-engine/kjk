@@ -50,7 +50,8 @@ pub enum Hangs {
 pub struct Guide {
     pub hangs: Hangs,
     pub sheet: Skinned,
-    /// 1 for a point that the body always carries, 0 for a free point.
+    /// 1 for a point that the body always carries, 0 for a free point. The body pulls a point
+    /// between the two to its place, and a point below 0.5 only weakly.
     pub held: Vec<f32>,
     /// Half of the thickness of the cloth, in metres.
     pub thickness: f32,
@@ -225,6 +226,9 @@ pub(super) struct Part {
     /// begins.
     pub beacons: Vec<u16>,
 }
+
+/// A place that has a sample, with its main guide point and its place on the guide.
+type Taken = (Vec3, (u16, Vec3));
 
 /// Which way the cloth lies: everything about a dressed body that stays the
 /// same when a slider moves.
@@ -1095,7 +1099,7 @@ impl Cut {
                 .map(|&k| (near_rim(place(&self.prime[k as usize]).0), k))
                 .collect();
             order.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut taken: HashMap<[i32; 3], Vec<(Vec3, (u16, Vec3))>> = HashMap::new();
+            let mut taken: HashMap<[i32; 3], Vec<Taken>> = HashMap::new();
             for (_, k) in order {
                 let (p, _, outer, main) = place(&self.prime[k as usize]);
                 let apart = if hides[k as usize] {
@@ -1169,7 +1173,7 @@ impl Cut {
                     }
                 })
                 .collect();
-            let follows = lead(&spots, &rarer, &order, |a, b| joined(a, b));
+            let follows = lead(&spots, &rarer, &order, joined);
             for (at, (&k, (links, weights))) in members.iter().zip(follows).enumerate() {
                 self.prime[k as usize].leads = links[0] as usize == at;
                 self.follows[k as usize] = (links.map(|k| members[k as usize]), weights);
