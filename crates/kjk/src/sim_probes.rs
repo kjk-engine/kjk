@@ -317,6 +317,7 @@ const GROUPS: &[Group] = &[
     ("vehicle network", vehicle_probes::network::probes),
     ("vehicle crew", vehicle_probes::crew::probes),
     ("star systems", vehicle_probes::systems::probes),
+    ("generated systems", vehicle_probes::charts::probes),
     ("planets of the games", crate::space_probes::probes),
     ("bulks", sim::bulk_probes::probes),
     ("instances", sim::instance_probes::probes),

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use script_ncs::vm::{Deferred, Handle, ObjectId, Value};
 use sim_core::{EffectIds, InternId, ItemIds};
-use space_api::{GeneratedGalaxies, MadeBy};
+use space_api::GeneratedGalaxies;
 
 use super::actions::{Action, Goal, Intent, Queued, Target, Use};
 use super::dialogue::Talk;
@@ -1917,7 +1917,7 @@ impl State {
 
     /// What `since::save::M5_SPACE_VEHICLES_SHIPS` added at the end.
     pub(crate) fn encode_newest(&self, out: &mut Writer) {
-        encode_galaxies(out, &self.galaxy.generated);
+        self.galaxy.generated.encode(out);
         out.u8(u8::from(self.ship_fight.is_some()));
         if let Some(fight) = &self.ship_fight {
             fight.encode(out);
@@ -2336,7 +2336,7 @@ impl State {
             }
         }
         if input.since(crate::since::save::M5_SPACE_VEHICLES_SHIPS) {
-            state.galaxy.generated = decode_galaxies(input)?;
+            state.galaxy.generated = GeneratedGalaxies::decode(input)?;
             if input.u8()? != 0 {
                 state.ship_fight = Some(crate::minigame::ShipFight::decode(input)?);
             }
@@ -2345,42 +2345,6 @@ impl State {
         }
         Ok(state)
     }
-}
-
-fn encode_galaxies(out: &mut Writer, galaxies: &GeneratedGalaxies) {
-    out.u32(galaxies.made_by.len() as u32);
-    for (galaxy, made_by) in &galaxies.made_by {
-        out.string(galaxy);
-        out.string(&made_by.generator);
-        out.u32(made_by.version);
-        out.u32(made_by.seed);
-    }
-    out.u32(galaxies.sectors.len() as u32);
-    for (galaxy, sector) in &galaxies.sectors {
-        out.u64(galaxy.0);
-        sector.iter().for_each(|part| out.u32(*part as u32));
-    }
-}
-
-fn decode_galaxies(input: &mut Reader) -> Result<GeneratedGalaxies, DecodeError> {
-    let mut galaxies = GeneratedGalaxies::default();
-    for _ in 0..input.u32()? {
-        let galaxy = input.string()?;
-        let made_by = MadeBy {
-            generator: input.string()?,
-            version: input.u32()?,
-            seed: input.u32()?,
-        };
-        galaxies.made_by.insert(galaxy, made_by);
-    }
-    for _ in 0..input.u32()? {
-        let galaxy = InternId(input.u64()?);
-        let sector = [input.u32()?, input.u32()?, input.u32()?];
-        galaxies
-            .sectors
-            .insert((galaxy, sector.map(|part| part as i32)));
-    }
-    Ok(galaxies)
 }
 
 impl Watch {

@@ -1,5 +1,5 @@
-//! Vehicles and ships do what they could not do before: run people over, lose their crews, and
-//! follow the orders from the vehicle screen.
+//! Vehicles and ships do what they could not do before: run people over, lose their crews,
+//! follow the orders from the vehicle screen, and visit star systems that a generator made.
 
 /// A vehicle hurts the people whom it runs over, and only those. A slow one pushes them aside.
 #[test]
@@ -18,4 +18,11 @@ fn crews_leave_in_escape_pods() {
 #[test]
 fn orders_from_the_vehicle_screen() {
     crate::all_pass(vehicle_probes::crew_orders::probes());
+}
+
+/// A ship jumps to a star system that a generator made and flies to the station there. A saved
+/// game, a recording and a client have the same star systems.
+#[test]
+fn a_ship_visits_generated_systems() {
+    crate::all_pass(vehicle_probes::charts::probes());
 }

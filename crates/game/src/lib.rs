@@ -78,6 +78,7 @@ pub mod cast;
 pub mod cell_frames;
 pub mod cell_loader;
 pub mod character;
+mod charts;
 pub mod clip_events;
 pub mod combat_modes;
 pub mod console_view;

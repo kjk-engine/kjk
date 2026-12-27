@@ -25,8 +25,7 @@ use sim_world::craft::{Cargo, Choice, CraftPilot, Order, RigidState, Wing};
 use sim_world::travel::Travel;
 use space_api::records::TrafficWork;
 use space_api::{
-    FightRules, Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep, Trip, UniverseCatalog,
-    Whereabouts,
+    FightRules, Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep, Trip, Whereabouts,
 };
 use vehicle_api::skirmish::{Fate, SkirmishRules};
 use vehicle_api::turned;
@@ -279,6 +278,9 @@ impl Universe {
         let Some((cell, catalog)) = known else {
             return;
         };
+        // These ships fly between the systems of the records. Those of a generator are there
+        // only while a player is near.
+        let catalog = catalog.by_hand();
         let now_ms = self.galaxy_ms();
         let before = clock.time_ms.saturating_sub(u64::from(clock.msec));
         let looks = before / LOOKS_MS != clock.time_ms / LOOKS_MS;
@@ -294,7 +296,7 @@ impl Universe {
         let vehicles = Arc::clone(world.level().vehicles());
         let at_war = craft_fleets::wars(&world.world);
         let skies = Skies {
-            catalog: &catalog,
+            catalog,
             vehicles: &vehicles,
             at_war: &at_war,
             seed: self.universe_seed(),
@@ -306,10 +308,11 @@ impl Universe {
         if looks {
             let watchers = self.watchers();
             traffic.begin(skies, now_ms, &mut || self.name_thing());
-            for system in self.visited(&catalog, &watchers) {
+            let is_known = |system: &InternId| catalog.system(*system).is_some();
+            for system in self.visited(&watchers).into_iter().filter(is_known) {
                 traffic.touch(skies, system, now_ms, &mut || self.name_thing());
             }
-            self.build_stations(&catalog, &watchers);
+            self.build_stations(&watchers);
             self.look_after((skies, now_ms), &mut traffic, &watchers, &mut told);
             self.bring_near((skies, now_ms), &mut traffic, &watchers, &mut told);
             self.play_scenes((skies, now_ms), &watchers);
@@ -342,23 +345,23 @@ impl Universe {
     }
 
     /// The star systems that have a player in them.
-    fn visited(&mut self, catalog: &UniverseCatalog, watchers: &[Watcher]) -> BTreeSet<InternId> {
-        let system_of = |place: InternId| catalog.place(place).map(|place| place.system);
+    fn visited(&mut self, watchers: &[Watcher]) -> BTreeSet<InternId> {
         let mut systems: BTreeSet<InternId> = (watchers.iter())
             .filter_map(|watcher| match watcher.origin {
-                Origin::At(place) => system_of(place),
+                Origin::At(place) => self.sky(watcher.cell)?.system_of(place),
                 Origin::In { system, .. } => Some(system),
                 Origin::Between(_) => None,
             })
             .collect();
         for cell in self.open_cells() {
             if self.space.journeys.is_on_way(cell)
+                && let Some(sky) = self.sky(cell)
                 && let Some(cell) = self.cell_mut(cell)
             {
                 let travelling = craft_travel::travelling(cell.peek());
                 systems.extend(travelling.into_iter().filter_map(|(_, on)| match on {
                     Travel::Cruise(cruise) => Some(cruise.system),
-                    Travel::Jump(jump) => system_of(jump.to),
+                    Travel::Jump(jump) => sky.system_of(jump.to),
                     _ => None,
                 }));
             }
@@ -367,10 +370,13 @@ impl Universe {
     }
 
     /// Puts the stations that a player is near to into the cells.
-    fn build_stations(&mut self, catalog: &UniverseCatalog, watchers: &[Watcher]) {
+    fn build_stations(&mut self, watchers: &[Watcher]) {
         let near_m = self.rules().space.cells.big_merge_m;
         for watcher in watchers {
             let Origin::At(place) = watcher.origin else {
+                continue;
+            };
+            let Some(catalog) = self.sky(watcher.cell).map(|sky| sky.catalog) else {
                 continue;
             };
             let station = catalog.station(place);

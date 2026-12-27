@@ -1477,6 +1477,7 @@ impl Universe {
         // STEP 1: Universe Authority — Leases, Band Rule, Clock, Pause, Routing
         // =====================================================================
         self.merge_outside_changes();
+        self.follow_charts();
         let leased = self.refill_leases();
         self.update_entity_index();
         // Single-Authority Portal Band Rule (`B5` / `S4`): pull engaged melee /

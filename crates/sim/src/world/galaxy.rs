@@ -342,13 +342,13 @@ pub fn site_trip(
     Ok(trip)
 }
 
-/// A game begins with the star systems `first`, and somebody visits `sectors`. The
-/// game is saved. A newer program that has the star systems `later` loads the bytes
-/// of the save and plays on. The result is what the game then keeps of its generated
-/// galaxies.
+/// A game begins with the star systems `first`. Its players were in the generated
+/// galaxies `generated`. The game is saved. A newer program that has the star systems
+/// `later` loads the bytes of the save and plays on. The result is what the game then
+/// keeps of its generated galaxies.
 pub fn galaxies_after_a_load(
     first: std::sync::Arc<space_api::UniverseCatalog>,
-    sectors: impl IntoIterator<Item = (sim_core::InternId, [i32; 3])>,
+    generated: space_api::GeneratedGalaxies,
     later: std::sync::Arc<space_api::UniverseCatalog>,
 ) -> Result<space_api::GeneratedGalaxies, String> {
     let says = |error: &dyn std::fmt::Display| error.to_string();
@@ -364,7 +364,7 @@ pub fn galaxies_after_a_load(
     let mut world = SimWorld::new(two_seats(), ground).map_err(|error| says(&error))?;
     play(&mut world, 1, &steps);
     let mut script = world.script_state().clone();
-    script.galaxy.generated.sectors.extend(sectors);
+    script.galaxy.generated = generated;
     world.set_script_state(script);
     let (snapshots, _) = play(&mut world, 1 + STEPS as u64, &steps);
     let save = crate::save::Save {

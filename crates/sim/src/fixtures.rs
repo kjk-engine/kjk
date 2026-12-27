@@ -262,9 +262,24 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 until_ms: 90_000,
                 near: Some(parent),
             }),
+            charts: Some(sim_world::travel::Charts(std::sync::Arc::new(charts()))),
         }
     };
     (station, fighter)
+}
+
+/// Two sectors of a galaxy with a generator.
+fn charts() -> sim_world::travel::GeneratedGalaxies {
+    let made_by = sim_world::travel::MadeBy {
+        generator: "kjk.space:frontier".into(),
+        version: 2,
+        seed: 77,
+    };
+    let galaxy = InternId::of("fixture:galaxy/far");
+    sim_world::travel::GeneratedGalaxies {
+        made_by: [("fixture:galaxy/far".into(), made_by)].into(),
+        sectors: [(galaxy, [0, -1, 2]), (galaxy, [3, 0, -4])].into(),
+    }
 }
 
 /// What the run leaves at its start, given by hand: plausible, not played.

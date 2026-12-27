@@ -12,8 +12,9 @@ use vehicle_api::records::{ENCOUNTER, OBJECT, VEHICLE};
 use vehicle_api::{HardpointDef, VehicleCatalog};
 
 use crate::SpacePlugins;
+use crate::atlas::Growth;
 use crate::encounters::OwnEncounters;
-use crate::generator::sector_of;
+use crate::generator::{MadeBy, sector_of};
 use crate::market::{DEFAULT_ECONOMY, EconomyDef, GoodDef, MarketDef};
 use crate::orbit::{Orbit, Spin};
 use crate::records::{
@@ -349,6 +350,8 @@ pub struct UniverseCatalog {
     places: Table<Place>,
     encounters: OwnEncounters,
     wants: Wants,
+    /// How more generated systems come in.
+    pub(crate) growth: Growth,
 }
 
 /// The records that are needed only until the catalog is whole.
@@ -1119,6 +1122,18 @@ impl UniverseCatalog {
 
     pub fn system(&self, id: InternId) -> Option<&SystemDef> {
         self.systems.get(&id)
+    }
+
+    /// The id of the galaxy's record as a text, and what makes its systems.
+    pub fn made_by(&self, galaxy: InternId) -> Option<(&str, MadeBy)> {
+        let galaxy = self.galaxy(galaxy)?;
+        let record = &galaxy.record;
+        let made_by = MadeBy {
+            generator: record.generator.clone()?,
+            version: record.generator_version,
+            seed: record.seed,
+        };
+        Some((&galaxy.name, made_by))
     }
 
     /// The systems in one sector of a galaxy.

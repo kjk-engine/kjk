@@ -257,6 +257,17 @@ impl CellWorld {
         &mut self.sim.world
     }
 
+    /// The level has the star systems around the ships in this cell from now on. No snapshot has
+    /// the star systems, so the last one stays right.
+    pub(crate) fn follow_charts(&mut self) {
+        self.sim.follow_charts();
+    }
+
+    /// The level has the star systems `stars` from now on.
+    pub(crate) fn set_stars(&mut self, stars: Arc<space_api::UniverseCatalog>) {
+        self.sim.set_stars(stars);
+    }
+
     /// The entity `id` as it is now, if it is in this cell.
     pub(crate) fn entity(&mut self, id: SimId) -> Option<EntityState> {
         self.sim.entity_state(id)

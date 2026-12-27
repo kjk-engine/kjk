@@ -145,7 +145,7 @@ pub(super) fn run_over(
     }
     let book = &rulebook.0;
     let rules = &book.vehicles.run_over;
-    let rammers = rammers(&level, &crafts, clock.msec);
+    let rammers = rammers(level, &crafts, clock.msec);
     if rammers.is_empty() {
         return;
     }
@@ -189,7 +189,7 @@ pub(super) fn run_over(
             let is_hit = contact.filter(|contact| {
                 contact.comes >= rules.least_m_s
                     && sides.meets(rammer.attacker, *id)
-                    && !was_hit(&fighting.0, rammer.attacker, &clock, rules.again_ms)
+                    && !was_hit(&fighting.0, rammer.attacker, clock, rules.again_ms)
             });
             if let Some(contact) = is_hit {
                 let damage = (contact.speed - rules.least_m_s) * rules.damage_per_m_s;

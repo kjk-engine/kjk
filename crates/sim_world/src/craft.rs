@@ -14,7 +14,7 @@ use sim_core::{
     CraftPos, DetQuat, GravityField, InternId, Medium, PartInstanceId, Rebase, RigidXform, SimId,
 };
 
-use crate::travel::Travel;
+use crate::travel::{Charts, Travel};
 
 /// How many seats a vehicle has at most.
 pub const MAX_SEATS: usize = 64;
@@ -1341,6 +1341,7 @@ pub struct CraftState {
     pub helm: Option<Helm>,
     pub travel: Option<Travel>,
     pub object: Option<SpaceObject>,
+    pub charts: Option<Charts>,
 }
 
 impl CraftState {
@@ -1390,6 +1391,7 @@ impl CraftState {
             self.helm.is_some(),
             self.travel.is_some(),
             self.object.is_some(),
+            self.charts.is_some(),
         ];
         out.u16((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u16::from(*has) << bit));
         if let Some(body) = &self.body {
@@ -1422,12 +1424,15 @@ impl CraftState {
         if let Some(object) = &self.object {
             object.encode(out);
         }
+        if let Some(charts) = &self.charts {
+            charts.encode(out);
+        }
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
         let at = input.at();
         let mask = input.u16()?;
-        if mask == 0 || mask >> 10 != 0 {
+        if mask == 0 || mask >> 11 != 0 {
             return Err(input.invalid("parts of a craft", at));
         }
         let has = |bit: u8| mask & 1 << bit != 0;
@@ -1442,6 +1447,7 @@ impl CraftState {
             helm: has(7).then(|| Helm::decode(input)).transpose()?,
             travel: has(8).then(|| Travel::decode(input)).transpose()?,
             object: has(9).then(|| SpaceObject::decode(input)).transpose()?,
+            charts: has(10).then(|| Charts::decode(input)).transpose()?,
         })
     }
 }

@@ -5,9 +5,13 @@
 //! player looks, as the host's own ticks do.
 
 use bevy::math::{DVec3, Vec3};
+use bevy::prelude::World;
+use sim::action::TravelOrder;
 use sim::probe::{Checks, check};
 use sim::{Command, UniverseStep, buttons};
 use vehicle_probes::{Drive, TICK_MS};
+
+use crate::sim_host::{PresentedSnapshot, SceneSwap};
 
 use super::{
     Action, Actions, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide, Key, Look,
@@ -430,6 +434,47 @@ fn screen() -> Result<String, String> {
     )
 }
 
+/// A pilot above Halvane Prime chooses a goal. The view begins with the star systems of the
+/// records, and it finds the generated ones around the ship in the snapshot.
+fn generated_goals() -> Result<String, String> {
+    let (snapshot, level, place) = vehicle_probes::charts::above_halvane()?;
+    let mut world = World::new();
+    let presented = sim::Presented::shared(snapshot);
+    world.insert_resource(PresentedSnapshot(presented, Vec::new()));
+    world.insert_resource(SceneSwap {
+        generation: 1,
+        session_generation: 1,
+        cell_rev: 0,
+        body: None,
+        level,
+        scene: true,
+        resolver: None,
+    });
+    let jumps = |world: &World| {
+        let level = &world.resource::<SceneSwap>().level;
+        let goals = crate::space_trips::choices(level, &place, None);
+        let is_jump =
+            |order: &TravelOrder| matches!(order, TravelOrder::Go(sim::action::Goal::Jump(_)));
+        let systems = level.universe().systems().count();
+        (goals.iter().filter(|order| is_jump(order)).count(), systems)
+    };
+    let before = jumps(&world);
+    world.clear_trackers();
+    let mut run = || {
+        (world.run_system_cached(crate::charts::follow)).map_err(|error| error.to_string())?;
+        Ok::<_, String>((jumps(&world), world.is_resource_changed::<SceneSwap>()))
+    };
+    let (after, begins_anew) = run()?;
+    let again = run()?;
+    check(
+        before == (1, 2) && after.0 == 20 && after.1 > 100 && !begins_anew && again.0 == after,
+        format!(
+            "the pilot could jump to {} of {} systems, and with the charts of the ship to the nearest {} of {}. The views begin anew: {begins_anew}",
+            before.0, before.1, after.0, after.1
+        ),
+    )
+}
+
 /// The probe group `vehicle keys`.
 pub fn probes() -> Checks {
     vec![
@@ -447,6 +492,7 @@ pub fn probes() -> Checks {
             "the screen shows the crew, the squad and the parts",
             screen(),
         ),
+        ("the pilot can jump to generated systems", generated_goals()),
         ("a passenger and a character on foot do not steer", others()),
     ]
 }

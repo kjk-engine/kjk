@@ -5,6 +5,7 @@ pub mod air;
 pub mod baked;
 pub mod battle;
 pub mod boarding;
+pub mod charts;
 pub mod choices;
 pub mod components;
 pub mod crew;

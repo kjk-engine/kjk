@@ -9,7 +9,8 @@
 //! - [`SystemGenerator`] is what a crate implements to fill a galaxy with star
 //!   systems that nobody made by hand. [`GeneratorRegistry`] has every version of
 //!   every generator, and [`GeneratedGalaxies`] says which one a running game uses,
-//!   so that an old save keeps its own galaxy.
+//!   so that an old save keeps its own galaxy. [`UniverseCatalog::charted`] adds the
+//!   systems around a ship to the catalogue.
 //! - [`TravelRules`] is what a crate implements to decide how ships travel between the
 //!   places of a galaxy. A [`TravelDef`] is such rules with the numbers of a record.
 //! - [`EconomyModel`] is what a crate implements to make the prices of the markets and to
@@ -22,6 +23,7 @@
 //! - [`SpacePlugins`] has the generators, the travel rules, the economies and the encounter
 //!   provider of an engine.
 
+mod atlas;
 mod catalog;
 mod encounters;
 mod generator;
@@ -45,7 +47,7 @@ pub use encounters::{
 };
 pub use generator::{
     GeneratedGalaxies, GeneratedRecord, Generation, GeneratorRegistry, LIGHT_YEAR_KM, MadeBy,
-    SECTOR_KM, SpaceEngine, SystemGenerator, sector_of,
+    SECTOR_KM, SpaceEngine, SystemGenerator, Value, sector_of,
 };
 pub use market::{
     DEFAULT_ECONOMY, Deal, EconomyChange, EconomyDef, EconomyEngine, EconomyModel, EconomyRegistry,

@@ -63,6 +63,8 @@ again, how the power is shared, and which parts do not work.
 The key N opens this screen in every seat of a vehicle. The screen closes when the character
 leaves the seat. In a game that one person plays alone, the world stands still while the screen is
 open. The screen has three pages.
+The pilot's display names the key while the ship is at a dock port, and while the player leads
+a squad.
 
 **Crew** lists the seats and who sits in them. Choose a seat and a companion, and the companion
 takes the seat. A companion who is outside walks to the vehicle and gets in. In a ship that

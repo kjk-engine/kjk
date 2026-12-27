@@ -9,7 +9,7 @@ use sim_world::craft::{
     Attached, CraftBody, CraftMissile, CraftPilot, CraftState, CraftStats, CraftSystems, Helm,
     RigidState, Seats, SpaceObject,
 };
-use sim_world::travel::Travel;
+use sim_world::travel::{Charts, Travel};
 
 use super::{Away, Id, Level, NextId, SimWorld};
 use crate::snapshot::{EntityState, Kind};
@@ -56,6 +56,7 @@ type Row<'a> = (
     Option<&'a Helm>,
     Option<&'a Travel>,
     Option<&'a SpaceObject>,
+    Option<&'a Charts>,
 );
 
 pub(super) type HasCraft = (
@@ -70,6 +71,7 @@ pub(super) type HasCraft = (
         With<Helm>,
         With<Travel>,
         With<SpaceObject>,
+        With<Charts>,
     )>,
     Allow<Away>,
 );
@@ -132,7 +134,9 @@ pub(super) fn listed(
 }
 
 fn state_of(
-    (_, body, seats, systems, stats, attached, pilot, missile, helm, travel, object): Row<'_>,
+    (_, body, seats, systems, stats, attached, pilot, missile, helm, travel, object, charts): Row<
+        '_,
+    >,
 ) -> CraftState {
     CraftState {
         body: body.copied(),
@@ -145,6 +149,7 @@ fn state_of(
         helm: helm.copied(),
         travel: travel.copied(),
         object: object.copied(),
+        charts: charts.cloned(),
     }
 }
 
@@ -168,6 +173,7 @@ pub(crate) fn put(em: &mut EntityWorldMut<'_>, state: Option<&CraftState>) {
     one(em, state.and_then(|state| state.helm));
     one(em, state.and_then(|state| state.travel));
     one(em, state.and_then(|state| state.object));
+    one(em, state.and_then(|state| state.charts.clone()));
 }
 
 /// The craft components of the entity `id` in `list`.

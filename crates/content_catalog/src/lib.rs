@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use record::{ContentRecords, GameRecords, RecordProblem, catalog_of};
 use sim_world::engine::Engine;
-use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
+use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog, Value};
 use vehicle_api::{CatalogError, VehicleCatalog, VehicleModels, shapes};
 use vfs::Game;
 
@@ -62,6 +62,9 @@ fn broken_file(error: CatalogError) -> RecordProblem {
 /// the travel rules in it. `kept` says how the galaxies of a running game came to be. The
 /// catalog has the systems of every sector in it, and it is empty when a new game starts.
 /// When a mod has a record with the id of a generated one, the generated one is left out.
+///
+/// The catalogue of a galaxy with a generator grows while the game runs
+/// ([`UniverseCatalog::charted`]).
 pub fn universe(
     records: &ContentRecords,
     vehicles: &VehicleCatalog,
@@ -70,19 +73,39 @@ pub fn universe(
 ) -> Result<UniverseCatalog, Vec<RecordProblem>> {
     let kinds = space_api::records::schemas().map(|(kind, _)| kind);
     catalog_of(records, &kinds, |read| {
-        let read = || read.iter().map(|(id, json)| (id.as_str(), json));
-        let mut made = plugins.generators.generate(read(), kept);
-        let own: BTreeSet<&str> = read().map(|(id, _)| id).collect();
-        let written = (made.records.iter())
-            .filter(|record| !own.contains(record.id.as_str()))
-            .map(|record| (record.id.as_str(), &record.fields));
-        let hand_made = read().map(|(id, json)| (id, made.galaxies.get(id).unwrap_or(json)));
-        match UniverseCatalog::build(hand_made.chain(written), vehicles, plugins) {
-            Ok(catalog) if made.errors.is_empty() => Ok(catalog),
-            built => {
-                made.errors.extend(built.err().into_iter().flatten());
-                Err(made.errors)
-            }
+        let catalog = universe_of(read, vehicles, plugins, kept)?;
+        if catalog.generated_galaxies().next().is_none() {
+            return Ok(catalog);
         }
+        let (read, vehicles, plugins) = (read.to_vec(), vehicles.clone(), plugins.clone());
+        Ok(catalog.growing(move |kept| {
+            universe_of(&read, &vehicles, &plugins, kept).map_err(|errors| {
+                let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
+                lines.join("\n")
+            })
+        }))
     })
+}
+
+/// The catalogue of the records `read` and of the systems that the generators write for `kept`.
+fn universe_of(
+    read: &[(String, Value)],
+    vehicles: &VehicleCatalog,
+    plugins: &SpacePlugins,
+    kept: &GeneratedGalaxies,
+) -> Result<UniverseCatalog, Vec<CatalogError>> {
+    let read = || read.iter().map(|(id, json)| (id.as_str(), json));
+    let mut made = plugins.generators.generate(read(), kept);
+    let own: BTreeSet<&str> = read().map(|(id, _)| id).collect();
+    let written = (made.records.iter())
+        .filter(|record| !own.contains(record.id.as_str()))
+        .map(|record| (record.id.as_str(), &record.fields));
+    let hand_made = read().map(|(id, json)| (id, made.galaxies.get(id).unwrap_or(json)));
+    match UniverseCatalog::build(hand_made.chain(written), vehicles, plugins) {
+        Ok(catalog) if made.errors.is_empty() => Ok(catalog),
+        built => {
+            made.errors.extend(built.err().into_iter().flatten());
+            Err(made.errors)
+        }
+    }
 }

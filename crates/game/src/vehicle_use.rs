@@ -386,6 +386,12 @@ impl Plugin for VehicleUsePlugin {
             )
             .add_systems(
                 Update,
+                crate::charts::follow
+                    .run_if(resource_exists::<PresentedSnapshot>)
+                    .run_if(resource_exists::<SceneSwap>),
+            )
+            .add_systems(
+                Update,
                 crate::vehicle_screen::show
                     .before(crate::ui_view::Stepped)
                     .run_if(resource_exists::<PresentedSnapshot>)
