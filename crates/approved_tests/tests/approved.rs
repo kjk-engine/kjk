@@ -4691,14 +4691,17 @@ fn probed<N: AsRef<str>>(what: &str, checks: &[(N, Result<String, String>)], at_
 
 /// The formats conversations read, from bytes made here: a DLG written as
 /// a GFF and read back, a LIP's shapes held and blended, a PCM WAV's and
-/// KOTOR's MP3-behind-a-RIFF voice file's lengths.
+/// KOTOR's MP3-behind-a-RIFF voice file's lengths. Samples that start like
+/// an MP3 frame stay samples (`wav_samples_like_mp3`), and an MP3 behind a
+/// RIFF that declares its length stays an MP3 (`wav_mp3_with_length`), both
+/// proposed 2026-12-27 and awaiting approval.
 #[test]
 fn dialogue_formats() {
     approved_tests::init_stage_plugins();
     passed(
         "dialogue format",
         &sim::script::dialogue_probes::formats(),
-        4,
+        6,
     );
 }
 
