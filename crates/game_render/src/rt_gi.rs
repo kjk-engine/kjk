@@ -28,7 +28,7 @@ use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
-    acceleration_structure, storage_buffer_read_only, storage_buffer_sized, uniform_buffer,
+    acceleration_structure, storage_buffer_read_only, storage_buffer_sized, uniform_buffer_sized,
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
@@ -449,7 +449,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
             ShaderStages::COMPUTE,
             (
                 storage_buffer_sized(false, NonZero::new(VOLUME_BYTES)),
-                uniform_buffer::<[Vec4; 14]>(false),
+                uniform_buffer_sized(false, NonZero::new(PARAMS_BYTES as u64)),
                 acceleration_structure(),
                 storage_buffer_read_only::<LightList>(false),
                 storage_buffer_read_only::<Vec4>(false),
