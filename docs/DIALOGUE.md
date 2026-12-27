@@ -1296,7 +1296,14 @@ replays the same with either (`game::immersive`).
   when someone stays in its way for 0.4 seconds. In a window narrower than
   16:9 it stands less far to the side, so the player's head stays whole in
   the picture.
-- **The story's cameras** stay. A line with a placed camera or a camera
+- **First person** goes on in a conversation. A player who plays in first
+  person sees the conversation through their character's own eyes
+  (`play_view::eyes_in_talk`). The view turns to whoever speaks in 0.8
+  seconds, and it turns back to where the player looked when the
+  conversation ends. The view key works in the middle of a conversation, in
+  both directions. The Original style always films a conversation from the
+  outside, as the games do.
+- **The story's cameras** stay, also in first person. A line with a placed camera or a camera
   model's clip is filmed from there, and the change to it and from it is a
   cut. The games made these shots for a 4:3 screen with bars, and the edges of
   the set are often just over or under them. So a wider window shows a shot as
@@ -1316,7 +1323,8 @@ text size. A mod that replaces `ui/dialog.toml` draws its own screen in
 either style.
 
 `kjk sim probes --only "immersive camera"` checks that the camera never jumps
-and that it stays clear of walls and people. `kjk sim probes --only
+and that it stays clear of walls and people, and that the view in first
+person turns without a jump. `kjk sim probes --only
 "immersive conversation"` checks the look to the sides and the fades.
 
 ## End to end

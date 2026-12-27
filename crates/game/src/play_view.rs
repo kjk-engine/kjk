@@ -2454,7 +2454,9 @@ fn view_keys(
         }
         view.swapped = orbit.swapped;
         let zoom = orbit.take_zoom();
-        if view.tuned { zoom } else { 0.0 }
+        // Through the own eyes in a conversation the wheel is for the replies.
+        let replies = view.own_eyes && talk_shown(&view, view.cast.seat).is_some();
+        if view.tuned && !replies { zoom } else { 0.0 }
     });
     let Some(actions) = actions else {
         return;
@@ -2965,12 +2967,19 @@ fn draw(
         sim_blades::in_hands_of(&view.level, (&view.history, ms), &drawn, own.as_ref());
     // A watching seat (no body of its own, or down) aims at nothing.
     let watching = view.watched != view.me;
+    // In the Immersive conversation style a player in first person looks
+    // through the own eyes in a conversation too, except at a line that a
+    // camera of the story's films.
     let in_dialogue = talk_shown(view, seat.0).is_some();
+    let eyes_in_talk = in_dialogue
+        && (immersive.as_deref()).is_some_and(crate::immersive::Immersive::through_eyes)
+        && !story_films(view, seat.0, ms, &scene.0);
     let may_first = view.camera_mode == CameraMode::First
         && !watching
         && !view.fixed
         && photo.is_none()
-        && !in_dialogue;
+        && (!in_dialogue || eyes_in_talk);
+    let eyes_in_talk = eyes_in_talk && may_first;
     // The own gun is held up before the eyes the player looks through, as
     // they are planned for this frame before the body is posed
     // (`first_person::FirstPerson::plan`). The camera takes the same eyes
@@ -3226,7 +3235,7 @@ fn draw(
         let placed = globals.get(node).ok()?;
         Some(game_to_bevy().inverse() * placed.translation())
     };
-    let talk = (!view.fixed)
+    let talk = (!view.fixed && !eyes_in_talk)
         .then(|| {
             talk_camera(
                 view,
@@ -3285,13 +3294,27 @@ fn draw(
     // On its way back from a conversation, the Immersive style's camera sees
     // the own body whole until it reaches the eyes.
     let returning = talk.is_none() && shoulder.eye().is_some();
+    let mut eye_height = at.origin;
+    eye_height[2] += at.state.eye_height;
+    let talking = talk.is_some() || eyes_in_talk;
+    if eyes_in_talk {
+        shoulder.rest();
+    }
+    let gaze = if body.is_some() {
+        let from = Vec3::from_array(eye_height) * UNIT;
+        let to = talks_with(view, seat.0)
+            .and_then(|(.., other)| head_point(view, other, (soles, ms), &drawn_at))
+            .map(|head| head - from);
+        let look = immersive.map_or([0.0; 2], |style| style.look.to_array());
+        Some(shoulder.gaze(first_view, (eyes_in_talk, to), look, time.delta_secs()))
+    } else {
+        shoulder.closes_eyes();
+        None
+    };
     let first = body.and_then(|body| {
-        let mut eye_height = at.origin;
-        eye_height[2] += at.state.eye_height;
-        let angles = if free_look {
-            looked_around(first_view, view.orbit)
-        } else {
-            first_view
+        let angles = match gaze {
+            Some(angles) if eyes_in_talk || !free_look => angles,
+            _ => looked_around(first_view, view.orbit),
         };
         if returning {
             return Some((eye_height.map(|x| x * UNIT), angles));
@@ -3356,13 +3379,13 @@ fn draw(
     // along (`sim::combat::bloom`).
     let own = view
         .me
-        .filter(|_| !watching && talk.is_none())
+        .filter(|_| !watching && !talking)
         .and_then(|me| own_shooting(view, me));
     // The own blaster's crosshair, through this frame's field of view.
     if let Some(fire) = fire.as_deref_mut() {
         let own = view
             .me
-            .filter(|_| !watching && talk.is_none())
+            .filter(|_| !watching && !talking)
             .and_then(|me| own_at(view, me));
         // Looking around through the own eyes, the crosshair is gone: the
         // gun still aims where the body faces.
@@ -3422,7 +3445,7 @@ fn draw(
         let apart: [f32; 3] = std::array::from_fn(|i| shown[i] - eye[i]);
         (me, sim::math::dot(apart, apart).sqrt())
     });
-    taken.0 = talk.is_some() || view.fixed || watching || minigame || photo.is_some();
+    taken.0 = talking || view.fixed || watching || minigame || photo.is_some();
     let mod_pose = mod_cam_cmd.as_deref().and_then(|c| c.0);
     let wall_trace = |from_m: [f32; 3], to_m: [f32; 3]| {
         stop_short(
@@ -4721,6 +4744,32 @@ fn talk_camera(
     )
 }
 
+/// The line in the conversation on `seat`'s screen: whether the replies are
+/// up, whether the player's own character speaks, and whom that one looks at,
+/// who speaks or is spoken to. None when there is nobody else.
+fn talks_with(view: &View, seat: sim::Seat) -> Option<(bool, bool, SimId)> {
+    let pair = cast::line_pair(view.history.last()?, talk_shown(view, seat)?);
+    let speaks = view.me == Some(pair.speaker);
+    let other = if speaks { pair.listener } else { pair.speaker };
+    (view.me != Some(other)).then_some((pair.offered, speaks, other))
+}
+
+/// Whether a camera of the story's films the line on `seat`'s screen
+/// (`story_shot`).
+fn story_films(view: &View, seat: sim::Seat, ms: f64, scene: &crate::viewer::LoadedScene) -> bool {
+    let line = view.history.last().zip(talk_shown(view, seat));
+    line.is_some_and(|(latest, talk)| {
+        let offered = cast::line_pair(latest, talk).offered;
+        let made = (&scene.cameras[..], &scene.cutscene_models);
+        story_shot(
+            (&view.level, talk, ms),
+            line_node(&view.level, talk, offered),
+            made,
+        )
+        .is_some()
+    })
+}
+
 /// Where the camera's box stops on its way between two points (game space,
 /// metres).
 fn camera_stop(view: &View, from: Vec3, to: Vec3) -> Vec3 {
@@ -4746,10 +4795,8 @@ fn over_shoulder(
         let ShotKind::Dialog(..) = kind else {
             return None;
         };
-        let pair = cast::line_pair(latest, talk);
-        let speaks = view.me == Some(pair.speaker);
-        let other = if speaks { pair.listener } else { pair.speaker };
-        let part = match (pair.offered, speaks) {
+        let (offered, speaks, other) = talks_with(view, seat)?;
+        let part = match (offered, speaks) {
             (true, _) => immersive_camera::Part::Answers,
             (false, true) => immersive_camera::Part::Speaks,
             (false, false) => immersive_camera::Part::Listens,
@@ -4768,7 +4815,7 @@ fn over_shoulder(
         };
         let people: Vec<Vec3> = latest.entities.iter().filter(person).map(soles).collect();
         let heads = [own, head(other)?];
-        let line = (talk.id, talk.shown_ms, pair.offered);
+        let line = (talk.id, talk.shown_ms, offered);
         Some((heads, part, line, people))
     };
     let Some((heads, part, line, people)) = filmed() else {
@@ -4798,6 +4845,37 @@ pub enum ShotKind {
     Dialog(u8, (SimId, SimId)),
 }
 
+/// What `talk` shows of its conversation: the first of its replies while they
+/// are `offered`, else its line.
+fn line_node<'a>(
+    level: &'a sim::Level,
+    talk: &sim::script::dialogue::Conversation,
+    offered: bool,
+) -> Option<&'a fmt_odyssey::dlg::Node> {
+    let dlg = level.scripts()?.dialogue(&talk.dialog)?;
+    match offered {
+        true => dlg.replies.get(*talk.replies.first()? as usize),
+        false => dlg.entries.get(talk.entry as usize),
+    }
+}
+
+/// The shot of `talk`, which shows `node`, at `ms` when a camera of the
+/// story's films it: its camera model's clip, or a camera `placed` in the area.
+fn story_shot(
+    (level, talk, ms): (&sim::Level, &sim::script::dialogue::Conversation, f64),
+    node: Option<&fmt_odyssey::dlg::Node>,
+    (placed, models): (&[PlacedCamera], &BTreeMap<String, Arc<ModelIr>>),
+) -> Option<(ShotKind, TalkShot)> {
+    if let Some(shot) = animated_shot(level, talk, models, ms) {
+        return Some((ShotKind::Animated, shot));
+    }
+    let named = node
+        .filter(|_| talk.angle == ANGLE_PLACED)
+        .map(|node| node.camera_id);
+    line_camera(talk, named, placed)
+        .map(|camera| (ShotKind::Placed(camera.id), placed_shot(camera)))
+}
+
 /// `talk`'s shot in `latest` at `ms` (`talk_camera`, which see), the
 /// dialog shot under way kept in `current` and the sides chosen in `sides`;
 /// the bodies' heads as `head` has them, the walls as `walls` does.
@@ -4813,31 +4891,20 @@ fn line_shot(
     head: &dyn Fn(SimId) -> Option<Vec3>,
     walls: &dyn Fn(Vec3, Vec3) -> bool,
 ) -> Option<(ShotKind, TalkShot)> {
-    // An animated or a placed line leaves the last dialog shot as it was,
-    // so a line of angle 5 or 4 after one keeps that shot (`kept`)
-    // [verify: the exe likely makes the previous line's pair face each
-    // other again instead].
-    if let Some(shot) = animated_shot(level, talk, models, ms) {
-        return Some((ShotKind::Animated, shot));
-    }
-    let dlg = level
-        .scripts()
-        .and_then(|scripts| scripts.dialogue(&talk.dialog));
     let cast::LinePair {
         speaker,
         listener,
         player,
         offered,
     } = cast::line_pair(latest, talk);
-    let node = dlg.and_then(|dlg| match offered {
-        true => dlg.replies.get(*talk.replies.first()? as usize),
-        false => dlg.entries.get(talk.entry as usize),
-    });
-    let named = node
-        .filter(|_| talk.angle == ANGLE_PLACED)
-        .map(|node| node.camera_id);
-    if let Some(camera) = line_camera(talk, named, placed) {
-        return Some((ShotKind::Placed(camera.id), placed_shot(camera)));
+    let node = line_node(level, talk, offered);
+    // An animated or a placed line leaves the last dialog shot as it was,
+    // so a line of angle 5 or 4 after one keeps that shot (`kept`)
+    // [verify: the exe likely makes the previous line's pair face each
+    // other again instead].
+    let story = story_shot((level, talk, ms), node, (placed, models));
+    if story.is_some() {
+        return story;
     }
     let line = (talk.id, talk.shown_ms, offered);
     let shot = match *current {

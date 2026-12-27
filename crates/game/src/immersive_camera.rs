@@ -16,6 +16,8 @@
 //! - When a conversation starts, the camera eases from where it followed the
 //!   player to the shoulder. When it ends, the camera eases back (`Ease`).
 //!   Both go around the character's head, never through it.
+//! - A player in first person looks through the own eyes instead, at whoever
+//!   speaks (`ImmersiveCamera::gaze`).
 //!
 //! Lengths are metres in game space (Z up) and angles are degrees.
 
@@ -31,6 +33,10 @@ const IN_S: f32 = 0.8;
 const OUT_S: f32 = 0.7;
 /// How long the camera takes to settle after what it films changes.
 const SETTLE_S: f32 = 0.55;
+/// How long the own eyes take to turn to whoever speaks next, and how far
+/// (degrees) below their eyes the middle of the picture is.
+const TURN_S: f32 = 0.8;
+const UNDER_EYES: f32 = 4.0;
 /// How long someone stands in the way before the camera moves.
 const CROWDED_S: f32 = 0.4;
 /// How much of the person filmed the picture shows from top to bottom
@@ -340,6 +346,15 @@ impl Ease {
     }
 }
 
+/// Where the player looks to through the own eyes in a conversation.
+enum Gaze {
+    /// At whoever speaks: pitch and yaw.
+    At(Spring<2>),
+    /// Back to where the player looks in play: how far it still was from there
+    /// when the conversation ended, and how long ago that is (seconds).
+    Back([f32; 2], f32),
+}
+
 /// Whose camera shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Whose {
@@ -358,6 +373,7 @@ pub struct ImmersiveCamera {
     shoulder: Option<Shoulder>,
     ease: Option<Ease>,
     last: Option<(TalkShot, Whose)>,
+    gaze: Option<Gaze>,
 }
 
 impl ImmersiveCamera {
@@ -377,6 +393,53 @@ impl ImmersiveCamera {
     /// Forgets the shoulder, for a frame that shows another camera.
     pub fn rest(&mut self) {
         self.shoulder = None;
+    }
+
+    /// The view angles through the player's own eyes, which look along `play`
+    /// outside conversations. In one (`talking`), `to` is the way from the
+    /// eyes to whoever speaks, none for somebody who is not here, and `look`
+    /// how far the player looks to the side and down (`Immersive::look`).
+    pub fn gaze(
+        &mut self,
+        play: [f32; 3],
+        (talking, to): (bool, Option<Vec3>),
+        look: [f32; 2],
+        seconds: f32,
+    ) -> [f32; 3] {
+        let from = |[pitch, yaw]: [f32; 2]| [pitch - play[0], wrap(yaw - play[1])];
+        let gaze = self.gaze.take();
+        if !talking {
+            let (off, gone_s) = match gaze {
+                None => return play,
+                Some(Gaze::At(spring)) => (from(spring.at), 0.0),
+                Some(Gaze::Back(off, gone_s)) => (off, gone_s),
+            };
+            let gone_s = gone_s + seconds;
+            let left = 1.0 - smoothstep(0.0, OUT_S, gone_s);
+            self.gaze = (gone_s < OUT_S).then_some(Gaze::Back(off, gone_s));
+            return [play[0] + off[0] * left, play[1] + off[1] * left, play[2]];
+        }
+        let to = to.map(|to| {
+            let [pitch, yaw, _] = along(to);
+            [pitch + UNDER_EYES, yaw]
+        });
+        // After another camera the eyes are on the speaker at once.
+        let cut = self.last.is_some_and(|(_, whose)| whose != Whose::Play);
+        let mut spring = match gaze {
+            Some(Gaze::At(spring)) => spring,
+            _ => Spring::new(to.filter(|_| cut).unwrap_or([play[0], play[1]])),
+        };
+        let [pitch, yaw] = to.unwrap_or(spring.at);
+        let near = [pitch, spring.at[1] + wrap(yaw - spring.at[1])];
+        spring.follow(near, TURN_S, seconds);
+        let [pitch, yaw] = spring.at;
+        self.gaze = Some(Gaze::At(spring));
+        [pitch + look[1], yaw + look[0], 0.0]
+    }
+
+    /// Forgets where the own eyes look, for a frame that shows another camera.
+    pub fn closes_eyes(&mut self) {
+        self.gaze = None;
     }
 
     /// The camera's eye while it is not the gameplay camera's, so the own
@@ -435,7 +498,8 @@ impl ImmersiveCamera {
 /// The camera's probes (`kjk sim probes --only "immersive camera"`): it moves
 /// from the gameplay camera to the shoulder, from line to line and back with
 /// no jump and never through the player's head, and it takes the other
-/// shoulder when a wall or a person stands behind the right one.
+/// shoulder when a wall or a person stands behind the right one. The own eyes
+/// turn from play to whoever speaks, and back.
 #[cfg(feature = "probes")]
 pub fn probes() -> sim::probe::Checks {
     use sim::probe::check;
@@ -490,6 +554,21 @@ pub fn probes() -> sim::probe::Checks {
         let shot = ImmersiveCamera::default().film(&scene(0, people, stop));
         shot.map_or(0.0, |(eye, ..)| -eye[1].signum())
     };
+    // Through the own eyes: a second of play, two lines of two seconds, play.
+    let mut eyes = ImmersiveCamera::default();
+    let ahead = [8.0, 110.0, 0.0];
+    let (mut before, mut swing, mut off) = (ahead, 0.0f32, 0.0f32);
+    for frame in 0..420u32 {
+        let line = (60..300).contains(&frame).then(|| (frame - 60) / 120);
+        let to = line.map(|line| OTHERS[line as usize] - OWN);
+        let angles = eyes.gaze(ahead, (line.is_some(), to), [0.0; 2], SECONDS);
+        swing = swing.max(wrap(angles[1] - before[1]).abs());
+        if frame % 120 == 59 {
+            let yaw = to.map_or(ahead[1], |to| along(to)[1]);
+            off = off.max(wrap(angles[1] - yaw).abs());
+        }
+        before = angles;
+    }
     let walled = |_: Vec3, to: Vec3| Vec3::new(to.x, to.y.max(-0.2), to.z);
     let sides = [
         side(&[], &open),
@@ -503,6 +582,15 @@ pub fn probes() -> sim::probe::Checks {
                 step < 0.13 && turn < 5.0 && nearest > 0.8 && home < 0.001,
                 format!(
                     "the longest step {step:.3} m, the widest turn {turn:.2} degrees, the nearest to the head {nearest:.2} m, {home:.4} m from the gameplay camera at both ends"
+                ),
+            ),
+        ),
+        (
+            "the own eyes turn to whoever speaks and back with no jump",
+            check(
+                swing < 5.0 && off < 1.0 && before == ahead,
+                format!(
+                    "the widest turn in a frame {swing:.2} degrees, at most {off:.2} degrees off at a line's end, {before:?} after the conversation"
                 ),
             ),
         ),

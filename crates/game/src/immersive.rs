@@ -12,7 +12,10 @@
 //!   the sides, and so does the right stick (`look`). The view swings back
 //!   when the player lets go. While the replies are up, the pointer is free
 //!   to pick one (`Immersive::holds_mouse`, `sim_host::grab_cursor`).
-//! - The camera stands over the player's shoulder (`immersive_camera`).
+//! - The camera stands over the player's shoulder, or looks through the
+//!   player's own eyes when the player plays in first person
+//!   (`immersive_camera`). The view key changes between them in the middle of
+//!   a conversation too.
 //! - Barks near the player are subtitles too (`bark_view`).
 //!
 //! A computer's screen is the same in both styles.
@@ -123,6 +126,12 @@ impl Immersive {
     /// computer.
     pub fn dimmed(&self) -> Option<f32> {
         (self.on && self.talk != Talk::Computer).then_some(self.dimmed)
+    }
+
+    /// Whether a player in first person looks through the own eyes in a
+    /// conversation too.
+    pub fn through_eyes(&self) -> bool {
+        self.on && self.talk != Talk::Computer
     }
 
     /// Whether the mouse looks around in the conversation instead of moving
