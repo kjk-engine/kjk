@@ -77,7 +77,7 @@ import kjk::odyssey_shadows::{
 };
 import kjk::odyssey_probes::{
     probe_has_light, probe_hybrid_meta, probe_indirect_linear, probe_is_character, probe_is_hybrid,
-    probe_light, probe_light_above
+    probe_light, probe_light_above, probe_mirrored
 };
 import kjk::odyssey_ambient::{
     LIGHTMAP_OCCLUDED, ambient_open, apply_dark_room_lift, dark_room_light, room_light_kept
@@ -98,6 +98,7 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
     character_lamp_limit, fitted_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
+import kjk::odyssey_surround::{surround_mirror};
 @if(SUN_STENCIL) import kjk::odyssey_sun_stencil::{sun_stencil};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{
     COAT_SSR, ROCK_FILM_LAMP_GLINT, coat, rock_film_glint, rock_film_glint_at, rock_film_sky_glint
@@ -1699,6 +1700,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     return vec4<f32>(textureLoad(normal_prepass_texture, vec2<i32>(in.position.xy), 0i).rgb, 1.0);
 }
     let room_kept = room_light_kept(open, base.rgb);
+    // The light around the surface for what it mirrors (`surround_mirror`),
+    // linear, without the occlusion. The suns and a room's lamps are left out,
+    // because they make highlights of their own.
+    var around = vec3<f32>(0.0);
     // `KJK_SHADOW_DEBUG=7`: the rooms keep half of their baked light (the
     // light kinds' trial). 8 is the same trial with the fitted lights baked
     // into the rooms' lightmaps (`fitted_lights::baked`). 9 keeps none of
@@ -1737,7 +1742,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
         baked_linear_hdr = max(lin - vec3<f32>(1.0), vec3<f32>(0.0));
         baked = encode_22(min(lin, vec3<f32>(1.0)));
+        around = max(lightmap, vec3<f32>(0.0)) * select(dimmed, 1.0, baked_room);
+        if baked_room && (lights.enhanced & INDIRECT_BAKE_BIT) == 0u && probe_list.sun_way.w > 0.5 && raw_has_normal {
+            var suns = probe_list.sun_colour.rgb * max(dot(geom_normal, probe_list.sun_way.xyz), 0.0);
+            if probe_list.sun2_way.w > 0.5 {
+                suns += probe_list.sun2_colour.rgb * max(dot(geom_normal, probe_list.sun2_way.xyz), 0.0);
+            }
+            around = max(around - suns * clamp(lightmap_texel.a, 0.0, 1.0), around * 0.2);
+        }
     } else {
+        around = decode_22(lightmap * select(dimmed, BAKED_GAIN, baked_room));
         var lm_rgb = lightmap;
 @if(ENHANCED_LIGHTING) {
 @if(HAS_DIR_LIGHTMAP_TEX) {
@@ -2039,6 +2053,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
             ambient_sum = ambient_sum + ambient_colour * area_ambient * room_kept;
         }
+@if(ENHANCED_LIGHTING) {
+        if enhanced && from_probes && has_normal {
+            if vertex_lit {
+@if(VERTEX_COLORS) {
+                around = decode_22(in.color.rgb * BAKED_GAIN_PROBES);
+}
+            } else {
+                around = probe_mirrored(owner, reflect(-view_dir, normal), hybrid_probe);
+                if baked_trial && !hybrid_probe {
+                    around *= select(decode_22(vec3<f32>(BAKED_GAIN_PROBES)).x, BAKED_GAIN_PROBES, params.ambient.w == 2.0);
+                }
+            }
+        }
+}
         let fight_normal = select(vec3<f32>(0.0, 1.0, 0.0), shade_normal, has_normal);
         // The normal a shadow ray starts off along: geometric normal on a mesh with
         // normals, none on a mesh without normals.
@@ -2650,6 +2678,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     room_near = characters_only(near);
                 }
                 let given = fitted_lights(in.world_position.xyz, fitted_normal, spec_normal, surf_normal, has_normal, room, room_near, room_sunlit, 0.0, COMBAT_WRAP, false, want_spec, false, view_dir, pbr.roughness, pbr.f0);
+                // The lamps make highlights of their own (`given.spec`).
+                around = max(around - given.whole * fitted_room_scale(room), around * 0.1);
                 if do_shadow {
                     // Where no fitting reaches, nothing is blocked.
                     let whole = dot(given.whole, LUMA);
@@ -3625,6 +3655,65 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if pbr_on && !has_env_shine {
         let built_sky = select(vec3<f32>(0.0), decode_22(params.fog_color.rgb), (params.flags & FOG) != 0u);
         let mirrored = built_mirror(shade_normal, view_dir, pbr, decode_22(lighting), dot(decode_22(room_kept), LUMA), built_sky, built_unbaked);
+        if linear_output {
+            colour = colour + mirrored;
+        } else {
+            colour = encode(decode(colour) + mirrored);
+        }
+    }
+}
+@if(ENHANCED_LIGHTING && !HIDE_SURFACE && !BARK) {
+    // A surface whose maps or material file give it a roughness mirrors the
+    // light around it. KOTOR's bare textures have none and keep their look.
+    var has_roughness = (params.flags & HAS_PBR_RM) != 0u;
+@if(BUILT_SURFACE) {
+    has_roughness = true;
+}
+@if(GROUND_LAYERS) {
+    has_roughness = has_roughness || ground_on;
+}
+    if pbr_on && has_roughness && raw_has_normal && !skin_on && !eye_on && !is_room_emissive
+        && (params.flags & (OPAQUE_WATER | SHORE_WATER)) == 0u
+    {
+        // What the surface already mirrors is left out: its env map, metal's
+        // own mirror, the reflection pass, a clear coat and water.
+        var left = 1.0;
+        var mirror_f0 = pbr.f0;
+        if has_env_shine {
+            left = 1.0 - clamp(max(pbr.shiny, pbr.metalness), 0.0, 1.0);
+        }
+@if(BUILT_SURFACE) {
+        left *= 1.0 - pbr.metalness;
+        mirror_f0 = vec3<f32>(0.04);
+}
+        if (lights.enhanced & SSR_BIT) != 0u {
+            let asked = max(pbr.shiny, pbr.metalness * 0.85);
+            left *= 1.0 - smoothstep(0.07, 0.14, asked) * (1.0 - smoothstep(0.24, 0.34, pbr.roughness));
+        }
+@if(HAS_PAINT_COAT || WET_SURFACE) {
+        left *= 1.0 - clamp(coat.x, 0.0, 1.0);
+}
+@if(WET_SURFACE) {
+        // The rain's own code draws what wet ground and wet stone mirror.
+        let wet = max(rain_map::wet_now(rain_map_params, weather.wet.x), weather.rain.z);
+        left *= 1.0 - clamp(max(wet, max(wet_film.x, puddle_mask)), 0.0, 1.0);
+}
+        var lean = vec3<f32>(0.0);
+        if (params.flags & HAS_DIR_LIGHTMAP) != 0u {
+            lean = dom_dir * dir_str;
+            // Without the ray-traced direct light, this share of the baked
+            // light has made a highlight already.
+            if baked_room && (lights.enhanced & RT_DIRECT_BIT) == 0u {
+                left *= 1.0 - 0.35 * dir_str;
+            }
+        }
+        var seen_open = open * pbr.cavity;
+@if(HAS_HEIGHT_MAP) {
+        seen_open *= height_spec_occ;
+}
+        let open_air = select(0.0, smoothstep(0.24, 0.54, dot(params.fog_color.rgb, LUMA)), (params.flags & FOG) != 0u);
+        let mirrored = surround_mirror(around, lean, shade_normal, geom_normal, view_dir, pbr.roughness, mirror_f0, seen_open, open_air)
+            * (left * surface_open.z * pbr_specular_scale());
         if linear_output {
             colour = colour + mirrored;
         } else {

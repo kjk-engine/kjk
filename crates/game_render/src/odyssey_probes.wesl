@@ -2,6 +2,7 @@
 // which imports it.
 
 import kjk::odyssey_bindings::{PROBE_SLOTS, probe_list};
+import kjk::tone::{decode_22};
 
 // Whether the light probes hold their light without the live sun, which the
 // shader adds (`light_probes::ProbeSun`). Only a bake of Enhanced
@@ -136,4 +137,28 @@ fn probe_light_above(owner: u32, normal: vec3<f32>) -> vec3<f32> {
     }
     let n = normalize(normal);
     return select(vec3<f32>(0.0), up * n.y * n.y, n.y > 0.0);
+}
+
+// The light probes' light around the way `way`, linear, for what model `owner`
+// mirrors. The live sun is left out, because it makes a highlight of its own.
+// `hybrid` says that the entry holds linear light (`probe_is_hybrid`).
+fn probe_mirrored(owner: u32, way: vec3<f32>, hybrid: bool) -> vec3<f32> {
+    if owner >= PROBE_SLOTS {
+        return vec3<f32>(0.0);
+    }
+    if hybrid {
+        return probe_indirect_linear(owner, way);
+    }
+    let light = probe_list.entries[min(owner, PROBE_SLOTS - 1u)].light;
+    if light[0].w < 0.5 {
+        return vec3<f32>(0.0);
+    }
+    let w = way * way;
+    let blended = select(light[1].rgb, light[0].rgb, way.x > 0.0) * w.x
+        + select(light[3].rgb, light[2].rgb, way.y > 0.0) * w.y
+        + select(light[5].rgb, light[4].rgb, way.z > 0.0) * w.z;
+    if probe_sun() && !(probe_list.sun_colour.w > 0.5 && light[5].w < 0.5) {
+        return decode_22(probe_sun_curve(blended));
+    }
+    return decode_22(blended);
 }
