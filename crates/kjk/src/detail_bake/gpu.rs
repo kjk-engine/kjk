@@ -509,14 +509,18 @@ struct Gpu {
     errors: Arc<Mutex<Vec<String>>>,
     timer: Option<Timer>,
     receipts: Receipts,
+    /// How many places each chunk of the pass that runs worked on
+    /// (`counted` in `gpu.wgsl`).
+    counted: wgpu::Buffer,
 }
 
-/// The proof that the card finished each submission. Under a heavy load a
-/// card may stop a command buffer, and wgpu does not report that on Metal. The
-/// submission's results then stay as they were, and on 27 December 2026
-/// whole blocks of the Dune Sea's light were wrong without an error. The
-/// last command of each submission therefore copies a one into its own
-/// place, which a stopped command buffer never reaches.
+/// A sign that the card came to the end of each submission. wgpu takes a
+/// command buffer that Metal stopped for a finished one, so the last command
+/// of each submission copies a one into its own place. That alone is no
+/// proof: on 27 December 2026 an M4 Max left out the passes of ten
+/// submissions, whose copies it did. Whole blocks of the Dune Sea's light
+/// were wrong without an error. Each pass therefore also counts what it
+/// works on (`Gpu::counted`).
 struct Receipts {
     ones: wgpu::Buffer,
     given: wgpu::Buffer,
@@ -524,6 +528,8 @@ struct Receipts {
     used: std::sync::atomic::AtomicU32,
 }
 
+/// The most chunks of one pass, each of which counts its places.
+const CHUNKS_MOST: usize = 4096;
 /// The most submissions between two looks at the receipts.
 const RECEIPTS_MOST: u32 = 4096;
 /// How many times work that the card stopped is given to it.
@@ -606,6 +612,12 @@ impl Gpu {
                 usage,
             })
         };
+        let counted = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("detail_bake_counted"),
+            size: 4 * CHUNKS_MOST as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let receipts = Receipts {
             ones: of_receipts("detail_bake_ones", wgpu::BufferUsages::COPY_SRC, true),
             given: of_receipts("detail_bake_receipts", wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, false),
@@ -618,6 +630,7 @@ impl Gpu {
             errors,
             timer,
             receipts,
+            counted,
         })
     }
 
@@ -653,26 +666,42 @@ impl Gpu {
     }
 
     /// Runs the commands that `record` writes, waits for them, and gives them
-    /// to the card again where it stopped them. The commands must give the
-    /// same when they run twice.
-    fn checked(&self, step: &str, record: impl Fn(&mut wgpu::CommandEncoder)) -> Result<(), String> {
+    /// to the card again where it did not do them all. The commands must
+    /// give the same when they run twice. `counts` holds how many items each
+    /// of their passes works on, by the pass's place in `counted`.
+    fn checked(&self, step: &str, counts: &[(u32, usize)], record: impl Fn(&mut wgpu::CommandEncoder)) -> Result<(), String> {
         for _ in 0..TRIES {
             self.forget_timestamps();
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            if !counts.is_empty() {
+                encoder.clear_buffer(&self.counted, 0, None);
+            }
             record(&mut encoder);
             self.resolve_timestamps(&mut encoder);
             self.submit(encoder);
             self.wait(step)?;
-            if self.finished()?.iter().all(|finished| *finished) {
-                if let Some(seconds) = self.took()? {
+            let finished = self.finished()?.iter().all(|finished| *finished);
+            let took = self.took()?;
+            let counted = match counts.iter().map(|(place, _)| *place as usize + 1).max() {
+                Some(places) => self.counts(places)?,
+                None => Vec::new(),
+            };
+            let all = counts.iter().all(|&(place, items)| counted[place as usize] as usize == items);
+            if finished && all {
+                if let Some(seconds) = took {
                     eprintln!("  the graphics card's own time for {step}: {:.3} ms", seconds * 1e3);
                 }
                 return Ok(());
             }
-            eprintln!("detail-bake: the graphics card stopped {step}, so it runs again");
+            eprintln!("detail-bake: the graphics card left out a part of {step}, so it runs again");
         }
         self.forget_timestamps();
-        Err(format!("the graphics card stopped {step} {TRIES} times. It may be too busy or out of memory"))
+        Err(format!("the graphics card left out a part of {step} {TRIES} times. It may be too busy or out of memory"))
+    }
+
+    /// The first `places` numbers of `counted`.
+    fn counts(&self, places: usize) -> Result<Vec<u32>, String> {
+        self.read_as(&self.counted, (0, 4 * places), |bytes: &[u8; 4]| u32::from_le_bytes(*bytes))
     }
 
     /// Waits for `staging` and reads each `N` bytes of it as `value` says.
@@ -894,7 +923,7 @@ impl Gpu {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.checked("copying the results", |encoder| {
+        self.checked("copying the results", &[], |encoder| {
             encoder.copy_buffer_to_buffer(buffer, first as u64, &staging, 0, size as u64);
         })?;
         self.map(&staging, value)
@@ -1011,12 +1040,16 @@ impl Passes<'_> {
         let end = from + count;
         let step = format!("the {} pass over places {from} to {end}", mode_name(mode));
         let mut chunks: Vec<usize> = (from..end).step_by(CHUNK).collect();
+        if chunks.len() > CHUNKS_MOST {
+            return Err(format!("{step} has {} chunks, more than {CHUNKS_MOST}", chunks.len()));
+        }
         for _ in 0..tries {
             self.gpu.forget_timestamps();
+            self.gpu.checked("clearing the counts", &[], |encoder| encoder.clear_buffer(&self.gpu.counted, 0, None))?;
             let submitted = (chunks.iter().enumerate())
                 .map(|(k, &first)| {
                     let last = k + 1 == chunks.len();
-                    self.submit((pipeline, own), mode, (first, CHUNK.min(end - first), last), numbers, sun)
+                    self.submit((pipeline, own), mode, (first, CHUNK.min(end - first), k, last), numbers, sun)
                 })
                 .collect();
             if let Err(error) = self.gpu.wait_each(submitted, &step) {
@@ -1024,17 +1057,28 @@ impl Passes<'_> {
                 return Err(error);
             }
             let finished = self.gpu.finished()?;
-            chunks = (chunks.into_iter().zip(finished)).filter(|(_, finished)| !finished).map(|(chunk, _)| chunk).collect();
+            let took = self.gpu.took()?;
+            let counted = self.gpu.counts(chunks.len())?;
+            chunks = (chunks.into_iter().zip(finished).zip(counted))
+                .filter(|&((first, finished), counted)| {
+                    let asked = CHUNK.min(end - first) as u32;
+                    if counted != asked {
+                        eprintln!("  the chunk from place {first} worked on {counted} places of {asked}, receipt {finished}");
+                    }
+                    !finished || counted != asked
+                })
+                .map(|((chunk, _), _)| chunk)
+                .collect();
             if chunks.is_empty() {
-                if let Some(seconds) = self.gpu.took()? {
+                if let Some(seconds) = took {
                     eprintln!("  the graphics card's own time for {step}: {:.3} ms", seconds * 1e3);
                 }
                 return Ok(());
             }
-            eprintln!("detail-bake: the graphics card stopped {} parts of {step}", chunks.len());
+            eprintln!("detail-bake: the graphics card left out {} parts of {step}", chunks.len());
         }
         self.gpu.forget_timestamps();
-        Err(format!("the graphics card stopped {step}. It may be too busy or out of memory"))
+        Err(format!("the graphics card left out a part of {step}. It may be too busy or out of memory"))
     }
 
     /// Submits one chunk of a pass: `size` places from `first`. The last
@@ -1043,14 +1087,15 @@ impl Passes<'_> {
         &self,
         (pipeline, own): (&wgpu::ComputePipeline, Option<&wgpu::BindGroup>),
         mode: u32,
-        (first, size, last): (usize, usize, bool),
+        (first, size, number, last): (usize, usize, usize, bool),
         (samples, rays, seed): (u32, u32, u32),
         (toward, width): (Vec3, f32),
     ) -> wgpu::SubmissionIndex {
         let mut params = word_bytes(&[first as u32, size as u32, mode, samples, rays, seed, self.first_run]);
         params.extend(LIFT.to_le_bytes());
         params.extend(four(toward, width).iter().flat_map(|value| value.to_le_bytes()));
-        params.extend(self.sky.iter().flat_map(|value| value.to_le_bytes()));
+        params.extend(self.sky[..7].iter().flat_map(|value| value.to_le_bytes()));
+        params.extend((number as u32).to_le_bytes());
         self.gpu.queue.write_buffer(&self.params, 0, &params);
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
@@ -2010,7 +2055,7 @@ pub(super) fn bake_lights(
                     ]),
                 })
                 .collect();
-            gpu.checked("building the acceleration structure", |encoder| {
+            gpu.checked("building the acceleration structure", &[], |encoder| {
                 encoder.build_acceleration_structures(&entries, [&tlas]);
             })?;
             let tlas = Rc::new((tlas, built));
@@ -2124,6 +2169,7 @@ pub(super) fn bake_lights(
         layout_entries.extend((7..=12).map(|binding| storage(binding, true)));
         layout_entries.push(storage(13, false));
         layout_entries.extend((14..=15).map(|binding| storage(binding, true)));
+        layout_entries.push(storage(16, false));
         let layout = gpu
             .device
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2157,7 +2203,7 @@ pub(super) fn bake_lights(
             (layout, pipeline)
         }
     };
-    let bound: [(u32, &wgpu::Buffer); 15] = [
+    let bound: [(u32, &wgpu::Buffer); 16] = [
         (1, &tris),
         (2, &place_buffer),
         (3, &light_buffer),
@@ -2173,6 +2219,7 @@ pub(super) fn bake_lights(
         (13, &results),
         (14, &lamp_buffer),
         (15, &id_buffer),
+        (16, &gpu.counted),
     ];
     let mut group_entries = vec![wgpu::BindGroupEntry {
         binding: 0,

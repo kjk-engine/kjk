@@ -29,8 +29,8 @@ struct Ops {
     same: u32,
     // The size of the cells' table, less one.
     cell_mask: u32,
-    // Not read. It keeps the struct 32 bytes long.
-    unused: u32,
+    // Where the pass counts its items (`counted`).
+    tally: u32,
 }
 
 @group(0) @binding(0) var<uniform> ops: Ops;
@@ -61,6 +61,9 @@ struct Ops {
 @group(0) @binding(13) var<storage, read> cell_starts: array<u32>;
 @group(0) @binding(14) var<storage, read> cell_items: array<u32>;
 
+// How many items each pass worked on (`Gpu::checked`).
+@group(0) @binding(15) var<storage, read_write> counted: array<atomic<u32>>;
+
 const NONE: u32 = 0xffffffffu;
 // The side of a cell (`PLACE_CELL` in `gpu.rs`).
 const PLACE_CELL: f32 = 0.5;
@@ -77,6 +80,7 @@ fn scatter(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
     if i >= ops.count {
         return;
     }
+    atomicAdd(&counted[ops.tally], 1u);
     let slot = bitcast<u32>(texel_info[i].w);
     if slot == NONE {
         return;
@@ -97,6 +101,7 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     if s >= ops.slots {
         return;
     }
+    atomicAdd(&counted[ops.tally], 1u);
     let here_a = field_a[s];
     let here_b = field_b[s];
     if here_a.w > 0.0 && here_b.w > 0.0 {
@@ -184,6 +189,7 @@ fn smooth_bounce(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_work
     if i >= ops.count {
         return;
     }
+    atomicAdd(&counted[ops.tally], 1u);
     let own = value(i);
     let info = texel_info[i];
     var out = own;

@@ -137,6 +137,7 @@ pub(super) struct Texels {
 const OPS_LAYERS: usize = 1;
 const OPS_RING: usize = 5;
 const OPS_SHADOWS: usize = 8;
+const OPS_TALLY: usize = 9;
 
 /// How far a smoothing reaches.
 #[derive(Clone, Copy, PartialEq)]
@@ -301,7 +302,7 @@ impl Pipelines {
                 })
             }
         };
-        let own = layout("detail_bake_layers", Some(0), &Vec::from_iter(0..14), &[3, 4, 5]);
+        let own = layout("detail_bake_layers", Some(0), &Vec::from_iter(0..15), &[3, 4, 5, 14]);
         let gather_layout = layout("detail_bake_layer_gather", None, &[0, 1, 2, 3, 4, 5], &[3, 4]);
         let sun_layout = layout("detail_bake_layer_sun", Some(6), &[5, 6, 7, 8], &[7, 8]);
         let of_layers = pipelines("detail_bake_layers", include_str!("layers.wgsl"), &[Some(&own)]);
@@ -408,6 +409,7 @@ impl<'t> LayerPasses<'t> {
                 &[
                     &ops, &texels.places, &texels.info, &base, &acc, &field, &texels.rings, &texels.slots, &texels.maps,
                     &light, &ways, &texels.keys, &texels.starts, &texels.items,
+                    &texels.gpu.counted,
                 ],
             ),
             texels,
@@ -457,6 +459,7 @@ impl<'t> LayerPasses<'t> {
     fn write_ops(&self, at: usize, set: &[(usize, u32)]) {
         let mut words = self.texels.words;
         words[OPS_LAYERS] = self.layers as u32;
+        words[OPS_TALLY] = at as u32;
         set.iter().for_each(|&(word, value)| words[word] = value);
         self.texels.gpu.queue.write_buffer(&self.ops, (at * OPS_STRIDE) as u64, &word_bytes(&words));
     }
@@ -480,7 +483,10 @@ impl<'t> LayerPasses<'t> {
         for (ring, &(first, slots)) in self.texels.ring_slots.iter().enumerate() {
             self.write_ops(ring + 1, &[(OPS_RING, ring as u32 + 1), (OPS_RING + 1, first), (OPS_RING + 2, slots)]);
         }
-        self.texels.gpu.checked(step, |encoder| {
+        let counts: Vec<(u32, usize)> = std::iter::once((0, self.texels.count))
+            .chain((1..).zip(&self.texels.ring_slots).map(|(at, &(_, slots))| (at, slots as usize)))
+            .collect();
+        self.texels.gpu.checked(step, &counts, |encoder| {
             self.dispatch(encoder, &self.texels.pipelines.scatter, 0, self.texels.count);
             for (ring, &(_, slots)) in self.texels.ring_slots.iter().enumerate() {
                 self.dispatch(encoder, &self.texels.pipelines.fill, ring + 1, slots as usize);
@@ -511,7 +517,7 @@ impl<'t> LayerPasses<'t> {
 
     fn smooth_with(&self, pipeline: &wgpu::ComputePipeline, reach: Reach, step: &str) -> Result<(), String> {
         self.write_ops(0, &[(OPS_SHADOWS, u32::from(reach == Reach::Shadows))]);
-        self.texels.gpu.checked(step, |encoder| self.dispatch(encoder, pipeline, 0, self.texels.count))
+        self.texels.gpu.checked(step, &[(0, self.texels.count)], |encoder| self.dispatch(encoder, pipeline, 0, self.texels.count))
     }
 
     fn vectors(&self, buffer: &wgpu::Buffer, first: usize, count: usize) -> Result<Vec<Vec3>, String> {

@@ -38,7 +38,8 @@ struct Ops {
     // 1 when a smoothing reaches as far as the shadows' (`SMOOTH_RINGS` in
     // `gpu.rs`), and 0 for the bounces'.
     shadows: u32,
-    unused_a: u32,
+    // Where the pass counts its items (`counted`).
+    tally: u32,
     unused_b: u32,
     unused_c: u32,
 }
@@ -62,6 +63,9 @@ struct Ops {
 @group(0) @binding(12) var<storage, read> cell_starts: array<u32>;
 @group(0) @binding(13) var<storage, read> cell_items: array<u32>;
 
+// How many items each pass worked on (`Gpu::checked`).
+@group(0) @binding(14) var<storage, read_write> counted: array<atomic<u32>>;
+
 const NONE: u32 = 0xffffffffu;
 const PLACE_CELL: f32 = 0.5;
 // `LAYERS_MOST` in `layers.rs`.
@@ -77,6 +81,7 @@ fn scatter(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
     if i >= ops.count {
         return;
     }
+    atomicAdd(&counted[ops.tally], 1u);
     let slot = bitcast<u32>(texel_info[i].w);
     if slot == NONE {
         return;
@@ -96,6 +101,7 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     if n >= ops.slots {
         return;
     }
+    atomicAdd(&counted[ops.tally], 1u);
     let s = fill_slots[ops.first + n];
     var low = 0u;
     var high = ops.map_count;
@@ -225,6 +231,7 @@ fn smoothing(i: u32, of_ways: bool) {
 fn smooth_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = item(id, groups);
     if i < ops.count {
+        atomicAdd(&counted[ops.tally], 1u);
         smoothing(i, false);
     }
 }
@@ -233,6 +240,7 @@ fn smooth_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workg
 fn smooth_ways(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = item(id, groups);
     if i < ops.count {
+        atomicAdd(&counted[ops.tally], 1u);
         smoothing(i, true);
     }
 }

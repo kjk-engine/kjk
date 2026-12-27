@@ -104,6 +104,13 @@ struct Params {
 // that block the lights, then the lamps' own glass. An instance's custom
 // data is where its triangles start here.
 @group(0) @binding(15) var<storage, read> ids: array<u32>;
+// How many places of each chunk of a pass were worked on. A chunk's place
+// here is in `params.sky2.w`, as its bits (`Counted` in `gpu.rs`).
+@group(0) @binding(16) var<storage, read_write> counted: array<atomic<u32>>;
+
+fn count_place() {
+    atomicAdd(&counted[bitcast<u32>(params.sky2.w)], 1u);
+}
 
 // A ray query of an opaque ray calls `rayQueryProceed` once, not in a
 // loop. Every triangle of the scene is opaque, so the first call walks the
@@ -586,6 +593,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= params.count {
         return;
     }
+    count_place();
     let index = params.first + id.x;
     let point = points[index];
     let at = point.at.xyz;
@@ -775,8 +783,12 @@ fn never_read(texel: u32) -> bool {
 // Adds the direct light of the sun `params.sun` to what a layer starts from.
 @compute @workgroup_size(64)
 fn sun_of_layer(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= params.count {
+        return;
+    }
+    count_place();
     let index = params.first + id.x;
-    if id.x >= params.count || never_read(index) {
+    if never_read(index) {
         return;
     }
     var seed = hash(index * 9781u + params.seed * 6271u + 1u);
@@ -801,6 +813,7 @@ fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= params.count {
         return;
     }
+    count_place();
     let index = params.first + id.x;
     if never_read(index) {
         return;

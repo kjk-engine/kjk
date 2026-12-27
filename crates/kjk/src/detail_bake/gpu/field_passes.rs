@@ -191,7 +191,7 @@ impl FieldPasses {
                 gain.to_bits(),
                 u32::from(same),
                 cells.mask,
-                0,
+                at,
             ];
             let start = (OPS_STRIDE * u64::from(at)) as usize;
             ops[start..start + 32].copy_from_slice(&word_bytes(&words));
@@ -227,12 +227,13 @@ impl FieldPasses {
         entries.extend((1..=3).map(|binding| storage(binding, true)));
         entries.extend((4..=9).map(|binding| storage(binding, false)));
         entries.extend((10..=14).map(|binding| storage(binding, true)));
+        entries.push(storage(15, false));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("detail_bake_fields"),
             entries: &entries,
         });
         let make_group = |first: (&wgpu::Buffer, &wgpu::Buffer), second: (&wgpu::Buffer, &wgpu::Buffer)| {
-            let bound: [(u32, &wgpu::Buffer); 14] = [
+            let bound: [(u32, &wgpu::Buffer); 15] = [
                 (1, places),
                 (2, &info),
                 (3, &base),
@@ -247,6 +248,7 @@ impl FieldPasses {
                 (12, &keys),
                 (13, &starts),
                 (14, &items),
+                (15, &gpu.counted),
             ];
             let mut group_entries = vec![wgpu::BindGroupEntry {
                 binding: 0,
@@ -345,7 +347,8 @@ impl FieldPasses {
     /// field b's light, as the sun's bounces and the probes ask.
     pub(super) fn fields(&self, same: bool, step: &str) -> Result<(), String> {
         let ops = if same { OPS_SCATTER_SAME } else { OPS_SCATTER };
-        self.gpu.checked(step, |encoder| {
+        let counts = [(ops, self.count), (OPS_FILL, self.slots * FILL_ROUNDS)];
+        self.gpu.checked(step, &counts, |encoder| {
             encoder.clear_buffer(&self.field_a, 0, None);
             encoder.clear_buffer(&self.field_b, 0, None);
             self.dispatch(encoder, &self.scatter, &self.group, ops, self.count);
@@ -364,7 +367,7 @@ impl FieldPasses {
             Smooth::BAndGlow => OPS_SMOOTH_B,
             Smooth::BTimesGain => OPS_SMOOTH_GAIN,
         };
-        self.gpu.checked(step, |encoder| self.dispatch(encoder, &self.smooth, &self.group, ops, self.count))
+        self.gpu.checked(step, &[(ops, self.count)], |encoder| self.dispatch(encoder, &self.smooth, &self.group, ops, self.count))
     }
 
     /// The smoothed bounce of `field`, one value for each texel.
