@@ -2886,6 +2886,7 @@ pub(super) fn bake_lights(
     };
     let (base, lit_weights) = (&stored_light.0, &stored_light.1);
     let added: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_a[i]).collect();
+    let unshadowed: &[Vec3] = &unshadowed;
     let shown_live: Vec<Vec3> = super::parallel(count, |i| stored_level(base[i] + unshadowed[i]));
     // A prop's texels take their room's level and do not count toward it.
     let counted: Vec<usize> = (0..count)
@@ -3225,10 +3226,10 @@ pub(super) fn bake_lights(
         lap("levels: set b's fills".into(), &mut times);
         // Kept for the same counted texels (`Kept::nearest`).
         let nearest = match &kept.nearest {
-            Some((kept_counts, nearest)) if *kept_counts == counts => nearest.clone(),
+            Some((kept_counts, nearest)) if *kept_counts == *counts => nearest.clone(),
             _ => {
                 let nearest = Rc::new(nearest_texels(maps, points, &counted, probe_at, probe_maps));
-                kept.nearest = Some((counts.clone(), nearest.clone()));
+                kept.nearest = Some((counts.to_vec(), nearest.clone()));
                 nearest
             }
         };

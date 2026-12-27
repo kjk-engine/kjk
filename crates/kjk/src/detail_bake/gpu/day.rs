@@ -26,7 +26,7 @@ use bevy::math::Vec3;
 use super::super::{LinearSet, Stored, counted_by_map, each_parallel, write_linear};
 use super::layers::{self, LayerPasses};
 use super::{
-    BOUNCE_RAYS, BOUNCES, GAIN, GAMMA, GpuOptions, MODE_SKY, PROBES_HYBRID_BIN, Passes, Places,
+    BOUNCES, GAIN, GAMMA, GpuOptions, MODE_SKY, PROBES_HYBRID_BIN, Passes, Places,
     Point, ROOF_GAIN, SHARP_SUN_RAYS, SUN_RAYS, Scene, StoredRefs, Sun, fill_vertices, four, float_bytes, luma,
     main_ways, smooth_values, stored_level, stored_refs, write_placeables, write_probes_hybrid,
 };
@@ -170,7 +170,7 @@ pub(super) struct Baked<'a> {
     pub near: &'a Places,
     pub rings: &'a layers::Rings,
     /// The triangles in their groups with their twins (`tri_key`).
-    pub tris: &'a Rc<Vec<u32>>,
+    pub tris: &'a [u32],
     pub skylight: &'a [bool],
     pub sun: &'a Sun,
     pub sky_seen: &'a SkySeen,
@@ -213,7 +213,7 @@ struct Lit {
 #[derive(Default)]
 pub(super) struct KeptDay {
     counts: Vec<bool>,
-    tris: Option<Rc<Vec<u32>>>,
+    tris: Vec<u32>,
     /// The numbers of the suns' width and the sky's shape.
     shape: Vec<u32>,
     written: Vec<(PathBuf, Source)>,
@@ -376,10 +376,10 @@ pub(super) fn bake(
     }));
     let out = folder.join(FOLDER);
     let shape: Vec<u32> = (sun.sky_shape().iter()).chain(&sun.width).map(|value| value.to_bits()).collect();
-    if kept.counts != baked.counts || kept.tris.as_ref() != Some(baked.tris) || kept.shape != shape {
+    if kept.counts != baked.counts || kept.tris != baked.tris || kept.shape != shape {
         kept.written.clear();
         kept.counts = baked.counts.to_vec();
-        kept.tris = Some(baked.tris.clone());
+        kept.tris = baked.tris.to_vec();
         kept.shape = shape;
     }
     let stands = |written: &[(PathBuf, Source)], name: &str, source: &Source| {

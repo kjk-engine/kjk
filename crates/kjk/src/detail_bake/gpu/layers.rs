@@ -23,7 +23,7 @@ const OPS_STRIDE: usize = 256;
 /// The empty slots of each lightmap's field that a fill gives a value, in
 /// the order it reaches them. Which slots they are depends on the counted
 /// texels alone, so every fill of a scene uses one list.
-pub(super) struct Rings {
+pub(in super::super) struct Rings {
     /// For each lightmap, each ring's texels: the first ring holds those
     /// beside a counted texel.
     pub maps: Vec<Vec<Vec<u32>>>,
@@ -66,7 +66,7 @@ impl Rings {
     /// Gives the empty texels of lightmap `map` in the first `rounds` rings
     /// the mean of their neighbours in the rings before, as
     /// `lightmap::dilate_invalid` and `fill` do.
-    pub(super) fn fill<const N: usize>(&self, map: usize, w: usize, values: &mut [[f32; N]], known: &mut [bool], rounds: usize) {
+    pub(in super::super) fn fill<const N: usize>(&self, map: usize, w: usize, values: &mut [[f32; N]], known: &mut [bool], rounds: usize) {
         let h = values.len() / w.max(1);
         let mut means = Vec::new();
         for ring in self.maps[map].iter().take(rounds) {
@@ -191,7 +191,7 @@ impl Pipelines {
         let of_layers = pipelines("detail_bake_layers", include_str!("layers.wgsl"), &[Some(&own)]);
         let of_bounce = pipelines(
             "detail_bake_layer_gather",
-            include_str!("gpu.wgsl"),
+            include_str!("../gpu.wgsl"),
             &[Some(&passes.layout), Some(&gather_layout)],
         );
         Pipelines {
