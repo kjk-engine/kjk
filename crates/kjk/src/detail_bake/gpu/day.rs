@@ -19,14 +19,13 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use bevy::math::Vec3;
 
 use super::super::{LinearSet, counted_by_map, each_parallel, write_linear};
 use super::layers::{self, LayerPasses};
 use super::{
-    BOUNCES, GAIN, GAMMA, GpuOptions, MODE_SKY, PROBES_HYBRID_BIN, Passes, Places,
+    BOUNCES, GAIN, GAMMA, GpuOptions, MODE_SKY, PROBES_HYBRID_BIN, Passes,
     Point, ROOF_GAIN, SHARP_SUN_RAYS, SUN_RAYS, Scene, StoredRefs, Sun, fill_vertices, four, float_bytes, luma,
     main_ways, stored_level, stored_refs, write_placeables, write_probes_hybrid,
 };
@@ -163,13 +162,9 @@ pub(super) struct Lamps {
 pub(super) struct Baked<'a> {
     pub passes: &'a Passes<'a>,
     pub scene: &'a Scene,
-    /// The bounce pass's buffers of the places and of the lightmaps.
-    pub still_buffers: (&'a wgpu::Buffer, &'a wgpu::Buffer),
-    pub map_words: &'a [u32],
-    pub field_size: usize,
+    pub texels: &'a layers::Texels,
     pub counts: &'a [bool],
     pub vertex_counts: &'a [bool],
-    pub near: &'a Places,
     pub rings: &'a layers::Rings,
     /// The triangles in their groups with their twins (`tri_key`).
     pub tris: &'a [u32],
@@ -219,7 +214,6 @@ pub(super) struct KeptDay {
     /// The numbers of the suns' width and the sky's shape.
     shape: Vec<u32>,
     written: Vec<(PathBuf, Source)>,
-    pipelines: Option<Rc<layers::Pipelines>>,
 }
 
 /// The share of the high part in the sky's light on level open ground, which
@@ -256,13 +250,12 @@ impl Source {
 
 /// Makes the light of `sources` in one trace for each bounce, or gives
 /// nothing where the card has no room for so many.
-fn light(baked: &Baked, sources: &[Source], pipelines: &layers::Pipelines) -> Result<Option<Vec<Lit>>, String> {
+fn light(baked: &Baked, sources: &[Source]) -> Result<Option<Vec<Lit>>, String> {
     let Baked { passes, scene, sun, sky_seen, options, .. } = *baked;
     let points = &scene.points;
     let count = points.len();
-    let of_scene = baked.for_layers();
-    let sky_ways = baked.sky(pipelines)?;
-    let Some(layer) = LayerPasses::new(passes, pipelines, &of_scene, baked.still_buffers, sources.len()) else {
+    let sky_ways = baked.sky()?;
+    let Some(layer) = LayerPasses::new(baked.texels, sources.len(), true) else {
         return Ok(None);
     };
     let (sun_rays, width) = sun.width.map_or((SUN_RAYS, 0.0), |width| (SHARP_SUN_RAYS, width));
@@ -287,8 +280,7 @@ fn light(baked: &Baked, sources: &[Source], pipelines: &layers::Pipelines) -> Re
         layer.start_from(k, start);
         let Source::Suns(suns) = source else { continue };
         for (number, &(toward, colour)) in suns.iter().enumerate() {
-            passes.run_toward(MODE_SKY, count, (sun_rays, 0, 20), toward, width)?;
-            layer.add_sun(k, (toward, colour), 1.0 / suns.len() as f32)?;
+            layer.add_sun(passes, k, (toward, colour, width), sun_rays, 1.0 / suns.len() as f32)?;
             if number < 2 && scene.probe_range.1 > 0 {
                 passes.run_from(MODE_SKY, scene.probe_range, (sun_rays, 0, 21), toward, width)?;
                 let probes = (scene.probe_first, 6 * scene.probes.len());
@@ -334,42 +326,18 @@ fn light(baked: &Baked, sources: &[Source], pipelines: &layers::Pipelines) -> Re
 }
 
 impl Baked<'_> {
-    /// `values` smoothed over the texels on the graphics card.
-    fn smoothed(&self, pipelines: &layers::Pipelines, values: &[&[Vec3]]) -> Result<Vec<Vec<Vec3>>, String> {
-        LayerPasses::new(self.passes, pipelines, &self.for_layers(), self.still_buffers, values.len())
-            .ok_or("the graphics card has no room to smooth the day's light")?
-            .smooth_values(values)
-    }
-
     /// What the sky's rays gave, smoothed the first time a day asks for it.
-    fn sky(&self, pipelines: &layers::Pipelines) -> Result<&SkyWays, String> {
+    fn sky(&self) -> Result<&SkyWays, String> {
         let noisy = self.sky_seen.noisy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         if let Some(noisy) = noisy {
-            let mut smoothed = Vec::new();
-            for values in &noisy {
-                smoothed.extend(self.smoothed(pipelines, &[values])?);
-            }
-            let [high, ways, high_ways] =
-                smoothed.try_into().map_err(|_| "the sky's three maps were not all smoothed")?;
+            self.texels.mark_panes(&self.sky_seen.on_pane);
+            let smoothed = |values: &[Vec3]| self.texels.smoothed(values, layers::Reach::Bounces);
+            let [high, ways, high_ways] = noisy;
+            let (high, ways, high_ways) = (smoothed(&high)?, smoothed(&ways)?, smoothed(&high_ways)?);
             let high = high.iter().map(|share| share.x).collect();
             let _ = self.sky_seen.smoothed.set(SkyWays { high, ways, high_ways });
         }
         self.sky_seen.smoothed.get().ok_or_else(|| "the sky's maps were not smoothed".into())
-    }
-
-    fn for_layers(&self) -> layers::Scene<'_> {
-        layers::Scene {
-            maps: &self.scene.maps,
-            points: &self.scene.points,
-            counts: self.counts,
-            near: self.near,
-            rings: self.rings,
-            map_words: self.map_words,
-            places: self.scene.points.len().max(self.scene.probe_range.1),
-            field_size: self.field_size,
-            on_pane: &self.sky_seen.on_pane,
-            gain: self.options.sky_bounce_gain,
-        }
     }
 }
 
@@ -427,14 +395,19 @@ pub(super) fn bake(
         let (vecs, strengths) = main_ways(&scene.points, &std::mem::take(&mut lit.ways), &lit.light);
         Set { name, lit, suns, vecs, strengths }
     };
-    let pipelines = (kept.pipelines.get_or_insert_with(|| Rc::new(layers::Pipelines::new(baked.passes)))).clone();
     if !missing.is_empty() {
-        let mut at_once = layers::layers_at_once(baked.passes.gpu, &baked.for_layers());
+        let mut at_once = baked.texels.layers_at_once();
         let mut left = &missing[..];
         while !left.is_empty() {
             let part = &left[..at_once.min(left.len())];
             let of: Vec<Source> = part.iter().map(|(_, source)| source.clone()).collect();
-            let Some(lit) = light(baked, &of, &pipelines)? else {
+            // A sun's light is added to what is there, so a sun that the card
+            // stopped halfway asks for the whole trace again.
+            let lit = light(baked, &of).or_else(|error| {
+                eprintln!("detail-bake: {error}. The {} parts of the day are made again", of.len());
+                light(baked, &of)
+            })?;
+            let Some(lit) = lit else {
                 if part.len() == 1 {
                     return Err("the graphics card has no room for one part of the day".into());
                 }
@@ -458,7 +431,7 @@ pub(super) fn bake(
     if any_lamps {
         let lit = Lit {
             light: lamps.light.clone(),
-            ways: baked.smoothed(&pipelines, &[&lamps.ways])?.remove(0),
+            ways: baked.texels.smoothed(&lamps.ways, layers::Reach::Bounces)?,
             sunlit: None,
             places: lamps.places.clone(),
             probe_suns: Vec::new(),
@@ -485,24 +458,43 @@ fn write(baked: &Baked, sets: &[Set], out: &Path, fast: bool) -> Result<(), Stri
     let mut order: Vec<usize> = (0..scene.maps.len()).collect();
     order.sort_by_key(|&number| std::cmp::Reverse(scene.maps[number].texels.len() * scene.maps[number].scale.pow(2)));
     let files: Vec<Option<usize>> = order.into_iter().map(Some).chain([None]).collect();
+    let (rings, places) = (baked.rings, Places {
+        scene,
+        probe_scales: baked.probe_scales,
+        probe_refs: &baked.probe_refs,
+        vertex_counts: baked.vertex_counts,
+        vertex_stored: baked.vertex_stored,
+        area: baked.area,
+    });
     each_parallel(files.len() * sets.len(), |job| {
         let (file, set) = (files[job / sets.len()], &sets[job % sets.len()]);
         let folder = out.join(set.name);
         let Some(number) = file else {
-            return write_places(baked, set, &folder, &no_refs, fast);
+            return write_places(&places, set, &folder, &no_refs, fast);
         };
         let linear = LinearSet {
             light: &set.lit.light,
             sunlit: set.lit.sunlit.as_deref(),
             ways: Some((&set.vecs, &set.strengths)),
         };
-        write_linear(&folder, (&scene.maps[number], number, &by_map[number]), &scene.points, baked.rings, &linear, levels)
+        write_linear(&folder, (&scene.maps[number], number, &by_map[number]), &scene.points, rings, &linear, levels)
     })
+}
+
+/// What the files of the probes and of the placeables take beside a set's
+/// light.
+struct Places<'a> {
+    scene: &'a Scene,
+    probe_scales: &'a [f32],
+    probe_refs: &'a StoredRefs,
+    vertex_counts: &'a [bool],
+    vertex_stored: &'a [Option<usize>],
+    area: &'a str,
 }
 
 /// Writes the light of the probes and of the placeables of one set. Only the
 /// lamps' set names the stored texels that a room's fill comes from.
-fn write_places(baked: &Baked, set: &Set, folder: &Path, no_refs: &StoredRefs, fast: bool) -> Result<(), String> {
+fn write_places(baked: &Places, set: &Set, folder: &Path, no_refs: &StoredRefs, fast: bool) -> Result<(), String> {
     let scene = baked.scene;
     let sides = 6 * scene.probes.len();
     let lamps = set.name == LAMPS;
@@ -513,7 +505,7 @@ fn write_places(baked: &Baked, set: &Set, folder: &Path, no_refs: &StoredRefs, f
             &folder.join(PROBES_HYBRID_BIN),
             &scene.probes,
             (&set.lit.places[..sides], baked.probe_scales, sun(0), sun(1)),
-            if lamps { &baked.probe_refs } else { no_refs },
+            if lamps { baked.probe_refs } else { no_refs },
             [set.suns.first().copied(), set.suns.get(1).copied()],
             if fast { asset_odyssey::lightmap::KLM_DEFLATE_FAST } else { asset_odyssey::lightmap::KLM_DEFLATE },
         )?;

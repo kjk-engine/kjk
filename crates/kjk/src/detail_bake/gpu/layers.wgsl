@@ -3,7 +3,6 @@
 // pass (`gather_layers` in `gpu.wgsl`) traces a texel's rays once and reads
 // every layer where they hit. These passes make the fields it reads:
 //
-// - `add_sun` adds one sun's direct light to the light a layer starts from;
 // - `scatter` writes each counted texel's light into its slot;
 // - `fill` gives the empty slots of one ring the mean of their neighbours
 //   in the rings before it;
@@ -12,7 +11,7 @@
 //   `field_passes.wgsl` does.
 //
 // `field`, `gathered` and `ways` hold a place's layers side by side, because
-// one place is read for all layers at once. `base`, `acc` and `sunlit` hold
+// one place is read for all layers at once. `base` and `acc` hold
 // one layer after the other, because a layer is written and read back
 // alone. `smooth_ways` runs last and writes over `base`.
 
@@ -36,17 +35,18 @@ struct Ops {
     ring: u32,
     first: u32,
     slots: u32,
-    // `add_sun`: the way to the sun and what its share of the layer's
-    // sunlit share is, then its linear colour and its layer.
-    sun: vec4<f32>,
-    colour: vec4<f32>,
+    // 1 when a smoothing reaches as far as the shadows' (`SMOOTH_RINGS` in
+    // `gpu.rs`), and 0 for the bounces'.
+    shadows: u32,
+    unused_a: u32,
+    unused_b: u32,
+    unused_c: u32,
 }
 
 @group(0) @binding(0) var<uniform> ops: Ops;
 @group(0) @binding(1) var<storage, read> points: array<Point>;
-// `texel_info` in `field_passes.wgsl`, whose third number is here 0 for a
-// texel on a skylight, which takes no direct light of a sun, and 1 for any
-// other.
+// `texel_info` in `field_passes.wgsl`, whose third number is here how far
+// the shadows' smoothing reaches. It is negative for a texel on a skylight.
 @group(0) @binding(2) var<storage, read> texel_info: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> base: array<f32>;
 @group(0) @binding(4) var<storage, read_write> acc: array<f32>;
@@ -58,12 +58,9 @@ struct Ops {
 @group(0) @binding(8) var<storage, read> maps: array<vec4<u32>>;
 @group(0) @binding(9) var<storage, read> gathered: array<f32>;
 @group(0) @binding(10) var<storage, read> ways: array<f32>;
-@group(0) @binding(11) var<storage, read_write> sunlit: array<f32>;
-// What the sun pass gave each place (`MODE_SKY` in `gpu.wgsl`).
-@group(0) @binding(12) var<storage, read> results: array<vec4<f32>>;
-@group(0) @binding(13) var<storage, read> cell_keys: array<vec4<i32>>;
-@group(0) @binding(14) var<storage, read> cell_starts: array<u32>;
-@group(0) @binding(15) var<storage, read> cell_items: array<u32>;
+@group(0) @binding(11) var<storage, read> cell_keys: array<vec4<i32>>;
+@group(0) @binding(12) var<storage, read> cell_starts: array<u32>;
+@group(0) @binding(13) var<storage, read> cell_items: array<u32>;
 
 const NONE: u32 = 0xffffffffu;
 const PLACE_CELL: f32 = 0.5;
@@ -72,27 +69,6 @@ const LAYERS_MOST: u32 = 16u;
 
 fn item(id: vec3<u32>, groups: vec3<u32>) -> u32 {
     return id.x + id.y * groups.x * 64u;
-}
-
-@compute @workgroup_size(64)
-fn add_sun(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let i = item(id, groups);
-    if i >= ops.count {
-        return;
-    }
-    let seen = results[4u * i].x;
-    let layer = u32(ops.colour.w);
-    let at = layer * ops.count + i;
-    let light = ops.colour.xyz * seen * texel_info[i].z;
-    base[3u * at] += light.x;
-    base[3u * at + 1u] += light.y;
-    base[3u * at + 2u] += light.z;
-    let point = points[i];
-    let face = select(point.normal.xyz, point.shading.xyz, point.normal.w > 0.5);
-    let facing = dot(face, ops.sun.xyz);
-    if facing > 1e-3 {
-        sunlit[at] += clamp(seen / facing, 0.0, 1.0) * ops.sun.w;
-    }
 }
 
 @compute @workgroup_size(64)
@@ -187,7 +163,7 @@ fn smoothing(i: u32, of_ways: bool) {
         let at = points[i].at.xyz;
         let normal = points[i].normal.xyz;
         let near = info.x;
-        let reach = info.y;
+        let reach = select(info.y, abs(info.z), ops.shadows == 1u);
         let low = vec3<i32>(floor((at - vec3<f32>(reach)) / PLACE_CELL));
         let high = vec3<i32>(floor((at + vec3<f32>(reach)) / PLACE_CELL));
         for (var cx = low.x; cx <= high.x; cx++) {

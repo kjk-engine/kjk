@@ -111,19 +111,24 @@ impl Cells {
     }
 }
 
+/// How far a smoothing over `rings` texels reaches from `point`
+/// (`Places::mean`).
+pub(super) fn reach_of(point: &Point, rings: i64) -> f32 {
+    (rings as f32 * point.size / 4.0).clamp(1e-3, PLACE_REACH)
+}
+
 /// Each texel's own facts as the shader reads them (`texel_info`).
 pub(super) fn texel_info(maps: &[Stored], points: &[Point], counts: &[bool], map_words: &[u32]) -> Vec<[f32; 4]> {
     (points.iter().zip(counts))
         .map(|(point, &counts)| {
             let map = &maps[point.map];
             let near = (point.size / map.scale as f32 * 0.5).max(0.01);
-            let reach = |rings: i64| (rings as f32 * point.size / 4.0).clamp(1e-3, PLACE_REACH);
             let slot = if counts {
                 map_words[4 * point.map] + point.texel as u32
             } else {
                 NONE
             };
-            [near, reach(BOUNCE_RINGS), 0.0, f32::from_bits(slot)]
+            [near, reach_of(point, BOUNCE_RINGS), 0.0, f32::from_bits(slot)]
         })
         .collect()
 }
@@ -339,19 +344,16 @@ impl FieldPasses {
     /// last bounce, and fills their holes. With `same`, both fields take
     /// field b's light, as the sun's bounces and the probes ask.
     pub(super) fn fields(&self, same: bool, step: &str) -> Result<(), String> {
-        let mut encoder = self
-            .gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        encoder.clear_buffer(&self.field_a, 0, None);
-        encoder.clear_buffer(&self.field_b, 0, None);
         let ops = if same { OPS_SCATTER_SAME } else { OPS_SCATTER };
-        self.dispatch(&mut encoder, &self.scatter, &self.group, ops, self.count);
-        for round in 0..FILL_ROUNDS {
-            let group = if round % 2 == 0 { &self.group } else { &self.swapped };
-            self.dispatch(&mut encoder, &self.fill, group, OPS_FILL, self.slots);
-        }
-        self.finish(encoder, step)
+        self.gpu.checked(step, |encoder| {
+            encoder.clear_buffer(&self.field_a, 0, None);
+            encoder.clear_buffer(&self.field_b, 0, None);
+            self.dispatch(encoder, &self.scatter, &self.group, ops, self.count);
+            for round in 0..FILL_ROUNDS {
+                let group = if round % 2 == 0 { &self.group } else { &self.swapped };
+                self.dispatch(encoder, &self.fill, group, OPS_FILL, self.slots);
+            }
+        })
     }
 
     /// Smooths what the last bounce pass gathered into the bounce of field
@@ -362,22 +364,7 @@ impl FieldPasses {
             Smooth::BAndGlow => OPS_SMOOTH_B,
             Smooth::BTimesGain => OPS_SMOOTH_GAIN,
         };
-        let mut encoder = self
-            .gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        self.dispatch(&mut encoder, &self.smooth, &self.group, ops, self.count);
-        self.finish(encoder, step)
-    }
-
-    fn finish(&self, mut encoder: wgpu::CommandEncoder, step: &str) -> Result<(), String> {
-        self.gpu.resolve_timestamps(&mut encoder);
-        self.gpu.queue.submit([encoder.finish()]);
-        self.gpu.wait(step)?;
-        if let Some(seconds) = self.gpu.took()? {
-            eprintln!("  the graphics card's own time for {step}: {:.3} ms", seconds * 1e3);
-        }
-        Ok(())
+        self.gpu.checked(step, |encoder| self.dispatch(encoder, &self.smooth, &self.group, ops, self.count))
     }
 
     /// The smoothed bounce of `field`, one value for each texel.

@@ -508,7 +508,26 @@ struct Gpu {
     /// The errors wgpu reported. A pass that ends with one fails the bake.
     errors: Arc<Mutex<Vec<String>>>,
     timer: Option<Timer>,
+    receipts: Receipts,
 }
+
+/// The proof that the card finished each submission. Under a heavy load a
+/// card may stop a command buffer, and wgpu does not report that on Metal. The
+/// submission's results then stay as they were, and on 27 December 2026
+/// whole blocks of the Dune Sea's light were wrong without an error. The
+/// last command of each submission therefore copies a one into its own
+/// place, which a stopped command buffer never reaches.
+struct Receipts {
+    ones: wgpu::Buffer,
+    given: wgpu::Buffer,
+    /// How many submissions since the last look have a place.
+    used: std::sync::atomic::AtomicU32,
+}
+
+/// The most submissions between two looks at the receipts.
+const RECEIPTS_MOST: u32 = 4096;
+/// How many times work that the card stopped is given to it.
+const TRIES: usize = 4;
 
 impl Gpu {
     fn open() -> Result<Gpu, String> {
@@ -580,13 +599,101 @@ impl Gpu {
         if laps() && timer.is_none() {
             eprintln!("  {} has no timestamp queries: the passes are timed by their waits alone", info.name);
         }
+        let of_receipts = |label: &str, usage: wgpu::BufferUsages, ones: bool| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: &word_bytes(&vec![u32::from(ones); RECEIPTS_MOST as usize]),
+                usage,
+            })
+        };
+        let receipts = Receipts {
+            ones: of_receipts("detail_bake_ones", wgpu::BufferUsages::COPY_SRC, true),
+            given: of_receipts("detail_bake_receipts", wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, false),
+            used: std::sync::atomic::AtomicU32::new(0),
+        };
         Ok(Gpu {
             device,
             queue,
             name: format!("{} ({:?}, driver {})", info.name, info.backend, info.driver_info),
             errors,
             timer,
+            receipts,
         })
+    }
+
+    /// Submits `encoder`'s commands with a receipt after them.
+    fn submit(&self, mut encoder: wgpu::CommandEncoder) -> wgpu::SubmissionIndex {
+        let place = self.receipts.used.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if place < RECEIPTS_MOST {
+            encoder.copy_buffer_to_buffer(&self.receipts.ones, 4 * u64::from(place), &self.receipts.given, 4 * u64::from(place), 4);
+        }
+        self.queue.submit([encoder.finish()])
+    }
+
+    /// Which submissions since the last look the card finished, in their
+    /// order, after they were waited for.
+    fn finished(&self) -> Result<Vec<bool>, String> {
+        let used = self.receipts.used.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if used > RECEIPTS_MOST {
+            return Err(format!("{used} submissions at once are more than {RECEIPTS_MOST}"));
+        }
+        let size = 4 * u64::from(used.max(1));
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("detail_bake_read_receipts"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_buffer_to_buffer(&self.receipts.given, 0, &staging, 0, size);
+        encoder.clear_buffer(&self.receipts.given, 0, None);
+        self.queue.submit([encoder.finish()]);
+        let ones: Vec<u32> = self.map(&staging, |bytes: &[u8; 4]| u32::from_le_bytes(*bytes))?;
+        Ok(ones.into_iter().take(used as usize).map(|one| one == 1).collect())
+    }
+
+    /// Runs the commands that `record` writes, waits for them, and gives them
+    /// to the card again where it stopped them. The commands must give the
+    /// same when they run twice.
+    fn checked(&self, step: &str, record: impl Fn(&mut wgpu::CommandEncoder)) -> Result<(), String> {
+        for _ in 0..TRIES {
+            self.forget_timestamps();
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            record(&mut encoder);
+            self.resolve_timestamps(&mut encoder);
+            self.submit(encoder);
+            self.wait(step)?;
+            if self.finished()?.iter().all(|finished| *finished) {
+                if let Some(seconds) = self.took()? {
+                    eprintln!("  the graphics card's own time for {step}: {:.3} ms", seconds * 1e3);
+                }
+                return Ok(());
+            }
+            eprintln!("detail-bake: the graphics card stopped {step}, so it runs again");
+        }
+        self.forget_timestamps();
+        Err(format!("the graphics card stopped {step} {TRIES} times. It may be too busy or out of memory"))
+    }
+
+    /// Waits for `staging` and reads each `N` bytes of it as `value` says.
+    fn map<const N: usize, T>(&self, staging: &wgpu::Buffer, value: impl Fn(&[u8; N]) -> T) -> Result<Vec<T>, String> {
+        let mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>> = Arc::default();
+        let kept = mapped.clone();
+        staging.map_async(wgpu::MapMode::Read, .., move |result| {
+            *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        });
+        self.wait("reading the results back")?;
+        match mapped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            Some(Ok(())) => {}
+            Some(Err(error)) => return Err(format!("reading a buffer back: {error}")),
+            None => return Err("reading a buffer back: it was never mapped".into()),
+        }
+        let values = {
+            let view = staging.get_mapped_range(..).map_err(|error| format!("reading a buffer back: {error}"))?;
+            view.as_chunks::<N>().0.iter().map(value).collect()
+        };
+        staging.unmap();
+        Ok(values)
     }
 
     /// The timestamps a compute pass writes at its start and its end, when
@@ -787,34 +894,10 @@ impl Gpu {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        encoder.copy_buffer_to_buffer(buffer, first as u64, &staging, 0, size as u64);
-        self.queue.submit([encoder.finish()]);
-        let mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>> = Arc::default();
-        let kept = mapped.clone();
-        staging.map_async(wgpu::MapMode::Read, .., move |result| {
-            *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-        });
-        self.wait("reading the results back")?;
-        match mapped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            Some(Ok(())) => {}
-            Some(Err(error)) => return Err(format!("reading a buffer back: {error}")),
-            None => return Err("reading a buffer back: it was never mapped".into()),
-        }
-        let values = {
-            let view = staging
-                .get_mapped_range(..)
-                .map_err(|error| format!("reading a buffer back: {error}"))?;
-            view.as_chunks::<N>().0.iter().map(value).collect()
-        };
-        staging.unmap();
-        Ok(values)
+        self.checked("copying the results", |encoder| {
+            encoder.copy_buffer_to_buffer(buffer, first as u64, &staging, 0, size as u64);
+        })?;
+        self.map(&staging, value)
     }
 }
 
@@ -885,48 +968,12 @@ impl Passes<'_> {
     fn run_from(
         &self,
         mode: u32,
-        (from, count): (usize, usize),
-        (samples, rays, seed): (u32, u32, u32),
+        range: (usize, usize),
+        numbers: (u32, u32, u32),
         toward: Vec3,
         width: f32,
     ) -> Result<(), String> {
-        let submitted = ((from..from + count).step_by(CHUNK))
-            .map(|first| {
-                let size = CHUNK.min(from + count - first);
-                self.dispatch(
-                    mode,
-                    (first, size, from + count),
-                    (samples, rays, seed),
-                    toward,
-                    width,
-                )
-            })
-            .collect();
-        self.finish(mode, (from, from + count), submitted)
-    }
-
-    /// The bounce pass `pipeline` over the places `from` to `from + count`,
-    /// with the buffers of `group` beside the passes' own (`layers`).
-    fn run_with(
-        &self,
-        pipeline: &wgpu::ComputePipeline,
-        group: &wgpu::BindGroup,
-        (from, count): (usize, usize),
-        seed: u32,
-    ) -> Result<(), String> {
-        let submitted = ((from..from + count).step_by(CHUNK))
-            .map(|first| {
-                let size = CHUNK.min(from + count - first);
-                self.submit(
-                    (pipeline, Some(group)),
-                    MODE_BOUNCE_NEW,
-                    (first, size, from + count),
-                    (from as u32, BOUNCE_RAYS, seed),
-                    (Vec3::Z, 0.0),
-                )
-            })
-            .collect();
-        self.finish(MODE_BOUNCE_NEW, (from, from + count), submitted)
+        self.run_with((&self.pipeline, None), mode, range, numbers, (toward, width), TRIES)
     }
 
     /// `run`, with the way to the sun for `MODE_SKY` and half the sun's
@@ -936,111 +983,92 @@ impl Passes<'_> {
         &self,
         mode: u32,
         count: usize,
-        (samples, rays, seed): (u32, u32, u32),
+        numbers: (u32, u32, u32),
         toward: Vec3,
         width: f32,
     ) -> Result<(), String> {
-        let submitted = ((0..count).step_by(CHUNK))
-            .map(|first| {
-                let size = CHUNK.min(count - first);
-                self.dispatch(
-                    mode,
-                    (first, size, count),
-                    (samples, rays, seed),
-                    toward,
-                    width,
-                )
-            })
-            .collect();
-        self.finish(mode, (0, count), submitted)
+        self.run_from(mode, (0, count), numbers, toward, width)
     }
 
-    /// Waits for the chunks of a pass over the places `from` to `end`. The
-    /// chunks are submitted one after the other with no wait between them,
-    /// so the card is kept busy and works at its full speed. Each chunk is
-    /// still a submission of its own, short enough for the two seconds
-    /// Windows gives a submission.
-    fn finish(
+    /// The pass `pipeline` over the places `from` to `from + count`, with the
+    /// buffers of `own` beside the passes' own (`layers`). A chunk that the
+    /// card stopped is given to it again, up to `tries` times in all. A pass
+    /// that adds to what is there has one try.
+    ///
+    /// The chunks are submitted one after the other with no wait between
+    /// them, so the card is kept busy and works at its full speed. Each
+    /// chunk is still a submission of its own, short enough for the two
+    /// seconds Windows gives a submission.
+    fn run_with(
         &self,
+        (pipeline, own): (&wgpu::ComputePipeline, Option<&wgpu::BindGroup>),
         mode: u32,
-        (from, end): (usize, usize),
-        submitted: Vec<wgpu::SubmissionIndex>,
+        (from, count): (usize, usize),
+        numbers: (u32, u32, u32),
+        sun: (Vec3, f32),
+        tries: usize,
     ) -> Result<(), String> {
+        let end = from + count;
         let step = format!("the {} pass over places {from} to {end}", mode_name(mode));
-        if let Err(error) = self.gpu.wait_each(submitted, &step) {
+        let mut chunks: Vec<usize> = (from..end).step_by(CHUNK).collect();
+        for _ in 0..tries {
             self.gpu.forget_timestamps();
-            return Err(error);
+            let submitted = (chunks.iter().enumerate())
+                .map(|(k, &first)| {
+                    let last = k + 1 == chunks.len();
+                    self.submit((pipeline, own), mode, (first, CHUNK.min(end - first), last), numbers, sun)
+                })
+                .collect();
+            if let Err(error) = self.gpu.wait_each(submitted, &step) {
+                self.gpu.forget_timestamps();
+                return Err(error);
+            }
+            let finished = self.gpu.finished()?;
+            chunks = (chunks.into_iter().zip(finished)).filter(|(_, finished)| !finished).map(|(chunk, _)| chunk).collect();
+            if chunks.is_empty() {
+                if let Some(seconds) = self.gpu.took()? {
+                    eprintln!("  the graphics card's own time for {step}: {:.3} ms", seconds * 1e3);
+                }
+                return Ok(());
+            }
+            eprintln!("detail-bake: the graphics card stopped {} parts of {step}", chunks.len());
         }
-        if let Some(seconds) = self.gpu.took()? {
-            eprintln!("  the graphics card's own time for {step}: {:.3} ms", seconds * 1e3);
-        }
-        Ok(())
+        self.gpu.forget_timestamps();
+        Err(format!("the graphics card stopped {step}. It may be too busy or out of memory"))
     }
 
-    /// Submits one chunk of a pass: `size` places from `first`, of the
-    /// places up to `end` that the pass works on. `finish` waits for it. The
-    /// last chunk of the pass copies the pass's timestamps.
-    fn dispatch(
-        &self,
-        mode: u32,
-        (first, size, end): (usize, usize, usize),
-        (samples, rays, seed): (u32, u32, u32),
-        toward: Vec3,
-        width: f32,
-    ) -> wgpu::SubmissionIndex {
-        self.submit(
-            (&self.pipeline, None),
-            mode,
-            (first, size, end),
-            (samples, rays, seed),
-            (toward, width),
-        )
-    }
-
-    /// `dispatch` with another pipeline and its own buffers.
+    /// Submits one chunk of a pass: `size` places from `first`. The last
+    /// chunk of the pass copies the pass's timestamps.
     fn submit(
         &self,
         (pipeline, own): (&wgpu::ComputePipeline, Option<&wgpu::BindGroup>),
         mode: u32,
-        (first, size, end): (usize, usize, usize),
+        (first, size, last): (usize, usize, bool),
         (samples, rays, seed): (u32, u32, u32),
         (toward, width): (Vec3, f32),
     ) -> wgpu::SubmissionIndex {
+        let mut params = word_bytes(&[first as u32, size as u32, mode, samples, rays, seed, self.first_run]);
+        params.extend(LIFT.to_le_bytes());
+        params.extend(four(toward, width).iter().flat_map(|value| value.to_le_bytes()));
+        params.extend(self.sky.iter().flat_map(|value| value.to_le_bytes()));
+        self.gpu.queue.write_buffer(&self.params, 0, &params);
+        let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
-            let mut params = word_bytes(&[
-                first as u32,
-                size as u32,
-                mode,
-                samples,
-                rays,
-                seed,
-            ]);
-            params.extend(self.first_run.to_le_bytes());
-            params.extend(LIFT.to_le_bytes());
-            params.extend(four(toward, width).iter().flat_map(|value| value.to_le_bytes()));
-            params.extend(self.sky.iter().flat_map(|value| value.to_le_bytes()));
-            self.gpu.queue.write_buffer(&self.params, 0, &params);
-            let mut encoder = self
-                .gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("detail_bake"),
-                    timestamp_writes: self.gpu.timestamps(),
-                });
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &self.group, &[]);
-                if let Some(own) = own {
-                    pass.set_bind_group(1, own, &[]);
-                }
-                pass.dispatch_workgroups(size.div_ceil(64) as u32, 1, 1);
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("detail_bake"),
+                timestamp_writes: self.gpu.timestamps(),
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &self.group, &[]);
+            if let Some(own) = own {
+                pass.set_bind_group(1, own, &[]);
             }
-            if first + size >= end {
-                self.gpu.resolve_timestamps(&mut encoder);
-            }
-            self.gpu.queue.submit([encoder.finish()])
+            pass.dispatch_workgroups(size.div_ceil(64) as u32, 1, 1);
         }
+        if last {
+            self.gpu.resolve_timestamps(&mut encoder);
+        }
+        self.gpu.submit(encoder)
     }
 
     fn write_fields(&self, a: &[[f32; 4]], b: &[[f32; 4]]) {
@@ -1228,7 +1256,10 @@ pub(crate) struct Kept {
     stored: Option<Rc<(Vec<Vec3>, Vec<f32>)>>,
     /// The order in which the holes of a field fill, for the counted texels.
     rings: Option<(Vec<bool>, Rc<layers::Rings>)>,
-    /// The parts of a day and the passes that make them (`day`).
+    /// What the layers' passes and the smoothings on the graphics card share,
+    /// for the counted texels.
+    texels: Option<(Vec<bool>, Rc<layers::Texels>)>,
+    /// The parts of a day that were written (`day`).
     day: day::KeptDay,
     /// The counted texel nearest each probe's place, for the counted
     /// texels.
@@ -1655,6 +1686,7 @@ pub(super) fn bake_lights(
             kept.sun = None;
             kept.stored = None;
             kept.rings = None;
+            kept.texels = None;
             kept.day = day::KeptDay::default();
             kept.nearest = None;
             kept.tlas = None;
@@ -1978,12 +2010,9 @@ pub(super) fn bake_lights(
                     ]),
                 })
                 .collect();
-            let mut encoder = gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-            encoder.build_acceleration_structures(&entries, [&tlas]);
-            gpu.queue.submit([encoder.finish()]);
-            gpu.wait("building the acceleration structure")?;
+            gpu.checked("building the acceleration structure", |encoder| {
+                encoder.build_acceleration_structures(&entries, [&tlas]);
+            })?;
             let tlas = Rc::new((tlas, built));
             kept.tlas = Some((tlas_key, tlas.clone()));
             tlas
@@ -2174,6 +2203,30 @@ pub(super) fn bake_lights(
     };
     lap("acceleration structure and buffers".into(), &mut times);
 
+    // The texels as the layers' passes and the smoothings on the graphics
+    // card read them, kept while the same texels count. None where the bake
+    // smooths on the main processor (`GpuOptions::gpu_fields`).
+    let layer_texels = |kept: &mut Kept, counts: &[bool], near: &Places| -> Option<Rc<layers::Texels>> {
+        if !options.gpu_fields {
+            return None;
+        }
+        if let Some((kept_counts, texels)) = &kept.texels
+            && kept_counts.as_slice() == counts
+        {
+            return Some(texels.clone());
+        }
+        let rings = kept.rings(maps, points, counts);
+        let texels = Rc::new(layers::Texels::new(
+            (&gpu, &passes),
+            (maps, points, counts, near, &rings),
+            (&map_words, field_size),
+            (&place_buffer, &map_buffer),
+            probe_range.1,
+            options.sky_bounce_gain,
+        ));
+        kept.texels = Some((counts.to_vec(), texels.clone()));
+        Some(texels)
+    };
     // The vertices under a smaller placeable (`covered_vertices`).
     let covered = covered_vertices(vertices, &still, &own_lights);
     let (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds, first_run_counts) = match &lamp_kept {
@@ -2238,7 +2291,8 @@ pub(super) fn bake_lights(
             // The counted texels by their place, for every smoothing of the bake.
             // It is kept while the same texels count (`Kept`).
             let near = kept.near(points, &counts);
-            smooth_shadows(maps, points, &counts, &near, &mut shadowed, &open);
+            let texels = layer_texels(kept, &counts, &near);
+            smooth_shadows((maps, points, &counts, &near), texels.as_deref(), &mut shadowed, &open)?;
             lap("smoothing the shadows".into(), &mut times);
             let direct_light: Vec<Vec3> = shadowed[..count].iter().map(|sum| direct(*sum)).collect();
             let probe_direct: Vec<Vec3> = (shadowed[probe_first..probe_first + probe_range.1].iter())
@@ -2274,6 +2328,14 @@ pub(super) fn bake_lights(
     let count = points.len();
     // The index of the texels, made where the direct pass did not run.
     let near = kept.near(points, &counts);
+    let texels = layer_texels(kept, &counts, &near);
+    // `smooth_values`, on the graphics card where the bake smooths there.
+    let smoothed = |values: &[Vec3]| -> Result<Vec<Vec3>, String> {
+        match &texels {
+            Some(texels) => texels.smoothed(values, layers::Reach::Bounces),
+            None => Ok(smooth_values(maps, points, &counts, &near, values)),
+        }
+    };
     // The sun's part of the last bake is kept for the same counted texels and
     // the same triangles (`Kept::sun`). A lamp's edit that changes neither
     // casts no ray of the sun or the sky.
@@ -2370,9 +2432,7 @@ pub(super) fn bake_lights(
             sunlit = Some(Rc::new(shares));
             // The sky's light changes slowly over a surface, so the noise
             // of its random rays is smoothed away.
-            let sky = smooth_values(maps, points, &counts, &near,
-                &seen.iter().map(|[_, sky]| Vec3::splat(*sky)).collect::<Vec<_>>(),
-            );
+            let sky = smoothed(&seen.iter().map(|[_, sky]| Vec3::splat(*sky)).collect::<Vec<_>>())?;
             for (dir, sky_dir) in sky_dir_weighted.iter_mut().zip(&sky_dirs) {
                 *dir += *sky_dir * luma(of_sky);
             }
@@ -3429,7 +3489,7 @@ pub(super) fn bake_lights(
             (direct_dir[i] + bounce_dir[i]) * scale + sky_dir_weighted[i] + sun_bounce_dir[i]
         })
         .collect();
-    let smoothed_dir = smooth_values(maps, points, &counts, &near, &raw_dir);
+    let smoothed_dir = smoothed(&raw_dir)?;
     lap("pictures: smoothing the light's ways".into(), &mut times);
     let (dir_vecs, dir_strengths) = main_ways(points, &smoothed_dir, &shown_b);
 
@@ -3659,12 +3719,9 @@ pub(super) fn bake_lights(
             &day::Baked {
                 passes: &passes,
                 scene: &scene,
-                still_buffers: (&place_buffer, &map_buffer),
-                map_words: &map_words,
-                field_size,
+                texels: texels.as_deref().ok_or("a day needs --gpu-fields")?,
                 counts: &counts,
                 vertex_counts: &vertex_counts,
-                near: &near,
                 rings: &rings,
                 tris: &tri_key,
                 skylight: &skylight,
@@ -4686,13 +4743,11 @@ fn luma(c: Vec3) -> f32 {
 /// shape and only a shadow's edge is softened. `shadowed` and `open` hold
 /// the texels first; the triangles' middles after them are left alone.
 fn smooth_shadows(
-    maps: &[Stored],
-    points: &[Point],
-    counts: &[bool],
-    places: &Places,
+    (maps, points, counts, places): (&[Stored], &[Point], &[bool], &Places),
+    texels: Option<&layers::Texels>,
     shadowed: &mut [Vec3],
     open: &[Vec3],
-) {
+) -> Result<(), String> {
     let share = |i: usize| -> Vec3 {
         let o = open[i];
         let s = shadowed[i];
@@ -4702,6 +4757,13 @@ fn smooth_shadows(
             if o.z > 1e-6 { s.z / o.z } else { 1.0 },
         )
     };
+    if let Some(texels) = texels {
+        let shares = super::parallel(points.len(), &share);
+        let shares = texels.smoothed(&shares, layers::Reach::Shadows)?;
+        let counted = (shadowed.iter_mut().zip(shares).zip(open).zip(counts)).filter(|(_, counts)| **counts);
+        counted.for_each(|(((shadowed, share), open), _)| *shadowed = *open * share);
+        return Ok(());
+    }
     let smoothed: Vec<Vec3> = super::parallel(points.len(), |index| {
         if !counts[index] {
             return shadowed[index];
@@ -4712,6 +4774,7 @@ fn smooth_shadows(
         }
     });
     shadowed[..points.len()].copy_from_slice(&smoothed);
+    Ok(())
 }
 
 /// The colour that tells what a texel is in the pictures of

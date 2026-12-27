@@ -500,6 +500,60 @@ fn tent_warp(x: f32) -> f32 {
     return select(1.0 - sqrt(max(2.0 - t, 0.0)), sqrt(max(t, 0.0)) - 1.0, t < 1.0);
 }
 
+// How much of the sun `params.sun` a place takes.
+fn sun_share(point: Point, seed: ptr<function, u32>) -> f32 {
+    // The sun: the share of `params.samples` rays toward it that meet
+    // nothing, times how squarely the surface faces it.
+    let at = point.at.xyz;
+    let normal = point.normal.xyz;
+    let toward = params.sun.xyz;
+    var face = normal;
+    if point.normal.w > 0.5 {
+        face = point.shading.xyz;
+    }
+    let facing = dot(face, toward);
+    var sun = 0.0;
+    if facing > 0.0 && params.samples > 0u {
+        let sun_side = side_of(toward);
+        let sun_up = cross(toward, sun_side);
+        var seen = 0u;
+        // A sun with a width of its own is sharp. Its rays start from
+        // a grid of places over the texel's square, so a shadow's edge
+        // that crosses the texel shades it by the share it covers. A
+        // place that a surface cuts off from the texel's middle lies
+        // behind a wall, and its ray starts at the middle.
+        let sharp = params.sun.w > 0.0;
+        let width = select(SUN_WIDTH, params.sun.w, sharp);
+        let across = u32(round(sqrt(f32(params.samples))));
+        let texel_side = side_of(normal);
+        let texel_up = cross(normal, texel_side);
+        let perm_off = u32(random(seed) * f32(params.samples));
+        for (var k = 0u; k < params.samples; k++) {
+            var start = at;
+            if sharp && point.shading.w > 0.0 {
+                let u = tent_warp((f32(k % across) + random(seed)) / f32(across)) * 1.35;
+                let v = tent_warp((f32(k / across) + random(seed)) / f32(across)) * 1.35;
+                let shift = (texel_side * u + texel_up * v) * point.shading.w;
+                let gap = length(shift);
+                if gap > 1e-5 && !hit_any(at, shift / gap, gap, BLOCKERS) {
+                    start = at + shift;
+                }
+            }
+            let p = (k * 41u + perm_off) % params.samples;
+            let su = (f32(p % across) + random(seed)) / f32(across);
+            let sv = (f32(p / across) + random(seed)) / f32(across);
+            let r = width * sqrt(su);
+            let phi = TAU * sv;
+            let direction = normalize(toward + (sun_side * cos(phi) + sun_up * sin(phi)) * r);
+            if !blocked(start, direction, SKY_REACH, BLOCKERS) {
+                seen += 1u;
+            }
+        }
+        sun = facing * f32(seen) / f32(params.samples);
+    }
+    return sun;
+}
+
 const NOTHING: u32 = 0xffffffffu;
 
 // What a bounce ray takes its light from: the triangle's number, or
@@ -574,52 +628,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     if params.mode == MODE_SKY {
-        // The sun: the share of `params.samples` rays toward it that meet
-        // nothing, times how squarely the surface faces it.
-        let toward = params.sun.xyz;
+        let sun = sun_share(point, &seed);
         var face = normal;
         if point.normal.w > 0.5 {
             face = point.shading.xyz;
-        }
-        let facing = dot(face, toward);
-        var sun = 0.0;
-        if facing > 0.0 && params.samples > 0u {
-            let sun_side = side_of(toward);
-            let sun_up = cross(toward, sun_side);
-            var seen = 0u;
-            // A sun with a width of its own is sharp. Its rays start from
-            // a grid of places over the texel's square, so a shadow's edge
-            // that crosses the texel shades it by the share it covers. A
-            // place that a surface cuts off from the texel's middle lies
-            // behind a wall, and its ray starts at the middle.
-            let sharp = params.sun.w > 0.0;
-            let width = select(SUN_WIDTH, params.sun.w, sharp);
-            let across = u32(round(sqrt(f32(params.samples))));
-            let texel_side = side_of(normal);
-            let texel_up = cross(normal, texel_side);
-            let perm_off = u32(random(&seed) * f32(params.samples));
-            for (var k = 0u; k < params.samples; k++) {
-                var start = at;
-                if sharp && point.shading.w > 0.0 {
-                    let u = tent_warp((f32(k % across) + random(&seed)) / f32(across)) * 1.35;
-                    let v = tent_warp((f32(k / across) + random(&seed)) / f32(across)) * 1.35;
-                    let shift = (texel_side * u + texel_up * v) * point.shading.w;
-                    let gap = length(shift);
-                    if gap > 1e-5 && !hit_any(at, shift / gap, gap, BLOCKERS) {
-                        start = at + shift;
-                    }
-                }
-                let p = (k * 41u + perm_off) % params.samples;
-                let su = (f32(p % across) + random(&seed)) / f32(across);
-                let sv = (f32(p / across) + random(&seed)) / f32(across);
-                let r = width * sqrt(su);
-                let phi = TAU * sv;
-                let direction = normalize(toward + (sun_side * cos(phi) + sun_up * sin(phi)) * r);
-                if !blocked(start, direction, SKY_REACH, BLOCKERS) {
-                    seen += 1u;
-                }
-            }
-            sun = facing * f32(seen) / f32(params.samples);
         }
         // The sky: the share of `params.rays` rays over the surface that go
         // upward and meet nothing.
@@ -736,6 +748,53 @@ const LAYERS_MOST: u32 = 16u;
 @group(1) @binding(3) var<storage, read_write> layer_light: array<f32>;
 // The way each layer's light came from.
 @group(1) @binding(4) var<storage, read_write> layer_ways: array<f32>;
+// Each texel's facts (`texel_info` in `layers.wgsl`). A texel whose slot is
+// `NOTHING` does not count, so no light of it is ever read and it casts no
+// ray.
+@group(1) @binding(5) var<storage, read> layer_texels: array<vec4<f32>>;
+
+struct LayerSun {
+    // Its linear colour, and what its share counts for in the layer's
+    // sunlit share.
+    colour: vec4<f32>,
+    // Where the layer's texels start in `layer_base` and `layer_sunlit`.
+    first: u32,
+    unused_a: u32,
+    unused_b: u32,
+    unused_c: u32,
+}
+
+@group(1) @binding(6) var<uniform> layer_sun: LayerSun;
+@group(1) @binding(7) var<storage, read_write> layer_base: array<f32>;
+@group(1) @binding(8) var<storage, read_write> layer_sunlit: array<f32>;
+
+fn never_read(texel: u32) -> bool {
+    return texel < arrayLength(&layer_texels) && bitcast<u32>(layer_texels[texel].w) == NOTHING;
+}
+
+// Adds the direct light of the sun `params.sun` to what a layer starts from.
+@compute @workgroup_size(64)
+fn sun_of_layer(@builtin(global_invocation_id) id: vec3<u32>) {
+    let index = params.first + id.x;
+    if id.x >= params.count || never_read(index) {
+        return;
+    }
+    var seed = hash(index * 9781u + params.seed * 6271u + 1u);
+    let point = points[index];
+    let seen = sun_share(point, &seed);
+    let at = layer_sun.first + index;
+    // A texel on a skylight takes no sun of its own.
+    if layer_texels[index].z > 0.0 {
+        layer_base[3u * at] += layer_sun.colour.x * seen;
+        layer_base[3u * at + 1u] += layer_sun.colour.y * seen;
+        layer_base[3u * at + 2u] += layer_sun.colour.z * seen;
+    }
+    let face = select(point.normal.xyz, point.shading.xyz, point.normal.w > 0.5);
+    let facing = dot(face, params.sun.xyz);
+    if facing > 1e-3 {
+        layer_sunlit[at] += clamp(seen / facing, 0.0, 1.0) * layer_sun.colour.w;
+    }
+}
 
 @compute @workgroup_size(64)
 fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -743,6 +802,9 @@ fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let index = params.first + id.x;
+    if never_read(index) {
+        return;
+    }
     let at = points[index].at.xyz;
     let normal = points[index].normal.xyz;
     var seed = hash(index * 9781u + params.seed * 6271u + 1u);
