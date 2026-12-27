@@ -90,7 +90,7 @@ def main():
         raise SystemExit(f"{args.out} is there and is not a mod")
     shutil.rmtree(args.out, ignore_errors=True)
     shutil.copytree(SOURCE, args.out)
-    for kind in ("shared", "override") if args.props else ():
+    for kind in ("shared", "override", "surface") if args.props else ():
         shutil.copytree(os.path.join(args.props, kind), os.path.join(args.out, kind), dirs_exist_ok=True)
     for picture in glob.glob(os.path.join(args.light, "*_life_*")) if args.light not in ("", "new") else ():
         os.makedirs(os.path.join(args.out, "rooms", "light"), exist_ok=True)
