@@ -310,7 +310,7 @@ pub fn encode_klm_at(
             "invalid klm dimensions or pixel buffer length",
         ));
     }
-    let mut level_pixels = pixels.to_vec();
+    let mut level_pixels = std::borrow::Cow::Borrowed(pixels);
     if let Some(mask) = valid {
         if mask.len() != w * h {
             return Err(io::Error::new(
@@ -319,10 +319,10 @@ pub fn encode_klm_at(
             ));
         }
         let mut level_mask = mask.to_vec();
-        dilate_invalid(&mut level_pixels, &mut level_mask, w, h, 8);
+        dilate_invalid(level_pixels.to_mut(), &mut level_mask, w, h, 8);
     }
     let mut raw = Vec::with_capacity(w * h * 8);
-    for &px in &level_pixels {
+    for &px in level_pixels.iter() {
         raw.extend_from_slice(&pack_texel(px));
     }
     encode_klm_mip0_bytes_at(width, height, &raw, level)

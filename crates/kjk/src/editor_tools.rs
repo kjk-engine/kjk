@@ -240,9 +240,8 @@ pub(crate) struct DetailBakeArgs {
     /// levels file for --levels
     #[arg(long)]
     pub(crate) levels_out: Option<std::path::PathBuf>,
-    /// Keep the bounces' light fields on the graphics card from one
-    /// bounce to the next. The fill of their holes and their smoothing run
-    /// there too, with the same rules as on the CPU
+    /// Accepted for older commands. The bounces' light always stays on the
+    /// graphics card from one bounce to the next
     #[arg(long)]
     pub(crate) gpu_fields: bool,
     /// Bake set b alone, as the editor shows it. The bake then writes no
@@ -250,11 +249,26 @@ pub(crate) struct DetailBakeArgs {
     /// fastest way. Set b holds the same texels as a whole bake's
     #[arg(long)]
     pub(crate) b_only: bool,
+    /// Bake lightmaps of half the size on each side, to try something out
+    /// quickly. Shadow edges come out softer. The report in
+    /// `detail-bake.txt` starts by naming the bake a draft. Leave the option
+    /// out for the light that goes into the game
+    #[arg(long)]
+    pub(crate) draft: bool,
     /// Leave the suns' direct light out of the lightmaps and keep the rest:
     /// the sky, the bounces and the lamps. The set holds `indirect.txt`, and
     /// the game draws the suns over it live
     #[arg(long)]
     pub(crate) indirect_sun: bool,
+    /// With --sun and --gpu-fields, also bake the parts of the light of a
+    /// whole day, each into a set of its own in the folder day: the suns'
+    /// bounces for each moment of this file, the high and the low part of
+    /// the sky, and the lamps. A moment is a [[moment]] table with a name
+    /// and a [[moment.sun]] for each sun or moon, whose toward and colour
+    /// are those of a sky file. A file without a moment is right for an
+    /// area without a sun
+    #[arg(long, value_name = "DAY_TOML", requires = "sun")]
+    pub(crate) day: Option<std::path::PathBuf>,
     /// Bake nothing. Print the module's bake settings as kjk Studio reads
     /// them, one setting a line. They come from the [bake] table of the
     /// area's light file, in a mod of the profile, or else from the
@@ -272,6 +286,26 @@ pub(crate) struct DetailBakeArgs {
     pub(crate) out: std::path::PathBuf,
 }
 
+/// Starts the program again with `MallocLargeCache=0`, unless it runs that way
+/// already. macOS otherwise keeps large freed blocks for the program and
+/// counts them as its memory. A bake of danm14aa then held 2 GB that it had
+/// freed. The setting is read when a program starts, so it cannot be changed
+/// from within.
+#[cfg(target_os = "macos")]
+fn free_at_once() {
+    use std::os::unix::process::CommandExt as _;
+    const SETTING: &str = "MallocLargeCache";
+    if std::env::var_os(SETTING).is_some() {
+        return;
+    }
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    // `exec` comes back only when it fails. The bake then runs as it is.
+    let error = std::process::Command::new(program).args(std::env::args_os().skip(1)).env(SETTING, "0").exec();
+    eprintln!("detail-bake: freed memory stays with the program, because it did not start again: {error}");
+}
+
 /// Runs `kjk detail-bake`.
 pub(crate) fn detail_bake(
     args: DetailBakeArgs,
@@ -282,6 +316,8 @@ pub(crate) fn detail_bake(
         Err(code) => return code,
     };
     let profile = profile.as_deref();
+    #[cfg(target_os = "macos")]
+    free_at_once();
     let DetailBakeArgs {
         module,
         game,
@@ -320,9 +356,11 @@ pub(crate) fn detail_bake(
         share,
         ceiling,
         levels_out,
-        gpu_fields,
+        gpu_fields: _,
         b_only,
+        draft,
         indirect_sun,
+        day,
         serve,
         bake_settings,
         out,
@@ -398,6 +436,13 @@ pub(crate) fn detail_bake(
         eprintln!("detail-bake: give --levels or --levels-of, not both");
         return ExitCode::from(2);
     }
+    let day = match day.as_deref().map(detail_bake::Day::read).transpose() {
+        Ok(day) => day,
+        Err(error) => {
+            eprintln!("--day: {error}");
+            return ExitCode::from(2);
+        }
+    };
     let options = detail_bake::GpuOptions {
         probe,
         levels,
@@ -428,9 +473,10 @@ pub(crate) fn detail_bake(
         sky_bounces: sky_bounces.map(|count| count as usize),
         sky_bounce_gain,
         levels_of,
-        gpu_fields,
         b_only,
+        draft,
         indirect_sun,
+        day,
     };
     if serve {
         return detail_bake::serve(

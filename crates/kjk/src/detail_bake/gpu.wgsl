@@ -34,6 +34,32 @@ struct Point {
     shading: vec4<f32>,
 }
 
+// A place as the buffer holds it: `at.w` is its texel's side, and `ways` the
+// normal and the mesh's own normal, each folded onto a square
+// (`folded` in `gpu.rs`). `ways.z` is above 1 where the mesh has none.
+struct Sent {
+    at: vec4<f32>,
+    ways: vec4<f32>,
+}
+
+fn unfolded(v: vec2<f32>) -> vec3<f32> {
+    var way = vec3<f32>(v, 1.0 - abs(v.x) - abs(v.y));
+    if way.z < 0.0 {
+        way = vec3<f32>((1.0 - abs(v.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0)), way.z);
+    }
+    return normalize(way);
+}
+
+fn point_of(index: u32) -> Point {
+    let sent = points[index];
+    let shaded = sent.ways.z <= 1.0;
+    var shading = vec3<f32>(0.0);
+    if shaded {
+        shading = unfolded(sent.ways.zw);
+    }
+    return Point(vec4<f32>(sent.at.xyz, 0.0), vec4<f32>(unfolded(sent.ways.xy), select(0.0, 1.0, shaded)), vec4<f32>(shading, sent.at.w));
+}
+
 // A fitted light. `at.w` is its radius, `colour.w` half its length along
 // `way` (zero for a light at one place) and `way.w` its cone.
 struct Light {
@@ -71,11 +97,13 @@ struct Params {
     // is against the sky (`sky_ray`), 1 the same, and z 1 when the least
     // share adds nothing to the main light's direction (`sky_dir`).
     sky2: vec4<f32>,
+    // x is the place whose results lie first in `results` (`Passes::read`).
+    window: vec4<u32>,
 }
 
 @group(0) @binding(0) var scene: acceleration_structure;
 @group(0) @binding(1) var<storage, read> tris: array<Tri>;
-@group(0) @binding(2) var<storage, read> points: array<Point>;
+@group(0) @binding(2) var<storage, read> points: array<Sent>;
 @group(0) @binding(3) var<storage, read> lights: array<Light>;
 // Each cell of the light grid: where its list starts in `cell_lights` and
 // how long it is.
@@ -89,10 +117,6 @@ struct Params {
 // Each lightmap: where its texels start in a field, its width, its height,
 // and 1 when it clamps.
 @group(0) @binding(9) var<storage, read> maps: array<vec4<u32>>;
-// The light on each new texel that a bounce gathers from, for `a` and for
-// `b`. A texel with no value has `w` 0.
-@group(0) @binding(10) var<storage, read> field_a: array<vec4<f32>>;
-@group(0) @binding(11) var<storage, read> field_b: array<vec4<f32>>;
 // The direct light at the middle of each triangle, for a ray that meets a
 // surface whose texel has no value.
 @group(0) @binding(12) var<storage, read> tri_light: array<vec4<f32>>;
@@ -104,6 +128,13 @@ struct Params {
 // that block the lights, then the lamps' own glass. An instance's custom
 // data is where its triangles start here.
 @group(0) @binding(15) var<storage, read> ids: array<u32>;
+// How many places of each chunk of a pass were worked on. A chunk's place
+// here is in `params.sky2.w`, as its bits (`Counted` in `gpu.rs`).
+@group(0) @binding(16) var<storage, read_write> counted: array<atomic<u32>>;
+
+fn count_place() {
+    atomicAdd(&counted[bitcast<u32>(params.sky2.w)], 1u);
+}
 
 // A ray query of an opaque ray calls `rayQueryProceed` once, not in a
 // loop. Every triangle of the scene is opaque, so the first call walks the
@@ -313,6 +344,16 @@ fn sky_ray(origin: vec3<f32>, toward: vec3<f32>, least: f32) -> vec2<f32> {
     return vec2<f32>(mist, max(mist, least));
 }
 
+// How much of the light a sky ray toward `toward` brings is the high part of
+// the sky's. The sky's brightness changes with the sine of the height, from
+// `params.sky.x` at the horizon to 1 straight up, so it is the sum of a part
+// that is brightest at the horizon and gone straight up, and a part that is
+// the other way round. The second is the high part. A day bake keeps the two
+// apart (`Layer::Sky` in `day.rs`), and they add up to the whole sky.
+fn high_share(toward: vec3<f32>) -> f32 {
+    return toward.z / max(mix(params.sky.x, 1.0, toward.z), 1e-6);
+}
+
 // The least share of the sky a blocked ray brings to a surface facing
 // `normal`: the whole of `params.sky.w` on a floor, the share
 // `params.sky2.x` of it on a wall or a roof, and a share between on a
@@ -490,13 +531,95 @@ fn tent_warp(x: f32) -> f32 {
     return select(1.0 - sqrt(max(2.0 - t, 0.0)), sqrt(max(t, 0.0)) - 1.0, t < 1.0);
 }
 
+// How much of the sun `params.sun` a place takes.
+fn sun_share(point: Point, seed: ptr<function, u32>) -> f32 {
+    // The sun: the share of `params.samples` rays toward it that meet
+    // nothing, times how squarely the surface faces it.
+    let at = point.at.xyz;
+    let normal = point.normal.xyz;
+    let toward = params.sun.xyz;
+    var face = normal;
+    if point.normal.w > 0.5 {
+        face = point.shading.xyz;
+    }
+    let facing = dot(face, toward);
+    var sun = 0.0;
+    if facing > 0.0 && params.samples > 0u {
+        let sun_side = side_of(toward);
+        let sun_up = cross(toward, sun_side);
+        var seen = 0u;
+        // A sun with a width of its own is sharp. Its rays start from
+        // a grid of places over the texel's square, so a shadow's edge
+        // that crosses the texel shades it by the share it covers. A
+        // place that a surface cuts off from the texel's middle lies
+        // behind a wall, and its ray starts at the middle.
+        let sharp = params.sun.w > 0.0;
+        let width = select(SUN_WIDTH, params.sun.w, sharp);
+        let across = u32(round(sqrt(f32(params.samples))));
+        let texel_side = side_of(normal);
+        let texel_up = cross(normal, texel_side);
+        let perm_off = u32(random(seed) * f32(params.samples));
+        for (var k = 0u; k < params.samples; k++) {
+            var start = at;
+            if sharp && point.shading.w > 0.0 {
+                let u = tent_warp((f32(k % across) + random(seed)) / f32(across)) * 1.35;
+                let v = tent_warp((f32(k / across) + random(seed)) / f32(across)) * 1.35;
+                let shift = (texel_side * u + texel_up * v) * point.shading.w;
+                let gap = length(shift);
+                if gap > 1e-5 && !hit_any(at, shift / gap, gap, BLOCKERS) {
+                    start = at + shift;
+                }
+            }
+            let p = (k * 41u + perm_off) % params.samples;
+            let su = (f32(p % across) + random(seed)) / f32(across);
+            let sv = (f32(p / across) + random(seed)) / f32(across);
+            let r = width * sqrt(su);
+            let phi = TAU * sv;
+            let direction = normalize(toward + (sun_side * cos(phi) + sun_up * sin(phi)) * r);
+            if !blocked(start, direction, SKY_REACH, BLOCKERS) {
+                seen += 1u;
+            }
+        }
+        sun = facing * f32(seen) / f32(params.samples);
+    }
+    return sun;
+}
+
+const NOTHING: u32 = 0xffffffffu;
+
+// What a bounce ray takes its light from: the triangle's number, or
+// `NOTHING`, and its place in the fields (`field_index`).
+struct Met {
+    number: u32,
+    at_field: i32,
+}
+
+// What a bounce ray from `at` meets. A ray that meets a triangle from behind
+// takes its twin's facts, where it has one.
+fn bounced_off(at: vec3<f32>, direction: vec3<f32>) -> Met {
+    let hit = first_hit(at, direction, REACH);
+    if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+        return Met(NOTHING, -1);
+    }
+    var number = tri_of(hit);
+    if dot(tris[number].normal.xyz, direction) >= 0.0 {
+        let twin = tris[number].twin;
+        if twin == 0u {
+            return Met(NOTHING, -1);
+        }
+        number = twin - 1u;
+    }
+    return Met(number, field_index(tris[number], hit.barycentrics));
+}
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= params.count {
         return;
     }
+    count_place();
     let index = params.first + id.x;
-    let point = points[index];
+    let point = point_of(index);
     let at = point.at.xyz;
     let normal = point.normal.xyz;
     var seed = hash(index * 9781u + params.seed * 6271u + 1u);
@@ -527,67 +650,28 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             open += given;
             lit += contrib;
         }
-        results[4u * index] = vec4<f32>(lit, select(0.0, 1.0, counts(at, normal, false)));
-        results[4u * index + 1u] = vec4<f32>(open, 0.0);
-        results[4u * index + 2u] = vec4<f32>(dir_sum, 0.0);
+        results[4u * (index - params.window.x)] = vec4<f32>(lit, select(0.0, 1.0, counts(at, normal, false)));
+        results[4u * (index - params.window.x) + 1u] = vec4<f32>(open, 0.0);
+        results[4u * (index - params.window.x) + 2u] = vec4<f32>(dir_sum, 0.0);
         if index < params.first_run {
-            results[4u * index + 3u] = vec4<f32>(select(0.0, 1.0, counts(at, normal, true)), 0.0, 0.0, 0.0);
+            results[4u * (index - params.window.x) + 3u] = vec4<f32>(select(0.0, 1.0, counts(at, normal, true)), 0.0, 0.0, 0.0);
         }
         return;
     }
 
     if params.mode == MODE_SKY {
-        // The sun: the share of `params.samples` rays toward it that meet
-        // nothing, times how squarely the surface faces it.
-        let toward = params.sun.xyz;
+        let sun = sun_share(point, &seed);
         var face = normal;
         if point.normal.w > 0.5 {
             face = point.shading.xyz;
-        }
-        let facing = dot(face, toward);
-        var sun = 0.0;
-        if facing > 0.0 && params.samples > 0u {
-            let sun_side = side_of(toward);
-            let sun_up = cross(toward, sun_side);
-            var seen = 0u;
-            // A sun with a width of its own is sharp. Its rays start from
-            // a grid of places over the texel's square, so a shadow's edge
-            // that crosses the texel shades it by the share it covers. A
-            // place that a surface cuts off from the texel's middle lies
-            // behind a wall, and its ray starts at the middle.
-            let sharp = params.sun.w > 0.0;
-            let width = select(SUN_WIDTH, params.sun.w, sharp);
-            let across = u32(round(sqrt(f32(params.samples))));
-            let texel_side = side_of(normal);
-            let texel_up = cross(normal, texel_side);
-            let perm_off = u32(random(&seed) * f32(params.samples));
-            for (var k = 0u; k < params.samples; k++) {
-                var start = at;
-                if sharp && point.shading.w > 0.0 {
-                    let u = tent_warp((f32(k % across) + random(&seed)) / f32(across)) * 1.35;
-                    let v = tent_warp((f32(k / across) + random(&seed)) / f32(across)) * 1.35;
-                    let shift = (texel_side * u + texel_up * v) * point.shading.w;
-                    let gap = length(shift);
-                    if gap > 1e-5 && !hit_any(at, shift / gap, gap, BLOCKERS) {
-                        start = at + shift;
-                    }
-                }
-                let p = (k * 41u + perm_off) % params.samples;
-                let su = (f32(p % across) + random(&seed)) / f32(across);
-                let sv = (f32(p / across) + random(&seed)) / f32(across);
-                let r = width * sqrt(su);
-                let phi = TAU * sv;
-                let direction = normalize(toward + (sun_side * cos(phi) + sun_up * sin(phi)) * r);
-                if !blocked(start, direction, SKY_REACH, BLOCKERS) {
-                    seen += 1u;
-                }
-            }
-            sun = facing * f32(seen) / f32(params.samples);
         }
         // The sky: the share of `params.rays` rays over the surface that go
         // upward and meet nothing.
         var sky = 0.0;
         var sky_dir = vec3<f32>(0.0);
+        // The same for the high part of the sky alone (`high_share`).
+        var high = 0.0;
+        var high_dir = vec3<f32>(0.0);
         if params.rays > 0u {
             let sky_side = side_of(normal);
             let sky_up = cross(normal, sky_side);
@@ -608,28 +692,126 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     // light the ray brings itself, not the least share.
                     let toward = select(shine.y, shine.x, params.sky2.z > 0.5);
                     sky_dir += direction * toward;
+                    let share = high_share(direction);
+                    high += shine.y * share;
+                    high_dir += direction * (toward * share);
                 }
             }
             sky = free / f32(params.rays);
             sky_dir = sky_dir / f32(params.rays);
+            high = high / f32(params.rays);
+            high_dir = high_dir / f32(params.rays);
         }
-        results[4u * index] = vec4<f32>(sun, sky, 0.0, 0.0);
-        results[4u * index + 1u] = vec4<f32>(sky_dir, 0.0);
+        results[4u * (index - params.window.x)] = vec4<f32>(sun, sky, high, 0.0);
+        results[4u * (index - params.window.x) + 1u] = vec4<f32>(sky_dir, 0.0);
+        results[4u * (index - params.window.x) + 2u] = vec4<f32>(high_dir, 0.0);
         return;
     }
+}
 
-    // A bounce: the light the surfaces the rays meet send back.
+// The bounce of many lights at once (`layers.rs`). A texel's rays are those
+// of `MODE_BOUNCE_NEW` with the same seed. They are traced once, and each
+// layer's light is read where they hit, so a layer comes out as it would
+// alone. `layer_field`, `layer_light` and `layer_ways` hold a place's
+// layers side by side.
+
+// `LAYERS_MOST` in `layers.rs`.
+const LAYERS_MOST: u32 = 16u;
+
+@group(1) @binding(0) var<storage, read> layer_field: array<vec2<u32>>;
+// Each slot's place in `layer_field`, `NOTHING` for one that holds no light
+// (`held` in `layers.wgsl`).
+@group(1) @binding(1) var<storage, read> layer_held: array<u32>;
+// What falls on a skylight from above in each layer, and in `w` 1 for a layer
+// that takes the light of glowing surfaces. The array's length is the number
+// of layers.
+@group(1) @binding(2) var<storage, read> layer_skylight: array<vec4<f32>>;
+@group(1) @binding(3) var<storage, read_write> layer_light: array<vec2<u32>>;
+// The way each layer's light came from.
+@group(1) @binding(4) var<storage, read_write> layer_ways: array<vec2<u32>>;
+// Each texel's facts (`texel_info` in `layers.wgsl`). A texel whose slot is
+// `NOTHING` does not count, so no light of it is ever read and it casts no
+// ray.
+@group(1) @binding(5) var<storage, read> layer_texels: array<vec4<f32>>;
+
+struct LayerSun {
+    // Its linear colour, and what its share counts for in the layer's
+    // sunlit share.
+    colour: vec4<f32>,
+    // Where the layer's texels start in `layer_base`.
+    first: u32,
+    unused_a: u32,
+    unused_b: u32,
+    unused_c: u32,
+}
+
+@group(1) @binding(6) var<uniform> layer_sun: LayerSun;
+@group(1) @binding(7) var<storage, read_write> layer_base: array<vec2<u32>>;
+
+// Light is kept as four half floats, as the finished files keep it. A sum
+// is made at full precision and packed once.
+fn packed(v: vec4<f32>) -> vec2<u32> {
+    return vec2<u32>(pack2x16float(v.xy), pack2x16float(v.zw));
+}
+
+fn unpacked(v: vec2<u32>) -> vec4<f32> {
+    return vec4<f32>(unpack2x16float(v.x), unpack2x16float(v.y));
+}
+
+fn never_read(texel: u32) -> bool {
+    return texel < arrayLength(&layer_texels) && bitcast<u32>(layer_texels[texel].w) == NOTHING;
+}
+
+// Adds the direct light of the sun `params.sun` to what a layer starts from.
+@compute @workgroup_size(64)
+fn sun_of_layer(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= params.count {
+        return;
+    }
+    count_place();
+    let index = params.first + id.x;
+    if never_read(index) {
+        return;
+    }
+    var seed = hash(index * 9781u + params.seed * 6271u + 1u);
+    let point = point_of(index);
+    let seen = sun_share(point, &seed);
+    let at = layer_sun.first + index;
+    // `w` is the share of the layer's suns that reaches the texel.
+    var lit = unpacked(layer_base[at]);
+    // A texel on a skylight takes no sun of its own.
+    if layer_texels[index].z > 0.0 {
+        lit = vec4<f32>(lit.xyz + layer_sun.colour.xyz * seen, lit.w);
+    }
+    let face = select(point.normal.xyz, point.shading.xyz, point.normal.w > 0.5);
+    let facing = dot(face, params.sun.xyz);
+    if facing > 1e-3 {
+        lit.w += clamp(seen / facing, 0.0, 1.0) * layer_sun.colour.w;
+    }
+    layer_base[at] = packed(lit);
+}
+
+@compute @workgroup_size(64)
+fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= params.count {
+        return;
+    }
+    count_place();
+    let index = params.first + id.x;
+    if never_read(index) {
+        return;
+    }
+    let at = points[index].at.xyz;
+    let normal = unfolded(points[index].ways.xy);
+    var seed = hash(index * 9781u + params.seed * 6271u + 1u);
+    let layers = arrayLength(&layer_skylight);
     let side = side_of(normal);
     let up = cross(normal, side);
     let total = params.rays;
-    // One random shift of the whole grid of directions for each texel, so
-    // neighbouring texels do not share the same pattern.
     let shift = vec2<f32>(random(&seed), random(&seed));
     let across = u32(round(sqrt(f32(total))));
-    var a = vec3<f32>(0.0);
-    var b = vec3<f32>(0.0);
-    var glow = vec3<f32>(0.0);
-    var dir_b = vec3<f32>(0.0);
+    var light: array<vec3<f32>, LAYERS_MOST>;
+    var ways: array<vec3<f32>, LAYERS_MOST>;
     for (var k = 0u; k < total; k++) {
         let u1 = fract((f32(k / across) + 0.5) / f32(across) + shift.x);
         let u2 = fract((f32(k % across) + 0.5) / f32(across) + shift.y);
@@ -637,45 +819,40 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let phi = TAU * u2;
         let d = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(1.0 - u1));
         let direction = side * d.x + up * d.y + normal * d.z;
-        let hit = first_hit(at, direction, REACH);
-        if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+        let met = bounced_off(at, direction);
+        if met.number == NOTHING {
             continue;
         }
-        var number = tri_of(hit);
-        var tri = tris[number];
-        if dot(tri.normal.xyz, direction) >= 0.0 {
-            // A ray that meets a triangle from behind takes its twin's
-            // facts, where it has one.
-            if tri.twin == 0u {
-                continue;
-            }
-            number = tri.twin - 1u;
-            tri = tris[number];
+        let albedo = tris[met.number].albedo.xyz;
+        let glow = tris[met.number].glow.xyz;
+        // The triangle's own light, for one with no light in the fields.
+        let own = tri_light[met.number];
+        let skylight = own.w > 1.5;
+        var place = NOTHING;
+        if met.at_field >= 0 {
+            place = layer_held[met.at_field];
         }
-        var from_a = tri_light[number].xyz;
-        var from_b = from_a;
-        let at_field = field_index(tri, hit.barycentrics);
-        // A skylight (`w` is 2) gives its own light, whatever its texels hold.
-        if at_field >= 0 && tri_light[number].w < 1.5 {
-            let value_a = field_a[at_field];
-            if value_a.w > 0.0 {
-                from_a = value_a.xyz;
+        let first = place * layers;
+        for (var l = 0u; l < layers; l++) {
+            var sent: vec3<f32>;
+            if skylight {
+                sent = layer_skylight[l].xyz / max(albedo, vec3<f32>(0.05));
+            } else if place == NOTHING {
+                sent = own.xyz;
+            } else {
+                sent = unpacked(layer_field[first + l]).xyz;
             }
-            let value_b = field_b[at_field];
-            if value_b.w > 0.0 {
-                from_b = value_b.xyz;
-            }
+            let given = sent * albedo + glow * layer_skylight[l].w;
+            light[l] += given;
+            ways[l] += direction * (0.2126 * given.x + 0.7152 * given.y + 0.0722 * given.z);
         }
-        a += from_a * tri.albedo.xyz;
-        let contrib_b = from_b * tri.albedo.xyz;
-        b += contrib_b;
-        glow += tri.glow.xyz;
-        let lum_b = 0.2126 * (contrib_b.x + tri.glow.x) + 0.7152 * (contrib_b.y + tri.glow.y) + 0.0722 * (contrib_b.z + tri.glow.z);
-        dir_b += direction * lum_b;
     }
     let n = f32(max(total, 1u));
-    results[4u * index] = vec4<f32>(a / n, 0.0);
-    results[4u * index + 1u] = vec4<f32>(b / n, 0.0);
-    results[4u * index + 2u] = vec4<f32>(glow / n, 0.0);
-    results[4u * index + 3u] = vec4<f32>(dir_b / n, 0.0);
+    for (var l = 0u; l < layers; l++) {
+        // The pass's first place lies first, and `params.samples` says
+        // which one that is.
+        let to = (index - params.samples) * layers + l;
+        layer_light[to] = packed(vec4<f32>(light[l] / n, 0.0));
+        layer_ways[to] = packed(vec4<f32>(ways[l] / n, 0.0));
+    }
 }
