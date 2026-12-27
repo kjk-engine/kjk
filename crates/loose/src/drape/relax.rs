@@ -300,6 +300,12 @@ impl Drape {
         let (edges, down) = (&cut.fours[own.clone()], &cut.fours_down[own.clone()]);
         let (short, closed) = (&self.short[own.clone()], &pattern.closed[own]);
         let struts = &pattern.struts[usize::from(part.guide)];
+        let wool = Wool {
+            fold: (pattern.stiff.get(usize::from(part.guide)).copied())
+                .flatten()
+                .unwrap_or(wool.fold),
+            ..wool
+        };
         let folds = part.flats.clone();
         let folds = (&cut.flats[folds.clone()], &pattern.flats[folds]);
         let most = 1.0 + wool.stretch;
@@ -346,7 +352,7 @@ impl Drape {
         // The depth and the length of the last two rounds.
         let mut before = [(f32::MAX, f32::MAX); 2];
         for round in 0..ENDS {
-            let way = Some(down).filter(|_| round % 2 == 0);
+            let way = (round % 2 == 0).then_some(down);
             let long = strain(&mut place, edges, way, short, most);
             let all = round.is_multiple_of(ALL);
             let deep = if all {
@@ -370,7 +376,7 @@ impl Drape {
             }
         }
         for pass in 0..LAST {
-            let way = Some(down).filter(|_| pass % 2 == 0);
+            let way = (pass % 2 == 0).then_some(down);
             if strain(&mut place, edges, way, short, LONGEST) == 0.0 {
                 break;
             }

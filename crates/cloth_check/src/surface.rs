@@ -35,7 +35,7 @@ impl Skin {
                 .map(|(p, n)| (Vec3A::from_array(*p), Vec3A::from_array(*n)))
                 .collect(),
             load: (skin.vertex_joints.iter().zip(&skin.vertex_weights))
-                .map(|(j, w)| (j.map(|k| k as u16), *w))
+                .map(|(j, w)| (*j, *w))
                 .collect(),
         })
     }

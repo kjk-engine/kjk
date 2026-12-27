@@ -610,9 +610,9 @@ impl Drape {
         self.air.set_gusts(gusts);
     }
 
-    /// How much the drawn points show the cloth from the next step on, from 0 to
-    /// 1. At 0 they show where the bones alone would carry it. A body that starts
-    /// to simulate its cloth goes from one to the other in a short time.
+    /// How much the drawn points show the cloth from the next step on. At 1 they show the
+    /// cloth, and at 0 they show where the bones alone would carry it. A body that starts to
+    /// simulate its cloth goes from one to the other in a short time.
     pub fn set_weight(&mut self, weight: f32) {
         if weight != self.weight {
             self.weight = weight;

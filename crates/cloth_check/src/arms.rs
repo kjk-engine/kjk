@@ -12,6 +12,8 @@ use asset_odyssey::model::ModelIr;
 use glam::{Affine3A, Quat, Vec3};
 use loose::drape::Prop;
 
+use crate::clips::ARMS_DOWN;
+
 /// The two ends of a hilt and its radius, as `game::weapons` gives them to the
 /// cloth, in metres. The blade goes on from it along the same axis.
 const HILT: ([Vec3; 2], f32) = (
@@ -160,6 +162,7 @@ impl Arms {
             out.extend([HILT, BLADE].map(|(ends, radius)| Prop { node, ends, radius }));
         }
         if let Some(back) = &self.back {
+            let clip = clip.strip_suffix(ARMS_DOWN).unwrap_or(clip);
             out.extend(back.at(clip, time));
             return out;
         }

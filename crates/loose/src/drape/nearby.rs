@@ -198,8 +198,8 @@ impl Nearby {
         for axis in 0..3 {
             own.middle[axis][lane] = middle[axis];
             own.half[axis][lane] = 0.5 * (high[axis] - low[axis]);
-            for k in 0..3 {
-                own.axes[axis][k][lane] = axes[axis][k];
+            for (lanes, part) in own.axes[axis].iter_mut().zip(axes[axis].to_array()) {
+                lanes[lane] = part;
             }
         }
     }
