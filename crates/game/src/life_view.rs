@@ -262,7 +262,11 @@ fn draw<H: RenderHub>(
         };
         *next = now + (wait.max(0.1) * 1000.0) as u64;
         if !begins && let Some(name) = one_of(&noise.sounds, chance) {
-            heard_at.0.push((name.clone(), noise.at));
+            let place = crate::ambience::Place {
+                at: noise.at,
+                reach: Some((noise.heard, noise.loud)),
+            };
+            heard_at.0.push((name.clone(), place));
         }
     }
     let mut wanted: BTreeMap<Use, (&str, Transform)> = BTreeMap::new();

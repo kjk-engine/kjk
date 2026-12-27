@@ -332,12 +332,22 @@ pub struct ClipSteps(pub Vec<(sim::SimId, Vec3)>);
 pub struct Heard(pub Vec<sim::notice::Sound>);
 
 /// The sounds the game itself plays at a place in the world for this
-/// player, each by its resref and its place (game space, metres), to be
-/// heard once there. A mine that went off is heard this way
-/// (`made::exploded`): the mine is gone by then, so no object carries the
-/// sound.
+/// player, each by its resref, to be heard once there. A mine that went off
+/// is heard this way (`made::exploded`): the mine is gone by then, so no
+/// object carries the sound.
 #[derive(Resource, Default)]
-pub struct HeardAt(pub Vec<(String, [f32; 3])>);
+pub struct HeardAt(pub Vec<(String, Place)>);
+
+/// Where a sound of `HeardAt` is, and how far it is heard.
+#[derive(Clone, Copy)]
+pub struct Place {
+    /// Game space, metres.
+    pub at: [f32; 3],
+    /// Up to how far (metres) it is heard whole, from how far on not at all,
+    /// and how loud it is where it is heard whole (1: as a script's sound).
+    /// None: as far and as loud as a script's sound.
+    pub reach: Option<([f32; 2], f32)>,
+}
 
 /// How long a script's sound waits for its file before it is dropped (ms):
 /// one heard late is out of place.
@@ -856,7 +866,7 @@ pub(crate) struct Ambience {
     cued: u64,
     /// Scripts' sounds waiting for their files (with when they came, view
     /// ms), and how many played.
-    heard: Vec<(sim::notice::Sound, Option<[f32; 3]>, f64)>,
+    heard: Vec<(sim::notice::Sound, Option<Place>, f64)>,
     scripted: u64,
 }
 
@@ -1083,9 +1093,9 @@ fn play(
     let silent = showing.is_some_and(|showing| showing.0);
     // A placed sound waits for its file like a script's. It names no
     // object: its place is its own.
-    let placed = heard_at.0.drain(..).map(|(file, at)| {
+    let placed = heard_at.0.drain(..).map(|(file, place)| {
         let sound = sim::notice::Sound::new(script_ncs::vm::ObjectId::INVALID.0, &file);
-        (sound, Some(at), now)
+        (sound, Some(place), now)
     });
     let came: Vec<_> = (heard.0.drain(..).map(|sound| (sound, None, now)))
         .chain(placed)
@@ -1393,13 +1403,13 @@ fn scripted(
         .collect();
     wanted(ambience, Keep::Clip, files.iter().map(String::as_str));
     let waiting = std::mem::take(&mut ambience.heard);
-    for (sound, at, came) in waiting {
+    for (sound, place, came) in waiting {
         let Some(file) = file_of(ambience, &sound) else {
             continue;
         };
         if !ambience.clips.contains_key(&file) {
             if !ambience.failed.contains(&file) && now < came + HEARD_WAIT {
-                ambience.heard.push((sound, at, came));
+                ambience.heard.push((sound, place, came));
             }
             continue;
         }
@@ -1425,7 +1435,15 @@ fn scripted(
                         None => placed(tables, Group::Scripted, 127, false),
                     }
                 });
-        if let Some(at) = at {
+        if let Some(Place { at, reach }) = place {
+            let (falloff, gain) = reach.map_or((falloff, gain), |([near, far], loud)| {
+                let falloff = Falloff::Range {
+                    near: near / UNIT,
+                    far: far / UNIT,
+                    placed: true,
+                };
+                (falloff, gain * loud)
+            });
             cues.0.push(Cue {
                 falloff,
                 gain,

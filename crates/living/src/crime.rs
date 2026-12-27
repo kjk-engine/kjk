@@ -1,25 +1,31 @@
 //! What comes of a crime. A player who holds a weapon at somebody for a
-//! while, or strikes somebody who is threatened, has done one. If another of
-//! the area's people sees it, they run to one of those the area's law names
-//! (`Law::told`), and the law's own people then look for the culprit, stop
-//! them and talk. The player pays, talks them round, fights, or gets away.
+//! while, or strikes somebody, has done one. Whoever is struck goes down, and
+//! dies of another blow. If another of the area's people sees it, they run to
+//! one of those the area's law names (`Law::told`), and the law's own people
+//! then look for the culprit, stop them and talk. The player pays, talks them
+//! round, fights, or gets away.
 
+use crate::aid::DIES;
 use crate::area::{Law, Temper};
 use crate::plugin::Day;
 use crate::react::FLEES;
-use crate::state::{Doing, NONE, Stage};
+use crate::state::{Deed, Doing, MOST_FEAR, NONE, Stage};
 use crate::view::{Body, Order, Who, flat, floor};
 
-/// How long (ms) a weapon is held at somebody before it is a crime, and how
-/// long after it a blow is one: a blow that no threat came before does
-/// nothing.
-const MENACES: u64 = 4_000;
+/// How long (ms) a weapon is held at somebody before it is a crime: one that
+/// alarms people (`Body::hot`), and one that has been out for a while.
+const MENACES: [u64; 2] = [4_000, 7_000];
+/// How long (ms) after it one still counts as threatened.
 const STILL_MENACED: u64 = 6_000;
-/// How near (metres) and how well aimed (degrees) a blow and a shot hit.
-const REACH: f32 = 2.3;
-const SWINGS: f32 = 55.0;
+/// How near (metres) and how well aimed (degrees) a blow hits somebody who is
+/// threatened, and somebody who is not.
+const REACH: [f32; 2] = [2.3, 2.1];
+const SWINGS: [f32; 2] = [55.0, 45.0];
+/// The same for a shot or a held Force power, which also hits whom it passes
+/// this near (metres).
 const SHOOTS: f32 = 12.0;
-const AIMS: f32 = 12.0;
+const AIMS: [f32; 2] = [12.0, 0.0];
+const PASSES: f32 = 0.9;
 /// How long (seconds) somebody struck down lies there.
 const LIES: [f32; 2] = [25.0, 40.0];
 /// How far (metres) off a crime is seen.
@@ -52,8 +58,6 @@ const CHOSEN: u64 = 400;
 pub const LEFT: u64 = 3_000;
 /// How long (ms) the law's people fight on without a sight of the culprit.
 const FIGHTS_ON: u64 = 40_000;
-/// How long people keep away from the players afterwards.
-const WARY: u64 = 480_000;
 
 /// The local booleans that the talk sets (`Resident::talk`), as bits.
 const PAID: u64 = 1 << 1;
@@ -76,12 +80,21 @@ impl Day<'_> {
     /// A step of the area's law, after everybody has done what they do.
     pub fn law(&mut self) {
         let area = self.area;
+        let (struck, menaced) = (self.struck(), self.menaced());
+        if let Some((_, culprit)) = menaced {
+            self.notes_deed(Deed::Menaced, culprit);
+        }
         let Some(law) = &area.law else {
             return;
         };
-        let struck = self.struck_down(law);
+        if self.trouble.stage != Stage::Fight
+            && let Some(culprit) = self.attacked(law)
+        {
+            self.trouble.culprit = culprit;
+            return self.fights(law);
+        }
         if self.trouble.stage == Stage::Quiet {
-            if let Some((victim, culprit)) = struck.or_else(|| self.menaced()) {
+            if let Some((victim, culprit)) = struck.or(menaced) {
                 self.witnessed(law, victim, culprit);
             }
             return;
@@ -106,7 +119,6 @@ impl Day<'_> {
                     self.sends(law);
                 }
             }
-            Stage::Hunt | Stage::Talk if self.under_attack(law) => self.fights(law),
             Stage::Hunt if due => self.settled(law),
             Stage::Hunt | Stage::Quiet => {}
             Stage::Talk => self.hears(law, due),
@@ -156,15 +168,31 @@ impl Day<'_> {
             .collect()
     }
 
-    /// The player who strikes `body` in this step, or shoots at it.
-    fn struck_by(&self, body: &Body) -> Option<u32> {
+    /// The player who strikes `actor` in this step, shoots at it or has it in
+    /// a Force power. In a fight with somebody else a blow that goes astray
+    /// harms nobody.
+    fn struck_by(&self, actor: usize) -> Option<u32> {
+        /// How near (metres) that is to one who strikes. For a shot it is as
+        /// far as that goes.
+        const FIGHT: f32 = 5.0;
+        let (body, threatened) = (self.body(actor), self.threatened(actor));
+        let how = usize::from(!threatened);
+        let astray = |other: &Body, far: f32| {
+            !threatened
+                && (self.bodies.iter()).any(|foe| {
+                    let fights = foe.fights && foe.alive && !foe.party;
+                    fights && foe.id != body.id && other.way(foe.at).0 < far
+                })
+        };
         let hits = |other: &&Body| {
             let (away, yaw) = other.way(body.at);
-            let off = other.off(yaw).abs();
             let shoots = other.fired != 0 && self.now.saturating_sub(other.fired) <= self.msec;
-            other.leads
-                && (other.strikes && away < REACH && off < SWINGS
-                    || shoots && away < SHOOTS && off < AIMS && self.sees(other, body))
+            let strikes = other.strikes && away < REACH[how] && other.off(yaw).abs() < SWINGS[how];
+            let aims = (shoots || other.casts)
+                && away < SHOOTS
+                && other.aims_at(body, AIMS[how], PASSES)
+                && self.sees(other, body);
+            other.leads && (strikes && !astray(other, FIGHT) || aims && !astray(other, SHOOTS))
         };
         self.bodies.iter().find(hits).map(|other| other.id)
     }
@@ -175,29 +203,87 @@ impl Day<'_> {
         last != 0 && self.now.saturating_sub(last) < STILL_MENACED
     }
 
-    /// Whoever is threatened and then struck goes down, one at a time: the
-    /// nearest whom the blow reaches.
-    fn struck_down(&mut self, law: &Law) -> Option<(usize, u32)> {
+    /// Whom a player strikes in this step, and who that is: one at a time,
+    /// the nearest whom the blow reaches. One of the residents goes down, and
+    /// dies if it lies there already. The story needs the game's own
+    /// characters, who only take a fright. The law's own people answer
+    /// themselves (`Day::attacked`).
+    fn struck(&mut self) -> Option<(usize, u32)> {
         /// How long (ms) one blow is.
         const BLOW: u64 = 900;
-        let since = self.now.saturating_sub(BLOW);
+        /// Whom something has frightened so much a moment ago, it does not
+        /// frighten again.
+        const SHOCKED: f32 = 600.0;
+        let (area, since) = (self.area, self.now.saturating_sub(BLOW));
         let struck = (0..self.actors.len())
-            .any(|actor| self.lies(actor) && self.actors[actor].person.since > since);
+            .any(|actor| self.is_fallen(actor) && self.actors[actor].person.since > since);
+        if struck {
+            return None;
+        }
         let hit = |actor: usize| {
             let body = self.body(actor);
-            let can = matches!(body.who, Who::Resident(_))
-                && body.alive
-                && self.threatened(actor)
-                && !self.lies(actor)
-                && self.kind(actor) != law.sends;
-            let culprit = self.struck_by(body).filter(|_| can)?;
+            let can = match body.who {
+                Who::Resident(_) => {
+                    (area.law.as_ref()).is_none_or(|law| law.sends != self.kind(actor))
+                }
+                Who::Native(_) => {
+                    let calm = self.actors[actor].person.fear(self.now) < SHOCKED;
+                    calm && !body.fights && !body.talks
+                }
+                _ => false,
+            };
+            let culprit = (can && body.alive).then(|| self.struck_by(actor))??;
             let of = self.body_with(culprit)?;
             Some((actor, culprit, of.way(body.at).0))
         };
         let (victim, culprit, _) = (0..self.actors.len())
             .filter_map(hit)
-            .min_by(|a, b| a.2.total_cmp(&b.2))
-            .filter(|_| !struck)?;
+            .min_by(|a, b| a.2.total_cmp(&b.2))?;
+        let deed = match self.body(victim).who {
+            Who::Native(_) => {
+                let now = self.now;
+                let person = self.person(victim);
+                person.frighten(now, MOST_FEAR, MOST_FEAR, culprit);
+                person.alarm = 0;
+                Deed::Struck
+            }
+            _ if self.lies(victim) && !self.gets_up(victim) => self.struck_again(victim, culprit),
+            _ => {
+                self.goes_down(victim, culprit);
+                Deed::Struck
+            }
+        };
+        self.voice(victim, "hurt");
+        self.shocks(victim, culprit);
+        self.notes_deed(deed, culprit);
+        Some((victim, culprit))
+    }
+
+    /// `culprit` strikes `victim`, who lies there already: a weapon or a Force
+    /// power kills it. With bare hands it only lies there longer.
+    fn struck_again(&mut self, victim: usize, culprit: u32) -> Deed {
+        let now = self.now;
+        let kills = (self.body_with(culprit)).is_some_and(|of| of.armed || of.casts);
+        let Some(dies) = self.book.get(DIES).filter(|_| kills) else {
+            self.person(victim).since = now;
+            return Deed::Struck;
+        };
+        self.halt(victim);
+        let person = self.person(victim);
+        person.begin(Doing::Down, now, 0);
+        (person.clip, person.began) = (dies.animation, now);
+        self.order(
+            victim,
+            Order::Dies {
+                by: culprit,
+                animation: dies.animation,
+            },
+        );
+        Deed::Killed
+    }
+
+    /// `culprit` has struck `victim`, who falls and lies there.
+    fn goes_down(&mut self, victim: usize, culprit: u32) {
         let (yaw, now) = (self.falls(victim), self.now);
         let lies = self.some_ms(victim, 131, LIES) as u32;
         self.person(victim).leaves();
@@ -206,9 +292,6 @@ impl Day<'_> {
         self.play_all(victim, &shows, lies, (yaw, now));
         self.play_next(victim);
         self.person(victim).of = culprit;
-        self.voice(victim, "hurt");
-        self.shocks(victim, culprit);
-        Some((victim, culprit))
     }
 
     /// Whoever sees `victim` go down takes fright of `culprit`.
@@ -269,7 +352,8 @@ impl Day<'_> {
             let [since, last] = them.person.menaced;
             let now = last != 0 && self.now.saturating_sub(last) < 200;
             let culprit = self.body_with(them.person.of)?;
-            (now && last - since >= MENACES && culprit.leads).then_some((actor, culprit.id))
+            let long = last - since >= MENACES[usize::from(!culprit.hot)];
+            (now && long && culprit.leads).then_some((actor, culprit.id))
         })
     }
 
@@ -750,7 +834,7 @@ impl Day<'_> {
             return false;
         }
         let victim = self.with_id(self.trouble.victim);
-        let Some(victim) = victim.filter(|&victim| self.lies(victim)) else {
+        let Some(victim) = victim.filter(|&victim| self.is_fallen(victim)) else {
             return false;
         };
         let (body, lies) = (self.body(officer).clone(), self.body(victim).clone());
@@ -916,15 +1000,19 @@ impl Day<'_> {
             .is_some_and(|culprit| body.way(culprit.at).0 < SEES && self.sees(body, culprit))
     }
 
-    /// Whether a player attacks one of the law's people.
-    fn under_attack(&self, law: &Law) -> bool {
-        (self.officers(law).into_iter()).any(|officer| {
+    /// The player who attacks one of the law's people. While these look for
+    /// somebody, whatever fight they get into is with them.
+    fn attacked(&self, law: &Law) -> Option<u32> {
+        let wanted = matches!(self.trouble.stage, Stage::Hunt | Stage::Talk);
+        (self.officers(law).into_iter()).find_map(|officer| {
             let body = self.body(officer);
-            self.struck_by(body).is_some() || !body.talks && body.fights
+            let fights = wanted && !body.talks && body.fights;
+            (self.struck_by(officer)).or_else(|| fights.then_some(self.trouble.culprit))
         })
     }
 
     fn fights(&mut self, law: &Law) {
+        self.notes_deed(Deed::Fought, self.trouble.culprit);
         self.trouble.stage = Stage::Fight;
         self.trouble.until = self.now + FIGHTS_ON;
         for officer in self.officers(law) {
@@ -934,10 +1022,9 @@ impl Day<'_> {
         }
     }
 
-    /// It is over. Nobody forgets it soon.
+    /// It is over. Nobody forgets it soon (`Day::notes_deed`).
     fn settled(&mut self, law: &Law) {
         self.trouble.stage = Stage::Quiet;
-        self.trouble.wary = self.now + WARY;
         for officer in self.officers(law) {
             self.order(officer, Order::Hostile(false));
             if self.doing(officer) == Doing::Duty {

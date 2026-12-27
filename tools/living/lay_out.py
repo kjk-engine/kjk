@@ -1,7 +1,7 @@
 """Lays out a living area: from one file that says what stands where, the
 files that the game reads.
 
-    lay_out(area.toml, OUT, voices) writes OUT/living/<area>.toml
+    lay_out(area.toml, OUT, voices, remarks) writes OUT/living/<area>.toml
     (activities, places, residents, scenes), OUT/areas/<area>.toml (what is
     solid, effects), OUT/fires/<area>.toml (lamps, embers, hot air) and
     OUT/rooms/<room>/living.toml (what is drawn).
@@ -17,14 +17,17 @@ stand close to a table), `places` for its users (`id`, `at`, `yaw`, `does`, ...;
 points one steps along between things that stand close, inward; `out`, other
 such ways that lead out), `lamps`
 (`at`, `colour`, `reach`, `strength` and `waver`, how much it flickers),
-`embers` and `shimmers` (as a fires file has them), `noises` (`at`, `sounds`, `every`) and `effects` (`at`,
+`embers` and `shimmers` (as a fires file has them), `noises` (`at`, `sounds`,
+`every`, `heard`: how far off they are as loud as they get and how far off one
+hears nothing, and `loud`) and `effects` (`at`,
 `effect`, `every`), and which other models stand `with` it, all in the
 model's own space. A `[[thing]]` puts one of them into the area. A thing whose
 model is not in the mod is left out, with its places. A `[[closed]]` of the
 area (`id`, `at`, `size`, `yaw`) is a box that nobody plans a way through, for
 a corner of a wall that walkers would cut. `[held.<name>]` is what the clips'
 hands have. Everything else goes into the living file as it is.
-`voices` has each resident's voice by its template.
+`voices` has by a resident's template a function that says, for its temper, what
+its voice and its remarks are, which are lines of the conversation `remarks`.
 """
 import itertools
 import json
@@ -161,7 +164,7 @@ def planned(source):
     return {**own, **tables, "scene": [played(scene, known) for scene in own.get("scene", [])]}
 
 
-def lay_out(source, out, voices, every_light=False):
+def lay_out(source, out, voices, remarks, every_light=False):
     """Writes an area's files into the mod `out`. A thing names its light
     picture where `rooms/light` has one, or always with `every_light`."""
     plan = planned(source)
@@ -229,14 +232,15 @@ def lay_out(source, out, voices, every_light=False):
     for resident in plan["resident"]:
         if resident.get("home") not in there:
             print(f"{resident['template']}: no place {resident.pop('home', None)} yet")
-        resident["voice"] = {when: sounds(names) for when, names in voices[resident["template"]].items()}
+        voice, resident["remarks"] = voices[resident["template"]](resident["temper"])
+        resident["voice"] = {when: sounds(names) for when, names in voice.items()}
     living = [f"{name} = {value(plan.get(name, []))}\n" for name in ("refuges", "companions", "ignores")]
+    living.append(f"remarks = {value(remarks)}\n")
     living += [table("[law]", plan["law"])] if "law" in plan else []
     for kind, of in (("activity", "activity"), ("role", "role"), ("thing", "held")):
         living += named(kind, plan.get(of, {}))
     living.append(table("[sound]", {event: sounds(names) for event, names in plan.get("sound", {}).items()}))
-    living += listed("noise", [{"at": noise["at"], "every": noise["every"], "sounds": sounds(noise["sounds"])}
-                               for noise in extra["noise"]])
+    living += listed("noise", [{**noise, "sounds": sounds(noise["sounds"])} for noise in extra["noise"]])
     for kind, tables in (("place", places), ("resident", plan["resident"]), ("native", plan.get("native", [])),
                          ("scene", plan.get("scene", []))):
         living += listed(kind, tables)

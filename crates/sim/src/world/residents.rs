@@ -20,8 +20,8 @@ use sim_world::parley::Parley;
 use super::{Fighting, Id, Level, Lifetime, Module, NextId, Object, Placed, Player, Static};
 use crate::SimId;
 use crate::module::{ObjectData, ObjectKind};
-use crate::script::dialogue::Start;
-use crate::script::{Cast, State, Thing, View};
+use crate::script::dialogue::{Said, Start, says_over};
+use crate::script::{Cast, Library, Report, State, Thing, View};
 use crate::snapshot::{Going, ObjectState, Snapshot, Spawned};
 
 /// The residents of a level, by template: the facts of each, with the spot
@@ -267,6 +267,29 @@ pub(super) fn hail(view: &View, state: &mut State, parley: &mut Parley) {
             cue: None,
             after_talk: None,
         });
+    }
+}
+
+/// What residents say in passing, to nobody who has to answer. While a
+/// conversation or a cutscene holds the world (`held`) nobody does.
+pub(super) fn say(
+    library: &Library,
+    (state, report): (&mut State, &mut Report),
+    parley: &mut Parley,
+    (now, held): (u64, bool),
+    book: &rules::RuleBook,
+) {
+    for say in parley.says.drain(..).filter(|_| !held) {
+        let entry = say.entry as usize;
+        let known = (library.dialogue(&say.dialog)).is_some_and(|dlg| dlg.entries.len() > entry);
+        if known {
+            let text = Said::Entry {
+                dialog: say.dialog,
+                entry: say.entry,
+            };
+            let said = (ObjectId(say.by.0), text);
+            says_over(library, state, report, now, said, book);
+        }
     }
 }
 

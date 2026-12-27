@@ -48,6 +48,10 @@ pub const LIFE_LOOP: u16 = 26_000;
 /// From a whole body's clip to the upper body's.
 pub const LIFE_OVER: u16 = 1_000;
 
+/// How long (ms) a living area's clip is played that somebody dies in
+/// (`Acting::dies`): longer than anybody lies there.
+pub const DIES_IN: u32 = u32::MAX - 1;
+
 /// Whether `animation` is a living area's clip.
 #[inline]
 pub fn of_life(animation: u16) -> bool {
@@ -105,9 +109,16 @@ impl Acting {
         now < self.since.saturating_add(u64::from(self.ms))
     }
 
+    /// Whether somebody dies in this clip where they are: it plays on after
+    /// their death, and its last frame stays.
+    #[inline]
+    pub fn dies(self) -> bool {
+        self.animation == DIE || (of_life(self.animation) && self.ms == DIES_IN)
+    }
+
     #[inline]
     pub fn outlives_a_clear(self) -> bool {
-        self.animation == DIE || self.ms == u32::MAX
+        self.dies() || self.ms == u32::MAX
     }
 
     #[inline]

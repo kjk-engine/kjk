@@ -3,6 +3,7 @@
 #
 # talk: said in company. hurt: run into or shoved. annoyed: bumped too often.
 # scared: afraid or running. angry, plead, greet: what scenes have them say.
+# remark: what is heard of a remark of `remarks.toml` that nobody has recorded.
 # laugh: heard with the clip `laugh`. KOTOR has no small talk for humans, so
 # they have the murmurs of its crowds, sorted by their pitch.
 
@@ -32,6 +33,7 @@ scared = ["a_duro_dam", "avo_durocmnts1"]
 angry = ["a_duro_bat", "avo_durocmnts2"]
 plead = ["avo_durocmntm2"]
 greet = ["avo_durogrets[123]"]
+remark = ["avo_durocmnts[123]"]
 
 [sullustan]
 talk = ["avo_sullcmnt[sm][123]", "avo_sullques[sm][123]"]
@@ -41,6 +43,7 @@ scared = ["avo_sullscrms[123]"]
 angry = ["a_sullust_bat", "avo_sullscrmm1"]
 plead = ["avo_sullwounm1"]
 greet = ["avo_sullgrets[123]", "avo_sullhapys[123]"]
+remark = ["avo_sullcmnts[123]"]
 
 [aqualish]
 talk = ["avo_aquacmnt[sm][123]"]
@@ -50,6 +53,7 @@ scared = ["a_aqua_dam", "avo_aquacmnts3"]
 angry = ["a_aqua_bat"]
 plead = ["avo_aquacmntm2"]
 greet = ["avo_aquacmnts[123]"]
+remark = ["avo_aquacmnts[123]"]
 
 [rodian]
 talk = ["avo_rodimcmnt[sm][123]", "avo_rodimques[sm][123]"]
@@ -59,6 +63,7 @@ scared = ["avo_rodimscars[123]"]
 angry = ["avo_rodimang[sm][123]"]
 plead = ["avo_rodimpleds[123]"]
 greet = ["avo_rodimgrets[123]"]
+remark = ["avo_rodimcmnts[123]"]
 
 [weequay]
 talk = ["avo_weeqcmnt[sm][123]", "avo_weeqques[sm][123]"]
@@ -68,6 +73,7 @@ scared = ["a_weequay_dam"]
 angry = ["avo_weeqang[sm][123]"]
 plead = ["avo_weeqcmntm1"]
 greet = ["avo_weeqcmnts[123]"]
+remark = ["avo_weeqcmnts[123]"]
 
 [trandoshan]
 talk = ["avo_trodcmnt[sm][123]"]
@@ -77,6 +83,7 @@ scared = ["a_trando_dam"]
 angry = ["avo_trodang[sm][123]"]
 plead = ["avo_trodcmntm1"]
 greet = ["avo_trodgrets[123]"]
+remark = ["avo_trodcmnts[123]"]
 
 [bith]
 talk = ["avo_bithcmnt[sm][123]"]
@@ -86,6 +93,7 @@ scared = ["a_bith_dam", "avo_bithcmnts1"]
 angry = ["a_bith_bat"]
 plead = ["avo_bithcmntm1"]
 greet = ["avo_bithgrets[123]"]
+remark = ["avo_bithcmnts[123]"]
 
 [devaronian]
 talk = ["avo_devocmnt[sm][123]", "avo_devoques[sm][123]"]
@@ -95,6 +103,7 @@ scared = ["avo_devoscars[123]"]
 angry = ["avo_devoang[sm][123]"]
 plead = ["avo_devopleds[123]"]
 greet = ["avo_devogrets[123]"]
+remark = ["avo_devocmnts[123]"]
 laugh = ["avo_devohapys[123]", "avo_devomocks[123]"]
 
 [twilek_m]
@@ -105,6 +114,7 @@ scared = ["avo_twilmscars[123]"]
 angry = ["avo_twilmang[sm][123]"]
 plead = ["avo_twilmpleds[123]"]
 greet = ["avo_twilmgrets[123]"]
+remark = ["avo_twilmcmnts[123]"]
 laugh = ["avo_twilmlaffs[123]"]
 
 [twilek_f]
@@ -115,6 +125,7 @@ scared = ["avo_twilfscars[123]"]
 angry = ["avo_twilfang[sm][123]"]
 plead = ["avo_twilfpleds[123]"]
 greet = ["avo_twilfgrets[123]"]
+remark = ["avo_twilfcmnts[123]"]
 laugh = ["avo_twilflaffs[123]"]
 
 [gran]
@@ -125,3 +136,4 @@ scared = ["a_gran_dam"]
 angry = ["avo_granang[sm][123]"]
 plead = ["avo_gransadl1"]
 greet = ["avo_grancmnts[123]"]
+remark = ["avo_grancmnts[123]"]

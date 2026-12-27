@@ -5,7 +5,7 @@
 OUT gets a copy of `data/mods/nar-shaddaa-life` (with the models and textures
 that `tools/living/props/build.py` has put there), one creature template for
 each body of `tools/living/bodies.toml`, the conversations of
-`tools/living/talks` (`talk.py`), every area as its file in `tools/living/areas`
+`tools/living/talks` and `tools/living/remarks.toml` (`talk.py`), every area as its file in `tools/living/areas`
 (or each `--layout`) lays it out (`lay_out.py`), and the clips that
 `tools/life_clips/build.py` has made, in one file. `pack-clips` has to be built
 first: `cargo build --release -p living --bin pack-clips`.
@@ -16,15 +16,18 @@ import os
 import shutil
 import subprocess
 import tomllib
+from functools import partial
 
 import gff
 from lay_out import lay_out
-from talk import talks
+from talk import remarks, remarks_of, talks
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SOURCE = os.path.join(ROOT, "data", "mods", "nar-shaddaa-life")
 TALKS = os.path.join(HERE, "talks")
+# The conversation that has the residents' remarks.
+REMARKS = "kjkl_remarks"
 # Clips that are also played on the upper body of somebody who walks on.
 WALKING = ["brushed_l", "brushed_r"]
 NEUTRAL, SCOUT, HUMANOID, BODY = 5, 1, 6, 2
@@ -69,6 +72,11 @@ def template(body):
     ])
 
 
+def read(name):
+    with open(os.path.join(HERE, name), "rb") as file:
+        return tomllib.load(file)
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("out")
@@ -87,22 +95,24 @@ def main():
     for picture in glob.glob(os.path.join(args.light, "*_life_*")) if args.light not in ("", "new") else ():
         os.makedirs(os.path.join(args.out, "rooms", "light"), exist_ok=True)
         shutil.copy(picture, os.path.join(args.out, "rooms", "light"))
-    with open(os.path.join(HERE, "bodies.toml"), "rb") as file:
-        bodies = tomllib.load(file)["body"]
+    bodies, tongues, lines = read("bodies.toml")["body"], read("voices.toml"), read("remarks.toml")["line"]
     folder = os.path.join(args.out, "override")
     os.makedirs(folder, exist_ok=True)
     for body in bodies:
         with open(os.path.join(folder, body["template"] + ".utc"), "wb") as file:
             file.write(template(body))
-    for source in sorted(os.listdir(TALKS)):
-        for name, talk in talks(os.path.join(TALKS, source)).items():
+    spoken = [talks(os.path.join(TALKS, source)) for source in sorted(os.listdir(TALKS))]
+    for talk in [*spoken, {REMARKS: remarks(lines)}]:
+        for name, written in talk.items():
             with open(os.path.join(folder, name + ".dlg"), "wb") as file:
-                file.write(talk)
-    with open(os.path.join(HERE, "voices.toml"), "rb") as file:
-        tongues = tomllib.load(file)
-    voices = {body["template"]: tongues[body["tongue"]] for body in bodies}
+                file.write(written)
+
+    def speech(tongue, temper):
+        return tongues[tongue], remarks_of(lines, tongue, tongues[tongue], temper)
+
+    voices = {body["template"]: partial(speech, body["tongue"]) for body in bodies}
     areas = args.layout or sorted(glob.glob(os.path.join(HERE, "areas", "*.toml")))
-    places = sum(len(lay_out(area, args.out, voices, args.light == "new")) for area in areas)
+    places = sum(len(lay_out(area, args.out, voices, REMARKS, args.light == "new")) for area in areas)
     subprocess.run([args.pack, args.clips, os.path.join(args.out, "living", "clips.bin"), *WALKING], check=True)
     print(f"{args.out}: {len(bodies)} bodies, {len(areas)} areas, {places} places")
 

@@ -234,9 +234,9 @@ References:
 - https://www.youtube.com/watch?v=5FcGh7xby80&t=1s A man points at another one with a straight arm. The arm moves from the shoulder.
 - https://www.youtube.com/watch?v=c8mgp-vSD0Q&t=76s A man in Red Dead Redemption 2 says "Enough is enough" to the player with his chin forward.
 
-## knocked_down (once, 1.8 s), lying_hurt (loop, 7.2 s) and get_up (once, 3.0 s)
+## knocked_down (once, 1.8 s), lying_hurt (loop, 7.2 s), get_up (once, 3.0 s) and goes_limp (once, 1.9 s)
 
-The character falls on its back, lies there wounded, and rises. `knocked_down` begins in the standing pose and ends on the back. `lying_hurt` begins and ends in that pose. `get_up` begins in it and ends in the standing pose.
+The character falls on its back, lies there wounded, and rises. `knocked_down` begins in the standing pose and ends on the back. `lying_hurt` begins and ends in that pose. `get_up` begins in it and ends in the standing pose. `goes_limp` also begins on the back. The character dies in it and never rises from it, so its last pose stays.
 
 The pose on the ground: the hips are at y -0.3 and the head is further back. The left knee is bent and the left foot is flat. The right leg is long and lies on its heel. The left hand is on the right ribs. The right hand lies on the ground beside the shoulder, at x 0.47 and y -0.5.
 
@@ -269,6 +269,15 @@ The pose on the ground: the hips are at y -0.3 and the head is further back. The
 | 1.45 to 2.0 | The character kneels on the right knee. The left hand pushes on the left knee, and the legs push the body up. |
 | 2.0 to 2.5 | It stands bent. The right hand brushes the thigh twice, and the left hand brushes the seat twice. |
 | 2.5 to 3.0 | The left foot comes home. The character stands straight and looks ahead again. |
+
+| goes_limp | |
+|---|---|
+| 0.0 to 0.13 | The last blow. The hips and the chest jerk off the ground, the shoulders come up, and the fingers close. |
+| 0.13 to 0.4 | The hips and the chest fall back. |
+| 0.34 to 1.15 | The left foot loses its hold. It slides out until the left leg lies long. |
+| 0.42 to 1.05 | The left hand slips off the ribs and falls to the ground at x -0.45 and y -0.42. |
+| 0.4 to 1.3 | The head rolls to the side. The fingers and the jaw stay loose. |
+| 1.3 to 1.9 | Nothing moves. There is no breath. |
 
 References:
 - https://www.youtube.com/watch?v=8Rhimam6FgQ&t=217s The fall that is called "Butt Fall". The hips go back, the trunk folds, and the arms go ahead. The seat hits the ground after 0.4 s. The man then rolls onto his back and his feet come up.

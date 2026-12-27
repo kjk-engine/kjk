@@ -1728,7 +1728,8 @@ pub fn exploded(
         };
         let at = explosion.at();
         if !row.sound.is_empty() {
-            heard.0.push((row.sound.clone(), at));
+            let place = crate::ambience::Place { at, reach: None };
+            heard.0.push((row.sound.clone(), place));
         }
         let Some(shots) = shots.as_deref_mut().filter(|_| !row.model.is_empty()) else {
             continue;

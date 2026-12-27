@@ -129,6 +129,11 @@ Leave at least 1.3 metres between a solid thing and a wall, or put the thing
 against the wall. People try to walk through a narrower gap and can get stuck in
 it.
 
+Some animations need a certain distance to the wall behind the person. For `lean`
+the wall must be 0.42 metres behind the feet. For `sit_ground` it must be 0.75
+metres behind them, because the hips are far behind the feet. With less distance
+the back is inside the wall.
+
 When several places stand under one roof with posts, turn them so that people come
 to each place through another gap between the posts. A person who stands in the
 only gap keeps the others out. When a place is on the side of a wall, and the
@@ -215,6 +220,21 @@ would shut a passage. A beat with `leaves = true` ends the scene for one person,
 who then goes on with the day while the others finish. A beat with `takes = "b"`
 has a person sit down where person `b` sat.
 
+## Noises
+
+The key `noises` of a thing in `library.toml` lists the sounds that the thing makes
+now and then, or all the time. A `[[noise]]` table in an area file is a sound of a
+spot in the area.
+
+- `every` is how many seconds pass before it is heard again, at least and at most.
+- `heard` has two distances in metres. Up to the first one the noise is heard at
+  its full loudness. At the second one it is silent. Every noise needs this key.
+- `loud` is how loud it is at its full loudness, from 0 to 1. It is 1 when nothing is
+  said.
+
+Keep noises quiet. Sparks have `loud = 0.2` and are heard within 7 metres, and
+between two of them 25 to 70 seconds pass.
+
 ## Roles
 
 A role says how a kind of person spends the day, so that people do what makes
@@ -246,12 +266,18 @@ Keep an area believable with these rules:
 
 Each person has a temper: `timid`, `calm`, `proud` or `rough`. The temper
 decides what the person does after the third bump, and how fast fear grows and
-fades. To be run into twice in a row is as bad as three light bumps. A timid
-person walks away. A rough person shoves the player back. When the player goes on,
-a proud or rough person steps up to the player with a finger in their face. That
-person stays turned to the player for up to 25 seconds while the player stands
-within 2.7 metres. The friends of a rough person look at the player after every
-bump, when they stand within 4 metres. They look for longer each time.
+fades. To be run into twice in a row is as bad as three light bumps. A player who
+only walks past somebody has not bumped into them, and somebody who sits or leans
+notices only a player who runs into them.
+
+After the third bump a timid person walks away and a calm person waves the player
+off. A proud person argues. A rough person shoves the player, but only when the
+player is within 1.15 metres and in front of them. Otherwise the rough person waves
+the player off too. The shove is heard only when the hands reach the player. When the
+player goes on, a proud or rough person steps up to the player with a finger in
+their face. That person stays turned to the player for up to 8 seconds while the
+player stands within 1.8 metres. The friends of a rough person look at the player
+from the second bump on, when they stand within 4 metres.
 
 The simulation decides everything that people do, so every player in a co-op
 game sees the same. The picture adds only small movements, such as a glance.
@@ -282,11 +308,17 @@ already talk or play cards there, or stays on the spot. `companions` in the area
 file names what a companion does on the spot. Companions get up and follow again as
 soon as the player walks, draws a weapon or fights.
 
-A person who sees somebody with a drawn weapon within 9.5 metres does not rest. The
+A weapon alarms people for 12 seconds after somebody takes it out, and for 25
+seconds after somebody has used it. After that, people go on with their day although
+the player still has it in the hand. They look at it now and then. The player alarms
+them again by holding the weapon at one of them for 1.6 seconds from within 3
+metres.
+
+A person who sees such an alarming weapon within 9.5 metres does not rest. The
 person stands ready with the hands before the chest, cannot move, or stands with
 folded arms and watches, as the temper decides. Somebody beside the weapon does
 this after 0.2 to 1.3 seconds, and somebody 10 metres away after 0.9 to 2 seconds. This tense pose (`guard`, `frozen`
-or `braced`) lasts as long as the weapon is out and within 12 metres. After a
+or `braced`) lasts as long as the weapon alarms people and is within 12 metres. After a
 moment, the person walks backward, away from the weapon and with the eyes on it. Timid
 and calm people then leave. Proud and rough people stay and watch. When the weapon
 is nearer than 2.8 metres and there is no room behind them, everybody steps
@@ -304,6 +336,13 @@ near the place any more. A person always chooses the next place before leaving t
 last one, so nobody walks around without a goal. The next place is never at the
 same table or the same fire. A person who has nowhere else to go stays longer.
 
+A player can strike every resident. A resident whom a blow, a shot or a Force power
+hits falls down. A second hit with a weapon or a Force power kills somebody who lies
+on the ground. Bare hands do not kill, and the person only lies there for longer. In
+a fight with somebody else, a blow that goes astray harms nobody. The game's own
+characters cannot be killed in this way, because the story needs them. They take a
+fright instead.
+
 Somebody who was struck down stays on the ground for 25 to 40 seconds, and
 longer while the culprit stands beside them. People who come by stop and look.
 Whoever is near and no longer in a panic kneels down beside the one who lies there
@@ -316,7 +355,30 @@ gone.
 
 The `[law]` table names who hears of a crime. `told` are the tags of the game's
 own characters that a witness runs to, and `sends` is the role of the people who
-then look for the player. An area without this table has no crimes.
+then look for the player. In an area without this table, nobody tells anybody of a
+crime and nobody looks for the player.
+
+When the fright is over, people go on with their day. For 8 minutes after a crime they
+remember who did it, and they remember the worst thing that this player did. They show it
+in two ways only. When the player is within 4.2 metres, a person looks at them now and
+then. When the player is within 3.2 metres, a person can say a remark. After a remark
+nobody says another one for 35 to 80 seconds, and the same person says none for 4
+minutes. Nobody stops what they do for this.
+
+`remarks.toml` in `tools/living` has the remarks. `on` says what a remark is about:
+
+| `on` | When it is said |
+|---|---|
+| `armed` | The player has a weapon in the hand. |
+| `bumped` | The player has bumped into this person too often. |
+| `menaced` | The player held a weapon at somebody. |
+| `struck` | The player struck somebody down. |
+| `fought` | The player fought the area's law. |
+| `killed` | The player killed somebody. |
+
+`tempers` names the tempers that a remark is for. A human says a recorded line of the
+game, so `voice` names the recording and `says` is its text. Everybody else speaks in
+the sounds of their own language, with the text as a subtitle.
 
 A file in `tools/living/talks` has the conversation with those people. `moves` on a
 line is the gesture of the speaker: `talks`, `insists`, `nods` or `points`.

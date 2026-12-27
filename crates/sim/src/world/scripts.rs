@@ -1272,6 +1272,8 @@ pub(super) fn scripts(
     let state = &mut scripts.state;
     if let Some(parley) = &mut parley {
         super::residents::hail(&view, state, parley);
+        let heard = (&mut *state, &mut scripts.report);
+        super::residents::say(library, heard, parley, (now, held.world), book);
     }
     if std::mem::take(&mut state.seed_seen_datapads) {
         state.record_party_seen_templates(library.items());

@@ -6974,7 +6974,7 @@ fn dying_in_place(at: &Blended) -> bool {
             .fighter
             .as_ref()
             .and_then(|fighter| fighter.acting)
-            .is_some_and(|acting| acting.animation == sim::combat::death::DIE)
+            .is_some_and(|acting| acting.dies())
 }
 
 /// A character dead at `at` as drawn this frame, for its ragdoll: the root
@@ -10292,7 +10292,16 @@ fn place<T: Transforms>(
             let swung = baton.shown(acted, ms);
             // A body a blast throws keeps its JA pose, which its ragdoll
             // starts from (`as_drawn_dead`).
-            let whole = under <= 1.0 - WHOLE && gripping.is_none() && aims.is_empty();
+            let covers = under <= 1.0 - WHOLE && gripping.is_none() && aims.is_empty();
+            // Clips of the upper body alone leave the legs to the JA pose.
+            let whole = covers && {
+                let legs: f32 = (shown.iter())
+                    .filter(|(clip, ..)| crate::life::moves_legs(clip.clip()))
+                    .map(|&(_, _, weight)| 1.0 - weight)
+                    .chain(punched[0].map(|(_, _, weight)| 1.0 - weight))
+                    .product();
+                legs <= 1.0 - WHOLE
+            };
             let thrown = blasted(at, ms).is_some();
             // A body a bolt struck lately is posed in full too, so that it
             // flinches (`bolt_flinch`).

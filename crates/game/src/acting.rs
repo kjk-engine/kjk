@@ -1995,7 +1995,7 @@ pub fn kept_on(
     let round = blows::of(acting.animation).is_some();
     // The simulation ends a living area's clips itself.
     let life = sim::combat::idle::of_life(acting.animation);
-    acting.animation == DIE
+    acting.dies()
         || if life {
             alive
         } else if round {

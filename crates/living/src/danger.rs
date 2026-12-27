@@ -12,9 +12,10 @@ use crate::view::{Body, Who, flat, floor};
 const EASY: f32 = 2.0;
 
 impl Body {
-    /// Whether everybody keeps well away from it.
+    /// Whether everybody keeps well away from it. A weapon that somebody has
+    /// had in the hand for a while, and does nothing with, is no danger.
     pub fn dangerous(&self) -> bool {
-        self.alive && (self.armed || self.fights)
+        self.alive && (self.armed && self.hot || self.fights)
     }
 }
 

@@ -7,14 +7,14 @@ use bevy_ecs::prelude::*;
 use collision::UNIT;
 use sim_core::SimId;
 use sim_world::combat::effects::{Lasting, Modifies};
-use sim_world::combat::idle::{Acting, ActingOrigin, of_life};
+use sim_world::combat::fighter::Life;
+use sim_world::combat::idle::{Acting, ActingOrigin, DIES_IN, of_life};
 use sim_world::combat::sheet::{factions, races};
 use sim_world::math::{self, Vec3};
-use sim_world::motion::Anim;
+use sim_world::motion::{Anim, MotionState};
 use sim_world::notice::{Notice, Notices, Sound};
 use sim_world::object::LIVING_GOALS;
-use sim_world::parley::{Hail, Parley};
-use sim_world::saber::duel::swinging;
+use sim_world::parley::{Hail, Parley, Say};
 use sim_world::{
     Avatar, Clock, CombatLevel, ConversationHold, Fighting, Goal, Id, LEADER_SEAT, ModNavGoals,
     NavGoalEntry, Object, ObjectKind, PartyLeader, Player, SceneHeld, Seat, SeatsHeld, in_party,
@@ -59,6 +59,9 @@ pub struct Body {
     pub floored: bool,
     /// Its weapon is out.
     pub armed: bool,
+    /// What it has in its hands alarms people: it has only just taken it out,
+    /// or used it a moment ago (`Day::notes_arms`).
+    pub hot: bool,
     pub fights: bool,
     /// When it last fired or was last hit.
     pub loud: u64,
@@ -66,6 +69,8 @@ pub struct Body {
     pub strikes: bool,
     /// When it last fired.
     pub fired: u64,
+    /// It holds somebody in a Force power, such as lightning.
+    pub casts: bool,
     pub talks: bool,
     /// Its walk does not get on.
     pub stuck: bool,
@@ -138,6 +143,16 @@ impl Body {
         let (sin, cos) = math::sin_cos_deg(yaw + round);
         let [x, y, z] = self.at;
         [x + cos * near, y + sin * near, z]
+    }
+
+    /// Whether it points at `other` with what it has in its hands: they are
+    /// no farther `round` (degrees) from the way it faces, or it points past
+    /// the middle of them less than `beside` metres.
+    pub fn aims_at(&self, other: &Body, round: f32, beside: f32) -> bool {
+        const TOWARD: f32 = 45.0;
+        let (away, yaw) = self.way(other.at);
+        let off = self.off(yaw).abs();
+        off < round || off < TOWARD && away * math::sin_cos_deg(off).0 < beside
     }
 
     /// The floor it stands on.
@@ -250,11 +265,13 @@ pub fn bodies(world: &World, query: &mut Bodies, area: &Area, now: u64) -> Vec<B
                 alive: fighter.alive(),
                 floored: fighter.saber.floored(),
                 armed: !fighter.weapon_away(now),
+                hot: true,
                 fights: fighter.combat_until > now,
                 loud: fighter.shooting.fired_at.max(hit),
-                strikes: swinging(fighter.saber.current_move)
+                strikes: fighter.saber.current_move.attack()
                     || fighter.punched_at != 0 && now < fighter.punched_at + PUNCHES,
                 fired: fighter.shooting.fired_at,
+                casts: fighter.force.channel.is_some(),
                 talks: talk.talks(id.0),
                 stuck: mind.walker.is_some_and(|walker| walker.stuck()),
                 goes,
@@ -339,8 +356,18 @@ pub enum Order {
     Hail {
         whom: u32,
     },
+    /// Says a line of the area's remarks (`Area::remarks`) in passing.
+    Say {
+        line: u32,
+    },
     /// Becomes an enemy of the players, or stops being one.
     Hostile(bool),
+    /// Dies where it lies, of a blow by that body, and plays that clip as it
+    /// does: it stays as the clip leaves it.
+    Dies {
+        by: u32,
+        animation: u16,
+    },
 }
 
 impl Order {
@@ -525,6 +552,7 @@ pub fn carry_out(world: &mut World, area: &Area, bodies: &[Body], orders: Vec<(u
 
 fn carry_out_one(world: &mut World, area: &Area, body: &Body, order: Order) {
     let id = SimId(body.id);
+    let now = world.resource::<Clock>().time_ms;
     match order {
         Order::Go { to, run } => {
             let entry = NavGoalEntry {
@@ -610,7 +638,6 @@ fn carry_out_one(world: &mut World, area: &Area, body: &Body, order: Order) {
             });
         }
         Order::Corner([x, y, _]) => {
-            let now = world.resource::<Clock>().time_ms;
             let goal = (world.resource::<ModNavGoals>().0.get(&id.0)).map(|entry| entry.goal.point);
             let Some(mut fighting) = world.get_mut::<Fighting>(body.entity) else {
                 return;
@@ -658,6 +685,13 @@ fn carry_out_one(world: &mut World, area: &Area, body: &Body, order: Order) {
                 });
             }
         }
+        Order::Say { line } => {
+            world.get_resource_or_init::<Parley>().says.push(Say {
+                by: id,
+                dialog: area.remarks.clone(),
+                entry: line,
+            });
+        }
         Order::Slowed { by, until } => {
             let slowed = Lasting {
                 modifies: Modifies::Speed,
@@ -665,7 +699,6 @@ fn carry_out_one(world: &mut World, area: &Area, body: &Body, order: Order) {
                 until,
                 ..Lasting::BLANK
             };
-            let now = world.resource::<Clock>().time_ms;
             if let Some(mut fighting) = world.get_mut::<Fighting>(body.entity) {
                 fighting.0.effects.add(slowed, now);
             }
@@ -673,6 +706,24 @@ fn carry_out_one(world: &mut World, area: &Area, body: &Body, order: Order) {
         Order::Hostile(on) => {
             if let Some(mut fighting) = world.get_mut::<Fighting>(body.entity) {
                 fighting.0.faction = on.then_some(factions::HOSTILE_1);
+            }
+        }
+        Order::Dies { by, animation } => {
+            if let Some(mut fighting) = world.get_mut::<Fighting>(body.entity) {
+                let fighter = &mut fighting.0;
+                fighter.hp = 0;
+                fighter.life = Life::Dead;
+                fighter.fallen = None;
+                fighter.last_attacker = Some((SimId(by), now));
+                fighter.acting = Some(Acting {
+                    animation,
+                    since: now,
+                    ms: DIES_IN,
+                    origin: ActingOrigin::Script,
+                });
+            }
+            if let Some(mut player) = world.get_mut::<Player>(body.entity) {
+                player.0 = MotionState::dead(player.0.origin, body.yaw);
             }
         }
         Order::Push([x, y]) => {

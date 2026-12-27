@@ -765,6 +765,28 @@ def lying_hurt():
     yield alive(loop, 1.0, breath=2.2)
 
 
+def goes_limp():
+    """Struck once more on the ground: a jerk, and everything falls loose. The
+    clip has no breath in it, for it is the last one."""
+    clip = lying("goes_limp", 1.9, 64)
+    tracks(clip,
+           hips=[(0, LIE["hips"]), (0.1, (0, -0.29, 0.106)), (0.3, LIE["hips"])],
+           hips_r=[(0, LIE["hips_r"]), (0.12, (0, -84, 0)), (0.32, LIE["hips_r"])],
+           chest_r=[(0, LIE["chest_r"]), (0.11, (-4, 21, 0)), (0.36, (0, 2, 0)), (0.6, (2, 0, 2)), (1.0, (3, 0, 2))],
+           head_r=[(0, LIE["head_r"]), (0.13, face(6, 34)), (0.4, face(12, 0)), (0.75, face(34, 0)), (1.15, face(62, 0)), (1.3, face(60, 0))],
+           shrugL=[(0, LIE["shrugL"]), (0.12, (8, 10)), (0.6, (0, 0))], shrugR=[(0, LIE["shrugR"]), (0.12, (9, 4)), (0.6, (0, 0))],
+           curlL=[(0, LIE["curlL"]), (0.12, 0.6), (0.8, 0.28)], curlR=[(0, LIE["curlR"]), (0.12, 0.5), (0.7, 0.3)],
+           kneeL=[(0, LIE["kneeL"]), (0.35, 6), (0.9, 16)], kneeR=[(0, LIE["kneeR"])], tipL=[(0, 88)], tipR=[(0, 88)],
+           jaw=[(0, 0.15), (0.12, 0.6), (0.7, 0.3)])
+    lain(clip, 0)
+    # The left leg slides out straight, the left hand down from the ribs.
+    clip.foot("L", 0.34, **FLAT_FOOT)
+    clip.foot("L", 1.15, **{**LONG_FOOT, "x": -0.19, "yaw": 26}, arc=0.0)
+    on_ribs(clip, 0.42, touch=True)
+    clip.hand("L", 1.05, "world", (-0.45, -0.42, 0.055), (-0.55, 0.7, 0.18), (0.2, 0, -1), (-0.8, 0.0, 0.7), arc=(-0.02, 0, 0.05), touch=True)
+    yield clip
+
+
 def get_up():
     clip = lying("get_up", 3.0, 63)
     clip.middle, clip.far = (0, -0.1, 0.75), 4.9
@@ -871,4 +893,4 @@ def dust_off():
 
 
 CLIPS = (brushed_both, stumble_fwd, stumble_back, stumble_sides, square_up, back_off, startled, cower, flee, hands_up, point_call, knocked_down,
-         lying_hurt, get_up, glare, dust_off)
+         lying_hurt, goes_limp, get_up, glare, dust_off)

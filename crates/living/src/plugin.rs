@@ -11,6 +11,7 @@ use sim_world::parley::Parley;
 use sim_world::stages::{Stage, StagePlugin, StagePluginSet, StageSet};
 use sim_world::{Clock, CombatLevel, ModKvStore, ObjectData, RuleBookRes, SceneHeld, StepReason};
 
+use crate::aid::DIES;
 use crate::area::{Area, Place, Role, Temper, Thing};
 use crate::book::{Book, Entry, LEAVES, TAKES};
 use crate::crime::LEFT;
@@ -76,6 +77,8 @@ impl Living {
         &self,
         facts: impl Fn(&str) -> Option<ObjectData>,
     ) -> Result<BTreeMap<String, Arc<ObjectData>>, String> {
+        /// How long (ms) one lies there who has died: others come by and look.
+        const LIES_MS: u32 = 60_000;
         let anywhere = self.area.places.first();
         (self.area.residents.iter())
             .map(|resident| {
@@ -87,6 +90,9 @@ impl Living {
                 if let Some(place) = home.map(|at| &self.area.places[at]).or(anywhere) {
                     data.position = place.at;
                     data.yaw = place.yaw;
+                }
+                if let Some(body) = &mut data.body {
+                    body.destroy_ms = LIES_MS;
                 }
                 data.template.clone_from(template);
                 Ok((template.clone(), Arc::new(data)))
@@ -163,7 +169,7 @@ pub(crate) struct Actor {
 
 /// The clip families that people play in every area, whatever its file says:
 /// how they walk, take a fright, and see to a crime.
-const REACTS: [&str; 46] = [
+const REACTS: [&str; 47] = [
     "aid",
     "argue_a",
     "back_off",
@@ -181,6 +187,7 @@ const REACTS: [&str; 46] = [
     "frozen",
     "get_up",
     "glare",
+    DIES,
     "guard",
     "guard_back",
     "guard_turn_l",
@@ -645,12 +652,21 @@ impl<'a> Day<'a> {
         let Who::Resident(at) = self.body(actor).who else {
             return;
         };
-        let lines = self.area.residents[at].voice.get(when);
-        let Some(lines) = lines.filter(|lines| !lines.is_empty()) else {
-            return;
-        };
-        let line = (self.roll(actor, 71) * lines.len() as f32) as usize;
-        self.order(actor, Order::sound(&lines[line.min(lines.len() - 1)]));
+        self.sounds(actor, self.area.residents[at].voice.get(when));
+    }
+
+    /// One of the area's sounds for `what` is heard from `actor`.
+    pub fn sound(&mut self, actor: usize, what: &str) {
+        self.sounds(actor, self.area.sounds.get(what));
+    }
+
+    /// One of `sounds` is heard from `actor`.
+    fn sounds(&mut self, actor: usize, sounds: Option<&Vec<String>>) {
+        let sounds = sounds.map_or(&[][..], Vec::as_slice);
+        let nth = (self.roll(actor, 71) * sounds.len() as f32) as usize;
+        if let Some(sound) = sounds.get(nth) {
+            self.order(actor, Order::sound(sound));
+        }
     }
 }
 

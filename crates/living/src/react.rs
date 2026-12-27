@@ -10,8 +10,10 @@ use crate::state::{Doing, Load, MOST_FEAR, NONE, NOTHING};
 use crate::view::{ARRIVES, Body, Order, Who, flat};
 
 /// Two bodies whose boxes are this near (metres, `Body::apart`) touch: a
-/// shoulder brushes past.
-const TOUCH: f32 = 0.9;
+/// shoulder brushes past, when they come nearer to each other faster than
+/// this (metres a second).
+const TOUCH: f32 = 0.8;
+const NEARS: f32 = 0.3;
 /// How near two of the area's own people are then, who make room for each
 /// other.
 const TOUCH_OWN: f32 = 0.74;
@@ -24,14 +26,13 @@ const MOVES: f32 = 0.6;
 /// How long (ms) after one bump the next is noticed.
 const NOTICES_AGAIN: u64 = 1_400;
 /// Bumps within this time (ms) of each other add up, and from the third on
-/// they are too many. The rough ones put up with one only.
+/// they are too many.
 const REMEMBERS: u64 = 20_000;
 const TOO_MANY: u8 = 3;
-const TOO_MANY_FOR_THE_ROUGH: u8 = 2;
 /// How long (ms) after the last of them one still stands up to whoever it
 /// was, while they stand this near (metres).
-const STANDS_UP: u64 = 25_000;
-const STANDS_BY: f32 = 2.7;
+const STANDS_UP: u64 = 8_000;
+const STANDS_BY: f32 = 1.8;
 /// How often (steps) one looks round for something to be afraid of.
 const LOOKS_EVERY: u64 = 8;
 /// How far (metres) a fight and a shot worry people.
@@ -41,10 +42,17 @@ pub const HEARS: f32 = 22.0;
 /// threat.
 const THREATENS: f32 = 3.0;
 const AIMED: f32 = 14.0;
-/// How long (ms) one is threatened before one understands it, and how long
-/// after it is over the next time counts anew.
-const TAKES_IN: u64 = 700;
+/// The same for one held past them, less than this (metres) from the middle.
+const PAST: f32 = 0.5;
+/// How long (ms) one is threatened before one understands it, by a weapon
+/// that has only just come out and by one that has been out for a while, and
+/// how long after it is over the next time counts anew.
+const TAKES_IN: [u64; 2] = [700, 1_600];
 const LETS_GO: u64 = 900;
+/// For how long (ms) a weapon that somebody takes out alarms people, and one
+/// that they have used.
+const NEW: u64 = 12_000;
+const USED: u64 = 25_000;
 /// How near (metres) somebody comes before one starts, and before one is
 /// thrown back.
 const STARTLES: f32 = 2.6;
@@ -64,7 +72,7 @@ const SEES_AT_ONCE: f32 = 0.12;
 /// Fear from which one keeps away, and from which one runs.
 const WARY: f32 = 220.0;
 const RUNS: f32 = 560.0;
-const CALM: f32 = 60.0;
+pub const CALM: f32 = 60.0;
 /// How far (metres) a weapon is heard that somebody takes out, how much of a
 /// fright that is close by, and how soon (ms) after it people turn to it, who
 /// stand beside it and farther off.
@@ -77,6 +85,12 @@ const FREEZES: f32 = 0.5;
 /// hands meet the other's chest, and how hard (metres a second) they push.
 pub const SHOVES: &str = "shove";
 const SHOVE: f32 = 3.4;
+/// What is heard when they do (`Area::sounds`).
+const SHOVED: &str = "shoved";
+/// How near (metres) and how well before one (degrees) somebody is whom one
+/// can push, and how much farther off they may be once one has begun to.
+const PUSHES: [f32; 2] = [1.15, 45.0];
+const GETS_OFF: f32 = 0.25;
 /// The clip of one who has had enough of somebody: it steps up to them, chest
 /// out, and tells them to go.
 const THREATENS_BACK: &str = "square_up";
@@ -168,6 +182,7 @@ impl Day<'_> {
         }
         if self.looks_now(actor) {
             self.look_round(actor, &body);
+            self.remarks(actor);
         }
     }
 
@@ -236,23 +251,41 @@ impl Day<'_> {
         person.backed = backed;
     }
 
-    /// The body `actor` shoves is pushed when the hands reach it.
+    /// The body `actor` shoves is pushed when the hands reach it. Nobody
+    /// shoves the air: once they have stepped back, it does what comes next.
     fn shoves(&mut self, actor: usize) {
         let person = self.actors[actor].person;
         let shoves = (self.book.get(SHOVES)).filter(|clip| clip.animation == person.clip);
-        let meets = shoves.and_then(|clip| clip.when(&[SHOVES]));
-        if !meets.is_some_and(|ms| self.passes(actor, ms)) {
-            return;
-        }
-        let from = self.body(actor).clone();
-        let whom = (self.bodies.iter()).position(|other| other.id == person.of);
-        let Some(whom) = whom.filter(|&at| from.way(self.bodies[at].at).0 < 1.5) else {
+        let Some(meets) = shoves.and_then(|clip| clip.when(&[SHOVES])) else {
             return;
         };
-        let (_, yaw) = from.way(self.bodies[whom].at);
-        let (sin, cos) = sim_world::math::sin_cos_deg(yaw);
-        self.orders
-            .push((whom, Order::Push([cos * SHOVE, sin * SHOVE])));
+        if self.now >= person.began + u64::from(meets) + self.msec {
+            return;
+        }
+        let from = self.body(actor);
+        let whom = (self.bodies.iter()).position(|other| other.id == person.of);
+        let whom = whom.filter(|&whom| self.can_push(from, self.bodies[whom].at, GETS_OFF));
+        let Some(whom) = whom else {
+            if !self.play_next(actor) {
+                self.rest(actor);
+            }
+            return;
+        };
+        if self.passes(actor, meets) {
+            let (_, yaw) = from.way(self.bodies[whom].at);
+            let (sin, cos) = sim_world::math::sin_cos_deg(yaw);
+            self.orders
+                .push((whom, Order::Push([cos * SHOVE, sin * SHOVE])));
+            self.sound(actor, SHOVED);
+        }
+    }
+
+    /// Whether `body` reaches somebody at `point` with its hands to push them,
+    /// who may be so much `farther` (metres) off.
+    fn can_push(&self, body: &Body, point: [f32; 3], farther: f32) -> bool {
+        let (away, yaw) = body.way(point);
+        let [near, round] = PUSHES;
+        away < near + farther && body.off(yaw).abs() < round
     }
 
     /// Whether the clip that `actor` plays once passes `ms` in this step.
@@ -297,7 +330,8 @@ impl Day<'_> {
         // Whoever goes past brushes the shoulder. Whoever comes straight on
         // runs into it.
         let hard = other.party && closing > HARD && toward(other.speed) < -STRAIGHT * speed;
-        (hard || speed > MOVES).then(|| Contact {
+        let nears = !other.party || closing > NEARS;
+        (hard || speed > MOVES && nears).then(|| Contact {
             id: other.id,
             party: other.party,
             off: body.off(yaw),
@@ -313,7 +347,10 @@ impl Day<'_> {
         if person.bumped != 0 && since < NOTICES_AGAIN {
             return;
         }
-        let Some(contact) = self.contact(body) else {
+        let seated = person.doing == Doing::Stay && self.seated(actor);
+        // Whoever sits or leans there is not in anybody's way.
+        let contact = (self.contact(body)).filter(|contact| contact.hard || !seated);
+        let Some(contact) = contact else {
             return;
         };
         let bumps = match contact.party {
@@ -327,26 +364,22 @@ impl Day<'_> {
         if contact.party {
             person.of = contact.id;
         }
-        let seated = person.doing == Doing::Stay && self.seated(actor);
         if !contact.party && self.roll(actor, 61) > 0.35 {
             return;
         }
-        let most = match self.temper(actor) {
-            Temper::Rough => TOO_MANY_FOR_THE_ROUGH,
-            _ => TOO_MANY,
-        };
+        // To run into somebody twice is as bad as three brushes.
+        let counts = bumps + u8::from(contact.hard && bumps > 1);
         match () {
             () if native => self.brushed(actor, &contact),
-            () if bumps >= most => self.has_enough(actor, &contact, bumps > most),
-            // To run into somebody twice is as bad as three brushes.
-            () if contact.hard && bumps + 1 == most && bumps > 1 => {
-                self.has_enough(actor, &contact, false);
+            () if counts >= TOO_MANY => {
+                self.has_enough(actor, &contact, bumps > TOO_MANY);
+                let person = self.person(actor);
+                person.bumps = person.bumps.max(TOO_MANY);
             }
             () if contact.hard => self.stumbles(actor, &contact, seated),
-            () if seated => {}
             () => self.brushed(actor, &contact),
         }
-        if contact.party && !native {
+        if contact.party && !native && (contact.hard || bumps > 1) {
             self.side_with_it(actor, contact.id, bumps);
         }
     }
@@ -451,14 +484,19 @@ impl Day<'_> {
     /// it has done that before (`again`).
     fn has_enough(&mut self, actor: usize, contact: &Contact, again: bool) {
         /// How long (ms) it keeps its eyes on them after that.
-        const STARES: u32 = 5_000;
+        const STARES: u32 = 2_500;
         let toward = (contact.yaw, self.now);
         let temper = self.temper(actor);
+        let body = self.body(actor);
+        let whom = self.body_with(contact.id).map(|whom| whom.at);
+        let sits = self.doing(actor) == Doing::Stay && self.seated(actor);
+        let pushes = !sits && whom.is_some_and(|whom| self.can_push(body, whom, 0.0));
         match temper {
             Temper::Rough | Temper::Proud if again => {
                 self.answers(actor, &[THREATENS_BACK, "wait_crossed"], STARES, toward);
             }
-            Temper::Rough => self.answers(actor, &[SHOVES, "glare"], 0, toward),
+            Temper::Rough if pushes => self.answers(actor, &[SHOVES, "glare"], 0, toward),
+            Temper::Rough => self.answers(actor, &["wave_off", "glare"], 0, toward),
             Temper::Proud => self.answers(actor, &["argue_a"], 4_200, toward),
             Temper::Calm => self.answers(actor, &["wave_off", "back_off"], 0, toward),
             Temper::Timid => {
@@ -466,7 +504,9 @@ impl Day<'_> {
                 self.lets_go(actor);
             }
         }
-        self.voice(actor, "annoyed");
+        if !self.says(actor, "bumped") {
+            self.voice(actor, "annoyed");
+        }
         if matches!(temper, Temper::Calm | Temper::Timid) {
             let now = self.now;
             let person = self.person(actor);
@@ -487,8 +527,7 @@ impl Day<'_> {
             .filter(|(away, _)| *away < STANDS_BY);
         let bold = matches!(self.temper(actor), Temper::Rough | Temper::Proud)
             && matches!(body.who, Who::Resident(_));
-        let enough = person.bumps >= TOO_MANY_FOR_THE_ROUGH;
-        let Some((_, yaw)) = of.filter(|_| bold && enough) else {
+        let Some((_, yaw)) = of.filter(|_| bold && person.bumps >= TOO_MANY) else {
             return false;
         };
         if self.now >= person.bumped + STANDS_UP {
@@ -605,7 +644,9 @@ impl Day<'_> {
         let Some((of, armed, away, yaw)) = near else {
             return false;
         };
-        if !self.shows_again(actor, away) {
+        let sits = person.doing == Doing::Stay && self.seated(actor);
+        // Nobody gets up for one who only comes by.
+        if sits && !armed || !self.shows_again(actor, away) {
             return false;
         }
         let (sin, cos) = sim_world::math::sin_cos_deg(yaw);
@@ -621,7 +662,7 @@ impl Day<'_> {
         if armed && self.on_guard(actor) {
             return true;
         }
-        if person.doing == Doing::Stay && self.seated(actor) {
+        if sits {
             self.get_up(actor);
             return true;
         }
@@ -720,16 +761,31 @@ impl Day<'_> {
     }
 
     /// Notes when one of the players or of their companions takes a weapon
-    /// out: that is heard.
+    /// out, which is heard, and when they last used one. For a while after
+    /// that their weapons alarm people (`Body::hot`).
     pub fn notes_arms(&mut self) {
-        let armed = (self.bodies.iter()).filter(|body| body.party && body.alive && body.armed);
+        /// How long (ms) after the last note of it the next one is made.
+        const NOTES: u64 = 500;
+        let now = self.now;
+        let party = (self.bodies.iter()).filter(|body| body.party && body.alive);
+        let armed = party.clone().filter(|body| body.armed);
         let count = armed.clone().count() as u8;
         let who = armed.max_by_key(|body| body.leads).map(|body| body.id);
+        let fired = |body: &Body| body.fired != 0 && now.saturating_sub(body.fired) <= self.msec;
+        let rages = { party }.any(|body| body.strikes || body.casts || body.fights || fired(body));
         let trouble = &mut self.trouble;
         if let Some(who) = who.filter(|_| count > trouble.arms) {
-            (trouble.drew, trouble.drawn) = (who, self.now);
+            (trouble.drew, trouble.drawn) = (who, now);
         }
         trouble.arms = count;
+        if rages && now >= trouble.raged + NOTES {
+            trouble.raged = now;
+        }
+        let lately = |when: u64, long: u64| when != 0 && now < when + long;
+        let hot = lately(trouble.drawn, NEW) || lately(trouble.raged, USED);
+        for body in self.bodies.iter_mut().filter(|body| body.party) {
+            body.hot = hot;
+        }
     }
 
     /// Takes in what there is to be afraid of, and says who threatens it,
@@ -739,6 +795,7 @@ impl Day<'_> {
         let takes = self.temper(actor).takes();
         let every = LOOKS_EVERY as f32 * self.dt;
         let (mut threat, mut noise) = (None, false);
+        let menaced = self.actors[actor].person.menaced;
         let mut frights: Vec<(f32, f32, u32)> = Vec::new();
         let looked = now.saturating_sub((every * 1000.0) as u64);
         let drew = self.body_with(self.trouble.drew);
@@ -761,16 +818,25 @@ impl Day<'_> {
                 let near = 1.0 - away / (HEARS * 1.25);
                 frights.push((520.0 * near, MOST_FEAR, other.id));
             }
-            let arms = other.armed && other.party && away < SEES_ARMS;
+            let aims = other.leads
+                && other.armed
+                && !other.talks
+                && away < THREATENS
+                && other.aims_at(body, AIMED, PAST);
+            // One that has been out for a while alarms only those at whom it
+            // is held on and on.
+            let slow = TAKES_IN[usize::from(!other.hot)];
+            let held = now.saturating_sub(menaced[1]) <= LETS_GO && now >= menaced[0] + slow;
+            let alarms = other.party && other.armed && away < SEES_ARMS;
+            let arms = alarms && (other.hot || aims);
             let fight = other.fights && away < SEES_FIGHT;
             if !(arms || fight) || !self.sees(body, other) {
                 continue;
             }
-            if arms {
-                let aims = other.leads && other.off(yaw + 180.0).abs() < AIMED && away < THREATENS;
-                if aims && threat.is_none_or(|(_, _, nearest)| away < nearest) {
-                    threat = Some((other.id, yaw, away));
-                }
+            if aims && threat.is_none_or(|((_, _, nearest), _)| away < nearest) {
+                threat = Some(((other.id, yaw, away), held));
+            }
+            if arms && (other.hot || held) {
                 let near = 1.0 - away / SEES_ARMS;
                 let most = if aims { RUNS - 20.0 } else { RUNS - 120.0 };
                 frights.push((340.0 * every * near.max(0.25), most, other.id));
@@ -796,7 +862,7 @@ impl Day<'_> {
         if noise && person.alarm == WATCHES && now >= person.backed + BACKS[0] {
             person.alarm = 0;
         }
-        if let Some((whom, ..)) = threat {
+        if let Some(((whom, ..), _)) = threat {
             if now.saturating_sub(person.menaced[1]) > LETS_GO {
                 person.menaced[0] = now;
             }
@@ -806,8 +872,7 @@ impl Day<'_> {
         if person.fear(now) < CALM {
             person.of = of;
         }
-        let since = person.menaced[0];
-        threat.filter(|_| now >= since + TAKES_IN)
+        threat.filter(|(_, held)| *held).map(|(threat, _)| threat)
     }
 
     pub fn sees(&self, body: &Body, other: &Body) -> bool {
@@ -825,7 +890,7 @@ impl Day<'_> {
     fn takes_fright(&mut self, actor: usize, fear: f32, threat: Option<(u32, f32, f32)>) {
         /// With so little more fear than one looks up with, one stays seated:
         /// it would be gone by the time one stands.
-        const FADES: f32 = 35.0;
+        const FADES: f32 = 70.0;
         let now = self.now;
         let person = self.actors[actor].person;
         let temper = self.temper(actor);

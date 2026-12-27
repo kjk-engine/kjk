@@ -328,16 +328,35 @@ pub(super) fn bark(
     (who, strref): (ObjectId, u32),
     book: &rules::RuleBook,
 ) {
-    let text = Said::StrRef(strref);
+    says_over(
+        library,
+        state,
+        report,
+        now,
+        (who, Said::StrRef(strref)),
+        book,
+    );
+}
+
+/// `who` says `text` outside any conversation, over its head and in the
+/// transcript.
+pub(crate) fn says_over(
+    library: &super::Library,
+    state: &mut super::State,
+    report: &mut super::Report,
+    now: u64,
+    (who, text): (ObjectId, Said),
+    book: &rules::RuleBook,
+) {
     state.talk.barks.push(Bark {
         who,
         until_ms: now + bark_ms_with_rules(library, &text, book),
-        text,
+        text: text.clone(),
     });
     report.talk.push(Line::Bark {
         ms: now,
         who,
-        text: Said::StrRef(strref),
+        text,
         conversation: false,
     });
 }

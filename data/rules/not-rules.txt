@@ -1425,6 +1425,7 @@ crates/combat_rtwp_types/src/rows.rs VERSION  # schema version byte (1) of the r
 crates/combat_rtwp_types/src/rows.rs WALK  # bit flag in Slot::flags marking a walking script move
 crates/sim_world/src/combat/sheet.rs UNARMED_WIELD  # KOTOR wield animation class number for bare hands (same as combat::rounds::UNARMED)
 crates/sim/src/world/residents.rs EVERY  # engine: how many steps lie between two searches for dead residents
+crates/sim_world/src/combat/idle.rs DIES_IN  # engine: the length that marks a background resident's clip as one somebody dies in
 crates/sim_world/src/combat/idle.rs LIFE_LOOP  # numbering: where the looping clips of background residents are numbered from
 crates/sim_world/src/combat/idle.rs LIFE_ONCE  # numbering: where the clips that background residents play once are numbered from
 crates/sim_world/src/combat/idle.rs LIFE_OVER  # numbering: from a resident's clip for the whole body to the one for the upper body

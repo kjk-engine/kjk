@@ -14,6 +14,8 @@ use crate::view::{ARRIVES, Body, Who, flat};
 const CONCERNS: f32 = 9.0;
 /// The clips of somebody who was struck down.
 const LYING: [&str; 3] = ["knocked_down", "lying_hurt", "get_up"];
+/// The clip with which somebody dies who lies there.
+pub const DIES: &str = "goes_limp";
 /// The clips of somebody who kneels beside them.
 const TENDS: &str = "aid";
 /// How far (metres) the chest and the head of one who lies on the back are
@@ -45,30 +47,42 @@ impl Day<'_> {
         self.doing(actor) == Doing::Act && clip.is_some_and(|clip| LYING.contains(&&*clip.name))
     }
 
+    /// Whether `actor` is on the ground, struck down or dead.
+    pub fn is_fallen(&self, actor: usize) -> bool {
+        let body = self.body(actor);
+        self.lies(actor) || !body.alive && matches!(body.who, Who::Resident(_))
+    }
+
+    /// Whether `actor`, who was struck down, gets up now.
+    pub fn gets_up(&self, actor: usize) -> bool {
+        let clip = self.book.played_by(self.actors[actor].person.clip);
+        clip.is_some_and(|clip| clip.name == LYING[2])
+    }
+
     /// Whether `actor` lies still, struck down, and does not get up yet.
     pub fn is_down(&self, actor: usize) -> bool {
         let down = self.book.get("lying_hurt").map(|clip| clip.animation);
         down == Some(self.actors[actor].person.clip)
     }
 
-    /// Whether somebody who was struck down lies near `point`.
+    /// Whether somebody lies near `point`, struck down or dead.
     pub fn somebody_lies_near(&self, point: Vec3) -> bool {
         (0..self.actors.len())
-            .any(|other| self.body(other).way(point).0 < CONCERNS && self.lies(other))
+            .any(|other| self.body(other).way(point).0 < CONCERNS && self.is_fallen(other))
     }
 
     /// Whether `actor` sees somebody lie there, however far off.
     pub fn sees_fallen(&self, actor: usize) -> bool {
         let sees = |other: usize| self.sees(self.body(actor), self.body(other));
-        (0..self.actors.len()).any(|other| other != actor && self.lies(other) && sees(other))
+        (0..self.actors.len()).any(|other| other != actor && self.is_fallen(other) && sees(other))
     }
 
-    /// Who lies there, struck down, that `actor` sees: the nearest one, and how
-    /// far off they are.
+    /// Who lies there, struck down or dead, that `actor` sees: the nearest
+    /// one, and how far off they are.
     pub fn fallen(&self, actor: usize) -> Option<(usize, f32)> {
         let body = self.body(actor);
         (0..self.actors.len())
-            .filter(|&other| other != actor && self.lies(other))
+            .filter(|&other| other != actor && self.is_fallen(other))
             .map(|other| (other, body.way(self.body(other).at).0))
             .filter(|&(other, away)| away < CONCERNS && self.sees(body, self.body(other)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -135,7 +149,7 @@ impl Day<'_> {
     /// each of them is: nobody walks over them.
     pub fn stretched(&self, actor: usize) -> Vec<Body> {
         (0..self.actors.len())
-            .filter(|&other| other != actor && self.lies(other))
+            .filter(|&other| other != actor && self.is_fallen(other))
             .flat_map(|other| {
                 let lies = self.body(other);
                 [CHEST, HEAD].map(|far| {
@@ -401,10 +415,8 @@ impl Day<'_> {
                 // It gets up after them.
                 let done = other.is_none_or(|other| {
                     let them = &self.actors[other].person;
-                    (self.book.played_by(them.clip)).is_some_and(|clip| {
-                        clip.name == LYING[2]
-                            && self.now + u64::from(clip.ms) >= them.turn + RISES_FIRST
-                    })
+                    let long = (self.book.played_by(them.clip)).map_or(0, |clip| clip.ms.into());
+                    self.gets_up(other) && self.now + long >= them.turn + RISES_FIRST
                 });
                 let looped = (self.book.played_by(person.clip)).is_some_and(|clip| clip.loops);
                 if self.now >= person.turn && !self.play_next(actor) {

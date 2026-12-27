@@ -54,6 +54,10 @@ pub struct Area {
     /// What one hears of the place itself: a fire, a radio, a generator.
     #[serde(default, rename = "noise")]
     pub noises: Vec<Noise>,
+    /// The conversation (a DLG) that has the residents' remarks as its
+    /// entries (`Resident::remarks`).
+    #[serde(default)]
+    pub remarks: String,
 }
 
 /// Who looks after the peace in an area: a witness of a crime tells one of
@@ -76,6 +80,12 @@ pub struct Noise {
     /// How long after one began the next does (seconds), at least and at
     /// most. As long as the sound is, it goes on without a break.
     pub every: [f32; 2],
+    /// How far off (metres) it is as loud as it is at all, and how far off one
+    /// hears nothing of it any more.
+    pub heard: [f32; 2],
+    /// How loud it is at most, from 0 to 1.
+    #[serde(default = "one")]
+    pub loud: f32,
 }
 
 /// Something to do at a place. Each clip is named by its family: `lean_back`
@@ -322,6 +332,12 @@ pub struct Resident {
     /// event of a clip (`laugh`) is heard with it.
     #[serde(default)]
     pub voice: BTreeMap<String, Vec<String>>,
+    /// What it says to a player in passing (`recall`), by what it is about:
+    /// `menaced`, `struck`, `fought` or `killed` for what the player has done,
+    /// `armed` for the weapon in their hand, and `bumped` when they have run
+    /// into it once too often. The numbers are of entries of `Area::remarks`.
+    #[serde(default)]
+    pub remarks: BTreeMap<String, Vec<u32>>,
     /// The conversation it begins when it speaks for the law (a DLG). Its
     /// scripts set one of the speaker's local booleans: 1 when the player
     /// has paid, 2 when the player has talked it round, and 3 when the player
@@ -544,6 +560,10 @@ impl Area {
         if let Some((name, [least, most])) = { ranges }.find(|(_, range)| !Area::range(*range)) {
             return Some(format!("{name}: {least} to {most} seconds is no time"));
         }
+        if let Some(noise) = (self.noises.iter()).find(|noise| !Area::range(noise.heard)) {
+            let [near, far] = noise.heard;
+            return Some(format!("noise at {:?}: {near} to {far} metres", noise.at));
+        }
         for (kind, role) in &self.roles {
             let [least, most] = role.shifts;
             if least > most || most == u8::MAX {
@@ -665,6 +685,9 @@ impl Area {
                 .any(|other| other.template == *name)
             {
                 return Some(format!("two residents have the template {name}"));
+            }
+            if self.remarks.is_empty() && !resident.remarks.is_empty() {
+                return Some(format!("resident {name}: remarks of no conversation"));
             }
             if let Some(home) = &resident.home
                 && self.place(home).is_none()

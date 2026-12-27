@@ -1,4 +1,5 @@
-"""Makes conversations (DLGs of KOTOR II) from a file of lines and answers.
+"""Makes conversations (DLGs of KOTOR II) from a file of lines and answers
+(`talks`), and from the lines that people say in passing (`remarks`).
 
 `spoken` names the conversations, each with the row of `alienvo.2da` whose
 speech is heard in it. `start` names the lines it can begin with. A
@@ -39,7 +40,7 @@ def node(number, entry, way, to):
         ("Speaker", "string", ""),
         ("Listener", "string", ""),
         ("Text", "text", entry["text"]),
-        ("VO_ResRef", "resref", ""),
+        ("VO_ResRef", "resref", entry.get("voice", "")),
         ("Sound", "resref", ""),
         ("Script", "resref", does[0][0]),
         ("ActionParam1", "int", does[0][1]),
@@ -55,6 +56,21 @@ def node(number, entry, way, to):
     ])
 
 
+def conversation(race, said, replied, start):
+    return gff.write("DLG ", [
+        ("DelayEntry", "dword", 0),
+        ("DelayReply", "dword", 0),
+        ("ConversationType", "int", 0),
+        ("AlienRaceOwner", "int", race),
+        ("Skippable", "byte", 1),
+        ("EndConversation", "resref", ""),
+        ("EndConverAbort", "resref", ""),
+        ("EntryList", "list", said),
+        ("ReplyList", "list", replied),
+        ("StartingList", "list", start),
+    ])
+
+
 def talks(source):
     """The conversations of `source`, by name."""
     with open(source, "rb") as file:
@@ -65,15 +81,21 @@ def talks(source):
             for at, line in enumerate(lines.values())]
     replied = [node(at, answer, "EntriesList", links(answer["to"], line_at, lines))
                for at, answer in enumerate(answers.values())]
-    return {name: gff.write("DLG ", [
-        ("DelayEntry", "dword", 0),
-        ("DelayReply", "dword", 0),
-        ("ConversationType", "int", 0),
-        ("AlienRaceOwner", "int", race),
-        ("Skippable", "byte", 1),
-        ("EndConversation", "resref", ""),
-        ("EndConverAbort", "resref", ""),
-        ("EntryList", "list", said),
-        ("ReplyList", "list", replied),
-        ("StartingList", "list", links(plan["start"], line_at, lines)),
-    ]) for name, race in plan["spoken"].items()}
+    return {name: conversation(race, said, replied, links(plan["start"], line_at, lines))
+            for name, race in plan["spoken"].items()}
+
+
+def remarks(lines):
+    """The conversation that has the `lines` of `remarks.toml`, each of which
+    is said by itself."""
+    said = [node(at, {"text": line["says"], **line}, "RepliesList", []) for at, line in enumerate(lines)]
+    return conversation(0, said, [], links(range(len(lines)), range(len(lines)), lines))
+
+
+def remarks_of(lines, tongue, voice, temper):
+    """The numbers of those of the `lines` that somebody says, by what they
+    are said on: one with a `tongue` of `voices.toml` (and the `voice` it has
+    there) and a `temper`."""
+    own = [(at, line) for at, line in enumerate(lines)
+           if temper in line["tempers"] and (line["tongue"] == tongue if "voice" in line else "remark" in voice)]
+    return {on: [at for at, line in own if on in line["on"]] for on in sorted({on for _, line in own for on in line["on"]})}

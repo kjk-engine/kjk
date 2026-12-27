@@ -390,21 +390,21 @@ yaw = 90
 
 [[place]]
 id = "ref_ground_1"
-at = [-59.16, 5.95]
+at = [-58.72, 5.95]
 yaw = 0
 does = ["sit_ground"]
 liked = 1.6
 
 [[place]]
 id = "ref_ground_2"
-at = [-50.0, -5.53]
+at = [-50.0, -5.21]
 yaw = 90
 does = ["sit_ground"]
 liked = 1.6
 
 [[place]]
 id = "ref_lean"
-at = [-46.4, 6.55]
+at = [-46.4, 6.45]
 yaw = 270
 does = ["lean"]
 

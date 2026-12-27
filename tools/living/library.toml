@@ -58,7 +58,7 @@ places = [
     { id = "e", at = [0.75, 0.2], yaw = 195, does = ["warm"] },
     { id = "w", at = [-0.75, 0.2], yaw = -15, does = ["warm"] },
 ]
-noises = [{ at = [0, 0, 0.8], sounds = ["amb_fire"], every = [7.4, 7.4] }]
+noises = [{ at = [0, 0, 0.8], sounds = ["amb_fire"], every = [7.4, 7.4], heard = [1.2, 9.0], loud = 0.7 }]
 lamps = [{ at = [0, 0, 1.2], colour = [1.0, 0.56, 0.24], reach = 4.2, strength = 1.7, waver = 0.35 }]
 
 # One sweeps with the bucket at the right hand.
@@ -84,8 +84,8 @@ lamps = [
     { at = [0.6, -1.5, 2.6], colour = [1.0, 0.78, 0.54], reach = 3.5, strength = 1.2, waver = 0.0 },
 ]
 noises = [
-    { at = [0.9, 0.0, 1.3], sounds = ["al_cantina_band"], every = [8.4, 8.4] },
-    { at = [-0.5, -0.4, 1.1], sounds = ["amb_steam_a"], every = [5.0, 16.0] },
+    { at = [0.9, 0.0, 1.3], sounds = ["al_cantina_band"], every = [8.4, 8.4], heard = [1.5, 14.0], loud = 0.5 },
+    { at = [-0.5, -0.4, 1.1], sounds = ["amb_steam_a"], every = [5.0, 16.0], heard = [1.5, 8.0] },
 ]
 effects = [{ effect = "effects/env/water_steam2.efx", at = [-0.25, -0.45, 1.2], every = 0.45 }]
 
@@ -140,12 +140,12 @@ places = [{ id = "a", at = [0, -0.5], yaw = 90, does = ["shelf"] }]
 [model.life_machine]
 solid = [[[0, 0.225, 0.425], [0.9, 0.45, 0.85]]]
 places = [{ id = "a", at = [0, -0.54], yaw = 90, does = ["kneel"], liked = 2.5 }]
-noises = [{ at = [0, 0.2, 0.5], sounds = ["amb_elecsprk_01"], every = [9.0, 32.0] }]
+noises = [{ at = [0, 0.2, 0.5], sounds = ["amb_elecsprk_01"], every = [25.0, 70.0], heard = [1.0, 7.0], loud = 0.2 }]
 lamps = [{ at = [-0.3, -0.4, 1.0], colour = [1.0, 0.9, 0.72], reach = 3.5, strength = 1.4, waver = 0.0 }]
 
 [model.life_panel]
 places = [{ id = "a", at = [0, -0.52], yaw = 90, does = ["panel"], liked = 2.0 }]
-noises = [{ at = [0, 0, 1.3], sounds = ["al_light_hum1"], every = [4.3, 4.3] }]
+noises = [{ at = [0, 0, 1.3], sounds = ["al_light_hum1"], every = [4.3, 4.3], heard = [0.8, 4.0], loud = 0.4 }]
 lamps = [{ at = [0, -0.45, 1.6], colour = [0.55, 0.9, 0.8], reach = 2.8, strength = 1.0, waver = 0.04 }]
 
 [model.life_console]
@@ -156,7 +156,7 @@ lamps = [{ at = [0, -0.25, 1.5], colour = [0.45, 0.8, 1.0], reach = 2.8, strengt
 [model.life_lamppost]
 solid = [[[0, 0, 1.5], [0.5, 0.5, 3.0]]]
 lamps = [{ at = [0, -0.12, 2.75], colour = [1.0, 0.88, 0.72], reach = 7.0, strength = 1.9, waver = 0.0 }]
-noises = [{ at = [0, 0, 2.7], sounds = ["al_light_hum1"], every = [4.3, 4.3] }]
+noises = [{ at = [0, 0, 2.7], sounds = ["al_light_hum1"], every = [4.3, 4.3], heard = [1.5, 5.0], loud = 0.4 }]
 
 [model.life_lampspan]
 # One light for its whole string of small lamps.
@@ -249,10 +249,11 @@ crate = ["pl_plstcrt_close"]
 take = ["pl_plstcrt_open"]
 put = ["pl_plstcrt_close"]
 drop = ["pl_metalbx_close"]
-shove = ["cb_ht_unarmclth1"]
-slap = ["cb_ht_unarmclth1"]
-clap = ["cb_ht_unarmclth1"]
-pat = ["cb_ht_unarmclth1"]
+# Only heard when the hands of a shove meet somebody.
+shoved = ["fs_stone_soft[123]"]
+slap = ["fs_stone_soft[123]"]
+clap = ["fs_stone_soft[123]"]
+pat = ["fs_stone_soft[123]"]
 knee = ["fs_metal_soft1"]
 tap = ["fs_metal_soft1"]
 body_fall = ["bf_normal_metal"]

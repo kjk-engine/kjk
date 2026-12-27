@@ -24,6 +24,7 @@ mod haul;
 mod heed;
 pub mod plugin;
 mod react;
+mod recall;
 mod routine;
 mod scene;
 mod stance;

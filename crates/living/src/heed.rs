@@ -112,8 +112,12 @@ impl Day<'_> {
         }
     }
 
-    /// Whom `actor` keeps away from, and how far (metres).
+    /// Whom `actor` keeps away from, and how far (metres): those of the
+    /// players' who are dangerous now, and one whom the law looks for, as long
+    /// as `actor` is afraid of them.
     pub fn shuns(&self, actor: usize) -> Option<(&Body, f32)> {
+        /// Somebody with less fear than this is not.
+        const AFRAID: f32 = 200.0;
         let lawful = (self.area.law.as_ref()).is_some_and(|law| law.sends == self.kind(actor));
         let body = self.body(actor);
         let berth = match self.temper(actor) {
@@ -123,20 +127,20 @@ impl Day<'_> {
             Temper::Calm => 4.6,
             Temper::Timid => 5.6,
         };
-        // Nor does anybody go near one whom the law looks for.
-        let wanted = matches!(self.trouble.stage, Stage::Hunt | Stage::Talk);
-        let wary = self.now < self.trouble.wary || wanted;
         let person = &self.actors[actor].person;
-        let armed = |other: &Body| {
-            other.armed
+        let (of, fear) = (person.of, person.fear(self.now));
+        let hunted = matches!(self.trouble.stage, Stage::Hunt | Stage::Talk) && fear > AFRAID;
+        let wanted = |other: &Body| hunted && other.id == of && other.id == self.trouble.culprit;
+        let dangerous = |other: &Body| {
+            other.dangerous()
                 && body.way(other.at).0 < SEES_ARMS
-                && (person.of == other.id && person.fear(self.now) > 0.0 || self.sees(body, other))
+                && (of == other.id && fear > 0.0 || self.sees(body, other))
         };
         (self.bodies.iter())
             .filter(|other| other.party && other.alive)
             .filter_map(|other| match () {
-                () if armed(other) => Some((other, berth)),
-                () if wary && other.leads => Some((other, berth * 0.8)),
+                () if dangerous(other) => Some((other, berth)),
+                () if wanted(other) => Some((other, berth * 0.8)),
                 () => None,
             })
             .min_by(|a, b| body.way(a.0.at).0.total_cmp(&body.way(b.0.at).0))
@@ -566,15 +570,14 @@ impl Day<'_> {
             let (_, yaw) = body.way(other.at);
             body.off(yaw).abs() < wide
         };
-        let armed = (self.bodies.iter())
-            .filter(|other| other.party && other.alive && (other.armed || other.id == person.of))
-            .filter(|other| other.armed || person.fear(self.now) > 0.0)
+        let dangerous = (self.bodies.iter())
+            .filter(|other| other.party && other.dangerous())
             .map(|other| (other, body.way(other.at).0))
             .filter(|(other, away)| {
                 *away < WATCHES && ahead(other, 115.0) && self.sees(body, other)
             })
             .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((other, _)) = armed {
+        if let Some((other, _)) = dangerous {
             return other.id;
         }
         if let Some(other) = self.noise(body).filter(|other| ahead(other, 115.0)) {
@@ -586,7 +589,7 @@ impl Day<'_> {
         // What one looks up for, one does not look at all the time.
         let looks = hashed(self.now / LOOKS_MS, body.id, 141);
         let hurt = (0..self.actors.len())
-            .filter(|&other| other != actor && self.lies(other))
+            .filter(|&other| other != actor && self.is_fallen(other))
             .map(|other| self.body(other))
             .find(|other| body.way(other.at).0 < HURT && ahead(other, 100.0));
         if let Some(other) = hurt.filter(|_| looks < 0.75) {
@@ -604,6 +607,9 @@ impl Day<'_> {
             .find_map(|them| self.body_with(them.person.of));
         if let Some(other) = rude.filter(|other| other.party && ahead(other, 115.0)) {
             return other.id;
+        }
+        if let Some(player) = self.has_in_mind(actor, looks) {
+            return player;
         }
         if person.doing == Doing::Stay
             && let Some((speaker, _)) = self.speaker(actor)

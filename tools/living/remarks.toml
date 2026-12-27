@@ -1,0 +1,164 @@
+# What residents say to a player in passing. `make_mod.py` makes a conversation
+# of it, whose lines they say one at a time.
+#
+# Each line has what it `says`, and what it is said `on`: "armed" (the player
+# has a weapon in the hand), "bumped" (they have run into this one once too
+# often), and for what they have done and people remember "menaced", "struck",
+# "fought" and "killed". Only those of one of its `tempers` say it.
+#
+# A line with a `voice` is one that KOTOR II has recorded. The voices of its
+# `tongue` say it. Every other line is said by those whose speech needs
+# subtitles: they are heard in their own tongue (`remark` in `voices.toml`).
+
+[[line]]
+says = "All right. I don't want any trouble with you."
+voice = "302hussef040"
+tongue = "human_m"
+on = ["menaced", "struck", "fought", "killed"]
+tempers = ["timid", "calm"]
+
+[[line]]
+says = "There's no need to be belligerent. I'll leave you alone."
+voice = "302odis007"
+tongue = "human_m"
+on = ["menaced", "struck", "bumped"]
+tempers = ["timid", "calm"]
+
+[[line]]
+says = "Getting to where you can't even walk the streets anymore."
+voice = "512gen_citi004"
+tongue = "human_m"
+on = ["struck", "fought", "killed"]
+tempers = ["calm", "proud"]
+
+[[line]]
+says = "What's going on? There isn't more fighting, is there?"
+voice = "502gen_citi001"
+tongue = "human_m"
+on = ["armed", "fought"]
+tempers = ["timid", "calm"]
+
+[[line]]
+says = "I have nothing to say to you. Leave me alone."
+voice = "403kumus015"
+tongue = "human_m"
+on = ["struck", "killed"]
+tempers = ["calm", "proud"]
+
+[[line]]
+says = "Stay out of trouble."
+voice = "502mp_riike056"
+tongue = "human_m"
+on = ["armed", "menaced", "struck", "fought"]
+tempers = ["proud", "rough"]
+
+[[line]]
+says = "What are you looking at? This is none of your business."
+voice = "502intgate006"
+tongue = "human_m"
+on = ["armed", "menaced", "killed"]
+tempers = ["proud", "rough"]
+
+[[line]]
+says = "Just stay out of my way, mudlicker."
+voice = "605nallek031"
+tongue = "human_m"
+on = ["bumped", "struck", "killed"]
+tempers = ["rough"]
+
+[[line]]
+says = "Space yourself, offworlder."
+voice = "503panar038"
+tongue = "human_m"
+on = ["bumped"]
+tempers = ["proud", "rough"]
+
+[[line]]
+says = "Quit wasting my time."
+voice = "302odis011"
+tongue = "human_m"
+on = ["bumped"]
+tempers = ["calm", "proud"]
+
+[[line]]
+says = "What's going on? There isn't more fighting, is there?"
+voice = "502gen_citf001"
+tongue = "human_f"
+on = ["armed", "fought", "killed"]
+tempers = ["timid", "calm", "proud"]
+
+[[line]]
+says = "Get away from me, you scum!"
+voice = "302kahranna019"
+tongue = "human_f"
+on = ["struck", "killed"]
+tempers = ["proud", "rough"]
+
+[[line]]
+says = "Did something just happen?"
+voice = "503wtress005"
+tongue = "human_f"
+on = ["menaced", "struck", "fought"]
+tempers = ["timid", "calm"]
+
+[[line]]
+says = "If you don't mind, I'm busy."
+voice = "601dillan024"
+tongue = "human_f"
+on = ["bumped", "menaced", "struck"]
+tempers = ["timid", "calm", "proud"]
+
+[[line]]
+says = "I saw nothing. Please, I do not want any trouble."
+on = ["struck", "fought", "killed"]
+tempers = ["timid"]
+
+[[line]]
+says = "Do you need that weapon in your hand?"
+on = ["armed"]
+tempers = ["timid", "calm"]
+
+[[line]]
+says = "Nobody here wants a fight. Put that away."
+on = ["armed", "menaced"]
+tempers = ["calm", "proud"]
+
+[[line]]
+says = "Nice weapon. Now put it away."
+on = ["armed"]
+tempers = ["rough"]
+
+[[line]]
+says = "You scared people here. They have enough to be scared of."
+on = ["menaced"]
+tempers = ["calm", "proud"]
+
+[[line]]
+says = "I know what you did. Leave the people here alone."
+on = ["struck", "killed"]
+tempers = ["calm", "proud"]
+
+[[line]]
+says = "Try that with me and see what happens."
+on = ["menaced", "struck", "killed"]
+tempers = ["rough"]
+
+[[line]]
+says = "You fought the Exchange and you are still walking? They will not forget your face."
+on = ["fought"]
+tempers = ["calm", "proud", "rough"]
+
+[[line]]
+says = "Please, watch where you are going."
+on = ["bumped"]
+tempers = ["timid", "calm"]
+
+[[line]]
+says = "Look where you walk!"
+on = ["bumped"]
+tempers = ["proud"]
+
+[[line]]
+says = "Walk into me one more time and you will be sorry."
+on = ["bumped"]
+tempers = ["rough"]

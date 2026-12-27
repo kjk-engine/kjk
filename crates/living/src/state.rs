@@ -22,7 +22,7 @@ pub const NONE: u16 = u16::MAX;
 pub const QUEUE: usize = 4;
 /// The most fear there is, and how much of it goes each second.
 pub const MOST_FEAR: f32 = 1000.0;
-const CALMS_PER_S: f32 = 10.0;
+const CALMS_PER_S: f32 = 20.0;
 /// No thing (`Person::keeps`), and nobody (`Person::looks`).
 pub const NOTHING: u8 = u8::MAX;
 pub const NOBODY: u32 = u32::MAX;
@@ -225,6 +225,8 @@ pub struct Person {
     /// The place it keeps free for the box it is about to lift, and then
     /// carries there.
     pub brings: u16,
+    /// When it last remarked on a player (`recall`).
+    pub said: u64,
 }
 
 impl Default for Person {
@@ -268,6 +270,7 @@ impl Default for Person {
             turned: 0,
             shifts: 0,
             brings: NONE,
+            said: 0,
         }
     }
 }
@@ -281,6 +284,7 @@ impl Person {
             feared: self.feared,
             of: self.of,
             hurt: self.hurt,
+            said: self.said,
             ..Person::default()
         }
     }
@@ -374,6 +378,7 @@ impl Person {
         out.u16(self.brings);
         out.u64(self.hurt);
         out.u8(self.stance);
+        out.u64(self.said);
         out.0
     }
 
@@ -441,6 +446,7 @@ impl Person {
                     .then_some(stance)
                     .ok_or_else(|| input.invalid("stance", at))?
             },
+            said: input.u64()?,
         };
         input.finish()?;
         Ok(person)
@@ -514,6 +520,31 @@ impl Stage {
     ];
 }
 
+/// The worst that a player has done lately, as people remember it (`recall`):
+/// each is worse than the one before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Deed {
+    #[default]
+    None,
+    /// Held a weapon at somebody.
+    Menaced,
+    /// Struck somebody down.
+    Struck,
+    /// Fought with the law's own people.
+    Fought,
+    Killed,
+}
+
+impl Deed {
+    pub const ALL: [Deed; 5] = [
+        Deed::None,
+        Deed::Menaced,
+        Deed::Struck,
+        Deed::Fought,
+        Deed::Killed,
+    ];
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Trouble {
     pub stage: Stage,
@@ -525,8 +556,10 @@ pub struct Trouble {
     pub speaker: u32,
     /// Where the culprit was last seen (metres).
     pub last: [f32; 3],
-    /// Until when everybody keeps away from the players.
-    pub wary: u64,
+    /// What people remember, who did it, and until when they do.
+    pub deed: Deed,
+    pub doer: u32,
+    pub recalls: u64,
     /// To whom it was done, where people last saw the culprit go, and whether
     /// one of them has told that yet.
     pub victim: u32,
@@ -537,13 +570,19 @@ pub struct Trouble {
     pub arms: u8,
     pub drew: u32,
     pub drawn: u64,
+    /// When one of them last struck, fired or fought.
+    pub raged: u64,
+    /// When somebody last remarked on a player, and with which line.
+    pub said: u64,
+    pub line: u32,
 }
 
 impl Trouble {
     fn encode(&self) -> Vec<u8> {
         let mut out = Writer::default();
         out.u8(self.stage as u8);
-        for when in [self.until, self.wary, self.drawn] {
+        out.u8(self.deed as u8);
+        for when in [self.until, self.recalls, self.drawn, self.raged, self.said] {
             out.u64(when);
         }
         for id in [
@@ -552,6 +591,8 @@ impl Trouble {
             self.speaker,
             self.victim,
             self.drew,
+            self.doer,
+            self.line,
         ] {
             out.u32(id);
         }
@@ -568,11 +609,14 @@ impl Trouble {
         let at = input.at();
         let stage = usize::from(input.u8()?);
         let stage = *(Stage::ALL.get(stage)).ok_or_else(|| input.invalid("stage", at))?;
-        let mut whens = [0; 3];
+        let at = input.at();
+        let deed = usize::from(input.u8()?);
+        let deed = *(Deed::ALL.get(deed)).ok_or_else(|| input.invalid("deed", at))?;
+        let mut whens = [0; 5];
         for when in &mut whens {
             *when = input.u64()?;
         }
-        let mut ids = [0; 5];
+        let mut ids = [0; 7];
         for id in &mut ids {
             *id = input.u32()?;
         }
@@ -580,8 +624,8 @@ impl Trouble {
         for number in points.as_flattened_mut() {
             *number = input.f32()?;
         }
-        let [until, wary, drawn] = whens;
-        let [culprit, witness, speaker, victim, drew] = ids;
+        let [until, recalls, drawn, raged, said] = whens;
+        let [culprit, witness, speaker, victim, drew, doer, line] = ids;
         let [last, went] = points;
         let trouble = Trouble {
             stage,
@@ -590,13 +634,18 @@ impl Trouble {
             witness,
             speaker,
             last,
-            wary,
+            deed,
+            doer,
+            recalls,
             victim,
             went,
             told: input.u8()? != 0,
             arms: input.u8()?,
             drew,
             drawn,
+            raged,
+            said,
+            line,
         };
         input.finish()?;
         Ok(trouble)

@@ -23,6 +23,13 @@ use crate::life_view::InHand;
 /// What the name of such a clip begins with, once it is on a body.
 pub const NAMED: &str = "life ";
 
+/// Whether `clip`, which is laid over a body's pose, moves its legs too. A
+/// clip that somebody plays over a walk has the upper body only.
+pub(crate) fn moves_legs(clip: &AnimationIr) -> bool {
+    let thigh = |track: &NodeTrack| track.node.eq_ignore_ascii_case("lthigh_g");
+    !clip.name.starts_with(NAMED) || clip.tracks.iter().any(thigh)
+}
+
 /// A body as the clips are put onto it; none for one without a person's
 /// joints.
 type Measured = Option<Arc<(Body, Skin)>>;
