@@ -5,10 +5,11 @@
 
 use std::sync::Arc;
 
-use bevy::input::InputPlugin;
 use bevy::input::gamepad::{
     GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
 };
+use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+use bevy::input::{ButtonState, InputPlugin};
 use session::mod_hooks::{ResolvedModInput, ResolvedModInputKind};
 use sim::probe::{Checks, check};
 
@@ -143,14 +144,23 @@ impl Desk {
     fn key(&mut self, action: Action) -> bool {
         let code = KeyMap::defaults().key(action);
         let code = code.expect("a key of the keyboard");
-        self.keyboard(|keys| keys.press(code));
+        self.keyboard(code, ButtonState::Pressed);
         let held = self.actions().held(action);
-        self.keyboard(|keys| keys.release(code));
+        self.keyboard(code, ButtonState::Released);
         held
     }
 
-    fn keyboard(&mut self, change: impl FnOnce(&mut ButtonInput<KeyCode>)) {
-        change(&mut self.app.world_mut().resource_mut::<ButtonInput<KeyCode>>());
+    /// The keyboard reports a key as it does in the game. The systems see that it was pressed
+    /// just now.
+    fn keyboard(&mut self, key_code: KeyCode, state: ButtonState) {
+        (self.app.world_mut()).write_message(KeyboardInput {
+            key_code,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
         self.app.update();
     }
 
@@ -189,10 +199,10 @@ impl Desk {
     /// picks.
     fn use_key(&mut self, offers: bool) -> (bool, i8) {
         self.app.world_mut().resource_mut::<VehicleUse>().offers = offers;
-        self.keyboard(|keys| keys.press(KeyCode::KeyE));
+        self.keyboard(KeyCode::KeyE, ButtonState::Pressed);
         let is_use = self.actions().pressed(Action::Use);
         let target = self.app.world().resource::<ClassicTarget>().pending_cycle;
-        self.keyboard(|keys| keys.release(KeyCode::KeyE));
+        self.keyboard(KeyCode::KeyE, ButtonState::Released);
         (is_use, target)
     }
 }
