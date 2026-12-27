@@ -837,11 +837,11 @@ struct Fall {
 /// doll, its parts' and riders' last places (game space), and when it began
 /// to get up (ms). The drawn body eases from those places into the pose its
 /// own animation gives it over `RISE_MS` (`ease_up`).
-struct Rise {
-    doll: Arc<Doll>,
-    body: Vec<(usize, Side, Frame)>,
-    riders: Vec<(usize, Side, Frame)>,
-    from_ms: f64,
+pub(crate) struct Rise {
+    pub(crate) doll: Arc<Doll>,
+    pub(crate) body: Vec<(usize, Side, Frame)>,
+    pub(crate) riders: Vec<(usize, Side, Frame)>,
+    pub(crate) from_ms: f64,
 }
 
 /// A body model's ragdoll: its template, and its skeleton's rest pose (each
@@ -849,6 +849,15 @@ struct Rise {
 pub struct Doll {
     pub template: Arc<Template>,
     pub rest: Arc<Rest>,
+}
+
+impl Doll {
+    /// Whether a fall places node `node` itself, as one of the ragdoll's
+    /// parts or on one.
+    pub fn places(&self, node: usize) -> bool {
+        let Template { parts, riders, .. } = &*self.template;
+        parts.iter().any(|part| part.node == node) || riders.iter().any(|rider| rider.node == node)
+    }
 }
 
 /// How a dying body's nodes stand apart in its death animation: at rest
@@ -877,7 +886,7 @@ pub struct Dying {
 /// Reusable scratch buffers for `ease_up`, avoiding per-frame allocations
 /// while living bodies ease out of ragdolls.
 #[derive(Default)]
-struct RiseScratch {
+pub(crate) struct RiseScratch {
     fallen: Vec<Option<Frame>>,
     locals: Vec<Frame>,
     posed: Vec<Frame>,
@@ -940,7 +949,7 @@ pub fn model_space(rest: &Rest, mut local: impl FnMut(usize, Frame, Frame) -> Fr
 
 /// Where each part of `template` is when the body's root is at `root` and
 /// its nodes at `pose` (model space).
-fn parts_at(template: &Template, root: Frame, pose: &[Frame]) -> Vec<Frame> {
+pub(crate) fn parts_at(template: &Template, root: Frame, pose: &[Frame]) -> Vec<Frame> {
     template
         .parts
         .iter()
@@ -1131,6 +1140,11 @@ impl Ragdolls {
                 },
             );
         }
+    }
+
+    /// Whether the body of `id` gets up from a fall (`rise_eased`).
+    pub fn is_rising(&self, id: SimId) -> bool {
+        self.rises.contains_key(&id)
     }
 
     /// The parts a cut took off `id`'s body (`ragdoll::World::severed`).
@@ -1900,8 +1914,9 @@ enum StrikeCut {
 /// clip puts back each frame (`cast::held_nodes`) would keep that, and be
 /// mixed again from it on the next frame. Sith armour's `necklwr_g` is such
 /// a node and carries the helmet, which would sink into the chest as the
-/// soldier got up.
-fn ease_up(
+/// soldier got up. The nodes the fall placed are put back at rest before
+/// each frame's pose for the same reason (`cast::at_rest`).
+pub(crate) fn ease_up(
     rise: &Rise,
     share: f32,
     (root, nodes): (Entity, &[Entity]),

@@ -142,6 +142,8 @@ The game's own hilts have these sizes in metres. They are the same in both games
 | Short | `w_shortsbr_` | 0.33 | 0.10 to 0.16 below the hand and 0.18 to 0.23 above it | 0.10 to 0.16 above the hand |
 | Double-bladed | `w_dblsbr_` | 0.59 | 0.30 below the hand and 0.30 above it | 0.22 below the hand and 0.22 above it |
 
+The short and the double-bladed hilts of the game end in a guard. It is a piece of metal about 0.07 metres long that goes around most of the blade. Inside a guard the game draws only the white core of the blade, and the glow starts where the guard ends. The game treats the metal past the start of the blade as a guard when it covers at least half of the directions around the blade.
+
 `kjk mod new my-saber --template saber --kind single` makes a mod with a hilt of these sizes. The other kinds are `double` and `short`.
 
 ## A blaster and other weapons
