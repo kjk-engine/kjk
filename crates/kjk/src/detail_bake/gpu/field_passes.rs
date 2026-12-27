@@ -12,7 +12,7 @@ use super::super::{Point, Stored};
 use super::{BOUNCE_RINGS, Gpu, PLACE_REACH, Places, float_bytes, word_bytes};
 
 /// A texel that does not count has no slot.
-const NONE: u32 = u32::MAX;
+pub(super) const NONE: u32 = u32::MAX;
 /// The rounds of `fill` (`FILL_RINGS`). A round that fills nothing leaves
 /// the next rounds nothing to fill, so every round runs.
 const FILL_ROUNDS: usize = super::super::FILL_RINGS;
@@ -75,11 +75,11 @@ const OPS_COUNT: u32 = 6;
 /// The cells of `PLACE_CELL` that hold a counted texel, as the shader
 /// looks them up: an open table by the cell's place, and each cell's
 /// texels in the order of their numbers, as `Places` holds them.
-struct Cells {
-    keys: Vec<[i32; 4]>,
-    starts: Vec<u32>,
-    items: Vec<u32>,
-    mask: u32,
+pub(super) struct Cells {
+    pub keys: Vec<[i32; 4]>,
+    pub starts: Vec<u32>,
+    pub items: Vec<u32>,
+    pub mask: u32,
 }
 
 fn cell_hash(cell: IVec3) -> u32 {
@@ -88,25 +88,44 @@ fn cell_hash(cell: IVec3) -> u32 {
         ^ (cell.z as u32).wrapping_mul(83_492_791)
 }
 
-/// The table of the cells of `places`, the index the smoothing on the
-/// main processor uses too.
-fn cells(points: &[Point], places: &Places) -> Cells {
-    let by_cell = &places.cells;
-    let size = (by_cell.len() * 2).next_power_of_two().max(2);
-    let mask = (size - 1) as u32;
-    let mut keys = vec![[0i32; 4]; size];
-    let mut starts = vec![0u32; size];
-    let mut items = Vec::with_capacity(points.len());
-    for (&cell, texels) in by_cell {
-        let mut h = cell_hash(cell) & mask;
-        while keys[h as usize][3] != 0 {
-            h = (h + 1) & mask;
+impl Cells {
+    /// The table of the cells of `places`, the index the smoothing on the
+    /// main processor uses too.
+    pub(super) fn new(points: &[Point], places: &Places) -> Cells {
+        let by_cell = &places.cells;
+        let size = (by_cell.len() * 2).next_power_of_two().max(2);
+        let mask = (size - 1) as u32;
+        let mut keys = vec![[0i32; 4]; size];
+        let mut starts = vec![0u32; size];
+        let mut items = Vec::with_capacity(points.len());
+        for (&cell, texels) in by_cell {
+            let mut h = cell_hash(cell) & mask;
+            while keys[h as usize][3] != 0 {
+                h = (h + 1) & mask;
+            }
+            keys[h as usize] = [cell.x, cell.y, cell.z, texels.len() as i32];
+            starts[h as usize] = items.len() as u32;
+            items.extend(texels.iter().copied());
         }
-        keys[h as usize] = [cell.x, cell.y, cell.z, texels.len() as i32];
-        starts[h as usize] = items.len() as u32;
-        items.extend(texels.iter().copied());
+        Cells { keys, starts, items, mask }
     }
-    Cells { keys, starts, items, mask }
+}
+
+/// Each texel's own facts as the shader reads them (`texel_info`).
+pub(super) fn texel_info(maps: &[Stored], points: &[Point], counts: &[bool], map_words: &[u32]) -> Vec<[f32; 4]> {
+    (points.iter().zip(counts))
+        .map(|(point, &counts)| {
+            let map = &maps[point.map];
+            let near = (point.size / map.scale as f32 * 0.5).max(0.01);
+            let reach = |rings: i64| (rings as f32 * point.size / 4.0).clamp(1e-3, PLACE_REACH);
+            let slot = if counts {
+                map_words[4 * point.map] + point.texel as u32
+            } else {
+                NONE
+            };
+            [near, reach(BOUNCE_RINGS), 0.0, f32::from_bits(slot)]
+        })
+        .collect()
 }
 
 impl FieldPasses {
@@ -124,20 +143,8 @@ impl FieldPasses {
         sky_bounce_gain: f32,
     ) -> FieldPasses {
         let count = points.len();
-        let info: Vec<[f32; 4]> = (points.iter().zip(counts))
-            .map(|(point, &counts)| {
-                let map = &maps[point.map];
-                let near = (point.size / map.scale as f32 * 0.5).max(0.01);
-                let reach = |rings: i64| (rings as f32 * point.size / 4.0).clamp(1e-3, PLACE_REACH);
-                let slot = if counts {
-                    map_words[4 * point.map] + point.texel as u32
-                } else {
-                    NONE
-                };
-                [near, reach(BOUNCE_RINGS), 0.0, f32::from_bits(slot)]
-            })
-            .collect();
-        let cells = cells(points, near);
+        let info = texel_info(maps, points, counts, map_words);
+        let cells = Cells::new(points, near);
         let device = &gpu.device;
         let info = gpu.storage("detail_bake_texel_info", &float_bytes(&info));
         let keys: Vec<u8> = cells.keys.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();

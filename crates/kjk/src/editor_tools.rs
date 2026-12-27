@@ -255,6 +255,15 @@ pub(crate) struct DetailBakeArgs {
     /// the game draws the suns over it live
     #[arg(long)]
     pub(crate) indirect_sun: bool,
+    /// With --sun and --gpu-fields, also bake the parts of the light of a
+    /// whole day, each into a set of its own in the folder day: the suns'
+    /// bounces for each moment of this file, the high and the low part of
+    /// the sky, and the lamps. A moment is a [[moment]] table with a name
+    /// and a [[moment.sun]] for each sun or moon, whose toward and colour
+    /// are those of a sky file. A file without a moment is right for an
+    /// area without a sun
+    #[arg(long, value_name = "DAY_TOML", requires_all = ["sun", "gpu_fields"])]
+    pub(crate) day: Option<std::path::PathBuf>,
     /// Bake nothing. Print the module's bake settings as kjk Studio reads
     /// them, one setting a line. They come from the [bake] table of the
     /// area's light file, in a mod of the profile, or else from the
@@ -323,6 +332,7 @@ pub(crate) fn detail_bake(
         gpu_fields,
         b_only,
         indirect_sun,
+        day,
         serve,
         bake_settings,
         out,
@@ -398,6 +408,13 @@ pub(crate) fn detail_bake(
         eprintln!("detail-bake: give --levels or --levels-of, not both");
         return ExitCode::from(2);
     }
+    let day = match day.as_deref().map(detail_bake::Day::read).transpose() {
+        Ok(day) => day,
+        Err(error) => {
+            eprintln!("--day: {error}");
+            return ExitCode::from(2);
+        }
+    };
     let options = detail_bake::GpuOptions {
         probe,
         levels,
@@ -431,6 +448,7 @@ pub(crate) fn detail_bake(
         gpu_fields,
         b_only,
         indirect_sun,
+        day,
     };
     if serve {
         return detail_bake::serve(

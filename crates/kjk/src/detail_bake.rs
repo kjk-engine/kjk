@@ -37,7 +37,7 @@ use crate::room_light_fit::{linear, parallel};
 use crate::room_lights::{self, Owner, Placement, Reader};
 
 mod gpu;
-pub(crate) use gpu::{GpuOptions, LevelKind, LevelsOf, Sun};
+pub(crate) use gpu::{Day, GpuOptions, LevelKind, LevelsOf, Sun};
 
 /// How many new texels lie along one stored texel's side.
 const SCALE: usize = 4;
@@ -2632,6 +2632,127 @@ fn field_of(maps: &[Stored], points: &[Point], counts: &[bool], values: &[Vec3])
     field
 }
 
+/// The counted texels of each of `maps` lightmaps, by their numbers.
+fn counted_by_map(maps: usize, points: &[Point], counts: &[bool]) -> Vec<Vec<usize>> {
+    let mut by_map: Vec<Vec<usize>> = vec![Vec::new(); maps];
+    for (index, point) in points.iter().enumerate().filter(|(index, _)| counts[*index]) {
+        by_map[point.map].push(index);
+    }
+    by_map
+}
+
+/// A set of linear lightmaps, one value for each texel: its light, the share
+/// of the suns that reaches the texel (1 when left out), and the main way of
+/// its light with how much of the light comes that way.
+struct LinearSet<'a> {
+    light: &'a [Vec3],
+    sunlit: Option<&'a [f32]>,
+    ways: Option<(&'a [Vec3], &'a [f32])>,
+}
+
+/// How hard a set's files are compressed: its `.klm` and its `.png`. A bake
+/// read once in the editor is written the fastest way (`fast`). The files
+/// hold the same texels.
+fn file_levels(fast: bool) -> (u8, image::codecs::png::CompressionType) {
+    match fast {
+        true => (asset_odyssey::lightmap::KLM_DEFLATE_FAST, image::codecs::png::CompressionType::Fast),
+        false => (asset_odyssey::lightmap::KLM_DEFLATE, image::codecs::png::CompressionType::Best),
+    }
+}
+
+/// How many rings of texels round its surfaces a linear lightmap fills.
+const LINEAR_RINGS: usize = 8;
+
+/// Writes lightmap `map`, number `number`, of `set` into the folder `out` as
+/// a `.klm` and a `.dir.png`, from its counted texels `texels`.
+fn write_linear(
+    out: &Path,
+    (map, number, texels): (&Stored, usize, &[usize]),
+    points: &[Point],
+    rings: &gpu::Rings,
+    set: &LinearSet,
+    (klm_level, png_level): (u8, image::codecs::png::CompressionType),
+) -> Result<(), String> {
+    let (w, h) = (map.width * map.scale, map.height * map.scale);
+    let mut pixels = vec![[0.0f32, 0.0, 0.0, 1.0]; w * h];
+    let mut valid = vec![false; w * h];
+    if let Some(sunlit) = set.sunlit {
+        let mut shares = vec![[1.0f32]; w * h];
+        for &index in texels {
+            shares[points[index].texel] = [sunlit[index]];
+            valid[points[index].texel] = true;
+        }
+        rings.fill(number, w, &mut shares, &mut valid, FILL_RINGS);
+        pixels.iter_mut().zip(&shares).for_each(|(pixel, [share])| pixel[3] = *share);
+        valid.fill(false);
+    }
+    for &index in texels {
+        let texel = points[index].texel;
+        let light = set.light[index].max(Vec3::ZERO);
+        pixels[texel] = [light.x, light.y, light.z, pixels[texel][3]];
+        valid[texel] = true;
+    }
+    rings.fill(number, w, &mut pixels, &mut valid, LINEAR_RINGS);
+    let encoded = asset_odyssey::lightmap::encode_klm_at(w as u32, h as u32, &pixels, None, klm_level)
+        .map_err(|error| format!("{}: {error}", map.name))?;
+    let path = out.join(format!("{}.klm", map.name));
+    std::fs::write(&path, encoded).map_err(|error| format!("{}: {error}", path.display()))?;
+    let _ = std::fs::remove_file(out.join(format!("{}.png", map.name)));
+    let Some((dir_vecs, dir_strengths)) = set.ways else {
+        return Ok(());
+    };
+    let mut dir_px = vec![[0.0f32; 4]; w * h];
+    let mut dir_valid = vec![false; w * h];
+    for &index in texels {
+        let (texel, d) = (points[index].texel, dir_vecs[index]);
+        dir_px[texel] = [d.x, d.y, d.z, dir_strengths[index]];
+        dir_valid[texel] = true;
+    }
+    rings.fill(number, w, &mut dir_px, &mut dir_valid, LINEAR_RINGS);
+    // Directional lightmaps encode smooth low-frequency incident direction;
+    // half-resolution (e.g. 128x128) is visually identical under bilinear
+    // filtering and cuts `.dir.png` storage by ~63%.
+    let dw = (w / 2).max(1);
+    let dh = (h / 2).max(1);
+    let mut picture = image::RgbaImage::new(dw as u32, dh as u32);
+    for y in 0..dh {
+        let sy0 = (y * 2).min(h - 1);
+        let sy1 = (y * 2 + 1).min(h - 1);
+        for x in 0..dw {
+            let sx0 = (x * 2).min(w - 1);
+            let sx1 = (x * 2 + 1).min(w - 1);
+            let mut sum = [0.0f32; 4];
+            let mut n = 0.0f32;
+            for &(sx, sy) in &[(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)] {
+                let idx = sy * w + sx;
+                if dir_valid[idx] {
+                    let p = dir_px[idx];
+                    sum[0] += p[0];
+                    sum[1] += p[1];
+                    sum[2] += p[2];
+                    sum[3] += p[3];
+                    n += 1.0;
+                }
+            }
+            let rgba = if n > 0.0 {
+                asset_odyssey::lightmap::encode_dir_pixel([sum[0] / n, sum[1] / n, sum[2] / n], sum[3] / n)
+            } else {
+                [128, 255, 128, 0]
+            };
+            picture.put_pixel(x as u32, y as u32, image::Rgba(rgba));
+        }
+    }
+    let dir_path = out.join(format!("{}.dir.png", map.name));
+    let file = std::fs::File::create(&dir_path).map_err(|error| format!("{}: {error}", dir_path.display()))?;
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        std::io::BufWriter::new(file),
+        png_level,
+        image::codecs::png::FilterType::Adaptive,
+    );
+    image::ImageEncoder::write_image(encoder, picture.as_raw(), dw as u32, dh as u32, image::ExtendedColorType::Rgba8)
+        .map_err(|error| format!("{}: {error}", dir_path.display()))
+}
+
 /// Writes each set into `folder/<name>`. Sets keeping stored texels (`a/`)
 /// write PNGs at `1 / GAIN`; linear sets (`b/`) write `KJK2` `.klm`
 /// (`Rgba16Float`, mip-0 byte-shuffled delta + deflate, island-padded) holding
@@ -2641,129 +2762,24 @@ fn field_of(maps: &[Stored], points: &[Point], counts: &[bool], values: &[Vec3])
 #[allow(clippy::type_complexity)]
 fn write_sets(
     resolver: &Resolver,
-    (maps, points, counts): (&[Stored], &[Point], &[bool]),
+    (maps, points, counts, rings): (&[Stored], &[Point], &[bool], &gpu::Rings),
     unwalked: &[String],
     folder: &Path,
     sets: &[(&str, &[Vec3], bool)],
-    (sunlit, dir_maps): (Option<&Field>, Option<(&[Vec3], &[f32])>),
+    (sunlit, dir_maps): (Option<&[f32]>, Option<(&[Vec3], &[f32])>),
     (stored_backdrop, fast): (bool, bool),
 ) -> Result<(), String> {
-    // A bake read once in the editor is written with the fastest
-    // compression. The files hold the same texels.
-    let (klm_level, png_level) = if fast {
-        (asset_odyssey::lightmap::KLM_DEFLATE_FAST, image::codecs::png::CompressionType::Fast)
-    } else {
-        (asset_odyssey::lightmap::KLM_DEFLATE, image::codecs::png::CompressionType::Best)
-    };
+    let (klm_level, png_level) = file_levels(fast);
     let laps = std::env::var_os("KJK_BAKE_LAPS").is_some();
-    // The counted texels of each lightmap, for its direction map.
-    let mut by_map: Vec<Vec<usize>> = vec![Vec::new(); maps.len()];
-    if dir_maps.is_some() {
-        for (index, point) in points.iter().enumerate().filter(|(index, _)| counts[*index]) {
-            by_map[point.map].push(index);
-        }
-    }
+    let by_map = counted_by_map(maps.len(), points, counts);
     for &(name, shown, keep_stored) in sets {
         let started = std::time::Instant::now();
         let out = folder.join(name);
         std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
         if !keep_stored {
-            let raw_field = raw_field_of(maps, points, counts, shown);
+            let set = LinearSet { light: shown, sunlit, ways: dir_maps };
             each_parallel(maps.len(), |number| {
-                let (map, raw_values) = (&maps[number], &raw_field[number]);
-                let (w, h) = (map.width * map.scale, map.height * map.scale);
-                let mut pixels = Vec::with_capacity(w * h);
-                let mut valid = Vec::with_capacity(w * h);
-                for y in 0..h {
-                    for x in 0..w {
-                        let share = sunlit
-                            .as_ref()
-                            .and_then(|field| field[number][y * w + x])
-                            .map_or(1.0, |share| share.x);
-                        match raw_values[y * w + x] {
-                            Some(value) => {
-                                pixels.push([value.x.max(0.0), value.y.max(0.0), value.z.max(0.0), share]);
-                                valid.push(true);
-                            }
-                            None => {
-                                pixels.push([0.0, 0.0, 0.0, share]);
-                                valid.push(false);
-                            }
-                        }
-                    }
-                }
-                let encoded = asset_odyssey::lightmap::encode_klm_at(w as u32, h as u32, &pixels, Some(&valid), klm_level)
-                    .map_err(|error| format!("{}: {error}", map.name))?;
-                let path = out.join(format!("{}.klm", map.name));
-                std::fs::write(&path, encoded)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                let _ = std::fs::remove_file(out.join(format!("{}.png", map.name)));
-                if let Some((dir_vecs, dir_strengths)) = dir_maps {
-                    let mut dir_px = vec![[0.0f32; 4]; w * h];
-                    let mut dir_valid = vec![false; w * h];
-                    for &index in &by_map[number] {
-                        let point = &points[index];
-                        {
-                            let d = dir_vecs[index];
-                            dir_px[point.texel] = [d.x, d.y, d.z, dir_strengths[index]];
-                            dir_valid[point.texel] = true;
-                        }
-                    }
-                    asset_odyssey::lightmap::dilate_invalid(&mut dir_px, &mut dir_valid, w, h, 8);
-                    // Directional lightmaps encode smooth low-frequency incident direction;
-                    // half-resolution (e.g. 128x128) is visually identical under bilinear
-                    // filtering and cuts `.dir.png` storage by ~63%.
-                    let dw = (w / 2).max(1);
-                    let dh = (h / 2).max(1);
-                    let mut picture = image::RgbaImage::new(dw as u32, dh as u32);
-                    for y in 0..dh {
-                        let sy0 = (y * 2).min(h - 1);
-                        let sy1 = (y * 2 + 1).min(h - 1);
-                        for x in 0..dw {
-                            let sx0 = (x * 2).min(w - 1);
-                            let sx1 = (x * 2 + 1).min(w - 1);
-                            let mut sum = [0.0f32; 4];
-                            let mut n = 0.0f32;
-                            for &(sx, sy) in &[(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)] {
-                                let idx = sy * w + sx;
-                                if dir_valid[idx] {
-                                    let p = dir_px[idx];
-                                    sum[0] += p[0];
-                                    sum[1] += p[1];
-                                    sum[2] += p[2];
-                                    sum[3] += p[3];
-                                    n += 1.0;
-                                }
-                            }
-                            let rgba = if n > 0.0 {
-                                asset_odyssey::lightmap::encode_dir_pixel(
-                                    [sum[0] / n, sum[1] / n, sum[2] / n],
-                                    sum[3] / n,
-                                )
-                            } else {
-                                [128, 255, 128, 0]
-                            };
-                            picture.put_pixel(x as u32, y as u32, image::Rgba(rgba));
-                        }
-                    }
-                    let dir_path = out.join(format!("{}.dir.png", map.name));
-                    let file = std::fs::File::create(&dir_path)
-                        .map_err(|error| format!("{}: {error}", dir_path.display()))?;
-                    let encoder = image::codecs::png::PngEncoder::new_with_quality(
-                        std::io::BufWriter::new(file),
-                        png_level,
-                        image::codecs::png::FilterType::Adaptive,
-                    );
-                    image::ImageEncoder::write_image(
-                        encoder,
-                        picture.as_raw(),
-                        dw as u32,
-                        dh as u32,
-                        image::ExtendedColorType::Rgba8,
-                    )
-                    .map_err(|error| format!("{}: {error}", dir_path.display()))?;
-                }
-                Ok(())
+                write_linear(&out, (&maps[number], number, &by_map[number]), points, rings, &set, (klm_level, png_level))
             })?;
         } else {
             let field = field_of(maps, points, counts, shown);
