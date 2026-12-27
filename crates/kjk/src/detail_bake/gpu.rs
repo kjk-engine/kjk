@@ -78,6 +78,8 @@ const BOUNCE_RAYS: u32 = 256;
 const CHUNK: usize = 1 << 16;
 /// How many places' results are read back at once (`Gpu::read_places`).
 const READ_PLACES: usize = 1 << 20;
+/// How many values one thread turns at a time when results are read back.
+const READ_BLOCK: usize = 1 << 17;
 /// How many rings of neighbouring texels the shadows are smoothed over.
 const SMOOTH_RINGS: i64 = 2;
 /// How many rings of neighbouring texels each bounce is smoothed over.
@@ -713,7 +715,7 @@ impl Gpu {
     }
 
     /// Waits for `staging` and reads each `N` bytes of it as `value` says.
-    fn map<const N: usize, T>(&self, staging: &wgpu::Buffer, value: impl Fn(&[u8; N]) -> T) -> Result<Vec<T>, String> {
+    fn map<const N: usize, T: Send>(&self, staging: &wgpu::Buffer, value: impl Fn(&[u8; N]) -> T + Sync) -> Result<Vec<T>, String> {
         let mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>> = Arc::default();
         let kept = mapped.clone();
         staging.map_async(wgpu::MapMode::Read, .., move |result| {
@@ -727,7 +729,16 @@ impl Gpu {
         }
         let values = {
             let view = staging.get_mapped_range(..).map_err(|error| format!("reading a buffer back: {error}"))?;
-            view.as_chunks::<N>().0.iter().map(value).collect()
+            let bytes: &[u8] = &view;
+            let items = bytes.as_chunks::<N>().0;
+            let blocks: Vec<Vec<T>> = crate::room_light_fit::parallel_on(
+                (crate::room_light_fit::threads(), 1),
+                items.len().div_ceil(READ_BLOCK),
+                |block| items[block * READ_BLOCK..items.len().min((block + 1) * READ_BLOCK)].iter().map(&value).collect(),
+            );
+            let mut values = Vec::with_capacity(items.len());
+            blocks.into_iter().for_each(|block| values.extend(block));
+            values
         };
         staging.unmap();
         Ok(values)
@@ -1331,6 +1342,8 @@ pub(crate) struct Kept {
     /// The acceleration structure and its bottom levels, for the triangles
     /// in their groups (`tlas_key`).
     tlas: Option<(Vec<u32>, Rc<SceneTlas>)>,
+    /// The triangles' groups of the last bake.
+    groups: Option<Rc<Groups>>,
     /// The groups, twins and sides that `SceneBuffers::tris` was written
     /// for (`tri_key`).
     tris_for: Option<Rc<Vec<u32>>>,
@@ -1362,6 +1375,22 @@ impl Kept {
         self.rings = Some((counts.to_vec(), rings.clone()));
         rings
     }
+}
+
+/// The triangles in the groups that block rays alike (`Kept::groups`), and
+/// the glass and the props that hold a light which they were grouped for.
+struct Groups {
+    of_glass: Vec<bool>,
+    holders: Vec<usize>,
+    /// How many triangles are a lamp's glass.
+    glass: usize,
+    /// The number in `Scene::facts` of each triangle of the acceleration
+    /// structure, a group after the other.
+    ids: Vec<u32>,
+    /// Each group's triangles in `ids` and its ray mask.
+    parts: Vec<(std::ops::Range<usize>, u8)>,
+    tlas_key: Vec<u32>,
+    tri_key: Rc<Vec<u32>>,
 }
 
 /// The acceleration structure and the bottom levels it was built from.
@@ -1754,6 +1783,7 @@ pub(super) fn bake_lights(
             kept.day = day::KeptDay::default();
             kept.nearest = None;
             kept.tlas = None;
+            kept.groups = None;
             kept.tris_for = None;
             scene
         }
@@ -1911,107 +1941,125 @@ pub(super) fn bake_lights(
             options.skylights.iter().any(|name| node == Some(name.as_str()))
         })
         .collect();
-    let (glass, solid): (Vec<u32>, Vec<u32>) =
-        (0..surfaces.len() as u32).partition(|&t| lamps.glass[t as usize]);
-    // The triangles of a prop that holds a light go in its group's instance
-    // (`HOLDER_GROUPS`).
-    let group_of_tri = |t: u32| {
-        facts[t as usize]
-            .prop
-            .and_then(|prop| group_of(prop as usize))
+    // The triangles' groups are kept while the same glass casts no shadow and
+    // the same props hold a light (`Kept::groups`). Their facts for the
+    // shader are then in its buffer already.
+    let groups_kept = (kept.groups.clone()).filter(|groups| groups.of_glass == lamps.glass && groups.holders == holders);
+    let (groups, tri_values) = match groups_kept {
+        Some(groups) => (groups, None),
+        None => {
+            let (glass, solid): (Vec<u32>, Vec<u32>) =
+                (0..surfaces.len() as u32).partition(|&t| lamps.glass[t as usize]);
+            // The triangles of a prop that holds a light go in its group's instance
+            // (`HOLDER_GROUPS`).
+            let group_of_tri = |t: u32| {
+                facts[t as usize]
+                    .prop
+                    .and_then(|prop| group_of(prop as usize))
+            };
+            let blocking: Vec<u32> = solid.iter().copied().filter(|&t| group_of_tri(t).is_none()).collect();
+            let held: Vec<Vec<u32>> = (0..HOLDER_GROUPS)
+                .map(|group| solid.iter().copied().filter(|&t| group_of_tri(t) == Some(group)).collect())
+                .collect();
+            // Triangles that lie on each other in one group leave one of them in
+            // the structure (`one_of_each`). Triangles of two groups are left as
+            // they are, because each group's mask leaves it out of some rays.
+            let mut twins: Vec<Option<u32>> = vec![None; facts.len()];
+            let mut sides: Vec<u32> = (facts.iter()).map(|fact| if fact.placeable { 0 } else { MEASURED_FRONT }).collect();
+            let before = blocking.len() + glass.len() + held.iter().map(Vec::len).sum::<usize>();
+            let welded = welded_corners(surfaces);
+            let blocking = one_of_each(&blocking, (&welded, facts), &mut twins, &mut sides);
+            let glass = one_of_each(&glass, (&welded, facts), &mut twins, &mut sides);
+            let held: Vec<Vec<u32>> = (held.iter())
+                .map(|tris| one_of_each(tris, (&welded, facts), &mut twins, &mut sides))
+                .collect();
+            let left_out = before - blocking.len() - glass.len() - held.iter().map(Vec::len).sum::<usize>();
+            if left_out > 0 {
+                outln!(
+                    "  {left_out} triangles lie on another and are left out of the acceleration structure. {} of them face the other way and are twins",
+                    twins.iter().flatten().count()
+                );
+            }
+            let see_through: std::collections::BTreeSet<&str> =
+                (facts.iter()).filter(|fact| fact.solid.is_some()).map(|fact| names[fact.mesh as usize].as_str()).collect();
+            if !see_through.is_empty() {
+                outln!(
+                    "  {} triangles block rays only where their texture is solid, in the meshes {}",
+                    facts.iter().filter(|fact| fact.solid.is_some()).count(),
+                    see_through.into_iter().collect::<Vec<_>>().join(", ")
+                );
+            }
+            // Each triangle's facts as the shader reads them (`Tri`). A triangle
+            // with a twin holds the twin's number plus one, and the twin's texture
+            // coordinates are in the order of its own corners. The twin, the sides
+            // and the solid cells are whole numbers, written as their bits.
+            let tri_values: Vec<[f32; 4]> = (facts.iter().enumerate())
+                .flat_map(|(number, fact)| {
+                    let twin = twins[number].map_or(0, |twin| twin + 1);
+                    [
+                        four(fact.normal, fact.map.map_or(-1.0, |map| map as f32)),
+                        four(fact.albedo, if fact.solid.is_some() { 1.0 } else { 0.0 }),
+                        four(fact.glow, if fact.placeable { 1.0 } else { 0.0 }),
+                        [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
+                        [fact.uv[2].x, fact.uv[2].y, f32::from_bits(twin), f32::from_bits(sides[number])],
+                        fact.solid.unwrap_or([0; 4]).map(f32::from_bits),
+                    ]
+                })
+                .collect();
+            let tri_values: Vec<[f32; 4]> = twin_corners(tri_values, &welded, facts, &twins);
+            let mut ids = blocking.clone();
+            let mut starts = vec![(0u32, 1u8)];
+            starts.push((ids.len() as u32, 2u8));
+            ids.extend(&glass);
+            for (group, tris) in held.iter().enumerate() {
+                starts.push((ids.len() as u32, (HOLDER_MASK << group) as u8));
+                ids.extend(tris);
+            }
+            let ends: Vec<u32> = (starts.iter().skip(1).map(|(start, _)| *start)).chain([ids.len() as u32]).collect();
+            let parts: Vec<(std::ops::Range<usize>, u8)> = (starts.into_iter().zip(ends))
+                .map(|((start, mask), end)| (start as usize..end as usize, mask))
+                .filter(|(part, _)| !part.is_empty())
+                .collect();
+            // The acceleration structure is kept while the same triangles block rays
+            // in the same groups (`Kept::tlas`). On 401dxn, two structures built from
+            // the same triangles did not meet the same triangle first where
+            // triangles lie on each other, so a kept bake's counted texels and
+            // shadows changed with each build.
+            let tlas_key: Vec<u32> = (ids.iter().copied())
+                .chain(parts.iter().flat_map(|(part, mask)| [part.start as u32, u32::from(*mask), part.len() as u32]))
+                .collect();
+            // The triangles in their groups with their twins and sides. A lamp edit
+            // can change the lamps' glass or the props that hold a light, and so
+            // the groups and the twins. The triangles' buffer and the sun's kept
+            // part are for one such key.
+            let tri_key: Rc<Vec<u32>> = Rc::new(
+                (tlas_key.iter().copied())
+                    .chain(twins.iter().map(|twin| twin.map_or(0, |twin| twin + 1)))
+                    .chain(sides.iter().copied())
+                    .collect(),
+            );
+            let groups = Rc::new(Groups {
+                of_glass: lamps.glass.clone(),
+                holders: holders.clone(),
+                glass: glass.len(),
+                ids,
+                parts,
+                tlas_key,
+                tri_key,
+            });
+            kept.groups = Some(groups.clone());
+            (groups, Some(tri_values))
+        }
     };
-    let blocking: Vec<u32> = solid.iter().copied().filter(|&t| group_of_tri(t).is_none()).collect();
-    let held: Vec<Vec<u32>> = (0..HOLDER_GROUPS)
-        .map(|group| solid.iter().copied().filter(|&t| group_of_tri(t) == Some(group)).collect())
-        .collect();
-    // Triangles that lie on each other in one group leave one of them in
-    // the structure (`one_of_each`). Triangles of two groups are left as
-    // they are, because each group's mask leaves it out of some rays.
-    let mut twins: Vec<Option<u32>> = vec![None; facts.len()];
-    let mut sides: Vec<u32> = (facts.iter()).map(|fact| if fact.placeable { 0 } else { MEASURED_FRONT }).collect();
-    let before = blocking.len() + glass.len() + held.iter().map(Vec::len).sum::<usize>();
-    let welded = welded_corners(surfaces);
-    let blocking = one_of_each(&blocking, (&welded, facts), &mut twins, &mut sides);
-    let glass = one_of_each(&glass, (&welded, facts), &mut twins, &mut sides);
-    let held: Vec<Vec<u32>> = (held.iter())
-        .map(|tris| one_of_each(tris, (&welded, facts), &mut twins, &mut sides))
-        .collect();
-    let left_out = before - blocking.len() - glass.len() - held.iter().map(Vec::len).sum::<usize>();
-    if left_out > 0 {
-        outln!(
-            "  {left_out} triangles lie on another and are left out of the acceleration structure. {} of them face the other way and are twins",
-            twins.iter().flatten().count()
-        );
-    }
-    let see_through: std::collections::BTreeSet<&str> =
-        (facts.iter()).filter(|fact| fact.solid.is_some()).map(|fact| names[fact.mesh as usize].as_str()).collect();
-    if !see_through.is_empty() {
-        outln!(
-            "  {} triangles block rays only where their texture is solid, in the meshes {}",
-            facts.iter().filter(|fact| fact.solid.is_some()).count(),
-            see_through.into_iter().collect::<Vec<_>>().join(", ")
-        );
-    }
-    // Each triangle's facts as the shader reads them (`Tri`). A triangle
-    // with a twin holds the twin's number plus one, and the twin's texture
-    // coordinates are in the order of its own corners. The twin, the sides
-    // and the solid cells are whole numbers, written as their bits.
-    let tri_values: Vec<[f32; 4]> = (facts.iter().enumerate())
-        .flat_map(|(number, fact)| {
-            let twin = twins[number].map_or(0, |twin| twin + 1);
-            [
-                four(fact.normal, fact.map.map_or(-1.0, |map| map as f32)),
-                four(fact.albedo, if fact.solid.is_some() { 1.0 } else { 0.0 }),
-                four(fact.glow, if fact.placeable { 1.0 } else { 0.0 }),
-                [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
-                [fact.uv[2].x, fact.uv[2].y, f32::from_bits(twin), f32::from_bits(sides[number])],
-                fact.solid.unwrap_or([0; 4]).map(f32::from_bits),
-            ]
-        })
-        .collect();
-    let tri_values: Vec<[f32; 4]> = twin_corners(tri_values, &welded, facts, &twins);
-    let mut ids = blocking.clone();
-    let mut starts = vec![(0u32, 1u8)];
-    starts.push((ids.len() as u32, 2u8));
-    ids.extend(&glass);
-    for (group, tris) in held.iter().enumerate() {
-        starts.push((ids.len() as u32, (HOLDER_MASK << group) as u8));
-        ids.extend(tris);
-    }
-    let lists: Vec<&[u32]> = std::iter::once(&blocking[..])
-        .chain(std::iter::once(&glass[..]))
-        .chain(held.iter().map(Vec::as_slice))
-        .collect();
-    let parts: Vec<(&[u32], u32, u8)> = (lists.into_iter().zip(starts))
-        .map(|(part, (start, mask))| (part, start, mask))
-        .filter(|(part, _, _)| !part.is_empty())
-        .collect();
-    // The acceleration structure is kept while the same triangles block rays
-    // in the same groups (`Kept::tlas`). On 401dxn, two structures built from
-    // the same triangles did not meet the same triangle first where
-    // triangles lie on each other, so a kept bake's counted texels and
-    // shadows changed with each build.
-    let tlas_key: Vec<u32> = (ids.iter().copied())
-        .chain(parts.iter().flat_map(|(part, start, mask)| [*start, u32::from(*mask), part.len() as u32]))
-        .collect();
-    // The triangles in their groups with their twins and sides. A lamp edit
-    // can change the lamps' glass or the props that hold a light, and so
-    // the groups and the twins. The triangles' buffer and the sun's kept
-    // part are for one such key.
-    let tri_key: Rc<Vec<u32>> = Rc::new(
-        (tlas_key.iter().copied())
-            .chain(twins.iter().map(|twin| twin.map_or(0, |twin| twin + 1)))
-            .chain(sides.iter().copied())
-            .collect(),
-    );
-    let kept_tlas = kept.tlas.as_ref().filter(|(key, _)| *key == tlas_key).map(|(_, tlas)| tlas.clone());
+    let Groups { ids, parts, tlas_key, tri_key, .. } = &*groups;
+    let kept_tlas = kept.tlas.as_ref().filter(|(key, _)| key == tlas_key).map(|(_, tlas)| tlas.clone());
     let tlas = match kept_tlas {
         Some(tlas) => tlas,
         None => {
             let built: Vec<BottomLevel> = parts
                 .iter()
-                .map(|(part, start, mask)| {
-                    let corners: Vec<u8> = (part.iter())
+                .map(|(part, mask)| {
+                    let corners: Vec<u8> = (ids[part.clone()].iter())
                         .flat_map(|&t| surfaces[t as usize].corners)
                         .flat_map(|corner| corner.to_array())
                         .flat_map(|value| value.to_le_bytes())
@@ -2038,7 +2086,7 @@ pub(super) fn bake_lights(
                         corners: buffer,
                         size,
                         blas,
-                        first: *start,
+                        first: part.start as u32,
                         mask: *mask,
                     }
                 })
@@ -2078,7 +2126,7 @@ pub(super) fn bake_lights(
                 encoder.build_acceleration_structures(&entries, [&tlas]);
             })?;
             let tlas = Rc::new((tlas, built));
-            kept.tlas = Some((tlas_key, tlas.clone()));
+            kept.tlas = Some((tlas_key.clone(), tlas.clone()));
             tlas
         }
     };
@@ -2108,7 +2156,7 @@ pub(super) fn bake_lights(
                     places.len() * PLACE_BYTES,
                     wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 ),
-                tris: gpu.storage("detail_bake_tris", &float_bytes(&tri_values)),
+                tris: gpu.storage("detail_bake_tris", &float_bytes(tri_values.as_deref().unwrap_or(&[]))),
                 wall: gpu.storage("detail_bake_wall_dirs", &float_bytes(&wall_dirs)),
                 maps: gpu.storage("detail_bake_maps", &word_bytes(&map_words)),
                 field_a: blank("detail_bake_field_a", field_size * FIELD_BYTES, storage),
@@ -2120,11 +2168,11 @@ pub(super) fn bake_lights(
             buffers
         }
     };
-    if kept.tris_for.as_ref() != Some(&tri_key) {
+    if let Some(tri_values) = tri_values.as_deref().filter(|_| kept.tris_for.as_ref() != Some(tri_key)) {
         if laps() {
             eprintln!("The triangles' facts are written again, because their groups or their twins changed.");
         }
-        gpu.queue.write_buffer(&buffers.tris, 0, &float_bytes(&tri_values));
+        gpu.queue.write_buffer(&buffers.tris, 0, &float_bytes(tri_values));
         kept.tris_for = Some(tri_key.clone());
     }
     // An edit that keeps the lamps' part binds no cells, as no pass of the
@@ -2149,7 +2197,7 @@ pub(super) fn bake_lights(
         wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     );
     let lamp_buffer = gpu.storage("detail_bake_lamp_points", &float_bytes(&lamps.points));
-    let id_buffer = gpu.storage("detail_bake_ids", &word_bytes(&ids));
+    let id_buffer = gpu.storage("detail_bake_ids", &word_bytes(ids));
 
     lap("buffers: the scene's and the lights' buffers".into(), &mut times);
     // The pipeline is made once for each card (`Kept`).
@@ -2406,7 +2454,7 @@ pub(super) fn bake_lights(
     // the same triangles (`Kept::sun`). A lamp's edit that changes neither
     // casts no ray of the sun or the sky.
     let sun_kept = (kept.sun.clone())
-        .filter(|part| part.counts == counts && part.tris == tri_key && (options.day.is_none() || part.sky_seen.is_some()));
+        .filter(|part| part.counts == counts && part.tris == *tri_key && (options.day.is_none() || part.sky_seen.is_some()));
 
     // The sun's and the sky's light on each texel, for `b` alone. It is
     // nothing in an area without a sun. It is kept apart from the lamps'
@@ -3789,7 +3837,7 @@ pub(super) fn bake_lights(
                 counts: &counts,
                 vertex_counts: &vertex_counts,
                 rings: &rings,
-                tris: &tri_key,
+                tris: tri_key,
                 skylight: &skylight,
                 sun,
                 sky_seen,
@@ -3875,7 +3923,7 @@ pub(super) fn bake_lights(
         "  {} of {} lights cast their shadows from their lamp's glass, {} glass triangles cast no shadow on the lights",
         lamps.on_glass,
         lights.len(),
-        glass.len()
+        groups.glass
     );
     let _ = writeln!(
         report,

@@ -747,9 +747,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 const LAYERS_MOST: u32 = 16u;
 
 @group(1) @binding(0) var<storage, read> layer_field: array<f32>;
-// The ring of each slot of the fields, `NOTHING` for one with no value
-// (`layers.wgsl`).
-@group(1) @binding(1) var<storage, read> layer_rings: array<u32>;
+// Each slot's place in `layer_field`, `NOTHING` for one that holds no light
+// (`held` in `layers.wgsl`).
+@group(1) @binding(1) var<storage, read> layer_held: array<u32>;
 // What falls on a skylight from above in each layer. The array's length is
 // the number of layers.
 @group(1) @binding(2) var<storage, read> layer_skylight: array<vec4<f32>>;
@@ -842,10 +842,14 @@ fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let albedo = tris[met.number].albedo.xyz;
         let skylight = tri_light[met.number].w > 1.5;
-        if !skylight && (met.at_field < 0 || layer_rings[met.at_field] == NOTHING) {
+        var place = NOTHING;
+        if met.at_field >= 0 {
+            place = layer_held[met.at_field];
+        }
+        if !skylight && place == NOTHING {
             continue;
         }
-        let first = 3u * u32(max(met.at_field, 0)) * layers;
+        let first = 3u * place * layers;
         for (var l = 0u; l < layers; l++) {
             var sent: vec3<f32>;
             if skylight {

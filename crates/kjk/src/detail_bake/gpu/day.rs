@@ -267,8 +267,14 @@ fn light(baked: &Baked, sources: &[Source]) -> Result<Option<Vec<Lit>>, String> 
     passes.gpu.queue.write_buffer(&passes.tri_light, 0, &float_bytes(&tri_light));
 
     // What each layer starts from, without the suns' direct light.
+    // A sun gives only direct light where nothing lies under a roof or on a
+    // skylight, so its layer then starts from nothing.
+    let sun_enters = sky_seen.on_pane.contains(&true) || sky_seen.roofed.iter().any(|roofed| *roofed > 0.0);
     let starts: Vec<Vec<Vec3>> = (sources.iter().zip(&levels))
         .map(|(source, level)| {
+            if matches!(source, Source::Suns(_)) && !sun_enters {
+                return Vec::new();
+            }
             super::super::parallel(count, |i| match sky_seen.on_pane[i] {
                 true => *level,
                 false => source.from_sky(sun, (sky_seen.whole[i], sky_ways.high[i]), sky_seen.roofed[i]),
@@ -303,8 +309,9 @@ fn light(baked: &Baked, sources: &[Source]) -> Result<Option<Vec<Lit>>, String> 
         Vec::new()
     };
     (sources.iter().zip(starts).zip(probe_suns).enumerate())
-        .map(|(k, ((source, mut light), probe_suns))| {
-            light.iter_mut().zip(layer.bounced(k)?).for_each(|(light, bounced)| *light += bounced);
+        .map(|(k, ((source, start), probe_suns))| {
+            let mut light = layer.bounced(k)?;
+            light.iter_mut().zip(start).for_each(|(light, start)| *light += start);
             let mut ways = layer.ways(k)?;
             if let Source::Sky { high, colour } = source {
                 for (i, way) in ways.iter_mut().enumerate() {

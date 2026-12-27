@@ -20,7 +20,7 @@ const LAYERS_MOST: usize = 16;
 /// day with more layers is traced in several rounds. wgpu does not tell how
 /// much memory a card has. A card that refuses this much gets fewer layers
 /// (`LayerPasses::new`).
-const LAYERS_BYTES: usize = 6 << 30;
+const LAYERS_BYTES: usize = 7 << 30;
 /// The room each pass's `Ops` takes in their buffer.
 const OPS_STRIDE: usize = 256;
 
@@ -116,7 +116,7 @@ pub(super) struct Texels {
     maps: wgpu::Buffer,
     info_values: Vec<[f32; 4]>,
     info: wgpu::Buffer,
-    rings: wgpu::Buffer,
+    held: wgpu::Buffer,
     slots: wgpu::Buffer,
     /// Each ring: where its slots start among the listed ones, and how many
     /// they are.
@@ -127,7 +127,8 @@ pub(super) struct Texels {
     /// `Ops` without the number of layers and what a pass sets.
     words: [u32; 12],
     count: usize,
-    field_size: usize,
+    /// How many slots of the fields ever hold light.
+    field_places: usize,
     /// The most places one bounce pass works on: the texels, or the probes'
     /// and the vertices' places.
     most: usize,
@@ -138,6 +139,7 @@ const OPS_LAYERS: usize = 1;
 const OPS_RING: usize = 5;
 const OPS_SHADOWS: usize = 8;
 const OPS_TALLY: usize = 9;
+const OPS_COUNTED: usize = 10;
 
 /// How far a smoothing reaches.
 #[derive(Clone, Copy, PartialEq)]
@@ -164,10 +166,13 @@ impl Texels {
             .map(|([near, reach, _, slot], point)| [near, reach, reach_of(point, SMOOTH_RINGS), slot])
             .collect();
         let cells = Cells::new(points, near);
-        // The slots of all lightmaps by their ring, and each slot's ring.
-        let mut ring_of = vec![NONE; field_size];
+        // The slots that hold light, in the order they get it, and each
+        // slot's place among them.
+        let mut held = vec![NONE; field_size];
+        let mut counted_slots = 0;
         for (point, _) in points.iter().zip(counts).filter(|(_, counts)| **counts) {
-            ring_of[map_words[4 * point.map] as usize + point.texel] = 0;
+            held[map_words[4 * point.map] as usize + point.texel] = counted_slots;
+            counted_slots += 1;
         }
         let (mut slots, mut ring_slots) = (Vec::new(), Vec::new());
         for ring in 0..FILL_RINGS {
@@ -175,7 +180,7 @@ impl Texels {
             for (map, rings) in rings.maps.iter().enumerate() {
                 for &texel in rings.get(ring).into_iter().flatten() {
                     let slot = map_words[4 * map] + texel;
-                    ring_of[slot as usize] = ring as u32 + 1;
+                    held[slot as usize] = counted_slots + slots.len() as u32;
                     slots.push(slot);
                 }
             }
@@ -183,16 +188,16 @@ impl Texels {
                 ring_slots.push((start as u32, (slots.len() - start) as u32));
             }
         }
+        let field_places = counted_slots as usize + slots.len();
         if laps() {
             eprintln!(
-                "  {} of {} texels count, and {} of {field_size} slots of the fields hold light",
-                counts.iter().filter(|counts| **counts).count(),
+                "  {counted_slots} of {} texels count, and {field_places} of {field_size} slots of the fields hold light",
                 points.len(),
-                ring_of.iter().filter(|ring| **ring != NONE).count(),
             );
         }
         let keys: Vec<u8> = cells.keys.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
         let mut words = [0; 12];
+        words[OPS_COUNTED] = counted_slots;
         words[..5].copy_from_slice(&[points.len() as u32, 0, (map_words.len() / 4) as u32, cells.mask, gain.to_bits()]);
         Texels {
             pipelines: Pipelines::new(passes),
@@ -200,7 +205,7 @@ impl Texels {
             maps: map_buffer.clone(),
             info: gpu.storage("detail_bake_layer_info", &float_bytes(&info_values)),
             info_values,
-            rings: gpu.storage("detail_bake_layer_rings", &word_bytes(&ring_of)),
+            held: gpu.storage("detail_bake_layer_held", &word_bytes(&held)),
             slots: gpu.storage("detail_bake_layer_slots", &word_bytes(&slots)),
             ring_slots,
             keys: gpu.storage("detail_bake_cell_keys", &keys),
@@ -208,7 +213,7 @@ impl Texels {
             items: gpu.storage("detail_bake_cell_items", &word_bytes(&cells.items)),
             words,
             count: points.len(),
-            field_size,
+            field_places,
             most: most.max(points.len()),
             gpu: gpu.clone(),
         }
@@ -228,7 +233,7 @@ impl Texels {
     /// How many layers fit in one trace on this card.
     pub(super) fn layers_at_once(&self) -> usize {
         let place = 12 * self.most;
-        let field = 12 * self.field_size;
+        let field = 12 * self.field_places;
         let each = field + 2 * place + 28 * self.count;
         let bound = self.gpu.binding_most() / field.max(place).max(1);
         (LAYERS_BYTES / each.max(1)).min(bound).clamp(1, LAYERS_MOST)
@@ -360,7 +365,7 @@ impl<'t> LayerPasses<'t> {
         let ways = storage("detail_bake_layer_ways", 3 * if bounces { texels.most } else { count } * layers);
         let acc = storage("detail_bake_layer_acc", of_bounces(3 * count));
         let sunlit = storage("detail_bake_layer_sunlit", of_bounces(count));
-        let field = storage("detail_bake_layer_field", of_bounces(3 * texels.field_size));
+        let field = storage("detail_bake_layer_field", of_bounces(3 * texels.field_places));
         let light = storage("detail_bake_layer_light", of_bounces(3 * texels.most));
         let skylight = storage("detail_bake_layer_skylight", 4 * layers);
         if bevy::tasks::block_on(room.pop()).is_some() {
@@ -399,7 +404,7 @@ impl<'t> LayerPasses<'t> {
                 "detail_bake_layer_gather",
                 &of.gather_layout,
                 0,
-                &[&field, &texels.rings, &skylight, &light, &ways, &texels.info],
+                &[&field, &texels.held, &skylight, &light, &ways, &texels.info],
             ),
             sun_group: group("detail_bake_layer_sun", &of.sun_layout, 5, &[&texels.info, &sun, &base, &sunlit]),
             group: group(
@@ -407,7 +412,7 @@ impl<'t> LayerPasses<'t> {
                 &of.layout,
                 0,
                 &[
-                    &ops, &texels.places, &texels.info, &base, &acc, &field, &texels.rings, &texels.slots, &texels.maps,
+                    &ops, &texels.places, &texels.info, &base, &acc, &field, &texels.held, &texels.slots, &texels.maps,
                     &light, &ways, &texels.keys, &texels.starts, &texels.items,
                     &texels.gpu.counted,
                 ],
@@ -427,6 +432,10 @@ impl<'t> LayerPasses<'t> {
 
     /// The light layer `layer` starts from, before `add_sun` adds to it.
     pub(super) fn start_from(&self, layer: usize, light: &[Vec3]) {
+        // A new buffer holds zeros.
+        if light.is_empty() {
+            return;
+        }
         self.texels.gpu.queue.write_buffer(&self.base, (12 * layer * self.texels.count) as u64, &vec_bytes(light));
     }
 

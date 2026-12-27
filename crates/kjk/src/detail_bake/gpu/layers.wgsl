@@ -40,8 +40,9 @@ struct Ops {
     shadows: u32,
     // Where the pass counts its items (`counted`).
     tally: u32,
-    unused_b: u32,
-    unused_c: u32,
+    // How many places in `field` the counted texels take.
+    counted_slots: u32,
+    unused: u32,
 }
 
 @group(0) @binding(0) var<uniform> ops: Ops;
@@ -52,9 +53,11 @@ struct Ops {
 @group(0) @binding(3) var<storage, read_write> base: array<f32>;
 @group(0) @binding(4) var<storage, read_write> acc: array<f32>;
 @group(0) @binding(5) var<storage, read_write> field: array<f32>;
-// The ring of each slot: 0 for a counted texel's, the round of the fill
-// that gives it a value for an empty one, and `NONE` where none does.
-@group(0) @binding(6) var<storage, read> rings: array<u32>;
+// Each slot's place in `field`, or `NONE` for a slot that never holds light.
+// The counted texels' places come first and then each ring's, in the
+// order the fill reaches them. So a slot holds light before ring `r` is
+// filled when its place comes before the ring's first.
+@group(0) @binding(6) var<storage, read> held: array<u32>;
 @group(0) @binding(7) var<storage, read> fill_slots: array<u32>;
 @group(0) @binding(8) var<storage, read> maps: array<vec4<u32>>;
 @group(0) @binding(9) var<storage, read> gathered: array<f32>;
@@ -86,9 +89,10 @@ fn scatter(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
     if slot == NONE {
         return;
     }
+    let place = held[slot];
     for (var k = 0u; k < ops.layers; k++) {
         let source = 3u * (k * ops.count + i);
-        let to = 3u * (slot * ops.layers + k);
+        let to = 3u * (place * ops.layers + k);
         field[to] = base[source] + acc[source];
         field[to + 1u] = base[source + 1u] + acc[source + 1u];
         field[to + 2u] = base[source + 2u] + acc[source + 2u];
@@ -119,6 +123,7 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     let h = i32(map.z);
     let x = i32(local % map.y);
     let y = i32(local / map.y);
+    let first_place = ops.counted_slots + ops.first;
     var near: array<u32, 8>;
     var found = 0u;
     for (var dy = -1; dy <= 1; dy++) {
@@ -129,8 +134,8 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
                 continue;
             }
             let k = map.x + u32(ny * w + nx);
-            if rings[k] < ops.ring {
-                near[found] = k;
+            if held[k] < first_place {
+                near[found] = held[k];
                 found += 1u;
             }
         }
@@ -142,7 +147,7 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
             sum += vec3<f32>(field[source], field[source + 1u], field[source + 2u]);
         }
         let mean = sum / f32(found);
-        let to = 3u * (s * ops.layers + k);
+        let to = 3u * ((first_place + n) * ops.layers + k);
         field[to] = mean.x;
         field[to + 1u] = mean.y;
         field[to + 2u] = mean.z;
