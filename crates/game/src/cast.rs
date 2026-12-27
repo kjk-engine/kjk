@@ -3285,6 +3285,9 @@ struct Clips {
     rest: Vec<(Option<usize>, Vec3, Quat)>,
     /// The nodes left as the last clip put them (`held_nodes`).
     held: Vec<bool>,
+    /// The nodes its death clips throw out of sight
+    /// (`ragdolls::thrown_nodes`).
+    thrown: Vec<bool>,
     lean: Option<Lean>,
     /// How far down into its crouch it is (0 to 1), and when (sim ms) that
     /// was last eased (`acting::CROUCH`).
@@ -5093,6 +5096,10 @@ impl Cast {
                 cycled_ms: None,
                 rest: rest_of(&placed.ir),
                 held: held_nodes(&placed.ir, pause.as_deref()),
+                thrown: ragdolls::thrown_nodes(
+                    &placed.ir,
+                    [die, dead].into_iter().filter_map(Option::as_deref),
+                ),
                 lean: Lean::new(view.ground_tilt),
                 kneel: 0.0,
                 kneel_ms: None,
@@ -7166,7 +7173,12 @@ fn as_drawn_dead(
                 .map(|s| f64::from(s.frame_count) * 1000.0 / f64::from(s.frames_per_second));
             (Lengths::Rest(moved), length_ms)
         }
-        Look::Clips(clips) => (Lengths::Drawn, clips.die_ms()),
+        Look::Clips(clips) => (
+            Lengths::Drawn {
+                thrown: &clips.thrown,
+            },
+            clips.die_ms(),
+        ),
         Look::Ja => return None,
     };
     let root = transforms.get(member.body.root).ok()?;
