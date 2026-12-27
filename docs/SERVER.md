@@ -213,6 +213,10 @@ each character has to be there exactly once, and the sum of all credits has to b
 the start. When something is wrong, the check says so and keeps the saves and the messages of
 all processes in a folder of `/tmp`.
 
+The longest run so far took 2 hours and 11 minutes, with 12 players, 8 ships and 120,000 credits
+on an x86-64 computer with 4 cores. It had 236 rounds, and no ship, character or credit was lost
+or doubled. A run of several days has not been done yet.
+
 ## ARM Linux
 
 `kjk-server` and the example `proof` also run on Linux for 64-bit ARM (`aarch64-unknown-linux-gnu`).
