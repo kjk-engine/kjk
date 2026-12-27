@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::egui;
+use collision::{BoxWorld, CollisionWorld};
 use kjk_game::ambience::ObjectSounds;
 use kjk_game::scene::{FlyCamera, game_to_bevy};
 use kjk_game::scene_camera::Eye;
@@ -66,7 +67,7 @@ pub(crate) struct Hearing {
     pub(crate) carried: [usize; CARRY_STEPS.len()],
 }
 
-type HeardFor = ([f32; 3], bool, u64, u64);
+type HeardFor = ([f32; 3], bool, u64, Option<u64>);
 
 /// Where the listener is, the way they face, and the walls round them: whether
 /// the doors are open, and the count of changes the walls were built at.
@@ -144,24 +145,32 @@ pub(crate) fn hear(mut state: ResMut<EditorState>) {
         Some((_, sounds)) => sounds.clone(),
         None => return,
     };
-    let Some((standing, built)) = state.standing(doors_open) else {
-        state.hearing.heard.clear();
-        return;
-    };
+    let standing = state.standing(doors_open);
+    let built = standing.as_ref().map(|(_, built)| *built);
     let wanted = (ear, doors_open, changes, built);
     if last == Some(wanted) {
         return;
     }
-    let world = standing.walls.with_states(&standing.doors).unremembered();
-    let rounds = standing.floor().map(|floor| Rounds::new(floor, ear));
-    let heard = (sounds.iter())
-        .map(|sound| {
-            let heard = walls::heard(&world, ear, (sound.at, sound.falloff), rounds.as_ref());
-            (sound.index, heard)
-        })
-        .filter(|(_, heard)| heard.way.volume > 0.0)
-        .collect();
-    state.hearing.heard = heard;
+    let all = |world: &dyn CollisionWorld, rounds: Option<Rounds>| -> Vec<(usize, Heard)> {
+        (sounds.iter())
+            .map(|sound| {
+                let place = (sound.at, sound.falloff);
+                let heard = walls::heard(world, ear, place, rounds.as_ref());
+                (sound.index, heard)
+            })
+            .filter(|(_, heard)| heard.way.volume > 0.0)
+            .collect()
+    };
+    state.hearing.heard = match &standing {
+        Some((standing, _)) => {
+            let world = standing.walls.with_states(&standing.doors).unremembered();
+            let rounds = standing.floor().map(|floor| Rounds::new(floor, ear));
+            all(&world, rounds)
+        }
+        // The walls are not built, or do not build. The game's mixer, too,
+        // then goes by the distance alone.
+        None => all(&BoxWorld::new(), None),
+    };
     state.hearing.heard_for = Some(wanted);
 }
 
@@ -431,15 +440,20 @@ pub(crate) fn listen_there(
     }
 }
 
-/// How a sound comes to the listener, in words.
-fn said(heard: &Heard, sound: Option<SoundAt>) -> String {
+/// How a sound comes to the listener, in words. Without `walls` nothing is said
+/// of them.
+fn said(heard: &Heard, sound: Option<SoundAt>, walls: bool) -> String {
     if sound.is_some_and(|sound| sound.everywhere()) {
         return "Plays equally loud everywhere. Walls and distance do not change it.".to_string();
     }
     let blocked = heard.lines.iter().filter(|line| !line.open).count();
     let percent = |part: f32| (part * 100.0).round();
+    let blocked = match walls {
+        true => format!("{blocked} of 5 lines blocked, "),
+        false => String::new(),
+    };
     format!(
-        "{:.1} m, volume {}%, {blocked} of 5 lines blocked, treble {}%",
+        "{:.1} m, volume {}%, {blocked}treble {}%",
         heard.distance,
         percent(heard.way.loud()),
         percent(heard.way.high()),
@@ -472,6 +486,7 @@ pub(crate) fn in_view(
             .map(|at| egui::pos2(at.x, at.y))
     };
     let hearing = &state.hearing;
+    let walls = !state.walls_missing();
     let chosen = selected(state).and_then(|index| hearing.sound(index));
     if let Some(sound) = chosen
         && matches!(sound.falloff, Falloff::Range { .. })
@@ -512,7 +527,11 @@ pub(crate) fn in_view(
             to_screen(Vec3::from_array(sound.at)),
             hearing.of(sound.index),
         ) {
-            label(painter, at + egui::vec2(0.0, 34.0), &said(heard, chosen));
+            label(
+                painter,
+                at + egui::vec2(0.0, 34.0),
+                &said(heard, chosen, walls),
+            );
         }
     } else if let Some(heard) = chosen.and_then(|sound| hearing.of(sound.index)) {
         for line in &heard.lines {
@@ -535,7 +554,7 @@ pub(crate) fn in_view(
         }
         let sound = Vec3::from_array(heard.lines[0].to);
         if let Some(middle) = to_screen((ear + sound) * 0.5) {
-            label(painter, middle, &said(heard, chosen));
+            label(painter, middle, &said(heard, chosen, walls));
         }
     }
     let (ahead, tip) = (hearing.ahead(), ear + hearing.ahead() * ARROW_M);
@@ -602,11 +621,16 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
     let shown = match selected(state) {
         None => "Select a sound to see how it is heard here.".to_string(),
         Some(index) => match state.hearing.of(index) {
-            Some(heard) => said(heard, state.hearing.sound(index)),
+            Some(heard) => said(heard, state.hearing.sound(index), !state.walls_missing()),
             None => "The selected sound is out of earshot.".to_string(),
         },
     };
     ui.label(shown);
+    if state.walls_missing() {
+        ui.label(
+            "Studio could not build this level's collision, so it ignores walls and doors here.",
+        );
+    }
     ui.horizontal(|ui| {
         doors_box(ui, state);
         ui.checkbox(&mut state.hearing.all, "All sounds")
@@ -718,6 +742,7 @@ pub(crate) fn facts(state: &EditorState) -> serde_json::Value {
         "plays": hearing.here,
         "headphones": hearing.headphones,
         "doors_open": hearing.doors_open,
+        "walls_missing": state.walls_missing(),
         "sounds": sounds,
     })
 }

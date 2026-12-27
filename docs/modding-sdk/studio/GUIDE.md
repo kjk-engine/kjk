@@ -179,6 +179,8 @@ In the game, a wall or a closed door makes a sound dull and quieter, and a far s
 
 Windows and grates that the game draws see-through let sound pass, and so do placeables. A thin door muffles as much as a thick wall. Studio looks for the way round over the floor that characters can walk on, so a sound does not find its way over a balcony.
 
+Studio needs the level's collision to know where the walls are. If it cannot build the collision, it says so in the Details panel. You then hear each sound by its distance alone, and there is no sound map.
+
 ### Quests, Items, Conversations, and Scripts
 
 - **Items.** Create custom items in the **Items & quests** window by copying any base game item, then change its name, description, value, tag, and item properties. Items are saved as `.uti` files in `override/`.

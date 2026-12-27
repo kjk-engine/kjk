@@ -3,7 +3,7 @@
 //! (`walls`), and what the mixer does with that (`audio::through`).
 //! Everything is made here, with no install.
 
-use audio::{CAPTURE_RATE, Emitter, Falloff, Holder, Listener, Mixer, Output, Sound, Way};
+use audio::{CAPTURE_RATE, Channel, Emitter, Falloff, Holder, Listener, Mixer, Output, Sound, Way};
 use bevy::math::Vec3;
 use sim::determinism::{ground_point, proving_ground};
 use sim::probe::{Checks, check};
@@ -24,6 +24,9 @@ pub fn probes() -> Checks {
         ("a wall takes more of the high sounds", tone()),
         ("a wall does not click", quiet_change()),
         ("a loop's holders share their walls", shared_loop()),
+        ("a voice left behind is not heard from its corner", {
+            left_behind()
+        }),
         ("far off a sound is duller and echoes more", far_off()),
         ("heard everywhere is in both ears alike", everywhere()),
     ]
@@ -452,5 +455,53 @@ fn everywhere() -> Result<String, String> {
     check(
         heard.iter().all(|ears| *ears == (share, share)),
         format!("left and right {heard:?}"),
+    )
+}
+
+/// A voice that comes round a corner is left behind: out of its earshot, the
+/// listener walks to the place that it was heard from. Then one of the
+/// listener's own that began behind a wall, as another character's.
+fn left_behind() -> Result<String, String> {
+    const WHO: u32 = 7;
+    let corner = Vec3::new(0.0, 300.0, 0.0);
+    let start = |wall: f32, heard_at: Option<Vec3>| -> Result<Mixer, String> {
+        let mut mixer = Mixer::new(Output::Capture)?;
+        mixer.advance(0.0);
+        let mut voice = placed(2000, NEAR, wall)?;
+        voice.emitter.entity = Some(WHO);
+        voice.channel = Channel::Voice;
+        voice.follows = true;
+        voice.heard_at = heard_at;
+        mixer.play_at(0.0, voice);
+        Ok(mixer)
+    };
+    let mut mixer = start(1.0, Some(corner))?;
+    let round = level(&run(&mut mixer, 200.0), 50, 200);
+    mixer.place(WHO, NEAR * 1000.0);
+    run(&mut mixer, 100.0);
+    mixer.listen(Listener {
+        origin: corner,
+        ..Listener::default()
+    });
+    let left = level(&run(&mut mixer, 200.0), 50, 200);
+    mixer.place(WHO, corner + NEAR);
+    let back = level(&run(&mut mixer, 200.0), 50, 200);
+
+    let own = |wall: f32| -> Result<f32, String> {
+        let mut mixer = start(wall, None)?;
+        run(&mut mixer, 100.0);
+        mixer.listen(Listener {
+            entity: Some(WHO),
+            ..Listener::default()
+        });
+        Ok(level(&run(&mut mixer, 200.0), 50, 200))
+    };
+    let own = own(1.0)? / own(0.0)?;
+    check(
+        round > 0.0 && left < round * 1e-3 && back > round * 0.3 && (own - 1.0).abs() < 0.01,
+        format!(
+            "round the corner {round:.4}, at the corner once it has gone {left:.4}, back beside \
+             the listener {back:.4}; the listener's own is {own:.2} as loud as without a wall"
+        ),
     )
 }

@@ -1670,6 +1670,12 @@ impl EditorState {
         Some(mesh)
     }
 
+    /// Whether the level's walls are not known, because its collision never
+    /// built (`standing`).
+    pub(crate) fn walls_missing(&self) -> bool {
+        self.collision.is_none() && self.walls_failed.is_some()
+    }
+
     /// The level as it stands still for the listener: its walls and its floor,
     /// with each door as the level starts, or every one that can open open.
     /// Also the count of changes it was built at. It is not built again while

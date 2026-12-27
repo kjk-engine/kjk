@@ -204,7 +204,7 @@ pub(crate) fn details(
                         crate::viewport::echo_legend(ui, state);
                     }
                     if crate::hearing::carry_wanted(state).is_some() {
-                        crate::viewport::carry_legend(ui);
+                        crate::viewport::carry_legend(ui, state);
                     }
                     crate::hearing::panel(ui, state);
                     let Some(target) = state.editor.selected else {

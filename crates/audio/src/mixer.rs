@@ -1192,6 +1192,13 @@ impl Mixer {
             if voice.handle.state() == PlaybackState::Stopped {
                 return false;
             }
+            // Nobody says how these are heard any more (`hideable`), so what was
+            // said last does not count.
+            if !spatial::placed(&listener, &voice.emitter) {
+                (voice.wall, voice.heard_at) = (0.0, None);
+            } else if spatial::volume(&listener, &voice.emitter) == 0.0 {
+                voice.heard_at = None;
+            }
             let emitter = heard_from(voice.emitter, voice.heard_at);
             let ((left, right), from) = self.placed(&emitter);
             if left == 0.0 && right == 0.0 && !voice.channel.is_voice() {

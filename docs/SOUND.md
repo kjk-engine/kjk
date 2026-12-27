@@ -242,6 +242,10 @@ way is long, and less dull than through the wall. The numbers are kjk's own.
 - **Changes** take 300 ms for how dull it is. For where it is heard from it is
   two thirds of the way in 100 ms, first turned and then moved off, so that a
   sound that changes sides does not pass through the listener.
+- **What is forgotten**: a voice is kept while its speaker is out of earshot.
+  It then loses the doorway it was heard from, and is at its speaker's place
+  again. When the player takes over a character, that character's voice loses
+  its wall as well.
 - **What it does not know**: a gap that nobody can walk through, such as a
   balcony or a window that is solid to shots. The straight lines alone see
   through those that are open.
