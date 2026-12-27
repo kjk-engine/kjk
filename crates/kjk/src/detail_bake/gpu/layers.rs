@@ -330,9 +330,9 @@ impl Texels {
 
     /// How many layers fit in one trace on this card.
     pub(super) fn layers_at_once(&self) -> usize {
-        let place = 12 * self.most;
-        let field = 12 * self.field_places;
-        let each = field + 2 * place + 28 * self.count;
+        let place = 8 * self.most;
+        let field = 8 * self.field_places;
+        let each = field + 2 * place + 16 * self.count;
         let bound = self.gpu.binding_most() / field.max(place).max(1);
         (LAYERS_BYTES / each.max(1)).min(bound).clamp(1, LAYERS_MOST)
     }
@@ -407,7 +407,7 @@ impl Pipelines {
         };
         let own = layout("detail_bake_layers", Some(0), &Vec::from_iter(0..15), &[3, 4, 5, 14]);
         let gather_layout = layout("detail_bake_layer_gather", None, &[0, 1, 2, 3, 4, 5], &[3, 4]);
-        let sun_layout = layout("detail_bake_layer_sun", Some(6), &[5, 6, 7, 8], &[7, 8]);
+        let sun_layout = layout("detail_bake_layer_sun", Some(6), &[5, 6, 7], &[7]);
         let of_layers = pipelines("detail_bake_layers", include_str!("layers.wgsl"), &[Some(&own)]);
         let of_rays = |entry: &str, own: &wgpu::BindGroupLayout| {
             pipelines(entry, include_str!("../gpu.wgsl"), &[Some(&passes.layout), Some(own)])(entry)
@@ -437,7 +437,6 @@ pub(super) struct LayerPasses<'t> {
     base: wgpu::Buffer,
     acc: wgpu::Buffer,
     field: wgpu::Buffer,
-    sunlit: wgpu::Buffer,
     light: wgpu::Buffer,
     ways: wgpu::Buffer,
     skylight: wgpu::Buffer,
@@ -462,12 +461,11 @@ impl<'t> LayerPasses<'t> {
             })
         };
         let of_bounces = |words: usize| if bounces { words * layers } else { 0 };
-        let base = storage("detail_bake_layer_base", 3 * count * layers);
-        let ways = storage("detail_bake_layer_ways", 3 * if bounces { texels.most } else { count } * layers);
-        let acc = storage("detail_bake_layer_acc", of_bounces(3 * count));
-        let sunlit = storage("detail_bake_layer_sunlit", of_bounces(count));
-        let field = storage("detail_bake_layer_field", of_bounces(3 * texels.field_places));
-        let light = storage("detail_bake_layer_light", of_bounces(3 * texels.most));
+        let base = storage("detail_bake_layer_base", 2 * count * layers);
+        let ways = storage("detail_bake_layer_ways", 2 * if bounces { texels.most } else { count } * layers);
+        let acc = storage("detail_bake_layer_acc", of_bounces(2 * count));
+        let field = storage("detail_bake_layer_field", of_bounces(2 * texels.field_places));
+        let light = storage("detail_bake_layer_light", of_bounces(2 * texels.most));
         let skylight = storage("detail_bake_layer_skylight", 4 * layers);
         if bevy::tasks::block_on(room.pop()).is_some() {
             return None;
@@ -507,7 +505,7 @@ impl<'t> LayerPasses<'t> {
                 0,
                 &[&field, &texels.held, &skylight, &light, &ways, &texels.info],
             ),
-            sun_group: group("detail_bake_layer_sun", &of.sun_layout, 5, &[&texels.info, &sun, &base, &sunlit]),
+            sun_group: group("detail_bake_layer_sun", &of.sun_layout, 5, &[&texels.info, &sun, &base]),
             group: group(
                 "detail_bake_layers",
                 &of.layout,
@@ -524,7 +522,6 @@ impl<'t> LayerPasses<'t> {
             base,
             acc,
             field,
-            sunlit,
             light,
             ways,
             skylight,
@@ -539,7 +536,7 @@ impl<'t> LayerPasses<'t> {
         if light.is_empty() {
             return;
         }
-        self.texels.gpu.queue.write_buffer(&self.base, (12 * layer * self.texels.count) as u64, &vec_bytes(light));
+        self.texels.gpu.queue.write_buffer(&self.base, (8 * layer * self.texels.count) as u64, &vec_bytes(light));
     }
 
     /// What falls on a skylight from above in each layer, and whether the
@@ -635,8 +632,8 @@ impl<'t> LayerPasses<'t> {
     }
 
     fn vectors(&self, buffer: &wgpu::Buffer, first: usize, count: usize) -> Result<Vec<Vec3>, String> {
-        self.texels.gpu.read_as(buffer, (12 * first, 12 * count), |bytes: &[u8; 12]| {
-            Vec3::from_array(std::array::from_fn(|k| f32::from_le_bytes(std::array::from_fn(|b| bytes[4 * k + b]))))
+        self.texels.gpu.read_as(buffer, (8 * first, 8 * count), |bytes: &[u8; 8]| {
+            Vec3::from_array(std::array::from_fn(|k| half_at(bytes, k)))
         })
     }
 
@@ -672,7 +669,8 @@ impl<'t> LayerPasses<'t> {
 
     /// The share of layer `layer`'s suns that reaches each texel.
     pub(super) fn sunlit(&self, layer: usize) -> Result<Vec<f32>, String> {
-        self.texels.gpu.read_as(&self.sunlit, (4 * layer * self.texels.count, 4 * self.texels.count), |bytes: &[u8; 4]| f32::from_le_bytes(*bytes))
+        let first = 8 * layer * self.texels.count;
+        self.texels.gpu.read_as(&self.base, (first, 8 * self.texels.count), |bytes: &[u8; 8]| half_at(bytes, 3))
     }
 
     /// What the last `gather` gave its first `places` places, each place's
@@ -685,15 +683,21 @@ impl<'t> LayerPasses<'t> {
 /// How many values one thread of `vec_bytes` writes.
 const VEC_BLOCK: usize = 1 << 20;
 
-/// `values` as the shader reads three numbers to a value.
+/// The half float number `k` of `bytes`.
+fn half_at(bytes: &[u8; 8], k: usize) -> f32 {
+    asset_odyssey::lightmap::f16_to_f32(u16::from_le_bytes([bytes[2 * k], bytes[2 * k + 1]]))
+}
+
+/// `values` as the shader reads them, four half floats each (`packed` in
+/// `gpu.wgsl`).
 fn vec_bytes(values: &[Vec3]) -> Vec<u8> {
-    let mut bytes = vec![0u8; 12 * values.len()];
+    let mut bytes = vec![0u8; 8 * values.len()];
     std::thread::scope(|scope| {
-        for (values, bytes) in values.chunks(VEC_BLOCK).zip(bytes.chunks_mut(12 * VEC_BLOCK)) {
+        for (values, bytes) in values.chunks(VEC_BLOCK).zip(bytes.chunks_mut(8 * VEC_BLOCK)) {
             scope.spawn(move || {
-                for (value, bytes) in values.iter().zip(bytes.as_chunks_mut::<12>().0) {
-                    for (number, bytes) in value.to_array().iter().zip(bytes.as_chunks_mut::<4>().0) {
-                        *bytes = number.to_le_bytes();
+                for (value, bytes) in values.iter().zip(bytes.as_chunks_mut::<8>().0) {
+                    for (number, bytes) in value.to_array().iter().zip(bytes.as_chunks_mut::<2>().0) {
+                        *bytes = asset_odyssey::lightmap::f32_to_f16(*number).to_le_bytes();
                     }
                 }
             });

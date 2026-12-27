@@ -51,9 +51,9 @@ struct Ops {
 // bits (`texel_info` in `layers.rs`). The third number is negative for a
 // texel on a skylight.
 @group(0) @binding(2) var<storage, read> texel_info: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read_write> base: array<f32>;
-@group(0) @binding(4) var<storage, read_write> acc: array<f32>;
-@group(0) @binding(5) var<storage, read_write> field: array<f32>;
+@group(0) @binding(3) var<storage, read_write> base: array<vec2<u32>>;
+@group(0) @binding(4) var<storage, read_write> acc: array<vec2<u32>>;
+@group(0) @binding(5) var<storage, read_write> field: array<vec2<u32>>;
 // Each slot's place in `field`, or `NONE` for a slot that never holds light.
 // The counted texels' places come first and then each ring's, in the
 // order the fill reaches them. So a slot holds light before ring `r` is
@@ -61,14 +61,23 @@ struct Ops {
 @group(0) @binding(6) var<storage, read> held: array<u32>;
 @group(0) @binding(7) var<storage, read> fill_slots: array<u32>;
 @group(0) @binding(8) var<storage, read> maps: array<vec4<u32>>;
-@group(0) @binding(9) var<storage, read> gathered: array<f32>;
-@group(0) @binding(10) var<storage, read> ways: array<f32>;
+@group(0) @binding(9) var<storage, read> gathered: array<vec2<u32>>;
+@group(0) @binding(10) var<storage, read> ways: array<vec2<u32>>;
 @group(0) @binding(11) var<storage, read> cell_keys: array<vec4<i32>>;
 @group(0) @binding(12) var<storage, read> cell_starts: array<u32>;
 @group(0) @binding(13) var<storage, read> cell_items: array<u32>;
 
 // How many items each pass worked on (`Gpu::checked`).
 @group(0) @binding(14) var<storage, read_write> counted: array<atomic<u32>>;
+
+// Light is kept as four half floats (`packed` in `gpu.wgsl`).
+fn packed(v: vec4<f32>) -> vec2<u32> {
+    return vec2<u32>(pack2x16float(v.xy), pack2x16float(v.zw));
+}
+
+fn unpacked(v: vec2<u32>) -> vec4<f32> {
+    return vec4<f32>(unpack2x16float(v.x), unpack2x16float(v.y));
+}
 
 const NONE: u32 = 0xffffffffu;
 const PLACE_CELL: f32 = 0.5;
@@ -92,11 +101,8 @@ fn scatter(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
     }
     let place = held[slot];
     for (var k = 0u; k < ops.layers; k++) {
-        let source = 3u * (k * ops.count + i);
-        let to = 3u * (place * ops.layers + k);
-        field[to] = base[source] + acc[source];
-        field[to + 1u] = base[source + 1u] + acc[source + 1u];
-        field[to + 2u] = base[source + 2u] + acc[source + 2u];
+        let source = k * ops.count + i;
+        field[place * ops.layers + k] = packed(vec4<f32>(unpacked(base[source]).xyz + unpacked(acc[source]).xyz, 0.0));
     }
 }
 
@@ -144,14 +150,9 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     for (var k = 0u; k < ops.layers; k++) {
         var sum = vec3<f32>(0.0);
         for (var j = 0u; j < found; j++) {
-            let source = 3u * (near[j] * ops.layers + k);
-            sum += vec3<f32>(field[source], field[source + 1u], field[source + 2u]);
+            sum += unpacked(field[near[j] * ops.layers + k]).xyz;
         }
-        let mean = sum / f32(found);
-        let to = 3u * ((first_place + n) * ops.layers + k);
-        field[to] = mean.x;
-        field[to + 1u] = mean.y;
-        field[to + 2u] = mean.z;
+        field[(first_place + n) * ops.layers + k] = packed(vec4<f32>(sum / f32(found), 0.0));
     }
 }
 
@@ -160,11 +161,11 @@ fn cell_hash(c: vec3<i32>) -> u32 {
 }
 
 fn value(i: u32, k: u32, of_ways: bool) -> vec3<f32> {
-    let at = 3u * (i * ops.layers + k);
+    let at = i * ops.layers + k;
     if of_ways {
-        return vec3<f32>(ways[at], ways[at + 1u], ways[at + 2u]);
+        return unpacked(ways[at]).xyz;
     }
-    return vec3<f32>(gathered[at], gathered[at + 1u], gathered[at + 2u]) * ops.gain;
+    return unpacked(gathered[at]).xyz * ops.gain;
 }
 
 fn smoothing(i: u32, of_ways: bool) {
@@ -220,15 +221,12 @@ fn smoothing(i: u32, of_ways: bool) {
         if total > 0.0 {
             out = sums[k] / total;
         }
-        let to = 3u * (k * ops.count + i);
+        let to = k * ops.count + i;
         if of_ways {
-            base[to] = out.x;
-            base[to + 1u] = out.y;
-            base[to + 2u] = out.z;
+            // The share of the suns stays in `w`.
+            base[to] = packed(vec4<f32>(out, unpacked(base[to]).w));
         } else {
-            acc[to] = out.x;
-            acc[to + 1u] = out.y;
-            acc[to + 2u] = out.z;
+            acc[to] = packed(vec4<f32>(out, 0.0));
         }
     }
 }

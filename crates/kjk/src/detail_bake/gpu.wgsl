@@ -687,12 +687,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 // of `MODE_BOUNCE_NEW` with the same seed. They are traced once, and each
 // layer's light is read where they hit, so a layer comes out as it would
 // alone. `layer_field`, `layer_light` and `layer_ways` hold a place's
-// layers side by side, three numbers to a layer.
+// layers side by side.
 
 // `LAYERS_MOST` in `layers.rs`.
 const LAYERS_MOST: u32 = 16u;
 
-@group(1) @binding(0) var<storage, read> layer_field: array<f32>;
+@group(1) @binding(0) var<storage, read> layer_field: array<vec2<u32>>;
 // Each slot's place in `layer_field`, `NOTHING` for one that holds no light
 // (`held` in `layers.wgsl`).
 @group(1) @binding(1) var<storage, read> layer_held: array<u32>;
@@ -700,9 +700,9 @@ const LAYERS_MOST: u32 = 16u;
 // that takes the light of glowing surfaces. The array's length is the number
 // of layers.
 @group(1) @binding(2) var<storage, read> layer_skylight: array<vec4<f32>>;
-@group(1) @binding(3) var<storage, read_write> layer_light: array<f32>;
+@group(1) @binding(3) var<storage, read_write> layer_light: array<vec2<u32>>;
 // The way each layer's light came from.
-@group(1) @binding(4) var<storage, read_write> layer_ways: array<f32>;
+@group(1) @binding(4) var<storage, read_write> layer_ways: array<vec2<u32>>;
 // Each texel's facts (`texel_info` in `layers.wgsl`). A texel whose slot is
 // `NOTHING` does not count, so no light of it is ever read and it casts no
 // ray.
@@ -712,7 +712,7 @@ struct LayerSun {
     // Its linear colour, and what its share counts for in the layer's
     // sunlit share.
     colour: vec4<f32>,
-    // Where the layer's texels start in `layer_base` and `layer_sunlit`.
+    // Where the layer's texels start in `layer_base`.
     first: u32,
     unused_a: u32,
     unused_b: u32,
@@ -720,8 +720,17 @@ struct LayerSun {
 }
 
 @group(1) @binding(6) var<uniform> layer_sun: LayerSun;
-@group(1) @binding(7) var<storage, read_write> layer_base: array<f32>;
-@group(1) @binding(8) var<storage, read_write> layer_sunlit: array<f32>;
+@group(1) @binding(7) var<storage, read_write> layer_base: array<vec2<u32>>;
+
+// Light is kept as four half floats, as the finished files keep it. A sum
+// is made at full precision and packed once.
+fn packed(v: vec4<f32>) -> vec2<u32> {
+    return vec2<u32>(pack2x16float(v.xy), pack2x16float(v.zw));
+}
+
+fn unpacked(v: vec2<u32>) -> vec4<f32> {
+    return vec4<f32>(unpack2x16float(v.x), unpack2x16float(v.y));
+}
 
 fn never_read(texel: u32) -> bool {
     return texel < arrayLength(&layer_texels) && bitcast<u32>(layer_texels[texel].w) == NOTHING;
@@ -742,17 +751,18 @@ fn sun_of_layer(@builtin(global_invocation_id) id: vec3<u32>) {
     let point = points[index];
     let seen = sun_share(point, &seed);
     let at = layer_sun.first + index;
+    // `w` is the share of the layer's suns that reaches the texel.
+    var lit = unpacked(layer_base[at]);
     // A texel on a skylight takes no sun of its own.
     if layer_texels[index].z > 0.0 {
-        layer_base[3u * at] += layer_sun.colour.x * seen;
-        layer_base[3u * at + 1u] += layer_sun.colour.y * seen;
-        layer_base[3u * at + 2u] += layer_sun.colour.z * seen;
+        lit = vec4<f32>(lit.xyz + layer_sun.colour.xyz * seen, lit.w);
     }
     let face = select(point.normal.xyz, point.shading.xyz, point.normal.w > 0.5);
     let facing = dot(face, params.sun.xyz);
     if facing > 1e-3 {
-        layer_sunlit[at] += clamp(seen / facing, 0.0, 1.0) * layer_sun.colour.w;
+        lit.w += clamp(seen / facing, 0.0, 1.0) * layer_sun.colour.w;
     }
+    layer_base[at] = packed(lit);
 }
 
 @compute @workgroup_size(64)
@@ -796,7 +806,7 @@ fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
         if met.at_field >= 0 {
             place = layer_held[met.at_field];
         }
-        let first = 3u * place * layers;
+        let first = place * layers;
         for (var l = 0u; l < layers; l++) {
             var sent: vec3<f32>;
             if skylight {
@@ -804,8 +814,7 @@ fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
             } else if place == NOTHING {
                 sent = own.xyz;
             } else {
-                let source = first + 3u * l;
-                sent = vec3<f32>(layer_field[source], layer_field[source + 1u], layer_field[source + 2u]);
+                sent = unpacked(layer_field[first + l]).xyz;
             }
             let given = sent * albedo + glow * layer_skylight[l].w;
             light[l] += given;
@@ -816,14 +825,8 @@ fn gather_layers(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var l = 0u; l < layers; l++) {
         // The pass's first place lies first, and `params.samples` says
         // which one that is.
-        let to = 3u * ((index - params.samples) * layers + l);
-        let given = light[l] / n;
-        layer_light[to] = given.x;
-        layer_light[to + 1u] = given.y;
-        layer_light[to + 2u] = given.z;
-        let way = ways[l] / n;
-        layer_ways[to] = way.x;
-        layer_ways[to + 1u] = way.y;
-        layer_ways[to + 2u] = way.z;
+        let to = (index - params.samples) * layers + l;
+        layer_light[to] = packed(vec4<f32>(light[l] / n, 0.0));
+        layer_ways[to] = packed(vec4<f32>(ways[l] / n, 0.0));
     }
 }
