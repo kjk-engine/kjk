@@ -76,8 +76,12 @@ const PLACE_BYTES: usize = 64;
 /// card binds of one buffer (`Gpu::binding_most`). `middles` is the number
 /// of triangles, each of which adds a place at its middle. The scale of
 /// every lightmap with the most new texels to a side is halved, again and
-/// again, until each new texel could be a place and the places, with the
-/// triangles' middles, would still fit one buffer. Lightmaps of one size
+/// again, until the places fit one buffer. They fit when they would with a
+/// place for each new texel. Else `claimed` counts the texels on a triangle,
+/// which are the real places, and an eighth of the buffer stays free for the
+/// grass, the probes and the placeables' vertices, which come later. On
+/// danm14aa only 16.5 of 54.5 million texels lie on a triangle, so a card
+/// that binds 2 GB keeps every scale. Lightmaps of one size
 /// keep one scale, so the walls of a room are not sharper on one lightmap
 /// than on the next. An area whose places fit keeps every scale, so no
 /// other area's bake changes.
@@ -85,9 +89,13 @@ const PLACE_BYTES: usize = 64;
 /// 1024 texels to a side. At `SCALE` they took 4.1 GB of new texels, and
 /// the bake failed (23 November 2026). Halved once, they would still be 62
 /// million texels, so they take one new texel to each stored texel.
-fn fit_field(area: &str, maps: &mut [Stored], middles: usize, most: usize) {
+fn fit_field(area: &str, maps: &mut [Stored], middles: usize, most: usize, mut claimed: impl FnMut(&[Stored]) -> usize) {
     let texels = |maps: &[Stored]| -> usize { (maps.iter()).map(|map| map.width * map.height * map.scale * map.scale).sum() };
-    let fits = |maps: &[Stored]| (texels(maps) + middles).saturating_mul(PLACE_BYTES) <= most;
+    let mut fits = |maps: &[Stored]| {
+        let bytes = |places: usize| (places + middles).saturating_mul(PLACE_BYTES);
+        bytes(texels(maps)) <= most
+            || (texels(maps).saturating_mul(FIELD_BYTES) <= most && bytes(claimed(maps)) <= most - most / 8)
+    };
     let before = texels(maps);
     if fits(maps) {
         return;
@@ -1867,21 +1875,35 @@ fn texels(
         let metres = if texels > 0.0 { (world / texels).sqrt() } else { 0.0 };
         stored.scale = scale_for(metres, stored.width.max(stored.height));
     }
-    fit_field(&area.resref, &mut maps, surfaces.len(), binding_most);
-    for (map, stored) in maps.iter().enumerate() {
-        claims[map] = vec![None; stored.width * stored.height * stored.scale * stored.scale];
-    }
-    for (map, corners, uv, normals) in pending {
-        let stored = &maps[map];
-        claim_triangle(
-            &mut claims[map],
-            (stored.width * stored.scale, stored.height * stored.scale),
-            stored.scale,
-            corners,
-            uv,
-            normals,
-        );
-    }
+    let claim_all = |maps: &[Stored]| -> Claims {
+        let mut claims: Claims = (maps.iter())
+            .map(|stored| vec![None; stored.width * stored.height * stored.scale * stored.scale])
+            .collect();
+        for (map, corners, uv, normals) in &pending {
+            let stored = &maps[*map];
+            claim_triangle(
+                &mut claims[*map],
+                (stored.width * stored.scale, stored.height * stored.scale),
+                stored.scale,
+                *corners,
+                *uv,
+                *normals,
+            );
+        }
+        claims
+    };
+    let scales = |maps: &[Stored]| -> Vec<usize> { maps.iter().map(|map| map.scale).collect() };
+    let mut counted: Option<(Vec<usize>, Claims)> = None;
+    fit_field(&area.resref, &mut maps, surfaces.len(), binding_most, |maps| {
+        let claims = claim_all(maps);
+        let places = claims.iter().flatten().flatten().count();
+        counted = Some((scales(maps), claims));
+        places
+    });
+    claims = match counted {
+        Some((of_scales, claims)) if of_scales == scales(&maps) => claims,
+        _ => claim_all(&maps),
+    };
     let grass = grass_texels(
         resolver,
         area,
@@ -3026,7 +3048,7 @@ pub fn probes() -> sim::probe::Checks {
     // scale), with `middles` triangles, on a card that binds at most `most`
     // bytes of one buffer.
     const MIB: usize = 1 << 20;
-    let fit = |sides: &[(usize, usize)], middles: usize, most: usize| -> Vec<usize> {
+    let fit_claimed = |sides: &[(usize, usize)], middles: usize, most: usize, part: usize| -> Vec<usize> {
         let mut maps: Vec<Stored> = (sides.iter())
             .map(|&(side, scale)| Stored {
                 name: format!("map{side}"),
@@ -3039,9 +3061,12 @@ pub fn probes() -> sim::probe::Checks {
                 room: None,
             })
             .collect();
-        fit_field("probe", &mut maps, middles, most);
+        fit_field("probe", &mut maps, middles, most, |maps| {
+            maps.iter().map(|map| map.width * map.height * map.scale * map.scale).sum::<usize>() / part
+        });
         maps.iter().map(|map| map.scale).collect()
     };
+    let fit = |sides: &[(usize, usize)], middles: usize, most: usize| fit_claimed(sides, middles, most, 1);
     // Each case's name, the scales it got, and the scales it must get.
     // 65,536 new texels take 1 MiB of light at 16 bytes each, but 4 MiB of
     // results at 64 bytes each.
@@ -3049,6 +3074,7 @@ pub fn probes() -> sim::probe::Checks {
         ("an area that fits keeps its scale", fit(&[(64, 4)], 0, 4 * MIB), vec![4]),
         ("a place takes 64 bytes, not 16", fit(&[(64, 4)], 0, 2 * MIB), vec![2]),
         ("the triangles' middles are places too", fit(&[(64, 4)], 32_768, 4 * MIB), vec![2]),
+        ("texels on no triangle take no place", fit_claimed(&[(64, 4)], 0, 2 * MIB, 4), vec![4]),
         ("only the longest lightmaps lose texels", fit(&[(64, 4), (32, 4)], 0, 3 * MIB), vec![2, 4]),
     ];
 
