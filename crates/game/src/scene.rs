@@ -2352,7 +2352,7 @@ pub fn room_at(rooms: &[RoomView], x: f32, y: f32) -> Option<usize> {
 /// and falling back to the highest floor at or below `at.z + 0.5` for high
 /// cameras (pulled-back orbits, tall rooms, cutscene cameras), so multi-story
 /// areas (e.g. `101per`, overlapping decks) never pick an upper floor overhead.
-pub(crate) fn room_at_z(rooms: &[RoomView], at: Vec3) -> Option<usize> {
+pub fn room_at_z(rooms: &[RoomView], at: Vec3) -> Option<usize> {
     floor_at_z(rooms, at).map(|(index, _)| index)
 }
 

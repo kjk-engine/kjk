@@ -491,6 +491,7 @@ These commands change the whole level. `-` takes a script away.
 - `area wind <power>` (edit): Changes the wind, from 0 to 2.
 - `area indoors on|off` (edit): Says whether the area is indoors.
 - `area dry <room> on|off` (edit): Says whether a room stays dry in the rain.
+- `area echo <room> <kind>` (edit): Changes how a room echoes: a kind of room from 0 to 23, a row of `soundeax.2da`. `area` for the kind gives the room the kind of the whole area, and `area` for the room changes that one.
 - `area sky <sky>` (edit): Picks a sky of Jedi Academy. `none` takes it away.
 
 ### Testing
@@ -530,6 +531,7 @@ These commands change what the player sees in the window, and nothing in the pro
 - `markers all|placeable|creature|door|waypoint|trigger|sound|store|encounter on|off` (view): Shows or hides the markers of a kind of object.
 - `nav on|off` (view): Shows or hides the walkable floor.
 - `collision on|off` (view): Shows or hides the collision.
+- `echo on|off` (view): Shows or hides the echo of the rooms, a colour for each kind of room.
 - `listen stop` (view): Stops the sound that Studio plays.
 - `listen music day|night|battle` (view): Plays the music of the area.
 - `listen ambience day|night` (view): Plays the background sound of the area.

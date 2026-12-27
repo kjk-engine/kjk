@@ -153,6 +153,14 @@ Turn on the **Nav** overlay in the **View** menu to inspect the area's navigatio
 - **Speed and height checks.** Studio calculates the lowest running speed needed for each jump link and displays it in the details panel. It warns whenever a jump needs more than 4.0 m/s (KOTOR's normal running speed) and refuses any jump link that rises higher than a plain 1.27 m jump without a crouch.
 - **In play.** Links work in both standard movement and Classic combat. Characters use links only during routed movement (such as followers, combat pathing, scripted walks, or clicking a target across a gap). Walking manually into a link never triggers an automatic jump. Legless droids and characters who can only walk take drop links but not jump links.
 
+### Room Echo
+
+Each room has a kind, such as a cave, a hangar, or a bathroom, and sounds in the game echo as that kind of room does.
+
+- **See it.** Turn on **Room echo** in the **View** menu, or press F8. Each room's floor takes the color of its kind, and the Details panel names the colors.
+- **Change it.** With nothing selected, open **Room echo** in the Details panel. Pick a kind for the whole level, or for one room. A room set to **As the level** takes the level's kind. Studio saves a room's kind in the level's `.are` file and the level's kind in its `.git` file, both in your project's `override/` folder, in the fields that the original games use.
+- **Hear it.** Select a sound object and choose **Preview sound**. Studio plays it with the echo of the room it stands in. Clear the **Room echo** box beside it to hear the sound alone. Studio always plays the echo at the game's **Medium** setting.
+
 ### Quests, Items, Conversations, and Scripts
 
 - **Items.** Create custom items in the **Items & quests** window by copying any base game item, then change its name, description, value, tag, and item properties. Items are saved as `.uti` files in `override/`.

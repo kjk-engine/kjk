@@ -11,13 +11,14 @@ use kira::effect::compressor::CompressorBuilder;
 use kira::effect::volume_control::VolumeControlBuilder;
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::StaticSoundHandle;
-use kira::track::{MainTrackBuilder, TrackBuilder, TrackHandle};
+use kira::track::{MainTrackBuilder, SendTrackBuilder, SendTrackHandle, TrackBuilder, TrackHandle};
 use kira::{
     AudioManager, AudioManagerSettings, Capacities, Decibels, Panning, PlaybackRate, Tween,
 };
 
 use crate::clip::Clip;
 use crate::output::{DeviceStream, Devices, Host, Shared, Timing};
+use crate::room::{Echo, Told};
 use crate::spatial::{self, Emitter, Falloff, Listener};
 use crate::stream::{BedData, BedHandle, Stream};
 
@@ -31,6 +32,10 @@ const MASTER: f32 = 0.5;
 /// Past this (dB, after `MASTER`) the mix is held down, fast, rather than
 /// clipped: a fight's sounds over its music add up past full.
 const LIMIT: f64 = -3.0;
+/// The parts of the mix whose sounds are made in the world, and so in a room
+/// that echoes, each with how much of it does. A conversation's voice is
+/// heard close by, wherever its speaker stands, so it echoes less.
+const ECHOING: [(Bus, f32); 2] = [(Bus::Effects, 1.0), (Bus::Voice, 0.5)];
 
 /// Where the mix goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,13 +116,16 @@ pub struct Sound {
 }
 
 /// How a bed (`Mixer::bed`) plays: its part of the mix, its gain, whether
-/// it loops, and how long it takes to fade in, out, or to a new gain (ms).
+/// it loops, how long it takes to fade in, out, or to a new gain (ms), and
+/// whether the listener's room echoes it (`Mixer::set_echo`), as the world's
+/// sounds and no music.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bed {
     pub bus: Bus,
     pub gain: f32,
     pub looping: bool,
     pub fade: f64,
+    pub echoes: bool,
 }
 
 /// A loop's holder: where it has it, how it falls off there and at what
@@ -262,6 +270,16 @@ pub struct Mixer {
     hushed: Option<f64>,
     /// Each part's track and its volume (1 as mixed).
     buses: BTreeMap<Bus, (TrackHandle, f32)>,
+    /// The tracks of the world's sounds that echo (`ECHOING`), each as loud
+    /// as its part. They take the world's sounds only while there is an
+    /// echo (`echo`), so without one the mix is made as if they were not
+    /// there.
+    rooms: BTreeMap<Bus, TrackHandle>,
+    /// What those tracks send their sounds to: the echo of the listener's
+    /// room, how loud it is (none at 0), and what tells it the room.
+    echoes: SendTrackHandle,
+    echo: f32,
+    told: Arc<Told>,
 }
 
 impl Mixer {
@@ -294,6 +312,23 @@ impl Mixer {
             _ => None,
         };
         let device_read = device.as_ref().map_or(0, |device| device.changes());
+        let told = Told::new();
+        let echoes = manager
+            .add_send_track(
+                SendTrackBuilder::new()
+                    .volume(Decibels::SILENCE)
+                    .with_built_effect(Box::new(Echo::new(told.clone()))),
+            )
+            .map_err(|error| error.to_string())?;
+        let rooms = ECHOING
+            .into_iter()
+            .map(|(bus, share)| {
+                let track = manager
+                    .add_sub_track(TrackBuilder::new().with_send(&echoes, decibels(share)))
+                    .map_err(|error| error.to_string())?;
+                Ok((bus, track))
+            })
+            .collect::<Result<_, String>>()?;
         let buses = Bus::ALL
             .into_iter()
             .map(|bus| {
@@ -320,6 +355,10 @@ impl Mixer {
             beds: BTreeMap::new(),
             hushed: None,
             buses,
+            rooms,
+            echoes,
+            echo: 0.0,
+            told,
         })
     }
 
@@ -329,11 +368,59 @@ impl Mixer {
         if *was != volume {
             *was = volume;
             track.set_volume(decibels(volume), fade(50.0));
+            if let Some(track) = self.rooms.get_mut(&bus) {
+                track.set_volume(decibels(volume), fade(50.0));
+            }
         }
+    }
+
+    /// How loud the echo of the listener's room is, 1 as its kind says
+    /// (`KINDS`), glided to over 50 ms. At 0 there is none, and nothing in
+    /// the mix is made differently for it. Sounds that began without an echo
+    /// play to their end without one, but the loops go on with it.
+    pub fn set_echo(&mut self, echo: f32) {
+        if self.echo == echo {
+            return;
+        }
+        if self.echo == 0.0 {
+            // They start again on the tracks that echo (`keep_loops`), in
+            // step with the clock as they were.
+            for handle in self.loops.values_mut() {
+                handle.stop(Tween::default());
+            }
+            self.loops.clear();
+        }
+        self.echo = echo;
+        self.echoes.set_volume(decibels(echo), fade(50.0));
+    }
+
+    /// The kind of room the listener is in (`KINDS`, `DRY` for none that
+    /// echoes). What was made in the last room rings out there.
+    pub fn set_room(&mut self, kind: u8) {
+        self.told.room(kind);
+    }
+
+    /// The kind of room the listener is in.
+    pub fn room(&self) -> u8 {
+        self.told.kind()
+    }
+
+    /// How loud the room's echo is (`set_echo`).
+    pub fn echo(&self) -> f32 {
+        self.echo
     }
 
     fn track(&mut self, bus: Bus) -> &mut TrackHandle {
         &mut self.buses.get_mut(&bus).expect("every bus has a track").0
+    }
+
+    /// The track of the sounds made in the world: the one that echoes, while
+    /// there is an echo.
+    fn world(&mut self, bus: Bus) -> &mut TrackHandle {
+        if self.echo != 0.0 && self.rooms.contains_key(&bus) {
+            return self.rooms.get_mut(&bus).expect("just seen");
+        }
+        self.track(bus)
     }
 
     pub fn output(&self) -> Output {
@@ -512,7 +599,8 @@ impl Mixer {
     }
 
     /// Stops every active voice, loop and bed and clears queued audio and the
-    /// clock so the live device stream can be reused across session switches.
+    /// clock, and puts the room's echo out, so the live device stream can be
+    /// reused across session switches.
     pub fn reset(&mut self) {
         self.queue.clear();
         self.held.clear();
@@ -528,6 +616,7 @@ impl Mixer {
         }
         self.clock = None;
         self.hushed = None;
+        self.told.put_out();
     }
 
     /// Moves the clock to `ms`: the sounds due start at their times, and
@@ -602,7 +691,7 @@ impl Mixer {
                 .volume(volume)
                 .panning(panning)
                 .playback_rate(PlaybackRate(rate));
-            if let Ok(handle) = self.track(Bus::Effects).play(data) {
+            if let Ok(handle) = self.world(Bus::Effects).play(data) {
                 self.loops.insert(name, handle);
             }
         }
@@ -635,7 +724,12 @@ impl Mixer {
                 looping: bed.looping,
                 inline: self.output == Output::Capture,
             };
-            if let Ok(handle) = self.track(bed.bus).play(data) {
+            let track = if bed.echoes {
+                self.world(bed.bus)
+            } else {
+                self.track(bed.bus)
+            };
+            if let Ok(handle) = track.play(data) {
                 self.beds.insert(name, Playing { handle, bed });
             }
         }
@@ -713,7 +807,12 @@ impl Mixer {
         } else {
             Bus::Effects
         };
-        let Ok(handle) = self.track(bus).play(data) else {
+        let track = if interface {
+            self.track(bus)
+        } else {
+            self.world(bus)
+        };
+        let Ok(handle) = track.play(data) else {
             return;
         };
         self.started += 1;

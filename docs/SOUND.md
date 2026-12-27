@@ -61,6 +61,8 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   music, stingers and the menu's and credits' music are Music; a voice
   slot's sound (lines, barks, cries) Voice; a movie's sound Movie; the
   rest (the ambience, loops, every other cue) Effects.
+- **Rooms echo** (`audio::room`, "Room echo" below): the world's sounds and
+  voices, never the interface, music, the ambience or a movie.
 - **Keyframed** (`animevents.cfg`, `asset_ja::events`). Each 60 Hz view
   step, a figure's legs (`model_root`) and torso (`lower_lumbar`) whole
   frames are compared with the last step's: a keyframe plays if landed on,
@@ -105,6 +107,45 @@ Dumps' `sound`: output, clock, voices and loops, sounds asked for by name,
 the last 256 started with their moments (`cued`, ms),
 started, started out of earshot (`unheard`), files not read, the listener;
 `ambience`'s `streams`: the area's beds kept, by file, with their bytes.
+
+## Room echo
+
+Both games say what kind of room each room is: `EnvAudio`, a row of
+`soundeax.2da`, 0 (`GENERIC`) to 23 (`NOREVERB`), in each entry of the ARE's
+`Rooms` and in the GIT's `AreaProperties` for the area. Their sound cards made
+the echo of it (EAX). kjk makes its own.
+
+- **Which kind** (`asset_odyssey::module::room_acoustics`, kept on
+  `RoomIr::acoustics` and `LoadedScene::acoustics`): the room's own number,
+  else the area's, else 0. A number the table does not have counts as none.
+  K1 has rooms of 40 to 88 (`m02ab`, `m26ae`) and areas of up to 92.
+  `[verify]` what the executables do with one.
+- **Which room** (`game::sound::HeardRoom`): the one whose floor the camera is
+  over, looked for again when the camera has moved 0.1 m. Over no floor it
+  stays the last one. `[verify]` whether the executables go by the camera or
+  by the controlled character. A sound echoes as the listener's room does,
+  wherever it was made.
+- **The echo** (`audio::room::KINDS`): each kind has a size, a decay (the
+  seconds to fall by 60 dB), how much sooner its high sounds die, a gap before
+  the echo begins and a level. The numbers are kjk's own. No other
+  program's table was read. It is a feedback delay
+  network of 16 lines behind 4 short smears. It is stereo, and takes about
+  0.4% of one core. A listener who goes into another room leaves two echoes
+  for a while: the last room's rings out, and takes no new sound.
+- **What echoes** (`mixer::ECHOING`): the world's effects in full, a voice at
+  half, since a conversation's speaker is heard close by. The interface, the
+  music, the ambience (its files have their own rooms in them) and movies stay
+  dry. The echo is taken after each sound's falloff and its options' slider,
+  so a far sound echoes less and a silent slider silences its echo.
+- **The setting** (`sound.room_echo`, Options, Sound, Advanced Sound, "EAX" in
+  the games): `off`, `low` (0.5, the default), `medium` (1, as the kind says)
+  and `high` (1.6). While it is off no sound passes through the echo's
+  tracks, and the mix is the same to the bit as without them.
+
+A dump's `sound` has `echo`, how loud it is, and `room`: the heard room's
+index, its kind and the kind's name. `kjk sim probes` checks all of this in
+the group "room echo". kjk Studio shows and changes each room's kind
+([its guide](modding-sdk/studio/GUIDE.md#room-echo)).
 
 ## What scripts set (the ambience hook)
 

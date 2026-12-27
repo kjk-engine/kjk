@@ -2,13 +2,16 @@
 //! the area's music and ambient sound, and a sound object's sounds. One
 //! thing plays at a time. Each file plays to its end as a bed of the game's
 //! mixer (`kjk_game::sound::Beds`), heard alike in both ears, at the level
-//! the game plays it at (`kjk_game::ambience::preview`).
+//! the game plays it at (`kjk_game::ambience::preview`). A sound object
+//! placed in the level is heard with the echo of the room it stands in, as in
+//! play, unless that is turned off (`Listening::dry`).
 
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use kjk_game::ambience::{Hear, Preview};
-use kjk_game::sound::{Beds, Sounding};
+use kjk_game::scene::{PrimaryScene, room_at_z};
+use kjk_game::sound::{Beds, HeldRoom, Sounding};
 
 use crate::state::EditorState;
 
@@ -19,6 +22,8 @@ pub(crate) struct Listening {
     /// Counts the files begun, so each one's bed has a name of its own and
     /// a file heard again begins anew.
     begun: u64,
+    /// Sound objects are heard without their room's echo.
+    pub(crate) dry: bool,
 }
 
 struct Playing {
@@ -27,6 +32,8 @@ struct Playing {
     /// How the editor names it to the user.
     shown: String,
     preview: Preview,
+    /// Where the sound object stands, when it is one of the level's.
+    stands: Option<[f32; 3]>,
     /// The file playing, or the one to play after the pause.
     at: usize,
     /// Its bed's name.
@@ -59,13 +66,14 @@ impl Listening {
         self.playing = None;
     }
 
-    /// Plays `heard` in place of anything playing, read from `resolver`.
+    /// Plays `heard` in place of anything playing, read from `resolver`, as
+    /// it sounds in the room where it `stands`.
     /// Returns the files that do not read, or why nothing plays (a phrase
     /// that follows the name of what was asked for).
     pub(crate) fn play(
         &mut self,
         (what, shown): (String, &str),
-        heard: &Hear,
+        (heard, stands): (&Hear, Option<[f32; 3]>),
         resolver: &vfs::resolver::Resolver,
     ) -> Result<Vec<String>, String> {
         self.playing = None;
@@ -82,6 +90,7 @@ impl Listening {
             what,
             shown: shown.to_string(),
             preview,
+            stands,
             at: 0,
             name: format!("editor preview {}", self.begun),
             heard: false,
@@ -112,13 +121,25 @@ impl Listening {
 /// preview starts again or stops.
 pub(crate) fn hold(
     mut state: ResMut<EditorState>,
+    primary: PrimaryScene,
     beds: Option<ResMut<Beds>>,
     sounding: Option<Res<Sounding>>,
+    room: Option<ResMut<HeldRoom>>,
 ) {
-    let (Some(mut beds), Some(sounding)) = (beds, sounding) else {
+    let (Some(mut beds), Some(sounding), Some(mut room)) = (beds, sounding, room) else {
         return;
     };
     let listening = &mut state.listening;
+    // The room it is heard in. Without one the last echo rings out.
+    let stands = (listening.playing.as_ref())
+        .filter(|_| !listening.dry)
+        .and_then(|playing| playing.stands)
+        .zip(primary.get())
+        .and_then(|(at, scene)| {
+            let stands = room_at_z(&scene.rooms, Vec3::from_array(at))?;
+            scene.acoustics.get(stands).copied()
+        });
+    room.set_if_neq(HeldRoom(Some(stands.unwrap_or(kjk_game::sound::room::DRY))));
     let Some(playing) = &mut listening.playing else {
         return;
     };

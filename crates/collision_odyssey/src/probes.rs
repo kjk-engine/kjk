@@ -563,6 +563,7 @@ fn rooms_out_of_sight() -> Result<String, String> {
         has_walkmesh: true,
         disable_weather: false,
         force_rating: 0,
+        acoustics: 0,
     };
     let square = |x: f32, y: f32, z: f32, size: f32| {
         let corner = |dx: f32, dy: f32| [x + dx * size, y + dy * size, z];

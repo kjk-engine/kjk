@@ -1011,6 +1011,22 @@ pub(super) fn area_command(state: &mut EditorState, words: &[&str]) -> Result<()
             AreaChange::Are("Flags".into(), GffValue::Dword(flags))
         }
         ["dry", room, on @ ("on" | "off")] => AreaChange::DryRoom((*room).to_string(), *on == "on"),
+        ["echo", room, kind] => {
+            let kind = match *kind {
+                "area" => None,
+                kind => Some(
+                    (kind.parse::<u8>())
+                        .map_err(|_| format!("{kind:?} is not a kind of room from 0 to 23"))?,
+                ),
+            };
+            match (*room, kind) {
+                ("area", Some(kind)) => {
+                    AreaChange::Property(studio_core::settings::ACOUSTICS.into(), u32::from(kind))
+                }
+                ("area", None) => return Err("the area takes a kind of room from 0 to 23".into()),
+                (room, kind) => AreaChange::RoomAcoustics(room.to_string(), kind),
+            }
+        }
         ["sky", "none"] => AreaChange::JaSky(None),
         ["sky", name] => {
             let name = name.to_ascii_lowercase();
@@ -1023,7 +1039,7 @@ pub(super) fn area_command(state: &mut EditorState, words: &[&str]) -> Result<()
         }
         _ => {
             return Err(
-                "edit area takes music, ambience, volume, fog, ambient, weather, wind, indoors, dry, script, module script or sky"
+                "edit area takes music, ambience, volume, fog, ambient, weather, wind, indoors, dry, echo, script, module script or sky"
                     .into(),
             );
         }

@@ -200,6 +200,9 @@ pub(crate) fn details(
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     ui.heading("Details");
+                    if state.show_echo {
+                        crate::viewport::echo_legend(ui, state);
+                    }
                     let Some(target) = state.editor.selected else {
                         ui.label("Nothing selected. Click an object in the viewport or Outliner.");
                         area_settings(ui, state, ui_state);
@@ -1570,6 +1573,70 @@ fn weather_settings(
     }
 }
 
+/// How the level's rooms echo: the kind of room the whole level is, and each
+/// room's own, or the level's. `area` and `rooms` are their numbers, which may
+/// be ones no kind has. Those are heard as the level, or as no special kind.
+fn echo_settings(
+    ui: &mut egui::Ui,
+    area: Option<u32>,
+    rooms: Vec<(String, Option<u32>)>,
+    asked: &mut Vec<studio_core::settings::AreaChange>,
+) {
+    use asset_odyssey::module::{ROOM_KINDS, room_acoustics};
+    use kjk_game::sound::room;
+    use studio_core::settings::{ACOUSTICS, AreaChange};
+    let level = format!("As the level ({})", room::name(room_acoustics(None, area)));
+    let kinds = || (0..ROOM_KINDS as u8).map(|kind| (kind, room::name(kind)));
+    let combo = |ui: &mut egui::Ui, id: &str, now: Option<u32>, first: Option<&str>| {
+        let shown = match (now, first) {
+            (Some(kind), first) if kind >= ROOM_KINDS => {
+                let heard = first.unwrap_or(room::name(0));
+                format!("{kind}, no kind: {heard}")
+            }
+            (Some(kind), _) => room::name(kind as u8).to_string(),
+            (None, first) => first.unwrap_or(room::name(0)).to_string(),
+        };
+        let mut picked = None;
+        egui::ComboBox::from_id_salt(("echo", id))
+            .selected_text(shown)
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                if let Some(first) = first
+                    && ui.selectable_label(now.is_none(), first).clicked()
+                {
+                    picked = Some(None);
+                }
+                for (kind, name) in kinds() {
+                    let on = now == Some(u32::from(kind));
+                    if ui.selectable_label(on, name).clicked() {
+                        picked = Some(Some(kind));
+                    }
+                }
+            });
+        picked.filter(|kind| kind.map(u32::from) != now)
+    };
+    egui::CollapsingHeader::new("Room echo")
+        .id_salt("room echo")
+        .show(ui, |ui| {
+            egui::Grid::new("room echo rows")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Whole level");
+                    if let Some(Some(kind)) = combo(ui, "", area, None) {
+                        asked.push(AreaChange::Property(ACOUSTICS.into(), u32::from(kind)));
+                    }
+                    ui.end_row();
+                    for (name, now) in rooms {
+                        ui.label(&name);
+                        if let Some(kind) = combo(ui, &name, now, Some(&level)) {
+                            asked.push(AreaChange::RoomAcoustics(name, kind));
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
 /// This level's own settings: music and ambient sound, fog and ambient
 /// light, its weather, its scripts, and a new map's module scripts.
 fn area_settings(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
@@ -1697,6 +1764,25 @@ fn area_settings(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiSt
             None => studio_core::settings::dry_rooms(&are),
         };
         weather_settings(ui, &are, rooms, &mut asked);
+        // A new map's rooms have an entry in its ARE once one is set.
+        let listed = studio_core::settings::room_acoustics(&are);
+        let rooms = match &state.editor.project.map {
+            Some(map) => (0..map.rooms.len())
+                .map(|i| {
+                    let name = map_build::kotor::room_name(&state.editor.project.module, i);
+                    let kind = (listed.iter())
+                        .find(|(room, _)| room.eq_ignore_ascii_case(&name))
+                        .and_then(|(_, kind)| *kind);
+                    (name, kind)
+                })
+                .collect(),
+            None => listed,
+        };
+        let area = match git.root.get("AreaProperties") {
+            Some(GffValue::Struct(own)) => own.uint(studio_core::settings::ACOUSTICS),
+            _ => None,
+        };
+        echo_settings(ui, area, rooms, &mut asked);
         ui.label(egui::RichText::new("Area scripts").small());
         egui::Grid::new("area scripts")
             .num_columns(2)
@@ -1877,6 +1963,14 @@ fn listen_object(ui: &mut egui::Ui, state: &mut EditorState, template: &str) {
             && let Err(why) = state::listen_template(state, template)
         {
             state.say(why);
+        }
+        let mut echoes = !state.listening.dry;
+        if ui
+            .checkbox(&mut echoes, "Room echo")
+            .on_hover_text("Hear it with the echo of the room it stands in.")
+            .changed()
+        {
+            state.listening.dry = !echoes;
         }
     });
 }

@@ -308,6 +308,9 @@ pub struct LoadedScene {
     pub arms: BTreeMap<Owner, Arms>,
     /// The area's grass, when its ARE has some (`grass`).
     pub grass: Option<SceneGrass>,
+    /// How each room (as `rooms`) echoes: a row of `soundeax.2da`
+    /// (`asset_odyssey::module::room_acoustics`).
+    pub acoustics: Vec<u8>,
     /// What the area's weather goes by (none outside a module).
     pub weather: SceneWeather,
     /// The Jedi Academy ambient effects a mod places in the area, which play
@@ -5386,6 +5389,7 @@ pub fn module_scene_with(
         rooms,
         own_fx,
         grass,
+        acoustics: area.rooms.iter().map(|room| room.acoustics).collect(),
         weather: SceneWeather {
             area: area.weather,
             resref: area.resref.clone(),

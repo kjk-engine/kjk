@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use audio::room;
 use audio::wav::WavFile;
 use audio::{
     Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Falloff, Listener, Mixer, Output, Sound, Stream,
@@ -431,6 +432,58 @@ impl Default for Volumes {
     }
 }
 
+/// How loud the room's echo is (`Mixer::set_echo`), as the options set it
+/// (`settings`); none where there are no options.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct RoomEcho(pub f32);
+
+/// The room the camera is in, as `LoadedScene::rooms`, and the kind of room
+/// it is (`audio::room::KINDS`). Over no floor (a gap between two rooms, a
+/// camera that a wall pushed out) it stays the last room. `None` before the
+/// first one, and with no area. `[verify]` whether the executables go by the
+/// camera or by the controlled character.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeardRoom(pub Option<(usize, u8)>);
+
+/// A room heard in place of the camera's (`HeardRoom`): Studio plays a sound
+/// object as it sounds where it stands, wherever the camera is.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeldRoom(pub Option<u8>);
+
+/// How far the camera moves before its room is looked for again (metres).
+const ROOM_STEP: f32 = 0.1;
+
+/// Finds the room the camera is in (`HeardRoom`).
+fn find_room(
+    primary: crate::scene::PrimaryScene,
+    cameras: Query<&GlobalTransform, SceneCamera>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
+    mut heard: ResMut<HeardRoom>,
+    mut last: Local<Option<(u64, Vec3)>>,
+) {
+    let Some(scene) = primary.get() else {
+        *last = None;
+        heard.set_if_neq(HeardRoom(None));
+        return;
+    };
+    let Some(camera) = cameras.iter().next() else {
+        return;
+    };
+    let rev = primary.rev();
+    let eye = crate::scene_camera::eye_of_with_origin(camera, origin.as_deref()).eye * UNIT;
+    let new = last.is_none_or(|(last, _)| last != rev);
+    if !new && last.is_some_and(|(_, at)| at.distance(eye) < ROOM_STEP) {
+        return;
+    }
+    *last = Some((rev, eye));
+    if let Some(room) = crate::scene::room_at_z(&scene.rooms, eye) {
+        let kind = scene.acoustics.get(room).copied();
+        heard.set_if_neq(HeardRoom(kind.map(|kind| (room, kind))));
+    } else if new {
+        heard.set_if_neq(HeardRoom(None));
+    }
+}
+
 /// The environment variable that silences every part of the mix (`kjk
 /// --mute` sets it), the settings' volumes untouched.
 pub const MUTE: &str = "KJK_MUTE";
@@ -783,8 +836,11 @@ impl Plugin for SoundPlugin {
             .init_resource::<HushAll>()
             .init_resource::<Now>()
             .init_resource::<Volumes>()
+            .init_resource::<RoomEcho>()
+            .init_resource::<HeardRoom>()
+            .init_resource::<HeldRoom>()
             // After the views have asked, in `PostUpdate`.
-            .add_systems(Last, (clock, mix).run_if(resource_exists::<Mixing>));
+            .add_systems(Last, (clock, find_room, mix).chain().run_if(resource_exists::<Mixing>));
         install_menu(app.world_mut());
     }
 }
@@ -824,7 +880,13 @@ fn mix(
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     (waited, showing): (Option<Res<Waited>>, Option<Res<crate::movie_view::Showing>>),
     frozen: Option<Res<crate::sim_host::Frozen>>,
-    (volumes, mut marks): (Res<Volumes>, ResMut<AudioMarks>),
+    (volumes, echo, room, held_room, mut marks): (
+        Res<Volumes>,
+        Res<RoomEcho>,
+        Res<HeardRoom>,
+        Res<HeldRoom>,
+        ResMut<AudioMarks>,
+    ),
     (scene_clock, scene_time, held, origin): (
         Option<Res<SceneClock>>,
         Res<Time>,
@@ -877,6 +939,9 @@ fn mix(
     for (bus, volume) in &volumes.0 {
         mixer.set_volume(*bus, if muted { 0.0 } else { *volume });
     }
+    mixer.set_echo(echo.0);
+    let kind = (held_room.0).or(room.0.map(|(_, kind)| kind));
+    mixer.set_room(kind.unwrap_or(room::DRY));
     for (who, channel) in hush.0.drain(..) {
         mixer.stop(who.0, channel);
     }
@@ -1079,6 +1144,14 @@ fn mix(
             "started": mixer.counts().0,
             "unheard": mixer.counts().1,
             "listener": mixer.listener().origin.to_array(),
+            "room": room.0.map(|(at, kind)| {
+                serde_json::json!({
+                    "index": at,
+                    "kind": kind,
+                    "name": room::name(kind),
+                })
+            }),
+            "echo": mixer.echo(),
             "captured_s": mixing.capture.as_ref().map(WavFile::seconds),
             "capture_marks": marks.0,
             "unknown": mixing.unknown,
@@ -1095,7 +1168,11 @@ fn write(capture: &mut WavFile, samples: &[f32]) {
 }
 
 #[cfg(feature = "probes")]
+mod echo_probes;
+#[cfg(feature = "probes")]
 mod probes;
+#[cfg(feature = "probes")]
+pub use echo_probes::probes as echo_probes;
 #[cfg(feature = "probes")]
 pub use probes::pause_probes;
 

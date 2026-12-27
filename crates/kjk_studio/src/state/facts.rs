@@ -338,6 +338,14 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                     }),
                 }).collect::<Vec<_>>(),
             })),
+            "echo": {
+                "overlay": state.show_echo,
+                "rooms": state.room_echoes.iter().map(|(room, kind)| serde_json::json!({
+                    "room": room,
+                    "kind": kind,
+                    "name": kjk_game::sound::room::name(*kind),
+                })).collect::<Vec<_>>(),
+            },
             "prop_models": state.prop_models.iter().map(|(path, read)| match read {
                 Ok(model) => serde_json::json!({
                     "model": path,
@@ -430,7 +438,7 @@ pub(crate) fn listen_area(state: &mut EditorState, label: &str) -> Result<(), St
             studio_core::settings::property(git, volume).min(127) as u8,
         ),
     };
-    listen(state, label.to_string(), shown, &heard)
+    listen(state, label.to_string(), shown, (&heard, None))
 }
 
 /// What the editor calls the sound object template `resref` while it plays
@@ -457,19 +465,22 @@ pub(crate) fn listen_template(state: &mut EditorState, resref: &str) -> Result<(
         Some(module) => format!("The sound {resref} of the level {module}"),
         None => format!("The sound {resref}"),
     };
-    listen(
-        state,
-        listen_key(resref),
-        &shown,
-        &kjk_game::ambience::Hear::Object(emitter),
-    )
+    // The selected object is heard in its room.
+    let stands = match state.editor.selected {
+        Some(Target::Object(Kind::Sound, index)) => (state.editor.entry(Kind::Sound, index))
+            .filter(|entry| entry.template.eq_ignore_ascii_case(resref))
+            .map(|entry| entry.position),
+        _ => None,
+    };
+    let heard = kjk_game::ambience::Hear::Object(emitter);
+    listen(state, listen_key(resref), &shown, (&heard, stands))
 }
 
 pub(super) fn listen(
     state: &mut EditorState,
     what: String,
     shown: &str,
-    heard: &kjk_game::ambience::Hear,
+    heard: (&kjk_game::ambience::Hear, Option<[f32; 3]>),
 ) -> Result<(), String> {
     let not_read = state
         .listening

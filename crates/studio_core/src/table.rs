@@ -1131,6 +1131,11 @@ pub static GROUPS: &[Group] = &[
                 "Says whether a room stays dry in the rain.",
             ),
             edit(
+                "area echo <room> <kind>",
+                "changed the echo of the area",
+                "Changes how a room echoes: a kind of room from 0 to 23, a row of `soundeax.2da`. `area` for the kind gives the room the kind of the whole area, and `area` for the room changes that one.",
+            ),
+            edit(
                 "area sky <sky>",
                 "changed the sky of the area",
                 "Picks a sky of Jedi Academy. `none` takes it away.",
@@ -1253,6 +1258,10 @@ pub static GROUPS: &[Group] = &[
             ),
             view("nav <switch:on|off>", "Shows or hides the walkable floor."),
             view("collision <switch:on|off>", "Shows or hides the collision."),
+            view(
+                "echo <switch:on|off>",
+                "Shows or hides the echo of the rooms, a colour for each kind of room.",
+            ),
             view("listen stop", "Stops the sound that Studio plays."),
             view(
                 "listen music <when:day|night|battle>",

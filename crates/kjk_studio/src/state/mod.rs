@@ -319,13 +319,13 @@ pub(crate) type Table = std::sync::Arc<fmt_odyssey::twoda::TwoDa>;
 type AuditResult = std::sync::Arc<std::sync::Mutex<Option<Result<std::process::Output, String>>>>;
 
 /// What a drawing shows of the editor's state: how many changes there
-/// have been, whether the collision and the navigation mesh are drawn, the
-/// lighting (`EditorState::shown_lights`), and whether the rooms are
-/// measured from it.
+/// have been, whether the collision, the navigation mesh and the rooms' echo
+/// are drawn, the lighting (`EditorState::shown_lights`), and whether the
+/// rooms are measured from it.
 type DrawWanted = (
     u64,
     bool,
-    bool,
+    (bool, bool),
     (kjk_game::light_mode::Mode, Option<PathBuf>, bool),
     bool,
     bool,
@@ -437,6 +437,12 @@ pub struct EditorState {
     /// it last was.
     pub(crate) show_nav: bool,
     shown_nav: bool,
+    /// The rooms' echo: whether each room's floor shows its kind of room, and
+    /// each room of the drawn scene with its kind
+    /// (`kjk_game::sound::room::KINDS`).
+    pub(crate) show_echo: bool,
+    shown_echo: bool,
+    pub(crate) room_echoes: Vec<(String, u8)>,
     /// What the last drawing was to show, when it failed (`redraw`). It is
     /// not tried again until one of these changes.
     draw_failed: Option<DrawWanted>,
@@ -624,6 +630,9 @@ impl EditorState {
             viewer_since: viewer.then(std::time::Instant::now),
             show_nav: false,
             shown_nav: false,
+            show_echo: false,
+            shown_echo: false,
+            room_echoes: Vec::new(),
             draw_failed: None,
             light_view,
             bake: None,
@@ -783,6 +792,9 @@ impl EditorState {
             viewer_since: viewer.then(std::time::Instant::now),
             show_nav: false,
             shown_nav: false,
+            show_echo: false,
+            shown_echo: false,
+            room_echoes: Vec::new(),
             draw_failed: None,
             light_view: kjk_game::light_mode::Mode::Off,
             bake: None,
@@ -1268,7 +1280,7 @@ impl EditorState {
             }
             _ => return false,
         };
-        if self.show_collision || self.show_nav {
+        if self.show_collision || self.show_nav || self.show_echo {
             return false;
         }
         let unlit = self.light_view == Mode::Off;

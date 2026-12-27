@@ -256,6 +256,7 @@ pub(super) fn proving_ground_scene(
         entry: Some(([0.0, 0.0, 0.0], [0.0, 1.0])),
         missing_models: Vec::new(),
         rooms: Vec::new(),
+        acoustics: Vec::new(),
         own_fx: Vec::new(),
         instances: 0,
         creatures: 0,
@@ -423,6 +424,35 @@ pub(super) const NAV_ISLANDS: [(&str, [u8; 4]); 6] = [
 /// A face under furniture, and one under a door or a placeable.
 pub(super) const NAV_COVERED: (&str, [u8; 4]) = ("kjk-editor-nav-covered", [200, 30, 30, 150]);
 pub(super) const NAV_HELD: (&str, [u8; 4]) = ("kjk-editor-nav-held", [130, 40, 160, 150]);
+/// A room's floor in the colour of the kind of room it is
+/// (`kjk_game::sound::room::KINDS`): browns and yellows for rooms, blues and
+/// purples for halls, greens for open country.
+pub(crate) const ECHO_FILLS: [(&str, [u8; 4]); 24] = [
+    ("kjk-editor-echo-00", [190, 190, 190, 140]),
+    ("kjk-editor-echo-01", [110, 70, 60, 140]),
+    ("kjk-editor-echo-02", [235, 185, 125, 140]),
+    ("kjk-editor-echo-03", [120, 240, 230, 140]),
+    ("kjk-editor-echo-04", [205, 115, 85, 140]),
+    ("kjk-editor-echo-05", [165, 155, 95, 140]),
+    ("kjk-editor-echo-06", [215, 100, 215, 140]),
+    ("kjk-editor-echo-07", [150, 60, 230, 140]),
+    ("kjk-editor-echo-08", [140, 85, 20, 140]),
+    ("kjk-editor-echo-09", [255, 50, 120, 140]),
+    ("kjk-editor-echo-10", [50, 100, 255, 140]),
+    ("kjk-editor-echo-11", [255, 155, 180, 140]),
+    ("kjk-editor-echo-12", [255, 220, 60, 140]),
+    ("kjk-editor-echo-13", [215, 145, 15, 140]),
+    ("kjk-editor-echo-14", [100, 120, 145, 140]),
+    ("kjk-editor-echo-15", [25, 140, 50, 140]),
+    ("kjk-editor-echo-16", [150, 200, 255, 140]),
+    ("kjk-editor-echo-17", [245, 245, 255, 140]),
+    ("kjk-editor-echo-18", [255, 115, 35, 140]),
+    ("kjk-editor-echo-19", [150, 235, 70, 140]),
+    ("kjk-editor-echo-20", [75, 70, 100, 140]),
+    ("kjk-editor-echo-21", [95, 130, 0, 140]),
+    ("kjk-editor-echo-22", [0, 165, 185, 140]),
+    ("kjk-editor-echo-23", [25, 25, 25, 140]),
+];
 pub(super) const SOLID_FILL: (&str, [u8; 4]) = ("kjk-editor-solid", [255, 130, 60, 60]);
 pub(super) const WALL_FILL: (&str, [u8; 4]) = ("kjk-editor-wall", [90, 120, 255, 80]);
 
@@ -705,6 +735,28 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             scene.models.push(Placed::at(overlay, [0.0; 3]));
         }
     }
+    // How the rooms echo: each room's floor in the colour of its kind.
+    state.room_echoes = (scene.rooms.iter().zip(&scene.acoustics))
+        .map(|(room, kind)| (room.name.clone(), *kind))
+        .collect();
+    if state.show_echo && !state.viewer {
+        textures.extend(ECHO_FILLS);
+        let mut floors: BTreeMap<u8, Vec<[[f32; 3]; 3]>> = BTreeMap::new();
+        for (room, kind) in scene.rooms.iter().zip(&scene.acoustics) {
+            let lifted = |t: &[[f32; 3]; 3]| t.map(|[x, y, z]| [x, y, z + 0.03]);
+            (floors.entry(*kind).or_default()).extend(room.floor.iter().map(lifted));
+        }
+        let mut overlay = flat_model("echo", &[], ECHO_FILLS[0].0, true);
+        overlay.meshes.clear();
+        for (kind, triangles) in floors {
+            let Some((texture, _)) = ECHO_FILLS.get(usize::from(kind)) else {
+                continue;
+            };
+            let mut part = flat_model("echo", &triangles, texture, true);
+            overlay.meshes.append(&mut part.meshes);
+        }
+        scene.models.push(Placed::at(overlay, [0.0; 3]));
+    }
     // A bake asked for starts from the scene's lights, before the editor's
     // markers join the scene.
     if let Some(label) = state.bake_request.take() {
@@ -897,6 +949,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     state.shown_collision = state.show_collision;
     state.shown_viewer = state.viewer;
     state.shown_nav = state.show_nav;
+    state.shown_echo = state.show_echo;
     state.redraws += 1;
     state.timings.redraw_ms = started.elapsed().as_secs_f32() * 1000.0;
     info!(
@@ -1019,6 +1072,7 @@ pub(crate) fn redraw(
         && state.shown_collision == state.show_collision
         && state.shown_viewer == state.viewer
         && state.shown_nav == state.show_nav
+        && state.shown_echo == state.show_echo
         && state.shown_lights == (state.light_view, state.bake.clone(), state.show_lights)
     {
         let label = state.bake_request.take().expect("checked above");
@@ -1037,6 +1091,7 @@ pub(crate) fn redraw(
         || state.shown_collision != state.show_collision
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
+        || state.shown_echo != state.show_echo
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !stale || (!forced && (state.quiet < SETTLE_FRAMES || state.dragging)) {
         return;
@@ -1051,6 +1106,7 @@ pub(crate) fn redraw(
         || state.shown_collision != state.show_collision
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
+        || state.shown_echo != state.show_echo
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !others_stale && state.followed == state.editor.changes() {
         state.drawn_exact = false;
@@ -1074,7 +1130,7 @@ pub(crate) fn redraw(
     let wanted: DrawWanted = (
         state.editor.changes(),
         state.show_collision,
-        state.show_nav,
+        (state.show_nav, state.show_echo),
         (state.light_view, state.bake.clone(), state.show_lights),
         measure,
         state.viewer,
@@ -1149,6 +1205,7 @@ fn others_stale_but_lights(state: &EditorState, forced: bool, measure: bool, ask
         || state.shown_collision != state.show_collision
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
+        || state.shown_echo != state.show_echo
 }
 
 /// Each drawn thing's models and marker moved to where the project has it

@@ -736,3 +736,28 @@ pub(crate) fn labels(
         painter.galley(rect.min + egui::vec2(2.0, 2.0), galley, colour);
     }
 }
+
+/// What each colour of the room echo overlay means, for the kinds of room this
+/// level has.
+pub(crate) fn echo_legend(ui: &mut egui::Ui, state: &EditorState) {
+    ui.label(egui::RichText::new("Room echo").strong());
+    let mut rooms = std::collections::BTreeMap::<u8, usize>::new();
+    for (_, kind) in &state.room_echoes {
+        *rooms.entry(*kind).or_default() += 1;
+    }
+    for (kind, count) in rooms {
+        let Some((_, [r, g, b, _])) = state::ECHO_FILLS.get(usize::from(kind)) else {
+            continue;
+        };
+        ui.horizontal(|ui| {
+            let (square, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+            (ui.painter()).rect_filled(square, 2.0, egui::Color32::from_rgb(*r, *g, *b));
+            let name = kjk_game::sound::room::name(kind);
+            ui.label(match count {
+                1 => format!("{name} (1 room)"),
+                _ => format!("{name} ({count} rooms)"),
+            });
+        });
+    }
+    ui.separator();
+}

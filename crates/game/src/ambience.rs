@@ -101,18 +101,21 @@ const SONG: Bed = Bed {
     gain: MENU_MUSIC_GAIN,
     looping: false,
     fade: FADE,
+    echoes: false,
 };
 const BATTLE: Bed = Bed {
     bus: Bus::Music,
     gain: MENU_MUSIC_GAIN,
     looping: true,
     fade: BATTLE_FADE,
+    echoes: false,
 };
 const STINGER: Bed = Bed {
     bus: Bus::Music,
     gain: MENU_MUSIC_GAIN,
     looping: false,
     fade: 0.0,
+    echoes: false,
 };
 /// A conversation's music (`TalkMusic`), played through once.
 const TALK_MUSIC: Bed = Bed {
@@ -120,6 +123,7 @@ const TALK_MUSIC: Bed = Bed {
     gain: 0.0,
     looping: false,
     fade: FADE,
+    echoes: false,
 };
 /// The area's ambience, looped.
 const AMBIENT: Bed = Bed {
@@ -127,6 +131,7 @@ const AMBIENT: Bed = Bed {
     gain: 0.0,
     looping: true,
     fade: FADE,
+    echoes: false,
 };
 
 pub struct AmbiencePlugin;
@@ -2108,6 +2113,7 @@ pub fn preview(resolver: &Resolver, heard: &Hear) -> Preview {
                     * placed_gain(&tables, group, emitter.volume, emitter.looping),
                 looping: seamless,
                 fade: 0.0,
+                echoes: true,
             };
             let pause_ms = if emitter.looping {
                 0

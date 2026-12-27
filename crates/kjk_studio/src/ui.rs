@@ -379,6 +379,8 @@ impl Default for UiState {
 /// Called by both [`install`] and [`crate::picker::install`] so opening a
 /// project from the picker switches into the editor in-process.
 pub(crate) fn register_systems(app: &mut App) {
+    // A previewed sound echoes as loud as its kind of room says.
+    app.insert_resource(kjk_game::sound::RoomEcho(1.0));
     app.add_systems(
         PreUpdate,
         state::redraw.run_if(resource_exists::<EditorState>),
@@ -1064,6 +1066,10 @@ pub(crate) fn shortcuts(
                 state.show_collision = !state.show_collision;
                 &[]
             }
+            Action::ShowEcho => {
+                state.show_echo = !state.show_echo;
+                &[]
+            }
             Action::ShowNav => {
                 state.show_nav = !state.show_nav;
                 &[]
@@ -1375,8 +1381,8 @@ pub(crate) fn edit_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
     });
 }
 
-/// The View menu: the collision and navmesh overlays, and the Items and
-/// quests window.
+/// The View menu: the collision, navmesh and room echo overlays, and the
+/// Items and quests window.
 pub(crate) fn view_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
     ui.menu_button("View", |ui| {
         ui.checkbox(&mut state.show_collision, "Collision (F2)")
@@ -1387,6 +1393,8 @@ pub(crate) fn view_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
             "Toggle navmesh overlay: colors = islands, red = blocked, purple = \
              doors/placeables.",
         );
+        ui.checkbox(&mut state.show_echo, "Room echo (F8)")
+            .on_hover_text("Color each room's floor by how the room echoes.");
         ui.separator();
         ui.checkbox(&mut ui_state.adventure_open, "Items & quests")
             .on_hover_text("Create and edit custom items and quests for this project.");

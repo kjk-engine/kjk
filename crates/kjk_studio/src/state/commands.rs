@@ -1945,6 +1945,10 @@ pub(super) fn command_words(
             let at: usize = at.parse().map_err(|_| format!("{at:?} is not a number"))?;
             state.apply(Edit::RemoveLink(at));
         }
+        ["echo", on @ ("on" | "off")] => {
+            state.show_echo = *on == "on";
+            state.quiet = SETTLE_FRAMES;
+        }
         ["collision", on @ ("on" | "off")] => {
             state.show_collision = *on == "on";
             state.quiet = SETTLE_FRAMES;

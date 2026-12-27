@@ -14,6 +14,7 @@ mod mixer;
 mod output;
 #[cfg(feature = "probes")]
 pub mod probes;
+pub mod room;
 pub mod spatial;
 mod stream;
 pub mod wav;
