@@ -2509,7 +2509,7 @@ pub(super) fn bake_lights(
             sun_direct = Rc::new(direct);
             sky_seen = high.map(|high| {
                 Rc::new(day::SkySeen::new(
-                    (maps, points, &counts, &near),
+                    points,
                     (&sky, &sky_dirs, high),
                     (&roofed, on_pane),
                     (&probes_seen, &probe_roofs),

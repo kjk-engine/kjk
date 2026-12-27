@@ -220,6 +220,7 @@ pub(super) struct LayerPasses<'g> {
     acc: wgpu::Buffer,
     sunlit: wgpu::Buffer,
     light: wgpu::Buffer,
+    ways: wgpu::Buffer,
     skylight: wgpu::Buffer,
     /// Each ring: where its slots start among the listed ones, and how many
     /// they are.
@@ -345,6 +346,7 @@ impl<'g> LayerPasses<'g> {
             acc,
             sunlit,
             light,
+            ways,
             skylight,
             ring_slots,
             count,
@@ -435,6 +437,15 @@ impl<'g> LayerPasses<'g> {
     /// `fields`.
     pub(super) fn smooth_ways(&self) -> Result<(), String> {
         self.smooth_with(&self.pipelines.smooth_ways, "smoothing the ways of the day's light")
+    }
+
+    /// Each of `values` smoothed over the texels, as `smooth_values` does on
+    /// the main processor. There is one list for each layer.
+    pub(super) fn smooth_values(&self, values: &[&[Vec3]]) -> Result<Vec<Vec<Vec3>>, String> {
+        let side_by_side: Vec<Vec3> = (0..self.count).flat_map(|i| values.iter().map(move |values| values[i])).collect();
+        self.gpu.queue.write_buffer(&self.ways, 0, &vec_bytes(&side_by_side));
+        self.smooth_ways()?;
+        (0..values.len()).map(|layer| self.ways(layer)).collect()
     }
 
     fn smooth_with(&self, pipeline: &wgpu::ComputePipeline, step: &str) -> Result<(), String> {

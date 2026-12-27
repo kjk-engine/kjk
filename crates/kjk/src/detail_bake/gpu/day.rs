@@ -23,12 +23,12 @@ use std::rc::Rc;
 
 use bevy::math::Vec3;
 
-use super::super::{LinearSet, Stored, counted_by_map, each_parallel, write_linear};
+use super::super::{LinearSet, counted_by_map, each_parallel, write_linear};
 use super::layers::{self, LayerPasses};
 use super::{
     BOUNCES, GAIN, GAMMA, GpuOptions, MODE_SKY, PROBES_HYBRID_BIN, Passes, Places,
     Point, ROOF_GAIN, SHARP_SUN_RAYS, SUN_RAYS, Scene, StoredRefs, Sun, fill_vertices, four, float_bytes, luma,
-    main_ways, smooth_values, stored_level, stored_refs, write_placeables, write_probes_hybrid,
+    main_ways, stored_level, stored_refs, write_placeables, write_probes_hybrid,
 };
 
 /// The folder of an area's bake that holds a day's sets, one folder a set.
@@ -105,12 +105,12 @@ impl Day {
 
 /// What the sky's rays gave (`SunPart::sky_seen`), without any colour.
 pub(super) struct SkySeen {
-    /// The share of the sky's light on each texel, and its high part's.
+    /// The share of the sky's light on each texel, smoothed.
     whole: Vec<f32>,
-    high: Vec<f32>,
-    /// The ways that light came from, the whole's and the high part's.
-    ways: Vec<Vec3>,
-    high_ways: Vec<Vec3>,
+    /// The rest as the rays gave it, until `Baked::sky` smooths it: the high
+    /// part's share, and the ways of the whole and of the high part.
+    noisy: std::sync::Mutex<Option<[Vec<Vec3>; 3]>>,
+    smoothed: std::sync::OnceLock<SkyWays>,
     /// How far each texel is under a roof, and whether it lies on a
     /// skylight.
     roofed: Vec<f32>,
@@ -121,24 +121,26 @@ pub(super) struct SkySeen {
     place_roofed: Vec<f32>,
 }
 
+/// The high part's share of the sky's light on each texel, and the ways that
+/// the whole sky's light and the high part's came from.
+struct SkyWays {
+    high: Vec<f32>,
+    ways: Vec<Vec3>,
+    high_ways: Vec<Vec3>,
+}
+
 impl SkySeen {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
-        (maps, points, counts, near): (&[Stored], &[Point], &[bool], &Places),
+        points: &[Point],
         (whole, ways, high): (&[Vec3], &[Vec3], Vec<(f32, Vec3)>),
         (roofed, on_pane): (&[f32], Vec<bool>),
         (places, place_roofed): (&[[f32; 3]], &[f32]),
     ) -> SkySeen {
-        let smoothed = |values: &[Vec3]| smooth_values(maps, points, counts, near, values);
-        // One smoothing of three numbers takes the light, and one each the
-        // ways.
-        let light: Vec<Vec3> = high.iter().map(|(light, _)| Vec3::splat(*light)).collect();
-        let high_ways: Vec<Vec3> = high.iter().map(|(_, way)| *way).collect();
+        let (light, high_ways) = high.into_iter().map(|(light, way)| (Vec3::splat(light), way)).unzip();
         SkySeen {
             whole: whole.iter().map(|share| share.x).collect(),
-            high: smoothed(&light).iter().map(|share| share.x).collect(),
-            ways: smoothed(ways),
-            high_ways: smoothed(&high_ways),
+            noisy: std::sync::Mutex::new(Some([light, ways.to_vec(), high_ways])),
+            smoothed: std::sync::OnceLock::new(),
             roofed: points.iter().map(|point| roofed[point.map]).collect(),
             on_pane,
             place_whole: places.iter().map(|[_, whole, _]| *whole).collect(),
@@ -259,6 +261,7 @@ fn light(baked: &Baked, sources: &[Source], pipelines: &layers::Pipelines) -> Re
     let points = &scene.points;
     let count = points.len();
     let of_scene = baked.for_layers();
+    let sky_ways = baked.sky(pipelines)?;
     let Some(layer) = LayerPasses::new(passes, pipelines, &of_scene, baked.still_buffers, sources.len()) else {
         return Ok(None);
     };
@@ -275,7 +278,7 @@ fn light(baked: &Baked, sources: &[Source], pipelines: &layers::Pipelines) -> Re
         .map(|(source, level)| {
             super::super::parallel(count, |i| match sky_seen.on_pane[i] {
                 true => *level,
-                false => source.from_sky(sun, (sky_seen.whole[i], sky_seen.high[i]), sky_seen.roofed[i]),
+                false => source.from_sky(sun, (sky_seen.whole[i], sky_ways.high[i]), sky_seen.roofed[i]),
             })
         })
         .collect();
@@ -313,8 +316,8 @@ fn light(baked: &Baked, sources: &[Source], pipelines: &layers::Pipelines) -> Re
             let mut ways = layer.ways(k)?;
             if let Source::Sky { high, colour } = source {
                 for (i, way) in ways.iter_mut().enumerate() {
-                    let of_high = sky_seen.high_ways[i];
-                    *way += luma(*colour) * if *high { of_high } else { sky_seen.ways[i] - of_high };
+                    let of_high = sky_ways.high_ways[i];
+                    *way += luma(*colour) * if *high { of_high } else { sky_ways.ways[i] - of_high };
                 }
             }
             let places = (0..scene.probe_range.1)
@@ -331,6 +334,29 @@ fn light(baked: &Baked, sources: &[Source], pipelines: &layers::Pipelines) -> Re
 }
 
 impl Baked<'_> {
+    /// `values` smoothed over the texels on the graphics card.
+    fn smoothed(&self, pipelines: &layers::Pipelines, values: &[&[Vec3]]) -> Result<Vec<Vec<Vec3>>, String> {
+        LayerPasses::new(self.passes, pipelines, &self.for_layers(), self.still_buffers, values.len())
+            .ok_or("the graphics card has no room to smooth the day's light")?
+            .smooth_values(values)
+    }
+
+    /// What the sky's rays gave, smoothed the first time a day asks for it.
+    fn sky(&self, pipelines: &layers::Pipelines) -> Result<&SkyWays, String> {
+        let noisy = self.sky_seen.noisy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(noisy) = noisy {
+            let mut smoothed = Vec::new();
+            for values in &noisy {
+                smoothed.extend(self.smoothed(pipelines, &[values])?);
+            }
+            let [high, ways, high_ways] =
+                smoothed.try_into().map_err(|_| "the sky's three maps were not all smoothed")?;
+            let high = high.iter().map(|share| share.x).collect();
+            let _ = self.sky_seen.smoothed.set(SkyWays { high, ways, high_ways });
+        }
+        self.sky_seen.smoothed.get().ok_or_else(|| "the sky's maps were not smoothed".into())
+    }
+
     fn for_layers(&self) -> layers::Scene<'_> {
         layers::Scene {
             maps: &self.scene.maps,
@@ -401,8 +427,8 @@ pub(super) fn bake(
         let (vecs, strengths) = main_ways(&scene.points, &std::mem::take(&mut lit.ways), &lit.light);
         Set { name, lit, suns, vecs, strengths }
     };
+    let pipelines = (kept.pipelines.get_or_insert_with(|| Rc::new(layers::Pipelines::new(baked.passes)))).clone();
     if !missing.is_empty() {
-        let pipelines = (kept.pipelines.get_or_insert_with(|| Rc::new(layers::Pipelines::new(baked.passes)))).clone();
         let mut at_once = layers::layers_at_once(baked.passes.gpu, &baked.for_layers());
         let mut left = &missing[..];
         while !left.is_empty() {
@@ -432,7 +458,7 @@ pub(super) fn bake(
     if any_lamps {
         let lit = Lit {
             light: lamps.light.clone(),
-            ways: smooth_values(&scene.maps, &scene.points, baked.counts, baked.near, &lamps.ways),
+            ways: baked.smoothed(&pipelines, &[&lamps.ways])?.remove(0),
             sunlit: None,
             places: lamps.places.clone(),
             probe_suns: Vec::new(),
