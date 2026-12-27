@@ -366,7 +366,7 @@ fn prepare(
     {
         cache.save_async();
     }
-    let choice = choice.as_deref().copied().unwrap_or_default();
+    let choice = choice.map_or_else(FsrChoice::default, |choice| *choice);
     let in_use = !starting.is_empty() || !views.is_empty();
     if !in_use
         && state.known.asked.is_none()
