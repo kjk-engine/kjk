@@ -511,11 +511,9 @@ struct Gpu {
     /// (`counted` in `gpu.wgsl`).
     counted: wgpu::Buffer,
     /// How many chunks of a pass the card holds at once. On Metal it is one.
-    /// With many at once, an M4 Max left out whole chunks, and some rays met
-    /// nothing where a surface stood, which no count shows. With one at a
-    /// time, two bakes of the Dune Sea gave the same light, as fast as
-    /// before (27 December 2026). Vulkan on an RTX 4080 gave the same files
-    /// twice with no limit.
+    /// With many at once, an M4 Max still gave one chunk in some thousands
+    /// slightly wrong light, which no count shows (27 December 2026). One at
+    /// a time is as fast. Vulkan on an RTX 4080 needs no limit.
     at_once: usize,
 }
 
@@ -638,7 +636,7 @@ impl Gpu {
             timer,
             receipts,
             counted,
-            at_once: usize::MAX,
+            at_once: if info.backend == wgpu::Backend::Metal { 1 } else { usize::MAX },
         })
     }
 
