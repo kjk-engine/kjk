@@ -63,7 +63,7 @@ use console::DumpFacts;
 use fmt_odyssey::dxt;
 use serde::{Deserialize, Serialize};
 
-use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
+use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL, VIS_ROOMS};
 use crate::scene::{
     ActiveScenes, DormantCell, PrimaryScene, RenderOrigin, SceneModel, to_game_world,
 };
@@ -539,6 +539,52 @@ pub struct AreaProbes {
 impl AreaProbes {
     pub fn is_empty(&self) -> bool {
         self.rooms.iter().all(|room| room.probes.is_empty())
+    }
+
+    /// The mean light from above and from below in each room, from the bake's
+    /// probes. A room without probes of its own takes the mean of the area's.
+    /// Only a hybrid bake has them: its probes hold linear light without the
+    /// suns, so the light from above is the sky's outdoors and the ceiling's
+    /// and the windows' in a closed room.
+    pub fn sides(&self) -> [GpuSides; VIS_ROOMS] {
+        if !self.hybrid {
+            return [GpuSides::default(); VIS_ROOMS];
+        }
+        let sum = |room: &RoomProbes| {
+            room.probes
+                .iter()
+                .fold([Vec3::ZERO; 2], |[above, below], probe| {
+                    [above + probe.light[2], below + probe.light[3]]
+                })
+        };
+        let sides = |[above, below]: [Vec3; 2], count: usize| {
+            if count == 0 {
+                return GpuSides::default();
+            }
+            GpuSides {
+                above: (above / count as f32).extend(1.0),
+                below: (below / count as f32).extend(0.0),
+            }
+        };
+        let own: Vec<([Vec3; 2], usize)> = self
+            .rooms
+            .iter()
+            .map(|room| match room.hybrid {
+                true => (sum(room), room.probes.len()),
+                false => ([Vec3::ZERO; 2], 0),
+            })
+            .collect();
+        let (all, count) = own.iter().fold(
+            ([Vec3::ZERO; 2], 0),
+            |(all, count), ([above, below], more)| {
+                ([all[0] + *above, all[1] + *below], count + more)
+            },
+        );
+        let area = sides(all, count);
+        std::array::from_fn(|room| match own.get(room) {
+            Some(&(light, count)) if count > 0 => sides(light, count),
+            _ => area,
+        })
     }
 
     /// The light at `at` (game space) in room `room`. When the room has no
@@ -1663,6 +1709,16 @@ pub struct ProbeList {
     pub sun2_colour: Vec4,
     pub entries: [GpuProbe; PROBE_SLOTS],
     pub room_lights: [Vec4; PROBE_SLOTS],
+    /// The light from above and from below in each room (`AreaProbes::sides`).
+    pub room_sides: [GpuSides; VIS_ROOMS],
+}
+
+/// A room's light from above and from below, linear and without the suns. The
+/// w part of `above` is 1 when the bake says it, else 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct GpuSides {
+    pub above: Vec4,
+    pub below: Vec4,
 }
 
 impl Default for ProbeList {
@@ -1677,6 +1733,7 @@ impl Default for ProbeList {
             sun2_colour: Vec4::ZERO,
             entries: [GpuProbe::default(); PROBE_SLOTS],
             room_lights: [Vec4::ZERO; PROBE_SLOTS],
+            room_sides: [GpuSides::default(); VIS_ROOMS],
         }
     }
 }
@@ -1780,6 +1837,8 @@ struct ProbeState {
     room_slots: HashMap<Entity, usize>,
     /// How many of the last entries those meshes hold.
     room_slots_used: usize,
+    /// Each room's light from above and from below (`AreaProbes::sides`).
+    sides: Vec<GpuSides>,
 }
 
 impl ProbeState {
@@ -2071,8 +2130,10 @@ fn light_objects(
     let mut changed = false;
     if *last_rev != rev || swapped.is_changed() {
         *last_rev = rev;
-        changed = state.shown;
+        let sides = loaded.probes.sides().to_vec();
+        changed = state.shown || state.sides != sides;
         *state = ProbeState::new(loaded);
+        state.sides = sides;
     }
     let mode = mode();
     let on = area.0.enhanced != 0 && mode != Mode::Off && !loaded.probes.is_empty();
@@ -2266,6 +2327,9 @@ fn light_objects(
             sun_curve,
             sun2_way,
             sun2_colour,
+            room_sides: std::array::from_fn(|room| {
+                state.sides.get(room).copied().unwrap_or_default()
+            }),
             ..default()
         });
         for ((slot, room), entry) in list

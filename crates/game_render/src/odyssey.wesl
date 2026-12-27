@@ -98,7 +98,7 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
     character_lamp_limit, fitted_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
-import kjk::odyssey_surround::{surround_mirror};
+import kjk::odyssey_surround::{Sides, room_sides, sideways, surround_mirror};
 @if(SUN_STENCIL) import kjk::odyssey_sun_stencil::{sun_stencil};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{
     COAT_SSR, ROCK_FILM_LAMP_GLINT, coat, rock_film_glint, rock_film_glint_at, rock_film_sky_glint
@@ -3707,12 +3707,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 left *= 1.0 - 0.35 * dir_str;
             }
         }
+        var sides = Sides(vec3<f32>(1.0), vec3<f32>(1.0), 0.0);
+        if baked_room {
+            sides = room_sides(mesh_room(in.instance_index), geom_normal, lean);
+            if sides.known > 0.5 {
+                lean = sideways(lean, geom_normal);
+            }
+        }
         var seen_open = open * pbr.cavity;
 @if(HAS_HEIGHT_MAP) {
         seen_open *= height_spec_occ;
 }
         let open_air = select(0.0, smoothstep(0.24, 0.54, dot(params.fog_color.rgb, LUMA)), (params.flags & FOG) != 0u);
-        let mirrored = surround_mirror(around, lean, shade_normal, geom_normal, view_dir, pbr.roughness, mirror_f0, seen_open, open_air)
+        let mirrored = surround_mirror(around, lean, sides, shade_normal, geom_normal, view_dir, pbr.roughness, mirror_f0, seen_open, open_air)
             * (left * surface_open.z * pbr_specular_scale());
         if linear_output {
             colour = colour + mirrored;

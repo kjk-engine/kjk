@@ -423,6 +423,11 @@ fn mismatched_lengths() -> Vec<String> {
             kjk_game::light_probes::PROBE_SLOTS,
         ),
         (
+            "room_sides",
+            wgsl_array(source, "room_sides"),
+            kjk_game::lights::VIS_ROOMS,
+        ),
+        (
             "shadow_rays CASTERS",
             wgsl_const(shadow_rays, "CASTERS"),
             shadows::CASTERS,

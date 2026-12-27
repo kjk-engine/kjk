@@ -201,6 +201,14 @@ struct GpuProbe {
     light: array<vec4<f32>, 6>,
 }
 
+// A room's light from above and from below, linear and without the suns
+// (`light_probes.rs`'s `GpuSides`). The w part of `above` is 1 when the bake
+// says it.
+struct GpuSides {
+    above: vec4<f32>,
+    below: vec4<f32>,
+}
+
 struct ProbeList {
     // 1 under `KJK_PROBES=only`: a probed model shows its probe light alone.
     mode: u32,
@@ -225,6 +233,8 @@ struct ProbeList {
     // toward it, and w how many radians it spans across its half. The w
     // part is 0 for a model with none (`room_light_of`).
     room_lights: array<vec4<f32>, 1024>,
+    // By the room's number (`mesh_room`).
+    room_sides: array<GpuSides, 128>,
 }
 
 // `probe_list.mode` under `KJK_MODEL_LIGHT` (`light_probes::Term`): every
