@@ -378,10 +378,11 @@ fn disruptor(
             })
         })
     });
-    for hand in 0..2usize {
-        if !hands_to_emit[hand] {
-            continue;
-        }
+    let firing = hands_to_emit
+        .iter()
+        .enumerate()
+        .filter(|(_, emits)| **emits);
+    for (hand, _) in firing {
         let weapon = sheet
             .and_then(|s| s.weapons[hand].or(s.weapons[0]))
             .unwrap_or(fallback_weapon);

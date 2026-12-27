@@ -6000,7 +6000,7 @@ impl Cast {
                     })
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or(BTreeMap::new());
         let mut placing = Vec::new();
         for (&id, member) in &mut self.members {
             let Some(member) = member else {
