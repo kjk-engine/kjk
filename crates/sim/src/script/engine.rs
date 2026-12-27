@@ -801,7 +801,9 @@ fn effect_type(modifies: Modifies, amount: i16) -> &'static str {
         | Modifies::PsychicStatic
         | Modifies::Faction
         | Modifies::VpRegen
-        | Modifies::FpRegen => "EFFECT_TYPE_INVALIDEFFECT",
+        | Modifies::FpRegen
+        | Modifies::Knockdown => "EFFECT_TYPE_INVALIDEFFECT",
+        Modifies::Hold => "EFFECT_TYPE_PARALYZE",
     }
 }
 
@@ -4447,6 +4449,9 @@ impl Engine<'_> {
             GetEffectType => Value::Int(match self.slot(args, 0) {
                 // A state's by its number (the executable's table).
                 Some((_, l)) if l.modifies == Modifies::State => state::effect_type(l.of),
+                Some((_, l)) if l.modifies == Modifies::Hold && state::effect_type(l.of) != 0 => {
+                    state::effect_type(l.of)
+                }
                 Some((_, l)) => self
                     .library
                     .constant(effect_type(l.modifies, l.amount))

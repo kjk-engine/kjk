@@ -3250,7 +3250,7 @@ pub enum Change {
     /// `who` stands up from any loop it sits or meditates in as a player
     /// starts a conversation with it, unless it lies down or is stunned or
     /// dead (`Fighter::debilitated`): its gesture is forgotten too.
-    ResetDialogPose { who: ObjectId },
+    ResetDialogPose { who: ObjectId, keep_posture: bool },
     /// `who` struck by a scene's shot that landed without its bolt, its
     /// answer row `row` (`effects::blows::struck`).
     Struck { who: ObjectId, row: u16 },

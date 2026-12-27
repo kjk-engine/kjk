@@ -607,6 +607,7 @@ fn status_from_fighter(f: &sim::combat::Fighter, now_ms: u64) -> OdysseyStatusLo
 #[derive(Debug, Clone, Default)]
 pub struct OdysseyClipCatalog {
     clips: BTreeMap<String, Option<Arc<AnimationIr>>>,
+    by_row: BTreeMap<u16, String>,
 }
 
 impl OdysseyClipCatalog {
@@ -616,7 +617,10 @@ impl OdysseyClipCatalog {
         for name in names {
             clips.insert(name.to_ascii_lowercase(), None);
         }
-        Self { clips }
+        Self {
+            clips,
+            by_row: BTreeMap::new(),
+        }
     }
 
     /// Builds a catalog populated with full decoded [`AnimationIr`] clips.
@@ -625,7 +629,22 @@ impl OdysseyClipCatalog {
         for anim in anims {
             clips.insert(anim.name.to_ascii_lowercase(), Some(anim));
         }
-        Self { clips }
+        Self {
+            clips,
+            by_row: BTreeMap::new(),
+        }
+    }
+
+    /// Records the `animations.2da` row number that resolves to `name`.
+    pub fn insert_row(&mut self, row: u16, name: &str) {
+        let lower = name.to_ascii_lowercase();
+        self.clips.entry(lower.clone()).or_insert(None);
+        self.by_row.insert(row, lower);
+    }
+
+    /// Returns the lowercase clip name registered for `animations.2da` `row`.
+    pub fn name_for_row(&self, row: u16) -> Option<&str> {
+        self.by_row.get(&row).map(String::as_str)
     }
 
     /// Inserts or replaces one clip.
@@ -1587,13 +1606,25 @@ pub fn select_paired_exchange_clips(
     let attacker_clip = if att_cands.is_empty() {
         None
     } else {
-        attacker_catalog.pick_owned(&att_cands).map(wrap)
+        let row_pick = (exchange.swing_row != sim::combat::rounds::NONE)
+            .then(|| attacker_catalog.name_for_row(exchange.swing_row))
+            .flatten()
+            .filter(|name| attacker_catalog.has(name))
+            .map(str::to_string);
+        row_pick
+            .or_else(|| attacker_catalog.pick_owned(&att_cands))
+            .map(wrap)
     };
     let defender_clip = if def_cands.is_empty() || exchange.defender.is_none() {
         None
     } else {
         let cat = defender_catalog.unwrap_or(attacker_catalog);
-        cat.pick_owned(&def_cands).map(wrap)
+        let row_pick = (exchange.answer_row != sim::combat::rounds::NONE)
+            .then(|| cat.name_for_row(exchange.answer_row))
+            .flatten()
+            .filter(|name| cat.has(name))
+            .map(str::to_string);
+        row_pick.or_else(|| cat.pick_owned(&def_cands)).map(wrap)
     };
 
     PairedExchangeClips {
@@ -1641,10 +1672,10 @@ fn defender_melee_response(
         }
     } else if answer_hurt {
         vec![
-            format!("g{w_d}g1"),
             format!("g{w_d}d1"),
             "cdamages".into(),
             "pauseinj".into(),
+            format!("g{w_d}g1"),
             "pause1".into(),
         ]
     } else if blade_duel {
@@ -1926,6 +1957,12 @@ impl OdysseyAnimRuntime {
                                     | CombatExchangeKind::ItemUse
                                     | CombatExchangeKind::ForceCast
                                     | CombatExchangeKind::ForceLeap
+                                    | CombatExchangeKind::MeleeStrike
+                                    | CombatExchangeKind::SaberClash
+                                    | CombatExchangeKind::Flurry
+                                    | CombatExchangeKind::PowerAttack
+                                    | CombatExchangeKind::CriticalStrike
+                                    | CombatExchangeKind::BlasterFire
                             )
                     })
                     .find_map(|ex| {
