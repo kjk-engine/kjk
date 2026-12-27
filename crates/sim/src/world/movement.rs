@@ -1917,7 +1917,9 @@ pub(super) fn move_actors(
                     .find(|body| body.entity == *entity)
                     .map(|body| origin_of(body, rulebook))
                     .is_some_and(|at| {
-                        (at[0] - before[0]) * moved[0] + (at[1] - before[1]) * moved[1] >= 0.0
+                        // On the player's very place no way leads toward it.
+                        let way = [at[0] - before[0], at[1] - before[1]];
+                        way != [0.0; 2] && way[0] * moved[0] + way[1] * moved[1] >= 0.0
                     })
             };
             let pressed = touches

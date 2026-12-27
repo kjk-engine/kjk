@@ -356,6 +356,9 @@ fn edit(
     };
     if let Some(sheet) = changed {
         out.changes.push(Change::Sheet { who, sheet });
+        if matches!(order, ArenaOrder::Alignment { .. }) && view.party.first() == Some(&who) {
+            script::influence::lead(library, view, state, out, sheet.good_evil);
+        }
         Some(true)
     } else {
         Some(false)

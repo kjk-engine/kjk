@@ -741,6 +741,17 @@ fn survivors(world: &SimWorld) -> Vec<(u16, Vec<String>)> {
     stacks
 }
 
+/// The party's largest stack of `template` with `parts` upgrades fitted.
+fn party_stack(world: &SimWorld, template: &str, parts: usize) -> u32 {
+    let items = &world.script_state().items;
+    items
+        .iter()
+        .filter(|(_, held)| held.template == template && held.holder == PARTY)
+        .filter(|(_, held)| held.fitted.iter().filter(|part| !part.is_empty()).count() == parts)
+        .max_by_key(|(_, held)| held.stack)
+        .map_or(0, |(id, _)| *id)
+}
+
 /// Upgrading one of a stack of pistols at the bench, and taking the
 /// upgraded ones out of a container: an item stacks only with items of the
 /// same upgrades.
@@ -800,6 +811,27 @@ fn stacks_upgraded(world: &mut SimWorld) -> Checks {
         world,
         "the upgraded ones put in a container and taken back: their upgrades kept, their own stack",
         &[],
+        vec![with(1, &[]), with(1, &["pack"]), with(2, &["scope"])],
+    );
+    expect(
+        world,
+        "the scope taken out of one of two alone: the other keeps its own",
+        &[Action::Unfit {
+            item: party_stack(world, "survivor", 1),
+            row: 0,
+        }],
+        vec![with(1, &["pack"]), with(1, &["scope"]), with(2, &[])],
+    );
+    let plain = party_stack(world, "survivor", 0);
+    let scope = party_stack(world, "scope", 0);
+    expect(
+        world,
+        "a scope fitted alone into one of two: only one gets it",
+        &[Action::Fit {
+            item: plain,
+            upgrade: scope,
+            replace: None,
+        }],
         vec![with(1, &[]), with(1, &["pack"]), with(2, &["scope"])],
     );
     checks

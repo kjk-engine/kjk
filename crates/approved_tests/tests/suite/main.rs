@@ -9,6 +9,7 @@ mod fsr_context;
 mod vanilla_gff;
 
 mod batch2_classic_combat_and_recovery;
+mod batch4_gameplay_and_arrivals;
 mod companion_maps;
 mod dialogue_voices;
 mod loose_cloth;
