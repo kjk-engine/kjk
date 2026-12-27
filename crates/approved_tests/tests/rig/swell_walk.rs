@@ -93,6 +93,8 @@ fn gust() -> SandGust {
         sand_ends_m: Vec2::new(42.0, 58.0),
         crests_end_m: Vec2::new(24.0, 38.0),
         calm_side_m: Vec2::new(11.0, 20.0),
+        still_at: Vec2::ZERO,
+        still_m: Vec2::new(-2.0, -1.0),
         swept_at: Vec2::new(2.65, -2.85),
         per_m: 128.0,
         mean_height: 20000.0,

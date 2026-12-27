@@ -347,10 +347,17 @@ fn what_is_stored_for_a_sun_is_made_again_once_it_moved_far_enough() {
 
 /// The files that may name the suns an area was loaded with (`SceneSky`):
 /// the owner itself, the load, and work done while an area loads.
-const MAY_NAME_THE_LOADED_SUNS: [&str; 4] = [
+///
+/// The heat and the blown and falling sand work out once, at the load, where
+/// the suns reach. Once a sun moves while an area is shown, they have to work
+/// it out again, as `fog_beams` does.
+const MAY_NAME_THE_LOADED_SUNS: [&str; 7] = [
     "crates/game/src/sky_now.rs",
     "crates/game/src/viewer.rs",
     "crates/game_render/src/fog_beams.rs",
+    "crates/game_heat/src/lib.rs",
+    "crates/game_blown_sand/src/lib.rs",
+    "crates/game_blown_sand/src/falls.rs",
     "crates/approved_tests/tests/rig/sky_files.rs",
 ];
 
