@@ -52,14 +52,24 @@ pub const MAX_CHART_PX: usize = 512;
 pub const LAYER_ALPHA: f32 = 0.9;
 
 /// The brightest grey self-illumination a mesh may carry and still take baked
-/// light instead of keeping its own glow. A floor grate such as `nar_tr03`
-/// carries 0.3 as a dim fill, while brighter values mark lamps and screens.
+/// light instead of keeping its own glow. Brighter values mark lamps and
+/// screens.
 pub const DIM_GLOW: f32 = 0.5;
 
 /// The largest difference between the RGB channels of a mesh's
 /// self-illumination that still counts as neutral grey rather than a coloured
 /// glow such as neon signs or kolto panels.
 pub const GREY_SPREAD: f32 = 0.02;
+
+/// The brightest self-illumination that is only a fill for a dark corner, even
+/// when it has a slight tint. The violet floor grate `nar_tr03` of the Refugee
+/// Landing Pad has 0.314. The dimmest lit window beside it, `nar_wnd2`, has
+/// 0.35 and keeps its glow.
+pub const FILL_GLOW: f32 = 0.32;
+
+/// The largest difference between the RGB channels of a fill up to
+/// `FILL_GLOW`. A stronger tint is a coloured light.
+pub const FILL_SPREAD: f32 = 0.08;
 
 /// Minimum cosine between a chart's seed triangle normal and any triangle
 /// merged into that chart (about 45 degrees).
@@ -179,7 +189,7 @@ pub struct RoomLayout {
 impl RoomLayout {
     /// Builds a replacement `MeshIr` for one eligible part, preserving all
     /// material properties except setting the synthesized lightmap and clearing
-    /// dim grey self-illumination.
+    /// dim self-illumination.
     pub fn build_mesh(&self, part: &UnlitPartLayout, source: &MeshIr) -> MeshIr {
         let mut mesh = source.clone();
         mesh.positions = part.positions.clone();
@@ -211,7 +221,8 @@ pub fn takes_light_glow(glow: [f32; 3], switched: bool, vertex_alpha: bool) -> b
     }
     let most = glow[0].fmax(glow[1]).fmax(glow[2]);
     let least = glow[0].fmin(glow[1]).fmin(glow[2]);
-    most <= DIM_GLOW && most - least <= GREY_SPREAD
+    let spread = most - least;
+    (most <= DIM_GLOW && spread <= GREY_SPREAD) || (most <= FILL_GLOW && spread <= FILL_SPREAD)
 }
 
 /// Whether light passes through a texture with `facts` everywhere, regardless

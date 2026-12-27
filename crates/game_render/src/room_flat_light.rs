@@ -21,7 +21,7 @@
 //! A mesh with a look of its own keeps it (`takes_light`): one that glows
 //! in a colour or brightly, a lamp the fitted lights switch on, and one
 //! whose vertex colours fade it. A mesh that takes the light loses its dim
-//! grey glow, which would only add to the floor's light.
+//! glow, which would only add to the floor's light.
 
 use std::collections::BTreeMap;
 

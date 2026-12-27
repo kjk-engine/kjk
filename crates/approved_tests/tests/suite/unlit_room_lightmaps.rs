@@ -10,7 +10,7 @@ use asset_odyssey::texture::{Blending, Encoding, TextureFacts, TextureIr};
 use asset_odyssey::unlit_lightmap::{
     ChartRect, DiffuseInfo, GUTTER_PX, LAYER_ALPHA, MANIFEST_FILE, MIN_CHART_PX, RoomLayout,
     effective_coverage_of, eligible_mesh, lay_out_room, lay_out_room_with_name, lightmap_name,
-    parse_manifest, write_manifest,
+    parse_manifest, takes_light_glow, write_manifest,
 };
 
 fn basic_node(name: &str, parent: Option<usize>, world: Matrix) -> NodeIr {
@@ -882,4 +882,23 @@ fn unlit_room_manifest_round_trip_and_digest_rejection() {
         intact_b.meshes[0].lightmap.as_deref(),
         Some("305narb_kjk_u0")
     );
+}
+
+#[test]
+fn dim_room_glow_takes_baked_light_and_lit_windows_keep_their_look() {
+    // The glows are those of the shipped meshes.
+    let cases = [
+        ("nar_tr03 floor grate", [0.298, 0.271, 0.314], true),
+        ("nar_fl04 floor", [0.298, 0.275, 0.318], true),
+        ("per_eh2 hull", [0.251, 0.231, 0.263], true),
+        ("neutral grey fill", [0.5, 0.5, 0.5], true),
+        ("nar_wnd2 dimmest window", [0.33, 0.31, 0.35], false),
+        ("nar_wnd2 brightest window", [0.43, 0.41, 0.44], false),
+        ("ond_lt02 lamp", [0.39, 0.38, 0.35], false),
+        ("lsi_wall06 red light", [0.31, 0.06, 0.08], false),
+        ("lts_bact01 kolto tank", [0.21, 0.33, 0.40], false),
+    ];
+    for (name, glow, expected) in cases {
+        assert_eq!(takes_light_glow(glow, false, false), expected, "{name}");
+    }
 }
