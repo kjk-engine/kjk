@@ -165,6 +165,7 @@ impl Traveller {
             facing_goal,
             baggage,
         } = self;
+        let has_charts = craft.as_ref().is_some_and(|craft| craft.charts.is_some());
         let body = craft.as_mut().and_then(|craft| craft.body.as_mut());
         speed_up((&mut state, motion.as_mut(), body), gained, now_ms);
         let id = state.id;
@@ -229,6 +230,11 @@ impl Traveller {
         tables.insert_sections(&all_peers, ComponentSync::AllPeers);
         tables.insert_sections(&authority, ComponentSync::AuthorityOnly);
         baggage.put(&mut world.resource_mut::<Scripts>().state, id.0);
+        if has_charts {
+            // The cell knows the star systems around the ship at once, and not only in the
+            // next tick. The ship can already be on its way to one of them.
+            into.follow_charts();
+        }
     }
 }
 

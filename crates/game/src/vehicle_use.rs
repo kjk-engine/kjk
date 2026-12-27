@@ -36,7 +36,8 @@
 //! the sim knows which seats may do that. The pilot uses an object in space, such as a cargo
 //! capsule, with [`OBJECT_KEY`].
 //!
-//! A mod can have keys of its own for a seat ([`reaches`]).
+//! A mod can have keys of its own for a seat ([`reaches`]). In every seat
+//! [`crate::vehicle_screen::SCREEN_KEY`] opens the screen for the vehicle.
 //!
 //! The pilot also gives orders to the own squad with the keys of [`WING_KEYS`]. The keys
 //! of [`HELM_KEYS`] order the ship itself to fly on, or to keep a side to another ship.
@@ -379,6 +380,20 @@ impl Plugin for VehicleUsePlugin {
                 take_keys
                     .in_set(crate::pad::Sampled)
                     .after(crate::photo_mode::take_keys)
+                    .run_if(resource_exists::<PresentedSnapshot>)
+                    .run_if(resource_exists::<OwnSeat>)
+                    .run_if(resource_exists::<SceneSwap>),
+            )
+            .add_systems(
+                Update,
+                crate::charts::follow
+                    .run_if(resource_exists::<PresentedSnapshot>)
+                    .run_if(resource_exists::<SceneSwap>),
+            )
+            .add_systems(
+                Update,
+                crate::vehicle_screen::show
+                    .before(crate::ui_view::Stepped)
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .run_if(resource_exists::<OwnSeat>)
                     .run_if(resource_exists::<SceneSwap>),

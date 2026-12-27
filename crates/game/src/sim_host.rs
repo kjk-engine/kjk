@@ -3719,9 +3719,9 @@ const LIVE_SCREENS: [&str; 5] = [
 ];
 
 /// How many ticks the world goes on after the player did something on a screen of a mod that holds
-/// the world. The mod answers a question for rows in the same tick. What it asks for itself, such
-/// as a purchase, happens at the end of that tick, and it hears of the result one tick later. Four
-/// ticks are 32 ms.
+/// the world, or gave an order on the screen for a vehicle. The mod answers a question for rows in
+/// the same tick. What it asks for itself, such as a purchase, happens at the end of that tick,
+/// and it hears of the result one tick later. Four ticks are 32 ms.
 const SCREEN_ANSWER_TICKS: u64 = 4;
 
 /// Whether the screens open in `stack` hold the world. They do in a game
@@ -4278,7 +4278,8 @@ fn advance(
     // reaches it while a break holds.
     if let Some(outgoing) = outgoing.as_deref_mut() {
         for action in outgoing.0.drain(..) {
-            if matches!(action, sim::action::Action::UseScreen(_)) {
+            use sim::action::Action;
+            if matches!(action, Action::UseScreen(_) | Action::OrderCraft(_)) {
                 authority.answers_until = authority.last.tick + SCREEN_ANSWER_TICKS;
             }
             authority.solo.act(action);

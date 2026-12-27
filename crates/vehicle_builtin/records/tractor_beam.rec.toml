@@ -8,6 +8,7 @@ name = "Tractor beam projector"
 kind = "utility"
 size = 4
 mass_kg = 9000
+price = 12000
 points = 800
 power_draw = 2
 

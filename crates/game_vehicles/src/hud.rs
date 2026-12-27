@@ -13,9 +13,9 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use kjk_game::hud_api::{
     Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
-    OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SceneSwap,
-    Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party, is_enemy_craft,
-    known, leader_busy, lock_of, photo_mode_off, text_of,
+    OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SCREEN_KEY,
+    SceneSwap, Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party,
+    is_enemy_craft, known, leader_busy, lock_of, photo_mode_off, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
@@ -472,8 +472,8 @@ fn pods_needed(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Opt
     (left > 0 && is_in_need && vehicle.is_in_space(body)).then_some(left)
 }
 
-/// Says which key docks the ship or lets it leave its port, which one uses an object nearby,
-/// and which one is for the escape pods.
+/// Says which key docks the ship or lets it leave its port, which one opens the screen for the
+/// ship at a port, which one uses an object nearby, and which one is for the escape pods.
 pub fn dock(
     (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
     (used, prompts): (Option<Res<VehicleUse>>, Prompts),
@@ -488,6 +488,10 @@ pub fn dock(
             let port = (seated.steers)
                 .then(|| port_near(snapshot, catalog, seated.vehicle))
                 .flatten();
+            let screen = matches!(port, Some(Port::Docked)).then(|| {
+                let key = key_name(&prompts, SCREEN_KEY, "?");
+                format!("{key}: Show the crew and the parts")
+            });
             let port = port.map(|port| {
                 let key = key_name(&prompts, KeyAction::Holster, "Holster");
                 let does = match port {
@@ -517,7 +521,8 @@ pub fn dock(
                 let does = does.unwrap_or_else(|| format!("Use {}", name_of(object, resolver)));
                 format!("{key}: {does}")
             });
-            let lines: Vec<String> = port.into_iter().chain(object).chain(pods).collect();
+            let lines = [port, screen, object, pods].into_iter().flatten();
+            let lines: Vec<String> = lines.collect();
             (!lines.is_empty()).then(|| lines.join("\n"))
         });
     line.say(DockLine, percent(24), words);
@@ -783,8 +788,9 @@ fn wing_line(
         1 => "1 ship".into(),
         count => format!("{count} ships"),
     };
+    let screen = key_name(prompts, SCREEN_KEY, "?");
     Some(format!(
-        "Your squad of {count} will {does}\n{}",
+        "Your squad of {count} will {does}\n{}   {screen}: Orders for one ship",
         keys.join("   ")
     ))
 }

@@ -491,7 +491,18 @@ pub(super) fn move_actors(
                 continue;
             }
             let mine = body_with(id.0, &player.0, None, rulebook);
-            let inside = clear_of(&met_as(&mine, false), &everyone);
+            let mut inside = clear_of(&met_as(&mine, false), &everyone);
+            // A vehicle that ran somebody over still touches them, and it does not stop
+            // their way out from under it.
+            let is_on = |body: &Body| {
+                (crafts.iter()).any(|(craft, _)| craft.0.0 | BODY == body.entity)
+                    && (0..3).all(|axis| {
+                        body.min[axis] < mine.max[axis] && mine.min[axis] < body.max[axis]
+                    })
+            };
+            if !crafts.is_empty() && inside.bodies.iter().any(is_on) {
+                inside.bodies.to_mut().retain(|body| !is_on(body));
+            }
             level.0.with(states.as_deref(), |world| {
                 let masked = motion::walker_world_with_rules(
                     world,

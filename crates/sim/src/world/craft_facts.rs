@@ -26,7 +26,7 @@ use sim_world::travel::{Goal, Travel};
 use sim_world::{CombatLevel, FactionReputation, Id};
 use space_api::{SiteDef, Spot, UniverseCatalog};
 use vehicle_api::scripts::DESTROYED;
-use vehicle_api::{PartNames, VehicleDef, heading_of};
+use vehicle_api::{VehicleDef, heading_of};
 
 use super::craft_hooks::CraftTallies;
 use super::craft_seats::Insides;
@@ -39,6 +39,7 @@ use super::{
     craft_spawn, mod_campaign,
 };
 use crate::events::Told;
+use crate::notice::Notice;
 use crate::script::mods::{Refusal, refusals};
 use crate::script::vehicles::{Vehicles, WayIn};
 use crate::script::{Character, Thing};
@@ -530,6 +531,34 @@ impl Vehicles for ForScripts<'_> {
     fn around(&self, at: Vec3) -> Option<ShipFacts> {
         let at = CraftPos::from_metres(at.map(f64::from))?;
         self.around.ship_at(None, at, None).facts()
+    }
+
+    fn part_price(
+        &self,
+        craft: SimId,
+        (hardpoint, part): (InternId, Option<InternId>),
+    ) -> Result<i32, Notice> {
+        let rows = self.seen();
+        let row = rows.row(craft).ok_or(Notice::NoWorkshop)?;
+        let Contact::Docked(at, _) = row.body.contact else {
+            return Err(Notice::NoWorkshop);
+        };
+        let workshop = rows.row(at).and_then(CraftRow::vehicle);
+        if !workshop.is_some_and(|workshop| workshop.record.repairs_docked) {
+            return Err(Notice::NoWorkshop);
+        }
+        let own = row.vehicle().zip(row.systems);
+        let (vehicle, systems) = own.ok_or(Notice::CannotUpgrade)?;
+        let catalog = self.around.level.vehicles();
+        let is_there = |fitted: &sim_world::craft::FittedPart| {
+            fitted.hardpoint == hardpoint && Some(fitted.part) == part
+        };
+        let fits = catalog.with_part(vehicle, systems, (hardpoint, part));
+        if fits.is_err() || systems.parts.iter().any(is_there) {
+            return Err(Notice::CannotUpgrade);
+        }
+        let trade_in = self.around.book.vehicles.workshop.trade_in;
+        Ok(catalog.price(systems, (hardpoint, part), trade_in))
     }
 
     fn way_in(&self, craft: SimId, seat: InternId, from: Vec3) -> Option<WayIn> {
@@ -1200,24 +1229,12 @@ fn change_systems(
         CraftRequest::Refit {
             hardpoint, part, ..
         } => {
-            let point = vehicle
-                .hardpoints
-                .iter()
-                .find(|point| point.id == hardpoint);
-            let point = point.ok_or(refusals::PART)?;
-            let name = |id: InternId| catalog.part(id).map(|part| part.name.clone());
-            let mut parts: PartNames = (systems.parts.iter())
-                .filter_map(|fitted| {
-                    let mut points = vehicle.hardpoints.iter();
-                    let point = points.find(|point| point.id == fitted.hardpoint)?;
-                    Some((point.name.clone(), name(fitted.part)?))
-                })
-                .collect();
-            if part == InternId::NONE {
-                parts.remove(&point.name);
-            } else {
-                parts.insert(point.name.clone(), name(part).ok_or(refusals::NAME)?);
+            let part = (part != InternId::NONE).then_some(part);
+            if part.is_some_and(|part| catalog.part(part).is_none()) {
+                return Err(refusals::NAME);
             }
+            let parts = catalog.with_part(vehicle, &systems, (hardpoint, part));
+            let parts = parts.map_err(|_| refusals::PART)?;
             // The universe gives the new part its number after the tick.
             let fitted = catalog.refit(vehicle, &mut systems, &parts, PartInstanceId::default);
             fitted.map_err(|_| refusals::PART)

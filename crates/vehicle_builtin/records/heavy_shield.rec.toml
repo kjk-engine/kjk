@@ -6,6 +6,7 @@ name = "Heavy shield generator"
 kind = "shield"
 size = 4
 mass_kg = 12000
+price = 30000
 points = 1500
 power_draw = 24
 

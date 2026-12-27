@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `6bb014d9a84bd4a6`.
+Edition `012a19d0f3c5c554`.
 
 ## Contents
 
@@ -333,10 +333,12 @@ Edition `6bb014d9a84bd4a6`.
   - [Large Battles](#vehicles-detail)
   - [Crews](#vehicles-crew)
   - [Repairs](#vehicles-repair)
+  - [Workshops](#vehicles-workshop)
   - [Vehicles from the Console](#vehicles-console)
   - [Speed Limits](#vehicles-limits)
   - [Vehicles of Mods](#vehicles-orders)
   - [AI Pilots](#vehicles-pilots)
+  - [Running People Over](#vehicles-run-over)
   - [Mounts](#vehicles-mounts)
 - [Open Space](#space)
   - [Cells in Open Space](#space-cells)
@@ -13802,11 +13804,34 @@ Some ships break up a while after they were put out of action in space. Everybod
 their seats leaves in a pod before that. A wreck with somebody aboard and without a
 pod for them stays as it is.
 
+The crew of a ship leaves it when the ship is out of action and no player is aboard. One
+of them leaves every 1.5 seconds for as long as the ship has pods. Their pods
+fly 2000 meters away and wait there. A pod with somebody of the crew who has no body in
+the game is gone after 60 seconds, because somebody picked it up.
+
 <a id="vehicles-pods-speed-m-s"></a>**Launch Speed** = **20 m/s** · `vehicles.pods.speed_m_s`
 
 An escape pod leaves its ship with 20 m/s on top of the speed of the ship.
 
 <sub>Source: ours. Code: `sim::world::craft_pods::launch`.</sub>
+
+<a id="vehicles-pods-crew-every-ms"></a>**Time between Pods of a Crew** = **1.5 seconds** (`1500 ms`) · `vehicles.pods.crew_every_ms`
+
+When a crew leaves a ship that is out of action, one pod leaves every 1.5 seconds.
+
+<sub>Source: ours. Code: `sim::world::craft_pods::crews_leave`.</sub>
+
+<a id="vehicles-pods-away-m"></a>**Distance of a Waiting Pod** = **2000 m** · `vehicles.pods.away_m`
+
+A pod with an AI crew member flies 2000 meters away from the wreck and waits there.
+
+<sub>Source: ours. Code: `sim::world::craft_pods::steer_away`.</sub>
+
+<a id="vehicles-pods-crew-adrift-ms"></a>**Time until a Crew Is Picked Up** = **60 seconds** (`60000 ms`) · `vehicles.pods.crew_adrift_ms`
+
+A pod with a crew member who has no body in the game is gone 60 seconds after its launch.
+
+<sub>Source: ours. Code: `sim::world::craft_pods::break_up`.</sub>
 
 ### <a id="vehicles-guns"></a>Guns and Damage
 
@@ -14122,6 +14147,18 @@ A station gives the hull and each part of a docked ship 25 ‰ of their strength
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
 
+### <a id="vehicles-workshop"></a>Workshops
+
+A player can change the parts of a vehicle that is docked at a station with a workshop. The
+player pays the price of the new part. The workshop takes the old part for
+×0.5 of its price. It pays less when the part is damaged.
+
+<a id="vehicles-workshop-trade-in"></a>**Value of Old Parts** = **×0.5** · `vehicles.workshop.trade_in`
+
+A workshop takes an old part for ×0.5 of its price.
+
+<sub>Source: ours. Code: `vehicle_api::fitting::price`.</sub>
+
 ### <a id="vehicles-console"></a>Vehicles from the Console
 
 The console's vehicle command puts a vehicle in front of the player's
@@ -14242,6 +14279,64 @@ An AI pilot updates its target plan and sensor scan once every
 An AI pilot updates its plan and sensors once every 10 ticks.
 
 <sub>Source: ours. Code: `sim::world::craft_pilots::vehicle_pilots`.</sub>
+
+### <a id="vehicles-run-over"></a>Running People Over
+
+A vehicle that drives into a character at 5 metres per second or more
+hurts the character. It also knocks the character down and throws it out of the way. The
+damage is 4 points for every metre per second above that speed. A character
+with resistance to bludgeoning damage takes less. A slower vehicle only pushes the
+character aside. A character that already lies on the ground is not hurt, and the vehicle
+passes over it. The driver counts as the attacker, so with friendly fire off a vehicle
+does not hurt the driver's own party.
+
+<a id="vehicles-run-over-least-m-s"></a>**Slowest Speed that Hurts** = **5 m/s** · `vehicles.run_over.least_m_s`
+
+A vehicle hurts a character that it drives into at 5 metres per second or more.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-damage-per-m-s"></a>**Damage per Speed** = **4 points** · `vehicles.run_over.damage_per_m_s`
+
+A character that is run over takes 4 points of bludgeoning damage for every metre per second above 5 metres per second.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-again-ms"></a>**Time until the Same Vehicle Hurts Again** = **1 second** (`1000 ms`) · `vehicles.run_over.again_ms`
+
+The same driver cannot run over a character again within 1 second.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-knockdown-ms"></a>**Knockdown Time** = **1 second** (`1000 ms`) · `vehicles.run_over.knockdown_ms`
+
+A character that is run over cannot get up for 1 second. A character that is immune to knockdown stays on its feet.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-throw"></a>**Throw Speed** = **×1.1** · `vehicles.run_over.throw`
+
+A character that is run over flies away at 1.1 times the speed at which the vehicle came at it.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-throw-most-m-s"></a>**Fastest Throw** = **15 m/s** · `vehicles.run_over.throw_most_m_s`
+
+A character that is run over flies away at no more than 15 metres per second.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-lift-m-s"></a>**Throw Lift** = **2.5 m/s** · `vehicles.run_over.lift_m_s`
+
+A character that is run over is thrown upward at 2.5 metres per second.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-push-m-s"></a>**Push Speed** = **3 m/s** · `vehicles.run_over.push_m_s`
+
+A character that a vehicle stands on, such as a ship that lands on it, is pushed out from under it at 3 metres per second.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
 
 ### <a id="vehicles-mounts"></a>Mounts
 

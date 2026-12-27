@@ -6,6 +6,7 @@ name = "Shield overcharger"
 kind = "utility"
 size = 1
 mass_kg = 150
+price = 2200
 points = 100
 power_draw = 1
 

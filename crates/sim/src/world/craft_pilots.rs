@@ -35,7 +35,7 @@ use super::craft_sensors::{Afloat, look_around};
 use super::craft_sky::{Crafts, Flight, Known, Sky};
 use super::scripts::Scripts;
 use super::{Avatar, Inputs, StepReason, Streams, craft_choices, craft_squads, craft_turrets};
-use crate::action::{Action, HelmOrder};
+use crate::action::{Action, CraftOrder, HelmOrder};
 use crate::input::Seat;
 use crate::notice::{Notice, Notices};
 
@@ -203,7 +203,10 @@ pub(super) fn vehicle_pilots(
     let fresh_ms = (sky.clock.time_ms).saturating_sub(2 * since_ms);
     let mut decided = craft_squads::close_ranks(&mut flight);
     let is_order = |(seat, action): &(Seat, Action)| match action {
-        Action::OrderWing(order) => Some((*seat, *order)),
+        Action::OrderWing(order) => Some((*seat, (*order, None))),
+        Action::OrderCraft(CraftOrder::Ship { ship, order }) => {
+            Some((*seat, (*order, Some(*ship))))
+        }
         _ => None,
     };
     for (seat, order) in inputs.0.actions().iter().filter_map(is_order) {

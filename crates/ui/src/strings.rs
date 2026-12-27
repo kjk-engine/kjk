@@ -845,6 +845,37 @@ pub fn lobby_fill(name: &str) -> String {
     )
 }
 
+/// The screen for a vehicle (`screens::vehicle`): its pages, its buttons and its texts.
+pub const VEHICLE: &str = "Vehicle";
+pub const VEHICLE_PAGES: [&str; 3] = ["Crew", "Squad", "Parts"];
+pub const VEHICLE_NONE: &str = "Your character does not sit in a vehicle.";
+pub const SEAT_FREE: &str = "Free";
+pub const SEAT_CREW: &str = "Own crew";
+pub const SEAT_LOCKED: &str = "Locked";
+pub const SEAT_TAKE: &str = "Take this seat";
+pub const SEAT_LEAVE: &str = "Get out";
+pub const SEAT_HELP: &str = "Choose a seat and a companion. A companion who is outside walks to the vehicle and gets in. Your companions also get out when you do.";
+pub const SEAT_PILOT_HELP: &str =
+    "Only a player can fly the vehicle. Companions can take every other seat.";
+pub const SEAT_NOBODY: &str = "You have no companion whom you can tell where to sit. Only the first player gives orders to the companions.";
+pub const SQUAD_ALL: &str = "The whole squad";
+pub const SQUAD_ORDERS: [&str; 4] = [
+    "Attack my target",
+    "Attack freely",
+    "Follow me",
+    "Stay here",
+];
+pub const SQUAD_HELP: &str = "Choose one ship or the whole squad, then give the order.";
+pub const SQUAD_NONE: &str = "No other ship flies in your squad.";
+pub const SQUAD_NOT_PILOT: &str = "Only the pilot gives orders to the squad.";
+pub const PART_NONE: &str = "Empty";
+pub const PART_FIT: &str = "Fit this part";
+pub const PART_REMOVE: &str = "Take the part out";
+pub const PART_NO_CHOICE: &str = "No other part fits here";
+pub const PART_NEEDED: &str = "The vehicle needs a part in this place.";
+pub const PART_NO_WORKSHOP: &str =
+    "The parts can only be changed while the vehicle is docked at a station with a workshop.";
+
 /// `text` as the game's bytes.
 pub fn bytes(text: &str) -> Vec<u8> {
     fmt_odyssey::code_page_bytes(text)

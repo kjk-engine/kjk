@@ -35,6 +35,7 @@ mod status_summary;
 mod text;
 mod transition;
 mod tree;
+mod vehicle;
 mod virtual_screen;
 mod vm_screens;
 mod wheel;
@@ -123,6 +124,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(debug_character::all());
     checks.extend(galaxy::all());
     checks.extend(mod_screen::all());
+    checks.extend(vehicle::all());
     checks.extend(party::all());
     checks.extend(party::first_focus());
     checks.extend(portraits::all());

@@ -5761,7 +5761,6 @@ pub fn run_due_with_rules(
     light_cutscene_sabers(view, step.state, step.out);
     step.summary_closed();
     step.level_up_dlg();
-    step.state.galaxy.generated.keep(view.universe);
     sites::travel(&mut step);
     // A module a script started: the party leaves it as this step ends,
     // so its leaving's events run now, in the module they belong to.

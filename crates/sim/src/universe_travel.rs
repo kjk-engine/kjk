@@ -653,6 +653,7 @@ impl Universe {
         let before = clock.time_ms.saturating_sub(u64::from(clock.msec));
         if before / LOOKS_MS != clock.time_ms / LOOKS_MS {
             self.forget_journeys();
+            self.chart_ships();
         }
         if !self.travels.is_empty() {
             // The insides of the ships that came out go along.

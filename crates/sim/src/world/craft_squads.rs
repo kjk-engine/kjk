@@ -90,13 +90,13 @@ pub(super) fn close_ranks(flight: &mut Flight<'_>) -> Vec<(SimId, CraftPilot)> {
         .collect()
 }
 
-/// The squad of the player in the craft `ship` gets the order `order`. Returns the pilots
-/// that heard it. There is none when the player has no squad, or when there is nobody
+/// The squad of the player in the craft `ship` gets the order `order`, or only the ship
+/// `only` of it. Returns the pilots that heard it. There is none when the player has no squad, or when there is nobody
 /// to attack. `marks` are the crafts that the sensors of the ship see now.
 pub(super) fn order(
     flight: &mut Flight<'_>,
     ship: SimId,
-    order: WingOrder,
+    (order, only): (WingOrder, Option<SimId>),
     marks: &[Mark],
 ) -> Option<Vec<(SimId, CraftPilot)>> {
     let body = flight.find(ship)?.seen.body;
@@ -119,7 +119,8 @@ pub(super) fn order(
         let Some(pilot) = &mut craft.pilot else {
             continue;
         };
-        if pilot.wing.is_none_or(|wing| wing.leader != ship) {
+        let is_told = only.is_none_or(|only| only == craft.seen.id);
+        if !is_told || pilot.wing.is_none_or(|wing| wing.leader != ship) {
             continue;
         }
         pilot.order = match (order, target) {

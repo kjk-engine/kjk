@@ -30,6 +30,7 @@ use super::craft_detail::SimpleCrafts;
 use super::craft_harm;
 use super::craft_missiles::{self, Flying, launched};
 use super::craft_news::CraftNews;
+use super::craft_ramming::{Street, run_over};
 use super::craft_range::{self, ActorParts, Crafts, Holders, Range, Struck, Way};
 use super::craft_systems;
 use super::mod_factions::CraftAttacks;
@@ -89,16 +90,17 @@ pub(super) struct Guns<'w, 's> {
     people: Query<'w, 's, (&'static Id, Option<&'static Avatar>), With<Attached>>,
 }
 
-/// `Stage::CombatVehicleWeapons`: the guns fire, and the shots that were there
-/// before fly on.
+/// `Stage::CombatVehicleWeapons`: vehicles run people over, the guns fire, and the shots
+/// that were there before fly on.
 pub(super) fn vehicle_weapons(
     (clock, level, rulebook): (Res<Clock>, Res<Static>, Res<RuleBookRes>),
     (mut shots, mut ids): (ResMut<CraftShots>, ResMut<NextId>),
-    mut both: ParamSet<(Met<'_, '_>, Guns<'_, '_>)>,
+    mut both: ParamSet<(Met<'_, '_>, Guns<'_, '_>, Street<'_, '_>)>,
 ) {
     if clock.msec == 0 {
         return;
     }
+    run_over((&clock, &level, &rulebook), both.p2());
     let flying = both.p0().missiles.iter().len();
     let room = Room {
         shots: MAX_SHOTS.saturating_sub(shots.0.len()),

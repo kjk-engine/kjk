@@ -17,6 +17,8 @@ signature = 3.0
 breaks_up_ms = 10000
 breaks_up_empty = true
 spared = true
+# It flies a pod whose passenger has no player.
+autopilot = "kjk.vehicles:pilot/regular"
 
 [fields.seats.occupant]
 order = 0

@@ -9,14 +9,15 @@
 //! version, a save names it, and [`GeneratorRegistry`] keeps every version that
 //! kjk was released with.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use record_types::{CatalogError, FieldError, Value};
+pub use record_types::Value;
+use record_types::{CatalogError, FieldError};
 use sim_core::InternId;
 use sim_world::engine::{EngineBuilder, EngineError};
+pub use sim_world::travel::{GeneratedGalaxies, MadeBy};
 
-use crate::catalog::UniverseCatalog;
 use crate::records::GALAXY;
 
 /// A light year in kilometres.
@@ -53,43 +54,6 @@ pub trait SystemGenerator: Send + Sync {
     /// the id of the galaxy's record, `seed` and `sector`. Every system that the
     /// generator writes is inside of the sector.
     fn sector(&self, galaxy: &str, seed: u32, sector: [i32; 3]) -> Vec<GeneratedRecord>;
-}
-
-/// The generated galaxies of a running game. A save keeps them, so they stay the
-/// same when their records or their generators change later.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GeneratedGalaxies {
-    /// What made each galaxy, by the id of the galaxy's record.
-    pub made_by: BTreeMap<String, MadeBy>,
-    /// The sectors that somebody was in, each with the number of its galaxy's
-    /// record.
-    pub sectors: BTreeSet<(InternId, [i32; 3])>,
-}
-
-/// What made a galaxy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MadeBy {
-    /// The id of the generator.
-    pub generator: String,
-    pub version: u32,
-    pub seed: u32,
-}
-
-impl GeneratedGalaxies {
-    /// Keeps what made the galaxies of `universe`. A galaxy that is already known
-    /// stays as it is.
-    pub fn keep(&mut self, universe: &UniverseCatalog) {
-        for (galaxy, generator) in universe.generated_galaxies() {
-            if !self.made_by.contains_key(&galaxy.name) {
-                let made_by = MadeBy {
-                    generator: generator.to_string(),
-                    version: galaxy.record.generator_version,
-                    seed: galaxy.record.seed,
-                };
-                self.made_by.insert(galaxy.name.clone(), made_by);
-            }
-        }
-    }
 }
 
 /// What the generators add to the records of a game.

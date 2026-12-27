@@ -374,6 +374,7 @@ pub(super) fn containers(
             | Action::MakeCharacter(_)
             | Action::OrderWing(_)
             | Action::OrderHelm(_)
+            | Action::OrderCraft(_)
             | Action::OrderTravel(_)
             | Action::AnswerTrade { .. }
             | Action::SkipTime { .. }

@@ -6,6 +6,7 @@ name = "Light ion cannon"
 kind = "weapon"
 size = 1
 mass_kg = 210
+price = 2500
 points = 150
 power_draw = 3
 heat_per_s = 14

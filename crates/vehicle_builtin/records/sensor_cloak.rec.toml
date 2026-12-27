@@ -6,6 +6,7 @@ name = "Sensor cloak"
 kind = "utility"
 size = 1
 mass_kg = 200
+price = 6000
 points = 100
 power_draw = 1
 

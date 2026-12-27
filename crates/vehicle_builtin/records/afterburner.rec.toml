@@ -6,6 +6,7 @@ name = "Afterburner"
 kind = "booster"
 size = 1
 mass_kg = 60
+price = 1500
 points = 100
 heat_per_s = 8
 

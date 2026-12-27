@@ -329,6 +329,10 @@ impl HandlingModel for Rail {
             at
         };
         go_to(body, near, dt);
+        if new {
+            // The vehicle appeared on its path. It did not drive there, so it runs over nobody.
+            body.vel = [0.0; 3];
+        }
 
         // It looks along the path and a little to the side that it goes to, and it
         // leans into the curve.

@@ -407,6 +407,9 @@ pub enum Action {
     OrderWing(WingOrder),
     /// What the player's ship does by itself, without anybody who steers it.
     OrderHelm(HelmOrder),
+    /// What the player wants of one ship of the squad, of a companion, or of the workshop that
+    /// the vehicle is at. The screen for the vehicle sends it.
+    OrderCraft(CraftOrder),
     /// Where the player's ship travels. Only a universe whose cells of open space live
     /// can carry it out.
     OrderTravel(TravelOrder),
@@ -634,6 +637,85 @@ pub enum WingOrder {
 
 impl WingOrder {
     pub const ALL: [Self; 4] = [Self::Free, Self::Follow, Self::Attack, Self::Hold];
+
+    fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let at = input.at();
+        let code = usize::from(input.u8()?);
+        let order = Self::ALL.get(code);
+        order
+            .copied()
+            .ok_or_else(|| input.invalid("order for a squad", at))
+    }
+}
+
+/// An order from the screen for the vehicle that the player's character sits in
+/// (`Action::OrderCraft`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CraftOrder {
+    /// One ship of the player's squad gets an order of its own.
+    Ship {
+        ship: crate::snapshot::SimId,
+        order: WingOrder,
+    },
+    /// A companion takes this seat of the player's vehicle, and walks there first when it is
+    /// necessary. Without a seat the companion gets out of the vehicle that it sits in.
+    Crew {
+        who: crate::snapshot::SimId,
+        seat: Option<sim_core::InternId>,
+    },
+    /// The workshop puts this part into this hardpoint of the player's vehicle. Without a part it
+    /// takes out the one that is there.
+    Part {
+        hardpoint: sim_core::InternId,
+        part: Option<sim_core::InternId>,
+    },
+}
+
+impl CraftOrder {
+    fn encode(self, out: &mut Writer) {
+        let maybe = |out: &mut Writer, id: Option<sim_core::InternId>| {
+            id.unwrap_or(sim_core::InternId::NONE).encode(out);
+        };
+        match self {
+            CraftOrder::Ship { ship, order } => {
+                out.u8(0);
+                out.u32(ship.0);
+                out.u8(order as u8);
+            }
+            CraftOrder::Crew { who, seat } => {
+                out.u8(1);
+                out.u32(who.0);
+                maybe(out, seat);
+            }
+            CraftOrder::Part { hardpoint, part } => {
+                out.u8(2);
+                hardpoint.encode(out);
+                maybe(out, part);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        use crate::snapshot::SimId;
+        use sim_core::InternId;
+        let maybe = |id: InternId| (id != InternId::NONE).then_some(id);
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => CraftOrder::Ship {
+                ship: SimId(input.u32()?),
+                order: WingOrder::decode(input)?,
+            },
+            1 => CraftOrder::Crew {
+                who: SimId(input.u32()?),
+                seat: maybe(InternId::decode(input)?),
+            },
+            2 => CraftOrder::Part {
+                hardpoint: InternId::decode(input)?,
+                part: maybe(InternId::decode(input)?),
+            },
+            _ => return Err(input.invalid("order for a vehicle", at)),
+        })
+    }
 }
 
 /// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
@@ -1037,6 +1119,7 @@ const ORDER_TRAVEL: u8 = 95;
 const ANSWER_TRADE: u8 = 96;
 const SKIP_TIME: u8 = 97;
 const USE_SCREEN: u8 = 98;
+const ORDER_CRAFT: u8 = 99;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -1604,6 +1687,10 @@ impl Action {
                 out.u8(ORDER_HELM);
                 order.encode(out);
             }
+            Action::OrderCraft(order) => {
+                out.u8(ORDER_CRAFT);
+                order.encode(out);
+            }
             Action::OrderTravel(order) => {
                 out.u8(ORDER_TRAVEL);
                 order.encode(out);
@@ -1947,14 +2034,9 @@ impl Action {
             MAKE_CHARACTER => {
                 Action::MakeCharacter(Box::new(crate::creation::Creation::decode(input)?))
             }
-            ORDER_WING => {
-                let at = input.at();
-                let code = usize::from(input.u8()?);
-                let order = (WingOrder::ALL.get(code))
-                    .ok_or_else(|| input.invalid("order for a squad", at))?;
-                Action::OrderWing(*order)
-            }
+            ORDER_WING => Action::OrderWing(WingOrder::decode(input)?),
             ORDER_HELM => Action::OrderHelm(HelmOrder::decode(input)?),
+            ORDER_CRAFT => Action::OrderCraft(CraftOrder::decode(input)?),
             ORDER_TRAVEL => Action::OrderTravel(TravelOrder::decode(input)?),
             ANSWER_TRADE => Action::AnswerTrade {
                 number: input.u64()?,
@@ -2133,6 +2215,7 @@ impl Action {
             | Action::MakeCharacter(_)
             | Action::OrderWing(_)
             | Action::OrderHelm(_)
+            | Action::OrderCraft(_)
             | Action::UseScreen(_) => ActionRoute::SeatCell,
         }
     }
@@ -2214,6 +2297,7 @@ impl Action {
             | Action::MakeCharacter(_)
             | Action::OrderWing(_)
             | Action::OrderHelm(_)
+            | Action::OrderCraft(_)
             | Action::OrderTravel(_)
             | Action::AnswerTrade { .. }
             | Action::SkipTime { .. }

@@ -18,7 +18,7 @@ const REGULAR: &str = "kjk.vehicles:pilot/regular";
 const ARROWHEAD: &str = "kjk.vehicles:formation/arrowhead";
 
 /// A courier of a squad with an AI pilot, `at` metres from the player's ship.
-fn member(
+pub(crate) fn member(
     fight: &mut Fight,
     at: [f32; 3],
     yaw: f32,
@@ -42,7 +42,7 @@ fn member(
     )
 }
 
-fn ally() -> CraftPilot {
+pub(crate) fn ally() -> CraftPilot {
     CraftPilot {
         party: true,
         ..CraftPilot::new(InternId::of(REGULAR), factions::NEUTRAL)
@@ -53,7 +53,7 @@ fn enemy() -> CraftPilot {
     CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1)
 }
 
-fn pilot(fight: &mut Fight, craft: SimId) -> Result<CraftPilot, String> {
+pub(crate) fn pilot(fight: &mut Fight, craft: SimId) -> Result<CraftPilot, String> {
     let state = fight.drive.universe.craft(craft).ok_or("a ship is gone")?;
     state.pilot.ok_or("a ship has no pilot".into())
 }

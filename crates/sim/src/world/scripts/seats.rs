@@ -2,6 +2,7 @@
 //! answers, and talking to what they use.
 
 use super::*;
+use crate::action::CraftOrder;
 
 /// The players' trading, equipping and item actions (`script::stores`,
 /// `script::items`; whose a member's equipment and items are,
@@ -114,7 +115,14 @@ pub(super) fn seat_actions(
             // character is `own_character`'s.
             Action::EnterSeat { .. } | Action::MakeCharacter(_) => continue,
             // The orders for a squad and for a helm are `world::craft_pilots`'.
-            Action::OrderWing(_) | Action::OrderHelm(_) => continue,
+            Action::OrderWing(_)
+            | Action::OrderHelm(_)
+            | Action::OrderCraft(CraftOrder::Ship { .. }) => continue,
+            // Companions take their seats in `world::craft_seats`.
+            Action::OrderCraft(CraftOrder::Crew { .. }) => continue,
+            Action::OrderCraft(CraftOrder::Part { hardpoint, part }) => {
+                script::vehicles::buy_part(view, state, out, player, (*hardpoint, *part))
+            }
             // The stage of the mods' systems takes these (`world::mod_campaign`).
             Action::AnswerTrade { .. } | Action::SkipTime { .. } => continue,
             // The stage of the mods' events takes this one (`world::mod_screens`).

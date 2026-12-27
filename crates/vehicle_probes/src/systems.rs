@@ -570,9 +570,11 @@ fn far(version: u32) -> Result<ContentRecords, String> {
 /// in [`SECTORS`].
 fn visited(universe: &UniverseCatalog) -> GeneratedGalaxies {
     let mut kept = GeneratedGalaxies::default();
-    kept.keep(universe);
     let sectors = SECTORS.map(|sector| (InternId::of(FAR), sector));
     kept.sectors.extend(sectors);
+    let made_by = universe.made_by(id(FAR));
+    kept.made_by
+        .extend(made_by.map(|(name, made_by)| (name.to_string(), made_by)));
     kept
 }
 
@@ -660,7 +662,7 @@ fn generated() -> Result<String, String> {
 }
 
 /// A better generator that a later version of kjk could have.
-struct FrontierV2;
+pub(crate) struct FrontierV2;
 
 impl SystemGenerator for FrontierV2 {
     fn id(&self) -> &'static str {
@@ -707,9 +709,9 @@ fn old_save() -> Result<String, String> {
     let nothing = GeneratedGalaxies::default();
     let first = grown(&far(1)?, &plugins()?, &nothing)?;
     let later = grown(&far(2)?, &plugins()?, &nothing)?;
-    let sectors = SECTORS.map(|sector| (InternId::of(FAR), sector));
     let before = grown(&far(1)?, &plugins()?, &visited(&first))?;
-    let kept = galaxies_after_a_load(Arc::new(first), sectors, Arc::new(later.clone()))?;
+    let was = visited(&first);
+    let kept = galaxies_after_a_load(Arc::new(first), was, Arc::new(later.clone()))?;
     let after = grown(&far(2)?, &plugins()?, &kept)?;
     if after != before {
         return Err(format!("the saved game has another galaxy now: {kept:?}"));
@@ -729,7 +731,7 @@ fn old_save() -> Result<String, String> {
     }
     // The mod is gone, and the game keeps its galaxy for when the mod comes back.
     let gone = grown(&space_builtin::records()?, &plugins()?, &kept)?;
-    if gone.galaxies().next().is_some() {
+    if (gone.galaxies()).any(|galaxy| galaxy.id == id(FAR)) {
         return Err("the galaxy of a mod that is gone is still there".into());
     }
     let count = |catalog: &UniverseCatalog| {

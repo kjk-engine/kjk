@@ -322,7 +322,7 @@ fn gunner() -> ObjectData {
 }
 
 /// A level in open space with one creature in it.
-fn with_gunner() -> Result<Drive, String> {
+pub(crate) fn with_gunner() -> Result<Drive, String> {
     let mut module = crate::empty_module()?;
     module.placements.push(Placement::Own(gunner()));
     let library = sim::probe::library_of([], sim::inventory::Catalog::default());
@@ -339,7 +339,7 @@ fn with_gunner() -> Result<Drive, String> {
 }
 
 /// Puts the only creature of the level into the seat of the top turret.
-fn sit_down(fight: &mut Fight) -> Result<SimId, String> {
+pub(crate) fn sit_down(fight: &mut Fight) -> Result<SimId, String> {
     let (own, player) = (fight.drive.craft, fight.drive.player);
     let now = fight.drive.snapshot()?;
     let who = (now.entities.iter())

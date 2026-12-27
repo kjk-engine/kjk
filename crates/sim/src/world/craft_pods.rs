@@ -9,7 +9,13 @@
 //!
 //! A craft whose record has `breaks_up_ms` is removed some time after it was put out of
 //! action in space. Everybody in its seats leaves in the pods first. When there are not
-//! enough of them, the wreck stays. Only the authority does all of this.
+//! enough of them, the wreck stays.
+//!
+//! The crew of a ship that is out of action leaves it too when no player is aboard. That is
+//! an AI pilot, the crew in the seats that nobody sits in, and every character without a
+//! player. One of them leaves after the other. A pod flies a little way off and waits there. A
+//! pod whose passenger has no body is removed after a while, as if somebody had picked
+//! it up. Only the authority does all of this.
 
 use bevy_ecs::prelude::World;
 use sim_core::events::topics;
@@ -17,7 +23,8 @@ use sim_core::math::{add, dot, scale, sub};
 use sim_core::{Medium, PartInstanceId, SimId};
 use sim_world::Id;
 use sim_world::craft::{
-    AttachSlot, Attached, CellPhysics, CraftBody, CraftSystems, RigidState, Seats, vehicle_buttons,
+    AttachSlot, Attached, CellPhysics, Choice, CraftBody, CraftPilot, CraftSystems, Order,
+    Presence, RigidState, Seats, vehicle_buttons,
 };
 use vehicle_api::{HardpointDef, VehicleDef, turned};
 
@@ -168,8 +175,207 @@ fn way_out(
 
 /// Puts the character `who`, who is in this cell, into the first seat of the craft `pod`.
 pub(crate) fn put_in(world: &mut World, who: SimId, pod: SimId) {
+    vacate(world, who);
     craft_seats::let_out(world, who);
     craft_seats::sit(world, who, (pod, 0));
+}
+
+/// The character `who` leaves its seat for a pod. Nobody without a body took over its work, so
+/// this member of the crew counts as gone.
+fn vacate(world: &mut World, who: SimId) {
+    let level = world.resource::<Static>().0.clone();
+    let mut all = world.query::<(
+        &CraftBody,
+        &mut CraftSystems,
+        &Seats,
+        bevy_ecs::prelude::Has<CraftPilot>,
+    )>();
+    for (craft, mut systems, seats, has_pilot) in all.iter_mut(world) {
+        let own = (seats.0.iter()).position(|seat| seat.occupant == Some(who));
+        let Some((nth, vehicle)) = own.zip(level.vehicles().vehicle(craft.class)) else {
+            continue;
+        };
+        let is_other = |(at, state): (usize, &sim_world::craft::SeatState)| {
+            at != nth && state.occupant.is_some() && vehicle.seats[at].steers()
+        };
+        let was_pilot =
+            has_pilot && vehicle.seats[nth].steers() && !seats.0.iter().enumerate().any(is_other);
+        let had_crew = vehicle.seats[nth].crew(&seats.0[nth]).is_some();
+        let gone = u8::from(was_pilot) + u8::from(had_crew);
+        if gone > 0 {
+            systems.crew_gone = systems.crew_gone.saturating_add(gone);
+        }
+        return;
+    }
+}
+
+/// Who leaves a wreck next.
+#[derive(Clone, Copy)]
+enum Leaver {
+    /// This character.
+    Body(SimId),
+    /// Somebody of the crew who has no body.
+    Name,
+}
+
+/// A wreck whose crew can leave.
+struct Abandoned {
+    id: SimId,
+    /// The characters in its seats, by the order of the seats.
+    seated: Vec<SimId>,
+    /// Whether somebody of the crew without a body is still aboard.
+    has_more: bool,
+    pilot: Option<CraftPilot>,
+}
+
+/// The crews of ships that are out of action leave them (`craft_stages::vehicle_systems`).
+pub(super) fn crews_leave(world: &mut World) {
+    if world.resource::<CellPhysics>().medium != Medium::Vacuum {
+        return;
+    }
+    let every_ms = (world
+        .resource::<RuleBookRes>()
+        .0
+        .vehicles
+        .pods
+        .crew_every_ms)
+        .max(1);
+    let clock = world.resource::<Clock>();
+    let (now_ms, msec) = (clock.time_ms, u64::from(clock.msec));
+    // Every wreck has a time of its own, so that not all crews leave in the same tick.
+    let is_due = |id: SimId| {
+        let now = now_ms + u64::from(id.0) * 397;
+        now / every_ms != now.saturating_sub(msec) / every_ms
+    };
+    let level = world.resource::<Static>().0.clone();
+    let catalog = &**level.vehicles();
+    let mut wrecks = abandoned(world, catalog, is_due);
+    if wrecks.is_empty() {
+        return;
+    }
+    wrecks.sort_unstable_by_key(|wreck| wreck.id);
+    let people = craft_seats::people(world);
+    for wreck in wrecks {
+        let of = |who: SimId| people.iter().find(|person| person.id == who);
+        let has_player = |who: &SimId| of(*who).is_some_and(|person| person.seat.is_some());
+        if wreck.seated.iter().any(has_player) {
+            continue;
+        }
+        let leaver = match wreck.seated.first() {
+            Some(who) => Leaver::Body(*who),
+            None if wreck.has_more => Leaver::Name,
+            None => continue,
+        };
+        // Without a free way somebody tries it again later.
+        let Ok(pod) = launch(world, wreck.id, None) else {
+            continue;
+        };
+        let (faction, party) = match leaver {
+            Leaver::Body(who) => {
+                put_in(world, who, pod);
+                of(who).map_or((None, false), |person| person.stands_with())
+            }
+            Leaver::Name => {
+                let mut all = world.query::<(&Id, &mut CraftSystems)>();
+                if let Some((_, mut systems)) = all.iter_mut(world).find(|(id, _)| id.0 == wreck.id)
+                {
+                    systems.crew_gone = systems.crew_gone.saturating_add(1);
+                }
+                (None, false)
+            }
+        };
+        let side = wreck.pilot.map_or((faction, party), |pilot| {
+            (Some(pilot.faction), pilot.party || party)
+        });
+        steer_away(world, catalog, pod, (wreck.pilot, side));
+    }
+}
+
+/// The wrecks of the cell that have a pod and somebody who can leave now.
+fn abandoned(
+    world: &mut World,
+    catalog: &vehicle_api::VehicleCatalog,
+    is_due: impl Fn(SimId) -> bool,
+) -> Vec<Abandoned> {
+    let insides = world.resource::<Insides>().clone();
+    let mut all = world.query::<(
+        &Id,
+        &CraftBody,
+        &mut CraftSystems,
+        Option<&Seats>,
+        Option<&CraftPilot>,
+        Option<&Attached>,
+    )>();
+    let mut found = Vec::new();
+    for (id, craft, mut systems, seats, pilot, on) in all.iter_mut(world) {
+        let Some(vehicle) = catalog.vehicle(craft.class) else {
+            continue;
+        };
+        if !vehicle.is_disabled(Some(&systems)) {
+            // A ship that works again has a new crew.
+            if systems.crew_gone != 0 {
+                systems.crew_gone = 0;
+            }
+            continue;
+        }
+        // The crew of an old wreck left it long ago. A wreck that another ship holds is
+        // boarded, and somebody inside of a ship has to find the way out on foot.
+        let stays = systems.spent_ms == CraftSystems::OLD_WRECK
+            || on.is_some()
+            || insides.has(id.0)
+            || !is_due(id.0);
+        if stays || catalog.pods_left(vehicle, &systems).next().is_none() {
+            continue;
+        }
+        let states = seats.map_or(&[][..], |seats| &seats.0);
+        let is_away = |seat: &sim_world::craft::SeatState| seat.player != Presence::Never;
+        if states.iter().any(is_away) {
+            continue;
+        }
+        let steered = seats.is_some_and(|seats| vehicle.steering(seats).is_some());
+        let crew = (vehicle.seats.iter().zip(states))
+            .filter(|(seat, state)| state.occupant.is_none() && seat.crew(state).is_some())
+            .count()
+            + usize::from(pilot.is_some() && !steered);
+        found.push(Abandoned {
+            id: id.0,
+            seated: states.iter().filter_map(|state| state.occupant).collect(),
+            has_more: crew > usize::from(systems.crew_gone),
+            pilot: pilot.copied(),
+        });
+    }
+    found
+}
+
+/// The new pod `pod` flies a little way off by itself and waits there. It attacks nobody.
+fn steer_away(
+    world: &mut World,
+    catalog: &vehicle_api::VehicleCatalog,
+    pod: SimId,
+    (of_wreck, (faction, party)): (Option<CraftPilot>, (Option<u8>, bool)),
+) {
+    let far_m = world.resource::<RuleBookRes>().0.vehicles.pods.away_m;
+    let mut all = world.query::<(bevy_ecs::prelude::Entity, &Id, &CraftBody)>();
+    let found = (all.iter(world)).find(|(_, id, _)| id.0 == pod);
+    let Some((entity, _, craft)) = found else {
+        return;
+    };
+    let own = (catalog.vehicle(craft.class))
+        .and_then(|vehicle| vehicle.record.autopilot.as_deref())
+        .map(sim_core::InternId::of);
+    let Some(skill) = own.or(of_wreck.map(|pilot| pilot.skill)) else {
+        return;
+    };
+    let out = craft.body.rot.turn([f64::from(far_m), 0.0, 0.0]);
+    let place = craft.body.pos.past(out).unwrap_or(craft.body.pos);
+    let faction = super::craft_spawn::faction_or_neutral(faction);
+    let pilot = CraftPilot {
+        party,
+        order: Order::Hold(place),
+        choice: Choice::Surrender,
+        ..CraftPilot::new(skill, faction)
+    };
+    world.entity_mut(entity).insert(pilot);
 }
 
 /// Crafts that nobody needs any more are removed (`craft_stages::vehicle_systems`).
@@ -178,6 +384,12 @@ pub(super) fn break_up(world: &mut World) {
         return;
     }
     let msec = world.resource::<Clock>().msec;
+    let adrift_ms = world
+        .resource::<RuleBookRes>()
+        .0
+        .vehicles
+        .pods
+        .crew_adrift_ms;
     let level = world.resource::<Static>().0.clone();
     let insides = world.resource::<Insides>().clone();
     let mut all = world.query::<(
@@ -186,9 +398,10 @@ pub(super) fn break_up(world: &mut World) {
         &mut CraftSystems,
         Option<&Seats>,
         Option<&Attached>,
+        Option<&CraftPilot>,
     )>();
     let mut due: Vec<(SimId, bool)> = Vec::new();
-    for (id, craft, mut systems, seats, on) in all.iter_mut(world) {
+    for (id, craft, mut systems, seats, on, pilot) in all.iter_mut(world) {
         let Some(vehicle) = level.vehicles().vehicle(craft.class) else {
             continue;
         };
@@ -198,6 +411,11 @@ pub(super) fn break_up(world: &mut World) {
         let is_out = vehicle.is_disabled(Some(&systems));
         let is_empty =
             !(seats.into_iter().flat_map(|seats| &seats.0)).any(|seat| seat.occupant.is_some());
+        // Somebody without a body is in a pod that flies by itself.
+        let after = match !is_out && is_empty && pilot.is_some() {
+            true => after.max(adrift_ms),
+            false => after,
+        };
         // A wreck that another craft holds stays there.
         let is_wreck = is_out && on.is_none() && !insides.has(id.0);
         if is_out && systems.spent_ms == CraftSystems::OLD_WRECK {

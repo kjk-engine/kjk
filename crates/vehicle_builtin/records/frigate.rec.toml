@@ -43,6 +43,7 @@ camera = "chase"
 exits = [[-34.0, -1.2, 14.0], [-34.0, 1.2, 14.0]]
 
 [fields.seats.gunner_left]
+name = "Left turrets"
 order = 2
 kind = "gunner"
 at = [0.0, 10.0, 0.0]
@@ -53,6 +54,7 @@ camera = "turret"
 exits = [[0.0, 8.0, -1.0]]
 
 [fields.seats.gunner_right]
+name = "Right turrets"
 order = 3
 kind = "gunner"
 at = [0.0, -10.0, 0.0]
@@ -63,6 +65,7 @@ camera = "turret"
 exits = [[0.0, -8.0, -1.0]]
 
 [fields.seats.gunner_top]
+name = "Top turret"
 order = 4
 kind = "gunner"
 at = [-20.0, 0.0, 7.0]
@@ -91,6 +94,7 @@ turn_deg = [90.0, 0.0, 0.0]
 half = [0.5, 0.8, 1.25]
 
 [fields.hardpoints.left_front]
+name = "Front left turret"
 order = 1
 kinds = ["weapon"]
 size = 4
@@ -101,6 +105,7 @@ arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
 group = 1
 
 [fields.hardpoints.left_middle]
+name = "Middle left turret"
 order = 2
 kinds = ["weapon"]
 size = 4
@@ -111,6 +116,7 @@ arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
 group = 1
 
 [fields.hardpoints.left_rear]
+name = "Rear left turret"
 order = 3
 kinds = ["weapon"]
 size = 4
@@ -121,6 +127,7 @@ arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
 group = 1
 
 [fields.hardpoints.right_front]
+name = "Front right turret"
 order = 4
 kinds = ["weapon"]
 size = 4
@@ -131,6 +138,7 @@ arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
 group = 2
 
 [fields.hardpoints.right_middle]
+name = "Middle right turret"
 order = 5
 kinds = ["weapon"]
 size = 4
@@ -141,6 +149,7 @@ arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
 group = 2
 
 [fields.hardpoints.right_rear]
+name = "Rear right turret"
 order = 6
 kinds = ["weapon"]
 size = 4
@@ -152,6 +161,7 @@ group = 2
 
 # Two light turrets against fighters and missiles.
 [fields.hardpoints.turret_top]
+name = "Top turret"
 order = 7
 kinds = ["weapon"]
 size = 2
@@ -161,6 +171,7 @@ arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 100.0 
 group = 3
 
 [fields.hardpoints.turret_bottom]
+name = "Bottom turret"
 order = 8
 kinds = ["weapon"]
 size = 2
@@ -187,6 +198,7 @@ repair_at = [-60.0, 3.0, -1.0]
 required = true
 
 [fields.hardpoints.engine_left]
+name = "Left engine"
 order = 11
 kinds = ["engine"]
 size = 5
@@ -196,6 +208,7 @@ repair_at = [-86.0, 9.0, -1.0]
 required = true
 
 [fields.hardpoints.engine_right]
+name = "Right engine"
 order = 12
 kinds = ["engine"]
 size = 5
@@ -206,6 +219,7 @@ required = true
 
 # The projector of the tractor beam, beside the airlock that it pulls ships to.
 [fields.hardpoints.tractor]
+name = "Tractor beam"
 order = 14
 kinds = ["utility"]
 size = 4
@@ -241,6 +255,7 @@ repair_at = [-66.0, 0.0, -1.0]
 
 # Escape pods beside the bridge and on both sides of the hull.
 [fields.hardpoints.pod_bridge_left]
+name = "Left bridge pod"
 order = 17
 kinds = ["pod"]
 size = 1
@@ -249,6 +264,7 @@ turn_deg = [90.0, 0.0, 0.0]
 enter_at = [-36.0, 4.5, 14.0]
 
 [fields.hardpoints.pod_bridge_right]
+name = "Right bridge pod"
 order = 18
 kinds = ["pod"]
 size = 1
@@ -257,6 +273,7 @@ turn_deg = [-90.0, 0.0, 0.0]
 enter_at = [-36.0, -4.5, 14.0]
 
 [fields.hardpoints.pod_left_front]
+name = "Front left escape pod"
 order = 19
 kinds = ["pod"]
 size = 1
@@ -265,6 +282,7 @@ turn_deg = [90.0, 0.0, 0.0]
 enter_at = [24.0, 10.5, -1.0]
 
 [fields.hardpoints.pod_right_front]
+name = "Front right escape pod"
 order = 20
 kinds = ["pod"]
 size = 1
@@ -273,6 +291,7 @@ turn_deg = [-90.0, 0.0, 0.0]
 enter_at = [24.0, -10.5, -1.0]
 
 [fields.hardpoints.pod_left_rear]
+name = "Rear left escape pod"
 order = 21
 kinds = ["pod"]
 size = 1
@@ -281,6 +300,7 @@ turn_deg = [90.0, 0.0, 0.0]
 enter_at = [-54.0, 10.5, -1.0]
 
 [fields.hardpoints.pod_right_rear]
+name = "Rear right escape pod"
 order = 22
 kinds = ["pod"]
 size = 1

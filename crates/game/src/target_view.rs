@@ -496,7 +496,7 @@ fn emptied(
 }
 
 /// A body's name: a creature's, else "Player N" for a seat's avatar.
-fn name_of(entity: &sim::EntityState, instances: &sim::Instances) -> String {
+pub(crate) fn name_of(entity: &sim::EntityState, instances: &sim::Instances) -> String {
     instances
         .of_entity(entity)
         .map(|facts| facts.name.clone())

@@ -33,7 +33,7 @@ use super::{
     Avatar, Fighting, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, Talking,
     mod_factions,
 };
-use crate::action::Action;
+use crate::action::{Action, CraftOrder};
 use crate::combat::Relation;
 use crate::combat::Sheath;
 use crate::input::{Seat, buttons};
@@ -97,6 +97,11 @@ impl Person {
         self.able && !self.grapples && !self.talks
     }
 
+    /// The faction of the character, and whether it is in the party.
+    pub fn stands_with(&self) -> (Option<u8>, bool) {
+        (Some(self.side.faction), self.side.party)
+    }
+
     /// Where the character is, in metres.
     pub fn at(&self) -> Vec3 {
         scale(self.origin, UNIT)
@@ -135,6 +140,8 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 /// - A character that is dead or knocked out falls out of its seat.
 /// - A creature that becomes the enemy of its rider throws the rider off.
 /// - The key for the escape pod leaves a craft in space (`craft_pods`).
+/// - `CraftOrder::Crew` sends a companion to a seat or out of one ([`send`]). When the last
+///   player leaves a vehicle, the companions get out too.
 ///
 /// Nobody leaves a craft with an inside here, except in an escape pod.
 pub(super) fn vehicle_seats(world: &mut World) {
@@ -172,6 +179,9 @@ pub(super) fn vehicle_seats(world: &mut World) {
                 .any(|vehicle| vehicle.id == on.parent && is_enemy(world, vehicle, &person));
         if (leaves && !stays) || falls {
             leave(world, &mut people, at, &mut vehicles, falls);
+            if person.seat.is_some() && people[at].on.is_none() {
+                companions_follow(world, &mut people, &mut vehicles, on.parent);
+            }
         }
     }
     for (seat, vehicle, nth) in asked {
@@ -181,6 +191,147 @@ pub(super) fn vehicle_seats(world: &mut World) {
         if let Err(notice) = enter(world, &mut people, at, &mut vehicles, (vehicle, nth)) {
             world.resource_mut::<Notices>().0.push((seat, notice));
         }
+    }
+    let told: Vec<(Seat, SimId, Option<InternId>)> =
+        crew_orders(world.resource::<Inputs>().0.actions()).collect();
+    for (seat, who, place) in told {
+        if let Err(notice) = send(world, (&mut people, &mut vehicles), seat, (who, place)) {
+            world.resource_mut::<Notices>().0.push((seat, notice));
+        }
+    }
+}
+
+/// The orders of the players to their companions: who gives it, to whom, and for which seat.
+pub(crate) fn crew_orders(
+    actions: &[(Seat, Action)],
+) -> impl Iterator<Item = (Seat, SimId, Option<InternId>)> {
+    actions
+        .iter()
+        .filter_map(|(seat, action)| match action.bare() {
+            Action::OrderCraft(CraftOrder::Crew { who, seat: place }) => {
+                Some((*seat, *who, *place))
+            }
+            _ => None,
+        })
+}
+
+/// The companions get out of the vehicle `craft` when no player is in it any more. Those who
+/// were on their way to it stay on foot.
+fn companions_follow(
+    world: &mut World,
+    people: &mut [Person],
+    vehicles: &mut [Vehicle],
+    craft: SimId,
+) {
+    let is_in = |person: &Person| person.on.is_some_and(|on| on.parent == craft);
+    if (people.iter()).any(|person| person.seat.is_some() && is_in(person)) {
+        return;
+    }
+    for at in 0..people.len() {
+        let person = people[at];
+        if person.seat.is_some() || !person.side.party {
+            continue;
+        }
+        let state = &mut world.resource_mut::<Scripts>().state;
+        state.forget_seat(ObjectId(person.id.0), Some(ObjectId(craft.0)));
+        if is_in(&person) {
+            leave(world, people, at, vehicles, false);
+        }
+    }
+}
+
+/// Whether the player `seat` can tell `person` where to sit. The first player commands the
+/// companions whom nobody plays.
+pub(crate) fn commands(seat: Seat, person: &Person) -> Result<(), Notice> {
+    if let Some(by) = person.seat {
+        return Err(Notice::NotYours { by: Some(by) });
+    }
+    let is_companion = person.side.party && person.is_free();
+    match is_companion && seat == super::LEADER_SEAT {
+        true => Ok(()),
+        false => Err(Notice::CannotUse),
+    }
+}
+
+/// The number of the seat `place` of `vehicle`. A companion never gets the seat of the pilot.
+fn seat_for_companion(level: &super::Level, vehicle: &Vehicle, place: InternId) -> Option<u8> {
+    let def = level.vehicles().vehicle(vehicle.craft.class)?;
+    let is_it = |seat: &vehicle_api::SeatDef| InternId::of(&seat.name) == place;
+    let nth = def.seats.iter().position(is_it);
+    u8::try_from(nth.filter(|nth| def.pilot_seat() != Some(*nth))?).ok()
+}
+
+/// The number of the seat `place` of the craft in which the player `seat` sits, and that craft.
+fn seat_of_order(
+    world: &World,
+    (people, vehicles): (&[Person], &[Vehicle]),
+    seat: Seat,
+    place: InternId,
+) -> Option<(SimId, u8)> {
+    let own = people.iter().find(|person| person.seat == Some(seat))?.on?;
+    let vehicle = vehicles.iter().find(|vehicle| vehicle.id == own.parent)?;
+    let nth = seat_for_companion(&world.resource::<Static>().0, vehicle, place)?;
+    Some((vehicle.id, nth))
+}
+
+/// The player `seat` tells the companion `who` to take the seat `place` of the player's
+/// vehicle, or to get out of the vehicle that the companion sits in. Somebody who is too far away
+/// walks to the seat first. The universe does this in a craft with an inside
+/// (`universe_aboard`).
+fn send(
+    world: &mut World,
+    (people, vehicles): (&mut [Person], &mut [Vehicle]),
+    seat: Seat,
+    (who, place): (SimId, Option<InternId>),
+) -> Result<(), Notice> {
+    let insides = world.resource::<Insides>().clone();
+    let at = people.iter().position(|person| person.id == who);
+    let Some(at) = at else {
+        // Somebody in the inside of the ship is in another cell.
+        let own = people.iter().find(|person| person.seat == Some(seat));
+        let own = own.and_then(|person| person.on);
+        let is_inside = own.is_some_and(|on| insides.has(on.parent));
+        return is_inside.then_some(()).ok_or(Notice::CannotUse);
+    };
+    commands(seat, &people[at])?;
+    if people[at].on.is_some_and(|on| insides.has(on.parent)) {
+        return Ok(());
+    }
+    let to = match place {
+        Some(place) => {
+            let to = seat_of_order(world, (people, vehicles), seat, place);
+            Some((to.ok_or(Notice::CannotUse)?, place))
+        }
+        None => None,
+    };
+    let state = &mut world.resource_mut::<Scripts>().state;
+    state.forget_seat(ObjectId(who.0), None);
+    let sits_in = people[at].on.map(|on| on.parent);
+    if sits_in.is_some() && sits_in != to.map(|((craft, _), _)| craft) {
+        leave(world, people, at, vehicles, false);
+        if people[at].on.is_some() {
+            return Err(Notice::CannotUse);
+        }
+    }
+    let Some(((craft, nth), place)) = to else {
+        return Ok(());
+    };
+    match seat_for(world, &people[at], vehicles, (craft, nth), None) {
+        Ok(taken) => {
+            take_seat(world, people, at, vehicles, taken);
+            Ok(())
+        }
+        Err(Notice::OutOfReach) if !insides.has(craft) => {
+            let walk = crate::script::actions::Action::EnterSeat {
+                vehicle: ObjectId(craft.0),
+                seat: place,
+                run: true,
+            };
+            let state = &mut world.resource_mut::<Scripts>().state;
+            state.queue(ObjectId(who.0), walk);
+            Ok(())
+        }
+        Err(notice) => Err(notice),
     }
 }
 
@@ -483,7 +634,7 @@ fn settle(world: &mut World, entity: Entity, on: Attached) {
 
 /// Puts the character `who`, who stands in this cell, into the seat `nth` of `craft`, which
 /// is free. Nothing is asked about how far away it is.
-pub(super) fn sit(world: &mut World, who: SimId, (craft, nth): (SimId, u8)) {
+pub(crate) fn sit(world: &mut World, who: SimId, (craft, nth): (SimId, u8)) {
     let level = world.resource::<Static>().0.clone();
     let person = people(world).into_iter().find(|person| person.id == who);
     let vehicle = vehicles(world)
@@ -748,6 +899,49 @@ pub(crate) struct Rising {
     pub at: RigidState,
     /// It is dead or knocked out, and does not stay in the seat.
     pub falls: bool,
+}
+
+/// The character `who`, if it is in this cell.
+pub(crate) fn person_of(world: &mut World, who: SimId) -> Option<Person> {
+    people(world).into_iter().find(|person| person.id == who)
+}
+
+/// How the character `who` stands up from the seat that it has now.
+pub(crate) fn seated_as(world: &mut World, who: SimId) -> Option<Rising> {
+    let on = person_of(world, who)?.on?;
+    let AttachSlot::Seat(nth) = on.slot else {
+        return None;
+    };
+    Some(Rising {
+        id: who,
+        seat: None,
+        nth,
+        at: on.local,
+        falls: false,
+    })
+}
+
+/// The number of the seat `place` of `craft`, and where it is in units, when the companion
+/// `person` can sit down there. It does not matter how far away the companion is.
+pub(crate) fn place_for(
+    world: &mut World,
+    person: &Person,
+    (craft, place): (SimId, InternId),
+) -> Result<(u8, Vec3), Notice> {
+    let vehicles = vehicles(world);
+    let vehicle = vehicles.iter().find(|vehicle| vehicle.id == craft);
+    let vehicle = vehicle.ok_or(Notice::CannotUse)?;
+    let level = world.resource::<Static>().0.clone();
+    let nth = seat_for_companion(&level, vehicle, place).ok_or(Notice::CannotUse)?;
+    free_seat(world, person, &vehicles, (craft, nth)).ok_or(Notice::CannotUse)?;
+    let def = level.vehicles().vehicle(vehicle.craft.class);
+    let seat = def.and_then(|def| def.seats.get(usize::from(nth)));
+    let seat = seat.ok_or(Notice::CannotUse)?;
+    if !mod_factions::lets_in(world, person.side, seat.access()) {
+        return Err(Notice::NotAMember);
+    }
+    let at = point(&vehicle.craft.body, seat.record.at);
+    Ok((nth, scale(at, 1.0 / UNIT)))
 }
 
 /// Who stands up from a seat of `craft` now. `pressed` are the players that hold
