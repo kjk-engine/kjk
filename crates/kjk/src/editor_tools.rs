@@ -249,6 +249,12 @@ pub(crate) struct DetailBakeArgs {
     /// fastest way. Set b holds the same texels as a whole bake's
     #[arg(long)]
     pub(crate) b_only: bool,
+    /// Bake lightmaps of half the size on each side, to try something out
+    /// quickly. Shadow edges come out softer. The report in
+    /// `detail-bake.txt` starts by naming the bake a draft. Leave the option
+    /// out for the light that goes into the game
+    #[arg(long)]
+    pub(crate) draft: bool,
     /// Leave the suns' direct light out of the lightmaps and keep the rest:
     /// the sky, the bounces and the lamps. The set holds `indirect.txt`, and
     /// the game draws the suns over it live
@@ -352,6 +358,7 @@ pub(crate) fn detail_bake(
         levels_out,
         gpu_fields: _,
         b_only,
+        draft,
         indirect_sun,
         day,
         serve,
@@ -467,6 +474,7 @@ pub(crate) fn detail_bake(
         sky_bounce_gain,
         levels_of,
         b_only,
+        draft,
         indirect_sun,
         day,
     };

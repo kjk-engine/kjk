@@ -281,6 +281,9 @@ pub(crate) struct GpuOptions {
     /// `probes-hybrid.bin`), and the fastest compression for the files.
     /// Set `b` holds the same texels as a whole bake's.
     pub b_only: bool,
+    /// Every lightmap takes half its new texels on each side, for a quick
+    /// look. All else is as in a whole bake.
+    pub draft: bool,
     /// The lightmaps leave out the suns' direct light and keep the rest:
     /// the sky, the suns' and the sky's bounces, and the lamps. The game
     /// then draws the suns live (`INDIRECT_FILE`).
@@ -1607,6 +1610,7 @@ fn make_scene(
         options.sun.is_some() || options.every_room || !options.stored_backdrop,
         &options.sky_rooms,
         occluders,
+        options.draft,
         binding_most,
     )?;
     let texel_box = claims_box(&claims);
@@ -3869,6 +3873,9 @@ pub(super) fn bake_lights(
 
     // The report.
     let mut report = String::new();
+    if options.draft {
+        report.push_str("A draft with lightmaps of half the size on each side (--draft). It is not for the game.\n");
+    }
     let _ = writeln!(
         report,
         "{} from {} fitted lights, on {}",

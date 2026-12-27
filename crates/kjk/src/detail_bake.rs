@@ -1604,6 +1604,7 @@ fn texels(
     every_room: bool,
     sky_rooms: &[String],
     occluders: &[&Still],
+    draft: bool,
     binding_most: usize,
 ) -> Result<Texels, String> {
     let placement = room_lights::place(reader, area);
@@ -1922,6 +1923,9 @@ fn texels(
     };
     let scales = |maps: &[Stored]| -> Vec<usize> { maps.iter().map(|map| map.scale).collect() };
     let mut counted: Option<(Vec<usize>, Claims)> = None;
+    if draft {
+        maps.iter_mut().for_each(|map| map.scale = (map.scale / 2).max(1));
+    }
     fit_field(&area.resref, &mut maps, surfaces.len(), binding_most, |maps| {
         let claims = claim_all(maps);
         let places = claims.iter().map(Vec::len).sum();
