@@ -625,4 +625,7 @@ A head that is hidden, outside every camera's view, or smaller than 13 pixels
 on the screen keeps its last pose. Speech, controls and expressions go on
 meanwhile.
 
-The tests are `face_split` (packing) and `face_rig` (`--features rig`).
+The tests are in `crates/approved_tests`. `face_split` tests the packing and
+`face_rig` (`--features rig`) tests the head in the engine. The acted lines are
+tested by `face_performance`, `face_direction`, `face_laugh` and `face_lips` in
+the test file `suite`.

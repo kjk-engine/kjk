@@ -327,6 +327,7 @@ dependencies = [
  "commands",
  "console",
  "edit",
+ "face_act",
  "fmt_ja",
  "fmt_odyssey",
  "game",

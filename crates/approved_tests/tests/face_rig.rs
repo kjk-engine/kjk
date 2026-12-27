@@ -9,6 +9,7 @@ use asset_odyssey::model::{IDENTITY, ModelIr, NodeIr};
 use bevy_ecs::entity::{Entity, EntityHashMap};
 use fmt_odyssey::lip::Lip;
 use glam::{Quat, Vec3};
+use kjk_game::face_rig::gaze::{Axes, Eyes, HeadPose, OUTWARDS_DEG};
 use kjk_game::face_rig::{Emotion, FaceRig, Fade, file, life, seen, solve};
 use kjk_game::speech::Visemes;
 use kjk_game::transforms::{Transform, Transforms};
@@ -743,4 +744,58 @@ fn what_twenty_large_faces_cost() {
         spent.as_secs_f64() * 1e6 / FRAMES as f64,
         worst.as_secs_f64() * 1e6,
     );
+}
+
+const AXES: Axes = Axes {
+    up: Vec3::Z,
+    right: Vec3::X,
+};
+
+#[test]
+fn a_turn_brings_the_front_to_the_point() {
+    let to = Vec3::new(-0.3, 1.0, 0.2);
+    let [side, up] = AXES.angles(to);
+    assert!(side > 0.0 && up > 0.0);
+    let turned = AXES.turn([side, up, 0.0]) * AXES.front();
+    assert!(turned.distance(to.normalize()) < 1e-5);
+}
+
+#[test]
+fn eyes_on_a_near_point_turn_towards_each_other() {
+    let mut eyes = Eyes::default();
+    let to = Vec3::new(0.0, 0.5, 0.0);
+    let each = [-0.032, 0.032].map(|x| AXES.angles(to - Vec3::new(x, 0.0, 0.0)));
+    eyes.change();
+    eyes.advance(1.0);
+    eyes.aim(
+        Some(each),
+        [[35.0, 30.0, 15.0, 30.0], [30.0, 35.0, 15.0, 30.0]],
+    );
+    let apart = eyes.now[0][0] - eyes.now[1][0];
+    let whole = 2.0 * (0.032f32 / 0.5).atan().to_degrees();
+    assert!((apart - (2.0 * OUTWARDS_DEG - whole)).abs() < 1e-3);
+}
+
+#[test]
+fn eyes_give_up_a_point_behind_the_head() {
+    let mut eyes = Eyes::default();
+    eyes.change();
+    eyes.advance(1.0);
+    eyes.aim(Some([[120.0, 0.0]; 2]), [[35.0; 4]; 2]);
+    assert_eq!(eyes.now, [[0.0; 2]; 2]);
+}
+
+#[test]
+fn the_head_arrives_and_the_steps_do_not_matter() {
+    let (mut one, mut many) = (HeadPose::default(), HeadPose::default());
+    let to = [10.0, -4.0, 2.0];
+    one.advance(to, 0.5);
+    for _ in 0..50 {
+        many.advance(to, 0.01);
+    }
+    for (a, b) in one.now.iter().zip(many.now) {
+        assert!((a - b).abs() < 1e-2, "{one:?} {many:?}");
+    }
+    one.advance(to, 5.0);
+    assert!((one.now[0] - 10.0).abs() < 1e-3);
 }

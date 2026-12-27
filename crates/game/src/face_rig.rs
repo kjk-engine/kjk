@@ -6,7 +6,7 @@
 //! without a face file is left as it was.
 
 pub mod file;
-mod gaze;
+pub mod gaze;
 pub mod life;
 pub mod solve;
 mod take;
@@ -341,7 +341,7 @@ impl Laughter {
 
     /// How much of the laugh shows, and what it does now.
     fn now(&self, seed: u64) -> Option<(f32, Laugh)> {
-        let seed = seed.wrapping_add(self.before.wrapping_mul(0x51_7cc1));
+        let seed = seed.wrapping_add(self.before.wrapping_mul(5_340_353));
         (self.by[1] > 0.0).then(|| (self.by[1], laugh(seed, self.age)))
     }
 }

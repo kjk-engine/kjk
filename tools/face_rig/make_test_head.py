@@ -41,8 +41,8 @@ def write_glb(path, gltf, blob):
     text += b" " * (-len(text) % 4)
     with path.open("wb") as out:
         out.write(struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(blob)))
-        out.write(struct.pack("<II", len(text), 0x4E4F534A) + text)
-        out.write(struct.pack("<II", len(blob), 0x004E4942) + blob)
+        out.write(struct.pack("<I4s", len(text), b"JSON") + text)
+        out.write(struct.pack("<I4s", len(blob), b"BIN\0") + blob)
 
 
 def accessor(gltf, blob, index):

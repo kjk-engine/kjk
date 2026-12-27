@@ -46,6 +46,7 @@ console = { workspace = true, optional = true }
 bevy = { workspace = true, optional = true }
 commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
+face_act.workspace = true
 fmt_ja.workspace = true
 fmt_odyssey.workspace = true
 odyssey_mdl.workspace = true

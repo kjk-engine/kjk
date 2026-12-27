@@ -96,27 +96,3 @@ impl Take {
         longest.unwrap_or(0).saturating_sub(1) as f32 / self.rate
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_take_is_read_between_its_values() {
-        let take = Take::parse(
-            r#"{"rate": 10, "controls": {"jaw_drop": [0, 1, 0]}, "head": [[0, 0, 0], [10, 0, 0]]}"#,
-        )
-        .unwrap();
-        assert!((take.length() - 0.2).abs() < 1e-6);
-        assert!((sample(&take.controls["jaw_drop"], 0.5) - 0.5).abs() < 1e-6);
-        assert_eq!(sample(&take.controls["jaw_drop"], 9.0), 0.0);
-        assert_eq!(sample_all(&take.head, 0.5), Some([5.0, 0.0, 0.0]));
-        assert!(take.blinks && !take.free_eyes);
-    }
-
-    #[test]
-    fn an_empty_take_is_refused() {
-        assert!(Take::parse(r#"{"rate": 10, "controls": {}}"#).is_err());
-        assert!(Take::parse(r#"{"rate": 0, "controls": {"jaw_drop": [0, 1]}}"#).is_err());
-    }
-}

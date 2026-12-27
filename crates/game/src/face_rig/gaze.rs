@@ -17,7 +17,7 @@ pub enum Look {
 /// slightly outwards, and eyes that aim them straight at you look crossed.
 /// With this angle the pupils lie between the corners of the eyes as they do
 /// on average in films of 44 people who speak to the camera.
-const OUTWARDS_DEG: f32 = 5.0;
+pub const OUTWARDS_DEG: f32 = 5.0;
 /// The eyes follow a point up to the first angle (degrees) off the head's
 /// front, and give it up at the second.
 const GIVES_UP_DEG: (f32, f32) = (38.0, 58.0);
@@ -37,7 +37,7 @@ fn smooth(t: f32) -> f32 {
 
 /// A node's own directions, in the space of its parent.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Axes {
+pub struct Axes {
     pub up: Vec3,
     pub right: Vec3,
 }
@@ -66,7 +66,7 @@ impl Axes {
 
 /// How far each eye turns to what the face looks at.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Eyes {
+pub struct Eyes {
     /// The turns when the face last changed what it looks at.
     from: [[f32; 2]; 2],
     pub now: [[f32; 2]; 2],
@@ -119,7 +119,7 @@ impl Eyes {
 
 /// The turn (degrees) that the head follows a point with which lies `off` its
 /// front. `share` is how much of the way it goes.
-pub(super) fn head_follows(off: [f32; 2], share: f32) -> [f32; 2] {
+pub fn head_follows(off: [f32; 2], share: f32) -> [f32; 2] {
     let far = off[0].hypot(off[1]);
     if far <= EYES_ALONE_DEG || share <= 0.0 {
         return [0.0; 2];
@@ -135,7 +135,7 @@ pub(super) fn head_follows(off: [f32; 2], share: f32) -> [f32; 2] {
 /// ear). It moves like a weight on a damped spring, so it starts and stops
 /// softly.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct HeadPose {
+pub struct HeadPose {
     pub now: [f32; 3],
     speed: [f32; 3],
 }
@@ -152,64 +152,5 @@ impl HeadPose {
             *now = to + (off + push * seconds) * fades;
             *speed = (push - HEAD_PACE * (off + push * seconds)) * fades;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const AXES: Axes = Axes {
-        up: Vec3::Z,
-        right: Vec3::X,
-    };
-
-    #[test]
-    fn a_turn_brings_the_front_to_the_point() {
-        let to = Vec3::new(-0.3, 1.0, 0.2);
-        let [side, up] = AXES.angles(to);
-        assert!(side > 0.0 && up > 0.0);
-        let turned = AXES.turn([side, up, 0.0]) * AXES.front();
-        assert!(turned.distance(to.normalize()) < 1e-5);
-    }
-
-    #[test]
-    fn eyes_on_a_near_point_turn_towards_each_other() {
-        let mut eyes = Eyes::default();
-        let to = Vec3::new(0.0, 0.5, 0.0);
-        let each = [-0.032, 0.032].map(|x| AXES.angles(to - Vec3::new(x, 0.0, 0.0)));
-        eyes.change();
-        eyes.advance(1.0);
-        eyes.aim(
-            Some(each),
-            [[35.0, 30.0, 15.0, 30.0], [30.0, 35.0, 15.0, 30.0]],
-        );
-        let apart = eyes.now[0][0] - eyes.now[1][0];
-        let whole = 2.0 * (0.032f32 / 0.5).atan().to_degrees();
-        assert!((apart - (2.0 * OUTWARDS_DEG - whole)).abs() < 1e-3);
-    }
-
-    #[test]
-    fn eyes_give_up_a_point_behind_the_head() {
-        let mut eyes = Eyes::default();
-        eyes.change();
-        eyes.advance(1.0);
-        eyes.aim(Some([[120.0, 0.0]; 2]), [[35.0; 4]; 2]);
-        assert_eq!(eyes.now, [[0.0; 2]; 2]);
-    }
-
-    #[test]
-    fn the_head_arrives_and_the_steps_do_not_matter() {
-        let (mut one, mut many) = (HeadPose::default(), HeadPose::default());
-        let to = [10.0, -4.0, 2.0];
-        one.advance(to, 0.5);
-        for _ in 0..50 {
-            many.advance(to, 0.01);
-        }
-        for (a, b) in one.now.iter().zip(many.now) {
-            assert!((a - b).abs() < 1e-2, "{one:?} {many:?}");
-        }
-        one.advance(to, 5.0);
-        assert!((one.now[0] - 10.0).abs() < 1e-3);
     }
 }
