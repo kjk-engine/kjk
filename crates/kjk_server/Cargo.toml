@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 # No Bevy app and no renderer.
 [dependencies]
+blake3.workspace = true
 collision.workspace = true
 # Ctrl+C, and the signal with which systemd and Docker stop a program.
 ctrlc = { version = "3.5.2", features = ["termination"] }
@@ -39,6 +40,10 @@ probes = ["net/probes"]
 
 [[example]]
 name = "proof"
+required-features = ["probes"]
+
+[[example]]
+name = "endurance"
 required-features = ["probes"]
 
 [lints]

@@ -15,6 +15,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use net::session::SeatKey;
 use sim::Universe;
 use sim::handoff::{Arrival, Handoff, HandoffId, HandoffMarks};
 
@@ -27,8 +28,13 @@ const TRIES_EVERY: Duration = Duration::from_millis(200);
 
 /// What the host gives to the ferry.
 enum Job {
-    /// The ship left the universe.
-    Ship(Box<Handoff>, Crew),
+    /// The ship left the universe. With `is_held` the other universe does not see it before the
+    /// next save.
+    Ship {
+        handoff: Box<Handoff>,
+        crew: Crew,
+        is_held: bool,
+    },
     /// The universe took the ship in.
     Taken(HandoffId, Box<Arrival>),
     /// The universe turned the ship down.
@@ -45,13 +51,13 @@ pub enum News {
     /// The change that the host gave to the ferry is on the disk.
     Settled(HandoffId),
     /// The ship could not be written. It has to come back into the universe.
-    NotStored(Box<Handoff>, String),
+    NotStored(Box<Handoff>, Crew, String),
     /// A ship wants to come into the universe.
     Comes(Box<Handoff>, Crew),
     /// The other universe took the ship. Its players belong there now.
     Taken(HandoffId, Crew),
     /// The other universe turned the ship down.
-    Declined(Box<Handoff>),
+    Declined(Box<Handoff>, Crew),
     /// The disk does not work. The ferry tries again.
     Trouble(String),
 }
@@ -62,6 +68,9 @@ pub struct Ferry {
     news: Receiver<News>,
     thread: Option<JoinHandle<()>>,
     stops: Arc<AtomicBool>,
+    /// The players aboard the ships that had left and that no universe had taken when the thread
+    /// started.
+    under_way: BTreeSet<SeatKey>,
 }
 
 impl Ferry {
@@ -73,6 +82,7 @@ impl Ferry {
     ) -> Result<Self, Failed> {
         let own = universe.share().nth;
         let mut sent = BTreeMap::new();
+        let mut under_way = BTreeSet::new();
         for id in handoffs.all()? {
             if id.from != own || universe.is_done(id) {
                 continue;
@@ -81,6 +91,9 @@ impl Ferry {
             let (handoff, crew) = handoffs.read_with_crew(id)?;
             let mut everybody = handoff.everybody.iter();
             if !everybody.any(|one| universe.entity_cell(*one).is_some()) {
+                if handoffs.is_taken(id)? != Some(true) {
+                    under_way.extend(crew.values().copied());
+                }
                 sent.insert(id, crew);
             }
         }
@@ -106,7 +119,14 @@ impl Ferry {
             news,
             thread: Some(thread),
             stops,
+            under_way,
         })
+    }
+
+    /// The players who were on their way to another universe when the ferry started, and whose
+    /// ship can still come back. The ferry tells later where they belong.
+    pub const fn under_way(&self) -> &BTreeSet<SeatKey> {
+        &self.under_way
     }
 
     fn give(&self, job: Job) {
@@ -116,9 +136,15 @@ impl Ferry {
         }
     }
 
-    /// The ship of `handoff` left the universe with the players `crew`.
-    pub fn send(&self, handoff: Box<Handoff>, crew: Crew) {
-        self.give(Job::Ship(handoff, crew));
+    /// The ship of `handoff` left the universe with the players `crew`. With `is_held` the
+    /// universe is saved in a database, and the ship goes on after the next save
+    /// ([`Handoffs::hold_ship`]).
+    pub fn send(&self, handoff: Box<Handoff>, crew: Crew, is_held: bool) {
+        self.give(Job::Ship {
+            handoff,
+            crew,
+            is_held,
+        });
     }
 
     /// The universe took the ship in at `arrival`.
@@ -230,14 +256,22 @@ impl<S: Store> Watch<S> {
 
     fn work(&mut self, job: Job) {
         match job {
-            Job::Ship(handoff, crew) => {
+            Job::Ship {
+                handoff,
+                crew,
+                is_held,
+            } => {
                 let id = handoff.id;
-                match self.handoffs.store_ship(&handoff, &crew) {
+                let stored = match is_held {
+                    true => self.handoffs.hold_ship(&handoff, &crew),
+                    false => self.handoffs.store_ship(&handoff, &crew),
+                };
+                match stored {
                     Ok(()) => {
                         self.sent.insert(id, crew);
                         self.tell(News::Settled(id));
                     }
-                    Err(why) => self.tell(News::NotStored(handoff, why.to_string())),
+                    Err(why) => self.tell(News::NotStored(handoff, crew, why.to_string())),
                 }
             }
             Job::Taken(id, arrival) => {
@@ -264,14 +298,21 @@ impl<S: Store> Watch<S> {
             if id.to != self.own || is_known {
                 continue;
             }
-            // One that has an answer was carried out by `Handoffs::recover`.
-            if self.handoffs.is_taken(*id)?.is_none() {
+            // The universe does not know this handoff. When there is an answer nevertheless, it
+            // is from the process that had the universe before and has not noticed yet that it
+            // lost it. No save has what that process did, so the ship comes in here once more.
+            if self.handoffs.is_taken(*id)? != Some(false) {
                 let (handoff, crew) = self.handoffs.read_with_crew(*id)?;
                 self.tell(News::Comes(Box::new(handoff), crew));
             }
             self.offered.insert(*id);
         }
+        if self.sent.is_empty() {
+            return Ok(());
+        }
+        let held = self.handoffs.held(self.own)?;
         let sent: Vec<(HandoffId, Crew)> = (self.sent.iter())
+            .filter(|(id, _)| !held.contains(id))
             .map(|(id, crew)| (*id, crew.clone()))
             .collect();
         for (id, crew) in sent {
@@ -284,7 +325,7 @@ impl<S: Store> Watch<S> {
             };
             let news = match is_taken {
                 true => News::Taken(id, crew),
-                false => News::Declined(Box::new(self.handoffs.read(id)?)),
+                false => News::Declined(Box::new(self.handoffs.read(id)?), crew),
             };
             self.sent.remove(&id);
             self.tell(news);

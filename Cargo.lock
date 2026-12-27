@@ -5088,6 +5088,7 @@ dependencies = [
 name = "kjk_server"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "collision",
  "ctrlc",
  "faction_builtin",

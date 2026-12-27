@@ -8,8 +8,9 @@
 //!
 //! The directory only gives addresses and the time. `Database::claim` makes sure that only one
 //! process writes a universe. So a process that cannot reach the directory goes on with what
-//! it heard last, and a directory that starts again learns everything from the processes
-//! within a second.
+//! it heard last. A directory that starts again learns everything from the processes. For the
+//! first [`LEARNS`] it rents a universe only to a process that runs it already, because a
+//! process that waits could ask before the one that has the universe.
 //!
 //! All processes and the directory have the same secret. Every message has a checksum that
 //! needs the secret, so nobody else can send players to a wrong address. The messages are not
@@ -31,16 +32,20 @@ pub const LEASE: Duration = Duration::from_secs(5);
 pub const RENEWS_EVERY: Duration = Duration::from_secs(1);
 /// How long both sides wait for the other one.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// After this time a directory that has just started knows who runs a universe. A process
+/// notices after [`RENEWS_EVERY`] that it has to connect again, and then it can still wait for
+/// the old connection.
+pub const LEARNS: Duration = RENEWS_EVERY.saturating_add(PATIENCE);
 /// The most connections at the same time. More are closed at once.
 const MOST_CONNECTIONS: usize = 256;
 
 const MAGIC: [u8; 4] = *b"KJKD";
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
 const NONCE_LEN: usize = 32;
 const MAC_LEN: usize = 32;
 /// An address: 4 or 6, the 16 bytes of the number, and the port.
 const ADDRESS_LEN: usize = 19;
-const ASK_LEN: usize = 8 + 8 + 2 + 8 + ADDRESS_LEN;
+const ASK_LEN: usize = 8 + 8 + 2 + 8 + 1 + ADDRESS_LEN;
 /// The longest answer: every universe that a server can have.
 const MOST_ANSWER: usize = 10 + 1_024 * (2 + ADDRESS_LEN);
 
@@ -74,6 +79,8 @@ pub struct Ask {
     pub address: SocketAddr,
     /// The last tick of the universe.
     pub tick: u64,
+    /// The process had the universe already, and so it runs it.
+    pub runs: bool,
 }
 
 /// What the directory answers.
@@ -89,6 +96,9 @@ pub enum Answer {
     },
     /// Another process has the universe. Its players connect here.
     Taken { by: SocketAddr },
+    /// The directory has just started and does not know yet whether another process has the
+    /// universe.
+    Unsure,
 }
 
 struct Lease {
@@ -98,14 +108,24 @@ struct Lease {
 }
 
 /// What the service knows.
-#[derive(Default)]
 pub struct Directory {
+    /// Until then it learns who runs the universes.
+    learns_until: Instant,
     leases: BTreeMap<u16, Lease>,
     /// A tick, and when the server came to it.
     clock: Option<(u64, Instant)>,
 }
 
 impl Directory {
+    /// A directory that starts at `now` and knows nothing.
+    pub fn new(now: Instant) -> Self {
+        Self {
+            learns_until: now + LEARNS,
+            leases: BTreeMap::new(),
+            clock: None,
+        }
+    }
+
     /// The tick that the server has come to at `now`.
     fn tick(&self, now: Instant) -> Option<u64> {
         self.clock.map(|clock| tick_at(clock, now))
@@ -114,9 +134,12 @@ impl Directory {
     /// Answers `ask`, which came at `now`.
     pub fn answer(&mut self, now: Instant, ask: Ask) -> Answer {
         self.leases.retain(|_, lease| lease.until > now);
-        let other = self.leases.get(&ask.universe);
-        if let Some(other) = other.filter(|lease| lease.process != ask.process) {
-            return Answer::Taken { by: other.address };
+        match self.leases.get(&ask.universe) {
+            Some(other) if other.process != ask.process => {
+                return Answer::Taken { by: other.address };
+            }
+            None if !ask.runs && now < self.learns_until => return Answer::Unsure,
+            _ => {}
         }
         let lease = Lease {
             process: ask.process,
@@ -183,6 +206,7 @@ impl Ask {
         out.extend(self.process.to_le_bytes());
         out.extend(self.universe.to_le_bytes());
         out.extend(self.tick.to_le_bytes());
+        out.push(u8::from(self.runs));
         put_address(&mut out, self.address);
         out
     }
@@ -194,6 +218,11 @@ impl Ask {
             process: u64::from_le_bytes(number(bytes)?),
             universe: u16::from_le_bytes(number(bytes)?),
             tick: u64::from_le_bytes(number(bytes)?),
+            runs: match number(bytes)? {
+                [0] => false,
+                [1] => true,
+                _ => return None,
+            },
             address: take_address(bytes)?,
         };
         bytes.is_empty().then_some((nth, ask))
@@ -216,6 +245,7 @@ impl Answer {
                     put_address(&mut out, *address);
                 }
             }
+            Self::Unsure => out.push(2),
         }
         out
     }
@@ -236,6 +266,7 @@ impl Answer {
                 }
                 Some(Self::Rented { tick, servers })
             }
+            [2] => bytes.is_empty().then_some(Self::Unsure),
             _ => None,
         }
     }
@@ -303,7 +334,7 @@ impl Drop for Service {
 }
 
 fn listen(listener: &TcpListener, secret: &Secret, stops: &Arc<AtomicBool>) {
-    let directory = Arc::new(Mutex::new(Directory::default()));
+    let directory = Arc::new(Mutex::new(Directory::new(Instant::now())));
     let mut guests: Vec<JoinHandle<()>> = Vec::new();
     for (nth, stream) in listener.incoming().enumerate() {
         if stops.load(Ordering::Relaxed) {
@@ -499,10 +530,12 @@ type Shared = (Arc<Mutex<Known>>, Arc<AtomicU64>, Arc<AtomicBool>);
 
 fn renew(directory: SocketAddr, secret: &Secret, ask: Ask, (known, tick, stops): &Shared) {
     let mut line: Option<Line> = None;
+    let mut runs = ask.runs;
     while !stops.load(Ordering::Relaxed) {
         let begun = Instant::now();
         let ask = Ask {
             tick: tick.load(Ordering::Relaxed),
+            runs,
             ..ask
         };
         let opened = match line.take() {
@@ -519,6 +552,7 @@ fn renew(directory: SocketAddr, secret: &Secret, ask: Ask, (known, tick, stops):
                     line = Some(open);
                     match answer {
                         Answer::Rented { tick, servers } => {
+                            runs = true;
                             known.is_ours = Some(true);
                             known.servers.extend(servers);
                             // The answer was made in the middle of the way and back.
@@ -529,6 +563,8 @@ fn renew(directory: SocketAddr, secret: &Secret, ask: Ask, (known, tick, stops):
                             known.is_ours = Some(false);
                             known.servers.insert(ask.universe, by);
                         }
+                        // The next answer says more.
+                        Answer::Unsure => {}
                     }
                 }
                 Err(why) => known.trouble = Some(why.to_string()),
@@ -552,13 +588,23 @@ pub mod probes {
             universe,
             address: address(4_000 + process as u16),
             tick,
+            runs: false,
+        }
+    }
+
+    /// A process that runs its universe already.
+    fn running(process: u64, universe: u16, tick: u64) -> Ask {
+        Ask {
+            runs: true,
+            ..ask(process, universe, tick)
         }
     }
 
     /// Only one process has a universe, and another one gets it when the lease has ended.
     pub fn a_universe_has_one_process() {
-        let mut directory = Directory::default();
-        let start = Instant::now();
+        let begun = Instant::now();
+        let mut directory = Directory::new(begun);
+        let start = begun + LEARNS;
         let after = |ms: u64| start + Duration::from_millis(ms);
         let rented = |tick, servers: &[(u16, u16)]| Answer::Rented {
             tick,
@@ -585,12 +631,21 @@ pub mod probes {
             rented(2_187, &[(0, 4_002)])
         );
         // A new directory learns the time from the universe that is ahead.
-        let mut new = Directory::default();
-        new.answer(after(10_000), ask(3, 7, 2_200));
-        let Answer::Rented { tick, .. } = new.answer(after(10_000), ask(2, 0, 2_250)) else {
+        let mut new = Directory::new(after(9_900));
+        new.answer(after(10_000), running(3, 7, 2_200));
+        // A process that waits asks first. It does not get the universe of the one that runs
+        // it.
+        assert_eq!(new.answer(after(10_000), ask(1, 0, 0)), Answer::Unsure);
+        let Answer::Rented { tick, .. } = new.answer(after(10_000), running(2, 0, 2_250)) else {
             panic!("nobody else has the universe");
         };
         assert_eq!(tick, 2_250);
+        let taken = Answer::Taken { by: address(4_002) };
+        assert_eq!(new.answer(after(10_100), ask(1, 0, 0)), taken);
+        // A universe that nobody runs is free after a while.
+        assert_eq!(new.answer(after(12_800), ask(4, 1, 0)), Answer::Unsure);
+        let free = new.answer(after(12_901), ask(4, 1, 0));
+        assert!(matches!(free, Answer::Rented { .. }));
     }
 
     /// Every message is the same after it was read, and damaged ones are refused.
@@ -598,13 +653,14 @@ pub mod probes {
         let six = SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 5], 4_242));
         let asked = Ask {
             address: six,
-            ..ask(9, 3, u64::MAX)
+            ..running(9, 3, u64::MAX)
         };
         let bytes = asked.to_bytes(5);
         assert_eq!(bytes.len(), ASK_LEN);
         assert_eq!(Ask::from_bytes(&bytes), Some((5, asked)));
         let all = (0..1_024).map(|universe| (universe, six)).collect();
         let answers = [
+            Answer::Unsure,
             Answer::Taken { by: address(1) },
             Answer::Rented {
                 tick: 77,

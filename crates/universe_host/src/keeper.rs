@@ -15,7 +15,7 @@ use std::time::Instant;
 use sim::handoff::HandoffMarks;
 use sim::{Checkpoint, DeferredModEvent, UniverseHead, Written, topic_matches};
 
-use crate::storage::{Claim, Commit, Database, DatabaseError, Guest, Reason};
+use crate::storage::{Claim, Commit, Database, DatabaseError, Players, Reason};
 
 /// When a universe is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +81,7 @@ pub struct Entry {
 
 struct Job {
     copy: Box<Checkpoint>,
-    guests: Vec<Guest>,
+    players: Players,
     reasons: Vec<Reason>,
 }
 
@@ -108,7 +108,7 @@ impl Keeper {
             .name(format!("kjk-keeper-{}", writer.universe))
             .spawn(move || {
                 while let Ok(job) = work.recv() {
-                    let kept = writer.write(*job.copy, job.guests, job.reasons);
+                    let kept = writer.write(*job.copy, job.players, job.reasons);
                     let is_over = kept == Kept::Superseded;
                     if told.send(kept).is_err() || is_over {
                         break;
@@ -159,13 +159,13 @@ impl Keeper {
         since >= self.pace.most || !self.reasons.is_empty() && since >= self.pace.least
     }
 
-    /// Writes a copy, in which `guests` have a seat. The caller hears later what became of it
+    /// Writes a copy with the players `players`. The caller hears later what became of it
     /// ([`Self::poll`]).
-    pub fn keep(&mut self, copy: Checkpoint, guests: Vec<Guest>) {
+    pub fn keep(&mut self, copy: Checkpoint, players: Players) {
         self.last = Some(copy.tick());
         let job = Job {
             copy: Box::new(copy),
-            guests,
+            players,
             reasons: std::mem::take(&mut self.reasons),
         };
         if let Some(jobs) = &self.jobs {
@@ -257,8 +257,8 @@ impl Writer {
         }
     }
 
-    /// Writes a copy that was made because of `reasons`, and in which `guests` have a seat.
-    pub fn write(&mut self, copy: Checkpoint, guests: Vec<Guest>, reasons: Vec<Reason>) -> Kept {
+    /// Writes a copy with the players `players` that was made because of `reasons`.
+    pub fn write(&mut self, copy: Checkpoint, players: Players, reasons: Vec<Reason>) -> Kept {
         let began = Instant::now();
         let (tick, time_ms) = (copy.tick(), copy.time_ms());
         let head = copy.finish();
@@ -274,7 +274,8 @@ impl Writer {
             tick,
             time_ms,
             reasons,
-            guests,
+            guests: players.guests,
+            gone: players.gone,
             is_whole,
             changes,
         };

@@ -7,77 +7,13 @@
 //!
 //! The first argument is the number of players, and 64 is the usual one.
 
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode};
+use std::path::Path;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use kjk_server::probes::{Player, Players, replay_all, settings};
+use kjk_server::probes::{Player, Players, Processes, Role, replay_all, settings};
 use kjk_server::{Ports, Settings};
 use sim::SimId;
-
-/// The processes. Those that still run are killed when the proof ends.
-struct Processes {
-    program: PathBuf,
-    settings: PathBuf,
-    running: Vec<(String, Child)>,
-}
-
-impl Processes {
-    fn start(&mut self, name: &str, words: &[&str]) -> Result<(), String> {
-        let child = Command::new(&self.program)
-            .args(words)
-            .arg(&self.settings)
-            .spawn()
-            .map_err(|why| format!("{} does not start: {why}", self.program.display()))?;
-        self.running.push((name.to_string(), child));
-        Ok(())
-    }
-
-    /// Kills the process `name`. It cannot save or say anything any more.
-    fn kill(&mut self, name: &str) -> Result<(), String> {
-        let at = self.running.iter().position(|(one, _)| one == name);
-        let (_, mut child) = self.running.remove(at.ok_or("no such process")?);
-        child.kill().map_err(|why| why.to_string())?;
-        child.wait().map_err(|why| why.to_string())?;
-        Ok(())
-    }
-
-    /// Asks all processes to stop, as systemd and Docker do, and waits for them. The answer is
-    /// false where a program cannot ask another one.
-    fn stop(&mut self) -> Result<bool, String> {
-        if !cfg!(unix) {
-            return Ok(false);
-        }
-        while let Some((name, child)) = self.running.last_mut() {
-            let asked = Command::new("kill").arg(child.id().to_string()).status();
-            asked.map_err(|why| why.to_string())?;
-            let ended = child.wait().map_err(|why| why.to_string())?;
-            if !ended.success() {
-                return Err(format!("the process of {name} did not stop well: {ended}"));
-            }
-            self.running.pop();
-        }
-        Ok(true)
-    }
-
-    fn all_run(&mut self) -> Result<(), String> {
-        for (name, child) in &mut self.running {
-            if let Ok(Some(status)) = child.try_wait() {
-                return Err(format!("the process of {name} ended: {status}"));
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Processes {
-    fn drop(&mut self) {
-        for (_, child) in &mut self.running {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
 
 /// Everybody walks in a circle, but the crew of the ship.
 fn walk(players: &mut [Player], after: usize, seconds: f32) {
@@ -138,14 +74,10 @@ fn proof(folder: &Path, count: usize) -> Result<(), String> {
     let built = own.parent().and_then(Path::parent);
     let program = built.ok_or("no folder of the program")?;
     let program = program.join(format!("kjk-server{}", std::env::consts::EXE_SUFFIX));
-    let mut processes = Processes {
-        program,
-        settings: folder.join("server.toml"),
-        running: Vec::new(),
-    };
-    processes.start("the directory", &["directory"])?;
-    processes.start("universe 0", &["universe", "0"])?;
-    processes.start("universe 1", &["universe", "1"])?;
+    let mut processes = Processes::new(program, folder.join("server.toml"));
+    let directory = processes.start(Role::Directory)?;
+    processes.start(Role::Universe(0))?;
+    let active = processes.start(Role::Universe(1))?;
 
     let [first, second] = [0, 1].map(|nth: usize| settings.universes[nth].address);
     let mut players = Players::default();
@@ -155,7 +87,7 @@ fn proof(folder: &Path, count: usize) -> Result<(), String> {
     let took = players.until("everybody plays", 60, |_, _| {}, have_characters)?;
     println!("{count} players are in two star systems after {took:.1} s");
     // This one waits, because the first one has the universe.
-    processes.start("the second process of universe 1", &["universe", "1"])?;
+    processes.start(Role::Universe(1))?;
 
     println!("Everybody walks: {}", measure(&mut players, 8)?);
     println!("The ship: {}", players.cross(&settings)?);
@@ -165,7 +97,7 @@ fn proof(folder: &Path, count: usize) -> Result<(), String> {
     let before = characters(&players);
     let returns: Vec<u32> = players.all.iter().map(|one| one.returns).collect();
     let on_second = |one: &Player| one.server == second;
-    processes.kill("universe 1")?;
+    processes.kill(active)?;
     let took = players.until(
         "the waiting process goes on",
         40,
@@ -193,13 +125,13 @@ fn proof(folder: &Path, count: usize) -> Result<(), String> {
         return Err("the crew is not in its ship any more".to_string());
     }
 
-    processes.kill("the directory")?;
+    processes.kill(directory)?;
     println!("Without the directory: {}", measure(&mut players, 7)?);
     processes.all_run()?;
-    processes.start("the directory", &["directory"])?;
+    processes.start(Role::Directory)?;
     println!("With it again: {}", measure(&mut players, 3)?);
     processes.all_run()?;
-    if processes.stop()? {
+    if processes.stop_all()? {
         let world = Ports::new(&settings)?;
         println!("The recordings: {}", replay_all(&settings, &world)?);
     }

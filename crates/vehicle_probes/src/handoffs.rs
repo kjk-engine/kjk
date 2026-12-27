@@ -18,16 +18,19 @@ use sim::inventory::Item;
 use sim::persona::Persona;
 use sim::probe::{Checks, check};
 use sim::{
-    Beginning, Command, FIRST_OWN_CELL, Level, RecordedCellLifecycle, RuleBook, Seat, StepReason,
-    TickInput, Universe, UniverseHead, UniverseLoadPolicy, UniverseRecording, WorldConfig, upright,
+    Beginning, CampaignState, Command, FIRST_OWN_CELL, Level, RecordedCellLifecycle, RuleBook,
+    Seat, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, UniverseRecording,
+    WorldConfig, upright,
 };
+use sim_core::InternId;
+use sim_core::campaign::{Owner, PurseId};
 use sim_core::universe::{CellFrame, CellKind, GravityField};
 use sim_core::{CellId, CraftPos, IdShare, Medium, SimId};
 use sim_world::craft::{CraftState, FittedPart};
 use sim_world::travel::Travel;
-use universe_host::handoff::{Failed, Folder, Handoffs, Memory, Store};
+use universe_host::handoff::{Crew, Failed, Folder, Handoffs, Memory, Store};
 use universe_host::keeper::{self, Kept, Writer};
-use universe_host::storage::{Claim, Commit, Database, DatabaseError, InMemory};
+use universe_host::storage::{Claim, Commit, Database, DatabaseError, InMemory, Players};
 
 use crate::docks::{ABOARD, GAP_M, INSIDE, Voyage, level_at};
 use crate::travel::{GUEST, PILOT, Trip};
@@ -49,6 +52,8 @@ const NAME: &str = "Mira";
 const XP: i32 = 4_321;
 /// The number of the thing that the pilot carries.
 const THING: u32 = 900;
+/// The first number of those who have money and stay in their universes.
+const STAYS: u32 = 900_000;
 
 /// A disk that stops working when it has written so many times.
 #[derive(Clone, Default)]
@@ -232,6 +237,32 @@ fn body_of(universe: &mut Universe, seat: Seat) -> Option<SimId> {
     Some(universe.cell_mut(cell)?.snapshot().body(seat)?.id)
 }
 
+/// The money of everybody in `universe`.
+fn purses(universe: &Universe) -> i64 {
+    universe.campaign().scripts.mods.money.values().sum()
+}
+
+/// The purse of somebody who never goes anywhere, and the purse of a ship.
+const fn stays(nth: usize) -> PurseId {
+    purse(SimId(STAYS + nth as u32))
+}
+
+const fn purse(who: SimId) -> PurseId {
+    PurseId {
+        owner: Owner::Holder(who),
+        currency: InternId(1),
+    }
+}
+
+/// `amount` goes from one purse of `universe` to the other one, as far as it is there.
+fn pays(universe: &mut Universe, from: PurseId, to: PurseId, amount: i64) {
+    universe.change_kept(|campaign| {
+        let mods = &mut campaign.scripts.mods;
+        let paid = -mods.add(from, -amount);
+        mods.add(to, paid);
+    });
+}
+
 impl Server {
     /// A courier with a pilot and a guest aboard flies in the first of the universes.
     fn new(store: Box<dyn Store>) -> Result<Self, String> {
@@ -396,7 +427,7 @@ impl Server {
         };
         let is_broken = self.meter.write().is_err();
         books.fails.store(is_broken, Ordering::Relaxed);
-        match books.writers[nth].write(self.all[nth].checkpoint(), Vec::new(), Vec::new()) {
+        match books.writers[nth].write(self.all[nth].checkpoint(), Players::default(), Vec::new()) {
             Kept::Written(entry) => (self.post.saved(&entry.handoffs)).map_err(|w| w.to_string()),
             Kept::Failed { why, .. } => Err(why),
             Kept::Superseded => Err("another process has the universe".to_string()),
@@ -445,6 +476,40 @@ impl Server {
     fn send(&mut self, from: usize, to: usize, lead: SimId) -> Result<HandoffId, Failed> {
         let mut levels = levels(&self.space);
         (self.post).send(&mut self.all[from], lead, to as u16, &mut levels)
+    }
+
+    /// The same for a server with a database. The other universe sees the ship after the next
+    /// save.
+    fn hold(&mut self, from: usize, to: usize, lead: SimId) -> Result<HandoffId, Failed> {
+        let old = &mut self.all[from];
+        let handoff = old.hand_off(lead, to as u16)?;
+        let Err(why) = self.post.hold_ship(&handoff, &Crew::new()) else {
+            return Ok(handoff.id);
+        };
+        let mut levels = levels(&self.space);
+        let inside = handoff.left.insides.first().copied();
+        let level = |cell| levels(cell, if Some(cell) == inside { "inside" } else { "" });
+        old.take_in(&handoff, &handoff.left, level)?;
+        Err(why)
+    }
+
+    /// The money of everybody, also of those on the way.
+    fn money(&self) -> Result<i64, String> {
+        let mut all: i64 = self.all.iter().map(purses).sum();
+        for (nth, universe) in (0..).zip(&self.all) {
+            let text = |why: Failed| why.to_string();
+            let mut open = self.post.waiting(universe).map_err(text)?;
+            open.extend(self.post.declined(universe).map_err(text)?);
+            for id in open {
+                let ship = self.post.read(id).map_err(text)?;
+                all += ship.money().values().sum::<i64>();
+            }
+            for id in self.post.held(nth).map_err(text)? {
+                let ship = self.post.read_held(id).map_err(text)?;
+                all += ship.money().values().sum::<i64>();
+            }
+        }
+        Ok(all)
     }
 
     /// The handoff `id` arrives in the universe that it is for, a little beside the middle.
@@ -553,14 +618,19 @@ impl Server {
                 census.entry(("a thing", *item)).or_default().push(nth);
             }
         }
-        let mut under_way = BTreeSet::new();
-        for universe in &self.all {
+        let mut under_way = Vec::new();
+        for (nth, universe) in (0..).zip(&self.all) {
+            let text = |why: Failed| why.to_string();
             for found in [self.post.waiting(universe), self.post.declined(universe)] {
-                under_way.extend(found.map_err(|why| why.to_string())?);
+                for id in found.map_err(text)? {
+                    under_way.push(self.post.read(id).map_err(text)?);
+                }
+            }
+            for id in self.post.held(nth).map_err(text)? {
+                under_way.push(self.post.read_held(id).map_err(text)?);
             }
         }
-        for id in under_way {
-            let handoff = self.post.read(id).map_err(|why| why.to_string())?;
+        for handoff in under_way {
             for who in (handoff.everybody.iter()).filter(|who| self.known.contains(&who.0)) {
                 let found = census.entry(("one", who.0)).or_default();
                 found.push(ON_THE_WAY);
@@ -1105,7 +1175,7 @@ pub fn at_random(wanted: u32, has_books: bool) -> Result<String, String> {
             ..craft
         };
         let catalog = Arc::clone(server.space.vehicles());
-        let def = (catalog.vehicle(sim_core::InternId::of(COURIER))).ok_or("no courier")?;
+        let def = (catalog.vehicle(InternId::of(COURIER))).ok_or("no courier")?;
         craft.seats = catalog
             .new_craft(
                 def,
@@ -1126,8 +1196,15 @@ pub fn at_random(wanted: u32, has_books: bool) -> Result<String, String> {
     }
     server.know();
     server.run(1, |_| Vec::new());
-    server.save(0)?;
+    for nth in 0..server.all.len() {
+        let begins = |campaign: &mut CampaignState| {
+            campaign.scripts.mods.add(stays(nth), 1_000);
+        };
+        server.all[nth].change_kept(begins);
+        server.save(nth)?;
+    }
     let before = server.census()?;
+    let money = server.money()?;
     let mut dice = Dice(0x5EED_CAFE);
     let mut done = BTreeMap::<&str, u32>::new();
     let mut last = String::new();
@@ -1150,6 +1227,18 @@ pub fn at_random(wanted: u32, has_books: bool) -> Result<String, String> {
             let written = server.meter.written.get();
             (server.meter.fails_at).set(Some(written + dice.below(3) as u32));
         }
+        if has_books {
+            // Somebody pays a ship, or a ship pays somebody.
+            let (ship, amount) = (ships[dice.below(3)], dice.below(90) as i64);
+            let universe = &mut server.all[one];
+            if universe.entity_cell(ship).is_some() {
+                let (own, other) = (purse(ship), stays(one));
+                match dice.below(2) {
+                    0 => pays(universe, own, other, amount),
+                    _ => pays(universe, other, own, amount),
+                }
+            }
+        }
         let what = match dice.below(10) {
             0..=2 => {
                 let own = &server.all[one];
@@ -1159,8 +1248,11 @@ pub fn at_random(wanted: u32, has_books: bool) -> Result<String, String> {
                 let here: Vec<SimId> = here.copied().collect();
                 let ship = here.get(dice.below(here.len().max(1))).copied();
                 let ship = ship.unwrap_or(ships[0]);
-                let went = server.send(one, to, ship).is_ok();
-                if went { "sent" } else { "not sent" }
+                let went = match has_books {
+                    true => server.hold(one, to, ship),
+                    false => server.send(one, to, ship),
+                };
+                if went.is_ok() { "sent" } else { "not sent" }
             }
             3..=5 => match waits.first() {
                 Some(id) if server.receive(*id).is_ok() => "came",
@@ -1188,11 +1280,20 @@ pub fn at_random(wanted: u32, has_books: bool) -> Result<String, String> {
             }
         }
         server.has_all(&before).map_err(at)?;
+        let now = server.money().map_err(at)?;
+        if now != money {
+            return Err(at(format!(
+                "there is {now} of the money instead of {money}"
+            )));
+        }
         server.run(1 + dice.below(4) as u64, |_| Vec::new());
         *done.entry(what).or_default() += 1;
         last = format!("{one} to {to} {what}");
     }
     for _ in 0..2 {
+        for nth in 0..server.all.len() {
+            server.save(nth)?;
+        }
         server.finish()?;
     }
     let now = server.has_all(&before)?;

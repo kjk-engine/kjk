@@ -6,10 +6,10 @@ use net::session::SeatKey;
 use sim::{DecodeError, RowKey, Seat, SimId};
 use sim_core::wire::{ByteReader, Writer};
 
-use super::{Commit, Guest, Reason};
+use super::{Commit, Gone, Guest, Reason};
 
 const MAGIC: &[u8; 4] = b"KJKD";
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 /// The hash of everything before it is at the end.
 const HASH: usize = 32;
 
@@ -43,6 +43,12 @@ impl Commit {
         for guest in &self.guests {
             out.u8(guest.seat.0);
             out.bytes(&guest.key.0);
+        }
+        out.u32(self.gone.len() as u32);
+        for gone in &self.gone {
+            out.u8(gone.seat.0);
+            out.bytes(&gone.key.0);
+            out.u16(gone.to);
         }
         out.u8(u8::from(self.is_whole));
         out.u32(self.changes.len() as u32);
@@ -97,6 +103,14 @@ impl Commit {
                 key: SeatKey(input.array()?),
             });
         }
+        let mut gone = Vec::new();
+        for _ in 0..input.u32()? {
+            gone.push(Gone {
+                seat: Seat(input.u8()?),
+                key: SeatKey(input.array()?),
+                to: input.u16()?,
+            });
+        }
         let is_whole = input.u8()? != 0;
         let mut changes = Vec::new();
         for _ in 0..input.u32()? {
@@ -116,6 +130,7 @@ impl Commit {
             time_ms,
             reasons,
             guests,
+            gone,
             is_whole,
             changes,
         })

@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sim_core::campaign::Owner;
+use sim_core::campaign::{Owner, PurseId};
 use sim_core::{CellId, CraftPos, DetQuat, IdMarks, IdShare, SimId};
 use sim_world::SharedSections;
 
@@ -226,6 +226,11 @@ impl Handoff {
     /// The players who go along.
     pub fn seats(&self) -> impl Iterator<Item = Seat> {
         self.left.seats.keys().copied()
+    }
+
+    /// The money that goes along, by its purses.
+    pub fn money(&self) -> &BTreeMap<PurseId, i64> {
+        &self.kept.scripts.mods.money
     }
 
     pub fn encode(&self) -> Vec<u8> {

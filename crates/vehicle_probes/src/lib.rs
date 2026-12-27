@@ -59,7 +59,7 @@ pub mod rolling;
 mod salvage;
 pub mod scripts;
 pub mod sensors;
-mod servers;
+pub mod servers;
 pub mod shields;
 pub mod squadron;
 pub mod squads;

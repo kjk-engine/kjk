@@ -39,6 +39,7 @@ use super::player::{Line, Player};
 use super::times::times;
 use crate::host::{CellChange, Cells, HostEvent, Landed, NewCell, UniverseHost, Used};
 use crate::keeper::Keeper;
+use crate::storage::Gone;
 
 /// The time between two turns of the session, and between two frames of a
 /// client's game.
@@ -684,6 +685,11 @@ impl Rig {
     pub fn save_with(&mut self, keeper: Keeper) {
         let landed = self.host.save_with(self.now, &mut self.server, keeper);
         self.land(landed);
+    }
+
+    /// The players `gone` had left with a ship before the server started again.
+    pub fn remember_gone(&mut self, gone: &[Gone]) {
+        (self.host).remember_gone(self.now, &mut self.server, gone);
     }
 
     /// The world of `cell` on the host after `tick`.

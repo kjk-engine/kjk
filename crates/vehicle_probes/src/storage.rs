@@ -13,7 +13,7 @@ use sim_core::CellId;
 use sim_core::tables::{KeyKind, RowSize, TableSpec, Tables};
 use universe_host::keeper::{self, Kept, Writer};
 use universe_host::storage::{
-    self, Claim, Commit, Database, DatabaseError, Files, InMemory, Reason,
+    self, Claim, Commit, Database, DatabaseError, Files, InMemory, Players, Reason,
 };
 
 use crate::handoffs::Dice;
@@ -326,6 +326,7 @@ impl Made {
             time_ms: self.claim.number * 240,
             reasons: vec![Reason::of_server("probe")],
             guests: Vec::new(),
+            gone: Vec::new(),
             is_whole: false,
             changes,
         }
@@ -521,7 +522,7 @@ fn commits_that_fail() -> Result<String, String> {
             return Ok(());
         }
         let (writer, counts) = &mut *used.borrow_mut();
-        match writer.write(universe.checkpoint(), Vec::new(), Vec::new()) {
+        match writer.write(universe.checkpoint(), Players::default(), Vec::new()) {
             Kept::Written(_) => counts[0] += 1,
             Kept::Failed { .. } => {
                 counts[1] += 1;

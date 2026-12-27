@@ -29,6 +29,11 @@ const QUIET_US: u64 = 3_000_000;
 /// The players ask again for what did not happen after so long.
 const ASKS_EVERY_US: u64 = 500_000;
 
+pub mod endurance;
+mod processes;
+
+pub use processes::{Processes, Role};
+
 /// The settings of a server on this computer with two universes, whose ships travel fast. The
 /// first one has Dantooine and the second one Tatooine.
 pub fn settings(folder: &Path, seats: u8) -> Result<Settings, String> {
