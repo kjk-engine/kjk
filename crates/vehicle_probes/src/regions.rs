@@ -8,7 +8,7 @@ use collision::BoxWorld;
 use sim::probe::{Checks, check};
 use sim::{
     Command, FIRST_OWN_CELL, Seat, StepReason, THROUGH_SPACE, TickInput, Universe, UniverseHead,
-    UniverseLoadPolicy, UniverseRecording, UniverseStep, WorldConfig, buttons,
+    UniverseLoadPolicy, UniverseRecording, UniverseStep, WorldConfig, buttons, is_inside,
 };
 use sim_core::universe::FrameMotion;
 use sim_core::{SimId, SnapshotHash};
@@ -167,8 +167,11 @@ impl Pair {
             let tick = self.drive.tick;
             recording.push_tick(tick, TICK_MS, input.clone(), Vec::new(), &step);
         }
+        // The rooms inside of the ships are no open space.
+        let rooms = self.drive.universe.rooms();
         let space = (step.snapshots.keys())
             .filter(|cell| **cell == SPACE || cell.0 >= FIRST_OWN_CELL)
+            .filter(|cell| !rooms.contains_key(cell))
             .count();
         if self.cells.last() != Some(&space) {
             self.cells.push(space);
@@ -385,7 +388,12 @@ fn sleeps_and_wakes() -> Result<String, String> {
     let own = pair.drive.universe.entity_cell(wreck);
     let apart = pair.cells.clone();
     pair.fly([away(); 2], 12.0)?;
-    let stored = pair.drive.universe.stashed_cells().iter().count();
+    let count = |pair: &Pair| {
+        let stored = pair.drive.universe.stashed_cells().iter();
+        let space = stored.filter(|(_, entry)| !is_inside(&entry.module_name));
+        space.count()
+    };
+    let stored = count(&pair);
     let is_away = pair.drive.universe.entity_cell(wreck).is_none();
     pair.reload()?;
     pair.fly([half_turn; 2], 4.0)?;
@@ -394,7 +402,7 @@ fn sleeps_and_wakes() -> Result<String, String> {
         pair.fly([away(); 2], 1.0)?;
     }
     let back = place(&mut pair.drive.universe, wreck)?;
-    let stored_now = pair.drive.universe.stashed_cells().iter().count();
+    let stored_now = count(&pair);
     let off = far(put_down, back);
     check(
         own.is_some_and(|cell| cell != SPACE)

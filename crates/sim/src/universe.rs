@@ -1144,6 +1144,8 @@ impl Universe {
     /// persisted snapshot, `CellScriptState`, and **persisted `Streams`** (`M8` / `S14`)
     /// so re-entering never replays identical RNG rolls! Otherwise initializes fresh
     /// deterministic `Streams` via `derive_cell_rng_streams(universe_seed, cell_id)`.
+    ///
+    /// When all places are taken, a room inside of a ship that nobody is in is stored for it.
     pub fn activate_cell(
         &mut self,
         cell_id: CellId,
@@ -1154,6 +1156,7 @@ impl Universe {
         if self.cells.contains_key(&cell_id) {
             return Ok(());
         }
+        self.make_places(1);
         let max = usize::from(self.mode.max_active_cells());
         if self.cells.len() >= max {
             return Err(format!(

@@ -123,7 +123,9 @@ pub trait Cells: Send {
     /// Tells the game how many active cells the universe itself runs right now
     /// (`Universe::living_cells`) and the universe's active-cell limit
     /// (`UniverseMode::max_active_cells`). Those cells occupy slots against `max_active` and
-    /// cannot be stored by the game. This is said before each `choose`.
+    /// cannot be stored by the game. A room inside of a ship that nobody is in does not count,
+    /// because it gives up its place (`Universe::activate_cell`). This is said before each
+    /// `choose`.
     fn active_budget(&mut self, living: usize, max_active: usize) {
         let _ = (living, max_active);
     }
@@ -383,6 +385,12 @@ impl UniverseHost {
     /// The cells that ran in the last finished tick.
     pub fn active(&self) -> &BTreeSet<CellId> {
         &self.active
+    }
+
+    /// The rooms inside of ships in flight, with the record of the ship. They ran in the last
+    /// finished tick as well.
+    pub fn rooms(&self) -> &BTreeMap<CellId, InternId> {
+        &self.rooms
     }
 
     /// How many actions wait until a break ends.
@@ -928,7 +936,9 @@ impl UniverseHost {
         used.retain(|cell, _| !self.living.contains_key(cell));
         let mut active = self.active.clone();
         active.retain(|cell| !self.living.contains_key(cell));
-        let living = self.active.len().saturating_sub(active.len());
+        let is_idle = |room: &&CellId| self.needed.get(room).is_none_or(|used| !used.occupied);
+        let idle = self.rooms.keys().filter(is_idle).count();
+        let living = self.active.len().saturating_sub(active.len() + idle);
         self.cells.active_budget(living, self.max_active);
         for change in self.cells.choose(tick, &used, &active) {
             match change {

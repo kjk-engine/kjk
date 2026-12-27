@@ -8,7 +8,9 @@
 //!
 //! The room stays while the ship lands, because people leave the ship over its ramp. When no
 //! player is aboard any more, the cell ends. If somebody or something is still in it, it is
-//! stored instead, and the next player who comes aboard finds it as it was.
+//! stored instead, and the next player who comes aboard finds it as it was. A room that nobody
+//! is in is also stored when another cell needs its place, and it comes back when a place is
+//! free.
 //!
 //! This happens once a second together with everything else in open space
 //! (`crate::universe_space`), and only in a universe whose space lives.
@@ -89,6 +91,26 @@ impl Universe {
             }
         }
         self.follow_anchors();
+    }
+
+    /// The active rooms that nobody is in.
+    pub(crate) fn idle_rooms(&mut self) -> Vec<CellId> {
+        let used = self.cells_with_characters();
+        let rooms = self.rooms().into_keys();
+        rooms.filter(|room| !used.contains(room)).collect()
+    }
+
+    /// Stores rooms that nobody is in until `more` other cells can be active. A ship cannot
+    /// fly on, land or arrive without a cell, but its crew can wait for the room.
+    pub(crate) fn make_places(&mut self, more: usize) {
+        let most = usize::from(self.mode().max_active_cells());
+        let over = (self.active_cell_ids().len() + more).saturating_sub(most);
+        if over > 0 {
+            for room in self.idle_rooms().into_iter().take(over) {
+                // Without a place the other cell cannot be active, and its caller hears of it.
+                let _ = self.demote_cell(room);
+            }
+        }
     }
 
     /// Whether one more room can be active. The other cells need places too, so the rooms

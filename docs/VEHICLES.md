@@ -329,8 +329,9 @@ at other times.
 
 The room exists while a player is aboard and the ship is in open space, and it stays after
 the ship has landed. All of these rooms together can use half of the cells that a game runs
-at once. The rule `space.insides.most_share` sets this share. A player whose ship has no room
-yet stays in the seat.
+at once. The rule `space.insides.most_share` sets this share. A room that nobody is in gives up
+its place when an area or a group of ships in space needs it, and it comes back later. A player
+whose ship has no room at the moment stays in the seat.
 
 ### Fields of a seat
 

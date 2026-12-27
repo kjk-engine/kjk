@@ -389,13 +389,16 @@ fn plays() -> Result<String, String> {
         "{sent:.0?} KB/s to the players, who dropped {dropped} snapshots because a keyframe was lost"
     ));
     said.push(all.rig.times());
-    let runs = all.rig.host.active().len();
+    // The rooms inside of the ships are no open space.
+    let host = &all.rig.host;
+    let is_space = |cell: &&CellId| !host.rooms().contains_key(cell);
+    let runs = host.active().iter().filter(is_space).count();
     let fine = watched.jump_m < 0.05
         && watched.too_early == 0
         && watched.changes >= 11
         && watched.gap_after <= watched.gap
         && runs == 2;
-    said.push(format!("{runs} cells at the end"));
+    said.push(format!("{runs} cells of open space at the end"));
     let mut probes = Probes::default();
     all.rig
         .end(&mut probes, "six pilots", "", fine, &said.join(". "));

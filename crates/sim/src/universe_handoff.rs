@@ -379,6 +379,7 @@ impl Universe {
             self.end_carrier(carrier);
             self.stand_still(handoff.lead, arrival);
         }
+        self.make_places(0);
         self.refill_leases();
         self.space.handoffs.finish(id);
         Ok(true)
@@ -541,7 +542,7 @@ impl Universe {
     }
 
     /// Whether everything is there that the handoff needs to arrive.
-    fn check_arrival(&self, handoff: &Handoff, arrival: &Arrival) -> Result<(), Refused> {
+    fn check_arrival(&mut self, handoff: &Handoff, arrival: &Arrival) -> Result<(), Refused> {
         // Two handoffs of the same ship never have the same tick, so their ticks tell which
         // was the first. One that goes nowhere because it could not be stored is no handoff,
         // so it can come back at once.
@@ -566,14 +567,16 @@ impl Universe {
                 return Err(Refused::Seat(new));
             }
         }
-        let is_new = |cell: &CellId| !self.frames().contains_key(cell);
         let most = usize::from(self.mode().max_active_cells());
-        let fits = self.active_cell_ids().len() + new.len() <= most;
+        // Rooms that nobody is in give up their places.
+        let stay = self.active_cell_ids().len() - self.idle_rooms().len();
+        let fits = stay + new.len() <= most;
         let is_right = insides.len() + 1 == handoff.cells.len()
             && (!handoff.travels || arrival.cell.0 >= FIRST_OWN_CELL);
         let count = new.len();
         new.sort_unstable();
         new.dedup();
+        let is_new = |cell: &CellId| !self.frames().contains_key(cell);
         match fits && is_right && new.len() == count && new.iter().all(is_new) {
             true => Ok(()),
             false => Err(Refused::NoRoom),
