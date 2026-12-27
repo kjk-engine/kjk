@@ -1264,16 +1264,17 @@ fn fight_light_rooms() {
 /// the camera is in that floor's room. Against a wall, over no floor, it
 /// is in every room with a floor whose bounds hold it, so a camera in the
 /// wall between two rooms shows what both rooms see. A sky's bounds do not
-/// count. Outside every room it is in none, and every room shows. Needs
-/// `--features rig`; no installs. (proposed 2026-11-15, #464; a fifth check
-/// proposed 2026-11-23, #638)
+/// count. Outside every room it is in none, and every room shows. In a
+/// minigame every room shows too. Needs `--features rig`; no installs.
+/// (proposed 2026-11-15, #464; a fifth check proposed 2026-11-23, #638; a
+/// sixth check proposed 2026-12-27, #1147)
 #[test]
 fn camera_rooms() {
     approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("camera_rooms skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("camera rooms", &kjk::probes::camera_rooms(), 5);
+    probed("camera rooms", &kjk::probes::camera_rooms(), 6);
 }
 
 /// What the capsule shadows send the shader (`kjk::probes::capsule_shadows`),
@@ -1376,8 +1377,10 @@ fn lighting_fingerprints_by_lightmap() {
 /// 513 of a map 512 texels wide is the middle of the second texel of the
 /// second row. The lightmaps `stored.txt` names read back in lower case.
 /// The backdrop made from a stored lightmap is each colour at half, with
-/// an alpha of 255. A room with no fill and no floor keeps its level.
-/// Needs `--features rig`; no installs (approved 2026-11-23).
+/// an alpha of 255. A room with no fill and no floor keeps its level. A
+/// floor tile on a lightmap four times as large as the stored one takes no
+/// light from the stored texels around it. Needs `--features rig`; no
+/// installs (approved 2026-11-23; the fourth check proposed 2026-12-27, #1214).
 #[test]
 fn stored_light_fill() {
     approved_tests::init_stage_plugins();
@@ -1387,7 +1390,7 @@ fn stored_light_fill() {
     probed(
         "stored light fill",
         &kjk_game::stored_fill::probes::probes(),
-        3,
+        4,
     );
 }
 
