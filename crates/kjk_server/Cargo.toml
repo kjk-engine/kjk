@@ -14,7 +14,8 @@ path = "src/main.rs"
 # No Bevy app and no renderer.
 [dependencies]
 blake3.workspace = true
-combat_builtin.workspace = true
+# The combat modes that the game `kjk` has as well. A game with other modes cannot join.
+combat_builtin = { workspace = true, features = ["combat-action", "combat-rtwp"] }
 # The records of a player's game, for the checks.
 content_catalog = { workspace = true, optional = true }
 # Ctrl+C, and the signal with which systemd and Docker stop a program.

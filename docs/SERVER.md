@@ -195,15 +195,18 @@ cargo run --release -p kjk_server --features probes --example endurance -- 3600 
 ```
 
 It runs two universes with two processes each, and a directory. Two thirds of the players fly
-between the two universes in crews of two, and the others walk. All of them pay each other
+between the two universes in crews of two, and the others walk. In flight the second player of
+each crew stands up and walks about in the room inside of the ship. All players pay each other
 credits the whole time. Credits for a character in the other universe wait there until the
-character comes, so nobody pays a player in the other universe who never travels. In each round the check kills and restarts processes for 15 to 45
-seconds. Many of the kills happen right after a ship has left or arrived, because this is the
-moment in which the most can go wrong. After that every player has to get back to the own
-character within 90 seconds. Then everything is stopped, and the check reads the saves as a
-starting server does. Each ship and each character has to be there exactly once, and the sum of
-all credits has to be the same as at the start. When something is wrong, the check says so and
-keeps the saves and the messages of all processes in a folder of `/tmp`.
+character comes, so nobody pays a player in the other universe who never travels.
+
+In each round the check kills and restarts processes for 15 to 45 seconds. Many of the kills
+happen right after a ship has left or arrived, because this is the moment in which the most can
+go wrong. After that every player has to get back to the own character within 90 seconds. Then
+everything is stopped, and the check reads the saves as a starting server does. Each ship and
+each character has to be there exactly once, and the sum of all credits has to be the same as at
+the start. When something is wrong, the check says so and keeps the saves and the messages of
+all processes in a folder of `/tmp`.
 
 ## ARM Linux
 

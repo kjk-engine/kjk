@@ -16,7 +16,7 @@ use record::{ContentRecords, parse_record_toml};
 use sim::action::{Action, Goal, TravelOrder};
 use sim::motion::AnimTable;
 use sim::moves::view_angles;
-use sim::{Command, Kind, Level, SimId, Snapshot};
+use sim::{Command, Kind, Level, SimId, Snapshot, buttons};
 use sim_core::InternId;
 use sim_world::craft::AttachSlot;
 use sim_world::engine::{Engine, EngineBuilder};
@@ -70,6 +70,11 @@ struct GamePlayer {
     frame_at: NetTime,
     asked_at: NetTime,
     walks: bool,
+    /// Whether the player presses the key that leaves a seat.
+    stands_up: bool,
+    /// How far the closest ship in the cells around is from the middle of the player's own
+    /// cell, in metres. In the room inside of a ship that is the own ship.
+    ship_m: Option<f64>,
     /// Where the player is in the galaxy.
     spot: Option<Spot>,
     ended: Option<String>,
@@ -110,6 +115,8 @@ impl GamePlayer {
             frame_at: now,
             asked_at: now,
             walks: false,
+            stands_up: false,
+            ship_m: None,
             spot: None,
             ended: None,
             made: Vec::new(),
@@ -172,9 +179,20 @@ impl GamePlayer {
             let command = Command {
                 angles: view_angles(0.0, 90.0),
                 forward: if self.walks { 127 } else { 0 },
+                buttons: if self.stands_up { buttons::USE } else { 0 },
                 ..Command::default()
             };
-            self.client.frame(now, command);
+            self.stands_up = false;
+            let frame = self.client.frame(now, command);
+            let around = frame.map_or(&[][..], |frame| frame.cells);
+            let ships = around.iter().flat_map(|picture| {
+                let crafts = picture.shown.current().crafts.iter();
+                crafts.filter_map(|(_, craft)| {
+                    let at = picture.way.apply_craft(craft.body?.body.pos)?.metres();
+                    Some(at.iter().map(|part| part * part).sum::<f64>().sqrt())
+                })
+            });
+            self.ship_m = ships.min_by(f64::total_cmp);
         }
         while let Some((to, bytes)) = self.client.poll_transmit(now) {
             Transport::send(&mut self.udp, to, &bytes);
@@ -199,6 +217,16 @@ impl GamePlayer {
     fn is_in_port(&self) -> bool {
         let is_in_space = |cell: sim::CellId| cell.0 >= sim::FIRST_OWN_CELL;
         self.character().is_some() && !self.client.home_cell().is_some_and(is_in_space)
+    }
+
+    /// Whether the character stands in the room inside of a ship that flies.
+    fn is_in_room(&self) -> bool {
+        self.character().is_some() && self.ship().is_none() && !self.is_in_port()
+    }
+
+    /// Where the character is in its cell.
+    fn stands_at(&self) -> Option<[f32; 3]> {
+        Some(self.world()?.body(self.client.seat()?)?.position)
     }
 
     fn ask(&mut self, now: NetTime, action: Action) {
@@ -290,6 +318,51 @@ impl GamePlayer {
         Ok(begun.elapsed().as_secs_f64())
     }
 
+    /// Stands up in flight, walks through the room inside of the ship, looks where the ship is
+    /// and sits down again.
+    fn walks_in_flight(&mut self, clock: &Clock) -> Result<String, String> {
+        let ship = self.ship().ok_or("the player is in no ship")?;
+        let gets_up = |own: &mut Self, now: NetTime| {
+            if now >= own.asked_at {
+                own.asked_at = now.plus(ASKS_EVERY_US);
+                own.stands_up = true;
+            }
+        };
+        let stood = self.until(
+            ("on foot in the ship", 20),
+            clock,
+            gets_up,
+            Self::is_in_room,
+        )?;
+        let from = self.stands_at().ok_or("the player has no character")?;
+        let begun = Instant::now();
+        let is_over = |own: &Self| {
+            let has_ship = own.ship_m.is_some_and(|away| away < 0.01);
+            begun.elapsed() > Duration::from_secs(1) && has_ship
+        };
+        let walks = |own: &mut Self, _| own.walks = begun.elapsed() < Duration::from_millis(500);
+        self.until(("the own ship around the room", 20), clock, walks, is_over)?;
+        self.walks = false;
+        let to = self.stands_at().filter(|_| self.is_in_room());
+        let to = to.ok_or("the player left the room")?;
+        let steps = (to[0] - from[0]).hypot(to[1] - from[1]);
+        if steps < 0.5 || (to[2] - from[2]).abs() > 0.3 {
+            return Err(format!(
+                "the player went from {from:?} to {to:?} in the ship"
+            ));
+        }
+        let sits = |own: &mut Self, now| {
+            let (vehicle, seat) = (ship, 0);
+            own.ask(now, Action::EnterSeat { vehicle, seat });
+        };
+        let sat = self.until(("at the helm again", 20), clock, sits, |own| {
+            own.ship() == Some(ship)
+        })?;
+        Ok(format!(
+            "stood up in {stood:.1} s, walked {steps:.1} m and sat down in {sat:.1} s"
+        ))
+    }
+
     /// Flies from the port of the first universe to that of the second one.
     fn crosses(&mut self, clock: &Clock, settings: &Settings) -> Result<String, String> {
         let (there, system) = (&settings.universes[1], &settings.universes[1].systems[0]);
@@ -301,6 +374,7 @@ impl GamePlayer {
         let rose = self.until(("in space", 40), clock, flies(Goal::Launch), |own| {
             own.character().is_some() && !own.is_in_port()
         })?;
+        let walked = self.walks_in_flight(clock)?;
         let (taris, its_system) = ("kjk.space:body/taris", "kjk.space:system/taris");
         let visited = self.visits(clock, taris, its_system)?;
         let jump = Goal::Jump(InternId::of(system));
@@ -329,14 +403,15 @@ impl GamePlayer {
             return Err(format!("the ship on the ground jumped {most} m"));
         }
         Ok(format!(
-            "boarded in {boarded:.1} s, in space {rose:.1} s later, on another planet and away again {visited:.1} s later, on the other server {crossed:.1} s later, landed {landed:.1} s later, at most {most:.3} m corrected in the port. The levels: {:?}",
+            "boarded in {boarded:.1} s, in space {rose:.1} s later, {walked}, on another planet and away again {visited:.1} s later, on the other server {crossed:.1} s later, landed {landed:.1} s later, at most {most:.3} m corrected in the port. The levels: {:?}",
             self.made
         ))
     }
 }
 
-/// A player with the game's client flies to the other universe of a server. Another player,
-/// whose game does not have the mod of the server, is told so and cannot join.
+/// A player with the game's client flies to the other universe of a server, and walks about in
+/// the ship on the way. Another player, whose game does not have the mod of the server, is
+/// told so and cannot join.
 pub fn the_game_plays_on_a_server(folder: &Path) -> Result<String, String> {
     let settings = settings(folder, 4)?;
     let world = Ports::new(&settings)?;
