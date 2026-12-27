@@ -1277,7 +1277,12 @@ impl Fence {
         let pending_command_buffers = self.pending_command_buffers.read();
         for &(value, ref cmd_buf) in pending_command_buffers.iter() {
             match cmd_buf.status() {
-                MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error => {
+                MTLCommandBufferStatus::Completed => {
+                    max_value = value;
+                }
+                MTLCommandBufferStatus::Error => {
+                    log::error!("Metal stopped a command buffer (submission {value}): {:?}", cmd_buf.error());
+                    std::eprintln!("Metal stopped a command buffer (submission {value}): {:?}", cmd_buf.error());
                     max_value = value;
                 }
                 _ => {}
