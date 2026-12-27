@@ -127,10 +127,11 @@ pub const SCHEMA_VERSION: i64 = 1;
 pub const FOLDERS: [&str; 5] = ["areas", "maps", "lighting", "bakes", "ja"];
 
 /// The files with a fixed name that a bake folder may hold.
-pub const BAKE_NAMES: [&str; 9] = [
+pub const BAKE_NAMES: [&str; 10] = [
     "fill.txt",
     "floor.txt",
     "unlit.txt",
+    "unlit_maps.txt",
     "stored.txt",
     "placeables.txt",
     "props.txt",
