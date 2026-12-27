@@ -1439,17 +1439,36 @@ struct Claim {
     shading: Option<Vec3>,
 }
 
-/// A new texel on a room's surface.
+/// A new texel on a room's surface. A large level has tens of millions, so
+/// each is 48 bytes.
 struct Point {
     /// Its place, lifted off the surface.
     at: Vec3,
     normal: Vec3,
-    map: usize,
-    texel: usize,
+    of_map: u16,
     /// Whether its centre lies on its triangle.
     inside: bool,
+    of_texel: u32,
     size: f32,
-    shading: Option<Vec3>,
+    /// The mesh's own normal there, or zero where it has none.
+    shaded: Vec3,
+}
+
+impl Point {
+    /// The number of its lightmap.
+    fn map(&self) -> usize {
+        usize::from(self.of_map)
+    }
+
+    /// Its place in the lightmap.
+    fn texel(&self) -> usize {
+        self.of_texel as usize
+    }
+
+    /// The mesh's own normal there.
+    fn shading(&self) -> Option<Vec3> {
+        Some(self.shaded).filter(|normal| *normal != Vec3::ZERO)
+    }
 }
 
 /// The nearest place to `p` on the triangle `[a, b, c]` (Ericson).
@@ -2313,11 +2332,11 @@ fn points(claims: Claims, level: &Level<Corners>) -> Vec<Point> {
             Point {
                 at: at + lift,
                 normal: claim.normal,
-                map,
-                texel: texel as usize,
+                of_map: map as u16,
+                of_texel: texel,
                 inside: claim.outside <= 0.0,
                 size: claim.size,
-                shading: claim.shading,
+                shaded: claim.shading.unwrap_or(Vec3::ZERO),
             }
         }));
     }
@@ -2648,7 +2667,7 @@ fn raw_field_of(maps: &[Stored], points: &[Point], counts: &[bool], values: &[Ve
         .collect();
     for (index, point) in points.iter().enumerate() {
         if counts[index] {
-            field[point.map][point.texel] = Some(values[index]);
+            field[point.map()][point.texel()] = Some(values[index]);
         }
     }
     field
@@ -2668,7 +2687,7 @@ fn field_of(maps: &[Stored], points: &[Point], counts: &[bool], values: &[Vec3])
 fn counted_by_map(maps: usize, points: &[Point], counts: &[bool]) -> Vec<Vec<usize>> {
     let mut by_map: Vec<Vec<usize>> = vec![Vec::new(); maps];
     for (index, point) in points.iter().enumerate().filter(|(index, _)| counts[*index]) {
-        by_map[point.map].push(index);
+        by_map[point.map()].push(index);
     }
     by_map
 }
@@ -2711,15 +2730,15 @@ fn write_linear(
     if let Some(sunlit) = set.sunlit {
         let mut shares = vec![[1.0f32]; w * h];
         for &index in texels {
-            shares[points[index].texel] = [sunlit[index]];
-            valid[points[index].texel] = true;
+            shares[points[index].texel()] = [sunlit[index]];
+            valid[points[index].texel()] = true;
         }
         rings.fill(number, w, &mut shares, &mut valid, FILL_RINGS);
         pixels.iter_mut().zip(&shares).for_each(|(pixel, [share])| pixel[3] = *share);
         valid.fill(false);
     }
     for &index in texels {
-        let texel = points[index].texel;
+        let texel = points[index].texel();
         let light = set.light[index].max(Vec3::ZERO);
         pixels[texel] = [light.x, light.y, light.z, pixels[texel][3]];
         valid[texel] = true;
@@ -2737,7 +2756,7 @@ fn write_linear(
     let mut dir_px = vec![[0.0f32; 4]; w * h];
     let mut dir_valid = vec![false; w * h];
     for &index in texels {
-        let (texel, d) = (points[index].texel, dir_vecs[index]);
+        let (texel, d) = (points[index].texel(), dir_vecs[index]);
         dir_px[texel] = [d.x, d.y, d.z, dir_strengths[index]];
         dir_valid[texel] = true;
     }

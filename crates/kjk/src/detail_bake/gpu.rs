@@ -1523,8 +1523,8 @@ impl Scene {
             return Place {
                 at: point.at,
                 normal: point.normal,
-                shading: point.shading,
-                side: point.size / self.maps[point.map].scale as f32,
+                shading: point.shading(),
+                side: point.size / self.maps[point.map()].scale as f32,
             };
         }
         let (at, normal) = if index < self.probe_first {
@@ -2404,8 +2404,8 @@ pub(super) fn bake_lights(
                     if point.inside && point.at.distance(at) <= radius {
                         outln!(
                             "  gpu texel {} of {} at {:.3}, normal {:.2}: without shadows {:.3}, with shadows {:.3}, counts {}",
-                            point.texel,
-                            maps[point.map].name,
+                            point.texel(),
+                            maps[point.map()].name,
                             point.at,
                             point.normal,
                             luma(open[i]),
@@ -2497,7 +2497,7 @@ pub(super) fn bake_lights(
     let reached = |seen: &[[f32; 2]], toward: Vec3| -> Vec<f32> {
         (0..count)
             .map(|i| {
-                let facing = points[i].shading.unwrap_or(points[i].normal).dot(toward);
+                let facing = points[i].shading().unwrap_or(points[i].normal).dot(toward);
                 if facing > 1e-3 { (seen[i][0] / facing).clamp(0.0, 1.0) } else { 0.0 }
             })
             .collect()
@@ -2584,9 +2584,9 @@ pub(super) fn bake_lights(
             let (rooms, room_of_map) = room_numbers(maps);
             let mut counted_floors: Vec<Option<(f32, f32)>> = vec![None; rooms.len()];
             for i in (0..count).filter(|&i| {
-                points[i].inside && counts[i] && points[i].normal.z > 0.5 && maps[points[i].map].prop.is_none()
+                points[i].inside && counts[i] && points[i].normal.z > 0.5 && maps[points[i].map()].prop.is_none()
             }) {
-                let floor = counted_floors[room_of_map[points[i].map]].get_or_insert_default();
+                let floor = counted_floors[room_of_map[points[i].map()]].get_or_insert_default();
                 floor.0 += 1.0;
                 if sky[i].x > OPENING_TO {
                     floor.1 += 1.0;
@@ -2684,7 +2684,7 @@ pub(super) fn bake_lights(
             }
             let on_pane: Vec<bool> = (points.iter())
                 .map(|point| {
-                    pane_maps.contains(&point.map)
+                    pane_maps.contains(&point.map())
                         && panes.iter().any(|&t| {
                             facts[t].normal.dot(point.normal) > 0.9
                                 && super::closest(surfaces[t], point.at).distance(point.at) < 4.0 * LIFT
@@ -2700,7 +2700,7 @@ pub(super) fn bake_lights(
                         let in_a_courtyard = of_sky * sky[i].x;
                         let under_a_roof = on_skylight * (ROOF_GAIN * sky[i].x).min(1.0);
                         let direct = of_sun * seen[i][0] + of_second[i];
-                        (direct + in_a_courtyard.lerp(under_a_roof, roofed[point.map]), direct)
+                        (direct + in_a_courtyard.lerp(under_a_roof, roofed[point.map()]), direct)
                     }
                 })
                 .unzip();
@@ -2848,11 +2848,11 @@ pub(super) fn bake_lights(
 
     // Each texel's stored lightmap, read between texels as the GPU reads it.
     let stored_at = |point: &Point| {
-        let map = &maps[point.map];
+        let map = &maps[point.map()];
         let w = map.width * map.scale;
         let uv = bevy::math::Vec2::new(
-            ((point.texel % w) as f32 + 0.5) / w as f32,
-            ((point.texel / w) as f32 + 0.5) / (map.height * map.scale) as f32,
+            ((point.texel() % w) as f32 + 0.5) / w as f32,
+            ((point.texel() / w) as f32 + 0.5) / (map.height * map.scale) as f32,
         );
         let [r, g, b, _] = map.sample(uv);
         Vec3::new(r, g, b)
@@ -2916,7 +2916,7 @@ pub(super) fn bake_lights(
             if number % 16 != 0 || points[i].normal.z < 0.7 {
                 continue;
             }
-            let entry = over.entry(room_name(&maps[points[i].map])).or_default();
+            let entry = over.entry(room_name(&maps[points[i].map()])).or_default();
             entry.0 += 1;
             entry.2 += luma(stored_at(&points[i]));
             let met = match level.as_ref().and_then(|level| level.first_hit(points[i].at, Vec3::Z, 400.0)) {
@@ -2965,7 +2965,7 @@ pub(super) fn bake_lights(
     let shown_live: Vec<Vec3> = super::parallel(count, |i| stored_level(base[i] + unshadowed[i]));
     // A prop's texels take their room's level and do not count toward it.
     let counted: Vec<usize> = (0..count)
-        .filter(|&i| points[i].inside && counts[i] && maps[points[i].map].prop.is_none())
+        .filter(|&i| points[i].inside && counts[i] && maps[points[i].map()].prop.is_none())
         .collect();
     let mean = |values: &dyn Fn(usize) -> Vec3| {
         counted.iter().map(|&i| luma(values(i))).sum::<f32>() / counted.len().max(1) as f32
@@ -2991,7 +2991,7 @@ pub(super) fn bake_lights(
         Vec::new()
     } else {
         let added = &added[..];
-        super::parallel(count, |i| stored_level(base[i] + added[i] * rooms_a.scale[points[i].map]))
+        super::parallel(count, |i| stored_level(base[i] + added[i] * rooms_a.scale[points[i].map()]))
     };
     lap("levels: set a's room scales".into(), &mut times);
     // Each room's level in the game today: the mean of its stored
@@ -3043,7 +3043,7 @@ pub(super) fn bake_lights(
             // `tools/light-kinds/rebake.sh`.
             let first_counted: Vec<usize> = match &first_run_counts {
                 Some(first) => (0..count)
-                    .filter(|&i| points[i].inside && first[i] && maps[points[i].map].prop.is_none())
+                    .filter(|&i| points[i].inside && first[i] && maps[points[i].map()].prop.is_none())
                     .collect(),
                 None => counted.clone(),
             };
@@ -3092,7 +3092,7 @@ pub(super) fn bake_lights(
             outln!("{}: {} room levels from the light file", area.resref, remastered.len());
         }
         stated.extend(remastered);
-        let room_of = |texels: &[usize]| texels.first().map(|&i| room_name(&maps[points[i].map]));
+        let room_of = |texels: &[usize]| texels.first().map(|&i| room_name(&maps[points[i].map()]));
         let b_most = options.most.unwrap_or(B_MOST);
         let b_target = |texels: &[usize]| {
             room_of(texels)
@@ -3218,13 +3218,13 @@ pub(super) fn bake_lights(
                     .collect();
                 let mut by_map: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
                 for &i in &lit {
-                    by_map.entry(points[i].map).or_default().push(i);
+                    by_map.entry(points[i].map()).or_default().push(i);
                 }
                 let mean_of = |group: &[usize], fill: f32| {
                     group
                         .iter()
                         .map(|&i| {
-                            let scale = even[points[i].map].map_or(rooms.scale[points[i].map], |(_, scale)| scale);
+                            let scale = even[points[i].map()].map_or(rooms.scale[points[i].map()], |(_, scale)| scale);
                             luma(stored_level(sun_light[i] + lamps_alone[i] * scale + pattern_of(i) * fill))
                         })
                         .sum::<f32>()
@@ -3269,7 +3269,7 @@ pub(super) fn bake_lights(
         }
         let shown: Rc<Vec<Vec3>> = Rc::new((0..count)
             .map(|i| {
-                let map = points[i].map;
+                let map = points[i].map();
                 let scale = even[map].map_or(rooms.scale[map], |(_, scale)| scale);
                 (sun_light[i] + lamps_alone[i] * scale + pattern_of(i) * fill_of_map[map]).max(floor_lin)
             })
@@ -3292,7 +3292,7 @@ pub(super) fn bake_lights(
         // Without a fill the files hold what the rooms show.
         let written: Rc<Vec<Vec3>> = if fills.is_empty() { shown.clone() } else { Rc::new((0..count)
             .map(|i| {
-                let map = points[i].map;
+                let map = points[i].map();
                 if fills.contains_key(&maps[map].name) {
                     let scale = even[map].map_or(rooms.scale[map], |(_, scale)| scale);
                     (sun_light[i] + lamps_alone[i] * scale).max(floor_lin)
@@ -3306,7 +3306,13 @@ pub(super) fn bake_lights(
         let nearest = match &kept.nearest {
             Some((kept_counts, nearest)) if *kept_counts == *counts => nearest.clone(),
             _ => {
-                let nearest = Rc::new(nearest_texels(maps, points, &counted, probe_at, probe_maps));
+                let nearest = Rc::new(nearest_texels(
+                    maps,
+                    points,
+                    |i| points[i].inside && counts[i] && maps[points[i].map()].prop.is_none(),
+                    probe_at,
+                    probe_maps,
+                ));
                 kept.nearest = Some((counts.to_vec(), nearest.clone()));
                 nearest
             }
@@ -3318,7 +3324,7 @@ pub(super) fn bake_lights(
         // fill of lightmap 0. A place with no texel near keeps the room's
         // first lightmap.
         let fill_maps: Vec<Option<usize>> = (0..probe_range.1)
-            .map(|j| nearest[j].map(|i| points[i].map).or(probe_maps[j]))
+            .map(|j| nearest[j].map(|i| points[i].map()).or(probe_maps[j]))
             .collect();
         // What the lamps are scaled by at a place: the room's scale. The
         // probes, which come before the vertices, have one of their own
@@ -3378,7 +3384,7 @@ pub(super) fn bake_lights(
                     for &k in group.iter().step_by((group.len() / 4).max(1)).take(4) {
                         let j = 6 * probes.len() + k;
                         let texel = nearest[j].map_or("none".to_string(), |i| {
-                            format!("{} at {} facing {}, {:.2} m off, pattern {}", maps[points[i].map].name, v3(points[i].at), v3(points[i].normal), points[i].at.distance(vertices.places[k].0), v3(pattern_of(i)))
+                            format!("{} at {} facing {}, {:.2} m off, pattern {}", maps[points[i].map()].name, v3(points[i].at), v3(points[i].normal), points[i].at.distance(vertices.places[k].0), v3(pattern_of(i)))
                         });
                         outln!(
                             "      vertex at {}: direct {}, bounce {}, fill part {}, after the curve {}; nearest texel {texel}",
@@ -3400,10 +3406,10 @@ pub(super) fn bake_lights(
                     let sum = |f: &dyn Fn(usize) -> Vec3| group.iter().map(|&i| f(i)).sum::<Vec3>() / n;
                     let mut by_room: HashMap<String, usize> = HashMap::new();
                     for &i in &group {
-                        *by_room.entry(room_name(&maps[points[i].map])).or_default() += 1;
+                        *by_room.entry(room_name(&maps[points[i].map()])).or_default() += 1;
                     }
                     let fs = |i: usize| {
-                        let map = points[i].map;
+                        let map = points[i].map();
                         (fill_of_map[map], even[map].map_or(rooms.scale[map], |(_, scale)| scale))
                     };
                     outln!(
@@ -3459,12 +3465,12 @@ pub(super) fn bake_lights(
         let probe_scales: Vec<f32> = (0..probes.len()).map(|k| place_scale(6 * k)).collect();
         let lamps_of_day = options.day.as_ref().map(|_| {
             let texel_scale = |i: usize| {
-                let map = points[i].map;
+                let map = points[i].map();
                 even[map].map_or(rooms.scale[map], |(_, scale)| scale)
             };
-            let texel_fill = |i: usize| match fills.contains_key(&maps[points[i].map].name) {
+            let texel_fill = |i: usize| match fills.contains_key(&maps[points[i].map()].name) {
                 true => Vec3::ZERO,
-                false => pattern_of(i) * fill_of_map[points[i].map],
+                false => pattern_of(i) * fill_of_map[points[i].map()],
             };
             let place_fill = |j: usize| {
                 let in_files = fill_maps[j].is_some_and(|map| fills.contains_key(&maps[map].name));
@@ -3475,7 +3481,7 @@ pub(super) fn bake_lights(
             };
             day::Lamps {
                 light: (0..count).map(|i| lamps_alone[i] * texel_scale(i) + texel_fill(i)).collect(),
-                ways: (0..count).map(|i| (direct_dir[i] + bounce_dir[i]) * rooms.scale[points[i].map]).collect(),
+                ways: (0..count).map(|i| (direct_dir[i] + bounce_dir[i]) * rooms.scale[points[i].map()]).collect(),
                 // The game draws the lamps live on a probe's people, so a
                 // probe's file holds their bounces alone.
                 places: (0..probe_range.1)
@@ -3541,7 +3547,7 @@ pub(super) fn bake_lights(
 
     let raw_dir: Vec<Vec3> = (0..count)
         .map(|i| {
-            let scale = rooms_b.scale[points[i].map];
+            let scale = rooms_b.scale[points[i].map()];
             (direct_dir[i] + bounce_dir[i]) * scale + sky_dir_weighted[i] + sun_bounce_dir[i]
         })
         .collect();
@@ -4361,13 +4367,13 @@ fn stored_refs(maps: &[Stored], points: &[Point], texels: &[Option<usize>]) -> S
     let mut refs = StoredRefs { maps: Vec::new(), at: Vec::with_capacity(texels.len()) };
     for texel in texels {
         refs.at.push(texel.map(|i| {
-            let map = points[i].map;
+            let map = points[i].map();
             let number = *numbers.entry(map).or_insert_with(|| {
                 let stored = &maps[map];
                 refs.maps.push((stored.name.clone(), stored.width * stored.scale, stored.height * stored.scale));
                 refs.maps.len() - 1
             });
-            (number, points[i].texel)
+            (number, points[i].texel())
         }));
     }
     refs
@@ -4695,11 +4701,11 @@ fn places_pattern(pattern: &[Vec3], nearest: &[Option<usize>], fill_stored: bool
 fn nearest_texels(
     maps: &[Stored],
     points: &[Point],
-    counted: &[usize],
+    counted: impl Fn(usize) -> bool,
     at: &[Vec3],
     map_of: &[Option<usize>],
 ) -> Vec<Option<usize>> {
-    const CELL: f32 = 0.5;
+    const CELL: f32 = PLACE_CELL;
     const RINGS: i32 = 8;
     // Each lightmap's room as a number: lightmaps of the same room share it.
     let mut numbers: HashMap<String, usize> = HashMap::new();
@@ -4709,10 +4715,7 @@ fn nearest_texels(
             *numbers.entry(room_name(map)).or_insert(next)
         })
         .collect();
-    let mut grid: super::FastMap<IVec3, Vec<usize>> = super::FastMap::default();
-    for &i in counted {
-        grid.entry((points[i].at / CELL).floor().as_ivec3()).or_default().push(i);
-    }
+    let grid = layers::Cells::new(points, counted);
     // A probe's six places stand at one point, so each run of places with
     // the same point and lightmap is searched once.
     let firsts: Vec<usize> = (0..at.len())
@@ -4732,11 +4735,9 @@ fn nearest_texels(
                             if dx.abs().max(dy.abs()).max(dz.abs()) != ring {
                                 continue;
                             }
-                            let Some(near) = grid.get(&(key + IVec3::new(dx, dy, dz))) else {
-                                continue;
-                            };
-                            for &i in near {
-                                if rooms[points[i].map] != *room {
+                            for &i in grid.of(key + IVec3::new(dx, dy, dz)) {
+                                let i = i as usize;
+                                if rooms[points[i].map()] != *room {
                                     continue;
                                 }
                                 let apart = points[i].at.distance_squared(*at);
@@ -4830,7 +4831,7 @@ fn texel_kind(point: &Point, counts: bool, open: Vec3, shadowed: Vec3) -> [u8; 3
     if !point.inside {
         return [0, 60, 230];
     }
-    if point.shading.is_some_and(|shading| shading.dot(point.normal) < 0.0) {
+    if point.shading().is_some_and(|shading| shading.dot(point.normal) < 0.0) {
         return [220, 0, 220];
     }
     if luma(open) < 1e-6 {
@@ -4865,8 +4866,8 @@ fn debug_pictures(
         let mut picture = image::RgbImage::new((3 * w) as u32, h as u32);
         let mut sizes = Vec::new();
         let mut tally = [0usize; 5];
-        for (i, point) in points.iter().enumerate().filter(|(_, point)| point.map == number) {
-            let (x, y) = ((point.texel % w) as u32, (point.texel / w) as u32);
+        for (i, point) in points.iter().enumerate().filter(|(_, point)| point.map() == number) {
+            let (x, y) = ((point.texel() % w) as u32, (point.texel() / w) as u32);
             let kind = kinds[i];
             picture.put_pixel(x, y, image::Rgb(kind));
             let s = stored(i).to_array().map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
@@ -4935,7 +4936,7 @@ fn texels_by_room(
     let (rooms, room_of_map) = room_numbers(maps);
     let mut lists: Vec<Vec<usize>> = vec![Vec::new(); rooms.len()];
     for &i in counted {
-        lists[room_of_map[points[i].map]].push(i);
+        lists[room_of_map[points[i].map()]].push(i);
     }
     (rooms.into_iter().zip(lists))
         .filter(|(_, texels)| !texels.is_empty())
@@ -4969,7 +4970,7 @@ fn original_levels(
     let (rooms, room_of_map) = room_numbers(maps);
     let mut sums: Vec<Option<(Vec3, usize, f32, f32)>> = vec![None; rooms.len()];
     for &i in counted {
-        let room = sums[room_of_map[points[i].map]].get_or_insert((Vec3::ZERO, 0, 0.0, 0.0));
+        let room = sums[room_of_map[points[i].map()]].get_or_insert((Vec3::ZERO, 0, 0.0, 0.0));
         let stored = stored_at(&points[i]);
         room.0 += stored;
         room.1 += 1;
@@ -5130,7 +5131,7 @@ fn probe(
     // lies far from where the ray met its surface is shared by two places
     // of the lightmap's layout.
     let claimed: HashMap<(usize, usize), usize> = (points.iter().enumerate())
-        .map(|(i, point)| ((point.map, point.texel), i))
+        .map(|(i, point)| ((point.map(), point.texel()), i))
         .collect();
     for direction in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z] {
         let Some((surface, t, u, v)) = level.first_hit_at(at, direction, 5.0) else {
@@ -5165,7 +5166,7 @@ fn probe(
         let point = &points[i];
         let (mut given, mut reached) = (0.0f32, 0.0f32);
         for light in lights {
-            let gives = luma(light.gives(point.at, point.shading));
+            let gives = luma(light.gives(point.at, point.shading()));
             if gives < 1e-4 {
                 continue;
             }
@@ -5181,8 +5182,8 @@ fn probe(
             .map_or("?", |(surface, _)| names[facts[surface].mesh as usize].as_str());
         outln!(
             "  texel {} of {} at {:.3} normal {:.2} on {mesh}: gives {given:.3}, reaches {reached:.3}",
-            point.texel,
-            maps[point.map].name,
+            point.texel(),
+            maps[point.map()].name,
             point.at,
             point.normal,
         );
@@ -5193,18 +5194,18 @@ fn probe(
         let point = &points[i];
         outln!(
             "texel {} of {} at {:.3} normal {:.2} shading {:?}",
-            point.texel,
-            maps[point.map].name,
+            point.texel(),
+            maps[point.map()].name,
             point.at,
             point.normal,
-            point.shading.map(|n| format!("{n:.2}")),
+            point.shading().map(|n| format!("{n:.2}")),
         );
         // The mesh under the texel: the nearest triangle straight behind it.
         if let Some((surface, t)) = level.first_hit(point.at, -point.normal, 0.1) {
             outln!("  on {} ({t:.3} m behind)", names[facts[surface].mesh as usize]);
         }
         for (index, light) in lights.iter().enumerate() {
-            let given = light.gives(point.at, point.shading);
+            let given = light.gives(point.at, point.shading());
             if given.max_element() < 1e-3 {
                 continue;
             }
@@ -5289,7 +5290,7 @@ fn losses(facts: &[super::Facts], level: &Level<super::Corners>, points: &[Point
         let mut shares = [0.0f32; 4];
         for &index in grid.cells.get(&cell).into_iter().flatten() {
             let light = &grid.lights[index as usize];
-            let given = luma(light.gives(point.at, point.shading));
+            let given = luma(light.gives(point.at, point.shading()));
             if given < 1e-4 {
                 continue;
             }

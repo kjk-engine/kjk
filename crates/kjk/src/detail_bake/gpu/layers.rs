@@ -42,7 +42,7 @@ impl Rings {
     pub(super) fn new(maps: &[Stored], points: &[Point], counts: &[bool]) -> Rings {
         let mut counted: Vec<Vec<u32>> = vec![Vec::new(); maps.len()];
         for (point, _) in points.iter().zip(counts).filter(|(_, counts)| **counts) {
-            counted[point.map].push(point.texel as u32);
+            counted[point.map()].push(point.texel() as u32);
         }
         Rings {
             maps: parallel(maps.len(), |number| {
@@ -114,7 +114,7 @@ fn around(texel: usize, (w, h): (usize, usize), mut each: impl FnMut(usize)) {
 /// The cells of `PLACE_CELL` that hold a counted texel, as the shader
 /// looks them up: an open table by the cell's place, and each cell's
 /// texels in the order of their numbers.
-struct Cells {
+pub(super) struct Cells {
     pub keys: Vec<[i32; 4]>,
     pub starts: Vec<u32>,
     pub items: Vec<u32>,
@@ -128,8 +128,9 @@ fn cell_hash(cell: IVec3) -> u32 {
 }
 
 impl Cells {
-    fn new(points: &[Point], counts: &[bool]) -> Cells {
-        let counted = || (points.iter().enumerate()).filter(|(index, _)| counts[*index]);
+    /// The table of the texels that `counts`.
+    pub(super) fn new(points: &[Point], counts: impl Fn(usize) -> bool) -> Cells {
+        let counted = || (points.iter().enumerate()).filter(|(index, _)| counts(*index));
         let cell_of = |point: &Point| (point.at / PLACE_CELL).floor().as_ivec3();
         // How many texels each cell holds. The table stays at most half full.
         let mut keys = vec![[0i32; 4]; 1 << 16];
@@ -168,6 +169,13 @@ impl Cells {
         }
         Cells { mask: (keys.len() - 1) as u32, keys, starts, items }
     }
+
+    /// The texels in `cell`.
+    pub(super) fn of(&self, cell: IVec3) -> &[u32] {
+        let slot = slot_of(&self.keys, cell);
+        let start = self.starts[slot] as usize;
+        &self.items[start..start + self.keys[slot][3] as usize]
+    }
 }
 
 /// Where `cell` lies in the table `keys`, or the free slot it would take.
@@ -190,10 +198,10 @@ fn reach_of(point: &Point, rings: i64) -> f32 {
 fn texel_info(maps: &[Stored], points: &[Point], counts: &[bool], map_words: &[u32]) -> Vec<[f32; 4]> {
     (points.iter().zip(counts))
         .map(|(point, &counts)| {
-            let map = &maps[point.map];
+            let map = &maps[point.map()];
             let near = (point.size / map.scale as f32 * 0.5).max(0.01);
             let slot = if counts {
-                map_words[4 * point.map] + point.texel as u32
+                map_words[4 * point.map()] + point.texel() as u32
             } else {
                 NONE
             };
@@ -260,13 +268,13 @@ impl Texels {
         let info_values: Vec<[f32; 4]> = (texel_info(maps, points, counts, map_words).into_iter().zip(points))
             .map(|([near, reach, _, slot], point)| [near, reach, reach_of(point, SMOOTH_RINGS), slot])
             .collect();
-        let cells = Cells::new(points, counts);
+        let cells = Cells::new(points, |index| counts[index]);
         // The slots that hold light, in the order they get it, and each
         // slot's place among them.
         let mut held = vec![NONE; field_size];
         let mut counted_slots = 0;
         for (point, _) in points.iter().zip(counts).filter(|(_, counts)| **counts) {
-            held[map_words[4 * point.map] as usize + point.texel] = counted_slots;
+            held[map_words[4 * point.map()] as usize + point.texel()] = counted_slots;
             counted_slots += 1;
         }
         let (mut slots, mut ring_slots) = (Vec::new(), Vec::new());

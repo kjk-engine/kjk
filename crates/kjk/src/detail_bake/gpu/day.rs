@@ -109,7 +109,7 @@ pub(super) struct SkySeen {
     /// The rest as the rays gave it, until `Baked::sky` smooths it: the high
     /// part's share, and the ways of the whole and of the high part.
     noisy: std::sync::Mutex<Option<[Vec<Vec3>; 3]>>,
-    smoothed: std::sync::OnceLock<SkyWays>,
+    smoothed: std::sync::Mutex<Option<std::sync::Arc<SkyWays>>>,
     /// How far each texel is under a roof, and whether it lies on a
     /// skylight.
     roofed: Vec<f32>,
@@ -141,8 +141,8 @@ impl SkySeen {
         SkySeen {
             whole: whole.iter().map(|share| share.x).collect(),
             noisy: std::sync::Mutex::new(Some([light, ways.to_vec(), high_ways])),
-            smoothed: std::sync::OnceLock::new(),
-            roofed: points.iter().map(|point| roofed[point.map]).collect(),
+            smoothed: std::sync::Mutex::new(None),
+            roofed: points.iter().map(|point| roofed[point.map()]).collect(),
             on_pane,
             place_whole: places.iter().map(|[_, whole, _]| *whole).collect(),
             place_high: places.iter().map(|[_, _, high]| *high).collect(),
@@ -261,15 +261,18 @@ struct Traced<'a> {
 /// under a roof or on a skylight, so there its texels start from nothing and
 /// the list is empty.
 fn start(baked: &Baked, source: &Source) -> Result<Vec<Vec3>, String> {
-    let (sun, sky_seen, sky_ways) = (baked.sun, baked.sky_seen, baked.sky()?);
+    let (sun, sky_seen) = (baked.sun, baked.sky_seen);
     let sun_enters = sky_seen.on_pane.contains(&true) || sky_seen.roofed.iter().any(|roofed| *roofed > 0.0);
     if matches!(source, Source::Suns(_)) && !sun_enters {
         return Ok(Vec::new());
     }
+    // A sun's light takes nothing from the sky's high part.
+    let sky_ways = matches!(source, Source::Sky { .. }).then(|| baked.sky()).transpose()?;
+    let high = |i: usize| sky_ways.as_ref().map_or(0.0, |sky| sky.high[i]);
     let level = source.on_level_ground(sun);
     Ok(super::super::parallel(baked.scene.points.len(), |i| match sky_seen.on_pane[i] {
         true => level,
-        false => source.from_sky(sun, (sky_seen.whole[i], sky_ways.high[i]), sky_seen.roofed[i]),
+        false => source.from_sky(sun, (sky_seen.whole[i], high(i)), sky_seen.roofed[i]),
     }))
 }
 
@@ -330,11 +333,12 @@ fn light<'a>(baked: &Baked<'a>, sources: &[Source]) -> Result<Option<Traced<'a>>
 impl Traced<'_> {
     /// The light of the source at `k` of those that were traced.
     fn lit(&mut self, baked: &Baked, k: usize, source: &Source) -> Result<Lit, String> {
-        let (scene, sun, sky_seen, sky_ways) = (baked.scene, baked.sun, baked.sky_seen, baked.sky()?);
+        let (scene, sun, sky_seen) = (baked.scene, baked.sun, baked.sky_seen);
         let mut light = self.layer.bounced(k)?;
         light.iter_mut().zip(start(baked, source)?).for_each(|(light, start)| *light += start);
         let mut ways = self.layer.ways(k)?;
         if let Source::Sky { high, colour } = source {
+            let sky_ways = baked.sky()?;
             ways = super::super::parallel(ways.len(), |i| {
                 let of_high = sky_ways.high_ways[i];
                 ways[i] + luma(*colour) * if *high { of_high } else { sky_ways.ways[i] - of_high }
@@ -354,17 +358,25 @@ impl Traced<'_> {
 
 impl Baked<'_> {
     /// What the sky's rays gave, smoothed the first time a day asks for it.
-    fn sky(&self) -> Result<&SkyWays, String> {
-        let noisy = self.sky_seen.noisy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        if let Some(noisy) = noisy {
-            self.texels.mark_panes(&self.sky_seen.on_pane)?;
-            let smoothed = |values: &[Vec3]| self.texels.smoothed(values, layers::Reach::Bounces);
-            let [high, ways, high_ways] = noisy;
-            let (high, ways, high_ways) = (smoothed(&high)?, smoothed(&ways)?, smoothed(&high_ways)?);
-            let high = high.iter().map(|share| share.x).collect();
-            let _ = self.sky_seen.smoothed.set(SkyWays { high, ways, high_ways });
+    /// Only the parts of the sky read it, so it goes after them
+    /// (`forget_sky`).
+    fn sky(&self) -> Result<std::sync::Arc<SkyWays>, String> {
+        let mut kept = self.sky_seen.smoothed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sky) = &*kept {
+            return Ok(sky.clone());
         }
-        self.sky_seen.smoothed.get().ok_or_else(|| "the sky's maps were not smoothed".into())
+        let noisy = self.sky_seen.noisy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let [high, ways, high_ways] = noisy.ok_or("the sky's maps are gone")?;
+        let smoothed = |values: Vec<Vec3>| self.texels.smoothed(&values, layers::Reach::Bounces);
+        let high = smoothed(high)?.iter().map(|share| share.x).collect();
+        let sky = std::sync::Arc::new(SkyWays { high, ways: smoothed(ways)?, high_ways: smoothed(high_ways)? });
+        *kept = Some(sky.clone());
+        Ok(sky)
+    }
+
+    fn forget_sky(&self) {
+        *self.sky_seen.noisy.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self.sky_seen.smoothed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
@@ -386,9 +398,13 @@ fn trace<'a>(
     mut take: impl FnMut(&'a str, &'a Source, Lit) -> bool,
     lap: &mut dyn FnMut(String),
 ) -> Result<(), String> {
+    baked.texels.mark_panes(&baked.sky_seen.on_pane)?;
     let mut at_once = baked.texels.layers_at_once();
     let mut left = sources;
     while !left.is_empty() {
+        if !left.iter().any(|(_, source)| matches!(source, Source::Sky { .. })) {
+            baked.forget_sky();
+        }
         let part = &left[..at_once.min(left.len())];
         let of: Vec<Source> = part.iter().map(|(_, source)| source.clone()).collect();
         // A sun's light is added to what is there, so a sun that the card
