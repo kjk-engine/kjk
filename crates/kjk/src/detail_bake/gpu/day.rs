@@ -164,18 +164,13 @@ pub(super) struct Baked<'a> {
     pub scene: &'a Scene,
     pub texels: &'a layers::Texels,
     pub counts: &'a [bool],
-    pub vertex_counts: &'a [bool],
-    pub rings: &'a layers::Rings,
     /// The triangles in their groups with their twins (`tri_key`).
     pub tris: &'a [u32],
     pub skylight: &'a [bool],
     pub sun: &'a Sun,
     pub sky_seen: &'a SkySeen,
-    pub probe_scales: &'a [f32],
-    pub probe_refs: StoredRefs,
-    pub vertex_stored: &'a [Option<usize>],
     pub options: &'a GpuOptions,
-    pub area: &'a str,
+    pub files: Files<'a>,
 }
 
 /// What one layer is lit by.
@@ -381,6 +376,44 @@ struct Set<'a> {
     strengths: Vec<f32>,
 }
 
+/// Traces `sources`, as many at a time as the card has room for, and gives
+/// `take` the light of each. It ends early when `take` wants no more.
+fn trace<'a>(
+    baked: &Baked,
+    sources: &[&'a (&'a str, Source)],
+    mut take: impl FnMut(&'a str, &'a Source, Lit) -> bool,
+    lap: &mut dyn FnMut(String),
+) -> Result<(), String> {
+    let mut at_once = baked.texels.layers_at_once();
+    let mut left = sources;
+    while !left.is_empty() {
+        let part = &left[..at_once.min(left.len())];
+        let of: Vec<Source> = part.iter().map(|(_, source)| source.clone()).collect();
+        // A sun's light is added to what is there, so a sun that the card
+        // stopped halfway asks for the whole trace again.
+        let lit = light(baked, &of).or_else(|error| {
+            eprintln!("detail-bake: {error}. The {} parts of the day are made again", of.len());
+            light(baked, &of)
+        })?;
+        let Some(mut traced) = lit else {
+            if part.len() == 1 {
+                return Err("the graphics card has no room for one part of the day".into());
+            }
+            at_once = part.len().div_ceil(2);
+            continue;
+        };
+        left = &left[part.len()..];
+        lap(format!("the day: the light of {} parts in one trace", part.len()));
+        for (k, (name, source)) in part.iter().enumerate() {
+            if !take(name, source, traced.lit(baked, k, source)?) {
+                return Ok(());
+            }
+        }
+        lap(format!("the day: handing {} sets to the writer", part.len()));
+    }
+    Ok(())
+}
+
 /// Makes the day's sets into `folder/day`, reusing what `kept` holds.
 pub(super) fn bake(
     day: &Day,
@@ -431,90 +464,73 @@ pub(super) fn bake(
     if any_lamps {
         let ways = baked.texels.smoothed(&lamps.ways, layers::Reach::Bounces)?;
         let lit = Lit { light: lamps.light, ways, sunlit: None, places: lamps.places, probe_suns: Vec::new() };
-        write(baked, &set(LAMPS, lit, Vec::new()), &out, options.b_only)?;
+        write(&baked.files, &set(LAMPS, lit, Vec::new()), &out, options.b_only)?;
         lap("the day: the lamps' set".into());
     }
-    if !missing.is_empty() {
-        let mut at_once = baked.texels.layers_at_once();
-        let mut left = &missing[..];
-        while !left.is_empty() {
-            let part = &left[..at_once.min(left.len())];
-            let of: Vec<Source> = part.iter().map(|(_, source)| source.clone()).collect();
-            // A sun's light is added to what is there, so a sun that the card
-            // stopped halfway asks for the whole trace again.
-            let lit = light(baked, &of).or_else(|error| {
-                eprintln!("detail-bake: {error}. The {} parts of the day are made again", of.len());
-                light(baked, &of)
-            })?;
-            let Some(mut traced) = lit else {
-                if part.len() == 1 {
-                    return Err("the graphics card has no room for one part of the day".into());
-                }
-                at_once = part.len().div_ceil(2);
-                continue;
-            };
-            left = &left[part.len()..];
-            lap(format!("the day: the light of {} parts in one trace", part.len()));
-            for (k, (name, source)) in part.iter().enumerate() {
-                let suns = if let Source::Suns(suns) = source { suns.clone() } else { Vec::new() };
-                write(baked, &set(*name, traced.lit(baked, k, source)?, suns), &out, options.b_only)?;
-                kept.written.push((out.join(name), source.clone()));
-            }
-            lap(format!("the day: writing {} sets", part.len()));
-        }
-    }
+    // One thread writes a set while the card traces the next ones. It takes
+    // a set only when it is done with the last, so at most two sets are in
+    // memory at a time.
+    let written = std::thread::scope(|scope| {
+        let (send, sets) = std::sync::mpsc::sync_channel::<Set>(0);
+        let (files, out) = (&baked.files, &out);
+        let writer = scope.spawn(move || sets.iter().try_for_each(|set| write(files, &set, out, options.b_only)));
+        let traced = trace(baked, &missing, |name, source, lit| {
+            let suns = if let Source::Suns(suns) = source { suns.clone() } else { Vec::new() };
+            // The writer hangs up when it fails, and its error comes below.
+            send.send(set(name, lit, suns)).is_ok()
+        }, lap);
+        drop(send);
+        writer.join().unwrap_or_else(|_| Err("the thread that writes the sets stopped".into())).and(traced)
+    });
+    written?;
+    lap("the day: writing the last sets".into());
+    kept.written.extend(missing.iter().map(|(name, source)| (out.join(name), source.clone())));
     let path = out.join(INDEX);
     std::fs::write(&path, index_text(day, sun, any_lamps)).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// What the files of a set take beside its light. A thread of its own
+/// writes them, while the card traces the next sets.
+pub(super) struct Files<'a> {
+    pub scene: &'a Scene,
+    pub counts: &'a [bool],
+    pub rings: &'a layers::Rings,
+    pub probe_scales: &'a [f32],
+    pub probe_refs: StoredRefs,
+    pub vertex_counts: &'a [bool],
+    pub vertex_stored: &'a [Option<usize>],
+    pub area: &'a str,
+}
+
 /// Writes `set` into its folder of `out`, its files side by side.
-fn write(baked: &Baked, set: &Set, out: &Path, fast: bool) -> Result<(), String> {
-    let scene = baked.scene;
+fn write(files: &Files, set: &Set, out: &Path, fast: bool) -> Result<(), String> {
+    let scene = files.scene;
     let folder = out.join(set.name);
     std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let levels = super::super::file_levels(fast);
-    let by_map = counted_by_map(scene.maps.len(), &scene.points, baked.counts);
+    let by_map = counted_by_map(scene.maps.len(), &scene.points, files.counts);
     let no_refs = StoredRefs { maps: Vec::new(), at: vec![None; scene.probes.len()] };
     // The largest lightmaps go first, so the threads end together. The
     // probes and the placeables follow as two more files.
     let mut order: Vec<usize> = (0..scene.maps.len()).collect();
     order.sort_by_key(|&number| std::cmp::Reverse(scene.maps[number].texels.len() * scene.maps[number].scale.pow(2)));
-    let files: Vec<Option<usize>> = order.into_iter().map(Some).chain([None]).collect();
-    let (rings, places) = (baked.rings, Places {
-        scene,
-        probe_scales: baked.probe_scales,
-        probe_refs: &baked.probe_refs,
-        vertex_counts: baked.vertex_counts,
-        vertex_stored: baked.vertex_stored,
-        area: baked.area,
-    });
-    each_parallel(files.len(), |file| {
-        let Some(number) = files[file] else {
-            return write_places(&places, set, &folder, &no_refs, fast);
+    let jobs: Vec<Option<usize>> = order.into_iter().map(Some).chain([None]).collect();
+    each_parallel(jobs.len(), |job| {
+        let Some(number) = jobs[job] else {
+            return write_places(files, set, &folder, &no_refs, fast);
         };
         let linear = LinearSet {
             light: &set.lit.light,
             sunlit: set.lit.sunlit.as_deref(),
             ways: Some((&set.vecs, &set.strengths)),
         };
-        write_linear(&folder, (&scene.maps[number], number, &by_map[number]), &scene.points, rings, &linear, levels)
+        write_linear(&folder, (&scene.maps[number], number, &by_map[number]), &scene.points, files.rings, &linear, levels)
     })
-}
-
-/// What the files of the probes and of the placeables take beside a set's
-/// light.
-struct Places<'a> {
-    scene: &'a Scene,
-    probe_scales: &'a [f32],
-    probe_refs: &'a StoredRefs,
-    vertex_counts: &'a [bool],
-    vertex_stored: &'a [Option<usize>],
-    area: &'a str,
 }
 
 /// Writes the light of the probes and of the placeables of one set. Only the
 /// lamps' set names the stored texels that a room's fill comes from.
-fn write_places(baked: &Places, set: &Set, folder: &Path, no_refs: &StoredRefs, fast: bool) -> Result<(), String> {
+fn write_places(baked: &Files, set: &Set, folder: &Path, no_refs: &StoredRefs, fast: bool) -> Result<(), String> {
     let scene = baked.scene;
     let sides = 6 * scene.probes.len();
     let lamps = set.name == LAMPS;
@@ -525,7 +541,7 @@ fn write_places(baked: &Places, set: &Set, folder: &Path, no_refs: &StoredRefs, 
             &folder.join(PROBES_HYBRID_BIN),
             &scene.probes,
             (&set.lit.places[..sides], baked.probe_scales, sun(0), sun(1)),
-            if lamps { baked.probe_refs } else { no_refs },
+            if lamps { &baked.probe_refs } else { no_refs },
             [set.suns.first().copied(), set.suns.get(1).copied()],
             if fast { asset_odyssey::lightmap::KLM_DEFLATE_FAST } else { asset_odyssey::lightmap::KLM_DEFLATE },
         )?;
