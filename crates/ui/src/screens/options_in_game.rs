@@ -40,6 +40,8 @@ impl Page for OptionsInGame {
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         match control.tag.as_str() {
+            "BTN_SB_MENU" if vm.sandbox.game.is_some() => text("Sandbox Menu"),
+            "BTN_SB_MENU" => crate::screens::tab::hidden(),
             "BTN_AUTOPAUSE" => match vm.calls.button {
                 BreakButton::Break => text(strings::BREAK),
                 BreakButton::Resume => text(strings::RESUME),
@@ -59,6 +61,9 @@ impl Page for OptionsInGame {
 
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
         match tag {
+            "BTN_SB_MENU" if vm.sandbox.game.is_some() => {
+                out.extend([Intent::CloseAll, Intent::Open("sandbox_spawn")])
+            }
             "BTN_AUTOPAUSE" => {
                 let action = match vm.calls.button {
                     BreakButton::Break => GameAction::Break,
@@ -112,6 +117,7 @@ impl Page for OptionsInGame {
             }
         }
         crate::screens::copy_below(gui, "BTN_SOUND", INTERFACE);
+        crate::screens::copy_below(gui, DESKTOP, "BTN_SB_MENU");
     }
 }
 

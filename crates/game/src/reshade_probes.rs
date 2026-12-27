@@ -63,7 +63,7 @@ fn cursor_after(screen: [bool; 3], talking: [bool; 3]) -> Option<(CursorGrabMode
     for (frame, open) in [false, true, false].into_iter().enumerate() {
         let world = app.world_mut();
         world.resource_mut::<Overlay>().0 = open;
-        world.resource_mut::<crate::ui_view::UiOpen>().0 = screen[frame];
+        world.resource_mut::<crate::ui_view::UiOpen>().is_open = screen[frame];
         world
             .resource_mut::<crate::dialogue_view::ReplyInput>()
             .active = talking[frame];

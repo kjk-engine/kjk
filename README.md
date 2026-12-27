@@ -34,6 +34,12 @@ First-run warning (builds are unsigned):
 - **Movie Duels (optional):** Adds extra lightsaber hilts and stances. Download Movie Duels (both Part 1 and Part 2), put them in your Jedi Academy `GameData` folder, and enable them under **Options → Gameplay → Sabers**.
 - **DLSS:** Due to licensing issues, DLSS is not in prebuilt downloads. To use DLSS (NVIDIA RTX on Windows or Linux), build kjk from source with `--features dlss` (see [`docs/BUILD.md`](docs/BUILD.md#dlss)).
 
+## Sandbox
+
+Choose **Solo**, then **Sandbox** below **New Game** to explore maps from both
+games in a separate session. See [Sandbox sessions](docs/SANDBOX.md) for
+character progression, NPC tools, quick starts and saves.
+
 ## Playing together
 
 Co-op supports up to 3 players. The host keeps the save, and players control the main character and companions.

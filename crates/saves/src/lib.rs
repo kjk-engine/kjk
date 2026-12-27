@@ -160,6 +160,9 @@ pub struct Meta {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game: Option<String>,
+    /// True for an isolated Sandbox; game and module name its destination.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formats: Option<Formats>,
     /// A console command changed the game before it was saved
@@ -1143,6 +1146,25 @@ fn parse_meta(text: &str) -> Result<(Meta, Option<copies::Received>), String> {
 /// conversation."); `seat`'s own, a party conversation, the host's, two
 /// others', or a body with no name, in KOTOR's words.
 pub fn refusal(snapshot: &sim::Snapshot, seat: sim::Seat, level: &sim::Level) -> Option<String> {
+    refusal_with_arena(snapshot, seat, level, false)
+}
+
+/// The same restrictions for a persistent Sandbox with its own save root.
+/// Only the arena test-bed restriction is relaxed; gameplay refusals remain.
+pub fn sandbox_refusal(
+    snapshot: &sim::Snapshot,
+    seat: sim::Seat,
+    level: &sim::Level,
+) -> Option<String> {
+    refusal_with_arena(snapshot, seat, level, true)
+}
+
+fn refusal_with_arena(
+    snapshot: &sim::Snapshot,
+    seat: sim::Seat,
+    level: &sim::Level,
+    persistent: bool,
+) -> Option<String> {
     use sim::party::{IN_CONVERSATION, PLAYING_PAZAAK};
     let me = snapshot.body(seat);
     let own = me.map(|me| me.id.0);
@@ -1175,7 +1197,7 @@ pub fn refusal(snapshot: &sim::Snapshot, seat: sim::Seat, level: &sim::Level) ->
             .and_then(|guest| snapshot.body(guest))
             .map(|body| body.id.0)
     });
-    if level.arena_rules().is_some() {
+    if level.arena_rules().is_some() && !persistent {
         Some(ARENA.into())
     } else if down {
         Some("You cannot save while you are down.".into())

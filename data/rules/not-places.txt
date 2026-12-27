@@ -56,6 +56,7 @@ crates/sim_world/src/notice.rs Notices.0  # moved one by one
 # What belongs to the campaign, to the universe, to another area or to the player.
 crates/sim/src/cell_world.rs CellWorld.as_is  # taken again after the cell changed
 crates/sim/src/input.rs TickInput  # a player's orders, which name things by their numbers
+crates/sim/src/sandbox.rs State.flying  # campaign recovery positions move by actor cell in Universe::rebase_frame
 crates/sim/src/script/state.rs CampaignScriptState.places  # each names its cell (`Universe::rebase_frame`)
 crates/sim/src/script/state.rs Left  # an area that the party left, in the numbers of its own cell
 crates/sim/src/script/state.rs State.places  # the campaign's

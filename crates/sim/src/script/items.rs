@@ -1510,10 +1510,24 @@ impl State {
             let Some(worn) = super::influence::sheet(view, out, ObjectId(who)) else {
                 continue;
             };
+            let sheet = self.redress(catalog, worn, &before, &after);
             out.changes.push(Change::Sheet {
                 who: ObjectId(who),
-                sheet: self.redress(catalog, worn, &before, &after),
+                sheet,
             });
+            if let Some(index) = out
+                .changes
+                .iter()
+                .rposition(|change| matches!(change,Change::Flinch{who:actor,..} if actor.0==who))
+                && let Change::Flinch { health, force, .. } = out.changes.remove(index)
+            {
+                out.changes.push(Change::Flinch {
+                    who: ObjectId(who),
+                    sheet,
+                    health,
+                    force,
+                });
+            }
         }
     }
 
@@ -1521,6 +1535,10 @@ impl State {
     /// now (`world::arena::edits`).
     pub(crate) fn dressed(&self, catalog: &Catalog, who: u32, bare: Sheet) -> Sheet {
         self.redress(catalog, bare, &[], &self.worn(who))
+    }
+
+    pub(crate) fn undressed(&self, catalog: &Catalog, who: u32, sheet: Sheet) -> Sheet {
+        self.redress(catalog, sheet, &self.worn(who), &[])
     }
 
     /// `sheet` dressed anew for what was worn `before` now being `after`.

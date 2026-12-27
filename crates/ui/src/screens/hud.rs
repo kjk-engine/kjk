@@ -1459,6 +1459,8 @@ pub fn dot_at(middle: [f32; 2], tall: f32, radius: f32, pixel: f32, tint: [f32; 
 /// its gap is the spread the next shot may stray by (`gap_px`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Family {
+    /// A fixed center ring for the Sandbox Tool Blaster.
+    Tool,
     /// A dot and four bars: pistols and rifles.
     Cross,
     /// A dot and three bars, two up and one down: repeaters.
@@ -1611,6 +1613,7 @@ pub fn reticle(
             .collect()
     };
     let mut quads = match family {
+        Family::Tool => return arcs(&[45.0, 135.0, 225.0, 315.0], 90.0, 8),
         Family::Cross => bars(&[0.0, 90.0, 180.0, 270.0], 6.0),
         Family::Prongs => bars(&[-60.0, 60.0, 180.0], 6.0),
         Family::Brackets => arcs(&[90.0, 270.0], 80.0, 3),

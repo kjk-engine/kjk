@@ -69,6 +69,7 @@ pub mod reconcile_probes;
 pub mod remote;
 mod replay;
 pub mod rng;
+pub mod sandbox;
 mod save;
 #[cfg(feature = "probes")]
 pub mod scaling;

@@ -1,4 +1,4 @@
-//! Commands that change a party member, through the Debug Mode map's
+//! Commands that change a party member, through the arena's
 //! orders (`sim::action::ArenaOrder`).
 
 use sim::action::{Action, ArenaOrder};
@@ -172,7 +172,7 @@ pub static SPECS: &[Spec] = &[
         name: "restore",
         aliases: &[Alias::plain("arena restore")],
         args: &[],
-        help: "Reset your character to the Debug Mode default with full Vitality and Force.",
+        help: "Reset your character to the combat arena default with full Vitality and Force.",
         example: "restore",
         group: Group::Character,
         place: Place::Arena,
@@ -214,6 +214,11 @@ fn class_label(facts: &Facts, id: u8) -> String {
 }
 
 fn level(parsed: &Parsed, facts: &Facts) -> Ran {
+    if facts.sandbox {
+        return Err(crate::Refusal::new(
+            "This command is unavailable in Sandbox. Use the Sandbox Terminal.",
+        ));
+    }
     let who = parsed.who(usize::MAX, facts)?;
     let (Some(class), level) = (parsed.row(0), parsed.byte(1)) else {
         return Err(crate::Refusal::new("Missing CLASS."));
@@ -285,6 +290,11 @@ fn alignment(parsed: &Parsed, facts: &Facts) -> Ran {
 }
 
 fn restore(parsed: &Parsed, facts: &Facts) -> Ran {
+    if facts.sandbox {
+        return Err(crate::Refusal::new(
+            "This command is unavailable in Sandbox. Use the Sandbox Terminal.",
+        ));
+    }
     let who = parsed.who(usize::MAX, facts)?;
     Ok(vec![
         Effect::Restore { who },

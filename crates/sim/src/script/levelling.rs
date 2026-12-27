@@ -134,7 +134,24 @@ impl Step<'_> {
                 false => Err(crate::levels::Refusal::Experience),
             };
             match taken {
-                Ok(taken) => self.took(who, sheet, taken, &choices),
+                Ok(taken) => {
+                    if self.state.sandbox.is_some()
+                        && self
+                            .view
+                            .thing(who)
+                            .is_some_and(|thing| thing.kind.is_none())
+                    {
+                        let bare = self.state.undressed(self.library.items(), who.0, sheet);
+                        if let Some(sandbox) = &mut self.state.sandbox {
+                            sandbox
+                                .levels
+                                .entry(who.0)
+                                .or_default()
+                                .push((bare, career, banked));
+                        }
+                    }
+                    self.took(who, sheet, taken, &choices);
+                }
                 Err(why) => {
                     self.report
                         .line(format!("level refused for #{} ({asked}): {why:?}", who.0));

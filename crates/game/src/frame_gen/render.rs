@@ -247,7 +247,7 @@ fn update_gate(
         movie_or_splash_active: res.movie.as_deref().is_some_and(|m| m.0)
             || res.splash.as_deref().is_some_and(|s| s.0),
         fade_alpha,
-        ui_open: res.ui_open.as_deref().is_some_and(|o| o.0),
+        ui_open: res.ui_open.as_deref().is_some_and(|o| o.is_open),
         world_still_active,
         window_focused: focused,
         window_width: win_size.x,

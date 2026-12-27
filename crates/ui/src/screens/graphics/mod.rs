@@ -827,7 +827,7 @@ impl Screen for Graphics {
         if let Some(tab) = TABS.iter().position(|(button, ..)| *button == tag) {
             if tab != self.tab {
                 self.open_tab(tab);
-                out.push(Intent::Remember(Remembered {
+                out.push(Intent::Remember(Remembered::Page {
                     screen: GRAPHICS,
                     page: self.page_chosen,
                     tab,
@@ -867,7 +867,7 @@ impl Screen for Graphics {
                 self.refocus = "BTN_VIEW";
                 self.refocus_row = self.focus.is_some();
                 self.page_chosen = page;
-                out.push(Intent::Remember(Remembered {
+                out.push(Intent::Remember(Remembered::Page {
                     screen: GRAPHICS,
                     page,
                     tab: self.tab,

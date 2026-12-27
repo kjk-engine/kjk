@@ -48,6 +48,11 @@ pub type Probe = fn() -> Result<String, String>;
 /// Every family of made textures.
 pub const MADE: &[Made] = &[
     Made {
+        prefix: "preview-glow-",
+        make: |name, _| preview_glow(name),
+        probe: None,
+    },
+    Made {
         prefix: PREFIX,
         make: |name, _| pad_icon(name),
         probe: Some(("pad_icons", probe)),
@@ -1139,4 +1144,24 @@ pub(crate) fn probe() -> Result<String, String> {
         return Err("a name not made here made one".into());
     }
     Ok(format!("{made} icons made, each drawn; others refused"))
+}
+
+/// An elliptical backlight beneath the transparent model preview.
+fn preview_glow(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let color = match name {
+        "preview-glow-red" => [255, 44, 40],
+        "preview-glow-blue" => [45, 123, 255],
+        _ => return None,
+    };
+    const SIZE: u32 = 64;
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let alpha = (1.0 - dx * dx - dy * dy).max(0.0).powi(2);
+            rgba.extend_from_slice(&[color[0], color[1], color[2], (185.0 * alpha) as u8]);
+        }
+    }
+    Some((SIZE, SIZE, rgba))
 }

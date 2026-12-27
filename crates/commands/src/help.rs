@@ -110,7 +110,8 @@ pub fn place(spec: &Spec) -> &'static str {
         Place::Anywhere => "Available: anywhere.",
         Place::Game => "Available: in-game.",
         Place::Menu => "Available: main menu.",
-        Place::Arena => "Available: Debug Mode / combat test maps.",
+        Place::Arena if spec.name == "restore" => "Available: combat test areas only.",
+        Place::Arena => "Available: Sandbox and combat test areas.",
         Place::ScriptOnly => "Available: --cmds scripts only.",
     }
 }

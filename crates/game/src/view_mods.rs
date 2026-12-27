@@ -982,7 +982,8 @@ fn show_cursor(
     }
     let context = session::view_rig::CursorContext {
         overlay: overlay.is_some_and(|overlay| overlay.0),
-        ui_open: screens.is_some_and(|s| s.0) || ui.as_deref().is_some_and(|u| u.stack.is_open()),
+        ui_open: screens.is_some_and(|s| s.is_open)
+            || ui.as_deref().is_some_and(|u| u.stack.is_open()),
         talking: replies.is_some_and(|input| input.active),
         photo: photo.is_some_and(|photo| photo.is_on()),
         minigame: presented.is_some_and(|p| p.0.current().minigame.is_some()),

@@ -207,6 +207,12 @@ const BLOCK_FRAMES: [(&str, GamepadButton, bool, [bool; 3]); 9] = {
 /// slot), it does not block again until it is let go and pressed again,
 /// even after X is let go (`BLOCK_FRAMES`).
 fn block_on_lb() -> Result<String, String> {
+    let (mut story, pad) = PadWorld::sampling();
+    story.button(pad, GamepadButton::LeftTrigger, true);
+    story.button(pad, GamepadButton::RightTrigger, true);
+    if !story.actions().held(Action::Block) {
+        return Err("RB cancelled a held Story block".into());
+    }
     let (mut world, pad) = PadWorld::sampling();
     let watched = [Action::Block, Action::Attack, BAR[2]];
     let wrong: Vec<String> = BLOCK_FRAMES
@@ -812,7 +818,7 @@ fn chords_apart() -> Result<String, String> {
     }
     if let Some(attack) = map
         .chord(UNDER_BLOCK)
-        .filter(|attack| map.on_modifier(map.modifier(), attack.button))
+        .filter(|attack| map.on_modifier(map.modifier(), attack.button, false))
     {
         clashes.push(format!("an LB chord on the attack's {}", attack.name()));
     }

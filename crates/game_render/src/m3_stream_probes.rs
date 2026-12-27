@@ -1237,7 +1237,7 @@ fn spike_m3_6_progressive_render_zero_panic_with_counters() -> Result<String, St
     );
 
     // Dirty CameraAim first so we prove empty ActiveScenes actively suppresses it.
-    app.world_mut().resource_mut::<CameraAim>().0 = [10, 20, 30];
+    app.world_mut().resource_mut::<CameraAim>().offset = [10, 20, 30];
 
     for _ in 0..5 {
         app.update();
@@ -1254,7 +1254,7 @@ fn spike_m3_6_progressive_render_zero_panic_with_counters() -> Result<String, St
             return Err(format!("H10: system {name} only ran {cnt} times (< 5)!"));
         }
     }
-    if app.world().resource::<CameraAim>().0 != [0, 0, 0] {
+    if app.world().resource::<CameraAim>().offset != [0, 0, 0] {
         return Err("H8: CameraAim was not zeroed while ActiveScenes was empty!".into());
     }
 

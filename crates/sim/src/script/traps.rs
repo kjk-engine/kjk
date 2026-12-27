@@ -107,7 +107,7 @@ impl Engine<'_> {
             at,
             yaw: 0.0,
             kept: None,
-            reach: crate::install::JUMP,
+            placement: crate::script::Placement::Search(crate::install::JUMP),
         });
         self.state.traps.insert(
             id.0,

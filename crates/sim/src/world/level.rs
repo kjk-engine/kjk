@@ -54,9 +54,6 @@ pub struct Level {
     /// (`with_stage_plugins`). When `None`, the world uses the process default
     /// set by `set_default_stage_plugins`.
     pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
-    /// Whether module installs skip creature placements while preserving every
-    /// placement's original index (`without_creatures`).
-    pub(super) skip_creatures: bool,
     /// Session-scoped JA-free policy: when true, Odyssey-native combat modes
     /// are locked non-switchable inside the simulation without altering
     /// `combat_modes` registry versions.
@@ -184,7 +181,6 @@ impl Level {
             mods: None,
             combat_modes: combat_api::CombatModeRegistry::new(),
             stage_plugins: None,
-            skip_creatures: false,
             odyssey_only: false,
             digests: Arc::new(OnceLock::new()),
         }
@@ -526,24 +522,6 @@ impl Level {
         }
     }
 
-    /// Whether module installs skip creature placements (`without_creatures`).
-    pub fn skips_creatures(&self) -> bool {
-        self.skip_creatures
-    }
-
-    /// This level with module creature placements skipped at install time.
-    ///
-    /// Keeping `ModuleData::placements` intact preserves every non-creature
-    /// placement's index so it still matches the collision level and scene
-    /// models.
-    pub fn without_creatures(self) -> Level {
-        Level {
-            skip_creatures: true,
-            digests: Arc::new(OnceLock::new()),
-            ..self
-        }
-    }
-
     /// Who in the party may hurt whom: off (JA's and KOTOR's default)
     /// unless the session chose otherwise (`with_friendly_fire`).
     pub fn friendly_fire(&self) -> FriendlyFire {
@@ -661,13 +639,22 @@ impl Level {
     pub fn template(&self, kind: ObjectKind, template: &str) -> Option<Arc<ObjectData>> {
         match kind {
             ObjectKind::Creature => (self.companions.get(template).cloned())
-                .or_else(|| self.scripts()?.creature(template).cloned()),
+                .or_else(|| self.scripts()?.creature(template).cloned())
+                .or_else(|| {
+                    self.arena_rules()?;
+                    arena::sandbox_creature(self.scripts()?, template)
+                }),
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {
                 remains::bag_facts(self.module()?, template).map(Arc::new)
             }
             ObjectKind::Placeable => (self.scripts()?.placeable(template).cloned()).or_else(|| {
-                let terminal = self.arena.as_ref()?.terminal.as_ref()?;
-                (terminal.facts.template == template).then(|| terminal.facts.clone())
+                let arena = self.arena.as_ref()?;
+                arena
+                    .terminal
+                    .iter()
+                    .chain(&arena.workbench)
+                    .find(|terminal| terminal.facts.template == template)
+                    .map(|terminal| terminal.facts.clone())
             }),
             ObjectKind::Waypoint => self.scripts()?.waypoint(template).cloned(),
             ObjectKind::Store => self.scripts()?.store(template).cloned(),
@@ -793,9 +780,6 @@ impl Level {
         if let Some(arena) = &self.arena {
             hasher.update(b"arena");
             arena.digest(&mut hasher);
-        }
-        if self.skip_creatures {
-            hasher.update(b"no creatures");
         }
         *hasher.finalize().as_bytes()
     }

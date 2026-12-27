@@ -25,6 +25,7 @@ pub mod radial;
 pub mod raster;
 pub mod render;
 pub mod rtwp;
+pub mod sandbox;
 pub mod screen;
 pub mod screens;
 pub mod skin;

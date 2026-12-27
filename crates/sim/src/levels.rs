@@ -1244,6 +1244,11 @@ impl Classes {
         !PRESTIGE.contains(&class) && usize::from(class) < self.classes.len()
     }
 
+    /// Experience required for the last level in this ruleset.
+    pub fn max_level_xp(&self) -> i32 {
+        self.next(self.cap().saturating_sub(1)).unwrap_or(0)
+    }
+
     /// The highest level a character may reach (`exptable.2da`'s rows).
     pub fn cap(&self) -> u8 {
         u8::try_from(self.levels.len()).unwrap_or(u8::MAX)

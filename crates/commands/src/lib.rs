@@ -154,7 +154,7 @@ pub enum Place {
     Game,
     /// Only at the main menu, outside the co-op lobby.
     Menu,
-    /// Only on a level with arena rules: the Debug Mode map and the other
+    /// Only on a level with arena rules: a Sandbox map and the other
     /// combat test levels. The simulation carries out the arena's orders
     /// only there.
     Arena,
@@ -293,6 +293,8 @@ pub struct Facts {
     pub lobby: bool,
     /// The level has arena rules.
     pub arena: bool,
+    /// Persistent Sandbox, where the terminal owns level changes.
+    pub sandbox: bool,
     /// The module's name.
     pub module: Option<String>,
     /// Where the player's body stands (game space, metres).
@@ -333,7 +335,7 @@ pub struct Facts {
 pub enum Effect {
     /// An order to the simulation.
     Order(Action),
-    /// The arena's `Restore` order for `who`, with the Debug Mode map's
+    /// The arena's `Restore` order for `who`, with the arena's
     /// starting character, which only the game can make.
     Restore { who: SimId },
     /// A line in the console's log.
@@ -362,7 +364,7 @@ pub enum Start {
         module: String,
         arrival: Option<String>,
     },
-    /// The Debug Mode map, played alone.
+    /// A single-player Sandbox quick start.
     Sandbox,
     /// The save with this number loaded.
     Load(String),
@@ -626,7 +628,7 @@ pub(crate) fn place_refused(place: Place, facts: &Facts) -> Option<Refusal> {
         }
         Place::Game | Place::Arena if !facts.loaded => Some(Refusal::new("Load a game first.")),
         Place::Arena if !facts.arena => Some(Refusal::new(
-            "Only available on Debug Mode and combat test maps.",
+            "This command is available only in Sandbox and combat test areas.",
         )),
         Place::Game | Place::Arena => None,
     }

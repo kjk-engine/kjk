@@ -1271,6 +1271,16 @@ pub(super) fn think(
             continue;
         }
         let ps = &player.0;
+        let sandbox = scripts
+            .state
+            .sandbox
+            .as_ref()
+            .and_then(|sandbox| sandbox.actors.get(&id.0.0))
+            .copied();
+        let own_choice = own_choice || sandbox.is_some();
+        let me = sheet_of(sheet, object);
+        let sandbox_targets_party = sandbox.is_some_and(|options| options.target_player)
+            && me.faction == crate::combat::sheet::factions::HOSTILE_1;
         // Idle, it keeps its heading and looks level again, not down at a
         // target that is gone (JA's navigator levels a walking mind's pitch,
         // its troopers' and Jedi's minds do once they stop aiming; standing
@@ -1288,7 +1298,8 @@ pub(super) fn think(
             spreads_first_scripts && scripts.state.spawn_script_waits(id.0.0, facts);
         // In a grapple finisher, holding or held, it starts nothing new
         // either: no shot, no talent and no change of weapons.
-        if fighter.pain_until > now
+        if sandbox.is_some_and(|options| !options.ai)
+            || fighter.pain_until > now
             || spawn_script_waits
             || fighter.force.stunned(now)
             || fighter.force.confused_until > now
@@ -1302,10 +1313,12 @@ pub(super) fn think(
             {
                 action.mark_charge(fighter, id.0, now, None, rulebook);
             }
+            if sandbox.is_some_and(|options| !options.ai) {
+                fighter.target = None;
+            }
             fighter.last_command = idle;
             continue;
         }
-        let me = sheet_of(sheet, object);
         let mine = faction_of(fighter, &me);
         let me_now = crate::combat::effects::sheet_now_with_rules(me, fighter, now, rulebook);
         // What its powers cost it where it stands (hundredths; TSL's
@@ -1436,6 +1449,7 @@ pub(super) fn think(
             .or(kept)
             .and_then(|target| seen.binary_search_by_key(&target, |entry| entry.id).ok())
             .map(|at| &seen[at])
+            .filter(|entry| sandbox.is_none() || sandbox_targets_party || !entry.party)
             .filter(|entry| match intent {
                 Some(intent) if intent.talent.is_none() => entry.alive && entry.id != id.0,
                 Some(_) => hostile(entry),
@@ -1455,28 +1469,34 @@ pub(super) fn think(
         // it, as KOTOR's attack does (reone's follows it until in range): a
         // Star Forge freezer told to attack lost the player behind a
         // railing, stood idle, and the door it held stayed shut.
-        let target = match known {
-            _ if combat_ai_replaced => None,
-            Some(entry)
-                if !looking
-                    || intent.is_some()
-                    || fighter.mind.pace.off_floor_since != 0
-                    || visible(eye, entry.chest()) =>
-            {
-                Some(*entry)
+        let target = {
+            match known {
+                _ if combat_ai_replaced => None,
+                Some(entry)
+                    if !looking
+                        || intent.is_some()
+                        || fighter.mind.pace.off_floor_since != 0
+                        || visible(eye, entry.chest()) =>
+                {
+                    Some(*entry)
+                }
+                _ if looking && own_choice => seen
+                    .iter()
+                    .filter(|entry| {
+                        (sandbox.is_none() || sandbox_targets_party || !entry.party)
+                            && hostile(entry)
+                            && sees(entry, fighter.combat_until > now)
+                    })
+                    .min_by(|a, b| distance(&a.ps).total_cmp(&distance(&b.ps)))
+                    .copied(),
+                _ if looking && joins && intent.is_none() => seen
+                    .iter()
+                    .filter(|entry| hostile(entry) && in_fight(entry))
+                    .filter(|entry| sees(entry, fighter.combat_until > now))
+                    .min_by(|a, b| distance(&a.ps).total_cmp(&distance(&b.ps)))
+                    .copied(),
+                _ => None,
             }
-            _ if looking && own_choice => seen
-                .iter()
-                .filter(|entry| hostile(entry) && sees(entry, fighter.combat_until > now))
-                .min_by(|a, b| distance(&a.ps).total_cmp(&distance(&b.ps)))
-                .copied(),
-            _ if looking && joins && intent.is_none() => seen
-                .iter()
-                .filter(|entry| hostile(entry) && in_fight(entry))
-                .filter(|entry| sees(entry, fighter.combat_until > now))
-                .min_by(|a, b| distance(&a.ps).total_cmp(&distance(&b.ps)))
-                .copied(),
-            _ => None,
         };
         // A foe newly spotted, with no fight under way (none hit it or
         // was attacked by it lately, `combat_until`): it takes a moment to

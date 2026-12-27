@@ -190,12 +190,23 @@ pub fn refusal_probes() -> Vec<(&'static str, Result<String, String>)> {
         pit: -100.0,
         respawn_ms: 3000,
         terminal: None,
+        workbench: None,
     };
-    let arena = refusal(&quiet, seat, &level.clone().with_arena(rules));
+    let arena_level = level.clone().with_arena(rules);
+    let arena = refusal(&quiet, seat, &arena_level);
+    let sandbox = sandbox_refusal(&quiet, seat, &arena_level);
+    let mut fighting = quiet.clone();
+    fighting.in_combat = true;
+    let sandbox_fight = sandbox_refusal(&fighting, seat, &arena_level);
     let arena_check = (
         "refusal_arena",
-        if arena.as_deref() == Some(ARENA) {
-            Ok(format!("{arena:?}"))
+        if arena.as_deref() == Some(ARENA)
+            && sandbox.is_none()
+            && sandbox_fight.as_deref() == Some("You cannot save during combat.")
+        {
+            Ok(format!(
+                "ordinary arena {arena:?}; persistent Sandbox allowed, combat refused"
+            ))
         } else {
             Err(format!("{arena:?}"))
         },

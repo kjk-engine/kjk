@@ -74,8 +74,13 @@ fn sight(host: &Host<'_>, others: &[(u32, u16)]) -> Sight {
     // K1's test is strictly less than the distance.
     let reach = host.rules().pause_sight_cm - 1;
     let mut sight = Sight::default();
+    let threats: Vec<_> = others
+        .iter()
+        .copied()
+        .filter(|(_, side)| side & (combatant_flags::PASSIVE | combatant_flags::IGNORE_PARTY) == 0)
+        .collect();
     for &(id, side) in free_players(host, others) {
-        if ai_bridge::nearest_foe(host, id, side, others, reach).is_some() {
+        if ai_bridge::nearest_foe(host, id, side, &threats, reach).is_some() {
             sight.enemy = true;
             sight.calm_seer |= side & combatant_flags::IN_COMBAT == 0;
         }

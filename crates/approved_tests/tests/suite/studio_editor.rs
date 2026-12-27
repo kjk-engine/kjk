@@ -3574,6 +3574,7 @@ fn studio_rig_test_play_save_reload_after_adding_box() {
         blake3: None,
         version: None,
         build: None,
+        sandbox: false,
         game: Some("k1".into()),
         formats: None,
         cheats: false,

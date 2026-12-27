@@ -1589,7 +1589,7 @@ pub(crate) fn advance(
     let is_steer_protected = crate::sim_host::steer_protected(
         input.photo().is_some(),
         authority.0.talk_for(joined.joining.seat).is_some(),
-        ui_open.as_deref().is_some_and(|u| u.0),
+        ui_open.as_deref().is_some_and(|u| u.is_open),
         camera_taken.as_deref().is_some_and(|c| c.0),
         watching.as_deref().is_some_and(|w| w.0.is_some()),
         loading.active,
@@ -1690,8 +1690,8 @@ pub(crate) fn advance(
     let command = crate::target_view::steer(autopilot.as_deref_mut(), command, &mut joined.look);
     // Its shots go where the middle of its screen looks.
     let command = sim::Command {
-        aim: camera_aim.0,
-        holds: command.holds | camera_aim.1,
+        aim: camera_aim.offset,
+        holds: command.holds | camera_aim.holds,
         ..command
     };
     // Wait for any background rebuild / step / initial rewind OUTSIDE

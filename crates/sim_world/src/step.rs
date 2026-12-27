@@ -172,6 +172,11 @@ pub struct Heals(pub Vec<(SimId, i32)>);
 #[derive(Resource, Default, Clone)]
 pub struct Spent(pub Vec<(SimId, u16)>);
 
+/// Actors whose primary attack is handled by another system this step.
+/// The value records whether the trigger was already held in saved state.
+#[derive(Resource, Default)]
+pub struct ExternalAttacks(pub std::collections::BTreeMap<SimId, bool>);
+
 /// A body's entity number in traces: its `SimId` with the top bit set,
 /// apart from the level's own entities (the module's object indices).
 pub const BODY: u32 = 1 << 31;

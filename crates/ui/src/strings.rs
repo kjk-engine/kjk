@@ -9,6 +9,7 @@ pub const DLSS_CREDIT: &str = "with NVIDIA DLSS";
 pub const DLSS_CREDITS: &str =
     "NVIDIA DLSS\n\nNVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation.";
 
+pub const SANDBOX: &str = "Sandbox";
 pub const SOLO: &str = "Solo";
 pub const HOST: &str = "Host";
 pub const JOIN: &str = "Join";
@@ -23,8 +24,6 @@ pub const QUIT_TO_DESKTOP: &str = "Quit to the desktop";
 pub const BREAK: &str = "Pause";
 pub const RESUME: &str = "Resume";
 pub const INVERT_CAMERA: &str = "Invert camera";
-/// The main menu options' way into the combat sandbox.
-pub const DEBUG: &str = "Debug";
 pub const CONTROLLER: &str = "Controller";
 pub const CONTROLLER_SETTINGS: &str = "Controller Settings";
 pub const CONTROLLER_OPTIONS: &str = "Controller Options";
@@ -872,7 +871,7 @@ pub fn leave(key: &[u8]) -> Vec<u8> {
     [b"Leave (", key, b")"].concat()
 }
 
-/// The Debug Mode character page's own words (`game::debug_terminal`).
+/// The combat test character page's own words (`game::debug_terminal`).
 /// The names of the attributes, skills, classes and alignment come from
 /// the game's talk table and tables.
 pub mod terminal {
@@ -881,7 +880,7 @@ pub mod terminal {
     pub const MEMBER_HELP: &str = "The party member to edit.";
     /// A party member with no name (a player who made no character).
     pub const UNNAMED: &str = "Player";
-    /// The class of a character the game made without one (the Debug Mode
+    /// The class of a character the game made without one (the combat test
     /// map's starting Jedi).
     pub const NO_CLASS: &str = "Custom";
     pub const CLASS_HELP: &str = "Changing the class rebuilds the character at the same level. The game chooses the feats, Force powers and skills for each level.";
@@ -967,4 +966,151 @@ pub fn answers_computer(accept: &[u8], end: &[u8]) -> Vec<u8> {
 /// The keys that answer a request (R5): "Y: accept   N: end".
 pub fn answers(accept: &[u8], end: &[u8]) -> Vec<u8> {
     [accept, b": accept   ", end, b": end"].concat()
+}
+
+/// Sandbox screens and HUD. Native class names come from the active talk table.
+pub mod sandbox {
+    pub use super::{BACK, CANCEL, DELETE, terminal::NONE};
+    pub const TOOL_SPAWN: &str = "Spawn NPC";
+    pub const TOOL_CUSTOMIZE: &str = "Customize NPC";
+    pub const FLIGHT_ON: &str = "Noclip: On";
+    pub const FLIGHT_OFF: &str = "Noclip: Off";
+    pub const GOD_FLIGHT: &[u8] = b"God Mode + Noclip";
+    pub const REFILL: &str = "Refill Vitality and Force";
+    pub const WORKBENCH: &str = "Workbench";
+
+    pub const SEARCH_AREA: &str = "Search areas...";
+    pub const SEARCH_POWER: &str = "Search Force powers...";
+    pub const SEARCH_ABILITY: &str = "Search feats...";
+    pub const SEARCH_WEAPON: &str = "Search weapons...";
+    pub const SEARCH: &str = "Search NPCs...";
+    use super::bytes;
+
+    pub const ADD_FEAT: &str = "Add Feat";
+    pub const ADD_POWER: &str = "Add Force Power";
+    pub const AI_OFF: &str = "AI: Off";
+    pub const AI_ON: &str = "AI: On";
+    pub const CLEAR_ALL_NPCS: &str = "Remove All NPCs";
+    pub const CONFIRM_CLEAR: &str = "Remove all spawned NPCs?";
+    pub const CONTINUE: &str = "Continue";
+    pub const COPY_TO_TOOL_BLASTER: &str = "Copy to Tool Blaster";
+    pub const CREATE_CHARACTER: &str = "Create Character";
+    pub const CUSTOMIZE_NPCS: &str = "Customize NPCs";
+    pub const DEFAULT: &str = "Default";
+    pub const DELETE_NPC: &str = "Remove NPC";
+    pub const DUAL_WIELD: &str = "Dual Wield";
+    pub const FEATS: &str = "Feats";
+    pub const FORCE_POWERS: &str = "Force Powers";
+    pub const FRIENDLY: &str = "Friendly";
+    pub const HOSTILE: &str = "Hostile";
+    pub const HOSTILITY_FRIENDLY: &str = "Faction: Friendly";
+    pub const HOSTILITY_HOSTILE: &str = "Faction: Hostile";
+    pub const HOSTILITY_KEEP_CURRENT: &str = "Faction: No change";
+    pub const LOADING_NPC_CATALOGUE: &str = "Loading NPCs";
+    pub const MAIN_HAND: &str = "Main Hand";
+    pub const MAP: &str = "Location";
+    pub const MODULE: &str = "Area";
+    pub const NEW_CHARACTER: &str = "New Character";
+    pub const NO: &str = "No";
+    pub const NO_NPC_SELECTED: &str = "No NPC selected";
+    pub const NO_NPC_TEMPLATES_AVAILABLE: &str = "No NPCs available";
+    pub const NPCS: &str = "NPCs";
+    pub const CREATURE_DEFAULT: &str = "No change";
+    pub const CREATURE_FEATS: &str = "NPC Feats";
+    pub const CREATURE_FORCE_POWERS: &str = "NPC Force Powers";
+    pub const OFF_HAND: &str = "Off Hand";
+    pub const PICK_A_CHARACTER: &str = "Select a Character";
+    pub const REMOVE_FEAT: &str = "Remove Feat";
+    pub const REMOVE_POWER: &str = "Remove Force Power";
+    pub const SANDBOX_DESTINATION: &str = "Select an Area";
+    pub const SELECT_FEAT: &str = "Select Feat";
+    pub const SELECT_FORCE_POWER: &str = "Select Force Power";
+    pub const SINGLE_TWO_HANDS: &str = "Single Weapon";
+    pub const SPAWN: &str = "Spawn";
+    pub const TARGET_PLAYER_OFF: &str = "Target Player: Off";
+    pub const TARGET_PLAYER_ON: &str = "Target Player: On";
+    pub const QUICK_START_TSL: &str = "Quick Start (Level 20 Jedi, Peragus)";
+    pub const QUICK_START: &str = "Quick Start (Level 20 Jedi, Star Forge)";
+    pub const RESUME: &str = "Resume Sandbox Save";
+    pub const USE_CHARACTER: &str = "Use Character";
+    pub const YES: &str = "Yes";
+
+    pub const TOOL: &[u8] = b"Tool Blaster";
+    pub const TOOL_DAMAGE: &[u8] = b"Damage: 0";
+    pub const TOOL_DESCRIPTION: &[u8] =
+        b"Copy an NPC from the Sandbox Menu, then fire to spawn it. Deals no damage.";
+    pub fn delete_character(name: &str) -> String {
+        format!("Delete the entire saved game {name}?")
+    }
+    pub fn hp(value: u16) -> String {
+        if value == 0 {
+            "Vitality: --".into()
+        } else {
+            format!("Vitality {value}")
+        }
+    }
+    pub fn fp(value: u16) -> String {
+        if value == u16::MAX {
+            "Force: --".into()
+        } else {
+            format!("Force {value}")
+        }
+    }
+    pub fn row(index: u16) -> String {
+        format!("Row {index}")
+    }
+    pub fn health(level: u8, health: u16) -> String {
+        format!("Level {level}  Vitality {health}")
+    }
+    pub fn feats(force: u16, feats: usize) -> String {
+        format!("Force {force}    Feats {feats}")
+    }
+    pub fn variant(index: usize, count: usize) -> String {
+        format!("Build {index}/{count}")
+    }
+    pub fn look(index: usize, count: usize) -> String {
+        format!("Appearance {index}/{count}")
+    }
+    pub const COMPUTER: &str = "Sandbox Terminal";
+    pub const ALIGNMENT: &str = "Alignment";
+    pub const LEVELS: &str = "Character level";
+    pub const LOG_OUT: &str = "Log out";
+    pub const CHANGE_MAP: &str = "Change Area";
+    pub const UNDO: &str = "Undo one level";
+    pub const RESET: &str = "Reset to level 1";
+    pub const RESET_QUESTION: &str = "Reset to level 1? Imported builds without level 1 history use class defaults. XP and equipment are kept.";
+    pub const SPAWN_MENU: &[u8] = b"Sandbox Menu";
+    pub const GOD_ON: &str = "God Mode: On";
+    pub const GOD_OFF: &str = "God Mode: Off";
+
+    pub fn class_label(game: vfs::Game) -> &'static str {
+        if game == vfs::Game::Kotor2 {
+            "Prestige class"
+        } else {
+            "Jedi class"
+        }
+    }
+
+    pub fn class_status(game: vfs::Game, terminal: &crate::sandbox::Terminal) -> Vec<u8> {
+        let mut message = bytes("Starting class: ");
+        message.extend_from_slice(&terminal.starting);
+        message.extend(bytes(&format!("\n{}: ", class_label(game))));
+        message.extend_from_slice(terminal.second.as_deref().unwrap_or(NONE.as_bytes()));
+        message.extend(bytes(
+            "\nUndo all levels in the second class before changing or removing it.",
+        ));
+        message
+    }
+
+    pub fn alignment((current, maximum): (i32, u8)) -> Vec<u8> {
+        bytes(&format!(
+            "Current alignment: {current}\nDark side: 0. Light side: {maximum}."
+        ))
+    }
+
+    pub fn level(current: u8) -> Vec<u8> {
+        bytes(&format!(
+            "Current level: {current}\nYou keep your XP when you undo levels."
+        ))
+    }
 }

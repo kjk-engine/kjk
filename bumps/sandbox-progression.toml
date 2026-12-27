@@ -1,0 +1,6 @@
+[formats]
+save = "Sandbox saves append typed actor controls, tool selections, flight state and per-character level history."
+replay = "Sandbox arena actions encode typed NPC placement, tool operations and progression changes."
+
+[migrations]
+save = "Earlier saves have no Sandbox section and load as Story."

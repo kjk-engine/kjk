@@ -543,6 +543,12 @@ fn open(
         }
         // A bench for one item opens on its slots.
         let name = match screen {
+            Screen::DebugTerminal if ui.sandbox_scope.is_some() => {
+                format!(
+                    "sandbox_computer:{}",
+                    ui.sandbox_scope.unwrap_or(vfs::Game::Kotor1).key()
+                )
+            }
             Screen::Upgrade { item: Some(item) }
             | Screen::Workbench(sim::notice::Bench {
                 item: Some(item),

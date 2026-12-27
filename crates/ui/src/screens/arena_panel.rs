@@ -108,3 +108,112 @@ pub fn draw(
     }
     out
 }
+
+/// The Sandbox button's bounds in the placed HUD, shared by drawing and clicks.
+pub fn sandbox_button_rect(hud: &fmt_odyssey::gui::Gui, hint: Option<&str>) -> Option<[f32; 4]> {
+    let map = &hud.find(UNDER)?.extent;
+    let width = (178.0 + hint.map_or(0, |s| s.chars().count()) as f32 * 12.0).max(200.0);
+    let available = hud.frame().0 as f32 * 0.225 - (map.left as f32).max(GAP) - GAP;
+    Some([
+        (map.left as f32).max(GAP),
+        (map.top + map.height) as f32 + GAP,
+        width.min(available),
+        if width > available { 54.0 } else { 30.0 },
+    ])
+}
+
+/// Draw the Sandbox menu binding and active toggles.
+pub fn draw_sandbox_button(
+    painter: &mut Painter,
+    hud: &fmt_odyssey::gui::Gui,
+    god: bool,
+    hint: Option<&str>,
+    flying: bool,
+    tool: Option<&str>,
+) -> Option<DrawList> {
+    let rect = sandbox_button_rect(hud, hint)?;
+    let [x, y, w, h] = rect;
+    let status_area = [x, y + h, w, h];
+    let (wide, tall) = hud.frame();
+    let mut out = DrawList {
+        size: (wide as f32, tall as f32),
+        ..DrawList::default()
+    };
+    let status: &[u8] = match (god, flying) {
+        (true, true) => crate::strings::sandbox::GOD_FLIGHT,
+        (true, false) => b"God Mode",
+        (false, true) => b"Noclip",
+        _ => b"",
+    };
+    let rows = usize::from(!status.is_empty()) + usize::from(tool.is_some());
+    if rows > 0 {
+        let [r, g, b] = painter.palette.panel;
+        out.quads.push(Quad::solid(
+            [x, y + h, w, h * rows as f32],
+            [r, g, b, FILL_ALPHA],
+        ));
+    }
+    if !status.is_empty() {
+        let [r, g, b] = painter.palette.hilight;
+        painter.text(
+            FONT,
+            status,
+            status_area,
+            align::CENTRE | align::MIDDLE,
+            [r, g, b, 1.0],
+            &mut out,
+        );
+    }
+    let key = hint;
+    if let Some(mode) = tool {
+        let [x, y, w, h] = status_area;
+        let [r, g, b] = painter.palette.hilight;
+        painter.text(
+            FONT,
+            mode.as_bytes(),
+            [x, if status.is_empty() { y } else { y + h }, w, h],
+            align::CENTRE | align::MIDDLE,
+            [r, g, b, 1.0],
+            &mut out,
+        );
+    }
+    let label = crate::strings::sandbox::SPAWN_MENU;
+    {
+        let [x, y, width, height] = rect;
+        let [r, g, b] = painter.palette.panel;
+        out.quads.push(Quad::solid(
+            [
+                x + INSET,
+                y + INSET,
+                width - 2.0 * INSET,
+                height - 2.0 * INSET,
+            ],
+            [r, g, b, FILL_ALPHA],
+        ));
+        let base = painter.palette.base;
+        let border = Border {
+            color: Some(base),
+            ..crate::tokens::border::rim().border()
+        };
+        painter.border(&border, rect, [base[0], base[1], base[2], 1.0], &mut out);
+        let [r, g, b] = base;
+        let mut text = key
+            .map(|key| {
+                crate::strings::bytes(&format!(
+                    "{key}{}",
+                    if height > 30.0 { "\n" } else { " - " }
+                ))
+            })
+            .unwrap_or_else(Vec::new);
+        text.extend_from_slice(label);
+        painter.text(
+            FONT,
+            &text,
+            rect,
+            align::CENTRE | align::MIDDLE,
+            [r, g, b, 1.0],
+            &mut out,
+        );
+    }
+    Some(out)
+}

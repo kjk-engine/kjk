@@ -101,7 +101,15 @@ pub(super) fn falls(
     if let Some(arena) = level.0.arena_rules() {
         let seats = acting(&rows, super::lent(&scripts.state.party));
         arena_downs(&mut rows, &seats, &inputs.0, anims, now);
-        arena_falls(arena, &mut rows, &party, anims, now, book);
+        arena_falls(
+            arena,
+            &mut rows,
+            &party,
+            anims,
+            now,
+            book,
+            scripts.state.sandbox.as_ref(),
+        );
         return;
     }
     // The step after the last fell: the module's `Mod_OnPlrDeath`, raised
@@ -203,11 +211,15 @@ fn arena_falls(
     anims: &AnimTable,
     now: u64,
     book: &rules::RuleBook,
+    sandbox: Option<&crate::sandbox::State>,
 ) {
     let pit = arena.pit / collision::UNIT;
-    for (at, (.., player, fighting)) in rows.iter_mut().enumerate() {
+    for (at, (id, .., player, fighting)) in rows.iter_mut().enumerate() {
         let fighter = &mut fighting.0;
-        if player.0.origin[2] >= pit || !fighter.alive() {
+        if player.0.origin[2] >= pit
+            || !fighter.alive()
+            || sandbox.is_some_and(|state| state.is_flying(id.0.0))
+        {
             continue;
         }
         if party.contains(&at) {

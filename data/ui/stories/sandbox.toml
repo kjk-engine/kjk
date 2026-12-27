@@ -1,0 +1,27 @@
+# Screen catalogue for crates/ui/src/screens/sandbox.rs.
+status = "audited"
+notes = "The game supplies installed destinations and the saved character list."
+
+[[story]]
+name = "Choose a map and module"
+screen = "sandbox_destination"
+
+[[story]]
+name = "Pick a character for the Dune Sea"
+screen = "sandbox_character:tat_m18aa:k1"
+
+[[story]]
+name = "Choose a map while playing"
+screen = "sandbox_travel:k1"
+
+[[story]]
+name = "Open the Sandbox terminal"
+screen = "sandbox_computer:k1"
+
+[[story]]
+name = "Confirm deletion of a Sandbox save"
+screen = "sandbox_delete:k1"
+
+[[story]]
+name = "Quick Start on Peragus"
+screen = "sandbox_character:101per:tsl"

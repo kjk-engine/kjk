@@ -1,0 +1,17 @@
+trooper
+vulkar
+hiddenbek
+mandalorian
+bountyhunter
+droid
+guard
+soldier
+mercenary
+darkjedi
+assassin
+sith_apprentice
+civilian
+thug
+raider
+technician
+officer

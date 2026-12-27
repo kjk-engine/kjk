@@ -654,6 +654,7 @@ pub(super) fn scripts(
         Option<Res<sim_world::UniversePartyView>>,
         Option<ResMut<sim_world::CampaignOverlay>>,
     ),
+    sandbox_commands: Res<crate::sandbox::Commands>,
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
     mut scripts: ResMut<Scripts>,
@@ -1455,6 +1456,7 @@ pub(super) fn scripts(
     let cheating = (inputs.0.actions().iter())
         .any(|(_, action)| matches!(action, Action::Arena(_) | Action::Cheat(_)));
     let mut arena_edits = false;
+    let mut tool_fired = false;
     if rules.is_some() || cheating {
         let bodies: Vec<super::arena::SeatBody> = seats
             .iter()
@@ -1462,16 +1464,100 @@ pub(super) fn scripts(
             .collect();
         let cheats = &mut cheats.0;
         super::cheats::policy(&inputs.0, &bodies, cheats, &mut out);
-        let orders = (&inputs.0, used.0.as_slice());
-        arena_edits = super::arena::orders(
-            library,
-            &view,
+        let tool_input = super::arena::tool_commands(
             state,
-            orders,
+            &view,
             &bodies,
-            (rules, cheats, &mut out),
-            book,
+            &sandbox_commands,
+            &inputs.0,
+            &mut out,
         );
+        tool_fired = tool_input.is_some();
+        let input = tool_input.as_ref().unwrap_or(&inputs.0);
+        // Classic combat may flatten the actor's aim for its animations.
+        // Sandbox tools follow the seat's camera command instead.
+        let aim_body = |acting: ObjectId| {
+            let player = things.iter().find_map(|(id, _, _, player, ..)| {
+                (id.0.0 == acting.0).then_some(player).flatten()
+            })?;
+            let mut body = player.0;
+            if let Some(command) =
+                bodies
+                    .iter()
+                    .find(|(_, _, body)| *body == acting)
+                    .and_then(|(seat, _, _)| {
+                        sandbox_commands
+                            .inputs
+                            .get(seat)
+                            .or_else(|| inputs.0.get(*seat))
+                    })
+            {
+                body.view =
+                    crate::motion::view_of_with_rules(command.angles, body.view_offset, book);
+                body.command_aim = command.aim;
+            }
+            Some(body)
+        };
+        let orders = (input, used.0.as_slice());
+        arena_edits =
+            super::arena::orders(
+                library,
+                &view,
+                state,
+                orders,
+                &bodies,
+                (rules, cheats, &mut out),
+                book,
+                |acting| {
+                    let body = aim_body(acting)?;
+                    level.with(states(), |world| {
+                        crate::sandbox::crosshair_floor(world, &body, book)
+                    })
+                },
+                |acting, remove| {
+                    use collision::{Bodies, Contents, Extents, UNIT};
+                    let body = aim_body(acting)?;
+                    let mut targets: Vec<_> = things
+                        .iter()
+                        .filter_map(|(id, _, object, player, _, fighting, ..)| {
+                            let player = player?;
+                            fighting.filter(|f| remove || f.0.alive())?;
+                            Some(super::body(id.0, &player.0, super::object_bulk(object)))
+                        })
+                        .collect();
+                    if remove {
+                        // Faded bodies leave small bags without a fighter or motion state.
+                        for thing in view.things {
+                            if thing.facts.as_ref().is_some_and(|facts| {
+                                super::remains::bag_row(&facts.template).is_some()
+                            }) {
+                                let [x, y, z] = thing.position;
+                                targets.push(collision::Body {
+                                    entity: thing.id.0 | super::BODY,
+                                    min: [x - 0.25, y - 0.25, z],
+                                    max: [x + 0.25, y + 0.25, z + 0.45],
+                                    contents: Contents::BODY,
+                                });
+                            }
+                        }
+                    }
+                    let start = scale(mind::crosshair(&body), UNIT);
+                    let (forward, ..) = math::angle_vectors(body.view);
+                    level.with(states(), |world| {
+                        let hit = Bodies::new(world, &targets)
+                            .skipping(acting.0 | super::BODY)
+                            .shot(
+                                start,
+                                math::mad(start, book.interaction.sandbox.tool_reach, forward),
+                                &Extents::POINT,
+                                Contents::SOLID | Contents::BODY,
+                            );
+                        hit.entity
+                            .filter(|id| id & super::BODY != 0)
+                            .map(|id| ObjectId(id & !super::BODY))
+                    })
+                },
+            );
         let cheat_orders = (&inputs.0, bodies.as_slice());
         let arena = (rules.is_some(), cheats);
         arena_edits |=
@@ -2189,7 +2275,7 @@ pub(super) fn scripts(
             (container && object.state.tenants != 0).then_some(id.0.0)
         })
         .collect();
-    if busy || handled || scripts.members != members || scripts.open != open {
+    if busy || handled || tool_fired || scripts.members != members || scripts.open != open {
         // Those in the module: its things, and those made this step.
         let here: Vec<u32> = things
             .iter()
@@ -2700,18 +2786,26 @@ fn triggers(
         let Some(facts) = trigger.index.and_then(|index| view.object(index)) else {
             continue;
         };
-        let inside: Vec<u32> = characters
-            .iter()
-            .filter(|thing| {
-                super::traps::holds(level, facts, trigger.position, thing.position, book)
-            })
-            .map(|thing| thing.id.0)
-            .collect();
         let before = state
             .occupants
             .get(&trigger.id.0)
             .cloned()
             .unwrap_or_else(Vec::new);
+        let inside: Vec<u32> = characters
+            .iter()
+            .filter(|thing| {
+                if state
+                    .sandbox
+                    .as_ref()
+                    .is_some_and(|sandbox| sandbox.is_flying(thing.id.0))
+                {
+                    before.contains(&thing.id.0)
+                } else {
+                    super::traps::holds(level, facts, trigger.position, thing.position, book)
+                }
+            })
+            .map(|thing| thing.id.0)
+            .collect();
         for id in &inside {
             if !before.contains(id) {
                 if let Some(creature) = view.thing(ObjectId(*id))

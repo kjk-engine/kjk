@@ -5,6 +5,7 @@
 //! stays closed.
 
 use std::fs;
+#[cfg(unix)]
 use std::path::Path;
 
 use mod_manager::projects;

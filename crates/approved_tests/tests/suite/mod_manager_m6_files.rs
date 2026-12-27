@@ -8,14 +8,16 @@ use std::path::{Path, PathBuf};
 use fmt_odyssey::gff::Gff;
 use level_data::cut::CutFile;
 use record::{ModManifest, ModSource, check_level_files};
+#[cfg(unix)]
+use studio_core::Target;
 use studio_core::git::{self, Kind};
 use studio_core::project::TestPlayMode;
-use studio_core::{Command, Edit, Editor, Project, Target, journal, recover};
+use studio_core::{Command, Edit, Editor, Project, journal, recover};
 
 use crate::mod_manager_m1::{Temp, write_files};
-use crate::mod_manager_m6_studio::{
-    AREA, EmptyLevels, MANIFEST, by_hand, changed, files, open, wall, with,
-};
+#[cfg(unix)]
+use crate::mod_manager_m6_studio::EmptyLevels;
+use crate::mod_manager_m6_studio::{AREA, MANIFEST, by_hand, changed, files, open, wall, with};
 
 const PROJECT_FILE: &str = ".kjk-studio/project.toml";
 const LEVEL: &str = "areas/taris.toml";

@@ -102,8 +102,16 @@ pub fn backup_on_new_version(
     if last.and_then(|last| last.split(' ').next()) == Some(version) {
         return Ok(None);
     }
-    let saved = crate::list(root);
-    let made = if saved.saves.is_empty() && saved.unread.is_empty() {
+    // Sandbox slots live below the game key and are absent from the Story list.
+    let empty = |folder: &Path| {
+        let saved = crate::list(folder);
+        saved.saves.is_empty() && saved.unread.is_empty()
+    };
+    let made = if empty(root)
+        && ["k1", "tsl"]
+            .iter()
+            .all(|key| empty(&root.join("sandbox").join(key)))
+    {
         None
     } else {
         let (old, commit) = last

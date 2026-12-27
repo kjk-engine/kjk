@@ -291,6 +291,12 @@ pub enum SceneView {
     /// A model by name, looping its `default` clip (the galaxy map's
     /// planet, and its galaxy behind the planets).
     Model(String),
+    /// The Sandbox browser's unstaged creature preview.
+    SandboxNpc {
+        appearance: u16,
+        armour: Option<String>,
+        good_evil: Option<u8>,
+    },
     /// A creature of `appearance.2da` row `appearance`, whole, dressed as
     /// the world dresses it by the item in its body slot, `armour` (an
     /// item template; none: nothing), and for its alignment, `good_evil`
@@ -1170,7 +1176,7 @@ pub struct ComputerView {
     pub leave_key: Vec<u8>,
 }
 
-/// The Debug Mode character page (`screens::debug_character`): its title,
+/// The combat test character page (`screens::debug_character`): its title,
 /// its rows, and whether its Restore button shows (only for a player's own
 /// character).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1899,9 +1905,62 @@ impl Default for ModSettingKind {
     }
 }
 
+/// Sandbox session, catalogue and controls, shared by the HUD and pickers.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxView {
+    /// Installed KotOR I modules, collected when the Sandbox picker is opened.
+    #[serde(rename = "sandbox_k1_modules")]
+    pub k1_modules: Option<std::collections::BTreeSet<String>>,
+    /// Installed KOTOR 2 modules available to the Sandbox picker.
+    #[serde(rename = "sandbox_tsl_modules")]
+    pub tsl_modules: Option<std::collections::BTreeSet<String>>,
+    /// Named Sandbox terminal values, independent of the debug page layout.
+    #[serde(skip)]
+    pub terminal: crate::sandbox::Terminal,
+    #[serde(skip)]
+    pub npcs: Vec<crate::screens::sandbox_spawn::Npc>,
+    #[serde(skip)]
+    pub catalogue_loading: bool,
+    /// Changes on replacement, even when the new roster has the same size.
+    #[serde(skip)]
+    pub catalogue_revision: u64,
+    #[serde(skip)]
+    pub characters: Vec<crate::screens::SavedCharacter>,
+    #[serde(skip)]
+    pub feats: Vec<crate::screens::sandbox_spawn::AbilityChoice>,
+    #[serde(skip)]
+    pub powers: Vec<crate::screens::sandbox_spawn::AbilityChoice>,
+    #[serde(skip)]
+    pub weapons: Vec<crate::screens::sandbox_spawn::WeaponChoice>,
+    /// The current God Mode state, while the Sandbox HUD button is available.
+    #[serde(rename = "sandbox_god")]
+    pub god: Option<bool>,
+    /// Whether the Sandbox player is flying.
+    #[serde(default)]
+    #[serde(rename = "sandbox_noclip")]
+    pub noclip: bool,
+    /// Current Tool Blaster action when drawn.
+    #[serde(skip)]
+    pub tool_mode: Option<&'static str>,
+    #[serde(skip)]
+    pub settings: Option<(bool, bool)>,
+    /// Ruleset of the active Sandbox session.
+    #[serde(skip)]
+    pub game: Option<vfs::Game>,
+    /// Current binding hint for the Sandbox NPC picker.
+    #[serde(rename = "sandbox_picker_hint")]
+    pub picker_hint: Option<String>,
+    /// Active device binding for Sandbox God Mode.
+    #[serde(rename = "sandbox_god_hint")]
+    pub god_hint: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewModel {
+    #[serde(flatten)]
+    pub sandbox: SandboxView,
     /// The party member the in-game pages show (`viewed`'s).
     pub character: Option<CharacterView>,
     /// The party: the player's own character, then its companions.
@@ -2017,7 +2076,7 @@ pub struct ViewModel {
     /// In play: the HUD's.
     pub hud: Option<HudView>,
     pub computer: Option<ComputerView>,
-    /// The Debug Mode character page, while it is open
+    /// The combat test character page, while it is open
     /// (`screens::debug_character`).
     #[serde(skip)]
     pub debug_character: Option<DebugCharacterView>,

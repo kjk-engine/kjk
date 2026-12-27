@@ -30,6 +30,8 @@ pub fn creation(portraits: &Portraits, seat: Seat, made: &CharacterDesc) -> Opti
 pub enum Made<'a> {
     /// Character creation's.
     Desc(&'a CharacterDesc),
+    /// A same-game saved player copied into a fresh Sandbox map.
+    Saved(&'a sim::Save),
     /// Quick creation's by hand (`kjk play --made`): a class
     /// (`classes.2da` row), a player portrait, a name; the class's
     /// recommended scores and skills. An empty portrait means the first
@@ -167,6 +169,12 @@ pub fn start(
     let quickly;
     let made = match made {
         Some(Made::Desc(made)) => Some(made),
+        Some(Made::Saved(save)) => {
+            let character =
+                saves::Story::saved_player(save).ok_or("That save has no player character.")?;
+            saves::Story::restore_player(world, &character)?;
+            return Ok(notes);
+        }
         Some(Made::Quick {
             class,
             portrait,

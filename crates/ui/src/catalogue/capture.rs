@@ -109,6 +109,10 @@ impl Capture {
                 overhead: view.overhead.clone(),
                 arena: view.arena.clone(),
                 arena_panel: view.arena_panel.clone(),
+                sandbox: crate::vm::SandboxView {
+                    god: view.sandbox.god,
+                    ..Default::default()
+                },
                 wheel: view.wheel.clone(),
                 summaries: view.summaries.clone(),
                 dialog: view.dialog.clone(),

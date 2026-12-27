@@ -11,10 +11,25 @@ use ui::vm::{FogView, MapNoteView, MapView, MinimapView};
 
 /// The area's picture (`lbl_map<area>`), when the campaign's install has
 /// it.
-fn picture(assets: &mut GuiAssets, module: &ModuleData) -> Option<String> {
-    let picture = format!("lbl_map{}", module.area);
+fn picture(assets: &mut GuiAssets, module: &ModuleData, sandbox: bool) -> Option<String> {
+    let game = artwork_game(module, sandbox);
+    let name = format!("lbl_map{}", module.area);
+    let picture = if game == module.game {
+        name
+    } else {
+        let owner = vfs::Game::from_key(game)?;
+        ui::assets::preview(owner, &name)
+    };
     assets.texture(ui::skin::Source::Campaign, &picture)?;
     Some(picture)
+}
+
+/// Sandbox may play this map with the other campaign's rules.
+fn artwork_game(module: &ModuleData, sandbox: bool) -> &str {
+    if sandbox && let Some(destination) = ui::sandbox::destination_for_module(&module.name, None) {
+        return destination.game.key();
+    }
+    &module.game
 }
 
 /// The share of a map picture's width its map takes: KOTOR 1's the left
@@ -76,13 +91,14 @@ pub(crate) fn minimap(
     module: &ModuleData,
     snapshot: &Snapshot,
     body: &EntityState,
+    sandbox: bool,
 ) -> Option<MinimapView> {
     // A jammed map (TSL's `DisableMap`) hides the minimap.
     let map = map.filter(|_| !snapshot.screens.map_disabled)?;
     let [across, down] = place(map, body);
-    let used = used_width(&module.game);
+    let used = used_width(artwork_game(module, sandbox));
     Some(MinimapView {
-        picture: picture(assets, module)?,
+        picture: picture(assets, module, sandbox)?,
         at: [across * used, down],
         spin: spin(map, body),
         used,
@@ -100,6 +116,7 @@ pub(crate) fn page(
     level: &sim::Level,
     snapshot: &Snapshot,
     seat: Seat,
+    sandbox: bool,
 ) -> Option<MapView> {
     let module = level.module()?;
     let area = assets
@@ -154,8 +171,8 @@ pub(crate) fn page(
         .collect();
     Some(MapView {
         area,
-        picture: picture(assets, module),
-        used: used_width(&module.game),
+        picture: picture(assets, module, sandbox),
+        used: used_width(artwork_game(module, sandbox)),
         player: body.map(|body| (place(map, body), spin(map, body))),
         party: snapshot
             .entities

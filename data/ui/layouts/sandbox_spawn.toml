@@ -1,0 +1,498 @@
+# Native KOTOR controls supply the Sandbox NPC menu art and fonts.
+layout = "sandbox_spawn"
+frame = [800, 600]
+
+[root]
+like = "saveload"
+
+[[control]]
+tag = "BTN_NPC_ROSTER"
+part = "saveload:BTN_SAVELOAD"
+left = 195
+top = 61
+width = 168
+height = 30
+
+[[control]]
+tag = "EDIT_NPC_SEARCH"
+part = "saveload:BTN_SAVELOAD"
+left = 195
+top = 101
+width = 291
+height = 29
+
+[[control]]
+tag = "LB_GAMES"
+part = "saveload:LB_GAMES"
+left = 195
+top = 135
+width = 291
+height = 263
+padding = 3
+row_height = 25
+
+[[control]]
+tag = "BTN_NPC_AI"
+part = "saveload:BTN_SAVELOAD"
+left = 195
+top = 447
+width = 191
+height = 29
+
+[[control]]
+tag = "BTN_NPC_TARGET"
+part = "saveload:BTN_SAVELOAD"
+left = 390
+top = 447
+width = 191
+height = 29
+
+[[control]]
+tag = "LBL_NPC_GLOW"
+part = "saveload:LBL_SCREENSHOT"
+left = 498
+top = 101
+width = 278
+height = 175
+
+[[control]]
+tag = "LBL_SCREENSHOT"
+part = "saveload:LBL_SCREENSHOT"
+left = 498
+top = 101
+width = 278
+height = 175
+
+[[control]]
+tag = "LBL_PLANETNAME"
+part = "saveload:LBL_PLANETNAME"
+left = 498
+top = 279
+width = 278
+height = 21
+
+[[control]]
+tag = "LBL_NPC_VARIANT"
+part = "saveload:LBL_PLANETNAME"
+left = 522
+top = 343
+width = 230
+height = 24
+
+[[control]]
+tag = "BTN_VARIANT_PREV"
+part = "saveload:BTN_SAVELOAD"
+left = 498
+top = 343
+width = 23
+height = 24
+
+[[control]]
+tag = "BTN_VARIANT_NEXT"
+part = "saveload:BTN_SAVELOAD"
+left = 753
+top = 343
+width = 23
+height = 24
+
+[[control]]
+tag = "LBL_NPC_APPEARANCE"
+part = "saveload:LBL_PLANETNAME"
+left = 522
+top = 371
+width = 230
+height = 24
+
+[[control]]
+tag = "BTN_LOOK_PREV"
+part = "saveload:BTN_SAVELOAD"
+left = 498
+top = 371
+width = 23
+height = 24
+
+[[control]]
+tag = "BTN_LOOK_NEXT"
+part = "saveload:BTN_SAVELOAD"
+left = 753
+top = 371
+width = 23
+height = 24
+
+[[control]]
+tag = "BTN_NPC_FACTION"
+part = "saveload:BTN_SAVELOAD"
+left = 195
+top = 406
+width = 142
+height = 30
+
+[[control]]
+tag = "BTN_SAVELOAD"
+part = "saveload:BTN_SAVELOAD"
+left = 343
+top = 406
+width = 142
+height = 30
+
+[[control]]
+tag = "LBL_NPC_LEVEL_HEALTH"
+part = "saveload:LBL_PLANETNAME"
+left = 498
+top = 300
+width = 278
+height = 21
+
+[[control]]
+tag = "LBL_NPC_FORCE_FEATS"
+part = "saveload:LBL_PLANETNAME"
+left = 498
+top = 321
+width = 278
+height = 21
+
+[[control]]
+tag = "BTN_COPY_TO_TOOL"
+part = "saveload:BTN_SAVELOAD"
+left = 490
+top = 406
+width = 286
+height = 30
+
+[[control]]
+tag = "BTN_NPC_CUSTOM"
+part = "saveload:BTN_SAVELOAD"
+left = 367
+top = 61
+width = 168
+height = 30
+
+[[control]]
+tag = "LBL_EDIT_HP"
+part = "saveload:LBL_PLANETNAME"
+left = 219
+top = 101
+width = 95
+height = 36
+
+[[control]]
+tag = "BTN_NPC_HP_DOWN"
+part = "saveload:BTN_SAVELOAD"
+left = 195
+top = 101
+width = 23
+height = 36
+
+[[control]]
+tag = "BTN_NPC_HP_UP"
+part = "saveload:BTN_SAVELOAD"
+left = 315
+top = 101
+width = 23
+height = 36
+
+[[control]]
+tag = "LBL_EDIT_FP"
+part = "saveload:LBL_PLANETNAME"
+left = 368
+top = 101
+width = 94
+height = 36
+
+[[control]]
+tag = "BTN_NPC_FP_DOWN"
+part = "saveload:BTN_SAVELOAD"
+left = 344
+top = 101
+width = 23
+height = 36
+
+[[control]]
+tag = "BTN_NPC_FP_UP"
+part = "saveload:BTN_SAVELOAD"
+left = 463
+top = 101
+width = 23
+height = 36
+
+[[control]]
+tag = "LBL_EDIT_FEAT"
+part = "saveload:LBL_PLANETNAME"
+left = 195
+top = 205
+width = 143
+height = 23
+
+[[control]]
+tag = "LBL_EDIT_ADDED"
+part = "saveload:LBL_PLANETNAME"
+left = 344
+top = 205
+width = 142
+height = 23
+
+[[control]]
+tag = "LB_NPC_FEATS"
+part = "saveload:LB_GAMES"
+left = 195
+top = 228
+width = 143
+height = 109
+padding = 3
+row_height = 25
+
+[[control]]
+tag = "LB_NPC_ADDED_FEATS"
+part = "saveload:LB_GAMES"
+left = 344
+top = 228
+width = 142
+height = 109
+padding = 3
+row_height = 25
+
+[[control]]
+tag = "BTN_NPC_ADD_FEAT"
+part = "saveload:BTN_SAVELOAD"
+left = 195
+top = 369
+width = 143
+height = 27
+
+[[control]]
+tag = "BTN_NPC_REMOVE_FEAT"
+part = "saveload:BTN_SAVELOAD"
+left = 344
+top = 369
+width = 142
+height = 27
+
+[[control]]
+tag = "BTN_NPC_WEAPON_SINGLE"
+part = "saveload:BTN_SAVELOAD"
+left = 498
+top = 101
+width = 136
+height = 30
+
+[[control]]
+tag = "BTN_NPC_WEAPON_MODE"
+part = "saveload:BTN_SAVELOAD"
+left = 640
+top = 101
+width = 136
+height = 30
+
+[[control]]
+tag = "LBL_NPC_MAIN_HAND"
+part = "saveload:LBL_PLANETNAME"
+left = 498
+top = 166
+width = 136
+height = 22
+
+[[control]]
+tag = "LBL_NPC_OFF_HAND"
+part = "saveload:LBL_PLANETNAME"
+left = 640
+top = 166
+width = 136
+height = 22
+
+[[control]]
+tag = "LB_NPC_WEAPONS"
+part = "saveload:LB_GAMES"
+left = 498
+top = 171
+width = 278
+height = 190
+padding = 3
+row_height = 25
+
+[[control]]
+tag = "LB_NPC_MAIN_HAND"
+part = "saveload:LB_GAMES"
+left = 498
+top = 189
+width = 136
+height = 172
+padding = 3
+row_height = 25
+
+[[control]]
+tag = "LB_NPC_OFF_HAND"
+part = "saveload:LB_GAMES"
+left = 640
+top = 189
+width = 136
+height = 172
+padding = 3
+row_height = 25
+
+[[control]]
+tag = "BTN_NPC_ABILITY_MODE"
+part = "saveload:BTN_SAVELOAD"
+left = 195
+top = 141
+width = 143
+height = 28
+
+[[control]]
+tag = "BTN_EDIT_HOSTILITY"
+part = "saveload:BTN_SAVELOAD"
+left = 344
+top = 141
+width = 142
+height = 28
+
+[[control]]
+tag = "BTN_CLEAR_SANDBOX_NPCS"
+part = "saveload:BTN_SAVELOAD"
+left = 585
+top = 447
+width = 191
+height = 29
+
+[[control]]
+tag = "BTN_DELETE_SANDBOX_NPC"
+part = "saveload:BTN_SAVELOAD"
+left = 195
+top = 406
+width = 286
+height = 30
+
+[[control]]
+tag = "BTN_NPC_SINGLE_COLOUR_PREV"
+part = "saveload:BTN_SAVELOAD"
+left = 498
+top = 364
+width = 23
+height = 27
+
+[[control]]
+tag = "LBL_NPC_SINGLE_COLOUR"
+part = "saveload:LBL_PLANETNAME"
+left = 522
+top = 364
+width = 230
+height = 27
+
+[[control]]
+tag = "BTN_NPC_SINGLE_COLOUR_NEXT"
+part = "saveload:BTN_SAVELOAD"
+left = 753
+top = 364
+width = 23
+height = 27
+
+[[control]]
+tag = "BTN_NPC_MAIN_COLOUR_PREV"
+part = "saveload:BTN_SAVELOAD"
+left = 498
+top = 364
+width = 23
+height = 27
+
+[[control]]
+tag = "LBL_NPC_MAIN_COLOUR"
+part = "saveload:LBL_PLANETNAME"
+left = 522
+top = 364
+width = 88
+height = 27
+
+[[control]]
+tag = "BTN_NPC_MAIN_COLOUR_NEXT"
+part = "saveload:BTN_SAVELOAD"
+left = 611
+top = 364
+width = 23
+height = 27
+
+[[control]]
+tag = "BTN_NPC_OFF_COLOUR_PREV"
+part = "saveload:BTN_SAVELOAD"
+left = 640
+top = 364
+width = 23
+height = 27
+
+[[control]]
+tag = "LBL_NPC_OFF_COLOUR"
+part = "saveload:LBL_PLANETNAME"
+left = 664
+top = 364
+width = 88
+height = 27
+
+[[control]]
+tag = "BTN_NPC_OFF_COLOUR_NEXT"
+part = "saveload:BTN_SAVELOAD"
+left = 753
+top = 364
+width = 23
+height = 27
+
+[[control]]
+tag = "BTN_SB_GOD"
+part = "saveload:BTN_SAVELOAD"
+left = 195
+top = 482
+width = 191
+height = 29
+
+[[control]]
+tag = "BTN_SB_FLY"
+part = "saveload:BTN_SAVELOAD"
+left = 390
+top = 482
+width = 191
+height = 29
+
+[[control]]
+tag = "BTN_SB_MAP"
+part = "saveload:BTN_SAVELOAD"
+left = 585
+top = 482
+width = 191
+height = 29
+
+[[control]]
+tag = "EDIT_SB_ABILITY"
+part = "saveload:BTN_SAVELOAD"
+left = 195
+top = 173
+width = 291
+height = 28
+
+[[control]]
+tag = "EDIT_SB_WEAPON"
+part = "saveload:BTN_SAVELOAD"
+left = 498
+top = 136
+width = 278
+height = 29
+
+[[control]]
+tag = "LBL_SELECTED_ABILITY"
+part = "saveload:LBL_PLANETNAME"
+left = 195
+top = 338
+width = 291
+height = 28
+
+[[control]]
+tag = "BTN_SB_CLOSE"
+part = "saveload:BTN_SAVELOAD"
+left = 698
+top = 61
+width = 78
+height = 30
+
+[[control]]
+tag = "BTN_SB_CHARACTER"
+part = "saveload:BTN_SAVELOAD"
+left = 539
+top = 61
+width = 153
+height = 30

@@ -89,6 +89,45 @@ fn marked(kept: &StoryModule) -> Vec<Origin> {
 pub type ItemLookup<'a> = &'a dyn Fn(&str) -> Option<ItemFacts>;
 
 impl Story {
+    /// Bring a player into an already prepared map without importing campaign state.
+    pub fn restore_player(world: &mut SimWorld, character: &StoryCharacter) -> Result<(), String> {
+        let mut character = character.clone();
+        character.locals = Default::default();
+        character.flags = Default::default();
+        let story = Self {
+            party: vec![character],
+            ..Self::default()
+        };
+        let level = world.level().clone();
+        let mut restore = Restore {
+            story: &story,
+            level: &level,
+            catalog: level.scripts().map(|library| library.items()),
+            snapshot: world.snapshot(),
+            state: world.script_state().clone(),
+            holders: BTreeMap::new(),
+            members: Vec::new(),
+            personas: Vec::new(),
+            lost: Vec::new(),
+        };
+        restore.players(true);
+        if !restore.lost.is_empty() {
+            return Err(restore.lost.join("\n"));
+        }
+        let mut copied = SimWorld::from_snapshot_with_rules(
+            &restore.snapshot,
+            level.clone(),
+            std::sync::Arc::new(world.rules().clone()),
+        )
+        .map_err(|error| error.to_string())?;
+        copied.set_script_state(restore.state);
+        for persona in restore.personas {
+            copied.set_persona(persona);
+        }
+        *world = copied;
+        Ok(())
+    }
+
     /// The world this story restores in `level` (its module's, planned) for
     /// a session of `seats` (more when the story has players past them),
     /// and a line for each thing of the story it could not bring back. The
@@ -150,7 +189,7 @@ impl Story {
         };
         restore.globals();
         restore.balance();
-        restore.players();
+        restore.players(false);
         restore.companions();
         restore.switched();
         restore.puppets();
@@ -496,7 +535,7 @@ impl Restore<'_> {
 
     /// The players' characters, on their seats' bodies: sheet, points,
     /// career, persona; the party's XP.
-    fn players(&mut self) {
+    fn players(&mut self, refill: bool) {
         let story = self.story;
         for character in &story.party {
             let Some(seat) = character.seat else {
@@ -520,7 +559,11 @@ impl Restore<'_> {
             let sheet = self.sheet(base, &Career::new(), &[], character, &label);
             let entity = &mut self.snapshot.entities[at];
             entity.sheet = Some(sheet);
-            entity.fighter = Some(Self::fighter(&sheet, character));
+            entity.fighter = Some(if refill {
+                Fighter::of(&sheet)
+            } else {
+                Self::fighter(&sheet, character)
+            });
             put_flags(entity, None, &character.flags, &mut self.state);
             let id = entity.id.0;
             self.holders.insert(label, id);

@@ -18,8 +18,13 @@ use mod_manager::studio::{self, link_folder};
 use mod_manager::{Error, ErrorCode};
 use serde_json::{Value, json};
 
-use crate::mod_manager_m1::{Kjk, Temp, kjk, write_files};
-use crate::mod_manager_m2::{Served, set_access};
+#[cfg(unix)]
+use crate::mod_manager_m1::write_files;
+use crate::mod_manager_m1::{Kjk, Temp, kjk};
+use crate::mod_manager_m2::Served;
+#[cfg(unix)]
+use crate::mod_manager_m2::set_access;
+#[cfg(unix)]
 use crate::mod_manager_m5_models::mod_toml;
 
 pub(crate) const CLAUDE: &str = "Claude Code";

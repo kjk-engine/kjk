@@ -167,10 +167,15 @@ impl Screen for SaveLoad {
         match control.tag.as_str() {
             "LBL_PANELNAME" if self.saving => text(strings::SAVE_TITLE),
             "LBL_PANELNAME" => text(strings::LOAD_TITLE),
-            "LB_GAMES" => {
-                self.browse
-                    .list(self.saving.then_some(strings::NEW_SAVE), vm, self.pointed)
-            }
+            "LB_GAMES" => self.browse.list(
+                if self.saving {
+                    &[strings::NEW_SAVE]
+                } else {
+                    &[]
+                },
+                vm,
+                self.pointed,
+            ),
             "LBL_PLANETNAME" => text(planet_and_area(self.area(vm)).0),
             "LBL_AREANAME" => text(planet_and_area(self.area(vm)).1),
             "LBL_TIMEPLAYED" => time_played(save),

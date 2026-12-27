@@ -64,6 +64,7 @@ fn arena_for(seats: u8, rules: bool, mate: bool) -> Result<(SimWorld, Rules, u32
         yaw: entry.yaw,
         pit: -3.0,
         respawn_ms: RESPAWN_MS,
+        workbench: None,
         terminal: Some(super::arena::Terminal {
             at: [x + 1.0, y, z],
             yaw: entry.yaw,
@@ -726,4 +727,253 @@ fn pit_and_respawn() -> Result<String, String> {
             back.lost
         ),
     )
+}
+
+/// Run the persistent Sandbox orders using the same arena fixture as the combat probes.
+pub fn sandbox_orders() -> Result<(), String> {
+    let (mut world, _) = arena()?;
+    let (who, sheet) = mine(&run(&mut world, &[], 2), Seat(0))?;
+    let mut state = world.script_state().clone();
+    let mut sandbox = crate::sandbox::State::default();
+    sandbox
+        .levels
+        .insert(who.0, vec![(sheet, vec![(0, sheet.level)], 0)]);
+    state.sandbox = Some(sandbox);
+    state.careers.insert(who.0, vec![(0, sheet.level)]);
+    world.set_script_state(state);
+    run(&mut world, &[ArenaOrder::SandboxJedi { who, class: 3 }], 2);
+    if world.script_state().careers[&who.0].get(1) != Some(&(3, 0)) {
+        return Err("Jedi selection must add a zero-level class".into());
+    }
+    run(&mut world, &[ArenaOrder::God], 2);
+    let (_, current) = mine(&world.snapshot(), Seat(0))?;
+    let after = run(
+        &mut world,
+        &[ArenaOrder::SandboxReset { who, all: true }],
+        2,
+    );
+    let (_, reset) = mine(&after, Seat(0))?;
+    if world.script_state().careers[&who.0].len() != 1 || current.flags != reset.flags {
+        return Err("reset failed to restore career while retaining God Mode".into());
+    }
+    // An imported multiclass build has no earlier Sandbox checkpoints.
+    let prepare = |world: &mut SimWorld, level| {
+        let mut state = world.script_state().clone();
+        let sandbox = state.sandbox.take();
+        world.set_script_state(state);
+        let result = run(
+            world,
+            &[ArenaOrder::Rebuild {
+                who,
+                class: 0,
+                level,
+                second: Some((3, level - 3)),
+            }],
+            3,
+        );
+        let mut state = world.script_state().clone();
+        state.sandbox = sandbox;
+        world.set_script_state(state);
+        result
+    };
+    let imported = prepare(&mut world, 4);
+    let (_, imported_sheet) = mine(&imported, Seat(0))?;
+    if imported_sheet.level != 4 {
+        return Err("failed to prepare a multiclass import".into());
+    }
+    let xp = world.script_state().xp(crate::inventory::PARTY);
+    let reset = run(
+        &mut world,
+        &[ArenaOrder::SandboxReset { who, all: true }],
+        3,
+    );
+    let (_, first) = mine(&reset, Seat(0))?;
+    if first.level != 1
+        || world.script_state().careers[&who.0].len() != 1
+        || world.script_state().xp(crate::inventory::PARTY) != xp
+    {
+        return Err("import reset lost XP or retained second class".into());
+    }
+    let mut state = world.script_state().clone();
+    state.sandbox.as_mut().ok_or("lost Sandbox")?.levels.insert(
+        who.0,
+        vec![
+            (first, vec![(0, 1)], 0),
+            (imported_sheet, vec![(0, 3), (3, 1)], 0),
+        ],
+    );
+    world.set_script_state(state);
+    if mine(&prepare(&mut world, 5), Seat(0))?.1.level != 5 {
+        return Err("failed to prepare level five".into());
+    }
+    let undone = run(
+        &mut world,
+        &[ArenaOrder::SandboxReset { who, all: false }],
+        3,
+    );
+    if mine(&undone, Seat(0))?.1.level != 4
+        || world.script_state().careers[&who.0].get(1) != Some(&(3, 1))
+    {
+        return Err("single undo did not restore the latest checkpoint".into());
+    }
+    let order = ArenaOrder::SandboxSpawn {
+        spawn: crate::sandbox::Spawn {
+            template: FOE.into(),
+            appearance: None,
+        },
+        hostile: true,
+        ai: false,
+        target_player: false,
+    };
+    // Aim at the open floor two metres away. The default five-metre
+    // placement on this map lies on the far side of a wall.
+    let spawn_near = |world: &mut SimWorld| -> Result<Snapshot, String> {
+        let body = world
+            .snapshot()
+            .own(Seat(0))
+            .and_then(|me| me.player)
+            .ok_or("no player")?;
+        let view = crate::moves::view_angles(44.0, 34.0);
+        let mut input = TickInput::default();
+        input.insert(
+            Seat(0),
+            Command {
+                angles: std::array::from_fn(|i| view[i].wrapping_sub(body.view_offset[i])),
+                ..Command::default()
+            },
+        );
+        input.act(Seat(0), Action::Arena(order.clone()));
+        let tick = world.tick() + 1;
+        crate::step(world, tick, &input, 8, StepReason::Authority);
+        Ok(run(world, &[], 9))
+    };
+    let spawned = spawn_near(&mut world)?;
+    let id = foes(&spawned)
+        .first()
+        .ok_or("no Sandbox NPC after spawn")?
+        .id
+        .0;
+    use sim_core::hooks::combatant_flags as flags;
+    let passive = super::sim_v7::actor_flags(world.script_state(), id, flags::NEUTRAL);
+    if passive != flags::ALLY | flags::PASSIVE | flags::IGNORE_PARTY {
+        return Err("wrong Classic flags for a passive ally".into());
+    }
+    let edit = crate::sandbox::Customization {
+        hp: 173,
+        fp: 0,
+        feats: Vec::new(),
+        powers: Vec::new(),
+        weapons: crate::sandbox::Weapons::Default,
+        hostility: crate::sandbox::Hostility::Keep,
+    };
+    let aimed = |world: &mut SimWorld,
+                 snapshot: &Snapshot,
+                 order: ArenaOrder|
+     -> Result<Snapshot, String> {
+        use crate::combat::mind;
+        let body = snapshot
+            .own(Seat(0))
+            .and_then(|me| me.player)
+            .ok_or("no player body")?;
+        let mut target = foes(snapshot).first().ok_or("missing target")?.position;
+        target[2] += 0.35;
+        let (pitch, yaw) = mind::aim(
+            crate::math::scale(mind::crosshair(&body), collision::UNIT),
+            target,
+        );
+        let view = crate::moves::view_angles(pitch, yaw);
+        let mut input = TickInput::default();
+        input.insert(
+            Seat(0),
+            Command {
+                angles: std::array::from_fn(|i| view[i].wrapping_sub(body.view_offset[i])),
+                ..Command::default()
+            },
+        );
+        input.act(Seat(0), Action::Arena(order));
+        let tick = world.tick() + 1;
+        Ok(crate::step(world, tick, &input, 8, StepReason::Authority))
+    };
+    let edited = aimed(&mut world, &spawned, ArenaOrder::SandboxCustomize(edit))?;
+    let actor = foes(&edited)
+        .into_iter()
+        .find(|actor| actor.id.0 == id)
+        .ok_or("NPC missing after customization")?;
+    let sheet = actor.sheet.ok_or("missing customized NPC sheet")?;
+    if sheet.force_points() != 0
+        || actor
+            .fighter
+            .is_none_or(|fighter| fighter.hp != 173 * crate::script::HUNDREDTHS || fighter.fp != 0)
+    {
+        return Err(format!(
+            "customization failed at {:?}: {:?}, Force pool {}",
+            actor.position,
+            actor.fighter.map(|f| (f.hp, f.fp)),
+            sheet.force_points()
+        ));
+    }
+    run(
+        &mut world,
+        &[ArenaOrder::SandboxNpcSettings {
+            ai: true,
+            target_player: false,
+        }],
+        2,
+    );
+    let settings = world
+        .script_state()
+        .sandbox
+        .as_ref()
+        .and_then(|s| s.actors.get(&id))
+        .ok_or("actor lost after spawn")?;
+    if !settings.ai || settings.target_player {
+        return Err("AI and Target Player did not update the spawned NPC".into());
+    }
+    let save = crate::Save {
+        hz: crate::TICK_HZ,
+        level: world.level().id(),
+        snapshot: world.snapshot(),
+        script: world.script_state().clone(),
+        stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
+    };
+    world = crate::Save::decode(&save.encode())
+        .map_err(|e| e.to_string())?
+        .world_as_saved(world.level().clone())
+        .map_err(|e| e.to_string())?;
+    let active = super::sim_v7::actor_flags(world.script_state(), id, flags::HOSTILE);
+    if active != flags::HOSTILE | flags::IGNORE_PARTY {
+        return Err("reloaded Classic hostile lost its targeting settings".into());
+    }
+    let original = world.level().clone();
+    let mut module = (**original.module().ok_or("missing original module")?).clone();
+    module.name = "sandbox_second".into();
+    let second = original.clone().with_module(module);
+    world.install(second, None).map_err(|e| e.to_string())?;
+    run(&mut world, &[], 5);
+    if !world
+        .script_state()
+        .sandbox
+        .as_ref()
+        .is_some_and(|state| state.actors.contains_key(&id))
+    {
+        return Err("Sandbox lost a stashed NPC on the other map".into());
+    }
+    world.install(original, None).map_err(|e| e.to_string())?;
+    let returned = run(&mut world, &[], 5);
+    if !foes(&returned).iter().any(|actor| actor.id.0 == id) {
+        return Err("Sandbox NPC missing after returning to the original map".into());
+    }
+    let cleared = run(&mut world, &[ArenaOrder::SandboxClearNpcs], 10);
+    if !foes(&cleared).is_empty() {
+        return Err("Clear left a live NPC".into());
+    }
+    let next = spawn_near(&mut world)?;
+    aimed(&mut world, &next, ArenaOrder::SandboxDelete)?;
+    if !foes(&run(&mut world, &[], 10)).is_empty() {
+        return Err("Remove left a live NPC".into());
+    }
+    Ok(())
 }
