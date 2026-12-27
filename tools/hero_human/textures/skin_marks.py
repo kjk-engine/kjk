@@ -1,6 +1,6 @@
 """Wrinkles, freckles, age spots and the pattern of pigment, drawn in millimetres on the surface of the head.
 
-`skin_structure.py` uses these for the relief and the colour of a skin, and for the masks behind the creator's wrinkle and freckle sliders.
+`skin_structure.py` uses these for the relief and the colour of a skin, and for the pictures behind the creator's wrinkle and freckle sliders.
 All functions take a `Skin` and a `Noise` and return one number for each texel.
 """
 from __future__ import annotations
@@ -39,19 +39,33 @@ def lines(phase: xp.ndarray, gap: xp.ndarray | float, width: float, rng, noise, 
     return each * along * (0.72 * np.exp(-((d / width) ** 2)) + 0.28 * np.exp(-((d / (2.6 * width)) ** 2)))
 
 
-def near_line(p: xp.ndarray, points: np.ndarray) -> tuple[xp.ndarray, xp.ndarray]:
-    """The distance to a line through `points` in the front view, and the place along the line from 0 to 1. Both sides of the face count."""
-    x, y = np.abs(p[:, 0]), p[:, 1]
+def beside(p: xp.ndarray, points: np.ndarray) -> tuple[xp.ndarray, xp.ndarray]:
+    """How far each texel lies outside of a line that runs down the face, and the place along the line from 0 to 1. Inside is below 0.
+
+    The nearest point of the line would jump where the line bends, and leave a scar on the cheek. So each texel takes the mean of the
+    line's points, and near points count far more than others. The line goes on straight for 8 mm at both ends, and the place there is
+    0 or 1.
+    """
     long = np.r_[0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
-    best, at = xp.full(len(p), 1e9, "f4"), xp.zeros(len(p), "f4")
-    for k in range(len(points) - 1):
-        (ax, ay), (wx, wy) = points[k].tolist(), (points[k + 1] - points[k]).tolist()
-        t = np.clip(((x - ax) * wx + (y - ay) * wy) / (wx * wx + wy * wy), 0, 1)
-        d = np.hypot(x - ax - t * wx, y - ay - t * wy)
-        closer = d < best
-        best = np.where(closer, d, best)
-        at = np.where(closer, (float(long[k]) + t * float(long[k + 1] - long[k])) / float(long[-1]), at)
-    return best, at
+    even = np.arange(0, long[-1], 0.7)
+    line = np.stack([np.interp(even, long, points[:, k]) for k in range(2)], 1)
+    ways = np.gradient(line, axis=0)
+    ways /= np.linalg.norm(ways, axis=1, keepdims=True)
+    more = np.arange(0.7, 8.0, 0.7)[:, None]
+    line = np.concatenate([line[0] - more[::-1] * ways[0], line, line[-1] + more * ways[-1]])
+    places = np.r_[-more[::-1, 0], even, even[-1] + more[:, 0]] / even[-1]
+    ways = np.pad(ways, ((len(more), len(more)), (0, 0)), mode="edge")
+    out, place = xp.empty(len(p), "f4"), xp.empty(len(p), "f4")
+    flat = lambda a: up(a.astype("f4"))[None]  # noqa: E731
+    px, py, wx, wy, t = flat(line[:, 0]), flat(line[:, 1]), flat(ways[:, 0]), flat(ways[:, 1]), flat(places)
+    for i in range(0, len(p), 200_000):
+        dx, dy = np.abs(p[i : i + 200_000, :1]) - px, p[i : i + 200_000, 1:2] - py
+        near = np.exp(-np.sqrt(dx * dx + dy * dy) / 1.5)
+        total = np.maximum(near.sum(1), 1e-30)
+        # The line runs down the face, so its outer side is on the right of its way.
+        out[i : i + 200_000] = (near * (dy * wx - dx * wy)).sum(1) / total
+        place[i : i + 200_000] = np.clip((near * t).sum(1) / total, 0, 1)
+    return out, place
 
 
 def curve(points: list, steps: int = 24) -> np.ndarray:
@@ -73,21 +87,38 @@ def smile_fold(at: dict) -> np.ndarray:
     return curve([wing + [-2.0, -4.5], wing + [1.9, -11.3], mouth + [0.6, 14.6], mouth + [4.4, 9.2], mouth + [8.4, 3.0], mouth + [10.0, -4.0], mouth + [8.8, -13.0]])
 
 
-def wrinkles(skin, noise, share: dict, seed: int) -> dict[str, xp.ndarray]:
-    """Three masks from 0 to 1: the forehead with the lines between the brows, the eyes, and the mouth."""
+FURROW = 6.6  # millimetres between two furrows of a forehead
+EYES = 0.14  # millimetres that the lines beside the eyes are deep
+
+
+def rolls(d: xp.ndarray, gap: float, wide: xp.ndarray | float) -> xp.ndarray:
+    """How deep the skin lies from 0 to 1 at distance `d` from a crease. The skin between two creases is a roll, and halfway it is 0 deep."""
+    return 1 - np.sin(np.pi * np.clip(np.sqrt(d * d + 0.10 * wide * wide) / gap, 0, 0.5)) ** 0.85
+
+
+def bent(noise, p: xp.ndarray, size: float, k: int) -> xp.ndarray:
+    """Noise without corners. The plain noise is straight between two of its points, and a long furrow would show each bend."""
+    return 0.24 * sum(noise(p + row(s * size, 0, 0), size, k) for s in (-0.5, -0.25, 0.0, 0.25, 0.5))
+
+
+def smooth(noise, p: xp.ndarray, size: float, k: int) -> xp.ndarray:
+    """Noise that has no corner in any direction. A corner in the way of a fold would show as an edge across the cheek."""
+    out = xp.empty(len(p), "f4")
+    # In pieces, because a whole face would need too much memory.
+    for i in range(0, len(p), 1_000_000):
+        at = p[i : i + 1_000_000] / size + 17.3 * k
+        low = np.floor(at)
+        at -= low
+        out[i : i + 1_000_000] = noise((low + at * at * (3 - 2 * at) - 17.3 * k) * size, size, k)
+    return out
+
+
+def crows_feet(skin, noise, seed: int) -> xp.ndarray:
+    """A mask from 0 to 1 of the fine lines beside and below the eyes."""
     rng, p, at = np.random.default_rng(seed + 100), skin.p, places(skin)
     x, y, front = np.abs(p[:, 0]), p[:, 1], c.smoothstep(20, 60, p[:, 2])
-
-    # Lines across the forehead rise over each brow and sink in the middle.
-    rise = y - 3.0 * np.sin(np.pi * np.clip(x, 0, 60) / 78) ** 2 + 1.1 * noise(p, 26.0, 0) + 0.25 * noise(p, 6.0, 1)
-    field = share["forehead_region"] * (1 - c.smoothstep(38, 60, x + 3 * noise(p, 14.0, 2))) * c.smoothstep(at["brow"] + 9, at["brow"] + 17, y)
-    top = lines(rise / 7.4, 7.4, 0.62, rng, noise, p) + 0.35 * lines(rise / 3.1 + 0.4, 3.1, 0.36, rng, noise, p, 1.3)
-    frown = xp.zeros(len(p), "f4")
-    for side, (middle, tall) in enumerate(((7.4, 8.5), (8.6, 7.0))):
-        own = (p[:, 0] > 0) == bool(side)
-        d = np.abs(x - middle - 0.13 * (y - at["brow"]) - 0.7 * noise(p, 7.0, 3))
-        frown += own * np.exp(-((d / 0.75) ** 2)) * np.exp(-(((y - at["brow"] - 2) / tall) ** 2))
-    forehead = np.clip(top * field + 0.8 * frown, 0, 1)
+    # Other lines took these numbers once. Without this, the lines beside the eyes of every skin would change.
+    rng.uniform(size=1024)
 
     # Lines run out from the outer corner of the eye like a fan, and in soft arcs below the lid.
     dx, dy = np.hypot(x - at["outer"][0], np.minimum(p[:, 2] - at["outer"][2], 0)) * np.sign(x - at["outer"][0]), y - at["outer"][1]
@@ -100,21 +131,91 @@ def wrinkles(skin, noise, share: dict, seed: int) -> dict[str, xp.ndarray]:
     below = (xp.interp(x, up(low[:, 0]), up(low[:, 1])) - y).astype("f4")
     ends = c.smoothstep(at["inner"][0] - 3, at["inner"][0] + 6, x) * (1 - c.smoothstep(at["outer"][0] - 2, at["outer"][0] + 7, x)) * front
     bag = lines((below + 0.10 * np.abs(x - 34) + 0.7 * noise(p, 9.0, 0)) / 3.3, 3.3, 0.40, rng, noise, p) * ends * c.smoothstep(3.0, 5.0, below) * (1 - c.smoothstep(8.0, 14.0, below))
-    eyes = np.clip(fan + 0.65 * bag, 0, 1)
+    return np.clip(fan + 0.65 * bag, 0, 1)
 
-    # The fold from the nose to beside the mouth, the line from the corner down, and fine upright lines above the lips.
+
+def forehead_folds(p: xp.ndarray, at: dict, share: dict, same) -> tuple[xp.ndarray, xp.ndarray]:
+    """How many millimetres each texel lies above the first furrow of the forehead, and how much the forehead folds there.
+
+    `same` is the noise that all skins share. So a moving face deepens the furrows that it has at rest.
+    """
+    x, y = np.sqrt(p[:, 0] ** 2 + 64) - 8, p[:, 1]
+    bend = 2.2 * bent(same, p, 34.0, 0) + 1.2 * bent(same, p, 13.0, 1) + 0.25 * bent(same, p, 5.0, 2)
+    rise = y - at["brow"] - 3.2 * np.sin(np.pi * np.clip(x, 0, 60) / 78) ** 2 + bend + 2.0
+    return rise, share["forehead_region"] * (1 - c.smoothstep(36, 60, x + 3 * same(p, 14.0, 2))) * c.smoothstep(at["brow"] + 6, at["brow"] + 18, y)
+
+
+def frown_folds(p: xp.ndarray, at: dict, same, wide: float = 0.9):
+    """The height of the two upright folds between the brows, from -1 to about 0.2. They differ, and they are uneven."""
+    x, out = np.abs(p[:, 0]), xp.zeros(len(p), "f4")
+    for side, (middle, low, high, deep, lean) in enumerate(((7.4, 8.0, 11.0, 1.0, 0.17), (9.0, 7.5, 9.0, 0.9, 0.10))):
+        own = (p[:, 0] > 0) == bool(side)
+        up_from = p[:, 1] - at["brow"] - 1.0
+        d = x - middle - lean * up_from - 0.016 * up_from * np.abs(up_from) - 1.3 * smooth(same, p, 11.0, 3) - 0.4 * smooth(same, p, 4.0, 1)
+        tall = np.exp(-(np.abs(up_from / np.where(up_from > 0, high, low)) ** 2.0)) * np.clip(0.9 + 0.3 * smooth(same, p, 6.0, 5), 0.6, 1.2)
+        w = wide * np.clip(1 + 0.4 * smooth(same, p, 7.0, 1), 0.6, 1.6)
+        out += own * tall * (0.17 * np.exp(-(((np.abs(d) - 4.6) / 2.6) ** 2)) - deep * (0.22 * np.exp(-((d / w) ** 2)) + 0.78 * np.exp(-((np.abs(d) / 2.6) ** 1.3))))
+    return out
+
+
+def wrinkles(skin, noise, same, share: dict, seed: int) -> dict[str, xp.ndarray]:
+    """The heights in millimetres of the wrinkles of the forehead with the folds between the brows, of the eyes, and around the mouth.
+
+    Wrinkles are folds of the skin and not lines on it. So the skin between two furrows swells, and the cheek hangs over the lip.
+    """
+    rng, p, at = np.random.default_rng(seed + 300), skin.p, places(skin)
+    x, y, front = np.abs(p[:, 0]), p[:, 1], c.smoothstep(20, 60, p[:, 2])
+
+    # The skin between two furrows is a roll, and two rolls meet in a crease.
+    # Each furrow has its own depth, length and middle. Halfway between two furrows the height is 0.
+    def furrows(rise, gap, deep, crease, wide, reach, uneven):
+        phase = rise / gap
+        k = np.round(phase)
+        n = k.astype("i4") % 64
+        d = np.abs(phase - k) * gap
+        each = up(rng.uniform(0.35, 1.0, 64))[n]
+        middle, half = up(rng.uniform(-16, 16, 64))[n], up(rng.uniform(*reach, 64))[n]
+        ends = np.exp(-(np.abs((p[:, 0] - middle) / half) ** 2.6))
+        along = np.clip(0.78 + uneven * noise(p * row(1, 0.3, 1) + (k * 13.7)[:, None], 13.0, 5), 0.0, 1.3)
+        w = wide * np.clip(1 + 0.45 * noise(p + (k * 7.1)[:, None], 9.0, 4), 0.55, 1.7)
+        return -each * ends * along * (deep * rolls(d, gap, w) + crease * np.exp(-((d / w) ** 2)))
+
+    rise, field = forehead_folds(p, at, share, same)
+    # Real foreheads have a furrow about every 6 mm. Some are deep and long, and finer ones lie between them.
+    forehead = field * furrows(rise, FURROW, 1.35, 0.20, 0.95, (26, 60), 0.45)
+    forehead += field * furrows(rise + 1.8 * noise(p, 9.0, 3), 2.9, 0.09, 0.05, 0.42, (8, 22), 0.95)
+    forehead += 1.15 * front * frown_folds(p, at, same)
+
+    # From the nose to beside the mouth the cheek hangs over the lip. So the fold is a step and not a line.
+    def step(line, wander, high, soft, reach, deep, wide, ways, blunt=0.0):
+        d, t = beside(p + wander * xp.stack([smooth(noise, p, 9.0, k) for k in range(3)], 1), line)
+        over = np.maximum(d, 0)
+        # The fold begins as a round dent beside the nose, turns into a step further down, and runs out softly.
+        soft = soft * (1 + blunt * (1 - c.smoothstep(0.0, 0.45, t)) + 0.9 * c.smoothstep(0.45, 0.9, t))
+        hang = high * (1 - np.exp(-((over / soft) ** 1.7))) * np.exp(-((over / reach) ** 2))
+        w = wide * np.clip(1 + 0.35 * smooth(noise, p, 6.0, 4), 0.5, 1.6) * (1 + 0.8 * c.smoothstep(0.45, 0.9, t))
+        return front * ways(t) * (hang - deep * np.exp(-((np.minimum(d, 0) / (3.0 * w)) ** 2)) * np.exp(-((over / (1.4 * w)) ** 2)))
+
     mouth = at["mouth"]
-    fold = smile_fold(at)
-    d, t = near_line(p + 0.6 * xp.stack([noise(p, 8.0, k) for k in range(3)], 1), fold)
-    side = (0.55 * np.exp(-((d / 0.8) ** 2)) + 0.45 * np.exp(-((d / 2.6) ** 2))) * c.smoothstep(0.0, 0.18, t) * (1 - 0.95 * c.smoothstep(0.55, 1.0, t))
-    d, t = near_line(p + 0.5 * xp.stack([noise(p, 7.0, k + 2) for k in range(3)], 1), curve([[mouth[0] + 1.5, mouth[1] - 2], [mouth[0] + 4, mouth[1] - 9], [mouth[0] + 4.5, mouth[1] - 18]]))
-    down = 0.6 * (0.5 * np.exp(-((d / 0.7) ** 2)) + 0.5 * np.exp(-((d / 2.0) ** 2))) * c.smoothstep(0.0, 0.2, t) * (1 - c.smoothstep(0.35, 1.0, t))
-    over = share["upper_lip_region"] * c.smoothstep(at["lip_top"] - 5, at["lip_top"] + 1, y) * (1 - c.smoothstep(at["lip_top"] + 3, at["lip_top"] + 9, y))
-    fine = lines((p[:, 0] * (1 + 0.012 * (y - at["lip_top"])) + 0.5 * noise(p, 5.0, 1)) / 2.7, 2.7, 0.34, rng, noise, p, 1.3) * over
-    chin = near_line(p, curve([[0, at["lip_low"] - 5.0], [9, at["lip_low"] - 5.6], [18, at["lip_low"] - 9.0]]))[0]
-    crease = 0.35 * np.exp(-((chin / 1.9) ** 2))
-    around = np.clip((side + down + 0.40 * fine + crease) * front, 0, 1)
-    return {"wrinkles_forehead": forehead, "wrinkles_eyes": eyes, "wrinkles_mouth": around}
+    around = step(smile_fold(at), 0.9, 2.5, 4.2, 15.0, 0.50, 1.05, lambda t: c.smoothstep(0.0, 0.28, t) * (1 - c.smoothstep(0.42, 0.92, t)), 0.8)
+    down = curve([[mouth[0] + 1.5, mouth[1] - 2], [mouth[0] + 4, mouth[1] - 9], [mouth[0] + 4.5, mouth[1] - 20]])
+    around += step(down, 0.9, 1.1, 4.2, 10.0, 0.40, 1.0, lambda t: c.smoothstep(0.0, 0.25, t) * (1 - c.smoothstep(0.4, 1.0, t)))
+
+    # A second, softer fold hangs beside the first one.
+    wing = at["wing"]
+    outer = curve([[wing[0] + 17, wing[1] - 8], [mouth[0] + 15, mouth[1] + 9], [mouth[0] + 18, mouth[1] - 4], [mouth[0] + 15, mouth[1] - 17]])
+    around += step(outer, 1.6, 0.9, 4.6, 11.0, 0.12, 1.3, lambda t: c.smoothstep(0.1, 0.5, t) * (1 - c.smoothstep(0.6, 1.0, t)))
+
+    # Fine upright lines above the lips. They begin at the lip, and few of them are long.
+    above = y - at["lip_top"]
+    ray = p[:, 0] * (1 + 0.010 * above) + 0.9 * noise(p, 6.0, 1)
+    k = np.round(ray / 2.9)
+    n = k.astype("i4") % 64
+    long = up(rng.uniform(1.5, 8.0, 64))[n]
+    d = (ray / 2.9 - k) * 2.9 + up(rng.uniform(-0.7, 0.7, 64))[n]
+    fine = up(rng.uniform(0.15, 1.0, 64))[n] * np.exp(-((d / 0.55) ** 2)) * (1 - c.smoothstep(0.3, 1.0, above / long))
+    around -= 0.16 * fine * share["upper_lip_region"] * c.smoothstep(-4, 0.5, above) * front
+    return {"wrinkles_forehead": forehead, "wrinkles_eyes": -EYES * crows_feet(skin, noise, seed), "wrinkles_mouth": around}
 
 
 def spots(skin, noise, gap: float, sizes: tuple[float, float], some: float, rng, spread, nearest, sharp: float = 2.6) -> xp.ndarray:

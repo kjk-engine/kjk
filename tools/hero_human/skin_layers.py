@@ -3,6 +3,7 @@
 A recipe is a dictionary, and the same recipe works in the build scripts and in Studio:
     {"tone": [r, g, b], "layers": {"lipstick": {"color": [r, g, b], "amount": 0.6, "rough": -0.1}}}
 Colours are picture values from 0 to 1. `tone` multiplies the skin. A layer's colour goes over the skin and keeps its pores.
+The wrinkles have no colour. Their pictures are normal maps, and `height` says how much of their relief the skin gets.
 `pores` says how deep the pores and fine lines are. 1 is the painted skin as it is, and 0 is smooth skin.
 """
 from __future__ import annotations
@@ -31,9 +32,9 @@ DEFAULTS = {
     "stubble": {"color": (0.23, 0.18, 0.16), "amount": 0.5, "rough": 0.05},
     "scalp_hair": {"color": (0.13, 0.09, 0.07), "amount": 0.8, "rough": 0.10},
     "scar_brow": {"color": (0.84, 0.62, 0.55), "amount": 0.7, "rough": -0.05},
-    "wrinkles_forehead": {"height": -0.16},
-    "wrinkles_eyes": {"height": -0.14},
-    "wrinkles_mouth": {"height": -0.20},
+    "wrinkles_forehead": {"height": 1.0},
+    "wrinkles_eyes": {"height": 1.0},
+    "wrinkles_mouth": {"height": 1.0},
 }
 ORDER = list(DEFAULTS)
 # The colour of these layers is meant for the fairest skin, and the skin's tone changes it too.
@@ -63,7 +64,7 @@ def compose(face: Path, recipe: dict, size: int | None = None, masks: dict | Non
         normal = n / np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-6) * 0.5 + 0.5
     lum = color @ np.array([0.3, 0.59, 0.11], np.float32)
     detail = None
-    lift = np.zeros((size, size), np.float32)
+    slopes = np.zeros((size, size, 2), np.float32)
     layers = recipe.get("layers", {})
     unknown = set(layers) - set(ORDER)
     if unknown:
@@ -74,10 +75,11 @@ def compose(face: Path, recipe: dict, size: int | None = None, masks: dict | Non
         given = layers[name]
         given = {"amount": given} if isinstance(given, (int, float)) else given
         o = {**DEFAULTS[name], **given}
-        mask = picture((masks or {}).get(name) or face / "layers" / f"{name}.png", size)
         if "height" in o:
-            lift += mask * o["height"] * o.get("amount", 1.0)
+            relief = picture(face / "layers" / f"{name}_n.png", size, "RGB") * 255 - 128
+            slopes += relief[..., :2] / 127 * o["height"] * o.get("amount", 1.0)
             continue
+        mask = picture((masks or {}).get(name) or face / "layers" / f"{name}.png", size)
         if detail is None:
             small = Image.fromarray((np.clip(lum, 0, 1) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(size / 400))
             detail = np.clip(lum / np.maximum(np.asarray(small).astype(np.float32) / 255, 0.05), 0.5, 1.6)[..., None]
@@ -87,13 +89,9 @@ def compose(face: Path, recipe: dict, size: int | None = None, masks: dict | Non
             paint = paint * np.asarray(recipe.get("tone", (1, 1, 1)), np.float32)
         color = color * (1 - m) + paint * detail * m
         rough += mask * o["amount"] * o.get("rough", 0.0)
-    if lift.any():
-        # Heights are in millimetres. One texel is about 0.12 mm wide at 4096 texels.
-        mm = 0.125 * 4096 / size
-        gy, gx = np.gradient(lift)
+    if slopes.any():
         n = normal * 2 - 1
-        n[..., 0] -= gx / mm * n[..., 2]
-        n[..., 1] += gy / mm * n[..., 2]
+        n[..., :2] += slopes * n[..., 2:]
         n /= np.linalg.norm(n, axis=-1, keepdims=True)
         normal = n * 0.5 + 0.5
     return {"color": np.clip(color, 0, 1), "rough": np.clip(rough, 0.05, 1), "normal": np.clip(normal, 0, 1)}

@@ -242,8 +242,6 @@ def material(name: str, mod: Path, out: Path) -> dict:
                 # The smallest format stores two directions, and the third follows from them.
                 xy = a[..., :2].astype(np.float32) / 127.5 - 1
                 a[..., 2] = np.sqrt(np.maximum(1 - (xy * xy).sum(-1), 0)) * 127.5 + 128
-            # glTF wants green to point up the picture.
-            a[..., 1] = 255 - a[..., 1]
             Image.fromarray(a).save(out / f"{name}_n.png")
             m["normalTexture"] = {"file": f"{name}_n.png"}
     m["extras"] = {"kjk_keys": keys}

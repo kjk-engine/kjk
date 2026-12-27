@@ -417,13 +417,7 @@ fn paint(folder: &Path, texture: &str, kind: Kind, metal: bool) -> Result<Painte
     let clear = matches!(kind, Kind::Hair | Kind::Wet);
     color = small(color, MOST[0]);
     tint(&mut color, kind, &key, find("eye_iris_r").unwrap_or(0.14));
-    let normal = normal.map(|(picture, _)| {
-        let mut picture = small(picture, MOST[1]);
-        for texel in picture.data.as_chunks_mut::<4>().0 {
-            texel[1] = 255 - texel[1];
-        }
-        png(&picture, false)
-    });
+    let normal = normal.map(|(picture, _)| png(&small(picture, MOST[1]), false));
     // The brows' map holds the way of the hairs, not normals.
     let flow = find("hair_flow").is_some_and(|x| x > 0.5);
     let rm = rm.map(|(picture, _)| {

@@ -252,7 +252,7 @@ fn eye_set(smooth_n: vec3<f32>, bumpy_n: vec3<f32>, rough: f32, relief: vec2<f32
     // they break up its highlights.
     eye_soft_n = safe_normalize(smooth_n * 0.6 + bumpy_n * 0.4, smooth_n);
     eye_white_rough = clamp(rough * maps.kind_c.w, 0.03, 1.0);
-    eye_lean = eye_right * lean.x - eye_up * lean.y;
+    eye_lean = eye_right * lean.x + eye_up * lean.y;
     eye_turn = min(turn, 0.5);
     return mix(eye_white_rough, maps.kind_a.z, eye_iris);
 }

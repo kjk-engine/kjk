@@ -18,8 +18,8 @@ pub(crate) struct LayerDef {
     pub(crate) color: [f32; 3],
     pub(crate) amount: f32,
     pub(crate) rough: f32,
-    /// Millimetres that the skin is lifted. A layer with a height has no
-    /// colour.
+    /// How much of its picture's relief the skin gets. The picture of a layer
+    /// with a height is a normal map with green up, and it has no colour.
     pub(crate) height: Option<f32>,
 }
 
@@ -74,9 +74,9 @@ pub(crate) const LAYERS: [LayerDef; 16] = [
     paint("stubble", "Stubble", "Beard and scalp", [0.23, 0.18, 0.16], 0.5, 0.05),
     paint("scalp_hair", "Scalp hair", "Beard and scalp", [0.13, 0.09, 0.07], 0.8, 0.10),
     paint("scar_brow", "Scar through the brow", "Complexion", [0.84, 0.62, 0.55], 0.7, -0.05),
-    fold("wrinkles_forehead", "Forehead wrinkles", -0.16),
-    fold("wrinkles_eyes", "Eye wrinkles", -0.14),
-    fold("wrinkles_mouth", "Mouth wrinkles", -0.20),
+    fold("wrinkles_forehead", "Forehead wrinkles", 1.0),
+    fold("wrinkles_eyes", "Eye wrinkles", 1.0),
+    fold("wrinkles_mouth", "Mouth wrinkles", 1.0),
 ];
 
 pub(crate) fn layer(id: &str) -> Option<&'static LayerDef> {
@@ -521,16 +521,25 @@ impl Mixer {
             if !recipe.layers.contains_key(def.id) || self.masks.contains_key(def.id) {
                 continue;
             }
-            let own = self.folders.layers.join(format!("{}.png", def.id));
+            let (tail, channels, empty) = match def.height {
+                Some(_) => ("_n", 3, FLAT),
+                None => ("", 1, 0),
+            };
+            let own = (self.folders.layers).join(format!("{}{tail}.png", def.id));
             let path = match def.id {
                 "scalp_hair" => self.folders.scalp.clone(),
                 "stubble" => self.folders.stubble.clone(),
                 _ => None,
             }
             .unwrap_or(own);
-            let picture = Picture::read(&path, 1)?;
-            let full = |row: &&[u8]| row.iter().any(|x| *x != 0);
-            let lines: Vec<&[u8]> = picture.data.chunks_exact(picture.size).collect();
+            let picture = Picture::read(&path, channels)?;
+            // Blue is full where the skin is flat, so only red and green count.
+            let full = |row: &&[u8]| {
+                (row.chunks_exact(channels))
+                    .any(|texel| texel[..channels.div_ceil(2)].iter().any(|x| *x != empty))
+            };
+            let row = picture.size * channels;
+            let lines: Vec<&[u8]> = picture.data.chunks_exact(row).collect();
             let first = lines.iter().position(full).unwrap_or(0);
             let last = lines.iter().rposition(full).map_or(0, |at| at + 1);
             let mask = Mask {
@@ -636,11 +645,10 @@ impl Mixer {
                     ]
                 })
             }),
-            // The engine's normal maps have green pointing down the picture.
             normal: wanted[1].then(|| {
                 texels(size, |i| {
                     let n = &maps.normal[i * 3..i * 3 + 3];
-                    [n[0], 255 - n[1], n[2], 255]
+                    [n[0], n[1], n[2], 255]
                 })
             }),
             rm: wanted[2].then(|| {
@@ -696,6 +704,9 @@ fn thinness(grey: u8) -> u8 {
 }
 
 const LIGHT: [f32; 3] = [0.3, 0.59, 0.11];
+
+/// The red and the green of a normal map where the skin is flat.
+const FLAT: u8 = 128;
 
 /// The brightness of the toned base picture, blurred over a hundredth of
 /// its width. A layer keeps the skin's pores by comparing against it.
@@ -804,20 +815,10 @@ fn compose_rows(
             detail[i] = (light / around).clamp(0.5, 1.6);
         }
     }
-    // The slope of a height needs one more row on each side.
-    let above = usize::from(from > 0);
-    let below = usize::from(start + count < size * size);
     // A recipe with a height makes all normals one unit long, also where the
     // height does not change.
     let lifted = (layers.iter()).any(|(def, layer, ..)| layer.height(def).is_some());
-    let mut lift = vec![
-        0.0;
-        if lifted {
-            (count / size + above + below) * size
-        } else {
-            0
-        }
-    ];
+    let mut slopes = vec![[0.0f32; 2]; if lifted { count } else { 0 }];
     for (def, layer, mask, taps) in layers {
         if stop.load(Ordering::Relaxed) {
             return;
@@ -827,25 +828,23 @@ fn compose_rows(
         // A mask that lies outside these rows leaves them as they are.
         let scale = mask.picture.size as f32 / size as f32;
         let reach = taps.width as f32;
-        let low = (from as f32 - 1.0) * scale - reach;
-        let high = (from + count / size + 1) as f32 * scale + reach;
+        let low = from as f32 * scale - reach;
+        let high = (from + count / size) as f32 * scale + reach;
         if mask.rows.is_empty() || mask.rows.end as f32 <= low || mask.rows.start as f32 >= high {
             continue;
         }
-        let (first, rows) = if height.is_some() {
-            (from - above, count / size + above + below)
-        } else {
-            (from, count / size)
-        };
-        let mut values = vec![0u8; rows * size];
+        let channels = mask.picture.channels;
+        let mut values = vec![0u8; count * channels];
         if mask.picture.size == size {
-            values.copy_from_slice(&mask.picture.data[first * size..][..rows * size]);
+            values.copy_from_slice(&mask.picture.data[start * channels..][..count * channels]);
         } else {
-            mask.picture.resize_rows(taps, first, &mut values);
+            mask.picture.resize_rows(taps, from, &mut values);
         }
         if let Some(height) = height {
-            for (lift, m) in lift.iter_mut().zip(&values) {
-                *lift += f32::from(*m) / 255.0 * height * amount;
+            for (slope, texel) in slopes.iter_mut().zip(values.as_chunks::<3>().0) {
+                for (slope, x) in slope.iter_mut().zip(texel) {
+                    *slope += (f32::from(*x) - f32::from(FLAT)) / 127.0 * height * amount;
+                }
             }
             continue;
         }
@@ -875,8 +874,8 @@ fn compose_rows(
         if !is_whole(&recipe.pores) {
             n = deeper(n, recipe.pores);
         }
-        if !lift.is_empty() {
-            n = tilted(n, &lift, size, i + above * size);
+        if let Some(slope) = slopes.get(i) {
+            n = tilted(n, *slope);
         }
         *out = [
             c[0],
@@ -898,20 +897,10 @@ fn deeper(n: [u8; 3], by: f32) -> [u8; 3] {
     n.map(|x| ((x / len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
 }
 
-/// A normal of the base picture, tilted by the slope of `lift` at `at`.
-fn tilted(n: [u8; 3], lift: &[f32], size: usize, at: usize) -> [u8; 3] {
-    // Heights are in millimetres. One texel is about 0.125 mm wide at 4096
-    // texels.
-    let mm = 0.125 * 4096.0 / size as f32;
-    let (x, y, rows) = (at % size, at / size, lift.len() / size);
-    let slope =
-        |low: usize, high: usize, steps: usize| (lift[high] - lift[low]) / steps.max(1) as f32;
-    let (left, right) = (x.saturating_sub(1), (x + 1).min(size - 1));
-    let (up, down) = (y.saturating_sub(1), (y + 1).min(rows - 1));
-    let gx = slope(y * size + left, y * size + right, right - left);
-    let gy = slope(up * size + x, down * size + x, down - up);
+/// A normal of the base picture, tilted by the relief of the wrinkles.
+fn tilted(n: [u8; 3], slope: [f32; 2]) -> [u8; 3] {
     let n = n.map(|x| f32::from(x) / 255.0 * 2.0 - 1.0);
-    let n = [n[0] - gx / mm * n[2], n[1] + gy / mm * n[2], n[2]];
+    let n = [n[0] + slope[0] * n[2], n[1] + slope[1] * n[2], n[2]];
     let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
     n.map(|x| ((x / len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
 }

@@ -78,7 +78,9 @@ Real skin is not one colour. `skin_colour.py` holds how much redder, yellower an
 $P textures/skin_structure.py $W/hero/textures/chars/bastila female --freckles 0.25
 ```
 
-The tool keeps the painted pictures in the folder `first` of the skin, and every run starts from them. It also writes the masks for the wrinkle, freckle, lipstick and eyeliner sliders of the creator.
+The tool keeps the painted pictures in the folder `first` of the skin, and every run starts from them. It also writes the pictures behind the wrinkle, freckle, lipstick and eyeliner sliders of the creator.
+
+The wrinkles of the forehead and the cheeks are folds of the skin, and nobody should paint them as dark lines. The skin between two furrows of the forehead is a soft roll, and the cheek hangs over the lip as a step. The colour picture stays almost the same inside a furrow, so the lamps make its shadow. The wrinkles of a moving face (`textures/skin_moving.py`) lie in the same places and deepen the ones at rest. The pictures `layers/wrinkles_forehead_n.png`, `layers/wrinkles_eyes_n.png` and `layers/wrinkles_mouth_n.png` are normal maps with green pointing up. A character whose `skin_look` has `wrinkles` needs no wrinkle layers in its `skin`, because both would add up.
 
 `skin_library.py` makes new skins from the plain skin of each gender. `skins.json` lists them. Each entry names the colour of the neck, and says how old, wrinkled, freckled, spotted or red the skin is.
 

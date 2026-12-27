@@ -15,7 +15,7 @@ import argparse
 import json
 import sys
 from dataclasses import dataclass, fields
-from functools import lru_cache, reduce
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -56,6 +56,8 @@ ZONES = {
 SIDES = ("cheek", "zygomatic", "parotid", "temple", "brow", "infraorbital", "orbital")
 # The height of the grains in millimetres, for a slit of 0.012 in the table above.
 GRAIN = 0.015
+# The seed of the noise that places the wrinkles, for skin at rest and for moving faces.
+MOVING = 21
 # Colours of the two things that colour skin. More of one of them multiplies the skin's colour with this.
 MELANIN, BLOOD = row(0.80, 0.68, 0.55), row(0.97, 0.80, 0.80)
 
@@ -354,7 +356,8 @@ def structure(look: Look, skin: Skin) -> dict:
     p, (share, zone) = skin.p, skin.zones()
     lip, _ = skin.lips()
     out = {"oily": zone[:, 5].copy(), "lip": lip, "share": share}
-    folds = marks.wrinkles(skin, noise, share, look.seed)
+    # The noise of the moving wrinkles puts the resting ones in the same places.
+    folds = marks.wrinkles(skin, noise, Noise(MOVING), share, look.seed)
     tree_at = np.random.default_rng(1).choice(len(p), 400_000, replace=False)
     lookup, there = gpu.KDTree(p[up(tree_at, "i4")]), zone[up(tree_at, "i4")]
     near = lambda x: there[lookup.query(up(x), k=1)[1].ravel()]  # noqa: E731
@@ -390,10 +393,13 @@ def structure(look: Look, skin: Skin) -> dict:
     # The nostrils, the underside of the nose and the folds beside it have no visible pores.
     hole = np.exp(-((d / wide) ** 2)) * skin.open()
     height -= 1.8 * pores * zone[:, 2] * each[i] ** 0.7 * (hole - 0.22 * np.exp(-((d / (2.2 * wide)) ** 2)))
-    for name, deep in (("wrinkles_forehead", 0.16), ("wrinkles_eyes", 0.14), ("wrinkles_mouth", 0.20)):
-        height -= look.wrinkles * deep * folds[name]
-    del d, wide
-    out |= small(folds | {"fold": look.wrinkles * reduce(np.maximum, folds.values())})
+    height += look.wrinkles * sum(folds.values())
+    # A furrow keeps light out where the skin beside it stands higher, and nowhere else. A dark line would look like paint.
+    sunk = skin.picture(look.wrinkles * (folds["wrinkles_forehead"] + folds["wrinkles_mouth"]))
+    sunk = np.clip((0.6 * blur(sunk, 7) + 0.4 * blur(sunk, 18) - sunk).ravel()[skin.at] / 0.22, 0, 1)
+    out |= small({"fold": look.wrinkles * folds["wrinkles_eyes"] / -marks.EYES, "sunk": sunk})
+    out["folds"] = {k: relief(skin, a).astype("f2") for k, a in folds.items()}
+    del d, wide, sunk
     height += grain.swells(p, noise)
     out |= small({"hole": np.clip(hole * each[i], 0, 1.4) * np.clip(zone[:, 2] / 0.03, 0, 1.4), "furrow": furrow})
 
@@ -505,6 +511,14 @@ def relief(skin: Skin, height: xp.ndarray) -> xp.ndarray:
     return xp.stack([-gx * a, (gy - s * gx) * b], 1)
 
 
+def save_folds(file: Path, skin: Skin, slope: xp.ndarray) -> None:
+    """Writes the wrinkles behind a slider of the creator as a normal map with green up. 128 is flat skin."""
+    xy = skin.picture(np.clip(slope.astype("f4"), -0.75, 0.75))
+    xy = half(filled(xy, skin.valid, xp.zeros_like(xy)))
+    z = np.sqrt(1 - np.minimum((xy**2).sum(-1), 0.95))
+    save(file, xp.dstack([xy, z]) * 127 + 128)
+
+
 def darken(skin: Skin, noise: Noise, new: xp.ndarray, s: dict, own: xp.ndarray, neck: xp.ndarray) -> xp.ndarray:
     """Turns the colour of a skin with the neck colour `own` into that of a skin with the neck colour `neck`.
 
@@ -596,7 +610,7 @@ def build(folder: Path, gender: str, look: Look, source: Path | None = None) -> 
     new *= np.exp(np.log(MELANIN) * amount[:, None]) * np.exp(np.log(BLOOD) * (s["blood"] + 0.05 * s["hole"] * pores)[:, None])
     new = lip_color(new, red / 255, s["mouth"])
     new *= 1 - s["mouth"]["corner"][:, None] * row(0.26, 0.50, 0.47)
-    new *= 1 - s["fold"][:, None] * row(0.10, 0.16, 0.16)
+    new *= 1 - s["fold"][:, None] * row(0.10, 0.16, 0.16) - s["sunk"][:, None] * row(0.0, 0.02, 0.02)
     if look.neck is not None:
         was, neck = neck_of(own, gender), row(*look.neck)
         new = darken(skin, Noise(seed + 2), new, s, was / 255, neck / 255)
@@ -616,11 +630,12 @@ def build(folder: Path, gender: str, look: Look, source: Path | None = None) -> 
     save(folder / "layers/eyeliner.png", half(blur(skin.picture(eye["eyeliner"]), 1.5)) * 255)
     smoky = grey(first / "smoky_eye.png")
     save(folder / "layers/smoky_eye.png", half(np.maximum(smoky, skin.picture(eye["smoke"])) * skin.picture(0.12 + 0.88 * eye["free"])) * 255)
-    for n in ("wrinkles_forehead", "wrinkles_eyes", "wrinkles_mouth", "freckles"):
-        save(folder / f"layers/{n}.png", half(skin.picture(s[n])) * 255)
+    save(folder / "layers/freckles.png", half(skin.picture(s["freckles"])) * 255)
+    for n, slope in s.pop("folds").items():
+        save_folds(folder / f"layers/{n}_n.png", skin, slope)
     # What the last pictures need is little, and the rest makes room.
     del eye, smoky, w, mouth
-    s = {k: s[k] for k in ("height", "hole", "furrow", "crease", "fold")}
+    s = {k: s[k] for k in ("height", "hole", "furrow", "crease", "fold", "sunk")}
     skin.lids.cache_clear()
     new *= 255
     new = filled(skin.picture(new), skin.valid, gpu.read(first / "face_color.png"))
@@ -646,7 +661,7 @@ def build(folder: Path, gender: str, look: Look, source: Path | None = None) -> 
     save(folder / "face_normal.png", xp.dstack([xy, z]) * 127.5 + 127.5)
 
     cavity = grey(first / "face_cavity.png")
-    k = blur(cavity, 9).ravel()[skin.at] * (1 - 0.22 * np.clip(s["hole"], 0, 1)) * (1 - 0.05 * s["furrow"]) * (1 - 0.08 * np.clip(s["crease"], 0, 1)) * (1 - 0.35 * s["fold"])
+    k = blur(cavity, 9).ravel()[skin.at] * (1 - 0.22 * np.clip(s["hole"], 0, 1)) * (1 - 0.05 * s["furrow"]) * (1 - 0.08 * np.clip(s["crease"], 0, 1)) * (1 - 0.35 * s["fold"]) * (1 - 0.09 * s["sunk"])
     k = filled(skin.picture(k), skin.valid, cavity)
     save(folder / "face_cavity.png", (k + (0.75 - k) * inside) * 255)
     print(f"{folder.name}: relief {float(s['height'].std()) * 1000:.0f} micrometres, slope {float(abs(slope[skin.valid]).mean()):.3f}", flush=True)

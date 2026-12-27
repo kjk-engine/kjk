@@ -789,9 +789,10 @@ pub fn skin_mix_follows_the_recipe() {
     grey(&dir.join("face_thin.png"), SIZE, |_, _| 0);
     // The mask of the lipstick grows from left to right.
     grey(&dir.join("layers/lipstick.png"), SIZE, |x, _| (x * 4) as u8);
-    grey(&dir.join("layers/wrinkles_eyes.png"), SIZE, |_, y| {
-        (y * 4) as u8
-    });
+    // These wrinkles tilt the skin up by 0.5 everywhere.
+    image::RgbImage::from_pixel(SIZE, SIZE, image::Rgb([128, 191, 238]))
+        .save(dir.join("layers/wrinkles_eyes_n.png"))
+        .expect("a picture for the check");
     // The picture is stored at half of its red, and the file says so.
     std::fs::write(dir.join("skin.json"), r#"{"gain": [2.0, 1.0, 1.0]}"#).expect("the facts");
     let folders = Folders {
@@ -812,7 +813,7 @@ pub fn skin_mix_follows_the_recipe() {
         tone: [0.9, 0.8, 1.0],
         layers: BTreeMap::from([
             ("lipstick".to_string(), lipstick),
-            ("wrinkles_eyes".to_string(), Layer::Amount(1.0)),
+            ("wrinkles_eyes".to_string(), Layer::Amount(0.5)),
         ]),
         ..Recipe::default()
     };
@@ -834,11 +835,11 @@ pub fn skin_mix_follows_the_recipe() {
             1.0,
             "roughness",
         );
-        // The skin sinks more toward the lower edge, so it faces up.
-        let slope = 4.0 / 255.0 * -0.14 / (0.125 * 4096.0 / SIZE as f32);
+        // Half of a slope of 63 / 127 tilts the flat skin up.
+        let slope = 63.0f32 / 127.0 * 0.5;
         close(
             f32::from(maps.normal[at * 3 + 1]),
-            (slope * 0.5 + 0.5) * 255.0,
+            (slope / slope.hypot(1.0) * 0.5 + 0.5) * 255.0,
             1.5,
             "normal",
         );
@@ -848,14 +849,14 @@ pub fn skin_mix_follows_the_recipe() {
         ..Recipe::default()
     };
     assert!(mixer.compose(&unknown, SIZE as usize, &go).is_err());
-    // The engine's normal map has green pointing the other way.
+    // Green points up in the engine's normal map as well.
     let engine = mixer
         .engine(&recipe, SIZE as usize, [true; 3], &go)
         .expect("engine maps");
     let normal = engine.normal.expect("the normal map was asked for");
     assert_eq!(
         normal[20 * SIZE as usize * 4 + 1],
-        255 - maps.normal[20 * SIZE as usize * 3 + 1]
+        maps.normal[20 * SIZE as usize * 3 + 1]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

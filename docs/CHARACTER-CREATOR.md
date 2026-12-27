@@ -23,7 +23,7 @@ then the panel hides what it cannot offer.
 | `mpfb_morphs/` | the slider banks `mpfbf.mpfbm` (woman) and `mpfbm.mpfbm` (man) |
 | `mpfb_hair/` | hair styles and beards, one `.kjkhair` file each |
 | `mpfb_skins/<mpfbf or mpfbm>/` | the plain face: `face_color.png`, `face_rough.png`, `face_normal.png`, `face_cavity.png`, `face_thin.png` |
-| `mpfb_skins/<mpfbf or mpfbm>/layers/` | one mask for each skin layer, such as `freckles.png` |
+| `mpfb_skins/<mpfbf or mpfbm>/layers/` | one mask for each skin layer, such as `freckles.png`. The three wrinkle layers are normal maps with green pointing up, such as `wrinkles_mouth_n.png`. |
 | `mpfb_skins/shared/` | the pictures of eyes, brows and lashes (`eye_*_color.png`, `brow_*.png`, `lash_*.png`) |
 | `mpfb_skins/scalp/` | the painted scalp of a hair style, `<style>.png` |
 | `mpfb_skins/stubble/` | the painted skin below a beard, `<beard>.png` |

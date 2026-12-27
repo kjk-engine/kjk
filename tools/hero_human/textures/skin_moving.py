@@ -3,8 +3,8 @@
 The picture `face_wrinkles.png` goes into the folder of the plain skin, and `stage.py` packs it as `<face>_w.tpc` for every skin of that gender.
 Its channels hold the relief of four movements: red the raised brows, green the lowered brows and the wrinkled nose, blue the narrowed eyes, and
 alpha the smile. Grey 0.5 is the skin at rest, and black and white are 0.6 mm below and above it. The engine mixes the channels by how far the
-face moves (`crates/game/src/face_rig/wrinkles.rs`), so a resting face shows none of them. The lines of old skin lie in the same places
-(`skin_marks.wrinkles`).
+face moves (`crates/game/src/face_rig/wrinkles.rs`), so a resting face shows none of them. The wrinkles of old skin lie in the same places
+(`skin_marks.wrinkles`), so a moving face deepens the ones that it has at rest.
 
 Raised brows fold nothing below the brows. There the red says how much blood shows in the skin, from 0.5 (none) to 1 (`blood`).
 """
@@ -53,17 +53,15 @@ def moving(skin, noise, share: dict, seed: int) -> xp.ndarray:
     out = xp.zeros((len(p), 4), "f4")
 
     # Raised brows fold the forehead. The folds rise over each brow, sink in the middle, and are strongest above the brows.
-    soft = np.sqrt(x**2 + 64) - 8
-    rise = y - 3.4 * np.sin(np.pi * np.clip(soft, 0, 60) / 78) ** 2 + 1.3 * noise(p, 30.0, 0) + 0.30 * noise(p, 8.0, 1)
-    field = share["forehead_region"] * (1 - c.smoothstep(36, 60, x + 4 * noise(p, 16.0, 2))) * c.smoothstep(at["brow"] + 6, at["brow"] + 13, y)
+    rise, field = marks.forehead_folds(p, at, share, noise)
     field = field * (1 - 0.75 * c.smoothstep(at["brow"] + 28, at["brow"] + 58, y))
-    out[:, 0] = -0.34 * furrows(rise / 8.2, 8.2, 1.15, rng, noise, p) * field
+    k = np.round(rise / marks.FURROW)
+    each = up(rng.uniform(0.55, 1.0, 512))[k.astype("i4") % 512] * np.clip(0.85 + 0.5 * noise(p * row(1, 0.3, 1) + (k * 13.7)[:, None], 13.0, 5), 0.1, 1.2)
+    d = rise - k * marks.FURROW
+    out[:, 0] = -(0.46 * marks.rolls(d, marks.FURROW, 0.9) + 0.13 * np.exp(-((d / 0.9) ** 2))) * each * field
 
     # Lowered brows fold the skin between them upright, and across the root of the nose. A wrinkled nose folds along its sides.
-    frown = xp.zeros(len(p), "f4")
-    for own_side, (middle, tall, deep) in enumerate(((8.2, 9.5, 1.0), (9.2, 8.0, 0.85))):
-        own = (p[:, 0] > 0) == bool(own_side)
-        frown += own * deep * groove(x - middle - 0.16 * (y - at["brow"]) - 0.6 * noise(p, 9.0, 3), 1.25) * np.exp(-(((y - at["brow"] - 3) / tall) ** 2))
+    frown = marks.frown_folds(p, at, noise, 1.1)
     swell = np.exp(-((x / 5.0) ** 2) - ((y - at["brow"] - 2) / 9.0) ** 2)
     root_y = at["brow"] - 15.0
     root = groove(y - root_y + 0.012 * x**2 - 0.5 * noise(p, 8.0, 1), 1.0) * np.exp(-((x / 10.0) ** 2))
@@ -72,7 +70,7 @@ def moving(skin, noise, share: dict, seed: int) -> xp.ndarray:
     along = (y - 0.75 * x + 0.8 * noise(p, 9.0, 4)) / 4.6
     middle_y = 0.5 * (root_y + wing[1]) + 7.0
     bunny = furrows(along, 3.7, 0.75, rng, noise, p) * np.exp(-(((x - 13.5) / 4.2) ** 2) - ((y - middle_y) / 9.5) ** 2) * front
-    out[:, 1] = (-0.34 * frown + 0.10 * swell - 0.22 * root - 0.16 * bunny) * front
+    out[:, 1] = (0.44 * frown + 0.10 * swell - 0.22 * root - 0.16 * bunny) * front
 
     # Narrowed eyes fold the skin beside the outer corner like a fan, and in arcs below the lower lid.
     outer, inner = at["outer"], at["inner"]
@@ -93,16 +91,14 @@ def moving(skin, noise, share: dict, seed: int) -> xp.ndarray:
     # A smile deepens the fold from the nose to beside the mouth, and folds the cheek beside the mouth's corner in arcs.
     mouth = at["mouth"]
     fold = marks.smile_fold(at)
-    d, t = marks.near_line(p + 0.5 * xp.stack([noise(p, 10.0, k) for k in range(3)], 1), fold)
+    d, t = marks.beside(p + 0.5 * xp.stack([marks.smooth(noise, p, 10.0, k) for k in range(3)], 1), fold)
     ways = c.smoothstep(0.0, 0.10, t) * (1 - c.smoothstep(0.55, 1.0, t))
-    # The cheek bulges over the fold, and the skin beside the mouth stays flat. So the fold is a step with a narrow bottom.
-    line = fold[np.argsort(fold[:, 1])]
-    beyond = np.where(x > xp.interp(xp.ascontiguousarray(y), up(line[:, 1]), up(line[:, 0])), 1.0, -1.0)
-    side = (0.75 * np.exp(-((d / 0.85) ** 2)) + 0.65 * np.exp(-((d / 2.2) ** 2)) - bulge(d * beyond, 1.0, 7.0)) * ways
+    # The cheek bulges over the fold, and the skin beside the mouth stays flat. So the fold is a step with a soft bottom.
+    side = (0.40 * np.exp(-((d / 1.1) ** 2)) + 0.65 * np.exp(-((d / 2.8) ** 2)) - bulge(d, 0.9, 8.0)) * ways
     arc = marks.curve([[mouth[0] + 15.5, mouth[1] + 9], [mouth[0] + 18, mouth[1]], [mouth[0] + 16, mouth[1] - 11]])
-    d, t = marks.near_line(p + 0.7 * xp.stack([noise(p, 10.0, k + 2) for k in range(3)], 1), arc)
+    d, t = marks.beside(p + 0.7 * xp.stack([marks.smooth(noise, p, 10.0, k + 2) for k in range(3)], 1), arc)
     outside = 0.40 * groove(d, 1.6) * c.smoothstep(0.0, 0.3, t) * (1 - c.smoothstep(0.6, 1.0, t))
-    out[:, 3] = (-0.34 * side - 0.30 * outside) * front
+    out[:, 3] = (-0.30 * side - 0.30 * outside) * front
     out[:, 0] += 0.5 * RANGE * blood(noise, p, at)
     return out
 
@@ -123,7 +119,7 @@ def blood(noise, p: xp.ndarray, at: dict) -> xp.ndarray:
 
 def main() -> None:
     gender = sys.argv[1]
-    skin, noise = st.skin_of(gender), st.Noise(21)
+    skin, noise = st.skin_of(gender), st.Noise(st.MOVING)
     g = c.gnm()
     share = {"forehead_region": skin.soft(g.group("forehead_region").astype(np.float32), 6.0)}
     a = moving(skin, noise, share, {"female": 3, "male": 4}[gender])

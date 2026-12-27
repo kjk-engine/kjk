@@ -268,6 +268,10 @@ fn skin_soft(x: vec3<f32>, reach: vec3<f32>) -> vec3<f32> {
 // `skin_sss` at 1.
 const SKIN_REACH: vec3<f32> = vec3<f32>(0.66, 0.29, 0.135);
 
+// How many texels wide the normal map is where red light reads it. On a head one
+// of these texels is about 1 mm.
+const SKIN_BROAD: f32 = 512.0;
+
 // Whether the skin takes any of a light toward `l` that it faces away from.
 fn skin_reached(l: vec3<f32>) -> bool {
     return dot(skin_diffuse_n, l) > -SKIN_REACH.r * skin_params.x * skin_curv || skin_thin > 0.02;

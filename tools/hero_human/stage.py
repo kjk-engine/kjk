@@ -119,8 +119,11 @@ def rm_picture(rough: np.ndarray, gloss_mask=0.0, cavity=None, skin=0.0) -> Imag
     return Image.fromarray((np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA")
 
 
-def engine_normal(path: Path) -> Image.Image:
-    """The engine reads normal maps with green pointing down the picture. The painted maps have it pointing up."""
+def strand_ways(path: Path) -> Image.Image:
+    """The directions of a hair picture's strands. The hair shader counts them down the picture, and the painted ones count up.
+
+    Normal maps need no such change, because their green points up in the engine as well.
+    """
     a = np.asarray(Image.open(path).convert("RGB")).copy()
     a[..., 1] = 255 - a[..., 1]
     return Image.fromarray(a).convert("RGBA")
@@ -202,7 +205,7 @@ def hair_textures(style: Path, name: str, out: Path, given: dict | None = None) 
     """The jobs that compile the pictures of a hair style: `<name>`, `<name>_n` and `<name>_rm`, the same for its loose strands, and the metal."""
     txi = keys(hair_keys(style, given)).lstrip("; ")
     metal = Image.new("RGBA", (16, 16), (82, 255, 255, 255))
-    color, normal, rm = Image.open(style / "hair.png"), engine_normal(style / "hair_n.png"), Image.open(style / "hair_rm.png")
+    color, normal, rm = Image.open(style / "hair.png"), strand_ways(style / "hair_n.png"), Image.open(style / "hair_rm.png")
     # The strands' numbers lie close to the middle. Spread over the whole range, they break up the highlights.
     strand = np.asarray(rm.getchannel("G")).astype(np.float32) / 255
     on = np.asarray(color.getchannel("A")) > 128
@@ -275,7 +278,7 @@ def _textures(gender: str, prefix: str, out: Path, look: dict, body: str) -> Non
         head_tone = np.asarray(look.get("skin_keys", {}).get("skin_tone", SKIN["skin_tone"]), np.float64)
         clean = neck_band.clean(face, c.HERO / "textures" / "neck" / prefix, gender, np.asarray(body_keys["skin_tone"]) / head_tone)
         add(clean / "face_color.png", out / f"{prefix}_face.tpc", "rgb8")
-        add(engine_normal(clean / "face_normal.png"), out / f"{prefix}_face_n.tpc", "rgba8", normal=True)
+        add(clean / "face_normal.png", out / f"{prefix}_face_n.tpc", "rgba8", normal=True)
         rough, cav = grey(clean / "face_rough.png"), grey(clean / "face_cavity.png")
         if cav.shape != rough.shape:
             cav = np.asarray(Image.fromarray(cav).resize(rough.shape[::-1], Image.BILINEAR))
@@ -299,9 +302,9 @@ def _textures(gender: str, prefix: str, out: Path, look: dict, body: str) -> Non
         add(Image.new("RGBA", (64, 64), (128, 128, 255, 255)), out / f"{prefix}_face_n.tpc", "rgba8", normal=True)
         add(rm_picture(np.full((64, 64), 0.48, np.float32), skin=1.0), out / f"{prefix}_face_rm.tpc", "rgba8", skin_keys)
     add(SHARED / f"{look['eye']}.png", out / f"{prefix}_eye.tpc", "rgb8")
-    add(engine_normal(SHARED / "eye_normal.png"), out / f"{prefix}_eye_n.tpc", "rgba8", normal=True)
+    add(SHARED / "eye_normal.png", out / f"{prefix}_eye_n.tpc", "rgba8", normal=True)
     add(rm_picture(np.full((64, 64), 0.30, np.float32)), out / f"{prefix}_eye_rm.tpc", "rgba8", f"{EYE}{keys(look.get('eye_keys'))}")
-    add(engine_normal(SHARED / "teeth_normal.png"), out / f"{prefix}_teeth_n.tpc", "rgba8", normal=True)
+    add(SHARED / "teeth_normal.png", out / f"{prefix}_teeth_n.tpc", "rgba8", normal=True)
     # Some light always gets around inside the mouth, so nothing in there goes black.
     rough = np.asarray(Image.fromarray(grey(SHARED / "teeth_rough.png")).resize((2048, 1024), Image.BILINEAR))
     seen = np.asarray(Image.fromarray(grey(SHARED / "teeth_open.png")).resize(rough.shape[::-1], Image.BILINEAR))

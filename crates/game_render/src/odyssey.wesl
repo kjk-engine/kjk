@@ -75,7 +75,7 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 @if(HAS_PBR_RM_TEX) import kjk::odyssey_brdf::{metal_matt_share, metal_mirror, metal_probe_turn, metal_way};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{COAT_SSR, coat};
 @if(HAS_PAINT_COAT) import kjk::odyssey_skin::{
-    MICRO_SCALE, skin_apply_micro, skin_blood, skin_calm, skin_wrinkle_slope, skin_wrinkled, skin_wrinkles_high, skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_geom_n,
+    MICRO_SCALE, SKIN_BROAD, skin_apply_micro, skin_blood, skin_calm, skin_wrinkle_slope, skin_wrinkled, skin_wrinkles_high, skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_geom_n,
     SKIN_FILM_F0, rough_edge_mirror, skin_film, skin_film_n, skin_dry, skin_fine_open, skin_from_teeth, skin_grazing_sheen, skin_lamp, skin_macro_n, skin_mask, skin_micro_place, skin_micro_twice,
     skin_mirror_open, MOUTH_WARM, skin_lamps, skin_mouth_light, skin_oil, skin_open, skin_params, skin_reached, skin_shaded, skin_shadow_from, skin_stored, skin_thin, skin_through_walls,
     skin_warm_probe_fill
@@ -1041,13 +1041,25 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     if max(max(high.x, high.y), max(high.z, high.w)) > 4e-6 {
                         folds = skin_wrinkle_slope(high, geom_normal, uv, dp1, dp2, duv1, duv2) * s_mask;
                         shade_normal = safe_normalize(shade_normal - folds.xyz, geom_normal);
-                        // A furrow keeps light out, and its skin is redder.
-                        pbr.cavity = pbr.cavity * (1.0 - 0.4 * folds.w);
-                        base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), vec3<f32>(0.94, 0.86, 0.84), folds.w), base.a);
+                        // A furrow keeps some light out. Its slopes make the rest
+                        // of its shade. A darker colour here looks like paint.
+                        pbr.cavity = pbr.cavity * (1.0 - 0.1 * folds.w);
+                        base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), vec3<f32>(0.99, 0.96, 0.95), folds.w), base.a);
                     }
                 }
                 skin_macro_n = shade_normal;
-                skin_diffuse_n = safe_normalize(mix(geom_normal, shade_normal, 0.35) - 0.45 * folds.xyz, geom_normal);
+                // Red light spreads the furthest in skin. It blurs the pores, and it
+                // still shows a furrow or a fold that is wider than about 1 mm.
+                // Without that, only green and blue show the furrow, and it
+                // looks like brown paint.
+                var broad_normal = geom_normal;
+                if raw_has_normal && (params.flags & HAS_NORMAL_MAP) != 0u {
+                    let skin_size = f32(max(textureDimensions(bump_normal_texture, 0).x, 1u));
+                    let skin_level = log2(max(max(length(duv1), length(duv2)) * skin_size, skin_size / SKIN_BROAD));
+                    let broad_texel = stored_normal(textureSampleLevel(bump_normal_texture, base_sampler, uv, skin_level));
+                    broad_normal = compute_shading_normal(geom_normal, uv, broad_texel, dp1, dp2, duv1, duv2);
+                }
+                skin_diffuse_n = safe_normalize(mix(mix(geom_normal, broad_normal, 0.7), shade_normal, 0.35) - 0.45 * folds.xyz, geom_normal);
                 skin_oil = vec2<f32>(maps.skin.z, clamp(0.15 * maps.skin.w * s_mask, 0.0, 0.5));
                 skin_film = vec3<f32>(maps.kind_a.y * rm_texel.g * s_mask, maps.kind_a.z, 0.03 + normal_px);
                 skin_film_n = safe_normalize(mix(geom_normal, shade_normal, 0.6), geom_normal);
