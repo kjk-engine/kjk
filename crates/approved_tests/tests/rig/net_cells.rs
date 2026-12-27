@@ -35,6 +35,8 @@ struct Loads {
     /// The last cell of open space that it was asked for. It says whether the game knew the
     /// level, and where the cell is in the galaxy.
     space: Option<(CellId, bool, Option<InGalaxy>)>,
+    /// The last port of a server that it was asked for, or that it was asked to make space like.
+    port: Option<(CellId, String)>,
     cancelled: Vec<CellId>,
     next: Progress,
 }
@@ -52,6 +54,15 @@ impl LoadsModules for Loader {
         loads.starts += usize::from(loads.runs.insert(cell, priority).is_none());
         let is_known = matches!(space.level, SpaceLevel::Known(_));
         loads.space = Some((cell, is_known, space.at));
+        if let SpaceLevel::LikePort(name) = &space.level {
+            loads.port = Some((cell, name.clone()));
+        }
+    }
+
+    fn start_port(&mut self, cell: CellId, name: &str, priority: StreamPriority) {
+        let mut loads = self.0.lock().expect("one thread");
+        loads.starts += usize::from(loads.runs.insert(cell, priority).is_none());
+        loads.port = Some((cell, name.to_string()));
     }
 
     fn cancel(&mut self, cell: CellId) {
@@ -786,4 +797,41 @@ fn a_cell_in_space_is_like_the_area_that_the_ship_left() {
         told.contains(&format!("no level 1: {CANNOT_LOAD}")),
         "{told:?}"
     );
+}
+
+/// The area of a server without game files is a port. The game gets only its name and makes the
+/// port by itself, and also the open space above it. Another area that is only a name cannot be
+/// shown.
+#[test]
+fn a_port_of_a_server_is_made_from_its_name() {
+    let port = || CellPlace::Record("port0123456789ab".into());
+    let above = CellPlace::Space {
+        like: Some(Box::new(port())),
+    };
+    for place in [port(), above] {
+        let mut game = Game::playing(false, 3);
+        game.need(B, true);
+        game.cells.hear(&ClientEvent::NeedCell {
+            cell: B,
+            place,
+            urgent: true,
+        });
+        assert!(game.frame().0.is_empty());
+        let asked = Some((B, "port0123456789ab".to_string()));
+        assert_eq!(game.loads().port, asked);
+    }
+
+    let mut game = Game::playing(false, 3);
+    game.need(B, true);
+    game.cells.hear(&ClientEvent::NeedCell {
+        cell: B,
+        place: CellPlace::Record("somewhere".into()),
+        urgent: true,
+    });
+    let told = game.frame().0;
+    assert!(
+        told.contains(&format!("no level 1: {CANNOT_LOAD}")),
+        "{told:?}"
+    );
+    assert_eq!(game.loads().port, None);
 }

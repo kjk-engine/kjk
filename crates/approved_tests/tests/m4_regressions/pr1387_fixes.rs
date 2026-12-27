@@ -167,6 +167,16 @@ fn kjk_server_crew_flies_to_another_universe() {
     println!("{}", done.expect("the crew flies"));
 }
 
+/// A player with the game's own network client flies to the other universe of a server. A game
+/// with other records is told so, and does not join.
+#[test]
+fn kjk_server_lets_the_game_play() {
+    let folder = std::env::temp_dir().join(format!("kjk-server-game-{}", std::process::id()));
+    let done = kjk_server::game_probes::the_game_plays_on_a_server(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{}", done.expect("the player flies"));
+}
+
 #[test]
 fn net_places_in_the_galaxy_come_back_from_their_bytes() {
     net::session::places::probes::places_come_back();

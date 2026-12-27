@@ -652,6 +652,10 @@ impl NetCells {
                     continue;
                 }
                 CellPlace::Space { like } => like.as_deref(),
+                CellPlace::Record(name) if server_port::is_port(name) => {
+                    loader.start_port(*cell, name, priority);
+                    continue;
+                }
                 CellPlace::Record(_) => None,
             };
             let is_like = || self.spaces.get(&name_of(like?)?);
@@ -659,6 +663,9 @@ impl NetCells {
             let level = match (known, like) {
                 (Some(level), _) => SpaceLevel::Known(Box::new(level.clone())),
                 (None, Some(CellPlace::Module(request))) => SpaceLevel::Like(request.clone()),
+                (None, Some(CellPlace::Record(name))) if server_port::is_port(name) => {
+                    SpaceLevel::LikePort(name.clone())
+                }
                 (None, _) => {
                     had.level = Some(Err(CANNOT_LOAD.into()));
                     continue;

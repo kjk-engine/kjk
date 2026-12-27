@@ -434,6 +434,11 @@ impl Installer {
         &self.combat_modes
     }
 
+    /// The stage plugins of every level that this installer plans, when they are set.
+    pub fn stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim::SimPlugin>]>> {
+        self.stage_plugins.as_ref()
+    }
+
     /// Sets whether levels planned by this installer lock Odyssey-native
     /// combat modes non-switchable (for JA-free sessions).
     pub fn set_odyssey_only(&self, odyssey_only: bool) {

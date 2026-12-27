@@ -53,10 +53,10 @@ universe is saved before its process ends.
 | `seats` | 32 | How many players a universe can have, from 1 to 64. |
 | `cells` | 16 | How many cells of a universe can run at the same time, from 4 to 16. A cell is an area or a part of space. |
 | `traffic` | true | Whether traders, raiders and patrols fly about. |
-| `ship` | `kjk.vehicles:vehicle/courier` | The record of the ships that stand in each port. |
+| `ship` | `kjk.vehicles:vehicle/courier` | The record of the ships that stand in the port where new players begin. |
 | `ships` | 4 | How many of them stand there, from 0 to 64. |
 | `password` | none | Players have to know it. Without this setting they need no password. |
-| `build` | `kjk-server` | Players have to have a game with this build name. |
+| `build` | the commit | Players have to have a game with this build name. Without the setting it is the commit from which `kjk-server` was built. A game that was built from the same commit can join. |
 | `records` | none | A list of record files that change the star systems, the vehicles, the factions and the animations. |
 | `save_every_s` | 30 | A universe is saved at least once in so many seconds, from 1 to 3,600. |
 | `recordings` | 0 | How many recordings of each universe are kept, from 0 to 10,000. Each one has a minute. With 0 the server records nothing. |
@@ -65,12 +65,28 @@ Each `[[universes]]` table has these settings. The first one is the universe 0.
 
 | Setting | What it does |
 |---|---|
-| `planet` | The record of the planet, moon or station with the port. New players begin in the port. |
+| `planet` | The record of a planet, a moon or a station. New players begin in its port. |
 | `systems` | The star systems of this universe. A star system that no universe names belongs to the universe 0. |
 | `listen` | The address where the process waits for players, over UDP. |
 | `address` | The address where players find the process from outside. Without it that is `listen`. |
 
 A setting with a wrong name is an error.
+
+## Joining with the game
+
+A player joins the address of any universe, as in a game that another player hosts:
+
+```sh
+kjk join 203.0.113.5:7401
+```
+
+- The player needs KOTOR 1, because the characters look like those of KOTOR 1.
+- The fights are those of KOTOR. The server does not know whether its players have Jedi
+  Academy.
+- The game has to be the same build as the server (`build`).
+- The game has to have the same vehicles, parts and star systems as the server. Without mods it
+  has them. When the server has files in `records`, the player needs a mod with the same
+  records. A player whose records differ cannot join, and the game says why.
 
 ## When a process stops
 
@@ -119,10 +135,17 @@ replayed with the same version of `kjk-server` and the same settings.
 
 ## The world
 
-The program has a small world of its own that needs no game files (`Ports`). Each universe has
-one area, a flat port with ships. The star systems are those of kjk and of KOTOR. A player
-can walk, board a ship, fly into space, jump to another star system and land in the port of
-another universe.
+The program has a small world of its own that needs no game files (`Ports`). The star systems
+are those of kjk and of KOTOR 1. Every planet and moon in them has a port, and so has every
+station that is not a ship itself. A port is a flat field with 16 landing places. A player can
+walk, board a ship, fly into space, jump to another star system and land in any port. The ships
+stand in the port where new players begin. The other ports only run while somebody is there or
+flies down to them.
+
+The server sends only the name of a port, and the game makes the port by itself. The crate
+`server_port` does this in both programs. The name has the planet in it and a number that is
+made from all records of vehicles and star systems. So the game finds out from the name when
+its records are not those of the server.
 
 A project with a world of its own implements the trait `World` and calls `run::universe` in
 its own program. `World::begin` makes a new universe. `World::level_of` finds the levels of a
@@ -130,9 +153,8 @@ saved one. `World::cells` says which cells run, and where a new player begins.
 
 ## Limits
 
-- The game's own client cannot play on such a server yet. It follows a player to another
-  server, and it shows cells in open space, but it does not have the flat port of the program
-  as a level. Only the players of the checks can play there.
+- Nobody has joined such a server with the whole game yet. The checks join with the network
+  client of the game, and they do not draw anything.
 - The areas of the KOTOR games are not in the world of the program.
 - The ships of the program have no inside. The crew sits in them.
 - When a new player gets a free seat whose old player left a character behind, that
@@ -144,7 +166,8 @@ saved one. `World::cells` says which cells run, and where a new player begins.
 
 `cargo test -p approved_tests --test m4_regressions kjk_server` runs two universes and three
 players in one process. The players connect over UDP. Two of them fly a ship to the other
-universe. Then the server stops and starts again.
+universe. Then the server stops and starts again. In another check a player with the network
+client of the game lands on a planet, flies to the other universe and lands there.
 
 The example `proof` does more, with a process for each part of the server:
 
