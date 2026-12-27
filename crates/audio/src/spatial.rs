@@ -103,6 +103,40 @@ fn range_volume(distance: f32, near: f32, far: f32) -> f32 {
     }
 }
 
+/// How far off full volume lasts for a sound that is not a sound object's,
+/// and what it loses for each unit past it.
+fn fading(falloff: Falloff) -> (f32, f32) {
+    match falloff {
+        Falloff::Far => (FULL_RANGE * 8.0, FADE),
+        Falloff::Voice => (FULL_RANGE * 3.0, FADE),
+        Falloff::VoiceNear => (FULL_RANGE * 1.35, FADE_NEAR_VOICE),
+        Falloff::Everywhere | Falloff::Unplaced => (f32::INFINITY, 0.0),
+        Falloff::Normal | Falloff::Range { .. } => (FULL_RANGE, FADE),
+    }
+}
+
+/// Whether a sound comes to `listener` from its place in the world, over a
+/// distance and past walls. The listener's own character's do not, nor do
+/// those heard alike everywhere.
+pub fn placed(listener: &Listener, emitter: &Emitter) -> bool {
+    let own = emitter.entity.is_some() && emitter.entity == listener.entity;
+    !own && !matches!(emitter.falloff, Falloff::Everywhere | Falloff::Unplaced)
+}
+
+/// What the distance to `listener` leaves of `emitter`'s volume, 0 to 1:
+/// what `gains` shares out to the ears, not in steps.
+pub fn volume(listener: &Listener, emitter: &Emitter) -> f32 {
+    if !placed(listener, emitter) {
+        return 1.0;
+    }
+    let distance = emitter.at.distance(listener.origin);
+    if let Falloff::Range { near, far, .. } = emitter.falloff {
+        return range_volume(distance, near, far);
+    }
+    let (full, fade) = fading(emitter.falloff);
+    (1.0 - (distance - full).max(0.0) * fade).max(0.0)
+}
+
 /// The volumes `(left, right)` at which `listener` hears `emitter`.
 ///
 /// The listener's own character's sounds play at a fixed volume in both
@@ -125,11 +159,7 @@ pub fn gains(listener: &Listener, emitter: &Emitter) -> (f32, f32) {
             let side = if placed { side } else { 0.0 };
             return (ear(-1.0, side) * volume, ear(1.0, side) * volume);
         }
-        Falloff::Normal => (FULL_RANGE, FADE),
-        Falloff::Far => (FULL_RANGE * 8.0, FADE),
-        Falloff::Voice => (FULL_RANGE * 3.0, FADE),
-        Falloff::VoiceNear => (FULL_RANGE * 1.35, FADE_NEAR_VOICE),
-        Falloff::Everywhere => (f32::INFINITY, 0.0),
+        falloff => fading(falloff),
     };
     let lost = (distance - full).max(0.0) * fade;
     (

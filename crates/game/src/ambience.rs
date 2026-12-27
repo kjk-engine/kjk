@@ -101,21 +101,21 @@ const SONG: Bed = Bed {
     gain: MENU_MUSIC_GAIN,
     looping: false,
     fade: FADE,
-    echoes: false,
+    way: None,
 };
 const BATTLE: Bed = Bed {
     bus: Bus::Music,
     gain: MENU_MUSIC_GAIN,
     looping: true,
     fade: BATTLE_FADE,
-    echoes: false,
+    way: None,
 };
 const STINGER: Bed = Bed {
     bus: Bus::Music,
     gain: MENU_MUSIC_GAIN,
     looping: false,
     fade: 0.0,
-    echoes: false,
+    way: None,
 };
 /// A conversation's music (`TalkMusic`), played through once.
 const TALK_MUSIC: Bed = Bed {
@@ -123,7 +123,7 @@ const TALK_MUSIC: Bed = Bed {
     gain: 0.0,
     looping: false,
     fade: FADE,
-    echoes: false,
+    way: None,
 };
 /// The area's ambience, looped.
 const AMBIENT: Bed = Bed {
@@ -131,7 +131,7 @@ const AMBIENT: Bed = Bed {
     gain: 0.0,
     looping: true,
     fade: FADE,
-    echoes: false,
+    way: None,
 };
 
 pub struct AmbiencePlugin;
@@ -1618,7 +1618,7 @@ fn objects(
                 let volume = (f64::from(volume) * left).round() as u8;
                 // A speed a script fixed, else the template's variation.
                 let fixed = (state.pitch > 0).then(|| f64::from(state.pitch - 1) / 100.0);
-                let at = (at + Vec3::Z * emitter.elevation) / UNIT;
+                let at = stands(at, emitter) / UNIT;
                 let turn = ambience.turns.entry(index).or_default();
                 // A script's start plays it from its first sound at once (a
                 // swoop's gear shift, its countdown), not within its first
@@ -1687,6 +1687,24 @@ fn placeable_sound(moves: &Moves, from: u8, to: u8) -> &Option<String> {
     }
 }
 
+/// How a sound object's sounds fall off: over its own near and far distance,
+/// or not at all when it is not positional.
+pub fn reach(emitter: &Emitter) -> Falloff {
+    if !emitter.positional {
+        return Falloff::Everywhere;
+    }
+    Falloff::Range {
+        near: emitter.near / UNIT,
+        far: emitter.far.max(emitter.near) / UNIT,
+        placed: true,
+    }
+}
+
+/// Where a sound object at `at` (metres) sounds from.
+pub fn stands(at: Vec3, emitter: &Emitter) -> Vec3 {
+    at + Vec3::Z * emitter.elevation
+}
+
 /// A sound object's sounds this frame: a looping one held, the others cued
 /// in turn; whether one was cued. Each plays at its volume in the group the
 /// executables give it: a looping sound is streamed in the positional or
@@ -1713,11 +1731,7 @@ fn emit(
     let falloff = if anywhere {
         Falloff::Everywhere
     } else {
-        Falloff::Range {
-            near: emitter.near / UNIT,
-            far: emitter.far.max(emitter.near) / UNIT,
-            placed: emitter.positional,
-        }
+        reach(emitter)
     };
     let group = emitter.group();
     let gain = |volume: u8| placed_gain(tables, group, volume, emitter.looping);
@@ -2113,7 +2127,7 @@ pub fn preview(resolver: &Resolver, heard: &Hear) -> Preview {
                     * placed_gain(&tables, group, emitter.volume, emitter.looping),
                 looping: seamless,
                 fade: 0.0,
-                echoes: true,
+                way: Some(audio::Way::OPEN),
             };
             let pause_ms = if emitter.looping {
                 0

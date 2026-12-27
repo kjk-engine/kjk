@@ -1274,11 +1274,28 @@ pub static GROUPS: &[Group] = &[
             view("listen sound <template>", "Plays a sound object."),
             view("listen [selected]", "Plays the selected sound object."),
             view(
+                "listener <x> <y> <z>",
+                "Puts a listener in the level, whose ear is at this place.",
+            ),
+            view(
+                "listener here",
+                "Puts the listener where the view's camera is.",
+            ),
+            view("listener off", "Takes the listener out of the level."),
+            view(
+                "listener doors <doors:open|closed>",
+                "Opens the doors for the listener, or leaves them as the level starts.",
+            ),
+            view(
+                "listener all <switch:on|off>",
+                "Shows a line from the listener to every sound in earshot.",
+            ),
+            view(
                 "ui workspace <workspace:scene|scripts|agent>",
                 "Picks the workspace.",
             ),
             view(
-                "ui tool <tool:select|move|rotate|scale|measure>",
+                "ui tool <tool:select|move|rotate|scale|measure|listen>",
                 "Picks the tool of the mouse.",
             ),
             view(

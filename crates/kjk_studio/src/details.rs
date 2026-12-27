@@ -203,6 +203,7 @@ pub(crate) fn details(
                     if state.show_echo {
                         crate::viewport::echo_legend(ui, state);
                     }
+                    crate::hearing::panel(ui, state);
                     let Some(target) = state.editor.selected else {
                         ui.label("Nothing selected. Click an object in the viewport or Outliner.");
                         area_settings(ui, state, ui_state);

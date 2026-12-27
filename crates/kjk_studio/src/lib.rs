@@ -22,6 +22,7 @@ mod elsewhere;
 mod file;
 mod game_levels;
 mod gizmos;
+mod hearing;
 mod items;
 mod ja_rooms;
 mod keys;

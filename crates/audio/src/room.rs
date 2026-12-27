@@ -21,6 +21,8 @@ use kira::Frame;
 use kira::effect::Effect;
 use kira::info::Info;
 
+use crate::through::Feed;
+
 /// How a kind of room sounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Room {
@@ -210,13 +212,13 @@ impl Ring {
 
 /// A gain that moves to where it is told in a straight line.
 #[derive(Clone, Copy)]
-struct Glide {
-    now: f32,
-    to: f32,
+pub(crate) struct Glide {
+    pub now: f32,
+    pub to: f32,
 }
 
 impl Glide {
-    fn step(&mut self, by: f32) -> f32 {
+    pub(crate) fn step(&mut self, by: f32) -> f32 {
         self.now = if self.now < self.to {
             (self.now + by).min(self.to)
         } else {
@@ -433,10 +435,11 @@ impl Told {
     }
 }
 
-/// The echo of the room the listener is in, made of the sounds sent to its
-/// track.
+/// The echo of the room the listener is in, made of what the sounds give to
+/// it (`Feed`).
 pub(crate) struct Echo {
     told: Arc<Told>,
+    feed: Arc<Feed>,
     rate: f32,
     halls: [Hall; 2],
     /// Which of the halls the sounds go to.
@@ -444,10 +447,11 @@ pub(crate) struct Echo {
 }
 
 impl Echo {
-    pub(crate) fn new(told: Arc<Told>) -> Echo {
+    pub(crate) fn new(told: Arc<Told>, feed: Arc<Feed>) -> Echo {
         let rate = 1000.0;
         Echo {
             told,
+            feed,
             rate,
             halls: [Hall::new(rate), Hall::new(rate)],
             now: 0,
@@ -488,6 +492,7 @@ impl Effect for Echo {
     }
 
     fn process(&mut self, sounds: &mut [Frame], _dt: f64, _info: &Info) {
+        self.feed.take(sounds);
         if self.told.put_out.swap(false, Ordering::Relaxed) {
             for hall in &mut self.halls {
                 hall.out.to = 0.0;

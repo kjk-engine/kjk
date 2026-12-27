@@ -4,7 +4,8 @@
 //! mixer (`kjk_game::sound::Beds`), heard alike in both ears, at the level
 //! the game plays it at (`kjk_game::ambience::preview`). A sound object
 //! placed in the level is heard with the echo of the room it stands in, as in
-//! play, unless that is turned off (`Listening::dry`).
+//! play, unless that is turned off (`Listening::dry`). With a listener in the
+//! level (`hearing`) it is heard as it comes to them, in the room they are in.
 
 use std::time::{Duration, Instant};
 
@@ -32,8 +33,8 @@ struct Playing {
     /// How the editor names it to the user.
     shown: String,
     preview: Preview,
-    /// Where the sound object stands, when it is one of the level's.
-    stands: Option<[f32; 3]>,
+    /// Which of the level's sound objects it is, and where it stands.
+    stands: Option<(usize, [f32; 3])>,
     /// The file playing, or the one to play after the pause.
     at: usize,
     /// Its bed's name.
@@ -73,7 +74,7 @@ impl Listening {
     pub(crate) fn play(
         &mut self,
         (what, shown): (String, &str),
-        (heard, stands): (&Hear, Option<[f32; 3]>),
+        (heard, stands): (&Hear, Option<(usize, [f32; 3])>),
         resolver: &vfs::resolver::Resolver,
     ) -> Result<Vec<String>, String> {
         self.playing = None;
@@ -129,11 +130,14 @@ pub(crate) fn hold(
     let (Some(mut beds), Some(sounding), Some(mut room)) = (beds, sounding, room) else {
         return;
     };
+    let object = state.listening.playing.as_ref().and_then(|p| p.stands);
+    let way = crate::hearing::way_from(&state, object.map(|(index, _)| index));
+    let ear = state.hearing.ear;
     let listening = &mut state.listening;
     // The room it is heard in. Without one the last echo rings out.
-    let stands = (listening.playing.as_ref())
+    let stands = object
         .filter(|_| !listening.dry)
-        .and_then(|playing| playing.stands)
+        .map(|(_, stands)| ear.unwrap_or(stands))
         .zip(primary.get())
         .and_then(|(at, scene)| {
             let stands = room_at_z(&scene.rooms, Vec3::from_array(at))?;
@@ -172,6 +176,8 @@ pub(crate) fn hold(
         return;
     }
     let (_, stream) = &playing.preview.files[playing.at];
-    beds.0
-        .push((playing.name.clone(), stream.clone(), playing.preview.bed));
+    let mut bed = playing.preview.bed;
+    // Music comes from nowhere, and stays as it is.
+    bed.way = bed.way.map(|_| way);
+    beds.0.push((playing.name.clone(), stream.clone(), bed));
 }

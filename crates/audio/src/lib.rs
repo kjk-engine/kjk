@@ -17,9 +17,11 @@ pub mod probes;
 pub mod room;
 pub mod spatial;
 mod stream;
+pub mod through;
 pub mod wav;
 
 pub use clip::Clip;
-pub use mixer::{Bed, Bus, CAPTURE_RATE, Channel, Mixer, Output, Sound};
+pub use mixer::{Bed, Bus, CAPTURE_RATE, Channel, Hideable, Holder, Mixer, Output, Sound};
 pub use spatial::{Emitter, Falloff, Listener};
 pub use stream::Stream;
+pub use through::Way;

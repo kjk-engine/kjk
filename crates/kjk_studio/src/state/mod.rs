@@ -363,6 +363,9 @@ pub struct EditorState {
     /// The rooms' copies made so far (`studio_core::map::room_copy`).
     made_rooms: MadeRooms,
     collision: Option<(u64, collision_odyssey::ModuleCollision)>,
+    /// The count of changes at which the collision did not build, so it is
+    /// not tried again every frame (`walls`).
+    walls_failed: Option<u64>,
     pub(crate) show_collision: bool,
     shown_collision: bool,
     /// Viewer mode: the window draws only the view, with no panel, marker,
@@ -529,6 +532,8 @@ pub struct EditorState {
     refused: Option<String>,
     /// What the editor plays for its user to hear (`listen`).
     pub(crate) listening: crate::listen::Listening,
+    /// The listener put into the level, and what they hear.
+    pub(crate) hearing: crate::hearing::Hearing,
     /// The install's templates read so far (`template_gff`), by name and
     /// type; `None` for one that does not read. The install does not change
     /// while the editor is open, so each is read and parsed once.
@@ -623,6 +628,7 @@ impl EditorState {
             creature_talks: BTreeMap::new(),
             made_rooms: BTreeMap::new(),
             collision: None,
+            walls_failed: None,
             show_collision: false,
             shown_collision: false,
             viewer,
@@ -688,6 +694,7 @@ impl EditorState {
             answer: None,
             refused: None,
             listening: Default::default(),
+            hearing: Default::default(),
             install_templates: Default::default(),
             game_journal,
             elsewhere: Default::default(),
@@ -785,6 +792,7 @@ impl EditorState {
             creature_talks: BTreeMap::new(),
             made_rooms: BTreeMap::new(),
             collision: None,
+            walls_failed: None,
             show_collision: false,
             shown_collision: false,
             viewer,
@@ -850,6 +858,7 @@ impl EditorState {
             answer: None,
             refused: None,
             listening: Default::default(),
+            hearing: Default::default(),
             install_templates: Default::default(),
             game_journal,
             elsewhere: Default::default(),
@@ -1621,6 +1630,36 @@ impl EditorState {
             }
         }
         self.collision.as_ref().map(|(_, built)| built)
+    }
+
+    /// The level's walls, the state each of its doors stands in (as the
+    /// level starts, or every one that can open open), and the count of
+    /// changes they were built at. They are not built again while the
+    /// project is being changed, which would hold up a drag.
+    pub(crate) fn walls(&mut self, doors_open: bool) -> Option<(&collision::Level, Vec<u8>, u64)> {
+        let changes = self.editor.changes();
+        let old = self.collision.as_ref().is_none_or(|(at, _)| *at != changes);
+        let settled = self.quiet >= SETTLE_FRAMES && !self.dragging;
+        if old && settled && self.walls_failed != Some(changes) && self.collision().is_none() {
+            self.walls_failed = Some(changes);
+        }
+        let (built, module) = self.collision.as_ref()?;
+        let level = &module.collision.level;
+        let mut states = vec![0; level.entities().count()];
+        for entity in &module.collision.entities {
+            let instance = module.area().instances.get(entity.entity as usize);
+            if let Some(slot) = level.slot(entity.entity)
+                && let Some(instance) = instance
+                && entity.kind == asset_odyssey::module::Kind::Door
+            {
+                states[slot] = if doors_open {
+                    level.state(entity.entity).unwrap_or(0)
+                } else {
+                    instance.animation_state as u8
+                };
+            }
+        }
+        Some((level, states, *built))
     }
 
     /// The tag an entry goes by: its own, else its template's.

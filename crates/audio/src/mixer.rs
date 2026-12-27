@@ -18,9 +18,10 @@ use kira::{
 
 use crate::clip::Clip;
 use crate::output::{DeviceStream, Devices, Host, Shared, Timing};
-use crate::room::{Echo, Told};
+use crate::room::{self, Echo};
 use crate::spatial::{self, Emitter, Falloff, Listener};
 use crate::stream::{BedData, BedHandle, Stream};
+use crate::through::{Feed, Sent, Told, Way};
 
 /// The capture's sample rate.
 pub const CAPTURE_RATE: u32 = 44_100;
@@ -32,10 +33,16 @@ const MASTER: f32 = 0.5;
 /// Past this (dB, after `MASTER`) the mix is held down, fast, rather than
 /// clipped: a fight's sounds over its music add up past full.
 const LIMIT: f64 = -3.0;
-/// The parts of the mix whose sounds are made in the world, and so in a room
-/// that echoes, each with how much of it does. A conversation's voice is
-/// heard close by, wherever its speaker stands, so it echoes less.
-const ECHOING: [(Bus, f32); 2] = [(Bus::Effects, 1.0), (Bus::Voice, 0.5)];
+/// How much of the world's sounds in a part of the mix the listener's room
+/// echoes. A conversation's voice is heard close by, wherever its speaker
+/// stands, so it echoes less.
+fn echoing(bus: Bus) -> f32 {
+    match bus {
+        Bus::Effects => 1.0,
+        Bus::Voice => 0.5,
+        Bus::Music | Bus::Movie => 0.0,
+    }
+}
 
 /// Where the mix goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +111,8 @@ impl Channel {
 
 /// One sound to play: the clip, from where, in which slot, whether it
 /// follows its character (`Mixer::place`) or stays where it began, at what
-/// gain (1 as made) and speed (1 as made; faster is higher).
+/// gain (1 as made) and speed (1 as made; faster is higher), and how much of
+/// it a wall hides as it begins (`Way::wall`; `Mixer::set_wall` later).
 #[derive(Clone)]
 pub struct Sound {
     pub clip: Clip,
@@ -113,29 +121,59 @@ pub struct Sound {
     pub follows: bool,
     pub gain: f32,
     pub rate: f64,
+    pub wall: f32,
+    /// Where walls are looked for: what of the sound can be behind one, such
+    /// as its character's chest (units).
+    pub core: Vec3,
 }
 
 /// How a bed (`Mixer::bed`) plays: its part of the mix, its gain, whether
 /// it loops, how long it takes to fade in, out, or to a new gain (ms), and
-/// whether the listener's room echoes it (`Mixer::set_echo`), as the world's
-/// sounds and no music.
+/// how it comes to the listener, if it is a sound of the world: the room
+/// echoes it then (`Mixer::set_echo`). Music, for one, comes from nowhere.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bed {
     pub bus: Bus,
     pub gain: f32,
     pub looping: bool,
     pub fade: f64,
-    pub echoes: bool,
+    pub way: Option<Way>,
 }
 
-/// A loop's holder: where it has it, how it falls off there and at what
-/// gain.
-pub type Holder = (Vec3, Falloff, f32, f64);
+/// A loop's holder: where it has it, how it falls off there, at what gain and
+/// speed, and how much of it a wall hides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Holder {
+    pub at: Vec3,
+    pub falloff: Falloff,
+    pub gain: f32,
+    pub rate: f64,
+    pub wall: f32,
+}
+
+/// A sound playing that a wall can come before (`Mixer::hideable`).
+#[derive(Debug, Clone, Copy)]
+pub struct Hideable {
+    /// Its number, for `Mixer::set_wall`.
+    pub id: u64,
+    pub emitter: Emitter,
+    pub follows: bool,
+    pub core: Vec3,
+    pub wall: f32,
+}
 
 /// A bed playing (or played to its end, while still held).
 struct Playing {
     handle: BedHandle,
     bed: Bed,
+    /// What it is told on its way (`Bed::way`).
+    told: Option<Arc<Told>>,
+}
+
+/// A loop playing.
+struct Loop {
+    handle: StaticSoundHandle,
+    told: Arc<Told>,
 }
 
 struct Voice {
@@ -148,6 +186,11 @@ struct Voice {
     started: u64,
     /// An interface sound (`play_now`), which a pause never stops.
     interface: bool,
+    wall: f32,
+    core: Vec3,
+    /// What it is told on its way; nothing for an interface sound, which
+    /// comes from nowhere.
+    told: Option<Arc<Told>>,
 }
 
 impl Voice {
@@ -261,7 +304,7 @@ pub struct Mixer {
     /// each holder's.
     held: BTreeMap<String, (Clip, Vec<Holder>)>,
     /// The loops playing, by name.
-    loops: BTreeMap<String, StaticSoundHandle>,
+    loops: BTreeMap<String, Loop>,
     /// The beds held since the last `advance`, and those playing, by name.
     held_beds: BTreeMap<String, (Stream, Bed)>,
     beds: BTreeMap<String, Playing>,
@@ -270,16 +313,12 @@ pub struct Mixer {
     hushed: Option<f64>,
     /// Each part's track and its volume (1 as mixed).
     buses: BTreeMap<Bus, (TrackHandle, f32)>,
-    /// The tracks of the world's sounds that echo (`ECHOING`), each as loud
-    /// as its part. They take the world's sounds only while there is an
-    /// echo (`echo`), so without one the mix is made as if they were not
-    /// there.
-    rooms: BTreeMap<Bus, TrackHandle>,
-    /// What those tracks send their sounds to: the echo of the listener's
-    /// room, how loud it is (none at 0), and what tells it the room.
+    /// The track of the echo of the listener's room, how loud it is (none at
+    /// 0), what tells it the room, and what the world's sounds give to it.
     echoes: SendTrackHandle,
     echo: f32,
-    told: Arc<Told>,
+    room: Arc<room::Told>,
+    feed: Arc<Feed>,
 }
 
 impl Mixer {
@@ -312,23 +351,15 @@ impl Mixer {
             _ => None,
         };
         let device_read = device.as_ref().map_or(0, |device| device.changes());
-        let told = Told::new();
+        let room = room::Told::new();
+        let feed = Arc::new(Feed::default());
         let echoes = manager
             .add_send_track(
                 SendTrackBuilder::new()
                     .volume(Decibels::SILENCE)
-                    .with_built_effect(Box::new(Echo::new(told.clone()))),
+                    .with_built_effect(Box::new(Echo::new(room.clone(), feed.clone()))),
             )
             .map_err(|error| error.to_string())?;
-        let rooms = ECHOING
-            .into_iter()
-            .map(|(bus, share)| {
-                let track = manager
-                    .add_sub_track(TrackBuilder::new().with_send(&echoes, decibels(share)))
-                    .map_err(|error| error.to_string())?;
-                Ok((bus, track))
-            })
-            .collect::<Result<_, String>>()?;
         let buses = Bus::ALL
             .into_iter()
             .map(|bus| {
@@ -355,10 +386,10 @@ impl Mixer {
             beds: BTreeMap::new(),
             hushed: None,
             buses,
-            rooms,
             echoes,
             echo: 0.0,
-            told,
+            room,
+            feed,
         })
     }
 
@@ -368,27 +399,15 @@ impl Mixer {
         if *was != volume {
             *was = volume;
             track.set_volume(decibels(volume), fade(50.0));
-            if let Some(track) = self.rooms.get_mut(&bus) {
-                track.set_volume(decibels(volume), fade(50.0));
-            }
         }
     }
 
     /// How loud the echo of the listener's room is, 1 as its kind says
     /// (`KINDS`), glided to over 50 ms. At 0 there is none, and nothing in
-    /// the mix is made differently for it. Sounds that began without an echo
-    /// play to their end without one, but the loops go on with it.
+    /// the mix is made differently for it.
     pub fn set_echo(&mut self, echo: f32) {
         if self.echo == echo {
             return;
-        }
-        if self.echo == 0.0 {
-            // They start again on the tracks that echo (`keep_loops`), in
-            // step with the clock as they were.
-            for handle in self.loops.values_mut() {
-                handle.stop(Tween::default());
-            }
-            self.loops.clear();
         }
         self.echo = echo;
         self.echoes.set_volume(decibels(echo), fade(50.0));
@@ -397,12 +416,12 @@ impl Mixer {
     /// The kind of room the listener is in (`KINDS`, `DRY` for none that
     /// echoes). What was made in the last room rings out there.
     pub fn set_room(&mut self, kind: u8) {
-        self.told.room(kind);
+        self.room.room(kind);
     }
 
     /// The kind of room the listener is in.
     pub fn room(&self) -> u8 {
-        self.told.kind()
+        self.room.kind()
     }
 
     /// How loud the room's echo is (`set_echo`).
@@ -414,13 +433,39 @@ impl Mixer {
         &mut self.buses.get_mut(&bus).expect("every bus has a track").0
     }
 
-    /// The track of the sounds made in the world: the one that echoes, while
-    /// there is an echo.
-    fn world(&mut self, bus: Bus) -> &mut TrackHandle {
-        if self.echo != 0.0 && self.rooms.contains_key(&bus) {
-            return self.rooms.get_mut(&bus).expect("just seen");
+    /// How much of a sound of the world in `bus` goes into the room's echo:
+    /// as loud as its part of the mix, and nothing while there is no echo.
+    fn echoed(&self, bus: Bus) -> f32 {
+        if self.echo == 0.0 {
+            return 0.0;
         }
-        self.track(bus)
+        echoing(bus) * self.buses.get(&bus).map_or(1.0, |(_, volume)| *volume)
+    }
+
+    /// The sounds playing that a wall can come before: those with a place in
+    /// the world (`spatial::placed`), within earshot.
+    pub fn hideable(&self) -> impl Iterator<Item = Hideable> {
+        self.voices
+            .iter()
+            .filter(|voice| {
+                !voice.interface
+                    && spatial::placed(&self.listener, &voice.emitter)
+                    && spatial::volume(&self.listener, &voice.emitter) > 0.0
+            })
+            .map(|voice| Hideable {
+                id: voice.started,
+                emitter: voice.emitter,
+                follows: voice.follows,
+                core: voice.core,
+                wall: voice.wall,
+            })
+    }
+
+    /// How much of the sound `id` (`hideable`) a wall hides from now on.
+    pub fn set_wall(&mut self, id: u64, wall: f32) {
+        if let Some(voice) = self.voices.iter_mut().find(|voice| voice.started == id) {
+            voice.wall = wall;
+        }
     }
 
     pub fn output(&self) -> Output {
@@ -533,7 +578,7 @@ impl Mixer {
             (true, None) => {
                 self.hushed = Some(clock);
                 let handles = self.voices.iter_mut().filter_map(Voice::world);
-                for handle in handles.chain(self.loops.values_mut()) {
+                for handle in handles.chain(self.loops.values_mut().map(|held| &mut held.handle)) {
                     handle.pause(Tween::default());
                 }
             }
@@ -543,7 +588,7 @@ impl Mixer {
                     *at += clock - since;
                 }
                 let handles = self.voices.iter_mut().filter_map(Voice::world);
-                for handle in handles.chain(self.loops.values_mut()) {
+                for handle in handles.chain(self.loops.values_mut().map(|held| &mut held.handle)) {
                     handle.resume(Tween::default());
                 }
             }
@@ -608,15 +653,15 @@ impl Mixer {
         for mut voice in self.voices.drain(..) {
             voice.handle.stop(Tween::default());
         }
-        for (_, mut handle) in std::mem::take(&mut self.loops) {
-            handle.stop(Tween::default());
+        for (_, mut held) in std::mem::take(&mut self.loops) {
+            held.handle.stop(Tween::default());
         }
         for (_, playing) in std::mem::take(&mut self.beds) {
             playing.handle.stop(Tween::default());
         }
         self.clock = None;
         self.hushed = None;
-        self.told.put_out();
+        self.room.put_out();
     }
 
     /// Moves the clock to `ms`: the sounds due start at their times, and
@@ -654,31 +699,38 @@ impl Mixer {
     fn keep_loops(&mut self) {
         let held = std::mem::take(&mut self.held);
         let clock = self.clock.expect("set by advance") / 1000.0;
-        self.loops.retain(|name, handle| {
+        self.loops.retain(|name, playing| {
             let kept = held.contains_key(name);
             if !kept {
-                handle.stop(Tween::default());
+                playing.handle.stop(Tween::default());
             }
             kept
         });
+        let echoed = self.echoed(Bus::Effects);
         for (name, (clip, places)) in held {
-            let (left, right) = places
-                .iter()
-                .map(|&(at, falloff, gain, _)| {
-                    let emitter = Emitter {
-                        at,
-                        entity: None,
-                        falloff,
-                    };
-                    let (left, right) = spatial::gains(&self.listener, &emitter);
-                    (left * gain, right * gain)
-                })
-                .fold((0.0f32, 0.0f32), |(l, r), (left, right)| {
-                    (l + left, r + right)
-                });
+            // Each holder's ears, and its way with how loud it is.
+            let (mut left, mut right) = (0.0f32, 0.0f32);
+            let mut ways = Vec::with_capacity(places.len());
+            for holder in &places {
+                let emitter = Emitter {
+                    at: holder.at,
+                    entity: None,
+                    falloff: holder.falloff,
+                };
+                let way = Way {
+                    volume: spatial::volume(&self.listener, &emitter),
+                    wall: holder.wall,
+                };
+                let ears = spatial::gains(&self.listener, &emitter);
+                let gain = holder.gain * way.through();
+                left += ears.0 * gain;
+                right += ears.1 * gain;
+                ways.push((way, (ears.0 + ears.1) * gain));
+            }
             let (volume, panning) = stereo(left.min(1.0), right.min(1.0));
-            let rate = places.first().map_or(1.0, |&(.., rate)| rate);
-            if let Some(handle) = self.loops.get_mut(&name) {
+            let rate = places.first().map_or(1.0, |holder| holder.rate);
+            if let Some(Loop { handle, told }) = self.loops.get_mut(&name) {
+                told.set_mean(ways.into_iter(), echoed);
                 handle.set_volume(volume, Tween::default());
                 handle.set_panning(panning, Tween::default());
                 handle.set_playback_rate(PlaybackRate(rate), Tween::default());
@@ -691,8 +743,15 @@ impl Mixer {
                 .volume(volume)
                 .panning(panning)
                 .playback_rate(PlaybackRate(rate));
-            if let Ok(handle) = self.world(Bus::Effects).play(data) {
-                self.loops.insert(name, handle);
+            let told = Told::new(Way::OPEN, echoed);
+            told.set_mean(ways.into_iter(), echoed);
+            let sent = Sent {
+                data,
+                told: told.clone(),
+                feed: self.feed.clone(),
+            };
+            if let Ok(handle) = self.track(Bus::Effects).play(sent) {
+                self.loops.insert(name, Loop { handle, told });
             }
         }
     }
@@ -708,29 +767,45 @@ impl Mixer {
             kept
         });
         for (name, (stream, bed)) in held {
+            let echoed = self.echoed(bed.bus);
+            let gain = |bed: &Bed| bed.gain * bed.way.map_or(1.0, Way::loud);
             if let Some(playing) = self.beds.get_mut(&name) {
-                if playing.bed.gain != bed.gain {
-                    playing
-                        .handle
-                        .set_volume(decibels(bed.gain), fade(bed.fade));
+                if gain(&playing.bed) != gain(&bed) {
+                    // Only its way changed: the listener moved.
+                    let glide = if playing.bed.gain == bed.gain {
+                        10.0
+                    } else {
+                        bed.fade
+                    };
+                    (playing.handle).set_volume(decibels(gain(&bed)), fade(glide));
+                }
+                if let (Some(told), Some(way)) = (&playing.told, bed.way) {
+                    told.set(way, echoed);
                 }
                 playing.bed = bed;
                 continue;
             }
             let data = BedData {
                 stream,
-                volume: decibels(bed.gain),
+                volume: decibels(gain(&bed)),
                 fade_in: fade(bed.fade),
                 looping: bed.looping,
                 inline: self.output == Output::Capture,
             };
-            let track = if bed.echoes {
-                self.world(bed.bus)
-            } else {
-                self.track(bed.bus)
+            let told = bed.way.map(|way| Told::new(way, echoed));
+            let played = match &told {
+                Some(told) => {
+                    let sent = Sent {
+                        data,
+                        told: told.clone(),
+                        feed: self.feed.clone(),
+                    };
+                    self.track(bed.bus).play(sent)
+                }
+                None => self.track(bed.bus).play(data),
             };
-            if let Ok(handle) = track.play(data) {
-                self.beds.insert(name, Playing { handle, bed });
+            if let Ok(handle) = played {
+                self.beds.insert(name, Playing { handle, bed, told });
             }
         }
     }
@@ -794,7 +869,18 @@ impl Mixer {
         } else if self.voices.len() >= MOST_VOICES {
             return;
         }
-        let (volume, panning) = stereo(left * sound.gain, right * sound.gain);
+        let bus = if sound.channel.is_voice() {
+            Bus::Voice
+        } else {
+            Bus::Effects
+        };
+        let way = Way {
+            volume: spatial::volume(&self.listener, &sound.emitter),
+            wall: sound.wall,
+        };
+        let told = (!interface).then(|| Told::new(way, self.echoed(bus)));
+        let gain = sound.gain * if interface { 1.0 } else { way.through() };
+        let (volume, panning) = stereo(left * gain, right * gain);
         let data = sound
             .clip
             .0
@@ -802,17 +888,18 @@ impl Mixer {
             .volume(volume)
             .panning(panning)
             .playback_rate(PlaybackRate(sound.rate));
-        let bus = if sound.channel.is_voice() {
-            Bus::Voice
-        } else {
-            Bus::Effects
+        let played = match &told {
+            Some(told) => {
+                let sent = Sent {
+                    data,
+                    told: told.clone(),
+                    feed: self.feed.clone(),
+                };
+                self.track(bus).play(sent)
+            }
+            None => self.track(bus).play(data),
         };
-        let track = if interface {
-            self.track(bus)
-        } else {
-            self.world(bus)
-        };
-        let Ok(handle) = track.play(data) else {
+        let Ok(handle) = played else {
             return;
         };
         self.started += 1;
@@ -824,6 +911,9 @@ impl Mixer {
             gain: sound.gain,
             started: self.started,
             interface,
+            wall: sound.wall,
+            core: sound.core,
+            told,
         });
     }
 
@@ -848,6 +938,7 @@ impl Mixer {
     /// gone silent (out of earshot, but not a voice's) stops.
     fn respatialize(&mut self) {
         let listener = self.listener;
+        let (voices, effects) = (self.echoed(Bus::Voice), self.echoed(Bus::Effects));
         self.voices.retain_mut(|voice| {
             if voice.handle.state() == PlaybackState::Stopped {
                 return false;
@@ -857,7 +948,23 @@ impl Mixer {
                 voice.handle.stop(Tween::default());
                 return false;
             }
-            let (volume, panning) = stereo(left * voice.gain, right * voice.gain);
+            let mut gain = voice.gain;
+            if let Some(told) = &voice.told {
+                let way = Way {
+                    volume: spatial::volume(&listener, &voice.emitter),
+                    wall: voice.wall,
+                };
+                gain *= way.through();
+                told.set(
+                    way,
+                    if voice.channel.is_voice() {
+                        voices
+                    } else {
+                        effects
+                    },
+                );
+            }
+            let (volume, panning) = stereo(left * gain, right * gain);
             voice.handle.set_volume(volume, Tween::default());
             voice.handle.set_panning(panning, Tween::default());
             true

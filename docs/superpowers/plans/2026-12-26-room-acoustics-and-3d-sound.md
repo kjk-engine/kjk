@@ -98,9 +98,17 @@ kira's reverb has a decay, a damping and a width, but no size of the room and no
 
 ## Step 2: walls and distance
 
-**Branch:** `dansan96/sound-walls`, on top of step 1.
+**Branch:** `dansan96/sound-walls`, on top of step 1. Until step 1 is committed, both stand together in the checkout of `dansan96/room-acoustics`.
 
-**Detailed on 2026-12-27, not built.** Line numbers in this section are those of the branch with step 1 in it. The measurements were made with small test programs outside the repository.
+**Built on 2026-12-27, waiting to be judged by ear.** `docs/SOUND.md`, "Walls and distance", describes it as it is. It differs from the text below in these points:
+
+- A loop is told apart by its name and its place a frame ago (within 2 m), not by an owner. `sound::Hold` stays as it was, so no view that holds loops had to change, and loops of mods fade too.
+- The four outer lines of a sound that lies just inside a wall start at the near side of that wall. Many sound objects stand like that, and up to two of their five lines were blocked for no reason.
+- Studio draws a sound's range as rings over the view, as it draws a light's reach, and not with Bevy's `Gizmos`.
+- Studio's level had its doors open, not closed. The listener takes them as the level starts, and "Doors open" opens them.
+- The switch for a line to every sound in range is called "All sounds".
+
+Line numbers in this section are those of the branch with step 1 in it. The measurements were made with small test programs outside the repository.
 
 ### What is wrong today
 

@@ -537,8 +537,13 @@ These commands change what the player sees in the window, and nothing in the pro
 - `listen ambience day|night` (view): Plays the background sound of the area.
 - `listen sound <template>` (view): Plays a sound object.
 - `listen [selected]` (view): Plays the selected sound object.
+- `listener <x> <y> <z>` (view): Puts a listener in the level, whose ear is at this place.
+- `listener here` (view): Puts the listener where the view's camera is.
+- `listener off` (view): Takes the listener out of the level.
+- `listener doors open|closed` (view): Opens the doors for the listener, or leaves them as the level starts.
+- `listener all on|off` (view): Shows a line from the listener to every sound in earshot.
 - `ui workspace scene|scripts|agent` (view): Picks the workspace.
-- `ui tool select|move|rotate|scale|measure` (view): Picks the tool of the mouse.
+- `ui tool select|move|rotate|scale|measure|listen` (view): Picks the tool of the mouse.
 - `ui tab rooms|placeables|creatures|doors|props|kotor-props|shapes|waypoints|triggers|sounds|stores|encounters|lights|lamps|effects` (view): Picks the tab of the asset list.
 - `ui search [<text...>]` (view): Searches the asset list.
 - `ui elsewhere on|off` (view): Shows the templates of other levels in the asset list.

@@ -161,6 +161,19 @@ Each room has a kind, such as a cave, a hangar, or a bathroom, and sounds in the
 - **Change it.** With nothing selected, open **Room echo** in the Details panel. Pick a kind for the whole level, or for one room. A room set to **As the level** takes the level's kind. Studio saves a room's kind in the level's `.are` file and the level's kind in its `.git` file, both in your project's `override/` folder, in the fields that the original games use.
 - **Hear it.** Select a sound object and choose **Preview sound**. Studio plays it with the echo of the room it stands in. Clear the **Room echo** box beside it to hear the sound alone. Studio always plays the echo at the game's **Medium** setting.
 
+### Hearing a Sound from a Place
+
+In the game, a wall or a closed door makes a sound dull and quieter, and a far sound loses some of its treble. Studio shows how a sound reaches a place in your level.
+
+- **See how far a sound carries.** Select a sound object. The inner sphere shows where you hear it at full volume, and the outer one where it falls silent. A sound that plays alike everywhere has no spheres.
+- **Put a listener in the level.** Choose the **Listen** tool and click a floor, or drag. Studio puts the listener's ear 1.7 m above that spot. The listener is not saved with the level.
+- **Read the lines.** Five lines go from the listener to the selected sound: green where nothing is in the way, red where something is. The more lines are red, the duller the sound. The label shows the distance, the volume, and how much treble is left.
+- **See every sound.** Turn on **All sounds** in the Details panel for a line to each sound in earshot: green when it is clear, orange when it is partly hidden, and red when it is hidden.
+- **Open the doors.** Turn on **Doors open** in the Details panel to compare. When it is off, the doors are as the level starts.
+- **Hear it.** With a listener in the level, **Preview sound** plays the sound as it reaches them, in the echo of their room. Both ears hear the same: Studio does not place the sound to the left or right yet.
+
+Windows and grates that the game draws see-through let sound pass, and so do placeables. A thin door muffles as much as a thick wall.
+
 ### Quests, Items, Conversations, and Scripts
 
 - **Items.** Create custom items in the **Items & quests** window by copying any base game item, then change its name, description, value, tag, and item properties. Items are saved as `.uti` files in `override/`.

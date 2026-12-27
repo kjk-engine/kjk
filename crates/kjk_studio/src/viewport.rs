@@ -81,6 +81,7 @@ pub(crate) fn viewport(
             crate::markers::draw(&painter, icons, &shown, state.editor.selected);
             labels(&painter, state, ui_state, camera, eye);
             crate::lighting::reach_in_view(&painter, state, camera, eye);
+            crate::hearing::in_view(&painter, state, camera, eye);
             // An edit that was refused says why over the view for a few
             // seconds, where the eye is.
             if let Some((when, why)) = &state.refusal
@@ -295,9 +296,20 @@ pub(crate) fn viewport(
                 ui_state.free_move = None;
             }
 
+            // The listening tool puts the listener where the pointer is.
+            let listens = ui_state.tool == Tool::Listen;
+            if listens
+                && !looking
+                && (response.clicked() || response.dragged_by(egui::PointerButton::Primary))
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                let place = place_at(state, cameras, Some(Vec2::new(at.x, at.y)));
+                crate::hearing::stand(state, place);
+            }
             // A click picks what is under the pointer. With the measuring
             // tool it marks the place under the pointer instead.
             if response.clicked()
+                && !listens
                 && !on_gizmo
                 && let Some(at) = response.interact_pointer_pos()
             {
@@ -354,6 +366,7 @@ pub(crate) fn viewport(
             // A drag from an empty part of the view selects everything whose
             // marker lies in its box (with Ctrl, joins the selection).
             if response.drag_started_by(egui::PointerButton::Primary)
+                && !listens
                 && !on_gizmo
                 && !looking
                 && let Some(at) = response.interact_pointer_pos()

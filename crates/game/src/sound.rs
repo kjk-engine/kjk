@@ -15,11 +15,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use audio::room;
 use audio::wav::WavFile;
 use audio::{
-    Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Falloff, Listener, Mixer, Output, Sound, Stream,
+    Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Holder, Listener, Mixer, Output, Sound, Stream,
 };
+pub use audio::{Falloff, Way, room};
 use bevy::prelude::*;
 use console::{AudioMarks, DumpDue, DumpFacts, GameClock, RunFolder};
 use sim::{Seat, SimId, Snapshot};
@@ -31,133 +31,16 @@ use crate::scene::Headless;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, Waited, shown_ms};
 use crate::viewer_ja::Files;
 
+pub mod walls;
+use walls::{Hearing, Walls};
+
 const UNIT: f32 = asset_ja::UNIT;
-/// Gain multiplier for sounds occluded behind solid geometry.
-const MUFFLED: f32 = 0.25;
-/// Time (ms) to ramp looping sounds smoothly between clear and occluded gains.
-const OCCLUSION_RAMP_MS: f32 = 300.0;
-/// Surfaces within this distance (metres) of a sound's origin do not occlude it.
-const OCCLUSION_SKIN_M: f32 = 0.20;
-
-/// The size (metres) of the cells that listeners and loops are put in for
-/// keeping traced lines (`HoldOcclusion::ray_cache`).
-const RAY_CELL_M: f32 = 0.15;
-/// The most traced lines kept. Past it they are all traced again.
-const MOST_RAYS: usize = 256;
-
-/// Each loop's gain between clear and muffled, eased over
-/// `OCCLUSION_RAMP_MS`, by the loop's name and place to the decimetre. The
-/// lines traced from the listener to the loops are kept by each loop's cell
-/// (`RAY_CELL_M`) while the listener stays in its cell and the doors stay
-/// as they were, so a loop that stands still is not traced every frame.
-#[derive(Default)]
-struct HoldOcclusion {
-    gains: BTreeMap<(String, [i32; 3]), f32>,
-    last_ms: Option<f64>,
-    /// The doors' states and the listener's cell the kept lines were traced
-    /// with.
-    last_doors: Option<Vec<u8>>,
-    last_listener: Option<[i32; 3]>,
-    /// Whether the line to each loop's cell is blocked.
-    ray_cache: BTreeMap<[i32; 3], bool>,
-}
-
-impl HoldOcclusion {
-    fn key(name: &str, at: Vec3) -> (String, [i32; 3]) {
-        (
-            name.to_string(),
-            [
-                (at.x * 10.0).round() as i32,
-                (at.y * 10.0).round() as i32,
-                (at.z * 10.0).round() as i32,
-            ],
-        )
-    }
-
-    /// The cell (`RAY_CELL_M`) a place (metres) is in.
-    fn cell(at: [f32; 3]) -> [i32; 3] {
-        at.map(|x| (x / RAY_CELL_M).round() as i32)
-    }
-
-    /// Forgets the traced lines when the listener (metres) has left its
-    /// cell, when a door has opened or shut, or when more than `MOST_RAYS`
-    /// are kept, so loops that keep moving cannot pile them up.
-    fn begin_frame(&mut self, listener_m: Option<[f32; 3]>, doors: Option<&[u8]>) {
-        let q = listener_m.map(Self::cell);
-        let doors_same = match (&self.last_doors, doors) {
-            (None, None) => true,
-            (Some(a), Some(b)) => a.as_slice() == b,
-            _ => false,
-        };
-        if self.last_listener != q || !doors_same || self.ray_cache.len() > MOST_RAYS {
-            self.ray_cache.clear();
-            self.last_listener = q;
-            self.last_doors = doors.map(<[u8]>::to_vec);
-        }
-    }
-
-    fn clear(&mut self) {
-        self.gains.clear();
-        self.last_ms = None;
-        self.last_doors = None;
-        self.last_listener = None;
-        self.ray_cache.clear();
-    }
-
-    fn dt_ms(&mut self, now_ms: f64, jumped: bool) -> f32 {
-        let dt = match self.last_ms {
-            Some(prev) if !jumped && now_ms >= prev => (now_ms - prev) as f32,
-            _ => 0.0,
-        };
-        self.last_ms = Some(now_ms);
-        dt
-    }
-
-    fn step(&mut self, key: (String, [i32; 3]), occluded: bool, dt_ms: f32) -> f32 {
-        let target = if occluded { MUFFLED } else { 1.0 };
-        let current = self.gains.entry(key).or_insert(target);
-        let max_delta = (dt_ms / OCCLUSION_RAMP_MS).clamp(0.0, 1.0) * (1.0 - MUFFLED);
-        let delta = target - *current;
-        if delta.abs() <= max_delta {
-            *current = target;
-        } else {
-            *current += delta.signum() * max_delta;
-        }
-        *current
-    }
-
-    fn retain(&mut self, active: &BTreeSet<(String, [i32; 3])>) {
-        self.gains.retain(|key, _| active.contains(key));
-    }
-}
-
-/// Whether solid level/door geometry blocks a line between `from_m` and `to_m`
-/// (metres), ignoring hits within `OCCLUSION_SKIN_M` of the sound itself.
-fn occluded(level: &sim::Level, doors: Option<&[u8]>, from_m: [f32; 3], to_m: [f32; 3]) -> bool {
-    let dist = Vec3::from_array(to_m).distance(Vec3::from_array(from_m));
-    if dist <= OCCLUSION_SKIN_M {
-        return false;
-    }
-    level.with_unremembered(doors, |world| {
-        let trace = world.trace(
-            from_m,
-            to_m,
-            &collision::Extents::POINT,
-            collision::Contents::SOLID,
-        );
-        trace.fraction < 1.0 && (1.0 - trace.fraction) * dist > OCCLUSION_SKIN_M
-    })
-}
-
-/// Occlusion trace target in metres for `cue`: entity-attached cues trace to
-/// the entity's chest height (above soles) so stairs and low curbs do not muffle
-/// companion footsteps, while distance and panning still use `cue.at`.
-fn occlusion_target_m(current: Option<&Snapshot>, cue: &Cue) -> [f32; 3] {
-    if let Some(entity) = cue.entity.and_then(|id| current.and_then(|s| s.get(id))) {
-        let p = entity.position;
-        return [p[0], p[1], p[2] + 0.35];
-    }
-    (cue.at * UNIT).to_array()
+/// Where walls are looked for in front of a character's sound (metres): its
+/// chest, so that stairs and low curbs do not muffle its footsteps. How loud
+/// the sound is and from which side goes by where the sound is.
+fn chest(current: Option<&Snapshot>, who: SimId) -> Option<[f32; 3]> {
+    let [x, y, z] = current?.get(who)?.position;
+    Some([x, y, z + 0.35])
 }
 
 /// The sounds the views ask for, decoded once, by name, and those that
@@ -527,7 +410,7 @@ fn install_menu(app: &mut World) {
         cued: Default::default(),
         started: Started::default(),
         one_shot: OneShotSlot::default(),
-        occlusion: HoldOcclusion::default(),
+        walls: Walls::default(),
     });
 }
 
@@ -562,7 +445,7 @@ pub(crate) fn uninstall(world: &mut World) {
         existing.unknown.clear();
         existing.cued.clear();
         existing.started = Started::default();
-        existing.occlusion.clear();
+        existing.walls.clear();
         if headless {
             existing.capture = None;
         }
@@ -619,7 +502,7 @@ pub fn install(app: &mut World, bank: Bank) {
         existing.unknown.clear();
         existing.cued.clear();
         existing.started = Started::default();
-        existing.occlusion.clear();
+        existing.walls.clear();
         for res in [
             |w: &mut World| {
                 if let Some(mut r) = w.get_resource_mut::<Cues>() {
@@ -705,7 +588,7 @@ pub fn install(app: &mut World, bank: Bank) {
         cued: Default::default(),
         started: Started::default(),
         one_shot: OneShotSlot::default(),
-        occlusion: HoldOcclusion::default(),
+        walls: Walls::default(),
     });
     crate::ui_sounds::reset_bank(app);
 }
@@ -726,7 +609,7 @@ pub(crate) struct Mixing {
     cued: std::collections::VecDeque<(f32, String)>,
     started: Started,
     one_shot: OneShotSlot,
-    occlusion: HoldOcclusion,
+    walls: Walls,
 }
 
 impl Mixing {
@@ -972,7 +855,6 @@ fn mix(
     }
     let current = presented.as_ref().map(|presented| presented.0.current());
     let mut listener_eye_m = None;
-    let mut listener_entity = None;
     if let Some(camera) = cameras.iter().next() {
         let eye = crate::scene_camera::eye_of_with_origin(camera, origin.as_deref());
         let seat = seat.map_or(Seat(0), |seat| seat.0);
@@ -980,7 +862,6 @@ fn mix(
             .and_then(|current| crate::cast::me(current, seat))
             .map(|id| id.0);
         listener_eye_m = Some((eye.eye * UNIT).to_array());
-        listener_entity = entity;
         mixer.listen(Listener {
             origin: eye.eye,
             right: -eye.left,
@@ -991,7 +872,11 @@ fn mix(
         .as_ref()
         .zip(current)
         .and_then(|(swap, current)| swap.level.states_in(current));
-    let dt_ms = mixing.occlusion.dt_ms(now, jumped);
+    let hearing = (swap.as_ref().zip(listener_eye_m)).map(|(swap, ear)| Hearing {
+        level: &swap.level,
+        doors: doors.as_deref(),
+        ear,
+    });
     for entity in current.iter().flat_map(|current| &current.entities) {
         mixer.place(entity.id.0, Vec3::from_array(entity.position) / UNIT);
     }
@@ -1026,24 +911,23 @@ fn mix(
                 continue;
             }
         }
-        let muffle = matches!(
-            (&swap, listener_eye_m),
-            (Some(_), Some(_))
-                if !matches!(cue.falloff, Falloff::Everywhere | Falloff::Unplaced)
-                    && cue.entity.map(|id| id.0) != listener_entity
-        ) && occluded(
-            &swap.as_ref().expect("checked").level,
-            doors.as_deref(),
-            listener_eye_m.expect("checked"),
-            occlusion_target_m(current, &cue),
-        );
+        let core = (cue.entity.and_then(|who| chest(current, who)))
+            .unwrap_or_else(|| (cue.at * UNIT).to_array());
+        let wall = (hearing.as_ref())
+            .filter(|_| {
+                audio::spatial::placed(mixer.listener(), &emitter)
+                    && audio::spatial::volume(mixer.listener(), &emitter) > 0.0
+            })
+            .map_or(0.0, |hearing| hearing.hides(core));
         let sound = Sound {
             clip: clip.clone(),
             emitter,
             channel: cue.channel,
             follows: cue.follows,
-            gain: cue.gain * if muffle { MUFFLED } else { 1.0 },
+            gain: cue.gain,
             rate: cue.rate,
+            wall,
+            core: Vec3::from_array(core) / UNIT,
         };
         mixer.play_at(at_ms, sound);
         match mixing.asked.get_mut(stem) {
@@ -1076,47 +960,66 @@ fn mix(
             follows: false,
             gain: entry.gain,
             rate: entry.rate,
+            wall: 0.0,
+            core: Vec3::ZERO,
         });
         if mixing.cued.len() == CUED_KEPT {
             mixing.cued.pop_front();
         }
         mixing.cued.push_back((now as f32, entry.name));
     }
-    let mut active_holds = BTreeSet::new();
-    mixing
-        .occlusion
-        .begin_frame(listener_eye_m, doors.as_deref());
-    for hold in loops.0.drain(..) {
-        match mixing.bank.clips.get(&hold.name) {
-            Some(clip) => {
-                let muffle = match (&swap, listener_eye_m) {
-                    (Some(swap), Some(listener))
-                        if !matches!(hold.falloff, Falloff::Everywhere | Falloff::Unplaced) =>
-                    {
-                        let at = (hold.at * UNIT).to_array();
-                        *(mixing.occlusion.ray_cache)
-                            .entry(HoldOcclusion::cell(at))
-                            .or_insert_with(|| {
-                                occluded(&swap.level, doors.as_deref(), listener, at)
-                            })
-                    }
-                    _ => false,
-                };
-                let key = HoldOcclusion::key(&hold.name, hold.at);
-                active_holds.insert(key.clone());
-                let factor = mixing.occlusion.step(key, muffle, dt_ms);
-                mixer.hold(
-                    &hold.name,
-                    clip,
-                    (hold.at, hold.falloff, hold.gain * factor, hold.rate),
-                );
-            }
-            None => {
-                mixing.unknown.insert(hold.name);
-            }
+    // The walls before each loop held and each sound playing.
+    let mut holds = std::mem::take(&mut loops.0);
+    holds.retain(|hold| {
+        let known = mixing.bank.clips.contains_key(&hold.name);
+        if !known {
+            mixing.unknown.insert(hold.name.clone());
         }
+        known
+    });
+    let held: Vec<walls::Held> = (holds.iter())
+        .map(|hold| {
+            let emitter = Emitter {
+                at: hold.at,
+                entity: None,
+                falloff: hold.falloff,
+            };
+            walls::Held {
+                name: &hold.name,
+                at: (hold.at * UNIT).to_array(),
+                heard: audio::spatial::placed(mixer.listener(), &emitter)
+                    && audio::spatial::volume(mixer.listener(), &emitter) > 0.0,
+            }
+        })
+        .collect();
+    let playing: Vec<walls::Playing> = (mixer.hideable())
+        .map(|sound| {
+            let who = sound.emitter.entity.filter(|_| sound.follows);
+            walls::Playing {
+                id: sound.id,
+                at: (who.and_then(|who| chest(current, SimId(who))))
+                    .unwrap_or_else(|| (sound.core * UNIT).to_array()),
+                wall: sound.wall,
+            }
+        })
+        .collect();
+    let (hidden, held_hidden) =
+        (mixing.walls).step(hearing.as_ref(), (now, jumped), &playing, &held);
+    for (sound, wall) in playing.iter().zip(&hidden) {
+        mixer.set_wall(sound.id, *wall);
     }
-    mixing.occlusion.retain(&active_holds);
+    // For a dump, which is written once the sounds have gone.
+    let walls_shown = (dump_due.0).then(|| shown_walls(mixer, &holds, &held_hidden, &hidden));
+    for (hold, wall) in holds.iter().zip(held_hidden) {
+        let holder = Holder {
+            at: hold.at,
+            falloff: hold.falloff,
+            gain: hold.gain,
+            rate: hold.rate,
+            wall,
+        };
+        mixer.hold(&hold.name, &mixing.bank.clips[&hold.name], holder);
+    }
     for (name, stream, bed) in beds.0.drain(..) {
         mixer.bed(name, stream, bed);
     }
@@ -1152,11 +1055,46 @@ fn mix(
                 })
             }),
             "echo": mixer.echo(),
+            "walls": walls_shown,
+            "walls_drawn_most": mixing.walls.most,
+            "walls_waited_most": mixing.walls.waited,
             "captured_s": mixing.capture.as_ref().map(WavFile::seconds),
             "capture_marks": marks.0,
             "unknown": mixing.unknown,
         }),
     );
+}
+
+/// The sounds with a place in the world and how each comes to the listener:
+/// the loops held, by name, and how much is hidden of each sound that plays
+/// once.
+fn shown_walls(
+    mixer: &Mixer,
+    holds: &[Hold],
+    held_hidden: &[f32],
+    hidden: &[f32],
+) -> serde_json::Value {
+    let loops: Vec<_> = (holds.iter().zip(held_hidden))
+        .map(|(hold, wall)| {
+            let emitter = Emitter {
+                at: hold.at,
+                entity: None,
+                falloff: hold.falloff,
+            };
+            let way = Way {
+                volume: audio::spatial::volume(mixer.listener(), &emitter),
+                wall: *wall,
+            };
+            serde_json::json!({
+                "name": hold.name,
+                "at": (hold.at * UNIT).to_array(),
+                "volume": way.volume,
+                "wall": way.wall,
+                "high": way.high(),
+            })
+        })
+        .collect();
+    serde_json::json!({ "loops": loops, "once": hidden })
 }
 
 fn write(capture: &mut WavFile, samples: &[f32]) {
@@ -1172,56 +1110,10 @@ mod echo_probes;
 #[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]
+mod wall_probes;
+#[cfg(feature = "probes")]
 pub use echo_probes::probes as echo_probes;
 #[cfg(feature = "probes")]
 pub use probes::pause_probes;
-
 #[cfg(feature = "probes")]
-pub(crate) fn occlusion_probe() -> Result<String, String> {
-    let level = sim::determinism::proving_ground();
-    let left = sim::determinism::ground_point(-2.0, 0.0, 1.0);
-    let right = sim::determinism::ground_point(2.0, 0.0, 1.0);
-    let beside_wall = sim::determinism::ground_point(0.05, 3.0, 1.0);
-
-    let mut world =
-        sim::SimWorld::new(sim::WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
-    let shut = world.snapshot();
-    let shut_states = world.level().states_in(&shut);
-    let open_states = world.level().states_open_in(&shut);
-
-    let shut_blocked = occluded(world.level(), shut_states.as_deref(), left, right);
-    let open_clear = !occluded(world.level(), open_states.as_deref(), left, right);
-    let side_clear = !occluded(world.level(), shut_states.as_deref(), left, beside_wall);
-
-    let mut tracker = HoldOcclusion::default();
-    let key = HoldOcclusion::key("loop", Vec3::new(1.0, 2.0, 3.0));
-    let start_ok = (tracker.step(key.clone(), false, 0.0) - 1.0).abs() < 1e-6;
-    let half = tracker.step(key.clone(), true, OCCLUSION_RAMP_MS / 2.0);
-    let half_ok = (half - 0.625).abs() < 1e-4;
-    let full = tracker.step(key, true, OCCLUSION_RAMP_MS / 2.0);
-    let full_ok = (full - MUFFLED).abs() < 1e-6;
-
-    // Verify ray_cache retains entries while listener/doors stay fixed and
-    // clears on listener movement (>15 cm) or door state change.
-    tracker.begin_frame(Some(left), shut_states.as_deref());
-    let q_right = HoldOcclusion::cell(right);
-    tracker.ray_cache.insert(q_right, true);
-    tracker.begin_frame(Some(left), shut_states.as_deref());
-    let cache_kept = tracker.ray_cache.get(&q_right) == Some(&true);
-    tracker.begin_frame(Some(left), open_states.as_deref());
-    let cache_cleared_doors = tracker.ray_cache.is_empty();
-    tracker.ray_cache.insert(q_right, false);
-    tracker.begin_frame(
-        Some([left[0] + 1.0, left[1], left[2]]),
-        open_states.as_deref(),
-    );
-    let cache_cleared_move = tracker.ray_cache.is_empty();
-    let cache_ok = cache_kept && cache_cleared_doors && cache_cleared_move;
-
-    sim::probe::check(
-        shut_blocked && open_clear && side_clear && start_ok && half_ok && full_ok && cache_ok,
-        format!(
-            "shut={shut_blocked}, open={open_clear}, side={side_clear}, ramp=({start_ok},{half:.3},{full:.3}), cache={cache_ok}"
-        ),
-    )
-}
+pub use wall_probes::probes as wall_probes;

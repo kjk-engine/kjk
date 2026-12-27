@@ -3,7 +3,9 @@
 //! Everything is made here, with no install.
 
 use audio::room::{self, DRY, KINDS};
-use audio::{Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Falloff, Mixer, Output, Sound};
+use audio::{
+    Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Falloff, Holder, Mixer, Output, Sound, Way,
+};
 use bevy::math::Vec3;
 use bevy::prelude::*;
 use sim::probe::{Checks, check};
@@ -14,7 +16,7 @@ use crate::viewer::{LoadedScene, RoomView};
 
 /// Rows of `soundeax.2da`.
 const PADDED: u8 = 1;
-const HANGAR: u8 = 10;
+pub(super) const HANGAR: u8 = 10;
 
 pub fn probes() -> Checks {
     vec![
@@ -38,7 +40,7 @@ pub fn probes() -> Checks {
 }
 
 /// A mono clip of `samples` at the mix's own rate.
-fn clip(samples: impl Iterator<Item = f32>) -> Result<Clip, String> {
+pub(super) fn clip(samples: impl Iterator<Item = f32>) -> Result<Clip, String> {
     let data: Vec<u8> = samples
         .flat_map(|sample| ((sample * 32_000.0) as i16).to_le_bytes())
         .collect();
@@ -63,7 +65,7 @@ fn clip(samples: impl Iterator<Item = f32>) -> Result<Clip, String> {
 }
 
 /// Noise of `ms`, the same each time.
-fn noise(ms: u32) -> impl Iterator<Item = f32> {
+pub(super) fn noise(ms: u32) -> impl Iterator<Item = f32> {
     let mut state = 0x2545_f491u32;
     (0..CAPTURE_RATE * ms / 1000).map(move |_| {
         state ^= state << 13;
@@ -78,7 +80,7 @@ fn burst() -> Result<Sound, String> {
     sound(clip(noise(5))?)
 }
 
-fn sound(clip: Clip) -> Result<Sound, String> {
+pub(super) fn sound(clip: Clip) -> Result<Sound, String> {
     Ok(Sound {
         clip,
         emitter: Emitter {
@@ -90,7 +92,20 @@ fn sound(clip: Clip) -> Result<Sound, String> {
         follows: false,
         gain: 1.0,
         rate: 1.0,
+        wall: 0.0,
+        core: Vec3::ZERO,
     })
+}
+
+/// A loop heard alike everywhere, at `gain`.
+pub(super) fn holder(gain: f32) -> Holder {
+    Holder {
+        at: Vec3::ZERO,
+        falloff: Falloff::Everywhere,
+        gain,
+        rate: 1.0,
+        wall: 0.0,
+    }
 }
 
 /// A mixer whose listener has stood in a room of `kind` for a while.
@@ -104,7 +119,7 @@ fn mixer(kind: u8, echo: f32) -> Result<Mixer, String> {
 }
 
 /// The mix in steps of a frame, from the mixer's clock on.
-fn run(mixer: &mut Mixer, ms: f64) -> Vec<f32> {
+pub(super) fn run(mixer: &mut Mixer, ms: f64) -> Vec<f32> {
     let begin = mixer.clock().unwrap_or(0.0);
     let steps = (ms / 16.0).ceil() as u32;
     (1..=steps)
@@ -113,7 +128,7 @@ fn run(mixer: &mut Mixer, ms: f64) -> Vec<f32> {
 }
 
 /// How loud `mix` is from `from` to `to` (ms): the root of its mean square.
-fn level(mix: &[f32], from: u32, to: u32) -> f32 {
+pub(super) fn level(mix: &[f32], from: u32, to: u32) -> f32 {
     let at = |ms: u32| ((CAPTURE_RATE * ms / 1000 * 2) as usize).min(mix.len());
     let part = &mix[at(from)..at(to)];
     let power: f64 = part.iter().map(|sample| f64::from(*sample).powi(2)).sum();
@@ -255,7 +270,7 @@ fn beds() -> Result<String, String> {
             gain: 1.0,
             looping: false,
             fade: 0.0,
-            echoes,
+            way: echoes.then_some(Way::OPEN),
         };
         let mut mix = Vec::new();
         for step in 1..=60 {
@@ -318,11 +333,7 @@ fn off() -> Result<String, String> {
                     },
                 );
             }
-            mixer.hold(
-                "loop",
-                &long.clip,
-                (Vec3::new(3.0, 1.0, 0.0), Falloff::Everywhere, 0.4, 1.0),
-            );
+            mixer.hold("loop", &long.clip, holder(0.4));
             mix.extend(mixer.advance(ms));
         }
         Ok(mix)
@@ -356,7 +367,7 @@ fn slider() -> Result<String, String> {
 }
 
 /// The largest step from one sample to the next in one ear.
-fn jump(mix: &[f32]) -> f32 {
+pub(super) fn jump(mix: &[f32]) -> f32 {
     (mix.iter().zip(mix.iter().skip(2)))
         .map(|(a, b)| (a - b).abs())
         .fold(0.0, f32::max)
@@ -449,7 +460,7 @@ fn loops() -> Result<String, String> {
     let hold = |mixer: &mut Mixer, from: u32, to: u32| -> Vec<f32> {
         (from..to)
             .flat_map(|step| {
-                mixer.hold("hum", &hum, (Vec3::ZERO, Falloff::Everywhere, 0.5, 1.0));
+                mixer.hold("hum", &hum, holder(0.5));
                 mixer.advance(1000.0 + f64::from(step) * 16.0)
             })
             .collect()

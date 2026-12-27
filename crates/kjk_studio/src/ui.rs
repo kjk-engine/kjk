@@ -36,6 +36,8 @@ pub enum Tool {
     Scale,
     /// Two clicks in the view measure between the places clicked.
     Measure,
+    /// A click or a drag in the view puts the listener there (`hearing`).
+    Listen,
 }
 
 /// The asset picker's tabs.
@@ -401,6 +403,7 @@ pub(crate) fn register_systems(app: &mut App) {
             pick_pending,
             match_pending,
             state::follow,
+            crate::hearing::hear,
             crate::listen::hold,
             crate::assets::make_thumbnails,
             state::publish,
@@ -705,6 +708,7 @@ pub(crate) fn ui_command(
             ui.tool = Tool::Measure;
             ui.measure.clear();
         }
+        ["tool", "listen"] => ui.tool = Tool::Listen,
         ["tab", "rooms"] => ui.tab = Tab::Rooms,
         ["tab", "placeables"] => ui.tab = Tab::Placeables,
         ["tab", "creatures"] => ui.tab = Tab::Creatures,
@@ -1213,6 +1217,10 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                 {
                     ui_state.measure.clear();
                 }
+                ui.selectable_value(&mut ui_state.tool, Tool::Listen, "Listen")
+                    .on_hover_text(
+                        "Click or drag to put a listener in the level, and see how a sound reaches them.",
+                    );
                 ui.separator();
                 ui.checkbox(&mut ui_state.snapping, "Snap");
                 ui.add_enabled(

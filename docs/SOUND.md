@@ -63,6 +63,9 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   rest (the ambience, loops, every other cue) Effects.
 - **Rooms echo** (`audio::room`, "Room echo" below): the world's sounds and
   voices, never the interface, music, the ambience or a movie.
+- **Walls and distance** ("Walls and distance" below): a wall or a shut door
+  makes a sound dull and quieter, and a far sound loses some of its high
+  sounds.
 - **Keyframed** (`animevents.cfg`, `asset_ja::events`). Each 60 Hz view
   step, a figure's legs (`model_root`) and torso (`lower_lumbar`) whole
   frames are compared with the last step's: a keyframe plays if landed on,
@@ -135,17 +138,63 @@ the echo of it (EAX). kjk makes its own.
 - **What echoes** (`mixer::ECHOING`): the world's effects in full, a voice at
   half, since a conversation's speaker is heard close by. The interface, the
   music, the ambience (its files have their own rooms in them) and movies stay
-  dry. The echo is taken after each sound's falloff and its options' slider,
-  so a far sound echoes less and a silent slider silences its echo.
+  dry. Each sound gives its own share (`audio::through::Feed`), after its
+  options' slider, so a silent slider silences its echo. The echo falls with
+  the root of the sound's volume over distance, and a far sound echoes more
+  next to itself than a near one, at most 4 times.
 - **The setting** (`sound.room_echo`, Options, Sound, Advanced Sound, "EAX" in
   the games): `off`, `low` (0.5, the default), `medium` (1, as the kind says)
-  and `high` (1.6). While it is off no sound passes through the echo's
-  tracks, and the mix is the same to the bit as without them.
+  and `high` (1.6). While it is off no sound gives anything to the echo, and
+  the mix is the same to the bit as without it.
 
 A dump's `sound` has `echo`, how loud it is, and `room`: the heard room's
 index, its kind and the kind's name. `kjk sim probes` checks all of this in
 the group "room echo". kjk Studio shows and changes each room's kind
 ([its guide](modding-sdk/studio/GUIDE.md#room-echo)).
+
+## Walls and distance
+
+What a sound loses on its way beside its volume over distance ("Placing").
+Only sounds with a place in the world lose it (`spatial::placed`): not the
+player's own, a conversation's voice, sounds heard alike everywhere, the
+interface, music or the ambience. The numbers are kjk's own. `[verify]`
+whether the original games did anything about walls.
+
+- **How much a wall hides** (`game::sound::walls`): five lines go from the
+  camera to each sound, one to the sound and four to places 1 m round it, and
+  the share that is blocked is the share that is hidden. The four are turned
+  by 27 degrees, so no two lines lie over each other or at one height. Past a
+  corner they are then blocked one after another. A place that would lie
+  behind a wall beside the sound is moved to that wall. What lies within 20 cm
+  of the sound does not count. A character's sound is looked for at its chest.
+- **What blocks**: what stops a shot (`Contents::SOLID`), with the doors as
+  they stand. A room's window, grate or light beam that is drawn see-through
+  does not, and neither does a placeable. A thin door hides as much as rock.
+- **When**: before a sound begins, and again when it, the camera or a door has
+  moved (15 cm). At most 8 sounds already playing are looked at in a frame,
+  the one that waited longest first. What is hidden changes over 300 ms.
+  A loop is the same one from frame to frame when one of its name was held
+  within 2 m, so a hum that moves fades as well.
+- **What it does** (`audio::through`): a fully hidden sound plays at 0.4 of its
+  volume, with 0.15 of its high sounds (from about 400 Hz up). That is about
+  as loud as a quarter of the whole sound. A sound at the end of its range has
+  half of its high sounds (from about 3 kHz up). Between that the numbers go in
+  a straight line. Close by and in the clear a sound stays the same to the bit.
+- **Loops of one name** play as one sound ("Loops"), so they share one filter:
+  the mean of what each holder's would be, by how loud it is.
+- **The cost**: the filters run inside each sound and not on a track of its
+  own. 32 sounds at once took 2.9% of a core, 2.4% without the filters and
+  4.0% with a track for each. A line takes 2 to 6 microseconds. On a walk
+  through `152har` the sound system took 0.22 ms of a frame on average, and
+  0.18 ms with one line and no filters.
+
+A dump's `sound.walls` has each loop held with its volume, how much of it is
+hidden and what is left of its high sounds, and how much is hidden of each
+sound that plays once. `walls_drawn_most` is the most sounds looked at in one
+frame, `walls_waited_most` the most frames one waited. `kjk sim probes` checks
+all of this in the group "walls and distance". kjk Studio puts a listener into
+a level and shows the same lines
+([its guide](modding-sdk/studio/GUIDE.md#hearing-a-sound-from-a-place)).
 
 ## What scripts set (the ambience hook)
 

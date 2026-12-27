@@ -346,6 +346,7 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                     "name": kjk_game::sound::room::name(*kind),
                 })).collect::<Vec<_>>(),
             },
+            "listener": crate::hearing::facts(state),
             "prop_models": state.prop_models.iter().map(|(path, read)| match read {
                 Ok(model) => serde_json::json!({
                     "model": path,
@@ -469,7 +470,7 @@ pub(crate) fn listen_template(state: &mut EditorState, resref: &str) -> Result<(
     let stands = match state.editor.selected {
         Some(Target::Object(Kind::Sound, index)) => (state.editor.entry(Kind::Sound, index))
             .filter(|entry| entry.template.eq_ignore_ascii_case(resref))
-            .map(|entry| entry.position),
+            .map(|entry| (index, entry.position)),
         _ => None,
     };
     let heard = kjk_game::ambience::Hear::Object(emitter);
@@ -480,7 +481,7 @@ pub(super) fn listen(
     state: &mut EditorState,
     what: String,
     shown: &str,
-    heard: (&kjk_game::ambience::Hear, Option<[f32; 3]>),
+    heard: (&kjk_game::ambience::Hear, Option<(usize, [f32; 3])>),
 ) -> Result<(), String> {
     let not_read = state
         .listening

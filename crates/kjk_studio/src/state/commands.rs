@@ -1043,6 +1043,10 @@ pub(super) fn command_words(
             state.apply(Edit::SetEffect(at, effect));
         }
         ["listen", rest @ ..] => listen_command(state, rest)?,
+        ["listener", rest @ ..] => {
+            let eye = eye_in_game(cameras);
+            crate::hearing::command(state, rest, eye)?;
+        }
         ["effects", "list", rest @ ..] => {
             let found = effects_named(state, &rest.join(" "));
             state.say(format!("{} effects", found.len()));
