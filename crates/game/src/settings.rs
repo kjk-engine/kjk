@@ -23,7 +23,7 @@ use ui::vm::KeyRow;
 use crate::camera_tune;
 use crate::display::{Display, DisplayMode};
 use crate::profile_mode::ProfileMode;
-use crate::sound::{RoomEcho, Volumes};
+use crate::sound::{Headphones, RoomEcho, Volumes};
 use crate::ui_view::{Ui, UiIntents};
 use audio::Bus;
 
@@ -1396,7 +1396,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 95] = [
+const DEFAULTS: [(&str, &str); 96] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1413,6 +1413,7 @@ const DEFAULTS: [(&str, &str); 95] = [
     ("sound.effects", "1.00"),
     ("sound.movie", "1.00"),
     (ui::screens::options::ROOM_ECHO, "low"),
+    (ui::screens::options::HEADPHONES, "off"),
     ("display.gamma", "0.50"),
     ("display.grass", "true"),
     ("display.mode", "window"),
@@ -1879,7 +1880,10 @@ fn page_keys(page: &str) -> &'static [&'static str] {
         "options_aim_hip" => &crate::aim_assist_tune::HIP_KEYS,
         "options_aim_ads" => &crate::aim_assist_tune::ADS_KEYS,
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
-        "options_sound_advanced" => &[ui::screens::options::ROOM_ECHO],
+        "options_sound_advanced" => &[
+            ui::screens::options::ROOM_ECHO,
+            ui::screens::options::HEADPHONES,
+        ],
         // The graphics menu's tabs (`ui::screens::graphics`). The window's
         // mode and size are kept, as the Display tab only applies them.
         "options_graphics_display" => &[
@@ -2916,6 +2920,16 @@ impl Settings {
         })
     }
 
+    /// Whether sounds are placed for headphones.
+    pub fn headphones(&self) -> Headphones {
+        let named = self.values.get(ui::screens::options::HEADPHONES);
+        match named.map_or("", String::as_str) {
+            "on" => Headphones::On,
+            "auto" => Headphones::Automatic,
+            _ => Headphones::Off,
+        }
+    }
+
     /// How the window is shown.
     pub fn display(&self) -> Display {
         let get = |key: &str| self.values.get(key).map_or("", String::as_str);
@@ -3815,6 +3829,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.aim_assist())
             .insert_resource(settings.volumes())
             .insert_resource(settings.room_echo())
+            .insert_resource(settings.headphones())
             .insert_resource(settings.display())
             .insert_resource(settings.shadows())
             .insert_resource(settings.duel())
@@ -3912,9 +3927,10 @@ pub(crate) fn apply(
         ResMut<ModPadMap>,
         ResMut<crate::aim_assist_tune::AimAssistTune>,
     ),
-    (mut volumes, mut echo, mut display, mut camera, mut visual): (
+    (mut volumes, mut echo, mut headphones, mut display, mut camera, mut visual): (
         ResMut<Volumes>,
         ResMut<RoomEcho>,
+        ResMut<Headphones>,
         ResMut<Display>,
         ResMut<camera_tune::CameraTune>,
         ResMut<crate::visual_settings::VisualSettings>,
@@ -3954,6 +3970,7 @@ pub(crate) fn apply(
         assist.set_if_neq(settings.aim_assist());
         volumes.set_if_neq(settings.volumes());
         echo.set_if_neq(settings.room_echo());
+        headphones.set_if_neq(settings.headphones());
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());

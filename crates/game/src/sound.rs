@@ -17,9 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use audio::wav::WavFile;
 use audio::{
-    Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Holder, Listener, Mixer, Output, Sound, Stream,
+    Bed, Bus, CAPTURE_RATE, Clip, Emitter, Holder, Listener, Mixer, Output, Sound, Stream,
 };
-pub use audio::{Falloff, Way, room};
+pub use audio::{Channel, Falloff, Way, room};
 use bevy::prelude::*;
 use console::{AudioMarks, DumpDue, DumpFacts, GameClock, RunFolder};
 use sim::{Seat, SimId, Snapshot};
@@ -32,15 +32,19 @@ use crate::sim_host::{OwnSeat, PresentedSnapshot, Waited, shown_ms};
 use crate::viewer_ja::Files;
 
 pub mod walls;
-use walls::{Hearing, Walls};
+use walls::{Before, Hearing, Walls};
 
 const UNIT: f32 = asset_ja::UNIT;
 /// Where walls are looked for in front of a character's sound (metres): its
 /// chest, so that stairs and low curbs do not muffle its footsteps. How loud
 /// the sound is and from which side goes by where the sound is.
 fn chest(current: Option<&Snapshot>, who: SimId) -> Option<[f32; 3]> {
-    let [x, y, z] = current?.get(who)?.position;
-    Some([x, y, z + 0.35])
+    Some(chest_at(current?.get(who)?.position))
+}
+
+/// The chest of a character who stands at `position` (metres).
+pub(crate) fn chest_at([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x, y, z + 0.35]
 }
 
 /// The sounds the views ask for, decoded once, by name, and those that
@@ -217,6 +221,12 @@ pub struct Cues(pub Vec<Cue>);
 pub struct Hold {
     pub name: String,
     pub at: Vec3,
+    /// Whose it is, by a number that stays the same from frame to frame: it
+    /// is then one sound however far it moves. Without one, the loop of this
+    /// name nearest to where one was a frame ago is the same.
+    pub who: Option<u64>,
+    /// Where walls are looked for (units), if not where it is.
+    pub core: Option<Vec3>,
     pub falloff: Falloff,
     pub gain: f32,
     /// How fast it plays (1 as recorded).
@@ -228,6 +238,8 @@ impl Hold {
         Hold {
             name,
             at,
+            who: None,
+            core: None,
             falloff: Falloff::Normal,
             gain: 1.0,
             rate: 1.0,
@@ -294,6 +306,11 @@ pub struct Now(pub Vec<NowSound>);
 #[derive(Resource, Default)]
 pub struct Sounding(pub BTreeSet<String>);
 
+/// The mix's clock after the last mix (ms), which a view that has no game to go
+/// by times its cues with. `None` while there is no mix.
+#[derive(Resource, Default)]
+pub struct MixClock(pub Option<f64>);
+
 /// Characters' slots to silence now, before this frame's cues (a voiced
 /// line cut short).
 #[derive(Resource, Default)]
@@ -332,6 +349,31 @@ pub struct HeardRoom(pub Option<(usize, u8)>);
 /// object as it sounds where it stands, wherever the camera is.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HeldRoom(pub Option<u8>);
+
+/// How the world's sounds are placed (`Mixer::set_headphones`), as the options
+/// set it (`settings`).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Headphones {
+    /// For speakers.
+    #[default]
+    Off,
+    /// For headphones.
+    On,
+    /// For headphones while the sound device says that it is some.
+    Automatic,
+}
+
+/// A listener who hears in place of the camera: Studio's, who stands in the
+/// level.
+#[derive(Resource, Default)]
+pub struct HeldListener(pub Option<Stands>);
+
+/// Where a `HeldListener` stands: the eye with its left and its up, and the
+/// level's walls with the state of each door.
+pub struct Stands {
+    pub eye: crate::scene_camera::Eye,
+    pub walls: Option<(std::sync::Arc<collision::Level>, Vec<u8>)>,
+}
 
 /// How far the camera moves before its room is looked for again (metres).
 const ROOM_STEP: f32 = 0.1;
@@ -714,6 +756,7 @@ impl Plugin for SoundPlugin {
             .init_resource::<Beds>()
             .init_resource::<Forget>()
             .init_resource::<Sounding>()
+            .init_resource::<MixClock>()
             .init_resource::<Added>()
             .init_resource::<Hush>()
             .init_resource::<HushAll>()
@@ -722,6 +765,8 @@ impl Plugin for SoundPlugin {
             .init_resource::<RoomEcho>()
             .init_resource::<HeardRoom>()
             .init_resource::<HeldRoom>()
+            .init_resource::<Headphones>()
+            .init_resource::<HeldListener>()
             // After the views have asked, in `PostUpdate`.
             .add_systems(Last, (clock, find_room, mix).chain().run_if(resource_exists::<Mixing>));
         install_menu(app.world_mut());
@@ -752,22 +797,25 @@ fn mix(
         ResMut<Beds>,
         ResMut<HushAll>,
     ),
-    (mut added, mut hush, mut forget, mut sounding): (
+    (mut added, mut hush, mut forget, mut sounding, mut mixed): (
         ResMut<Added>,
         ResMut<Hush>,
         ResMut<Forget>,
         ResMut<Sounding>,
+        ResMut<MixClock>,
     ),
     mut heard_now: ResMut<Now>,
     cameras: Query<&GlobalTransform, SceneCamera>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     (waited, showing): (Option<Res<Waited>>, Option<Res<crate::movie_view::Showing>>),
     frozen: Option<Res<crate::sim_host::Frozen>>,
-    (volumes, echo, room, held_room, mut marks): (
+    (volumes, echo, headphones, room, held_room, stands, mut marks): (
         Res<Volumes>,
         Res<RoomEcho>,
+        Res<Headphones>,
         Res<HeardRoom>,
         Res<HeldRoom>,
+        Res<HeldListener>,
         ResMut<AudioMarks>,
     ),
     (scene_clock, scene_time, held, origin): (
@@ -823,6 +871,11 @@ fn mix(
         mixer.set_volume(*bus, if muted { 0.0 } else { *volume });
     }
     mixer.set_echo(echo.0);
+    mixer.set_headphones(match *headphones {
+        Headphones::Off => false,
+        Headphones::On => true,
+        Headphones::Automatic => mixer.on_headphones(),
+    });
     let kind = (held_room.0).or(room.0.map(|(_, kind)| kind));
     mixer.set_room(kind.unwrap_or(room::DRY));
     for (who, channel) in hush.0.drain(..) {
@@ -854,17 +907,20 @@ fn mix(
         }
     }
     let current = presented.as_ref().map(|presented| presented.0.current());
-    let mut listener_eye_m = None;
-    if let Some(camera) = cameras.iter().next() {
-        let eye = crate::scene_camera::eye_of_with_origin(camera, origin.as_deref());
+    let stands = stands.0.as_ref();
+    let camera = cameras.iter().next();
+    let own_eye =
+        camera.map(|camera| crate::scene_camera::eye_of_with_origin(camera, origin.as_deref()));
+    let eye = stands.map(|stands| &stands.eye).or(own_eye.as_ref());
+    if let Some(eye) = eye {
         let seat = seat.map_or(Seat(0), |seat| seat.0);
         let entity = current
             .and_then(|current| crate::cast::me(current, seat))
             .map(|id| id.0);
-        listener_eye_m = Some((eye.eye * UNIT).to_array());
         mixer.listen(Listener {
             origin: eye.eye,
             right: -eye.left,
+            up: eye.up,
             entity,
         });
     }
@@ -872,10 +928,16 @@ fn mix(
         .as_ref()
         .zip(current)
         .and_then(|(swap, current)| swap.level.states_in(current));
-    let hearing = (swap.as_ref().zip(listener_eye_m)).map(|(swap, ear)| Hearing {
-        level: &swap.level,
-        doors: doors.as_deref(),
-        ear,
+    let before = match (stands, &swap) {
+        (Some(stands), _) => (stands.walls.as_ref())
+            .map(|(level, doors)| (Before::Standing(level), Some(doors.as_slice()))),
+        (None, Some(swap)) => Some((Before::Playing(&swap.level), doors.as_deref())),
+        (None, None) => None,
+    };
+    let hearing = (before.zip(eye)).map(|((level, doors), eye)| Hearing {
+        level,
+        doors,
+        ear: (eye.eye * UNIT).to_array(),
     });
     for entity in current.iter().flat_map(|current| &current.entities) {
         mixer.place(entity.id.0, Vec3::from_array(entity.position) / UNIT);
@@ -986,7 +1048,9 @@ fn mix(
             };
             walls::Held {
                 name: &hold.name,
+                who: hold.who,
                 at: (hold.at * UNIT).to_array(),
+                core: (hold.core.unwrap_or(hold.at) * UNIT).to_array(),
                 heard: audio::spatial::placed(mixer.listener(), &emitter)
                     && audio::spatial::volume(mixer.listener(), &emitter) > 0.0,
             }
@@ -1010,8 +1074,9 @@ fn mix(
     }
     // For a dump, which is written once the sounds have gone.
     let walls_shown = (dump_due.0).then(|| shown_walls(mixer, &holds, &held_hidden, &hidden));
-    for (hold, wall) in holds.iter().zip(held_hidden) {
+    for (hold, (id, wall)) in holds.iter().zip(held_hidden) {
         let holder = Holder {
+            id,
             at: hold.at,
             falloff: hold.falloff,
             gain: hold.gain,
@@ -1029,6 +1094,7 @@ fn mix(
         mixer.advance(now);
     }
     sounding.0 = mixer.beds().map(String::from).collect();
+    mixed.0 = mixer.clock();
     // Published for a dump only: the last sounds started are many strings.
     if !dump_due.0 {
         return;
@@ -1055,6 +1121,11 @@ fn mix(
                 })
             }),
             "echo": mixer.echo(),
+            "headphones": {
+                "setting": format!("{:?}", *headphones),
+                "device": mixer.on_headphones(),
+                "on": mixer.headphones(),
+            },
             "walls": walls_shown,
             "walls_drawn_most": mixing.walls.most,
             "walls_waited_most": mixing.walls.waited,
@@ -1071,11 +1142,11 @@ fn mix(
 fn shown_walls(
     mixer: &Mixer,
     holds: &[Hold],
-    held_hidden: &[f32],
+    held_hidden: &[(u64, f32)],
     hidden: &[f32],
 ) -> serde_json::Value {
     let loops: Vec<_> = (holds.iter().zip(held_hidden))
-        .map(|(hold, wall)| {
+        .map(|(hold, (id, wall))| {
             let emitter = Emitter {
                 at: hold.at,
                 entity: None,
@@ -1087,6 +1158,7 @@ fn shown_walls(
             };
             serde_json::json!({
                 "name": hold.name,
+                "id": id,
                 "at": (hold.at * UNIT).to_array(),
                 "volume": way.volume,
                 "wall": way.wall,
@@ -1108,11 +1180,15 @@ fn write(capture: &mut WavFile, samples: &[f32]) {
 #[cfg(feature = "probes")]
 mod echo_probes;
 #[cfg(feature = "probes")]
+mod place_probes;
+#[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]
 mod wall_probes;
 #[cfg(feature = "probes")]
 pub use echo_probes::probes as echo_probes;
+#[cfg(feature = "probes")]
+pub use place_probes::{headphone_probes, own_loop_probes};
 #[cfg(feature = "probes")]
 pub use probes::pause_probes;
 #[cfg(feature = "probes")]

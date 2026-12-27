@@ -29,6 +29,8 @@ const GROUPS: &[Group] = &[
     ("sound pause", kjk_game::sound::pause_probes),
     ("room echo", kjk_game::sound::echo_probes),
     ("walls and distance", kjk_game::sound::wall_probes),
+    ("own loops", kjk_game::sound::own_loop_probes),
+    ("headphones", kjk_game::sound::headphone_probes),
     ("event clock", sim::combat::fighter::event_clock_probes),
     ("injection lands", sim::combat::items::injection_probes),
     ("battle music", kjk_game::battle_music::probes),

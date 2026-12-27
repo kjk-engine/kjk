@@ -38,9 +38,21 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   (`sound::Added`, a conversation's voiced lines) into the bank before the
   frame's cues, and silence a character's slot at once (`sound::Hush`,
   `Mixer::stop`: what plays there and what waits to).
-- **Loops** are held afresh every frame; one name's holders play as one
-  sound, each ear summed (at most full), in step with the clock; never
-  unplaced. Each holder has its falloff and gain (a sound object's range).
+- **Loops** are held afresh every frame, each holder with its falloff, gain
+  and speed. **Each holder has a sound of its own** (`Mixer::keep_loops`), so
+  two sabers' hums are heard on their own sides. Of the loops that several
+  hold, the 16 loudest holders have one. A loop's others play as one sound,
+  each ear summed (at most full), at the first one's speed. A holder gives its
+  sound up to one that is a quarter louder, over 100 ms. Each sound begins
+  0.618 of the clip after the last: in step they were one sound with a ring to
+  it. All of one name are together no louder in an ear than one at full
+  volume. A loop with one holder plays as it did before. JA adds all of them
+  up in one sound.
+- **Who holds a loop** (`game::sound::walls`): whoever `Hold::who` says, and
+  else the one of that name that was nearest a frame ago, within 2 m.
+- **A lit saber hums** from the middle of its drawn blades
+  (`scene::DrawnBlades`), and from its bearer's place where none is drawn. JA
+  has it at the bearer's place. The player's own stays at the camera.
 - **Beds** (music, ambience, a movie's sound) are held every frame too,
   heard alike in both ears at a gain: one begun fades in, one let go fades
   out, a new gain is glided to, each over its fade; one played to its end
@@ -66,6 +78,7 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
 - **Walls and distance** ("Walls and distance" below): a wall or a shut door
   makes a sound dull and quieter, and a far sound loses some of its high
   sounds.
+- **Headphones** ("Headphones" below): a second way to place a sound.
 - **Keyframed** (`animevents.cfg`, `asset_ja::events`). Each 60 Hz view
   step, a figure's legs (`model_root`) and torso (`lower_lumbar`) whole
   frames are compared with the last step's: a keyframe plays if landed on,
@@ -173,15 +186,16 @@ whether the original games did anything about walls.
 - **When**: before a sound begins, and again when it, the camera or a door has
   moved (15 cm). At most 8 sounds already playing are looked at in a frame,
   the one that waited longest first. What is hidden changes over 300 ms.
-  A loop is the same one from frame to frame when one of its name was held
-  within 2 m, so a hum that moves fades as well.
+  A loop stays the same one from frame to frame ("Loops"), so a hum that moves
+  fades as well. A saber's hum is looked for at its bearer's chest, because a
+  blade can stick into a wall.
 - **What it does** (`audio::through`): a fully hidden sound plays at 0.4 of its
   volume, with 0.15 of its high sounds (from about 400 Hz up). That is about
   as loud as a quarter of the whole sound. A sound at the end of its range has
   half of its high sounds (from about 3 kHz up). Between that the numbers go in
   a straight line. Close by and in the clear a sound stays the same to the bit.
-- **Loops of one name** play as one sound ("Loops"), so they share one filter:
-  the mean of what each holder's would be, by how loud it is.
+- **Loops that play as one sound** ("Loops") share one filter: the mean of what
+  each holder's would be, by how loud it is.
 - **The cost**: the filters run inside each sound and not on a track of its
   own. 32 sounds at once took 2.9% of a core, 2.4% without the filters and
   4.0% with a track for each. A line takes 2 to 6 microseconds. On a walk
@@ -194,6 +208,56 @@ sound that plays once. `walls_drawn_most` is the most sounds looked at in one
 frame, `walls_waited_most` the most frames one waited. `kjk sim probes` checks
 all of this in the group "walls and distance". kjk Studio puts a listener into
 a level and shows the same lines
+([its guide](modding-sdk/studio/GUIDE.md#hearing-a-sound-from-a-place)).
+
+## Headphones
+
+`audio::ears`. Speakers stand in a room, and the room brings a sound from the
+left to the right ear too. Headphones do not, so "Placing" leaves a sound at
+the side in one ear alone, and one ahead sounds as one behind. With
+headphones each sound of the world is filtered for each ear by where it comes
+from: right or left, ahead or behind, above or below (`spatial::from`).
+
+- **What is filtered**: every sound with a place in the world. Not the
+  player's own, a conversation's voice, sounds heard alike everywhere, the
+  interface, music, the ambience or a movie. Those stay the same to the bit.
+  Of a loop's sounds the one that several holders share is placed as for
+  speakers.
+- **The head** is a ball of 8.75 cm, after published formulas. The far ear
+  hears a sound up to 0.65 ms later (Woodworth) and duller (Brown and Duda,
+  one pole and one zero). The ears sit at 95 degrees.
+- **The outer ear** is kjk's own, and simple. A sound ahead is up to 4 dB
+  louder round 4 kHz. One behind is 3 dB louder round 1 kHz, and three
+  quarters of what lies above 1.7 kHz are gone. A gap round 8 kHz, 12 dB deep
+  for a sound ahead, moves up by 50 Hz for each degree that the sound is
+  higher. From about 30 degrees up a rise of 7 dB round 8 kHz takes its place.
+- **Why not measured ears**: recordings from a dummy head (MIT's KEMAR) were
+  tried by ear next to this. They cost more, and their front and back were
+  harder to tell apart.
+- **Moving**: a sound turns two thirds of the way to its new direction in
+  12 ms, and every number of the filter moves in a straight line meanwhile.
+- **Near**: within half a metre of the camera a sound moves to the middle of
+  the head. There it is as it was made, as the player's own hum is.
+- **Where it runs**: inside each sound, after the wall and the distance
+  (`audio::through`). The room's echo gets the sound from before it, because an
+  echo comes from everywhere.
+- **The setting** (`sound.headphones`, Options, Sound, Advanced Sound, in the
+  place of "Force Software"; `game::sound::Headphones`): `off` (the default),
+  `on`, or `auto`. Auto is on while the sound device says that it is
+  headphones (`Mixer::on_headphones`; Windows and PipeWire say so). It is a
+  hint only: headphones in the socket of a sound card count as speakers. It
+  stays off for a device of more than two channels, which makes the two for
+  the ears itself.
+- **The cost**: 32 sounds at once, all moving, took 4.9% of a core, and 3.1%
+  placed for speakers. With 16 holders of a loop besides, it was 7.7% and 4.6%.
+
+Everyone's ears differ, so some players hear a sound ahead behind them. Seeing
+what makes it and turning the camera help.
+
+A dump's `sound.headphones` has the setting, what the device says, and whether
+it is on. `kjk sim probes` checks this in the group "headphones", and the
+holders' own sounds in the group "own loops". In kjk Studio a listener in a
+level can hear both ways
 ([its guide](modding-sdk/studio/GUIDE.md#hearing-a-sound-from-a-place)).
 
 ## What scripts set (the ambience hook)

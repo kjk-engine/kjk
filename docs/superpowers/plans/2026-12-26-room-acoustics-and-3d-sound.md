@@ -100,7 +100,7 @@ kira's reverb has a decay, a damping and a width, but no size of the room and no
 
 **Branch:** `dansan96/sound-walls`, on top of step 1. Until step 1 is committed, both stand together in the checkout of `dansan96/room-acoustics`.
 
-**Built on 2026-12-27, waiting to be judged by ear.** `docs/SOUND.md`, "Walls and distance", describes it as it is. It differs from the text below in these points:
+**Built and judged by ear.** The numbers were kept on 2026-12-27. `docs/SOUND.md`, "Walls and distance", describes it as it is. It differs from the text below in these points:
 
 - A loop is told apart by its name and its place a frame ago (within 2 m), not by an owner. `sound::Hold` stays as it was, so no view that holds loops had to change, and loops of mods fade too.
 - The four outer lines of a sound that lies just inside a wall start at the near side of that wall. Many sound objects stand like that, and up to two of their five lines were blocked for no reason.
@@ -239,25 +239,128 @@ Straight lines help little, because the point itself and the ones above and belo
 
 **Branch:** `dansan96/sound-3d`, on top of step 2.
 
-### In the game
+**Built on 2026-12-27, to be judged by ear.** `docs/SOUND.md`, "Loops" and "Headphones", describes it as it is. It differs from the text below in these points:
 
-1. **A hum for each lightsaber.** The nearest holders of a loop play as sounds of their own. Each then has a wall of its own too (step 2). The rest are added up as today. Each hum starts at its own point in the clip, because two copies in step sound like one hum with a metallic ring.
-2. **Headphones.** A setting for how sound is placed: speakers (today's rules) or headphones. The headphone mode filters each sound for each ear by its direction, so front, back and height can be told apart.
-3. **The player's own sounds** stay in the middle, as today.
+- **Our own model of a head was built**, not a measured one. In the comparison by ear, front and back were harder to tell apart with MIT's head. So there is no data to ship, nothing to convert and no licence to settle.
+- **Only loops that several hold share the 16 places.** A loop with one holder always has its own sound. That keeps such a mix the same to the bit as before the step.
+- **All sounds of one loop are together no louder in an ear than one at full volume**, as before. Without that, a crowd of sabers got louder.
+- **A sound begins 0.618 of the clip after the last one of its loop**, counted by the sounds playing and not by the holder's number.
+- **A saber's hum is looked for behind walls at its bearer's chest**, because a blade can stick into a wall.
+- **The turn to a new direction takes 12 ms**, not 10. The game gives a direction each frame, and shorter steps could be heard in a steady tone.
+- **The cost** is higher than the test program's: 4.9% of a core for 32 sounds, all moving, against 3.1% for speakers.
+- **In Studio the listener turns with the view** unless their facing is set. `ambience::emit` stays private, and `ambience::ObjectSounds` plays the objects with it. Headphones are a box of Studio's own, because Studio does not read the game's settings.
+- **The echo with headphones** is the same as with speakers for a sound ahead. For one at the side it is 3 dB quieter, as the sound itself is: speakers play a sound at the side louder.
 
-The headphone mode needs measurements of a head (HRTF data). The crate `hrtf` 0.10.0 is MIT, but the data is separate, and its licence must allow kjk to ship it. No data set is confirmed yet. A simpler mode of our own, with only the delay and the shadow of the head, needs no data. It places left and right well, and front and back less well.
+Line numbers in this section are those of the checkout with steps 1 and 2 in it. The measurements were made with small test programs outside the repository.
 
-Steam Audio could do this and more. It is left out because it adds a native library for each platform to the build.
+### What is wrong today
 
-### In kjk Studio
+- **Front and back sound the same.** Only the direction to the left or right counts (`crates/audio/src/spatial.rs`, `gains`). A shot 3 m ahead and one 3 m behind come out exactly alike. Height does not count at all.
+- **A sound at the side is in one ear alone.** A sound straight to the left is silent in the right ear. With headphones that never happens in a real room.
+- **All sabers with one hum are one sound** (`crates/audio/src/mixer.rs:699`, `keep_loops`). Two sabers left and right of the player are a hum in the middle. They share one speed and one wall.
+- **A hum comes from the body** and not from the blade (`crates/game/src/blade_fx.rs`, `sound`).
 
-- "Listen from here": the level's sounds play as they are heard at the listener's place.
+### 1. A sound for each holder of a loop
+
+This works with speakers and headphones, and has no setting.
+
+- `Mixer::loops` is kept by name and holder instead of by name alone. `Holder` gets a number for who it is. `walls.rs` already knows that from frame to frame (`HeldLoop`).
+- **At most 16 loops play as sounds of their own**, the loudest first. Holders past that are added up in one sound for each name, as today. A holder keeps its place until another is louder by a quarter, and moves over in 100 ms, so two of them do not take turns.
+- **Each starts at its own point in the clip:** its number times 0.618 of the length. Copies in step sound like one hum with a metallic ring.
+- **Each has its own speed, wall, distance and echo.** The averages of step 2 (`Told::set_mean`) stay only for the added-up rest.
+- **A lit saber hums from the middle of its blade**, as drawn (`DrawnBlades`, which the same system already reads). Without a drawn blade it hums from the body, as today. The player's own hum stays in the middle.
+- **Loudness:** two hums that were in step added up to twice one hum. Two that are not add up to 1.4 times. A crowd of sabers gets a little quieter. In a mix of two sabers at 2 and 2.5 m, today's limit of full volume for each name made both ways about as loud (0.12 against 0.13).
+
+### 2. Headphones
+
+A second way to place a sound, for headphones only. Speakers keep today's rules.
+
+- **What it does.** Each sound is filtered for each ear by its direction from the camera: when it arrives, how the head shades it, and how the outer ear colours it. The volume over distance and the walls stay as they are.
+- **Where.** In `Through` (`crates/audio/src/through.rs`), after the wall and the distance. The sound goes in as one channel and comes out as two. The echo gets the sound from before this, because the room's echo comes from everywhere.
+- **The listener** gets an upward direction beside its right (`spatial::Listener`), from the camera (`eye_of_with_origin` already gives it).
+- **Moving.** The direction is worked out again every frame. The filters move to it within 10 ms, so a turn of the camera does not click.
+- **Very near.** Within 0.5 m of the camera a sound moves to the middle of the head.
+- **Not changed:** the player's own sounds, conversations' voices, sounds heard alike everywhere, the interface, music, ambience and movies.
+
+**Two ways to get the filters:**
+
+| | A model of our own | A measured head |
+|---|---|---|
+| What it is | A ball for a head, after published formulas, plus a few filters for the outer ear | Short recordings made in the ears of a dummy head, one for each direction |
+| Left and right | good | good |
+| Front and back, height | weak: a guess at the outer ear | better, though every ear differs |
+| Data to ship | none | about 200 KB |
+| 32 sounds, share of one core (2.7% with step 2) | 4.0% | 5.8% while everything moves, with 64 samples for each ear (8.0% with 128) |
+
+**The proposal is the measured head**, if it wins a comparison by ear. The code around it is the same for both, so the model can stand in until the data is settled.
+
+**Which data.** Terms as the owners' own pages state them, read on 2026-12-27:
+
+| Data | Terms | Fit |
+|---|---|---|
+| [MIT KEMAR](https://sound.media.mit.edu/resources/KEMAR.html), compact set | copyright 1994 MIT Media Laboratory; no restrictions on use if the authors (Gardner and Martin) are cited; no named licence | first choice: 368 directions, 128 samples for each ear at 44.1 kHz. Tried on 2026-12-27, see below |
+| [SADIE II](https://www.york.ac.uk/sadie-project/database.html), heads D1 and D2 | Apache License 2.0; must be referenced | second choice: a licence `deny.toml` already accepts, but thousands of directions to cut down |
+| [FABIAN](https://depositonce.tu-berlin.de/items/3b423df7-a764-4ce1-9065-4e6034bba759), [HUTUBS](https://doi.org/10.14279/depositonce-8487) | CC BY 4.0 | possible |
+| [TH Köln KU100](https://zenodo.org/records/3928297) | CC BY 3.0 | possible |
+| CIPIC | its page is gone (HTTP 410) | no |
+
+- The files go into one small table that `cargo xtask` makes, with the source and the terms in `NOTICE`. The game holds the table in the program.
+- When a table loads, the delay before each recording is taken off and kept as a number. Between two directions the delay and the recording are then blended apart. Blending the raw recordings makes a hollow sound.
+- The recordings are converted to the rate of the sound device.
+- **Tried with KEMAR on 2026-12-27**, in a test program outside the repository:
+  - 64 samples for each ear are enough. Against all 128, no third-octave band from 250 Hz to 12.5 kHz differs by more than 1.0 dB in any direction.
+  - The mean colour of all directions is taken off, because headphones are made to have it already. Under 150 Hz the filters are flat, and the recording blends in up to 400 Hz.
+  - The delay has to be fitted in what lies under 1.5 kHz. Fitted over the whole sound it was 0.83 ms at the side, where the recording has 0.70 ms. Fitted so, it is 0.70 ms.
+  - Left and right come out as the plan asks. Ahead against behind differs by 3.9 dB at 4 kHz and 6.2 dB at 10 kHz (our own model: 7.2 and 4.2 dB). Which of the two one can tell apart is for the ear to judge.
+  - A 500 Hz tone that goes round the head once in a second makes no step larger than 1.01 times its own.
+  - **First listener (2026-12-27, everyday headphones):** front and back are harder to tell apart with KEMAR than with our own model. Sounds that pass ahead seemed to pass behind. From 3 to 6 kHz, ahead is 4 to 7 dB louder than behind in our model, and -1 to 4 dB in KEMAR.
+- The crate `hrtf` is not needed. The filter is small, and it has to run inside each sound (`Through`).
+
+**The setting.** `sound.headphones`: off, on or automatic.
+
+- **Automatic** turns it on when the sound device says that it is headphones or a headset. cpal 0.18.2 tells that on Windows and with PipeWire (`DeviceType::Headphones`, `Headset`). It is a hint and no more: headphones in a sound card's speaker socket count as speakers. The player can always choose.
+- **Off at first.** Automatic can become the default once the mode has been judged by ear (question 6).
+- **Its place** is the games' Advanced Sound page, in a row like Room Echo's. The row "Force Software" (`CB_FORCESOFTWARE`) is greyed today and has no use in kjk, so it gives way.
+- **The help** says to turn off other headphone surround, such as Windows Sonic or Dolby Atmos for Headphones, because two of them at once blur the sound. With a device of more than two channels, automatic stays off, because such a device does its own.
+
+### 3. In kjk Studio
+
+- **A listener who faces a way.** The listener of step 2 gets a facing, shown as an arrow and turned in the Details panel or by `edit listener facing <degrees>`.
+- **Listen from here.** A switch that plays every sound object of the level as the listener hears it, with left and right, walls, distance and the echo of the listener's room. Studio plays the objects by the game's own code (`ambience::emit`, which becomes public for that).
+- **The mixer takes Studio's listener.** A resource like step 1's `HeldRoom` gives the game's sound system the ear, the facing and the walls in place of the camera's.
+- **Preview sound** comes from its direction too, while there is a listener.
+- **Headphones.** The same setting, as a switch beside "Listen from here".
+
+### 4. Documents
+
+- `docs/SOUND.md`: "Placing", "Loops", and a section "Headphones". `docs/modding-sdk/studio/GUIDE.md` and `AGENT.md`: the facing, "Listen from here" and their commands. `NOTICE`: the source of the data.
+- `QUIRKS.md`: a loop for each holder and the headphone mode are not what Jedi Academy does. Entries only as the maintainers want (question 2).
+
+### Order of work
+
+1. A comparison by ear: today, the model, and a measured head, with the same sounds. This settled which filters are built: our own model, on 2026-12-27.
+2. A sound for each holder of a loop, with probes. It is useful alone, and can be a pull request of its own.
+3. The headphone mode and its setting.
+4. Clips from the game with headphones, and a round of listening.
+5. Studio, then the documents.
 
 ### Checks
 
-- Probes on captured sound: a sound in front and one behind give different results in the headphone mode, and the speaker mode equals today's.
-- The cost of the mixing thread with 32 voices in the headphone mode.
-- By ear, with headphones: two lightsabers that circle the player, and a shot from the far end of a hall.
+- **Speakers unchanged:** without headphones, and with one holder for each loop, the mix is the same to the bit as before the step.
+- **Own hums:** a hum on the left and the same hum on the right are both heard, each in its ear. Today they are one sound in the middle.
+- **Places:** with 40 holders, 16 play on their own. One that moves past another in loudness changes over without a click.
+- **Front and back:** noise ahead and behind differ by at least 3 dB around 4 kHz with headphones, and by nothing with speakers.
+- **Left and right:** a click at the left reaches the right ear 0.6 to 0.7 ms later, and quieter in its high sounds.
+- **Turning:** the camera turns once round in a second while a steady tone plays. No step from sample to sample is larger than 1.3 times the tone's own.
+- **As loud:** with headphones a scene is within 2 dB of the same scene with speakers.
+- **Cost:** the sound thread with 32 sounds and 16 loops, all moving, before and after.
+- **Studio:** a sound object heard from a place in Studio has the volumes that the game gives it there.
+
+### Known limits
+
+- Everyone's ears differ. With a head that is not one's own, front and back can swap for some players. Turning the camera helps.
+- A swing or a shot of someone's stays at the place it began or at the body, as today. Only the hum moves to the blade.
+- A sound round a corner still comes through the wall. That is step 4.
 
 ## Step 4: doorways
 
@@ -294,6 +397,7 @@ The navigation mesh only knows where a character can walk. Windows, grates, forc
 3. **Where do the 24 kinds of room live:** in the code of `crates/audio`, or in the rulebook?
 4. **Conversations.** Their voices are not placed today, on purpose. The proposal is to give them a little of the room's echo and to leave them unplaced.
 5. **Approved tests.** Which of the probes above should become approved tests?
+6. **Headphones** (step 3). Off at first, or automatic?
 
 ## Risks
 

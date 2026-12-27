@@ -131,6 +131,8 @@ pub struct Sound {
 /// it loops, how long it takes to fade in, out, or to a new gain (ms), and
 /// how it comes to the listener, if it is a sound of the world: the room
 /// echoes it then (`Mixer::set_echo`). Music, for one, comes from nowhere.
+/// A bed that is heard from a place has it in `at` (units); its distance is
+/// `way`'s. Any other is heard alike in both ears.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bed {
     pub bus: Bus,
@@ -138,12 +140,15 @@ pub struct Bed {
     pub looping: bool,
     pub fade: f64,
     pub way: Option<Way>,
+    pub at: Option<Vec3>,
 }
 
-/// A loop's holder: where it has it, how it falls off there, at what gain and
-/// speed, and how much of it a wall hides.
+/// A loop's holder: who it is (the same number from frame to frame, and no
+/// other holder's of that loop), where it has it, how it falls off there, at
+/// what gain and speed, and how much of it a wall hides.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Holder {
+    pub id: u64,
     pub at: Vec3,
     pub falloff: Falloff,
     pub gain: f32,
@@ -166,6 +171,9 @@ pub struct Hideable {
 struct Playing {
     handle: BedHandle,
     bed: Bed,
+    /// How loud it was last told to be, and from which side.
+    volume: f32,
+    panning: Panning,
     /// What it is told on its way (`Bed::way`).
     told: Option<Arc<Told>>,
 }
@@ -174,6 +182,46 @@ struct Playing {
 struct Loop {
     handle: StaticSoundHandle,
     told: Arc<Told>,
+    /// Where in its clip it began (`APART`).
+    turn: u32,
+}
+
+/// The sounds that play one loop: each holder's own, by its number, and one
+/// for all those that have none of their own (`Mixer::own_loops`).
+type Loops = BTreeMap<Option<u64>, Loop>;
+
+/// The most holders that have a sound of their own, of the loops that several
+/// hold. The others are added up in one sound for each loop. A loop with one
+/// holder always is that one's own.
+const MOST_OWN: usize = 16;
+/// How much louder than a holder with a sound of its own another has to be to
+/// take its place, so that two alike do not take turns.
+const KEEPS: f32 = 1.25;
+/// How long that takes (ms), and how long the sounds of a loop past the first
+/// take to come in.
+const CHANGE: f64 = 100.0;
+/// Each of a loop's sounds begins this share of its clip after the last. In
+/// step they are one sound with a ring to it. No two of a few come near each
+/// other at this one, the golden ratio.
+const APART: f64 = 0.618_033_988_749_895;
+
+/// How one holder's loop is heard: its own sound's number (`None` for the
+/// sound of those without one), each ear's volume, the same for speakers, its
+/// way with how loud it is, for two ears where from (`spatial::from`), and its
+/// speed.
+struct Heard {
+    id: Option<u64>,
+    ears: (f32, f32),
+    speakers: (f32, f32),
+    ways: Vec<(Way, f32)>,
+    from: Option<Vec3>,
+    rate: f64,
+}
+
+impl Heard {
+    fn loud(&self) -> f32 {
+        self.ears.0 + self.ears.1
+    }
 }
 
 struct Voice {
@@ -291,6 +339,8 @@ pub struct Mixer {
     device: Option<Arc<Shared>>,
     device_read: u64,
     listener: Listener,
+    /// Sounds are placed for headphones (`ears`).
+    headphones: bool,
     voices: Vec<Voice>,
     /// Sounds waiting for their time, in the order they were asked for.
     queue: Vec<(f64, Sound)>,
@@ -304,7 +354,7 @@ pub struct Mixer {
     /// each holder's.
     held: BTreeMap<String, (Clip, Vec<Holder>)>,
     /// The loops playing, by name.
-    loops: BTreeMap<String, Loop>,
+    loops: BTreeMap<String, Loops>,
     /// The beds held since the last `advance`, and those playing, by name.
     held_beds: BTreeMap<String, (Stream, Bed)>,
     beds: BTreeMap<String, Playing>,
@@ -375,6 +425,7 @@ impl Mixer {
             device,
             device_read,
             listener: Listener::default(),
+            headphones: false,
             voices: Vec::new(),
             queue: Vec::new(),
             clock: None,
@@ -427,6 +478,22 @@ impl Mixer {
     /// How loud the room's echo is (`set_echo`).
     pub fn echo(&self) -> f32 {
         self.echo
+    }
+
+    /// Whether the world's sounds are placed for headphones from now on
+    /// (`ears`), or for speakers.
+    pub fn set_headphones(&mut self, headphones: bool) {
+        self.headphones = headphones;
+    }
+
+    pub fn headphones(&self) -> bool {
+        self.headphones
+    }
+
+    /// Whether the sound device says that it is headphones. Many do not say
+    /// so, such as any in the socket of a sound card.
+    pub fn on_headphones(&self) -> bool {
+        (self.device.as_ref()).is_some_and(|device| device.headphones())
     }
 
     fn track(&mut self, bus: Bus) -> &mut TrackHandle {
@@ -497,7 +564,8 @@ impl Mixer {
 
     /// Sounds playing, and loops.
     pub fn voices(&self) -> (usize, usize) {
-        (self.voices.len(), self.loops.len())
+        let loops = self.loops.values().map(BTreeMap::len).sum();
+        (self.voices.len(), loops)
     }
 
     /// The beds playing (not those played to their end), by name.
@@ -545,10 +613,12 @@ impl Mixer {
 
     /// Keeps the loop `name` (`clip`) playing at `at` until the next
     /// `advance`. Loops are held afresh for every advance, as the game makes
-    /// them every frame; the holders of one name play as one sound, each
-    /// ear's gains summed (at most full), at the first holder's speed, in
-    /// step with the clock wherever it starts. A loop is never its holder's
-    /// own, so never unplaced.
+    /// them every frame. Each holder has a sound of its own, up to `MOST_OWN`
+    /// of them. Those past that play as one sound for each name, each ear's
+    /// gains summed (at most full), at the first holder's speed. All of one
+    /// name are together no louder in an ear than one at full volume. A sound
+    /// is in step with the clock wherever it starts. A loop is never its
+    /// holder's own, so never unplaced.
     pub fn hold(&mut self, name: &str, clip: &Clip, at: Holder) {
         self.held
             .entry(name.to_string())
@@ -578,7 +648,8 @@ impl Mixer {
             (true, None) => {
                 self.hushed = Some(clock);
                 let handles = self.voices.iter_mut().filter_map(Voice::world);
-                for handle in handles.chain(self.loops.values_mut().map(|held| &mut held.handle)) {
+                let loops = self.loops.values_mut().flat_map(BTreeMap::values_mut);
+                for handle in handles.chain(loops.map(|held| &mut held.handle)) {
                     handle.pause(Tween::default());
                 }
             }
@@ -588,7 +659,8 @@ impl Mixer {
                     *at += clock - since;
                 }
                 let handles = self.voices.iter_mut().filter_map(Voice::world);
-                for handle in handles.chain(self.loops.values_mut().map(|held| &mut held.handle)) {
+                let loops = self.loops.values_mut().flat_map(BTreeMap::values_mut);
+                for handle in handles.chain(loops.map(|held| &mut held.handle)) {
                     handle.resume(Tween::default());
                 }
             }
@@ -653,8 +725,8 @@ impl Mixer {
         for mut voice in self.voices.drain(..) {
             voice.handle.stop(Tween::default());
         }
-        for (_, mut held) in std::mem::take(&mut self.loops) {
-            held.handle.stop(Tween::default());
+        for held in std::mem::take(&mut self.loops).values_mut() {
+            silence(held, Tween::default());
         }
         for (_, playing) in std::mem::take(&mut self.beds) {
             playing.handle.stop(Tween::default());
@@ -695,64 +767,187 @@ impl Mixer {
         mixed
     }
 
+    /// How a sound of `emitter`'s reaches each ear, and where from for two
+    /// ears. With headphones both get it alike, and `ears` does the rest.
+    fn placed(&self, emitter: &Emitter) -> ((f32, f32), Option<Vec3>) {
+        let ears = spatial::gains(&self.listener, emitter);
+        let from = (self.headphones)
+            .then(|| spatial::from(&self.listener, emitter))
+            .flatten();
+        if from.is_none() || ears == (0.0, 0.0) {
+            return (ears, from);
+        }
+        let volume = spatial::EAR_SHARE * spatial::volume(&self.listener, emitter);
+        ((volume, volume), from)
+    }
+
     /// The loops held since the last advance play, placed; the others stop.
     fn keep_loops(&mut self) {
-        let held = std::mem::take(&mut self.held);
-        let clock = self.clock.expect("set by advance") / 1000.0;
-        self.loops.retain(|name, playing| {
-            let kept = held.contains_key(name);
-            if !kept {
-                playing.handle.stop(Tween::default());
+        let mut held: Vec<(String, Clip, Vec<Heard>)> = (std::mem::take(&mut self.held))
+            .into_iter()
+            .map(|(name, (clip, holders))| {
+                let heard = holders.iter().map(|holder| self.heard(holder)).collect();
+                (name, clip, heard)
+            })
+            .collect();
+        let mut loops = std::mem::take(&mut self.loops);
+        self.own_loops(&mut held, &loops);
+        for (name, playing) in &mut loops {
+            if !held.iter().any(|(held, ..)| held == name) {
+                silence(playing, Tween::default());
             }
-            kept
-        });
-        let echoed = self.echoed(Bus::Effects);
-        for (name, (clip, places)) in held {
-            // Each holder's ears, and its way with how loud it is.
-            let (mut left, mut right) = (0.0f32, 0.0f32);
-            let mut ways = Vec::with_capacity(places.len());
-            for holder in &places {
-                let emitter = Emitter {
-                    at: holder.at,
-                    entity: None,
-                    falloff: holder.falloff,
-                };
-                let way = Way {
-                    volume: spatial::volume(&self.listener, &emitter),
-                    wall: holder.wall,
-                };
-                let ears = spatial::gains(&self.listener, &emitter);
-                let gain = holder.gain * way.through();
-                left += ears.0 * gain;
-                right += ears.1 * gain;
-                ways.push((way, (ears.0 + ears.1) * gain));
+        }
+        for (name, clip, mut heard) in held {
+            let playing = loops.entry(name).or_default();
+            // A loop with one holder goes on, whoever that is now.
+            if let [only] = &heard[..]
+                && playing.len() == 1
+                && let Some((_, sound)) = playing.pop_first()
+            {
+                playing.insert(only.id, sound);
             }
-            let (volume, panning) = stereo(left.min(1.0), right.min(1.0));
-            let rate = places.first().map_or(1.0, |holder| holder.rate);
-            if let Some(Loop { handle, told }) = self.loops.get_mut(&name) {
-                told.set_mean(ways.into_iter(), echoed);
-                handle.set_volume(volume, Tween::default());
-                handle.set_panning(panning, Tween::default());
-                handle.set_playback_rate(PlaybackRate(rate), Tween::default());
+            // All of them are no louder in an ear than one at full volume.
+            let ear = |of: fn(&Heard) -> f32| {
+                let all = heard.iter().map(|heard| of(heard) * of(heard)).sum::<f32>();
+                all.sqrt().max(1.0)
+            };
+            let most = (ear(|heard| heard.ears.0), ear(|heard| heard.ears.1));
+            for heard in &mut heard {
+                heard.ears = (heard.ears.0 / most.0, heard.ears.1 / most.1);
+            }
+            playing.retain(|id, sound| {
+                let kept = heard.iter().any(|heard| heard.id == *id);
+                if !kept {
+                    // Its holder may only have lost its own sound.
+                    let fades = !heard.is_empty();
+                    (sound.handle).stop(if fades {
+                        fade(CHANGE)
+                    } else {
+                        Tween::default()
+                    });
+                }
+                kept
+            });
+            for heard in heard {
+                self.keep_loop(&clip, playing, heard);
+            }
+        }
+        loops.retain(|_, playing| !playing.is_empty());
+        self.loops = loops;
+    }
+
+    /// How `holder`'s loop is heard as a sound of its own.
+    fn heard(&self, holder: &Holder) -> Heard {
+        let emitter = Emitter {
+            at: holder.at,
+            entity: None,
+            falloff: holder.falloff,
+        };
+        let way = Way {
+            volume: spatial::volume(&self.listener, &emitter),
+            wall: holder.wall,
+        };
+        let (ears, from) = self.placed(&emitter);
+        let speakers = spatial::gains(&self.listener, &emitter);
+        let gain = holder.gain * way.through();
+        Heard {
+            id: Some(holder.id),
+            ears: (ears.0 * gain, ears.1 * gain),
+            speakers: (speakers.0 * gain, speakers.1 * gain),
+            ways: vec![(way, (ears.0 + ears.1) * gain)],
+            from,
+            rate: holder.rate,
+        }
+    }
+
+    /// Leaves a sound of their own to `MOST_OWN` of the holders of loops that
+    /// several hold, the loudest, and adds the others of each loop up.
+    fn own_loops(
+        &self,
+        held: &mut [(String, Clip, Vec<Heard>)],
+        playing: &BTreeMap<String, Loops>,
+    ) {
+        let mut loudest: Vec<(f32, usize, Option<u64>)> = Vec::new();
+        for (at, (name, _, heard)) in held.iter_mut().enumerate() {
+            if heard.len() < 2 {
                 continue;
             }
-            let data = clip
-                .0
-                .loop_region(..)
-                .start_position(clock % clip.seconds().max(f64::EPSILON))
-                .volume(volume)
-                .panning(panning)
-                .playback_rate(PlaybackRate(rate));
-            let told = Told::new(Way::OPEN, echoed);
-            told.set_mean(ways.into_iter(), echoed);
-            let sent = Sent {
-                data,
-                told: told.clone(),
-                feed: self.feed.clone(),
+            heard.retain(|heard| heard.loud() > 0.0);
+            let owns = |id| {
+                playing
+                    .get(name)
+                    .is_some_and(|sounds| sounds.contains_key(&id))
             };
-            if let Ok(handle) = self.track(Bus::Effects).play(sent) {
-                self.loops.insert(name, Loop { handle, told });
+            loudest.extend(heard.iter().map(|heard| {
+                let keeps = if owns(heard.id) { KEEPS } else { 1.0 };
+                (heard.loud() * keeps, at, heard.id)
+            }));
+        }
+        if loudest.len() <= MOST_OWN {
+            return;
+        }
+        loudest.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, at, id) in loudest.split_off(MOST_OWN) {
+            let heard = &mut held[at].2;
+            let Some(place) = heard.iter().position(|heard| heard.id == id) else {
+                continue;
+            };
+            let one = heard.remove(place);
+            match heard.iter_mut().find(|heard| heard.id.is_none()) {
+                Some(rest) => {
+                    rest.ears.0 = (rest.ears.0 + one.speakers.0).min(1.0);
+                    rest.ears.1 = (rest.ears.1 + one.speakers.1).min(1.0);
+                    rest.ways.extend(one.ways);
+                }
+                // Several places are no one place for two ears. Such a sound
+                // is placed as for speakers.
+                None => heard.push(Heard {
+                    id: None,
+                    ears: one.speakers,
+                    from: None,
+                    ..one
+                }),
             }
+        }
+    }
+
+    /// Starts or places one of the sounds that play the loop `clip`.
+    fn keep_loop(&mut self, clip: &Clip, playing: &mut Loops, heard: Heard) {
+        let echoed = self.echoed(Bus::Effects);
+        let (volume, panning) = stereo(heard.ears.0, heard.ears.1);
+        let rate = PlaybackRate(heard.rate);
+        if let Some(Loop { handle, told, .. }) = playing.get_mut(&heard.id) {
+            told.set_mean(heard.ways.into_iter(), echoed);
+            told.face(heard.from);
+            handle.set_volume(volume, Tween::default());
+            handle.set_panning(panning, Tween::default());
+            handle.set_playback_rate(rate, Tween::default());
+            return;
+        }
+        let turn = (0..)
+            .find(|turn| playing.values().all(|other| other.turn != *turn))
+            .unwrap_or(0);
+        let clock = self.clock.expect("set by advance") / 1000.0;
+        let seconds = clip.seconds();
+        let along = clock + f64::from(turn) * APART * seconds;
+        let mut data = (clip.0)
+            .loop_region(..)
+            .start_position(along % seconds.max(f64::EPSILON))
+            .volume(volume)
+            .panning(panning)
+            .playback_rate(rate);
+        if !playing.is_empty() {
+            data = data.fade_in_tween(fade(CHANGE));
+        }
+        let told = Told::new(Way::OPEN, echoed, heard.from);
+        told.set_mean(heard.ways.into_iter(), echoed);
+        let sent = Sent {
+            data,
+            told: told.clone(),
+            feed: self.feed.clone(),
+        };
+        if let Ok(handle) = self.track(Bus::Effects).play(sent) {
+            playing.insert(heard.id, Loop { handle, told, turn });
         }
     }
 
@@ -768,31 +963,39 @@ impl Mixer {
         });
         for (name, (stream, bed)) in held {
             let echoed = self.echoed(bed.bus);
-            let gain = |bed: &Bed| bed.gain * bed.way.map_or(1.0, Way::loud);
+            let (share, panning, from) = self.beside(&bed);
+            let volume = bed.gain * bed.way.map_or(1.0, Way::loud) * share;
             if let Some(playing) = self.beds.get_mut(&name) {
-                if gain(&playing.bed) != gain(&bed) {
+                if playing.volume != volume {
+                    playing.volume = volume;
                     // Only its way changed: the listener moved.
                     let glide = if playing.bed.gain == bed.gain {
                         10.0
                     } else {
                         bed.fade
                     };
-                    (playing.handle).set_volume(decibels(gain(&bed)), fade(glide));
+                    (playing.handle).set_volume(decibels(volume), fade(glide));
+                }
+                if playing.panning != panning {
+                    playing.panning = panning;
+                    playing.handle.set_panning(panning, Tween::default());
                 }
                 if let (Some(told), Some(way)) = (&playing.told, bed.way) {
                     told.set(way, echoed);
+                    told.face(from);
                 }
                 playing.bed = bed;
                 continue;
             }
             let data = BedData {
                 stream,
-                volume: decibels(gain(&bed)),
+                volume: decibels(volume),
+                panning,
                 fade_in: fade(bed.fade),
                 looping: bed.looping,
                 inline: self.output == Output::Capture,
             };
-            let told = bed.way.map(|way| Told::new(way, echoed));
+            let told = bed.way.map(|way| Told::new(way, echoed, from));
             let played = match &told {
                 Some(told) => {
                     let sent = Sent {
@@ -805,9 +1008,36 @@ impl Mixer {
                 None => self.track(bed.bus).play(data),
             };
             if let Ok(handle) = played {
-                self.beds.insert(name, Playing { handle, bed, told });
+                let playing = Playing {
+                    handle,
+                    bed,
+                    volume,
+                    panning,
+                    told,
+                };
+                self.beds.insert(name, playing);
             }
         }
+    }
+
+    /// How loud a bed is for the side it is heard from, 1 as in both ears
+    /// alike, which side that is, and where from for two ears.
+    fn beside(&self, bed: &Bed) -> (f32, Panning, Option<Vec3>) {
+        let Some(at) = bed.at else {
+            return (1.0, Panning::CENTER, None);
+        };
+        let emitter = Emitter {
+            at,
+            entity: None,
+            falloff: Falloff::Range {
+                near: f32::INFINITY,
+                far: f32::INFINITY,
+                placed: true,
+            },
+        };
+        let ((left, right), from) = self.placed(&emitter);
+        let loud = ((left * left + right * right) / 2.0).sqrt();
+        (loud / spatial::EAR_SHARE, stereo(left, right).1, from)
     }
 
     fn render_to(&mut self, ms: f64, mixed: &mut Vec<f32>) {
@@ -847,7 +1077,7 @@ impl Mixer {
     }
 
     fn start(&mut self, sound: Sound, interface: bool) {
-        let (left, right) = spatial::gains(&self.listener, &sound.emitter);
+        let ((left, right), from) = self.placed(&sound.emitter);
         if left == 0.0 && right == 0.0 {
             self.unheard += 1;
             return;
@@ -878,7 +1108,7 @@ impl Mixer {
             volume: spatial::volume(&self.listener, &sound.emitter),
             wall: sound.wall,
         };
-        let told = (!interface).then(|| Told::new(way, self.echoed(bus)));
+        let told = (!interface).then(|| Told::new(way, self.echoed(bus), from));
         let gain = sound.gain * if interface { 1.0 } else { way.through() };
         let (volume, panning) = stereo(left * gain, right * gain);
         let data = sound
@@ -939,11 +1169,12 @@ impl Mixer {
     fn respatialize(&mut self) {
         let listener = self.listener;
         let (voices, effects) = (self.echoed(Bus::Voice), self.echoed(Bus::Effects));
-        self.voices.retain_mut(|voice| {
+        let mut playing = std::mem::take(&mut self.voices);
+        playing.retain_mut(|voice| {
             if voice.handle.state() == PlaybackState::Stopped {
                 return false;
             }
-            let (left, right) = spatial::gains(&listener, &voice.emitter);
+            let ((left, right), from) = self.placed(&voice.emitter);
             if left == 0.0 && right == 0.0 && !voice.channel.is_voice() {
                 voice.handle.stop(Tween::default());
                 return false;
@@ -963,12 +1194,21 @@ impl Mixer {
                         effects
                     },
                 );
+                told.face(from);
             }
             let (volume, panning) = stereo(left * gain, right * gain);
             voice.handle.set_volume(volume, Tween::default());
             voice.handle.set_panning(panning, Tween::default());
             true
         });
+        self.voices = playing;
+    }
+}
+
+/// Stops each of a loop's sounds.
+fn silence(playing: &mut Loops, tween: Tween) {
+    for sound in std::mem::take(playing).values_mut() {
+        sound.handle.stop(tween);
     }
 }
 

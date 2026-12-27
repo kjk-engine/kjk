@@ -487,6 +487,7 @@ pub(super) fn listen(
         .listening
         .play((what, shown), heard, &state.setup.resolver)
         .map_err(|why| format!("{shown} {why}"))?;
+    state.hearing.here = false;
     let files = state.listening.file().unwrap_or("").to_string();
     state.say(format!("Playing {}: {files}", shown.to_lowercase()));
     if !not_read.is_empty() {

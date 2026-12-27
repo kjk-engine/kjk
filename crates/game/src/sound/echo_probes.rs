@@ -100,6 +100,7 @@ pub(super) fn sound(clip: Clip) -> Result<Sound, String> {
 /// A loop heard alike everywhere, at `gain`.
 pub(super) fn holder(gain: f32) -> Holder {
     Holder {
+        id: 0,
         at: Vec3::ZERO,
         falloff: Falloff::Everywhere,
         gain,
@@ -271,6 +272,7 @@ fn beds() -> Result<String, String> {
             looping: false,
             fade: 0.0,
             way: echoes.then_some(Way::OPEN),
+            at: None,
         };
         let mut mix = Vec::new();
         for step in 1..=60 {

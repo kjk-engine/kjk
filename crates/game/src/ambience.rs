@@ -102,6 +102,7 @@ const SONG: Bed = Bed {
     looping: false,
     fade: FADE,
     way: None,
+    at: None,
 };
 const BATTLE: Bed = Bed {
     bus: Bus::Music,
@@ -109,6 +110,7 @@ const BATTLE: Bed = Bed {
     looping: true,
     fade: BATTLE_FADE,
     way: None,
+    at: None,
 };
 const STINGER: Bed = Bed {
     bus: Bus::Music,
@@ -116,6 +118,7 @@ const STINGER: Bed = Bed {
     looping: false,
     fade: 0.0,
     way: None,
+    at: None,
 };
 /// A conversation's music (`TalkMusic`), played through once.
 const TALK_MUSIC: Bed = Bed {
@@ -124,6 +127,7 @@ const TALK_MUSIC: Bed = Bed {
     looping: false,
     fade: FADE,
     way: None,
+    at: None,
 };
 /// The area's ambience, looped.
 const AMBIENT: Bed = Bed {
@@ -132,6 +136,7 @@ const AMBIENT: Bed = Bed {
     looping: true,
     fade: FADE,
     way: None,
+    at: None,
 };
 
 pub struct AmbiencePlugin;
@@ -1637,7 +1642,7 @@ fn objects(
                     now,
                     turn,
                     rng,
-                    &ambience.clips,
+                    &|file| ambience.clips.get(file).copied(),
                     loops,
                     cues,
                 ) {
@@ -1706,7 +1711,8 @@ pub fn stands(at: Vec3, emitter: &Emitter) -> Vec3 {
 }
 
 /// A sound object's sounds this frame: a looping one held, the others cued
-/// in turn; whether one was cued. Each plays at its volume in the group the
+/// in turn; whether one was cued. `clips` says how long a file is (s), once it
+/// is read. Each plays at its volume in the group the
 /// executables give it: a looping sound is streamed in the positional or
 /// the area-wide ambients' group, a single sound plays in the positional or
 /// the global single shots' group. Non-positional sound objects (`!positional`)
@@ -1721,7 +1727,7 @@ fn emit(
     now: f64,
     turn: &mut Turn,
     rng: &mut Rng,
-    clips: &BTreeMap<String, f64>,
+    clips: &dyn Fn(&str) -> Option<f64>,
     loops: &mut Loops,
     cues: &mut Cues,
 ) -> bool {
@@ -1738,7 +1744,7 @@ fn emit(
     // One looping sound loops seamlessly; several play in turn.
     if emitter.looping && emitter.sounds.len() == 1 {
         let file = &emitter.sounds[0];
-        if clips.contains_key(file) {
+        if clips(file).is_some() {
             loops.0.push(Hold {
                 falloff,
                 gain: gain(volume),
@@ -1768,7 +1774,7 @@ fn emit(
     };
     let file = &emitter.sounds[pick];
     // Not read yet: its turn waits.
-    let Some(seconds) = clips.get(file) else {
+    let Some(seconds) = clips(file) else {
         return false;
     };
     turn.index += 1;
@@ -1884,6 +1890,7 @@ fn footsteps(
             if moving && ambience.clips.contains_key(rolling) {
                 let (falloff, gain) = step_sound(entity);
                 loops.0.push(Hold {
+                    who: Some(u64::from(entity.id.0)),
                     falloff,
                     gain,
                     ..Hold::at(named(rolling), origin)
@@ -2075,6 +2082,87 @@ fn step_row(
     }
 }
 
+/// The sound objects of a level that stands still, all heard at once as they
+/// are in play (`emit`), for the level editor.
+pub struct ObjectSounds {
+    tables: Tables,
+    /// The files read, by name (with their length, s; `None` for one that
+    /// does not read).
+    clips: BTreeMap<String, Option<f64>>,
+    turns: BTreeMap<usize, Turn>,
+    rng: Rng,
+}
+
+impl ObjectSounds {
+    pub fn new(resolver: &Resolver) -> ObjectSounds {
+        ObjectSounds {
+            tables: Tables::read(&crate::modules::ResolverSource(resolver)),
+            clips: BTreeMap::new(),
+            turns: BTreeMap::new(),
+            rng: Rng(1),
+        }
+    }
+
+    /// Reads the files of `emitters` that were not read yet, into the bank by
+    /// way of `added`. Returns those that do not read.
+    pub fn read<'a>(
+        &mut self,
+        resolver: &Resolver,
+        emitters: impl Iterator<Item = &'a Emitter>,
+        added: &mut Added,
+    ) -> Vec<String> {
+        let new: BTreeSet<&String> = emitters
+            .flat_map(|emitter| &emitter.sounds)
+            .filter(|file| !self.clips.contains_key(*file))
+            .collect();
+        let new: Vec<String> = new.into_iter().cloned().collect();
+        let read = session::load_map(&new, |file| {
+            let bytes = crate::sound::kotor_file(resolver, file)?;
+            Clip::kotor(&bytes).ok()
+        });
+        let mut not_read = Vec::new();
+        for (file, clip) in new.into_iter().zip(read) {
+            self.clips
+                .insert(file.clone(), clip.as_ref().map(Clip::seconds));
+            match clip {
+                Some(clip) => added.0.push((named(&file), clip)),
+                None => not_read.push(file),
+            }
+        }
+        not_read
+    }
+
+    /// The sounds this frame, at `now` (the mix's clock, ms), of `objects`:
+    /// each by a number of its own, with where it stands (metres). One that a
+    /// script would have to start is silent.
+    pub fn step<'a>(
+        &mut self,
+        objects: impl Iterator<Item = (usize, Vec3, &'a Emitter)>,
+        now: f64,
+        loops: &mut Loops,
+        cues: &mut Cues,
+    ) {
+        for (number, at, emitter) in objects.filter(|(_, _, emitter)| emitter.active) {
+            emit(
+                (emitter, &self.tables),
+                (emitter.volume, !emitter.positional, None),
+                stands(at, emitter) / UNIT,
+                now,
+                self.turns.entry(number).or_default(),
+                &mut self.rng,
+                &|file| self.clips.get(file).copied().flatten(),
+                loops,
+                cues,
+            );
+        }
+    }
+
+    /// Lets the files read go again.
+    pub fn forget(self, forget: &mut Forget) {
+        (forget.0).extend(self.clips.into_keys().map(|file| named(&file)));
+    }
+}
+
 /// What the level editor plays for its user to hear: a row of
 /// `ambientmusic.2da`, a row of `ambientsound.2da` at a volume (0 to 127),
 /// or a sound object as its template makes it.
@@ -2128,6 +2216,7 @@ pub fn preview(resolver: &Resolver, heard: &Hear) -> Preview {
                 looping: seamless,
                 fade: 0.0,
                 way: Some(audio::Way::OPEN),
+                at: None,
             };
             let pause_ms = if emitter.looping {
                 0
@@ -2199,7 +2288,7 @@ pub(crate) fn non_positional_everywhere_probe() -> Result<String, String> {
         0.0,
         &mut turn_non_pos,
         &mut rng,
-        &clips,
+        &|file: &str| clips.get(file).copied(),
         &mut loops,
         &mut cues,
     );
@@ -2218,7 +2307,7 @@ pub(crate) fn non_positional_everywhere_probe() -> Result<String, String> {
         0.0,
         &mut turn_pos,
         &mut rng,
-        &clips,
+        &|file: &str| clips.get(file).copied(),
         &mut loops,
         &mut cues,
     );

@@ -1291,6 +1291,22 @@ pub static GROUPS: &[Group] = &[
                 "Shows a line from the listener to every sound in earshot.",
             ),
             view(
+                "listener facing <degrees:n>",
+                "Turns the listener this way, as the facing of an object.",
+            ),
+            view(
+                "listener facing view",
+                "Turns the listener as the view turns.",
+            ),
+            view(
+                "listener play <switch:on|off>",
+                "Plays every sound object as the listener hears it.",
+            ),
+            view(
+                "listener headphones <switch:on|off>",
+                "Places sounds for headphones, or for speakers.",
+            ),
+            view(
                 "ui workspace <workspace:scene|scripts|agent>",
                 "Picks the workspace.",
             ),

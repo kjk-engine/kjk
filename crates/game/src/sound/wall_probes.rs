@@ -9,7 +9,7 @@ use sim::determinism::{ground_point, proving_ground};
 use sim::probe::{Checks, check};
 
 use super::echo_probes::{HANGAR, clip, holder, level, noise, run, sound};
-use super::walls::{Hearing, Held, MOST_CHECKS, Playing, Walls};
+use super::walls::{Before, Hearing, Held, MOST_CHECKS, Playing, Walls};
 
 pub fn probes() -> Checks {
     vec![
@@ -38,7 +38,7 @@ pub(super) fn walls_and_doors() -> Result<String, String> {
     let level = proving_ground();
     let hides = |doors: &[u8], at: [f32; 3]| {
         let hearing = Hearing {
-            level: &level,
+            level: Before::Playing(&level),
             doors: Some(doors),
             ear: left,
         };
@@ -73,7 +73,7 @@ fn corner() -> Result<String, String> {
     let shares: Vec<f32> = (0..=200)
         .map(|step| {
             let hearing = Hearing {
-                level: &level,
+                level: Before::Playing(&level),
                 doors: Some(&open),
                 ear: ground_point(-3.0, 1.0 + step as f32 * 0.02, 1.0),
             };
@@ -101,30 +101,37 @@ fn moving_loop() -> Result<String, String> {
     let (_, open) = doors()?;
     let mut walls = Walls::default();
     let mut shares = Vec::new();
+    let mut numbers = std::collections::BTreeSet::new();
     for frame in 0..210u32 {
         // Five metres along the wall, a while there, back, and a while there.
         let along = frame.min(180u32.saturating_sub(frame)).min(66);
+        let at = ground_point(3.0, along as f32 * 4.5 / 60.0, 1.0);
         let held = Held {
             name: "hum",
-            at: ground_point(3.0, along as f32 * 4.5 / 60.0, 1.0),
+            who: None,
+            at,
+            core: at,
             heard: true,
         };
         let hearing = Hearing {
-            level: &level,
+            level: Before::Playing(&level),
             doors: Some(&open),
             ear: ground_point(-3.0, 0.0, 1.0),
         };
         let now = f64::from(frame) * FRAME_MS;
-        shares.push(walls.step(Some(&hearing), (now, false), &[], &[held]).1[0]);
+        let (id, wall) = walls.step(Some(&hearing), (now, false), &[], &[held]).1[0];
+        numbers.insert(id);
+        shares.push(wall);
     }
     let most = (shares.windows(2))
         .map(|pair| (pair[1] - pair[0]).abs())
         .fold(0.0, f32::max);
     let (first, behind, last) = (shares[0], shares[90], shares[209]);
     check(
-        first == 0.0 && behind == 1.0 && last == 0.0 && most < 0.06,
+        first == 0.0 && behind == 1.0 && last == 0.0 && most < 0.06 && numbers.len() == 1,
         format!(
-            "{first} at first, {behind} behind the wall, {last} back; at most {most:.3} a frame"
+            "{first} at first, {behind} behind the wall, {last} back; at most {most:.3} a \
+             frame, numbered {numbers:?}"
         ),
     )
 }
@@ -139,7 +146,7 @@ fn door_shuts() -> Result<String, String> {
     let mut taken = None;
     for frame in 0..60u32 {
         let hearing = Hearing {
-            level: &level,
+            level: Before::Playing(&level),
             doors: Some(if frame < 10 { &open } else { &shut }),
             ear: ground_point(-3.0, 0.0, 1.0),
         };
@@ -178,16 +185,21 @@ fn turns() -> Result<String, String> {
         })
         .collect();
     let held: Vec<Held> = (0..8)
-        .map(|n| Held {
-            name: "hum",
+        .map(|n| {
             // Further apart than one of them could have moved.
-            at: ground_point((n % 4) as f32 * 3.0 - 5.0, (n / 4) as f32 * 4.0 - 4.0, 1.0),
-            heard: true,
+            let at = ground_point((n % 4) as f32 * 3.0 - 5.0, (n / 4) as f32 * 4.0 - 4.0, 1.0);
+            Held {
+                name: "hum",
+                who: None,
+                at,
+                core: at,
+                heard: true,
+            }
         })
         .collect();
     for frame in 0..240u32 {
         let hearing = Hearing {
-            level: &level,
+            level: Before::Playing(&level),
             doors: Some(&shut),
             // Running to and fro at 9 m a second: due again every frame.
             ear: ground_point(-1.5, ((frame % 40) as f32 - 20.0) * 0.15, 1.0),
@@ -209,7 +221,7 @@ fn turns() -> Result<String, String> {
 }
 
 /// A long noise at `at` (units), `wall` of it hidden.
-fn placed(ms: u32, at: Vec3, wall: f32) -> Result<Sound, String> {
+pub(super) fn placed(ms: u32, at: Vec3, wall: f32) -> Result<Sound, String> {
     Ok(Sound {
         emitter: Emitter {
             at,
@@ -222,7 +234,7 @@ fn placed(ms: u32, at: Vec3, wall: f32) -> Result<Sound, String> {
 }
 
 /// 100 units before the listener, whose right is +Y.
-const NEAR: Vec3 = Vec3::new(100.0, 0.0, 0.0);
+pub(super) const NEAR: Vec3 = Vec3::new(100.0, 0.0, 0.0);
 
 /// The mix of `sound` for `ms`, in a room without an echo.
 fn heard(sound: Sound, ms: f64) -> Result<Vec<f32>, String> {
@@ -251,7 +263,7 @@ fn untouched() -> Result<String, String> {
 }
 
 /// The low (under `hz`) and the high part of the left ear, in dB.
-fn bands(mix: &[f32], low_hz: f32, high_hz: f32) -> (f32, f32) {
+pub(super) fn bands(mix: &[f32], low_hz: f32, high_hz: f32) -> (f32, f32) {
     let part = |hz: f32| 1.0 - (-std::f32::consts::TAU * hz / CAPTURE_RATE as f32).exp();
     let (mut low, mut high) = ([0.0f32; 4], [0.0f32; 4]);
     let (mut lows, mut highs) = (0.0f64, 0.0f64);
@@ -347,8 +359,9 @@ fn shared_loop() -> Result<String, String> {
         mixer.advance(0.0);
         let mut mix = Vec::new();
         for step in 1..=60 {
-            for wall in held {
+            for (id, wall) in held.into_iter().enumerate() {
                 let holder = Holder {
+                    id: id as u64,
                     at: NEAR,
                     falloff: Falloff::Normal,
                     wall,

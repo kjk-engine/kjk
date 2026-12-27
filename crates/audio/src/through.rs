@@ -10,15 +10,20 @@
 //! Each sound also gives its own share to the echo of the listener's room
 //! (`Feed`, `room`). An echo fills the room, so it falls off more slowly over
 //! distance than the sound that made it.
+//!
+//! With headphones the last thing done to a sound is to bring it to two ears
+//! (`ears`). The echo gets it from before that: it comes from everywhere.
 
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use glam::Vec3;
 use kira::Frame;
 use kira::info::Info;
 use kira::sound::{Sound, SoundData};
 
+use crate::ears::Ears;
 use crate::room::Glide;
 
 /// How loud a sound is from fully behind a wall, 1 as in the clear.
@@ -91,18 +96,24 @@ pub(crate) struct Told {
     far: AtomicU32,
     /// How much of it goes into the echo.
     echo: AtomicU32,
+    /// Whether two ears hear it from somewhere (`ears`), and from where.
+    placed: AtomicBool,
+    from: [AtomicU32; 3],
 }
 
 impl Told {
     /// A sound that comes by `way`, with `echo` of it (next to the sound
-    /// close by) for the room.
-    pub(crate) fn new(way: Way, echo: f32) -> Arc<Told> {
+    /// close by) for the room, heard by two ears from `from` (`face`).
+    pub(crate) fn new(way: Way, echo: f32, from: Option<Vec3>) -> Arc<Told> {
         let told = Told {
             behind: AtomicU32::new(0),
             far: AtomicU32::new(0),
             echo: AtomicU32::new(0),
+            placed: AtomicBool::new(false),
+            from: Default::default(),
         };
         told.set(way, echo);
+        told.face(from);
         Arc::new(told)
     }
 
@@ -130,6 +141,23 @@ impl Told {
         for (to, value) in [(&self.behind, behind), (&self.far, far), (&self.echo, echo)] {
             to.store(value.to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// Two ears hear it from `from` (`spatial::from`), or as it comes.
+    pub(crate) fn face(&self, from: Option<Vec3>) {
+        if let Some(from) = from {
+            for (to, value) in self.from.iter().zip(from.to_array()) {
+                to.store(value.to_bits(), Ordering::Relaxed);
+            }
+        }
+        self.placed.store(from.is_some(), Ordering::Release);
+    }
+
+    fn faced(&self) -> Option<Vec3> {
+        self.placed.load(Ordering::Acquire).then(|| {
+            let from = |at: usize| f32::from_bits(self.from[at].load(Ordering::Relaxed));
+            Vec3::new(from(0), from(1), from(2))
+        })
     }
 
     /// The numbers now: behind, far, echo.
@@ -212,6 +240,7 @@ struct Through {
     wall: Dull,
     air: Dull,
     echo: Glide,
+    ears: Box<Ears>,
 }
 
 impl Sound for Through {
@@ -229,6 +258,7 @@ impl Sound for Through {
         if self.echo.now != 0.0 || echo != 0.0 {
             self.feed.give(out, &mut self.echo, FAR_ECHO * dt / GLIDE);
         }
+        self.ears.run(out, self.told.faced(), dt);
     }
 
     fn finished(&self) -> bool {
@@ -250,6 +280,7 @@ impl<D: SoundData> SoundData for Sent<D> {
     fn into_sound(self) -> Result<(Box<dyn Sound>, D::Handle), D::Error> {
         let (sound, handle) = self.data.into_sound()?;
         let [behind, far, echo] = self.told.now();
+        let ears = Box::new(Ears::new(self.told.faced()));
         let through = Through {
             sound,
             told: self.told,
@@ -260,6 +291,7 @@ impl<D: SoundData> SoundData for Sent<D> {
                 now: echo,
                 to: echo,
             },
+            ears,
         };
         Ok((Box::new(through), handle))
     }

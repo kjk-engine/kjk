@@ -33,7 +33,7 @@ const RAMP_MS: f32 = 300.0;
 /// that begins is always looked at first.
 pub(super) const MOST_CHECKS: usize = 8;
 /// A loop held within this distance (metres) of where one of its name was
-/// held a frame ago is the same one, moving.
+/// held a frame ago is the same one, moving, if nobody says whose it is.
 const SAME_LOOP_M: f32 = 2.0;
 
 /// A line from the listener to a sound, or to a place beside it.
@@ -115,9 +115,16 @@ pub fn heard(
     }
 }
 
+/// What the lines go through: a level being played, or one that stands still
+/// in kjk Studio.
+pub(super) enum Before<'a> {
+    Playing(&'a sim::Level),
+    Standing(&'a collision::Level),
+}
+
 /// Where the listener is and what the lines go through.
 pub(super) struct Hearing<'a> {
-    pub level: &'a sim::Level,
+    pub level: Before<'a>,
     pub doors: Option<&'a [u8]>,
     pub ear: [f32; 3],
 }
@@ -125,8 +132,14 @@ pub(super) struct Hearing<'a> {
 impl Hearing<'_> {
     /// How much of a sound at `at` (metres) is hidden.
     pub fn hides(&self, at: [f32; 3]) -> f32 {
-        self.level
-            .with_unremembered(self.doors, |world| hidden(&lines(world, self.ear, at)))
+        let hidden = |world: &dyn CollisionWorld| hidden(&lines(world, self.ear, at));
+        match (&self.level, self.doors) {
+            (Before::Playing(level), doors) => level.with_unremembered(doors, hidden),
+            (Before::Standing(level), Some(doors)) => {
+                hidden(&level.with_states(doors).unremembered())
+            }
+            (Before::Standing(level), None) => hidden(&level.stated().unremembered()),
+        }
     }
 }
 
@@ -139,12 +152,15 @@ pub(super) struct Playing {
     pub wall: f32,
 }
 
-/// A loop held this frame: its name, where (metres), and whether a wall can
-/// come before it now (it has a place in the world, within earshot).
+/// A loop held this frame: its name, whose it is (if anyone's), where it is
+/// and where the lines to it go (metres), and whether a wall can come before
+/// it now (it has a place in the world, within earshot).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Held<'a> {
     pub name: &'a str,
+    pub who: Option<u64>,
     pub at: [f32; 3],
+    pub core: [f32; 3],
     pub heard: bool,
 }
 
@@ -164,7 +180,21 @@ struct Drawn {
     doors: u32,
 }
 
+impl Hidden {
+    fn new(wall: f32) -> Hidden {
+        Hidden {
+            now: wall,
+            to: wall,
+            drawn: None,
+            due: None,
+        }
+    }
+}
+
 struct HeldLoop {
+    /// Its number, no other loop's (`audio::Holder::id`).
+    id: u64,
+    who: Option<u64>,
     at: [f32; 3],
     hidden: Hidden,
     /// The frame it was last held in.
@@ -177,6 +207,8 @@ pub(super) struct Walls {
     playing: BTreeMap<u64, Hidden>,
     /// By name: several may hold a loop of one name.
     loops: BTreeMap<String, Vec<HeldLoop>>,
+    /// The loops numbered so far.
+    numbered: u64,
     frame: u64,
     last_ms: Option<f64>,
     /// The doors' states, and how often they have changed.
@@ -199,20 +231,33 @@ impl Walls {
     }
 
     /// How much of each of `playing` and of each of `loops` is hidden at
-    /// `now_ms`, in their order. With no `hearing` (no level, no camera)
-    /// nothing is.
+    /// `now_ms`, in their order, each loop with its number. With no `hearing`
+    /// (no level, no camera) nothing is hidden.
     pub fn step(
         &mut self,
         hearing: Option<&Hearing>,
         (now_ms, jumped): (f64, bool),
         playing: &[Playing],
         loops: &[Held],
-    ) -> (Vec<f32>, Vec<f32>) {
-        let Some(hearing) = hearing else {
-            self.clear();
-            return (vec![0.0; playing.len()], vec![0.0; loops.len()]);
-        };
+    ) -> (Vec<f32>, Vec<(u64, f32)>) {
         self.frame += 1;
+        let frame = self.frame;
+        // Those not held in the last frame have ended.
+        self.loops.retain(|_, same| {
+            same.retain(|held| held.frame + 1 == frame);
+            !same.is_empty()
+        });
+        let places: Vec<usize> = loops.iter().map(|held| self.place(held)).collect();
+        let Some(hearing) = hearing else {
+            self.playing.clear();
+            self.last_ms = None;
+            let held = (loops.iter().zip(places)).map(|(held, place)| {
+                let same = self.loops.get_mut(held.name).expect("placed above");
+                same[place].hidden = Hidden::new(0.0);
+                (same[place].id, 0.0)
+            });
+            return (vec![0.0; playing.len()], held.collect());
+        };
         let by = match self.last_ms {
             Some(last) if !jumped && now_ms >= last => (now_ms - last) as f32 / RAMP_MS,
             _ => 1.0,
@@ -222,7 +267,7 @@ impl Walls {
             self.doors = hearing.doors.map(<[u8]>::to_vec);
             self.doors_changed += 1;
         }
-        let (frame, doors) = (self.frame, self.doors_changed);
+        let doors = self.doors_changed;
 
         // Who is who, and the sounds whose lines are due, with since when.
         let mut due: Vec<(u64, Which)> = Vec::new();
@@ -241,52 +286,22 @@ impl Walls {
         self.playing
             .retain(|id, _| playing.iter().any(|sound| sound.id == *id));
         for (at, sound) in playing.iter().enumerate() {
-            let hidden = self.playing.entry(sound.id).or_insert(Hidden {
-                now: sound.wall,
-                to: sound.wall,
-                drawn: None,
-                due: None,
-            });
+            let new = || Hidden::new(sound.wall);
+            let hidden = self.playing.entry(sound.id).or_insert_with(new);
             look(hidden, sound.at, Which::Playing(at));
         }
-        let mut places = Vec::with_capacity(loops.len());
-        for (at, held) in loops.iter().enumerate() {
-            if !self.loops.contains_key(held.name) {
-                self.loops.insert(held.name.to_string(), Vec::new());
-            }
-            let same = self.loops.get_mut(held.name).expect("just put in");
-            let place = (same.iter().enumerate())
-                .filter(|(_, was)| was.frame != frame)
-                .map(|(place, was)| (place, moved(was.at, held.at)))
-                .filter(|(_, away)| *away <= SAME_LOOP_M)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(place, _)| place)
-                .unwrap_or_else(|| {
-                    same.push(HeldLoop {
-                        at: held.at,
-                        hidden: Hidden {
-                            now: 0.0,
-                            to: 0.0,
-                            drawn: None,
-                            due: None,
-                        },
-                        frame,
-                    });
-                    same.len() - 1
-                });
-            same[place].at = held.at;
-            same[place].frame = frame;
-            places.push(place);
+        for (at, (held, &place)) in loops.iter().zip(&places).enumerate() {
+            let same = self.loops.get_mut(held.name).expect("placed above");
             let hidden = &mut same[place].hidden;
             if !held.heard {
                 continue;
             }
             if hidden.drawn.is_none() {
                 // It begins now.
-                hidden.draw(hearing, held.at, doors);
+                hidden.draw(hearing, held.core, doors);
                 hidden.now = hidden.to;
             } else {
-                look(hidden, held.at, Which::Held(at));
+                look(hidden, held.core, Which::Held(at));
             }
         }
 
@@ -299,7 +314,7 @@ impl Walls {
                 Which::Playing(at) => (self.playing.get_mut(&playing[at].id), playing[at].at),
                 Which::Held(at) => (
                     (self.loops.get_mut(loops[at].name)).map(|same| &mut same[places[at]].hidden),
-                    loops[at].at,
+                    loops[at].core,
                 ),
             };
             (hidden.expect("looked at above")).draw(hearing, at, doors);
@@ -311,15 +326,39 @@ impl Walls {
         });
         let walls = walls.collect();
         let held = (loops.iter().zip(places)).map(|(held, place)| {
-            let same = self.loops.get_mut(held.name).expect("put in above");
-            same[place].hidden.ease(by)
+            let same = self.loops.get_mut(held.name).expect("placed above");
+            (same[place].id, same[place].hidden.ease(by))
         });
-        let held = held.collect();
-        self.loops.retain(|_, same| {
-            same.retain(|held| held.frame == frame);
-            !same.is_empty()
-        });
-        (walls, held)
+        (walls, held.collect())
+    }
+
+    /// Which of the loops of its name `held` is, as its place among them. It
+    /// is the one of the same owner, or, with no owner, the nearest one.
+    fn place(&mut self, held: &Held) -> usize {
+        if !self.loops.contains_key(held.name) {
+            self.loops.insert(held.name.to_string(), Vec::new());
+        }
+        let same = self.loops.get_mut(held.name).expect("just put in");
+        let place = (same.iter().enumerate())
+            .filter(|(_, was)| was.frame != self.frame && was.who == held.who)
+            .map(|(place, was)| (place, moved(was.at, held.at)))
+            .filter(|(_, away)| held.who.is_some() || *away <= SAME_LOOP_M)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(place, _)| place)
+            .unwrap_or_else(|| {
+                self.numbered += 1;
+                same.push(HeldLoop {
+                    id: self.numbered,
+                    who: held.who,
+                    at: held.at,
+                    hidden: Hidden::new(0.0),
+                    frame: self.frame,
+                });
+                same.len() - 1
+            });
+        same[place].at = held.at;
+        same[place].frame = self.frame;
+        place
     }
 }
 

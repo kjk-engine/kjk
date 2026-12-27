@@ -1,8 +1,7 @@
 //! The options pages (`optionsmain`, `optgameplay`, `optmouse`,
 //! `optsound`, `optsoundadv`, `optfeedback`), each a
 //! table of what its controls do: a check box, slider or stepped button
-//! bound to a setting, a button that opens another page, or greyed where
-//! the game has nothing behind it yet. A page can also be a
+//! bound to a setting, or a button that opens another page. A page can also be a
 //! list of option rows (`Line`). The feedback page is such a list. The
 //! graphics menu is a screen of its own (`screens::graphics`). The
 //! controller's page is ours, on KOTOR 2's graphics page's layout, opened
@@ -68,8 +67,6 @@ enum Role {
     /// A button labelled ours that starts the combat sandbox
     /// (`SessionIntent::Sandbox`).
     Sandbox(&'static str),
-    /// Shown, not usable yet.
-    Greyed,
     /// The role given, drawn grayed and not usable while the setting
     /// named first is on (reading its default when unset).
     Unless(&'static str, bool, &'static Role),
@@ -341,8 +338,8 @@ pub struct Page {
 
 use Help::{Ours, Told};
 use Role::{
-    Back, Cycle, Defaults, Dial, Greyed, Hidden, List, Open, OpenAs, Sandbox, Slider, Stepped,
-    Text, Toggle, ToggleAs, Unless,
+    Back, Cycle, Defaults, Dial, Hidden, List, Open, OpenAs, Sandbox, Slider, Stepped, Text,
+    Toggle, ToggleAs, Unless,
 };
 
 /// The combat rules (`sim::combat::saber::SaberRules::name`), as the
@@ -712,6 +709,18 @@ const ROOM_ECHOES: &[(&str, &str)] = &[
     ("high", strings::ROOM_ECHO_HIGH),
 ];
 
+/// The setting of whether sounds are placed for headphones
+/// (`game::sound::Headphones`): `off` (the default), `on`, or `auto` for
+/// while the sound device says that it is headphones.
+pub const HEADPHONES: &str = "sound.headphones";
+
+/// What the Advanced Sound page offers for `HEADPHONES`.
+const HEADPHONE_MODES: &[(&str, &str)] = &[
+    ("off", strings::HEADPHONES_OFF),
+    ("on", strings::HEADPHONES_ON),
+    ("auto", strings::HEADPHONES_AUTO),
+];
+
 /// The setting of the controller's look curve (`game::pad::LookCurve`):
 /// `linear`, `nonlinear` (the default) or `exponential`.
 pub const LOOK_CURVE: &str = "pad.curve";
@@ -1038,8 +1047,12 @@ enum Reshape {
 /// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
 /// and its Controller Settings button stands outside the box, under Mouse
 /// Settings.
-const RESHAPED: [(&str, Reshape); 43] = [
+const RESHAPED: [(&str, Reshape); 44] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
+    (
+        "options_sound_advanced",
+        Reshape::Like("CB_FORCESOFTWARE", "BTN_EAX"),
+    ),
     ("options_sound_advanced", Reshape::Unlinked),
     (
         "options_camera",
@@ -1464,12 +1477,13 @@ const PAGES: [Spec; 18] = [
         ],
     },
     // The games' own page. Its echo was the sound card's (EAX), and ours
-    // takes the same row.
+    // takes the same row. Its check box chose software mixing, which kjk
+    // always does, and the headphones' row stands in its place.
     Spec {
         name: "options_sound_advanced",
         layout: "optsoundadv",
         roles: &[
-            ("CB_FORCESOFTWARE", Greyed),
+            ("CB_FORCESOFTWARE", Dial(HEADPHONES, HEADPHONE_MODES, "off")),
             ("BTN_EAX", Dial(ROOM_ECHO, ROOM_ECHOES, "low")),
             ("BTN_EAXLEFT", Hidden),
             ("BTN_EAXRIGHT", Hidden),
@@ -1478,7 +1492,10 @@ const PAGES: [Spec; 18] = [
             ("BTN_BACK", Back),
         ],
         first: "BTN_EAX",
-        help: &[("BTN_EAX", Ours(strings::ROOM_ECHO_HELP))],
+        help: &[
+            ("BTN_EAX", Ours(strings::ROOM_ECHO_HELP)),
+            ("CB_FORCESOFTWARE", Ours(strings::HEADPHONES_HELP)),
+        ],
     },
     // Ours, on the sound page's layout: the ways to the default, melee and
     // guns cameras' pages, how closely the camera follows, whether it sways
@@ -2809,10 +2826,6 @@ impl Page {
             },
             Some(List(lines)) => ControlState {
                 list: Some(list_rows(vm, lines)),
-                ..ControlState::default()
-            },
-            Some(Greyed) => ControlState {
-                disabled: true,
                 ..ControlState::default()
             },
             Some(Hidden) => ControlState {

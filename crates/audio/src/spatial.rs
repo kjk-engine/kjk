@@ -23,12 +23,16 @@ pub const EAR_SHARE: f32 = 0.5;
 const OWN_SOUND: f32 = 0.75;
 /// Volumes come in whole steps of one in this many.
 const STEPS: f32 = 255.0;
+/// Within this distance of the listener (units, half a metre) a sound comes
+/// less and less from a side, until it is in the middle of the head.
+const BESIDE: f32 = 20.0;
 
-/// Who hears: the eye, its right, and the character it belongs to.
+/// Who hears: the eye, its right, its up, and the character it belongs to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Listener {
     pub origin: Vec3,
     pub right: Vec3,
+    pub up: Vec3,
     pub entity: Option<u32>,
 }
 
@@ -37,6 +41,7 @@ impl Default for Listener {
         Listener {
             origin: Vec3::ZERO,
             right: Vec3::Y,
+            up: Vec3::Z,
             entity: None,
         }
     }
@@ -135,6 +140,26 @@ pub fn volume(listener: &Listener, emitter: &Emitter) -> f32 {
     }
     let (full, fade) = fading(emitter.falloff);
     (1.0 - (distance - full).max(0.0) * fade).max(0.0)
+}
+
+/// Where `emitter` is for the ears of `listener`: to the right, ahead and up,
+/// 1 long, and shorter within `BESIDE`. `None` for a sound that comes from no
+/// one place.
+pub fn from(listener: &Listener, emitter: &Emitter) -> Option<Vec3> {
+    let sided = !matches!(emitter.falloff, Falloff::Range { placed: false, .. });
+    if !sided || !placed(listener, emitter) {
+        return None;
+    }
+    let offset = emitter.at - listener.origin;
+    let near = (offset.length() / BESIDE).min(1.0);
+    let right = listener.right.normalize_or(Vec3::Y);
+    let up = listener.up.normalize_or(Vec3::Z);
+    let way = offset.normalize_or_zero() * near;
+    Some(Vec3::new(
+        way.dot(right),
+        way.dot(up.cross(right)),
+        way.dot(up),
+    ))
 }
 
 /// The volumes `(left, right)` at which `listener` hears `emitter`.

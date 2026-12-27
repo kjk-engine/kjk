@@ -5,8 +5,9 @@
 //!   and were not in the one before sounds its saber's `soundOn`, going
 //!   with it; one put out (alive) sounds its `soundOff` where it was.
 //! - The hum: every living character with a lit saber in its hand holds its
-//!   saber's loop (`soundLoop`) where it stands, the camera's player at the
-//!   camera, every frame (`sound::Loops`).
+//!   saber's loop (`soundLoop`) in the middle of its drawn blades (without
+//!   any, where it stands), the camera's player at the camera, every frame
+//!   (`sound::Loops`).
 //! - Swings: a new attack (an attacking move other than the one before, not
 //!   a kick) sounds one of `saberhup1–8` in the weapon slot, where it
 //!   starts; any other weapon's, its KOTOR swing (`weapon_sounds`). The
@@ -446,14 +447,34 @@ fn sound(
         if !f.saber.on || !f.alive() || f.saber.thrown.is_some() || hidden {
             continue;
         }
-        let at = match eye {
-            Some(eye) if me == Some(entity.id) => eye,
-            _ => Vec3::from_array(entity.position) / UNIT,
+        // Walls are looked for in front of the body: a blade can stick into
+        // one.
+        let (at, core) = match eye {
+            Some(eye) if me == Some(entity.id) => (eye, eye),
+            _ => {
+                let body = Vec3::from_array(crate::sound::chest_at(entity.position)) / UNIT;
+                let blade = middle_of_blades(entity.id, &wielders, &drawn).map(|at| at / UNIT);
+                let stands = Vec3::from_array(entity.position) / UNIT;
+                (blade.unwrap_or(stands), body)
+            }
         };
-        loops
-            .0
-            .push(Hold::at(blades.setup.of(saber).0[1].clone(), at));
+        loops.0.push(Hold {
+            who: Some(u64::from(entity.id.0)),
+            core: Some(core),
+            ..Hold::at(blades.setup.of(saber).0[1].clone(), at)
+        });
     }
+}
+
+/// The middle of the blades that `who` holds, as drawn this frame (metres).
+fn middle_of_blades(who: SimId, wielders: &Wielders, drawn: &DrawnBlades) -> Option<Vec3> {
+    let middles: Vec<Vec3> = (wielders.0.iter())
+        .filter(|(wielder, ..)| *wielder == who)
+        .filter_map(|(_, _, spec)| drawn.0.get(*spec).copied().flatten())
+        .map(|[hilt, tip]| hilt.midpoint(tip))
+        .collect();
+    let all: Vec3 = middles.iter().sum();
+    (!middles.is_empty()).then(|| all / middles.len() as f32)
 }
 
 impl FlareLook {

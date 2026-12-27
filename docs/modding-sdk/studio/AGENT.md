@@ -542,6 +542,10 @@ These commands change what the player sees in the window, and nothing in the pro
 - `listener off` (view): Takes the listener out of the level.
 - `listener doors open|closed` (view): Opens the doors for the listener, or leaves them as the level starts.
 - `listener all on|off` (view): Shows a line from the listener to every sound in earshot.
+- `listener facing <degrees>` (view): Turns the listener this way, as the facing of an object.
+- `listener facing view` (view): Turns the listener as the view turns.
+- `listener play on|off` (view): Plays every sound object as the listener hears it.
+- `listener headphones on|off` (view): Places sounds for headphones, or for speakers.
 - `ui workspace scene|scripts|agent` (view): Picks the workspace.
 - `ui tool select|move|rotate|scale|measure|listen` (view): Picks the tool of the mouse.
 - `ui tab rooms|placeables|creatures|doors|props|kotor-props|shapes|waypoints|triggers|sounds|stores|encounters|lights|lamps|effects` (view): Picks the tab of the asset list.

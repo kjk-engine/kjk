@@ -1,11 +1,11 @@
 //! What the editor plays for its user to hear before they play the level:
 //! the area's music and ambient sound, and a sound object's sounds. One
 //! thing plays at a time. Each file plays to its end as a bed of the game's
-//! mixer (`kjk_game::sound::Beds`), heard alike in both ears, at the level
-//! the game plays it at (`kjk_game::ambience::preview`). A sound object
-//! placed in the level is heard with the echo of the room it stands in, as in
-//! play, unless that is turned off (`Listening::dry`). With a listener in the
-//! level (`hearing`) it is heard as it comes to them, in the room they are in.
+//! mixer (`kjk_game::sound::Beds`), at the level the game plays it at
+//! (`kjk_game::ambience::preview`). A sound object placed in the level is
+//! heard with the echo of the room it stands in, as in play, unless that is
+//! turned off (`Listening::dry`). With a listener in the level (`hearing`) it
+//! is heard as it comes to them, from its side, in the room they are in.
 
 use std::time::{Duration, Instant};
 
@@ -131,13 +131,15 @@ pub(crate) fn hold(
         return;
     };
     let object = state.listening.playing.as_ref().and_then(|p| p.stands);
-    let way = crate::hearing::way_from(&state, object.map(|(index, _)| index));
+    let (way, from) = crate::hearing::way_from(&state, object.map(|(index, _)| index));
     let ear = state.hearing.ear;
+    let here = state.hearing.here;
     let listening = &mut state.listening;
     // The room it is heard in. Without one the last echo rings out.
-    let stands = object
+    let stands = (object.map(|(_, stands)| stands))
         .filter(|_| !listening.dry)
-        .map(|(_, stands)| ear.unwrap_or(stands))
+        .and_then(|stands| ear.or(Some(stands)))
+        .or(ear.filter(|_| here))
         .zip(primary.get())
         .and_then(|(at, scene)| {
             let stands = room_at_z(&scene.rooms, Vec3::from_array(at))?;
@@ -178,6 +180,9 @@ pub(crate) fn hold(
     let (_, stream) = &playing.preview.files[playing.at];
     let mut bed = playing.preview.bed;
     // Music comes from nowhere, and stays as it is.
-    bed.way = bed.way.map(|_| way);
+    if bed.way.is_some() {
+        bed.way = Some(way);
+        bed.at = from;
+    }
     beds.0.push((playing.name.clone(), stream.clone(), bed));
 }

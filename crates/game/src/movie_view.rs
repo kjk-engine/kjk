@@ -664,6 +664,7 @@ fn show_screen(
                     looping: false,
                     fade: 0.0,
                     way: None,
+                    at: None,
                 },
             ));
         }

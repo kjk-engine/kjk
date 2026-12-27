@@ -170,7 +170,10 @@ In the game, a wall or a closed door makes a sound dull and quieter, and a far s
 - **Read the lines.** Five lines go from the listener to the selected sound: green where nothing is in the way, red where something is. The more lines are red, the duller the sound. The label shows the distance, the volume, and how much treble is left.
 - **See every sound.** Turn on **All sounds** in the Details panel for a line to each sound in earshot: green when it is clear, orange when it is partly hidden, and red when it is hidden.
 - **Open the doors.** Turn on **Doors open** in the Details panel to compare. When it is off, the doors are as the level starts.
-- **Hear it.** With a listener in the level, **Preview sound** plays the sound as it reaches them, in the echo of their room. Both ears hear the same: Studio does not place the sound to the left or right yet.
+- **Turn the listener.** The arrow shows which way the listener faces. They turn with the view. To keep them still, clear **Turn with the view** in the Details panel, or type an angle under **Facing**.
+- **Hear one sound.** With a listener in the level, **Preview sound** plays the selected sound as it reaches them: from its side, and with the echo of their room.
+- **Hear the whole level.** Turn on **Listen from here** in the Details panel. Every sound object plays as the listener hears it, as in the game when the level starts. Drag the listener to walk through the level. Sounds that a script has to start stay silent.
+- **Use headphones.** Turn on **Headphones** in the Details panel to hear whether a sound is in front, behind, above or below, as the game's own **Headphones** setting does. Leave it off for speakers.
 
 Windows and grates that the game draws see-through let sound pass, and so do placeables. A thin door muffles as much as a thick wall.
 

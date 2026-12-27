@@ -404,6 +404,7 @@ pub(crate) fn register_systems(app: &mut App) {
             match_pending,
             state::follow,
             crate::hearing::hear,
+            crate::hearing::listen_there,
             crate::listen::hold,
             crate::assets::make_thumbnails,
             state::publish,

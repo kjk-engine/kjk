@@ -1,13 +1,22 @@
 //! A listener put into the level, and how each sound object comes to them:
 //! how loud its distance leaves it and how much of it a wall hides, by the
-//! game's own rules (`kjk_game::sound::walls`). It is part of the view, not
-//! of the level: it is not saved and has no undo.
+//! game's own rules (`kjk_game::sound::walls`). The game's mixer can hear in
+//! their place (`HeldListener`), and then every sound object plays as it does
+//! in play. The listener is part of the view, not of the level: they are not
+//! saved and have no undo.
+
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::egui;
-use kjk_game::scene::game_to_bevy;
+use kjk_game::ambience::ObjectSounds;
+use kjk_game::scene::{FlyCamera, game_to_bevy};
+use kjk_game::scene_camera::Eye;
 use kjk_game::sound::walls::{self, Heard};
-use kjk_game::sound::{Falloff, Way};
+use kjk_game::sound::{
+    Added, Channel, Cues, Falloff, Forget, Headphones, HeldListener, HushAll, Loops, MixClock,
+    Stands, Way,
+};
 use studio_core::{Kind, Target};
 
 use crate::state::EditorState;
@@ -15,6 +24,8 @@ use crate::theme;
 
 /// How high over the floor the listener's ear is (metres).
 const EAR_M: f32 = 1.7;
+/// How long the arrow of the way they face is (metres).
+const ARROW_M: f32 = 1.2;
 /// The straight pieces a ring is drawn in.
 const RING_PIECES: usize = 64;
 
@@ -23,13 +34,28 @@ const RING_PIECES: usize = 64;
 pub(crate) struct Hearing {
     /// Where the listener's ear is (metres), when there is a listener.
     pub(crate) ear: Option<[f32; 3]>,
+    /// The way they face (degrees, as an object's facing), which is the way
+    /// the view looks unless it is held.
+    facing: f32,
+    facing_held: bool,
+    /// Every sound object is played as they hear it.
+    pub(crate) here: bool,
+    /// Sounds are placed for headphones.
+    headphones: bool,
     /// The doors are taken as open, and not as the level starts.
     pub(crate) doors_open: bool,
     /// The line to every sound in range is drawn, not the selected one's
     /// alone.
     pub(crate) all: bool,
-    /// The area's sound objects, as read at a count of the editor's changes.
+    /// The area's sound objects, as read at a count of the editor's changes,
+    /// and what each of them plays.
     sounds: Option<(u64, Vec<SoundAt>)>,
+    emitters: Arc<Vec<asset_odyssey::sound::Emitter>>,
+    /// What plays them (`here`), and the count of changes its files were read
+    /// at.
+    playing: Option<(Option<u64>, ObjectSounds)>,
+    /// What the mixer's listener was last set for.
+    stands_for: Option<StandsFor>,
     /// What each of them within earshot sounds like, by its place in the
     /// area's list, and what that was worked out for.
     heard: Vec<(usize, Heard)>,
@@ -38,11 +64,16 @@ pub(crate) struct Hearing {
 
 type HeardFor = ([f32; 3], bool, u64, u64);
 
-/// A sound object: its place in the area's list, where it sounds from
-/// (metres), and how far.
+/// Where the listener is, the way they face, and the walls round them: whether
+/// the doors are open, and the count of changes the walls were built at.
+type StandsFor = ([f32; 3], f32, Option<(bool, u64)>);
+
+/// A sound object: its place in the area's list, where it stands and sounds
+/// from (metres), and how far.
 #[derive(Clone, Copy)]
 struct SoundAt {
     index: usize,
+    stands: [f32; 3],
     at: [f32; 3],
     near: f32,
     far: f32,
@@ -62,6 +93,11 @@ impl Hearing {
     fn sound(&self, index: usize) -> Option<SoundAt> {
         let (_, sounds) = self.sounds.as_ref()?;
         sounds.iter().find(|sound| sound.index == index).copied()
+    }
+
+    /// The way they face, 1 long.
+    fn ahead(&self) -> Vec3 {
+        Quat::from_rotation_z(self.facing.to_radians()) * Vec3::X
     }
 }
 
@@ -87,22 +123,25 @@ pub(crate) fn hear(mut state: ResMut<EditorState>) {
         return;
     }
     if (state.hearing.sounds.as_ref()).is_none_or(|(at, _)| *at != changes) {
-        let sounds = (state.editor.entries().into_iter())
+        let (sounds, emitters) = (state.editor.entries().into_iter())
             .filter(|entry| entry.kind == Kind::Sound)
             .filter_map(|entry| {
                 let gff = state.behaviour_source(Kind::Sound, &entry)?;
                 let emitter = asset_odyssey::sound::Emitter::read(&gff.root);
                 let at = Vec3::from_array(entry.position);
-                Some(SoundAt {
+                let sound = SoundAt {
                     index: entry.index,
+                    stands: entry.position,
                     at: kjk_game::ambience::stands(at, &emitter).to_array(),
                     near: emitter.near,
                     far: emitter.far.max(emitter.near),
                     falloff: kjk_game::ambience::reach(&emitter),
-                })
+                };
+                Some((sound, emitter))
             })
-            .collect();
+            .unzip();
         state.hearing.sounds = Some((changes, sounds));
+        state.hearing.emitters = Arc::new(emitters);
         state.hearing.heard_for = None;
     }
     let Some(ear) = state.hearing.ear else {
@@ -134,6 +173,105 @@ pub(crate) fn hear(mut state: ResMut<EditorState>) {
         .collect();
     state.hearing.heard = heard;
     state.hearing.heard_for = Some(wanted);
+}
+
+/// Turns the listener as the view turns, gives the game's mixer their place,
+/// and plays every sound object while that is wanted (`Hearing::here`).
+pub(crate) fn listen_there(
+    mut state: ResMut<EditorState>,
+    cameras: Query<&GlobalTransform, With<FlyCamera>>,
+    (time, clock): (Res<Time<Real>>, Option<Res<MixClock>>),
+    (loops, cues, added, forget, hush): (
+        Option<ResMut<Loops>>,
+        Option<ResMut<Cues>>,
+        Option<ResMut<Added>>,
+        Option<ResMut<Forget>>,
+        Option<ResMut<HushAll>>,
+    ),
+    (stands, headphones): (Option<ResMut<HeldListener>>, Option<ResMut<Headphones>>),
+) {
+    let (Some(mut loops), Some(mut cues), Some(mut added), Some(mut forget)) =
+        (loops, cues, added, forget)
+    else {
+        return;
+    };
+    let (Some(mut stands), Some(mut headphones)) = (stands, headphones) else {
+        return;
+    };
+    let state = &mut *state;
+    headphones.set_if_neq(match state.hearing.headphones {
+        true => Headphones::On,
+        false => Headphones::Off,
+    });
+    let here = state.hearing.here && state.hearing.ear.is_some();
+    if !here && let Some((_, playing)) = state.hearing.playing.take() {
+        playing.forget(&mut forget);
+        // Those that play once end with it. Nothing else of Studio's is cued.
+        if let Some(mut hush) = hush {
+            hush.0.push(Channel::Auto);
+        }
+    }
+    let Some(ear) = state.hearing.ear else {
+        state.hearing.here = false;
+        state.hearing.stands_for = None;
+        if stands.0.is_some() {
+            stands.0 = None;
+        }
+        return;
+    };
+    if !state.hearing.facing_held
+        && let Some(camera) = cameras.iter().next()
+    {
+        let right = game_to_bevy().inverse() * camera.right().as_vec3();
+        // The view's right is level, also when it looks straight down.
+        let ahead = Vec3::Z.cross(right);
+        state.hearing.facing = ahead.y.atan2(ahead.x).to_degrees();
+    }
+
+    let doors_open = state.hearing.doors_open;
+    let built =
+        (here.then(|| state.walls(doors_open)).flatten()).map(|(_, _, built)| (doors_open, built));
+    let wanted = (ear, state.hearing.facing, built);
+    if state.hearing.stands_for != Some(wanted) {
+        let last = state.hearing.stands_for.replace(wanted);
+        // The walls are kept while only the listener moves.
+        let kept = (stands.0.take())
+            .filter(|_| last.is_some_and(|(.., last)| last == built))
+            .and_then(|stands| stands.walls);
+        let walls = kept.or_else(|| {
+            let (level, doors, _) = here.then(|| state.walls(doors_open)).flatten()?;
+            Some((Arc::new(level.clone()), doors))
+        });
+        let ahead = state.hearing.ahead();
+        stands.0 = Some(Stands {
+            eye: Eye {
+                eye: Vec3::from_array(ear) / collision::UNIT,
+                left: Vec3::Z.cross(ahead),
+                up: Vec3::Z,
+            },
+            walls,
+        });
+    }
+
+    let emitters = state.hearing.emitters.clone();
+    let Some((changes, sounds)) = state.hearing.sounds.clone().filter(|_| here) else {
+        return;
+    };
+    let resolver = &state.setup.resolver;
+    let (read_at, playing) =
+        (state.hearing.playing).get_or_insert_with(|| (None, ObjectSounds::new(resolver)));
+    let not_read = match *read_at == Some(changes) {
+        true => Vec::new(),
+        false => playing.read(resolver, emitters.iter(), &mut added),
+    };
+    *read_at = Some(changes);
+    let now = (clock.and_then(|clock| clock.0)).unwrap_or(time.elapsed_secs_f64() * 1000.0);
+    let objects = (sounds.iter().zip(emitters.iter()))
+        .map(|(sound, emitter)| (sound.index, Vec3::from_array(sound.stands), emitter));
+    playing.step(objects, now, &mut loops, &mut cues);
+    if !not_read.is_empty() {
+        state.say(format!("Unreadable audio files: {}", not_read.join(", ")));
+    }
 }
 
 /// How a sound comes to the listener, in words.
@@ -217,6 +355,17 @@ pub(crate) fn in_view(
             label(painter, middle, &said(heard));
         }
     }
+    let (ahead, tip) = (hearing.ahead(), ear + hearing.ahead() * ARROW_M);
+    let aside = Vec3::Z.cross(ahead) * 0.25;
+    for (from, to) in [
+        (ear, tip),
+        (tip - ahead * 0.35 + aside, tip),
+        (tip - ahead * 0.35 - aside, tip),
+    ] {
+        if let Some(ends) = to_screen(from).zip(to_screen(to)) {
+            painter.line_segment([ends.0, ends.1], egui::Stroke::new(3.0, theme::INK_BRIGHT));
+        }
+    }
     if let Some(at) = to_screen(ear) {
         painter.circle_filled(at, 9.0, theme::SURFACE);
         painter.circle_stroke(at, 9.0, egui::Stroke::new(2.0, theme::INK_BRIGHT));
@@ -275,10 +424,44 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
         ui.checkbox(&mut state.hearing.all, "All sounds")
             .on_hover_text("Show a line to every sound in earshot.");
     });
+    ui.horizontal(|ui| {
+        ui.label("Facing");
+        let turned = ui.add(
+            egui::DragValue::new(&mut state.hearing.facing)
+                .speed(1.0)
+                .suffix("°"),
+        );
+        if turned.changed() {
+            state.hearing.facing_held = true;
+        }
+        let mut follows = !state.hearing.facing_held;
+        ui.checkbox(&mut follows, "Turn with the view")
+            .on_hover_text("The listener faces the way the view looks.");
+        state.hearing.facing_held = !follows;
+    });
+    ui.horizontal(|ui| {
+        let mut here = state.hearing.here;
+        ui.checkbox(&mut here, "Listen from here")
+            .on_hover_text("Play every sound in the level as the listener hears it.");
+        set_here(state, here);
+        ui.checkbox(&mut state.hearing.headphones, "Headphones")
+            .on_hover_text(
+                "Place sounds for headphones: in front, behind, above and below. Off: for speakers.",
+            );
+    });
     if ui.button("Remove listener").clicked() {
         state.hearing.ear = None;
     }
     ui.separator();
+}
+
+/// Plays every sound object as the listener hears it, or stops. Nothing else
+/// plays meanwhile.
+fn set_here(state: &mut EditorState, here: bool) {
+    if here && !state.hearing.here {
+        state.listening.stop();
+    }
+    state.hearing.here = here;
 }
 
 /// `edit listener ...`.
@@ -294,10 +477,23 @@ pub(crate) fn command(
         }
         ["doors", doors @ ("open" | "closed")] => state.hearing.doors_open = *doors == "open",
         ["all", on @ ("on" | "off")] => state.hearing.all = *on == "on",
+        ["facing", "view"] => state.hearing.facing_held = false,
+        ["facing", degrees] => {
+            state.hearing.facing =
+                (degrees.parse()).map_err(|_| format!("{degrees:?} is not a number"))?;
+            state.hearing.facing_held = true;
+        }
+        ["play", on @ ("on" | "off")] => {
+            if *on == "on" && state.hearing.ear.is_none() {
+                return Err("there is no listener in the level".into());
+            }
+            set_here(state, *on == "on");
+        }
+        ["headphones", on @ ("on" | "off")] => state.hearing.headphones = *on == "on",
         [_, _, _] => state.hearing.ear = Some(crate::state::point(words)?),
         _ => {
             return Err(
-                "listener takes a place (X Y Z), here, off, doors open|closed or all on|off".into(),
+                "listener takes a place (X Y Z), here, off, facing DEGREES|view, play on|off, headphones on|off, doors open|closed or all on|off".into(),
             );
         }
     }
@@ -324,25 +520,30 @@ pub(crate) fn facts(state: &EditorState) -> serde_json::Value {
         .collect();
     serde_json::json!({
         "at": hearing.ear,
+        "facing": hearing.facing,
+        "plays": hearing.here,
+        "headphones": hearing.headphones,
         "doors_open": hearing.doors_open,
         "sounds": sounds,
     })
 }
 
-/// How the sound object that stands at `at` comes to the listener, for its
-/// preview: as it is close by without one, and nothing out of earshot.
-pub(crate) fn way_from(state: &EditorState, index: Option<usize>) -> Way {
-    if state.hearing.ear.is_none() {
-        return Way::OPEN;
-    }
-    let Some(index) = index else {
-        return Way::OPEN;
+/// How the sound object `index` comes to the listener, for its preview, and
+/// from where (units): as it is close by without one, and nothing out of
+/// earshot.
+pub(crate) fn way_from(state: &EditorState, index: Option<usize>) -> (Way, Option<Vec3>) {
+    let Some(index) = index.filter(|_| state.hearing.ear.is_some()) else {
+        return (Way::OPEN, None);
     };
-    state.hearing.of(index).map_or(
-        Way {
+    let Some(heard) = state.hearing.of(index) else {
+        let silent = Way {
             volume: 0.0,
             wall: 0.0,
-        },
-        |heard| heard.way,
-    )
+        };
+        return (silent, None);
+    };
+    let placed = (state.hearing.sound(index))
+        .filter(|sound| matches!(sound.falloff, Falloff::Range { placed: true, .. }))
+        .map(|sound| Vec3::from_array(sound.at) / collision::UNIT);
+    (heard.way, placed)
 }
