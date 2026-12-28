@@ -355,6 +355,7 @@ pub mod skeleton;
 pub mod distance_file;
 pub mod sky_file;
 pub mod sky_now;
+pub mod split_light;
 pub mod solo;
 pub mod stim_fx;
 #[cfg(feature = "probes")]

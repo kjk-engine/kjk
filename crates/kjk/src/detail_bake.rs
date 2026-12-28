@@ -31,13 +31,13 @@ use kjk_game::profile::LoadedProfile;
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
-use crate::light_probes::{Level, Surface};
+use crate::light_probes::Level;
 use crate::modules::ResolverSource;
 use crate::room_light_fit::{linear, parallel};
 use crate::room_lights::{self, Owner, Placement, Reader};
 
 mod gpu;
-pub(crate) use gpu::{GpuOptions, LevelKind, LevelsOf, Sun};
+pub(crate) use gpu::{Day, GpuOptions, LevelKind, LevelsOf, Sun};
 
 /// How many new texels lie along one stored texel's side.
 const SCALE: usize = 4;
@@ -76,8 +76,12 @@ const PLACE_BYTES: usize = 64;
 /// card binds of one buffer (`Gpu::binding_most`). `middles` is the number
 /// of triangles, each of which adds a place at its middle. The scale of
 /// every lightmap with the most new texels to a side is halved, again and
-/// again, until each new texel could be a place and the places, with the
-/// triangles' middles, would still fit one buffer. Lightmaps of one size
+/// again, until the places fit one buffer. They fit when they would with a
+/// place for each new texel. Else `claimed` counts the texels on a triangle,
+/// which are the real places, and an eighth of the buffer stays free for the
+/// grass, the probes and the placeables' vertices, which come later. On
+/// danm14aa only 16.5 of 54.5 million texels lie on a triangle, so a card
+/// that binds 2 GB keeps every scale. Lightmaps of one size
 /// keep one scale, so the walls of a room are not sharper on one lightmap
 /// than on the next. An area whose places fit keeps every scale, so no
 /// other area's bake changes.
@@ -85,9 +89,13 @@ const PLACE_BYTES: usize = 64;
 /// 1024 texels to a side. At `SCALE` they took 4.1 GB of new texels, and
 /// the bake failed (23 November 2026). Halved once, they would still be 62
 /// million texels, so they take one new texel to each stored texel.
-fn fit_field(area: &str, maps: &mut [Stored], middles: usize, most: usize) {
+fn fit_field(area: &str, maps: &mut [Stored], middles: usize, most: usize, mut claimed: impl FnMut(&[Stored]) -> usize) {
     let texels = |maps: &[Stored]| -> usize { (maps.iter()).map(|map| map.width * map.height * map.scale * map.scale).sum() };
-    let fits = |maps: &[Stored]| (texels(maps) + middles).saturating_mul(PLACE_BYTES) <= most;
+    let mut fits = |maps: &[Stored]| {
+        let bytes = |places: usize| (places + middles).saturating_mul(PLACE_BYTES);
+        bytes(texels(maps)) <= most
+            || (texels(maps).saturating_mul(FIELD_BYTES) <= most && bytes(claimed(maps)) <= most - most / 8)
+    };
     let before = texels(maps);
     if fits(maps) {
         return;
@@ -107,6 +115,8 @@ fn fit_field(area: &str, maps: &mut [Stored], middles: usize, most: usize) {
     );
 }
 
+/// How many lightmaps have their texels claimed at a time (`texels`).
+const CLAIMED_AT_ONCE: usize = 3;
 /// How far outside its triangle (in new texels) a texel still belongs to
 /// it. The sampler reads the four texels around a point, so a point on a
 /// triangle's edge reads texels whose centres lie up to one texel outside.
@@ -351,6 +361,14 @@ pub fn serve(
                     continue;
                 };
                 asked.sun = Some(*read);
+            }
+            // The day's file may have changed since the last request.
+            match asked.day.as_ref().map(Day::again).transpose() {
+                Ok(day) => asked.day = day,
+                Err(error) => {
+                    answer(Answer::Failed(error));
+                    continue;
+                }
             }
             match levels {
                 RequestLevels::FromOptions => {}
@@ -666,7 +684,6 @@ fn bake_areas(
     {
         std::fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
-    let area_data = kjk_game::area_data::AreaData::load(install.level_data(), &built.name);
     for (number, area) in built.areas.iter().enumerate() {
         let folder = out.join(&area.resref);
         std::fs::create_dir_all(&folder)
@@ -684,6 +701,7 @@ fn bake_areas(
             &folder,
             kept,
         )?;
+        let current = kept.current.clone();
         drop(own);
         outln!("{report}");
         std::fs::write(folder.join("detail-bake.txt"), &report)
@@ -693,14 +711,14 @@ fn bake_areas(
         // set's exact lines name the lightmaps of its own PNGs. A bake of
         // set `b` alone leaves an older set `a` in the same folder as it
         // was, with its own fingerprint (`--stamp` stamps it again).
-        let current = kjk_game::bake_fingerprint::current_drawn(resolver, area, &area_data);
+        let current = current.as_deref().ok_or("the bake kept no fingerprint of its files")?;
         let written = match options.b_only {
             true => vec![folder.join("b")],
             false => vec![folder.clone(), folder.join("a"), folder.join("b")],
         };
         for set in written {
             if holds_lightmaps(&set) {
-                stamp_set(&set, &current)?;
+                stamp_set(&set, current)?;
             }
         }
         outln!("wrote into {}", folder.display());
@@ -864,7 +882,10 @@ struct Stored {
     name: String,
     width: usize,
     height: usize,
-    texels: Vec<[f32; 4]>,
+    texels: Vec<[u8; 4]>,
+    /// The colour of every texel of a lightmap that has no stored picture,
+    /// whose `texels` is empty.
+    flat: Option<[f32; 4]>,
     clamp: bool,
     /// How many new texels the bake writes to each side of a stored texel
     /// (`SCALE`, or more under `KJK_BAKE_TEXEL`).
@@ -901,6 +922,9 @@ impl Stored {
     /// The value at `uv`, read between the four nearest texels as the GPU's
     /// sampler reads it.
     fn sample(&self, uv: Vec2) -> [f32; 4] {
+        if let Some(flat) = self.flat {
+            return flat;
+        }
         let x = uv.x * self.width as f32 - 0.5;
         let y = uv.y * self.height as f32 - 0.5;
         let (x0, y0) = (x.floor(), y.floor());
@@ -912,7 +936,7 @@ impl Stored {
             } else {
                 (tx.rem_euclid(w), ty.rem_euclid(h))
             };
-            self.texels[(ty * w + tx) as usize]
+            self.texels[(ty * w + tx) as usize].map(|v| f32::from(v) / 255.0)
         };
         let (x0, y0) = (x0 as i64, y0 as i64);
         let (a, b, c, d) = (
@@ -939,18 +963,19 @@ fn read_stored(resolver: &Resolver, name: &str) -> Option<Stored> {
         Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
         Encoding::Bc3 => dxt::decode(data, width, height, true)?,
     };
-    let texels: Vec<[f32; 4]> = rgba
+    let texels: Vec<[u8; 4]> = rgba
         .as_chunks::<4>()
         .0
         .iter()
         .take(width * height)
-        .map(|texel| texel.map(|v| f32::from(v) / 255.0))
+        .copied()
         .collect();
     (texels.len() == width * height && width > 0 && height > 0).then_some(Stored {
         name: name.to_ascii_lowercase(),
         width,
         height,
         texels,
+        flat: None,
         clamp: texture.facts.clamp,
         scale: SCALE,
         prop: None,
@@ -1071,7 +1096,8 @@ fn new_lightmaps(
                 name: new.name,
                 width: side,
                 height: side,
-                texels: vec![[r, g, b, 1.0]; side * side],
+                texels: Vec::new(),
+                flat: Some([r, g, b, 1.0]),
                 clamp: true,
                 scale: SCALE,
                 prop: None,
@@ -1257,7 +1283,7 @@ const LAYER_ALPHA: f32 = 0.9;
 struct Facts {
     normal: Vec3,
     albedo: Vec3,
-    map: Option<usize>,
+    map: Option<u16>,
     uv: [Vec2; 3],
     /// The light the surface gives off by itself, in linear light: its
     /// texture's mean colour times its own glow.
@@ -1266,7 +1292,7 @@ struct Facts {
     mesh: u32,
     /// The prop it belongs to, by its number among `Texels::props`.
     /// `None` for a room's or a placeable's.
-    prop: Option<u32>,
+    prop: Option<u16>,
     /// Whether it is a placeable's that blocks rays (`occluders`).
     placeable: bool,
     /// The cells where its texture is solid (`solid_mask`), for a room
@@ -1274,7 +1300,7 @@ struct Facts {
     /// effective coverage under `LAYER_ALPHA`, such as a shrub's leaves. A
     /// ray toward a light, the sun or the sky passes it elsewhere. `None`
     /// for a triangle that is solid all over.
-    solid: Option<[u32; 4]>,
+    solid: Option<Box<[u32; 4]>>,
 }
 
 /// A placeable with a mesh the bake may light
@@ -1400,6 +1426,9 @@ pub(crate) fn still_placeables(
     }
     found
 }
+/// The corners of a triangle that blocks rays.
+type Corners = [Vec3; 3];
+
 /// The triangle a new texel belongs to, while the triangles are read.
 #[derive(Clone, Copy)]
 struct Claim {
@@ -1418,17 +1447,36 @@ struct Claim {
     shading: Option<Vec3>,
 }
 
-/// A new texel on a room's surface.
+/// A new texel on a room's surface. A large level has tens of millions, so
+/// each is 48 bytes.
 struct Point {
     /// Its place, lifted off the surface.
     at: Vec3,
     normal: Vec3,
-    map: usize,
-    texel: usize,
+    of_map: u16,
     /// Whether its centre lies on its triangle.
     inside: bool,
+    of_texel: u32,
     size: f32,
-    shading: Option<Vec3>,
+    /// The mesh's own normal there, or zero where it has none.
+    shaded: Vec3,
+}
+
+impl Point {
+    /// The number of its lightmap.
+    fn map(&self) -> usize {
+        usize::from(self.of_map)
+    }
+
+    /// Its place in the lightmap.
+    fn texel(&self) -> usize {
+        self.of_texel as usize
+    }
+
+    /// The mesh's own normal there.
+    fn shading(&self) -> Option<Vec3> {
+        Some(self.shaded).filter(|normal| *normal != Vec3::ZERO)
+    }
 }
 
 /// The nearest place to `p` on the triangle `[a, b, c]` (Ericson).
@@ -1505,10 +1553,9 @@ struct Texels {
     maps: Vec<Stored>,
     /// The opaque triangles of those rooms, which block rays, and what
     /// each one is.
-    surfaces: Vec<Surface>,
+    surfaces: Vec<Corners>,
     facts: Vec<Facts>,
-    /// For each lightmap, the triangle each new texel belongs to.
-    claims: Vec<Vec<Option<Claim>>>,
+    claims: Claims,
     /// The lightmaps of rooms with no walkable face (a sky, a backdrop).
     /// They are not baked.
     unwalked: Vec<String>,
@@ -1524,8 +1571,8 @@ struct Texels {
 }
 
 /// The box around every corner of `surfaces`.
-fn bounds(surfaces: &[Surface]) -> (Vec3, Vec3) {
-    surfaces.iter().flat_map(|s| s.corners).fold(
+fn bounds(surfaces: &[Corners]) -> (Vec3, Vec3) {
+    surfaces.iter().flatten().copied().fold(
         (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
         |(low, high), p| (low.min(p), high.max(p)),
     )
@@ -1557,6 +1604,7 @@ fn texels(
     every_room: bool,
     sky_rooms: &[String],
     occluders: &[&Still],
+    draft: bool,
     binding_most: usize,
 ) -> Result<Texels, String> {
     let placement = room_lights::place(reader, area);
@@ -1569,12 +1617,12 @@ fn texels(
     let mut solids: HashMap<String, Option<Solid>> = HashMap::new();
     let mut maps: Vec<Stored> = Vec::new();
     let mut map_of: BTreeMap<String, Option<usize>> = BTreeMap::new();
-    let mut claims: Vec<Vec<Option<Claim>>> = Vec::new();
+    let mut claims: Claims = Vec::new();
     // Each lightmap's surface in square metres and in stored texels, and the
     // triangles to give texels once its scale is known.
     let mut densities: Vec<(f32, f32)> = Vec::new();
     let mut pending: Vec<Waiting> = Vec::new();
-    let mut surfaces: Vec<Surface> = Vec::new();
+    let mut surfaces: Vec<Corners> = Vec::new();
     let mut facts: Vec<Facts> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     // The room each room of the layout is, by its first lightmap's name
@@ -1753,24 +1801,18 @@ fn texels(
                 let normal = front.normalize();
                 let uv2 = |i: u32| mesh.uv2.get(i as usize).map(|uv| Vec2::from_array(*uv));
                 if opaque {
-                    surfaces.push(Surface {
-                        corners: [pa, pb, pc],
-                        uv: [Vec2::ZERO; 3],
-                        lightmap: None,
-                        texture: None,
-                        texture_uv: [Vec2::ZERO; 3],
-                        glow: Vec3::ZERO,
-                    });
+                    surfaces.push([pa, pb, pc]);
                     facts.push(Facts {
                         normal,
                         albedo: colour,
-                        map,
+                        map: map.map(|map| map as u16),
                         uv: [a, b, c].map(|i| uv2(i).unwrap_or(Vec2::ZERO)),
                         glow: colour * glow,
                         mesh: mesh_number,
                         prop: None,
                         placeable: false,
-                        solid: solid.map(|solid| solid_mask(solid, [a, b, c].map(|i| Vec2::from_array(mesh.uv1[i as usize])))),
+                        solid: solid
+                            .map(|solid| Box::new(solid_mask(solid, [a, b, c].map(|i| Vec2::from_array(mesh.uv1[i as usize]))))),
                     });
                 }
                 let Some(map) = map else {
@@ -1824,14 +1866,7 @@ fn texels(
                 if front.length() < 1e-8 {
                     continue;
                 }
-                surfaces.push(Surface {
-                    corners: [pa, pb, pc],
-                    uv: [Vec2::ZERO; 3],
-                    lightmap: None,
-                    texture: None,
-                    texture_uv: [Vec2::ZERO; 3],
-                    glow: Vec3::ZERO,
-                });
+                surfaces.push([pa, pb, pc]);
                 facts.push(Facts {
                     normal: front.normalize(),
                     albedo: colour,
@@ -1867,21 +1902,41 @@ fn texels(
         let metres = if texels > 0.0 { (world / texels).sqrt() } else { 0.0 };
         stored.scale = scale_for(metres, stored.width.max(stored.height));
     }
-    fit_field(&area.resref, &mut maps, surfaces.len(), binding_most);
-    for (map, stored) in maps.iter().enumerate() {
-        claims[map] = vec![None; stored.width * stored.height * stored.scale * stored.scale];
+    // The triangles of each lightmap, in the order they were read. A few
+    // lightmaps at a time have a place for every texel, and only the texels
+    // on a triangle are kept.
+    let mut waiting: Vec<Vec<u32>> = vec![Vec::new(); maps.len()];
+    for (number, (map, ..)) in pending.iter().enumerate() {
+        waiting[*map].push(number as u32);
     }
-    for (map, corners, uv, normals) in pending {
-        let stored = &maps[map];
-        claim_triangle(
-            &mut claims[map],
-            (stored.width * stored.scale, stored.height * stored.scale),
-            stored.scale,
-            corners,
-            uv,
-            normals,
-        );
+    let claim_all = |maps: &[Stored]| -> Claims {
+        crate::room_light_fit::parallel_on((CLAIMED_AT_ONCE, 1), maps.len(), |map| {
+            let stored = &maps[map];
+            let (w, h) = (stored.width * stored.scale, stored.height * stored.scale);
+            let mut claims = vec![None; if waiting[map].is_empty() { 0 } else { w * h }];
+            for &number in &waiting[map] {
+                let (_, corners, uv, normals) = pending[number as usize];
+                claim_triangle(&mut claims, (w, h), stored.scale, corners, uv, normals);
+            }
+            claimed(claims)
+        })
+    };
+    let scales = |maps: &[Stored]| -> Vec<usize> { maps.iter().map(|map| map.scale).collect() };
+    let mut counted: Option<(Vec<usize>, Claims)> = None;
+    if draft {
+        maps.iter_mut().for_each(|map| map.scale = (map.scale / 2).max(1));
     }
+    fit_field(&area.resref, &mut maps, surfaces.len(), binding_most, |maps| {
+        let claims = claim_all(maps);
+        let places = claims.iter().map(Vec::len).sum();
+        counted = Some((scales(maps), claims));
+        places
+    });
+    claims = match counted {
+        Some((of_scales, claims)) if of_scales == scales(&maps) => claims,
+        _ => claim_all(&maps),
+    };
+    drop((pending, waiting));
     let grass = grass_texels(
         resolver,
         area,
@@ -1893,6 +1948,11 @@ fn texels(
     if maps.is_empty() {
         return Err(format!("{}: no lightmap on a room", area.resref));
     }
+    if maps.len() > usize::from(u16::MAX) {
+        return Err(format!("{}: {} lightmaps are more than the bake can number", area.resref, maps.len()));
+    }
+    surfaces.shrink_to_fit();
+    facts.shrink_to_fit();
     unwalked.sort();
     unwalked.dedup();
     unwalked.retain(|name| !map_of.contains_key(name));
@@ -1908,8 +1968,9 @@ fn texels(
     })
 }
 
-/// For each lightmap, the triangle each new texel belongs to.
-type Claims = Vec<Vec<Option<Claim>>>;
+/// For each lightmap, its new texels that belong to a triangle, in their
+/// order. On danm14aa they are three in ten.
+type Claims = Vec<Vec<(u32, Claim)>>;
 
 /// One entry of `texels`'s list of triangles to give texels: the lightmap,
 /// the corners, their places on the lightmap and their normals.
@@ -1928,7 +1989,7 @@ fn prop_texels(
     module: &str,
     (placement, room_names): (&Placement, &[Option<String>]),
     (maps, claims, densities): (&mut Vec<Stored>, &mut Claims, &mut Vec<(f32, f32)>),
-    (surfaces, facts, names): (&mut Vec<Surface>, &mut Vec<Facts>, &mut Vec<String>),
+    (surfaces, facts, names): (&mut Vec<Corners>, &mut Vec<Facts>, &mut Vec<String>),
     pending: &mut Vec<Waiting>,
 ) -> Vec<(String, Vec3, Vec3)> {
     use kjk_game::project_props::{self, SceneProp};
@@ -2007,7 +2068,8 @@ fn prop_texels(
             name: name.clone(),
             width: side,
             height: side,
-            texels: vec![[0.0; 4]; side * side],
+            texels: Vec::new(),
+            flat: Some([0.0; 4]),
             clamp: true,
             scale: 1,
             prop: Some(PropMap {
@@ -2049,22 +2111,15 @@ fn prop_texels(
                 }
                 let normal = front.normalize();
                 if opaque {
-                    surfaces.push(Surface {
-                        corners: [pa, pb, pc],
-                        uv: [Vec2::ZERO; 3],
-                        lightmap: None,
-                        texture: None,
-                        texture_uv: [Vec2::ZERO; 3],
-                        glow: Vec3::ZERO,
-                    });
+                    surfaces.push([pa, pb, pc]);
                     facts.push(Facts {
                         normal,
                         albedo: colour,
-                        map: Some(map),
+                        map: Some(map as u16),
                         uv: uv.map(Vec2::from_array),
                         glow: Vec3::ZERO,
                         mesh: mesh_number,
-                        prop: Some(number),
+                        prop: Some(number as u16),
                         placeable: false,
                         solid: None,
                     });
@@ -2197,7 +2252,7 @@ fn grass_texels(
     (objects, walkable, sky_rooms): (&[room_lights::Object], &[bool], &[String]),
     maps: &mut Vec<Stored>,
     map_of: &mut BTreeMap<String, Option<usize>>,
-    claims: &mut Vec<Vec<Option<Claim>>>,
+    claims: &mut Claims,
 ) -> usize {
     if area.grass.is_none() {
         return 0;
@@ -2227,7 +2282,7 @@ fn grass_texels(
         };
         let Some(map) = *map_of.entry(name.to_ascii_lowercase()).or_insert_with(|| {
             let stored = read_stored(resolver, name)?;
-            claims.push(vec![None; stored.width * stored.height * stored.scale * stored.scale]);
+            claims.push(Vec::new());
             maps.push(stored);
             Some(maps.len() - 1)
         }) else {
@@ -2252,56 +2307,59 @@ fn grass_texels(
     }
     let mut taken = 0;
     for (map, theirs) in under {
-        for (texel, claim) in theirs.into_iter().enumerate() {
-            if claim.is_some() && claims[map][texel].is_none() {
-                claims[map][texel] = claim;
-                taken += 1;
-            }
-        }
+        let mine = &mut claims[map];
+        let mut theirs = claimed(theirs);
+        theirs.retain(|(texel, _)| mine.binary_search_by_key(texel, |(texel, _)| *texel).is_err());
+        taken += theirs.len();
+        mine.extend(theirs);
+        mine.sort_unstable_by_key(|(texel, _)| *texel);
     }
     taken
 }
 
 /// The new texels on the surfaces, from the triangles they belong to.
-fn points(claims: Vec<Vec<Option<Claim>>>, level: &Level) -> Vec<Point> {
+fn points(claims: Claims, level: &Level<Corners>) -> Vec<Point> {
     // The texels' places. A texel outside its triangle keeps its place on
     // the triangle's plane when nothing lies between the triangle and that
     // place. That is so where the next triangle carries the surface on.
     // Where a wall stands there, the texel moves back onto its triangle.
-    let claimed: Vec<(usize, usize, Claim)> = claims
-        .iter()
-        .enumerate()
-        .flat_map(|(map, claims)| {
-            (claims.iter().enumerate())
-                .filter_map(move |(texel, claim)| claim.map(|claim| (map, texel, claim)))
-        })
-        .collect();
-    drop(claims);
-    parallel(claimed.len(), |index| {
-        let (map, texel, claim) = claimed[index];
-        let lift = claim.normal * LIFT;
-        let mut at = claim.at;
-        if claim.outside > 0.0 {
-            let way = claim.at - claim.anchor;
-            let far = way.length();
-            if far < 1e-4
-                || level
-                    .first_hit(claim.anchor + lift, way / far, far + LIFT)
-                    .is_some()
-            {
-                at = claim.anchor;
+    let mut points = Vec::with_capacity(claims.iter().map(Vec::len).sum());
+    // Each lightmap's claims go as soon as its points are made.
+    for (map, claims) in claims.into_iter().enumerate() {
+        points.extend(parallel(claims.len(), |index| {
+            let (texel, claim) = claims[index];
+            let lift = claim.normal * LIFT;
+            let mut at = claim.at;
+            if claim.outside > 0.0 {
+                let way = claim.at - claim.anchor;
+                let far = way.length();
+                if far < 1e-4
+                    || level
+                        .first_hit(claim.anchor + lift, way / far, far + LIFT)
+                        .is_some()
+                {
+                    at = claim.anchor;
+                }
             }
-        }
-        Point {
-            at: at + lift,
-            normal: claim.normal,
-            map,
-            texel,
-            inside: claim.outside <= 0.0,
-            size: claim.size,
-            shading: claim.shading,
-        }
-    })
+            Point {
+                at: at + lift,
+                normal: claim.normal,
+                of_map: map as u16,
+                of_texel: texel,
+                inside: claim.outside <= 0.0,
+                size: claim.size,
+                shaded: claim.shading.unwrap_or(Vec3::ZERO),
+            }
+        }));
+    }
+    points
+}
+
+/// The texels of one lightmap that belong to a triangle.
+fn claimed(claims: Vec<Option<Claim>>) -> Vec<(u32, Claim)> {
+    let mut kept = Vec::with_capacity(claims.iter().flatten().count());
+    kept.extend((0..).zip(claims).filter_map(|(texel, claim)| claim.map(|claim| (texel, claim))));
+    kept
 }
 
 fn to_byte(v: f32) -> u8 {
@@ -2548,6 +2606,31 @@ fn each_parallel(count: usize, work: impl Fn(usize) -> Result<(), String> + Sync
     }
 }
 
+/// `each_parallel` over items of the given `sizes`, of which at most `most`
+/// is worked on at a time. A thread takes the first item that still fits, and
+/// an item larger than `most` runs alone.
+fn each_parallel_within(most: usize, sizes: &[usize], work: impl Fn(usize) -> Result<(), String> + Sync) -> Result<(), String> {
+    let left = std::sync::Mutex::new(((0..sizes.len()).collect::<Vec<usize>>(), 0usize));
+    let freed = std::sync::Condvar::new();
+    each_parallel(sizes.len(), |_| {
+        let mut held = left.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let item = loop {
+            let (items, used) = &mut *held;
+            if let Some(at) = items.iter().position(|&item| *used == 0 || *used + sizes[item] <= most) {
+                let item = items.remove(at);
+                *used += sizes[item];
+                break item;
+            }
+            held = freed.wait(held).unwrap_or_else(std::sync::PoisonError::into_inner);
+        };
+        drop(held);
+        let done = work(item);
+        left.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 -= sizes[item];
+        freed.notify_all();
+        done
+    })
+}
+
 /// Gives each texel without a value the mean of its neighbours that have
 /// one, a ring at a time, `FILL_RINGS` times at most. Each round reads the
 /// field as the last round left it, so its rows are filled on all cores at
@@ -2616,7 +2699,7 @@ fn raw_field_of(maps: &[Stored], points: &[Point], counts: &[bool], values: &[Ve
         .collect();
     for (index, point) in points.iter().enumerate() {
         if counts[index] {
-            field[point.map][point.texel] = Some(values[index]);
+            field[point.map()][point.texel()] = Some(values[index]);
         }
     }
     field
@@ -2632,6 +2715,128 @@ fn field_of(maps: &[Stored], points: &[Point], counts: &[bool], values: &[Vec3])
     field
 }
 
+/// The counted texels of each of `maps` lightmaps, by their numbers.
+fn counted_by_map(maps: usize, points: &[Point], counts: &[bool]) -> Vec<Vec<usize>> {
+    let mut by_map: Vec<Vec<usize>> = vec![Vec::new(); maps];
+    for (index, point) in points.iter().enumerate().filter(|(index, _)| counts[*index]) {
+        by_map[point.map()].push(index);
+    }
+    by_map
+}
+
+/// A set of linear lightmaps, one value for each texel: its light, the share
+/// of the suns that reaches the texel (1 when left out), and the main way of
+/// its light with how much of the light comes that way.
+struct LinearSet<'a> {
+    light: &'a [Vec3],
+    sunlit: Option<&'a [f32]>,
+    ways: Option<(&'a [Vec3], &'a [f32])>,
+}
+
+/// How hard a set's files are compressed: its `.klm` and its `.png`. A bake
+/// read once in the editor is written the fastest way (`fast`). The files
+/// hold the same texels.
+fn file_levels(fast: bool) -> (u8, image::codecs::png::CompressionType) {
+    match fast {
+        true => (asset_odyssey::lightmap::KLM_DEFLATE_FAST, image::codecs::png::CompressionType::Fast),
+        false => (asset_odyssey::lightmap::KLM_DEFLATE, image::codecs::png::CompressionType::Best),
+    }
+}
+
+/// How many rings of texels round its surfaces a linear lightmap fills.
+const LINEAR_RINGS: usize = 8;
+
+/// Writes lightmap `map`, number `number`, of `set` into the folder `out` as
+/// a `.klm` and a `.dir.png`, from its counted texels `texels`.
+fn write_linear(
+    out: &Path,
+    (map, number, texels): (&Stored, usize, &[usize]),
+    points: &[Point],
+    rings: &gpu::Rings,
+    set: &LinearSet,
+    (klm_level, png_level): (u8, image::codecs::png::CompressionType),
+) -> Result<(), String> {
+    let (w, h) = (map.width * map.scale, map.height * map.scale);
+    let mut pixels = vec![[0.0f32, 0.0, 0.0, 1.0]; w * h];
+    let mut valid = vec![false; w * h];
+    if let Some(sunlit) = set.sunlit {
+        let mut shares = vec![[1.0f32]; w * h];
+        for &index in texels {
+            shares[points[index].texel()] = [sunlit[index]];
+            valid[points[index].texel()] = true;
+        }
+        rings.fill(number, w, &mut shares, &mut valid, FILL_RINGS);
+        pixels.iter_mut().zip(&shares).for_each(|(pixel, [share])| pixel[3] = *share);
+        valid.fill(false);
+    }
+    for &index in texels {
+        let texel = points[index].texel();
+        let light = set.light[index].max(Vec3::ZERO);
+        pixels[texel] = [light.x, light.y, light.z, pixels[texel][3]];
+        valid[texel] = true;
+    }
+    rings.fill(number, w, &mut pixels, &mut valid, LINEAR_RINGS);
+    let encoded = asset_odyssey::lightmap::encode_klm_at(w as u32, h as u32, &pixels, None, klm_level)
+        .map_err(|error| format!("{}: {error}", map.name))?;
+    drop((pixels, valid));
+    let path = out.join(format!("{}.klm", map.name));
+    std::fs::write(&path, encoded).map_err(|error| format!("{}: {error}", path.display()))?;
+    let _ = std::fs::remove_file(out.join(format!("{}.png", map.name)));
+    let Some((dir_vecs, dir_strengths)) = set.ways else {
+        return Ok(());
+    };
+    let mut dir_px = vec![[0.0f32; 4]; w * h];
+    let mut dir_valid = vec![false; w * h];
+    for &index in texels {
+        let (texel, d) = (points[index].texel(), dir_vecs[index]);
+        dir_px[texel] = [d.x, d.y, d.z, dir_strengths[index]];
+        dir_valid[texel] = true;
+    }
+    rings.fill(number, w, &mut dir_px, &mut dir_valid, LINEAR_RINGS);
+    // Directional lightmaps encode smooth low-frequency incident direction;
+    // half-resolution (e.g. 128x128) is visually identical under bilinear
+    // filtering and cuts `.dir.png` storage by ~63%.
+    let dw = (w / 2).max(1);
+    let dh = (h / 2).max(1);
+    let mut picture = image::RgbaImage::new(dw as u32, dh as u32);
+    for y in 0..dh {
+        let sy0 = (y * 2).min(h - 1);
+        let sy1 = (y * 2 + 1).min(h - 1);
+        for x in 0..dw {
+            let sx0 = (x * 2).min(w - 1);
+            let sx1 = (x * 2 + 1).min(w - 1);
+            let mut sum = [0.0f32; 4];
+            let mut n = 0.0f32;
+            for &(sx, sy) in &[(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)] {
+                let idx = sy * w + sx;
+                if dir_valid[idx] {
+                    let p = dir_px[idx];
+                    sum[0] += p[0];
+                    sum[1] += p[1];
+                    sum[2] += p[2];
+                    sum[3] += p[3];
+                    n += 1.0;
+                }
+            }
+            let rgba = if n > 0.0 {
+                asset_odyssey::lightmap::encode_dir_pixel([sum[0] / n, sum[1] / n, sum[2] / n], sum[3] / n)
+            } else {
+                [128, 255, 128, 0]
+            };
+            picture.put_pixel(x as u32, y as u32, image::Rgba(rgba));
+        }
+    }
+    let dir_path = out.join(format!("{}.dir.png", map.name));
+    let file = std::fs::File::create(&dir_path).map_err(|error| format!("{}: {error}", dir_path.display()))?;
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        std::io::BufWriter::new(file),
+        png_level,
+        image::codecs::png::FilterType::Adaptive,
+    );
+    image::ImageEncoder::write_image(encoder, picture.as_raw(), dw as u32, dh as u32, image::ExtendedColorType::Rgba8)
+        .map_err(|error| format!("{}: {error}", dir_path.display()))
+}
+
 /// Writes each set into `folder/<name>`. Sets keeping stored texels (`a/`)
 /// write PNGs at `1 / GAIN`; linear sets (`b/`) write `KJK2` `.klm`
 /// (`Rgba16Float`, mip-0 byte-shuffled delta + deflate, island-padded) holding
@@ -2641,129 +2846,24 @@ fn field_of(maps: &[Stored], points: &[Point], counts: &[bool], values: &[Vec3])
 #[allow(clippy::type_complexity)]
 fn write_sets(
     resolver: &Resolver,
-    (maps, points, counts): (&[Stored], &[Point], &[bool]),
+    (maps, points, counts, rings): (&[Stored], &[Point], &[bool], &gpu::Rings),
     unwalked: &[String],
     folder: &Path,
     sets: &[(&str, &[Vec3], bool)],
-    (sunlit, dir_maps): (Option<&Field>, Option<(&[Vec3], &[f32])>),
+    (sunlit, dir_maps): (Option<&[f32]>, Option<(&[Vec3], &[f32])>),
     (stored_backdrop, fast): (bool, bool),
 ) -> Result<(), String> {
-    // A bake read once in the editor is written with the fastest
-    // compression. The files hold the same texels.
-    let (klm_level, png_level) = if fast {
-        (asset_odyssey::lightmap::KLM_DEFLATE_FAST, image::codecs::png::CompressionType::Fast)
-    } else {
-        (asset_odyssey::lightmap::KLM_DEFLATE, image::codecs::png::CompressionType::Best)
-    };
+    let (klm_level, png_level) = file_levels(fast);
     let laps = std::env::var_os("KJK_BAKE_LAPS").is_some();
-    // The counted texels of each lightmap, for its direction map.
-    let mut by_map: Vec<Vec<usize>> = vec![Vec::new(); maps.len()];
-    if dir_maps.is_some() {
-        for (index, point) in points.iter().enumerate().filter(|(index, _)| counts[*index]) {
-            by_map[point.map].push(index);
-        }
-    }
+    let by_map = counted_by_map(maps.len(), points, counts);
     for &(name, shown, keep_stored) in sets {
         let started = std::time::Instant::now();
         let out = folder.join(name);
         std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
         if !keep_stored {
-            let raw_field = raw_field_of(maps, points, counts, shown);
+            let set = LinearSet { light: shown, sunlit, ways: dir_maps };
             each_parallel(maps.len(), |number| {
-                let (map, raw_values) = (&maps[number], &raw_field[number]);
-                let (w, h) = (map.width * map.scale, map.height * map.scale);
-                let mut pixels = Vec::with_capacity(w * h);
-                let mut valid = Vec::with_capacity(w * h);
-                for y in 0..h {
-                    for x in 0..w {
-                        let share = sunlit
-                            .as_ref()
-                            .and_then(|field| field[number][y * w + x])
-                            .map_or(1.0, |share| share.x);
-                        match raw_values[y * w + x] {
-                            Some(value) => {
-                                pixels.push([value.x.max(0.0), value.y.max(0.0), value.z.max(0.0), share]);
-                                valid.push(true);
-                            }
-                            None => {
-                                pixels.push([0.0, 0.0, 0.0, share]);
-                                valid.push(false);
-                            }
-                        }
-                    }
-                }
-                let encoded = asset_odyssey::lightmap::encode_klm_at(w as u32, h as u32, &pixels, Some(&valid), klm_level)
-                    .map_err(|error| format!("{}: {error}", map.name))?;
-                let path = out.join(format!("{}.klm", map.name));
-                std::fs::write(&path, encoded)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                let _ = std::fs::remove_file(out.join(format!("{}.png", map.name)));
-                if let Some((dir_vecs, dir_strengths)) = dir_maps {
-                    let mut dir_px = vec![[0.0f32; 4]; w * h];
-                    let mut dir_valid = vec![false; w * h];
-                    for &index in &by_map[number] {
-                        let point = &points[index];
-                        {
-                            let d = dir_vecs[index];
-                            dir_px[point.texel] = [d.x, d.y, d.z, dir_strengths[index]];
-                            dir_valid[point.texel] = true;
-                        }
-                    }
-                    asset_odyssey::lightmap::dilate_invalid(&mut dir_px, &mut dir_valid, w, h, 8);
-                    // Directional lightmaps encode smooth low-frequency incident direction;
-                    // half-resolution (e.g. 128x128) is visually identical under bilinear
-                    // filtering and cuts `.dir.png` storage by ~63%.
-                    let dw = (w / 2).max(1);
-                    let dh = (h / 2).max(1);
-                    let mut picture = image::RgbaImage::new(dw as u32, dh as u32);
-                    for y in 0..dh {
-                        let sy0 = (y * 2).min(h - 1);
-                        let sy1 = (y * 2 + 1).min(h - 1);
-                        for x in 0..dw {
-                            let sx0 = (x * 2).min(w - 1);
-                            let sx1 = (x * 2 + 1).min(w - 1);
-                            let mut sum = [0.0f32; 4];
-                            let mut n = 0.0f32;
-                            for &(sx, sy) in &[(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)] {
-                                let idx = sy * w + sx;
-                                if dir_valid[idx] {
-                                    let p = dir_px[idx];
-                                    sum[0] += p[0];
-                                    sum[1] += p[1];
-                                    sum[2] += p[2];
-                                    sum[3] += p[3];
-                                    n += 1.0;
-                                }
-                            }
-                            let rgba = if n > 0.0 {
-                                asset_odyssey::lightmap::encode_dir_pixel(
-                                    [sum[0] / n, sum[1] / n, sum[2] / n],
-                                    sum[3] / n,
-                                )
-                            } else {
-                                [128, 255, 128, 0]
-                            };
-                            picture.put_pixel(x as u32, y as u32, image::Rgba(rgba));
-                        }
-                    }
-                    let dir_path = out.join(format!("{}.dir.png", map.name));
-                    let file = std::fs::File::create(&dir_path)
-                        .map_err(|error| format!("{}: {error}", dir_path.display()))?;
-                    let encoder = image::codecs::png::PngEncoder::new_with_quality(
-                        std::io::BufWriter::new(file),
-                        png_level,
-                        image::codecs::png::FilterType::Adaptive,
-                    );
-                    image::ImageEncoder::write_image(
-                        encoder,
-                        picture.as_raw(),
-                        dw as u32,
-                        dh as u32,
-                        image::ExtendedColorType::Rgba8,
-                    )
-                    .map_err(|error| format!("{}: {error}", dir_path.display()))?;
-                }
-                Ok(())
+                write_linear(&out, (&maps[number], number, &by_map[number]), points, rings, &set, (klm_level, png_level))
             })?;
         } else {
             let field = field_of(maps, points, counts, shown);
@@ -2814,11 +2914,12 @@ fn write_sets(
             };
             let mut picture = image::RgbaImage::new(stored.width as u32, stored.height as u32);
             for (i, [r, g, b, a]) in stored.texels.iter().enumerate() {
+                let [r, g, b, a] = [r, g, b, a].map(|v| f32::from(*v) / 255.0);
                 let [r, g, b] = [r, g, b].map(|v| to_byte(v / 2.0 / GAIN));
                 picture.put_pixel(
                     (i % stored.width) as u32,
                     (i / stored.width) as u32,
-                    image::Rgba([r, g, b, to_byte(*a)]),
+                    image::Rgba([r, g, b, to_byte(a)]),
                 );
             }
             let path = out.join(format!("{name}.png"));
@@ -3010,22 +3111,26 @@ pub fn probes() -> sim::probe::Checks {
     // scale), with `middles` triangles, on a card that binds at most `most`
     // bytes of one buffer.
     const MIB: usize = 1 << 20;
-    let fit = |sides: &[(usize, usize)], middles: usize, most: usize| -> Vec<usize> {
+    let fit_claimed = |sides: &[(usize, usize)], middles: usize, most: usize, part: usize| -> Vec<usize> {
         let mut maps: Vec<Stored> = (sides.iter())
             .map(|&(side, scale)| Stored {
                 name: format!("map{side}"),
                 width: side,
                 height: side,
                 texels: Vec::new(),
+                flat: None,
                 clamp: false,
                 scale,
                 prop: None,
                 room: None,
             })
             .collect();
-        fit_field("probe", &mut maps, middles, most);
+        fit_field("probe", &mut maps, middles, most, |maps| {
+            maps.iter().map(|map| map.width * map.height * map.scale * map.scale).sum::<usize>() / part
+        });
         maps.iter().map(|map| map.scale).collect()
     };
+    let fit = |sides: &[(usize, usize)], middles: usize, most: usize| fit_claimed(sides, middles, most, 1);
     // Each case's name, the scales it got, and the scales it must get.
     // 65,536 new texels take 1 MiB of light at 16 bytes each, but 4 MiB of
     // results at 64 bytes each.
@@ -3033,6 +3138,7 @@ pub fn probes() -> sim::probe::Checks {
         ("an area that fits keeps its scale", fit(&[(64, 4)], 0, 4 * MIB), vec![4]),
         ("a place takes 64 bytes, not 16", fit(&[(64, 4)], 0, 2 * MIB), vec![2]),
         ("the triangles' middles are places too", fit(&[(64, 4)], 32_768, 4 * MIB), vec![2]),
+        ("texels on no triangle take no place", fit_claimed(&[(64, 4)], 0, 2 * MIB, 4), vec![4]),
         ("only the longest lightmaps lose texels", fit(&[(64, 4), (32, 4)], 0, 3 * MIB), vec![2, 4]),
     ];
 

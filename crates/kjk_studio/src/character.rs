@@ -459,6 +459,7 @@ pub(crate) fn build_character_scene(
             area_data: Default::default(),
             dark_unlit: false,
             stored_lightmaps: BTreeMap::new(),
+            relight: None,
             water_sdf: None,
             surroundings: None,
             look: None,

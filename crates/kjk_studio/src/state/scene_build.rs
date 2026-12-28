@@ -250,6 +250,7 @@ pub(super) fn proving_ground_scene(
         dark_unlit: false,
         indirect_bake: false,
         stored_lightmaps: BTreeMap::new(),
+        relight: None,
         water_sdf: None,
         surroundings: None,
         ground: None,

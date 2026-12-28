@@ -571,12 +571,18 @@ sections are removed from `Cargo.toml`, because the examples are not copied.
    kjk's main shader. The library logs an error when none of the first 30 such
    shaders holds a named function, except for the names that only some of
    these shaders hold (`in_some`).
+4. `src/metal/mod.rs` and `src/metal/command.rs`: a command buffer that Metal
+   stopped is reported. Upstream takes it as finished, and its missing work
+   shows nowhere. A command buffer also keeps the residency sets it was
+   submitted with until it is done. Light bakes on a Mac still lose work now
+   and then ("Caused GPU Hang Error"), and the cause is not known.
 
 The first change can be removed once upstream `wgpu-hal` lets an application
 extend swapchain creation, queue submits, and presents, or exposes dedicated
 present queue ownership. The second can be removed if wgpu gains its own
 memory report on Metal. The third can be removed once Apple's shader compiler
-no longer crashes on the shaders in docs/MAIN-SHADER.md, "On a Mac".
+no longer crashes on the shaders in docs/MAIN-SHADER.md, "On a Mac". The
+fourth can be removed once upstream reports such command buffers itself.
 
 kjk also works around a fault of `wgpu-hal` 30, which kjk does not change.
 Its Metal backend hands a merged acceleration structure's transform buffer

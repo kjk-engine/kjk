@@ -156,7 +156,7 @@ pub struct RtDirectResources {
 }
 
 impl RtDirectResources {
-    pub(crate) fn output(&self) -> &Buffer {
+    pub fn output(&self) -> &Buffer {
         &self.output
     }
 }
@@ -170,6 +170,8 @@ struct RtDirectState {
     debug: u32,
     /// The suns shine through one of the area's materials.
     thin_skins: bool,
+    /// The area has a split bake (`kjk_game::split_light`).
+    split: bool,
     generation: u32,
     sun1_dir_on: Vec4,
     sun1_col: Vec4,
@@ -269,6 +271,7 @@ fn update_state(
         (scene.builds.get::<kjk_game::surface_built::AreaBuilt>())
             .is_some_and(|b| b.light_below().is_some())
     });
+    state.split = primary.get().is_some_and(|scene| scene.relight.is_some());
     state.generation = last_gen.0;
     state.sun1_dir_on = sun1_dir_on;
     state.sun1_col = sun1_col;
@@ -379,7 +382,8 @@ fn pack_params(
     let flags = 1u32
         | (u32::from(state.force_baked) << 1)
         | ((state.debug & 7u32) << 2)
-        | (u32::from(state.thin_skins) << 6);
+        | (u32::from(state.thin_skins) << 6)
+        | (u32::from(state.split) << 7);
     write_words(
         &mut out,
         &mut at,

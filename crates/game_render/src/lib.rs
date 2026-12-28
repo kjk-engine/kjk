@@ -30,6 +30,7 @@ pub mod sand_maps;
 pub mod fx_looks;
 mod gui_scene_view;
 pub mod lanes;
+mod leaf_outline;
 pub mod legacy_blend;
 pub mod shader_clock;
 #[cfg(feature = "probes")]
@@ -84,6 +85,7 @@ mod skin_once;
 mod sky_box;
 pub mod sky_haze;
 pub mod spawn;
+pub mod split_light;
 pub mod ssr;
 mod substitute;
 mod view_materials;

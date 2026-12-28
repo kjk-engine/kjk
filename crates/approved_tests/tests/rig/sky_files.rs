@@ -196,6 +196,7 @@ fn a_sky_file_overrules_the_bakes_suns_and_an_area_without_one_keeps_them() {
         file: Some(Arc::new(Sky::default())),
         baked: baked(),
         record: None,
+        parts: None,
     };
     assert!(dark.suns().first.is_none());
 }
@@ -328,6 +329,7 @@ fn a_moved_sun_reaches_the_surfaces_in_the_same_frame() {
         file: Some(Arc::new(sky())),
         baked: baked(),
         record: None,
+        parts: None,
     };
     let mut app = app(file.clone());
     app.update();
@@ -385,6 +387,15 @@ const MAY_NAME_THE_LOADED_SUNS: [&str; 7] = [
     "crates/approved_tests/tests/rig/sky_files.rs",
 ];
 
+/// The files that may name the parts of a split bake (`split_light::Index`):
+/// the owner, the load, and the system that adds them up again.
+const MAY_NAME_THE_PARTS: [&str; 4] = [
+    "crates/game/src/sky_now.rs",
+    "crates/game/src/split_light.rs",
+    "crates/game/src/viewer.rs",
+    "crates/game_render/src/split_light.rs",
+];
+
 fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(folder).unwrap().flatten() {
         let path = entry.path();
@@ -416,10 +427,18 @@ fn every_other_reader_takes_the_suns_from_their_owner() {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
+        let text = std::fs::read_to_string(&file).unwrap();
+        if !MAY_NAME_THE_PARTS.contains(&rel.as_str()) {
+            for held in ["sky.parts", ".made_for()", "split_light::{", "relight.made("] {
+                assert!(
+                    !text.contains(held),
+                    "{rel} reads `{held}` and not `SkyNow::baked_light`"
+                );
+            }
+        }
         if MAY_NAME_THE_LOADED_SUNS.contains(&rel.as_str()) {
             continue;
         }
-        let text = std::fs::read_to_string(&file).unwrap();
         for held in ["sky.suns()", "sky.baked", "probes.sun"] {
             assert!(
                 !text.contains(held),

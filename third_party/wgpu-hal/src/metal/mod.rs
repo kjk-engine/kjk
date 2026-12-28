@@ -1277,7 +1277,12 @@ impl Fence {
         let pending_command_buffers = self.pending_command_buffers.read();
         for &(value, ref cmd_buf) in pending_command_buffers.iter() {
             match cmd_buf.status() {
-                MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error => {
+                MTLCommandBufferStatus::Completed => {
+                    max_value = value;
+                }
+                MTLCommandBufferStatus::Error => {
+                    log::error!("Metal stopped a command buffer (submission {value}): {:?}", cmd_buf.error());
+                    std::eprintln!("Metal stopped a command buffer (submission {value}): {:?}", cmd_buf.error());
                     max_value = value;
                 }
                 _ => {}
@@ -1377,6 +1382,11 @@ unsafe impl Sync for CommandEncoder {}
 pub struct CommandBuffer {
     raw: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     queue_shared: Arc<QueueShared>,
+    /// The residency sets that keep the bottom levels of its acceleration
+    /// structures on the card. The command buffer retains nothing it is
+    /// given (`commandBufferWithUnretainedReferences`), so they must live
+    /// here until it is done.
+    residency_sets: Mutex<Vec<Retained<ProtocolObject<dyn objc2_metal::MTLResidencySet>>>>,
 }
 
 impl crate::DynCommandBuffer for CommandBuffer {}

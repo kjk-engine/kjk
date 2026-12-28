@@ -342,6 +342,8 @@ const RT_REFLECTIONS_BIT: u32 = 512u;
 // The bake leaves the suns' direct light out of its lightmaps
 // (`render_options::INDIRECT_BAKE_BIT`).
 const INDIRECT_BAKE_BIT: u32 = 1024u;
+// The area has a split bake (`render_options::SPLIT_LIGHT_BIT`).
+const SPLIT_LIGHT_BIT: u32 = 2048u;
 // The light of a room's lamps on a character (`character_lamp_limit`), as
 // linear light: up to the first number it is kept whole, and it never passes
 // the second. A texture shows its own colour at 1.

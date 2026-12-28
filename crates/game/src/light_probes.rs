@@ -395,6 +395,20 @@ pub struct BakedProbe {
     pub sun2: f32,
 }
 
+impl BakedProbe {
+    /// The probe as its room holds it.
+    fn placed(&self) -> Probe {
+        Probe {
+            at: self.at,
+            light: self.light,
+            lit: true,
+            direct_scale: self.direct_scale,
+            sun: self.sun,
+            sun2: self.sun2,
+        }
+    }
+}
+
 /// One room's probes, and a grid of them across the floor to find the
 /// ones near a point.
 #[derive(Default)]
@@ -537,6 +551,37 @@ pub struct AreaProbes {
 }
 
 impl AreaProbes {
+    /// These probes with the light of `baked`, the same bake's for another
+    /// light. A room without any there keeps its own.
+    pub fn relit(
+        &self,
+        rooms: &[RoomView],
+        baked: Vec<BakedProbe>,
+        placeables: BTreeMap<usize, std::sync::Arc<crate::placeable_light::BakedPlaceable>>,
+    ) -> AreaProbes {
+        let mut found: Vec<Vec<Probe>> = vec![Vec::new(); rooms.len()];
+        for probe in baked {
+            if let Some(room) =
+                (rooms.iter()).position(|room| room.name.eq_ignore_ascii_case(&probe.room))
+            {
+                found[room].push(probe.placed());
+            }
+        }
+        let rooms = (found.into_iter().zip(&self.rooms))
+            .map(|(probes, before)| match probes.is_empty() {
+                true => RoomProbes::new(before.probes.clone())
+                    .with_hybrid(before.hybrid)
+                    .with_rescued(before.rescued),
+                false => RoomProbes::new(probes).with_hybrid(self.hybrid),
+            })
+            .collect();
+        AreaProbes {
+            rooms,
+            placeables,
+            ..*self
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rooms.iter().all(|room| room.probes.is_empty())
     }
@@ -840,8 +885,8 @@ struct Hit {
 /// The level's surfaces, each with the way its front faces, in a grid of
 /// cells to find the ones along a ray. `kjk room-light-fit` casts its rays
 /// with it too.
-pub struct Level<'s> {
-    surfaces: &'s [Surface],
+pub struct Level<'s, T = Surface> {
+    surfaces: &'s [T],
     /// Each triangle's front (`(b − a) × (c − a)`, as the games wind a
     /// face drawn from its front), taken from its corners: some models
     /// store no normals.
@@ -853,16 +898,33 @@ fn cell_of(at: Vec3) -> IVec3 {
     (at / CELL).floor().as_ivec3()
 }
 
-impl<'s> Level<'s> {
+/// A triangle that `Level` can cast rays at.
+pub trait Triangle {
+    fn corners(&self) -> [Vec3; 3];
+}
+
+impl Triangle for Surface {
+    fn corners(&self) -> [Vec3; 3] {
+        self.corners
+    }
+}
+
+impl Triangle for [Vec3; 3] {
+    fn corners(&self) -> [Vec3; 3] {
+        *self
+    }
+}
+
+impl<'s, T: Triangle> Level<'s, T> {
     /// The grid of `surfaces`, over the box from `least` to `most` alone:
     /// no ray reaches past it. A backdrop's triangles span hundreds of
     /// metres (the space outside the Ebon Hawk's cockpit), and the cells
     /// they would fill outside the box cost seconds.
-    pub fn new(surfaces: &'s [Surface], (least, most): (Vec3, Vec3)) -> Level<'s> {
+    pub fn new(surfaces: &'s [T], (least, most): (Vec3, Vec3)) -> Level<'s, T> {
         let mut cells: HashMap<IVec3, Vec<u32>> = HashMap::new();
         let mut facing = Vec::with_capacity(surfaces.len());
         for (index, surface) in surfaces.iter().enumerate() {
-            let [a, b, c] = surface.corners;
+            let [a, b, c] = surface.corners();
             facing.push((b - a).cross(c - a).normalize_or_zero());
             let (low, high) = (a.min(b).min(c), a.max(b).max(c));
             if low.cmpgt(most).any() || high.cmplt(least).any() {
@@ -935,7 +997,7 @@ impl<'s> Level<'s> {
         loop {
             for &index in self.cells.get(&cell).into_iter().flatten() {
                 if let Some((t, u, v)) =
-                    ray_hit_uv(from, direction, &self.surfaces[index as usize].corners)
+                    ray_hit_uv(from, direction, &self.surfaces[index as usize].corners())
                     && t <= reach
                     && best.as_ref().is_none_or(|hit| t < hit.t)
                 {
@@ -1305,14 +1367,7 @@ pub fn bake(
                 .iter()
                 .position(|room| room.name.eq_ignore_ascii_case(&probe.room))
             {
-                probes[room].push(Probe {
-                    at: probe.at,
-                    light: probe.light,
-                    lit: true,
-                    direct_scale: probe.direct_scale,
-                    sun: probe.sun,
-                    sun2: probe.sun2,
-                });
+                probes[room].push(probe.placed());
             }
         }
         let mut result: Vec<RoomProbes> = probes

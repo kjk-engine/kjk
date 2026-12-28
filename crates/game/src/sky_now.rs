@@ -57,6 +57,42 @@ impl Suns {
     }
 }
 
+/// What the baked light of an area is made for, for a bake that holds its
+/// light in parts (`split_light`). The colours are linear.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BakedLight {
+    /// The suns whose bounced light the area shows.
+    pub suns: Suns,
+    /// The light of the high part of the sky, and of its part near the
+    /// horizon.
+    pub sky_high: Vec3,
+    pub sky_low: Vec3,
+    /// The share of their light that the area's lamps give.
+    pub lamps: f32,
+}
+
+/// The shares of the light that clouds let through. 1 takes nothing away.
+/// Nothing writes them yet. A cloud's shadow on one place is not among them:
+/// it takes its share of the direct sun where the surfaces add that sun.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clouds {
+    /// Of the suns' bounced light. It follows the mean shade over the area.
+    pub bounced: f32,
+    /// Of the light of the sky's two parts, by colour.
+    pub sky_high: Vec3,
+    pub sky_low: Vec3,
+}
+
+impl Default for Clouds {
+    fn default() -> Clouds {
+        Clouds {
+            bounced: 1.0,
+            sky_high: Vec3::ONE,
+            sky_low: Vec3::ONE,
+        }
+    }
+}
+
 /// What an area's sky was loaded from.
 #[derive(Clone, Debug, Default)]
 pub struct SceneSky {
@@ -67,9 +103,33 @@ pub struct SceneSky {
     /// The sky the shown bake was made for (`RECORD_FILE`). None for a bake
     /// that does not say, and without a bake.
     pub record: Option<Record>,
+    /// The parts of the light that the shown bake holds, when it holds its
+    /// light in parts.
+    pub parts: Option<Arc<crate::split_light::Index>>,
 }
 
 impl SceneSky {
+    /// The light the area starts with, for a bake that holds it in parts:
+    /// its sky file's, and what the file leaves out as the bake was made.
+    pub fn baked_light(&self) -> Option<BakedLight> {
+        let parts = self.parts.as_ref()?;
+        let made_for = parts.made_for();
+        let soft = (self.file.as_ref())
+            .and_then(|file| file.soft_light)
+            .map(|soft| {
+                Vec3::from_array(soft.map(|part| part as f32)).powf(crate::stored_fill::GAMMA)
+            });
+        Some(BakedLight {
+            suns: match self.file {
+                Some(_) => self.suns(),
+                None => made_for.suns,
+            },
+            sky_high: soft.unwrap_or(made_for.sky_high),
+            sky_low: soft.unwrap_or(made_for.sky_low),
+            lamps: 1.0,
+        })
+    }
+
     /// The stencil of the first sun.
     pub fn stencil(&self) -> Option<&crate::sky_file::Stencil> {
         self.file.as_ref()?.stencil()
@@ -141,10 +201,13 @@ pub enum Reader {
     BlownSand,
     /// kjk Studio's Sky window.
     Editor,
+    /// The baked light of an area whose bake holds it in parts, added up
+    /// again when it has changed (`split_light`).
+    BakedLight,
 }
 
 impl Reader {
-    pub const ALL: [Reader; 19] = [
+    pub const ALL: [Reader; 20] = [
         Reader::Surfaces,
         Reader::Particles,
         Reader::TracedSuns,
@@ -164,6 +227,7 @@ impl Reader {
         Reader::NightEye,
         Reader::BlownSand,
         Reader::Editor,
+        Reader::BakedLight,
     ];
 }
 
@@ -171,6 +235,10 @@ impl Reader {
 #[derive(Resource, Debug)]
 pub struct SkyNow {
     suns: Suns,
+    /// The light of the sky and of the lamps, for a bake that holds its light
+    /// in parts. Its suns are not read: `suns` has them.
+    soft: Option<BakedLight>,
+    clouds: Clouds,
     /// The area's sky file, when it has one. The game's lamps then never
     /// stand in for a sun.
     file: Option<Arc<Sky>>,
@@ -185,6 +253,8 @@ impl Default for SkyNow {
     fn default() -> SkyNow {
         SkyNow {
             suns: Suns::default(),
+            soft: None,
+            clouds: Clouds::default(),
             file: None,
             revision: 1,
             reads: Default::default(),
@@ -228,6 +298,41 @@ impl SkyNow {
         }
     }
 
+    /// The light that the area's baked light is added up for, when its bake
+    /// holds it in parts.
+    pub fn baked_light(&self) -> Option<BakedLight> {
+        let soft = self.soft?;
+        let mut suns = self.suns(Reader::BakedLight);
+        for sun in suns.first.iter_mut().chain(&mut suns.second) {
+            sun.colour *= self.clouds.bounced;
+        }
+        Some(BakedLight {
+            suns,
+            sky_high: soft.sky_high * self.clouds.sky_high,
+            sky_low: soft.sky_low * self.clouds.sky_low,
+            lamps: soft.lamps,
+        })
+    }
+
+    /// Changes the linear light of the sky's high part and of its part near
+    /// the horizon, and the share of their light that the lamps give. It does
+    /// nothing in an area whose bake does not hold its light in parts.
+    pub fn set_soft(&mut self, sky_high: Vec3, sky_low: Vec3, lamps: f32) {
+        if let Some(soft) = &mut self.soft {
+            *soft = BakedLight {
+                sky_high,
+                sky_low,
+                lamps,
+                ..*soft
+            };
+        }
+    }
+
+    /// Changes what clouds let through.
+    pub fn set_clouds(&mut self, clouds: Clouds) {
+        self.clouds = clouds;
+    }
+
     /// The area's sky file, when it has one.
     pub fn file(&self) -> Option<&Arc<Sky>> {
         self.file.as_ref()
@@ -250,9 +355,18 @@ impl SkyNow {
         }
     }
 
+    /// The owner of the light that an area with `sky` starts with.
+    pub fn of(sky: &SceneSky) -> SkyNow {
+        let mut now = SkyNow::default();
+        now.take(sky);
+        now
+    }
+
     /// Takes the sky an area starts with.
     pub fn take(&mut self, sky: &SceneSky) {
         self.file = sky.file.clone();
+        self.soft = sky.baked_light();
+        self.clouds = Clouds::default();
         self.set_suns(sky.suns());
     }
 
@@ -309,7 +423,10 @@ impl Plugin for SkyNowPlugin {
         app.init_resource::<SkyNow>().add_systems(
             Update,
             (
-                follow_scene.in_set(SkySet).before(crate::scene::SceneSpawn),
+                (follow_scene, take_asked_sun)
+                    .chain()
+                    .in_set(SkySet)
+                    .before(crate::scene::SceneSpawn),
                 state_facts.before(console::ConsoleQueue),
             ),
         );
@@ -317,7 +434,7 @@ impl Plugin for SkyNowPlugin {
 }
 
 /// The area's name, its sky file and its suns that were taken last.
-type Taken = (String, Option<Arc<Sky>>, Suns);
+type Taken = (String, Option<Arc<Sky>>, Suns, Option<BakedLight>);
 
 /// Takes the shown area's sky when it is another than the last one taken.
 pub fn follow_scene(
@@ -328,9 +445,10 @@ pub fn follow_scene(
     let Some(scene) = primary.get() else { return };
     let sky = &scene.sky;
     let suns = sky.suns();
-    let same = taken.as_ref().is_some_and(|(name, file, held)| {
+    let same = taken.as_ref().is_some_and(|(name, file, held, light)| {
         *name == scene.name
             && *held == suns
+            && *light == sky.baked_light()
             && match (file, &sky.file) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -340,8 +458,29 @@ pub fn follow_scene(
     if same {
         return;
     }
-    *taken = Some((scene.name.clone(), sky.file.clone(), suns));
+    *taken = Some((
+        scene.name.clone(),
+        sky.file.clone(),
+        suns,
+        sky.baked_light(),
+    ));
     now.take(sky);
+}
+
+/// Moves the first sun where a script asked for it (`sun X Y Z`).
+fn take_asked_sun(
+    asked: Option<Res<console::SunRequest>>,
+    mut now: ResMut<SkyNow>,
+    mut commands: Commands,
+) {
+    let Some(asked) = asked else { return };
+    commands.remove_resource::<console::SunRequest>();
+    let [x, y, z] = asked.0;
+    let mut suns = now.suns;
+    if let Some(sun) = &mut suns.first {
+        sun.way = Vec3::new(x, z, -y).normalize_or_zero();
+        now.set_suns(suns);
+    }
 }
 
 impl Reader {

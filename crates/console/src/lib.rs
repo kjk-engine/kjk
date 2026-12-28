@@ -181,6 +181,10 @@ impl LightningStrike {
 #[derive(Resource, Default, Debug)]
 pub struct CameraRequest(pub Option<CameraPose>);
 
+/// The way toward the area's first sun (game space) that a script asked for.
+#[derive(Resource, Debug)]
+pub struct SunRequest(pub [f32; 3]);
+
 /// States other plugins publish for `wait <state>` (`world`, `loading`).
 #[derive(Resource, Default, Debug)]
 pub struct States(pub BTreeMap<String, bool>);
@@ -751,6 +755,7 @@ fn run_queue(
             }
             Command::Crash => panic!("crash requested"),
             Command::Camera(pose) => camera.0 = Some(*pose),
+            Command::Sun(way) => commands.insert_resource(SunRequest(*way)),
             Command::Path(playing) => {
                 path.0 = playing.clone();
                 if playing.is_some() {
@@ -931,6 +936,7 @@ fn run_queue(
         },
         Command::Dump(_)
         | Command::Anim(_)
+        | Command::Sun(_)
         | Command::Clip
         | Command::Ui(_)
         | Command::Vfx(_)
