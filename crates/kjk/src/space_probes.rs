@@ -7,6 +7,8 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffValue};
 use fmt_odyssey::twoda::TwoDa;
 use sim::probe::{Checks, check};
+use sim::{LandingRoom, Level};
+use space_api::records::{LandingRecord, SiteRecord};
 use space_api::{ShownText, UniverseCatalog};
 use vfs::Game;
 
@@ -42,39 +44,11 @@ pub fn landings() -> Checks {
 }
 
 fn room_to_land(game: Game) -> Result<String, String> {
-    let discovery = kjk_game::discover();
-    let Ok(install) = kjk_game::installs::open(&discovery, game) else {
+    let Some((sites, found)) = in_landing_areas(game, uneven_places)? else {
         return Ok("the game is not installed: skipped".into());
     };
-    let installer = crate::scenes::installer(&discovery, game.key())?;
-    let universe = install.universe();
-    let sites: Vec<_> = (universe.sites())
-        .filter(|site| !site.record.landings.is_empty())
-        .collect();
-    // Each area takes some seconds to load, and the areas have nothing to do with each other.
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let look = || {
-        let mut found = Vec::new();
-        loop {
-            let nth = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let Some(site) = sites.get(nth) else {
-                return found;
-            };
-            found.push(uneven_places(&installer, &site.record));
-        }
-    };
-    let found: Vec<Result<Vec<String>, String>> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..3).map(|_| scope.spawn(look)).collect();
-        (workers.into_iter())
-            .flat_map(|worker| {
-                (worker.join()).unwrap_or_else(|_| vec![Err("a worker stopped".into())])
-            })
-            .collect()
-    });
-    let wrong: Vec<String> = (found.into_iter())
-        .flat_map(|found| found.unwrap_or_else(|why| vec![why]))
-        .collect();
-    let places: usize = sites.iter().map(|site| site.record.landings.len()).sum();
+    let wrong: Vec<String> = found.into_iter().flatten().collect();
+    let places: usize = sites.iter().map(|site| site.landings.len()).sum();
     check(
         wrong.is_empty() && places > 0,
         match wrong.is_empty() {
@@ -87,20 +61,69 @@ fn room_to_land(game: Game) -> Result<String, String> {
     )
 }
 
+/// Loads each area of `game` that has a landing place, and asks `look` about it. The answers are
+/// in the order of the sites. There is no answer when the game is not installed.
+fn in_landing_areas(
+    game: Game,
+    look: impl Fn(&Level, &SiteRecord) -> Result<Vec<String>, String> + Sync,
+) -> Result<Option<LandingAreas>, String> {
+    let discovery = kjk_game::discover();
+    let Ok(install) = kjk_game::installs::open(&discovery, game) else {
+        return Ok(None);
+    };
+    let installer = crate::scenes::installer(&discovery, game.key())?;
+    let universe = install.universe();
+    let sites: Vec<SiteRecord> = (universe.sites())
+        .filter(|site| !site.record.landings.is_empty())
+        .map(|site| site.record.clone())
+        .collect();
+    // Each area takes some seconds to load, and the areas have nothing to do with each other.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut found = Vec::new();
+        loop {
+            let nth = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(site) = sites.get(nth) else {
+                return found;
+            };
+            let request = installer.request(&site.module, None, 1);
+            let answer = (installer.plan_without_encounters(&request))
+                .map_err(|why| format!("{}: {why}", site.module))
+                .and_then(|plan| look(&plan.level, site));
+            found.push((nth, answer.unwrap_or_else(|why| vec![why])));
+        }
+    };
+    let mut found: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..3).map(|_| scope.spawn(work)).collect();
+        (workers.into_iter())
+            .flat_map(|worker| {
+                (worker.join())
+                    .unwrap_or_else(|_| vec![(usize::MAX, vec!["a worker stopped".into()])])
+            })
+            .collect()
+    });
+    found.sort();
+    let found = found.into_iter().map(|(_, answer)| answer).collect();
+    Ok(Some((sites, found)))
+}
+
+/// The sites with a landing place, and what was found out about each of them.
+type LandingAreas = (Vec<SiteRecord>, Vec<Vec<String>>);
+
+/// Whether the courier fits on a landing place.
+fn fits(room: &LandingRoom) -> bool {
+    room.ground_m.is_some_and(|off| off.abs() < UNEVEN_M)
+        && room.raised_m <= UNEVEN_M
+        && room.blocked == 0
+}
+
 /// What is wrong with the landing places of a site.
-fn uneven_places(
-    installer: &kjk_game::lifecycle::Installer,
-    site: &space_api::records::SiteRecord,
-) -> Result<Vec<String>, String> {
-    let request = installer.request(&site.module, None, 1);
-    let plan = installer.plan_without_encounters(&request);
-    let level = plan.map_err(|why| format!("{}: {why}", site.module))?.level;
+fn uneven_places(level: &Level, site: &SiteRecord) -> Result<Vec<String>, String> {
     let ship = sim::InternId::of(SHIP);
     let mut wrong = Vec::new();
     for (nth, landing) in site.landings.iter().enumerate() {
-        let room = sim::landing_room(&level, ship, landing).ok_or("there is no courier")?;
-        let has_ground = room.ground_m.is_some_and(|off| off.abs() < UNEVEN_M);
-        if !has_ground || room.raised_m > UNEVEN_M || room.blocked > 0 {
+        let room = sim::landing_room(level, ship, landing).ok_or("there is no courier")?;
+        if !fits(&room) {
             wrong.push(format!("{} place {nth}: {room:?}", site.module));
         }
     }
@@ -124,10 +147,122 @@ struct Spot {
     what: String,
     /// The place of the soles, in metres.
     at: [f32; 3],
+    frame: Seen,
+}
+
+/// How a record names a place in an area.
+#[derive(Clone, Copy)]
+enum Seen {
+    /// From the ship. These are its middle in the area, and the points one metre ahead of it, to
+    /// its left and above it.
+    Ship([[f64; 3]; 4]),
+    /// As a door of the area. People come in in this direction, in degrees.
+    Door(f32),
+}
+
+impl Seen {
+    fn facing_deg(self) -> Option<f32> {
+        match self {
+            Seen::Ship(_) => None,
+            Seen::Door(facing) => Some(facing),
+        }
+    }
 }
 
 /// How far the floor can be above or below such a place, in metres.
 const OFF_FLOOR_M: f32 = 0.25;
+
+/// The places in the areas inside of the ships of a game, and the tags that the areas need.
+struct ShipAreas {
+    ships: usize,
+    spots: Vec<Spot>,
+    /// Each with the module of its area.
+    tags: Vec<(String, String)>,
+}
+
+impl ShipAreas {
+    fn of(vehicles: &vehicle_api::VehicleCatalog) -> ShipAreas {
+        let mut all = ShipAreas {
+            ships: 0,
+            spots: Vec::new(),
+            tags: Vec::new(),
+        };
+        for ship in vehicles.vehicles() {
+            let Some(area) = ship.inside_area() else {
+                continue;
+            };
+            all.ships += 1;
+            let there = ship.seen_inside();
+            let axes = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            let from_ship = Seen::Ship(axes.map(|point| there.point(point)));
+            let mut add = |module: &str, what: String, at: [f64; 3], frame: Seen| {
+                all.spots.push(Spot {
+                    module: module.to_ascii_lowercase(),
+                    what: format!("{} {what}", ship.name),
+                    at: at.map(|metres| metres as f32),
+                    frame,
+                });
+            };
+            for (nth, seat) in ship.seats.iter().enumerate() {
+                for exit in &seat.record.exits {
+                    let what = format!("exit of seat {nth}");
+                    add(&area.module, what, there.point(*exit), from_ship);
+                }
+            }
+            for hardpoint in &ship.hardpoints {
+                let record = &hardpoint.record;
+                for place in [record.repair_at, record.enter_at].into_iter().flatten() {
+                    let at = there.point(place);
+                    add(&area.module, hardpoint.name.clone(), at, from_ship);
+                }
+            }
+            for (name, door) in &area.doors {
+                let module = door.module.as_ref().unwrap_or(&area.module);
+                if let Some(tag) = &door.tag {
+                    (all.tags).push((module.to_ascii_lowercase(), tag.clone()));
+                }
+                let Some(place) = door.place() else { continue };
+                let at = place.point([0.0; 3]);
+                add(module, name.clone(), at, Seen::Door(door.facing_deg));
+            }
+        }
+        all
+    }
+
+    fn modules(&self) -> std::collections::BTreeSet<&str> {
+        (self.spots.iter().map(|spot| &*spot.module))
+            .chain(self.tags.iter().map(|(module, _)| &**module))
+            .collect()
+    }
+}
+
+/// How far out of its area the door of a ship needs room, in metres. The door looks out of the
+/// area, and the way back begins behind it.
+const DOOR_ROOM_M: [f32; 3] = [-1.0, 0.0, 0.6];
+
+/// The points that need room for a character when a spot is at `at`. The way out of a door leads
+/// against the direction in which people come in, which is `facing_deg`.
+fn points(at: [f32; 3], facing_deg: Option<f32>) -> Vec<[f32; 3]> {
+    let Some(facing) = facing_deg else {
+        return vec![at];
+    };
+    let (sin, cos) = facing.to_radians().sin_cos();
+    (DOOR_ROOM_M.iter())
+        .map(|out| [at[0] - cos * out, at[1] - sin * out, at[2]])
+        .collect()
+}
+
+/// The points of a spot at `at` where a character has no room, each with what is there.
+fn no_room(
+    level: &Level,
+    at: [f32; 3],
+    facing_deg: Option<f32>,
+) -> Vec<([f32; 3], Option<[f32; 3]>)> {
+    (points(at, facing_deg).into_iter())
+        .map(|point| (point, sim::standing_room(level, point)))
+        .filter(|(point, stands)| !stands.is_some_and(|at| (at[2] - point[2]).abs() < OFF_FLOOR_M))
+        .collect()
+}
 
 /// Every place in the areas of the ships has room for a character: the exits of the seats, the
 /// repair spots, the places for the escape pods, and the doors with the way back behind them.
@@ -137,68 +272,19 @@ fn room_in_ships(game: Game) -> Result<String, String> {
         return Ok("the game is not installed: skipped".into());
     };
     let installer = crate::scenes::installer(&discovery, game.key())?;
-    let vehicles = install.vehicles();
-    let (mut spots, mut ships): (Vec<Spot>, usize) = (Vec::new(), 0);
-    let mut tags: Vec<(String, String)> = Vec::new();
-    for ship in vehicles.vehicles() {
-        let Some(area) = ship.inside_area() else {
-            continue;
-        };
-        ships += 1;
-        let there = ship.seen_inside();
-        let mut add = |module: &str, what: String, at: [f64; 3]| {
-            spots.push(Spot {
-                module: module.to_ascii_lowercase(),
-                what: format!("{} {what}", ship.name),
-                at: at.map(|metres| metres as f32),
-            });
-        };
-        for (nth, seat) in ship.seats.iter().enumerate() {
-            for exit in &seat.record.exits {
-                let what = format!("exit of seat {nth}");
-                add(&area.module, what, there.point(*exit));
-            }
-        }
-        for hardpoint in &ship.hardpoints {
-            let record = &hardpoint.record;
-            for place in [record.repair_at, record.enter_at].into_iter().flatten() {
-                add(&area.module, hardpoint.name.clone(), there.point(place));
-            }
-        }
-        for (name, door) in &area.doors {
-            let module = door.module.as_ref().unwrap_or(&area.module);
-            if let Some(tag) = &door.tag {
-                tags.push((module.to_ascii_lowercase(), tag.clone()));
-            }
-            let Some(place) = door.place() else { continue };
-            // The door looks out of the area. The way back begins behind it.
-            for out in [-1.0, 0.0, 0.6] {
-                add(
-                    module,
-                    format!("{name} {out}"),
-                    place.point([out, 0.0, 0.0]),
-                );
-            }
-        }
-    }
-    let modules: std::collections::BTreeSet<&str> = (spots.iter().map(|spot| &*spot.module))
-        .chain(tags.iter().map(|(module, _)| &**module))
-        .collect();
+    let areas = ShipAreas::of(&install.vehicles());
+    let modules = areas.modules();
     let mut wrong = Vec::new();
     for module in &modules {
         let request = installer.request(module, None, 1);
         let plan = installer.plan_without_encounters(&request);
         let level = plan.map_err(|why| format!("{module}: {why}"))?.level;
-        for spot in spots.iter().filter(|spot| spot.module == **module) {
-            let stands = sim::standing_room(&level, spot.at);
-            if !stands.is_some_and(|at| (at[2] - spot.at[2]).abs() < OFF_FLOOR_M) {
-                wrong.push(format!(
-                    "{module} {} {:.2?}: {stands:.2?}",
-                    spot.what, spot.at
-                ));
+        for spot in areas.spots.iter().filter(|spot| spot.module == **module) {
+            for (point, stands) in no_room(&level, spot.at, spot.frame.facing_deg()) {
+                wrong.push(format!("{module} {} {point:.2?}: {stands:.2?}", spot.what));
             }
         }
-        for (_, tag) in tags.iter().filter(|(own, _)| own == module) {
+        for (_, tag) in areas.tags.iter().filter(|(own, _)| own == module) {
             let known = level
                 .module()
                 .is_some_and(|own| own.entry_for(Some(tag)).1.is_some());
@@ -208,16 +294,254 @@ fn room_in_ships(game: Game) -> Result<String, String> {
         }
     }
     check(
-        wrong.is_empty() && ships > 0,
+        wrong.is_empty() && areas.ships > 0,
         match wrong.is_empty() {
             true => format!(
-                "a character has room in all {} places of {ships} ships in {} areas",
-                spots.len(),
+                "a character has room in all {} places of {} ships in {} areas",
+                areas.spots.len(),
+                areas.ships,
                 modules.len()
             ),
             false => wrong.join("; "),
         },
     )
+}
+
+/// Looks for other places where the two checks above say that a place of a record is wrong. It is
+/// a tool for whoever writes the records: it prints the closest places that are free, and it never
+/// fails because a record is wrong.
+pub fn searches() -> Checks {
+    let landings = [
+        ("free landing places of KOTOR", Game::Kotor1),
+        ("free landing places of KOTOR 2", Game::Kotor2),
+    ];
+    let ships = [
+        ("free places in the ships of KOTOR", Game::Kotor1),
+        ("free places in the ships of KOTOR 2", Game::Kotor2),
+    ];
+    (landings.into_iter())
+        .map(|(name, game)| (name, other_landings(game)))
+        .chain((ships.into_iter()).map(|(name, game)| (name, other_spots(game))))
+        .collect()
+}
+
+/// How many places a search prints for each wrong one.
+const MOST_FOUND: usize = 5;
+/// How far a search for a landing place goes, and how far apart the places are that it tries, in
+/// metres.
+const LANDING_REACH_M: f32 = 90.0;
+const LANDING_STEP_M: f32 = 2.0;
+/// The same for a place inside of a ship.
+const SPOT_REACH_M: f32 = 12.0;
+const SPOT_STEP_M: f32 = 0.2;
+
+/// The points around the origin up to `reach`, the closest first.
+fn around(reach: f32, step: f32) -> Vec<[f32; 2]> {
+    let most = (reach / step) as i32;
+    let mut all: Vec<[i32; 2]> = (-most..=most)
+        .flat_map(|x| (-most..=most).map(move |y| [x, y]))
+        .filter(|[x, y]| x * x + y * y <= most * most)
+        .collect();
+    all.sort_by_key(|[x, y]| (x * x + y * y, *x, *y));
+    (all.into_iter())
+        .map(|at| at.map(|steps| steps as f32 * step))
+        .collect()
+}
+
+fn way_m(from: [f32; 3], to: [f32; 3]) -> f32 {
+    (from[0] - to[0]).hypot(from[1] - to[1])
+}
+
+fn other_landings(game: Game) -> Result<String, String> {
+    let Some((_, found)) = in_landing_areas(game, closest_landings)? else {
+        return Ok("the game is not installed: skipped".into());
+    };
+    let lines: Vec<String> = found.into_iter().flatten().collect();
+    Ok(match lines.is_empty() {
+        true => "the courier fits on every place of the records".into(),
+        false => format!("\n{}", lines.join("\n")),
+    })
+}
+
+/// For each landing place of `site` on which the courier does not fit the closest places where it
+/// does. A place is left out where the courier would touch one that lands on another place of the
+/// site.
+fn closest_landings(level: &Level, site: &SiteRecord) -> Result<Vec<String>, String> {
+    let ship = sim::InternId::of(SHIP);
+    let courier = level
+        .vehicles()
+        .vehicle(ship)
+        .ok_or("there is no courier")?;
+    let (low, high) = courier.bounds;
+    let across = (high[0] - low[0]).hypot(high[1] - low[1]);
+    let room = |landing: &LandingRecord| sim::landing_room(level, ship, landing);
+    let entry = level
+        .module()
+        .map(|module| module.entry_for(None).0.position);
+    let mut lines = Vec::new();
+    for (nth, landing) in site.landings.iter().enumerate() {
+        let now = room(landing).ok_or("there is no courier")?;
+        if fits(&now) {
+            continue;
+        }
+        lines.push(format!(
+            "{} place {nth} at {:.2?} facing {}: {now:.2?}",
+            site.module, landing.at, landing.facing_deg
+        ));
+        let mut found: Vec<LandingRecord> = Vec::new();
+        for [x, y] in around(LANDING_REACH_M, LANDING_STEP_M) {
+            if found.len() == MOST_FOUND {
+                break;
+            }
+            let at = [landing.at[0] + x, landing.at[1] + y];
+            let others = (site.landings.iter().enumerate()).filter(|(other, _)| *other != nth);
+            let is_taken = others
+                .map(|(_, other)| other.at)
+                .any(|other| way_m(other, [at[0], at[1], 0.0]) < across)
+                || (found.iter()).any(|has| way_m(has.at, [at[0], at[1], 0.0]) < 4.0);
+            if is_taken {
+                continue;
+            }
+            // The ground can be much higher or lower than at the place of the record.
+            let free = [0.0, 7.0, -7.0].into_iter().find_map(|up| {
+                let probe = LandingRecord {
+                    at: [at[0], at[1], landing.at[2] + up],
+                    ..landing.clone()
+                };
+                let ground = probe.at[2] + room(&probe)?.ground_m?;
+                (0..24).find_map(|turn| {
+                    // The closest angles to the one of the record come first.
+                    let turned = (turn + 1) / 2 * if turn % 2 == 0 { 15 } else { -15 };
+                    let there = LandingRecord {
+                        at: [at[0], at[1], (ground * 100.0).round() / 100.0],
+                        facing_deg: (landing.facing_deg + turned as f32).rem_euclid(360.0),
+                    };
+                    fits(&room(&there)?).then_some(there)
+                })
+            });
+            let Some(there) = free else { continue };
+            // Who gets out needs room beside the ship, and a way into the area.
+            let beside = (0..8).filter_map(|side| {
+                let (sin, cos) = (side as f32 * 45.0).to_radians().sin_cos();
+                let away = across * 0.5 + 1.0;
+                let at = [
+                    there.at[0] + cos * away,
+                    there.at[1] + sin * away,
+                    there.at[2],
+                ];
+                sim::standing_room(level, at)
+            });
+            let beside: Vec<[f32; 3]> = beside.collect();
+            let leads = entry.is_some_and(|entry| {
+                (beside.iter()).any(|from| sim::way_between(level, *from, entry))
+            });
+            let room = room(&there).ok_or("there is no courier")?;
+            lines.push(format!(
+                "    {{ at = {:?}, facing_deg = {} }}: {:.1} m away, ground {:.2}, raised {:.2}, \
+                 blocked {}, room for people on {} of 8 sides, {}",
+                there.at,
+                there.facing_deg,
+                way_m(there.at, landing.at),
+                room.ground_m.unwrap_or(f32::NAN),
+                room.raised_m,
+                room.blocked,
+                beside.len(),
+                match leads {
+                    true => "a way to the entry of the area",
+                    false => "no way to the entry of the area",
+                }
+            ));
+            found.push(there);
+        }
+        if found.is_empty() {
+            lines.push(format!("    nothing is free within {LANDING_REACH_M} m"));
+        }
+    }
+    Ok(lines)
+}
+
+fn other_spots(game: Game) -> Result<String, String> {
+    let discovery = kjk_game::discover();
+    let Ok(install) = kjk_game::installs::open(&discovery, game) else {
+        return Ok("the game is not installed: skipped".into());
+    };
+    let installer = crate::scenes::installer(&discovery, game.key())?;
+    let areas = ShipAreas::of(&install.vehicles());
+    let mut lines = Vec::new();
+    for module in areas.modules() {
+        let request = installer.request(module, None, 1);
+        let plan = installer.plan_without_encounters(&request);
+        let level = plan.map_err(|why| format!("{module}: {why}"))?.level;
+        for spot in areas.spots.iter().filter(|spot| spot.module == module) {
+            if !no_room(&level, spot.at, spot.frame.facing_deg()).is_empty() {
+                closest_spots(&level, spot, &mut lines);
+            }
+        }
+    }
+    Ok(match lines.is_empty() {
+        true => "a character has room in every place of the records".into(),
+        false => format!("\n{}", lines.join("\n")),
+    })
+}
+
+/// Adds the closest places with room for a character to `lines`. A door can also look into another
+/// direction there.
+fn closest_spots(level: &Level, spot: &Spot, lines: &mut Vec<String>) {
+    lines.push(format!("{} {} at {:.2?}", spot.module, spot.what, spot.at));
+    let entry = level
+        .module()
+        .map(|module| module.entry_for(None).0.position);
+    let turns: &[f32] = match spot.frame {
+        Seen::Door(_) => &[0.0, 90.0, -90.0, 180.0, 45.0, -45.0, 135.0, -135.0],
+        Seen::Ship(_) => &[0.0],
+    };
+    let mut found: Vec<[f32; 3]> = Vec::new();
+    for [x, y] in around(SPOT_REACH_M, SPOT_STEP_M) {
+        if found.len() == MOST_FOUND {
+            break;
+        }
+        let at = [spot.at[0] + x, spot.at[1] + y];
+        if (found.iter()).any(|has| way_m(*has, [at[0], at[1], 0.0]) < 0.8) {
+            continue;
+        }
+        let free = [0.0, 0.8, -0.8, 1.6, -1.6].into_iter().find_map(|up| {
+            let floor = sim::standing_room(level, [at[0], at[1], spot.at[2] + up])?[2];
+            let there = [at[0], at[1], (floor * 100.0).round() / 100.0];
+            (turns.iter())
+                .map(|turn| (spot.frame.facing_deg()).map(|facing| facing + turn))
+                .find(|facing| no_room(level, there, *facing).is_empty())
+                .map(|facing| (there, facing))
+        });
+        let Some((there, facing)) = free else {
+            continue;
+        };
+        let record = match (spot.frame, facing) {
+            (Seen::Ship(ship), _) => format!("in the ship {:.2?}", ship_point(ship, there)),
+            (_, facing) => format!("facing_deg = {:?}", facing.unwrap_or(0.0)),
+        };
+        let leads = entry.is_some_and(|entry| sim::way_between(level, there, entry));
+        lines.push(format!(
+            "    in the area {there:.2?}, {record}: {:.1} m away, {}",
+            way_m(there, spot.at),
+            match leads {
+                true => "a way to the entry of the area",
+                false => "no way to the entry of the area",
+            }
+        ));
+        found.push(there);
+    }
+    if found.is_empty() {
+        lines.push(format!("    nothing is free within {SPOT_REACH_M} m"));
+    }
+}
+
+/// The point `at` of the area, in metres from the middle of the ship and along its axes.
+fn ship_point([middle, ahead, left, above]: [[f64; 3]; 4], at: [f32; 3]) -> [f64; 3] {
+    [ahead, left, above].map(|point| {
+        (0..3)
+            .map(|axis| (point[axis] - middle[axis]) * (f64::from(at[axis]) - middle[axis]))
+            .sum()
+    })
 }
 
 fn planets(game: Game) -> Result<String, String> {

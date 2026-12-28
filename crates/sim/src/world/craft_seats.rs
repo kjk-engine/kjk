@@ -1005,6 +1005,18 @@ pub fn standing_room(level: &crate::world::Level, soles: Vec3) -> Option<Vec3> {
     Some([x, y, z + motion::SOLE_Z * UNIT])
 }
 
+/// Whether a way leads from one place of the empty `level` to another. Both are places of soles,
+/// in metres. Closed doors are not in the way.
+#[cfg(feature = "probes")]
+pub fn way_between(level: &crate::world::Level, from: Vec3, to: Vec3) -> bool {
+    let origin = |[x, y, z]: Vec3| scale([x, y, z - motion::SOLE_Z * UNIT], 1.0 / UNIT);
+    let doors = |_| crate::ObjectState {
+        state: collision::GONE,
+        ..Default::default()
+    };
+    crate::walk::leads(level, origin(from), origin(to), &doors)
+}
+
 /// The crafts in whose seats the characters of players sit.
 pub(crate) fn with_players(world: &mut World) -> BTreeSet<SimId> {
     let mut all = world.query_filtered::<&Attached, With<Avatar>>();

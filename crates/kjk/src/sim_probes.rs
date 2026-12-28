@@ -51,7 +51,10 @@ const GROUPS: &[Group] = &[
     ("gpu load check", kjk_game::load_check_probes),
     ("video memory", kjk_game::video_memory::probes),
     ("video memory authority", video_memory_authority_probes),
-    ("background pipelines", kjk_game::pipelines::background_probes),
+    (
+        "background pipelines",
+        kjk_game::pipelines::background_probes,
+    ),
     ("fsr context", kjk_game::fsr_release_probes),
     ("klm lightmap", klm_lightmap_probes),
     ("fitted lights", game_render::fitted_lights::probes),
@@ -245,7 +248,10 @@ const GROUPS: &[Group] = &[
     ("commands", commands::probes::probes),
     ("script rolls", console::probes::probes),
     #[cfg(feature = "combat-action")]
-    ("block reticle view", game_action_hud::block_reticle_view::probes),
+    (
+        "block reticle view",
+        game_action_hud::block_reticle_view::probes,
+    ),
     ("equip numbers", kjk_game::character::probes),
     (
         "kept item lists",
@@ -255,7 +261,10 @@ const GROUPS: &[Group] = &[
         "target block point",
         kjk_game::target_view::menu_node_probes,
     ),
-    ("interaction stepping", kjk_game::target_view::stepping_probes),
+    (
+        "interaction stepping",
+        kjk_game::target_view::stepping_probes,
+    ),
     #[cfg(feature = "combat-action")]
     ("hitmarkers", game_action_hud::hitmarker_view::probes),
     ("perfect block feedback", kjk_game::blade_fx::probes),
@@ -281,7 +290,10 @@ const GROUPS: &[Group] = &[
     ("vehicles of mods", vehicle_probes::orders::probes),
     ("space objects", vehicle_probes::objects::probes),
     ("components of mods", vehicle_probes::components::probes),
-    ("seats and ports of factions", vehicle_probes::members::probes),
+    (
+        "seats and ports of factions",
+        vehicle_probes::members::probes,
+    ),
     ("scripts and vehicles", vehicle_probes::scripts::probes),
     ("mods and AI pilots", vehicle_probes::plans::probes),
     ("mods and space", vehicle_probes::providers::probes),
@@ -321,7 +333,10 @@ const GROUPS: &[Group] = &[
     ("sleeping players", vehicle_probes::guests::probes),
     ("saved universes", vehicle_probes::storage::probes),
     ("traffic", vehicle_probes::traffic::probes),
-    ("traffic near a player", vehicle_probes::traffic::near_probes),
+    (
+        "traffic near a player",
+        vehicle_probes::traffic::near_probes,
+    ),
     ("raids near a player", vehicle_probes::traffic::war_probes),
     ("points of interest", vehicle_probes::places::probes),
     ("squads", vehicle_probes::squads::probes),
@@ -329,7 +344,10 @@ const GROUPS: &[Group] = &[
     ("vehicle keys", kjk_game::vehicle_use::probes),
     ("hands and feet", kjk_game::limbs::probes::probes),
     ("riders", game_vehicles::rider_probes::probes),
-    ("vehicles in KOTOR's mode", kjk_game::combat_modes::seat_probes),
+    (
+        "vehicles in KOTOR's mode",
+        kjk_game::combat_modes::seat_probes,
+    ),
     ("joystick", kjk_game::joystick::probes),
     ("vehicle network", vehicle_probes::network::probes),
     ("vehicle crew", vehicle_probes::crew::probes),
@@ -338,8 +356,12 @@ const GROUPS: &[Group] = &[
     ("planets of the games", crate::space_probes::probes),
     ("landing places of the games", crate::space_probes::landings),
     ("ships of the games", crate::space_probes::insides),
+    ("free landing places", crate::space_probes::searches),
     ("view of a landing", kjk_game::landing_view_probes::probes),
-    ("saves with flights", kjk_game::campaign_host::probes::probes),
+    (
+        "saves with flights",
+        kjk_game::campaign_host::probes::probes,
+    ),
     ("bulks", sim::bulk_probes::probes),
     ("instances", sim::instance_probes::probes),
     ("tucked", sim::tucked_probes::probes),
@@ -445,7 +467,10 @@ const GROUPS: &[Group] = &[
     ("mod interactions", crate::mod_event_probes::interactions),
     ("mod screens", crate::mod_event_probes::screens),
     #[cfg(feature = "wasm-mods")]
-    ("mod screens in the game", kjk_game::mod_screen_probes::probes),
+    (
+        "mod screens in the game",
+        kjk_game::mod_screen_probes::probes,
+    ),
     ("fifty mods", crate::mod_event_probes::fifty),
     ("mod vehicles", crate::mod_event_probes::vehicles),
     ("power registry", crate::power_registry_probes::probes),
@@ -580,6 +605,9 @@ fn speeds() -> sim::probe::Checks {
     )
 }
 
+/// The groups that look for something and check nothing. They run only when `only` names them.
+const TOOLS: [&str; 1] = ["free landing places"];
+
 /// Runs every group, or with `only` the groups and cases it names
 /// (comma-separated); fails if any check fails.
 pub fn probes(only: Option<&str>) -> ExitCode {
@@ -605,7 +633,7 @@ pub fn probes(only: Option<&str>) -> ExitCode {
     let mut facts = Vec::new();
     for (group, run) in groups {
         let whole = picked(group);
-        if groups_only && !whole {
+        if groups_only && !whole || wanted.is_none() && TOOLS.contains(group) {
             continue;
         }
         let cases: Vec<_> = run()
