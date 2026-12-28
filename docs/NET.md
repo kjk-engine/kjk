@@ -437,8 +437,10 @@ with one module has the same bytes as before.
   the player the ship keeps the body that the confirmed snapshot has, so the check still
   covers everything that the client has. The places go behind the rows that wait
   (`Payload::read_all`), and the check does not cover them. The client works out from them
-  where each ship is in every snapshot (`Tracks`, `CellRebuilt::shown`), and it starts its
-  prediction from the same places. The host decides every hit with the real ones.
+  where each ship is in every snapshot (`Tracks`, `CellRebuilt::shown`). A ship flies on with
+  its last speed for at most 1.5 seconds when no new place comes, because a ship that is far
+  away gets one only in every 12th send. The client also starts its prediction from these
+  places. The host decides every hit with the real ones.
 - Room for these ships: they get at most 1,100 bytes in a send, and 300 bytes on a slow link.
   They get what everything else leaves of 2,200 bytes in a send. Under a highest rate they
   get what everything else leaves of that rate, so they lose detail before anything else
@@ -704,11 +706,11 @@ field `cell` says which cell it shows.
   because a creature stopped the character in the doorway. This lasted 24 to 280
   ms. An action that the player sends in this time names the new cell. The host
   drops it, and the player is not told.
-- Known limit: when the origin of the shown cell moves, a frame says so
-  (`Kept::moved`, `Kept::drop_earlier`), but no view of the game reads it. A
-  character would then be drawn between two origins until the next snapshot. No
-  cell of the game has an origin that moves yet. This has to be done before the
-  first ship flies.
+- When the origin of the shown cell moves, a frame says so (`Kept::moved`,
+  `Kept::drop_earlier`). The game then moves everything that it keeps in the same
+  way (`OwnView::moved`). These are the snapshots that the view blends between, the
+  shots of ships and their flashes, and the origin of the picture. Nothing on the
+  screen changes its place. Only cells of open space have an origin that moves.
 - Memory: each cell has 64 snapshots, and the classic form has 128. After the
   switch the client lets the snapshots of the classic form go. With 75 creatures
   in each cell it needs 73 MB in the classic form, 78 MB with two cells and 143 MB
@@ -760,9 +762,9 @@ session in the classic form does not run this code.
   cell in which the ship flies, and the game draws the ships and the shots of that cell
   outside of the windows. The scene of that cell itself stays hidden until the player sits
   down in a seat again.
-- A place that only a record names (`CellPlace::Record`), and open space that is like no
-  area, cannot be loaded yet. When a character needs such a place, the session ends with a
-  message.
+- A place that only a record names (`CellPlace::Record`) is a port that is built from
+  records (`server_port`). The game builds the same port and draws it. When a character
+  needs a record that the player's game does not have, the session ends with a message.
 - Known limits: the client cannot tell the host that the scene of a cell is gone. The
   host then opens the doorway, and the player sees a loading screen. When the
   player goes into a cell before its pipelines are made, the surfaces that need them

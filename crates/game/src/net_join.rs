@@ -1061,6 +1061,7 @@ pub fn install(
         contacts: None,
         place: None,
         others: Vec::new(),
+        moved: None,
     });
     app.insert_resource(OwnSeat(seat));
     if joining.has_campaign() {
@@ -1851,6 +1852,9 @@ pub(crate) fn advance(
     }
     presented.1 = kept.rebuilt;
     own.fresh = kept.predicted;
+    // The views begin anew in another cell.
+    let is_same_cell = shows && joined.cells.shown() == home;
+    own.moved = (kept.drop_earlier && is_same_cell).then_some(kept.moved);
     if shows {
         let level_of = |cell| joined.cells.level(cell);
         crew.seat(&mut presented, &own, &swap.level, level_of);
