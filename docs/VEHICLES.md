@@ -1279,7 +1279,9 @@ limits in the chapter "Vehicles and Ships" of [`RULEBOOK.md`](RULEBOOK.md) is
 refused.
 
 A mod can add handling models of its own. A native crate implements the trait
-`HandlingModel` and registers it with `EngineBuilder`. A `.kjkmod` declares the model in
+`HandlingModel` and registers it with `EngineBuilder`. The file
+[`modding-sdk/native/clippy.toml`](modding-sdk/native/clippy.toml) helps such a crate to give the
+same result on every computer. A `.kjkmod` declares the model in
 `[vehicle.handling.<name>]` of its `mod.toml`, and its WASM module works out the
 accelerations. A record then says `model = "<mod id>:<name>"`. The sample
 `samples/mods/podracer` is a racer with two engines, and
