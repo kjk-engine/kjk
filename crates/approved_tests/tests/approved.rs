@@ -14811,6 +14811,7 @@ fn motion_vector_prepasses_use_unjittered_previous_clip_from_world() {
         "game_render/src",
         "game_grass/src",
         "game_effects/src",
+        "game_space/src",
     ] {
         for entry in std::fs::read_dir(crates.join(dir))
             .expect("a crate's shader folder")
