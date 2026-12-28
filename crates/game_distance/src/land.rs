@@ -404,8 +404,9 @@ impl Rings<'_> {
                 continue;
             }
             if let Some(most) = sight.most(place.at.truncate()) {
-                // The level's own ground keeps its edge.
-                let share = smooth(place.near / 60.0);
+                // The level's own ground keeps its edge. A bank keeps the height
+                // of its water, or the river would stand on a step of mud.
+                let share = smooth(place.near / 60.0) * smooth(place.off / 90.0);
                 place.at.z += (place.at.z.min(most) - place.at.z) * share;
             }
         }
