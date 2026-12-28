@@ -1,0 +1,293 @@
+//! Green country: rounded hills, rivers in valleys they have cut, and grass
+//! whose colour follows the shape of the ground (`distance_file::Hills`,
+//! `River`, `Cover`).
+
+use bevy::math::{Vec2, Vec3};
+use kjk_game::distance_file::{Cover, Land, Shape};
+
+use crate::land::{noise, smooth};
+
+/// A smooth field from -1 to 1 whose slopes are as smooth as itself.
+fn swell(p: Vec2, seed: u32) -> f32 {
+    let cell = p.floor();
+    let t = p - cell;
+    let s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let lean = |dx: f32, dy: f32| {
+        let corner = cell + Vec2::new(dx, dy);
+        // The field of `noise` holds one random number at each whole place.
+        let way = Vec2::from_angle(noise(corner, seed) * std::f32::consts::TAU * 2.0);
+        way.dot(t - Vec2::new(dx, dy))
+    };
+    let low = lean(0.0, 0.0) + (lean(1.0, 0.0) - lean(0.0, 0.0)) * s.x;
+    let high = lean(0.0, 1.0) + (lean(1.0, 1.0) - lean(0.0, 1.0)) * s.x;
+    (low + (high - low) * s.y) * 1.55
+}
+
+/// 0 in a fold and about 1 on the back between two folds. `sharp` is how
+/// narrow the fold is.
+fn back(p: Vec2, seed: u32, sharp: f32) -> f32 {
+    let v = swell(p, seed);
+    ((v * v + sharp * sharp).sqrt() - sharp) * 1.7
+}
+
+/// The height of rounded hills: broad backs, with smaller spurs and folds on
+/// their flanks that end in the valleys.
+pub fn hills(shape: &Shape, p: Vec2, seed: u32) -> f32 {
+    let wide = (shape.length_m[0] + shape.length_m[1]) * 0.5;
+    let uneven = (shape.length_m[1] - shape.length_m[0]) / wide;
+    // The hills lie across `wind`, longer than they are wide.
+    let along = Vec2::from_array(shape.wind)
+        .normalize_or(Vec2::new(0.45, 0.89))
+        .perp();
+    let bend = Vec2::new(
+        noise(p / (wide * 1.9), seed + 1) - 0.5,
+        noise(p / (wide * 1.9), seed + 2) - 0.5,
+    );
+    let q = p + bend * wide * (0.9 + 0.9 * uneven);
+    let q = Vec2::new(q.dot(along) / 1.55, q.perp_dot(along)) / wide;
+    let main = back(q, seed + 3, 0.30);
+    let spurs = back(q * 2.23 + bend * 0.8, seed + 4, 0.24);
+    // Folds are deepest half way up and leave the tops round.
+    let flank = main * (1.35 - main).max(0.0) * 1.6;
+    let shape_of = main * 0.95 + flank * 0.30 * (spurs - 0.25);
+    let tall = noise(p / (wide * 2.2), seed + 6);
+    let tall = shape.height_m[0] + (shape.height_m[1] - shape.height_m[0]) * smooth(tall * 1.5 - 0.25);
+    shape_of.max(0.0) * tall
+}
+
+/// How much higher than the base the plain lies `from_edge` metres out.
+pub fn rise(curve: &[[f32; 2]], from_edge: f32) -> f32 {
+    let Some(first) = curve.first() else {
+        return 0.0;
+    };
+    if from_edge <= first[0] {
+        return first[1];
+    }
+    for pair in curve.windows(2) {
+        let ([a, za], [b, zb]) = (pair[0], pair[1]);
+        if from_edge < b {
+            return za + (zb - za) * (from_edge - a) / (b - a);
+        }
+    }
+    curve[curve.len() - 1][1]
+}
+
+/// A place on a river's middle line: where it is, half its width, the height
+/// of its water, and how hard it bends (above 0 to the left).
+#[derive(Clone, Copy)]
+struct Step {
+    at: Vec2,
+    half: f32,
+    z: f32,
+    bends: f32,
+    way: Vec2,
+}
+
+pub struct River {
+    steps: Vec<Step>,
+    /// The middle and the reach of each run of `RUN` steps.
+    runs: Vec<(Vec2, f32)>,
+    valley_m: f32,
+    bluff_m: f32,
+    seed: u32,
+}
+
+const RUN: usize = 16;
+
+/// What a river does to a place.
+pub struct Cut {
+    pub z: f32,
+    /// How much of the place is a bare wall of earth.
+    pub earth: f32,
+    /// The metres to the water's edge, below 0 in the water.
+    pub off: f32,
+}
+
+impl River {
+    pub fn all(land: &Land) -> Vec<River> {
+        (land.rivers.iter().enumerate())
+            .map(|(n, river)| {
+                let line = &river.line;
+                let get = |i: isize| line[i.clamp(0, line.len() as isize - 1) as usize];
+                let mut steps: Vec<Step> = Vec::new();
+                for i in 0..line.len() as isize - 1 {
+                    let [a, b, c, d] = [get(i - 1), get(i), get(i + 1), get(i + 2)];
+                    let long = Vec2::new(c[0] - b[0], c[1] - b[1]).length();
+                    let count = (long / b[2].clamp(4.0, 30.0)).ceil().max(1.0) as usize;
+                    for k in 0..count {
+                        let t = k as f32 / count as f32;
+                        let smoothed = |m: usize| {
+                            0.5 * (2.0 * b[m]
+                                + (c[m] - a[m]) * t
+                                + (2.0 * a[m] - 5.0 * b[m] + 4.0 * c[m] - d[m]) * t * t
+                                + (3.0 * b[m] - a[m] - 3.0 * c[m] + d[m]) * t * t * t)
+                        };
+                        steps.push(Step {
+                            at: Vec2::new(smoothed(0), smoothed(1)),
+                            half: smoothed(2).max(1.0),
+                            // The water never runs up between two places.
+                            z: b[3] + (c[3] - b[3]) * t,
+                            bends: 0.0,
+                            way: Vec2::X,
+                        });
+                    }
+                }
+                let count = steps.len();
+                for i in 0..count {
+                    let (a, c) = (i.saturating_sub(3), (i + 3).min(count - 1));
+                    let (into, out) = (steps[i].at - steps[a].at, steps[c].at - steps[i].at);
+                    steps[i].way = (into + out).normalize_or(Vec2::X);
+                    steps[i].bends = into
+                        .normalize_or(steps[i].way)
+                        .perp_dot(out.normalize_or(steps[i].way));
+                }
+                // A bend starts and ends slowly, so its walls do not step.
+                let bends: Vec<f32> = (0..count)
+                    .map(|i| {
+                        let beside = i.saturating_sub(7)..(i + 8).min(count);
+                        let wide = beside.len() as f32;
+                        steps[beside].iter().map(|s| s.bends).sum::<f32>() / wide
+                    })
+                    .collect();
+                for (step, bends) in steps.iter_mut().zip(bends) {
+                    step.bends = bends;
+                }
+                let runs = (steps.chunks(RUN))
+                    .map(|run| {
+                        let middle = run.iter().map(|s| s.at).sum::<Vec2>() / run.len() as f32;
+                        let reach = (run.iter())
+                            .map(|s| s.at.distance(middle) + s.half)
+                            .fold(0.0, f32::max);
+                        (middle, reach)
+                    })
+                    .collect();
+                River {
+                    steps,
+                    runs,
+                    valley_m: river.valley_m,
+                    bluff_m: river.bluff_m,
+                    seed: land.seed.wrapping_add(300 + 20 * n as u32),
+                }
+            })
+            .collect()
+    }
+
+    /// How far out a river still changes the land.
+    fn reach(&self) -> f32 {
+        self.valley_m * 2.2
+    }
+
+    /// The land's height at `p`, which is `z` without the river.
+    pub fn cut(&self, p: Vec2, z: f32) -> Option<Cut> {
+        // The nearest place on the line, and the water's height there. Where two
+        // bends lie close to each other, the land between them goes over from
+        // the height of one to that of the other.
+        let mut near = f32::MAX;
+        let mut here = (0, 0.0);
+        let (mut heights, mut weights) = (0.0, 0.0);
+        for (n, (middle, reach)) in self.runs.iter().enumerate() {
+            if middle.distance(p) - reach > self.reach().max(400.0) {
+                continue;
+            }
+            for i in n * RUN..((n + 1) * RUN).min(self.steps.len() - 1) {
+                let (a, b) = (self.steps[i], self.steps[i + 1]);
+                let along = b.at - a.at;
+                let t = ((p - a.at).dot(along) / along.length_squared().max(0.01)).clamp(0.0, 1.0);
+                let off = p.distance(a.at + along * t) - (a.half + (b.half - a.half) * t);
+                if off < near {
+                    (near, here) = (off, (i, t));
+                }
+                let weight = along.length() / (off.max(0.0) + 4.0).powi(4);
+                heights += weight * (a.z + (b.z - a.z) * t);
+                weights += weight;
+            }
+        }
+        if near == f32::MAX {
+            return None;
+        }
+        let (step, next, t) = (self.steps[here.0], self.steps[here.0 + 1], here.1);
+        let half = step.half + (next.half - step.half) * t;
+        let own = step.z + (next.z - step.z) * t;
+        let water = own + (heights / weights - own) * smooth(near / 40.0);
+        let across = step.way.perp_dot(p - step.at);
+        let off = near;
+        let off = off + (noise(p / (half * 2.4), self.seed) - 0.5) * half * 0.45;
+        if off <= 0.0 {
+            return Some(Cut {
+                z: water,
+                earth: 0.0,
+                off,
+            });
+        }
+        if off > self.reach() {
+            return Some(Cut { z, earth: 0.0, off });
+        }
+        // The outer side of a bend lies against the hill, and the inner side
+        // has flat meadows.
+        let bends = step.bends + (next.bends - step.bends) * t;
+        let outer = smooth((-across.signum() * bends) * 3.6 + 0.15);
+        let broken = smooth((noise(p / 210.0, self.seed + 1) - 0.36) / 0.16);
+        let ragged = 0.75 + 0.5 * noise(p / 95.0, self.seed + 2);
+        let valley = self.valley_m * ragged * (1.45 - 1.0 * outer);
+        let floor = water + 0.35 * smooth(off / 5.0) + 0.012 * off;
+        let slope = floor + (z - floor) * smooth(off / valley);
+        let steep = outer * broken * smooth((z - floor) / 12.0);
+        if self.bluff_m <= 0.0 || steep <= 0.0 {
+            return Some(Cut {
+                z: slope,
+                earth: 0.0,
+                off,
+            });
+        }
+        let foot = 5.0 + 9.0 * noise(p / 31.0, self.seed + 3);
+        let wide = 7.0 + 5.0 * noise(p / 17.0, self.seed + 4);
+        let up = (off - foot) / wide;
+        let high = ((z - floor) * 0.62).min(self.bluff_m * (0.6 + 0.6 * noise(p / 160.0, self.seed + 5)));
+        let wall = floor + high * smooth(up);
+        let wall = wall + (z - wall).max(0.0) * smooth((off - foot - wide) / valley.max(40.0));
+        let earth = steep * smooth((up + 0.25) / 0.3) * smooth((1.08 - up) / 0.2);
+        Some(Cut {
+            z: slope + (slope.max(wall) - slope) * steep,
+            earth: earth * smooth((high - 3.0) / 4.0),
+            off,
+        })
+    }
+}
+
+/// What the shape of the ground says about the grass on it.
+pub struct Lie {
+    /// How far the place lies over what is round it, as a slope: over 0 on a
+    /// crest and below 0 in a hollow.
+    pub over: f32,
+    /// The same for a wider round.
+    pub over_wide: f32,
+    pub normal: Vec3,
+    /// The metres to the nearest water.
+    pub off: f32,
+    /// How far it is from the area's own ground.
+    pub near_m: f32,
+}
+
+/// The colour of the grass at `p` (stored levels).
+pub fn grass(cover: &Cover, p: Vec2, lie: &Lie, seed: u32) -> [f32; 3] {
+    let drift = cover.drift_m;
+    // Drifts run into each other, longer than they are wide.
+    let bend = noise(p / (drift * 2.1), seed + 71) - 0.5;
+    let q = Vec2::new(p.x * 0.5 + p.y * 0.2, p.y - p.x * 0.35) / drift + bend * 1.3;
+    let patch = 0.6 * noise(q, seed + 72) + 0.4 * noise(q * 2.7 + 5.0, seed + 73);
+    let wet = (1.0 - lie.off / (drift * 0.9)).clamp(0.0, 1.0);
+    // 0 is a hollow and 1 is a crest.
+    let ripe = 0.50 + 2.1 * lie.over + 2.4 * lie.over_wide + 1.05 * (patch - 0.5) - 0.42 * wet;
+    // A flank that faces north stays green longer.
+    let ripe = (ripe - 0.35 * lie.normal.y.clamp(-0.4, 0.6)).clamp(0.0, 1.0);
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+    };
+    let own = if ripe < 0.5 {
+        mix(cover.low, cover.slope, smooth(ripe * 2.0))
+    } else {
+        mix(cover.slope, cover.high, smooth(ripe * 2.0 - 1.0))
+    };
+    let ragged = 0.7 + 0.6 * noise(p / 70.0, seed + 74);
+    mix(cover.near, own, smooth(lie.near_m / (cover.near_m * ragged).max(1.0)))
+}

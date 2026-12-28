@@ -190,6 +190,11 @@ const RIM_STEP_M: f32 = 8.0;
 
 impl Ground {
     pub fn of(area: &Area) -> Result<Ground, String> {
+        Ground::with(area, &[])
+    }
+
+    /// `also` names textures that are ground too, wherever they lie.
+    pub fn with(area: &Area, also: &[String]) -> Result<Ground, String> {
         let faces: Vec<[Vec3; 3]> = (area.rooms.iter())
             .flat_map(|room| room.floor.iter().copied())
             .collect();
@@ -248,11 +253,14 @@ impl Ground {
             .collect();
         let kind = |room: &Room, mesh: &Mesh| {
             let size = (mesh.high - mesh.low).max_element();
-            if room.floor.is_empty() && size >= longest {
+            let texture = mesh.texture.as_deref().unwrap_or("");
+            if also.iter().any(|name| name.eq_ignore_ascii_case(texture)) {
+                Kind::Ground
+            } else if room.floor.is_empty() && size >= longest {
                 Kind::Backdrop
             } else if mesh.moves.is_some() && room.floor.is_empty() {
                 Kind::Moving
-            } else if ground_textures.contains(mesh.texture.as_deref().unwrap_or("")) {
+            } else if ground_textures.contains(texture) {
                 Kind::Ground
             } else {
                 Kind::Thing

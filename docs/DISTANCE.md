@@ -51,6 +51,20 @@ The original is drawn with Classic lighting and the profile's side with Enhanced
 
 Check does not measure the cost of the far view yet. Measure it with the perf server, with the far view on and off.
 
+## Green country
+
+A far view can be hills with grass and rivers. All parts are off without their lines.
+
+- `kind = "hills"` in `[[land.shapes]]` makes soft, rounded hills with folds between them. `length_m` is their width and `height_m` their height. `wind` is the way across them, because they are longer than they are wide. `gaps` leaves the view open in some directions.
+- `rise` in `[land]` lifts the plain, as pairs of the metres from the area's edge and the height there. A player's eye is only about 3 m above the ground, so water on flat land cannot be seen from far away. On land that rises faster and faster, each bend of a river lies higher in the picture than the one before it.
+- `[[land.river]]` cuts a river and its valley. `line` has places in the area's own metres: x, y, half the width of the water and the height of the water. `valley_m` is how far the hills stand back. `bluff_m` is the height of the walls of earth where a bend cuts into a hill. The water needs no mesh of its own. It mirrors the calculated sky, and the sun makes a path on it.
+- `[land.cover]` lets grass grow on all of the land. `low`, `slope` and `high` are its colours in hollows and by the water, on slopes, and on crests. `near` is the colour of the area's own ground, from which the cover starts. `glow` is how much brighter the grass is with the sun behind it. `waves` is how clearly the gusts of the wind show.
+- `[haze.mist]` lays thin mist over the rivers.
+- `ground` in `[edge]` names textures that are the area's ground too, although nobody walks on them. The land joins them. Use it for the turf of hills and for the water of a river that goes on into the land.
+- `seen_from_m` in `[land]` also makes the land that an eye so high over the area sees.
+
+With a cover, hills throw their shadows on the land, and the shade of the clouds moves over it. The hills' shadows are worked out while the area loads, so they do not follow a sun that moves later.
+
 ## Moving air
 
 Two parts of the far view's file (`distance/<area>.toml`) move the air over the far land. Both are off without their numbers.

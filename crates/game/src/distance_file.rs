@@ -32,6 +32,9 @@ pub struct Edge {
     pub blend_m: f32,
     /// How far the land runs on under the area's ground.
     pub overlap_m: f32,
+    /// Textures that are the area's ground too, beside those that players walk
+    /// on, such as the turf of hills and the water of a river.
+    pub ground: Vec<String>,
 }
 
 impl Default for Edge {
@@ -39,6 +42,7 @@ impl Default for Edge {
         Edge {
             blend_m: 150.0,
             overlap_m: 20.0,
+            ground: Vec::new(),
         }
     }
 }
@@ -68,6 +72,83 @@ pub struct Land {
     pub hidden: Vec<Hidden>,
     /// The area whose land this is, when that is another one next to it.
     pub shared: Option<Shared>,
+    /// How much higher than `base_m` the plain lies, as pairs of the metres
+    /// from the area's edge and that height, from near to far. Land that rises
+    /// faster and faster shows its valleys to a player who stands low.
+    #[serde(default)]
+    pub rise: Vec<[f32; 2]>,
+    #[serde(default, rename = "river")]
+    pub rivers: Vec<River>,
+    /// What grows on the land. Without it the land is sand.
+    pub cover: Option<Cover>,
+    /// The land that an eye this high over the area sees is made too. Without
+    /// it only what a player can see is made.
+    #[serde(default)]
+    pub seen_from_m: f32,
+}
+
+/// A river, with the valley that it has cut into the land.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct River {
+    /// Places along its middle in the area's own metres: x, y, half its width
+    /// and the height of its water. A smooth line goes through them.
+    pub line: Vec<[f32; 4]>,
+    /// How far from the water the hills stand back.
+    pub valley_m: f32,
+    /// How high the walls of earth are at most where a bend cuts into a hill.
+    /// 0 makes none.
+    #[serde(default)]
+    pub bluff_m: f32,
+}
+
+/// Grass over the whole land. Its colours follow the shape of the ground.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cover {
+    /// The grass in hollows and by the water, on slopes, and on crests (stored
+    /// levels).
+    pub low: [f32; 3],
+    pub slope: [f32; 3],
+    pub high: [f32; 3],
+    /// The colour of the area's own ground at its end. The cover starts with it
+    /// and turns into its own colours over `near_m`.
+    pub near: [f32; 3],
+    #[serde(default = "near_m")]
+    pub near_m: f32,
+    /// Bare earth, on the walls of a river's bends.
+    pub earth: [f32; 3],
+    /// How wide the drifts of one kind of grass are.
+    #[serde(default = "drift_m")]
+    pub drift_m: f32,
+    /// How much brighter the grass is with the first sun behind it, and the
+    /// colour of the light that comes through it.
+    #[serde(default)]
+    pub glow: f32,
+    #[serde(default = "glow_colour")]
+    pub glow_colour: [f32; 3],
+    /// How clearly the gusts of the wind show, from 0 to 1.
+    #[serde(default)]
+    pub waves: f32,
+    /// The water's own colour, without what it mirrors.
+    #[serde(default = "water")]
+    pub water: [f32; 3],
+}
+
+fn near_m() -> f32 {
+    200.0
+}
+
+fn drift_m() -> f32 {
+    120.0
+}
+
+fn glow_colour() -> [f32; 3] {
+    [1.0, 0.8, 0.45]
+}
+
+fn water() -> [f32; 3] {
+    [0.20, 0.22, 0.20]
 }
 
 /// A part of the land behind something that always covers it, such as a town.
@@ -155,6 +236,8 @@ pub enum ShapeKind {
     Buttes,
     /// Open level ground in its own colour, such as gravel or salt.
     Flats,
+    /// Soft, rounded hills with folds between them. `length_m` is their width.
+    Hills,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -291,6 +374,20 @@ pub struct Haze {
     pub drift: Drift,
     #[serde(default)]
     pub shimmer: Shimmer,
+    #[serde(default)]
+    pub mist: Mist,
+}
+
+/// Thin mist over the rivers of the land.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Mist {
+    /// How much it covers at most, from 0 to 1.
+    pub most: f32,
+    /// How far from the water a third of it is left.
+    pub wide_m: f32,
+    /// The metres from the eye over which it comes in.
+    pub from_m: [f32; 2],
 }
 
 /// Veils of dust that drift with the wind over the plain and along the feet
@@ -373,6 +470,14 @@ impl Distance {
         }
         if (file.land.iter().flat_map(|land| &land.shapes)).any(|s| s.length_m[0] < 5.0) {
             return Err("a shape's length_m must be at least 5".into());
+        }
+        if (file.land.iter()).any(|land| !land.rise.is_sorted_by(|a, b| a[0] < b[0])) {
+            return Err("rise must go from near to far".into());
+        }
+        if (file.land.iter().flat_map(|land| &land.rivers))
+            .any(|river| river.line.len() < 2 || river.valley_m < 1.0)
+        {
+            return Err("a river needs two places in its line, and valley_m of 1 or more".into());
         }
         Ok(file)
     }
