@@ -155,6 +155,8 @@ mod sample_mods;
 #[cfg(feature = "probes")]
 mod sith_bleed_probes;
 #[cfg(feature = "probes")]
+mod space_pictures;
+#[cfg(feature = "probes")]
 mod space_probes;
 #[cfg(feature = "probes")]
 mod trace_m4;

@@ -597,8 +597,11 @@ fn fact(
     }
     let snapshot = presented.0.current();
     let seated = used.seated.map(|seated| {
+        let body = craft_of(snapshot, seated.vehicle).and_then(|craft| craft.body.as_ref());
+        let turns = body.map(|body| Vec3::from_array(body.body.spin).length().to_degrees());
         serde_json::json!({
             "vehicle": seated.vehicle.0,
+            "turns_deg_s": turns,
             "seat": seated.seat,
             "steers": seated.steers,
             "fires": used.fires,

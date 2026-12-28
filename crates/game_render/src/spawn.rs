@@ -4278,12 +4278,29 @@ pub(crate) struct RebaseResources<'w> {
 pub(crate) fn follow_camera_with_origin(
     cameras: Query<&Transform, With<FlyCamera>>,
     mut origin: Option<ResMut<RenderOrigin>>,
+    temporal: Option<Res<kjk_game::temporal::Temporal>>,
+    mut facts: Option<ResMut<console::DumpFacts>>,
 ) {
     let (Ok(camera), Some(origin)) = (cameras.single(), origin.as_mut()) else {
         return;
     };
+    if let Some(facts) = facts.as_mut().filter(|facts| facts.wanted()) {
+        let used = temporal.map(|temporal| temporal.used.name());
+        facts.0.insert(
+            "render_origin".into(),
+            serde_json::json!({
+                "at_m": origin.origin_mm.map(|mm| mm as f64 / 1_000.0),
+                "moves": origin.generation,
+                "antialias": used,
+            }),
+        );
+    }
     let mut now = **origin;
-    if now.follow_camera(camera.translation).is_some() {
+    let within = kjk_game::scene::origin_distances();
+    if now
+        .follow_camera_within(camera.translation, within)
+        .is_some()
+    {
         **origin = now;
     }
 }

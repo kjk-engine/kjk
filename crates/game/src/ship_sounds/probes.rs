@@ -2,6 +2,7 @@
 
 use audio::{Channel, Clip, Emitter, Falloff, Listener, Mixer, Output, Passage, Sound, Way};
 use bevy::math::Vec3;
+use bevy::transform::components::GlobalTransform;
 use sim::probe::{Checks, check};
 
 use super::{
@@ -205,6 +206,30 @@ fn engines_without_end() -> Result<String, String> {
     )
 }
 
+/// The ear stays at its place in the area when the origin of the pictures moves, so no sound jumps.
+fn origin_moves() -> Result<String, String> {
+    use crate::scene::{RenderOrigin, to_bevy_world};
+    let place = Vec3::new(4_010.0, -350.0, 60.0);
+    let engine = place + Vec3::new(30.0, 12.0, 0.0);
+    let mut origin = RenderOrigin::default();
+    let heard = |origin: &RenderOrigin| {
+        let camera = GlobalTransform::from_translation(to_bevy_world(place, Some(origin)));
+        let at = crate::scene_camera::eye_of_with_origin(&camera, Some(origin)).eye * UNIT;
+        (at, at.distance(engine))
+    };
+    let (before, far) = heard(&origin);
+    let moved = origin.follow_camera(to_bevy_world(place, Some(&origin)));
+    let (after, still_far) = heard(&origin);
+    check(
+        moved.is_some() && before.distance(after) < 0.01 && (far - still_far).abs() < 0.01,
+        format!(
+            "the origin moves by {:.0} m. The ear moves by {:.4} m, and the engine is {far:.2} m away before and {still_far:.2} m after",
+            moved.unwrap_or(Vec3::ZERO).length(),
+            before.distance(after)
+        ),
+    )
+}
+
 /// The probe group `ship sounds`.
 pub fn probes() -> Checks {
     vec![
@@ -213,5 +238,6 @@ pub fn probes() -> Checks {
         ("ships that come closer sound higher", doppler()),
         ("engines that are far away", far_away()),
         ("engines play without an end", engines_without_end()),
+        ("no sound jumps when the origin moves", origin_moves()),
     ]
 }
