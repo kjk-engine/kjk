@@ -21,7 +21,7 @@ fn key(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Key {
     (
         std::ptr::from_ref(rig) as usize,
         rig.belt[0].x.to_bits(),
-        rig.cloth.len(),
+        rig.cloth.triangles().len(),
         side,
         shape.kind as u8,
         [shape.length, shape.radius, shape.d_above].map(f32::to_bits),
