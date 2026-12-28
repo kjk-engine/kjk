@@ -385,7 +385,10 @@ fn origin_moves() -> Result<String, String> {
             fight.drive.step(ahead(1.0), None);
             seen.push(apart(&mut fight, wreck)?);
             if moves && tick % 50 == 20 {
-                fight.drive.universe.rebase_frame(CELL, [40, -25, 7])?;
+                // There and back again, because a craft can be at most 131 km from the origin.
+                let way = if tick % 100 == 20 { 1 } else { -1 };
+                let steps = [40, -25, 7].map(|steps| steps * way);
+                fight.drive.universe.rebase_frame(CELL, steps)?;
             }
         }
         Ok(seen)
