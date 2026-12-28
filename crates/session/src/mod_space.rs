@@ -36,6 +36,9 @@ impl Space {
         };
         for (index, sections) in &self.0 {
             let index = &index.to_string();
+            if sections.flight {
+                line(&["flight", index]);
+            }
             for (name, own) in sections.providers() {
                 let how = format!("{:?} {:?}", own.way, own.reach.to_bits());
                 line(&[name, index, &how, &own.claims.len().to_string()]);

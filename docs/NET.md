@@ -582,14 +582,29 @@ needs (`Server::set_interest`).
   most 320 more at the host's loop while a conversation or a menu stops the world.
   When the player leaves in that time, all of them are dropped except one that
   ends the break. The next player in the seat did not ask for them.
-- New modules: a script that starts a new module moves everybody. A universe
-  whose rule moves only the players in the script's cell is told that this is not
+- New modules, when the universe brings the players there itself
+  (`Universe::set_moves_players`): the host asks the game for the cell of the
+  module (`Cells::modules_wanted`). The players who go stand still until that cell
+  runs and until their clients have loaded it, or until `cells.area_wait_ms` has
+  passed. Then they change into it. The session rule `new_module` says who goes.
+  When the game cannot load the module, the host drops the request and tells the
+  players (`HostEvent::NoModule`). A campaign with flights does this
+  (`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
+- New modules in any other universe: a script that starts a new module moves
+  everybody. A universe whose rule moves only some players is told that this is not
   possible while another player is elsewhere (`HostEvent::Refused`), and everybody
   plays on. The host then takes the request out of the universe before the next
   tick, and the recording has that (`RecordedCellLifecycle::RefuseModule`). So the
   players are not moved later, and the script has to ask again. The conversations,
   the trades and the pazaak matches of the cell end once, in the tick of the
   request.
+
+- The player who hosts a campaign with flights: the game of this player joins the host in the same
+  program over the network, as the others do. Before that, `Server::reserve_for_host` keeps a seat
+  for this player. It is the first seat, or the seat that the co-op lobby gave to the host when
+  another player has the first one. The first seat plays the main character. When its player leaves
+  for good, `Server::host_goes_first` sends the host's game away and lets it join again on the
+  first seat. A game that hosts for others through a relay reaches its own host directly.
 
 `kjk net probes` plays whole sessions with this loop over links that lose, delay
 and reorder packets (`universe_host::probes`). `--only TEXT` plays only those with

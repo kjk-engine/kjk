@@ -808,10 +808,14 @@ impl Level {
 
     /// The room inside of the ship with the record `ship`, with the vehicles, the star
     /// systems and the mods of this level. The middle of the room is the middle of the ship.
-    /// There is none when the record describes no room.
+    /// There is none when the record describes no room, or when the inside is an area of the
+    /// game.
     pub fn inside_of(&self, ship: InternId) -> Option<Level> {
         let vehicle = self.vehicles.vehicle(ship)?;
         let room = vehicle.record.inside.as_ref()?;
+        if room.area.is_some() {
+            return None;
+        }
         let solids = room
             .solids()
             .map(|one| collision::Solid::level(one.from, one.to));

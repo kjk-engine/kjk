@@ -19,7 +19,10 @@ crates" on, is for people who work on kjk.
 - Ships fly fast from one planet to another, and they jump to other star systems. This
   works only in a session whose host turned on cells in open space
   (`Universe::set_space_lives`). The space stage has such a host (`docs/VEHICLES.md`,
-  "Travel to other places"). A campaign does not have it yet.
+  "Travel to other places"). A campaign has one when a mod turns flights on. The section
+  "Flights in a campaign" describes this.
+- The galaxy map of the games shows the name, the picture and the model that a mod gives to
+  one of the games' own planets.
 - In open space the suns, planets and moons move smoothly over the sky, and they grow while
   a ship flies to them.
 - A generator makes up star systems around Halvane. A ship can jump to them as to any
@@ -159,6 +162,49 @@ command `voyage`. `voyage cruise dantooine` flies to Dantooine, `voyage jump tat
 jumps to Tatooine, and `voyage stop` ends a fast flight or a charge. Nobody can stop a
 jump.
 
+### Flights in a campaign
+
+KOTOR and KOTOR 2 have one area at a time. When the party goes to another area, the game
+stops, loads that area and goes on there. A campaign in which ships fly needs more than one
+area at a time. A mod turns this on in its `mod.toml`.
+
+```toml
+[space]
+flight = true
+```
+
+Without this line in any mod, both games play as they always did.
+
+With it the game keeps running while it loads another area. These are the differences.
+
+- A ship can leave its area, fly to another planet and land there. The story goes on in the
+  area where it landed.
+- An area runs as long as a player is in it, or a ship on its way down needs it. When nobody
+  needs it any more, the game stores it as it is. When somebody comes back, everything is as
+  it was left.
+- When players go to another area through a door or because a script says so, they stand still
+  until all of their computers have loaded it. They wait for at most 30 seconds. This number
+  is `area_wait_ms` in the section `cells` of `data/rules/space.toml`. The time stands still
+  in an area whose players all wait. The game goes on in all other areas.
+- The session rule `new_module` says who goes to the other area. It can be all players, the
+  players in the same area as the caller, or only the group of the caller. The caller is the
+  player who went through the door, or the player for whom the script ran.
+
+The Ebon Hawk, the Leviathan, the Harbinger and the Ravager are ships in such a campaign, and their
+insides are the areas of the games. While somebody is aboard, the area flies with the ship. The
+people in it walk about, talk and trade as always. [`VEHICLES.md`](VEHICLES.md) describes this in
+"An area as the inside of a ship". The games themselves put none of these ships anywhere. A mod or
+the console command `vehicle` does.
+
+The game saves such a campaign like any other. The save has the area of the player's character
+in the same form as every other save. The file `universe.kjku` beside it has all other areas,
+the ships and open space. If the game cannot use this file, it goes on from the one area and
+says so. This happens when the file is damaged, or when the save was made with other records.
+
+Several players can play such a campaign together. The host starts it in the co-op lobby or with
+`kjk host`, as any other game. When the player on the first seat leaves for good, the player who
+hosts takes that seat, because the first seat plays the main character.
+
 ### Landing and taking off
 
 A ship can fly down to an area of a planet or of a station when it is close to it. The
@@ -198,9 +244,78 @@ landings = [
 | `at` | The ground under the middle of the ship, in metres of the area. A ship is put higher when the ground around it is higher. |
 | `facing_deg` | Where the nose points, in degrees to the left of the area's X axis. |
 | `least_ms` | How long the way down or up takes at least, in milliseconds. |
+| `transition` | What the crew sees on the way. `loading` shows the loading screen of the area. `masked` shows the planet coming closer. |
 
-A site without `landings` cannot be reached with a ship. Of the areas of the games, only the
-courtyard on Dantooine in KOTOR has a landing place so far.
+A site without `landings` cannot be reached with a ship.
+
+With `transition = "masked"` the crew sees the planet come closer, and then the air of the
+planet covers the view. The area loads during this time. The way takes as long as `least_ms`
+says, so such a site needs this number. When the area needs more than 1.5 seconds longer than
+that, the crew sees its loading screen. The areas of both games use `masked` with 8 seconds.
+
+These areas of the games have landing places.
+
+| Game | Planet or station | Areas |
+|---|---|---|
+| KOTOR | Taris | Upper City, Undercity |
+| KOTOR | Dantooine | The landing pad at the Jedi Enclave, the courtyard |
+| KOTOR | Tatooine | The docking bay, Anchorhead, the Dune Sea |
+| KOTOR | Kashyyyk | The Great Walkway |
+| KOTOR | Manaan | The docking bay |
+| KOTOR | Korriban | The Valley of the Dark Lords |
+| KOTOR | The Unknown World | The beach |
+| KOTOR 2 | Peragus | The hangar |
+| KOTOR 2 | Telos | The Restoration Zone, the polar plateau |
+| KOTOR 2 | Citadel Station | The docks |
+| KOTOR 2 | Nar Shaddaa | The landing pad |
+| KOTOR 2 | Onderon | The spaceport of Iziz, the merchant quarter |
+| KOTOR 2 | Dxun | The landing site, the jungle, the Mandalorian ruins |
+| KOTOR 2 | Dantooine | The Khoonda plains, the courtyard of the enclave |
+| KOTOR 2 | Korriban | The Valley of the Dark Lords |
+| KOTOR 2 | Malachor V | The surface |
+
+Each landing place is large enough for the courier. The other areas in the
+records have no free ground of this size.
+
+### Ports that lead into an area
+
+A ship can dock at a station. A record of the kind `port` says which area is behind one of the
+dock ports of the station. Whoever leaves the ship through its airlock then comes into this area.
+
+```toml
+[[records]]
+record = "kjk.space:station/halvane_waystation"
+[records.fields]
+sites = ["my_mod:site/hall"]
+
+[[records]]
+record = "my_mod:site/hall"
+[records.fields]
+kind = "map"
+module = "my_hall"
+
+[[records]]
+record = "my_mod:port/front"
+[records.fields]
+station = "kjk.space:station/halvane_waystation"
+hardpoint = "dock_front"
+site = "my_mod:site/hall"
+door = "wp_airlock"
+```
+
+| Field | Meaning |
+|---|---|
+| `station` | The station. It needs the field `vehicle`, because only a vehicle has dock ports. |
+| `hardpoint` | The name of the dock port in the record of that vehicle. |
+| `site` | The area. It has to be in the list `sites` of the station. |
+| `door` | The tag of a door or a waypoint in the area. People come out there and look in the direction of the door or the waypoint. Without this field they come out where the area begins. |
+
+The game loads the area when a ship with a player on board is at the port. The way back into
+the ship begins 60 cm behind the place where people come out, and it is open as long as the ship
+is there. Whoever is in the area when the ship leaves stays there.
+
+A port works only at a station that the game itself puts into space. It does this in a campaign
+with flights and in the space stage.
 
 ### Rules for travel
 
@@ -297,8 +412,8 @@ charge its drive again and jump on.
 ## Trade and traffic
 
 Ships can fly between the places of a galaxy on their own. They do this while no player is
-near, too. A host has to turn it on (`Universe::set_space_traffic`). The game itself does not
-do that yet.
+near, too. A host has to turn it on (`Universe::set_space_traffic`). The space stage and a
+campaign with flights do this.
 
 This mod has ore for sale at kjk's waystation, a second market, 20 traders and 2 groups of
 raiders.
@@ -523,7 +638,7 @@ module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 | `space_api` | The typed records (`records`), the checked catalogue (`UniverseCatalog`), the places and speeds of orbits (`Orbit`, `Spin`), the trait and the registry of generators, those of travel rules (`TravelRules`) and of economies (`EconomyModel`), the ships that fly on their own (`Traffic`) and the trait `EncounterProvider`. |
 | `space_core` | The usual travel rules (`Hyperdrive`) and the usual economy. |
 | `space_builtin` | The records of Halvane, of the usual travel rules and of the usual economy, the generator `kjk.space:frontier`, and the registration with `EngineBuilder`. |
-| `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL, and their registration with `EngineBuilder`. Each game gets its own ones. |
+| `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL, and of the Ebon Hawk and three large ships. It also has their registration with `EngineBuilder`. Each game gets its own ones. |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of star systems that is made from them. |
 
 None of the four depends on `sim`. `Level::with_universe` gives a level its catalogue.
@@ -532,9 +647,9 @@ the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
 `crates/game/src/space_sky.rs` paints the sky. In open space `crates/game/src/space_bodies.rs`
 moves the suns, planets and moons over it.
 
-The checks are the groups `star systems`, `mods and space` and `planets of the games` of `kjk sim
-probes`. The last one needs the installed games, because it compares the records with
-`planetary.2da` and with the areas. The galaxy map has the check `galaxy_map_site_of_a_mod` in `kjk gui probes`.
+The checks are the groups `star systems`, `mods and space`, `planets of the games`, `landing places
+of the games` and `ships of the games` of `kjk sim probes`. The last three need the installed games,
+because they compare the records with `planetary.2da` and with the areas. The galaxy map has the check `galaxy_map_site_of_a_mod` in `kjk gui probes`.
 
 ### Numbers
 
@@ -576,7 +691,20 @@ probes`. The last one needs the installed games, because it compares the records
   jump comes out between the stars. A ship that is landing or taking off cannot be stopped.
 - `Universe::last_travels` says what happened to travelling ships in the last tick.
 
-The checks are the group `travel` of `kjk sim probes`.
+The checks are the groups `travel` and `landing` of `kjk sim probes`.
+
+`crates/sim/src/universe_ports.rs` makes the way from a docked ship into the area behind a port.
+It is a portal between the cell inside of the ship and the cell of the area. The area is not where
+the station is, so nobody sees or shoots through this portal. `Universe::wanted_sites` also names the areas behind ports. The checks are the
+group `ports into areas`.
+
+`crates/sim/src/universe_modules.rs` brings players to another module without an install. The host
+allows it with `Universe::set_moves_players`. [`NET.md`](NET.md) describes the messages.
+
+`crates/game/src/campaign_host.rs` starts the host of a campaign with flights, and
+`crates/game/src/campaign_cells.rs` gives each module its cell. `crates/game/src/landing_view.rs`
+draws the way down for `masked`. The checks are the groups `view of a landing` and `saves with
+flights` of `kjk sim probes`, and the group `sessions with cells` of `kjk net probes`.
 
 ### Star systems of a generator in the simulation
 
@@ -628,18 +756,17 @@ The checks are the groups `traffic`, `traffic near a player`, `raids near a play
 4. The movies are shown, and the area is loaded as `StartNewModule` loads one. A site
    with a script runs the script instead.
 
+### The games' own planets on the galaxy map
+
+The rows of `planetary.2da` are the planets of the galaxy map. The field `map_rows` of a body or a
+station lists the rows that this place has. The map shows the name, the picture and the model
+from the table. When a mod writes one of them into the record of the place, the map shows
+the mod's one instead (`UniverseCatalog::map_row`). A mod that changes `planetary.2da` itself still
+works, because the records of kjk alone change nothing. Two places cannot have the same row.
+
 ## What is not built yet
 
-- Fast flights and jumps in a campaign. Only the space stage has them (`docs/VEHICLES.md`,
-  "Travel to other places"). A ship from there can land in an area of a game, but the story does
-  not go on from it.
-- Landing places in most areas of the games.
-- `port` is read and checked, but nothing uses it in play.
-- Ships that fly on their own and trade in a campaign. The space stage has the traffic.
 - Fights at a point of interest that go on while no player is there.
-- A galaxy map that shows the games' own planets from their records. It still takes
-  them from `planetary.2da`.
-- Records of the Ebon Hawk and of the large ships of the two games.
-- The transition `masked`. It is loaded like `loading`. `seamless` is refused.
+- The transition `seamless`. kjk refuses a record with it.
 - Traffic, markets and places to land in the star systems that a generator made.
 - Belts and rings in the sky.

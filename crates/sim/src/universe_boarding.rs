@@ -13,17 +13,17 @@ use sim_core::math::Vec3;
 use sim_core::universe::CrossingEntry;
 use sim_core::{CellId, SimId};
 use sim_world::object::Boarding;
-use vehicle_api::DockPort;
 
 use crate::input::Seat;
 use crate::notice::Notice;
 use crate::universe::Universe;
+use crate::universe_ports::End;
 use crate::world::craft_docks::Joined;
 use crate::world::craft_seats;
 
 /// Where somebody comes out behind a port: how far behind it and how far to the side, in
 /// metres. The first place with room is taken.
-const BEHIND_M: [[f32; 2]; 7] = [
+pub(crate) const BEHIND_M: [[f32; 2]; 7] = [
     [1.0, 0.0],
     [1.0, 0.8],
     [1.0, -0.8],
@@ -33,15 +33,15 @@ const BEHIND_M: [[f32; 2]; 7] = [
     [2.6, 0.0],
 ];
 
-/// A craft without an inside at a port of a craft that has one.
+/// A craft without an inside at a port of a craft that has one, or at the port of a station that
+/// leads into an area.
 #[derive(Clone, Copy)]
 struct Beside {
     /// The cell that both crafts are in.
     home: CellId,
     craft: SimId,
-    /// The cell inside of the other craft, and the port of that craft.
-    inside: CellId,
-    port: DockPort,
+    /// The way through the port into the inside of the other craft or into the area.
+    end: End,
 }
 
 impl Universe {
@@ -71,13 +71,18 @@ impl Universe {
     /// The characters in the seats of `craft`, which is in the cell `home`, and those in the
     /// inside of it, by rising number.
     fn everybody_aboard(&mut self, home: CellId, craft: SimId) -> Vec<u32> {
-        let inside = self.insides().get(&craft).copied();
+        let decks: Vec<CellId> = (self.decks().into_iter())
+            .filter(|(_, ship)| *ship == craft)
+            .map(|(deck, _)| deck)
+            .collect();
         let mut crew: Vec<SimId> = Vec::new();
         if let Some(cell) = self.cell_mut(home) {
             crew.extend(craft_seats::seated(cell.peek(), craft));
         }
-        if let Some(cell) = inside.and_then(|inside| self.cell_mut(inside)) {
-            crew.extend(craft_seats::everybody(cell.peek()));
+        for deck in decks {
+            if let Some(cell) = self.cell_mut(deck) {
+                crew.extend(craft_seats::everybody(cell.peek()));
+            }
         }
         let mut crew: Vec<u32> = crew.into_iter().map(|id| id.0).collect();
         crew.sort_unstable();
@@ -85,27 +90,43 @@ impl Universe {
         crew
     }
 
-    /// The crafts without an inside that are at a port of a craft with one.
+    /// The crafts without an inside that are at a port of a craft with one, or at a port that
+    /// leads into an area.
     fn beside_ports(&mut self) -> Vec<Beside> {
         let insides = self.insides();
         let joined = self.joined_crafts();
-        let ends = joined.iter().flat_map(|(home, pair)| {
-            [
-                (*home, pair.craft, pair.parent, pair.parent_port),
-                (*home, pair.parent, pair.craft, pair.port),
-            ]
-        });
-        ends.filter(|(_, craft, ..)| !insides.contains_key(craft))
-            .filter_map(|(home, craft, other, port)| {
-                let inside = *insides.get(&other)?;
-                (inside != home).then_some(Beside {
-                    home,
+        let gates = self.gates(&joined);
+        let has_gate = |craft: &SimId| gates.iter().any(|gate| gate.ship == *craft);
+        let mut all = Vec::new();
+        for (home, pair) in &joined {
+            let ends = [
+                (pair.craft, pair.parent, &pair.parent_port),
+                (pair.parent, pair.craft, &pair.port),
+            ];
+            for (craft, other, port) in ends {
+                if insides.contains_key(&craft) || has_gate(&craft) {
+                    continue;
+                }
+                let inside = insides.get(&other).filter(|inside| *inside != home);
+                let end = inside.and_then(|inside| self.end_inside((*home, other), *inside, port));
+                all.extend(end.map(|end| Beside {
+                    home: *home,
                     craft,
-                    inside,
-                    port,
-                })
-            })
-            .collect()
+                    end,
+                }));
+            }
+        }
+        for gate in gates
+            .iter()
+            .filter(|gate| !insides.contains_key(&gate.ship))
+        {
+            all.extend(self.behind_gate(gate).map(|end| Beside {
+                home: gate.home,
+                craft: gate.ship,
+                end,
+            }));
+        }
+        all
     }
 
     /// Lets everybody who wants to leave a seat of a craft without an inside go through the
@@ -122,7 +143,7 @@ impl Universe {
             return went;
         }
         for beside in self.beside_ports() {
-            let Beside { home, inside, .. } = beside;
+            let (home, inside) = (beside.home, beside.end.cell);
             let Some(cell) = self.cell_mut(home) else {
                 continue;
             };
@@ -131,7 +152,7 @@ impl Universe {
                 if self.is_held_back(one.seat, inside) {
                     continue;
                 }
-                let places = behind(&beside.port);
+                let places = behind(&beside.end);
                 let place = (self.cell_mut(inside))
                     .and_then(|cell| craft_seats::room_at(cell.peek(), one.id, &places));
                 let Some(place) = place else {
@@ -155,7 +176,7 @@ impl Universe {
     ) -> Option<Result<CrossingEntry, Notice>> {
         let here = self.seat_cell(seat)?;
         let beside = (self.beside_ports().into_iter())
-            .find(|beside| beside.craft == craft && beside.inside == here)?;
+            .find(|beside| beside.craft == craft && beside.end.cell == here)?;
         Some(self.sit_behind(seat, &beside, nth))
     }
 
@@ -165,27 +186,26 @@ impl Universe {
         beside: &Beside,
         nth: u8,
     ) -> Result<CrossingEntry, Notice> {
-        let person = (self.cell_mut(beside.inside))
+        let inside = beside.end.cell;
+        let person = (self.cell_mut(inside))
             .and_then(|cell| craft_seats::person(cell.peek(), seat))
             .ok_or(Notice::CannotUse)?;
         if self.is_held_back(Some(seat), beside.home) {
             return Err(Notice::CannotUse);
         }
         let cell = self.cell_mut(beside.home).ok_or(Notice::CannotUse)?;
-        let port = beside.port.at.pos.metres_f32();
+        let port = beside.end.port.at.pos.metres_f32();
         let place = craft_seats::sits_behind(cell.peek(), &person, port, (beside.craft, nth))?;
-        self.carry_over(person.id, (beside.inside, beside.home), place)
+        self.carry_over(person.id, (inside, beside.home), place)
             .ok_or(Notice::CannotUse)
     }
 }
 
-/// Where the soles of somebody who comes through `port` can be, in metres of the inside of
-/// its craft.
-fn behind(port: &DockPort) -> Vec<Vec3> {
-    let [.., high] = port.half;
+/// Where the soles of somebody who comes in at `end` can be, in metres of its cell.
+fn behind(end: &End) -> Vec<Vec3> {
     (BEHIND_M.iter())
         .map(|&[back, side]| {
-            let at = port.at.point([-back, side, -high]);
+            let at = end.port.at.point([-back, side, end.floor()]);
             craft_seats::origin_over(at.map(|metres| metres as f32))
         })
         .collect()

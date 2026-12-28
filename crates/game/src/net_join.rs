@@ -137,6 +137,11 @@ impl Joining {
         crate::solo::now()
     }
 
+    /// Whether a host in this program plays the campaign (`campaign_host`).
+    fn has_campaign(&self) -> bool {
+        (self.own_host.as_ref()).is_some_and(|host| host.about().is_some())
+    }
+
     /// The client, locked from the net thread.
     pub(crate) fn client(&self) -> MutexGuard<'_, Client> {
         lock(&self.client)
@@ -1069,6 +1074,10 @@ pub fn install(
         others: Vec::new(),
     });
     app.insert_resource(OwnSeat(seat));
+    if joining.has_campaign() {
+        // This player can save and load, because the campaign runs in this program.
+        app.insert_resource(crate::sim_host::WorldHere { alone: true });
+    }
     app.init_resource::<SelectedPower>();
     app.insert_resource(SceneSwap {
         generation: 0,
@@ -1162,6 +1171,27 @@ fn waiting_screen(level: &Level, lifecycle: Option<&Lifecycle>) -> Loading {
 }
 
 impl Joined {
+    /// Whether a host in this program plays the campaign (`campaign_host`).
+    pub(crate) fn has_campaign(&self) -> bool {
+        self.joining.has_campaign()
+    }
+
+    /// The host in this program, when it plays a campaign.
+    pub(crate) fn campaign(&mut self) -> Option<&mut crate::own_host::OwnHost> {
+        let host = self.joining.own_host.as_mut();
+        host.filter(|host| host.about().is_some())
+    }
+
+    /// Whether the player has a character in an area that is there.
+    pub(crate) fn is_playing(&self) -> bool {
+        self.generation > 0 && self.job.is_none() && self.ended.is_none() && !self.rejoining
+    }
+
+    /// Whether a player drives the character, and no script.
+    pub(crate) fn has_player(&self) -> bool {
+        matches!(self.driver, Driver::Player(None))
+    }
+
     /// Live network facts, the frames around the crossings and the `feel`
     /// samples, for bug reports (`report::make`) and for the run's `net.json`.
     pub fn live_net_json(&mut self) -> serde_json::Value {

@@ -33,6 +33,8 @@ pub(crate) struct Stored {
     pub(crate) meta: saves::Meta,
     /// The save without what only the host knows, for the other players.
     pub(crate) copy: Vec<u8>,
+    /// The hash of the save's own bytes.
+    pub(crate) hash: blake3::Hash,
 }
 
 /// Who asked for a save.
@@ -45,7 +47,7 @@ pub(crate) enum Asker {
 }
 
 impl Task {
-    fn run(self) -> Result<Stored, String> {
+    pub(crate) fn run(self) -> Result<Stored, String> {
         let Self {
             save,
             level,
@@ -74,7 +76,12 @@ impl Task {
         // The whole save's hash (the VM's state too): a load of it says the same (`play::load`).
         let bytes = blake3::hash(&world);
         info!(target: "saves", id, tick, %hash, save = %bytes, "saved");
-        Ok(Stored { id, meta, copy })
+        Ok(Stored {
+            id,
+            meta,
+            copy,
+            hash: bytes,
+        })
     }
 }
 

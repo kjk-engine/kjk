@@ -156,6 +156,8 @@ pub(crate) type Watch = Box<dyn FnMut(&mut Universe, &UniverseStep) -> Result<()
 pub(crate) fn level_for(cell: CellId, space: &Level) -> Level {
     match cell {
         FIELD => crate::landing::field(space),
+        crate::ports::HALL => crate::ports::hall(space),
+        crate::decks::DECK | crate::decks::HOLD => crate::decks::deck(space, cell),
         _ => level_at(cell, space, space.vehicles()),
     }
 }
@@ -195,10 +197,20 @@ impl Trip {
 
     /// The same with what `change` does to the level.
     pub fn in_traffic_with(
-        (vehicles, universe): (vehicle_api::VehicleCatalog, UniverseCatalog),
+        catalogs: (vehicle_api::VehicleCatalog, UniverseCatalog),
         (place, away_m): (&str, [f64; 3]),
         change: impl FnOnce(Level) -> Level,
     ) -> Result<Self, String> {
+        let (drive, universe, ship) = Self::begin_in_traffic(catalogs, away_m, change)?;
+        Self::with(drive, universe, (ship, place), true)
+    }
+
+    /// Two players beside a courier in open space, where ships fly on their own.
+    pub fn begin_in_traffic(
+        (vehicles, universe): (vehicle_api::VehicleCatalog, UniverseCatalog),
+        away_m: [f64; 3],
+        change: impl FnOnce(Level) -> Level,
+    ) -> Result<(Drive, Arc<UniverseCatalog>, SimId), String> {
         let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
         let void = level_of("void", BoxWorld::new(), &vehicles);
         // Raiders and everybody else are at war, and both leave the players alone.
@@ -215,7 +227,7 @@ impl Trip {
         let at = [from[0] - 6.5, from[1] - 0.6, from[2] + 1.0];
         let ship = put_as(&mut drive, COURIER, at, (0.0, [0.0; 3]), |_| {})?;
         drive.universe.set_space_traffic(true);
-        Self::with(drive, universe, (ship, place), true)
+        Ok((drive, universe, ship))
     }
 
     /// The area `name` with the walls and the ground `solids`, and with the vehicles and the
@@ -247,19 +259,39 @@ impl Trip {
     }
 
     fn with(
-        mut drive: Drive,
+        drive: Drive,
         universe: Arc<UniverseCatalog>,
         (ship, home): (SimId, &str),
         lives: bool,
     ) -> Result<Self, String> {
-        drive.universe.set_space_lives(lives);
-        (drive.universe).set_home_in_space(Some(Origin::At(id(home))));
-        drive.craft = ship;
+        let mut trip = Self::over(drive, universe, (ship, home), lives);
+        let drive = &mut trip.drive;
         let inside = level_for(ABOARD, &drive.level);
         let (frame, config) = (frame_of(ABOARD, ship), WorldConfig::one_seat());
         (drive.universe).activate_cell(ABOARD, frame, inside, config)?;
+        stand_in(&mut trip.drive, GUEST, GUEST_AT)?;
+        stand_in(&mut trip.drive, PILOT, PILOT_AT)?;
+        let mut input = TickInput::default();
+        let (vehicle, seat) = (ship, 0);
+        input.act(PILOT, Action::EnterSeat { vehicle, seat });
+        trip.tick(&input)?;
+        trip.fly(Command::default(), 1.0)?;
+        trip.stood = Some(trip.guest()?);
+        Ok(trip)
+    }
+
+    /// A trip in `ship`, for players who are not aboard yet.
+    pub fn over(
+        mut drive: Drive,
+        universe: Arc<UniverseCatalog>,
+        (ship, home): (SimId, &str),
+        lives: bool,
+    ) -> Self {
+        drive.universe.set_space_lives(lives);
+        (drive.universe).set_home_in_space(Some(Origin::At(id(home))));
+        drive.craft = ship;
         let pilot = drive.player;
-        let mut trip = Self {
+        Self {
             drive,
             catalog: universe,
             ship,
@@ -274,16 +306,7 @@ impl Trip {
             backwards: false,
             hash: SnapshotHash([0; 32]),
             after: None,
-        };
-        stand_in(&mut trip.drive, GUEST, GUEST_AT)?;
-        stand_in(&mut trip.drive, PILOT, PILOT_AT)?;
-        let mut input = TickInput::default();
-        let (vehicle, seat) = (ship, 0);
-        input.act(PILOT, Action::EnterSeat { vehicle, seat });
-        trip.tick(&input)?;
-        trip.fly(Command::default(), 1.0)?;
-        trip.stood = Some(trip.guest()?);
-        Ok(trip)
+        }
     }
 
     pub fn tick(&mut self, input: &TickInput) -> Result<UniverseStep, String> {

@@ -1,22 +1,27 @@
 //! Checks of universes that are saved into a database while the game goes on.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use sim::probe::{Checks, check};
-use sim::{RowChange, RowKey, Rows, SnapshotHash, Universe, UniverseHead, Written};
-use sim_core::CellId;
+use sim::{
+    Command, RowChange, RowKey, Rows, RuleBook, Save, SnapshotHash, TickRate, Universe,
+    UniverseHead, Written,
+};
 use sim_core::tables::{KeyKind, RowSize, TableSpec, Tables};
+use sim_core::{CellId, SimId};
 use universe_host::keeper::{self, Kept, Writer};
 use universe_host::storage::{
     self, Claim, Commit, Database, DatabaseError, Files, InMemory, Players, Reason,
 };
 
+use crate::docks::ABOARD;
 use crate::handoffs::Dice;
+use crate::ramps::{AT_DOOR, THROUGH_DOOR, field};
 use crate::travel::Trip;
 
 /// A copy is made after so many ticks.
@@ -556,8 +561,75 @@ fn commits_that_fail() -> Result<String, String> {
     )
 }
 
+/// One player stands in an area and the other one flies the ship there. The game is saved. Then a
+/// lobby changes the world of the save: a third player can join, and the party has more credits.
+/// The universe goes on with this world, and the ship still has its inside and its pilot.
+fn a_new_party() -> Result<String, String> {
+    let mut trip = Trip::landed(field()?)?;
+    trip.walks(AT_DOOR)?;
+    let (area, _) = trip.walks(THROUGH_DOOR)?;
+    trip.reload()?;
+    let universe = &mut trip.drive.universe;
+    let rules = Arc::new(RuleBook::defaults());
+    let numbers = |universe: &mut Universe| -> Vec<SimId> {
+        let mut all = Vec::new();
+        for id in universe.active_cell_ids() {
+            let cell = universe.cell_mut(id).map(|cell| cell.snapshot().entities);
+            all.extend(cell.into_iter().flatten().map(|entity| entity.id));
+        }
+        all
+    };
+    let before = numbers(universe);
+    let cell = universe.cell_mut(area).ok_or("the area does not run")?;
+    let world = cell.sim_mut();
+    let (tick, level) = (world.tick(), world.level().clone());
+    let mut save = Save {
+        hz: TickRate::default().hz(),
+        level: level.id(),
+        script: world.script_state().clone(),
+        snapshot: world.snapshot(),
+        stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
+    };
+    save.script.gold += 77;
+    let gold = save.script.gold;
+    let world = save.world_with_rules(&level, 3, Some(tick), rules)?;
+    universe.put_world(area, world)?;
+    trip.fly(Command::default(), 1.0)?;
+    trip.is_steered()?;
+    let universe = &mut trip.drive.universe;
+    let after = numbers(universe);
+    let once: BTreeSet<SimId> = after.iter().copied().collect();
+    let golds: Vec<i32> = (universe.active_cell_ids().into_iter())
+        .filter_map(|id| Some(universe.cell(id)?.sim().script_state().gold))
+        .collect();
+    let seats = (universe.cell_mut(area)).map(|cell| cell.snapshot().seats());
+    let all_there = before.iter().all(|id| once.contains(id));
+    // The second player gets back into the ship.
+    trip.walks([23.0, 9.0])?;
+    let (home, _) = trip.walks([23.0, 3.5])?;
+    check(
+        all_there
+            && once.len() == after.len()
+            && golds.iter().all(|own| *own == gold)
+            && golds.len() == 2
+            && seats == Some(3)
+            && home == ABOARD,
+        format!(
+            "{} characters and ships before and {} after it, each with a number of its own: {}. The areas have {golds:?} credits and room for {seats:?} players. The second player got back into the ship: {}",
+            before.len(),
+            after.len(),
+            once.len() == after.len(),
+            home == ABOARD
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        ("a new party in a saved universe", a_new_party()),
         ("a flight in a database", a_flight_in_a_database()),
         ("the tables of mods in a database", tables()),
         ("a database in a folder", a_folder()),

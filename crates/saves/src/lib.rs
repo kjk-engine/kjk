@@ -79,7 +79,8 @@ pub fn folder(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .or_else(|| store::kjk_folder(&var).map(|folder| folder.join("saves")))
 }
 
-const WORLD: &str = "save.kjkv";
+/// The file with the world in the folder of a save.
+pub const WORLD: &str = "save.kjkv";
 const META: &str = "meta.json";
 /// The player's progress by the games' names (`story`).
 const STORY: &str = "story.json";

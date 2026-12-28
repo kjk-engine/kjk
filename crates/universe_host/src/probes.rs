@@ -2,6 +2,7 @@
 //! (`rig`), part of `kjk net probes`.
 
 mod ahead;
+mod areas;
 mod bad_link;
 mod changes;
 mod characters;
@@ -53,6 +54,7 @@ pub fn sessions() -> Vec<Session> {
     [
         sessions::SESSIONS,
         changes::SESSIONS,
+        areas::SESSIONS,
         limits::SESSIONS,
         hostile::SESSIONS,
         waits::SESSIONS,

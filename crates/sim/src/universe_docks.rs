@@ -4,21 +4,25 @@
 //! crafts are joined at their ports and the insides of both are known cells. It
 //! follows from the crafts alone, so a loaded game and a host that has just
 //! started make the same one.
+//!
+//! The rooms of two ships meet at their ports, so people see and fight through the
+//! doorway. An area of the game that is the inside of a ship is not where the port is.
+//! People then come out at a door of the area (`crate::universe_ports`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use collision::UNIT;
-use sim_core::universe::{CellFrame, CellKind, FrameMotion, Portal, PortalSpec, RigidXform};
+use sim_core::universe::{CellFrame, CellKind, FrameMotion, Portal, RigidXform, frame_and_parents};
 use sim_core::{CellId, SimId};
 use sim_world::craft::RigidState;
 
 use crate::universe::Universe;
+use crate::universe_ports::way_between;
 use crate::world::craft_docks::{Joined, joined};
 
 /// The two highest bits in the number of a doorway. The others are the number of
 /// the craft that is held. A craft has only one port in use when it is held, and the
 /// number of an entity has neither of the two bits.
-const DOORWAY: u32 = 0b10 << 30;
+pub(crate) const DOORWAY: u32 = 0b10 << 30;
 
 /// Where the box of a doorway begins and ends in front of the port, in metres.
 /// Who goes through comes out as far behind the other port as the box begins, so
@@ -28,8 +32,9 @@ pub(crate) const BOX_M: [f32; 2] = [0.1, 1.1];
 /// How far the seam of a doorway reaches, in metres.
 pub(crate) const BAND_M: f32 = 4.0;
 
-/// Whether `portal` is a doorway between two docked crafts.
-const fn is_doorway(portal: &Portal) -> bool {
+/// Whether `portal` is a doorway between two docked crafts, or one between a ship and the area
+/// behind a port (`crate::universe_ports`).
+pub(crate) const fn is_doorway(portal: &Portal) -> bool {
     portal.spec.id >> 30 == DOORWAY >> 30
 }
 
@@ -41,23 +46,51 @@ impl Universe {
     }
 
     /// Opens the doorway between two crafts that have docked, and takes away
-    /// those of crafts that have parted.
+    /// those of crafts that have parted. A port of a station can lead into an area.
     pub(crate) fn dock_doors(&mut self, joined: &[(CellId, Joined)]) {
         let insides = self.insides();
         let had_none = !self.portals().iter().any(is_doorway);
-        if insides.len() < 2 && had_none {
+        let gates = self.gates(joined);
+        let gate_doors = self.gate_doors(&gates, &insides);
+        if insides.len() < 2 && had_none && gate_doors.is_empty() {
             return;
         }
-        let wanted: Vec<Portal> = (joined.iter())
-            .filter_map(|(_, pair)| {
-                doorway(
-                    pair,
-                    *insides.get(&pair.craft)?,
-                    *insides.get(&pair.parent)?,
-                )
-            })
-            .collect();
+        let mut wanted = gate_doors;
+        for (home, pair) in joined {
+            if gates.iter().any(|gate| gate.held == pair.craft) {
+                continue;
+            }
+            let ends = (insides.get(&pair.craft)).zip(insides.get(&pair.parent));
+            let Some((&craft, &parent)) = ends else {
+                continue;
+            };
+            let one = self.end_inside((*home, pair.craft), craft, &pair.port);
+            let other = self.end_inside((*home, pair.parent), parent, &pair.parent_port);
+            wanted.extend(
+                (one.zip(other)).and_then(|(one, other)| way_between(pair.craft, [one, other])),
+            );
+        }
         self.replace_portals(wanted, is_doorway);
+    }
+
+    /// The ships that people leave through their insides, also those that still wait for the area
+    /// inside of them.
+    pub(crate) fn ships_with_insides(&self) -> BTreeSet<SimId> {
+        let waiting = self.space.awaited.keys().copied();
+        self.insides().into_keys().chain(waiting).collect()
+    }
+
+    /// The cells inside of ships, each with its ship. A ship whose inside is an area of the
+    /// game can have several of them.
+    pub(crate) fn decks(&self) -> BTreeMap<CellId, SimId> {
+        let ship = |deck: &CellFrame| {
+            (frame_and_parents(self.frames(), deck.id))
+                .take_while(|frame| frame.kind == CellKind::Interior)
+                .find_map(|frame| Some(inside(frame)?.0))
+        };
+        (self.frames().values())
+            .filter_map(|frame| Some((frame.id, ship(frame)?)))
+            .collect()
     }
 
     /// Every craft that is in its place at a port of another one, with the cell of both.
@@ -82,36 +115,8 @@ fn inside(frame: &CellFrame) -> Option<(SimId, CellId)> {
     }
 }
 
-/// The doorway of `pair` between the cell inside of the craft and the one inside
-/// of its parent. Both boxes are given along the axes of their ports. There is
-/// none when a port is out of the reach of a cell.
-fn doorway(pair: &Joined, craft: CellId, parent: CellId) -> Option<Portal> {
-    let [near, far] = BOX_M.map(|metres| metres / UNIT);
-    // The narrower of the two doors is the one that everybody has to fit through.
-    let side = |axis: usize| {
-        sim_core::math::fmin(pair.port.half[axis], pair.parent_port.half[axis]) / UNIT
-    };
-    let (low, high) = ([near, -side(1), -side(2)], [far, side(1), side(2)]);
-    let mut portal = Portal::new(PortalSpec {
-        id: DOORWAY | pair.craft.0,
-        cell_a: craft,
-        cell_b: parent,
-        a_to_b_min_units: low,
-        a_to_b_max_units: high,
-        b_to_a_min_units: low,
-        b_to_a_max_units: high,
-        band_half_depth_units: BAND_M / UNIT,
-        open: true,
-    });
-    portal.rest = [
-        way_in(craft, &pair.port.at)?,
-        way_in(parent, &pair.parent_port.at)?,
-    ];
-    Some(portal)
-}
-
-/// The way from the axes of the doorway `at` to those of the cell inside of its craft.
-/// The middle of that cell is the middle of the craft.
+/// The way from the axes of the doorway `at` to those of the cell `cell`. The doorway is seen
+/// from that cell.
 pub(crate) fn way_in(cell: CellId, at: &RigidState) -> Option<RigidXform> {
     let there = CellFrame::root(cell).at_craft(at.pos, at.rot)?;
     Some(there.way_to_parent())

@@ -263,6 +263,12 @@ impl Universe {
         self.space.skyways.stations.get(&id).copied()
     }
 
+    /// The stations that are crafts now, each with its craft.
+    pub(crate) fn stations(&self) -> impl Iterator<Item = (InternId, SimId)> {
+        let all = self.space.skyways.stations.iter();
+        all.map(|(station, craft)| (*station, *craft))
+    }
+
     /// The part of a tick in which ships fly on their own.
     pub(crate) fn fly_traffic(&mut self) {
         let clock = self.campaign().clock;

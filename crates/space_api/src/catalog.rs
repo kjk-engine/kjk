@@ -240,6 +240,15 @@ pub struct StationDef {
     pub reach_m: f32,
 }
 
+/// What the mods say about a planet of the games' galaxy map. The rest is in the row of
+/// `planetary.2da`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MapRow {
+    pub name: Option<ShownText>,
+    pub model: Option<String>,
+    pub icon: Option<String>,
+}
+
 /// A place on a body or in a station where an area is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SiteDef {
@@ -349,6 +358,8 @@ pub struct UniverseCatalog {
     traffic: Table<TrafficDef>,
     places: Table<Place>,
     encounters: OwnEncounters,
+    /// By the rows of `planetary.2da`.
+    map_rows: BTreeMap<u8, MapRow>,
     wants: Wants,
     /// How more generated systems come in.
     pub(crate) growth: Growth,
@@ -846,6 +857,17 @@ impl UniverseCatalog {
                 }
             }
         }
+        let mut on_map: BTreeMap<u8, &str> = BTreeMap::new();
+        let bodies = (self.bodies.values()).map(|def| (&def.name, &def.record.map_rows));
+        let stations = (self.stations.values()).map(|def| (&def.name, &def.record.map_rows));
+        for (name, rows) in bodies.chain(stations) {
+            for (nth, row) in rows.iter().enumerate() {
+                if let Some(other) = on_map.insert(*row, name) {
+                    let why = format!("`{other}` has the row {row} of the galaxy map already");
+                    faults.add(name, &format!("map_rows[{nth}]"), why);
+                }
+            }
+        }
         for body in self.bodies.values() {
             let rocks = matches!(body.record.kind, BodyKind::Belt | BodyKind::Ring);
             if rocks && !body.record.sites.is_empty() {
@@ -1193,6 +1215,52 @@ impl UniverseCatalog {
             .filter_map(|site| Some((site, site.record.galaxy_map.as_ref()?)))
     }
 
+    /// What the mods say about the planet in the row `row` of `planetary.2da`.
+    pub fn map_row(&self, row: u8) -> Option<&MapRow> {
+        self.map_rows.get(&row)
+    }
+
+    /// This catalogue with what the mods say about the planets of the games' galaxy map.
+    /// `is_changed` tells whether a mod wrote a field of a record.
+    #[must_use]
+    pub fn with_map_rows(mut self, is_changed: impl Fn(&str, &str) -> bool) -> Self {
+        self.map_rows.clear();
+        let bodies = (self.bodies.values()).map(|def| {
+            let record = &def.record;
+            let look = record.look.as_deref();
+            (&def.name, &record.name, look, &record.map_rows)
+        });
+        let stations = (self.stations.values())
+            .map(|def| (&def.name, &def.record.name, None, &def.record.map_rows));
+        for (id, name, look, rows) in bodies.chain(stations) {
+            if rows.is_empty() {
+                continue;
+            }
+            let look = self.look(look).map(|look| {
+                let of_look = |field: &str| is_changed(id, "look") || is_changed(&look.name, field);
+                let model = look.record.model.clone().filter(|_| of_look("model"));
+                (model, look.record.icon.clone().filter(|_| of_look("icon")))
+            });
+            let (model, icon) = look.unwrap_or_default();
+            let row = MapRow {
+                name: is_changed(id, "name").then(|| name.clone()),
+                model,
+                icon,
+            };
+            if row != MapRow::default() {
+                (self.map_rows).extend(rows.iter().map(|nth| (*nth, row.clone())));
+            }
+        }
+        self
+    }
+
+    /// This catalogue with the planets that `other` has on the games' galaxy map.
+    #[must_use]
+    pub fn with_map_rows_of(mut self, other: &Self) -> Self {
+        self.map_rows.clone_from(&other.map_rows);
+        self
+    }
+
     /// The name of a site as the player reads it. A site without a name of its
     /// own has the name of its body or its station.
     pub fn site_name(&self, site: &SiteDef) -> Option<&ShownText> {
@@ -1474,6 +1542,12 @@ fn site(id: InternId, name: &str, record: SiteRecord) -> Result<SiteDef, FieldEr
         return Err(FieldError::new(
             "transition",
             "no version of kjk can fly down to a planet without a break yet. Use `loading` or `masked`",
+        ));
+    }
+    if record.transition == TransitionKind::Masked && record.least_ms == 0 {
+        return Err(FieldError::new(
+            "least_ms",
+            "a `masked` way needs the time that it takes at least, such as 8000",
         ));
     }
     if record.landings.len() > MOST_LANDINGS {

@@ -257,6 +257,8 @@ pub(crate) fn run(
         aim: args.aim.as_deref(),
         sim_blades: args.sim_blades,
         save: saved.as_ref().map(|(save, _)| save),
+        save_id: args.load.as_deref(),
+        has_settings: !args.headless,
         party: ByHandParty {
             followers: &args.followers,
             gold: args.gold,
@@ -280,10 +282,7 @@ pub(crate) fn run(
         force_stand_in: false,
     };
     let (lobby, id, port) = (args.lobby, args.load.clone(), args.port);
-    let flies = kjk_game::own_host::has_travel(stage)
-        && spec.moves.is_none()
-        && spec.aim.is_none()
-        && !spec.relay;
+    let flies = kjk_game::own_host::has_travel(stage) && spec.moves.is_none() && spec.aim.is_none();
     launch(
         args.cmds.as_deref().unwrap_or(""),
         args.headless,
@@ -326,6 +325,8 @@ pub(crate) fn run(
                         address: spec.address,
                         password: spec.password,
                         steam: spec.steam,
+                        relay: spec.relay,
+                        relay_url: spec.relay_url,
                         allow_client_mods: spec.allow_client_mods,
                     },
                     sheet: spec.sheet,

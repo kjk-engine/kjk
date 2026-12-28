@@ -181,6 +181,7 @@ fn of_cell(tick: &UniverseRecordedTick, whole: &Universe, cell: CellId) -> Unive
         RecordedCellLifecycle::HandOff { lead: ship, .. }
         | RecordedCellLifecycle::InterruptTravel { ship } => has(*ship),
         RecordedCellLifecycle::AddCharacter { new, .. } => new.cell == cell,
+        RecordedCellLifecycle::RefuseNamedModule { .. } => true,
         RecordedCellLifecycle::ActivateCell { .. }
         | RecordedCellLifecycle::DemoteCell { .. }
         | RecordedCellLifecycle::DiscardCell { .. }

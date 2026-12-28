@@ -59,8 +59,8 @@ pub struct CellInterest {
     /// The player's own body and craft are the first of them.
     pub always: Vec<SimId>,
     /// The character stands in a doorway to the cell, or has walked on behind
-    /// it. Until the player's client has the cell, it cannot go through, so this
-    /// cell is sent before others.
+    /// it, or the player waits to change into it. Until the player's client has the
+    /// cell, it cannot go there, so this cell is sent before others.
     pub waited_for: bool,
 }
 
@@ -102,6 +102,8 @@ pub struct Doors<'a> {
     portals: BTreeMap<CellId, Vec<&'a Portal>>,
     /// The inside of each craft that has one.
     insides: BTreeMap<SimId, CellId>,
+    /// The cells inside of crafts, each with its craft.
+    decks: BTreeMap<CellId, SimId>,
 }
 
 impl<'a> Doors<'a> {
@@ -116,16 +118,15 @@ impl<'a> Doors<'a> {
             universe,
             portals,
             insides: universe.insides(),
+            decks: universe.decks(),
         }
     }
 
     /// The craft that carries the character `body` of the cell `home`: the one in
     /// whose seat it sits, or the one whose inside the cell is.
     fn carrier(&self, body: SimId, home: CellId, snapshots: &Snapshots) -> Option<SimId> {
-        self.sits_in(body, home, snapshots).or_else(|| {
-            let mut insides = self.insides.iter();
-            insides.find_map(|(craft, inside)| (*inside == home).then_some(*craft))
-        })
+        let sits_in = self.sits_in(body, home, snapshots);
+        sits_in.or_else(|| self.decks.get(&home).copied())
     }
 
     /// The craft of the cell `home` in whose seat the character `body` sits.
@@ -141,6 +142,9 @@ impl<'a> Doors<'a> {
     fn way_in(&self, craft: SimId, snapshots: &Snapshots) -> Option<CellId> {
         if let Some(own) = self.insides.get(&craft) {
             return Some(*own);
+        }
+        if let Some(area) = self.universe.area_at_port(craft) {
+            return Some(area);
         }
         let home = self.universe.entity_cell(craft)?;
         let crafts = &snapshots.get(&home)?.crafts;
@@ -286,7 +290,8 @@ impl<'a> Doors<'a> {
         }
         add_near(&mut set, &others);
         for has in &mut set.0 {
-            has.waited_for = waits.iter().any(|(_, other)| *other == has.cell);
+            has.waited_for = waits.iter().any(|(_, other)| *other == has.cell)
+                || self.universe.goes_to(seat) == Some(has.cell);
         }
 
         let own = body.map(|body| body.id);

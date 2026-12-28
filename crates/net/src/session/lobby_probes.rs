@@ -2,13 +2,15 @@
 //! back as written, and a host's lobby with real clients joined to it by
 //! hand, in virtual time.
 
+use std::net::SocketAddr;
+
 use ::session::lobby::Pick;
 use ::session::lobby::probes::usual;
 use sim::{Level, Seat, SimWorld, TickInput, TickRate};
 
 use super::client::{Client, ClientConfig, ClientEvent};
 use super::msg::{LevelRequest, Message};
-use super::server::{Server, ServerConfig, ServerEvent};
+use super::server::{SeatKey, Server, ServerConfig, ServerEvent};
 use crate::handshake::{self, Credentials, Refusal};
 use crate::link::Config;
 use crate::probes::Probes;
@@ -722,6 +724,64 @@ fn hero_away(probes: &mut Probes) {
     }
 }
 
+/// The game goes to a host whose own player joins like the others, over a socket and with a token
+/// (`Server::reserve_for_host`).
+fn host_with_token(probes: &mut Probes) {
+    const TOKEN: u64 = 0x1234_5678;
+    let Some(key) = SeatKey::of(TOKEN) else {
+        return;
+    };
+    let mut room = Room::new();
+    let mia = room.join("Mia", BUILD);
+    room.join("Kalle", BUILD);
+    room.pump(20);
+    room.server().start();
+    room.begin_with(&MIA_LEADS);
+    let until = room.now.plus(seconds(60) as u64 * STEP_US);
+    let kept = room.server().reserve_for_host(key, until);
+    // Somebody who is faster than the host's own game does not get the seat.
+    let late = room.join("Late", BUILD);
+    room.pump(20);
+    let own = |name: &str| Credentials {
+        reconnect: Some(TOKEN),
+        ..credentials(name, BUILD)
+    };
+    let host = room.join_from(Peer::Local(50), own("host"));
+    room.pump(20);
+    let seats = [
+        room.seat(mia),
+        room.seat(1),
+        room.seat(late),
+        room.seat(host),
+    ];
+    probes.check(
+        "lobby: a host whose player joins with a token",
+        "Mia has seat 0 and Kalle seat 2. The seat 1 is kept for the host's own player, and somebody else who joins before gets none",
+        kept == Some(Seat(1)) && seats == [Some(0), Some(2), None, Some(1)],
+        format!("kept {kept:?}, seats {seats:?}"),
+    );
+
+    let here = SocketAddr::from(([127, 0, 0, 1], 4_000));
+    let now = room.now;
+    let stays = room.server().host_goes_first(now, key, here);
+    quit(&mut room, mia);
+    room.pump(20);
+    let now = room.now;
+    let goes = room.server().host_goes_first(now, key, here);
+    room.pump(20);
+    let moved = |event: &ClientEvent| matches!(event, ClientEvent::Moved { to, .. } if *to == here);
+    let is_told = room.seen[host].iter().any(moved);
+    let again = room.join_from(Peer::Local(51), own("host"));
+    room.pump(20);
+    let seat = room.seat(again);
+    probes.check(
+        "lobby: such a host takes the main character when its player leaves",
+        "the host's own player stays while Mia plays, and joins once more into seat 0 when Mia has left",
+        stays == Some(Peer::Local(50)) && goes.is_none() && is_told && seat == Some(0),
+        format!("before {stays:?}, after {goes:?}, told {is_told}, seat {seat:?}"),
+    );
+}
+
 /// The lobby's checks.
 pub fn probes() -> Probes {
     let mut probes = Probes::default();
@@ -735,5 +795,6 @@ pub fn probes() -> Probes {
     hero_leaves_at_start(&mut probes);
     hero_away(&mut probes);
     hero_for_the_session(&mut probes);
+    host_with_token(&mut probes);
     probes
 }

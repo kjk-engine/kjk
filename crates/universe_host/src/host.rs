@@ -45,6 +45,9 @@ pub use harbour::Passage;
 
 /// The cells of the players are read once in so many ticks.
 const INTEREST_EVERY: u64 = 8;
+/// So many ticks a game that the caller holds goes on after an action. The code of a mod hears of
+/// the action in the first tick, and of what came of its own answer a little later.
+const ANSWER_TICKS: u64 = 4;
 /// A host that is this far behind its clock does not catch up. It goes on from
 /// the time that it is.
 const MAX_BEHIND_US: u64 = 200_000;
@@ -120,6 +123,13 @@ pub trait Cells: Send {
         let _ = sites;
     }
 
+    /// Players wait for these modules, which are no active cells. The game loads them. This is
+    /// said before each `choose` as long as somebody waits. The answer is the modules that the
+    /// game cannot load. Their players stay where they are.
+    fn modules_wanted(&mut self, modules: &[String]) -> Vec<String> {
+        modules.to_vec()
+    }
+
     /// Tells the game how many active cells the universe itself runs right now
     /// (`Universe::living_cells`) and the universe's active-cell limit
     /// (`UniverseMode::max_active_cells`). Those cells occupy slots against `max_active` and
@@ -188,6 +198,9 @@ pub enum HostEvent {
     /// where they are, and everybody plays on. The request is gone, so the
     /// script has to ask again.
     Refused { module: String, why: GroupMove },
+    /// Players wanted to go to `module`, and the game cannot load it. They stay where they
+    /// are, and everybody plays on.
+    NoModule { module: String },
     /// The character of `seat` waits for `cell`, which cannot run.
     /// Every cell that runs has a character in it, or a player sees it, or a
     /// character waits for it too. The character goes on when one of them is
@@ -293,6 +306,10 @@ pub struct UniverseHost {
     rooms: BTreeMap<CellId, InternId>,
     /// No module starts ([`Self::stay`]).
     stays: bool,
+    /// The caller holds the game ([`Self::hold`]).
+    is_held: bool,
+    /// The last tick that the universe takes although the caller holds the game.
+    answers_until: u64,
     /// The modules that were refused after the last tick.
     refused: Vec<(String, GroupMove)>,
     events: VecDeque<HostEvent>,
@@ -363,6 +380,8 @@ impl UniverseHost {
             over_areas: BTreeSet::new(),
             rooms: BTreeMap::new(),
             stays: false,
+            is_held: false,
+            answers_until: 0,
             refused: Vec::new(),
             events: VecDeque::new(),
             keeper: None,
@@ -381,6 +400,31 @@ impl UniverseHost {
     pub fn stay(mut self) -> Self {
         self.stays = true;
         self
+    }
+
+    /// Holds the game or lets it go on, for example while a menu is open in a game that one
+    /// person plays alone. The world stands still for all players. The universe still takes a few
+    /// ticks after each action that a player sends, so what the player does in the menu happens.
+    pub fn hold(&mut self, now: NetTime, server: &mut Server, holds: bool) {
+        if self.is_held == holds {
+            return;
+        }
+        self.is_held = holds;
+        if self.state != State::Running {
+            return;
+        }
+        self.clock = None;
+        match holds {
+            // A tick on its way is still told to the players, and the hold comes after it.
+            true if self.stepper.in_flight() > 0 => {}
+            true => server.hold(),
+            false => server.release(now),
+        }
+    }
+
+    /// Whether the universe takes a few ticks for an action although the caller holds the game.
+    pub fn answers(&self) -> bool {
+        self.is_held && self.tick < self.answers_until
     }
 
     /// The last tick that was queued.
@@ -648,6 +692,16 @@ impl UniverseHost {
                 }
                 goes
             }
+            State::Running if self.is_held => {
+                if !server.waiting().is_empty() {
+                    self.answers_until = self.tick + ANSWER_TICKS;
+                }
+                if self.tick >= self.answers_until {
+                    return false;
+                }
+                server.release(now);
+                server.can_step(now)
+            }
             State::Running if server.can_step(now) => true,
             State::Running => {
                 self.clock = None;
@@ -790,6 +844,12 @@ impl UniverseHost {
         self.note_break(now, server, view.paused_by);
         if !view.wanted_sites.is_empty() {
             self.cells.sites_wanted(&view.wanted_sites);
+        }
+        if !view.wanted_modules.is_empty() {
+            for module in self.cells.modules_wanted(&view.wanted_modules) {
+                (self.stepper).queue_refuse_named_module(module.clone());
+                self.events.push_back(HostEvent::NoModule { module });
+            }
         }
         self.change_cells(server, moment.tick);
         self.welcome(server, &view.without);
@@ -938,7 +998,14 @@ impl UniverseHost {
             }
             (State::Paused(_), None) => {
                 self.state = State::Running;
-                server.release(now);
+                match self.is_held {
+                    true => server.hold(),
+                    false => server.release(now),
+                }
+            }
+            (State::Running, None) if self.is_held && self.tick >= self.answers_until => {
+                self.clock = None;
+                server.hold();
             }
             (State::Running, None) => {}
         }

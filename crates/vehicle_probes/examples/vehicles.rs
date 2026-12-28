@@ -9,7 +9,7 @@ use sim::probe::Checks;
 
 fn main() -> ExitCode {
     #[allow(clippy::type_complexity)]
-    let groups: [(&str, fn() -> Checks); 64] = [
+    let groups: [(&str, fn() -> Checks); 67] = [
         ("seats", vehicle_probes::seats),
         ("hover", vehicle_probes::hover),
         ("wheels and legs", vehicle_probes::rolling::probes),
@@ -56,6 +56,8 @@ fn main() -> ExitCode {
         ("landing", vehicle_probes::landing::probes),
         ("decks", vehicle_probes::decks::probes),
         ("ramps", vehicle_probes::ramps::probes),
+        ("ports into areas", vehicle_probes::ports::probes),
+        ("areas inside of ships", vehicle_probes::ship_areas::probes),
         ("forced docks", vehicle_probes::forced::probes),
         ("escape pods", vehicle_probes::pods::probes),
         ("a raid", vehicle_probes::raid::probes),

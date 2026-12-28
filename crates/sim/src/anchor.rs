@@ -1,12 +1,16 @@
 //! Cells whose origin follows an entity, such as the inside of a ship that
 //! flies through a space cell ([`FrameMotion::Anchored`]).
+//!
+//! The origin of a cell is the middle of its anchor. An area of the game that is the inside
+//! of a ship has an origin of its own, and the record of the ship says where the ship is in
+//! the area (`VehicleDef::body_of_inside`).
 
 use std::collections::BTreeMap;
 
 use collision::UNIT;
 use sim_core::universe::{CellFrame, FrameMotion, Portal, RigidXform, frame_and_parents};
-use sim_core::{CellId, DetQuat, SimId};
-use sim_world::craft::CraftBody;
+use sim_core::{CellId, CellKind, DetQuat, SimId};
+use sim_world::craft::RigidState;
 
 use crate::cell_world::CellWorld;
 use crate::math::{Vec3, add, cross, scale};
@@ -89,7 +93,7 @@ fn place(
         ..frame
     };
     let cell = cells.get_mut(&home)?;
-    if let Some(CraftBody { body, .. }) = cell.craft_body(entity) {
+    if let Some(body) = body_of(&frame, cell, entity) {
         return there.at_craft(body.pos, body.rot);
     }
     let state = cell.entity(entity)?;
@@ -100,6 +104,17 @@ fn place(
         ..there
     };
     there.checked().ok().filter(|_| !dead)
+}
+
+/// The body that the cell of `frame` moves with, when its anchor `entity` is a craft in
+/// `cell`. It has the origin and the axes of the frame.
+fn body_of(frame: &CellFrame, cell: &mut CellWorld, entity: SimId) -> Option<RigidState> {
+    let craft = cell.craft_body(entity)?;
+    if frame.kind != CellKind::Interior {
+        return Some(craft.body);
+    }
+    let vehicle = cell.sim().level().vehicles().vehicle(craft.class);
+    Some(vehicle.map_or(craft.body, |vehicle| vehicle.body_of_inside(&craft.body)))
 }
 
 /// How something moves through the universe, along the axes of a cell.
@@ -146,8 +161,8 @@ pub(crate) fn speeds(frames: &Frames, cells: &mut Cells) -> BTreeMap<[CellId; 2]
             return None;
         };
         let parent = cells.get_mut(&cell)?;
-        let (velocity, spin) = match parent.craft_body(entity) {
-            Some(CraftBody { body, .. }) => (body.vel, body.spin),
+        let (velocity, spin) = match body_of(frame, parent, entity) {
+            Some(body) => (body.vel, body.spin),
             None => (parent.entity(entity)?.velocity, [0.0; 3]),
         };
         Some((
@@ -175,8 +190,7 @@ pub(crate) fn moving(
     moving_with(frames, place, |frame| {
         let entity = anchor(frame)?;
         let cell = cells.get_mut(homes.get(&entity)?)?;
-        let body = cell.craft_body(entity).map(|craft| craft.body);
-        Some(match body {
+        Some(match body_of(frame, cell, entity) {
             Some(body) => Moving {
                 velocity: body.vel,
                 spin: body.spin,
@@ -189,10 +203,9 @@ pub(crate) fn moving(
     })
 }
 
-/// The same when `of` tells how the anchor of a frame moves. The velocity is along
-/// the axes of the cell that the anchor is in, and the spin is about the anchor's
-/// own axes. A client calls this too, for the cells that it moves ahead of the
-/// host.
+/// The same when `of` tells how the origin of a frame moves with its anchor. The velocity is
+/// along the axes of the cell that the anchor is in, and the spin is about the axes of the
+/// frame. A client calls this too, for the cells that it moves ahead of the host.
 pub fn moving_with(
     frames: &Frames,
     (cell, at): (CellId, Vec3),

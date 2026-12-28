@@ -6,12 +6,14 @@
 //! areas where the party can arrive. The records have the same form as those of a
 //! mod, so a mod can add a moon to Dantooine or move Citadel Station.
 //!
-//! The galaxy map of the two games still reads `planetary.2da`, and the scripts of
-//! the games still say where the party goes. No site of these records asks for a
-//! place on the galaxy map, so the map shows every planet once.
+//! The scripts of the games say where the party goes from the galaxy map. The planets of
+//! the map are the rows of `planetary.2da`, and `map_rows` says which row a place has. No
+//! site of these records asks for a place on the galaxy map, so the map shows every planet
+//! once.
 //!
 //! The Ebon Hawk, the Leviathan, the Harbinger and the Ravager are ships and no
-//! stations. They are not in the records yet.
+//! stations. Each has a file of its own, and its inside is the area of the game that shows it.
+//! The ships are there for mods. The games themselves put none of them anywhere.
 
 use record::{ContentRecords, GameRecords, own_records};
 use sim_world::engine::{EngineBuilder, EngineError, NativePlugin};
@@ -22,6 +24,35 @@ pub const OWNER: &str = "kjk.space";
 
 const KOTOR: (&str, &str) = ("k1.rec.toml", include_str!("../records/k1.rec.toml"));
 const TSL: (&str, &str) = ("tsl.rec.toml", include_str!("../records/tsl.rec.toml"));
+
+const EBON_HAWK: (&str, &str) = (
+    "ebon_hawk.rec.toml",
+    include_str!("../records/ebon_hawk.rec.toml"),
+);
+const CAPITAL_SPACE: (&str, &str) = (
+    "capital_space.rec.toml",
+    include_str!("../records/capital_space.rec.toml"),
+);
+const LEVIATHAN: (&str, &str) = (
+    "leviathan.rec.toml",
+    include_str!("../records/leviathan.rec.toml"),
+);
+const HARBINGER: (&str, &str) = (
+    "harbinger.rec.toml",
+    include_str!("../records/harbinger.rec.toml"),
+);
+const RAVAGER: (&str, &str) = (
+    "ravager.rec.toml",
+    include_str!("../records/ravager.rec.toml"),
+);
+
+/// What the record of the Ebon Hawk says in KOTOR, and what it says in KOTOR 2. The first pair is
+/// the area inside of the ship, which has the same rooms in both games. The second one is the
+/// line of the talk table with the name of the ship.
+const HAWK_IN_TSL: [(&str, &str); 2] = [
+    ("\"ebo_m12aa\"", "\"003ebo\""),
+    ("strref = 33570", "strref = 112771"),
+];
 
 /// The name of this crate in an engine. Its records belong to `kjk.space` all the same
 /// ([`OWNER`]), so that a mod names the planets of the games in the same way as those of kjk.
@@ -49,11 +80,17 @@ pub fn register(engine: &mut EngineBuilder) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// The records of the star systems of `game`. Jedi Academy has none.
+/// The records of the star systems and the ships of `game`. Jedi Academy has none.
 pub fn records(game: Game) -> Result<ContentRecords, String> {
     match game {
-        Game::Kotor1 => own_records(OWNER, &[KOTOR]),
-        Game::Kotor2 => own_records(OWNER, &[TSL]),
+        Game::Kotor1 => own_records(OWNER, &[KOTOR, EBON_HAWK, CAPITAL_SPACE, LEVIATHAN]),
+        Game::Kotor2 => {
+            let (name, text) = EBON_HAWK;
+            let hawk = (HAWK_IN_TSL.iter())
+                .fold(text.to_string(), |text, (from, to)| text.replace(from, to));
+            let files = [TSL, (name, &hawk), CAPITAL_SPACE, HARBINGER, RAVAGER];
+            own_records(OWNER, &files)
+        }
         Game::JediAcademy => Ok(ContentRecords::default()),
     }
 }

@@ -80,7 +80,9 @@ impl Sky {
 
 impl Universe {
     /// The areas that ships fly down to and that no active cell has, by rising number. The
-    /// host loads them. A ship waits above an area until its cell is active.
+    /// host loads them. A ship waits above an area until its cell is active. The areas behind the
+    /// ports where a player's ship is docked are among them, also when they run, so that the host
+    /// does not store them.
     pub fn wanted_sites(&mut self) -> Vec<InternId> {
         let mut wanted = Vec::new();
         for cell in self.active_cell_ids() {
@@ -101,13 +103,19 @@ impl Universe {
                 site.is_some_and(|site| self.area_of(&site.record.module).is_none())
             }));
         }
+        let joined = self.joined_crafts();
+        for gate in self.gates(&joined) {
+            if !self.crew_of(gate.home, gate.ship).is_empty() {
+                wanted.push(gate.site);
+            }
+        }
         wanted.sort_unstable();
         wanted.dedup();
         wanted
     }
 
     /// The active cell of the area `module`.
-    fn area_of(&self, module: &str) -> Option<CellId> {
+    pub(crate) fn area_of(&self, module: &str) -> Option<CellId> {
         (self.frames().values())
             .filter(|frame| frame.kind != CellKind::Space)
             .map(|frame| frame.id)

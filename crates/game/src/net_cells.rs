@@ -331,12 +331,21 @@ pub struct Entered {
     pub was_spawned: bool,
 }
 
+/// What the player waits for behind the loading screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Awaited {
+    Cell(CellId),
+    /// The area with this name, to which the player's ship flies down. Its cell may not be known
+    /// yet.
+    Area(String),
+}
+
 /// What the loading screen does for the cells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     Same,
-    /// It comes up for this cell.
-    Up(CellId),
+    /// It comes up for this.
+    Up(Awaited),
     /// The player waits for no cell any more.
     Down,
 }
@@ -358,8 +367,8 @@ pub struct NetCells {
     shown: Option<CellId>,
     /// The scenes whose entities are taken away next.
     gone: Vec<RenderCell>,
-    /// The cell for which the loading screen is up.
-    waits_for: Option<CellId>,
+    /// What the loading screen is up for.
+    waits_for: Option<Awaited>,
     counts: Counts,
     frames: CellFrames,
 }
@@ -838,8 +847,15 @@ impl NetCells {
 
     /// What the loading screen does at `now`. It comes up when a character
     /// waited for [`PATIENCE`] at a closed portal, and when the character is in a
-    /// cell that cannot be shown yet.
-    pub fn screen(&mut self, views: &[CellView], home: Option<CellId>, now: Instant) -> Screen {
+    /// cell that cannot be shown yet. It is also up while the player's ship flies down to the
+    /// area `landing`.
+    pub fn screen(
+        &mut self,
+        views: &[CellView],
+        home: Option<CellId>,
+        landing: Option<String>,
+        now: Instant,
+    ) -> Screen {
         for view in views {
             if let Some(cell) = self.cells.get_mut(&view.cell) {
                 let waits = view.urgent && view.stage != Stage::Ready;
@@ -853,12 +869,23 @@ impl NetCells {
         };
         let wanted = home
             .filter(|_| shown != home)
-            .or_else(|| self.cells.iter().find_map(waits));
-        if wanted == self.waits_for {
+            .or_else(|| self.cells.iter().find_map(waits))
+            .map(Awaited::Cell)
+            .or(landing.map(Awaited::Area));
+        // The screen of an area stays as it is when its cell comes.
+        let is_same = match (&wanted, &self.waits_for) {
+            (Some(Awaited::Cell(cell)), Some(Awaited::Area(area))) => {
+                let module = self.cells.get(cell).and_then(Cell::module);
+                module.is_some_and(|module| module.eq_ignore_ascii_case(area))
+            }
+            (new, had) => new == had,
+        };
+        if is_same {
+            self.waits_for = wanted;
             return Screen::Same;
         }
-        self.waits_for = wanted;
         self.counts.screens += u32::from(wanted.is_some());
+        self.waits_for.clone_from(&wanted);
         wanted.map_or(Screen::Down, Screen::Up)
     }
 
@@ -962,8 +989,15 @@ pub(crate) fn follow(
         joined.end(why, notices.as_deref_mut());
         return;
     }
-    match joined.cells.screen(&views, home, Instant::now()) {
-        Screen::Up(cell) => {
+    let landing = crate::landing_view::loading(&own, &joined.level);
+    match joined.cells.screen(&views, home, landing, Instant::now()) {
+        Screen::Up(Awaited::Area(area)) => {
+            info!(target: "net", area, "the player's ship waits for an area");
+            let lifecycle = joined.lifecycle.as_ref();
+            let screen = lifecycle.map(|own| own.installer.loading_screen(&area, None));
+            *loading = Loading::of_module(area, screen, loading.images);
+        }
+        Screen::Up(Awaited::Cell(cell)) => {
             info!(target: "net", cell = cell.0, "the player waits for a cell");
             *loading = joined.cells.loading(cell, loading.images);
         }

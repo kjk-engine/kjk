@@ -743,9 +743,9 @@ impl Universe {
         if !self.active_cell_ids().iter().any(asks) {
             return BTreeMap::new();
         }
-        (self.insides().into_iter())
-            .filter(|(_, inside)| asks(inside))
-            .filter_map(|(ship, inside)| {
+        (self.decks().into_iter())
+            .filter(|(inside, _)| asks(inside))
+            .filter_map(|(inside, ship)| {
                 let cell = self.cell(self.entity_cell(ship)?)?;
                 let seen = ShipSeen::of(&cell.sim().world, ship)?;
                 Some((inside, OwnShip(Some(Arc::new(seen)))))

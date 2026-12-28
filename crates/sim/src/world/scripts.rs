@@ -3207,6 +3207,103 @@ impl SimWorld {
         super::scene::resync_world_views(&mut self.world);
     }
 
+    /// The players for whom this module was made are still on their way. Its load script runs
+    /// when they arrive ([`Self::greet`]), and mods hear of it then.
+    pub(crate) fn begins_later(&mut self) {
+        let level = self.level().clone();
+        let Some(module) = level.module() else {
+            return;
+        };
+        let load = Hook::ModuleLoad.in_scripts(script::Holder::Module, &module.module_scripts);
+        let scripts = self.world.resource_mut::<Scripts>().into_inner();
+        (scripts.told).retain(|told| told.topic != topics::MODULE_ENTERED);
+        let pending = &mut scripts.state.pending;
+        let is_load = |run: &Pending| run.caller == MODULE && Some(run.script.as_str()) == load;
+        if let Some(at) = pending.iter().position(is_load) {
+            pending.remove(at);
+        }
+    }
+
+    /// Those in `who` have come into the running module. They bring nothing along that they
+    /// had begun, and the scripts of the module and the area hear of them, as after an install
+    /// ([`Self::enter_module`]).
+    pub(crate) fn greet(&mut self, who: &crate::install::Arriving) {
+        let bodies: BTreeSet<u32> = (who.players.iter().map(|(_, id)| id.0))
+            .chain(who.companions.iter().map(|id| id.0))
+            .collect();
+        for (id, mut fighting) in self
+            .world
+            .query::<(&Id, &mut Fighting)>()
+            .iter_mut(&mut self.world)
+        {
+            if !bodies.contains(&id.0.0) {
+                continue;
+            }
+            if !fighting.0.acting.is_some_and(Acting::outlives_a_clear) {
+                fighting.0.acting = None;
+            }
+            if fighting.0.sheath == Sheath::Lit {
+                fighting.0.sheath = Sheath::Fight;
+                fighting.0.saber.on = false;
+            }
+        }
+        // A companion whom a guest drives enters the area as one, and not as a player.
+        let pcs: BTreeSet<u32> = self
+            .world
+            .query::<(&Id, &Avatar, Option<&Object>)>()
+            .iter(&self.world)
+            .filter(|(_, avatar, object)| super::switch::pc(avatar, *object))
+            .map(|(id, ..)| id.0.0)
+            .collect();
+        let level = self.level().clone();
+        let scripts = self.world.resource_mut::<Scripts>().into_inner();
+        let state = &mut scripts.state;
+        for id in &bodies {
+            state.actions.remove(id);
+        }
+        state.delayed.retain(|run| !bodies.contains(&run.caller.0));
+        state.pending.retain(|run| !bodies.contains(&run.caller.0));
+        if who.players.iter().any(|(seat, _)| *seat == crate::Seat(0)) {
+            state.party.selection = None;
+            state.party.restrict = false;
+        }
+        let (Some(module), Some(_)) = (level.module(), level.scripts()) else {
+            return;
+        };
+        let cell = state.current_cell;
+        let mut queue = |hook: Hook, caller: ObjectId, entering: Option<ObjectId>| {
+            let (holder, scripts) = if caller == MODULE {
+                (script::Holder::Module, &module.module_scripts)
+            } else {
+                (script::Holder::Area, &module.area_scripts)
+            };
+            if let Some(script) = hook.in_scripts(holder, scripts) {
+                let mut pending = Pending::new(script, caller);
+                pending.entering = entering;
+                pending.origin_cell = cell;
+                state.pending.push_back(pending);
+            }
+        };
+        if who.is_first {
+            queue(Hook::ModuleLoad, MODULE, None);
+        }
+        let (players, others): (Vec<u32>, Vec<u32>) = (who.players.iter().map(|(_, id)| id.0))
+            .chain(who.companions.iter().map(|id| id.0))
+            .partition(|id| pcs.contains(id));
+        for player in &players {
+            queue(Hook::Enter, MODULE, Some(ObjectId(*player)));
+            queue(Hook::Enter, AREA, Some(ObjectId(*player)));
+        }
+        for companion in others {
+            queue(Hook::Enter, AREA, Some(ObjectId(companion)));
+        }
+        scripts.told.push(crate::events::Told::new(
+            topics::MODULE_ENTERED,
+            [players.first().copied(), None],
+            &[("module", &module.name)],
+        ));
+    }
+
     /// The creatures `come_alive` found scaled take their scaled sheets,
     /// which ride in the snapshot from then on, and stand at full vitality
     /// and a full second bar, as TSL's executable leaves them.
