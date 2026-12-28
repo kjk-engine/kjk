@@ -511,8 +511,46 @@ def smooth_folds(X: np.ndarray, V: np.ndarray, faces: np.ndarray, turn: np.ndarr
     return out
 
 
-def fit(V, faces, glb_bones, glb_idx, glb_w, at, poses, bones, mhr: Path, fixed, spread=170, usual=230, tie=2e-4, tell=print):
+def neighbours(n: int, edges: np.ndarray) -> sparse.csr_matrix:
+    """The mean over the neighbours of each point, as a matrix."""
+    near = sparse.csr_matrix((np.ones(2 * len(edges)), (np.r_[edges[:, 0], edges[:, 1]], np.r_[edges[:, 1], edges[:, 0]])), shape=(n, n))
+    return sparse.diags(1.0 / np.maximum(np.asarray(near.sum(1)).ravel(), 1.0)) @ near
+
+
+def rises(X: np.ndarray, faces: np.ndarray, near) -> tuple[np.ndarray, np.ndarray]:
+    """How far each point rises over the middle of its neighbours, and the way out of the skin there."""
+    a, b, c = (X[faces[:, i]] for i in range(3))
+    flat = np.cross(b - a, c - a)
+    out = np.stack([sum(np.bincount(faces[:, i], flat[:, k], len(X)) for i in range(3)) for k in range(3)], 1)
+    out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12)
+    return ((X - near @ X) * out).sum(1), out
+
+
+def corners(X: np.ndarray, rest: np.ndarray, faces: np.ndarray, near) -> tuple[np.ndarray, np.ndarray]:
+    """How much more each point of one pose stands out of its neighbourhood than at rest (`rest`, from `rises`), beyond
+    what its neighbours do, and the way out of the skin. An evenly bent limb has about 0."""
+    now, out = rises(X, faces, near)
+    more = now - rest
+    return more - near @ more, out
+
+
+def rounded(X: np.ndarray, V: np.ndarray, faces: np.ndarray, near, rounds: int = 6, share: float = 0.6) -> np.ndarray:
+    """The poses `X` without single points that stand out."""
+    rest = rises(V, faces, near)[0]
+    out = X.copy()
+    for k in range(len(out)):
+        for _ in range(rounds):
+            corner, way = corners(out[k], rest, faces, near)
+            out[k] -= share * corner[:, None] * way
+    return out
+
+
+def fit(V, faces, glb_bones, glb_idx, glb_w, at, poses, bones, mhr: Path, fixed, spread=170, usual=230, tie=2e-4, even=40.0, alone=(300, 200), rounds=(400, 300), tell=print):
     """The weights (points, bones) of `bones`.
+
+    `tie` holds the weights of neighbours together. `even` holds a point's way off its target near that of its
+    neighbours: without it a point can stand 2 cm out of the skin, because its bones pull it a little differently.
+    `alone` and `rounds` hold the solver's steps without and with that term, for any number of bones and for four.
 
     `at` holds the joints' places (`places`), `poses` the files of `motion_audit turns`. The second result is for
     pictures and tests: MHR's own skin and ours in the moments of the fit. Points in `fixed` keep MHR's plain weights, because they belong to the seam of the neck.
@@ -546,10 +584,11 @@ def fit(V, faces, glb_bones, glb_idx, glb_w, at, poses, bones, mhr: Path, fixed,
     turned = np.einsum("nb,kbij->knij", W.astype(np.float32), bt.astype(np.float32), optimize=True)
     softer = smooth_folds(want, V, faces, turned)
     tell(f"skin inside out: {turned_over(want, V, faces, turned).sum(1).mean():.0f} triangles in a moment, after the smoothing {turned_over(softer, V, faces, turned).sum(1).mean():.0f}")
-    want = softer
-
     edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
     edges = np.unique(np.sort(edges, 1), axis=0)
+    near = neighbours(n, edges)
+    want = rounded(softer, V, faces, near)
+    del Q, move, size, turned, softer
     # What each point may follow: what its own bones and those of its neighbours allow.
     has = W > 0.004
     for _ in range(2):
@@ -571,7 +610,7 @@ def fit(V, faces, glb_bones, glb_idx, glb_w, at, poses, bones, mhr: Path, fixed,
     slot = np.argsort(~may, axis=1, kind="stable")[:, :most]
     allowed = np.take_along_axis(may, slot, 1)
     tell(f"{count} moments, up to {most} bones for a point")
-    posed = np.zeros((n, most, count, 3), np.float32)
+    off = np.zeros((n, most, count, 3), np.float32)
     still = {b: rig.turn.get(b, rig.turn["torsoupr_g"]) for b in bones}  # the neck and the toes get no points here
     turns = np.stack([still[b] for b in bones], 1)
     shifts = np.stack([rig.shift.get(b, rig.shift["torsoupr_g"]) for b in bones], 1)
@@ -579,20 +618,31 @@ def fit(V, faces, glb_bones, glb_idx, glb_w, at, poses, bones, mhr: Path, fixed,
         use, place = np.nonzero((slot == c) & allowed)
         if len(use):
             p = V[use] @ np.swapaxes(turns[:, c], 1, 2) + shifts[:, c][:, None]
-            posed[use, place] = np.swapaxes(p, 0, 1)
+            off[use, place] = np.swapaxes(p, 0, 1)
     # Moments far from the usual count less.
     weight = np.concatenate([np.full(spread, 0.6), np.full(usual, 1.0)])
     weight /= weight.sum()
+    root = np.sqrt(weight).astype(np.float32)[:, None]
     ref = np.swapaxes(want, 0, 1).astype(np.float32)
-    # The weights add up to one, so the target can be taken off every bone's part first.
+    # The weights add up to one, so the target can be taken off every bone's part first. This happens in place,
+    # because the table is the largest one here.
+    for part in np.array_split(np.arange(n), 40):
+        off[part] = (off[part] - ref[part][:, None]) * root
+    off[~allowed] = 0.0
+    off = off.reshape(n, most, -1)
     H = np.zeros((n, most, most))
     for part in np.array_split(np.arange(n), 40):
-        diff = ((posed[part] - ref[part][:, None]) * np.sqrt(weight)[None, None, :, None]).reshape(len(part), most, -1)
-        H[part] = diff.astype(np.float64) @ np.swapaxes(diff, 1, 2).astype(np.float64)
-    H[~allowed] = 0.0
-    H[np.broadcast_to(~allowed[:, None, :], H.shape)] = 0.0
-    g = np.zeros((n, most))
-
+        H[part] = off[part].astype(np.float64) @ np.swapaxes(off[part], 1, 2).astype(np.float64)
+    # What each pair of points within two steps of each other costs when one is off its target in another way.
+    single = sparse.identity(n, format="csr") - near
+    pairs = (single.T @ single).tocsr()
+    pairs.sort_indices()
+    one, other = np.repeat(np.arange(n), np.diff(pairs.indptr)), pairs.indices
+    blocks = np.empty((len(one), most, most), np.float32)
+    for part in np.array_split(np.arange(len(one)), len(one) // 6000 + 1):
+        blocks[part] = pairs.data[part][:, None, None] * (off[one[part]] @ np.swapaxes(off[other[part]], 1, 2))
+    apart = sparse.bsr_matrix((blocks, other, pairs.indptr), shape=(n * most, n * most)).astype(np.float64)
+    del blocks
     # Neighbours are compared bone by bone, so the smoothing runs in the full width.
     x = np.take_along_axis(start, slot, 1)
     full = np.zeros((n, len(bones)))
@@ -602,39 +652,45 @@ def fit(V, faces, glb_bones, glb_idx, glb_w, at, poses, bones, mhr: Path, fixed,
         np.put_along_axis(full, slot, np.where(allowed, a, 0.0), 1)
         return full
 
-    def errors(a):
-        e = np.linalg.norm(np.einsum("ni,nikc->nkc", a, posed) - ref, axis=2)
-        return e
+    def misses(a):
+        return np.einsum("ni,nij->nj", a, off).reshape(n, count, 3) / root
 
-    def run(x, allowed, rounds):
+    def errors(a):
+        return np.linalg.norm(misses(a), axis=2)
+
+    def run(x, allowed, stage):
         """`allowed` says which bones a point may follow, or how much at the most."""
+        # The term that compares neighbours allows only small steps, and with it a knee takes very long to get its
+        # width. So each point is brought to its target alone first.
+        return steps(steps(x, allowed, alone[stage], 0.0), allowed, rounds[stage], even)
+
+    def steps(x, allowed, rounds, even):
         nbr = np.bincount(edges.ravel(), minlength=n)[:, None]
         top = np.linalg.eigvalsh(H)[:, -1:]
-        step = 1.0 / (top + 2.0 * tie * nbr + 1e-9)
+        step = 1.0 / (top * (1.0 + 5.0 * even) + 2.0 * tie * nbr + 1e-9)
         y, t = x.copy(), 1.0
         for _ in range(rounds):
             w = widen(y)
-            near = np.zeros_like(w)
-            np.add.at(near, edges[:, 0], w[edges[:, 1]])
-            np.add.at(near, edges[:, 1], w[edges[:, 0]])
-            grad = np.einsum("nij,nj->ni", H, y) - g + tie * (nbr * y - np.take_along_axis(near, slot, 1))
+            pull = nbr * (near @ w)
+            grad = np.einsum("nij,nj->ni", H, y) + (even * (apart @ y.ravel()).reshape(n, most) if even else 0.0) + tie * (nbr * y - np.take_along_axis(pull, slot, 1))
             w = y - step * grad
             new = simplex(w, allowed) if allowed.dtype == bool else capped(w, allowed)
+            # The run-up starts again when it leads uphill.
+            if np.sum((y - new) * (new - x)) > 0.0:
+                t = 1.0
             t2 = (1 + np.sqrt(1 + 4 * t * t)) / 2
             y = new + (t - 1) / t2 * (new - x)
             x, t = new, t2
         return x
 
     before = errors(x)
-    x = run(x, allowed, 400)
+    x = run(x, allowed, 0)
     free = errors(x)
     # Four bones at most, the same ones for a whole neighbourhood.
-    near = sparse.csr_matrix((np.ones(2 * len(edges)), (np.r_[edges[:, 0], edges[:, 1]], np.r_[edges[:, 1], edges[:, 0]])), shape=(n, n))
-    near = sparse.diags(1.0 / np.maximum(np.asarray(near.sum(1)).ravel(), 1.0)) @ near
     most_ = np.where(allowed, np.take_along_axis(shared(widen(x).copy(), near), slot, 1), 0.0)
     most_[np.arange(n), np.where(allowed, x, -1.0).argmax(1)] = 1.0
-    x = run(capped(x, most_), most_, 300)
+    x = run(capped(x, most_), most_, 1)
     after = errors(x)
     for text, e in (("MHR's weights on the bones", before), ("any number of bones", free), ("four bones", after)):
         tell(f"{text}: middle {np.sqrt((e ** 2).mean()) * 1000:.2f} mm, worst point {np.sqrt((e ** 2).mean(1)).max() * 1000:.1f} mm, worst moment {e.max() * 1000:.0f} mm")
-    return widen(x).copy(), {"rig": rig, "want": want, "error": after, "pick": pick, "got": np.swapaxes(np.einsum("ni,nikc->nkc", x, posed), 0, 1)}
+    return widen(x).copy(), {"rig": rig, "want": want, "error": after, "pick": pick, "got": np.swapaxes(misses(x) + ref, 0, 1)}

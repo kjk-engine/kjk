@@ -17,6 +17,9 @@ from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import common as c  # noqa: E402
 
+sys.path.append(str(c.REPO / "tools/mpfb_mannequin"))
+import skin_green  # noqa: E402
+
 SIZE = 4096
 Image.MAX_IMAGE_PIXELS = None
 SOURCE = {"female": ("female_v3_low_back", "female"), "male": ("male_v3", "male")}
@@ -241,7 +244,8 @@ def paint(gender: str) -> None:
 def relief(gender: str) -> None:
     """The body's relief without the hard edges that the old head left around the neck. The fine grain of the skin stays there."""
     folder, name = SOURCE[gender]
-    a = np.asarray(Image.open(c.V2 / "skin_4k" / folder / f"{name}_normal_dx_rgba_4k.png").convert("RGBA")).copy()
+    # The engine wants green to point up the picture.
+    a = np.asarray(skin_green.turned(gender, c.V2 / "skin_4k" / folder / f"{name}_normal_dx_rgba_4k.png")).copy()
     canvas = Canvas(gender)
     ring = canvas.body["v"][canvas.body["loop"]]
     ring = np.concatenate([ring + (np.roll(ring, -1, 0) - ring) * t for t in np.linspace(0, 1, 8, endpoint=False)])

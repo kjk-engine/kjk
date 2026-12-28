@@ -14,8 +14,8 @@ Runs in ~15 seconds and produces:
       1. `mhr_body_clothed` (underwear-covered body triangles culled; Female in locked `Supported` chest)
       2. `mhr_underwear`    (locked MHR athletic underwear; 5 instant color swatches)
       3. `mhr_body_bare`    (full unculled body; Female in locked `Natural` chest)
-  - 4K Skin PBR (`*_skin{.tpc,_n.tpc,_rm.tpc}` + `p_bastilaba01*` / `p_carthba01*`) with DirectX `+v`
-    normal green-channel conversion and `rm.a` skin-masking (eyes & nails exempt from SSS/pores!)
+  - 4K Skin PBR (`*_skin{.tpc,_n.tpc,_rm.tpc}` + `p_bastilaba01*` / `p_carthba01*`) with normal maps
+    whose green points up the picture (`skin_green.py`) and `rm.a` skin-masking (eyes & nails exempt from SSS/pores!)
   - 2K Athletic Underwear PBR (`{mpfbf,mpfbm}_undw{,_charcoal,_navy,_olive,_sand,_burgundy,_n,_rm}.tpc`)
   - Compact `mpfb_morphs/{mpfbf,mpfbm}.mpfbm` binary banks with 8 Macro + 3 Ancestry + 34 Bipolar
     Face/Body + Female `chest_fit:{natural,supported,compressed}` morphs propagated identically to
@@ -48,6 +48,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import cloth_skin
 import joint_skin
 import male_shorts
+import skin_green
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "body_shape"))
 import base as body_base  # noqa: E402
@@ -895,12 +896,8 @@ def compile_4k_skin_textures(gender: str, tex_names: list[str], tex_work: Path, 
     Image.open(alb_p).convert("RGB").resize((2048, 2048), Image.Resampling.LANCZOS).save(alb_2k_png)
     run_kjk(["mdl", "tex", str(alb_2k_png), "--out", str(override_dir / f"{first}.tpc"), "--format", "rgb8"])
 
-    n_im = np.array(Image.open(nrm_p).convert("RGB"), dtype=np.uint8)
-    n_im[:, :, 1] = 255 - n_im[:, :, 1]
-    n_dx_png = tex_work / f"{first}_n_dx.png"
-    Image.fromarray(n_im, mode="RGB").save(n_dx_png)
     run_kjk(
-        ["mdl", "tex", str(n_dx_png), "--out", str(override_dir / f"{first}_n.tpc"), "--format", "dxt5", "--normal-map"]
+        ["mdl", "tex", str(nrm_p), "--out", str(override_dir / f"{first}_n.tpc"), "--format", "dxt5", "--normal-map"]
     )
 
     rgh = np.array(Image.open(rgh_p).convert("L"), dtype=np.float32) / 255.0
@@ -951,9 +948,11 @@ def compile_4k_skin_textures(gender: str, tex_names: list[str], tex_work: Path, 
                     "--format", "rgb8",
                 ]
             )
+            body_n_png = tex_work / f"{gender}_body_n.png"
+            skin_green.turned(gender, v3_dir / f"{gender}_normal_dx_rgba_4k.png").save(body_n_png, compress_level=3)
             run_kjk(
                 [
-                    "mdl", "tex", str(v3_dir / f"{gender}_normal_dx_rgba_4k.png"),
+                    "mdl", "tex", str(body_n_png),
                     "--out", str(override_dir / f"{alias}_n.tpc"),
                     "--format", "rgba8", "--normal-map",
                 ]
@@ -980,13 +979,9 @@ def compile_underwear_textures(prefix: str, tex_work: Path, override_dir: Path):
         run_kjk(["mdl", "tex", str(src), "--out", str(dst), "--format", "dxt1"])
     shutil.copy2(override_dir / f"{prefix}_undw_charcoal.tpc", override_dir / f"{prefix}_undw.tpc")
 
-    # Normal (flip G OpenGL -> DirectX)
-    n_im = np.array(Image.open(u_dir / "mhr_undw_n.png").convert("RGB"), dtype=np.uint8)
-    n_im[:, :, 1] = 255 - n_im[:, :, 1]
-    n_png = tex_work / f"{prefix}_undw_n_dx.png"
-    Image.fromarray(n_im, mode="RGB").save(n_png)
+    # Green points up this picture already, as the engine wants it.
     run_kjk(
-        ["mdl", "tex", str(n_png), "--out", str(override_dir / f"{prefix}_undw_n.tpc"), "--format", "dxt5", "--normal-map"]
+        ["mdl", "tex", str(u_dir / "mhr_undw_n.png"), "--out", str(override_dir / f"{prefix}_undw_n.tpc"), "--format", "dxt5", "--normal-map"]
     )
 
     # Roughness -> RM with A=255 (matte fabric, skin_mask=0, no clearcoat)
