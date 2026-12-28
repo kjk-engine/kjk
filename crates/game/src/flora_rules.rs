@@ -187,22 +187,10 @@ pub fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// `x.floor()`, which is a call into the C library on Windows. The plants'
-/// rules ask for hundreds of millions of them in one area.
-fn floor(x: f32) -> f32 {
-    // Past 2^23 a number has no fraction.
-    if x.is_nan() || x.abs() >= 8_388_608.0 {
-        return x;
-    }
-    let whole = x as i32 as f32;
-    if whole > x { whole - 1.0 } else { whole }
-}
-
 /// A smooth noise from 0 to 1 over the ground, `scale_m` metres to a wave.
 pub fn drift(p: Vec2, scale_m: f32, seed: u32) -> f32 {
     let q = p / scale_m;
-    let i = Vec2::new(floor(q.x), floor(q.y));
-    let f = q - i;
+    let (i, f) = (q.floor(), q - q.floor());
     let corner = |x: f32, y: f32| {
         let h = ((x as i32 as u32).wrapping_mul(0x8da6_b343)
             ^ (y as i32 as u32).wrapping_mul(0xd816_3841)
@@ -423,23 +411,6 @@ impl Parser<'_> {
         match self.names.slot(&token) {
             Some(slot) => Ok(Node::Slot(slot)),
             None => Err(format!("no measure or value named `{token}`")),
-        }
-    }
-}
-
-#[cfg(test)]
-mod floor_tests {
-    #[test]
-    fn floor_is_the_one_of_the_standard_library() {
-        let mut state = 0x2545_f491_u32;
-        for _ in 0..2_000_000 {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            for x in [f32::from_bits(state), state as i32 as f32 / 1.0e6, (state % 99) as f32] {
-                let (ours, theirs) = (super::floor(x), x.floor());
-                assert!(ours == theirs || ours.is_nan() && theirs.is_nan(), "{x}");
-            }
         }
     }
 }
