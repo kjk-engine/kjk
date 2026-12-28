@@ -9,7 +9,7 @@ use sim::probe::Checks;
 
 fn main() -> ExitCode {
     #[allow(clippy::type_complexity)]
-    let groups: [(&str, fn() -> Checks); 67] = [
+    let groups: &[(&str, fn() -> Checks)] = &[
         ("seats", vehicle_probes::seats),
         ("hover", vehicle_probes::hover),
         ("wheels and legs", vehicle_probes::rolling::probes),
@@ -89,7 +89,7 @@ fn main() -> ExitCode {
     ];
     let wanted: Vec<String> = std::env::args().skip(1).collect();
     let mut passed = true;
-    for (group, checks) in groups {
+    for &(group, checks) in groups {
         if !wanted.is_empty() && !wanted.iter().any(|name| name == group) {
             continue;
         }
