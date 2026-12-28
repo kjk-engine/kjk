@@ -240,8 +240,9 @@ pub use world::craft_fittings::probes as craft_fitting_probes;
 pub use world::craft_hulls::probes as craft_hull_probes;
 #[cfg(feature = "probes")]
 pub use world::craft_range::probes as craft_range_probes;
+pub use world::craft_seats::standing_room;
 #[cfg(feature = "probes")]
-pub use world::craft_seats::{standing_room, way_between};
+pub use world::craft_seats::way_between;
 pub use world::craft_sky::side_attacks;
 #[cfg(feature = "probes")]
 pub use world::craft_spawn::{LandingRoom, landing_room};

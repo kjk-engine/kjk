@@ -1082,7 +1082,6 @@ pub(super) fn foothold(level: &crate::world::Level, from: Vec3, soles: Vec3) -> 
 
 /// Where the soles of a character are that is put at `soles` in the empty `level`, in metres.
 /// There is no place when something solid is around it, or when there is no ground under it.
-#[cfg(feature = "probes")]
 pub fn standing_room(level: &crate::world::Level, soles: Vec3) -> Option<Vec3> {
     let found = level.with(None, |collision| stand(collision, None, soles));
     let ([x, y, z], _) = found.filter(|(_, on_ground)| *on_ground)?;
