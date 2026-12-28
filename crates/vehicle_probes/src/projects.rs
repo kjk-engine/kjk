@@ -233,15 +233,26 @@ impl Play {
 
     /// Everything that helps to understand why a check failed.
     fn failed(&self, why: &str) -> String {
-        let said: Vec<String> = (self.heard.iter().filter(|event| self.is_own(event)))
-            .map(|event| {
+        const MOST: usize = 24;
+        let (own, engine): (Vec<_>, Vec<_>) =
+            self.heard.iter().partition(|event| self.is_own(event));
+        let said = |events: &[&DeferredModEvent]| -> Vec<String> {
+            let last = events.iter().skip(events.len().saturating_sub(MOST));
+            last.map(|event| {
                 let facts = String::from_utf8_lossy(&event.payload);
-                format!("{} {}", event.topic, facts.trim().replace('\n', " "))
+                let facts = facts.trim().replace('\n', " ");
+                format!("{}: {} {facts}", event.tick, event.topic)
             })
-            .collect();
+            .collect()
+        };
         format!(
-            "{why}. The flights: {:?}. The orders that were refused: {:?}. The mods said {said:?}. The first fault: {:?}",
-            self.flights, self.refused, self.fault
+            "{why}. It is tick {}. The flights: {:?}. The orders that were refused: {:?}. The mods said {:?}. The engine said {:?}. The first fault: {:?}",
+            self.drive.tick,
+            self.flights,
+            self.refused,
+            said(&own),
+            said(&engine),
+            self.fault
         )
     }
 
@@ -597,13 +608,13 @@ fn wayfarers(rules: &str, host: Host) -> Result<(Play, Vec<SimId>), String> {
 /// One player goes from place to place. The credits belong to the group.
 fn wayfarers_alone() -> Result<String, String> {
     let (mut play, ships) = wayfarers("alone", Host::Game(1))?;
-    for (place, _) in FINDS {
+    let [freighter, camp, cargo] = FINDS.map(|(place, _)| place);
+    // A place counts only once. The freighter comes a second time before the cargo, which is the
+    // farthest of the three.
+    for place in [freighter, camp, freighter, cargo] {
         play.cruises(0, ships[0], place)?;
         play.wait(1.0);
     }
-    // A place counts only once.
-    play.cruises(0, ships[0], FINDS[0].0)?;
-    play.wait(1.0);
     let (group, own) = play.credits()?;
     if group != 1_000 || own != [0] {
         return Err(play.failed(&format!(
@@ -671,13 +682,17 @@ fn wayfarers_wreck() -> Result<String, String> {
     let project = Project::of(&["wayfarers", "wayfarers/rules/alone"])?;
     let mut play = Play::begin(&project, LANTERN_HOUSE, Host::Game(1))?;
     let catalog = Arc::clone(play.drive.level.vehicles());
-    // The airlock is on the left side, so the two ships fly in opposite directions.
+    // The airlock of the courier is on the left side, and that of the wreck is at the nose.
     let ship = play.put(COURIER, ([20.0, 0.0, 0.0], 90.0), |_, _| {})?;
-    let wreck = play.put(COURIER, ([-20.0, 0.0, 0.0], -90.0), |_, craft| {
-        if let Some(systems) = &mut craft.systems {
-            systems.hull = 0;
-        }
-    })?;
+    let wreck = play.put(
+        "wayfarers:vehicle/barge",
+        ([-20.0, 0.0, 0.0], 0.0),
+        |_, craft| {
+            if let Some(systems) = &mut craft.systems {
+                systems.hull = 0;
+            }
+        },
+    )?;
     play.boards(0, ship)?;
     let body = |play: &mut Play, id| {
         play.craft(id)?
@@ -743,13 +758,20 @@ fn gates() -> Result<String, String> {
     )
 }
 
-/// The factories work for two days, because traders bring what they need.
+/// The factories work for two days, because traders bring what they need. The two days pass hour
+/// by hour, and once more in one step as after a break of the game. The step tells nothing of the
+/// trades that are more than an hour ago, so only the hours count what the traders bring.
 fn factories() -> Result<String, String> {
+    const HOURS: u64 = 48;
     let project = Project::of(&["gatelanes"])?;
     let vehicles = Arc::clone(project.level.vehicles());
     let mut galaxy = Galaxy::over(vehicles, Arc::clone(&project.stars));
     galaxy.touch("gatelanes:system/ore_belt", 0);
-    galaxy.to(48 * HOUR_MS);
+    let mut after_break = galaxy.clone();
+    for hour in 1..=HOURS {
+        galaxy.to(hour * HOUR_MS);
+    }
+    after_break.to(HOURS * HOUR_MS);
     let mut empty = Vec::new();
     let mut needs = Vec::new();
     for market in project.stars.markets() {
@@ -760,9 +782,9 @@ fn factories() -> Result<String, String> {
                 continue;
             }
             needs.push((market.at, shelf.good));
-            let stock = galaxy.stock_of(market.at, shelf.good);
-            if stock < 1.0 {
-                empty.push(good.to_string());
+            let stocks = [&galaxy, &after_break].map(|own| own.stock_of(market.at, shelf.good));
+            if stocks.iter().any(|stock| *stock < 1.0) {
+                empty.push(format!("{good}: {stocks:?}"));
             }
         }
     }
@@ -783,7 +805,7 @@ fn factories() -> Result<String, String> {
     check(
         needs.len() == 9 && empty.is_empty() && brought.iter().all(|units| *units > 0),
         format!(
-            "in 48 hours traders brought {brought:?} units for the {} needs of the four factories. These shelves are empty: {empty:?}",
+            "in {HOURS} hours traders brought {brought:?} units for the {} needs of the four factories. These shelves are empty, hour by hour or after a break: {empty:?}",
             needs.len()
         ),
     )

@@ -33,7 +33,9 @@ path = "samples/projects/wayfarers/rules/together"
   after a save.
 - **Places to find.** The first character who flies to a place gets 200, 300 or 500 credits.
 - **Wrecks.** A pilot who docks at a ship that is out of action gets 600 credits, once for each
-  wreck. A player can walk into the wreck through the port.
+  wreck. A player can walk into the wreck through the port. The Silent Freighter is a barge from
+  `records/ships.rec.toml`. Its port is at the end of a 6 m long tube at the nose, so the wings of
+  the other ship do not touch the barge.
 - **Parts.** The boarding gun shoots at parts and shields and spares the hull. The first ship still
   has free mounts for a missile launcher, a booster and one more small device.
 

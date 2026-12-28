@@ -295,7 +295,8 @@ that is possible. Two mods with `[session]` cannot be in one profile, and the me
 
 When the credits belong to the characters, each new player begins with nothing, and the first
 player keeps what the party had. The credits belong to the player's seat. Another player who
-takes the seat later also gets its credits.
+takes the seat later also gets its credits. All of this is the same in space and in other areas
+without scripts of a game.
 
 ### Items and experience of each character
 

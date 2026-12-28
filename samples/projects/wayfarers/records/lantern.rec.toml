@@ -34,6 +34,7 @@ radius_km = 6_050
 space_radius_km = 60_000
 orbit = { radius_km = 151_000_000, period_days = 372, phase_deg = 60 }
 spin = { period_h = 23, tilt_deg = 17 }
+sites = ["wayfarers:site/wick_landing"]
 look = "wayfarers:look/wick"
 
 [[records]]
@@ -60,7 +61,6 @@ orbit = { radius_km = 190_000, period_days = 19, phase_deg = 210 }
 record = "wayfarers:site/wick_landing"
 [records.fields]
 name = "Wick Landing"
-parent = "wayfarers:body/wick"
 module = "601dan"
 transition = "masked"
 least_ms = 8_000
@@ -106,7 +106,7 @@ record = "wayfarers:poi/drifting_cargo"
 name = "Drifting Cargo"
 parent = "wayfarers:body/lantern_sun"
 what = "cargo"
-orbit = { radius_km = 98_000_000, period_days = 190, phase_deg = 10 }
+orbit = { radius_km = 146_000_000, period_days = 372, phase_deg = 60 }
 again_h = 48
 [records.fields.objects.capsules]
 object = "kjk.vehicles:object/cargo_capsule"
@@ -117,7 +117,7 @@ spread_m = 400
 [[records]]
 record = "wayfarers:encounter/silent_freighter"
 [records.fields.groups.freighter]
-ship = "kjk.vehicles:vehicle/courier"
+ship = "wayfarers:vehicle/barge"
 pilot = "kjk.vehicles:pilot/trader"
 count = 1
 adrift = 1
