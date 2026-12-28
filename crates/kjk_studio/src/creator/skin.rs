@@ -271,11 +271,11 @@ impl Picture {
             for (x, texel) in line.chunks_exact_mut(n).enumerate() {
                 let (start, weights) = taps.at(x);
                 for (c, out) in texel.iter_mut().enumerate() {
-                    let mut sum = 0.0;
+                    let mut sum = HALF;
                     for (k, w) in weights.iter().enumerate() {
                         let at = start + k;
                         if at < self.size {
-                            sum += f32::from(src[at * n + c]) * w;
+                            sum += i32::from(src[at * n + c]) * w;
                         }
                     }
                     *out = to_step(sum);
@@ -284,15 +284,15 @@ impl Picture {
         }
         for (y, line) in out.chunks_exact_mut(wide).enumerate() {
             let (start, weights) = taps.at(from + y);
-            let mut sums = vec![0.0f32; wide];
+            let mut sums = vec![HALF; wide];
             for (k, w) in weights.iter().enumerate() {
                 let at = start + k;
-                if *w == 0.0 || at >= last {
+                if *w == 0 || at >= last {
                     continue;
                 }
                 let src = &narrow[(at - first) * wide..][..wide];
                 for (sum, s) in sums.iter_mut().zip(src) {
-                    *sum += f32::from(*s) * w;
+                    *sum += i32::from(*s) * w;
                 }
             }
             for (out, sum) in line.iter_mut().zip(&sums) {
@@ -302,17 +302,23 @@ impl Picture {
     }
 }
 
-fn to_step(x: f32) -> u8 {
-    (x + 0.5).clamp(0.0, 255.0) as u8
+/// How many binary places the weights of `Taps` have.
+const PLACES: u32 = 22;
+/// Half a step of a picture, so that `to_step` rounds.
+const HALF: i32 = 1 << (PLACES - 1);
+
+fn to_step(x: i32) -> u8 {
+    (x >> PLACES).clamp(0, 255) as u8
 }
 
 /// The weights that change a line's length, by the Lanczos window with three
-/// lobes.
+/// lobes. They are whole numbers, as in the Python picture library, because
+/// other rounding would give some texels a different step.
 struct Taps {
     starts: Vec<usize>,
     /// How many weights each new texel has.
     width: usize,
-    weights: Vec<f32>,
+    weights: Vec<i32>,
 }
 
 impl Taps {
@@ -347,7 +353,8 @@ impl Taps {
             }
             let sum: f64 = line.iter().sum();
             starts.push(first);
-            weights.extend(line.iter().map(|w| (w / sum) as f32));
+            let one = f64::from(1 << PLACES);
+            weights.extend(line.iter().map(|w| (w / sum * one).round() as i32));
         }
         Self {
             starts,
@@ -356,7 +363,7 @@ impl Taps {
         }
     }
 
-    fn at(&self, x: usize) -> (usize, &[f32]) {
+    fn at(&self, x: usize) -> (usize, &[i32]) {
         (
             self.starts[x],
             &self.weights[x * self.width..][..self.width],

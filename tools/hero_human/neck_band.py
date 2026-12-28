@@ -121,6 +121,9 @@ def look_up(table: np.ndarray, way: np.ndarray) -> np.ndarray:
     return table[i % BINS] * (1 - f) + table[(i + 1) % BINS] * f
 
 
+BORDER = 60  # texels around a patch that its blur reads
+
+
 class Grain:
     """A clean patch of the neck's fine detail, laid out as many small overlapping pieces from random places of the patch."""
 
@@ -132,6 +135,11 @@ class Grain:
         good = ((height > OWN[0]) & (height < GONE + 58)).astype(np.float32)
         box = lambda a: cv2.boxFilter(a, -1, (side, side), normalize=True)  # noqa: E731
         inside = box(good) > 0.999
+        # The whole patch must lie on the picture, with a border on the left and at the top for the blur in `detail`.
+        half = side // 2
+        near = np.ones_like(inside)
+        near[half + BORDER : len(height) - half, half + BORDER : height.shape[1] - half] = False
+        inside &= ~near
         if not inside.any():
             raise ValueError("the neck has no clean patch of this size")
         # The patch has as much grain as most of the neck, no lines or spots in it, and no direction in which all of it runs.
@@ -153,7 +161,7 @@ class Grain:
 
     def detail(self, a: np.ndarray, sigma: float) -> np.ndarray:
         """The fine part of a picture for every texel of the band. Every call lays the pieces in the same way, so all maps agree."""
-        s, n, half = 60, self.piece, self.piece // 2
+        s, n, half = BORDER, self.piece, self.piece // 2
         cut = a[self.y - s : self.y + self.side + s, self.x - s : self.x + self.side + s].astype(np.float32)
         fine = (cut - cv2.GaussianBlur(cut, (0, 0), sigma).reshape(cut.shape))[s : s + self.side, s : s + self.side]
         # No single dark or light spot, because the pieces would repeat it.
