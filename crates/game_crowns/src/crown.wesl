@@ -38,6 +38,8 @@ struct Kind {
     thin_wood: vec4<f32>,
     thorn: vec4<f32>,
     leaf: vec4<f32>,
+    // The light through a leaf of the other colour.
+    other_through: vec4<f32>,
 }
 
 // `crown_move.wesl`.
@@ -94,8 +96,9 @@ struct Varyings {
     // number of the leaf.
     @if(!PREPASS_PIPELINE) @location(4) @interpolate(flat) light: vec4<f32>,
     // x the kind, y the tree, z what it is: 0 a leaf, 1 a twig, 2 a thorn, 3 a
-    // branch. Its next 8 bits hold `Corner::stands`. w how long the leaf is in
-    // thousandths of a metre.
+    // branch. Its next 8 bits hold `Corner::stands`, and the 6 after them the
+    // share of the twig's leaves that take the other colour. w how long the
+    // leaf is in thousandths of a metre.
     @if(!PREPASS_PIPELINE) @location(5) @interpolate(flat) what: vec4<u32>,
     // The way along the leaf.
     @if(!PREPASS_PIPELINE) @location(6) along: vec3<f32>,
@@ -237,7 +240,7 @@ fn vertex(in: Attributes) -> Varyings {
     if wood {
         c = wood_corner(in.corner, form - FORMS, part, kind);
     } else {
-        c = twig_corner(in.corner, form, part, kind, packed >> 20u);
+        c = twig_corner(in.corner, form, part, kind, (packed >> 20u) & 0xfu);
     }
     let world = (clock.world_from_local * vec4<f32>(c.at, 1.0)).xyz;
     var out: Varyings;
@@ -251,7 +254,7 @@ fn vertex(in: Attributes) -> Varyings {
     out.along = (clock.world_from_local * vec4<f32>(c.along, 0.0)).xyz;
     out.on = c.on;
     out.light = vec4<f32>(select(part.e.xyz, vec3<f32>(part.f.w, 1.0, part.d.w), wood), c.dice);
-    out.what = vec4<u32>(number, (packed >> 8u) & 0xfffu, c.what | (u32(c.stands * 255.0) << 8u), u32(c.long * 1000.0));
+    out.what = vec4<u32>(number, (packed >> 8u) & 0xfffu, c.what | (u32(c.stands * 255.0) << 8u) | ((packed >> 24u) << 16u), u32(c.long * 1000.0));
 }
     return out;
 }
@@ -403,7 +406,8 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
     let eye_way = normalize(in.world_position - view.world_position);
     let upper = normalize(in.normal);
     let what = in.what.z & 0xffu;
-    let stands = f32(in.what.z >> 8u) / 255.0;
+    let stands = f32((in.what.z >> 8u) & 0xffu) / 255.0;
+    let others = f32(in.what.z >> 16u) / 63.0;
     let is_leaf = what == 0u;
     let dice = in.light.w;
     // The side that the camera sees.
@@ -415,12 +419,12 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
     var shine = 0.15;
     if is_leaf {
         let sees_upper = dot(upper, eye_way) < 0.0;
-        // Some twigs are of another colour, and each leaf differs a little.
-        let other = step(1.0 - kind.other.w, fract(dice * 13.7));
+        // Some leaves are of another colour, and each leaf differs a little.
+        let other = step(1.0 - others, fract(dice * 13.7));
         let vary = 1.0 + kind.upper.w * (2.0 * fract(dice * 37.1) - 1.0);
         let top = mix(kind.upper.rgb, kind.other.rgb, other);
         albedo = select(mix(kind.lower.rgb, kind.other.rgb, 0.5 * other), top, sees_upper) * vary;
-        through = mix(kind.through.rgb, kind.through.rgb * vec3<f32>(1.1, 0.8, 0.6), other) * vary;
+        through = mix(kind.through.rgb, kind.other_through.rgb, other) * vary;
         // The midrib and the veins fade out where they are thinner than a
         // pixel.
         let detail = fwidth(in.on);

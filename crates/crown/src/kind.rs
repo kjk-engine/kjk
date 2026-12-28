@@ -67,6 +67,9 @@ impl Default for Grow {
     }
 }
 
+/// The most different twigs of a kind.
+pub const MODELS_MOST: u32 = 16;
+
 /// The twigs that are repeated over the crown.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -125,6 +128,15 @@ pub struct Leaf {
     /// A second colour that some twigs take, and how many of them.
     pub other: [f32; 3],
     pub other_share: f32,
+    /// The size of the patches over the crown in which more or fewer leaves
+    /// take it, in metres. 0 for the same share everywhere.
+    pub other_patch_m: f32,
+    /// How much more often it stands where the crown sees the sky, from 0 for
+    /// everywhere alike to about 1.
+    pub other_sun: f32,
+    /// The light that shines through a leaf of that colour. Without it, it is
+    /// a redder `through`.
+    pub other_through: Option<[f32; 3]>,
     /// How much the colour differs from leaf to leaf.
     pub vary: f32,
     pub shine: f32,
@@ -145,6 +157,9 @@ impl Default for Leaf {
             through: [0.72, 0.74, 0.20],
             other: [0.50, 0.44, 0.20],
             other_share: 0.18,
+            other_patch_m: 0.0,
+            other_sun: 0.0,
+            other_through: None,
             vary: 0.16,
             shine: 0.35,
             roughness: 0.5,
@@ -198,6 +213,10 @@ impl Default for Wind {
 
 impl Kind {
     pub fn parse(text: &str) -> Result<Kind, String> {
-        toml::from_str(text).map_err(|why| why.to_string())
+        let kind: Kind = toml::from_str(text).map_err(|why| why.to_string())?;
+        if kind.twig.models > MODELS_MOST {
+            return Err(format!("it has more than {MODELS_MOST} models of a twig"));
+        }
+        Ok(kind)
     }
 }
