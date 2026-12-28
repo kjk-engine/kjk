@@ -36,6 +36,7 @@ pub(crate) fn on() -> bool {
 /// which patches were drawn (one bit a patch).
 #[derive(Default)]
 pub(super) struct Issued {
+    patches: usize,
     words: usize,
     draws: Vec<AtomicU32>,
     drawn: Vec<AtomicU64>,
@@ -45,8 +46,10 @@ impl Issued {
     pub(super) fn new(patches: usize) -> Issued {
         let words = patches.div_ceil(64);
         Issued {
+            patches,
             words,
-            draws: (0..MOST_VIEWS * PASSES)
+            // The hanging leaves' draws after all others.
+            draws: (0..2 * MOST_VIEWS * PASSES)
                 .map(|_| AtomicU32::new(0))
                 .collect(),
             drawn: (0..MOST_VIEWS * PASSES * words)
@@ -55,9 +58,13 @@ impl Issued {
         }
     }
 
+    pub(super) fn patches(&self) -> usize {
+        self.patches
+    }
+
     /// Counts the patch `patch` drawn with `draws` draws in the phase `P`
     /// of the view `view`.
-    pub(super) fn add<P: 'static>(&self, view: u32, patch: u32, draws: u32) {
+    pub(super) fn add<P: 'static>(&self, view: u32, patch: u32, draws: u32, hangs: bool) {
         if !on() {
             return;
         }
@@ -71,7 +78,8 @@ impl Issued {
             return;
         };
         let at = view as usize * PASSES + pass;
-        if let Some(count) = self.draws.get(at) {
+        let draws_at = at + usize::from(hangs) * MOST_VIEWS * PASSES;
+        if let Some(count) = self.draws.get(draws_at) {
             count.fetch_add(draws, Ordering::Relaxed);
         }
         let word = at * self.words + patch as usize / 64;
@@ -109,9 +117,9 @@ struct Copied {
     vertices: Vec<u32>,
     /// Each list's most corners the vertex shader runs for per plant.
     corners: Vec<u32>,
-    /// Per patch: its first list, its lists, its plants and its longest
-    /// shape's vertices.
-    patches: Vec<(u32, u32, u32, u32)>,
+    /// Per patch: its first list, its lists, its plants, its longest
+    /// shape's vertices, and whether they are hanging leaves.
+    patches: Vec<(u32, u32, u32, u32, bool)>,
     words: usize,
 }
 
@@ -163,7 +171,7 @@ pub(super) fn after_cull(
     });
     encoder.copy_buffer_to_buffer(&dynamics.args, 0, &buffer, 0, bytes);
     gpu.issued.take();
-    let mut patches = vec![(0, 0, 0, 0); cpu.patches.len()];
+    let mut patches = vec![(0, 0, 0, 0, false); cpu.patches.len()];
     for (entity, block) in &cpu.patches {
         if let Some(lists) = gpu.patch_of.get(entity) {
             patches[lists.index as usize] = (
@@ -171,6 +179,7 @@ pub(super) fn after_cull(
                 lists.count,
                 block.plants.len() as u32,
                 block.longest,
+                block.hangs,
             );
         }
     }
@@ -191,21 +200,27 @@ pub(super) fn after_cull(
 fn report(copied: &Copied, (draws, drawn): &(Vec<u32>, Vec<u64>), data: &[u8]) {
     let lists = copied.vertices.len();
     let word = |i: usize| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
-    for (view, name) in copied.views.iter().enumerate() {
+    let kinds = copied
+        .views
+        .iter()
+        .enumerate()
+        .flat_map(|view| [(view, false), (view, true)]);
+    for ((view, name), hangs) in kinds {
         for (pass, pass_name) in PASS_NAMES.iter().enumerate() {
             let at = view * PASSES + pass;
-            let issued = draws.get(at).copied().unwrap_or(0);
+            let issued = draws
+                .get(at + usize::from(hangs) * MOST_VIEWS * PASSES).copied().unwrap_or(0);
             if issued == 0 {
                 continue;
             }
             let (mut kept, mut kept_triangles, mut kept_corners) = (0u64, 0u64, 0u64);
             let (mut whole, mut padded) = (0u64, 0u64);
-            for (patch, &(first, count, plants, longest)) in copied.patches.iter().enumerate() {
+            for (patch, &(first, count, plants, longest, own)) in copied.patches.iter().enumerate() {
                 let bits = drawn
                     .get(at * copied.words + patch / 64)
                     .copied()
                     .unwrap_or(0);
-                if bits & (1 << (patch % 64)) == 0 {
+                if own != hangs || bits & (1 << (patch % 64)) == 0 {
                     continue;
                 }
                 whole += u64::from(plants);
@@ -217,8 +232,9 @@ fn report(copied: &Copied, (draws, drawn): &(Vec<u32>, Vec<u64>), data: &[u8]) {
                     kept_corners += plants * u64::from(copied.corners[list]);
                 }
             }
+            let what = if hangs { "leaf" } else { "flora" };
             info!(
-                "flora cull: {name} {view} {pass_name}: {kept} plants and {kept_triangles} triangles drawn, at most {kept_corners} corners shaded, before {whole} plants and {padded} triangles, {issued} draws"
+                "{what} cull: {name} {view} {pass_name}: {kept} plants and {kept_triangles} triangles drawn, at most {kept_corners} corners shaded, before {whole} plants and {padded} triangles, {issued} draws"
             );
         }
     }

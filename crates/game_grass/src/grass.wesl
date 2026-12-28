@@ -1449,6 +1449,9 @@ fn strand_ribbon(world_from_local: mat4x4<f32>, a: Attributes, eye: vec3<f32>, s
 }
 
 @if(GRASS_HANG_LEAF) {
+// The leaf's number in a list of the cull (`flora_cull.wesl`).
+const HANG_NUMBER: u32 = 0x7fffffu;
+
 struct HangLeafVert {
     pos_sway: vec4<f32>,
     norm_shade: vec4<f32>,
@@ -1470,10 +1473,19 @@ struct HangLeafInstance {
 @group(constants::MATERIAL_BIND_GROUP) @binding(12) var relief_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(13) var leaf_maps_texture: texture_2d<f32>;
 
+@if(HANG_CULLED) {
+// `flora_cull.rs` draws the leaves that are kept: `slot` is a leaf's number
+// among its entity's, and the vertex index is its corner among the shapes'.
+struct Attributes {
+    @builtin(vertex_index) vertex_index: u32,
+    @location(0) slot: u32,
+}
+} @else {
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
     @builtin(vertex_index) vertex_index: u32,
     @location(0) slot: f32,
+}
 }
 
 @if(PREPASS_PIPELINE) {
@@ -1514,31 +1526,65 @@ struct HangLeafPos {
     touching: f32,
     fade: f32,
     host: vec3<f32>,
+    // Its number in its chunk, which its colour is picked with.
+    number: f32,
 }
 
+@if(!HANG_CULLED) {
 /// A leaf chunk's corner: its vertex counted from the chunk mesh's first
 /// vertex. Chunks of one size class share one mesh (`leaf_size_class`), so
 /// the mesh's own vertices hold nothing the shader reads.
 fn leaf_corner_of(a: Attributes) -> u32 {
     return a.vertex_index - mesh_bindings::mesh[a.instance_index].first_vertex_index;
 }
+}
 
-fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32) -> HangLeafPos {
+/// The leaves' world from their local space, this frame's and the last
+/// frame's. A culled draw has no number of a Bevy mesh to look it up with.
+fn leaf_world(a: Attributes) -> mat4x4<f32> {
+@if(HANG_CULLED) {
+    return clock_list.world_from_local;
+} @else {
+    return mesh_functions::get_world_from_local(a.instance_index);
+}
+}
+
+fn leaf_world_before(a: Attributes) -> mat4x4<f32> {
+@if(HANG_CULLED) {
+    return clock_list.previous_world_from_local;
+} @else {
+    return mesh_functions::get_previous_world_from_local(a.instance_index);
+}
+}
+
+fn no_leaf() -> HangLeafPos {
+    return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0), 0.0);
+}
+
+fn hang_leaf_of(world_from_local: mat4x4<f32>, a: Attributes) -> HangLeafPos {
+@if(HANG_CULLED) {
+    let inst = hang_leaves[a.slot & HANG_NUMBER];
+    return hang_leaf_eval(world_from_local, inst, hang_leaf_shapes.verts[a.vertex_index], inst.rock_len.w);
+} @else {
+    let vertex_index = leaf_corner_of(a);
     let max_c = max(hang_leaf_shapes.counts.x, 1u);
     let inst_idx = vertex_index / max_c;
     let corner = vertex_index - inst_idx * max_c;
     // The piece's mesh is drawn for its size class, so corners past its own
     // clusters collapse to degenerate zero triangles (`leaf_size_class`).
     if inst_idx >= arrayLength(&hang_leaves) {
-        return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0));
+        return no_leaf();
     }
     let inst = hang_leaves[inst_idx];
     let variant = min(u32(floor(inst.pack.w)), max(hang_leaf_shapes.counts.y, 1u) - 1u);
-    let v = hang_leaf_shapes.verts[variant * max_c + corner];
+    return hang_leaf_eval(world_from_local, inst, hang_leaf_shapes.verts[variant * max_c + corner], f32(inst_idx));
+}
+}
 
+fn hang_leaf_eval(world_from_local: mat4x4<f32>, inst: HangLeafInstance, v: HangLeafVert, number: f32) -> HangLeafPos {
     // Trailing padded corners of shorter variants collapse to degenerate zero triangles.
     if dot(v.norm_shade.xyz, v.norm_shade.xyz) < 1e-6 {
-        return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0));
+        return no_leaf();
     }
 
     let y_dir = normalize(inst.y_along.xyz);
@@ -1570,6 +1616,7 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32) -> HangLeafP
         inst.z_touch.w,
         fade,
         inst.rock_len.xyz,
+        number,
     );
 }
 }
@@ -1725,9 +1772,8 @@ fn fragment(in: Varyings) {
 @if(GRASS_HANG_LEAF) {
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
-    let v_idx = leaf_corner_of(attributes);
-    let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
-    let h = hang_leaf_eval(world_from_local, v_idx);
+    let world_from_local = leaf_world(attributes);
+    let h = hang_leaf_of(world_from_local, attributes);
     var out: Varyings;
     if h.fade <= 0.0 {
         out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -1738,7 +1784,7 @@ fn vertex(attributes: Attributes) -> Varyings {
     out.fade = h.fade;
 @if(MOTION_VECTOR_PREPASS) {
     out.world_position = h.world;
-    let previous_from_local = mesh_functions::get_previous_world_from_local(attributes.instance_index);
+    let previous_from_local = leaf_world_before(attributes);
     // The leaf holds still, but the scene's root may move.
     out.previous_world_position = mesh_functions::mesh_position_local_to_world(
         previous_from_local,
@@ -2690,9 +2736,8 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 @if(GRASS_HANG_LEAF) {
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
-    let v_idx = leaf_corner_of(attributes);
-    let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
-    let h = hang_leaf_eval(world_from_local, v_idx);
+    let world_from_local = leaf_world(attributes);
+    let h = hang_leaf_of(world_from_local, attributes);
     var out: Varyings;
     if h.fade <= 0.0 {
         out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -2708,7 +2753,7 @@ fn vertex(attributes: Attributes) -> Varyings {
         world_from_local,
         vec4<f32>(grass.origin.xyz, 1.0),
     ).xyz;
-    out.pack = vec4<f32>(h.seed, h.sky, f32(v_idx / max(hang_leaf_shapes.counts.x, 1u)), h.touching);
+    out.pack = vec4<f32>(h.seed, h.sky, h.number, h.touching);
     out.shade_along = vec2<f32>(h.shade, h.along);
     out.host = (world_from_local * vec4<f32>(h.host, 0.0)).xyz;
     return out;

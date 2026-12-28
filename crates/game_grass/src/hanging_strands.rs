@@ -4,8 +4,9 @@
 //!   minimum 1.3 px screen width, prepass depth & TAA motion vectors, room
 //!   lightmaps, contact shadows, and area fog.
 //! - Strand leaf clusters (`Step 4`): 3D leaf clusters from `flora/hanging/`
-//!   pulled on the GPU from compact per-16m-chunk instance buffers + one shared
-//!   variant geometry buffer per kind, with alpha-cutout coverage mips, normal
+//!   pulled on the GPU from one instance buffer per room, lightmap and kind,
+//!   of which `flora_cull` draws only the leaves in view and in reach, + one
+//!   shared variant geometry buffer per kind, with alpha-cutout coverage mips, normal
 //!   maps, roughness-modulated wet sheen, backlit translucency, prepass depth &
 //!   motion vectors, and room/frustum/distance culling.
 //!
@@ -15,6 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use bevy::asset::RenderAssetUsages;
@@ -29,9 +31,10 @@ use kjk_game::scene::{self, Culling, PrimaryScene};
 use kjk_game::shading_file::HangLook;
 use kjk_game::viewer::LoadedScene;
 
+use crate::flora_cull::{CullBlock, FloraCull, FloraCullGeneration, List};
 use crate::{
     ALPHA_TEST, BAKED, CLOCK, FOGGED, GrassMaterial, GrassParams, HANG_ART, HANG_NORMAL,
-    HANG_ROUGH, LIGHTMAPPED, LINEAR_LIGHTMAP, STRAND_INFO, STRAND_MODE_LEAF, STRAND_MODE_STEM,
+    HANG_ROUGH, LIGHTMAPPED, LINEAR_LIGHTMAP, STRAND_INFO, STRAND_MODE_LEAF, STRAND_MODE_LEAF_CULLED, STRAND_MODE_STEM,
 };
 
 pub(crate) mod count;
@@ -204,7 +207,45 @@ struct StemTextures {
     rough: Option<Handle<Image>>,
 }
 
+/// Whether each leaf is tested alone on the graphics card (`flora_cull`).
+/// `KJK_HANG_CULL=0` draws whole chunks instead.
+fn culled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KJK_HANG_CULL").map_or(true, |on| on.trim() != "0"))
+}
+
+/// The variants' triangles as numbers of the corners in the kind's shape
+/// buffer, where equal corners of a variant share the first one's number,
+/// and each variant's list.
+fn leaf_indices(variants: &[ObjVariant], max_corners: usize) -> (Vec<u32>, Vec<List>) {
+    let mut indices = Vec::new();
+    let mut lists = Vec::new();
+    for (number, variant) in variants.iter().enumerate() {
+        let first = indices.len() as u32;
+        let mut own: HashMap<[u32; 9], u32> = HashMap::new();
+        for corner in 0..variant.positions.len() {
+            let ([x, y, z], [i, j, k], [u, v]) = (
+                variant.positions[corner],
+                variant.normals[corner],
+                variant.uvs[corner],
+            );
+            let bits = [x, y, z, i, j, k, u, v, variant.sway[corner]].map(f32::to_bits);
+            let at = (number * max_corners + corner) as u32;
+            indices.push(*own.entry(bits).or_insert(at));
+        }
+        lists.push(List {
+            vertices: variant.positions.len() as u32,
+            capacity: 0,
+            first,
+            corners: own.len() as u32,
+        });
+    }
+    (indices, lists)
+}
+
 struct KindLeafAssets {
+    indices: Arc<Vec<u32>>,
+    lists: Vec<List>,
     /// Each variant's own corners.
     corners: Vec<u32>,
     root_points: Vec<Vec<Vec3>>,
@@ -235,6 +276,7 @@ pub(crate) fn sync_strands(
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut cache: Local<StrandCache>,
+    mut generation: ResMut<FloraCullGeneration>,
 ) {
     let Some(loaded) = primary.get() else {
         if cache.loaded_once {
@@ -332,6 +374,7 @@ pub(crate) fn sync_strands(
                 if cache.contacts.len() + 20 > kjk_game::surface_walls::WALL_ROOT_WORDS {
                     bevy::log::warn!("hanging root contact grid full, some contacts omitted");
                 }
+                generation.0 += 1;
                 bevy::log::info!("hanging root contacts: {} words", cache.contacts.len());
                 if visible {
                     kjk_game::surface_walls::upload_root_contacts(&mut buffers, &cache.contacts);
@@ -628,6 +671,7 @@ fn spawn_strands_and_leaves(
             && let Some(variants) = hanging::load_obj_variants(&mroot.join(mesh_rel))
         {
             let (shape_buf, max_corners) = build_leaf_shape_buffer(&variants, buffers);
+            let (indices, lists) = leaf_indices(&variants, max_corners);
             if max_corners > 0 {
                 let art = load_tex_handle(
                     mroot,
@@ -657,6 +701,8 @@ fn spawn_strands_and_leaves(
                     &mut tex_cache,
                 );
                 Some(KindLeafAssets {
+                    indices: Arc::new(indices),
+                    lists,
                     root_points: if kind.name == "ivy-fork" {
                         variants.iter().map(footprint).collect()
                     } else {
@@ -1239,17 +1285,34 @@ fn spawn_strands_and_leaves(
     // 402dxn), then the size classes of whole chunks still kept 2.9 GB.
     let mut blank_leaf_meshes: HashMap<usize, Handle<Mesh>> = HashMap::new();
     let mut leaf_pieces = Vec::with_capacity(leaf_chunks.len());
+    // The leaves of a room, lightmap and kind, chunk after chunk, and each
+    // chunk's number of them.
+    let mut joined: BTreeMap<(usize, u16, u16), (Vec<GpuLeafInstance>, Vec<u32>)> = BTreeMap::new();
     for (key, instances) in leaf_chunks {
         let max_corners = leaf_assets_by_kind
             .get(usize::from(key.2))
             .and_then(Option::as_ref)
             .map_or(1, |assets| assets.max_corners.max(1));
         let per_piece = (LEAF_PIECE_CORNERS / max_corners).max(1);
+        if culled() {
+            let (all, squares) = joined.entry((key.0, key.1, key.2)).or_default();
+            squares.push(instances.len() as u32);
+            all.extend(instances.into_iter().enumerate().map(|(number, mut leaf)| {
+                leaf.rock_len[3] = (number % per_piece) as f32;
+                leaf
+            }));
+            continue;
+        }
         for piece in instances.chunks(per_piece) {
             leaf_pieces.push((key, piece.to_vec()));
         }
     }
-    for ((room_idx, lm_idx, kind_u16, _cx, _cy), instances) in leaf_pieces {
+    let chunk_count: usize = joined.values().map(|(_, squares)| squares.len()).sum();
+    let pieces = leaf_pieces
+        .into_iter()
+        .map(|((room, lightmap, kind, ..), leaves)| ((room, lightmap, kind), (leaves, Vec::new())))
+        .chain(joined);
+    for ((room_idx, lm_idx, kind_u16), (instances, squares)) in pieces {
         let kind_idx = usize::from(kind_u16);
         let Some(kind) = rules.kinds.get(kind_idx) else {
             continue;
@@ -1292,7 +1355,11 @@ fn spawn_strands_and_leaves(
         }
 
         let inst_buf = buffers.add(encode_leaf_instances(&instances));
-        let corner_count = leaf_size_class(instances.len() * assets.max_corners);
+        let corner_count = if culled() {
+            3
+        } else {
+            leaf_size_class(instances.len() * assets.max_corners)
+        };
         let mesh = blank_leaf_meshes
             .entry(corner_count)
             .or_insert_with(|| meshes.add(kjk_game::grass_blades::blank_mesh(corner_count)))
@@ -1337,7 +1404,11 @@ fn spawn_strands_and_leaves(
             motion: false,
             contact: true,
             shaped: Some((inst_buf, assets.shape_buf.clone())),
-            strand: STRAND_MODE_LEAF,
+            strand: if culled() {
+                STRAND_MODE_LEAF_CULLED
+            } else {
+                STRAND_MODE_LEAF
+            },
             relief: assets.normal.clone(),
             leaf_maps: assets.rough.clone(),
         });
@@ -1361,7 +1432,28 @@ fn spawn_strands_and_leaves(
             vis,
             bevy::light::NotShadowCaster,
         ));
-        if crate::flora_cull::log::on() {
+        if culled() {
+            let leaves: Vec<(Vec3, f32, u32)> = instances
+                .iter()
+                .map(|leaf| {
+                    let variant = leaf.variant().min(assets.extents.len() - 1);
+                    let (middle, radius) = leaf.sphere(&assets.extents[variant]);
+                    (middle, radius * 1.001 + 0.005, variant as u32)
+                })
+                .collect();
+            let block = CullBlock::of_leaves(
+                &leaves,
+                &squares,
+                assets.lists.clone(),
+                assets.indices.clone(),
+                assets.max_corners as u32,
+                HANG_FAR_M,
+            );
+            piece.insert((
+                FloraCull(Arc::new(block)),
+                bevy::render::batching::NoAutomaticBatching,
+            ));
+        } else if crate::flora_cull::log::on() {
             piece.insert(count::Counted {
                 kind: kind.name.clone(),
                 sent: corner_count as u32 / 3,
@@ -1382,6 +1474,11 @@ fn spawn_strands_and_leaves(
         spawned_leaf_chunks += 1;
     }
 
+    if culled() {
+        bevy::log::info!(
+            "hanging leaves: {spawned_leaf_chunks} pieces of {chunk_count} chunks are culled leaf by leaf"
+        );
+    }
     let blank_corners: usize = blank_leaf_meshes.keys().sum();
     bevy::log::info!(
         "hanging leaves: {spawned_leaf_chunks} pieces share {} blank meshes of {} MB in all",

@@ -35,6 +35,12 @@
 //!   list's start, so every draw starts at plant 0 and needs no
 //!   `INDIRECT_FIRST_INSTANCE`.
 //!
+//! The leaves of the hanging plants (`hanging_strands`) use the same cull
+//! and the same buffers. All leaves of one room, lightmap and kind are one
+//! patch, and each of their chunks is a square. A leaf's sphere takes the
+//! place of a plant's, and one call draws all lists of a patch where the
+//! device allows it (`CullGpu::joined`).
+//!
 //! The plants kept are drawn by the same shader as before, so the picture
 //! does not change. A view that is not the scene camera nor one of its
 //! sun's cascades draws no shaped grass. Classic lighting and KOTOR's own
@@ -161,6 +167,8 @@ pub struct CullBlock {
     /// Its shapes' triangles as numbers of their own corners
     /// (`Shapes::indices`), shared by every patch of the same shapes.
     indices: Arc<Vec<u32>>,
+    /// Its plants are hanging leaves (`CullBlock::of_leaves`).
+    hangs: bool,
 }
 
 /// A 16 m square of one patch: its plants' box round their spheres (game
@@ -458,7 +466,95 @@ impl CullBlock {
             lists,
             longest,
             indices,
+            hangs: false,
         }
+    }
+
+    /// The cull's view of hanging leaves, drawn within `far` metres. Each
+    /// leaf is the middle and the radius of its sphere and its shape's
+    /// number, sorted by square, and `squares` holds the number of leaves of
+    /// each. `lists` are the shapes' in `indices`.
+    pub fn of_leaves(
+        leaves: &[(Vec3, f32, u32)],
+        squares: &[u32],
+        mut lists: Vec<List>,
+        indices: Arc<Vec<u32>>,
+        longest: u32,
+        far: f32,
+    ) -> CullBlock {
+        let mut reaches = vec![ListReach::NONE; lists.len()];
+        for list in &mut lists {
+            list.capacity = 0;
+        }
+        let mut plants = Vec::with_capacity(leaves.len());
+        for &(middle, radius, shape) in leaves {
+            lists[shape as usize].capacity += 1;
+            let far = far + radius;
+            let reach = &mut reaches[shape as usize];
+            reach.low = reach.low.min(middle);
+            reach.high = reach.high.max(middle);
+            reach.far = reach.far.max(far);
+            reach.until = f32::INFINITY;
+            plants.push([
+                middle.x,
+                middle.y,
+                middle.z,
+                far * far,
+                0.0,
+                radius,
+                0.0,
+                f32::from_bits(shape | (NO_LIST << 16)),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ]);
+        }
+        let mut first = 0;
+        let squares = squares
+            .iter()
+            .map(|&count| {
+                let mut square = Square {
+                    low: Vec3::MAX,
+                    high: Vec3::MIN,
+                    far2: 0.0,
+                    first,
+                    count,
+                };
+                for &(middle, radius, _) in &leaves[first as usize..(first + count) as usize] {
+                    square.low = square.low.min(middle - radius);
+                    square.high = square.high.max(middle + radius);
+                    square.far2 = square.far2.max((far + radius).powi(2));
+                }
+                first += count;
+                square
+            })
+            .collect();
+        CullBlock {
+            plants,
+            squares,
+            lists,
+            reaches,
+            longest,
+            indices,
+            hangs: true,
+        }
+    }
+
+    /// Whether a camera at `eye` with `frustum`, both in Bevy's space, may
+    /// see one of its squares.
+    fn seen(&self, frustum: &Frustum, eye: Vec3, world_from_local: &Mat4) -> bool {
+        let turn = Mat3::from_mat4(*world_from_local).abs();
+        self.squares.iter().any(|square| {
+            let middle = world_from_local.transform_point3(0.5 * (square.low + square.high));
+            let half = turn * (0.5 * (square.high - square.low));
+            let nearest = eye.clamp(middle - half, middle + half);
+            nearest.distance_squared(eye) < square.far2
+                && frustum.half_spaces.iter().all(|plane| {
+                    let plane = plane.normal_d();
+                    plane.truncate().dot(middle) + plane.w + plane.truncate().abs().dot(half) > 0.0
+                })
+        })
     }
 
     /// The patch's lists: one per shape, then its simple forms', or its far
@@ -640,6 +736,9 @@ struct PatchLists {
     count: u32,
     /// Its place among the patches.
     index: u32,
+    /// Its lists are drawn by one call (`CullGpu::joined`).
+    joined: bool,
+    hangs: bool,
 }
 
 /// The cull's buffers and what the draws need to read them.
@@ -661,12 +760,19 @@ struct CullGpu {
     /// hold a plant this frame.
     reaches: Vec<ListReach>,
     drawn: Vec<bool>,
+    /// For each view and patch whether it can hold a plant this frame.
+    seen: Vec<bool>,
+    /// The device can start a draw at any plant of the bound list, so all
+    /// lists of a patch of hanging leaves are drawn by one call.
+    joined: bool,
     /// The views the dynamic buffers hold room for.
     room: u32,
     statics: Option<Statics>,
     dynamics: Option<Dynamics>,
     /// Every list's first index in `Statics::indices`, or `NO_INDEX`.
     firsts: Vec<u32>,
+    /// Every list's first plant in the list its patch binds.
+    first_plants: Vec<u32>,
     /// How far below a 16 m square's box its plants' shadows can fall: the
     /// area's plants' range of heights and `SHADOW_DROP_M`.
     fall: f32,
@@ -988,6 +1094,7 @@ fn prepare(
     let mut placed: Vec<(Entity, Vec<u8>, &'static str)> = Vec::new();
     // Per placed view, the place its plants are judged from and its `form`.
     let mut judged: Vec<(Vec3, f32)> = Vec::new();
+    let mut frusta: Vec<Option<Frustum>> = Vec::new();
     for &camera in &cpu.cameras {
         let Ok((view, frustum)) = views.get(camera) else {
             continue;
@@ -998,6 +1105,7 @@ fn prepare(
             0.5 * view.viewport.w as f32 * view.clip_from_view.y_axis.y / px
         });
         judged.push((view.world_from_view.translation(), form));
+        frusta.push(Some(*frustum));
         let mut bytes = Vec::with_capacity(VIEW_BYTES);
         view_bytes(
             frustum,
@@ -1045,6 +1153,7 @@ fn prepare(
                 &mut bytes,
             );
             judged.push((eye, form));
+            frusta.push(None);
             placed.push((cascade, bytes, "cascade"));
         }
     }
@@ -1110,6 +1219,15 @@ fn prepare(
                 .map(|reach| reach.holds_any(eye, form, cpu.frame.flat)),
         );
     }
+    gpu.seen.clear();
+    for (&(eye, _), frustum) in judged.iter().zip(&frusta).take(placed.len()) {
+        gpu.seen.extend(cpu.patches.iter().map(|(_, block)| match frustum {
+            Some(frustum) if block.hangs => {
+                block.seen(frustum, eye, &cpu.frame.world_from_local)
+            }
+            _ => !block.hangs,
+        }));
+    }
     gpu.view_names = placed.iter().map(|(.., name)| *name).collect();
     gpu.views = views_now;
 }
@@ -1122,12 +1240,16 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
     gpu.reaches.clear();
     gpu.starts.clear();
     gpu.firsts.clear();
+    gpu.first_plants.clear();
     gpu.statics = None;
     gpu.dynamics = None;
     gpu.bind_group = None;
     gpu.region = 0;
     gpu.squares = 0;
     gpu.issued = log::Issued::new(cpu.patches.len());
+    gpu.joined = device
+        .features()
+        .contains(bevy::render::settings::WgpuFeatures::INDIRECT_FIRST_INSTANCE);
     if cpu.patches.is_empty() {
         return;
     }
@@ -1141,6 +1263,7 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
     let (lowest, highest) = cpu
         .patches
         .iter()
+        .filter(|(_, block)| !block.hangs)
         .flat_map(|(_, block)| block.plants.iter().map(|plant| plant[2]))
         .fold((f32::MAX, f32::MIN), |(low, high), z| {
             (low.min(z), high.max(z))
@@ -1159,6 +1282,8 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
                 first: first_list,
                 count: block.lists.len() as u32,
                 index: patch as u32,
+                joined: gpu.joined && block.hangs,
+                hangs: block.hangs,
             },
         );
         let own = *index_of
@@ -1171,8 +1296,14 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
                 at
             });
         gpu.reaches.extend_from_slice(&block.reaches);
+        let first_start = gpu.region;
         for list in &block.lists {
             gpu.starts.push(gpu.region);
+            gpu.first_plants.push(if gpu.joined && block.hangs {
+                gpu.region - first_start
+            } else {
+                0
+            });
             gpu.region += list.capacity;
             gpu.lists.push(*list);
             gpu.firsts.push(if list.first == NO_INDEX {
@@ -1244,12 +1375,12 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
 fn build_dynamics(gpu: &mut CullGpu, device: &RenderDevice, views: u32) {
     let mut template = Vec::with_capacity(views as usize * gpu.lists.len() * ARGS_BYTES as usize);
     for _ in 0..views {
-        for (list, &first) in gpu.lists.iter().zip(&gpu.firsts) {
+        for ((list, &first), &plant) in gpu.lists.iter().zip(&gpu.firsts).zip(&gpu.first_plants) {
             // An indexed draw's indices, plants, first index, base vertex
             // and first plant; a draw without an index reads the first
             // four as its vertices, plants, first vertex and first plant.
             let first = if first == NO_INDEX { 0 } else { first };
-            for value in [list.vertices, 0, first, 0, 0] {
+            for value in [list.vertices, 0, first, 0, plant] {
                 template.extend(value.to_le_bytes());
             }
         }
@@ -1362,7 +1493,21 @@ impl<P: PhaseItem> RenderCommand<P> for DrawFloraLists {
         ) else {
             return RenderCommandResult::Success;
         };
+        let seen = slot as usize * gpu.issued.patches() + patch.index as usize;
+        if !gpu.seen.get(seen).copied().unwrap_or(true) {
+            return RenderCommandResult::Success;
+        }
         let lists = gpu.lists.len() as u64;
+        if patch.joined {
+            let start = u64::from(slot) * u64::from(gpu.region)
+                + u64::from(gpu.starts[patch.first as usize]);
+            pass.set_vertex_buffer(0, dynamics.visible.slice(start * 4..));
+            pass.set_index_buffer(statics.indices.slice(..), IndexFormat::Uint32);
+            let at = (u64::from(slot) * lists + u64::from(patch.first)) * ARGS_BYTES;
+            pass.multi_draw_indexed_indirect(&dynamics.args, at, patch.count);
+            gpu.issued.add::<P>(slot, patch.index, 1, true);
+            return RenderCommandResult::Success;
+        }
         let mut draws = 0;
         for index in patch.first..patch.first + patch.count {
             let list = gpu.lists[index as usize];
@@ -1383,7 +1528,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawFloraLists {
                 pass.draw_indexed_indirect(&dynamics.args, at);
             }
         }
-        gpu.issued.add::<P>(slot, patch.index, draws);
+        gpu.issued.add::<P>(slot, patch.index, draws, patch.hangs);
         RenderCommandResult::Success
     }
 }

@@ -185,6 +185,8 @@ const HANG_ROUGH: u32 = 1024;
 /// 2 = hanging 3D leaf clusters pulled from storage buffers.
 pub const STRAND_MODE_STEM: u8 = 1;
 pub const STRAND_MODE_LEAF: u8 = 2;
+/// Hanging leaves that the cull (`flora_cull`) draws.
+const STRAND_MODE_LEAF_CULLED: u8 = 3;
 /// How far the bounds stand out round the tufts, in quad sizes, at the
 /// least: a top edge 1.2 quads tall.
 const REACH_QUADS: f32 = 1.2;
@@ -832,7 +834,7 @@ impl Material for GrassMaterial {
                 Mesh::ATTRIBUTE_COLOR.at_shader_location(5),
                 STRAND_INFO.at_shader_location(6),
             ]
-        } else if strand == STRAND_MODE_LEAF {
+        } else if strand == STRAND_MODE_LEAF || strand == STRAND_MODE_LEAF_CULLED {
             for defs in [
                 Some(&mut descriptor.vertex.shader_defs),
                 descriptor.fragment.as_mut().map(|f| &mut f.shader_defs),
@@ -841,6 +843,9 @@ impl Material for GrassMaterial {
             .flatten()
             {
                 defs.push("GRASS_HANG_LEAF".into());
+                if strand == STRAND_MODE_LEAF_CULLED {
+                    defs.push("HANG_CULLED".into());
+                }
             }
             vec![kjk_game::grass_blades::SLOT.at_shader_location(0)]
         } else if shaped {
@@ -903,7 +908,7 @@ impl Material for GrassMaterial {
                 }
             }
         }
-        descriptor.vertex.buffers = if shaped {
+        descriptor.vertex.buffers = if shaped || strand == STRAND_MODE_LEAF_CULLED {
             // A shaped patch's plants come from the cull's lists, one entry
             // a plant (`flora_cull::DrawFloraLists`).
             let _ = layout.0.get_layout(&attrs)?;
@@ -2048,8 +2053,8 @@ fn twins(
 /// nor while the clock stands still.
 #[allow(clippy::too_many_arguments)]
 fn blow(
-    patches: Query<(), With<GrassOf>>,
-    shaped: Query<&GlobalTransform, (With<GrassShaped>, Without<DormantCell>)>,
+    patches: Query<(), Or<(With<GrassOf>, With<flora_cull::FloraCull>)>>,
+    shaped: Query<&GlobalTransform, (With<flora_cull::FloraCull>, Without<DormantCell>)>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     (time, held): (Res<Time>, Res<AnimationTime>),
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
