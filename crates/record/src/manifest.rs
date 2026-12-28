@@ -1761,9 +1761,9 @@ impl ModManifest {
         repository.as_deref().map_or(Ok(()), validate_repository)?;
         let replaces = optional_str_array(mod_tbl, "replaces", "[mod]", true)?;
         for surface in &replaces {
-            if !matches!(surface.as_str(), "ui.hud" | "ui.dialog") {
+            if !matches!(surface.as_str(), "ui.hud" | "ui.dialog" | "ui.vehicle_hud") {
                 return Err(format!(
-                    "mod.toml `[mod].replaces` names unknown surface {surface:?} (expected \"ui.hud\" or \"ui.dialog\")"
+                    "mod.toml `[mod].replaces` names unknown surface {surface:?} (expected \"ui.hud\", \"ui.dialog\" or \"ui.vehicle_hud\")"
                 ));
             }
         }

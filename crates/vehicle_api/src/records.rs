@@ -561,6 +561,19 @@ record! {
         /// The seats, each under its own name. The places are in metres from
         /// the ground between the creature's feet.
         seats: BTreeMap<String, SeatRecord>,
+        /// How heavy the creature is, in kilograms. Its parts and its cargo make it heavier,
+        /// and then it needs longer to get faster and to stop.
+        mass_kg: f32 = 500.0,
+        /// The mass that the creature can have with its parts. Without this number there is
+        /// no limit.
+        max_mass_kg: Option<f32> = None,
+        /// The places for a saddle, a barding, saddlebags and other parts, each under its own
+        /// name. Shots hit the creature and never these parts. `half` is only the size of the
+        /// box that is drawn for a part without a model.
+        hardpoints: BTreeMap<String, HardpointRecord> = BTreeMap::new(),
+        /// The part that a creature has in each hardpoint when the game sees it for the first
+        /// time.
+        loadout: BTreeMap<String, String> = BTreeMap::new(),
     }
 }
 
@@ -697,7 +710,8 @@ choice! {
         Copilot = "copilot",
         Gunner = "gunner",
         Engineer = "engineer",
-        /// Steers something from a distance, as TSL's remote droid is.
+        /// Steers something from a distance, such as a small droid. The seat then has
+        /// `remote_m`.
         Operator = "operator",
         Passenger = "passenger",
         /// Rides on a creature.
@@ -716,8 +730,14 @@ record! {
         name: Option<ShownText> = None,
         /// What the seat is for.
         kind: SeatKind,
-        /// Where the character sits, in metres from the middle of the vehicle.
+        /// Where the character sits, in metres from the middle of the vehicle. For a seat
+        /// with `remote_m` it is where the player looks out in first person.
         at: [f32; 3],
+        /// Only for an `operator`. How far away from the vehicle the character can be, in
+        /// metres. The character does not get in, but stays where it stands. It can take
+        /// the seat from anywhere within this distance, and it loses the seat when the
+        /// vehicle is farther away.
+        remote_m: Option<f32> = None,
         /// Which way the character looks, in degrees to the left of forward.
         facing_deg: f32 = 0.0,
         /// The animation of a character in the seat: the name of a row of
@@ -845,6 +865,12 @@ record! {
         /// one of its seats. It is a record of the kind `faction`. Every ship can dock at a
         /// vehicle that is out of action.
         faction: Option<String> = None,
+        /// Only for a hardpoint of the kind `dock` or `breach`. A component of a mod, such as
+        /// `my_mod:hatch`. The first byte of the vehicle's row says what the port does. With 0
+        /// or without a row it is open. With 1 nobody walks through its doorway. With 2 it
+        /// takes no ship either. The mod decides what each of them means, for example locked,
+        /// sealed or hacked.
+        shut_by: Option<String> = None,
         /// Only with `faction`. The lowest rank that can dock here, by its name in the record
         /// of the faction. Without this field every member can.
         rank: Option<String> = None,
@@ -1085,6 +1111,12 @@ record! {
         /// The name of the group that these ships attack from the beginning. It has to
         /// come at the same time, and the two factions have to be enemies.
         attacks: Option<String> = None,
+        /// The name of the group at whose ships these ships are docked in the beginning. It
+        /// has to come at the same time and be on the same side. Each ship gets the first
+        /// free dock port that it fits. A ship without a port comes at its place in the
+        /// formation. The carrier lets the ships go one after the other when an enemy is
+        /// within the range of its sensors.
+        docked_at: Option<String> = None,
     }
 }
 
@@ -1110,6 +1142,10 @@ record! {
         /// How much power the part makes. The engines, the shields, the weapons and
         /// the other parts of the vehicle share it.
         power_output: i32 = 0,
+        /// Which parts stop first when there is too little power for all parts that share
+        /// it. The part with the smallest number stops first. Of two parts with the same
+        /// number the one whose hardpoint comes later in the list stops first.
+        priority: i32 = 0,
         /// How much hotter the part gets in a second of work, in percent of what it
         /// can take. At 100 percent it stops until it has cooled down. A gun works
         /// from a shot until it can fire again, a part with `active` while its effect
@@ -1142,6 +1178,13 @@ record! {
         /// that somebody leaves the ship in: a record of the kind `vehicle`. After that
         /// the part has no points left, and only a station with a workshop can replace it.
         pod: Option<String> = None,
+        /// The places for other parts on this part, each under its own name. The turret of
+        /// a ship can have places for two guns. A part in one of them is named by both
+        /// places in a list of parts, such as `turret_top/left`.
+        hardpoints: BTreeMap<String, OwnPlaceRecord> = BTreeMap::new(),
+        /// The part in each of these places when the part is new. A place that is not in
+        /// this list is empty.
+        loadout: BTreeMap<String, String> = BTreeMap::new(),
         /// The model that is drawn at the hardpoint.
         model: Option<String> = None,
         /// The model that is drawn when the first one is not installed.
@@ -1154,13 +1197,62 @@ record! {
         model_turn_deg: [f32; 3] = [0.0; 3],
         /// How many times as large as usual the model is drawn.
         model_scale: f32 = 1.0,
-        /// The effects of the part, by the moment they show at.
+        /// Simpler models of the part for a camera that is farther away.
+        lods: Vec<LodRecord> = Vec::new(),
+        /// The red, green and blue that the vehicle is painted in, from 0 to 1. The colours of
+        /// its model are multiplied by them. When several parts have a paint, the first one
+        /// counts.
+        paint: Option<[f32; 3]> = None,
+        /// The red, green and blue of the light that the part makes, from 0 to 1. The effect
+        /// `trail` of the field `vfx` has this colour.
+        glow: Option<[f32; 3]> = None,
+        /// The effects of the part, by the moment they show at. `engine_trail` shows while the
+        /// pilot gives thrust, `boost_trail` while the vehicle boosts, and `active` while the
+        /// effect of the part's key lasts. Each is the name of an effect model of the game or
+        /// of a mod. `trail` is a streak of light of kjk behind the part.
         vfx: BTreeMap<String, String> = BTreeMap::new(),
         /// The sounds of the part, by the moment they play at. `engine` plays without an end
         /// while an engine works, `active` when the effect of the part begins, and `breaks` when
-        /// the part breaks. Each is the name of a sound file of the game. `engine` can also be
-        /// `ion`, `repulsor` or `motor` for an engine of kjk.
+        /// the part breaks. Each is the name of a sound file of the game. `engine_loop` is another
+        /// name for `engine`. `engine` can also be `ion`, `repulsor` or `motor` for an engine of kjk.
         audio: BTreeMap<String, String> = BTreeMap::new(),
+    }
+}
+
+record! {
+    /// A simpler model of a part.
+    pub struct LodRecord {
+        /// The model.
+        model: String,
+        /// How far the camera has to be from the vehicle for this model, in metres.
+        from_m: f32,
+    }
+}
+
+record! {
+    /// A place for another part on a part. The guns in the places of a turret turn with
+    /// the turret, and the seat that fires the turret fires them too. No part in such a
+    /// place works when the part below it is destroyed or switched off.
+    pub struct OwnPlaceRecord {
+        /// The place in lists.
+        order: i32 = 0,
+        /// Which kinds of parts fit, such as `weapon`.
+        kinds: Vec<String>,
+        /// The name of the place that the player reads. Without it the player reads the
+        /// name in the record.
+        name: Option<ShownText> = None,
+        /// The largest part that fits, from 1 to 5.
+        size: u8 = 1,
+        /// Where the place is, in metres from the hardpoint of the part below it and along
+        /// the axes of that hardpoint.
+        at: [f32; 3] = [0.0; 3],
+        /// Which way a part here looks, seen from the part below it: yaw, pitch and roll in
+        /// degrees. All guns of a turret point where the turret points.
+        turn_deg: [f32; 3] = [0.0; 3],
+        /// Half the size of the box where a shot hits the part, in metres.
+        half: Option<[f32; 3]> = None,
+        /// Whether the part below needs a part here.
+        required: bool = false,
     }
 }
 
@@ -1210,6 +1302,9 @@ record! {
         shot: String,
         /// How long it takes from one shot to the next.
         interval_ms: u16,
+        /// How far a shot can stray from where the gun points, in degrees. A guided missile
+        /// never strays.
+        spread_deg: f32 = 0.0,
     }
 }
 

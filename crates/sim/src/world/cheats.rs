@@ -271,7 +271,7 @@ fn carry(
             Outcome::Done
         }
         CheatOrder::Refit(parts) => {
-            if vehicles.named(*parts).is_none() {
+            if vehicles.outfit(*parts).is_none() {
                 return Outcome::Unknown;
             }
             out.changes.push(Change::Refit(Refitted {

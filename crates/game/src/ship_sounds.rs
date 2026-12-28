@@ -396,7 +396,7 @@ fn runs(vehicle: &VehicleDef, state: &CraftState, body: &CraftBody) -> bool {
 }
 
 /// How hard the engines of a craft work, from 0 to 1.
-fn work(state: &CraftState, body: &CraftBody) -> f32 {
+pub fn work(state: &CraftState, body: &CraftBody) -> f32 {
     let control = &body.control;
     let keys = control.translate.iter().map(|asked| asked.unsigned_abs());
     let keys = f32::from(keys.max().unwrap_or(0)) / 127.0;
@@ -410,7 +410,8 @@ fn work(state: &CraftState, body: &CraftBody) -> f32 {
     keys.max(lever).max(goes).min(1.0)
 }
 
-fn boosts(body: &CraftBody) -> bool {
+/// Whether the pilot of a craft boosts.
+pub fn boosts(body: &CraftBody) -> bool {
     body.control.buttons & vehicle_buttons::BOOST != 0 && body.control.translate[0] > 0
 }
 
@@ -444,7 +445,8 @@ fn engine_of<'c>(
                 .find(|point| point.id == part.hardpoint)
                 .map(|point| Vec3::from_array(point.record.at)),
         );
-        sound = sound.or_else(|| record.audio.get("engine").map(String::as_str));
+        let own = (record.audio.get("engine")).or_else(|| record.audio.get("engine_loop"));
+        sound = sound.or_else(|| own.map(String::as_str));
     }
     if places.is_empty() {
         let rear = vehicle.bounds.0[0] * 0.8;

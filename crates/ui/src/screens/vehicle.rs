@@ -320,6 +320,11 @@ impl Vehicle {
                     Some((false, None)) => own(strings::PART_NEEDED),
                     _ => Vec::new(),
                 };
+                // The vehicle can have such parts, but the player has to know it.
+                let power = match self.part(view) {
+                    Some(new) if new.refused.is_empty() => new.power.clone(),
+                    _ => view.power.clone(),
+                };
                 let has = own(&format!("You have {} credits.", view.credits));
                 let closed = match view.workshop {
                     true => Vec::new(),
@@ -329,6 +334,7 @@ impl Vehicle {
                     changes.unwrap_or_else(Vec::new),
                     new.unwrap_or_else(Vec::new),
                     chances.unwrap_or_else(Vec::new),
+                    power,
                     old,
                     has,
                     closed,
@@ -525,7 +531,12 @@ pub(super) fn stand_in(
                     chances: own("mass -10% to 0%, yaw rate 5% to 10%, sensor range 5% to 15%"),
                     ..choice(1, "Heavy laser turret", 5_400, "")
                 },
-                choice(2, "Light ion cannon", 400, ""),
+                PartChoiceView {
+                    power: own(
+                        "The parts then use 26 units of power, and the reactor makes 24. With equal shares there is no power for the Tractor beam.",
+                    ),
+                    ..choice(2, "Light ion cannon", 400, "")
+                },
                 choice(3, "Tractor beam", 900, "The vehicle gets too heavy."),
             ],
         },
@@ -560,6 +571,7 @@ pub(super) fn stand_in(
         places,
         credits: 4_000,
         workshop: true,
+        power: Vec::new(),
     });
     Ok(())
 }

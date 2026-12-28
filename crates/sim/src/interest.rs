@@ -12,7 +12,7 @@ use sim_core::math::{dot, fmax, sub};
 use sim_core::universe::{CellFrame, CellKind, FramePos, Portal};
 use sim_core::{CellId, SimId};
 use sim_world::contacts::{ContactLevel, MAX_CONTACTS};
-use sim_world::craft::{CraftBody, CraftState};
+use sim_world::craft::{AttachSlot, CraftBody, CraftState};
 use vehicle_api::VehicleCatalog;
 
 use crate::Instances;
@@ -174,7 +174,9 @@ impl<'a> Doors<'a> {
     fn sits_in(&self, body: SimId, home: CellId, snapshots: &Snapshots) -> Option<SimId> {
         let crafts = &snapshots.get(&home)?.crafts;
         let at = crafts.binary_search_by_key(&body, |(id, _)| *id).ok()?;
-        crafts[at].1.attached.map(|on| on.parent)
+        let on = crafts[at].1.attached;
+        on.filter(|on| !matches!(on.slot, AttachSlot::Remote(_)))
+            .map(|on| on.parent)
     }
 
     /// The cell that a character is in after it stood up from a seat of `craft`. It is the

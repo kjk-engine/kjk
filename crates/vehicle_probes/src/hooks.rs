@@ -199,6 +199,7 @@ struct Sheet {
     sensors: f32,
     signature: f32,
     jump: f32,
+    spread: f32,
 }
 
 impl Sheet {
@@ -215,6 +216,7 @@ impl Sheet {
             sensors: senses.sensors_m,
             signature: senses.signature,
             jump: catalog.jump_time(systems, &rules)?,
+            spread: catalog.spread(systems, &supply, &rules),
         })
     }
 
@@ -230,6 +232,7 @@ impl Sheet {
             Stat::Sensors => self.sensors,
             Stat::Signature => self.signature,
             Stat::JumpTime => self.jump,
+            Stat::Spread => self.spread,
             Stat::Thrust => self.stats.thrust[0],
             Stat::Turn => self.stats.turn[0],
             _ => match (place(&Stat::OF_THRUST), place(&Stat::OF_TURN)) {

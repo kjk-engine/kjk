@@ -1,0 +1,11 @@
+# A red speeder bike with an afterburner.
+schema = 1
+record = "kjk.vehicles:loadout/bike_racer"
+
+[fields]
+name = "Racer"
+vehicle = "kjk.vehicles:vehicle/speeder_bike"
+
+[fields.parts]
+booster = "kjk.vehicles:part/afterburner"
+paint = "kjk.vehicles:part/red_paint"

@@ -1810,7 +1810,7 @@ impl Universe {
             physics: (self.frames.values())
                 .map(|frame| (frame.id, CellPhysics::of(frame)))
                 .collect(),
-            insides: Insides::new(self.ships_with_insides()),
+            insides: Insides::new(self.ships_with_insides(), self.ships_walked_in()),
             decks: self.decks().into_keys().collect(),
             repairs: FromInside::new(self.repairs_inside(input)),
             places: self.places_for_mods(),
@@ -2658,6 +2658,16 @@ impl Universe {
     pub(crate) fn follow_anchors(&mut self) {
         let (cells, homes) = (&mut self.cells, &self.index.entities);
         anchor::follow(&mut self.frames, &mut self.portals, cells, homes);
+    }
+
+    /// What a tick of `seconds` does with the frames of the cells, and the search for those
+    /// who go through a doorway. A measurement calls it without the rest of the tick.
+    #[cfg(feature = "probes")]
+    pub(crate) fn frame_work(&mut self, seconds: f32) {
+        let movements = anchor::movements(&self.frames, &mut self.cells);
+        self.follow_anchors();
+        anchor::note_forces(&mut self.frames, &mut self.cells, &movements, seconds);
+        self.collect_and_apply_crossings(&BTreeSet::new());
     }
 
     /// Detects Avatars, mobile NPCs (`Player`), & Bolts crossing open `PortalSpec`

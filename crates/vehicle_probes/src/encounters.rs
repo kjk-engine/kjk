@@ -11,8 +11,8 @@ use sim::motion::AnimTable;
 use sim::probe::{Checks, check};
 use sim::{Command, Level, SimWorld, Snapshot, StepReason, TickInput, WorldConfig};
 use sim_core::math::sub;
-use sim_core::{Medium, SimId};
-use sim_world::craft::{AttachSlot, CraftState, vehicle_buttons};
+use sim_core::{InternId, Medium, SimId};
+use sim_world::craft::{AttachSlot, Contact, CraftState, vehicle_buttons};
 use vehicle_api::VehicleCatalog;
 
 use crate::{PLAYER, TICK_MS, checked, empty_module, length};
@@ -46,6 +46,61 @@ ship = "kjk.vehicles:loadout/courier_scout"
 pilot = "kjk.vehicles:pilot/regular"
 at_m = [0.0, 3000.0, 0.0]
 after_s = 2.0
+"#;
+
+/// A carrier with three ports for fighters, and four fighters that are docked at it. It is 8 km
+/// away from the player, and its sensors reach 4 km.
+const CARRIER: &str = r#"
+schema = 1
+
+[[records]]
+record = "probe.fight:vehicle/carrier"
+[records.fields]
+name = "Carrier"
+mass_kg = 5_000_000.0
+hull = [{ at = [0.0, 0.0, 0.0], half = [80.0, 12.0, 8.0] }]
+hull_points = 50_000
+sensors_m = 4_000.0
+tuning = { vacuum = "kjk.vehicles:handling/frigate_space" }
+[records.fields.seats.pilot]
+kind = "pilot"
+at = [60.0, 0.0, 0.0]
+channels = ["flight"]
+[records.fields.hardpoints.bay_1]
+order = 0
+kinds = ["dock"]
+size = 2
+at = [40.0, -12.0, 0.0]
+turn_deg = [-90.0, 0.0, 0.0]
+[records.fields.hardpoints.bay_2]
+order = 1
+kinds = ["dock"]
+size = 2
+at = [0.0, -12.0, 0.0]
+turn_deg = [-90.0, 0.0, 0.0]
+[records.fields.hardpoints.bay_3]
+order = 2
+kinds = ["dock"]
+size = 2
+at = [-40.0, -12.0, 0.0]
+turn_deg = [-90.0, 0.0, 0.0]
+
+[[records]]
+record = "probe.fight:encounter/carrier"
+[records.fields]
+replaces = ["M12ab"]
+[records.fields.ship]
+ship = "kjk.vehicles:vehicle/freighter"
+[records.fields.groups.carrier]
+ship = "probe.fight:vehicle/carrier"
+pilot = "kjk.vehicles:pilot/regular"
+at_m = [8000.0, 0.0, 0.0]
+[records.fields.groups.fighters]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/regular"
+count = 4
+at_m = [8000.0, 400.0, 0.0]
+docked_at = "carrier"
 "#;
 
 fn with(text: &str) -> Result<VehicleCatalog, String> {
@@ -312,6 +367,89 @@ fn begins_anew() -> Result<String, String> {
     )
 }
 
+/// Three of the four fighters begin in the ports of the carrier, and they wait there while no
+/// enemy is near. When the ship of the player comes close, the carrier lets one of them go every
+/// three seconds, the one in the first port first.
+fn carrier_launches() -> Result<String, String> {
+    let mut story = Story::new(CARRIER)?;
+    story.go(TURRET, Some(turret_fight()))?;
+    story.run(0.1);
+    // The ports with a ship, by the number of the hardpoint.
+    let ports = |story: &mut Story| -> Vec<u8> {
+        let snapshot = story.world.snapshot();
+        let bodies = snapshot.crafts.iter().filter_map(|(_, craft)| craft.body);
+        let mut ports: Vec<u8> = bodies
+            .filter_map(|body| match body.contact {
+                Contact::Docked(_, port) => Some(port),
+                _ => None,
+            })
+            .collect();
+        ports.sort_unstable();
+        ports
+    };
+    let at_first = ports(&mut story);
+    story.run(7.0);
+    let waiting = ports(&mut story);
+    let class = InternId::of("probe.fight:vehicle/carrier");
+    let snapshot = story.world.snapshot();
+    let mut bodies = snapshot.crafts.iter().filter_map(|(_, craft)| craft.body);
+    let carrier = (bodies.find(|body| body.class == class)).ok_or("no carrier")?;
+    let ship = story.fight()?.ship.ok_or("the fight has no ship")?;
+    story.world.change_craft(ship, |craft| {
+        if let (Some(body), Some(systems)) = (&mut craft.body, &mut craft.systems) {
+            let near = carrier.body.pos.past([0.0, 0.0, 2_000.0]);
+            body.body.pos = near.unwrap_or(body.body.pos);
+            // It must not break in this time.
+            systems.hull = 1_000_000;
+        }
+    });
+    let (mut before, mut left, mut seconds) = (waiting.clone(), Vec::new(), 0.0_f32);
+    while seconds < 12.0 && !before.is_empty() {
+        story.run(0.1);
+        seconds += 0.1;
+        let now = ports(&mut story);
+        let gone = before.iter().filter(|port| !now.contains(port));
+        left.extend(gone.map(|port| (*port, seconds)));
+        before = now;
+    }
+    let order: Vec<u8> = left.iter().map(|(port, _)| *port).collect();
+    let every_3_s = (left.windows(2)).all(|both| (both[1].1 - both[0].1 - 3.0).abs() < 0.25);
+    check(
+        at_first == [0, 1, 2] && waiting == at_first && order == at_first && every_3_s,
+        format!(
+            "ships in the ports {at_first:?}, after 7 s without an enemy {waiting:?}. With an enemy at 2 km they left as (port, seconds) {left:.1?}"
+        ),
+    )
+}
+
+/// A group cannot be docked at ships that have no port for it, or that are on the other side.
+fn wrong_carriers() -> Result<String, String> {
+    let wrong = [
+        ("docked_at = \"carrier\"", "docked_at = \"nobody\""),
+        ("docked_at = \"carrier\"", "docked_at = \"fighters\""),
+        (
+            "docked_at = \"carrier\"",
+            "docked_at = \"carrier\"\nafter_s = 5.0",
+        ),
+        (
+            "docked_at = \"carrier\"",
+            "docked_at = \"carrier\"\nside = \"ally\"",
+        ),
+        ("kinds = [\"dock\"]", "kinds = [\"weapon\"]"),
+    ];
+    let mut told = Vec::new();
+    for (from, to) in wrong {
+        let said = with(&CARRIER.replace(from, to))
+            .err()
+            .unwrap_or_else(String::new);
+        if !said.contains("groups.fighters.docked_at") {
+            return Err(format!("`{to}` gives the message: {said}"));
+        }
+        told.push(said);
+    }
+    Ok(told.join(" "))
+}
+
 /// Each mistake in a fight has a message with the field that is wrong.
 fn mistakes() -> Result<String, String> {
     let wrong = [
@@ -399,6 +537,11 @@ pub fn probes() -> Checks {
         ),
         ("the fight is lost with the ship", lost_with_the_ship()),
         ("the fight begins anew each time", begins_anew()),
+        (
+            "a carrier launches its fighters in turn",
+            carrier_launches(),
+        ),
+        ("a wrong carrier is named", wrong_carriers()),
         ("mistakes in a fight are named", mistakes()),
         ("a fight can be played without a player", tried()),
     ]

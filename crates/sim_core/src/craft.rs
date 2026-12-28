@@ -211,6 +211,8 @@ pub enum Stat {
     Thrust = abi::stat::THRUST as u8,
     /// All three ways to turn at once.
     Turn = abi::stat::TURN as u8,
+    /// How far the shots of the guns stray.
+    Spread = abi::stat::SPREAD as u8,
 }
 
 impl Stat {
@@ -235,6 +237,7 @@ impl Stat {
         Self::JumpTime,
         Self::Thrust,
         Self::Turn,
+        Self::Spread,
     ];
 
     /// The ways to speed up, in the order of `CraftStats::thrust`.

@@ -818,7 +818,8 @@ that `kjk mod new --template ui` makes names these pictures in its README.
 A mod can override UI tokens (`ui/tokens.json`), layer or replace UI layouts
 (`ui/<layout>.toml`), bind controls to the runtime `UiDataBus` (`core.*` and
 `mod:<mod_id>:<key>`), trigger declared sim mod action inputs (`on_press`), replace
-the stock HUD (`replaces = ["ui.hud"]` with `ui/hud.toml`), and run a
+the stock HUD (`replaces = ["ui.hud"]` with `ui/hud.toml`) or the lines about the vehicle
+(`replaces = ["ui.vehicle_hud"]` with `ui/vehicle_hud.toml`, [`VEHICLES.md`](VEHICLES.md)), and run a
 client-side presentation WASM module (`capabilities.view_wasm = true`,
 `[view_wasm]`). View mods subscribe to discrete sim notices by listing sim mod
 IDs in `[view_wasm].notices` and receive them numbered from 0 in that list's

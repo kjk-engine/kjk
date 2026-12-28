@@ -7,6 +7,7 @@
 //! - [`pieces`] cuts the model of a ship that breaks up into pieces that drift apart.
 //! - [`shots`] draws what the guns of vehicles fire, with a flash where it hits,
 //!   and asks for the sounds of both.
+//! - [`trails`] draws the light behind engines and boosters and the other effects of parts.
 //! - [`tows`] draws the tow lines between ships and what they tow.
 //! - [`jumps`] draws the streaks of light that fly past a ship while it jumps.
 //! - [`riders`] puts each character in a seat where the seat is drawn.
@@ -30,6 +31,7 @@ mod pieces;
 mod riders;
 mod shots;
 mod tows;
+mod trails;
 
 #[cfg(feature = "probes")]
 pub use pieces::probes as piece_probes;
@@ -61,6 +63,7 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
             .init_resource::<pieces::Pieces>()
             .init_resource::<jumps::Streaks>()
             .init_resource::<tows::Lines>()
+            .init_resource::<trails::Trails>()
             .init_resource::<SunlitRooms>()
             .init_resource::<SpaceSky>()
             .init_resource::<FarCrafts>()
@@ -73,6 +76,7 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
                     shots::draw::<H>,
                     pieces::draw::<H>,
                     tows::draw::<H>,
+                    trails::draw::<H>,
                     jumps::draw::<H>.run_if(resource_exists::<OwnView>),
                 )
                     .chain()

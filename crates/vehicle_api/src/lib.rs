@@ -55,6 +55,7 @@ mod hull;
 mod inside;
 mod mount;
 mod object;
+mod on_parts;
 mod outside;
 mod path;
 mod pilot;
@@ -70,8 +71,9 @@ mod wheels;
 mod workshop;
 
 pub use catalog::{
-    Access, Bumper, GUN, Gun, HardpointDef, ModelPlace, POD, PartDef, PilotDef, SHIELD, SeatDef,
-    Shapes, ShotDef, Tuning, VehicleCatalog, VehicleDef, model_place, numbers, shapes, turned,
+    Access, BOOST_TRAIL, Bumper, ENGINE_TRAIL, GUN, Gun, HardpointDef, MOST_SPREAD, ModelPlace,
+    POD, PartDef, PilotDef, SHIELD, SeatDef, Shapes, ShotDef, Tuning, VehicleCatalog, VehicleDef,
+    model_place, numbers, shapes, turned,
 };
 pub use chain::{Chain, Provided, Way};
 pub use choice::{ChoiceAsk, ChoiceModel, Situation, choices};
@@ -79,9 +81,9 @@ pub use damage::{Blow, DamageRules, MOST_SIDES, PlainDamage, Shield, Strike};
 pub use detail::{
     Detail, DetailChange, DetailLook, DetailNumbers, DetailPolicy, NearestFirst, details,
 };
-pub use docking::{BREACH, DOCK, DockPort, MOST_RAMPS, RAMP, Ramp};
+pub use docking::{BREACH, DOCK, DockPort, MOST_RAMPS, RAMP, Ramp, component};
 pub use encounter::{EncounterDef, check_groups};
-pub use fitting::{LoadoutDef, Misfit, PartNames};
+pub use fitting::{LoadoutDef, Misfit, PartNames, PowerLack};
 pub use guidance::{Guided, GuidedMissile, Launcher, MissileGuide, along, meeting};
 pub use handling::{
     HandlingModel, HandlingRegistry, HandlingStep, HookDef, ModelCost, ModelKey, Moving,
@@ -89,8 +91,9 @@ pub use handling::{
 };
 pub use hull::{Ball, Struck};
 pub use inside::{Inside, Piece, PlacedShape};
-pub use mount::{Gait, MountDef, Riding, heading_of};
+pub use mount::{Gait, Gear, MountDef, Riding, heading_of};
 pub use object::ADRIFT;
+pub use on_parts::OnPart;
 pub use path::{OnPath, PathDef};
 pub use pilot::{
     GunReach, HELMSMAN, PilotModel, PilotRegistry, PilotRules, PilotView, SeenCraft, Steering,
@@ -102,9 +105,9 @@ pub use sensors::{
 };
 pub use sim_core::craft::Stat;
 pub use squad::{Foe, Member, Orders, Place, Targets, share_out};
-pub use trial::{Stop, Trial, trial};
+pub use trial::{Stop, Trial, drive, trial};
 pub use turret::{
     GunnerDef, GunnerView, OWN_POLICY, PolicyRegistry, Prey, REGULAR_GUNNER, TurretPolicy, aim_at,
-    aimed, apart, facing, turned_towards,
+    aimed, apart, facing, strayed, turned_towards,
 };
 pub use wheels::{MAX_WHEELS, WheelDef};

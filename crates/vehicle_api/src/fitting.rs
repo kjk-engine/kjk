@@ -10,11 +10,12 @@ use std::fmt;
 
 use record_types::{FieldError, FromRecord, Value, listed};
 use sim_core::{InternId, PartInstanceId};
-use sim_world::craft::{CraftSystems, FittedPart};
+use sim_world::craft::{CraftSystems, FittedPart, MAX_PARTS};
 
-use crate::catalog::{PartDef, VehicleCatalog, VehicleDef};
+use crate::catalog::{HardpointDef, PartDef, VehicleCatalog, VehicleDef};
+use crate::on_parts::why_not;
 use crate::power::{BALANCED, PartRules};
-use crate::records::{HardpointRecord, LoadoutRecord, PartRecord};
+use crate::records::LoadoutRecord;
 
 /// The kind of a hardpoint for a reactor, and of the reactor.
 const REACTOR: &str = "reactor";
@@ -42,6 +43,17 @@ impl LoadoutDef {
     }
 }
 
+/// What a reactor cannot do for the parts of a vehicle ([`VehicleCatalog::lack_of_power`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerLack {
+    /// How many units of power all parts use together.
+    pub draw: u32,
+    /// How many the reactor makes.
+    pub output: u32,
+    /// The parts that get too little with the same share for everything.
+    pub dark: Vec<InternId>,
+}
+
 /// Why a vehicle cannot have certain parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Misfit {
@@ -65,8 +77,14 @@ pub type PartNames = BTreeMap<String, String>;
 
 impl VehicleCatalog {
     /// The vehicle and the parts that a record stands for. A vehicle has the parts of
-    /// its own record. A `loadout` names a vehicle and other parts for it.
+    /// its own record. A `loadout` names a vehicle and other parts for it. A creature that
+    /// can be ridden is none, because it comes into the game as every other creature.
     pub fn named(&self, id: InternId) -> Option<(&VehicleDef, &PartNames)> {
+        (self.outfit(id)).filter(|(vehicle, _)| self.mount(vehicle.id).is_none())
+    }
+
+    /// The same, but also for creatures that can be ridden.
+    pub fn outfit(&self, id: InternId) -> Option<(&VehicleDef, &PartNames)> {
         if let Some(loadout) = self.loadout(id) {
             return Some((self.vehicle(loadout.vehicle)?, &loadout.record.parts));
         }
@@ -85,21 +103,37 @@ impl VehicleCatalog {
         };
         let mut fitted: Vec<&PartDef> = Vec::new();
         for (at, name) in parts {
-            let Some(hardpoint) = vehicle.hardpoints.iter().find(|h| h.name == *at) else {
-                wrong(at, "the vehicle has no hardpoint of this name".into());
+            let Some(hardpoint) = vehicle.place_named(parts, at) else {
+                let says = match at.split_once('/') {
+                    Some((below, own)) => {
+                        format!("the part in `{below}` has no place `{own}` for other parts")
+                    }
+                    None => "the vehicle has no hardpoint of this name".into(),
+                };
+                wrong(at, says);
                 continue;
             };
             let Some(part) = self.part(InternId::of(name)) else {
                 wrong(at, format!("there is no part record `{name}`"));
                 continue;
             };
-            if let Err(says) = fits(&hardpoint.record, &part.record) {
+            if let Err(says) = fits(hardpoint, part) {
                 wrong(at, says);
             }
             fitted.push(part);
         }
+        if fitted.len() > MAX_PARTS {
+            let says = format!(
+                "the vehicle has {} parts, and it can have {MAX_PARTS}",
+                fitted.len()
+            );
+            wrong("", says);
+        }
         for hardpoint in &vehicle.hardpoints {
-            if hardpoint.record.required && !parts.contains_key(&hardpoint.name) {
+            let on = hardpoint.on.as_ref();
+            let is_needed = hardpoint.record.required
+                || on.is_some_and(|on| on.required) && hardpoint.is_among(parts);
+            if is_needed && !parts.contains_key(&hardpoint.name) {
                 let says = "the hardpoint needs a part, and the record names none";
                 wrong(&hardpoint.name, says.into());
             }
@@ -131,7 +165,7 @@ impl VehicleCatalog {
     /// What the reactor of `vehicle` cannot do with `parts`: with the same number of
     /// pips for everything, there is not enough power for some of them. There is
     /// nothing to say when it is enough. The parts have to fit.
-    pub fn short_of_power(&self, vehicle: &VehicleDef, parts: &PartNames) -> Option<String> {
+    pub fn lack_of_power(&self, vehicle: &VehicleDef, parts: &PartNames) -> Option<PowerLack> {
         let systems = CraftSystems {
             parts: fitted(vehicle, parts, PartInstanceId::default),
             pips: BALANCED,
@@ -139,17 +173,27 @@ impl VehicleCatalog {
         };
         let supply = self.supply(&systems, &PartRules::default());
         let output = supply.output?;
-        let dark: Vec<&str> = (systems.parts.iter().enumerate())
+        let dark: Vec<InternId> = (systems.parts.iter().enumerate())
             .filter(|(nth, _)| !supply.works(*nth))
-            .filter_map(|(_, part)| Some(self.part(part.part)?.name.as_str()))
+            .map(|(_, part)| part.part)
             .collect();
-        (!dark.is_empty()).then(|| {
-            format!(
-                "the parts use {} units of power and the reactor makes {output}. When every channel has the same share, these parts get too little: {}",
-                supply.draw.iter().sum::<u32>(),
-                listed(&dark)
-            )
+        (!dark.is_empty()).then(|| PowerLack {
+            draw: supply.draw.iter().sum(),
+            output,
+            dark,
         })
+    }
+
+    /// The same in words, with the names of the records.
+    pub fn short_of_power(&self, vehicle: &VehicleDef, parts: &PartNames) -> Option<String> {
+        let PowerLack { draw, output, dark } = self.lack_of_power(vehicle, parts)?;
+        let dark: Vec<&str> = (dark.iter())
+            .filter_map(|part| Some(self.part(*part)?.name.as_str()))
+            .collect();
+        Some(format!(
+            "the parts use {draw} units of power and the reactor makes {output}. When every channel has the same share, these parts get too little: {}",
+            listed(&dark)
+        ))
     }
 
     /// What [`Self::short_of_power`] says about each vehicle and each set of parts whose
@@ -166,8 +210,18 @@ impl VehicleCatalog {
             .collect()
     }
 
+    /// The names of the parts that a craft has now, by the names of their hardpoints.
+    pub fn part_names(&self, vehicle: &VehicleDef, systems: &CraftSystems) -> PartNames {
+        let name = |id: InternId| self.part(id).map(|part| part.name.clone());
+        let place = |id: InternId| vehicle.place_in(systems, id);
+        (systems.parts.iter())
+            .filter_map(|fitted| Some((place(fitted.hardpoint)?.name.clone(), name(fitted.part)?)))
+            .collect()
+    }
+
     /// The parts of a craft after `part` took the place of the one in `hardpoint`. Without
-    /// `part` the hardpoint is empty after that. It is an error when the vehicle cannot have
+    /// `part` the hardpoint is empty after that. The parts on the old part go with it, and a new
+    /// part comes with its usual parts on it. It is an error when the vehicle cannot have
     /// these parts, or when one of the two does not exist.
     pub fn with_part(
         &self,
@@ -181,20 +235,18 @@ impl VehicleCatalog {
                 says: says.to_string(),
             }]
         };
-        let name = |id: InternId| self.part(id).map(|part| part.name.clone());
-        let place = |id: InternId| vehicle.hardpoints.iter().find(|place| place.id == id);
-        let own = place(hardpoint).ok_or_else(|| no("the vehicle has no such hardpoint"))?;
-        let mut parts: PartNames = (systems.parts.iter())
-            .filter_map(|fitted| Some((place(fitted.hardpoint)?.name.clone(), name(fitted.part)?)))
-            .collect();
-        match part {
-            Some(part) => {
-                let part = name(part).ok_or_else(|| no("there is no such part"))?;
-                parts.insert(own.name.clone(), part);
-            }
-            None => {
-                parts.remove(&own.name);
-            }
+        let own = (vehicle.place_in(systems, hardpoint))
+            .ok_or_else(|| no("the vehicle has no such hardpoint"))?;
+        let mut parts = self.part_names(vehicle, systems);
+        parts.remove(&own.name);
+        if own.on.is_none() {
+            let on_it = format!("{}/", own.name);
+            parts.retain(|at, _| !at.starts_with(&on_it));
+        }
+        if let Some(part) = part {
+            let part = (self.part(part)).ok_or_else(|| no("there is no such part"))?;
+            parts.insert(own.name.clone(), part.name.clone());
+            parts.extend(part.usual_on(&own.name));
         }
         let misfits = self.misfits(vehicle, &parts);
         match misfits.is_empty() {
@@ -204,7 +256,8 @@ impl VehicleCatalog {
     }
 
     /// What a workshop asks for the change of the part in `hardpoint` to `part`, in credits. It
-    /// takes the old part for `trade_in` of its price, and for less when the part is damaged. A
+    /// takes the old part for `trade_in` of its price, and for less when the part is damaged. The
+    /// parts on the old part go with it. The price of a new part covers the usual parts on it. A
     /// number below zero is what the workshop pays.
     pub fn price(
         &self,
@@ -213,18 +266,20 @@ impl VehicleCatalog {
         trade_in: f32,
     ) -> i32 {
         let of = |id: InternId| self.part(id).map_or(0, |part| part.record.price);
-        let old = (systems.parts.iter()).find(|fitted| fitted.hardpoint == hardpoint);
-        let worth = old.map_or(0.0, |old| {
-            of(old.part) as f32 * trade_in * f32::from(old.integrity) / 1_000.0
+        let below = |id: InternId| self.on_parts.get(&id) == Some(&hardpoint);
+        let old = (systems.parts.iter())
+            .filter(|fitted| fitted.hardpoint == hardpoint || below(fitted.hardpoint));
+        let worth = old.fold(0.0, |worth, old| {
+            worth + of(old.part) as f32 * trade_in * f32::from(old.integrity) / 1_000.0
         });
         let asked = i32::try_from(part.map_or(0, of)).unwrap_or(i32::MAX);
         asked.saturating_sub(worth as i32)
     }
 
     /// The parts that fit into `hardpoint` by their kind and size, by their names.
-    pub fn parts_for(&self, hardpoint: &HardpointRecord) -> Vec<&PartDef> {
+    pub fn parts_for(&self, hardpoint: &HardpointDef) -> Vec<&PartDef> {
         let mut found: Vec<&PartDef> = (self.parts())
-            .filter(|part| fits(hardpoint, &part.record).is_ok())
+            .filter(|part| fits(hardpoint, part).is_ok())
             .collect();
         found.sort_by(|a, b| (a.record.size, &a.name).cmp(&(b.record.size, &b.name)));
         found
@@ -267,6 +322,7 @@ pub(crate) fn fitted(
     mut number: impl FnMut() -> PartInstanceId,
 ) -> Vec<FittedPart> {
     (vehicle.hardpoints.iter())
+        .filter(|hardpoint| hardpoint.is_among(parts))
         .filter_map(|hardpoint| {
             let part = parts.get(&hardpoint.name)?;
             Some(FittedPart {
@@ -284,20 +340,7 @@ pub(crate) fn fitted(
 }
 
 /// Why `part` cannot be in `hardpoint`, if it cannot.
-fn fits(hardpoint: &HardpointRecord, part: &PartRecord) -> Result<(), String> {
-    if !hardpoint.kinds.contains(&part.kind) {
-        let kinds: Vec<&str> = hardpoint.kinds.iter().map(String::as_str).collect();
-        return Err(format!(
-            "the part is of the kind `{}`, and the hardpoint takes {}",
-            part.kind,
-            listed(&kinds)
-        ));
-    }
-    if part.size > hardpoint.size {
-        return Err(format!(
-            "the part has size {}, and the hardpoint takes parts up to size {}",
-            part.size, hardpoint.size
-        ));
-    }
-    Ok(())
+pub(crate) fn fits(hardpoint: &HardpointDef, part: &PartDef) -> Result<(), String> {
+    let record = &hardpoint.record;
+    why_not((&record.kinds, record.size), hardpoint.on.is_some(), part).map_or(Ok(()), Err)
 }

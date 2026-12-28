@@ -109,14 +109,17 @@ impl VehicleCatalog {
                 .find_map(|(_, part)| {
                     let guidance = self.guidance(self.gun(part.part)?.shot)?;
                     let hardpoint = vehicle.hardpoints.iter().find(|h| h.id == part.hardpoint)?;
-                    (hardpoint.record.group == group).then(|| Launcher {
-                        guidance,
-                        at: hardpoint.record.at,
-                        along: match vehicle.turns(nth) {
+                    (hardpoint.record.group == group).then(|| {
+                        let along = match vehicle.turns(nth) {
                             true => hardpoint.turned_to(aimed(aim)).0,
                             false => hardpoint.along(),
-                        },
-                        fires: 1 << button,
+                        };
+                        Launcher {
+                            guidance,
+                            at: hardpoint.muzzle(along),
+                            along,
+                            fires: 1 << button,
+                        }
                     })
                 })
         })

@@ -1,0 +1,9 @@
+schema = 1
+record = "kjk.vehicles:part/black_paint"
+
+[fields]
+name = "Black paint"
+kind = "paint"
+size = 1
+price = 200
+paint = [0.25, 0.25, 0.28]

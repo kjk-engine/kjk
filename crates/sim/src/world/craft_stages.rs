@@ -157,7 +157,7 @@ enum Takeover {
 ///
 /// With the policy `ai` the ship's own pilot flies while the player of the pilot is
 /// away. In space it also flies when the pilot's seat is empty and somebody is in
-/// another seat.
+/// another seat, or when a player walks about inside of the ship (`is_walked`).
 ///
 /// With the policy `despawn` the vehicle stays for some time and is then removed. Its
 /// characters stay where they are. They could not stay in a vacuum, so a ship in space
@@ -169,6 +169,7 @@ fn takeover(
     (seats, crew): (&Seats, &[Option<&Seated>]),
     (body, medium): (&CraftBody, Medium),
     (pilot, helm): (Option<&CraftPilot>, Option<&Helm>),
+    is_walked: bool,
 ) -> Option<Takeover> {
     let player = |nth: usize| seats.0[nth].player;
     let steering = vehicle.steering(seats);
@@ -181,15 +182,17 @@ fn takeover(
                 && medium == Medium::Vacuum
                 && body.contact.craft().is_none()
                 && helm.is_none();
-            let first = crew.iter().flatten().next();
-            if let Some(first) = first.filter(|_| is_away || is_adrift) {
+            let first = (crew.iter().flatten().next())
+                .map(|first| (first.party, first.faction))
+                .or_else(|| is_walked.then_some((true, None)));
+            if let Some((party, faction)) = first.filter(|_| is_away || is_adrift) {
                 let skill = record.autopilot.as_deref().filter(|_| pilot.is_none())?;
                 return Some(Takeover::Pilot(CraftPilot {
-                    party: first.party,
+                    party,
                     stands_in: true,
                     ..CraftPilot::new(
                         InternId::of(skill),
-                        super::craft_spawn::faction_or_neutral(first.faction),
+                        super::craft_spawn::faction_or_neutral(faction),
                     )
                 }));
             }
@@ -225,6 +228,7 @@ type Manned = (
     Option<&'static CraftSystems>,
     Option<&'static CraftPilot>,
     Option<&'static Helm>,
+    Option<&'static CraftStats>,
 );
 
 /// Whether a player steers by hand. An order for the helm ends when the player begins
@@ -250,11 +254,12 @@ pub(super) fn vehicle_controls(
         Res<RuleBookRes>,
         Res<CellPhysics>,
     ),
-    (mut inputs, mut seat_inputs, mut last, late): (
+    (mut inputs, mut seat_inputs, mut last, late, insides): (
         ResMut<Inputs>,
         ResMut<sim_world::SeatInputs>,
         ResMut<LastPressed>,
         Res<super::craft_seats::Late>,
+        Res<super::craft_seats::Insides>,
     ),
     mut crafts: Query<Manned>,
     mut people: Query<(
@@ -270,7 +275,7 @@ pub(super) fn vehicle_controls(
     let lent = super::lent(&scripts.state.party);
     let mut asked: Vec<Seated> = Vec::new();
     for (id, avatar, (object, sheet), mut fighting, mut player, on) in &mut people {
-        let AttachSlot::Seat(nth) = on.slot else {
+        let Some(nth) = on.slot.seat() else {
             continue;
         };
         let mut seated = Seated {
@@ -331,7 +336,7 @@ pub(super) fn vehicle_controls(
     let most = usize::try_from(rulebook.0.vehicles.detail.crafts).unwrap_or(usize::MAX);
     let is_large = !predicting && crafts.iter().count() > most;
     last.clear();
-    for (id, entity, mut craft, mut seats, systems, pilot, helm) in &mut crafts {
+    for (id, entity, mut craft, mut seats, systems, pilot, helm, stats) in &mut crafts {
         let Some(vehicle) = level.0.vehicles().vehicle(craft.class) else {
             continue;
         };
@@ -412,7 +417,8 @@ pub(super) fn vehicle_controls(
             }
         }
         if let Some(mount) = mount {
-            super::craft_mounts::ride(&mut craft, mount, steers, &rulebook.0, clock.msec);
+            let ridden = (mount, stats);
+            super::craft_mounts::ride(&mut craft, ridden, steers, &rulebook.0, clock.msec);
         }
         if predicting {
             continue;
@@ -421,7 +427,8 @@ pub(super) fn vehicle_controls(
             .map(|seat| seat.occupant.and_then(of))
             .collect();
         let own = (&*craft, physics.medium);
-        match takeover(vehicle, (&*seats, &crew), own, (pilot, helm)) {
+        let is_walked = insides.is_walked(id.0);
+        match takeover(vehicle, (&*seats, &crew), own, (pilot, helm), is_walked) {
             Some(Takeover::Pilot(pilot)) => {
                 commands.entity(entity).insert(pilot);
             }
@@ -647,7 +654,8 @@ pub(super) fn vehicle_systems(world: &mut World) {
 type NoBody = (Without<CraftBody>, Without<Player>);
 
 /// `Stage::PostAttach`: everything that is attached to a craft goes where the
-/// craft went. A fighter in a hangar goes before its own pilot.
+/// craft went. A fighter in a hangar goes before its own pilot. Who has a seat from a distance
+/// stays where it is.
 pub(super) fn attach(
     mut crafts: Query<(&Id, &mut CraftBody, Option<&Attached>)>,
     mut riders: Query<(&Attached, &mut Player), Without<CraftBody>>,
@@ -688,6 +696,12 @@ pub(super) fn attach(
         }
     }
     for (on, mut player) in &mut riders {
+        if matches!(on.slot, AttachSlot::Remote(_)) {
+            if player.0.velocity != [0.0; 3] {
+                player.0.velocity = [0.0; 3];
+            }
+            continue;
+        }
         if let Some(body) = find(&placed, on.parent).and_then(|parent| parent.carry(&on.local)) {
             player.0.origin = math::scale(body.pos.metres_f32(), 1.0 / collision::UNIT);
             player.0.velocity = math::scale(body.vel, 1.0 / collision::UNIT);

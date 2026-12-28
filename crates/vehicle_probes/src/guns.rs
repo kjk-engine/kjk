@@ -9,9 +9,10 @@ use sim::combat::FriendlyFire;
 use sim::math::scale;
 use sim::probe::{Checks, check};
 use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, buttons};
+use sim_core::craft::Stat;
 use sim_core::{CraftPos, InternId, Medium, PartInstanceId, SimId};
-use sim_world::craft::{CraftPilot, CraftShot, CraftState, CraftSystems, RigidState};
-use vehicle_api::{VehicleCatalog, turned};
+use sim_world::craft::{CraftPilot, CraftShot, CraftState, CraftSystems, RigidState, StatEffect};
+use vehicle_api::{VehicleCatalog, apart, turned};
 
 use crate::{BIKE, CELL, COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, vehicles};
 
@@ -37,6 +38,27 @@ at = [3.4, 0.0, 0.0]
 channels = ["flight", "weapons.0"]
 [records.fields.loadout]
 nose_gun = "kjk.vehicles:part/light_laser_cannon"
+"#;
+
+/// A courier whose two guns have a spread of 4 degrees.
+const WILD: &str = r#"
+schema = 1
+
+[[records]]
+record = "probe.guns:part/wild_gun"
+[records.fields]
+name = "Wild gun"
+kind = "weapon"
+[records.fields.gun]
+shot = "kjk.vehicles:shot/light_laser"
+interval_ms = 200
+spread_deg = 4
+
+[[records]]
+record = "kjk.vehicles:vehicle/courier"
+[records.fields.loadout]
+gun_left = "probe.guns:part/wild_gun"
+gun_right = "probe.guns:part/wild_gun"
 "#;
 
 /// The points of a new hull, or those of the record.
@@ -435,7 +457,72 @@ fn hits_character() -> Result<String, String> {
 /// A saved game with shots in the air goes on in the same way. A client that
 /// predicts its own ship has every shot that the host has.
 fn goes_on() -> Result<String, String> {
-    let mut fight = Fight::new()?;
+    everywhere_the_same(Fight::new()?)
+}
+
+/// The same for guns whose shots stray by chance.
+fn strays_everywhere_the_same() -> Result<String, String> {
+    everywhere_the_same(Fight::among_vehicles(wild()?)?)
+}
+
+/// The vehicles with the mod in [`WILD`].
+fn wild() -> Result<VehicleCatalog, String> {
+    let own = [(
+        "probe.guns".to_string(),
+        parse_record_toml(WILD, "probe.rec.toml")?,
+    )];
+    let records: ContentRecords = vehicle_builtin::records()?.with(&own)?;
+    checked(&records)
+}
+
+/// The shots of a gun with a spread stray by at most so many degrees, and in the middle by two
+/// thirds of that. A mod changes the spread, and so does a gunner with skill.
+fn spread() -> Result<String, String> {
+    let strays = |change: &dyn Fn(&mut CraftSystems)| -> Result<(usize, f32, f32), String> {
+        let mut fight = Fight::among_vehicles(wild()?)?;
+        let own = fight.drive.craft;
+        crate::parts::change_of(&mut fight, own, |systems| change(systems))?;
+        let mut all = Vec::new();
+        for shot in fight.fire(TICKS_A_SECOND * 4)? {
+            let body = fight.drive.body()?.body;
+            let way = std::array::from_fn(|axis| shot.vel[axis] - body.vel[axis]);
+            all.push(apart(way, body.rot.turn_f32([1.0, 0.0, 0.0])));
+        }
+        let most = all.iter().copied().fold(0.0, f32::max);
+        Ok((
+            all.len(),
+            most,
+            all.iter().sum::<f32>() / all.len().max(1) as f32,
+        ))
+    };
+    let tuned = |by: i16| {
+        move |systems: &mut CraftSystems| {
+            systems.tune(StatEffect {
+                of: InternId::of("probe.guns"),
+                key: 1,
+                stat: Stat::Spread,
+                by,
+                until_ms: 60_000,
+            });
+        }
+    };
+    let (count, most, usual) = strays(&|_| {})?;
+    let (_, _, half) = strays(&tuned(-500))?;
+    let (_, none, _) = strays(&tuned(-1_000))?;
+    check(
+        count >= 30
+            && most <= 4.05
+            && (2.2..=3.1).contains(&usual)
+            && (half / usual - 0.5).abs() < 0.12
+            && none < 0.05,
+        format!(
+            "{count} shots of a gun with a spread of 4 degrees strayed by up to {most:.2} degrees and by {usual:.2} on average. A mod made that {half:.2}, and another one at most {none:.3}"
+        ),
+    )
+}
+
+/// `fight` after a load and on a client.
+fn everywhere_the_same(mut fight: Fight) -> Result<String, String> {
     fight.target(COURIER, [400.0, 3.0, 0.0], 180.0, [0.0; 3])?;
     fight.fire(TICKS_A_SECOND / 2)?;
     let head = fight.drive.universe.to_head().encode();
@@ -509,5 +596,10 @@ pub fn probes() -> Checks {
         ("the gun of a bike hits somebody on foot", hits_character()),
         ("a loaded game and a client have the same shots", goes_on()),
         ("a move of the origin changes no hit", origin_moves()),
+        ("the shots of a gun stray", spread()),
+        (
+            "shots stray in the same way on a client",
+            strays_everywhere_the_same(),
+        ),
     ]
 }

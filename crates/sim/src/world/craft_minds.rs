@@ -306,7 +306,7 @@ pub(super) fn shut_in(world: &mut World) -> Vec<u32> {
 /// Whether the attack key fires the own weapon of a character in the seat. The seat is open and
 /// has no guns for that key.
 pub(super) fn frees_the_hands(seat: &SeatDef, state: &SeatState) -> bool {
-    seat.record.open && seat.guns().next().is_none() && !state.is_busy()
+    seat.record.open && seat.guns().next().is_none() && !state.is_busy() && !seat.is_remote()
 }
 
 /// Whether the character holds one blaster pistol or two.

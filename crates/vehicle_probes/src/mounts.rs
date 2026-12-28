@@ -58,9 +58,69 @@ kind = "passenger"
 at = [-0.7, 0.0, 2.2]
 "#;
 
+/// Another mod gives the bantha places for a saddle, a barding and saddlebags. The saddle makes
+/// it faster, and the full bags are as heavy as the bantha.
+const TACK: &str = r#"
+schema = 1
+
+[[records]]
+record = "probe.mounts:mount/bantha"
+[records.fields]
+loadout = { saddle = "probe.tack:part/racing_saddle", body = "probe.tack:part/plates" }
+[records.fields.hardpoints.saddle]
+kinds = ["saddle"]
+at = [0.2, 0.0, 2.1]
+half = [0.5, 0.4, 0.1]
+[records.fields.hardpoints.body]
+kinds = ["barding"]
+at = [0.0, 0.0, 1.4]
+half = [1.6, 1.05, 0.6]
+[records.fields.hardpoints.bags]
+kinds = ["saddlebag"]
+at = [-1.0, 0.0, 1.9]
+half = [0.4, 1.1, 0.3]
+
+[[records]]
+record = "probe.tack:part/racing_saddle"
+[records.fields]
+name = "Racing saddle"
+kind = "saddle"
+tuning_deltas = { top_speed_mul = 1.25, turn_mul = 1.5 }
+
+[[records]]
+record = "probe.tack:part/plates"
+[records.fields]
+name = "Plates"
+kind = "barding"
+
+[[records]]
+record = "probe.tack:part/full_bags"
+[records.fields]
+name = "Full saddlebags"
+kind = "saddlebag"
+mass_kg = 500.0
+
+[[records]]
+record = "probe.tack:loadout/pack_bantha"
+[records.fields]
+name = "Pack bantha"
+vehicle = "probe.mounts:mount/bantha"
+parts = { bags = "probe.tack:part/full_bags" }
+"#;
+
+const PACK_BANTHA: &str = "probe.tack:loadout/pack_bantha";
+
 fn catalog() -> Result<VehicleCatalog, String> {
     let ours = parse_record_toml(RECORDS, "mounts.rec.toml")?;
     checked(&vehicle_builtin::records()?.with(&[(OWNER.into(), ours)])?)
+}
+
+/// The same with the records `tack` of another mod.
+fn with_tack(tack: &str) -> Result<VehicleCatalog, String> {
+    let ours = parse_record_toml(RECORDS, "mounts.rec.toml")?;
+    let theirs = parse_record_toml(tack, "tack.rec.toml")?;
+    let both = [(OWNER.into(), ours), ("probe.tack".into(), theirs)];
+    checked(&vehicle_builtin::records()?.with(&both)?)
 }
 
 /// A creature of `faction` that stands 2.5 m to the left of the player.
@@ -79,6 +139,11 @@ fn creature(faction: u8) -> ObjectData {
 
 /// The player on foot, and a bantha of `faction` next to them.
 fn beside(faction: u8) -> Result<Drive, String> {
+    beside_one(faction, catalog()?)
+}
+
+/// The same with the vehicles and the creatures of `catalog`.
+fn beside_one(faction: u8, catalog: VehicleCatalog) -> Result<Drive, String> {
     let mut module = empty_module()?;
     module.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
     module.placements.push(Placement::Own(creature(faction)));
@@ -91,7 +156,7 @@ fn beside(faction: u8) -> Result<Drive, String> {
     .with_stage_plugins(Vec::new())
     .with_module(module)
     .with_scripts(library)
-    .with_vehicles(Arc::new(catalog()?));
+    .with_vehicles(Arc::new(catalog));
     let mut drive = Drive::in_level(level, false)?;
     drive.step(Command::default(), None);
     let mount = InternId::of(BANTHA);
@@ -112,6 +177,23 @@ fn mounted() -> Result<Drive, String> {
     drive.enter(0);
     drive.seated(0)?;
     Ok(drive)
+}
+
+/// The player in the first seat of a bantha with a saddle and a barding.
+fn saddled() -> Result<Drive, String> {
+    let mut drive = beside_one(factions::NEUTRAL, with_tack(TACK)?)?;
+    drive.enter(0);
+    drive.seated(0)?;
+    Ok(drive)
+}
+
+/// The parts of the bantha, each with its hardpoint and its number.
+fn parts_of(drive: &mut Drive) -> Result<Vec<(InternId, InternId, u64)>, String> {
+    let state = drive.universe.craft(drive.craft).ok_or("no bantha")?;
+    let systems = state.systems.ok_or("the bantha has no parts")?;
+    Ok((systems.parts.iter())
+        .map(|part| (part.hardpoint, part.part, part.instance.0))
+        .collect())
 }
 
 impl Drive {
@@ -329,10 +411,114 @@ fn enemies() -> Result<String, String> {
     )
 }
 
+/// The saddle makes the trot faster and the turns quicker. After the player put full bags in
+/// the place of the saddle, the bantha trots as without one and needs longer to get there.
+fn tack() -> Result<String, String> {
+    let mut drive = saddled()?;
+    let new = parts_of(&mut drive)?;
+    let after_1_s = |drive: &mut Drive| -> Result<f32, String> {
+        drive.run(Command::default(), 3.0);
+        drive.run(ahead(1.0), 1.0);
+        Ok(drive.breath()?.speed)
+    };
+    let quick = after_1_s(&mut drive)?;
+    drive.run(ahead(1.0), 3.0);
+    let trot = drive.pace()?;
+    let from = heading(&drive.body()?.body);
+    drive.run(turning(ahead(1.0), [0.0, 1.0, 0.0]), 1.0);
+    let turned = heading(&drive.body()?.body) - from;
+    let allowed = CheatOrder::Policy(Rule::Host);
+    drive.step(Command::default(), Some(Action::Cheat(allowed)));
+    let order = CheatOrder::Refit(InternId::of(PACK_BANTHA));
+    drive.step(Command::default(), Some(Action::Cheat(order)));
+    let packed = parts_of(&mut drive)?;
+    let slow = after_1_s(&mut drive)?;
+    drive.run(ahead(1.0), 3.0);
+    let pack_trot = drive.pace()?;
+    let names = |parts: &[(InternId, InternId, u64)]| -> Vec<InternId> {
+        parts.iter().map(|(_, part, _)| *part).collect()
+    };
+    let mut first = names(&new);
+    first.sort_unstable();
+    let mut wanted =
+        ["racing_saddle", "plates"].map(|name| InternId::of(&format!("probe.tack:part/{name}")));
+    wanted.sort_unstable();
+    let has_numbers = new.iter().chain(&packed).all(|(_, _, number)| *number != 0);
+    check(
+        first == wanted
+            && names(&packed) == [InternId::of("probe.tack:part/full_bags")]
+            && has_numbers
+            && (quick - 3.0).abs() < 0.1
+            && (trot - 5.0).abs() < 0.1
+            && (turned - 90.0).abs() < 2.0
+            && (slow - 1.5).abs() < 0.1
+            && (pack_trot - 4.0).abs() < 0.1,
+        format!(
+            "with the saddle it trots {trot:.2} m/s, turns {turned:.1} degrees in a second and has {quick:.2} m/s after 1 s. With full bags it trots {pack_trot:.2} m/s and has {slow:.2} m/s after 1 s"
+        ),
+    )
+}
+
+/// A dead bantha keeps its saddle, and nobody makes a vehicle of a bantha with the console.
+fn tack_stays() -> Result<String, String> {
+    let mut drive = saddled()?;
+    let before = parts_of(&mut drive)?;
+    let is_vehicle = [BANTHA, PACK_BANTHA]
+        .map(|name| drive.level.vehicles().named(InternId::of(name)).is_some());
+    let allowed = CheatOrder::Policy(Rule::Host);
+    drive.step(Command::default(), Some(Action::Cheat(allowed)));
+    let who = Mark::Id(drive.craft);
+    drive.step(
+        Command::default(),
+        Some(Action::Cheat(CheatOrder::Kill { who })),
+    );
+    drive.run(Command::default(), 1.5);
+    let after = parts_of(&mut drive)?;
+    let state = drive.universe.craft(drive.craft).ok_or("no bantha")?;
+    check(
+        before == after && state.seats.is_none() && is_vehicle == [false; 2],
+        format!(
+            "after its death the bantha has {} parts and no seats, and the console makes no vehicle of it",
+            after.len()
+        ),
+    )
+}
+
+/// A saddle that does not fit is named, and so is a place that a creature cannot have.
+fn wrong_tack() -> Result<String, String> {
+    let wrong = [
+        (
+            "saddle = \"probe.tack:part/racing_saddle\"",
+            "saddle = \"probe.tack:part/plates\"",
+            "loadout.saddle",
+        ),
+        (
+            "kinds = [\"saddlebag\"]",
+            "kinds = [\"weapon\"]",
+            "hardpoints.bags.kinds",
+        ),
+    ];
+    let mut told = Vec::new();
+    for (from, to, field) in wrong {
+        match with_tack(&TACK.replacen(from, to, 1)) {
+            Ok(_) => return Err(format!("`{to}` was accepted")),
+            Err(problem) if problem.contains(field) && problem.contains(BANTHA) => {
+                told.push(problem);
+            }
+            Err(problem) => return Err(format!("`{to}` gives another message: {problem}")),
+        }
+    }
+    Ok(told.join(" "))
+}
+
 /// A saved ride goes on in the same way as the ride that was not saved, and so
 /// does a client that predicts it.
 fn goes_on() -> Result<String, String> {
-    let mut drive = mounted()?;
+    goes_on_with(mounted()?)
+}
+
+/// The same for a ride from here on.
+fn goes_on_with(mut drive: Drive) -> Result<String, String> {
     let command = turning(holding(ahead(1.0), vehicle_buttons::BOOST), [0.0, 0.4, 0.0]);
     drive.run(command, 1.0);
     let head = drive.universe.to_head().encode();
@@ -622,6 +808,13 @@ pub fn probes() -> Checks {
         ("the rider of a bantha that dies is on foot", dies()),
         ("nobody rides an enemy", enemies()),
         ("a loaded game and a client go on the same way", goes_on()),
+        ("a saddle and full bags change the ride", tack()),
+        ("a dead bantha keeps its saddle", tack_stays()),
+        (
+            "a ride with a saddle goes on the same way",
+            saddled().and_then(goes_on_with),
+        ),
+        ("a wrong saddle is named", wrong_tack()),
         ("a bantha comes along into another area", comes_along()),
         (
             "a bantha with two riders goes to another area",

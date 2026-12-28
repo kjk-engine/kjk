@@ -18,8 +18,8 @@ use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimI
 use sim_world::combat::sheet::factions;
 use sim_world::contacts::{ContactLevel, Contacts};
 use sim_world::craft::{
-    AttachSlot, Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftStats, CraftSystems,
-    Order, Presence, Seats, SpaceObject, StatEffect, Wing,
+    Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftStats, CraftSystems, Order,
+    Presence, Seats, SpaceObject, StatEffect, Wing,
 };
 use sim_world::object::Side;
 use sim_world::travel::{Goal, Travel};
@@ -626,6 +626,8 @@ impl<'r, 'a> Seen<'r, 'a> {
         (catalog.workshop((craft, row.body), others, stands)).ok_or(Notice::NoWorkshop)?;
         let own = row.vehicle().zip(row.systems);
         let (vehicle, systems) = own.ok_or(Notice::CannotUpgrade)?;
+        let place = vehicle.place_in(systems, hardpoint);
+        let hardpoint = place.map_or(hardpoint, |place| place.id);
         let is_there = |fitted: &sim_world::craft::FittedPart| {
             fitted.hardpoint == hardpoint && Some(fitted.part) == part
         };
@@ -996,7 +998,7 @@ pub(super) fn change(
 fn craft_of(world: &mut World, who: SimId) -> Option<SimId> {
     let mut people = world.query::<(&Id, &Attached)>();
     let on = (people.iter(world)).find_map(|(id, on)| (id.0 == who).then_some(*on))?;
-    matches!(on.slot, AttachSlot::Seat(_)).then_some(on.parent)
+    on.slot.seat().map(|_| on.parent)
 }
 
 /// Creates a craft and remembers which mod made it.
@@ -1279,9 +1281,10 @@ fn change_systems(
         .ok_or(refusals::VEHICLE)?;
     let vehicle = catalog.vehicle(body.class).ok_or(refusals::VEHICLE)?;
     let part_at = |systems: &CraftSystems, hardpoint: InternId| {
+        let place = vehicle.place_in(systems, hardpoint);
         let mut parts = systems.parts.iter();
         parts
-            .position(|part| part.hardpoint == hardpoint)
+            .position(|part| place.is_some_and(|place| place.id == part.hardpoint))
             .ok_or(refusals::PART)
     };
     match request {

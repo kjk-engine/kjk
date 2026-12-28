@@ -5,6 +5,9 @@
 //! breaks away, gets some distance and comes back. The pilot sees where the enemy
 //! is only now and then, so an enemy that turns quickly is harder to hit.
 //!
+//! A pilot whose record has a pattern for it gets out of the line of fire when an enemy is behind
+//! it (`crate::evasion`).
+//!
 //! A pilot in a squad attacks whom the squad picks for it (`PilotView::orders`).
 //! While there is nobody to attack it flies in its place of the formation.
 //!
@@ -18,6 +21,7 @@ use sim_core::quat::cross;
 use sim_world::craft::{Cargo, Choice, CraftPilot, triggers, vehicle_buttons};
 use vehicle_api::{ModelKey, PilotModel, PilotRules, PilotView, Situation, Steering, meeting};
 
+use crate::evasion::{Evasion, PATTERNS};
 use crate::flying::{Hand, RADIANS, in_formation, length, past, prey, signed, towards};
 
 /// Fights in open space: `model = "fighter"`.
@@ -42,7 +46,13 @@ mod key {
     pub const YIELD_HULL: usize = 13;
     pub const DROPS_CARGO: usize = 14;
     pub const CALLS: usize = 15;
-    pub const COUNT: usize = 16;
+    pub const EVADE: usize = 16;
+    pub const EVADE_REACH: usize = 17;
+    pub const EVADE_ANGLE: usize = 18;
+    pub const EVADE_TIME: usize = 19;
+    pub const EVADE_TURN: usize = 20;
+    pub const EVADE_SWING: usize = 21;
+    pub const COUNT: usize = 22;
 }
 
 /// What the pilot does now ([`CraftPilot::mode`]).
@@ -57,6 +67,8 @@ mod mode {
     pub const FORM_UP: u8 = 3;
     /// The craft gets away from all of its enemies.
     pub const FLEE: u8 = 4;
+    /// The craft gets out of the line of fire of an enemy behind it.
+    pub const EVADE: u8 = 5;
 }
 
 /// The words of the keys that are a question.
@@ -165,6 +177,41 @@ impl Fighter {
             &NO_YES,
             "Whether a pilot who would give up calls the ships of its side that are close, and fights on until they come.",
         ),
+        ModelKey::choice(
+            "evade",
+            &PATTERNS,
+            "How the pilot flies when an enemy is behind it and points its nose at it. With `weave` the ship swings to the left and to the right, with `spiral` it flies around the straight line, and with `jink` it changes to a new direction all the time. It flies like this too when it breaks away or flees.",
+        ),
+        ModelKey::with(
+            "evade_m",
+            1_000.0,
+            [10.0, 20_000.0],
+            "The pilot evades when the enemy behind it is closer than this.",
+        ),
+        ModelKey::with(
+            "evade_angle_deg",
+            10.0,
+            [0.5, 90.0],
+            "The pilot evades when the nose of the enemy points less than this past the ship.",
+        ),
+        ModelKey::with(
+            "evade_ms",
+            4_000.0,
+            [100.0, 60_000.0],
+            "How long the pilot evades. Afterwards it fights for at least as long before it evades again.",
+        ),
+        ModelKey::with(
+            "evade_turn_deg",
+            30.0,
+            [1.0, 80.0],
+            "How far the ship turns away from the straight line while it evades.",
+        ),
+        ModelKey::with(
+            "evade_swing_ms",
+            3_000.0,
+            [200.0, 60_000.0],
+            "How long one swing of the pattern takes, from one side to the other and back.",
+        ),
     ];
 }
 
@@ -186,7 +233,7 @@ impl PilotModel for Fighter {
     }
 
     fn has_choice(&self, n: &[f32]) -> bool {
-        n[key::FLEE_HULL..key::COUNT]
+        n[key::FLEE_HULL..=key::CALLS]
             .iter()
             .any(|number| *number > 0.0)
     }
@@ -271,7 +318,20 @@ impl PilotModel for Fighter {
                 (most * signed(dice)) as i16
             });
         }
-        if !is_new && pilot.mode == mode::BREAK && view.now_ms < pilot.until_ms {
+        let is_busy = matches!(pilot.mode, mode::BREAK | mode::EVADE);
+        if !is_new && is_busy && view.now_ms < pilot.until_ms {
+            return;
+        }
+        let evade_ms = n[key::EVADE_TIME] as u64;
+        // A pilot who only evaded would never fight.
+        let has_fought = pilot.until_ms == 0 || view.now_ms >= pilot.until_ms + evade_ms;
+        if evasion(n).is_some_and(|evasion| has_fought && evasion.is_needed(view)) {
+            let ahead = own.body.rot.turn_f32([view.rules.flee_m, 0.0, 0.0]);
+            pilot.mode = mode::EVADE;
+            pilot.until_ms = view.now_ms + evade_ms;
+            pilot.away = (own.body.pos)
+                .past(ahead.map(f64::from))
+                .unwrap_or(own.body.pos);
             return;
         }
         let near = n[key::BREAK] + own.vehicle.reach + target.vehicle.reach;
@@ -324,8 +384,9 @@ impl Fighter {
                 fires: 0,
             };
         }
-        if matches!(pilot.mode, mode::BREAK | mode::FLEE) {
+        if matches!(pilot.mode, mode::BREAK | mode::FLEE | mode::EVADE) {
             let way = pilot.away.minus(own.body.pos);
+            let way = evasion(n).map_or(way, |evasion| evasion.swung(way, own.id, view.now_ms));
             let mut control = towards(past(view, &hand, way), [0.0; 3], 1.0, (view, &hand));
             control.buttons = vehicle_buttons::BOOST | vehicle_buttons::SPECIAL;
             return Steering { control, fires: 0 };
@@ -367,6 +428,18 @@ impl Fighter {
         }
         Steering { control, fires }
     }
+}
+
+/// How a pilot with the numbers `n` evades. Most pilots do not.
+fn evasion(n: &[f32]) -> Option<Evasion> {
+    let pattern = n[key::EVADE] as usize;
+    (pattern > 0).then(|| Evasion {
+        pattern,
+        reach_m: n[key::EVADE_REACH],
+        angle_deg: n[key::EVADE_ANGLE],
+        turn_deg: n[key::EVADE_TURN],
+        swing_ms: (n[key::EVADE_SWING] as u64).max(1),
+    })
 }
 
 /// The direction that leads away from the enemies, with the length 1. Those that are close

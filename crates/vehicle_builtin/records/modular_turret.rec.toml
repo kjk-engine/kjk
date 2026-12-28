@@ -1,0 +1,33 @@
+schema = 1
+record = "kjk.vehicles:part/modular_turret"
+
+# A turret without guns of its own. It has places for two small guns, and a workshop can change
+# each of them.
+[fields]
+name = "Modular turret"
+kind = "weapon"
+model = "mgg_turret"
+model_scale = 2.5
+size = 2
+mass_kg = 400
+price = 6000
+points = 300
+power_draw = 1
+
+[fields.hardpoints.left]
+name = "left gun"
+order = 0
+kinds = ["weapon"]
+size = 1
+at = [0.4, 0.45, 0.2]
+
+[fields.hardpoints.right]
+name = "right gun"
+order = 1
+kinds = ["weapon"]
+size = 1
+at = [0.4, -0.45, 0.2]
+
+[fields.loadout]
+left = "kjk.vehicles:part/light_laser_cannon"
+right = "kjk.vehicles:part/light_laser_cannon"

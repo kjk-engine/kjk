@@ -114,6 +114,18 @@ impl VehicleDef {
     /// the shot reaches its box before the hull stops it, or when the box is no
     /// more than `depth` metres behind that place.
     pub fn struck(&self, from: [f32; 3], to: [f32; 3], radius: f32, depth: f32) -> Option<Struck> {
+        self.struck_on((from, to), radius, depth, &self.bare(None))
+    }
+
+    /// The same as [`Self::struck`] for a craft that does not have the places on parts in
+    /// `bare` ([`Self::bare`]).
+    pub fn struck_on(
+        &self,
+        (from, to): ([f32; 3], [f32; 3]),
+        radius: f32,
+        depth: f32,
+        bare: &[usize],
+    ) -> Option<Struck> {
         let hull = if self.is_shaped() {
             self.met(from, to, radius).map(|met| met.fraction)
         } else {
@@ -131,6 +143,7 @@ impl VehicleDef {
         let stretch = fmax(most, 1.0);
         let far: [f32; 3] = std::array::from_fn(|axis| from[axis] + way[axis] * stretch);
         let part = (self.targets.iter())
+            .filter(|(nth, _)| !bare.contains(nth))
             .filter_map(|(nth, target)| {
                 let [first, _] = target.crossed(from, far, radius)?;
                 Some((first * stretch, *nth))

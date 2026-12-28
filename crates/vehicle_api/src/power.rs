@@ -7,7 +7,8 @@
 //!
 //! A channel gets a share of the power as large as its share of the pips. What it
 //! does not need goes to the channels that have too little. When that is still not
-//! enough, the last parts of the channel stop. More pips also make a channel work
+//! enough, the parts of the channel with the smallest `priority` stop, and of these the last
+//! ones first. More pips also make a channel work
 //! better than usual, and fewer make it work worse.
 //!
 //! All of this follows from [`CraftSystems`], which every client has. A client that
@@ -417,7 +418,7 @@ impl VehicleCatalog {
             let Some(part) = self.part(fitted.part) else {
                 continue;
             };
-            let is_able = is_able(fitted);
+            let is_able = is_able(fitted) && self.is_carried(systems, fitted.hardpoint);
             if part.output > 0 {
                 let [share, of] = whole(fitted.integrity, rules.worn_at);
                 let own = u32::from(is_able) * part.output * u32::from(share) / u32::from(of);
@@ -448,10 +449,14 @@ impl VehicleCatalog {
         if given == supply.draw {
             return supply;
         }
-        for (nth, fitted) in systems.parts.iter().take(MAX_PARTS).enumerate() {
-            let Some(part) = self.part(fitted.part).filter(|_| supply.works(nth)) else {
-                continue;
-            };
+        let mut served: Vec<(usize, &FittedPart, &PartDef)> =
+            (systems.parts.iter().take(MAX_PARTS).enumerate())
+                .filter(|(nth, _)| supply.works(*nth))
+                .filter_map(|(nth, fitted)| Some((nth, fitted, self.part(fitted.part)?)))
+                .collect();
+        // Those with the same priority stay in the order of the hardpoints.
+        served.sort_by_key(|(.., part)| std::cmp::Reverse(part.record.priority));
+        for (nth, fitted, part) in served {
             let (left, draw) = (&mut given[part.channel as usize], part.draw(fitted));
             if draw <= *left {
                 *left -= draw;
@@ -565,6 +570,23 @@ impl VehicleCatalog {
         senses.sensors_m *= times(Stat::Sensors);
         senses.signature *= times(Stat::Signature);
         senses
+    }
+
+    /// How many times as far as usual the shots of a craft stray: the parts that work with their
+    /// `spread_mul`, then the mods and what the parts got by chance.
+    pub fn spread(&self, systems: &CraftSystems, supply: &Supply, rules: &PartRules) -> f32 {
+        let usual = self.times(systems, Some(supply), Stat::Spread, rules);
+        (systems.parts.iter().enumerate())
+            .filter(|(nth, _)| supply.works(*nth))
+            .filter_map(|(_, fitted)| {
+                let by = self
+                    .part(fitted.part)?
+                    .record
+                    .tuning_deltas
+                    .get("spread_mul")?;
+                Some(1.0 + (by - 1.0) * share(fitted.integrity, rules.worn_at))
+            })
+            .fold(usual, |times, by| fmax(times * by, 0.0))
     }
 
     /// How many times as large as usual the mods and the rolled numbers of the parts make a
@@ -784,7 +806,7 @@ pub struct Ran {
 }
 
 /// The names that `PartRecord::tuning_deltas` can have.
-pub(crate) const DELTAS: [&str; 11] = [
+pub(crate) const DELTAS: [&str; 12] = [
     "mass_mul",
     "accel_mul",
     "accel_add_m_s2",
@@ -796,6 +818,7 @@ pub(crate) const DELTAS: [&str; 11] = [
     "boost_speed_add_m_s",
     "sensors_mul",
     "signature_mul",
+    "spread_mul",
 ];
 
 /// Changes `stats` by one entry of a part's `tuning_deltas`. A worn part does only

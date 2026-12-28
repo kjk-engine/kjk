@@ -29,6 +29,7 @@ use crate::hull::{Ball, HitBox};
 use crate::inside::Inside;
 use crate::mount::MountDef;
 use crate::object::object;
+use crate::on_parts::OnPart;
 use crate::path::PathDef;
 use crate::pilot::PilotModel;
 use crate::power::{ActiveDef, BALANCED, Channel, DELTAS, Effect, PartRules};
@@ -57,7 +58,16 @@ const REPAIR: &str = "repair";
 const WEAPON: &str = "weapon";
 
 /// The moments at which a part can make a sound (`PartRecord::audio`).
-const SOUNDS: [&str; 3] = ["engine", "active", "breaks"];
+const SOUNDS: [&str; 4] = ["engine", "engine_loop", "active", "breaks"];
+
+/// The moments at which a part can have an effect (`PartRecord::vfx`).
+const EFFECTS: [&str; 3] = [ENGINE_TRAIL, BOOST_TRAIL, "active"];
+
+/// The effect of an engine while the pilot gives thrust.
+pub const ENGINE_TRAIL: &str = "engine_trail";
+
+/// The effect of a part while the vehicle boosts.
+pub const BOOST_TRAIL: &str = "boost_trail";
 
 /// The kind of a hardpoint for a gun, and of a part that fires.
 pub const GUN: &str = "weapon";
@@ -79,6 +89,9 @@ const MEDIA: usize = 3;
 
 /// The largest size of a part and of a hardpoint.
 const MOST_SIZE: u8 = 5;
+
+/// How far a shot can stray from where its gun points at most, in degrees.
+pub const MOST_SPREAD: f32 = 45.0;
 
 /// The most power that one part can make or use.
 const MOST_POWER: i32 = 10_000;
@@ -151,6 +164,28 @@ impl SeatDef {
                 ));
             }
         }
+        if let Some(far_m) = record.remote_m {
+            let problem = if record.kind != SeatKind::Operator {
+                Some((
+                    "kind",
+                    "only an `operator` has a seat from a distance".to_string(),
+                ))
+            } else if far_m <= 0.0 {
+                let says = format!("it is {far_m} and must be more than 0");
+                Some(("remote_m", says))
+            } else if record.enter_ms > 0 || record.leave_ms > 0 {
+                let says = "the seat has `remote_m`, so nobody gets in or out";
+                Some(("enter_ms", says.to_string()))
+            } else if record.open {
+                let says = "the seat has `remote_m`, so nobody sits in it";
+                Some(("open", says.to_string()))
+            } else {
+                None
+            };
+            if let Some((field, says)) = problem {
+                return Err(FieldError::new(join(&path, field), says));
+            }
+        }
         let grips = join(&path, "ik");
         for (field, long) in [
             ("hands", record.ik.hands.len()),
@@ -194,6 +229,11 @@ impl SeatDef {
     /// Whether the seat turns the turrets that it fires.
     pub fn turns(&self) -> bool {
         self.turns
+    }
+
+    /// Whether a character has the seat from a distance and stays where it stands.
+    pub fn is_remote(&self) -> bool {
+        self.record.remote_m.is_some()
     }
 
     /// Whether somebody in the seat repairs the parts of the vehicle.
@@ -306,10 +346,13 @@ fn is_channel(channel: &str) -> bool {
 /// A hardpoint, in the order of the record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HardpointDef {
-    /// The name of the hardpoint in the record.
+    /// The name of the hardpoint in the record. The name of a place on a part begins with the
+    /// name of the hardpoint of this part, as in `turret_top/left`.
     pub name: String,
     pub id: InternId,
     pub record: HardpointRecord,
+    /// The part that the hardpoint is on. A hardpoint of the vehicle itself has none.
+    pub on: Option<OnPart>,
 }
 
 /// A checked vehicle.
@@ -346,6 +389,8 @@ pub struct VehicleDef {
     /// The boxes of the parts that a shot can hit, each with the place of its
     /// hardpoint in the list.
     pub(crate) targets: Vec<(usize, HitBox)>,
+    /// How many of these boxes are places on parts.
+    pub(crate) boxes_on_parts: usize,
     /// How far from the middle of the vehicle the furthest of these boxes goes,
     /// in metres.
     pub reach: f32,
@@ -459,8 +504,11 @@ impl VehicleDef {
 
     /// Whether a character at `from` is close enough to get into the seat `nth`: to
     /// the hull, to the seat or to one of its exits. `body` is where the vehicle is,
-    /// and `reach` is in metres.
+    /// and `reach` is in metres. A seat that is used from a distance has its own reach.
     pub fn in_reach(&self, nth: usize, body: &RigidState, from: [f32; 3], reach: f32) -> bool {
+        if let Some(far_m) = self.seats.get(nth).and_then(|seat| seat.record.remote_m) {
+            return is_close([[0.0; 3]], body, from, far_m);
+        }
         let middle = body.pos.metres_f32();
         let way = std::array::from_fn(|axis| from[axis] - middle[axis]);
         if self.holds(body.rot.inverse().turn_f32(way), reach) {
@@ -534,6 +582,15 @@ pub struct PartDef {
 }
 
 impl PartDef {
+    /// The model of the part for a camera that is `away_m` metres from the vehicle, by its place
+    /// in `lods`. There is none when the camera is close enough for the usual model.
+    pub fn lod_at(&self, away_m: f32) -> Option<usize> {
+        self.record
+            .lods
+            .iter()
+            .rposition(|lod| away_m >= lod.from_m)
+    }
+
     /// How many numbers each part of this kind changes by chance, and which ones it can change.
     /// Each has the smallest and the largest change in thousandths.
     pub fn chances(&self) -> (usize, &[(Stat, [i16; 2])]) {
@@ -580,6 +637,8 @@ pub struct ShotDef {
 #[derive(Debug, Clone, Copy)]
 pub struct Gun<'a> {
     pub interval_ms: u16,
+    /// How far a shot can stray, in degrees.
+    pub spread_deg: f32,
     pub shot: &'a ShotDef,
 }
 
@@ -662,10 +721,10 @@ pub fn shapes<'a>(
 /// Every vehicle, part and tuning, by the number of its record.
 #[derive(Debug, Clone, Default)]
 pub struct VehicleCatalog {
-    vehicles: ById<VehicleDef>,
+    pub(crate) vehicles: ById<VehicleDef>,
     tunings: ById<Tuning>,
-    parts: ById<PartDef>,
-    loadouts: BTreeMap<InternId, LoadoutDef>,
+    pub(crate) parts: ById<PartDef>,
+    pub(crate) loadouts: BTreeMap<InternId, LoadoutDef>,
     shots: ById<ShotDef>,
     damage_types: BTreeMap<InternId, DamageTypeRecord>,
     guidances: BTreeMap<InternId, GuidanceRecord>,
@@ -683,7 +742,7 @@ pub struct VehicleCatalog {
     /// letters.
     fought: BTreeMap<String, InternId>,
     paths: BTreeMap<InternId, PathDef>,
-    mounts: BTreeMap<InternId, MountDef>,
+    pub(crate) mounts: BTreeMap<InternId, MountDef>,
     /// The mount for each creature, by the name of the creature's template in
     /// small letters.
     ridden: BTreeMap<String, InternId>,
@@ -696,6 +755,8 @@ pub struct VehicleCatalog {
     has_part_hooks: bool,
     /// Whether any part changes something by chance.
     pub(crate) has_rolls: bool,
+    /// The hardpoint of the part below, for each place on a part.
+    pub(crate) on_parts: BTreeMap<InternId, InternId>,
     has_planners: bool,
     has_scripts: bool,
     guides: Guides,
@@ -763,6 +824,13 @@ impl fmt::Debug for Damage {
 }
 
 impl VehicleCatalog {
+    /// The colour that a craft with these parts is painted in. A destroyed part has no paint
+    /// any more.
+    pub fn paint(&self, systems: &CraftSystems) -> Option<[f32; 3]> {
+        let mut whole = (systems.parts.iter()).filter(|part| part.integrity > 0);
+        whole.find_map(|part| self.part(part.part)?.record.paint)
+    }
+
     /// Whether a vehicle or an object has a script for an event.
     pub fn has_scripts(&self) -> bool {
         self.has_scripts
@@ -905,6 +973,7 @@ impl VehicleCatalog {
         errors.extend(catalog.name_the_ridden());
         errors.extend(catalog.name_the_fought());
         errors.extend(catalog.furnish(&wrong));
+        errors.extend(catalog.grow(&wrong));
         errors.extend(catalog.loose_ends(&wrong));
         if errors.is_empty() {
             catalog.find_rest_heights();
@@ -1230,6 +1299,16 @@ impl VehicleCatalog {
                 }
             }
         }
+        for mount in self.mounts.values() {
+            for misfit in self.misfits(&mount.seats, &mount.record.loadout) {
+                if !is_faulty(&mount.record.loadout, &misfit) {
+                    errors.push(CatalogError {
+                        record: mount.seats.name.clone(),
+                        field: FieldError::new(place_of("loadout", &misfit), misfit.says),
+                    });
+                }
+            }
+        }
         for encounter in self.encounters.values() {
             let loose = encounter.loose_ends(self, |id| faulty.contains(&id));
             errors.extend(loose.into_iter().map(|field| CatalogError {
@@ -1244,7 +1323,7 @@ impl VehicleCatalog {
                     field: FieldError::new(path, says),
                 });
             };
-            let Some(vehicle) = self.vehicles.get(loadout.vehicle) else {
+            let Some(vehicle) = self.vehicle(loadout.vehicle) else {
                 if !faulty.contains(&loadout.vehicle) {
                     let name = &loadout.record.vehicle;
                     wrong(
@@ -1335,8 +1414,10 @@ impl VehicleCatalog {
     /// What the part `id` fires, if it is a gun.
     pub fn gun(&self, id: InternId) -> Option<Gun<'_>> {
         let part = self.part(id)?;
+        let gun = part.record.gun.as_ref()?;
         Some(Gun {
-            interval_ms: part.record.gun.as_ref()?.interval_ms,
+            interval_ms: gun.interval_ms,
+            spread_deg: gun.spread_deg,
             shot: self.shot(part.fires?)?,
         })
     }
@@ -1410,10 +1491,15 @@ impl VehicleCatalog {
     }
 
     fn gather_words(&mut self) {
-        for vehicle in self.vehicles.values() {
-            let hardpoints = vehicle.hardpoints.iter().map(|point| &point.name);
-            for name in hardpoints.chain(vehicle.seats.iter().map(|seat| &seat.name)) {
-                let word = self.words.entry(InternId::of(name));
+        let mounts = self.mounts.values().map(|mount| &mount.seats);
+        for vehicle in self.vehicles.values().chain(mounts) {
+            let hardpoints = vehicle
+                .hardpoints
+                .iter()
+                .map(|point| (point.id, &point.name));
+            let seats = (vehicle.seats.iter()).map(|seat| (InternId::of(&seat.name), &seat.name));
+            for (id, name) in hardpoints.chain(seats) {
+                let word = self.words.entry(id);
                 word.or_insert_with(|| name.clone());
             }
         }
@@ -1645,11 +1731,13 @@ impl VehicleCatalog {
         load: Load,
         rules: &PartRules,
     ) -> Option<CraftStats> {
-        if let Some(mount) = self.mount(body.class) {
-            return Some(mount.stats());
-        }
-        let (vehicle, tuning) = (self.vehicle(body.class)?, self.tuning(body.tuning)?);
-        let stats = tuning.model.stats(&tuning.numbers, vehicle);
+        let (vehicle, stats) = match self.mount(body.class) {
+            Some(mount) => (&mount.seats, mount.stats()),
+            None => {
+                let (vehicle, tuning) = (self.vehicle(body.class)?, self.tuning(body.tuning)?);
+                (vehicle, tuning.model.stats(&tuning.numbers, vehicle))
+            }
+        };
         let stats = CraftStats { load, ..stats };
         let changes =
             |systems: &&CraftSystems| !systems.parts.is_empty() || !systems.effects.is_empty();
@@ -1776,6 +1864,7 @@ pub(crate) fn with_seats(
             name: name.clone(),
             id: InternId::of(name),
             record: hardpoint.clone(),
+            on: None,
         })
         .collect();
     hardpoints.sort_by(|a, b| (a.record.order, &a.name).cmp(&(b.record.order, &b.name)));
@@ -1800,6 +1889,12 @@ pub(crate) fn with_seats(
     for hardpoint in &hardpoints {
         let path = join("hardpoints", &hardpoint.name);
         size(hardpoint.record.size, &path)?;
+        if hardpoint.name.contains('/') {
+            return Err(FieldError::new(
+                path,
+                "the name cannot have a `/`, because that stands for a place on a part",
+            ));
+        }
         if hardpoint.record.kinds.is_empty() {
             return Err(FieldError::new(
                 join(&path, "kinds"),
@@ -1823,6 +1918,20 @@ pub(crate) fn with_seats(
                 join(&path, "breaches"),
                 "only a hardpoint of the kind `dock` breaks through the hull of another vehicle",
             ));
+        }
+        if let Some(name) = &hardpoint.record.shut_by {
+            let says = match crate::docking::component(name) {
+                _ if !hardpoint.is_port() => {
+                    "only a hardpoint of the kind `dock` or `breach` has a doorway to another vehicle"
+                }
+                None => {
+                    "it is the ID of a mod and the name of its component, such as `my_mod:hatch`"
+                }
+                Some(_) => "",
+            };
+            if !says.is_empty() {
+                return Err(FieldError::new(join(&path, "shut_by"), says));
+            }
         }
         rank_has_faction(&path, (&hardpoint.record.faction, &hardpoint.record.rank))?;
         if hardpoint.record.faction.is_some() && !hardpoint.is_dock() {
@@ -1967,6 +2076,7 @@ pub(crate) fn with_seats(
         hull,
         shapes: Vec::new(),
         targets,
+        boxes_on_parts: 0,
         reach,
         ball,
         object: None,
@@ -2086,7 +2196,7 @@ pub fn model_place(at: [f32; 3], turn_deg: [f32; 3]) -> ModelPlace {
     }
 }
 
-fn size(size: u8, path: &str) -> Result<(), FieldError> {
+pub(crate) fn size(size: u8, path: &str) -> Result<(), FieldError> {
     if (1..=MOST_SIZE).contains(&size) {
         Ok(())
     } else {
@@ -2140,7 +2250,39 @@ fn part(
             format!("there is no such moment. The names are {}", listed(&SOUNDS)),
         ));
     }
+    if let Some(name) = (record.vfx.keys()).find(|name| !EFFECTS.contains(&name.as_str())) {
+        return Err(FieldError::new(
+            join("vfx", name),
+            format!(
+                "there is no such moment. The names are {}",
+                listed(&EFFECTS)
+            ),
+        ));
+    }
+    if record.vfx.contains_key("active") && record.active.is_none() {
+        return Err(FieldError::new(
+            "vfx.active",
+            "the part has no `active`, so nothing begins with its key",
+        ));
+    }
+    for (field, colour) in [("paint", record.paint), ("glow", record.glow)] {
+        if colour.is_some_and(|parts| parts.iter().any(|part| !(0.0..=1.0).contains(part))) {
+            return Err(FieldError::new(
+                field,
+                "each of the three numbers goes from 0 to 1",
+            ));
+        }
+    }
+    let mut last_m = 0.0;
+    for (nth, lod) in record.lods.iter().enumerate() {
+        if lod.from_m <= last_m {
+            let says = format!("it is {}, and it must be more than {last_m}", lod.from_m);
+            return Err(FieldError::new(format!("lods[{nth}].from_m"), says));
+        }
+        last_m = lod.from_m;
+    }
     let rolled = rolled(&record)?;
+    crate::on_parts::check(&record)?;
     if record.gun.is_some() && record.kind != GUN {
         return Err(FieldError::new(
             "kind",
@@ -2172,6 +2314,15 @@ fn part(
             "gun.interval_ms",
             "it is 0, and a gun needs time between two shots",
         ));
+    }
+    if let Some(gun) =
+        (record.gun.as_ref()).filter(|gun| !(0.0..=MOST_SPREAD).contains(&gun.spread_deg))
+    {
+        let says = format!(
+            "it is {}, and it goes from 0 to {MOST_SPREAD}",
+            gun.spread_deg
+        );
+        return Err(FieldError::new("gun.spread_deg", says));
     }
     for (field, number) in [
         ("power_draw", record.power_draw),

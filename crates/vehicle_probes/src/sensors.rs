@@ -21,15 +21,15 @@ use crate::{
 const REGULAR: &str = "kjk.vehicles:pilot/regular";
 
 /// The numbers of the rulebook and the records that the checks compare with.
-struct Numbers {
-    range_m: f32,
+pub(crate) struct Numbers {
+    pub range_m: f32,
     bike: f32,
     station: f32,
-    rules: vehicle_api::SensorNumbers,
-    forget_ms: u64,
+    pub rules: vehicle_api::SensorNumbers,
+    pub forget_ms: u64,
 }
 
-fn numbers() -> Result<Numbers, String> {
+pub(crate) fn numbers() -> Result<Numbers, String> {
     let catalog = vehicles()?;
     let record = |name: &str| {
         let vehicle = catalog.vehicle(InternId::of(name));

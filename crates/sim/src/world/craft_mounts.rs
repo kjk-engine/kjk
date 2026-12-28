@@ -13,13 +13,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use bevy_ecs::prelude::{Entity, World};
+use bevy_ecs::prelude::{Entity, Has, World};
 use collision::UNIT;
 use sim_core::math::scale;
-use sim_core::{CraftPos, InternId, SimId};
+use sim_core::{CraftPos, InternId, Medium, PartInstanceId, SimId};
 use sim_world::craft::{
-    Attached, Contact, ControlFrame, CraftBody, CraftState, MODEL_BYTES, RigidState, SeatState,
-    Seats,
+    Attached, Contact, ControlFrame, CraftBody, CraftState, CraftStats, CraftSystems, MODEL_BYTES,
+    RigidState, SeatState, Seats,
 };
 use vehicle_api::{MountDef, Riding, VehicleCatalog, heading_of};
 
@@ -198,8 +198,20 @@ pub(super) fn reins(fighter: &mut Fighter) {
     mind.moving = false;
 }
 
-/// Gives the creatures that can be ridden their seats, and takes the seats from
-/// those that are dead or have no record any more.
+/// What a creature gets or loses in [`saddle`].
+enum Tack {
+    /// A new body for its seats, its seats, and new parts when it has places for some.
+    New(
+        Option<(CraftBody, Seats)>,
+        Option<(CraftSystems, CraftStats)>,
+    ),
+    /// Nobody rides a dead creature, but its parts stay on it.
+    Dead,
+    Gone,
+}
+
+/// Gives the creatures that can be ridden their seats and their first parts, and takes the seats
+/// from those that are dead or have no record any more.
 pub(super) fn saddle(world: &mut World) {
     let catalog = Arc::clone(world.resource::<Static>().0.vehicles());
     let mut creatures = world.query_filtered::<(
@@ -209,43 +221,77 @@ pub(super) fn saddle(world: &mut World) {
         &Fighting,
         Option<&CraftBody>,
         Option<&Seats>,
+        (Option<&CraftSystems>, Has<CraftStats>),
         Option<&Attached>,
     ), bevy_ecs::prelude::Without<Avatar>>();
-    let mut changes: Vec<(Entity, Option<(CraftBody, Seats)>)> = Vec::new();
-    for (entity, object, player, fighting, craft, seats, on) in creatures.iter(world) {
-        let mount = (object.facts.as_ref())
-            .filter(|_| fighting.0.alive() && on.is_none())
-            .and_then(|facts| catalog.mount_of(&facts.template));
-        let Some(mount) = mount else {
-            if craft.is_some() || seats.is_some() {
-                changes.push((entity, None));
+    let mut changes: Vec<(Entity, Tack)> = Vec::new();
+    for (entity, object, player, fighting, craft, seats, (systems, has_stats), on) in
+        creatures.iter(world)
+    {
+        let known = (object.facts.as_ref()).and_then(|facts| catalog.mount_of(&facts.template));
+        let is_mount = fighting.0.alive() && on.is_none();
+        let Some(mount) = known.filter(|_| is_mount) else {
+            if known.is_some() && (craft.is_some() || seats.is_some()) {
+                changes.push((entity, Tack::Dead));
+            } else if known.is_none() && (craft.is_some() || seats.is_some() || systems.is_some()) {
+                changes.push((entity, Tack::Gone));
             }
             continue;
         };
         let has = craft.is_some_and(|craft| craft.class == mount.seats.id)
             && seats.is_some_and(|seats| seats.0.len() == mount.seats.seats.len());
-        if !has {
+        // A creature that lives again still has what it carried.
+        let fits = |systems: &CraftSystems| {
+            let has_place = |id: InternId| mount.seats.hardpoints.iter().any(|own| own.id == id);
+            has_stats && systems.parts.iter().all(|part| has_place(part.hardpoint))
+        };
+        let is_equipped = !mount.has_places() || systems.is_some_and(fits);
+        if has && is_equipped {
+            continue;
+        }
+        let body = (!has).then(|| {
             let mut craft = CraftBody::new(mount.seats.id, InternId::NONE, RigidState::default());
             follow(&mut craft, &player.0, 0);
             Riding::default().write(&mut craft.model);
             let seats = Seats(vec![SeatState::default(); mount.seats.seats.len()]);
-            changes.push((entity, Some((craft, seats))));
-        }
+            (craft, seats)
+        });
+        let parts = (!is_equipped).then(|| {
+            let stands = RigidState::default();
+            // The universe gives each part its number.
+            let number = PartInstanceId::default;
+            let new = catalog.new_craft(&mount.seats, stands, Medium::Air, number);
+            let stats = new.stats.unwrap_or_else(|| mount.stats());
+            (new.systems.unwrap_or_default(), stats)
+        });
+        changes.push((entity, Tack::New(body, parts)));
     }
     for (entity, change) in changes {
         let mut em = world.entity_mut(entity);
         match change {
-            Some(new) => em.insert(new),
-            None => em.remove::<(CraftBody, Seats)>(),
-        };
+            Tack::New(body, parts) => {
+                if let Some(body) = body {
+                    em.insert(body);
+                }
+                if let Some(parts) = parts {
+                    em.insert(parts);
+                }
+            }
+            Tack::Dead => {
+                em.remove::<(CraftBody, Seats)>();
+            }
+            Tack::Gone => {
+                em.remove::<(CraftBody, Seats, CraftSystems, CraftStats)>();
+            }
+        }
     }
 }
 
 /// The next `msec` milliseconds of the creature with the body `craft`. A player
-/// steers it when `steered`.
+/// steers it when `steered`. `stats` are its numbers with its parts, when it can have some.
 pub(super) fn ride(
     craft: &mut CraftBody,
-    mount: &MountDef,
+    (mount, stats): (&MountDef, Option<&CraftStats>),
     steered: bool,
     book: &rules::RuleBook,
     msec: u32,
@@ -257,7 +303,8 @@ pub(super) fn ride(
     let control = steered.then_some(&craft.control);
     let recovered = book.vehicles.mounts.recovered;
     let going = (heading_of(craft.body.rot), speed);
-    let now = mount.ride(before, going, control, recovered, msec);
+    let gear = mount.gear(stats);
+    let now = mount.ride(before, going, control, (&gear, recovered), msec);
     if !steered {
         craft.control = ControlFrame::default();
     }

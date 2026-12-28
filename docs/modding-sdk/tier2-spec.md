@@ -305,8 +305,8 @@ The next functions ask for a change. When the change is not possible, the mod re
 
 `stat` is one of `mass`, `accel`, `brake`, `left_accel`, `right_accel`, `up_accel`, `down_accel`,
 `pitch`, `yaw`, `roll`, `top_speed`, `boost_speed`, `shield`, `shield_recharge`, `sensors`,
-`signature`, `jump_time`, `thrust` and `turn`. `thrust` stands for all six ways to speed up, and
-`turn` for all three ways to turn. `thousandths` goes from -1000, which makes the number 0, to
+`signature`, `jump_time`, `thrust`, `turn` and `spread`. `thrust` stands for all six ways to speed
+up, and `turn` for all three ways to turn. `spread` is how far the shots of the guns stray. `thousandths` goes from -1000, which makes the number 0, to
 9000, which makes it ten times as large. The change ends by itself after `for_ms` milliseconds,
 which is at most an hour. `key` is a text that the script chooses. A new change with the same
 `key` takes the place of the one before.

@@ -45,6 +45,10 @@ use vfs::resolver::Resolver;
 use crate::boxes;
 use crate::moving::Parts;
 
+/// How much closer or farther away the camera has to be until the parts of a craft get other
+/// models, as a share of the distance.
+const SAME_AWAY: f32 = 0.05;
+
 /// What is drawn of the crafts.
 #[derive(Resource, Default)]
 pub struct Looks {
@@ -77,6 +81,10 @@ struct Ready {
 
 struct Shown {
     class: InternId,
+    /// The colour that the craft is painted in.
+    paint: Option<[f32; 3]>,
+    /// How far the camera is, in metres.
+    away_m: f32,
     spawned: Spawned,
     place: Transform,
     parts: Parts,
@@ -90,6 +98,8 @@ struct Shown {
 /// A part that is drawn.
 struct Fitted {
     part: InternId,
+    /// Which of the simpler models of the part this is ([`PartDef::lod_at`]).
+    lod: Option<usize>,
     spawned: Spawned,
     /// Where the hardpoint is, seen from the craft.
     socket: Transform,
@@ -110,13 +120,21 @@ impl Fitted {
         let Some(along) = aim else {
             return self.socket * self.own;
         };
+        // A gun on a turret goes around the turret.
+        let moved = self.turret.as_ref().map_or(Vec3::ZERO, |(turret, _)| {
+            Vec3::from_array(turret.muzzle(along.to_array())) - Vec3::from_array(turret.record.at)
+        });
+        let socket = Transform {
+            translation: self.socket.translation + moved,
+            ..self.socket
+        };
         // A turret turns around its own upright axis first, and then its barrel goes
         // up or down.
         let along = self.socket.rotation.inverse() * along;
         let left = along.y.atan2(along.x);
         let up = along.z.atan2(along.x.hypot(along.y));
         let turn = Quat::from_rotation_z(left) * Quat::from_rotation_y(-up);
-        self.socket * Transform::from_rotation(turn) * self.own
+        socket * Transform::from_rotation(turn) * self.own
     }
 }
 
@@ -140,10 +158,25 @@ fn turn_of(turn: DetQuat) -> Quat {
     Quat::from_array(turn.unit().map(|part| part as f32))
 }
 
-/// Where `hardpoint` is, seen from the craft: at the node that it names, or at the
-/// place in its record. `model` is that of the vehicle, and `place` says where it
-/// is in the craft.
-fn socket(hardpoint: &HardpointDef, model: &ModelIr, place: Transform) -> Transform {
+/// Where `hardpoint` of `vehicle` is, seen from the craft: at the node that it names, or at the
+/// place in its record. A place on a part is as far from the node of this part as the record
+/// says. `model` is that of the vehicle, and `place` says where it is in the craft.
+fn socket(
+    vehicle: &VehicleDef,
+    hardpoint: &HardpointDef,
+    model: &ModelIr,
+    place: Transform,
+) -> Transform {
+    let below = hardpoint.on.as_ref().and_then(|on| {
+        let mut hardpoints = vehicle.hardpoints.iter();
+        hardpoints.find(|below| below.id == on.hardpoint)
+    });
+    if let Some(below) = below {
+        let off = Vec3::from_array(hardpoint.record.at) - Vec3::from_array(below.record.at);
+        let at = socket(vehicle, below, model, place).translation + off;
+        let turn = turn_of(turned(hardpoint.record.turn_deg));
+        return Transform::from_translation(at).with_rotation(turn);
+    }
     let record = &hardpoint.record;
     let turn = turn_of(turned(record.turn_deg));
     let node = record.socket.as_ref().and_then(|name| {
@@ -297,8 +330,22 @@ pub fn load<H: RenderHub>(
         looks.classes.clear();
         gone.extend(std::mem::take(&mut looks.crafts).into_values());
     }
-    let stays =
-        |id: &SimId, shown: &Shown| crafts.0.get(id).is_some_and(|now| now.class == shown.class);
+    let catalog = swap.level.vehicles();
+    // A ship that is seen from the room inside of another one is in another cell.
+    let systems_now = |id: SimId| {
+        let others = joined.iter().flat_map(|joined| &joined.others);
+        let mut all =
+            std::iter::once(presented.0.current()).chain(others.map(|other| other.shown.current()));
+        all.find_map(|snapshot| systems_of(snapshot, id))
+    };
+    // A craft with another paint gets another copy of its model.
+    let stays = |id: &SimId, shown: &Shown| {
+        let paint = || systems_now(*id).and_then(|systems| catalog.paint(systems));
+        crafts
+            .0
+            .get(id)
+            .is_some_and(|now| now.class == shown.class && paint() == shown.paint)
+    };
     let left: Vec<SimId> = (looks.crafts.iter())
         .filter(|(id, shown)| !stays(id, shown))
         .map(|(id, _)| *id)
@@ -318,10 +365,9 @@ pub fn load<H: RenderHub>(
         let axes = Transform::from_rotation(game_to_bevy());
         commands.spawn((axes, Visibility::default())).id()
     });
-    let catalog = swap.level.vehicles();
     // The star shines into the rooms of a ship through the windows alone. A ship is in the light
     // of the star itself, also when somebody sees it from the room of another one.
-    let mut spawn = |ready: &Ready, windowed: bool| {
+    let mut spawn = |ready: &Ready, windowed: bool, paint: Option<[f32; 3]>| {
         looks.seed = looks.seed.wrapping_add(1);
         let models = <H::Models as ModelsParam>::models(&mut models);
         let mut spawning = Spawning {
@@ -340,15 +386,20 @@ pub fn load<H: RenderHub>(
             seed: looks.seed,
             commands: &mut commands,
         };
-        spawning.spawn(ready.model.copy(), false)
+        let mut model = ready.model.copy();
+        if let Some(paint) = paint {
+            coat(&mut model.placed.ir, paint);
+        }
+        spawning.spawn(model, false)
     };
     let mut old = Vec::new();
     let mut rooms = Vec::new();
     for (id, craft) in &crafts.0 {
         // The game draws a creature that somebody rides as every creature, and somebody who drifts
-        // in space as every character.
+        // in space as every character. Here it only gets its saddle and its other parts.
         let is_drawn = |vehicle: &&VehicleDef| {
-            catalog.mount(vehicle.id).is_none() && !vehicle.is_only_people()
+            let is_bare = (catalog.mount(vehicle.id)).is_some_and(|mount| !mount.has_places());
+            !is_bare && !vehicle.is_only_people()
         };
         let Some(vehicle) = catalog.vehicle(craft.class).filter(is_drawn) else {
             continue;
@@ -357,9 +408,12 @@ pub fn load<H: RenderHub>(
             let Some(ready) = model_of(&mut looks.classes, vehicle, &swap) else {
                 continue;
             };
-            let spawned = spawn(ready, false);
+            let paint = systems_now(*id).and_then(|systems| catalog.paint(systems));
+            let spawned = spawn(ready, false, paint);
             let shown = Shown {
                 class: craft.class,
+                paint,
+                away_m: 0.0,
                 parts: Parts::of(vehicle, &spawned, ready.place.rotation),
                 spawned,
                 place: ready.place,
@@ -376,22 +430,29 @@ pub fn load<H: RenderHub>(
         match (inside, shown.room.is_some()) {
             (Some(inside), false) => {
                 let ready = rooms_of(&mut looks.classes, vehicle, inside);
-                shown.room = ready.map(|ready| spawn(ready, true));
+                shown.room = ready.map(|ready| spawn(ready, true, None));
             }
             (None, true) => rooms.extend(shown.room.take()),
             _ => {}
         }
-        // A ship that is seen from the room inside of another one is in another cell.
-        let others = joined.iter().flat_map(|joined| &joined.others);
-        let mut all =
-            std::iter::once(presented.0.current()).chain(others.map(|other| other.shown.current()));
-        let systems = all.find_map(|snapshot| systems_of(snapshot, *id));
+        let systems = systems_now(*id);
         let whole = |hardpoint: &InternId| {
-            let part = systems?.parts.iter().find(|p| p.hardpoint == *hardpoint);
-            part.filter(|part| part.integrity > 0).map(|part| part.part)
+            let is_whole = |at: InternId| {
+                let part = systems?.parts.iter().find(|part| part.hardpoint == at);
+                part.filter(|part| part.integrity > 0).map(|part| part.part)
+            };
+            // What is on a destroyed part is gone too.
+            if let Some(below) = catalog.below(*hardpoint) {
+                is_whole(below)?;
+            }
+            is_whole(*hardpoint)
         };
         let changed: Vec<InternId> = (shown.fitted.iter())
-            .filter(|(hardpoint, fitted)| whole(hardpoint) != Some(fitted.part))
+            .filter(|(hardpoint, fitted)| {
+                let is_other = |part: &PartDef| part.lod_at(shown.away_m) != fitted.lod;
+                whole(hardpoint) != Some(fitted.part)
+                    || catalog.part(fitted.part).is_some_and(is_other)
+            })
             .map(|(hardpoint, _)| *hardpoint)
             .collect();
         old.extend(changed.iter().filter_map(|at| shown.fitted.remove(at)));
@@ -402,16 +463,23 @@ pub fn load<H: RenderHub>(
             };
             let half = hardpoint.record.half.filter(|_| shown.is_plain);
             let gunner = vehicle.gunner_of(hardpoint);
-            let part_in = (part, half, gunner.is_some());
+            let lod = part.lod_at(shown.away_m);
+            let part_in = (part, lod, half, gunner.is_some());
             let Some(ready) = model_in(&mut looks.classes, part_in, &swap) else {
                 continue;
             };
             let fitted = Fitted {
                 part: part.id,
-                socket: socket(hardpoint, &shown.spawned.model.placed.ir, shown.place),
+                lod,
+                socket: socket(
+                    vehicle,
+                    hardpoint,
+                    &shown.spawned.model.placed.ir,
+                    shown.place,
+                ),
                 own: ready.place,
                 turret: gunner.map(|seat| (hardpoint.clone(), seat)),
-                spawned: spawn(ready, false),
+                spawned: spawn(ready, false, None),
             };
             shown.fitted.insert(hardpoint.id, fitted);
         }
@@ -485,23 +553,40 @@ fn model_of<'l>(
     })
 }
 
-/// The model of `part` in a hardpoint. `half` is half the size of the box that is
+/// Paints a model. Its colours are multiplied by those of `paint`.
+pub(crate) fn coat(ir: &mut ModelIr, paint: [f32; 3]) {
+    for mesh in &mut ir.meshes {
+        for colour in [&mut mesh.ambient, &mut mesh.diffuse] {
+            *colour = std::array::from_fn(|part| colour[part] * paint[part]);
+        }
+    }
+}
+
+/// The model of `part` in a hardpoint. `lod` is the number of a simpler one. `half` is half the size of the box that is
 /// drawn when the part has no model. The box of a turret has a barrel. There is no
 /// model while it is read.
 fn model_in<'l>(
     classes: &'l mut BTreeMap<InternId, Look>,
-    (part, half, is_turret): (&PartDef, Option<[f32; 3]>, bool),
+    (part, lod, half, is_turret): (&PartDef, Option<usize>, Option<[f32; 3]>, bool),
     swap: &SceneSwap,
 ) -> Option<&'l Ready> {
     let record = &part.record;
-    let names: Vec<String> = (record.model.iter().chain(&record.fallback_model))
+    let simpler = lod
+        .and_then(|lod| record.lods.get(lod))
+        .map(|lod| &lod.model);
+    let names: Vec<String> = (simpler.into_iter())
+        .chain(&record.model)
+        .chain(&record.fallback_model)
         .cloned()
         .collect();
     // The same part can be in boxes of other sizes, so each size is a look of its
     // own.
     let id = match half.filter(|_| names.is_empty()) {
         Some([x, y, z]) => InternId::of(&format!("{}#{x},{y},{z},{is_turret}", part.name)),
-        None => part.id,
+        None => match lod {
+            Some(lod) => InternId::of(&format!("{}#lod{lod}", part.name)),
+            None => part.id,
+        },
     };
     look(classes, id, || {
         let plain = half.map(|half| Plain {
@@ -541,9 +626,8 @@ pub fn place(
     mut seen: Query<&mut Visibility>,
 ) {
     let clock = (time.elapsed_secs_f64(), time.delta_secs());
-    let eye = (moved.p1().iter().next())
-        .filter(|_| space.is_space)
-        .map(|eye| game_to_bevy().inverse() * eye.translation);
+    let camera = (moved.p1().iter().next()).map(|eye| game_to_bevy().inverse() * eye.translation);
+    let eye = camera.filter(|_| space.is_space);
     let mut transforms = moved.p0();
     let catalog = swap.level.vehicles();
     let mut tiny: Vec<(f32, FarCraft)> = Vec::new();
@@ -554,6 +638,11 @@ pub fn place(
         let at = game_to_bevy().inverse() * to_bevy_exact(craft.exact, origin.as_deref());
         let mut place = Transform::from_translation(at).with_rotation(craft.rot);
         let mut is_hidden = shown.room.is_some();
+        // A camera that stays at about the same distance does not change the models.
+        let away_m = camera.map_or(0.0, |camera| camera.distance(at));
+        if (away_m - shown.away_m).abs() > shown.away_m * SAME_AWAY {
+            shown.away_m = away_m;
+        }
         if let (Some(eye), Some(vehicle)) = (eye, catalog.vehicle(shown.class)) {
             let (half, way) = (half_of(vehicle), at - eye);
             let (radius, distance) = (half.length(), way.length());

@@ -395,6 +395,9 @@ pub fn sit(
             (!is_drawn).then_some((who, Way::Out(1.0, was.leaving?)))
         };
         for (nth, (seat, taken)) in vehicle.seats.iter().zip(&seats.0).enumerate() {
+            if seat.is_remote() {
+                continue;
+            }
             let sits = (taken.occupant).map(|who| (who, Way::of(taken, &seat.record, ago_ms)));
             let Some((who, way)) = sits.or_else(|| got_out(nth)) else {
                 continue;
