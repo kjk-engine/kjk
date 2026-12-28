@@ -420,6 +420,7 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<(Print, boo
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     primary: crate::scene::PrimaryScene,
     view: Option<Res<crate::play_view::View>>,
