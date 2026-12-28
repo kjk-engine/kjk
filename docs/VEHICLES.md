@@ -2110,6 +2110,23 @@ These things are not possible.
   Characters walk there.
 - An AI character does not press the keys of a mod in a seat.
 
+## What vehicles do not do
+
+The design of vehicles does not ask for these things, and kjk does not have them.
+
+- AI pilots do not take people on board who drift in space, and they do not use tow lines. A mod can
+  put a character who drifts into a seat of another ship.
+- A fighter that a carrier launched does not dock again by itself after the fight. A mod can order it
+  to dock.
+- Ships of kjk that are out of action stay as wrecks, because players can board them. A mod can give
+  a ship `breaks_up_ms`.
+- Somebody in the cockpit sees the people in the room of the ship, but does not hear their footsteps
+  and cannot choose them as a target. They are in another cell.
+- A missile has no sound of an engine. Its launch and its hit have sounds.
+- The operator of a droid also turns when the player looks around.
+- The parts on a creature keep their place on its body, but they do not bend with its back.
+- A script can choose the AI gunner of a turret, but it cannot ask which gunner was chosen.
+
 ## Values for screens and mods
 
 A drawing module of a mod can also read the ships around, the parts of the player's ship and the star
