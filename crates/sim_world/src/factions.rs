@@ -25,15 +25,92 @@ pub type Label = u16;
 /// The first label that is no faction of the game.
 pub const FIRST_LABEL: Label = 256;
 
+/// The agreements in which somebody is on a side, by their places in [`Allegiances::fights`].
+/// Somebody can be on both sides of one. Each agreement is a bit, so two of these sets are compared
+/// 64 agreements at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OnSides {
+    /// For each 64 agreements those with it on the first and on the second side. The last pair
+    /// always has a bit.
+    words: Vec<[u64; 2]>,
+}
+
+impl OnSides {
+    pub fn insert(&mut self, nth: u16, is_second: bool) {
+        let at = usize::from(nth / 64);
+        if self.words.len() <= at {
+            self.words.resize(at + 1, [0; 2]);
+        }
+        self.words[at][usize::from(is_second)] |= 1 << (nth % 64);
+    }
+
+    /// Adds the agreements of `other`.
+    pub fn join(&mut self, other: &Self) {
+        if self.words.len() < other.words.len() {
+            self.words.resize(other.words.len(), [0; 2]);
+        }
+        for (own, more) in self.words.iter_mut().zip(&other.words) {
+            own[0] |= more[0];
+            own[1] |= more[1];
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    /// How many there are. One with both sides counts twice.
+    pub fn count(&self) -> u32 {
+        let words = self.words.iter().flatten();
+        words.map(|word| word.count_ones()).sum()
+    }
+
+    fn has(&self, nth: u16, is_second: bool) -> bool {
+        let word = self.words.get(usize::from(nth / 64));
+        word.is_some_and(|word| word[usize::from(is_second)] >> (nth % 64) & 1 != 0)
+    }
+
+    /// The agreements by rising number, each with whether it is on the second side. The first side
+    /// comes first.
+    pub fn iter(&self) -> impl Iterator<Item = (u16, bool)> {
+        (0..).zip(&self.words).flat_map(|(at, word)| {
+            let mut left = word[0] | word[1];
+            std::iter::from_fn(move || {
+                let bit = left.trailing_zeros() as u16;
+                left &= left.checked_sub(1)?;
+                Some(bit)
+            })
+            .flat_map(move |bit| {
+                let sides = [false, true].into_iter();
+                let on = sides.filter(move |second| word[usize::from(*second)] >> bit & 1 != 0);
+                on.map(move |second| (at * 64 + bit, second))
+            })
+        })
+    }
+
+    /// The agreements in which this one and `other` are on different sides, the newest one first.
+    /// With each comes whether this one is on the second side. Somebody on both sides counts for
+    /// the second one here.
+    fn against(&self, other: &Self) -> impl Iterator<Item = (u16, bool)> {
+        let both = self.words.iter().zip(&other.words).enumerate().rev();
+        both.flat_map(|(at, (own, other))| {
+            let mut left = (own[0] | own[1]) & (other[0] | other[1]) & (own[1] ^ other[1]);
+            std::iter::from_fn(move || {
+                let bit = left.checked_ilog2()? as u16;
+                left ^= 1 << bit;
+                Some((at as u16 * 64 + bit, own[1] >> bit & 1 != 0))
+            })
+        })
+    }
+}
+
 /// What a character or a craft has beside its faction of the game.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Allegiance {
     pub id: u32,
     /// The group, which counts only for characters of the players.
     pub group: u32,
-    /// The agreements by their places in [`Allegiances::fights`], and whether it is on the second
-    /// side.
-    pub agreements: Vec<(u16, bool)>,
+    pub agreements: OnSides,
     /// Its own labels.
     pub is: Vec<Label>,
     /// It fights everybody with one of these labels.
@@ -136,39 +213,15 @@ impl Default for Allegiances {
 }
 
 /// Whether two short lists by rising number have something in common.
-fn meets(a: &[Label], b: &[Label]) -> bool {
-    let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
-    while let (Some(one), Some(other)) = (a.peek(), b.peek()) {
+fn meets(mut a: &[Label], mut b: &[Label]) -> bool {
+    while let ([one, rest_a @ ..], [other, rest_b @ ..]) = (a, b) {
         match one.cmp(other) {
-            std::cmp::Ordering::Less => drop(a.next()),
-            std::cmp::Ordering::Greater => drop(b.next()),
+            std::cmp::Ordering::Less => a = rest_a,
+            std::cmp::Ordering::Greater => b = rest_b,
             std::cmp::Ordering::Equal => return true,
         }
     }
     false
-}
-
-/// The newest of the agreements that `counts` lets through, in which `a` and `b` are on different
-/// sides. With it comes whether `a` is on the second side.
-fn agreed(
-    a: &[(u16, bool)],
-    b: &[(u16, bool)],
-    counts: impl Fn(u16) -> bool,
-) -> Option<(u16, bool)> {
-    let (mut a, mut b) = (a.iter().rev().peekable(), b.iter().rev().peekable());
-    while let (Some(one), Some(other)) = (a.peek(), b.peek()) {
-        match one.0.cmp(&other.0) {
-            std::cmp::Ordering::Greater => drop(a.next()),
-            std::cmp::Ordering::Less => drop(b.next()),
-            std::cmp::Ordering::Equal if one.1 != other.1 && counts(one.0) => return Some(**one),
-            // A character who is on both sides is an enemy of nobody by that.
-            std::cmp::Ordering::Equal => {
-                a.next();
-                b.next();
-            }
-        }
-    }
-    None
 }
 
 impl Allegiances {
@@ -199,8 +252,9 @@ impl Allegiances {
 
     /// The bounty of the rule 4 between `own` and `other`: whether `own` is the one who is hunted.
     fn bounty(&self, own: &Allegiance, other: &Allegiance) -> Option<bool> {
-        let is_bounty = |nth| self.terms(nth) == Some(Terms::Bounty);
-        agreed(&own.agreements, &other.agreements, is_bounty).map(|(_, is_hunted)| is_hunted)
+        let mut all = own.agreements.against(&other.agreements);
+        all.find(|(nth, _)| self.terms(*nth) == Some(Terms::Bounty))
+            .map(|(_, is_hunted)| is_hunted)
     }
 
     /// Whether a rule lets `attacker` attack `victim` although the two are no enemies. The attack
@@ -223,8 +277,8 @@ impl Allegiances {
 
     /// Whether `other` fights in a closed duel or war in which `own` is not on the same side.
     fn is_outside(&self, own: &Allegiance, other: &Allegiance) -> bool {
-        (other.agreements.iter()).any(|side| {
-            self.terms(side.0) == Some(Terms::Closed) && own.agreements.binary_search(side).is_err()
+        (other.agreements.iter()).any(|(nth, is_second)| {
+            self.terms(nth) == Some(Terms::Closed) && !own.agreements.has(nth, is_second)
         })
     }
 
@@ -250,12 +304,14 @@ impl Allegiances {
         }
         let none = &Allegiance::default();
         let (own, other) = (own.unwrap_or(none), other.unwrap_or(none));
-        let is_rule = |nth| self.terms(nth) != Some(Terms::Bounty);
-        if let Some((nth, _)) = agreed(&own.agreements, &other.agreements, is_rule) {
-            return Some(match self.terms(nth) {
-                Some(Terms::Fight | Terms::Closed) => Relation::Hostile,
-                _ => Relation::Party,
-            });
+        // The newest agreement that is no bounty decides it.
+        let mut bounty = None;
+        for (nth, is_hunted) in own.agreements.against(&other.agreements) {
+            match self.terms(nth) {
+                Some(Terms::Bounty) => bounty = bounty.or(Some(is_hunted)),
+                Some(Terms::Fight | Terms::Closed) => return Some(Relation::Hostile),
+                Some(Terms::Peace) | None => return Some(Relation::Party),
+            }
         }
         let are_players = a.party && b.party;
         if are_players && own.group == other.group {
@@ -265,17 +321,16 @@ impl Allegiances {
             list.binary_search(&Label::from(self.row(side))).is_ok() || meets(list, &who.is)
         };
         let are_foes = has(&own.foes, other, b) || has(&other.foes, own, a);
-        let bounty = self.bounty(own, other);
         if are_foes || bounty == Some(false) || !are_players && is_enemy() {
             return Some(Relation::Hostile);
         }
         // An attack that the project allows is also a kind of help, for whoever fights the victim.
-        let open = match self.is_outside(own, other) || self.is_outside(other, own) {
+        let open = || match self.is_outside(own, other) || self.is_outside(other, own) {
             true => Relation::Protected,
             false => Relation::Open,
         };
         if bounty.is_some() || is_open {
-            return Some(open);
+            return Some(open());
         }
         let are_friends =
             meets(&own.is, &other.is) || has(&own.friends, other, b) || has(&other.friends, own, a);
@@ -286,11 +341,11 @@ impl Allegiances {
             return Some(Relation::Outsider { aimed: false });
         }
         let pair = (a.id.min(b.id), a.id.max(b.id));
-        let own = self.players.binary_search_by_key(&pair, |(pair, _)| *pair);
-        Some(match own.map_or(self.groups, |at| self.players[at].1) {
+        let known = self.players.binary_search_by_key(&pair, |(pair, _)| *pair);
+        Some(match known.map_or(self.groups, |at| self.players[at].1) {
             Regard::Enemy => Relation::Hostile,
             Regard::Friend | Regard::Itself => Relation::Party,
-            Regard::Neutral => open,
+            Regard::Neutral => open(),
         })
     }
 
