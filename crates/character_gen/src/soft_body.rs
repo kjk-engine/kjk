@@ -178,10 +178,7 @@ impl SoftBodyWeightBank {
                 indices.push(read_u32(&mut cur)?);
             }
             let raw_w = take(&mut cur, active_count * 4)?;
-            let mut weights = Vec::with_capacity(active_count);
-            for chunk in raw_w.chunks_exact(4) {
-                weights.push([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            }
+            let weights = raw_w.as_chunks::<4>().0.to_vec();
             meshes.push(SoftBodyMeshWeights {
                 is_head,
                 node_name,
@@ -325,8 +322,8 @@ impl SoftBodySolver {
                 continue;
             }
             let gain = spec.accel_gain.clamp(0.0, 1.5);
-            for axis in 0..3 {
-                osc.vel[axis] = (osc.vel[axis] + dv_local[axis] * gain).clamp(-2.5, 2.5);
+            for (vel, dv) in osc.vel.iter_mut().zip(dv_local) {
+                *vel = (*vel + dv * gain).clamp(-2.5, 2.5);
             }
         }
     }
@@ -343,12 +340,8 @@ impl SoftBodySolver {
 
     /// Current displacement magnitudes in millimetres for telemetry / verification.
     pub fn displacements_mm(&self) -> [f32; 4] {
-        let mut out = [0.0f32; 4];
-        for i in 0..4 {
-            let d = self.regions[i].disp;
-            out[i] = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() * 1000.0;
-        }
-        out
+        self.displacements()
+            .map(|d| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() * 1000.0)
     }
 
     /// Returns `true` if any region currently has visible non-zero displacement (`> 0.02 mm`).
@@ -383,10 +376,9 @@ impl SoftBodySolver {
         }
         let dt_step = dt.min(MAX_STEP_DT_S);
 
-        for r_idx in 0..4 {
+        for (r_idx, samp) in samples.iter().enumerate() {
             let spec = region_spring_spec(r_idx, params, &settings);
             let osc = &mut self.regions[r_idx];
-            let samp = samples[r_idx];
 
             // Hard disable + immediate velocity clear under Compressed/armor or zero scale!
             if !spec.active {
@@ -439,11 +431,11 @@ impl SoftBodySolver {
             x_eq = clamp_ellipsoid(x_eq, spec.limits);
 
             // Exact closed-form analytical damped harmonic oscillator integration per axis!
-            for axis in 0..3 {
+            for (axis, &rest) in x_eq.iter().enumerate() {
                 let (nx, nv) = integrate_dho_exact(
                     osc.disp[axis],
                     osc.vel[axis],
-                    x_eq[axis],
+                    rest,
                     spec.omega,
                     spec.zeta,
                     dt_step,
@@ -454,13 +446,13 @@ impl SoftBodySolver {
 
             // Asymmetric ellipsoidal clamp (prevents inward ribcage or tight-garment penetration!)
             let clamped = clamp_ellipsoid(osc.disp, spec.limits);
-            for axis in 0..3 {
-                if (clamped[axis] - osc.disp[axis]).abs() > 1e-6 {
+            for (axis, &most) in clamped.iter().enumerate() {
+                if (most - osc.disp[axis]).abs() > 1e-6 {
                     // Kill outward/penetrating velocity component cleanly on clamp hit
-                    if osc.vel[axis] * (osc.disp[axis] - clamped[axis]) > 0.0 {
+                    if osc.vel[axis] * (osc.disp[axis] - most) > 0.0 {
                         osc.vel[axis] *= 0.2;
                     }
-                    osc.disp[axis] = clamped[axis];
+                    osc.disp[axis] = most;
                 }
             }
         }

@@ -665,13 +665,13 @@ fn share_nodes(lower: &mut ModelIr, full: &ModelIr) -> Result<(), String> {
     Ok(())
 }
 
+/// The old number of each mesh that is left, with the old numbers of its points.
+type Kept = Vec<(usize, Vec<u32>)>;
+
 /// Takes out the meshes without a visible triangle and the points that no
 /// triangle uses. Returns the old numbers of each mesh that is left and of its
 /// points, and the new places of the outfits.
-fn compact(
-    ir: &mut ModelIr,
-    outfits: &[Range<usize>],
-) -> (Vec<(usize, Vec<u32>)>, Vec<Range<usize>>) {
+fn compact(ir: &mut ModelIr, outfits: &[Range<usize>]) -> (Kept, Vec<Range<usize>>) {
     let seen: Vec<bool> = (ir.meshes.iter())
         .map(|mesh| mesh.indices.iter().any(|i| *i != mesh.indices[0]))
         .collect();

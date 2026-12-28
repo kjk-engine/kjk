@@ -1570,16 +1570,16 @@ impl MorphNormalMesh {
             return None;
         }
         let mut tris: Vec<[u32; 3]> = match indices {
-            Indices::U16(v) => v
-                .chunks_exact(3)
+            Indices::U16(v) => (v.as_chunks::<3>().0)
+                .iter()
                 .filter_map(|c| {
                     let (a, b, d) = (u32::from(c[0]), u32::from(c[1]), u32::from(c[2]));
                     ((a as usize) < n_verts && (b as usize) < n_verts && (d as usize) < n_verts)
                         .then_some([a, b, d])
                 })
                 .collect(),
-            Indices::U32(v) => v
-                .chunks_exact(3)
+            Indices::U32(v) => (v.as_chunks::<3>().0)
+                .iter()
                 .filter_map(|c| {
                     let (a, b, d) = (c[0], c[1], c[2]);
                     ((a as usize) < n_verts && (b as usize) < n_verts && (d as usize) < n_verts)
