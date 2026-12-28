@@ -408,6 +408,47 @@ fn markets(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Strin
     ))
 }
 
+/// Asks the service of Dynamic Economy for a price, with the question that the event has.
+const ASKS: &str = r#"
+fn on_event(ctx) {
+    let percent = service_call("economy.market@1", "quote", ctx.data.about);
+    kv_set("percent", parse_int(percent));
+}
+"#;
+
+/// Another mod asks the markets for a price, and ships that dock or are destroyed change it.
+fn market_service(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
+    let manifest = "[requires]\ninterfaces = [\"kjk.store@1\", \"kjk.interop@1\", \"economy.market@1\"]\n[events.subscribe]\n\"test.ask\" = {}\n[scripts]\nentry = \"main.rhai\"\n";
+    let asks = scratch.script("asker", manifest, ASKS)?;
+    let mut game = game(1, &[economy(scratch, modules)?, asks])?;
+    game.steps(2 * SECOND);
+    let (player, area) = (game.players[0], game.world.level().name().to_string());
+    let ask = |game: &mut Game| {
+        let about = format!("{area} g_i_belt001");
+        game.tell("test.ask", &[("about", &about)], [None, None]);
+        int(game, "asker", "percent")
+    };
+    let usual = ask(&mut game);
+    for _ in 0..4 {
+        tell(&mut game, "space.dock.granted", [Some(player), None]);
+    }
+    let docked = ask(&mut game);
+    for _ in 0..8 {
+        tell(&mut game, "vehicle.destroyed", [Some(player), None]);
+    }
+    let destroyed = ask(&mut game);
+    let faults = [fault(&game, "asker"), fault(&game, MARKETS)];
+    Ok((
+        (50..=200).contains(&usual)
+            && docked < usual
+            && destroyed > usual
+            && faults == ["no fault"; 2],
+        format!(
+            "A belt costs {usual} percent of its usual price, {docked} percent after 4 ships docked there, and {destroyed} percent after 8 were destroyed. The two mods had {faults:?}."
+        ),
+    ))
+}
+
 /// What `kjk mod check` says about a system that works well, about one that needs three of its
 /// four calls, and about a script that works until its limit when it hears an event.
 fn trials(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
@@ -751,6 +792,9 @@ pub fn probes(modules: &Modules) -> Checks {
     });
     run("the markets of Dynamic Economy", &|scratch| {
         markets(scratch, modules)
+    });
+    run("the price service of Dynamic Economy", &|scratch| {
+        market_service(scratch, modules)
     });
     run("systems that `kjk mod check` tries", &|scratch| {
         trials(scratch, modules)

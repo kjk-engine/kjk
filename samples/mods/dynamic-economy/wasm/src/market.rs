@@ -5,6 +5,8 @@
 pub const PLACES: usize = 20;
 /// The kinds of goods: weapons, armour, medicine, parts and everything else.
 pub const GOODS: usize = 5;
+/// The kind of everything that is no weapon, armour, medicine or part. Most cargo is of this kind.
+pub const OTHER: usize = 4;
 /// The names of the kinds of goods, as the Market Terminal shows them.
 pub const GOOD_NAMES: [&str; GOODS] = ["Weapons", "Armour", "Medicine", "Parts", "Other goods"];
 /// The bytes of a market in the table.
@@ -23,6 +25,8 @@ const RETURNS_S: i64 = 866;
 pub const NEWS_S: u32 = 32;
 /// How much one item that the player buys or sells changes the stock.
 pub const ONE_ITEM: i64 = 20_000;
+/// How much the cargo of one ship changes the stock.
+pub const CARGO: i64 = 50_000;
 
 /// The stock of each kind of goods in one place.
 #[derive(Clone, Copy)]
@@ -147,21 +151,25 @@ pub fn place_of(module: &str) -> usize {
     }
 }
 
-/// The kind of goods of an item, by the name of its template.
+/// The kind of goods of an item, by the name of its template. A store can ask for the prices of many
+/// items at once, so this goes through the name one time instead of once for each word.
 pub fn good_of(template: &str) -> usize {
-    let is = |start: &str| {
-        let rest = template.strip_prefix("g_").unwrap_or(template);
-        rest.starts_with(start)
-    };
-    if is("w_") {
-        0
-    } else if is("a_") {
-        1
-    } else if template.contains("med") || template.contains("adrn") {
-        2
-    } else if is("u_") || template.contains("repair") || template.contains("spike") {
-        3
-    } else {
-        4
+    let name = template.as_bytes();
+    let rest = name.strip_prefix(b"g_").unwrap_or(name);
+    match rest {
+        [b'w', b'_', ..] => return 0,
+        [b'a', b'_', ..] => return 1,
+        _ => {}
     }
+    let mut is_part = rest.starts_with(b"u_");
+    for at in 0..name.len() {
+        match name[at..] {
+            [b'm', b'e', b'd', ..] | [b'a', b'd', b'r', b'n', ..] => return 2,
+            [b'r', b'e', b'p', b'a', b'i', b'r', ..] | [b's', b'p', b'i', b'k', b'e', ..] => {
+                is_part = true;
+            }
+            _ => {}
+        }
+    }
+    if is_part { 3 } else { OTHER }
 }
