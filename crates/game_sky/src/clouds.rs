@@ -110,7 +110,9 @@ struct Moment {
 /// What the clouds let through, as the graphics card worked it out: the
 /// number of the sky, the sky's high and low part and the mean shade.
 #[derive(Resource, Clone, Default)]
-struct Answered(Arc<Mutex<Option<(u64, [f32; 8])>>>);
+struct Answered(Arc<Mutex<Option<Answer>>>);
+
+type Answer = (u64, [f32; 8]);
 
 pub fn add(app: &mut App) {
     let answered = Answered::default();
@@ -419,7 +421,7 @@ impl Make {
         let wind = Vec2::from_array(clouds.wind.map(|part| part as f32));
         let wind = wind.try_normalize().unwrap_or(Vec2::X);
         let mut banks = [Vec4::ZERO; 2 * MOST_BANKS];
-        for (rows, bank) in banks.chunks_exact_mut(2).zip(&clouds.banks) {
+        for (rows, bank) in banks.as_chunks_mut::<2>().0.iter_mut().zip(&clouds.banks) {
             rows[0] = Vec4::new(
                 bank.bearing_deg as f32,
                 0.5 * bank.wide_deg as f32,
