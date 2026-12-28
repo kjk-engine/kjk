@@ -54,6 +54,7 @@ fn main() -> ExitCode {
         ("helm", vehicle_probes::helm::probes),
         ("travel", vehicle_probes::travel::probes),
         ("landing", vehicle_probes::landing::probes),
+        ("decks", vehicle_probes::decks::probes),
         ("ramps", vehicle_probes::ramps::probes),
         ("forced docks", vehicle_probes::forced::probes),
         ("escape pods", vehicle_probes::pods::probes),

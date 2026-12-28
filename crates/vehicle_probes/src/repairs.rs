@@ -89,7 +89,7 @@ fn strengths<const COUNT: usize>(
 }
 
 /// Changes the sheet of the player.
-fn train(drive: &mut Drive, change: impl FnOnce(&mut Sheet)) -> Result<(), String> {
+pub(crate) fn train(drive: &mut Drive, change: impl FnOnce(&mut Sheet)) -> Result<(), String> {
     let player = drive.player;
     let mut is_there = false;
     change_world(&mut drive.universe, CELL, |world| {

@@ -44,14 +44,14 @@ use crate::script::mods::{Refusal, refusals};
 
 /// A craft as docking sees it.
 #[derive(Clone, Copy)]
-struct Craft {
+pub(super) struct Craft {
     entity: Entity,
-    id: SimId,
-    craft: CraftBody,
-    on: Option<Attached>,
+    pub id: SimId,
+    pub craft: CraftBody,
+    pub on: Option<Attached>,
     /// The character that steers it.
-    pilot: Option<SimId>,
-    is_disabled: bool,
+    pub pilot: Option<SimId>,
+    pub is_disabled: bool,
     /// The tractor beam that is on now.
     beam: Option<Beam>,
 }
@@ -301,7 +301,7 @@ fn asked(catalog: &VehicleCatalog, craft: &Craft, refused: Option<&str>) -> Told
     Told::new(topic, [Some(craft.id.0), None], &facts)
 }
 
-fn put(world: &mut World, craft: &Craft) {
+pub(super) fn put(world: &mut World, craft: &Craft) {
     let mut em = world.entity_mut(craft.entity);
     em.insert(craft.craft);
     match craft.on {
@@ -359,7 +359,7 @@ fn far(craft: &Craft, place: Option<RigidState>) -> f64 {
     dot(way, way).sqrt()
 }
 
-fn crafts(world: &mut World, catalog: &VehicleCatalog) -> Vec<Craft> {
+pub(super) fn crafts(world: &mut World, catalog: &VehicleCatalog) -> Vec<Craft> {
     let mut rows = world.query::<(
         Entity,
         &Id,
@@ -389,7 +389,7 @@ fn crafts(world: &mut World, catalog: &VehicleCatalog) -> Vec<Craft> {
 }
 
 /// The characters that a player with a command moves in this tick.
-fn players(world: &mut World) -> Vec<(SimId, Seat)> {
+pub(super) fn players(world: &mut World) -> Vec<(SimId, Seat)> {
     let lent = super::lent(&world.resource::<Scripts>().state.party);
     let mut rows = world.query::<(&Id, Option<&Avatar>, &Attached)>();
     let inputs = &world.resource::<Inputs>().0;
@@ -402,7 +402,7 @@ fn players(world: &mut World) -> Vec<(SimId, Seat)> {
 }
 
 /// `craft` free again, with `push` in metres per second on top of its speed.
-fn let_go(mut craft: Craft, push: DVec3) -> Craft {
+pub(super) fn let_go(mut craft: Craft, push: DVec3) -> Craft {
     craft.on = None;
     craft.craft.contact = Contact::Free;
     for (own, push) in craft.craft.body.vel.iter_mut().zip(push) {
@@ -616,7 +616,7 @@ fn pulled(
 
 /// Whether the craft at `at` can hold `craft`: it is not held by `craft` itself,
 /// and the chain of crafts that hold each other does not get too long.
-fn may_hold(crafts: &[Craft], at: usize, craft: SimId) -> bool {
+pub(super) fn may_hold(crafts: &[Craft], at: usize, craft: SimId) -> bool {
     // The craft with everything that holds it, from the inside to the outside.
     let chain = |from: &Craft| -> Vec<SimId> {
         let next = |on: &Craft| {
@@ -636,7 +636,7 @@ fn may_hold(crafts: &[Craft], at: usize, craft: SimId) -> bool {
 }
 
 /// `body` as `parent` sees it, standing still there.
-fn seen_from(parent: &RigidState, body: &RigidState) -> Option<RigidState> {
+pub(super) fn seen_from(parent: &RigidState, body: &RigidState) -> Option<RigidState> {
     let into = parent.rot.inverse();
     let way = into.turn(body.pos.minus(parent.pos).map(f64::from));
     let pos = CraftPos::from_metres(way)?;

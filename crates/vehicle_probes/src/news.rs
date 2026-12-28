@@ -101,7 +101,7 @@ fn crews() -> Result<String, String> {
         ..idle
     };
     drive.step(leave, None);
-    drive.run(idle, 0.1);
+    drive.run(idle, 1.0);
     let gone = drive.seat()?.is_none();
     let heard = Heard::from(&mut drive.universe);
     let list = heard.list(&["vehicle."], &["vehicle", "seat", "reason"]);

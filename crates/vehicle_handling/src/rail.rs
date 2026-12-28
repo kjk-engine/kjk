@@ -8,8 +8,8 @@
 
 use sim_core::DetQuat;
 use sim_core::math::{Vec3, add, cross, dot, fclamp, fmax, fmax_f64, fmin, scale, sub};
-use sim_world::craft::{Contact, CraftBody, CraftStats, RigidState};
-use vehicle_api::{HandlingModel, HandlingStep, ModelKey, PathDef, VehicleDef};
+use sim_world::craft::{Contact, CraftBody, CraftStats, Load, RigidState};
+use vehicle_api::{HandlingModel, HandlingStep, ModelKey, Moving, PathDef, VehicleDef};
 
 use crate::drive::{Pushes, Throttle, falling};
 use crate::{FULL_ROTATE, across, unit};
@@ -256,13 +256,22 @@ impl HandlingModel for Rail {
             mass_kg: vehicle.record.mass_kg,
             thrust: [accel, brake, 0.0, 0.0, 0.0, 0.0],
             turn: [0.0; 3],
+            pull: [0.0; 2],
             top_speed: numbers[key::TOP_SPEED],
             boost_speed: numbers[key::BOOST_SPEED],
+            load: Load::default(),
         }
     }
 
     fn side_keys_turn(&self) -> bool {
         true
+    }
+
+    fn moving(&self, craft: &CraftBody, _numbers: &[f32], _vehicle: &VehicleDef) -> Moving {
+        Moving {
+            along: Some(along(craft)),
+            ..Moving::default()
+        }
     }
 
     fn step(&self, craft: &mut CraftBody, step: &HandlingStep<'_>) {

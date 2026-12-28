@@ -1,9 +1,9 @@
 //! The ground under a vehicle that stands or floats over it.
 
-use sim_core::DetQuat;
 use sim_core::math::{Vec3, add, cross, dot, scale, sub};
-use sim_world::craft::CraftBody;
-use vehicle_api::HandlingStep;
+use sim_core::{DetQuat, SimId};
+use sim_world::craft::{Contact, CraftBody};
+use vehicle_api::{HandlingStep, turned};
 
 use crate::unit;
 
@@ -18,11 +18,59 @@ const HEADROOM: f32 = 1.0;
 /// width.
 const CORNER: f32 = 0.8;
 
+/// How close to the ground the belly of a ship is when it stands there, in
+/// metres. A ship that lands or that somebody calls is put 0.15 m above the ground.
+const STANDS_M: f32 = 0.2;
+
 /// The ground under a vehicle.
 pub(crate) struct Under {
     /// How far the vehicle's middle is above it.
     pub height: f32,
     pub normal: Vec3,
+    /// The craft whose deck it is. The ground of an area is no craft.
+    pub craft: Option<u32>,
+}
+
+impl Under {
+    /// How fast the ground moves below a vehicle whose middle is at `middle`, in metres per
+    /// second. Only the deck of a craft moves.
+    pub fn moves(&self, step: &HandlingStep<'_>, middle: Vec3, down: Vec3) -> Vec3 {
+        self.craft.map_or([0.0; 3], |craft| {
+            let below = add(middle, scale(down, self.height));
+            step.around.moves(craft, below)
+        })
+    }
+
+    /// Whether a ship whose belly is `belly` metres below its middle stands on it.
+    pub fn carries(&self, belly: f32) -> bool {
+        self.height < belly + STANDS_M
+    }
+
+    /// The state of a ship that comes down to this ground with the velocity `vel`. It has
+    /// touched down when its belly is on the ground, the ground is level enough, and the
+    /// ship does not sink too fast.
+    pub fn contact(
+        &self,
+        (craft, vel): (&CraftBody, Vec3),
+        step: &HandlingStep<'_>,
+        (down, belly): (Vec3, f32),
+    ) -> Contact {
+        use rules::vehicles::landing::{SINK_M_S, SLOPE_DEG};
+        let up = scale(down, -1.0);
+        // The cosine of the steepest slope.
+        let steepest = turned([0.0, SLOPE_DEG, 0.0]).turn_f32([0.0, 0.0, 1.0])[2];
+        let deck = self.moves(step, craft.body.pos.metres_f32(), down);
+        let sinks = dot(sub(vel, deck), down);
+        if !self.carries(belly) || dot(self.normal, up) < steepest || sinks > SINK_M_S {
+            return Contact::Free;
+        }
+        match self.craft {
+            None => Contact::Ground,
+            // The other craft takes the ship along until its pilot flies off.
+            Some(_) if craft.control.takes_off() => Contact::Free,
+            Some(deck) => Contact::TouchedDown(SimId(deck)),
+        }
+    }
 }
 
 /// Looks for the ground with four rays along `down`. The vehicle's middle belongs
@@ -45,7 +93,7 @@ pub(crate) fn under(
             return None;
         }
         let met = add(from, scale(down, long * touch.fraction));
-        Some((met, touch.normal))
+        Some((met, touch.normal, touch.entity))
     };
     let hits = [
         corner(high[0], high[1]),
@@ -55,8 +103,10 @@ pub(crate) fn under(
     ];
     let mut found = 0.0_f32;
     let (mut place, mut normals) = ([0.0; 3], [0.0; 3]);
-    for (met, normal) in hits.iter().flatten() {
+    let mut craft = None;
+    for (met, normal, entity) in hits.iter().flatten() {
         found += 1.0;
+        craft = craft.or(entity.filter(|entity| step.around.is_craft(*entity)));
         place = add(place, *met);
         normals = add(normals, *normal);
     }
@@ -80,6 +130,7 @@ pub(crate) fn under(
     Some(Under {
         height: dot(sub(middle, place), up),
         normal,
+        craft,
     })
 }
 

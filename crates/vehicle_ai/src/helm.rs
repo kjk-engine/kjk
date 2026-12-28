@@ -254,10 +254,15 @@ fn fly(goal: &Goal, view: &PilotView<'_>, hand: &Hand, settle_s: f32) -> Control
         scale(axis, missing / fmax(settle_s, 0.1)),
         into.turn_f32(goal.swing),
     );
+    let nose = own.rot.turn_f32([1.0, 0.0, 0.0]);
+    let share = dot(goal.vel, nose) / fmax(view.stats.top_speed, 1.0);
+    let share = fclamp(share, -REVERSE, 1.0);
+    // The helm steers against engines that push on one side.
+    let [pulls_up, pulls_left] = view.stats.pull.map(|pull| pull * fmax(share, 0.0));
     let [pitch, yaw, roll] = view.stats.turn;
     let shares = [
-        -turn[1] / fmax(pitch, 0.001),
-        turn[2] / fmax(yaw, 0.001),
+        (-turn[1] - pulls_up) / fmax(pitch, 0.001),
+        (turn[2] - pulls_left) / fmax(yaw, 0.001),
         turn[0] / fmax(roll, 0.001),
     ];
     // When one axis is at its limit the others wait for it. The nose then goes the shortest
@@ -266,9 +271,6 @@ fn fly(goal: &Goal, view: &PilotView<'_>, hand: &Hand, settle_s: f32) -> Control
         fmax(most, if *share < 0.0 { -share } else { *share })
     });
     let rotate = shares.map(|share| (share * hand.turn_share / most * FULL_ROTATE) as i16);
-    let nose = own.rot.turn_f32([1.0, 0.0, 0.0]);
-    let share = dot(goal.vel, nose) / fmax(view.stats.top_speed, 1.0);
-    let share = fclamp(share, -REVERSE, 1.0);
     let lever = if share < 0.0 { share / REVERSE } else { share };
     let [_, port, rise] = into.turn_f32(goal.push);
     let push = |metres: f32| (fclamp(metres / FULL_SIDE_M, -1.0, 1.0) * FULL_TRANSLATE) as i8;

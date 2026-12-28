@@ -263,6 +263,10 @@ fn register_vehicles(engine: &mut Engine) {
         require_vehicle("set_crew_skill")?;
         request(CraftRequest::crew_skill(craft_arg(craft)?, named(seat), skill).map_err(rhai_err)?)
     });
+    engine.register_fn("set_craft_cargo", |craft: i64, kg: i64| {
+        require_vehicle("set_craft_cargo")?;
+        request(CraftRequest::cargo(craft_arg(craft)?, kg).map_err(rhai_err)?)
+    });
     engine.register_fn("dock_craft", |craft: i64| {
         require_vehicle("dock_craft")?;
         let craft = craft_arg(craft)?;

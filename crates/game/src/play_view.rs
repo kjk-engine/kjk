@@ -2830,7 +2830,7 @@ pub(crate) fn draw(
             mut mod_cam_active,
             mod_rig,
             mut host_rig,
-            (vehicle, mut drawn_crafts, drawn_shots),
+            (vehicle, mut drawn_crafts, drawn_shots, mut cockpit),
         ),
     ): (
         ResMut<LiveBlades>,
@@ -2856,6 +2856,7 @@ pub(crate) fn draw(
                 Option<Res<crate::vehicle_use::VehicleUse>>,
                 Option<ResMut<crate::vehicle_use::DrawnCrafts>>,
                 Option<ResMut<crate::vehicle_shots::DrawnShots>>,
+                Option<ResMut<crate::vehicle_use::Cockpit>>,
             ),
         ),
     ),
@@ -3116,6 +3117,8 @@ pub(crate) fn draw(
     heights.0 = view.cast.heights();
     heads.0 = view.cast.heads();
     let target = crate::sim_host::view_ms(&presented.0);
+    let around = own.as_deref();
+    view.cast.ship = around.and_then(|own| crate::ship_inside::around(own, &view.level));
     if let Some(own) = own.as_deref() {
         view.take_own(own);
     }
@@ -3256,7 +3259,10 @@ pub(crate) fn draw(
     let planning = if may_first {
         own_planning(view, (shown_ms, ms), own.as_ref(), time.delta_secs())
     } else {
-        view.first.show(&mut commands);
+        // The camera can stay inside of a vehicle (`vehicle_use::Chase::is_inside`).
+        if !view.first.sits() || seated.is_none() {
+            view.first.show(&mut commands);
+        }
         None
     };
     let planned = planning.as_ref().and_then(|planning| {
@@ -3559,8 +3565,32 @@ pub(crate) fn draw(
         );
         Some((eye.map(|x| x * UNIT), angles))
     });
-    if first.is_none() {
+    let chase = drawn_crafts.as_deref().and_then(|crafts| {
+        let seen = looked_around(at.view, view.orbit);
+        let first = view.camera_mode == CameraMode::First;
+        crate::vehicle_use::chase(vehicle, &crafts.0, &view.level, (seen, fov, first))
+    });
+    // Nobody else has the view.
+    let is_inside = chase.as_ref().is_some_and(|chase| chase.is_inside)
+        && talk.is_none()
+        && photo.is_none()
+        && !watching
+        && !view.fixed;
+    let in_seat = view.me.filter(|_| is_inside);
+    if let Some((me, body)) = in_seat.and_then(|me| Some((me, view.cast.drawn_body(me)?.kotor?))) {
+        let drawn = first_person::Drawn {
+            place: &|entity| first_person::place(entity, &transforms, &parents),
+            hung: &|node| first_person::hung(node, &children, &scene_models),
+            scene,
+        };
+        let weapons = view.cast.weapon_roots(me);
+        view.first.sit(body, weapons, &drawn, &mut commands);
+    } else if first.is_none() {
         view.first.show(&mut commands);
+    }
+    if let Some(cockpit) = cockpit.as_mut() {
+        let inside = seated.filter(|_| is_inside).map(|seat| seat.vehicle);
+        cockpit.set_if_neq(crate::vehicle_use::Cockpit(inside));
     }
     view.own_eyes = first.is_some();
     eyes.0 = view.me.filter(|_| first.is_some());
@@ -3640,11 +3670,6 @@ pub(crate) fn draw(
     if !following {
         view.clear_owed();
     }
-    let chase = drawn_crafts.as_deref().and_then(|crafts| {
-        let seen = looked_around(at.view, view.orbit);
-        let first = view.camera_mode == CameraMode::First;
-        crate::vehicle_use::chase(vehicle, &crafts.0, &view.level, (seen, fov, first))
-    });
     let near_body = following && view.tuned && chase.is_none();
     near.0 = view.me.filter(|_| near_body).map(|me| {
         let eye = [

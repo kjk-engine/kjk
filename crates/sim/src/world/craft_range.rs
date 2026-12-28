@@ -181,14 +181,15 @@ pub(super) struct Range<'c> {
 }
 
 /// Which craft is held by which, by the rising number of the held one. A craft that is held
-/// by force is not among them, because the shots of the two hit each other.
+/// by force or that stands on a deck is not among them, because the shots of the two hit each
+/// other.
 pub(super) struct Holders(Vec<(SimId, SimId)>);
 
 impl Holders {
     pub fn of(crafts: &Crafts<'_, '_>) -> Self {
         let mut holders: Vec<_> = (crafts.iter())
             .filter_map(|(id, _, on, _)| Some((id.0, on?)))
-            .filter(|(_, on)| !matches!(on.slot, AttachSlot::Held(_)))
+            .filter(|(_, on)| !matches!(on.slot, AttachSlot::Held(_) | AttachSlot::Deck))
             .map(|(id, on)| (id, on.parent))
             .collect();
         holders.sort_unstable();
@@ -267,6 +268,46 @@ impl<'c> Range<'c> {
         }
     }
 
+    /// The first craft that something with this `radius` meets on its `way`, and where on it,
+    /// from 0 to 1. `gunner` has fired it, and `own` is the outermost craft that the gunner
+    /// belongs to. Only a craft that it meets before `least` counts.
+    pub fn craft_met(
+        &self,
+        (gunner, own, radius): (SimId, SimId, f32),
+        way: &Way,
+        least: Option<f32>,
+        (sides, depth): (&Targets, f32),
+    ) -> Option<(f32, SimId, Blow)> {
+        let [from, to] = way.metres();
+        let (low, high) = (fmin(from[0], to[0]) - radius, fmax(from[0], to[0]) + radius);
+        let mut first: Option<(f32, SimId, Blow)> = None;
+        for craft in self.crafts.near(low, high) {
+            if craft.root == own || craft.crew.iter().any(|who| !sides.meets(gunner, *who)) {
+                continue;
+            }
+            let [start, end] = craft.sees(way);
+            if !passes(start, end, craft.vehicle.reach + radius) {
+                continue;
+            }
+            let ball = (craft.vehicle.ball.as_ref()).filter(|_| craft.is_simple);
+            let struck = match ball {
+                Some(ball) => ball.struck(start, end, radius),
+                None => craft.vehicle.struck(start, end, radius, depth),
+            };
+            let least = first.as_ref().map(|(fraction, ..)| *fraction).or(least);
+            if let Some(struck) =
+                struck.filter(|struck| least.is_none_or(|least| struck.fraction < least))
+            {
+                let blow = Blow {
+                    at: mad(start, struck.fraction, sub(end, start)),
+                    part: struck.part,
+                };
+                first = Some((struck.fraction, craft.id, blow));
+            }
+        }
+        first
+    }
+
     /// What `shot` meets first on its `way`, and where on it, from 0 to 1. `own`
     /// is the outermost craft that the gun belongs to. A shot does not hit that
     /// one or who is on it.
@@ -288,32 +329,17 @@ impl<'c> Range<'c> {
         );
         let mut first = (trace.fraction < 1.0 || trace.start_solid)
             .then_some((trace.fraction, Struck::Level(trace.entity)));
+        let gunner = shot.gunner.unwrap_or(shot.shooter);
+        let least = first.as_ref().map(|(fraction, _)| *fraction);
+        if let Some((fraction, craft, blow)) =
+            self.craft_met((gunner, own, radius), way, least, (sides, depth))
+        {
+            first = Some((fraction, Struck::Craft(craft, blow)));
+        }
         let is_first = |first: &Option<(f32, Struck)>, fraction: f32| {
             first.as_ref().is_none_or(|(least, _)| fraction < *least)
         };
         let (low, high) = (fmin(from[0], to[0]) - radius, fmax(from[0], to[0]) + radius);
-        let gunner = shot.gunner.unwrap_or(shot.shooter);
-        for craft in self.crafts.near(low, high) {
-            if craft.root == own || craft.crew.iter().any(|who| !sides.meets(gunner, *who)) {
-                continue;
-            }
-            let [start, end] = craft.sees(way);
-            if !passes(start, end, craft.vehicle.reach + radius) {
-                continue;
-            }
-            let ball = (craft.vehicle.ball.as_ref()).filter(|_| craft.is_simple);
-            let struck = match ball {
-                Some(ball) => ball.struck(start, end, radius),
-                None => craft.vehicle.struck(start, end, radius, depth),
-            };
-            if let Some(struck) = struck.filter(|struck| is_first(&first, struck.fraction)) {
-                let blow = Blow {
-                    at: mad(start, struck.fraction, sub(end, start)),
-                    part: struck.part,
-                };
-                first = Some((struck.fraction, Struck::Craft(craft.id, blow)));
-            }
-        }
         for person in self.people.near(low, high) {
             if person.root == Some(own) || !sides.meets(gunner, person.id) {
                 continue;

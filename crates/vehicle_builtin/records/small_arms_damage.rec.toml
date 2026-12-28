@@ -1,0 +1,15 @@
+schema = 1
+record = "kjk.vehicles:damage_type/small_arms"
+
+# The damage of a hand weapon to a vehicle. It does little to a shield and to the hull of a
+# fighter, and nothing to a tank or a warship.
+[fields]
+name = "Small arms"
+shield_thousandths = 300
+row = 12
+
+[fields.armour_thousandths]
+light = 1000
+medium = 350
+heavy = 0
+capital = 0

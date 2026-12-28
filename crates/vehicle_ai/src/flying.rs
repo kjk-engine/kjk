@@ -173,11 +173,17 @@ pub(crate) fn towards(
     let left = atan2_deg(own[1], own[0]);
     let up = atan2_deg(own[2], flat);
     let ahead = if own[0] > 0.0 { share } else { share * 0.5 };
+    // The pilot steers against engines that push on one side.
+    let [pulls_up, pulls_left] = view.stats.pull.map(|pull| pull * fmax(ahead, 0.0));
     ControlFrame {
         translate: [(ahead * FULL_TRANSLATE) as i8, 0, 0],
         throttle: (ahead * FULL_THROTTLE) as u8,
         // The nose goes up when the turn about the axis to the left is negative.
-        rotate: [rate(up, -swing[1], pitch), rate(left, swing[2], yaw), 0],
+        rotate: [
+            rate(up, -swing[1] - pulls_up, pitch),
+            rate(left, swing[2] - pulls_left, yaw),
+            0,
+        ],
         ..ControlFrame::default()
     }
 }

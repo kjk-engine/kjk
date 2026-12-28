@@ -197,10 +197,12 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 lock: Some(crate::SimId(41)),
                 lock_ms: 700,
                 busy_ms: 30,
+                leaving: Some(1),
                 prey: Some(crate::SimId(41)),
                 error: [-6, 15],
                 player: sim_world::craft::Presence::Away(400),
                 crew_skill: Some(7),
+                shut: Some(true),
             }])),
             systems: Some(CraftSystems {
                 parts: vec![part],
@@ -223,8 +225,13 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 mass_kg: 9_000.0,
                 thrust: [40.0, 20.0, 10.0, 10.0, 15.0, 15.0],
                 turn: [1.0, 0.5, 2.0],
+                pull: [0.0, 0.125],
                 top_speed: 200.0,
                 boost_speed: 300.0,
+                load: sim_world::craft::Load {
+                    crew: 1.0625,
+                    cargo_kg: 1_500.0,
+                },
             }),
             attached: Some(Attached {
                 parent,

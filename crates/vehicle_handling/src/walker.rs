@@ -7,7 +7,7 @@
 
 use sim_core::Medium;
 use sim_core::math::{add, dot, fmax, fmin, scale};
-use sim_world::craft::{Contact, CraftBody, CraftStats};
+use sim_world::craft::{Contact, CraftBody, CraftStats, Load};
 use vehicle_api::{HandlingModel, HandlingStep, ModelKey, Moving, VehicleDef, turned};
 
 use crate::drive::{Pushes, Throttle, falling};
@@ -190,8 +190,10 @@ impl HandlingModel for Walker {
             mass_kg: vehicle.record.mass_kg,
             thrust: [accel, brake, 0.0, 0.0, 0.0, 0.0],
             turn: [0.0, numbers[key::TURN] * RADIANS, 0.0],
+            pull: [0.0; 2],
             top_speed: numbers[key::TOP_SPEED],
             boost_speed: numbers[key::BOOST_SPEED],
+            load: Load::default(),
         }
     }
 

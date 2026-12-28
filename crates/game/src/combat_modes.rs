@@ -1540,10 +1540,11 @@ fn notify_modes(
 #[allow(clippy::type_complexity)]
 fn cycle_classic_target(
     (modes, caps): (Res<ActiveCombatModes>, Res<ActiveModeCapabilities>),
-    (presented, own, swap): (
+    (presented, own, swap, own_view): (
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
         Option<Res<crate::sim_host::SceneSwap>>,
+        Option<Res<crate::sim_host::OwnView>>,
     ),
     mut classic_target: ResMut<ClassicTarget>,
     mut targeted: Option<ResMut<crate::target_view::Targeted>>,
@@ -1661,7 +1662,7 @@ fn cycle_classic_target(
 
     let mut near: Vec<session::view_rig::Selectable> = Vec::new();
     if let Some(lvl) = level {
-        let candidates = sim::target::candidates(lvl, snapshot, Some(me.id));
+        let candidates = crate::ship_inside::targets((lvl, snapshot), me.id, own_view.as_deref());
         for candidate in &candidates {
             let Some(e) = sim::target::entity(snapshot, candidate.index) else {
                 continue;

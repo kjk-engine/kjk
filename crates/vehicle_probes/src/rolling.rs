@@ -218,6 +218,11 @@ fn driving(vehicle: &str, brushes: Vec<Brush>, height: f64) -> Result<Drive, Str
     Ok(drive)
 }
 
+/// The racer on its track, with the player in the pilot's seat.
+pub fn racing() -> Result<Drive, String> {
+    driving(RACER, Vec::new(), 1.3)
+}
+
 /// How far the nose is above the horizon, in degrees.
 fn pitch(body: &RigidState) -> f32 {
     let [_, _, z] = body.rot.turn_f32([1.0, 0.0, 0.0]);

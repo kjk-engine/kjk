@@ -76,6 +76,42 @@ thread_local! {
     pub(crate) static MADE_TABLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+impl Snapshot {
+    /// This snapshot of `level` with `guests` in it, for a view that shows people of another cell
+    /// here. `from` is the level and the snapshot that they are in. Their places and directions
+    /// have to be those of this cell already. Whoever is here already stays as it is.
+    ///
+    /// The numbers of objects are different in each cell, so a guest gets a number of this one, as
+    /// a character does that comes here.
+    pub fn with_guests(
+        &self,
+        level: &Level,
+        from: (&Level, &Snapshot),
+        guests: impl IntoIterator<Item = EntityState>,
+    ) -> Snapshot {
+        let (theirs, mut ours) = (
+            Instances::in_snapshot(from.0, from.1),
+            Instances::in_snapshot(level, self),
+        );
+        let mut all = self.clone();
+        for mut guest in guests {
+            let place = (all.entities).binary_search_by_key(&guest.id, |entity| entity.id);
+            let Err(at) = place else {
+                continue;
+            };
+            if let Kind::Object(kind, number) = guest.kind {
+                let Some((made, facts)) = theirs.source(number) else {
+                    continue;
+                };
+                guest.kind = Kind::Object(kind, ours.arrive(guest.id, made, facts));
+            }
+            all.entities.insert(at, guest);
+        }
+        (all.spawned, all.visitors) = (ours.made.clone(), ours.shown());
+        all
+    }
+}
+
 impl Instances {
     /// `level`'s placements, then `made` (the snapshot's list) from the
     /// level's templates.
@@ -278,8 +314,19 @@ impl Instances {
         id: SimId,
         number: u32,
     ) -> Option<(Spawned, Option<Arc<ObjectData>>)> {
+        let source = self.source(number)?;
+        match self.made_at(number) {
+            Some(at) => self.free(at),
+            None => {
+                Arc::make_mut(&mut self.crossed).away.insert(id, number);
+            }
+        }
+        Some(source)
+    }
+
+    /// What the object `number` was made from and its facts.
+    fn source(&self, number: u32) -> Option<(Spawned, Option<Arc<ObjectData>>)> {
         if let Some(facts) = self.placed.get(number as usize) {
-            Arc::make_mut(&mut self.crossed).away.insert(id, number);
             let made = Spawned {
                 kind: facts.kind,
                 template: facts.template.clone(),
@@ -289,9 +336,7 @@ impl Instances {
             return Some((made, Some(Arc::clone(facts))));
         }
         let at = self.made_at(number)?;
-        let left = (self.made[at].clone(), self.made_facts[at].clone());
-        self.free(at);
-        Some(left)
+        Some((self.made[at].clone(), self.made_facts[at].clone()))
     }
 
     /// The object `id` comes in from another cell. The result is its number

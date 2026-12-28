@@ -28,7 +28,7 @@ hull_points = 400
 order = 0
 kind = "pilot"
 at = [-0.75, 0.0, 0.2]
-pose = "speeder_ride"
+pose = "kjk.vehicles:anim/ride_low"
 # This seat steers the vehicle.
 channels = ["flight"]
 # Where the character stands after getting off. The first place with room is
@@ -40,6 +40,6 @@ open = true
 order = 1
 kind = "passenger"
 at = [-1.45, 0.0, 0.4]
-pose = "speeder_ride_back"
+pose = "kjk.vehicles:anim/ride_upright"
 exits = [[-1.8, 1.2, -0.4], [-1.8, -1.2, -0.4]]
 open = true

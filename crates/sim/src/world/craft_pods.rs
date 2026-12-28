@@ -177,7 +177,7 @@ fn way_out(
 pub(crate) fn put_in(world: &mut World, who: SimId, pod: SimId) {
     vacate(world, who);
     craft_seats::let_out(world, who);
-    craft_seats::sit(world, who, (pod, 0));
+    craft_seats::sit(world, who, (pod, 0), true);
 }
 
 /// The character `who` leaves its seat for a pod. Nobody without a body took over its work, so

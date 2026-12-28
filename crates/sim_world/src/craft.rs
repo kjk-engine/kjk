@@ -195,6 +195,8 @@ pub mod vehicle_buttons {
     pub const COUNTERMEASURES: u16 = 1 << 3;
     pub const TARGET_LOCK: u16 = 1 << 4;
     pub const NEXT_TARGET: u16 = 1 << 5;
+    /// Puts the landing gear out while it is held. The ship then floats over the ground
+    /// or the deck below it, and it can touch down there.
     pub const LANDING_GEAR: u16 = 1 << 6;
     pub const SPECIAL: u16 = 1 << 7;
     /// Four presets for the power, bits 8 to 11.
@@ -212,6 +214,13 @@ pub mod vehicle_buttons {
 }
 
 impl ControlFrame {
+    /// Whether the pilot wants to fly away from where the craft stands.
+    pub const fn takes_off(&self) -> bool {
+        self.translate[0] != 0
+            || self.translate[2] > 0
+            || self.buttons & vehicle_buttons::BOOST != 0
+    }
+
     fn encode(&self, out: &mut Writer) {
         for value in self.translate {
             out.u8(value as u8);
@@ -414,8 +423,12 @@ pub struct SeatState {
     /// For how long that has been going on. The record of the missile says how
     /// long it takes.
     pub lock_ms: u16,
-    /// How long an animation of entering or leaving still takes.
+    /// How long the animation of entering or leaving still takes. The seat controls nothing
+    /// until then.
     pub busy_ms: u16,
+    /// The character gets out, to the exit with this number. It leaves the seat when `busy_ms`
+    /// is over.
+    pub leaving: Option<u8>,
     /// The craft that the AI gunner of the seat fires at.
     pub prey: Option<SimId>,
     /// How far this gunner aims past it, to the left and up.
@@ -424,6 +437,24 @@ pub struct SeatState {
     /// How good the crew member without a body is, when a mod or a script said so. Otherwise the
     /// record of the seat says it.
     pub crew_skill: Option<u8>,
+    /// Whether the seat is locked, when a mod or a script said so. Otherwise the record of the
+    /// seat says it.
+    pub shut: Option<bool>,
+}
+
+impl SeatState {
+    /// Whether the character in the seat gets in or out, so that the seat controls nothing.
+    pub const fn is_busy(&self) -> bool {
+        self.busy_ms > 0
+    }
+
+    /// Puts `who` into the seat, or empties it. Getting in takes `busy_ms`.
+    pub fn seat(&mut self, who: Option<SimId>, busy_ms: u16) {
+        self.occupant = who;
+        self.busy_ms = busy_ms;
+        self.leaving = None;
+        self.player = Presence::Never;
+    }
 }
 
 /// The seats of a vehicle or of a riding creature, in the order of its record.
@@ -449,6 +480,8 @@ impl Seats {
             encode_id(seat.lock, out);
             out.u16(seat.lock_ms);
             out.u16(seat.busy_ms);
+            // 0 stands for a character that stays.
+            out.u16(seat.leaving.map_or(0, |exit| u16::from(exit) + 1));
             encode_id(seat.prey, out);
             for value in seat.error {
                 out.u16(value as u16);
@@ -456,6 +489,7 @@ impl Seats {
             seat.player.encode(out);
             // 0 stands for what the record says.
             out.u16(seat.crew_skill.map_or(0, |skill| u16::from(skill) + 1));
+            out.u8(seat.shut.map_or(0, |is_shut| 1 + u8::from(is_shut)));
         }
     }
 
@@ -467,27 +501,38 @@ impl Seats {
         }
         let mut seats = Vec::with_capacity(count);
         for _ in 0..count {
-            let mut seat = SeatState {
+            seats.push(SeatState {
                 occupant: decode_id(input)?,
                 aim: [input.u16()? as i16, input.u16()? as i16],
                 fires: input.u8()?,
                 lock: decode_id(input)?,
                 lock_ms: input.u16()?,
                 busy_ms: input.u16()?,
+                leaving: byte_or_none(input, "exit of a seat")?,
                 prey: decode_id(input)?,
                 error: [input.u16()? as i16, input.u16()? as i16],
                 player: Presence::decode(input)?,
-                crew_skill: None,
-            };
-            let at = input.at();
-            if let Some(skill) = input.u16()?.checked_sub(1) {
-                let skill = u8::try_from(skill).map_err(|_| input.invalid("skill of a crew", at));
-                seat.crew_skill = Some(skill?);
-            }
-            seats.push(seat);
+                crew_skill: byte_or_none(input, "skill of a crew")?,
+                shut: match (input.at(), input.u8()?) {
+                    (_, 0) => None,
+                    (_, 1) => Some(false),
+                    (_, 2) => Some(true),
+                    (at, _) => return Err(input.invalid("lock of a seat", at)),
+                },
+            });
         }
         Ok(Self(seats))
     }
+}
+
+/// A number that is one too large, or 0 when there is none. `what` is its name in an error.
+fn byte_or_none(input: &mut ByteReader<'_>, what: &'static str) -> Result<Option<u8>, DecodeError> {
+    let at = input.at();
+    let Some(number) = input.u16()?.checked_sub(1) else {
+        return Ok(None);
+    };
+    let number = u8::try_from(number).map_err(|_| input.invalid(what, at))?;
+    Ok(Some(number))
 }
 
 /// How an entity rides in the frame of another.
@@ -502,6 +547,8 @@ pub enum AttachSlot {
     Held(u8),
     /// It stands inside.
     Interior,
+    /// It has touched down on the outside of the other craft ([`Contact::TouchedDown`]).
+    Deck,
 }
 
 impl AttachSlot {
@@ -509,7 +556,7 @@ impl AttachSlot {
     pub const fn port(self) -> Option<u8> {
         match self {
             Self::Dock(port) | Self::Held(port) => Some(port),
-            Self::Seat(_) | Self::Interior => None,
+            Self::Seat(_) | Self::Interior | Self::Deck => None,
         }
     }
 }
@@ -531,6 +578,7 @@ impl Attached {
             AttachSlot::Dock(port) => (1, port),
             AttachSlot::Interior => (2, 0),
             AttachSlot::Held(port) => (3, port),
+            AttachSlot::Deck => (4, 0),
         };
         out.u8(tag);
         out.u8(number);
@@ -545,6 +593,7 @@ impl Attached {
             (1, port) => AttachSlot::Dock(port),
             (3, port) => AttachSlot::Held(port),
             (2, 0) => AttachSlot::Interior,
+            (4, 0) => AttachSlot::Deck,
             _ => return Err(input.invalid("slot of an attached entity", at)),
         };
         Ok(Self {
@@ -793,6 +842,25 @@ impl CraftSystems {
     }
 }
 
+/// What changes a craft besides its parts and its damage: who flies it, and what it carries.
+/// Only the authority knows both. A client finds the numbers in the snapshot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Load {
+    /// How many times as fast as usual the craft turns, because of its pilot.
+    pub crew: f32,
+    /// How heavy its cargo is.
+    pub cargo_kg: f32,
+}
+
+impl Default for Load {
+    fn default() -> Self {
+        Self {
+            crew: 1.0,
+            cargo_kg: 0.0,
+        }
+    }
+}
+
 /// What a craft can do now, with its parts, its crew and its damage. The
 /// authority works it out, and every client gets it, so a client that predicts
 /// its own craft has the same numbers.
@@ -803,17 +871,24 @@ pub struct CraftStats {
     pub thrust: [f32; 6],
     /// How fast it pitches, yaws and rolls at most, in radians per second.
     pub turn: [f32; 3],
+    /// How fast the engines turn the nose up and to the left by themselves at full
+    /// thrust, in radians per second. They do that when the engines on one side do
+    /// less work than those on the other. It is zero while all engines work alike.
+    pub pull: [f32; 2],
     /// Metres per second.
     pub top_speed: f32,
     pub boost_speed: f32,
+    /// The part of all this that comes from the crew and the cargo.
+    pub load: Load,
 }
 
 impl CraftStats {
-    const NUMBERS: usize = 12;
+    const NUMBERS: usize = 16;
 
     fn numbers(&self) -> [f32; Self::NUMBERS] {
         let [forward, back, left, right, up, down] = self.thrust;
         let [pitch, yaw, roll] = self.turn;
+        let [pulls_up, pulls_left] = self.pull;
         [
             self.mass_kg,
             forward,
@@ -825,8 +900,12 @@ impl CraftStats {
             pitch,
             yaw,
             roll,
+            pulls_up,
+            pulls_left,
             self.top_speed,
             self.boost_speed,
+            self.load.crew,
+            self.load.cargo_kg,
         ]
     }
 
@@ -856,15 +935,21 @@ impl CraftStats {
             pitch,
             yaw,
             roll,
+            pulls_up,
+            pulls_left,
             top_speed,
             boost_speed,
+            crew,
+            cargo_kg,
         ] = numbers;
         Ok(Self {
             mass_kg,
             thrust: [forward, back, left, right, up, down],
             turn: [pitch, yaw, roll],
+            pull: [pulls_up, pulls_left],
             top_speed,
             boost_speed,
+            load: Load { crew, cargo_kg },
         })
     }
 }

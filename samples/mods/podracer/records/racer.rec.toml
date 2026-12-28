@@ -28,7 +28,7 @@ signature = 0.5
 [records.fields.seats.pilot]
 kind = "pilot"
 at = [-3.4, 0.0, 0.3]
-pose = "speeder_ride"
+pose = "sit"
 channels = ["flight"]
 camera = "chase_low"
 exits = [[-3.4, 1.7, -0.8], [-3.4, -1.7, -0.8]]

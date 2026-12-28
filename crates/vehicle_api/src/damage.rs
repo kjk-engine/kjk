@@ -162,9 +162,10 @@ impl VehicleCatalog {
             faster *= rules.overcharge;
             all.recharge_after_ms = 0;
         }
-        if !systems.effects.is_empty() {
-            faster *= systems.times(Stat::ShieldRecharge);
-            all.points = (all.points as f32 * systems.times(Stat::Shield)) as i32;
+        if self.has_rolls || !systems.effects.is_empty() {
+            let times = |stat| self.times(systems, Some(&supply), stat, rules);
+            faster *= times(Stat::ShieldRecharge);
+            all.points = (all.points as f32 * times(Stat::Shield)) as i32;
         }
         all.recharge_per_s = (all.recharge_per_s as f32 * faster) as u32;
         all

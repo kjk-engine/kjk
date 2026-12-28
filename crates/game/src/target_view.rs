@@ -42,6 +42,7 @@ use asset_odyssey::hooks;
 
 use crate::play_view::Aim;
 use crate::scene::{DormantCell, PrimaryScene, RenderCell, SceneModel};
+use crate::ship_inside;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::ui_view::Ui;
 
@@ -1966,11 +1967,12 @@ type Shown = (ObjectKind, String, Option<(i32, i32)>, Vec<Choice>, bool);
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn target(
     presented: Option<Res<PresentedSnapshot>>,
-    (own, swap, aim, fire): (
+    (own, swap, aim, fire, own_view): (
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
         Res<Aim>,
         Option<Res<crate::shots::OwnFire>>,
+        Option<Res<crate::sim_host::OwnView>>,
     ),
     mut ui: ResMut<Ui>,
     (mut wheel, actions, picking, power_wheel, pad_map): (
@@ -2170,7 +2172,7 @@ fn target(
         ],
         collision::UNIT,
     );
-    let candidates = sim::target::candidates(level, snapshot, Some(me.id));
+    let candidates = ship_inside::targets((level, snapshot), me.id, own_view.as_deref());
     let yaw = ps.view[1].to_radians();
     let looker = Looker {
         feet,
