@@ -16,6 +16,8 @@ name = "kjk"
 path = "src/lib.rs"
 
 [dependencies]
+outln.workspace = true
+headless_verbs.workspace = true
 game.workspace = true
 game_render.workspace = true
 game_action_hud = { workspace = true, optional = true }

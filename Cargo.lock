@@ -4010,6 +4010,7 @@ dependencies = [
  "movie",
  "net",
  "notify",
+ "outln",
  "patcher",
  "perf_job",
  "ragdoll",
@@ -4517,6 +4518,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "headless_verbs"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "fmt_ja",
+ "fmt_odyssey",
+ "image",
+ "map_build",
+ "mod_abi",
+ "mod_manager",
+ "outln",
+ "record",
+ "rules",
+ "serde_json",
+ "sim",
+ "vfs",
+]
+
+[[package]]
 name = "heapless"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4977,6 +4997,7 @@ dependencies = [
  "game_render",
  "game_rtwp_hud",
  "golden",
+ "headless_verbs",
  "image",
  "level_data",
  "loose_wear",
@@ -4989,6 +5010,7 @@ dependencies = [
  "net",
  "odyssey_mdl",
  "original_hook",
+ "outln",
  "patcher",
  "record",
  "reflink-copy",
@@ -6356,6 +6378,10 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "outln"
+version = "0.0.0"
 
 [[package]]
 name = "owned_ttf_parser"

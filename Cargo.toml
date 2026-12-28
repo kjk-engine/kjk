@@ -59,6 +59,8 @@ ui_probes = { path = "crates/ui_probes" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
 save_import = { path = "crates/save_import" }
+outln = { path = "crates/outln" }
+headless_verbs = { path = "crates/headless_verbs" }
 game = { path = "crates/game" }
 game_render = { path = "crates/game_render" }
 game_effects = { path = "crates/game_effects" }
