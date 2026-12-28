@@ -339,12 +339,11 @@ fn add(text: &str) -> Result<Vec<&'static str>, String> {
     Ok(names)
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(feature = "probes")]
+pub mod probes {
     use super::*;
 
-    #[test]
-    fn each_light_set_is_found_by_its_name() {
+    pub fn each_light_set_is_found_by_its_name() {
         for set in &SETS {
             assert_eq!(find(set.name), Some(set));
         }
@@ -352,8 +351,7 @@ mod tests {
         assert_eq!(named("no such set").name, "studio");
     }
 
-    #[test]
-    fn a_file_adds_light_sets() {
+    pub fn a_file_adds_light_sets() {
         let text = r#"[{"name": "Test_Rim", "like": "dark", "rim": {"power": 2.0}, "backdrop": [0.1, 0.2, 0.3]}]"#;
         assert_eq!(add(text), Ok(vec!["test_rim"]));
         let set = named("test_rim");

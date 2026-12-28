@@ -63,11 +63,19 @@ mod watch;
 mod workspace;
 
 #[cfg(feature = "probes")]
+pub use anim_catalog::probes as anim_catalog_probes;
+#[cfg(feature = "probes")]
 pub use character::probes as character_probes;
 #[cfg(feature = "probes")]
 pub use creator::probes as creator_probes;
 #[cfg(feature = "probes")]
+pub use light_sets::probes as light_sets_probes;
+#[cfg(feature = "probes")]
+pub use mpfb::live_probes as mpfb_live_probes;
+#[cfg(feature = "probes")]
 pub use mpfb::probes as mpfb_probes;
+#[cfg(feature = "probes")]
+pub use repro::probes as repro_probes;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

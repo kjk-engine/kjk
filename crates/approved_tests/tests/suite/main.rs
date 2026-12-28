@@ -8,6 +8,7 @@ mod fsr_context;
 #[path = "../vanilla_gff/mod.rs"]
 mod vanilla_gff;
 
+mod arms_out;
 mod batch2_classic_combat_and_recovery;
 mod batch4_gameplay_and_arrivals;
 mod clothes;
@@ -69,6 +70,7 @@ mod mod_manager_m6_small;
 mod mod_manager_m6_studio;
 mod mod_ui_surfaces_radial_wheel;
 mod optional_ja;
+mod outfit_bones;
 mod perf_job_areas;
 mod phase0_rulebook_staging;
 mod phase1_compiler_and_erf;
@@ -134,6 +136,7 @@ mod replay_corpus;
 mod shader_lookdev_rewrite;
 mod sim_inputs_boundary;
 mod sim_inputs_golden;
+mod soft_bodies;
 mod store_cache_recovery;
 mod studio_bake_serve;
 mod studio_editor;

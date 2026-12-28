@@ -2444,12 +2444,11 @@ fn infer_category_from_text(low_id: &str, title: &str) -> AnimCategory {
     }
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(feature = "probes")]
+pub mod probes {
     use super::*;
 
-    #[test]
-    fn decodes_core_kotor_combat_and_locomotion_names() {
+    pub fn decodes_core_kotor_combat_and_locomotion_names() {
         let cases = [
             ("g2w1", "Draw Single Saber", AnimCategory::SaberMelee),
             ("g3w1", "Draw Saberstaff", AnimCategory::SaberMelee),
@@ -2513,8 +2512,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn natural_language_multi_token_search_and_ranking() {
+    pub fn natural_language_multi_token_search_and_ranking() {
         let clips = vec![
             ("g2w1".into(), 1.3),
             ("g4w1".into(), 1.3),
@@ -2547,8 +2545,7 @@ mod tests {
         assert_eq!(search("c2a1").first().map(String::as_str), Some("c2a1"));
     }
 
-    #[test]
-    fn action_reel_resolves_with_and_without_ja() {
+    pub fn action_reel_resolves_with_and_without_ja() {
         let clips = vec![
             ("g2w1".into(), 1.3),
             ("g2f1".into(), 1.5),

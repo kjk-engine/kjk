@@ -4241,8 +4241,8 @@ pub mod probes {
     }
 }
 
-#[cfg(test)]
-mod mhr_benchmarks_and_button_tests {
+#[cfg(feature = "probes")]
+pub mod live_probes {
     use super::*;
 
     fn find_mhr_mod_dir() -> Option<PathBuf> {
@@ -4257,8 +4257,7 @@ mod mhr_benchmarks_and_button_tests {
         None
     }
 
-    #[test]
-    fn exhaustive_mpfb_buttons_sliders_swatches_chest_fit_and_zero_blender() {
+    pub fn exhaustive_mpfb_buttons_sliders_swatches_chest_fit_and_zero_blender() {
         let mut cs = CharacterState::new(
             vfs::Game::Kotor1,
             kjk_game::viewer::CharacterPreviewSpec {
@@ -4422,8 +4421,7 @@ mod mhr_benchmarks_and_button_tests {
         assert!(cs.mpfb.pending_build.is_none());
     }
 
-    #[test]
-    fn the_blender_worker_leaves_mods_of_others_alone() {
+    pub fn the_blender_worker_leaves_mods_of_others_alone() {
         let root = std::env::temp_dir().join(format!("kjk_worker_mods_{}", std::process::id()));
         let finished = root.join("my_characters");
         let own = root.join("old_mannequin");
@@ -4435,8 +4433,7 @@ mod mhr_benchmarks_and_button_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[test]
-    fn benchmark_real_mhr_morph_banks_submillisecond() {
+    pub fn benchmark_real_mhr_morph_banks_submillisecond() {
         let Some(mod_dir) = find_mhr_mod_dir() else {
             eprintln!("[bench] skipping: mod_mhr_character not found");
             return;
@@ -4601,8 +4598,7 @@ mod mhr_benchmarks_and_button_tests {
         }
     }
 
-    #[test]
-    fn morph_normal_mesh_rotates_interior_welds_uv_seams_and_preserves_boundaries() {
+    pub fn morph_normal_mesh_rotates_interior_welds_uv_seams_and_preserves_boundaries() {
         use bevy::asset::RenderAssetUsages;
         use bevy::mesh::PrimitiveTopology;
 

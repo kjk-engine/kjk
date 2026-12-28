@@ -658,14 +658,13 @@ fn debug_mode_token(mode: &DebugMode) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(feature = "probes")]
+pub mod probes {
     use super::*;
     use kjk_game::viewer::CharacterPreviewSpec;
     use vfs::Game;
 
-    #[test]
-    fn repro_snapshot_is_compact_and_round_trips_all_fields() {
+    pub fn repro_snapshot_is_compact_and_round_trips_all_fields() {
         let mut spec = CharacterPreviewSpec::default();
         spec.appearance = Some(4);
         let mut cs = CharacterState::new(Game::Kotor1, spec, "neutral".into(), [0.0; 3], 0.0);
@@ -748,8 +747,7 @@ mod tests {
         assert_eq!(cs2.orbit_yaw_deg, 38.5);
     }
 
-    #[test]
-    fn default_character_repro_omits_default_macro_and_morph_blocks() {
+    pub fn default_character_repro_omits_default_macro_and_morph_blocks() {
         let mut spec = CharacterPreviewSpec::default();
         spec.appearance = Some(4);
         let mut cs = CharacterState::new(Game::Kotor1, spec, "neutral".into(), [0.0; 3], 0.0);
