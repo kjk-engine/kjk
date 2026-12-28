@@ -582,10 +582,21 @@ pub(super) fn triangles(steps: &[(usize, bool)]) -> Vec<u32> {
 /// counts as a blade of this share of its width.
 const LEAF_AS_BLADE: f32 = 0.3 / 4.0;
 
+/// Whether the ground's leafy plants, such as ferns, take a simple form.
+/// `KJK_FLORA_LEAVES=0` keeps their full form. The ground's blades and the hanging
+/// plants do not ask.
+fn leafy_plants() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KJK_FLORA_LEAVES").map_or(true, |on| on.trim() != "0"))
+}
+
 /// The simple form of the plant `template` when it is made of leaves
 /// (`leaf_sheets`), with each corner's way to it (`ShapeVertex::far`). `None`,
 /// with nothing changed, when it is not. Its places are `metres` metres each.
 pub(super) fn simplify_leaves(template: &mut [ShapeVertex], metres: f32) -> Option<SimpleForm> {
+    if !leafy_plants() {
+        return None;
+    }
     let places: Vec<[f32; 3]> = template.iter().map(|v| v.place.to_array()).collect();
     let uvs: Vec<[f32; 2]> = template.iter().map(|v| v.uv.to_array()).collect();
     let mesh = Triangles {
