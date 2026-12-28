@@ -392,6 +392,24 @@ struct Sun {
     colour: vec3<f32>,
 }
 
+fn hash(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(0.1031, 0.1030));
+    let r = q + dot(q, q.yx + 33.33);
+    return fract((r.x + r.y) * r.x);
+}
+
+// Smooth noise from 0 to 1.
+fn noise(p: vec2<f32>) -> f32 {
+    let c = floor(p);
+    let u = p - c;
+    let s = u * u * (3.0 - 2.0 * u);
+    return mix(
+        mix(hash(c), hash(c + vec2<f32>(1.0, 0.0)), s.x),
+        mix(hash(c + vec2<f32>(0.0, 1.0)), hash(c + vec2<f32>(1.0, 1.0)), s.x),
+        s.y,
+    );
+}
+
 // A leaf's side veins: how far a pixel is from the nearest one, from 0 on it to
 // 1 between two, and how fast that changes across the pixel.
 fn veins(on: vec2<f32>) -> f32 {
@@ -445,8 +463,14 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
         // Thin wood is darker than the arm that a branch grows from.
         let thick = smoothstep(0.004, 0.035, in.on.x);
         albedo = mix(kind.thin_wood.rgb, kind.thick_wood.rgb, thick);
-        let ring = 0.5 + 0.5 * sin(in.on.y * 160.0 + 6.0 * sin(in.on.y * 23.0));
-        albedo *= mix(1.0, 0.82 + 0.36 * ring, saturate(1.0 - 60.0 * fwidth(in.on.y)));
+        // Fibres that run along the wood, and broader patches.
+        let way = normalize(in.along);
+        let across = normalize(cross(way, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(way.y) > 0.9)));
+        let round = atan2(dot(upper, cross(way, across)), dot(upper, across)) * max(in.on.x, 0.004);
+        let size = length(fwidth(in.world_position));
+        let fibre = noise(vec2<f32>(round * 420.0, in.on.y * 26.0)) - 0.5;
+        let patches = noise(vec2<f32>(round * 40.0, in.on.y * 7.0 + 3.0)) - 0.5;
+        albedo *= 1.0 + 0.75 * fibre * saturate(1.0 - 300.0 * size) + 0.5 * patches * saturate(1.0 - 40.0 * size);
     }
 
     // The sky and the light from the ground and the walls. A leaf also lets
@@ -467,7 +491,12 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
         Sun(probes.sun2_way.xyz, probes.sun2_colour.rgb * step(0.5, probes.sun2_way.w)),
     );
     for (var i = 0u; i < 2u; i++) {
-        let own = reach[i] * in.light[i];
+        // A share of 0.3 puts three leaves of ten in the sun, and the edge of a
+        // shadow may cross a leaf.
+        let gets = in.light[i];
+        let edge = 0.10 + 0.10 * noise(in.on * 2.0 + dice * 50.0);
+        let single = smoothstep(-edge, edge, gets - fract(dice * 91.7 + 0.13 * in.on.x));
+        let own = reach[i] * select(gets, mix(gets, single, 0.85), is_leaf);
         if own <= 0.0 {
             continue;
         }

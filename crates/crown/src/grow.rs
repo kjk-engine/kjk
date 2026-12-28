@@ -40,11 +40,31 @@ struct Node {
 const ROUNDS: usize = 600;
 /// A place is reached from this many steps away.
 const REACHED: f32 = 1.3;
+/// The cosine of the sharpest bend within one step.
+const LEAST_BEND: f32 = 0.72;
+/// The most that a bough takes over of its arm's radius, in metres. A thicker
+/// arm hides where the bough starts.
+const THICKEST: f32 = 0.12;
 
-pub fn grow(limbs: &[Limb], shape: &Shape, kind: &Kind, seed: u64) -> Crown {
+/// Grows the crown of the tree with the arms `limbs`. A few thick boughs leave
+/// the arms near the points `ties`, where the old tree had its leaves tied, and
+/// at the arms' tips. Without `ties` they leave anywhere.
+pub fn grow(limbs: &[Limb], ties: &[Vec3], shape: &Shape, kind: &Kind, seed: u64) -> Crown {
     let mut dice = Dice::new(seed);
     let own = &kind.grow;
     let mut nodes = arms(limbs, own.from_radius_m, own.step_m);
+    if !ties.is_empty() && !nodes.is_empty() {
+        let tips = (0..limbs.len()).filter(|&k| limbs.iter().all(|limb| limb.parent != Some(k)));
+        let from: std::collections::BTreeSet<usize> = (ties.iter().copied())
+            .chain(tips.map(|k| limbs[k].at))
+            .map(|tie| nearest(&nodes, 0, tie).0)
+            .collect();
+        let mut number = 0;
+        nodes.retain(|_| {
+            number += 1;
+            from.contains(&(number - 1))
+        });
+    }
     if nodes.is_empty() {
         return Crown::default();
     }
@@ -165,7 +185,12 @@ fn colonize(
             // Wood that leaves an arm has no way of its own yet.
             let straight = if from.arm.is_some() { 0.0 } else { own.straight };
             let way = toward * (1.0 - straight) + from.way * straight + dice.way() * (0.5 * own.wander);
-            let way = way.normalize_or(toward);
+            // Wood does not turn back on itself.
+            let mut way = way.normalize_or(toward);
+            let bent = way.dot(from.way);
+            if from.arm.is_none() && bent < LEAST_BEND {
+                way = (way + from.way * (LEAST_BEND - bent + 0.35)).normalize_or(from.way);
+            }
             let at = from.at + way * own.step_m;
             nodes.push(Node {
                 at,
@@ -222,7 +247,7 @@ fn shaped(mut nodes: Vec<Node>, reached: Vec<(usize, Vec3)>, kind: &Kind, dice: 
         // A long branch gets a little thicker by itself.
         radius[k] = (carried + (0.12 * own.thin_m).powf(own.pipe)).powf(1.0 / own.pipe).max(own.thin_m);
     }
-    for _ in 0..2 {
+    for _ in 0..4 {
         let before: Vec<Vec3> = nodes.iter().map(|node| node.at).collect();
         for k in 0..count {
             let (Some(parent), Some(&child)) = (nodes[k].parent, children[k].first()) else { continue };
@@ -323,11 +348,23 @@ fn wood(line: &[usize], far: &[f32], length: f32, branch: u32, nodes: &mut [Node
         stops.push(last);
     }
     let places: Vec<Vec3> = line.iter().map(|&node| nodes[node].at).collect();
+    let (arm_way, on_arm) = (nodes[line[0]].way, nodes[line[0]].arm.is_some());
     let way = |k: usize| {
-        (places[(k + 1).min(last)] - places[k.saturating_sub(1)]).normalize_or(Vec3::Z)
+        let own = (places[(k + 1).min(last)] - places[k.saturating_sub(1)]).normalize_or(Vec3::Z);
+        // A bough leaves its arm a little along the arm's own way.
+        if k == 0 && on_arm { (own + arm_way * 0.8).normalize_or(own) } else { own }
     };
-    // It starts as thick as its first own node, and not as the arm.
-    let thick = |k: usize| radius[line[k.max(1)]] * if k == 0 { 1.25 } else { 1.0 };
+    // A bough comes out of its arm as thick as the arm allows, and gets thin
+    // over its first half metre. A branch has a small collar.
+    let arm = nodes[line[0]].arm.map(|arm| arm.min(THICKEST));
+    let thick = |k: usize| {
+        let own = radius[line[k.max(1)]];
+        match arm {
+            Some(arm) => own + (arm.min(2.4 * own) - own).max(0.0) * (-far[k] / 0.16).exp(),
+            None if k == 0 => own * 1.35,
+            None => own,
+        }
+    };
     (stops.windows(2))
         .map(|pair| {
             let (a, b) = (pair[0], pair[1]);
@@ -406,7 +443,7 @@ mod tests {
             half: Vec3::new(3.0, 3.0, 1.5),
             hollow: 0.3,
         };
-        let crown = grow(&arm(), &shape, &Kind::default(), 7);
+        let crown = grow(&arm(), &[], &shape, &Kind::default(), 7);
         assert!(crown.twigs.len() > 100, "{} twigs", crown.twigs.len());
         let on = |branch: u32, at: Vec3| {
             (crown.wood.iter().filter(|w| w.branch == branch))

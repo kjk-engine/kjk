@@ -6,6 +6,7 @@
 
 use bevy::prelude::*;
 use crown::shapes::Four;
+use kjk_game::sky_now::BakedLight;
 use kjk_game::viewer::LoadedScene;
 
 use crate::build::{AreaCrowns, TWIG_VECS, WOOD_VECS};
@@ -81,7 +82,8 @@ impl Shade {
             let turn = Quat::from_rotation_z(k as f32 * std::f32::consts::FRAC_PI_3);
             sum += self.through(at, turn * Vec3::new(0.82, 0.0, 0.57));
         }
-        sum / 7.0
+        // Leaves scatter the soft light on, so more of it gets in than of a sun.
+        (sum / 7.0).powf(0.9)
     }
 }
 
@@ -105,33 +107,48 @@ pub fn lit(area: &AreaCrowns, ways: [Vec3; 2]) -> (Vec<Four>, Vec<Four>) {
 }
 
 /// The light round each tree, without the suns: six sides for each.
-pub fn around(area: &AreaCrowns, scene: &LoadedScene) -> Vec<Four> {
+///
+/// A crown hangs in the open air. The light probes stand on the ground under
+/// it, in the shade of this very tree. So a side takes the light of the open
+/// sky where that is brighter, and the crown's own leaves then shade each twig
+/// (`Shade::sky`).
+pub fn around(area: &AreaCrowns, scene: &LoadedScene, sky: Option<BakedLight>) -> Vec<Four> {
     let mut out = Vec::with_capacity(area.trees.len() * SIDES);
     let mean = scene.probes.sides();
     for tree in &area.trees {
         let found = scene.probes.layer_light_at(&scene.rooms, Some(tree.room), tree.middle);
-        match found {
+        let own = mean[tree.room.min(mean.len() - 1)];
+        let (above, below) = (own.above.truncate(), own.below.truncate());
+        for side in 0..SIDES {
+            let open = match side {
+                ABOVE => above,
+                BELOW => below,
+                _ => (above + below) * 0.5,
+            };
+            let sky = sky.map_or(Vec3::ZERO, |sky| match side {
+                ABOVE => sky.sky_high * SKY_ABOVE[0] + sky.sky_low * SKY_ABOVE[1],
+                BELOW => Vec3::ZERO,
+                _ => sky.sky_high * SKY_ASIDE[0] + sky.sky_low * SKY_ASIDE[1],
+            });
             // w says that the light is linear and holds no sun.
-            Ok(sample) => {
-                let linear = if sample.hybrid { 1.0 } else { 0.0 };
-                out.extend(sample.light.map(|light| light.extend(linear).to_array()));
-            }
-            Err(_) => {
-                let own = mean[tree.room.min(mean.len() - 1)];
-                let side = (own.above + own.below) * 0.5;
-                for k in 0..SIDES {
-                    let light = match k {
-                        2 => own.above,
-                        3 => own.below,
-                        _ => side,
-                    };
-                    out.push(light.truncate().extend(1.0).to_array());
-                }
-            }
+            out.push(match &found {
+                Ok(sample) if !sample.hybrid => sample.light[side].extend(0.0),
+                Ok(sample) => sample.light[side].max(open).max(sky).extend(1.0),
+                Err(_) => open.max(sky).extend(1.0),
+            }.to_array());
         }
     }
     out
 }
+
+/// The sides of `light_probes::AXES` that face up and down.
+const ABOVE: usize = 2;
+const BELOW: usize = 3;
+/// How much of the high and of the low part of an open sky a surface takes
+/// that faces up, and one that stands upright. The high part's light falls off
+/// with the height over the horizon, and the low part's the other way.
+const SKY_ABOVE: [f32; 2] = [0.67, 0.33];
+const SKY_ASIDE: [f32; 2] = [0.21, 0.29];
 
 #[cfg(test)]
 mod tests {

@@ -276,7 +276,7 @@ fn relight(
     if now.probes.as_ptr() != Arc::as_ptr(&loaded.probes) {
         now.probes = Arc::downgrade(&loaded.probes);
         if let Some(mut buffer) = buffers.get_mut(&now.around) {
-            let all = light::around(&now.area, loaded);
+            let all = light::around(&now.area, loaded, sky.baked_light());
             kjk_game::shader_data::replace_bytes(&mut buffer, bytes_of(&all));
         }
     }

@@ -9,7 +9,8 @@
 //! `--limbs` holds the middle lines of the trunk and the arms: `nodes`, each
 //! with `at`, `radius_m` and `parent` (none or -1 at the foot). `--sheets` and
 //! `--names` are the meshes of leaves that the crown takes the place of, from
-//! `kjk export-room`. `--above` leaves out the nodes below that height, such
+//! `kjk export-room`. The limbs' file may name where those were tied, as
+//! `cards` with a `root` each. `--above` leaves out the nodes below that height, such
 //! as the feet of the tree.
 
 use std::collections::HashMap;
@@ -44,6 +45,10 @@ fn run() -> Result<(), String> {
         Some(seed) => seed.parse().map_err(|_| "--seed is no number")?,
         None => limbs["seed"].as_u64().unwrap_or(1),
     };
+    // Where the old tree's sheets of leaves were tied.
+    let ties: Vec<Vec3> = (limbs["cards"].as_array().into_iter().flatten())
+        .filter_map(|card| place_of(&card["root"]))
+        .collect();
     let limbs = limbs_of(&limbs, above)?;
     let shape = match given.get("dome") {
         Some(dome) => {
@@ -56,7 +61,7 @@ fn run() -> Result<(), String> {
             Shape::Sheets(sheets(&read(need("sheets")?)?, &names)?)
         }
     };
-    let crown = grow(&limbs, &shape, &kind, seed);
+    let crown = grow(&limbs, &ties, &shape, &kind, seed);
     let shapes = Shapes::of(&kind);
     let out = need("out")?;
     std::fs::write(out, crown.write()).map_err(|why| format!("{out}: {why}"))?;
@@ -73,16 +78,17 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+fn place_of(value: &Value) -> Option<Vec3> {
+    let v: Vec<f32> = value.as_array()?.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect();
+    <[f32; 3]>::try_from(v).ok().map(Vec3::from)
+}
+
 fn limbs_of(file: &Value, above: f32) -> Result<Vec<Limb>, String> {
     let nodes = file["nodes"].as_array().ok_or("the limbs' file has no nodes")?;
     let mut limbs = Vec::with_capacity(nodes.len());
     for node in nodes {
-        let v: Vec<f32> = (node["at"].as_array().ok_or("a node has no place")?.iter())
-            .filter_map(|v| v.as_f64().map(|v| v as f32))
-            .collect();
-        let [x, y, z] = v[..] else { return Err("a node's place needs three numbers".into()) };
         limbs.push(Limb {
-            at: Vec3::new(x, y, z),
+            at: place_of(&node["at"]).ok_or("a node's place needs three numbers")?,
             radius: node["radius_m"].as_f64().ok_or("a node has no radius")? as f32,
             parent: node["parent"].as_i64().and_then(|p| usize::try_from(p).ok()),
         });

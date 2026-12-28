@@ -200,15 +200,18 @@ fn leaves_of(
     let fans = LEAVES.div_ceil(fan);
     let mut leaves = Vec::with_capacity(LEAVES);
     for k in 0..fans {
-        // The last one stands at the tip.
-        let t = 0.14 + 0.86 * k as f32 / (fans - 1).max(1) as f32;
+        // They stand closer toward the tip, where the last one is.
+        let share = k as f32 / (fans - 1).max(1) as f32;
+        let t = 0.10 + 0.90 * share.powf(0.72);
         let along = way(t);
         let last = k + 1 == fans;
         // They go round the twig, and lean to its upper side for the light.
         let round = Quat::from_axis_angle(along, k as f32 * 2.399 + 0.5 * dice.roll());
         let out = round * along.any_orthonormal_vector();
-        let angle = if last { 0.15 } else { kind.twig.angle_deg.to_radians() * dice.between([0.8, 1.2]) };
-        let way = (along * angle.cos() + out * angle.sin() + Vec3::Z * 0.18).normalize();
+        let angle = if last { 0.15 } else { kind.twig.angle_deg.to_radians() * dice.between([0.65, 1.35]) * (1.15 - 0.35 * t) };
+        // The older leaves near its foot hang a little, the young ones rise.
+        let lift = 0.34 * t - 0.12;
+        let way = (along * angle.cos() + out * angle.sin() + Vec3::Z * lift).normalize();
         let up = (Vec3::Z * 0.9 + along * 0.3 + dice.way() * 0.55)
             .reject_from(way)
             .normalize_or(way.any_orthonormal_vector());
@@ -218,7 +221,7 @@ fn leaves_of(
             if leaves.len() == LEAVES {
                 break;
             }
-            let long = kind.leaf.length_m * dice.between([0.72, 1.18]);
+            let long = kind.leaf.length_m * dice.between([0.66, 1.22]) * (1.12 - 0.28 * t * t);
             let (turn, long) = if fan == 1 {
                 (stand, long)
             } else {
