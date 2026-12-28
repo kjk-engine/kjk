@@ -78,6 +78,7 @@ fn vehicle() -> VehicleView {
                     PartChoiceView {
                         rolls: 2,
                         chances: own("yaw rate 5% to 20%, mass -5% to 0%"),
+                        power: own("There is no power for the Beam."),
                         ..part(ION, "Ion cannon", 1_500, "")
                     },
                     part(HEAVY, "Heavy cannon", 9_000, ""),
@@ -96,6 +97,7 @@ fn vehicle() -> VehicleView {
         ],
         credits: 2_000,
         workshop: true,
+        power: own("There is no power for the Laser."),
     }
 }
 
@@ -254,6 +256,7 @@ fn parts() -> Result<String, String> {
     let out = desk.press("BTN_ACT1");
     desk.choose(1);
     let needed = (desk.says("BTN_CHOICE"), desk.open_acts());
+    let at_reactor = desk.about();
     let mut away = Desk::open(VehicleView {
         workshop: false,
         ..vehicle()
@@ -282,6 +285,9 @@ fn parts() -> Result<String, String> {
         && about.contains(
             "Each of these parts changes 2 numbers by chance: yaw rate 5% to 20%, mass -5% to 0%.",
         )
+        && about.contains("There is no power for the Beam.")
+        && !about.contains("There is no power for the Laser.")
+        && at_reactor.contains("There is no power for the Laser.")
         && fits == part(Some(ION))
         && out == part(None)
         && needed.1[..2] == [false; 2]

@@ -43,6 +43,17 @@ impl LoadoutDef {
     }
 }
 
+/// What a reactor cannot do for the parts of a vehicle ([`VehicleCatalog::lack_of_power`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerLack {
+    /// How many units of power all parts use together.
+    pub draw: u32,
+    /// How many the reactor makes.
+    pub output: u32,
+    /// The parts that get too little with the same share for everything.
+    pub dark: Vec<InternId>,
+}
+
 /// Why a vehicle cannot have certain parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Misfit {
@@ -154,7 +165,7 @@ impl VehicleCatalog {
     /// What the reactor of `vehicle` cannot do with `parts`: with the same number of
     /// pips for everything, there is not enough power for some of them. There is
     /// nothing to say when it is enough. The parts have to fit.
-    pub fn short_of_power(&self, vehicle: &VehicleDef, parts: &PartNames) -> Option<String> {
+    pub fn lack_of_power(&self, vehicle: &VehicleDef, parts: &PartNames) -> Option<PowerLack> {
         let systems = CraftSystems {
             parts: fitted(vehicle, parts, PartInstanceId::default),
             pips: BALANCED,
@@ -162,17 +173,27 @@ impl VehicleCatalog {
         };
         let supply = self.supply(&systems, &PartRules::default());
         let output = supply.output?;
-        let dark: Vec<&str> = (systems.parts.iter().enumerate())
+        let dark: Vec<InternId> = (systems.parts.iter().enumerate())
             .filter(|(nth, _)| !supply.works(*nth))
-            .filter_map(|(_, part)| Some(self.part(part.part)?.name.as_str()))
+            .map(|(_, part)| part.part)
             .collect();
-        (!dark.is_empty()).then(|| {
-            format!(
-                "the parts use {} units of power and the reactor makes {output}. When every channel has the same share, these parts get too little: {}",
-                supply.draw.iter().sum::<u32>(),
-                listed(&dark)
-            )
+        (!dark.is_empty()).then(|| PowerLack {
+            draw: supply.draw.iter().sum(),
+            output,
+            dark,
         })
+    }
+
+    /// The same in words, with the names of the records.
+    pub fn short_of_power(&self, vehicle: &VehicleDef, parts: &PartNames) -> Option<String> {
+        let PowerLack { draw, output, dark } = self.lack_of_power(vehicle, parts)?;
+        let dark: Vec<&str> = (dark.iter())
+            .filter_map(|part| Some(self.part(*part)?.name.as_str()))
+            .collect();
+        Some(format!(
+            "the parts use {draw} units of power and the reactor makes {output}. When every channel has the same share, these parts get too little: {}",
+            listed(&dark)
+        ))
     }
 
     /// What [`Self::short_of_power`] says about each vehicle and each set of parts whose
@@ -186,6 +207,15 @@ impl VehicleCatalog {
                 let (vehicle, parts) = self.named(id)?;
                 Some(format!("{name}: {}", self.short_of_power(vehicle, parts)?))
             })
+            .collect()
+    }
+
+    /// The names of the parts that a craft has now, by the names of their hardpoints.
+    pub fn part_names(&self, vehicle: &VehicleDef, systems: &CraftSystems) -> PartNames {
+        let name = |id: InternId| self.part(id).map(|part| part.name.clone());
+        let place = |id: InternId| vehicle.place_in(systems, id);
+        (systems.parts.iter())
+            .filter_map(|fitted| Some((place(fitted.hardpoint)?.name.clone(), name(fitted.part)?)))
             .collect()
     }
 
@@ -205,12 +235,9 @@ impl VehicleCatalog {
                 says: says.to_string(),
             }]
         };
-        let name = |id: InternId| self.part(id).map(|part| part.name.clone());
-        let place = |id: InternId| vehicle.place_in(systems, id);
-        let own = place(hardpoint).ok_or_else(|| no("the vehicle has no such hardpoint"))?;
-        let mut parts: PartNames = (systems.parts.iter())
-            .filter_map(|fitted| Some((place(fitted.hardpoint)?.name.clone(), name(fitted.part)?)))
-            .collect();
+        let own = (vehicle.place_in(systems, hardpoint))
+            .ok_or_else(|| no("the vehicle has no such hardpoint"))?;
+        let mut parts = self.part_names(vehicle, systems);
         parts.remove(&own.name);
         if own.on.is_none() {
             let on_it = format!("{}/", own.name);

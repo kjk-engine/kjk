@@ -1121,8 +1121,10 @@ guns fire more often and let the sensors reach further.
 What one of the four does not need goes to the others. When the power is still not enough,
 parts stop. The part with the smallest `priority` stops first. Of two parts with the same
 priority the one whose hardpoint comes later stops first. `kjk mod check` warns when the usual
-parts of a vehicle need more power than its reactor makes. A vehicle without a reactor has
-all the power that it needs.
+parts of a vehicle need more power than its reactor makes. The page **Parts** of the vehicle screen
+warns the player too, for the parts that the vehicle has and for a part that a workshop offers. It
+names the parts that stay without power when each of the four has 4 points. The player can still buy
+such a part. A vehicle without a reactor has all the power that it needs.
 
 A part with 100% heat stops. It works again when it has cooled down to 50%.
 

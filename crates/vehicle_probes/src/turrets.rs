@@ -492,7 +492,7 @@ fn guns_on_a_turret() -> Result<String, String> {
         ..looking(10.0, 90.0)
     };
     fight.drive.run(looking(10.0, 90.0), 3.0);
-    let mut volley = |fight: &mut Fight| -> Result<BTreeMap<InternId, [f32; 3]>, String> {
+    let volley = |fight: &mut Fight| -> Result<BTreeMap<InternId, [f32; 3]>, String> {
         let mut muzzles = BTreeMap::new();
         for _ in 0..TICKS_A_SECOND {
             fight.drive.step(command, None);

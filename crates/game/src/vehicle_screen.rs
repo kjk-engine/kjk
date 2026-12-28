@@ -12,7 +12,10 @@ use ui::vm::{
     PartChoiceView, PartPlaceView, SquadShipView, VehicleCompanionView, VehicleSeatView,
     VehicleView,
 };
-use vehicle_api::{HardpointDef, Misfit, PartDef, ShownText, Stat, VehicleCatalog, VehicleDef};
+use vehicle_api::{
+    HardpointDef, Misfit, PartDef, PartNames, PowerLack, ShownText, Stat, VehicleCatalog,
+    VehicleDef,
+};
 use vfs::resolver::Resolver;
 
 use crate::leader_view::{Busy, busy};
@@ -146,7 +149,37 @@ pub fn view(around: &Around<'_>, seat: Seat, seated: &Seated) -> Option<VehicleV
             .collect(),
         credits: around.snapshot.goods.credits(seat),
         workshop,
+        power: (craft.systems.as_ref()).map_or_else(Vec::new, |systems| {
+            let parts = around.catalog().part_names(vehicle, systems);
+            power(around, vehicle, &parts, "use")
+        }),
     })
+}
+
+/// What the reactor of `vehicle` cannot do with `parts`, as sentences. There is nothing to read
+/// when it makes enough power. `they` is what the parts do, such as `use`.
+fn power(around: &Around<'_>, vehicle: &VehicleDef, parts: &PartNames, they: &str) -> Vec<u8> {
+    let catalog = around.catalog();
+    let Some(PowerLack { draw, output, dark }) = catalog.lack_of_power(vehicle, parts) else {
+        return Vec::new();
+    };
+    let mut said = words(&format!(
+        "The parts {they} {draw} units of power, and the reactor makes {output}. With equal shares there is no power for "
+    ));
+    for (nth, part) in (dark.iter().filter_map(|part| catalog.part(*part))).enumerate() {
+        if nth > 0 {
+            said.extend(words(", "));
+        }
+        said.extend(part_name(around, part));
+    }
+    said.push(b'.');
+    said
+}
+
+/// What the player reads for a part.
+fn part_name(around: &Around<'_>, part: &PartDef) -> Vec<u8> {
+    let own = text_of(&part.record.name, around.resolver);
+    words(&own.unwrap_or_else(|| part.name.clone()))
 }
 
 fn seats(around: &Around<'_>, vehicle: &VehicleDef, craft: &CraftState) -> Vec<VehicleSeatView> {
@@ -245,25 +278,25 @@ fn part_place(
     let systems = craft.systems.as_ref()?;
     let own = systems.parts.iter().find(|own| own.hardpoint == place.id);
     let part = own.and_then(|own| catalog.part(own.part));
-    let name = |part: &vehicle_api::PartDef| {
-        let own = text_of(&part.record.name, around.resolver);
-        words(&own.unwrap_or_else(|| part.name.clone()))
-    };
+    let name = |part: &PartDef| part_name(around, part);
     let price = |part: Option<InternId>| catalog.price(systems, (place.id, part), around.trade_in);
     let with = |part: Option<InternId>| catalog.with_part(vehicle, systems, (place.id, part));
     let choices: Vec<PartChoiceView> = (catalog.parts_for(place).into_iter())
         .filter(|new| own.is_none_or(|own| own.part != new.id))
         .map(|new| {
             let (rolls, chances) = chances(new);
+            let (refused, power) = match with(Some(new.id)) {
+                Ok(parts) => (Vec::new(), power(around, vehicle, &parts, "then use")),
+                Err(says) => (why(&says), Vec::new()),
+            };
             PartChoiceView {
                 id: new.id.0,
                 name: name(new),
                 price: price(Some(new.id)),
-                refused: with(Some(new.id))
-                    .err()
-                    .map_or_else(Vec::new, |says| why(&says)),
+                refused,
                 rolls,
                 chances,
+                power,
             }
         })
         .collect();
