@@ -5,13 +5,12 @@
 //! that the model says ([`stride`]), so the feet stand still on the ground. A
 //! walker that stops finishes its step first.
 
-use sim_core::Medium;
 use sim_core::math::{add, dot, fmax, fmin, scale};
 use sim_world::craft::{Contact, CraftBody, CraftStats, Load};
 use vehicle_api::{HandlingModel, HandlingStep, ModelKey, Moving, VehicleDef, turned};
 
 use crate::drive::{Pushes, Throttle, falling};
-use crate::ground::{lean, under};
+use crate::ground::{lean, stands_on, under};
 use crate::slide::slide;
 use crate::{FULL_ROTATE, RADIANS, across, unit};
 
@@ -308,10 +307,6 @@ impl HandlingModel for Walker {
         let rising = rising + fmax(fmin(push, MOST_LIFT), -fall) * dt;
         body.vel = add(along, scale(normal, rising));
         slide(body, step);
-        craft.contact = if step.medium == Medium::Air {
-            Contact::Ground
-        } else {
-            Contact::Free
-        };
+        craft.contact = stands_on(step);
     }
 }

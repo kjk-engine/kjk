@@ -5,12 +5,11 @@
 //! ground does. The pilot steers it by its speed along the ground and by how
 //! fast it turns.
 
-use sim_core::Medium;
 use sim_core::math::{add, cross, dot, fclamp, fmax, fmin, scale};
 use sim_world::craft::{Contact, CraftBody, CraftStats, Load, vehicle_buttons};
 use vehicle_api::{HandlingModel, HandlingStep, ModelKey, VehicleDef};
 
-use crate::ground::{lean, under};
+use crate::ground::{lean, stands_on, under};
 use crate::slide::slide;
 use crate::{FULL_ROTATE, FULL_TRANSLATE, RADIANS, across, toward, unit};
 
@@ -286,8 +285,8 @@ impl HandlingModel for Hover {
         let along = add(scale(ahead, speed), scale(left, sliding));
         body.vel = add(along, scale(normal, rising));
         slide(body, step);
-        craft.contact = match (&ground, jumped, step.medium) {
-            (Some(_), false, Medium::Air) => Contact::Ground,
+        craft.contact = match (&ground, jumped) {
+            (Some(_), false) => stands_on(step),
             _ => Contact::Free,
         };
     }
