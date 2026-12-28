@@ -656,6 +656,30 @@ struct Body {
     sees_invisible: bool,
 }
 
+/// Whether a player of this game has something alone, or had it until now
+/// (`[session.belongs_to]`).
+fn shares_anything(state: &State, rules: &sim_core::campaign::SessionRules) -> bool {
+    script::mods::Shares::of(rules).any() || !state.mods.players.is_empty()
+}
+
+/// Gives each player what the rules of the project let a player have alone. `here` has the players
+/// of this area by their seats. `start` says how much experience a new character has, or `None`
+/// when this area cannot tell.
+fn share_out(
+    state: &mut State,
+    rules: &sim_core::campaign::SessionRules,
+    (here, view): (
+        &BTreeMap<u8, script::mods::Purse>,
+        Option<&sim_world::UniversePartyView>,
+    ),
+    start: impl Fn(&State, u32) -> Option<i32>,
+) {
+    let seats = view.into_iter().flat_map(|view| view.seat_cells.keys());
+    let elsewhere = seats.map(|seat| seat.0);
+    let elsewhere = elsewhere.filter(|seat| !here.contains_key(seat)).collect();
+    state.follow_rule(script::mods::Shares::of(rules), here, &elsewhere, start);
+}
+
 /// The step's scripts (see the module documentation).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn scripts(
@@ -807,6 +831,21 @@ pub(super) fn scripts(
                 &mut scripts.state,
                 clock.time_ms,
             );
+        }
+        // Players can also begin in an area without scripts, such as a space port of a server.
+        if shares_anything(&scripts.state, &hooks.session) {
+            let lent = super::lent(&scripts.state.party);
+            let here = things.iter().filter_map(|(id, avatar, ..)| {
+                let (seat, own) = (avatar?.0, id.0);
+                let acts = super::acting_body(seat, own, lent).0;
+                Some((seat.0, script::mods::Purse { own: own.0, acts }))
+            });
+            let here = here.collect();
+            // Only the library knows how much experience a level needs, so a new character has to
+            // wait for an area with scripts.
+            let start = |_: &State, _: u32| None;
+            let view = party_view.as_deref();
+            share_out(&mut scripts.state, &hooks.session, (&here, view), start);
         }
         // An area without scripts shows no items, but its players have credits.
         let (gold, purses) = (scripts.state.gold, scripts.state.player_purses());
@@ -1518,31 +1557,26 @@ pub(super) fn scripts(
     };
     let state = &mut scripts.state;
     state.talk.rule = hooks.session.conversations;
-    let shares = script::mods::Shares::of(&hooks.session);
-    if shares.any() || !state.mods.players.is_empty() {
-        let acts = |seat: u8| seat_bodies.iter().find(|(of, _)| *of == seat);
-        let here = seats.iter().map(|(seat, own)| {
-            let acts = acts(seat.0).map_or(own.0, |(_, body)| body.0);
-            (seat.0, script::mods::Purse { own: own.0, acts })
+    if shares_anything(state, &hooks.session) {
+        let here = seats.iter().zip(&seat_bodies);
+        let here = here.map(|((seat, own), (_, acts))| {
+            let (own, acts) = (own.0, acts.0);
+            (seat.0, script::mods::Purse { own, acts })
         });
         let here = here.collect();
-        let is_away = |seat: &crate::input::Seat| !seats.iter().any(|(here, _)| here == seat);
-        let elsewhere = active_party_view.map(|view| view.seat_cells.keys());
-        let elsewhere = elsewhere.into_iter().flatten().filter(|seat| is_away(seat));
-        let elsewhere = elsewhere.map(|seat| seat.0).collect();
         // A companion begins with what the first player has, as the party's companions do. Any
         // other character begins with what its level needs.
         let start = |state: &State, who: u32| {
             let mut companions = state.party.available.values();
             if companions.any(|npc| npc.object == Some(who)) {
-                return state.xp(state.first_learner());
+                return Some(state.xp(state.first_learner()));
             }
             let character = view.thing(ObjectId(who)).and_then(|thing| thing.character);
             let level = character.map_or(1, |character| character.worn.level);
             let needed = library.classes().next(level.saturating_sub(1));
-            needed.filter(|_| level > 1).unwrap_or(0)
+            Some(needed.filter(|_| level > 1).unwrap_or(0))
         };
-        state.follow_rule(shares, &here, &elsewhere, start);
+        share_out(state, &hooks.session, (&here, active_party_view), start);
     }
     // What the party had before this step. Another cell can have changed it since the last
     // one, and that cell tells the mods about it.

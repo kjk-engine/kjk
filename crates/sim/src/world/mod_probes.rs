@@ -50,6 +50,10 @@ pub fn probes() -> Checks {
         ("a project approves trades", approved_trades()),
         ("a database that answers late", late_answers()),
         ("one purse and six purses", purses()),
+        (
+            "purses in an area without scripts",
+            purses_without_scripts(),
+        ),
         ("items and experience of each player", own_things()),
         ("who can take money from a faction", purse_ranks()),
         ("owners by their permanent numbers", permanent_owners()),
@@ -100,13 +104,6 @@ pub(super) fn catalog() -> Catalog {
 
 /// The proving ground with a store beside the entry.
 fn shop() -> Result<Level, String> {
-    let ground = crate::determinism::proving_ground();
-    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
-    let at = data.entry.position;
-    data.placements.push(Placement::Own(ObjectData {
-        template: STORE.to_string(),
-        ..ObjectData::bare(ObjectKind::Store, STORE, [at[0] + 2.0, at[1], at[2]])
-    }));
     let creature = ObjectData {
         sheet: Some(crate::combat::Sheet::dev_soldier()),
         template: "thug".to_string(),
@@ -116,10 +113,19 @@ fn shop() -> Result<Level, String> {
     let library = crate::probe::library(CATALOG, [] as [(&str, _); 0])
         .with_items(catalog())
         .with_creatures([creature].into_iter().collect());
-    Ok(ground
-        .with_module(data)
-        .with_scripts(library)
-        .with_stage_plugins(Vec::new()))
+    Ok(shop_without_scripts()?.with_scripts(library))
+}
+
+/// The same area without scripts, items and creatures, as a space port of a server is.
+fn shop_without_scripts() -> Result<Level, String> {
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let at = data.entry.position;
+    data.placements.push(Placement::Own(ObjectData {
+        template: STORE.to_string(),
+        ..ObjectData::bare(ObjectKind::Store, STORE, [at[0] + 2.0, at[1], at[2]])
+    }));
+    Ok(ground.with_module(data).with_stage_plugins(Vec::new()))
 }
 
 /// What the check and its mod tell each other.
@@ -1420,6 +1426,69 @@ fn purses() -> Result<String, String> {
         format!(
             "one purse: {shared:?}. Six purses: {own:?}, and {refused} times somebody had too little. Medpacs {medpacs:?}. With one purse again the party has {} credits.",
             together.0
+        ),
+    )
+}
+
+/// Every player has credits of their own from the first tick on, also where the area has no scripts.
+/// A space port of a server is such an area.
+fn purses_without_scripts() -> Result<String, String> {
+    let desk = Arc::new(Desk::default());
+    let of = Arc::clone(&desk);
+    let session = SessionRules {
+        own_credits: true,
+        items: Belonging::Character,
+        experience: Belonging::Character,
+        ..SessionRules::default()
+    };
+    let hooks: MakesHooks = Arc::new(move || asking(&of, session));
+    let level = shop_without_scripts()?.with_mods(Some(Arc::new(Profile(hooks))));
+    let config = WorldConfig {
+        seats: 3,
+        ..WorldConfig::one_seat()
+    };
+    let mut game = Game::of_level(config, desk, level)?;
+    let [first, second, third] = [0, 1, 2].map(|seat| Owner::Holder(game.players[seat]));
+    let pays = |number, (from, to), amount| {
+        let actor = game.players[1];
+        let legs = vec![money(from, Some(to), amount)];
+        let trade = Trade {
+            number,
+            actor,
+            legs,
+        };
+        Request::Trade(trade)
+    };
+    // The second player gets 30 credits, gives 20 of them away and cannot give 20 more.
+    let trades = [
+        pays(1, (None, second), 30),
+        pays(2, (Some(second), third), 20),
+        pays(3, (Some(second), third), 20),
+    ];
+    for trade in trades {
+        game.ask(trade);
+        game.steps(2);
+    }
+    let credits = |game: &Game| [0, 1, 2].map(|seat| game.last.goods.credits(Seat(seat)));
+    let own = credits(&game);
+    let kept = [first, second, third].map(|who| game.money(who));
+    let refused = game.desk.heard();
+    let refused = (refused.iter()).filter(|(topic, _)| topic == topics::TRADE_REFUSED);
+    let refused = refused.count();
+    game.reload()?;
+    game.steps(2);
+    let loaded = credits(&game);
+    // The scripts work out the first experience of a character. Here nobody can.
+    let xp = &game.world.script_state().xp;
+    // The party had 1,000 credits, and they are the first player's.
+    check(
+        own == [1_000, 10, 20]
+            && kept == [1_000, 10, 20]
+            && refused == 1
+            && loaded == own
+            && xp.is_empty(),
+        format!(
+            "the three players have {own:?} credits and {loaded:?} after a load. The campaign has {kept:?}. {refused} trade was refused. Known experience: {xp:?}"
         ),
     )
 }

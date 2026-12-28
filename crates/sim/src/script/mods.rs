@@ -617,13 +617,14 @@ impl State {
     /// stay with a player whose character is another one now, and the experience stays with the
     /// character. When a rule was changed, the first player gets what the party had, or the
     /// party gets what all players had. The experience of the party is then that of the player
-    /// with the most. `start` says how much experience a new character has.
+    /// with the most. `start` says how much experience a new character has. An area that cannot tell
+    /// leaves that to the next one.
     pub(crate) fn follow_rule(
         &mut self,
         rule: Shares,
         here: &BTreeMap<u8, Purse>,
         elsewhere: &BTreeSet<u8>,
-        start: impl Fn(&Self, u32) -> i32,
+        start: impl Fn(&Self, u32) -> Option<i32>,
     ) {
         // Every cell works on a copy of the campaign. Only one of them may move a purse, or it
         // would be moved twice. That is the cell of the player, or that of the first player.
@@ -685,8 +686,9 @@ impl State {
         }
         if rule.experience {
             for player in here.values() {
-                if !self.xp.contains_key(&player.own) {
-                    let xp = start(self, player.own);
+                if !self.xp.contains_key(&player.own)
+                    && let Some(xp) = start(self, player.own)
+                {
                     self.xp.insert(player.own, xp);
                 }
             }
