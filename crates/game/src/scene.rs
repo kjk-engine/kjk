@@ -1451,8 +1451,12 @@ impl SharedImages {
             return handle;
         }
         let handle = images.add(self.stock_image(name, texture));
-        self.remember(key, texture, handle.id());
-        self.note_unpooled(name, texture, 0, handle.id());
+        // A texture whose pixels are gone gets a black image of one texel. The
+        // next character with that texture must not find it.
+        if texture.has_pixels() {
+            self.remember(key, texture, handle.id());
+            self.note_unpooled(name, texture, 0, handle.id());
+        }
         handle
     }
 
