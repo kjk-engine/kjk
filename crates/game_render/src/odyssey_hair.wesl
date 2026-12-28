@@ -48,6 +48,11 @@ fn bell(x: f32, width: f32) -> f32 {
     return exp(-0.5 * t * t) / (width * 2.5066);
 }
 
+// How much of the light around it hair mirrors off its outside, and how much
+// comes back out of it in its own colour.
+const HAIR_SKY: f32 = 0.022;
+const HAIR_SKY_TINTED: f32 = 0.15;
+
 // How much weaker the dark inside, the dark roots and the differences between
 // the strands are in fair hair.
 const FAIR_INSIDE: f32 = 0.55;
@@ -151,7 +156,12 @@ fn hair_spec(v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
     let fresnel = 0.046 + 0.954 * (half_away2 * half_away2 * half_away);
     let outside = bell(sum + shift, width) * near_side * fresnel * 0.80;
     let inside = bell(sum - 1.6 * shift, width * 1.9) * (0.35 + 0.65 * near_side * near_side) * (0.105 * hair_clear);
-    let front = (vec3<f32>(outside) + hair_tint * inside) * (lit * maps.kind_a.y);
+    // Some strands mirror the lamp better than those beside them, which draws the
+    // highlight as single streaks, as in `hair_sky`.
+    let streak = clamp(1.0 + 0.8 * hair_strand, 0.1, 2.4);
+    // Hair in the sun shines a little in its own colour, also where the strands
+    // mirror the light on their outside.
+    let front = (mix(vec3<f32>(1.0), hair_tint, 0.35) * outside + hair_tint * inside) * (lit * maps.kind_a.y * streak);
 
     let away = clamp(0.5 - 0.5 * turn, 0.0, 1.0);
     let away2 = away * away;
@@ -165,5 +175,29 @@ fn hair_spec(v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
 fn hair_ambient_mirror(around: vec3<f32>, lit: f32) -> vec3<f32> {
     let share = mix(0.35, 1.0, clamp(lit, 0.0, 1.0)) * maps.kind_a.y * hair_open;
     return around * (vec3<f32>(0.012) + hair_tint * (0.014 * hair_clear)) * share;
+}
+
+// The middle of the directions whose light a strand mirrors toward the eye. A
+// strand mirrors light in a cone around itself, and of that cone the hair's
+// outside sees the side that the card's normal points to.
+fn hair_sky_way(v: vec3<f32>) -> vec3<f32> {
+    let along = clamp(-dot(hair_along, v) - maps.kind_a.x - hair_strand * 0.16, -0.96, 0.96);
+    let out = safe_normalize(hair_n - hair_along * dot(hair_n, hair_along), hair_n);
+    return out * sqrt(1.0 - along * along) + hair_along * along;
+}
+
+// What the hair mirrors of the light of the place it is in, where `around` is
+// that light from `way` (`hair_sky_way`). The sky and the lamps of a room are
+// above, and the ground is darker. So a bright band lies around the head where
+// the strands turn away from the sky, as on real hair on a cloudy day.
+fn hair_sky(around: vec3<f32>, way: vec3<f32>) -> vec3<f32> {
+    let up = clamp(0.5 + 0.5 * way.y, 0.0, 1.0);
+    let up3 = up * up * up;
+    let sky = up3 * up3 * 2.6;
+    // Some strands lie at a better angle than those beside them, which draws
+    // the bright band as single streaks.
+    let streak = clamp(1.0 + 1.1 * hair_strand, 0.05, 2.4);
+    let share = sky * streak * maps.kind_a.y * hair_open * mix(1.25, 0.8, hair_rough);
+    return around * (vec3<f32>(HAIR_SKY) + mix(hair_tint, vec3<f32>(0.62), 0.12) * (HAIR_SKY_TINTED * hair_clear)) * share;
 }
 }

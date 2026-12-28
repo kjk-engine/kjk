@@ -139,6 +139,7 @@ impl Plugin for ScenePlugin {
                 (
                     crate::body_levels::BodyLevelsPlugin,
                     crate::weapon_levels::WeaponLevelsPlugin,
+                    crate::hair_show::HairShowPlugin,
                     crate::soft_movement::SoftMovementPlugin,
                     crate::helper_joints::HelperJointsPlugin,
                     kjk_game::arms_out::ArmsOutPlugin,
@@ -3178,6 +3179,16 @@ impl<'t> Spawner<'t> {
                 .spawn((Mesh3d(mesh), MeshMaterial3d(material.clone()), local_xform))
                 .id();
             self.join_cell(commands, child);
+            if kind == SurfaceKind::Hair {
+                commands
+                    .entity(child)
+                    .insert(crate::hair_show::HairMesh::new(soft_hair));
+                if !soft_hair {
+                    commands
+                        .entity(child)
+                        .insert(kjk_game::prepasses::NeedsDepthPrepass);
+                }
+            }
             if is_split_head {
                 commands
                     .entity(child)
@@ -4552,7 +4563,6 @@ pub(crate) struct RebaseResources<'w> {
     culling: Option<ResMut<'w, Culling>>,
     room_queries: Option<ResMut<'w, kjk_game::room_queries::RoomQueries>>,
     draping: Option<ResMut<'w, kjk_game::loose_parts::Draping>>,
-    combing: Option<ResMut<'w, kjk_game::loose_parts::Combing>>,
     sway_slots: Option<ResMut<'w, kjk_game::dangly::SwaySlots>>,
     temporal_cut: Option<ResMut<'w, kjk_game::temporal::TemporalCut>>,
     scene_lights: Option<ResMut<'w, SceneLights>>,
@@ -4649,9 +4659,6 @@ pub(crate) fn apply_render_origin_rebase(
         }
         if let Some(draping) = res.draping.as_deref_mut() {
             draping.shift_origin(shift_bevy);
-        }
-        if let Some(combing) = res.combing.as_deref_mut() {
-            combing.shift_origin(shift_bevy);
         }
         if let Some(slots) = res.sway_slots.as_deref_mut() {
             slots.shift_world_runs(shift_bevy);
