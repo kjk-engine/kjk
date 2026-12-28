@@ -110,8 +110,8 @@ const THROUGH: f32 = 0.10;
 /// the sine and the cosine of its angle.
 const VALLEY: [f32; 2] = [0.5, 0.866];
 
-/// A weapon presses cloth toward the body up to this distance from it, and cloth that is
-/// twice as far off toward the inner side of the cloth. In metres.
+/// An arm or a weapon presses cloth toward the body up to this distance from it, and cloth that
+/// is twice as far off toward the inner side of the cloth. In metres.
 const NEXT: f32 = 0.03;
 
 /// Cloth this far from a weapon tells on which side of the cloth the weapon lies, in metres.
@@ -193,11 +193,31 @@ impl Default for Back {
 
 /// The place on the body where a sample of a skirt rests.
 #[derive(Debug, Clone, Copy)]
-struct Bed {
+pub(super) struct Bed {
     /// The way to the body.
-    way: Vec3A,
+    pub way: Vec3A,
     /// How far the sample can go this way until the cloth lies on the body, in metres.
-    left: f32,
+    pub left: f32,
+}
+
+impl Bed {
+    /// `way` and `left` lead to the next part of the body. `inner` is the way to the inner side of
+    /// the cloth.
+    ///
+    /// For cloth that stands far off, the next part can lie beside it, as a leg beside the hem
+    /// that is stretched between both legs. An arm or a weapon would push the cloth along
+    /// itself there and go through it. So such cloth goes to its inner side, where it has room.
+    pub(super) fn of(way: Vec3A, left: f32, inner: Vec3A) -> Bed {
+        let alone = smooth((left - NEXT) / NEXT) * smooth(2.0 * inner.dot(way) + 1.0);
+        if alone <= 0.0 {
+            return Bed { way, left };
+        }
+        let own = way.lerp(inner, alone).normalize_or(way);
+        Bed {
+            way: own,
+            left: (left / own.dot(way).max(FACES)).min(f32::MAX),
+        }
+    }
 }
 
 /// A surface that a sample must stay above.
@@ -967,10 +987,11 @@ impl Drape {
                 }
                 let found = self.found[s][limb];
                 let mut seen = found.seen_with(&self.skin, p, touches, &trust);
+                let presses = self.presses(pattern, guide, limb);
                 if quick {
                     // The step between two searches takes the arms that the last one found. And
                     // a limb that was away is still away when it does not touch the sample.
-                    if self.presses(pattern, guide, limb) && !matches!(seen, Seen::Away) {
+                    if presses && !matches!(seen, Seen::Away) {
                         let own = |arm: &&Arm| arm.contact.sample == s as u32;
                         while let Some(arm) = arms_left.first().filter(own) {
                             arms_left = &arms_left[1..];
@@ -1003,6 +1024,11 @@ impl Drape {
                     } else {
                         Seen::Lost
                     };
+                }
+                // An arm presses the skirt toward the body and not away from itself, and only a
+                // search finds that way. A fast hand arrives in any step.
+                if presses && matches!(seen, Seen::At(far, _) if far <= touches) {
+                    seen = Seen::Lost;
                 }
                 if let Seen::Away = seen {
                     self.ways[s][limb] = Vec3::ZERO;
@@ -1568,16 +1594,14 @@ impl Drape {
                 best = Some((left, normal));
             }
         }
+        let inner = self.normal[main] * -cut.outward[guide];
         match best {
-            Some((left, normal)) => Bed {
-                way: -normal,
-                left: left.max(0.0),
-            },
+            Some((left, normal)) => Bed::of(-normal, left.max(0.0), inner),
             // The skirt flies far from the body.
-            None => Bed {
-                way: self.borne[main] * pattern.guide_normal[main] * -cut.outward[guide],
-                left: f32::MAX,
-            },
+            None => {
+                let way = self.borne[main] * pattern.guide_normal[main] * -cut.outward[guide];
+                Bed::of(way, f32::MAX, inner)
+            }
         }
     }
 
@@ -1979,12 +2003,7 @@ impl Drape {
                 } else {
                     *bed.get_or_insert_with(|| self.bed(pattern, s, p))
                 };
-                // The next part of the body changes from place to place for cloth that stands
-                // far off, and the cloth would bend around the weapon.
-                let own = if under { base.outer } else { -base.outer };
-                let alone = smooth((bed.left - NEXT) / NEXT) * smooth(2.0 * own.dot(bed.way));
-                let inner = bed.way.lerp(own, alone);
-                let inner = (inner - along * along.dot(inner)).normalize_or_zero();
+                let inner = (bed.way - along * along.dot(bed.way)).normalize_or_zero();
                 if pattern.rules[guide].hilt && way.dot(inner) < 0.0 {
                     way = Vec3A::ZERO;
                 }

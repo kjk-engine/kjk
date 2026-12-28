@@ -1131,7 +1131,8 @@ impl Drape {
         }
         // This comes after `raise`, because the points there go up together with their
         // neighbours, and also those below an arm.
-        self.press(pattern, (skin, &rods), &mut shown.prime, &mut shown.found);
+        let below = (skin, &rods[..], &shown.normal[..]);
+        self.press(pattern, below, &mut shown.prime, &mut shown.found);
         self.tent(pattern, (&rods, &shown.normal), &mut shown.prime);
         shown.follow(pattern, false);
         if !cut.covers.is_empty() {

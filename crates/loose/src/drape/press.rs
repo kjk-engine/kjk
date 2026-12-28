@@ -14,7 +14,7 @@ use super::fine::{BESIDE, Placed};
 use super::limb::smooth;
 use super::pattern::{MIDDLE, Pattern, line, walk};
 use super::skin::{Field, Found, Patch, dot, on_line};
-use super::solve::{AWAY, ends, limit};
+use super::solve::{AWAY, Bed, ends, limit};
 use crate::Frame;
 
 /// The slope at which the cloth leaves the arm or the weapon, as the sine, the cosine and the
@@ -61,7 +61,6 @@ pub(super) struct Rod {
 #[derive(Clone, Copy)]
 pub(super) struct Ground {
     pub point: u16,
-    middle: Vec3A,
     normal: Vec3A,
     height: f32,
 }
@@ -69,22 +68,26 @@ pub(super) struct Ground {
 /// What a sample tells the drawn points about the body below it.
 #[derive(Clone, Copy)]
 struct Below {
-    ground: Option<Ground>,
+    ground: Ground,
     /// The plane of the ground: its normal, and its height over the origin.
     plane: Vec4,
-    /// 1 when there is a ground, and 0 when there is none.
-    counts: f32,
 }
 
 impl Below {
-    fn of(ground: Option<Ground>) -> Below {
-        let plane = ground.map_or(Vec4::ZERO, |ground| {
-            (ground.normal).extend(ground.height - ground.middle.dot(ground.normal))
+    /// `ground` is the body below the sample at `middle`, when there is any closer than `far`.
+    /// `outer` is the outer side of the cloth there.
+    fn of(ground: Option<Ground>, middle: Vec3A, outer: Vec3A, far: f32) -> Below {
+        let (point, way, left) = ground.map_or((NONE, -outer, far), |ground| {
+            (ground.point, -ground.normal, ground.height)
         });
+        let bed = Bed::of(way, left, -outer);
         Below {
-            ground,
-            plane,
-            counts: f32::from(u8::from(ground.is_some())),
+            ground: Ground {
+                point,
+                normal: -bed.way,
+                height: bed.left,
+            },
+            plane: (-bed.way).extend(bed.left + middle.dot(bed.way)),
         }
     }
 }
@@ -243,7 +246,6 @@ impl Drape {
                 far = height;
                 ground = Some(Ground {
                     point: point as u16,
-                    middle,
                     normal,
                     height,
                 });
@@ -487,11 +489,12 @@ impl Drape {
         }
     }
 
-    /// Puts the drawn cloth of a skirt below the arms and the weapons.
+    /// Puts the drawn cloth of a skirt below the arms and the weapons. `normals` are those of the
+    /// guide points.
     pub(super) fn press(
         &self,
         pattern: &Pattern,
-        (skin, rods): (&Field, &[Rod]),
+        (skin, rods, normals): (&Field, &[Rod], &[Vec3A]),
         prime: &mut [Placed],
         found: &mut [[Found; LIMBS]],
     ) {
@@ -531,12 +534,15 @@ impl Drape {
             let mut ground_at = |s: usize| {
                 let own = &mut found[s];
                 *grounds[s].get_or_insert_with(|| {
-                    Below::of(self.ground_of(pattern, skin, (s, middles[s]), own))
+                    let sample = &cut.samples[s];
+                    let outer =
+                        normals[usize::from(sample.main)] * cut.outward[usize::from(sample.guide)];
+                    let ground = self.ground_of(pattern, skin, (s, middles[s]), own);
+                    let far = pattern.flock_size[s] + DEEP;
+                    Below::of(ground, middles[s], outer, far)
                 })
             };
-            let Some(ground) = ground_at(s).ground else {
-                continue;
-            };
+            let ground = ground_at(s).ground;
             close.retain(|rod| {
                 let seat = rod.sees(middle, ground.normal);
                 seat.over(rod.radius + clear) > -LAYER - STEEP * size - TURNS
@@ -560,7 +566,7 @@ impl Drape {
                         }
                         let below = ground_at(usize::from(s));
                         *plane += below.plane * w;
-                        *sum += below.counts * w;
+                        *sum += w;
                     }
                 }
                 let [x, y, z, _] =
@@ -594,15 +600,17 @@ impl Drape {
                 // The planes of the samples lie above a round thigh between them. So the skin
                 // below the point counts.
                 let around = |k: usize| Patch::of(skin, &cut.skin.patch[k], cut.skin.reach[k]);
-                let (mut own, mut normal, aside) =
-                    patch.get_or_insert_with(|| around(below)).measure(p);
-                let mut k = below;
-                if aside > BESIDE * cut.skin.reach[k] {
-                    k = usize::from(walk(&cut.skin.near, &skin.place, ground.point, p, 12));
-                    (own, normal, _) = around(k).measure(p);
-                }
-                if normal.dot(up) > 0.5 && cut.encloses(guide, usize::from(cut.skin.limb[k])) {
-                    far = own + pattern.belt(skin, guide, k, p);
+                if ground.point != NONE {
+                    let (mut own, mut normal, aside) =
+                        patch.get_or_insert_with(|| around(below)).measure(p);
+                    let mut k = below;
+                    if aside > BESIDE * cut.skin.reach[k] {
+                        k = usize::from(walk(&cut.skin.near, &skin.place, ground.point, p, 12));
+                        (own, normal, _) = around(k).measure(p);
+                    }
+                    if normal.dot(up) > 0.5 && cut.encloses(guide, usize::from(cut.skin.limb[k])) {
+                        far = own + pattern.belt(skin, guide, k, p);
+                    }
                 }
                 // The heights go into the layer below the valley, and none of them changes
                 // places with another one.
