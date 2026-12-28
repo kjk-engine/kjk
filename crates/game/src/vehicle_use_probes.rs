@@ -19,8 +19,9 @@ use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 
 use super::{
     Action, Actions, AskedCamera, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide,
-    Key, Look, Place, Quat, SeatCamera, Seated, Travel, VehicleUse, angles_of, between, chase,
-    look_view_angles, looking, nearby, seated, side_turn, steer, turn_rates, turned_on_way,
+    Key, LEAVE_HELD_S, Look, Place, Quat, SeatCamera, Seated, Travel, VehicleUse, angles_of,
+    between, chase, look_view_angles, looking, nearby, seated, side_turn, steer, turn_rates,
+    turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -161,16 +162,22 @@ fn ship_follows_view() -> Result<String, String> {
 }
 
 /// The press of the use key that got the character into the seat does not get
-/// it out again, and the next one does.
+/// it out again, and the next one does. The console's `seat leave` is such a press too.
 fn use_key() -> Result<String, String> {
     let mut pilot = Pilot::new(Drive::riding()?);
     pilot.keys.set_held(Key::Use, true);
     let first = pilot.command()?.buttons & buttons::USE != 0;
     pilot.used.use_was_up = true;
     let next = pilot.command()?.buttons & buttons::USE != 0;
+    pilot.keys.set_held(Key::Use, false);
+    let none = pilot.command()?.buttons & buttons::USE != 0;
+    pilot.used.leaves_s = LEAVE_HELD_S;
+    let asked = pilot.command()?.buttons & buttons::USE != 0;
     check(
-        !first && next,
-        format!("the first press leaves: {first}, the next press leaves: {next}"),
+        !first && next && !none && asked,
+        format!(
+            "the first press leaves: {first}, the next press leaves: {next}, no press leaves: {none}, the console's command leaves: {asked}"
+        ),
     )
 }
 

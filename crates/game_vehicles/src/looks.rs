@@ -32,7 +32,7 @@ use kjk_game::ship_inside;
 use kjk_game::viewer::Placed;
 use sim::craft::CraftSystems;
 use sim::{DetQuat, InternId, SimId, Snapshot};
-use vehicle_api::{HardpointDef, PartDef, VehicleDef, model_place, turned};
+use vehicle_api::{HardpointDef, Inside, PartDef, VehicleDef, model_place, turned};
 use vfs::resolver::Resolver;
 
 use crate::boxes;
@@ -334,16 +334,10 @@ pub fn load<H: RenderHub>(
         let Some(shown) = looks.crafts.get_mut(id) else {
             continue;
         };
-        let inside = (vehicle.record.inside.as_ref()).filter(|_| cockpit.0 == Some(*id));
+        let inside = (vehicle.inside.as_ref()).filter(|_| cockpit.0 == Some(*id));
         match (inside, shown.room.is_some()) {
             (Some(inside), false) => {
-                let (room, textures) = ship_inside::cockpit(inside);
-                shown.room = Some(spawn(&Ready {
-                    model: plain_model(room),
-                    textures,
-                    place: Transform::IDENTITY,
-                    is_plain: false,
-                }));
+                shown.room = rooms_of(&mut looks.classes, vehicle, inside).map(&mut spawn);
             }
             (None, true) => rooms.extend(shown.room.take()),
             _ => {}
@@ -404,6 +398,30 @@ fn look(
         Look::Ready(ready) => ready.as_deref(),
         Look::Loading(_) => None,
     }
+}
+
+/// The rooms of `vehicle`. There are none while the light of their lamps is worked out.
+fn rooms_of<'l>(
+    classes: &'l mut BTreeMap<InternId, Look>,
+    vehicle: &VehicleDef,
+    inside: &Arc<Inside>,
+) -> Option<&'l Ready> {
+    look(
+        classes,
+        InternId::of(&format!("{}#inside", vehicle.name)),
+        || {
+            let (id, inside) = (vehicle.id, Arc::clone(inside));
+            AsyncComputeTaskPool::get().spawn(async move {
+                let (rooms, textures) = ship_inside::cockpit(id, &inside);
+                Some(Ready {
+                    model: plain_model(rooms),
+                    textures,
+                    place: Transform::IDENTITY,
+                    is_plain: false,
+                })
+            })
+        },
+    )
 }
 
 /// The model of `vehicle`. There is none while it is read.

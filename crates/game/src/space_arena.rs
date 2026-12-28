@@ -209,10 +209,13 @@ pub fn frame(cell: sim::CellId) -> sim::CellFrame {
 /// galaxy's time. `None` for every other level.
 #[cfg(feature = "wasm-mods")]
 pub fn in_galaxy(level: &sim::Level) -> Option<sim::InGalaxy> {
-    if level.name() != NAME {
-        return None;
-    }
-    let (stars, beside) = (level.universe(), InternId::of(BESIDE));
+    in_the_sky(level.universe()).filter(|_| level.name() == NAME)
+}
+
+/// The place of the stage among the stars. There is none when a mod took the station out of the
+/// records.
+pub fn in_the_sky(stars: &UniverseCatalog) -> Option<sim::InGalaxy> {
+    let beside = InternId::of(BESIDE);
     Some(sim::InGalaxy {
         spot: Some(space_api::Spot::In {
             system: stars.place(beside)?.system,

@@ -2071,7 +2071,18 @@ crates/vehicle_api/src/encounter.rs LATEST_S  # How long after the beginning of 
 crates/vehicle_api/src/encounter.rs MOST_SHIPS  # The most ships that one group can have
 crates/vehicle_api/src/hull.rs LINES  # How many lines along each side of a hull say how large it is
 crates/vehicle_api/src/inside.rs FAR_M  # record validation upper bound: how far from the middle of a ship a box of its room can be
-crates/vehicle_api/src/inside.rs MOST_BOXES  # record validation upper bound: how many boxes the room of a ship can have
+crates/vehicle_api/src/inside.rs FRAME_M  # the look of the frame around a doorway, which stops nobody
+crates/vehicle_api/src/inside.rs FRAME_OUT_M  # the look of the frame around a doorway, which stops nobody
+crates/vehicle_api/src/inside.rs GREY  # the colour of stairs and frames that have none in the record
+crates/vehicle_api/src/inside.rs MOST_BOXES  # record validation upper bound: how many boxes the rooms of a ship can have
+crates/vehicle_api/src/inside.rs MOST_HOLES  # record validation upper bound: how many doorways and windows a ship can have
+crates/vehicle_api/src/inside.rs MOST_ROOMS  # record validation upper bound: how many rooms a ship can have
+crates/vehicle_api/src/inside.rs MOST_SHAPES  # record validation upper bound: how many shapes the furniture of a ship can have
+crates/vehicle_api/src/inside.rs QUARTERS  # the four quarter turns, without rounding
+crates/vehicle_api/src/inside.rs STEP_M  # record validation: the highest step of stairs that a character of KOTOR walks up
+crates/vehicle_api/src/inside.rs THROUGH_M  # a hole for a window goes through every wall that a record can have
+crates/vehicle_api/src/inside.rs TOUCH_M  # room for the rounding of a place, in metres
+crates/vehicle_api/src/inside.rs WALL_M  # record validation bounds: the thinnest and the thickest wall
 crates/vehicle_api/src/mount.rs FULL_ROTATE  # The largest value of [`ControlFrame::rotate`]
 crates/vehicle_api/src/mount.rs FULL_TRANSLATE  # The largest value of [`ControlFrame::translate`]
 crates/vehicle_api/src/mount.rs HELD_BACK_M_S  # How much slower than it wants to be a creature can go before it gives up its speed, in metres per second. Something is in its way then

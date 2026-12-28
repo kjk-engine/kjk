@@ -26,6 +26,7 @@ use crate::fitting::{LoadoutDef, Misfit, PartNames, fitted};
 use crate::guidance::MissileGuide;
 use crate::handling::{HandlingModel, HookDef, ModelCost, ModelKey, Moving, VehicleModels};
 use crate::hull::{Ball, HitBox};
+use crate::inside::Inside;
 use crate::mount::MountDef;
 use crate::object::object;
 use crate::path::PathDef;
@@ -33,9 +34,9 @@ use crate::pilot::PilotModel;
 use crate::power::{ActiveDef, BALANCED, Channel, DELTAS, Effect, PartRules};
 use crate::records::{
     DAMAGE_TYPE, DUEL, DamageTypeRecord, DisabledBy, DisconnectPolicy, DuelRecord, ENCOUNTER,
-    FORMATION, FormationRecord, GUIDANCE, GUNNER, GuidanceRecord, HANDLING, HardpointRecord,
-    LOADOUT, MOUNT, ModelRecord, OBJECT, ObjectRecord, PART, PATH, PILOT, PartRecord, SHOT,
-    SeatKind, SeatRecord, ShotRecord, TURRET, VEHICLE, VehicleRecord,
+    FORMATION, FURNITURE, FormationRecord, FurnitureRecord, GUIDANCE, GUNNER, GuidanceRecord,
+    HANDLING, HardpointRecord, LOADOUT, MOUNT, ModelRecord, OBJECT, ObjectRecord, PART, PATH,
+    PILOT, PartRecord, SHOT, SeatKind, SeatRecord, ShotRecord, TURRET, VEHICLE, VehicleRecord,
 };
 use crate::scripts;
 use crate::sensors::{PlainSensors, SensorChange, SensorRules};
@@ -338,6 +339,8 @@ pub struct VehicleDef {
     pub ball: Option<Ball>,
     /// What only a thing in space has that nobody flies.
     pub object: Option<ObjectRecord>,
+    /// The rooms that characters walk about in, as boxes.
+    pub inside: Option<Arc<Inside>>,
 }
 
 /// A sphere of a hull, in metres and along the axes of the vehicle.
@@ -622,6 +625,7 @@ pub struct VehicleCatalog {
     gunners: BTreeMap<InternId, GunnerDef>,
     /// Each with the id of the record as a text.
     formations: BTreeMap<InternId, (String, FormationRecord)>,
+    furniture: BTreeMap<InternId, FurnitureRecord>,
     encounters: BTreeMap<InternId, EncounterDef>,
     /// How well the ships hit each other: by the vehicle and the pilot that attack, by the
     /// vehicle that is attacked, and by its pilot, which is [`InternId::NONE`] when the record
@@ -784,6 +788,11 @@ impl VehicleCatalog {
                 FORMATION => FormationRecord::checked(value).map(|formation| {
                     catalog.formations.insert(id, (name.to_string(), formation));
                 }),
+                FURNITURE => FurnitureRecord::read(value, "").and_then(|piece| {
+                    piece.check()?;
+                    catalog.furniture.insert(id, piece);
+                    Ok(())
+                }),
                 ENCOUNTER => EncounterDef::read(id, name, value).map(|encounter| {
                     catalog.encounters.insert(id, encounter);
                 }),
@@ -847,6 +856,7 @@ impl VehicleCatalog {
         }
         errors.extend(catalog.name_the_ridden());
         errors.extend(catalog.name_the_fought());
+        errors.extend(catalog.furnish(&wrong));
         errors.extend(catalog.loose_ends(&wrong));
         if errors.is_empty() {
             catalog.find_rest_heights();
@@ -952,6 +962,25 @@ impl VehicleCatalog {
                 tuning.and_then(|tuning| tuning.model.rest_height(&tuning.numbers, vehicle));
             vehicle.rest_height = height.unwrap_or(0.0);
         }
+    }
+
+    /// Makes the rooms inside of the ships. The records in `faulty` are left out, because each
+    /// of them has a message of its own already.
+    fn furnish(&mut self, faulty: &BTreeSet<InternId>) -> Vec<CatalogError> {
+        let mut errors = Vec::new();
+        for vehicle in self.vehicles.values_mut() {
+            let Some(record) = &vehicle.record.inside else {
+                continue;
+            };
+            match record.build(&self.furniture, |id| faulty.contains(&id)) {
+                Ok(inside) => vehicle.inside = Some(Arc::new(inside)),
+                Err(field) => errors.push(CatalogError {
+                    record: vehicle.name.clone(),
+                    field,
+                }),
+            }
+        }
+        errors
     }
 
     /// Finds the mount of each creature. A creature can have only one.
@@ -1846,6 +1875,7 @@ pub(crate) fn with_seats(
         reach,
         ball,
         object: None,
+        inside: None,
         record,
     })
 }

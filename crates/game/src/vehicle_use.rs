@@ -201,6 +201,9 @@ pub const EJECT_KEY: Key = Key::Security;
 /// How long this key has to be held, in seconds.
 const EJECT_HELD_S: f32 = 1.0;
 
+/// How long the console's `seat leave` holds the use key.
+const LEAVE_HELD_S: f32 = 0.1;
+
 /// A ship turns by less than this between two frames, in degrees.
 const MOST_TURN_DEG: f32 = 30.0;
 
@@ -307,6 +310,8 @@ pub struct VehicleUse {
     /// got the character in does not get it out again. The sim has this rule
     /// too, but a player who joined learns of the seat later than the host.
     use_was_up: bool,
+    /// How long the use key is still held because the console asked for that (`seat leave`).
+    leaves_s: f32,
     /// Whether the keys for the attack and for the other attack are held.
     fires: [bool; 2],
     /// Whether the key that docks is held.
@@ -442,6 +447,11 @@ impl VehicleUse {
                         .map(|left| [*left, numbers.get(1).copied().unwrap_or(0.0)]),
                     far: numbers.get(2).map_or(1.0, |far| far.clamp(0.1, 20.0)),
                 });
+                Ok(None)
+            }
+            ["leave"] => {
+                (self.seated).ok_or("You do not sit in a vehicle.")?;
+                self.leaves_s = LEAVE_HELD_S;
                 Ok(None)
             }
             [name] => {
@@ -885,6 +895,7 @@ fn take_keys(
         });
         seat.unwrap_or(false)
     });
+    used.leaves_s = (used.leaves_s - time.delta_secs()).max(0.0);
     for words in std::mem::take(&mut used.asked) {
         let around = (own.as_ref()).and_then(|own| ship_inside::around(own, &swap.level));
         let who = snapshot.standing(seat.0);
@@ -1088,8 +1099,9 @@ pub(crate) fn steer(
     let Some((used, seated)) = used.and_then(|used| Some((used, used.seated.as_ref()?))) else {
         return command;
     };
+    let leaves = (actions.held(Key::Use) && used.use_was_up) || used.leaves_s > 0.0;
     let buttons = [
-        (actions.held(Key::Use) && used.use_was_up, buttons::USE),
+        (leaves, buttons::USE),
         (used.fires[0], buttons::ATTACK),
         (used.fires[1], buttons::ALT_ATTACK),
     ];

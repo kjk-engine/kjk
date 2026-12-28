@@ -122,7 +122,8 @@ pub(crate) struct Start {
     /// `end_m01ab`, dark `lev_m40ac`: the combat lights' test beds), or
     /// `sandbox`, the same in the Star Forge's partly lit hall (the main
     /// menu options' Debug), with a terminal that edits the character, or
-    /// `ja:LEVEL`, a Jedi Academy level such as `ja:t1_sour`, to walk in.
+    /// `ja:LEVEL`, a Jedi Academy level such as `ja:t1_sour`, to walk in, or
+    /// `rooms:SHIP`, the rooms inside of a ship such as `rooms:freighter`.
     /// `kjk play`'s is `course` when it is left out
     #[arg(long)]
     pub(crate) stage: Option<String>,
@@ -492,6 +493,7 @@ pub(crate) fn run(
     let arena = stage == "arena"
         || stage == "floors"
         || stage == "space"
+        || stage.starts_with(kjk_game::stage::ROOMS)
         || stage == kjk_game::arena::SANDBOX
         || stage.starts_with("arena:")
         || stage.starts_with("arena@");

@@ -31,6 +31,9 @@ pub const JA_BODY: &str = "models/players/kyle/model.glm";
 /// (`Stage::module_arena`) has fallen when it dies (metres).
 const ARENA_PIT_BELOW: f32 = 100.0;
 
+/// `--stage rooms:<ship>` shows the rooms inside of a ship (`Stage::rooms`).
+pub const ROOMS: &str = "rooms:";
+
 /// A level to move in.
 pub struct Stage {
     pub name: String,
@@ -411,6 +414,68 @@ impl Stage {
         })
     }
 
+    /// The rooms inside of a ship without the ship around them, to look at them. `ship` is the id
+    /// of the record of the ship, or the name of one of kjk's ships, such as `freighter`. The
+    /// player stands where somebody gets up from the first seat. The windows show the sky of the
+    /// space stage.
+    fn rooms(
+        discovery: &Discovery,
+        ship: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        use crate::{arena, ship_inside, space_arena};
+        let stage = Self::space(discovery, anims, seats, profile, combat_modes)?;
+        let id = match ship.contains(':') {
+            true => ship.to_string(),
+            false => format!("kjk.vehicles:vehicle/{ship}"),
+        };
+        let vehicle = (stage.level.vehicles().vehicle(sim::InternId::of(&id)))
+            .ok_or_else(|| format!("there is no vehicle `{id}`"))?;
+        let rooms = (stage.level.inside_of(vehicle.id))
+            .ok_or_else(|| format!("the vehicle `{id}` has no rooms"))?;
+        // A station has no seats, and people come into it through its dock ports.
+        let spawn = (vehicle.seats.iter())
+            .find_map(|seat| seat.record.exits.first().copied())
+            .or_else(|| {
+                let doors = vehicle.hardpoints.iter().map(|hardpoint| &hardpoint.record);
+                let [x, y, z] = doors.map(|door| door.at).next()?;
+                let from_middle = |at: f32| at - at.clamp(-2.0, 2.0);
+                Some([from_middle(x), from_middle(y), z - 1.25])
+            })
+            .ok_or_else(|| format!("nobody can stand in the vehicle `{id}`"))?;
+        let mut module = (stage
+            .level
+            .module()
+            .ok_or("the stage has no module")?
+            .as_ref())
+        .clone();
+        module.entry = sim::module::Spot {
+            position: spawn,
+            yaw: 0.0,
+        };
+        let name = rooms.name().to_string();
+        let at = space_arena::in_the_sky(rooms.universe());
+        let mut scene = ship_inside::scene(&name, &rooms, vehicle.id, at.as_ref());
+        // The ship is in open space, so its windows are open.
+        (scene.models).retain(|model| model.ir.name != crate::ship_rooms::SHUTTERS);
+        let level = rooms.with_module(module).with_arena(sim::arena::Rules {
+            respawn: spawn,
+            yaw: 0.0,
+            ..arena::rules()
+        });
+        Ok(Stage {
+            name,
+            level,
+            spawn,
+            yaw: 0.0,
+            scene: Some(Box::new(scene)),
+            ..stage
+        })
+    }
+
     /// The port `name` of a server without game files (`crate::server_ports`). The characters
     /// come from KOTOR 1, whose star systems the server has too.
     fn server_port(
@@ -608,6 +673,9 @@ impl Stage {
             }
             crate::space_arena::NAME => {
                 Stage::space(discovery, anims, seats, profile, combat_modes)
+            }
+            _ if let Some(ship) = name.strip_prefix(ROOMS) => {
+                Stage::rooms(discovery, ship, anims, seats, profile, combat_modes)
             }
             _ if server_port::is_port(name) => {
                 Stage::server_port(discovery, name, anims, seats, profile, combat_modes)

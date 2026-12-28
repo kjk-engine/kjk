@@ -130,6 +130,7 @@ pub mod going_view;
 mod gpu_load;
 pub mod server_ports;
 pub mod ship_inside;
+pub mod ship_rooms;
 pub mod space_arena;
 pub mod space_bodies;
 mod space_sky;

@@ -35,12 +35,14 @@ pub const OBJECT: &str = "object";
 
 /// The kind in the id of the record of how well a ship hits another one.
 pub const DUEL: &str = "duel";
+/// The kind in the id of the record of something that stands in the rooms of ships.
+pub const FURNITURE: &str = "furniture";
 
 /// The channel of a seat that turns its turrets.
 pub(crate) const TURRET: &str = "turret";
 
 /// The kinds of records that this crate reads, each with its schema.
-pub fn schemas() -> [(&'static str, Shape); 15] {
+pub fn schemas() -> [(&'static str, Shape); 16] {
     [
         (VEHICLE, VehicleRecord::shape()),
         (HANDLING, ModelRecord::shape()),
@@ -57,6 +59,7 @@ pub fn schemas() -> [(&'static str, Shape); 15] {
         (ENCOUNTER, EncounterRecord::shape()),
         (DUEL, DuelRecord::shape()),
         (OBJECT, ObjectRecord::shape()),
+        (FURNITURE, FurnitureRecord::shape()),
     ]
 }
 
@@ -224,10 +227,145 @@ record! {
     /// The inside of a ship. All places are in metres from the middle of the ship. X is
     /// forward, Y is left and Z is up, as for the hull.
     pub struct InsideRecord {
-        /// The floor, the ceiling, the walls and what stands in the room.
-        walls: Vec<RoomBox>,
-        /// The windows. Nobody gets through them, and space is seen through them.
+        /// The rooms by their names. Each has a floor, a ceiling and four walls.
+        rooms: BTreeMap<String, RoomRecord> = BTreeMap::new(),
+        /// The openings from one room to the next. Each is a box that is cut out of the walls,
+        /// the floors and the ceilings of the rooms.
+        doorways: Vec<BoxRecord> = Vec::new(),
+        /// The stairs.
+        stairs: Vec<StairsRecord> = Vec::new(),
+        /// More boxes. They can be walls inside of a room, or a whole room without `rooms`.
+        walls: Vec<RoomBox> = Vec::new(),
+        /// The windows. Nobody gets through them, and space is seen through them. Each makes a
+        /// hole of its size in the wall of a room.
         windows: Vec<RoomBox> = Vec::new(),
+        /// What stands in the rooms.
+        furniture: Vec<PlacedRecord> = Vec::new(),
+    }
+}
+
+record! {
+    /// One room of a ship. The walls are outside of the box from `from` to `to`.
+    pub struct RoomRecord {
+        /// The rear right corner of the room on its floor.
+        from: [f32; 3],
+        /// The front left corner of the room under its ceiling.
+        to: [f32; 3],
+        /// How thick the walls, the floor and the ceiling are. Two rooms beside each other
+        /// that are twice as far apart have no gap between their walls.
+        wall_m: f32 = 0.15,
+        /// The colour of the walls: how much red, green and blue light they reflect, each from
+        /// 0 to 1. Without this field they are light grey.
+        walls: Option<[f32; 3]> = None,
+        /// The colour of the floor. Without this field it is that of the walls.
+        floor: Option<[f32; 3]> = None,
+        /// The colour of the ceiling. Without this field it is that of the walls.
+        ceiling: Option<[f32; 3]> = None,
+    }
+}
+
+record! {
+    /// A box without a colour. Its sides are parallel to those of the ship, or to those of the
+    /// piece of furniture that it belongs to.
+    pub struct BoxRecord {
+        /// The rear right corner at the bottom of the box.
+        from: [f32; 3],
+        /// The front left corner at the top of the box.
+        to: [f32; 3],
+    }
+}
+
+record! {
+    /// Stairs from one floor to a higher one. They fill the box from `from` to `to`, and the
+    /// last step is as high as the box.
+    pub struct StairsRecord {
+        /// The rear right corner at the bottom of the box.
+        from: [f32; 3],
+        /// The front left corner at the top of the box.
+        to: [f32; 3],
+        /// The direction in which the stairs go up, in degrees: 0 to the front of the ship, 90
+        /// to its left side, 180 to its rear and 270 to its right side.
+        up_deg: f32,
+        /// The colour of the steps. Without this field they are grey.
+        color: Option<[f32; 3]> = None,
+    }
+}
+
+record! {
+    /// A piece of furniture at its place in a ship.
+    pub struct PlacedRecord {
+        /// The record of the piece, such as `kjk.vehicles:furniture/chair`.
+        kind: String,
+        /// Where the middle of its foot is, in metres from the middle of the ship. For a piece
+        /// that hangs on a wall it is a place on the wall.
+        at: [f32; 3],
+        /// The direction in which the piece looks, in degrees: 0, 90, 180 or 270. It looks to
+        /// the front of the ship at 0 and to its left side at 90.
+        facing_deg: f32 = 0.0,
+        /// How long, wide and high the piece is. Without this field it has the size of its
+        /// record.
+        size: Option<[f32; 3]> = None,
+        /// The main colour of the piece. Without this field it has that of its record.
+        color: Option<[f32; 3]> = None,
+    }
+}
+
+record! {
+    /// Something that can stand in the rooms of ships. X is where it looks, Y is its left side
+    /// and Z is up. The middle of its foot is at `[0, 0, 0]`. A piece for a wall has the wall
+    /// behind it at x = 0.
+    pub struct FurnitureRecord {
+        /// How long, wide and high the piece is, in metres. A ship can give it another size.
+        size: [f32; 3],
+        /// The main colour: how much red, green and blue light it reflects, each from 0 to 1.
+        color: [f32; 3],
+        /// How bright the shapes that glow light the room. A lamp under a ceiling has 1.
+        light: f32 = 0.0,
+        /// The boxes that nobody gets through. Without this field the piece stops nobody.
+        solids: Vec<BoxRecord> = Vec::new(),
+        /// What is drawn.
+        shapes: Vec<ShapeRecord>,
+    }
+}
+
+choice! {
+    /// The form of one part of a piece of furniture.
+    pub enum ShapeKind {
+        /// A box.
+        Box = "box",
+        /// A cylinder that fills the box.
+        Cylinder = "cylinder",
+        /// The outer edge of a cylinder, without the rest of it.
+        Ring = "ring",
+    }
+}
+
+choice! {
+    /// A direction of a piece of furniture.
+    pub enum ShapeAxis {
+        X = "x",
+        Y = "y",
+        Z = "z",
+    }
+}
+
+record! {
+    /// One part of a piece of furniture, as it is drawn.
+    pub struct ShapeRecord {
+        /// The rear right corner at the bottom of the box around the shape.
+        from: [f32; 3],
+        /// The front left corner at the top of the box around the shape.
+        to: [f32; 3],
+        /// The form of the shape.
+        kind: ShapeKind = ShapeKind::Box,
+        /// The direction from one end of a cylinder or a ring to the other end.
+        along: ShapeAxis = ShapeAxis::Z,
+        /// How far the front of the shape leans down, in degrees. It turns around its middle.
+        pitch_deg: f32 = 0.0,
+        /// The colour of the shape. Without this field it has the main colour of the piece.
+        color: Option<[f32; 3]> = None,
+        /// Whether the shape glows in its colour.
+        glows: bool = false,
     }
 }
 

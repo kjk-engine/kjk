@@ -783,15 +783,23 @@ impl Level {
     /// systems and the mods of this level. The middle of the room is the middle of the ship.
     /// There is none when the record describes no room.
     pub fn inside_of(&self, ship: InternId) -> Option<Level> {
-        let vehicle = self.vehicles.vehicle(ship)?;
-        let room = vehicle.record.inside.as_ref()?;
-        let solids = room
+        let inside = self.vehicles.vehicle(ship)?.inside.as_ref()?;
+        let solids = inside
             .solids()
-            .map(|one| collision::Solid::level(one.from, one.to));
-        let solids = solids.fold(collision::BoxWorld::new(), collision::BoxWorld::with);
+            .map(|(from, to)| collision::Solid::level(from, to));
+        let boxes = collision::BoxWorld {
+            solids: solids.collect(),
+        };
+        // Nobody walks on the furniture, which comes last.
+        let floors = boxes.floors(
+            inside.walls.len() + inside.windows.len(),
+            (collision::player::STAND_HEIGHT - collision::player::SOLE_Z) * collision::UNIT,
+        );
+        let nav = NavMesh::build(&floors, crate::walk::CLEARANCE * collision::UNIT);
         Some(Level {
             name: inside_name(ship),
-            collision: Arc::new(solids),
+            collision: Arc::new(boxes),
+            nav: Some(Arc::new(nav)),
             kind: CellKind::Interior,
             crafts: Arc::new([]),
             digests: Arc::new(OnceLock::new()),

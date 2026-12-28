@@ -154,7 +154,8 @@ With `kjk net host-space --no-traffic` no other ships fly through the star syste
 `--record` that host keeps recordings of the last hour in its run folder. Travel was tried out
 only in checks without a picture so far.
 
-The courier has a room inside. While it flies in open space, everybody on board can leave the
+The courier, the freighter and the frigate have rooms inside. While such a ship flies in open space,
+everybody on board can leave the
 seat with the use key and walk about in the ship. The windows show space, the star and the other
 ships. A ship that nobody steers comes to a stop. If it should fly on, give it an order before
 you get up, for example with the key "Power Wheel". A journey to another place also goes on
@@ -362,34 +363,78 @@ A player can stand up from a seat while the ship flies, when the record describe
 inside of the ship. The game then makes this room by itself. Without the field `inside`
 nobody can stand up in open space, unless the server has made an inside for the ship.
 
-The room is made of boxes. Their sides are parallel to the sides of the ship, and their
-places count from the middle of the ship like all other places of the record. So the exits of
-the seats, the doorways and the spots for repairs have to be inside of the room and on its
-floor.
+The places in the room count from the middle of the ship like all other places of the record. The
+exits of the seats, the doorways of the dock ports and the spots for repairs therefore have to be
+inside of the room and on its floor. All walls are parallel to the sides of the ship.
 
 ```toml
+[fields.inside.rooms.cockpit]
+from = [4.0, -2.0, -1.0]
+to = [8.0, 2.0, 1.4]
+walls = [0.55, 0.6, 0.66]
+[fields.inside.rooms.hold]
+from = [-6.0, -3.0, -1.0]
+to = [3.7, 3.0, 1.6]
+floor = [0.3, 0.3, 0.32]
+
 [fields.inside]
-walls = [
-    # The floor, and a wall in green.
-    { from = [-9.0, -3.0, -1.5], to = [9.0, 3.0, -1.0] },
-    { from = [-9.0, 2.6, -1.0], to = [7.0, 3.0, 1.5], color = [0.2, 0.5, 0.3] },
-]
-windows = [
-    { from = [7.0, 2.75, -1.0], to = [9.0, 2.85, 1.5] },
+# The doorway from the hold to the cockpit goes through the walls of both.
+doorways = [{ from = [3.6, -0.7, -1.0], to = [4.1, 0.7, 1.1] }]
+windows = [{ from = [8.05, -1.6, -0.1], to = [8.1, 1.6, 1.0] }]
+furniture = [
+    { kind = "kjk.vehicles:furniture/chair", at = [6.0, 0.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/console", at = [7.2, 0.0, -1.0], facing_deg = 180.0 },
+    { kind = "kjk.vehicles:furniture/lamp", at = [0.0, 0.0, 1.6] },
 ]
 ```
 
 | Field | Meaning |
 |---|---|
-| `walls` | The floor, the ceiling, the walls and everything that stands in the room. There has to be at least one box. |
+| `rooms` | The rooms, each with a name. The game puts a floor, a ceiling and four walls around each room. |
+| `rooms.<name>.from`, `to` | The corner of the room with the smallest numbers, and the corner with the largest numbers. |
+| `rooms.<name>.wall_m` | How thick the walls, the floor and the ceiling are. It is 0.15 m without this field. |
+| `rooms.<name>.walls`, `floor`, `ceiling` | The colours: how much red, green and blue light they reflect, each from 0 to 1. |
+| `doorways` | Boxes that are cut out of the walls, the floors and the ceilings. Each doorway gets a frame. |
+| `stairs` | Stairs in the box from `from` to `to`. `up_deg` is the direction in which they go up: 0 to the front of the ship, 90 to its left side, 180 to its rear and 270 to its right side. The last step is as high as the box. |
 | `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. |
-| `from`, `to` | The corner of a box with the smallest numbers, and the corner with the largest numbers. |
-| `color` | How much red, green and blue light the box reflects, each from 0 to 1. |
+| `walls` | More boxes, such as a wall inside of a room. A box can have a `color`. A record without `rooms` can also make its whole room from such boxes. |
+| `furniture` | What stands in the rooms. `kind` is the record of the piece and `at` is the middle of its foot. `facing_deg` is 0, 90, 180 or 270. `size` and `color` change the piece. |
 
-The walls and the windows can have 512 boxes together. Let the floor go on for about 1.3 m
-behind a dock port and behind the door to a ramp, and put a wall there. A character then has
-room to walk through the doorway while the ship is docked, and it cannot fall out of the ship
-at other times.
+The rooms, the stairs and the furniture can have 2,048 boxes together. A ship can have 128 rooms, and
+512 doorways and windows together. Let the floor go on for about 1.3 m behind a dock port and behind
+the door to a ramp, and put a wall there. A character then has room to walk through the doorway while
+the ship is docked, and it cannot fall out of the ship at other times.
+
+The courier, the freighter, the frigate and the station of kjk have rooms with furniture. The courier
+has a cabin with an airlock. The freighter has a cockpit, a hold, quarters for the crew, a sick bay,
+engineering, an engine room and an airlock. The frigate has three floors. They have a bridge, cabins,
+a mess, a sick bay, an armoury, a training room, gun rooms, a cargo room, engineering, a drive room
+and an engine hall. The station has a hall, a workshop, a cantina, a store, a control room and two
+airlocks. The escape pods and the boarding pod have no rooms, because nobody can stand in them.
+
+`kjk play --stage rooms:freighter` shows the rooms of a ship without a flight. The name behind the
+colon is the name of a ship of kjk or the ID of a record.
+
+#### Furniture
+
+A piece of furniture is a record of the kind `furniture`. X is where the piece looks, Y is its left
+side and Z is up. The middle of its foot is at `[0, 0, 0]`. A piece for a wall has the wall behind it
+at x = 0.
+
+| Field | Meaning |
+|---|---|
+| `size` | How long, wide and high the piece is, in metres. |
+| `color` | The main colour of the piece. |
+| `light` | How bright the glowing shapes of the piece light the room. A lamp under a ceiling has 1. |
+| `solids` | The boxes that nobody gets through. Without them the piece stops nobody. |
+| `shapes` | What is drawn. Each shape has a box from `from` to `to`. `kind` is `box`, `cylinder` or `ring`, and `along` is the direction of a cylinder. `pitch_deg` leans the shape to the front. `color` gives it an own colour, and with `glows = true` it glows. |
+
+kjk has these pieces, all under `kjk.vehicles:furniture/`: `chair`, `console`, `screen`, `bunk`,
+`holotable`, `table`, `bench`, `locker`, `crate`, `barrel`, `shelf`, `column`, `pipes`, `machine`,
+`reactor`, `engine`, `lamp`, `medical_bed`, `pod_hatch`, `airlock_hatch` and `ladder`.
+
+The game works out the light of the lamps once when it loads the room. The light of the lamps falls
+on the walls and the furniture, and they throw shadows.
 
 Whoever walks about in the room sees the people who sit in the seats of the ship, with the
 animations of their seats. These people can only be looked at. They cannot be spoken to or
@@ -1456,6 +1501,8 @@ squads (`world/craft_squads.rs`), the functions of mods for parts and AI pilots
 run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`), the crews that board each other's ships (`universe_boarding.rs`), the ramps of ships that have landed (`universe_ramps.rs`) the seats inside a ship
 (`universe_aboard.rs`) and the rooms that ships get by themselves (`universe_insides.rs`). `docs/SIM.md` describes these two.
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
+`crates/vehicle_api/src/inside.rs` makes the boxes of the rooms from the record.
+`crates/game/src/ship_rooms.rs` makes the model of the rooms and works out the light of the lamps.
 `crates/game/src/ship_inside.rs` draws the room inside of a ship, the people in its seats and what is
 outside of its windows. Those people are in the cell of the ship. `Snapshot::with_guests` puts them
 into the snapshots of the room for the view. `crates/game/src/vehicle_use.rs` has the keys, the camera and the poses, and
@@ -1658,8 +1705,6 @@ records whose IDs give the same number are refused when the game loads.
 - A workshop for vehicles on the ground. The console command `refit` changes their parts.
 - Pieces of a ship that breaks up, and bodies that drift in space. The ship is only gone. A mod can
   leave an object behind in its place.
-- A room inside of the freighter, the frigate and the other ships of kjk. Only the courier has one,
-  and its walls are plain boxes without furniture.
 - The people who walk about in the room of a ship, as somebody with the camera `cockpit` in the same
   ship sees them.
 - Vehicles that follow a path from one cell into the next.
