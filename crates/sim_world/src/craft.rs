@@ -1760,7 +1760,7 @@ pub struct CraftShot {
 
 impl CraftShot {
     /// How many bytes [`Self::encode_list`] writes for each shot.
-    pub const BYTES: usize = 55;
+    pub const BYTES: usize = 56;
 
     /// The time from which on the shot flies.
     pub fn from_ms(&self) -> u64 {
