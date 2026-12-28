@@ -3385,3 +3385,35 @@ Each rank plays its own animation, for every kind of melee weapon and for bare
 hands. If the table has no animation for a rank, the character plays the one of
 the next lower rank. The rule is `rounds::Table::feat_row`, and the test is
 `feat_attacks_swing_their_own_clip_in_both_games`.
+
+## Beaten duelists and Darth Malak (28 December 2026)
+
+### B1. Darth Malak stands up instead of dying
+
+#### 1. Reported problem
+
+Darth Malak kneels through his last conversation on the Star Forge. At its end
+he stands up, and does not fall down dead.
+
+#### 2. What we think the problem is
+
+The last line of the conversation plays the animation `dead` on him. In his own
+model this animation is one still pose with a length of 0 seconds. kjk left out
+every animation of that length when it loaded a character, so it had nothing to
+draw and he stood.
+
+The same happened to the still pose `paralyzed`, which 16 models of creatures
+have in KOTOR 1 and 27 in KOTOR 2. Examples are the kinrath, the tuk'ata and
+the rancor. Such a creature went on breathing and moving under Stasis.
+
+#### 3. How the original game does it
+
+The model says that the animation is a pose. The character is put in it and
+stays in it until something else plays.
+
+#### 4. How kjk does it now
+
+A still pose is loaded and drawn as any other animation. `Animator::looped`
+answers where in its animation a character is, and a still pose is always at
+its start. The check is `still poses of length 0 are drawn`, a part of the test
+`transition_blends`.

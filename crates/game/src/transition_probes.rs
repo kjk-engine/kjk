@@ -67,6 +67,7 @@ pub fn probes() -> Checks {
             "frame-zero clip event fires on replacing clip",
             frame_zero_event(),
         ),
+        ("still poses of length 0 are drawn", still_poses_drawn()),
     ];
     let asset_checks: Checks = match Assets::load() {
         Ok(harness_data) => ASSET_PROBES
@@ -944,7 +945,7 @@ pub(crate) fn synthetic_bound(specs: &[ClipSpec<'_>]) -> crate::acting::Bound {
     ir.nodes[0].animated = true;
     let entity = world.spawn(Transform::IDENTITY).id();
     let node = ir.nodes[0].name.clone();
-    specs
+    let clips: Vec<_> = specs
         .iter()
         .map(|&(id, name, length, transition, events)| {
             let clip = Arc::new(asset_odyssey::anim::AnimationIr {
@@ -963,13 +964,10 @@ pub(crate) fn synthetic_bound(specs: &[ClipSpec<'_>]) -> crate::acting::Bound {
                     .map(|&(at, event)| (at, event.to_string()))
                     .collect(),
             });
-            let animator = crate::scene::unbound(&ir, &clip)
-                .expect("synthetic unbound")
-                .bind(&[entity])
-                .expect("synthetic bound");
-            (id, animator)
+            (id, clip)
         })
-        .collect()
+        .collect();
+    crate::acting::unbound(&ir, &clips).bind(&Arc::from([entity]))
 }
 
 fn gait_catch_up() -> Result<String, String> {
@@ -1137,6 +1135,39 @@ fn stale_fading_unit() -> Result<String, String> {
         }
     }
     check(!resurrected, format!("resurrected={resurrected}"))
+}
+
+/// A clip of length 0 is one still pose. A character shows it while a script's
+/// looping animation or the engine's hold plays it. Darth Malak's own model
+/// has such a `dead`, and he stood up at his death. Beasts such as the rancor
+/// have such a `paralyzed`.
+fn still_poses_drawn() -> Result<String, String> {
+    const KNEEL: u16 = 32;
+    let stills = [(26, "dead"), (crate::acting::PARALYZED, "paralyzed")];
+    let mut seen = Vec::new();
+    for (still, name) in stills {
+        let bound = synthetic_bound(&[
+            (KNEEL, "kdtlksad", 4.0, 0.25, &[]),
+            (still, name, 0.0, 0.25, &[]),
+        ]);
+        let mut shows = crate::acting::Shows::default();
+        let play = |animation, since| Acting {
+            animation,
+            since,
+            ms: u32::MAX,
+            origin: Default::default(),
+        };
+        shows.follow(Some(play(KNEEL, 0)), (true, false, true, true), 0.0);
+        for ms in [1000.0, 1016.0, 6000.0] {
+            shows.follow(Some(play(still, 1000)), (true, false, true, true), ms);
+        }
+        let shown: Vec<_> = shows
+            .shown(&bound, 6000.0, (0, None))
+            .map(|(clip, at, weight)| (clip.clip().name.clone(), at, weight))
+            .collect();
+        seen.push((shown == [(name.to_string(), 0.0, 1.0)], shown));
+    }
+    check(seen.iter().all(|(whole, _)| *whole), format!("{seen:?}"))
 }
 
 fn frame_zero_event() -> Result<String, String> {

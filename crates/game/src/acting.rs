@@ -1870,9 +1870,6 @@ pub fn unbound(
             (false, true) => Arc::new(kneel(clip, ir, root.as_deref())),
             (false, false) => Arc::clone(clip),
         };
-        if clip.length <= 0.0 {
-            continue;
-        }
         let root_override = if upper_only { root.as_deref() } else { None };
         if let Some(bound) = crate::scene::unbound_under(ir, &clip, root_override) {
             out.push((*animation, Arc::new(bound)));
@@ -1880,7 +1877,7 @@ pub fn unbound(
     }
     if let Some(root) = root.as_deref() {
         for (animation, clip) in clips {
-            if !(attack.contains(animation) || unarmed.contains(animation)) || clip.length <= 0.0 {
+            if !(attack.contains(animation) || unarmed.contains(animation)) {
                 continue;
             }
             if let Some(bound) = crate::scene::unbound_under(ir, clip, Some(root)) {
@@ -2402,7 +2399,7 @@ fn shown<'a>(
     let at = if plays_once(acting.animation) {
         clip_at.min(length)
     } else {
-        clip_at % length
+        animator.looped(clip_at)
     };
     (weight > 0.0).then_some((animator, at, weight))
 }
@@ -2441,6 +2438,6 @@ fn ready<'a>(
     let end = acting.since as f64 + f64::from(clip.length()) * 1000.0;
     let fade = f64::from(stance.transition()) * 1000.0;
     let weight = ((ms - (end - fade)) / fade).clamp(0.0, 1.0) as f32;
-    let at = (((ms - end).max(0.0) / 1000.0) as f32) % stance.length();
+    let at = stance.looped(((ms - end).max(0.0) / 1000.0) as f32);
     (weight > 0.0).then_some((stance, at, weight))
 }
