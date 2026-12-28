@@ -738,7 +738,7 @@ fn host_with_token(probes: &mut Probes) {
     room.server().start();
     room.begin_with(&MIA_LEADS);
     let until = room.now.plus(seconds(60) as u64 * STEP_US);
-    let kept = room.server().reserve_for_host(key, until);
+    let kept = room.server().reserve_for_host(key, until, true);
     // Somebody who is faster than the host's own game does not get the seat.
     let late = room.join("Late", BUILD);
     room.pump(20);
@@ -754,11 +754,12 @@ fn host_with_token(probes: &mut Probes) {
         room.seat(late),
         room.seat(host),
     ];
+    let is_new = room.server().is_new_in(Seat(1));
     probes.check(
         "lobby: a host whose player joins with a token",
-        "Mia has seat 0 and Kalle seat 2. The seat 1 is kept for the host's own player, and somebody else who joins before gets none",
-        kept == Some(Seat(1)) && seats == [Some(0), Some(2), None, Some(1)],
-        format!("kept {kept:?}, seats {seats:?}"),
+        "Mia has seat 0 and Kalle seat 2. The seat 1 is kept for the host's own player, who gets a new character, and somebody else who joins before gets none",
+        kept == Some(Seat(1)) && seats == [Some(0), Some(2), None, Some(1)] && is_new,
+        format!("kept {kept:?}, seats {seats:?}, a new character: {is_new}"),
     );
 
     let here = SocketAddr::from(([127, 0, 0, 1], 4_000));

@@ -162,6 +162,8 @@ struct Reserved {
     key: SeatKey,
     seat: Seat,
     until: NetTime,
+    /// The player never had this seat, and has no character yet.
+    is_new: bool,
 }
 
 /// What a server keeps of a seat's token when the player has no connection. It is a hash,
@@ -1738,6 +1740,16 @@ impl Server {
     /// when the player has an open connection, when somebody has the seat, or when it is kept
     /// for somebody else. A player who was sent away and comes back is not sent away again.
     pub fn reserve(&mut self, seat: Seat, key: SeatKey, until: NetTime) -> bool {
+        self.keep(Reserved {
+            key,
+            seat,
+            until,
+            is_new: false,
+        })
+    }
+
+    fn keep(&mut self, new: Reserved) -> bool {
+        let Reserved { key, seat, .. } = new;
         let mut open = self.connections.iter().flatten();
         if open.any(|slot| SeatKey::of(slot.conn.token) == Some(key)) {
             return false;
@@ -1747,7 +1759,7 @@ impl Server {
             && (self.reserved.iter()).all(|other| other.seat != seat || other.key == key);
         if is_open {
             self.reserved.retain(|other| other.key != key);
-            self.reserved.push(Reserved { key, seat, until });
+            self.reserved.push(new);
             self.sent_away.retain(|sent| sent.key != key);
         }
         is_open
@@ -1755,12 +1767,20 @@ impl Server {
 
     /// The player who hosts will not play in this process, but joins like the others. Keeps a
     /// seat until `until` for that player, whose token has the key `key`. It is the first
-    /// seat when nobody has it, and else the one that a co-op lobby gave to the host. The answer
-    /// is the seat, or none when both have a player.
-    pub fn reserve_for_host(&mut self, key: SeatKey, until: NetTime) -> Option<Seat> {
+    /// seat when nobody has it, and else the one that a co-op lobby gave to the host. The player
+    /// needs a character when `is_new` ([`Self::is_new_in`]). The answer is the seat, or none when
+    /// both have a player.
+    pub fn reserve_for_host(&mut self, key: SeatKey, until: NetTime, is_new: bool) -> Option<Seat> {
         self.in_process.clear();
         let own = [Seat(0), Seat(self.host_seat)];
-        own.into_iter().find(|seat| self.reserve(*seat, key, until))
+        own.into_iter().find(|seat| {
+            self.keep(Reserved {
+                key,
+                seat: *seat,
+                until,
+                is_new,
+            })
+        })
     }
 
     /// Where the player who hosts is connected, whose token has the key `key`
@@ -1875,7 +1895,7 @@ impl Server {
             let at = (self.reserved.iter()).position(|reserved| reserved.key == key)?;
             Some((at, token))
         });
-        let is_new = live.is_none() && back.is_none();
+        let is_new = live.is_none() && back.is_none_or(|(at, _)| self.reserved[at].is_new);
         let (index, token) = match (live, back) {
             (Some((old, seat, token)), _) => {
                 self.end(now, old, Refusal::Kicked("joined again".into()), false);
@@ -2724,7 +2744,8 @@ impl Server {
 
     /// Whether the seat was free when the player in it came. It is false for a player who
     /// came back, or whose ship came from another server, because the seat was kept then
-    /// (`Self::reserve`).
+    /// (`Self::reserve`). It is true for a player who hosts and has no character yet
+    /// (`Self::reserve_for_host`).
     pub fn is_new_in(&self, seat: Seat) -> bool {
         let slot = self.connections.get(usize::from(seat.0));
         slot.and_then(Option::as_ref)
@@ -3328,6 +3349,7 @@ impl Server {
                 key,
                 seat: slot.conn.seat,
                 until: now.plus(RECONNECT_US),
+                is_new: false,
             });
         }
         self.leave_cells(&slot.conn);

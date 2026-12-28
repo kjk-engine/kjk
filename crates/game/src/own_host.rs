@@ -581,6 +581,8 @@ impl Begins<'_> {
             ..config(&spec.joins, self.seats, credentials)
         };
         let has_ja = self.has_ja;
+        // Nobody has a character in a stage yet, and in a campaign the player has one.
+        let is_new = matches!(self.request, LevelRequest::Stage(_));
         let (mut server, transport) = match lobby {
             Some(lobby) => lobby.hand_over(config, self.request, (allows, has_ja))?,
             None => {
@@ -593,7 +595,7 @@ impl Begins<'_> {
         server.set_pause_rule(self.level.session_rules().pause);
         let token = own_token();
         let until = solo::now().plus(OWN_SEAT_US);
-        let seat = SeatKey::of(token).and_then(|key| server.reserve_for_host(key, until));
+        let seat = SeatKey::of(token).and_then(|key| server.reserve_for_host(key, until, is_new));
         seat.ok_or("no seat is free for the player who hosts")?;
         Ok(Listening {
             server,
