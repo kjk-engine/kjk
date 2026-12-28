@@ -473,6 +473,8 @@ fn run(case: &Case) -> Result<Seen, String> {
     let medpacs = state
         .make_item(&items, "medpac", holder, MEDPACS, None)
         .ok_or("no medpac")?;
+    // The caller runs its script once, not also as its first heartbeat.
+    state.pending.retain(|event| event.script != case.script);
     state
         .pending
         .push_back(Pending::new(case.script, ObjectId(caller.0)));
