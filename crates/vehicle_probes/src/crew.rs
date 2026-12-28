@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::time::Instant;
 
 use collision::{BoxWorld, UNIT};
 use net::netem::Conditions;
@@ -56,6 +57,9 @@ pub const WALKER: usize = 1;
 const COPILOT_SEAT: u8 = 1;
 
 const PLAYERS: u8 = 2;
+
+/// How long a check may take for one part of a session, in seconds of the computer's clock.
+const LONGEST_S: u64 = 300;
 
 /// One frame of the players' games, in seconds.
 pub const FRAME_S: f64 = 0.008;
@@ -316,7 +320,9 @@ impl Crew {
         works.saturating_sub(seen) as f32 * FRAME_S as f32
     }
 
-    /// Lets the players play until all of them are done.
+    /// Lets the players play until all of them are done. It ends with an error as soon as
+    /// something is wrong for a client, and when the check itself takes longer than
+    /// [`LONGEST_S`].
     pub fn play<const PLAYERS: usize>(
         &mut self,
         what: &str,
@@ -324,6 +330,7 @@ impl Crew {
         mut each: impl FnMut(&Self) -> Result<[Doing; PLAYERS], String>,
     ) -> Result<f64, String> {
         let frames = (most_s / FRAME_S) as u32;
+        let begun = Instant::now();
         for frame in 0..frames {
             let doing = each(self)?;
             if doing.iter().all(|doing| doing.is_done) {
@@ -337,6 +344,15 @@ impl Crew {
             }
             self.rig.run(FRAME_S);
             self.watch();
+            let (wrong, played) = (self.rig.faults(), f64::from(frame) * FRAME_S);
+            if !wrong.is_empty() {
+                return Err(format!("{what}: wrong after {played:.1} s: {wrong:?}"));
+            }
+            if begun.elapsed().as_secs() > LONGEST_S {
+                return Err(format!(
+                    "{what}: the check played only {played:.1} s of the game in {LONGEST_S} s"
+                ));
+            }
         }
         let at: Vec<_> = (0..PLAYERS)
             .map(|player| self.own(player).map(|own| (own.cell, own.at)))
