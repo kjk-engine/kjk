@@ -62,6 +62,8 @@ pub enum Command {
     /// (degrees about Z from +X) and pitch (degrees, up positive), with an
     /// optional vertical field of view (degrees).
     Camera(CameraPose),
+    /// Moves the area's first sun to the way toward it (game space).
+    Sun([f32; 3]),
     /// Freezes animation time (scrolling textures, flip-books) at a number
     /// of seconds, or lets it run again (`anim run`), so shots repeat.
     Anim(Option<f32>),
@@ -154,6 +156,7 @@ const CLIP_FPS: u32 = 12;
 const RAIN_USAGE: &str =
     "rain takes from, to, seconds and a start in seconds (rain 0 1 30 8), or off";
 const LIGHTNING_USAGE: &str = "lightning takes a flash clip from 1 to 3, metres along X and Y off the character, and a time on the film clock in seconds";
+const SUN_USAGE: &str = "sun takes three numbers: the way toward the sun in game space (sun -0.1 -1 0.2)";
 const CAMERA_USAGE: &str = "camera takes five or six numbers: x y z yaw pitch [fov]";
 const SIZE_USAGE: &str =
     "size takes a width and a height in pixels, each from 1 to 8192, or 0 0 for a minimized window";
@@ -209,6 +212,7 @@ impl fmt::Display for Command {
                 strike.clip, strike.aside[0], strike.aside[1], strike.at
             ),
             Command::Dump(name) => write!(f, "dump {name}"),
+            Command::Sun([x, y, z]) => write!(f, "sun {x} {y} {z}"),
             Command::Camera(pose) => {
                 write!(
                     f,
@@ -605,6 +609,14 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
                 })
             }
             ("camera", _) => return Err(error(CAMERA_USAGE)),
+            ("sun", [x, y, z]) => {
+                let way = [x, y, z].map(|word| word.parse().unwrap_or(f32::NAN));
+                if !way.iter().all(|part| part.is_finite()) || way == [0.0; 3] {
+                    return Err(error(SUN_USAGE));
+                }
+                Command::Sun(way)
+            }
+            ("sun", _) => return Err(error(SUN_USAGE)),
             ("anim", ["run"]) => Command::Anim(None),
             ("anim", [seconds]) => Command::Anim(Some(
                 seconds

@@ -299,6 +299,12 @@ Move camera to x y z (meters) with yaw and pitch (degrees), plus optional FOV.
 
 Available: --cmds scripts only. Example: `camera 20 20 1.5 90 0 60`
 
+### `sun WORDS`
+
+Move the area's first sun: the way toward it as x y z.
+
+Available: --cmds scripts only. Example: `sun -0.1 -1 0.2`
+
 ### `anim SECONDS`
 
 Freeze animation and game time at SECONDS, or resume with "anim run".

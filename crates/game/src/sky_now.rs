@@ -423,7 +423,10 @@ impl Plugin for SkyNowPlugin {
         app.init_resource::<SkyNow>().add_systems(
             Update,
             (
-                follow_scene.in_set(SkySet).before(crate::scene::SceneSpawn),
+                (follow_scene, take_asked_sun)
+                    .chain()
+                    .in_set(SkySet)
+                    .before(crate::scene::SceneSpawn),
                 state_facts.before(console::ConsoleQueue),
             ),
         );
@@ -462,6 +465,22 @@ pub fn follow_scene(
         sky.baked_light(),
     ));
     now.take(sky);
+}
+
+/// Moves the first sun where a script asked for it (`sun X Y Z`).
+fn take_asked_sun(
+    asked: Option<Res<console::SunRequest>>,
+    mut now: ResMut<SkyNow>,
+    mut commands: Commands,
+) {
+    let Some(asked) = asked else { return };
+    commands.remove_resource::<console::SunRequest>();
+    let [x, y, z] = asked.0;
+    let mut suns = now.suns;
+    if let Some(sun) = &mut suns.first {
+        sun.way = Vec3::new(x, z, -y).normalize_or_zero();
+        now.set_suns(suns);
+    }
 }
 
 impl Reader {

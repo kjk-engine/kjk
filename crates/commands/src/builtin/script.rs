@@ -92,6 +92,12 @@ pub static SPECS: &[Spec] = &[
         "camera 20 20 1.5 90 0 60",
     ),
     verb(
+        "sun",
+        &[REST],
+        "Move the area's first sun: the way toward it as x y z.",
+        "sun -0.1 -1 0.2",
+    ),
+    verb(
         "anim",
         &[Arg::new("SECONDS", ArgKind::Word)],
         "Freeze animation and game time at SECONDS, or resume with \"anim run\".",
