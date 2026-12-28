@@ -62,7 +62,7 @@ use sim::{
 };
 
 pub mod cells;
-mod pictures;
+pub(super) mod pictures;
 
 use self::cells::{CellAudit, CellSet, MAX_TICK};
 pub use self::pictures::CellPicture;

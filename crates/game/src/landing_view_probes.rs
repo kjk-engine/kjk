@@ -21,6 +21,7 @@ fn on_the_way(site: &SiteDef, is_up: bool, over: f64) -> Way<'_> {
             until_ms: BEGIN_MS + u64::from(site.record.least_ms),
         },
         now_ms: BEGIN_MS + (all * over) as u64,
+        is_moored: false,
     }
 }
 

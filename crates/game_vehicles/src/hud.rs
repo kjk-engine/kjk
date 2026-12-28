@@ -989,6 +989,9 @@ fn travel_line(travel: &Travel, now_ms: u64, name: impl Fn(InternId) -> String) 
                 (false, false) => format!("Waiting for a landing place at {site}"),
             }
         }
+        (Travel::Moored(_), site) => {
+            format!("Docked at {}", site.unwrap_or_else(String::new))
+        }
     }
 }
 

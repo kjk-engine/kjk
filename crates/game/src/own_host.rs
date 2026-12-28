@@ -320,6 +320,7 @@ impl OwnHost {
         let answers = Arc::new(AtomicBool::new(false));
         let answering = Arc::clone(&answers);
         let run = move || {
+            let _timer = net::io::FineTimer::start();
             let (now, added) = (solo::now(), AddedInterest::default());
             let Plays {
                 universe,

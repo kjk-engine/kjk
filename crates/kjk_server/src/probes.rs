@@ -604,6 +604,7 @@ listen = "127.0.0.1:7401"
     let settings = read(right).expect("the right settings");
     assert_eq!(settings.folder, Path::new("server").join("saves"));
     assert_eq!((settings.seats, settings.cells), (32, 16));
+    assert_eq!(settings.player_kb_s, 0, "no limit without the setting");
     assert_eq!(settings.universes[0].address, settings.universes[0].listen);
     Ports::new(&settings).expect("the world of the right settings");
 
@@ -613,6 +614,7 @@ listen = "127.0.0.1:7401"
         (right.replace("folder", "folders"), "folder"),
         (format!("seats = 65\n{right}"), "`seats`"),
         (format!("cells = 17\n{right}"), "`cells`"),
+        (format!("player_kb_s = -1\n{right}"), "`player_kb_s`"),
         (format!("seat = 5\n{right}"), "`seat`"),
         (format!("{right}{second}"), "two universes"),
         (right.replace("127.0.0.1:7401", "0.0.0.0:7401"), "`address`"),
@@ -623,6 +625,13 @@ listen = "127.0.0.1:7401"
         let why = read(&text).expect_err(names);
         assert!(why.contains(names), "{why:?} does not name {names}");
     }
+    let one_game = format!("kotor1 = \"one\"\n{right}");
+    let why = read(&one_game).expect_err("KOTOR 2 is missing");
+    assert!(why.contains("`kotor2`"), "{why}");
+    let games = format!("kotor1 = \"no such folder\"\nkotor2 = \"two\"\n{right}");
+    let games = read(&games).expect("the folders are checked with the world");
+    let why = Ports::new(&games).err().expect("no such folder");
+    assert!(why.contains("no such folder"), "{why}");
     let nowhere = right.replace("body/dantooine", "body/nowhere");
     let nowhere = read(&nowhere).expect("the names are checked with the world");
     let why = Ports::new(&nowhere).err().expect("no such planet");

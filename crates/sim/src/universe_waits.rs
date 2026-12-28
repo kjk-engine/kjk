@@ -26,27 +26,33 @@ pub struct PortalWaits {
     pub on: bool,
     /// Only active cells are in it.
     pub ready: BTreeSet<(Seat, CellId)>,
+    /// The players whose ship went into a cell of open space although their clients do not have
+    /// it yet, because it had waited long enough. Until then the ship does what it does for a
+    /// player who lost the connection.
+    pub late: BTreeSet<(Seat, CellId)>,
 }
 
 impl PortalWaits {
     pub(crate) fn encode(&self, out: &mut Writer) {
         out.u8(u8::from(self.on));
-        out.u32(self.ready.len() as u32);
-        for (seat, cell) in &self.ready {
-            out.u8(seat.0);
-            out.u32(cell.0);
+        for list in [&self.ready, &self.late] {
+            out.u32(list.len() as u32);
+            for (seat, cell) in list {
+                out.u8(seat.0);
+                out.u32(cell.0);
+            }
         }
     }
 
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut waits = Self {
             on: input.u8()? != 0,
-            ready: BTreeSet::new(),
+            ..Self::default()
         };
-        for _ in 0..input.u32()? {
-            waits
-                .ready
-                .insert((Seat(input.u8()?), CellId(input.u32()?)));
+        for list in [&mut waits.ready, &mut waits.late] {
+            for _ in 0..input.u32()? {
+                list.insert((Seat(input.u8()?), CellId(input.u32()?)));
+            }
         }
         Ok(waits)
     }
@@ -144,7 +150,15 @@ impl Universe {
             self.waits.ready.remove(&(seat, cell));
         } else if self.cell(cell).is_some() {
             self.waits.ready.insert((seat, cell));
+            self.waits.late.remove(&(seat, cell));
         }
+    }
+
+    /// The players whose ship is in `cell` while their clients do not have it, because it did
+    /// not wait any longer.
+    pub(crate) fn late_in(&self, cell: CellId) -> BTreeSet<Seat> {
+        let late = self.waits.late.iter().filter(|(_, own)| *own == cell);
+        late.map(|(seat, _)| *seat).collect()
     }
 
     /// Whether an open portal lets the character of `seat` into `cell`.

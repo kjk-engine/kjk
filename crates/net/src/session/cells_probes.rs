@@ -59,6 +59,7 @@ pub(crate) fn probes() -> Probes {
     waits::probes(&mut probes);
     table::probes(&mut probes);
     liar::probes(&mut probes);
+    super::client::pictures::probes::probes(&mut probes);
     probes
 }
 

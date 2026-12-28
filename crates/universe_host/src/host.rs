@@ -165,6 +165,12 @@ pub trait Cells: Send {
     /// `cell` could not become active.
     fn failed(&mut self, cell: CellId, error: &str);
 
+    /// The cells that the game could not load since the last call, and why. The host says them
+    /// ([`HostEvent::Failed`]). A game that says them by itself has nothing to do here.
+    fn troubles(&mut self) -> Vec<(CellId, String)> {
+        Vec::new()
+    }
+
     /// `cell` was not stored, although `choose` asked for it. It still runs, and
     /// `choose` can ask for it again. A game that keeps no account of the cells
     /// that it stores has nothing to do here.
@@ -1064,6 +1070,9 @@ impl UniverseHost {
                     self.stepper.queue_rebase_frame(cell, steps);
                 }
             }
+        }
+        for (cell, error) in self.cells.troubles() {
+            self.events.push_back(HostEvent::Failed { cell, error });
         }
         let full = |(_, cell): &&(Seat, CellId)| self.cells.has_no_room(*cell);
         let no_room: BTreeSet<_> = self.waits.iter().filter(full).copied().collect();

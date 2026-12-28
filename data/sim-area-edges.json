@@ -8,7 +8,7 @@
     "move_ja -> world_kotor": 3,
     "vehicles -> combat": 12,
     "vehicles -> move_ja": 8,
-    "vehicles -> world_kotor": 24,
+    "vehicles -> world_kotor": 25,
     "world_kotor -> combat": 47,
     "world_kotor -> move_ja": 14,
     "world_kotor -> vehicles": 8

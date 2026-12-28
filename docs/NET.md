@@ -63,7 +63,10 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
 - Baselines: a client confirms the newest snapshot it rebuilt with every
   commands frame, a frame held at the horizon too (it makes no new
   command, so it sends the commands not acked yet). After 16 frames in a
-  row against a baseline it no longer holds, it asks for a keyframe. A
+  row against a baseline it no longer holds, it asks for a keyframe. The
+  newest baseline that a frame named stays in the client's ring, also when
+  newer snapshots fill the ring, because the host uses it until it hears
+  of a newer confirmed one (`ClientRing`). A
   frame against a baseline newer than every snapshot it holds is not
   counted: that is a keyframe of at most 16 KiB, still on its way over the
   reliable channel. After a larger one the host sends no difference before
@@ -425,6 +428,30 @@ with one module has the same bytes as before.
   stores can still name it. The names of the templates of all objects that were
   made in play are sent too (`Snapshot::spawned`), without saying which of them
   is hidden.
+- Ships that a player only sees (`session::drawn`): the exact ships of a large fight would
+  need more than 1 MB/s for each player. In open space a player therefore gets only some
+  ships as they are. These are the player's own ship, the ships that are docked to it or on
+  a tow line with it, the target of its crew, the missiles that follow it or that it fired, and up to 8 ships that
+  could touch it within half a second (`CellInterest::drawn` names all the others). Of the
+  others the player gets a rounded place with 13 bytes. It has the position in steps of
+  1/64 m, the rotation, and how far the engines are open. Within 8 km a ship gets a place in
+  every 3rd send, and farther away in every 12th. The shields, the hull and the other
+  components of such a ship go when they changed, at most twice in a second. In the view of
+  the player the ship keeps the body that the confirmed snapshot has, so the check still
+  covers everything that the client has. The places go behind the rows that wait
+  (`Payload::read_all`), and the check does not cover them. The client works out from them
+  where each ship is in every snapshot (`Tracks`, `CellRebuilt::shown`). A ship flies on with
+  its last speed for at most 1.5 seconds when no new place comes, because a ship that is far
+  away gets one only in every 12th send. The client also starts its prediction from these
+  places. The host decides every hit with the real ones.
+- Room for these ships: they get at most 1,100 bytes in a send, and 300 bytes on a slow link.
+  They get what everything else leaves of 2,200 bytes in a send. Under a highest rate they
+  get what everything else leaves of that rate, so they lose detail before anything else
+  does. When the room is short, the ships that have waited longest go first. After about one
+  second a ship goes even without room.
+- Shots of ships: a snapshot has the shots in the order in which they were fired. The host
+  says how many of the confirmed shots in a row are still there and how many are gone, and
+  then sends the new ones (`codec`).
 - Crossings (`crossings`): the datagrams of two cells can be lost one without the
   other. The host lists each entity that went from one cell to another until the
   client confirms it. The client draws the entity in the first cell until it has
@@ -531,7 +558,8 @@ needs (`Server::set_interest`).
   4 m.
 - Bolts: a bolt goes through a portal when it flies towards the other cell. It
   stays while somebody who stays in the doorway is in front of it.
-- Which form: a session starts in the classic form. After the first step with two
+- Which form: a session starts in the classic form. A session in open space changes to
+  the cell form after its first step. In every other session, after the first step with two
   active cells the host tells every loaded player that its module is now a cell.
   The host sends a player the classic form until the first `CELL_COMMANDS` of
   that player arrives, and it takes both kinds of commands until then. A player
@@ -563,9 +591,14 @@ needs (`Server::set_interest`).
   one cell that those players see, and it changes nothing for a player in the
   cell form. When the gates of a player change, that player's next 4 sends go
   without this wait, because the gates are in the same datagram.
-- Too large cells: a cell with more than 200 creatures that can fight, or with
-  more than 8 portals, is sent to nobody (`ServerEvent::CellRefused`). The
-  creatures are counted once, when the cell begins to run.
+- Too large cells: a cell with more than 200 creatures that can fight is sent to
+  nobody (`ServerEvent::CellRefused`). The creatures are counted once, when the cell
+  begins to run.
+- Many portals: the players are told at most 8 portals of a cell. A cell can have more of
+  them when many ships with rooms have landed in one area. The host then tells the 8 that
+  are closest to a player's character (`universe_host::view`). A character can also go
+  through one of the others. The client does not predict that crossing, so it corrects
+  the character once.
 - Hidden entities: `AddedInterest::hidden` lists for each player the entities that
   the player may not know of. `Server::set_hidden` is told before a player joins,
   so the first keyframe does not name them either. The list works in both forms
@@ -575,7 +608,7 @@ needs (`Server::set_interest`).
 - Commands: with more than 4 seats a player gets only the own command back.
 - Highest rate: `Server::set_highest_rate` limits the bytes per second for one
   player. The lowest limit is 10,000. The bytes of the UDP and IP headers are not
-  counted.
+  counted. A server has the setting `player_kb_s` for it (`docs/SERVER.md`).
 - What a client can do: every cell and every epoch that a client names is looked
   up in its own set of at most 4 cells. The host drops and counts an action for
   another cell. A client can make at most 320 actions wait at the server, and at
@@ -681,11 +714,11 @@ field `cell` says which cell it shows.
   because a creature stopped the character in the doorway. This lasted 24 to 280
   ms. An action that the player sends in this time names the new cell. The host
   drops it, and the player is not told.
-- Known limit: when the origin of the shown cell moves, a frame says so
-  (`Kept::moved`, `Kept::drop_earlier`), but no view of the game reads it. A
-  character would then be drawn between two origins until the next snapshot. No
-  cell of the game has an origin that moves yet. This has to be done before the
-  first ship flies.
+- When the origin of the shown cell moves, a frame says so (`Kept::moved`,
+  `Kept::drop_earlier`). The game then moves everything that it keeps in the same
+  way (`OwnView::moved`). These are the snapshots that the view blends between, the
+  shots of ships and their flashes, and the origin of the picture. Nothing on the
+  screen changes its place. Only cells of open space have an origin that moves.
 - Memory: each cell has 64 snapshots, and the classic form has 128. After the
   switch the client lets the snapshots of the classic form go. With 75 creatures
   in each cell it needs 73 MB in the classic form, 78 MB with two cells and 143 MB
@@ -737,9 +770,9 @@ session in the classic form does not run this code.
   cell in which the ship flies, and the game draws the ships and the shots of that cell
   outside of the windows. The scene of that cell itself stays hidden until the player sits
   down in a seat again.
-- A place that only a record names (`CellPlace::Record`), and open space that is like no
-  area, cannot be loaded yet. When a character needs such a place, the session ends with a
-  message.
+- A place that only a record names (`CellPlace::Record`) is a port that is built from
+  records (`server_port`). The game builds the same port and draws it. When a character
+  needs a record that the player's game does not have, the session ends with a message.
 - Known limits: the client cannot tell the host that the scene of a cell is gone. The
   host then opens the doorway, and the player sees a loading screen. When the
   player goes into a cell before its pipelines are made, the surfaces that need them
@@ -774,7 +807,7 @@ A server can run several universes, for example one for each planet. A ship goes
 to another with everybody and everything aboard. A character can also go alone. This is
 called a handoff. `UniverseHost` carries it out, and the players then connect to the
 server of the other universe. The program `kjk-server` starts such servers
-(`docs/SERVER.md`). What is still missing is in `docs/superpowers/plans/2026-12-25-space-vehicles-handover.md`.
+(`docs/SERVER.md`, which also lists what is still missing under "Limits").
 
 - **Numbers.** The universes of a server share one set of numbers for characters, items,
   effects, ships and parts. Each universe gives out only its own share (`IdShare`). A ship

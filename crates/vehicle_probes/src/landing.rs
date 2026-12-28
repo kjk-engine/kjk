@@ -70,7 +70,7 @@ pub(crate) fn field(space: &Level) -> Level {
 
 impl Trip {
     /// The host loads the field.
-    fn open_field(&mut self) -> Result<(), String> {
+    pub(crate) fn open_field(&mut self) -> Result<(), String> {
         let mut frame = CellFrame::root(FIELD);
         frame.origin_mm = FIELD_ORIGIN;
         let level = level_for(FIELD, &self.drive.level);

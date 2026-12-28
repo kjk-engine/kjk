@@ -14,7 +14,7 @@ use net::session::server::{RECONNECT_US, Server, ServerConfig, ServerEvent};
 use net::wire::{ClientModsSummary, PeerTarget};
 use net::{NetTime, Transport};
 use sim::interest::AddedInterest;
-use sim::{PauseRule, TickRate, Universe, UniverseLoadPolicy};
+use sim::{PauseRule, Seat, TickRate, Universe, UniverseLoadPolicy};
 use universe_host::directory::{Ask, Member, Secret, Service};
 use universe_host::ferry::Ferry;
 use universe_host::handoff::{Folder, Handoffs};
@@ -22,7 +22,7 @@ use universe_host::keeper::{self, Keeper, Kept, Pace, Writer};
 use universe_host::storage::{Database, Files};
 use universe_host::{HostEvent, Landed, Recorder, UniverseHost};
 
-use crate::{Settings, World, replay};
+use crate::{SavedLevels, Settings, World, replay};
 
 /// The host waits at most so long for a packet.
 const WAIT: Duration = Duration::from_micros(500);
@@ -108,14 +108,15 @@ pub fn universe(
     let (mut universe, written) = match loaded {
         None => (world.begin(nth, clock)?, None),
         Some((head, written)) => {
-            let level = |cell| world.level_of(nth, cell, "");
+            let levels = SavedLevels::new(world, nth);
+            let level = |cell| levels.of(cell, "");
             let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
-            let mut universe = loaded.map_err(text)?.universe;
-            let mut levels = |cell, module: &str| world.level_of(nth, cell, module);
-            let stranded = handoffs.recover(&mut universe, &mut levels);
-            let stranded = stranded.map_err(|stuck| {
+            let mut universe = levels.end(loaded.map_err(text))?.universe;
+            let mut level = |cell, module: &str| levels.of(cell, module);
+            let stranded = handoffs.recover(&mut universe, &mut level);
+            let stranded = levels.end(stranded.map_err(|stuck| {
                 format!("the ship {:?} on its way is stuck: {}", stuck.id, stuck.why)
-            })?;
+            }))?;
             if !stranded.is_empty() {
                 say(&format!(
                     "a ship left without the characters {stranded:?}. They are where it was"
@@ -354,6 +355,12 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
     let level = LevelRequest::Stage(first.sim().level().id());
     // The players need no Jedi Academy.
     let mut server = Server::new(config, level).with_ja_assets(false);
+    if settings.player_kb_s > 0 {
+        let most = u64::from(settings.player_kb_s) * 1_000;
+        for seat in 0..seats {
+            server.set_highest_rate(Seat(seat), Some(most));
+        }
+    }
     // The world runs on nobody's computer, so nobody is the host who could pause it.
     server.set_pause_rule(match rules.pause {
         PauseRule::Host => PauseRule::Nobody,

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use sim::event_log::{LogEntry, LogFilter};
 use sim::{CellId, UniverseRecording};
 
-use crate::{Settings, World};
+use crate::{SavedLevels, Settings, World};
 
 /// The folder with the recordings of the universe `nth`.
 pub fn folder(settings: &Settings, nth: u16) -> PathBuf {
@@ -23,7 +23,8 @@ fn read(file: &Path) -> Result<UniverseRecording, String> {
 /// error when the universe is not the same after each of them.
 pub fn whole(world: &dyn World, nth: u16, file: &Path) -> Result<usize, String> {
     let recording = read(file)?;
-    recording.replay(|cell| world.level_of(nth, cell, ""))?;
+    let levels = SavedLevels::new(world, nth);
+    levels.end(recording.replay(|cell| levels.of(cell, "")))?;
     Ok(recording.ticks.len())
 }
 
@@ -37,7 +38,8 @@ pub fn audit(
     each: &mut dyn FnMut(LogEntry),
 ) -> Result<usize, String> {
     let recording = read(file)?;
-    recording.log_events(|cell| world.level_of(nth, cell, ""), filter, each)?;
+    let levels = SavedLevels::new(world, nth);
+    levels.end(recording.log_events(|cell| levels.of(cell, ""), filter, each))?;
     Ok(recording.ticks.len())
 }
 
@@ -73,7 +75,8 @@ pub fn cell(
     cell: CellId,
     into: &Path,
 ) -> Result<Cut, String> {
-    let alone = read(file)?.alone(cell, |cell| world.level_of(nth, cell, ""))?;
+    let levels = SavedLevels::new(world, nth);
+    let alone = levels.end(read(file)?.alone(cell, |cell| levels.of(cell, "")))?;
     let failed = |why: std::io::Error| format!("{}: {why}", into.display());
     std::fs::create_dir_all(into).map_err(failed)?;
     let mut files = Vec::new();

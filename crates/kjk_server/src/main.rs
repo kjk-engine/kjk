@@ -22,7 +22,8 @@ Runs a server of several universes without a window.
       goes on with the universe.
 
   kjk-server check <settings.toml>
-      Reads the settings and says what is wrong with them.
+      Reads the settings and says what is wrong with them. With the folders of
+      KOTOR it also loads every area where ships can land.
 
   kjk-server replay <number> <recording> <settings.toml>
       Replays a recording of the universe with this number, says whether
@@ -94,8 +95,12 @@ fn main() -> ExitCode {
             })
         }
         ["check", file] => Settings::read(Path::new(file)).and_then(|settings| {
-            Ports::new(&settings)?;
+            let world = Ports::new(&settings)?;
             say("the settings are right");
+            if settings.games.is_some() {
+                let areas = world.check_areas()?;
+                say(&format!("ships can land in {areas} areas of KOTOR 1"));
+            }
             Ok(())
         }),
         _ => {

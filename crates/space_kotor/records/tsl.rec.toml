@@ -142,7 +142,7 @@ radius_km = 6_300
 space_radius_km = 63_000
 orbit = { radius_km = 152_000_000, period_days = 360, phase_deg = 10 }
 spin = { period_h = 26, tilt_deg = 11 }
-sites = ["kjk.space:site/telos_restoration_zone", "kjk.space:site/telos_polar_plateau"]
+sites = ["kjk.space:site/telos_restoration_zone", "kjk.space:site/telos_polar_plateau", "kjk.space:site/telos_academy"]
 look = "kjk.space:look/telos"
 map_rows = [9]
 
@@ -185,6 +185,16 @@ landings = [
     { at = [-44, 24, 18.11], facing_deg = 105 },
 ]
 
+# The secret academy below the plateau. No ship can land there, but the Ebon Hawk stands in it for
+# a part of the story and can take off.
+[[records]]
+record = "kjk.space:site/telos_academy"
+[records.fields]
+module = "262tel"
+transition = "masked"
+least_ms = 8_000
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "003EBO_RETURN_DEST", is = 2 }]
+
 [[records]]
 record = "kjk.space:station/citadel_station"
 [records.fields]
@@ -207,6 +217,7 @@ landings = [
     { at = [31, 15, 13.13], facing_deg = 180 },
     { at = [-39, 52, 13.14], facing_deg = 255 },
 ]
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "003EBO_RETURN_DEST", is = 1 }]
 
 [[records]]
 record = "kjk.space:site/citadel_entertainment"
@@ -297,6 +308,7 @@ least_ms = 8_000
 landings = [
     { at = [-29, 2, 9.67], facing_deg = 180 },
 ]
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "003EBO_RETURN_DEST", is = 3 }]
 
 [[records]]
 record = "kjk.space:site/nar_shaddaa_refugee_quad"
@@ -420,6 +432,7 @@ landings = [
     { at = [-119, -127, 42.82], facing_deg = 300 },
     { at = [-101, -150, 42.82], facing_deg = 210 },
 ]
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "003EBO_RETURN_DEST", is = 4 }]
 
 [[records]]
 record = "kjk.space:site/dxun_jungle"
@@ -441,7 +454,7 @@ transition = "masked"
 least_ms = 8_000
 landings = [
     { at = [-22, 132, 25.6], facing_deg = 165 },
-    { at = [-25, 12, 25.06], facing_deg = 210 },
+    { at = [-25, 12, 25.07], facing_deg = 270 },
     { at = [-40, 71, 24.71], facing_deg = 225 },
     { at = [2, 143, 25.48], facing_deg = 285 },
 ]
@@ -510,8 +523,9 @@ landings = [
     { at = [339, 193, 7.96], facing_deg = 225 },
     { at = [312, 191, 7.96], facing_deg = 60 },
     { at = [308, 223, 8.1], facing_deg = 270 },
-    { at = [338, 166, 7.95], facing_deg = 270 },
+    { at = [338, 166, 7.95], facing_deg = 150 },
 ]
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "003EBO_RETURN_DEST", is = 5 }]
 
 [[records]]
 record = "kjk.space:site/dantooine_khoonda"
@@ -599,6 +613,7 @@ landings = [
     { at = [78, 143, 1.41], facing_deg = 75 },
     { at = [93, 169, 1.73], facing_deg = 225 },
 ]
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "003EBO_RETURN_DEST", is = 6 }]
 
 [[records]]
 record = "kjk.space:site/korriban_academy"
@@ -667,9 +682,9 @@ module = "901mal"
 transition = "masked"
 least_ms = 8_000
 landings = [
-    { at = [32, -185, 40.95], facing_deg = 90 },
-    { at = [-3, -128, 35.34], facing_deg = 15 },
-    { at = [46, -150, 41.03], facing_deg = 0 },
+    { at = [32, -185, 40.95], facing_deg = 120 },
+    { at = [-3, -122, 35.3], facing_deg = 315 },
+    { at = [2, -152, 38], facing_deg = 225 },
 ]
 
 [[records]]

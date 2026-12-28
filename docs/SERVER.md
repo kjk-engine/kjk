@@ -56,7 +56,9 @@ universe is saved before its process ends.
 | `ship` | `kjk.vehicles:vehicle/courier` | The record of the ships that stand in the port where new players begin. |
 | `ships` | 4 | How many of them stand there, from 0 to 64. |
 | `password` | none | Players have to know it. Without this setting they need no password. |
+| `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. The lowest limit is 10. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
 | `build` | the commit | Players have to have a game with this build name. Without the setting it is the commit from which `kjk-server` was built. A game that was built from the same commit can join. |
+| `kotor1`, `kotor2` | none | The folders of KOTOR 1 and KOTOR 2. With them ships can land in areas of KOTOR 1. A server needs both folders or none. The section about the world says more. |
 | `records` | none | A list of record files that change the star systems, the vehicles, the factions and the animations. |
 | `save_every_s` | 30 | A universe is saved at least once in so many seconds, from 1 to 3,600. |
 | `recordings` | 0 | How many recordings of each universe are kept, from 0 to 10,000. Each one has a minute. With 0 the server records nothing. |
@@ -80,7 +82,8 @@ A player joins the address of any universe, as in a game that another player hos
 kjk join 203.0.113.5:7401
 ```
 
-- The player needs KOTOR 1, because the characters look like those of KOTOR 1.
+- The player needs KOTOR 1, because the characters look like those of KOTOR 1. On a server with
+  the areas of KOTOR the player needs the same files of KOTOR 1 and KOTOR 2 as the server.
 - The fights are those of KOTOR. The server does not know whether its players have Jedi
   Academy.
 - The game has to be the same build as the server (`build`).
@@ -136,7 +139,7 @@ replayed with the same version of `kjk-server` and the same settings.
 
 ## The world
 
-The program has a small world of its own that needs no game files (`Ports`). The star systems
+The program has a small world of its own (`Ports`). It needs no files of a game. The star systems
 are those of kjk and of KOTOR 1. Every planet and moon in them has a port, and so has every
 station that is not a ship itself. A port is a flat field with 16 landing places. A player can
 walk, board a ship, fly into space, jump to another star system and land in any port. The ships
@@ -168,13 +171,35 @@ at 12 o'clock. The code is in `crates/game/src/port_sky.rs`, and the group `day 
 
 The space stage of the game has the same ports (`docs/VEHICLES.md`, "Travel to other places").
 Only the waystation of Halvane has none there, because the stage is an area of this station. The
-names of these ports begin with `land` instead of `port`. A ship can also land in areas of the
-game there, which a server without game files does not have.
+names of these ports begin with `land` instead of `port`.
 
 The server sends only the name of a port, and the game makes the port by itself. The crate
 `server_port` does this in both programs. The name has the planet in it and a number that is
 made from all records of vehicles and star systems. So the game finds out from the name when
 its records are not those of the server.
+
+### The areas of KOTOR
+
+When the settings name the folders of both games, a ship can also land in the areas of KOTOR 1
+that have landing places, such as the Upper City of Taris or the courtyard of the Jedi Enclave
+on Dantooine. The server needs KOTOR 2 because kjk adds the Force powers of KOTOR 2 to KOTOR 1.
+Nothing of the games is drawn, and no part of the program that draws is in `kjk-server`. A server
+whose operator has no games works as before.
+
+- The server loads an area when a ship flies down to it. The ship waits above the area until
+  then, and the universe goes on meanwhile. The area ends 10 seconds after everybody has left,
+  and its state is saved with the universe.
+- The people, the shops, the doors inside of the area and the scripts work as in the game. The
+  players stay in the area. A door or a script that leads to another area does nothing.
+- `kjk-server check server.toml` loads every one of these areas once and says why one does not
+  load.
+- The files in the folder `Override` of KOTOR 1 count on the server. The game of a player loads
+  the same area from the player's own files. When the two areas are different, the player's
+  connection ends, and the game says why.
+- A save with an area of KOTOR needs the folders again. Without them the universe does not start,
+  and the program says why.
+- The names of the ports begin with `game` on such a server. So a player's game knows that ships
+  can land in the areas there.
 
 ### A program of your own
 
@@ -183,7 +208,8 @@ small program of its own out of the crate `kjk_server`:
 
 - `Ports::with_mods(settings, mods)` gives the world above the mods of the project. `Mods` has
   their hooks (`session::mod_hooks::opened`), their records, and the plugins of modules for
-  vehicles and star systems. The records in the settings come after those of the mods.
+  vehicles and star systems. The records in the settings come after those of the mods. The mods
+  also run in the areas of KOTOR, when the settings name the folders of the games.
 - `sim::set_trade_approver` gives the program the last word about each trade of a mod
   ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)). It counts for the whole process.
 - `run::directory` and `run::universe` do everything else.
@@ -192,15 +218,18 @@ The sample [`samples/projects/settlers`](../samples/projects/settlers/README.md)
 program. The games of the players need the same mods.
 
 A project with another world implements the trait `World` and gives it to `run::universe`.
-`World::begin` makes a new universe. `World::level_of` finds the levels of a saved one.
-`World::cells` says which cells run, and where a new player begins.
+`World::begin` makes a new universe. `World::level_of` finds the levels of a saved one, and the
+process ends with its error when it cannot. `World::cells` says which cells run, and where a new
+player begins.
 
 ## Limits
 
 - Nobody has joined such a server with the whole game yet. The checks join with the network
   client of the game, and they do not draw anything.
-- The areas of the KOTOR games are not in the world of the program.
+- The areas of KOTOR 2 are not in the world of the program. The areas of KOTOR 1 are there only
+  when the server has the files of both games.
 - Ships cannot land in a generated star system, because the program has no areas for these places.
+- The program does not load mods, also not in the areas of KOTOR. See "A program of your own".
 - Only the couriers have a room inside, because only their record describes one. A player who
   walks about in this room does not see the people in the seats.
 - When a new player gets a free seat whose old player left a character behind, that
@@ -213,7 +242,11 @@ A project with another world implements the trait `World` and gives it to `run::
 `cargo test -p approved_tests --test m4_regressions kjk_server` runs two universes and three
 players in one process. The players connect over UDP. Two of them fly a ship to the other
 universe. Then the server stops and starts again. In another check a player with the network
-client of the game lands on a planet, flies to the other universe and lands there.
+client of the game lands on a planet, flies to the other universe and lands there. It also lands
+in an area of the game, which the check makes up because it has no game files.
+
+`kjk sim probes --only "areas of a server"` needs the files of both games. It loads every area of
+KOTOR 1 where ships can land as the server does, and compares it with the area in the game.
 
 The example `proof` does more, with a process for each part of the server:
 

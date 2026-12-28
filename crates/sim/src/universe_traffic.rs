@@ -2,12 +2,15 @@
 //!
 //! [`space_api::Traffic`] knows where every group of ships is at each moment, without any
 //! craft. When such a group comes close to the ship of a player, its ships are put into the
-//! cell of that player as crafts with AI pilots. They fly on along the same way from there.
-//! When they are far from every player again, or when their way is over, the crafts are taken
-//! away, and the group goes on as before. A ship that was lost stays lost, and a damaged one
-//! stays damaged. When the group is in the middle of a fight, all ships of the fight become
+//! cell of that player as crafts with AI pilots. This happens at least as far away as the
+//! sensors of the player reach ([`Watcher::range_m`]). The ships fly on along the same way from
+//! there. When they are far from every player again, or when their way is over, the crafts are
+//! taken away, and the group goes on as before. A ship that was lost stays lost, and a damaged
+//! one stays damaged. When the group is in the middle of a fight, all ships of the fight become
 //! real together, and those that are out of action drift there. A fight that the last player
 //! leaves goes on without crafts.
+//!
+//! A group that is not real has no row in any cell, because its timetable says where it is.
 //!
 //! The stations of a star system become crafts too when a player comes near. A station stays
 //! in its cell after that, and the cell is stored like every other one.
@@ -18,7 +21,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sim_core::math::fmax_f64;
+use rules::RuleBook;
+use sim_core::math::{fmax, fmax_f64, fmin};
 use sim_core::quat::{DVec3, dot};
 use sim_core::{CellId, CraftPos, DetQuat, InternId, SimId, SimRng, UniverseId};
 use sim_world::craft::{Cargo, Choice, CraftPilot, Order, RigidState, Wing};
@@ -159,6 +163,35 @@ pub(crate) struct Watcher {
     pub origin: Origin,
     /// Where the middle of its zone is in the universe.
     pub middle: Place,
+    /// How far away its sensors find a ship with a signature of 1, in metres.
+    sensors_m: f32,
+}
+
+impl Watcher {
+    /// A ship with `signature` becomes real when it is closer to this one than the first
+    /// distance, and it is taken away when it is farther away than the second one.
+    ///
+    /// The sensors have to find every ship that is there, so the distances grow with their
+    /// reach. The second one is never longer than the distance at which two ships get cells
+    /// of their own, because the sensors do not look into other cells.
+    pub fn range_m(&self, signature: f32, rules: &RuleBook) -> [f32; 2] {
+        let space = &rules.space;
+        let more = space.traffic.far_m - space.traffic.near_m;
+        let most = space.cells.split_m - more;
+        let near = fmax(space.traffic.near_m, fmin(self.sensors_m * signature, most));
+        [near, near + more]
+    }
+}
+
+/// Whether a real ship with `signature` that is at `at` stays because of one of `watchers`.
+pub(crate) fn stays(watchers: &[Watcher], (at, signature): (Place, f32), rules: &RuleBook) -> bool {
+    (watchers.iter()).any(|one| within(one.at, at, one.range_m(signature, rules)[1]))
+}
+
+/// How easy the ships of the kind `ship` are to find.
+pub(crate) fn signature_of(skies: Skies<'_>, ship: InternId) -> f32 {
+    let vehicle = skies.vehicles.named(ship);
+    vehicle.map_or(1.0, |(vehicle, _)| vehicle.record.signature)
 }
 
 /// A group of ships that comes close to a player.
@@ -337,18 +370,35 @@ impl Universe {
                 continue;
             };
             let crews = self.crews(bubble.cell, &bubble.ships);
-            for ((_, at), crew) in bubble.ships.iter().zip(crews) {
+            for ((id, at), crew) in bubble.ships.iter().zip(crews) {
                 if !crew.is_empty() {
                     found.push(Watcher {
                         cell: bubble.cell,
                         at: *at,
                         origin,
                         middle,
+                        sensors_m: self.sensors_m(bubble.cell, *id),
                     });
                 }
             }
         }
         found
+    }
+
+    /// How far away the sensors of the craft `id` in `cell` find a ship with a signature of 1
+    /// now, in metres.
+    fn sensors_m(&mut self, cell: CellId, id: SimId) -> f32 {
+        let rules = crate::part_rules(&self.rules());
+        let found = self.cell_mut(cell).and_then(|cell| {
+            let catalog = Arc::clone(cell.sim().level().vehicles());
+            let craft = cell.sim_mut().craft(id)?;
+            let vehicle = catalog.vehicle(craft.body?.class)?;
+            let systems = craft.systems.as_ref();
+            let supply = systems.map(|systems| catalog.supply(systems, &rules));
+            let senses = catalog.senses(vehicle, systems.zip(supply.as_ref()), &rules);
+            Some(senses.sensors_m * catalog.sensor_changes().reach())
+        });
+        found.unwrap_or(0.0)
     }
 
     /// The star systems that have a player in them.
@@ -601,13 +651,14 @@ impl Universe {
         fights: &BTreeSet<(UniverseId, UniverseId)>,
         watchers: &[Watcher],
     ) -> BTreeSet<UniverseId> {
-        let far_m = self.rules().space.traffic.far_m;
+        let rules = self.rules();
         let is_near = |(id, _): &Craft| {
             let place = seen.get(id).and_then(|(cell, craft)| {
                 let frame = self.frames().get(cell)?;
-                Some(crate::universe_space::place(frame, craft.at))
+                let at = crate::universe_space::place(frame, craft.at);
+                Some((at, craft.signature))
             });
-            place.is_some_and(|at| watchers.iter().any(|one| within(one.at, at, far_m)))
+            place.is_some_and(|ship| stays(watchers, ship, &rules))
         };
         let crafts = self.space.skyways.crafts.iter();
         let mut near: BTreeSet<UniverseId> = crafts
@@ -819,7 +870,7 @@ impl Universe {
             .map(|(id, _)| id)
             .collect();
         let rules = self.rules();
-        let (near_m, most) = (rules.space.traffic.near_m, rules.space.traffic.most);
+        let most = rules.space.traffic.most;
         let mut found: Vec<Nearing> = Vec::new();
         for id in ids {
             let Some((
@@ -842,15 +893,18 @@ impl Universe {
             if reach.is_some_and(|reach| is_over_reach(reach, is_leaving, long(from_m))) {
                 continue;
             }
+            let def = (traffic.fleet(id)).and_then(|own| skies.catalog.traffic_of(own.of));
+            let signature = def.map_or(1.0, |def| signature_of(skies, def.ship));
             let nearest = (watchers.iter())
                 .filter(|watcher| watcher.origin == Origin::At(place))
-                .map(|watcher| {
+                .filter_map(|watcher| {
                     let at = moved(watcher.middle, from_m);
-                    (between(watcher.at, at), watcher.cell, at)
+                    let far = between(watcher.at, at);
+                    let is_near = far <= f64::from(watcher.range_m(signature, &rules)[0]);
+                    is_near.then_some((far, watcher.cell, at))
                 })
                 .reduce(|a, b| if b.0 < a.0 { b } else { a });
-            let Some((far, cell, at)) = nearest.filter(|(far, ..)| *far <= f64::from(near_m))
-            else {
+            let Some((far, cell, at)) = nearest else {
                 continue;
             };
             found.push(Nearing {
@@ -1064,7 +1118,7 @@ impl Universe {
         if self.space.skyways.wrecks.is_empty() {
             return;
         }
-        let far_m = self.rules().space.traffic.far_m;
+        let rules = self.rules();
         let seen = self.seen();
         for (id, cell) in self.space.skyways.wrecks.clone() {
             let Some((home, craft)) = seen.get(&id) else {
@@ -1076,7 +1130,7 @@ impl Universe {
             self.space.skyways.wrecks.insert(id, *home);
             let at = (self.frames().get(home))
                 .map(|frame| crate::universe_space::place(frame, craft.at));
-            let is_near = at.is_some_and(|at| watchers.iter().any(|one| within(one.at, at, far_m)));
+            let is_near = at.is_some_and(|at| stays(watchers, (at, craft.signature), &rules));
             if !is_near && !craft.is_bound && !craft.is_taken {
                 self.take_ship(*home, id);
                 self.space.skyways.wrecks.remove(&id);

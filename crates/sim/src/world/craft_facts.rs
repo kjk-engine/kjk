@@ -146,6 +146,7 @@ impl ShipAt<'_> {
                     (facts.journey, facts.goal) = (under_way::LANDS, descent.site.0);
                 }
             }
+            Some(Travel::Moored(at)) => site = stars.site(*at),
             None => {}
         }
         // An area of a planet or a station has no place in space, but its record has one.

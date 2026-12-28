@@ -2727,6 +2727,7 @@ impl Snapshot {
         for (now, before) in parts.shared_mut().into_iter().zip(base.shared()) {
             share(now, before);
         }
+        share_rows(&mut parts.crafts, &base.crafts);
         if crate::components::has_mod_sections(&parts.mod_components) {
             let ids = self.entities.iter().map(|entity| entity.id);
             for (row, at) in (parts.entities.iter_mut()).zip(places(&base.entities, ids)) {
@@ -2743,8 +2744,13 @@ impl Snapshot {
     fn split_rows(&self, rows: impl Iterator<Item = EntityPart>) -> Parts {
         let mut head = Writer::default();
         self.encode_head(&mut head);
+        let named = Named::of(self);
         let mut tail = Writer::default();
-        self.encode_tail_hot(&mut tail);
+        self.encode_tail_start(&named, &self.stash.digest(), false, &mut tail);
+        let mut shots = Writer::default();
+        sim_world::craft::CraftShot::encode_list(&named.shots, &mut shots);
+        let mut tail_end = Writer::default();
+        encode_absent(&self.absent, &mut tail_end);
         let (mod_components, entities) = if self.mod_components.is_empty() {
             (crate::components::empty_sections_bytes(), rows.collect())
         } else {
@@ -2772,6 +2778,9 @@ impl Snapshot {
             head: head.0,
             entities,
             tail: tail.0,
+            crafts: craft_rows(&named.crafts),
+            shots: shots.0,
+            tail_end: tail_end.0,
             tail_cold: self.encode_tail_cold_parts(),
             mod_components,
             mod_kv: self
@@ -2930,6 +2939,22 @@ impl Snapshot {
         first_party: bool,
         out: &mut Writer,
     ) {
+        self.encode_tail_start(named, stash_digest, first_party, out);
+        if !first_party {
+            sim_world::craft::CraftState::encode_list(&named.crafts, out);
+            sim_world::craft::CraftShot::encode_list(&named.shots, out);
+            encode_absent(&self.absent, out);
+        }
+    }
+
+    /// The tail up to the crafts. They and their shots are parts of their own (`Parts::crafts`).
+    fn encode_tail_start(
+        &self,
+        named: &Named<'_>,
+        stash_digest: &[u8; 32],
+        first_party: bool,
+        out: &mut Writer,
+    ) {
         match &named.transition {
             Some(transition) => {
                 out.u8(1);
@@ -3015,9 +3040,6 @@ impl Snapshot {
             encode_mod_pause(self.mod_pause, out);
             out.u32(self.world_conversations);
             crate::walk::LinkCrossing::encode_list(&named.link_crossings, out);
-            sim_world::craft::CraftState::encode_list(&named.crafts, out);
-            sim_world::craft::CraftShot::encode_list(&named.shots, out);
-            encode_absent(&self.absent, out);
         }
     }
 
@@ -4019,6 +4041,35 @@ fn share(now: &mut Arc<[u8]>, before: &Arc<[u8]>) {
     }
 }
 
+/// `share` for the parts of the rows that `before` has too.
+fn share_rows(now: &mut [EntityPart], before: &[EntityPart]) {
+    let mut at = 0;
+    for row in now {
+        while before.get(at).is_some_and(|old| old.id < row.id) {
+            at += 1;
+        }
+        if let Some(old) = before.get(at).filter(|old| old.id == row.id) {
+            share(&mut row.hot, &old.hot);
+            share(&mut row.cold, &old.cold);
+        }
+    }
+}
+
+/// The rows of crafts (`Parts::crafts`).
+fn craft_rows(crafts: &[(SimId, sim_world::craft::CraftState)]) -> Vec<EntityPart> {
+    (crafts.iter().take(sim_world::craft::MAX_CRAFTS))
+        .map(|(id, craft)| EntityPart {
+            id: *id,
+            hot: with_scratch(
+                |out| craft.encode_moving(*id, out),
+                |bytes| Arc::from(bytes),
+            ),
+            cold: with_scratch(|out| craft.encode_rest(out), |bytes| Arc::from(bytes)),
+            mods: crate::components::empty_entity_mods(),
+        })
+        .collect()
+}
+
 /// What `read` makes of the bytes that `write` wrote. The memory they are
 /// written to is used again by the next call.
 fn with_scratch<T>(write: impl FnOnce(&mut Writer), read: impl FnOnce(&[u8]) -> T) -> T {
@@ -4082,7 +4133,8 @@ fn in_order(last: Option<&EntityState>, id: SimId, ids_end: u32) -> bool {
 }
 
 /// A snapshot's encoding split for delta compression (`head`, entity hot/cold parts,
-/// `tail`, `tail_cold` [spawned, goods, progress, personas, explored, roster, standing],
+/// `tail`, `crafts`, `shots`, `tail_end`,
+/// `tail_cold` [spawned, goods, progress, personas, explored, roster, standing],
 /// `mod_components`, `authority_components`, and `stash`). Concatenated in canonical
 /// order, `state()` matches `Snapshot::encode_state()` byte for byte so `Parts::hash()`
 /// equals `Snapshot::hash()`.
@@ -4090,7 +4142,16 @@ fn in_order(last: Option<&EntityState>, id: SimId, ids_end: u32) -> bool {
 pub struct Parts {
     pub head: Vec<u8>,
     pub entities: Vec<EntityPart>,
+    /// The tail up to the crafts.
     pub tail: Vec<u8>,
+    /// The crafts, and who rides in one. `hot` has the entity's number and the body of the
+    /// craft, and `cold` has its other components.
+    pub crafts: Vec<EntityPart>,
+    /// The shots of the crafts in the order in which they were fired, behind their count. Each
+    /// has `CraftShot::BYTES`, and it never changes.
+    pub shots: Vec<u8>,
+    /// The tail after the shots.
+    pub tail_end: Vec<u8>,
     pub tail_cold: [Arc<[u8]>; 7],
     /// The active cell's `all_peers` mod component sections (Phase 2B.3).
     pub mod_components: Arc<[u8]>,
@@ -4117,6 +4178,9 @@ impl Default for Parts {
             head: Vec::new(),
             entities: Vec::new(),
             tail: Vec::new(),
+            crafts: Vec::new(),
+            shots: vec![0; 2],
+            tail_end: Vec::new(),
             tail_cold: std::array::from_fn(|_| empty_bytes()),
             mod_components: crate::components::empty_sections_bytes(),
             mod_kv: crate::kv::empty_kv_bytes(),
@@ -4250,7 +4314,7 @@ impl Parts {
                 hasher.update(&entity.hot);
                 hasher.update(&entity.cold);
             }
-            hasher.update(&self.tail);
+            self.for_tail(|bytes| hasher.update(bytes));
             for cold in &self.tail_cold {
                 hasher.update(cold);
             }
@@ -4277,7 +4341,7 @@ impl Parts {
             self.head.len()
                 + 4
                 + records
-                + self.tail.len()
+                + self.tail_bytes()
                 + cold
                 + self.mod_components.len()
                 + mods_est
@@ -4291,7 +4355,7 @@ impl Parts {
             out.extend_from_slice(&entity.hot);
             out.extend_from_slice(&entity.cold);
         }
-        out.extend_from_slice(&self.tail);
+        self.for_tail(|bytes| out.extend_from_slice(bytes));
         for blob in &self.tail_cold {
             out.extend_from_slice(blob);
         }
@@ -4302,6 +4366,25 @@ impl Parts {
         );
         out.extend_from_slice(&self.mod_kv);
         out
+    }
+
+    /// Calls `each` for every piece of the tail, in the order of the snapshot's encoding.
+    fn for_tail(&self, mut each: impl FnMut(&[u8])) {
+        each(&self.tail);
+        each(&(self.crafts.len() as u16).to_le_bytes());
+        for craft in &self.crafts {
+            each(&craft.hot);
+            each(&craft.cold);
+        }
+        each(&self.shots);
+        each(&self.tail_end);
+    }
+
+    /// How long the tail is.
+    pub fn tail_bytes(&self) -> usize {
+        let mut bytes = 0;
+        self.for_tail(|piece| bytes += piece.len());
+        bytes
     }
 
     fn count(&self) -> u32 {

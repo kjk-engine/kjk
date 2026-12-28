@@ -520,6 +520,9 @@ fn made_up(records: &[(u32, usize)], seed: u64) -> Parts {
             })
             .collect(),
         tail: bytes(40),
+        crafts: Vec::new(),
+        shots: vec![0; 2],
+        tail_end: bytes(3),
         tail_cold: Default::default(),
         mod_components: sim::components::empty_sections_bytes(),
         mod_kv: sim::kv::empty_kv_bytes(),
@@ -774,6 +777,39 @@ fn frame_errors(probes: &mut Probes) {
             && delta == Ok(131)
             && again == Ok(131)
             && held == Some(131),
+    );
+
+    // A client with a small ring could not answer for a while. The host made all snapshots of that
+    // time from the newest one that the client had confirmed.
+    let mut client = ClientRing::new(0, 4);
+    frame.clear();
+    encode_frame(0, stepped(9), None, &mut frame);
+    let first = client.receive(&frame).map(|rebuilt| rebuilt.tick);
+    let mut rebuilt = Vec::new();
+    for tick in 10..=20 {
+        frame.clear();
+        encode_frame(0, stepped(tick), Some(stepped(9)), &mut frame);
+        rebuilt.push(client.receive(&frame).map(|rebuilt| rebuilt.tick));
+    }
+    let kept: Vec<u64> = client.after(0).map(|held| held.tick).collect();
+    frame.clear();
+    encode_frame(0, stepped(17), Some(stepped(9)), &mut frame);
+    let late = client.receive(&frame).map(|rebuilt| rebuilt.tick);
+    for tick in 21..=24 {
+        frame.clear();
+        encode_frame(0, stepped(tick), Some(stepped(20)), &mut frame);
+        rebuilt.push(client.receive(&frame).map(|rebuilt| rebuilt.tick));
+    }
+    let then: Vec<u64> = client.after(0).map(|held| held.tick).collect();
+    probes.check(
+        "many frames on one baseline",
+        "a ring of 4 rebuilds ticks 10 to 20 against 9 and keeps 9, 18, 19 and 20; 17 is then Stale; with 21 to 24 against 20 it keeps 20, 22, 23 and 24",
+        format!("{first:?}, {rebuilt:?}, held {kept:?}, 17 {late:?}, then held {then:?}"),
+        first == Ok(9)
+            && rebuilt == (10..=24).map(Ok).collect::<Vec<_>>()
+            && kept == [9, 18, 19, 20]
+            && late == Err(CodecError::Stale { tick: 17 })
+            && then == [20, 22, 23, 24],
     );
 
     // A client that computed an install itself keeps that state as the

@@ -74,7 +74,7 @@ use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_locked, with
 use crate::wire::Writer;
 use crate::world::craft_facts::{CellPlace, OwnShip};
 use crate::world::craft_repairs::FromInside;
-use crate::world::craft_seats::Insides;
+use crate::world::craft_seats::{Insides, Late};
 use crate::world::falls::Lost;
 use crate::world::mod_campaign::{self, ModRequests};
 use crate::world::mod_factions;
@@ -257,6 +257,8 @@ struct TickPlan {
     /// The ship around each cell that is the inside of one, for the scripts in there. It is
     /// empty when no script knows vehicles.
     own_ships: BTreeMap<CellId, OwnShip>,
+    /// The players in each cell whose clients do not have it yet ([`PortalWaits::late`]).
+    late: BTreeMap<CellId, Late>,
 }
 
 impl TickPlan {
@@ -304,6 +306,7 @@ impl TickPlan {
             .get(&id)
             .cloned()
             .unwrap_or_else(OwnShip::default);
+        *world.resource_mut::<Late>() = self.late.get(&id).cloned().unwrap_or_else(Late::default);
 
         // B4 (Opus review): a paused cell takes its step too, as a paused world
         // alone does. Its time stands still, and only the actions a pause lets
@@ -1429,6 +1432,7 @@ impl Universe {
         self.index.forget(cell_id);
         // The clients drop a stored cell, so they load it again when it is back.
         self.waits.ready.retain(|(_, cell)| *cell != cell_id);
+        self.waits.late.retain(|(_, cell)| *cell != cell_id);
     }
 
     /// Ends the cell with everything in it, whether it is active or stored. No other cell
@@ -1801,6 +1805,9 @@ impl Universe {
             decks: self.decks().into_keys().collect(),
             repairs: FromInside::new(self.repairs_inside(input)),
             places: self.places_for_mods(),
+            late: (self.waits.late.iter())
+                .map(|(_, cell)| (*cell, Late(self.late_in(*cell))))
+                .collect(),
             own_ships: self.ships_for_scripts(),
         });
         if let Some(applied) = &mut self.applied {

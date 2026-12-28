@@ -42,7 +42,7 @@ use net::session::client::cells::{CellView, Stage};
 use sim::{CellId, InGalaxy, Level};
 use vfs::resolver::Resolver;
 
-use crate::active_scenes::{ActiveScenes, RenderCell, TurnedAway};
+use crate::active_scenes::{ActiveScenes, RenderCell, RenderOrigin, TurnedAway};
 use crate::cell_frames::{CellFrames, Crossing};
 use crate::cell_loader::{
     DressedScene, LoadedModule, LoadsModules, ModuleLoader, SpaceLevel, SpaceRequest,
@@ -614,6 +614,11 @@ impl NetCells {
         remember(&mut self.spaces, level);
     }
 
+    /// The cell that is shown. The classic form has none.
+    pub fn shown(&self) -> Option<CellId> {
+        self.shown
+    }
+
     /// Where the cell that is shown is in the galaxy, if the host has told it.
     pub fn in_galaxy(&self) -> Option<InGalaxy> {
         self.cells.get(&self.shown?)?.in_galaxy
@@ -947,6 +952,14 @@ pub(crate) fn end_frame(
     let counts = joined.cells.shown.is_some() && !loading.active;
     let spawns = scenes.is_some_and(|scenes| scenes.is_spawning());
     joined.cells.frames.end(counts, spawns);
+}
+
+/// Moves the origin of the picture along with the origin of the shown cell, so that nothing
+/// that is drawn changes its place.
+pub(crate) fn follow_origin(own: Res<OwnView>, origin: Option<ResMut<RenderOrigin>>) {
+    if let (Some(way), Some(mut origin)) = (own.moved, origin) {
+        origin.follow_frame(way);
+    }
 }
 
 /// Goes on with the cells after each frame of the client (`net_join::advance`).

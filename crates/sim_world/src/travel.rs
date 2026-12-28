@@ -77,6 +77,8 @@ pub enum Travel {
     Cruise(Cruise),
     Jump(Jump),
     Descent(Descent),
+    /// The story of the game has the ship at this site. The area shows the ship itself.
+    Moored(InternId),
 }
 
 /// Why a ship cannot go.
@@ -104,11 +106,12 @@ impl Travel {
 
     /// Whether the pilot can turn the ship.
     pub fn turns(&self) -> bool {
-        !matches!(self, Self::Jump(_) | Self::Descent(_))
+        !matches!(self, Self::Jump(_) | Self::Descent(_) | Self::Moored(_))
     }
 
     /// The body, the station or the area that the ship goes to. A ship that takes off
-    /// has none until it is on its way, and then it is the area that it leaves.
+    /// has none until it is on its way, and then it is the area that it leaves. For a moored
+    /// ship it is the area where it is.
     pub fn target(&self) -> Option<InternId> {
         match self {
             Self::Charging {
@@ -125,6 +128,7 @@ impl Travel {
             Self::Cruise(cruise) => cruise.target,
             Self::Jump(jump) => Some(jump.to),
             Self::Descent(descent) => Some(descent.site),
+            Self::Moored(site) => Some(*site),
         }
     }
 
@@ -166,6 +170,10 @@ impl Travel {
                 out.u8(u8::from(descent.is_up));
                 out.u64(descent.until_ms);
             }
+            Self::Moored(site) => {
+                out.u8(4);
+                site.encode(out);
+            }
         }
     }
 
@@ -197,6 +205,7 @@ impl Travel {
                 is_up: input.u8()? != 0,
                 until_ms: input.u64()?,
             }),
+            4 => Self::Moored(InternId::decode(input)?),
             _ => return Err(input.invalid("journey of a ship", at)),
         })
     }

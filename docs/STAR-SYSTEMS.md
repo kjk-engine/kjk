@@ -247,8 +247,9 @@ With it the game keeps running while it loads another area. These are the differ
 The Ebon Hawk, the Leviathan, the Harbinger and the Ravager are ships in such a campaign, and their
 insides are the areas of the games. While somebody is aboard, the area flies with the ship. The
 people in it walk about, talk and trade as always. [`VEHICLES.md`](VEHICLES.md) describes this in
-"An area as the inside of a ship". The games themselves put none of these ships anywhere. A mod or
-the console command `vehicle` does.
+"An area as the inside of a ship". The Ebon Hawk is there as soon as the party has it in the story,
+and it is docked on the planet where the story has it ("The ships of the story" below). The other
+three come only when a mod or the console command `vehicle` calls them.
 
 The game saves such a campaign like any other. The save has the area of the player's character
 in the same form as every other save. The file `universe.kjku` beside it has all other areas,
@@ -303,7 +304,6 @@ landings = [
 | `facing_deg` | Where the nose points, in degrees to the left of the area's X axis. |
 | `least_ms` | How long the way down or up takes at least, in milliseconds. |
 | `transition` | What the crew sees on the way. `loading` shows the loading screen of the area. `masked` shows the planet coming closer. |
-
 | `copy` | A short name of small letters and digits. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
 
 A site without `landings` cannot be reached with a ship.
@@ -336,6 +336,56 @@ These areas of the games have landing places.
 
 Each landing place is large enough for the courier. The other areas in the
 records have no free ground of this size.
+
+### The ships of the story
+
+The party of KOTOR has the Ebon Hawk after Taris, and the party of KOTOR 2 has it once it has left
+Peragus. A global variable of the scripts says on which planet the ship is. The record of a site
+names this variable.
+
+```toml
+[[records]]
+record = "kjk.space:site/tatooine_docking_bay"
+[records.fields]
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 35 }]
+```
+
+| Field | Meaning |
+|---|---|
+| `ship` | The ship. It is a record of the kind `vehicle`. |
+| `global` | The name of a global variable with a number. |
+| `is` | The number that the variable has while the ship is at this site. |
+
+A campaign with flights has the ship as soon as the variable has one of these numbers. A game
+without flights does not use the field.
+
+- The ship is docked at the site. The area of the game shows the ship, so the game draws no
+  second one and nobody can walk into it.
+- The party goes aboard and leaves the ship through the doors of the game, as always. While
+  somebody is in the area inside of the ship, this area belongs to the ship. People can then sit
+  down in its seats.
+- The pilot of the docked ship can take off with the keys for a journey, or with `voyage launch`.
+  The pilot sees the planet from close by and not the area.
+- The players can fly the ship anywhere. It stays there until the variable gets the number of
+  another site, for example because the party chose a planet on the galaxy map. Then the ship is
+  docked at that site. A ship in a jump arrives first. When a player sits in a ship that flies, the
+  ship goes to the site after the player has left the seat.
+- A ship that lands on the site where the story has it is docked there again. On every other site it
+  lands on a landing place.
+- A flight does not change the variable, so the scripts of the game do not notice it. The door of
+  the Ebon Hawk that leads out of the ship still leads to the planet of the story.
+- After the ship has taken off, the area of the game still shows it, because it is a part of the
+  area's model.
+
+These sites have the Ebon Hawk.
+
+| Game | Sites |
+|---|---|
+| KOTOR | The landing pad at the Jedi Enclave, the landing port on Kashyyyk, the docking bays on Manaan and Tatooine, Dreshdae on Korriban, the first deck of the Star Forge |
+| KOTOR 2 | The docks of Citadel Station, the secret academy on Telos, the landing pad on Nar Shaddaa, the landing site on Dxun, the Khoonda plains on Dantooine, the Valley of the Dark Lords on Korriban |
+
+The Ebon Hawk is not docked on the Unknown World and on Malachor V. It has crashed there, and its
+inside is another area on the Unknown World.
 
 ### Ports that lead into an area
 
@@ -423,6 +473,12 @@ lanes_only = 1
 | `land_charge_s` | 2 | How long a ship prepares before it flies down, in seconds. |
 | `launch_charge_s` | 4 | How long a ship prepares before it takes off, in seconds. |
 | `arrive_km`, `arrive_radii` | 15, 0.1 | How far from a surface a ship comes out. The first number is in kilometres and the second one in radii of the body. The larger distance counts. |
+
+A ship waits before it comes out of a jump or rises from an area when 300 other ships are
+already within 20 km of that place. It asks again every second and comes out as soon as there
+are fewer. The limit is a number of ships and not the time that the computer needs for them,
+because a recording must have the same result on every computer. Rules of another crate can
+have another limit (`TravelRules::waits`), and a mod can change the answer.
 
 A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
 `most_s`. A damaged drive takes longer, up to twice as long.
@@ -555,6 +611,13 @@ on without being seen when they are more than 12 km away from every player. At m
 ships are in one cell. The section `traffic` of the rulebook for open space has these
 numbers.
 
+Some sensors find a ship from more than 9 km away. The sensors of a frigate reach 12 km, for
+example, and they find a ship with a signature of 1.2 from 14.4 km away. Such a ship becomes
+real at that distance, so the sensors of a player never miss a group. It goes on without being
+seen when it is 3 km farther away than that. A ship becomes real at most 17 km away, because
+ships that are more than 20 km apart are in different cells. Damage, the use of power and the
+parts of the player's ship change the reach of its sensors, and the distance changes with it.
+
 Groups whose factions are enemies fight. A group attacks nobody while one of its ships has
 less than half of its hull. This number and the others for these fights are in the section
 `fights` of `data/rules/space.toml`. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
@@ -598,7 +661,8 @@ faction = 5
 ```
 
 Two raiders attack a trader there, and a second trader is out of action already. The fight
-begins at the moment when a player comes within 9 km of one of the ships.
+begins at the moment when a player comes within 9 km of one of the ships. It begins farther
+away when the player's sensors reach farther, as for ships that fly on their own.
 
 | Field of a `poi` | Meaning |
 |---|---|
@@ -627,7 +691,8 @@ spread_m = 300
 | `spread_m` | How far they are scattered around that point along each axis, in metres. More than one object needs this number. |
 | `turn_deg` | How they are turned, as yaw, pitch and roll in degrees. |
 
-When all players are more than 12 km away, the ships and objects are taken away. The game keeps where
+When all players are more than 12 km away, the ships and objects are taken away. This distance
+grows with the reach of the players' sensors too. The game keeps where
 each of them was and how much of its hull was left. Nothing moves there until a player
 comes back. Ships that are enemies still fight. The engine works out such a fight without real
 ships, as it does for the traffic. It takes as long as it would take with a player near. A player
@@ -814,7 +879,13 @@ group `space stage` compares the places of the bodies with a sky that is painted
   squad, and it rests in there. That cell is nowhere until the ship arrives.
 - When something else is in the ship's cell, the universe makes the cell for the journey as
   soon as the charge begins (a berth). The clients of the players on board have the time of
-  the charge to load it. The ship then waits for them for at most 4 seconds.
+  the charge to load it. The ship then waits for them for at most 30 seconds
+  (`cells.journey_wait_ms` in `data/rules/space.toml`). The same wait is at the end of a
+  journey. When it is over in open space and a player's computer still does not have the place,
+  the ship goes on without this player. Until the computer is ready, the ship does what it does
+  for a player who lost the connection (`on_disconnect` in the record of the ship). With `ai` its
+  own pilot flies it. Ships that only fly close to each other wait for at most 4 seconds,
+  because they would otherwise not see each other in the meantime (`cells.client_wait_ms`).
 - `crates/sim/src/universe_landing.rs` moves ships between space and an area. A ship that
   lands rests in its cell until the area is an active cell (`Universe::wanted_sites` tells
   the host which areas are needed), the clients have it, and a landing place is free. Then
@@ -834,6 +905,12 @@ The checks are the groups `travel` and `landing` of `kjk sim probes`.
 It is a portal between the cell inside of the ship and the cell of the area. The area is not where
 the station is, so nobody sees or shoots through this portal. `Universe::wanted_sites` also names the areas behind ports. The checks are the
 group `ports into areas`.
+
+`crates/sim/src/universe_story_ships.rs` has the ships of the story. A docked one rests in a cell of
+its own with the state `Travel::Moored`, like a ship that waits above an area. The universe looks
+once a second whether a variable has the number of another site. When the ship is in a stored area,
+the universe asks the host for this area first (`Universe::wanted_modules`). The checks are the
+group `ships of the story` of `kjk sim probes`.
 
 `crates/sim/src/universe_modules.rs` brings players to another module without an install. The host
 allows it with `Universe::set_moves_players`. [`NET.md`](NET.md) describes the messages.
@@ -887,8 +964,14 @@ steps of an hour. With 5,000 groups, one second of the game takes 0.038 millisec
 processor core, and 1% of the seconds take more than 0.210 milliseconds. A gap of 30 days takes
 2.8 seconds.
 
+A group that no player is near to has no row in a cell. Its timetable gives its place at every
+moment, so nothing has to move it forward. The ships with a crew of players are always real, and
+those on a fast flight or in a jump have a cell of their own. This is why the simulation has no
+simplified ships between the real ones and the timetable.
+
 `crates/sim/src/universe_traffic.rs` looks once a second whether a group is close to the ship
-of a player. It puts the ships into the cell of the player and takes them away later. The
+of a player. For each player's ship, `Watcher::range_m` works out how close that is from the reach
+of its sensors. It puts the ships into the cell of the player and takes them away later. The
 crafts of the stations come from there too. `crates/sim/src/universe_encounters.rs` does the
 same for the ships at the points of interest. Everything is saved with the game.
 

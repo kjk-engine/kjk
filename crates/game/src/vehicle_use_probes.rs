@@ -423,6 +423,43 @@ fn far() -> Result<String, String> {
     )
 }
 
+/// The origin of a cell moves by 50 km between two snapshots of a flight. The view moves the
+/// snapshots that it keeps and the origin of the picture (`OwnView::moved`). The ship is drawn
+/// where it would be without that.
+fn origin_moves() -> Result<String, String> {
+    let mut drive = Drive::flying()?;
+    let snapshot = drive.snapshot()?;
+    let seat = seated(&snapshot, drive.catalog(), drive.player());
+    let ship = seat.ok_or("the player sits in no vehicle")?.vehicle;
+    let mut history = Vec::new();
+    for _ in 0..8 {
+        history.push(Arc::new(drive.snapshot()?));
+        drive.step(Command::default(), None);
+    }
+    let ms = (history[3].time_ms + history[4].time_ms) as f64 / 2.0;
+    let mut origin = crate::scene::RenderOrigin::default();
+    let place = |history: &[Arc<sim::Snapshot>], origin: &crate::scene::RenderOrigin| {
+        let crafts = super::drawn(drive.catalog(), (history, ms), None, None);
+        let craft = crafts.get(&ship).ok_or("the ship is not drawn")?;
+        Ok::<_, String>(crate::scene::to_bevy_exact(craft.exact, Some(origin)))
+    };
+    let before = place(&history, &origin)?;
+    let way = RigidXform::by_mm([-50_800_000, 0, 3_048_000]);
+    // The host sends the newer snapshots like this.
+    crate::presented_universe::follow_origin(&mut history[4..], way);
+    origin.follow_frame(way);
+    let without = place(&history, &origin)?.distance(before);
+    crate::presented_universe::follow_origin(&mut history[..4], way);
+    let with = place(&history, &origin)?.distance(before) * 1_000.0;
+    check(
+        with < 5.0 && without > 1_000.0,
+        format!(
+            "the origin moved by 50.9 km, and the ship was drawn {with:.2} mm beside its place. It would have been {:.1} km beside it if the view had kept its older snapshots as they were",
+            without / 1_000.0
+        ),
+    )
+}
+
 /// What the screen for a vehicle shows of a docked courier with a companion and a squad.
 fn screen() -> Result<String, String> {
     let mut drive = vehicle_probes::crew_orders::at_the_station()?;
@@ -730,6 +767,7 @@ fn stars_of_a_room() -> Result<String, String> {
             shown: sim::Presented::shared(snapshot),
             way: RigidXform::by_mm(courier.body.pos.to_mm().map(|mm| -mm)),
         }],
+        moved: None,
         walkers: None,
     };
     let mut world = World::new();
@@ -788,6 +826,7 @@ impl Room {
                 shown: sim::Presented::shared(outside),
                 way: RigidXform::by_mm(body.body.pos.to_mm().map(|mm| -mm)),
             }],
+            moved: None,
             walkers: None,
         };
         Ok(Self {
@@ -1017,6 +1056,10 @@ pub fn probes() -> Checks {
         ("a ship with an order flies by itself", helm()),
         ("the view turns with a ship in a fast flight", turns_along()),
         ("a ship far away does not tremble", far()),
+        (
+            "a ship stays in its place when the origin of its cell moves",
+            origin_moves(),
+        ),
         (
             "the camera in a cockpit leans with the vehicle",
             from_cockpit(),

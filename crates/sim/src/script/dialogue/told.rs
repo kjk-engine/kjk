@@ -37,6 +37,15 @@ impl Told {
         self.conversations.iter().find(|c| c.party)
     }
 
+    /// The conversation for which every player in the place stands still, if any. It is one that
+    /// holds every seat (R1). With [`Self::stops_place`] it is also one in which one of the seats'
+    /// bodies stands (`seat_bodies`), except in a cell that never stops.
+    pub fn stopping(&self, seat_bodies: &[ObjectId]) -> Option<&Conversation> {
+        let has_player = |c: &Conversation| seat_bodies.iter().any(|body| c.holds(*body));
+        let stops = |c: &Conversation| c.party || self.stops_place && !c.runs_on && has_player(c);
+        self.conversations.iter().find(|c| stops(c))
+    }
+
     /// The conversation under way `who` takes part in, if any, as the
     /// scripts' `Talk::with` has it (`host` the host's two bodies,
     /// `world::host_bodies`).

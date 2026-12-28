@@ -22,6 +22,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use record_types::FieldError;
+use sim_core::math::fmax_f64;
 use sim_core::rng::mix64;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 use sim_core::{InternId, Medium, PartInstanceId, SimRng, UniverseId};
@@ -1589,7 +1590,7 @@ impl Traffic {
         let is_short = !fleet.is_real && fleet.ships.len() < usize::from(def.record.count);
         let is_docked = matches!(fleet.stay, Stay::At { .. }) && !fleet.ships.is_empty();
         if is_short && is_docked && again_ms > 0.0 {
-            let was_there_ms = stay_ms(def).max((at_once_ms / WATCHES_IN_GAP) as f64);
+            let was_there_ms = fmax_f64(stay_ms(def), (at_once_ms / WATCHES_IN_GAP) as f64);
             if f64::from(dice.unit()) < was_there_ms / again_ms {
                 fleet.ships.push(FleetShip { hull: WHOLE });
             }
@@ -1620,7 +1621,7 @@ impl Traffic {
                 let when = (at_ms, at_once_ms);
                 // The crews worked while the ships were where they are now.
                 let watch_ms = (at_once_ms / WATCHES_IN_GAP) as f64;
-                fleet.mend(def, watch_ms.max(stay_ms(def)));
+                fleet.mend(def, fmax_f64(watch_ms, stay_ms(def)));
                 (fleet.stay, passes) =
                     markets.haul(skies.catalog, (def, fleet), place, when, &mut dice);
             }

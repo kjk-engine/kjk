@@ -8,12 +8,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use net::session::cells_msg::CellPlace;
-use net::session::msg::InstallRequest;
 use net::session::server::CellAbout;
+use server_port::cells::FIRST_AREA;
+pub use server_port::cells::{Area, areas};
 use sim::combat::Sheet;
-use sim::{CellFrame, CellId, InternId, NewCharacter, Seat, WorldConfig};
-use space_api::UniverseCatalog;
+use sim::{CellId, InternId, NewCharacter, Seat, WorldConfig};
 use universe_host::host::{CellChange, Cells, Used};
 
 use crate::cell_loader::HostLoader;
@@ -21,36 +20,6 @@ use crate::host_cells::{GameCells, KnownCell, LoadsCells};
 use crate::lifecycle::Installer;
 use crate::stream_loader::CellKey;
 use crate::stream_policy::StreamPolicyConfig;
-
-/// The areas have the numbers from this one on. The ports have lower ones.
-const FIRST: u32 = 10_000;
-/// The areas are so far apart in the coordinates of the universe, in millimetres. The ports are
-/// on the other side.
-const APART_MM: i64 = -100_000_000;
-
-/// An area of a game where ships can land.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Area {
-    pub cell: CellId,
-    /// The record of its landing places.
-    pub site: InternId,
-    pub module: String,
-}
-
-/// The areas of a game in `stars` where ships can land. The stage `stage` and the ports are not
-/// among them.
-pub fn areas(stars: &UniverseCatalog, stage: &str) -> Vec<Area> {
-    let sites = stars.landable();
-    let sites = sites.filter(|site| site.area != stage && !server_port::is_port(&site.area));
-    (FIRST..)
-        .zip(sites)
-        .map(|(number, site)| Area {
-            cell: CellId(number),
-            site: site.id,
-            module: site.area.clone(),
-        })
-        .collect()
-}
 
 /// The ports and the areas of a game together.
 pub struct StageCells {
@@ -79,7 +48,7 @@ impl StageCells {
             sheet,
             ..WorldConfig::one_seat()
         };
-        let to_load = |area: &Area| (area.cell, (request(installer.key(), area), config));
+        let to_load = |area: &Area| (area.cell, (area.request(installer.key()), config));
         let known = areas.iter().map(to_load).collect();
         let loader = HostLoader::new(Arc::clone(installer), known, config);
         let game = installer.game;
@@ -114,14 +83,14 @@ impl StageCells {
 
     /// The game got to know an area in a generated star system, because a ship flies down to it.
     fn learn(&mut self, site: InternId, module: &str) {
-        let last = self.own.last().map_or(FIRST, |last| last.0 + 1);
+        let last = self.own.last().map_or(FIRST_AREA, |last| last.0 + 1);
         let area = Area {
             cell: CellId(last),
             site,
             module: module.to_string(),
         };
         let (game, key) = &self.game;
-        let (known, request) = (known_cell((game, key), &area), request(game, &area));
+        let (known, request) = (known_cell((game, key), &area), area.request(game));
         self.areas.learn((site, area.cell), known, &request);
         self.own.insert(area.cell);
     }
@@ -138,25 +107,10 @@ impl StageCells {
 
 /// What the host knows of `area` in the game `game`.
 fn known_cell((game, key): (&str, &Key), area: &Area) -> KnownCell {
-    let nth = i64::from(area.cell.0 - FIRST) + 1;
     KnownCell {
         key: key(&area.module),
-        frame: CellFrame::at_mm(area.cell, [nth * APART_MM, 0, 0]),
-        about: CellAbout {
-            place: CellPlace::Module(request(game, area)),
-            level: None,
-        },
-    }
-}
-
-/// What a player's game loads for `area`.
-fn request(game: &str, area: &Area) -> InstallRequest {
-    InstallRequest {
-        game: game.to_string(),
-        module: area.module.clone(),
-        arrival: String::new(),
-        seats: 1,
-        players: 1,
+        frame: area.frame(),
+        about: area.about(game),
     }
 }
 

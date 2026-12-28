@@ -107,7 +107,7 @@ pub(crate) fn settle(
             entry("markets", name).and_then(|mut market| Some(market.get_mut("goods")?.take()));
         let mut fields = Value::Object(Default::default());
         fields["at"] = record.id.as_str().into();
-        fields["goods"] = goods.unwrap_or_default();
+        fields["goods"] = goods.unwrap_or(Value::Null);
         new.push(GeneratedRecord { id, fields });
         markets.insert(record.id.clone());
     }

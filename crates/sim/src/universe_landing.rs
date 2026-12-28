@@ -226,7 +226,12 @@ impl Universe {
         {
             return;
         }
-        let Some(site) = sky.landable(descent.site) else {
+        // A ship can leave a site without a landing place, but it cannot come back.
+        let site = match descent.is_up {
+            true => sky.catalog.site(descent.site),
+            false => sky.landable(descent.site),
+        };
+        let Some(site) = site.filter(|site| site.of.is_some()) else {
             // The site is gone, because the game goes on with other records.
             return self.strand((cell, id), &ship);
         };
@@ -252,6 +257,10 @@ impl Universe {
         ship: &Ship,
         (site, until_ms): (&SiteDef, u64),
     ) -> Vec<CrossingEntry> {
+        if self.is_home_of(ship.class, id, site.id) {
+            self.moor_here(cell, id, site.id);
+            return Vec::new();
+        }
         let Some(area) = self.area_of(&site.area) else {
             return Vec::new();
         };
@@ -305,6 +314,6 @@ fn down_to(travel: &Travel) -> Option<InternId> {
             ..
         } => Some(*site),
         Travel::Descent(descent) => (!descent.is_up).then_some(descent.site),
-        Travel::Charging { .. } | Travel::Cruise(_) | Travel::Jump(_) => None,
+        Travel::Charging { .. } | Travel::Cruise(_) | Travel::Jump(_) | Travel::Moored(_) => None,
     }
 }

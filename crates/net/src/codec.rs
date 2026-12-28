@@ -23,7 +23,8 @@
 //! record is new):
 //!
 //! ```text
-//! delta    = blob(head) entities blob(tail) stash
+//! delta    = blob(head) entities blob(tail) crafts shots blob(tail end)
+//!            blob for each other shared part, stash
 //! blob     = 0                     the baseline's, unchanged
 //!          | 1 masked              the same length, XORed (below)
 //!          | 2 varint(len) bytes   whole
@@ -47,6 +48,13 @@
 //!   6 mod xor    the next `count` baseline records, changed in their mod
 //!                components: blob(hot) blob(cold) blob(mods) each
 //!   7 new mod    4, with varint(len) mods after the cold part
+//! crafts   = entities              the vehicles and ships (`Parts::crafts`)
+//! shots    = 0                     the baseline's, unchanged
+//!          | 5 varint(runs) (varint(keep) varint(drop))* varint(new) shot*
+//!                                  shots never change: the baseline's are kept
+//!                                  or removed, and the new ones come after
+//!                                  them. Each is masked against the shot
+//!                                  before it, the first against zeros
 //! stash    = 0                     the baseline's (the same digest)
 //!          | 4 digest varint(end)  32 bytes, and the first id above all
 //!                                  ids in the modules left
@@ -106,6 +114,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use sim::craft::{CraftShot, MAX_SHOTS};
 use sim::{DecodeError, EntityPart, Parts, SimId, Stash};
 
 use crate::wire::{self, put_varint, varint_len};
@@ -129,7 +138,9 @@ pub use frame::{
 };
 pub use ring::{Begun, ClientRing, Confirmed, Held, Sent, ServerRing};
 pub(crate) use rows::{ByAddress, hot_addresses};
-pub use rows::{CellRebuilt, CellState, Pick, RowCache, encode_state, parts_with, rebuild_state};
+pub use rows::{
+    CellRebuilt, CellState, CraftPick, Pick, RowCache, encode_state, parts_with, rebuild_state,
+};
 pub use visitors::{MAX_SENT_VISITOR_BYTES, MAX_SENT_VISITORS};
 
 /// The most entities a rebuilt snapshot may have.
@@ -156,6 +167,7 @@ const BLOB_MASKED: u8 = 1;
 const BLOB_WHOLE: u8 = 2;
 const BLOB_SPLICED: u8 = 3;
 const BLOB_DIGEST: u8 = 4;
+const SHOTS: u8 = 5;
 
 const OP_KEEP: u64 = 0;
 const OP_DROP: u64 = 1;
@@ -279,23 +291,32 @@ pub fn encode(base: Option<&Parts>, now: &Parts, out: &mut Vec<u8>) {
 fn encode_with<'a>(
     base: Option<&'a Parts>,
     now: &'a Parts,
-    row: impl FnMut(u64, &'a EntityPart, &'a EntityPart, &mut Vec<u8>),
+    mut row: impl FnMut(u64, &'a EntityPart, &'a EntityPart, &mut Vec<u8>),
     out: &mut Vec<u8>,
 ) {
+    let mut rows = |base: Option<&'a Vec<EntityPart>>, now: &'a [EntityPart], out: &mut Vec<u8>| {
+        Walk {
+            base: base.map_or(&[], Vec::as_slice),
+            now,
+            out,
+            row: &mut row,
+            kind: OP_KEEP,
+            count: 0,
+            base_at: 0,
+            now_at: 0,
+        }
+        .run();
+    };
     encode_blob(base.map(|base| base.head.as_slice()), &now.head, out);
-    let records: &[EntityPart] = base.map_or(&[], |base| &base.entities);
-    Walk {
-        base: records,
-        now: &now.entities,
-        out: &mut *out,
-        row,
-        kind: OP_KEEP,
-        count: 0,
-        base_at: 0,
-        now_at: 0,
-    }
-    .run();
+    rows(base.map(|base| &base.entities), &now.entities, out);
     encode_blob(base.map(|base| base.tail.as_slice()), &now.tail, out);
+    rows(base.map(|base| &base.crafts), &now.crafts, out);
+    encode_shots(base.map_or(&[], |base| &base.shots), &now.shots, out);
+    encode_blob(
+        base.map(|base| base.tail_end.as_slice()),
+        &now.tail_end,
+        out,
+    );
     for i in 0..now.tail_cold.len() {
         match base {
             Some(base) if Arc::ptr_eq(&base.tail_cold[i], &now.tail_cold[i]) => {
@@ -331,6 +352,44 @@ fn encode_with<'a>(
             out.extend_from_slice(&now.stash.digest());
             put_varint(out, u64::from(now.stash.ids_end()));
         }
+    }
+}
+
+/// The shots in what `CraftShot::encode_list` wrote, without their count.
+fn shots_of(list: &[u8]) -> &[[u8; CraftShot::BYTES]] {
+    list.get(2..).unwrap_or(&[]).as_chunks().0
+}
+
+/// The shots `now` after `base` (see the module's grammar).
+fn encode_shots(base: &[u8], now: &[u8], out: &mut Vec<u8>) {
+    if base == now {
+        out.push(BLOB_SAME);
+        return;
+    }
+    let (base, now) = (shots_of(base), shots_of(now));
+    let mut kept = 0;
+    // How many shots in a row are kept, and how many after them are not.
+    let mut runs: Vec<[u64; 2]> = Vec::new();
+    for shot in base {
+        let is_kept = now.get(kept) == Some(shot);
+        kept += usize::from(is_kept);
+        match runs.last_mut() {
+            Some([_, dropped]) if !is_kept => *dropped += 1,
+            Some([keep, 0]) => *keep += 1,
+            _ => runs.push([u64::from(is_kept), u64::from(!is_kept)]),
+        }
+    }
+    out.push(SHOTS);
+    put_varint(out, runs.len() as u64);
+    for part in runs.as_flattened() {
+        put_varint(out, *part);
+    }
+    let new = &now[kept..];
+    put_varint(out, new.len() as u64);
+    let mut before = &[0; CraftShot::BYTES];
+    for shot in new {
+        put_masked(before, shot, out);
+        before = shot;
     }
 }
 
@@ -586,6 +645,13 @@ pub fn decode(base: Option<&Parts>, delta: &[u8]) -> Result<Parts, CodecError> {
     let records: &[EntityPart] = base.map_or(&[], |base| &base.entities);
     let entities = decode_entities(&mut input, records)?;
     let tail = decode_blob(&mut input, base.map(|base| base.tail.as_slice()), "tail")?;
+    let crafts = decode_entities(&mut input, base.map_or(&[], |base| &base.crafts))?;
+    let shots = decode_shots(&mut input, base.map(|base| base.shots.as_slice()))?;
+    let tail_end = decode_blob(
+        &mut input,
+        base.map(|base| base.tail_end.as_slice()),
+        "tail end",
+    )?;
     let mut tail_cold: [Arc<[u8]>; 7] = std::array::from_fn(|_| Arc::from(&[][..]));
     for (i, slot) in tail_cold.iter_mut().enumerate() {
         *slot = decode_arc_blob(&mut input, base.map(|base| &base.tail_cold[i]), "tail cold")?;
@@ -618,6 +684,9 @@ pub fn decode(base: Option<&Parts>, delta: &[u8]) -> Result<Parts, CodecError> {
         head,
         entities,
         tail,
+        crafts,
+        shots,
+        tail_end,
         tail_cold,
         mod_components,
         mod_kv,
@@ -740,6 +809,41 @@ fn decode_blob_tag(
         }
         _ => Err(CodecError::Invalid { what, at }),
     }
+}
+
+/// What `encode_shots` wrote, as `CraftShot::encode_list` writes the list.
+fn decode_shots(input: &mut Reader, base: Option<&[u8]>) -> Result<Vec<u8>, CodecError> {
+    let what = "shots";
+    let at = input.at;
+    match (input.u8(what)?, base) {
+        (BLOB_SAME, Some(base)) => return Ok(base.to_vec()),
+        (BLOB_SAME, None) => return Ok(vec![0; 2]),
+        (SHOTS, _) => {}
+        _ => return Err(CodecError::Invalid { what, at }),
+    }
+    let mut left = shots_of(base.unwrap_or(&[]));
+    // Every run needs at least two bytes.
+    let runs = input.bounded(what, input.bytes.len())?;
+    let mut shots: Vec<[u8; CraftShot::BYTES]> = Vec::with_capacity(left.len());
+    for _ in 0..runs {
+        let keep = input.bounded(what, left.len())?;
+        shots.extend_from_slice(&left[..keep]);
+        left = &left[keep..];
+        let dropped = input.bounded(what, left.len())?;
+        left = &left[dropped..];
+    }
+    let new = input.bounded(what, MAX_SHOTS)?;
+    if !left.is_empty() || shots.len() + new > MAX_SHOTS {
+        return Err(CodecError::Limit { what, at });
+    }
+    let mut before = vec![0; CraftShot::BYTES];
+    for _ in 0..new {
+        before = take_masked(input, &before, what)?;
+        let shot = before.as_slice().try_into();
+        shots.push(shot.map_err(|_| CodecError::Invalid { what, at })?);
+    }
+    let count = shots.len() as u16;
+    Ok([&count.to_le_bytes(), shots.as_flattened()].concat())
 }
 
 /// `base` with a `masked` delta applied.

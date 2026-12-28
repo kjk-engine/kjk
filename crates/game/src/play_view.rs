@@ -2966,6 +2966,10 @@ pub(crate) fn draw(
         }
     }
     view.doors = doors.of(&presented.0, &swap).map(Cow::into_owned);
+    if let Some(way) = own.as_deref().and_then(|own| own.moved) {
+        let kept = view.history.iter_mut().chain(&mut view.own.history);
+        crate::presented_universe::follow_origin(kept, way);
+    }
     for snapshot in &presented.1 {
         if view.history.last().is_none_or(|s| s.tick < snapshot.tick) {
             if let Some(sim) = sim_blades.as_deref_mut() {

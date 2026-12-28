@@ -8,9 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use collision::UNIT;
-use sim_core::universe::{CellFrame, FramePos, Portal};
+use sim_core::math::{dot, fmax, sub};
+use sim_core::universe::{CellFrame, CellKind, FramePos, Portal};
 use sim_core::{CellId, SimId};
-use sim_world::craft::AttachSlot;
+use sim_world::craft::{AttachSlot, CraftBody};
 
 use crate::Instances;
 use crate::anchor;
@@ -31,6 +32,13 @@ pub const MAX_ALWAYS: usize = 16;
 /// How near a character is to a portal, in metres, when its player is sent the
 /// cell behind it. A character that runs at 5 m/s needs 6 seconds for this way.
 const PORTAL_M: f32 = 30.0;
+/// The most crafts that are sent as they are because they can touch the player's craft, and in
+/// how many seconds they could.
+const MOST_TOUCHING: usize = 8;
+const TOUCH_S: f32 = 0.5;
+/// From this distance on, in metres, the place of a craft that a player only sees is sent less
+/// often.
+const FAR_M: f32 = 8_000.0;
 
 /// Why a player is sent a cell. A cell with an earlier reason goes first. Only
 /// a cell for which the character waits goes before the windows, because the
@@ -48,6 +56,14 @@ pub enum Why {
     Portal,
 }
 
+/// A craft that a player only sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Drawn {
+    pub id: SimId,
+    /// It is so far away that its place is sent less often.
+    pub is_far: bool,
+}
+
 /// What a player is sent of one cell.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellInterest {
@@ -59,6 +75,10 @@ pub struct CellInterest {
     /// The entities there whose changes are always sent, at most `MAX_ALWAYS`.
     /// The player's own body and craft are the first of them.
     pub always: Vec<SimId>,
+    /// The crafts there that the player only sees, by rising number. Their places can be
+    /// rounded, because the player's client does not move them ahead. All others are sent as they
+    /// are.
+    pub drawn: Vec<Drawn>,
     /// The character stands in a doorway to the cell, or has walked on behind
     /// it, or the player waits to change into it. Until the player's client has the
     /// cell, it cannot go there, so this cell is sent before others.
@@ -307,6 +327,9 @@ impl<'a> Doors<'a> {
             };
             set.always(cell, id);
         }
+        for has in &mut set.0 {
+            has.drawn = self.only_seen(has, craft, snapshots);
+        }
         let mut hidden = (added.hidden.get(&seat)).map_or_else(Arc::default, Arc::clone);
         if own.is_some_and(|own| hidden.contains(&own)) {
             Arc::make_mut(&mut hidden).retain(|id| Some(*id) != own);
@@ -317,6 +340,81 @@ impl<'a> Doors<'a> {
             cells: set.0,
             hidden,
         }
+    }
+
+    /// The crafts of a cell in space that a player only sees, whose own craft is `own`. The own
+    /// craft is none of them, nor what it is joined to, what its crew aims at, what `always`
+    /// names, nor the `MOST_TOUCHING` crafts that can touch it first.
+    fn only_seen(
+        &self,
+        has: &CellInterest,
+        own: Option<SimId>,
+        snapshots: &Snapshots,
+    ) -> Vec<Drawn> {
+        let (Some(there), Some(world)) = (snapshots.get(&has.cell), self.universe.cell(has.cell))
+        else {
+            return Vec::new();
+        };
+        let level = world.sim().level();
+        if there.crafts.len() <= MOST_TOUCHING || !matches!(level.kind(), CellKind::Space) {
+            return Vec::new();
+        }
+        let craft = |id: SimId| {
+            let at = there.crafts.binary_search_by_key(&id, |(id, _)| *id).ok()?;
+            Some(&there.crafts[at].1)
+        };
+        let ship = own.and_then(craft);
+        let body = ship.and_then(|ship| ship.body);
+        let radius = |of: &CraftBody| {
+            let (low, high) = level.vehicles().vehicle(of.class)?.bounds;
+            let far = [0, 1, 2].map(|axis| fmax(-low[axis], high[axis]));
+            Some(dot(far, far).sqrt())
+        };
+        let mut exact: BTreeSet<SimId> = has.always.iter().copied().chain(own).collect();
+        if let Some(ship) = ship {
+            exact.extend(ship.attached.map(|on| on.parent));
+            exact.extend(ship.tow.map(|tow| tow.craft));
+            exact.extend(body.and_then(|body| body.contact.craft()));
+            exact.extend(ship.pilot.and_then(|pilot| pilot.target));
+            let seats = ship.seats.iter().flat_map(|seats| &seats.0);
+            exact.extend(seats.filter_map(|seat| seat.lock));
+        }
+        let (at, velocity) = body.map_or((has.eye.at, [0.0; 3]), |body| {
+            (body.body.pos.metres_f32(), body.body.vel)
+        });
+        let own_radius = body.as_ref().and_then(radius).unwrap_or(0.0);
+        // How far each craft is from touching the own one within `TOUCH_S`, and how far away it is.
+        let mut others: Vec<(f32, SimId, f32)> = Vec::new();
+        for (id, craft) in &there.crafts {
+            let Some(other) = &craft.body else { continue };
+            let is_joined = craft.attached.is_some_and(|on| Some(on.parent) == own)
+                || craft.tow.is_some_and(|tow| Some(tow.craft) == own)
+                || own.is_some() && other.contact.craft() == own
+                || (craft.missile.as_ref()).is_some_and(|missile| {
+                    own.is_some() && (missile.target == own || Some(missile.shooter) == own)
+                });
+            if is_joined || exact.contains(id) {
+                continue;
+            }
+            let way = sub(other.body.pos.metres_f32(), at);
+            let apart = dot(way, way).sqrt();
+            let speed = sub(other.body.vel, velocity);
+            let comes = dot(speed, speed).sqrt() * TOUCH_S;
+            let gap = apart - own_radius - radius(other).unwrap_or(0.0) - comes;
+            others.push((gap, *id, apart));
+        }
+        others.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let touching = (others.iter().take(MOST_TOUCHING))
+            .take_while(|(gap, ..)| body.is_some() && *gap <= 0.0)
+            .count();
+        let mut drawn: Vec<Drawn> = (others[touching..].iter())
+            .map(|(_, id, apart)| Drawn {
+                id: *id,
+                is_far: *apart > FAR_M,
+            })
+            .collect();
+        drawn.sort_unstable_by_key(|craft| craft.id);
+        drawn
     }
 
     /// The open portals of `cell` within `PORTAL_M` metres of `at`, the nearest
@@ -351,6 +449,7 @@ impl Set {
                 why,
                 eye,
                 always: Vec::new(),
+                drawn: Vec::new(),
                 waited_for: false,
             });
         }

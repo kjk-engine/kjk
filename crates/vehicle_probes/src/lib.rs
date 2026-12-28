@@ -25,6 +25,7 @@ pub mod emplacements;
 pub mod encounters;
 pub mod engine_parts;
 pub mod fair;
+pub mod far_ships;
 pub mod forced;
 mod forces;
 #[cfg(feature = "mods")]
@@ -82,6 +83,7 @@ pub mod ship_areas;
 pub mod squadron;
 pub mod squads;
 pub mod storage;
+pub mod story_ships;
 pub mod systems;
 pub mod tows;
 pub mod traffic;

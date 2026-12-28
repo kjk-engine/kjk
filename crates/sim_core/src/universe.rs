@@ -379,7 +379,8 @@ pub enum Tier {
     /// Everything runs in every tick, as in every active cell.
     #[default]
     Full = 0,
-    /// Ships are rows with a place and a velocity, and move every 8th tick.
+    /// Nothing has this tier. Ships outside of the cells need no rows that move, because the
+    /// timetable of the traffic says where they are at each moment (docs/STAR-SYSTEMS.md).
     Coarse = 1,
     /// Stocks, traffic and fleets change once a second.
     Abstract = 2,

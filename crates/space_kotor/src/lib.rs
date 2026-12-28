@@ -13,7 +13,8 @@
 //!
 //! The Ebon Hawk, the Leviathan, the Harbinger and the Ravager are ships and no
 //! stations. Each has a file of its own, and its inside is the area of the game that shows it.
-//! The ships are there for mods. The games themselves put none of them anywhere.
+//! The sites say which variable of the scripts tells where the Ebon Hawk is (`story_ships`). A
+//! campaign with flights then has this ship. The other three are there for mods.
 
 use record::{ContentRecords, GameRecords, own_records};
 use sim_world::engine::{EngineBuilder, EngineError, NativePlugin};
