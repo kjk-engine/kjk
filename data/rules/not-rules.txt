@@ -1847,6 +1847,7 @@ crates/sim/src/action.rs ORDER_WING  # a player action's wire tag
 crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
 crates/sim/src/action.rs USE_SCREEN  # a player action's wire tag
 crates/sim/src/action.rs BRING_CHARACTER  # a player action's wire tag
+crates/sim/src/action.rs HOST  # an action's tag in recordings
 crates/sim/src/brought.rs MOST_CLASSES  # a wire limit: the classes of a character that a guest brings along
 crates/sim/src/brought.rs MOST_ITEMS  # a wire limit: the items of a character that a guest brings along
 crates/sim_world/src/step.rs ALL  # what can have become of the character of a player who is away, a list

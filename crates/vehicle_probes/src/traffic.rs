@@ -841,12 +841,14 @@ fn costs() -> Result<String, String> {
     let each = start.elapsed().as_secs_f64() * 1_000.0 / rounds as f64 / 8.0;
     let start = Instant::now();
     let events = galaxy.told.len();
+    // A saved game has all of this. The design allows 8 MB for a whole save of this size.
+    let saved_mb = galaxy.bytes().len() as f64 / 1e6;
     galaxy.to(30 * 24 * HOUR_MS);
     let gap = start.elapsed().as_secs_f64();
     check(
-        fleets == 5_000 && mean < 0.5 && each < 0.15 && there > 0,
+        fleets == 5_000 && mean < 0.5 && each < 0.15 && there > 0 && saved_mb < 4.0,
         format!(
-            "{fleets} fleets in 2,000 star systems cost {mean:.3} ms in each second ({first:.3} ms in the first hour, and 1% of the seconds more than {slow:.3} ms), with {} events in two hours. To ask an eighth of them for their place takes {each:.3} ms. 30 days take {gap:.1} s",
+            "{fleets} fleets in 2,000 star systems cost {mean:.3} ms in each second ({first:.3} ms in the first hour, and 1% of the seconds more than {slow:.3} ms), with {} events in two hours. To ask an eighth of them for their place takes {each:.3} ms. A save has {saved_mb:.1} MB for them. 30 days take {gap:.1} s",
             events
         ),
     )
