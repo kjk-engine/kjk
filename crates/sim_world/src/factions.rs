@@ -9,9 +9,11 @@
 
 use std::sync::Arc;
 
-use sim_core::faction::Regard;
+use sim_core::SimId;
+use sim_core::campaign::Owner;
+use sim_core::faction::{AgreementKind, Regard};
 
-use crate::combat::damage::Relation;
+use crate::combat::damage::{Relation, strike_relation};
 use crate::combat::sheet::factions;
 use crate::object::{Adjustments, Repute, Side, Standing, party_faction, relation};
 
@@ -51,18 +53,70 @@ impl Allegiance {
     }
 }
 
+/// What an agreement makes of its two sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Terms {
+    /// They are friends.
+    Peace = 0,
+    /// They are enemies.
+    Fight = 1,
+    /// The first side hunts the second one, which may fight back. It counts after the groups.
+    Bounty = 2,
+    /// They are enemies, and nobody else can help one of them.
+    Closed = 3,
+}
+
+impl Terms {
+    pub const fn of_number(number: u8) -> Option<Self> {
+        match number {
+            0 => Some(Self::Peace),
+            1 => Some(Self::Fight),
+            2 => Some(Self::Bounty),
+            3 => Some(Self::Closed),
+            _ => None,
+        }
+    }
+}
+
+/// A duel or a war that waits until the players of both sides accept it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// The number that the answer has (`Action::AnswerAgreement`).
+    pub number: u64,
+    pub kind: AgreementKind,
+    pub sides: [Owner; 2],
+    /// The characters of the players who have not answered yet, by rising number.
+    pub waits_for: Vec<u32>,
+}
+
 /// See the module documentation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Allegiances {
     /// By rising number.
     pub people: Vec<Allegiance>,
-    /// The agreements, the oldest one first: whether the two sides fight each other.
-    pub fights: Vec<bool>,
+    /// The agreements, the oldest one first.
+    pub fights: Vec<Terms>,
     /// How two players in different groups stand to each other when nothing else says it.
     pub groups: Regard,
     /// The characters of the players who can do damage to others of them, by rising number, each
     /// with those others. It follows from the rest.
     pub rivals: Vec<(u32, Vec<u32>)>,
+    /// Those whom nobody can hurt and who can hurt nobody, by rising number. They are in a safe
+    /// zone or in a scene, or the story protects them.
+    pub safe: Vec<u32>,
+    /// Those whom everybody may attack here, by rising number. A faction looks for them, and this
+    /// is its territory.
+    pub outlaws: Vec<u32>,
+    /// The characters who are disguised as a member of a faction of the game, by rising number,
+    /// each with that faction.
+    pub disguised: Vec<(u32, u8)>,
+    /// What native code of the project says about two players in different groups, where it is
+    /// something else than `groups`. The smaller number comes first in each pair, and the pairs
+    /// are in rising order.
+    pub players: Vec<((u32, u32), Regard)>,
+    /// The duels and wars that wait for an answer of somebody here, by rising number.
+    pub asked: Vec<Question>,
 }
 
 impl Default for Allegiances {
@@ -72,6 +126,11 @@ impl Default for Allegiances {
             fights: Vec::new(),
             groups: Regard::Friend,
             rivals: Vec::new(),
+            safe: Vec::new(),
+            outlaws: Vec::new(),
+            disguised: Vec::new(),
+            players: Vec::new(),
+            asked: Vec::new(),
         }
     }
 }
@@ -89,14 +148,19 @@ fn meets(a: &[Label], b: &[Label]) -> bool {
     false
 }
 
-/// The newest agreement in which `a` and `b` are on different sides.
-fn agreed(a: &[(u16, bool)], b: &[(u16, bool)]) -> Option<u16> {
+/// The newest of the agreements that `counts` lets through, in which `a` and `b` are on different
+/// sides. With it comes whether `a` is on the second side.
+fn agreed(
+    a: &[(u16, bool)],
+    b: &[(u16, bool)],
+    counts: impl Fn(u16) -> bool,
+) -> Option<(u16, bool)> {
     let (mut a, mut b) = (a.iter().rev().peekable(), b.iter().rev().peekable());
     while let (Some(one), Some(other)) = (a.peek(), b.peek()) {
         match one.0.cmp(&other.0) {
             std::cmp::Ordering::Greater => drop(a.next()),
             std::cmp::Ordering::Less => drop(b.next()),
-            std::cmp::Ordering::Equal if one.1 != other.1 => return Some(one.0),
+            std::cmp::Ordering::Equal if one.1 != other.1 && counts(one.0) => return Some(**one),
             // A character who is on both sides is an enemy of nobody by that.
             std::cmp::Ordering::Equal => {
                 a.next();
@@ -113,29 +177,83 @@ impl Allegiances {
         Some(&self.people[at])
     }
 
+    /// The group of a character of a player.
+    pub fn group(&self, id: u32) -> u32 {
+        self.of(id).map_or(0, |own| own.group)
+    }
+
     /// Whether the character or the craft `id` has more than a faction of the game.
     pub fn has(&self, id: u32) -> bool {
         self.of(id).is_some()
     }
 
+    /// The faction of the game that others take `side` for.
+    pub fn row(&self, side: Side) -> u8 {
+        let known = self.disguised.binary_search_by_key(&side.id, |(id, _)| *id);
+        known.map_or_else(|_| party_faction(side), |at| self.disguised[at].1)
+    }
+
+    fn terms(&self, nth: u16) -> Option<Terms> {
+        self.fights.get(usize::from(nth)).copied()
+    }
+
+    /// The bounty of the rule 4 between `own` and `other`: whether `own` is the one who is hunted.
+    fn bounty(&self, own: &Allegiance, other: &Allegiance) -> Option<bool> {
+        let is_bounty = |nth| self.terms(nth) == Some(Terms::Bounty);
+        agreed(&own.agreements, &other.agreements, is_bounty).map(|(_, is_hunted)| is_hunted)
+    }
+
+    /// Whether a rule lets `attacker` attack `victim` although the two are no enemies. The attack
+    /// is then no reason to be an enemy of the side of the victim.
+    pub fn is_fair(&self, attacker: u32, victim: u32) -> bool {
+        self.outlaws.binary_search(&victim).is_ok()
+            || (self.of(attacker).zip(self.of(victim)))
+                .is_some_and(|(own, other)| self.bounty(own, other).is_some())
+    }
+
+    /// Whether the rules of a duel or a war keep `helper` from helping `other`, who is on a side
+    /// of it.
+    pub fn refuses_help(&self, helper: u32, other: u32) -> bool {
+        let none = &Allegiance::default();
+        let Some(other) = self.of(other) else {
+            return false;
+        };
+        self.is_outside(self.of(helper).unwrap_or(none), other)
+    }
+
+    /// Whether `other` fights in a closed duel or war in which `own` is not on the same side.
+    fn is_outside(&self, own: &Allegiance, other: &Allegiance) -> bool {
+        (other.agreements.iter()).any(|side| {
+            self.terms(side.0) == Some(Terms::Closed) && own.agreements.binary_search(side).is_err()
+        })
+    }
+
     /// How `a` stands to `b`. `None` when only the factions of the game decide it. `is_enemy`
     /// says whether these factions make them enemies, and `is_friend` whether they make them
-    /// friends.
+    /// friends. The rule 1 is not in it ([`Adjustments::protects`]).
     pub fn relation(
         &self,
         (a, b): (Side, Side),
         is_enemy: impl FnOnce() -> bool,
         is_friend: impl FnOnce() -> bool,
     ) -> Option<Relation> {
+        let is_outlaw = |id: u32| self.outlaws.binary_search(&id).is_ok();
+        let is_disguised = |id: u32| {
+            let known = self.disguised.binary_search_by_key(&id, |(id, _)| *id);
+            known.is_ok()
+        };
+        let is_open = is_outlaw(a.id) || is_outlaw(b.id);
         let (own, other) = (self.of(a.id), self.of(b.id));
-        if own.is_none() && other.is_none() {
+        let is_plain = own.is_none() && other.is_none();
+        if is_plain && !is_open && !is_disguised(a.id) && !is_disguised(b.id) {
             return None;
         }
         let none = &Allegiance::default();
         let (own, other) = (own.unwrap_or(none), other.unwrap_or(none));
-        if let Some(agreed) = agreed(&own.agreements, &other.agreements) {
-            return Some(match self.fights.get(usize::from(agreed)) {
-                Some(true) => Relation::Hostile,
+        let is_rule = |nth| self.terms(nth) != Some(Terms::Bounty);
+        if let Some((nth, _)) = agreed(&own.agreements, &other.agreements, is_rule) {
+            return Some(match self.terms(nth) {
+                Some(Terms::Fight | Terms::Closed) => Relation::Hostile,
                 _ => Relation::Party,
             });
         }
@@ -144,29 +262,41 @@ impl Allegiances {
             return Some(Relation::Party);
         }
         let has = |list: &[Label], who: &Allegiance, side: Side| {
-            list.binary_search(&Label::from(party_faction(side)))
-                .is_ok()
-                || meets(list, &who.is)
+            list.binary_search(&Label::from(self.row(side))).is_ok() || meets(list, &who.is)
         };
         let are_foes = has(&own.foes, other, b) || has(&other.foes, own, a);
-        if are_foes || !are_players && is_enemy() {
+        let bounty = self.bounty(own, other);
+        if are_foes || bounty == Some(false) || !are_players && is_enemy() {
             return Some(Relation::Hostile);
+        }
+        // An attack that the project allows is also a kind of help, for whoever fights the victim.
+        let open = match self.is_outside(own, other) || self.is_outside(other, own) {
+            true => Relation::Protected,
+            false => Relation::Open,
+        };
+        if bounty.is_some() || is_open {
+            return Some(open);
         }
         let are_friends =
             meets(&own.is, &other.is) || has(&own.friends, other, b) || has(&other.friends, own, a);
         if are_friends || !are_players && is_friend() {
             return Some(Relation::Party);
         }
-        Some(match self.groups {
-            Regard::Enemy if are_players => Relation::Hostile,
-            Regard::Friend | Regard::Itself if are_players => Relation::Party,
-            _ => Relation::Outsider { aimed: false },
+        if !are_players {
+            return Some(Relation::Outsider { aimed: false });
+        }
+        let pair = (a.id.min(b.id), a.id.max(b.id));
+        let own = self.players.binary_search_by_key(&pair, |(pair, _)| *pair);
+        Some(match own.map_or(self.groups, |at| self.players[at].1) {
+            Regard::Enemy => Relation::Hostile,
+            Regard::Friend | Regard::Itself => Relation::Party,
+            Regard::Neutral => open,
         })
     }
 
     /// Works out who of the `party` can do damage to whom of it.
     pub fn find_rivals(&mut self, standing: impl Fn(Side, Side) -> Relation, party: &[Side]) {
-        let is_known = |side: &&Side| self.has(side.id);
+        let is_known = |side: &&Side| self.has(side.id) || !self.outlaws.is_empty();
         if !party.iter().any(|side| is_known(&side)) {
             self.rivals.clear();
             return;
@@ -174,7 +304,7 @@ impl Allegiances {
         let rivals = party.iter().map(|own| {
             let hurts = |other: &&Side| {
                 let relation = standing(*own, **other);
-                !matches!(relation, Relation::Itself | Relation::Party)
+                matches!(relation, Relation::Hostile | Relation::Open)
             };
             let mut hurt: Vec<u32> = party.iter().filter(hurts).map(|side| side.id).collect();
             hurt.sort_unstable();
@@ -187,6 +317,23 @@ impl Allegiances {
 }
 
 impl Adjustments {
+    /// Whether a safe zone or the story keeps `a` and `b` from hurting each other. A character can
+    /// also not hurt itself there.
+    #[inline]
+    pub fn protects(&self, a: u32, b: u32) -> bool {
+        self.allegiances.as_ref().is_some_and(|own| {
+            let is_safe = |id: u32| own.safe.binary_search(&id).is_ok();
+            is_safe(a) || is_safe(b)
+        })
+    }
+
+    /// Whether `helper` can heal `other`. The rules of a duel or a war can forbid it.
+    #[inline]
+    pub fn lets_help(&self, helper: u32, other: u32) -> bool {
+        let own = self.allegiances.as_ref();
+        helper == other || !own.is_some_and(|own| own.refuses_help(helper, other))
+    }
+
     /// Whether members of the party can do damage to each other.
     pub fn splits_party(&self) -> bool {
         let has_rivals = |own: &Arc<Allegiances>| !own.rivals.is_empty();
@@ -220,8 +367,19 @@ pub fn regard(standing: Option<Standing<'_>>, a: Side, b: Side) -> Regard {
     match relation(standing, a, b) {
         Relation::Itself => Regard::Itself,
         Relation::Party => Regard::Friend,
-        Relation::Outsider { .. } => Regard::Neutral,
+        Relation::Outsider { .. } | Relation::Open | Relation::Protected => Regard::Neutral,
         Relation::Hostile => Regard::Enemy,
+    }
+}
+
+/// Whether an attack of `a` that is meant for `b` does damage without friendly fire. An NPC who
+/// is ordered to attack somebody neutral does damage, as in the games. A character of a player
+/// does not.
+pub fn may_hurt(standing: Option<Standing<'_>>, a: Side, b: Side) -> bool {
+    match strike_relation(standing, a, Some(SimId(b.id)), b) {
+        Relation::Hostile | Relation::Open => true,
+        Relation::Outsider { aimed } => aimed,
+        Relation::Itself | Relation::Party | Relation::Protected => false,
     }
 }
 
@@ -229,6 +387,9 @@ pub fn regard(standing: Option<Standing<'_>>, a: Side, b: Side) -> Regard {
 /// campaign changed about it. A level without this table knows only that the hostile factions of
 /// the game and the party attack each other.
 pub fn attacks(repute: Option<&Repute>, changed: &Adjustments, a: Side, b: Side) -> bool {
+    if changed.protects(a.id, b.id) {
+        return false;
+    }
     let Some(repute) = repute.filter(|repute| !repute.rows.is_empty()) else {
         let hostile = |side: Side| {
             !side.party && [factions::HOSTILE_1, factions::HOSTILE_2].contains(&side.faction)

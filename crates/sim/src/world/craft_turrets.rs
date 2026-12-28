@@ -174,6 +174,9 @@ pub(super) fn shoot(
 ) -> SeatState {
     let mut state = gunning.state;
     state.fires = 0;
+    if state.is_busy() {
+        return state;
+    }
     let (vehicle, body) = (own.seen.vehicle, &own.seen.body);
     let turned = |aim: [i16; 2], wanted: Vec3| turn(vehicle, gunning.seat, aim, wanted, msec);
     let target = (state.prey.and_then(|prey| flight.find(prey)))

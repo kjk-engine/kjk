@@ -3,6 +3,8 @@
 //! The numbers are for the log and for the player who looks for the mod that makes the game
 //! slow. Nothing in the simulation reads them, so they may differ between two computers.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Counts what the code of one mod costs. Every place that runs the mod's code adds to it.
@@ -12,6 +14,40 @@ pub struct Meter {
     fuel: AtomicU64,
     nanos: AtomicU64,
     faults: AtomicU64,
+    heavy: Mutex<Heavy>,
+}
+
+/// The functions of a mod that used more than half of what one call may use, each with its
+/// highest call. A later version of the module host can count more fuel for the same work, so a
+/// mod should stay below half of every limit.
+pub type Heavy = BTreeMap<&'static str, Peak>;
+
+/// The most that one call of a function used, and what one call may use. It is fuel for a module
+/// and operations for a script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Peak {
+    pub used: u64,
+    pub limit: u64,
+}
+
+/// What to tell the modder about each function in `heavy`.
+pub fn heavy_calls(heavy: &Heavy) -> Vec<String> {
+    let of = |(function, Peak { used, limit }): (&&str, &Peak)| {
+        format!(
+            "one call of `{function}` used {used} of {limit} units. A mod should stay below half of every limit"
+        )
+    };
+    heavy.iter().map(of).collect()
+}
+
+/// Puts what `more` has into `heavy`. The higher call of a function stays.
+pub fn join_heavy(heavy: &mut Heavy, more: Heavy) {
+    for (function, peak) in more {
+        let kept = heavy.entry(function).or_insert(peak);
+        if peak.used > kept.used {
+            *kept = peak;
+        }
+    }
 }
 
 /// What a `Meter` has counted since the world was made.
@@ -38,6 +74,21 @@ impl Meter {
     /// Counts a call that failed.
     pub fn fault(&self) {
         self.faults.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Hears what one call of `function` used of what it may use. It keeps only a call that used
+    /// more than half.
+    pub fn used(&self, function: &'static str, peak: Peak) {
+        if peak.used > peak.limit / 2 {
+            let mut heavy = (self.heavy.lock()).unwrap_or_else(|poison| poison.into_inner());
+            join_heavy(&mut heavy, Heavy::from([(function, peak)]));
+        }
+    }
+
+    /// The functions that used more than half of what one call may use.
+    pub fn heavy(&self) -> Heavy {
+        let heavy = self.heavy.lock();
+        heavy.unwrap_or_else(|poison| poison.into_inner()).clone()
     }
 
     pub fn read(&self) -> Cost {

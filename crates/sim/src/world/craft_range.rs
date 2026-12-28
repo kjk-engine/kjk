@@ -39,37 +39,52 @@ pub(super) type ActorParts = (
     Option<&'static Attached>,
 );
 
-/// Something that a shot can hit, with the part of the X axis that it can be in
-/// during the tick.
+/// How much further a shot looks for what it can hit than it has to, in metres. It is more
+/// than the rounding of the exact test, so the search misses nothing.
+const SPARE_M: f32 = 0.1;
+
+/// Something that a shot can hit, with the box that it can be in during the tick.
 struct Span<T> {
-    low: f32,
-    high: f32,
+    min: Vec3,
+    max: Vec3,
     what: T,
 }
 
 /// Everything of one kind that a shot can hit, sorted along the X axis. A shot
-/// is tested only against what is near it on this axis.
+/// is tested only against what has a box that the shot's own box touches.
 struct Spans<T> {
     list: Vec<Span<T>>,
-    /// The width of the widest one.
+    /// The width of the widest one along the X axis.
     widest: f32,
+}
+
+/// The box around a way from one end to the other one that is `radius` wide.
+fn box_of([from, to]: [Vec3; 2], radius: f32) -> [Vec3; 2] {
+    [
+        std::array::from_fn(|axis| fmin(from[axis], to[axis]) - radius),
+        std::array::from_fn(|axis| fmax(from[axis], to[axis]) + radius),
+    ]
 }
 
 impl<T> Spans<T> {
     fn new(mut list: Vec<Span<T>>) -> Self {
         // The sort keeps the order of equal ones, so it is the same everywhere.
-        list.sort_by(|a, b| a.low.total_cmp(&b.low));
+        list.sort_by(|a, b| a.min[0].total_cmp(&b.min[0]));
         let widest = list
             .iter()
-            .fold(0.0, |widest, span| fmax(widest, span.high - span.low));
+            .fold(0.0, |widest, span| fmax(widest, span.max[0] - span.min[0]));
         Self { list, widest }
     }
 
-    fn near(&self, low: f32, high: f32) -> impl Iterator<Item = &T> {
-        let first = (self.list).partition_point(|span| span.low < low - self.widest);
+    /// What can be on the way between the two `ends` of something that is `radius` wide.
+    fn near(&self, ends: [Vec3; 2], radius: f32) -> impl Iterator<Item = &T> {
+        let [min, max] = box_of(ends, radius + SPARE_M);
+        let first = (self.list).partition_point(|span| span.min[0] < min[0] - self.widest);
         (self.list[first..].iter())
-            .take_while(move |span| span.low <= high)
-            .filter(move |span| span.high >= low)
+            .take_while(move |span| span.min[0] <= max[0])
+            .filter(move |span| {
+                (0..3).all(|axis| span.max[axis] >= min[axis] && span.min[axis] <= max[axis])
+            })
             .map(|span| &span.what)
     }
 }
@@ -99,10 +114,11 @@ impl Craft<'_> {
     }
 
     fn span(self) -> Span<Self> {
-        let [start, end] = [0, 1].map(|end| self.way[end].pos.metres_f32()[0]);
+        let ends = [0, 1].map(|end| self.way[end].pos.metres_f32());
+        let [min, max] = box_of(ends, self.vehicle.reach);
         Span {
-            low: fmin(start, end) - self.vehicle.reach,
-            high: fmax(start, end) + self.vehicle.reach,
+            min,
+            max,
             what: self,
         }
     }
@@ -124,8 +140,8 @@ struct Person {
 impl Person {
     fn span(self) -> Span<Self> {
         Span {
-            low: self.min[0] - fmax(self.moved[0], 0.0),
-            high: self.max[0] - fmin(self.moved[0], 0.0),
+            min: std::array::from_fn(|axis| self.min[axis] - fmax(self.moved[axis], 0.0)),
+            max: std::array::from_fn(|axis| self.max[axis] - fmin(self.moved[axis], 0.0)),
             what: self,
         }
     }
@@ -181,14 +197,15 @@ pub(super) struct Range<'c> {
 }
 
 /// Which craft is held by which, by the rising number of the held one. A craft that is held
-/// by force is not among them, because the shots of the two hit each other.
+/// by force or that stands on a deck is not among them, because the shots of the two hit each
+/// other.
 pub(super) struct Holders(Vec<(SimId, SimId)>);
 
 impl Holders {
     pub fn of(crafts: &Crafts<'_, '_>) -> Self {
         let mut holders: Vec<_> = (crafts.iter())
             .filter_map(|(id, _, on, _)| Some((id.0, on?)))
-            .filter(|(_, on)| !matches!(on.slot, AttachSlot::Held(_)))
+            .filter(|(_, on)| !matches!(on.slot, AttachSlot::Held(_) | AttachSlot::Deck))
             .map(|(id, on)| (id, on.parent))
             .collect();
         holders.sort_unstable();
@@ -267,6 +284,44 @@ impl<'c> Range<'c> {
         }
     }
 
+    /// The first craft that something with this `radius` meets on its `way`, and where on it,
+    /// from 0 to 1. `gunner` has fired it, and `own` is the outermost craft that the gunner
+    /// belongs to. Only a craft that it meets before `least` counts.
+    pub fn craft_met(
+        &self,
+        (gunner, own, radius): (SimId, SimId, f32),
+        way: &Way,
+        least: Option<f32>,
+        (sides, depth): (&Targets, f32),
+    ) -> Option<(f32, SimId, Blow)> {
+        let mut first: Option<(f32, SimId, Blow)> = None;
+        for craft in self.crafts.near(way.metres(), radius) {
+            if craft.root == own || craft.crew.iter().any(|who| !sides.meets(gunner, *who)) {
+                continue;
+            }
+            let [start, end] = craft.sees(way);
+            if !passes(start, end, craft.vehicle.reach + radius) {
+                continue;
+            }
+            let ball = (craft.vehicle.ball.as_ref()).filter(|_| craft.is_simple);
+            let struck = match ball {
+                Some(ball) => ball.struck(start, end, radius),
+                None => craft.vehicle.struck(start, end, radius, depth),
+            };
+            let least = first.as_ref().map(|(fraction, ..)| *fraction).or(least);
+            if let Some(struck) =
+                struck.filter(|struck| least.is_none_or(|least| struck.fraction < least))
+            {
+                let blow = Blow {
+                    at: mad(start, struck.fraction, sub(end, start)),
+                    part: struck.part,
+                };
+                first = Some((struck.fraction, craft.id, blow));
+            }
+        }
+        first
+    }
+
     /// What `shot` meets first on its `way`, and where on it, from 0 to 1. `own`
     /// is the outermost craft that the gun belongs to. A shot does not hit that
     /// one or who is on it.
@@ -288,33 +343,17 @@ impl<'c> Range<'c> {
         );
         let mut first = (trace.fraction < 1.0 || trace.start_solid)
             .then_some((trace.fraction, Struck::Level(trace.entity)));
+        let gunner = shot.gunner.unwrap_or(shot.shooter);
+        let least = first.as_ref().map(|(fraction, _)| *fraction);
+        if let Some((fraction, craft, blow)) =
+            self.craft_met((gunner, own, radius), way, least, (sides, depth))
+        {
+            first = Some((fraction, Struck::Craft(craft, blow)));
+        }
         let is_first = |first: &Option<(f32, Struck)>, fraction: f32| {
             first.as_ref().is_none_or(|(least, _)| fraction < *least)
         };
-        let (low, high) = (fmin(from[0], to[0]) - radius, fmax(from[0], to[0]) + radius);
-        let gunner = shot.gunner.unwrap_or(shot.shooter);
-        for craft in self.crafts.near(low, high) {
-            if craft.root == own || craft.crew.iter().any(|who| !sides.meets(gunner, *who)) {
-                continue;
-            }
-            let [start, end] = craft.sees(way);
-            if !passes(start, end, craft.vehicle.reach + radius) {
-                continue;
-            }
-            let ball = (craft.vehicle.ball.as_ref()).filter(|_| craft.is_simple);
-            let struck = match ball {
-                Some(ball) => ball.struck(start, end, radius),
-                None => craft.vehicle.struck(start, end, radius, depth),
-            };
-            if let Some(struck) = struck.filter(|struck| is_first(&first, struck.fraction)) {
-                let blow = Blow {
-                    at: mad(start, struck.fraction, sub(end, start)),
-                    part: struck.part,
-                };
-                first = Some((struck.fraction, Struck::Craft(craft.id, blow)));
-            }
-        }
-        for person in self.people.near(low, high) {
+        for person in self.people.near([from, to], radius) {
             if person.root == Some(own) || !sides.meets(gunner, person.id) {
                 continue;
             }
@@ -443,4 +482,105 @@ fn enters(min: Vec3, max: Vec3, from: Vec3, to: Vec3, radius: f32) -> Option<f32
         last = fmin(last, fmax(a, b));
     }
     (first <= last).then_some(first)
+}
+
+/// The check `close shots` of `large battles` in `vehicle_probes`.
+#[cfg(feature = "probes")]
+pub mod probes {
+    use sim_core::SimRng;
+
+    use super::*;
+
+    /// How many crafts and shots a case has, and how far they are spread out, in metres.
+    const CASES: [(u32, usize, u32); 3] =
+        [(300, 4_096, 6_000), (300, 4_096, 1_500), (40, 1_000, 60)];
+
+    /// How far a shot goes in a tick at most, in metres.
+    const FAST_M: u32 = 48;
+
+    /// What the search of a case has found.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Tested {
+        /// The pairs of a shot and a craft.
+        pub pairs: usize,
+        /// The pairs that are close to each other along the X axis.
+        pub along: usize,
+        /// The pairs that got the exact test.
+        pub close: usize,
+        /// The pairs in which the shot comes into the reach of the craft.
+        pub met: usize,
+    }
+
+    fn place(dice: &mut SimRng, spread: u32) -> [f64; 3] {
+        std::array::from_fn(|_| f64::from(dice.below(spread * 8)) / 8.0 - f64::from(spread) / 2.0)
+    }
+
+    /// The search along the axis finds each craft that a test of every craft finds. `catalog`
+    /// has the vehicles. Returns the counts of each case.
+    pub fn the_list_finds_what_is_close(catalog: &VehicleCatalog) -> Result<Vec<Tested>, String> {
+        let vehicles: Vec<&VehicleDef> = catalog.vehicles().collect();
+        let mut dice = SimRng::new(1_387, 1);
+        CASES
+            .iter()
+            .map(|&(crafts, shots, spread)| {
+                let list: Vec<Craft<'_>> = (0..crafts)
+                    .map(|nth| {
+                        let mut craft = Craft {
+                            id: SimId(nth),
+                            root: SimId(nth),
+                            vehicle: vehicles[nth as usize % vehicles.len()],
+                            way: [RigidState::default(); 2],
+                            crew: Vec::new(),
+                            is_simple: false,
+                        };
+                        let from = place(&mut dice, spread);
+                        let by = place(&mut dice, FAST_M);
+                        let to = std::array::from_fn(|axis| from[axis] + by[axis]);
+                        for (body, at) in craft.way.iter_mut().zip([from, to]) {
+                            body.pos = CraftPos::from_metres(at).unwrap_or(body.pos);
+                        }
+                        craft
+                    })
+                    .collect();
+                let spans = Spans::new(list.iter().cloned().map(Craft::span).collect());
+                let mut tested = Tested::default();
+                for shot in 0..shots {
+                    let from = place(&mut dice, spread);
+                    let by = place(&mut dice, FAST_M);
+                    let to = std::array::from_fn(|axis| from[axis] + by[axis]);
+                    let ends = [from, to].map(|at| CraftPos::from_metres(at).unwrap_or_default());
+                    let way = Way::whole(ends);
+                    let radius = dice.below(8) as f32 / 4.0;
+                    let meets = |craft: &Craft<'_>| {
+                        let [start, end] = craft.sees(&way);
+                        passes(start, end, craft.vehicle.reach + radius)
+                    };
+                    let mut every: Vec<SimId> = (list.iter())
+                        .filter(|craft| meets(craft))
+                        .map(|craft| craft.id)
+                        .collect();
+                    let near: Vec<&Craft<'_>> = spans.near(way.metres(), radius).collect();
+                    let mut found: Vec<SimId> = (near.iter())
+                        .filter(|craft| meets(craft))
+                        .map(|craft| craft.id)
+                        .collect();
+                    every.sort_unstable();
+                    found.sort_unstable();
+                    if every != found {
+                        return Err(format!(
+                            "shot {shot} meets {every:?}, and the list finds {found:?}"
+                        ));
+                    }
+                    let [low, high] = box_of(way.metres(), radius);
+                    tested.pairs += list.len();
+                    tested.along += (spans.list.iter())
+                        .filter(|span| span.max[0] >= low[0] && span.min[0] <= high[0])
+                        .count();
+                    tested.close += near.len();
+                    tested.met += every.len();
+                }
+                Ok(tested)
+            })
+            .collect()
+    }
 }

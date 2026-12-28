@@ -5,12 +5,11 @@
 //! ground does. The pilot steers it by its speed along the ground and by how
 //! fast it turns.
 
-use sim_core::Medium;
-use sim_core::math::{add, cross, dot, fmax, fmin, scale};
-use sim_world::craft::{Contact, CraftBody, CraftStats, vehicle_buttons};
+use sim_core::math::{add, cross, dot, fclamp, fmax, fmin, scale};
+use sim_world::craft::{Contact, CraftBody, CraftStats, Load, vehicle_buttons};
 use vehicle_api::{HandlingModel, HandlingStep, ModelKey, VehicleDef};
 
-use crate::ground::{lean, under};
+use crate::ground::{lean, stands_on, under};
 use crate::slide::slide;
 use crate::{FULL_ROTATE, FULL_TRANSLATE, RADIANS, across, toward, unit};
 
@@ -184,8 +183,10 @@ impl HandlingModel for Hover {
                 0.0,
             ],
             turn: [0.0, numbers[key::TURN] * RADIANS, 0.0],
+            pull: [0.0; 2],
             top_speed: numbers[key::TOP_SPEED],
             boost_speed: numbers[key::BOOST_SPEED],
+            load: Load::default(),
         }
     }
 
@@ -206,7 +207,10 @@ impl HandlingModel for Hover {
         let up = scale(down, -1.0);
 
         // How the vehicle turns.
-        let wanted = f32::from(control.rotate[1]) / FULL_ROTATE * stats.turn[1];
+        let yaw = stats.turn[1];
+        let [_, pulls_left] = crate::pulls(&control, stats);
+        let wanted = f32::from(control.rotate[1]) / FULL_ROTATE * yaw + pulls_left;
+        let wanted = fclamp(wanted, -yaw, yaw);
         let body = &mut craft.body;
         let quick = fmin(n[key::TURN_RESPONSE] * dt, 1.0);
         body.spin = [0.0, 0.0, body.spin[2] + (wanted - body.spin[2]) * quick];
@@ -281,8 +285,8 @@ impl HandlingModel for Hover {
         let along = add(scale(ahead, speed), scale(left, sliding));
         body.vel = add(along, scale(normal, rising));
         slide(body, step);
-        craft.contact = match (&ground, jumped, step.medium) {
-            (Some(_), false, Medium::Air) => Contact::Ground,
+        craft.contact = match (&ground, jumped) {
+            (Some(_), false) => stands_on(step),
             _ => Contact::Free,
         };
     }

@@ -40,10 +40,7 @@ impl Snapshot {
 impl SimWorld {
     /// Lets the level of this cell know the star systems in the charts of its ships.
     pub(crate) fn follow_charts(&mut self) {
-        let Some(mut all) = self.world.try_query::<&Charts>() else {
-            return;
-        };
-        let charts = joined(all.iter(&self.world));
+        let charts = joined(self.chart_rows.iter(&self.world));
         if let Some(stars) = self.level().universe().charted(charts.as_ref()) {
             self.set_stars(stars);
         }

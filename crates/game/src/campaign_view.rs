@@ -17,11 +17,12 @@ use sim::notice::Notice;
 use crate::campaign_host::{self, Campaign};
 use crate::net_join::Joined;
 use crate::own_host::{Order, Word};
+use crate::save_thread::{Slot, Stored};
 use crate::save_view::{Autosaved, Played, SaveOutcome, SaveRequest, Saved, party_now};
 use crate::settings::Settings;
 use crate::sim_host::{
-    AutosaveDue, FromSave, Frozen, MenuHush, Recorded, ReloadRequest, SaveRecord, Slot, WorldHere,
-    Written, copy_of, menu_holds_world, write_save,
+    AutosaveDue, FromSave, Frozen, MenuHush, Recorded, ReloadRequest, SaveRecord, WorldHere,
+    copy_of, menu_holds_world, task_of,
 };
 use crate::ui_view::Ui;
 
@@ -198,7 +199,7 @@ fn write(
     names: (String, String),
     made: Recorded,
     movie: bool,
-) -> Result<Written, String> {
+) -> Result<Stored, String> {
     if movie {
         return Err("You cannot save during a movie.".into());
     }
@@ -209,7 +210,8 @@ fn write(
     let host = joined.campaign().ok_or(NO_ANSWER)?;
     let copy = host.look(move |universe| campaign_host::copy(universe, seat));
     let copy = copy.ok_or(NO_ANSWER)??;
-    let written = write_save(&copy.save, &copy.level, slot, names, made)?;
+    let saved = (copy.save.clone(), copy.level.clone());
+    let written = task_of(saved, (None, slot), names, made)?.run()?;
     let known = &host.about().ok_or(NO_ANSWER)?.known;
     let universe = copy.saved(written.hash, known).encode();
     let root = crate::save_view::folder().ok_or("no folder for saves here")?;

@@ -116,9 +116,30 @@ pub mod topics {
     /// `faction:my_mod:faction/guild`.
     pub const AGREEMENT_STARTED: &str = "relation.agreement.started";
     /// An agreement ended. It has the facts of `relation.agreement.started`. The `reason` is the
-    /// mod that ended it, or one of the words `time`, `distance`, `health`, `death` and
-    /// `faction`.
+    /// mod that ended it, or one of the words `time`, `distance`, `place`, `health`, `death`,
+    /// `surrender` and `faction`. When one side lost, `loser` is `side_a` or `side_b`.
     pub const AGREEMENT_ENDED: &str = "relation.agreement.ended";
+    /// A mod wants a duel or a war, and the players of both sides have to accept it first. It has
+    /// the facts of `relation.agreement.started`.
+    pub const AGREEMENT_ASKED: &str = "relation.agreement.asked";
+    /// A duel or a war does not start. It has the facts of `relation.agreement.started`. The
+    /// `reason` is `refused` when a player refused it, `time` when somebody did not answer, or
+    /// the mod that no longer wants it. The first actor is the player who refused it.
+    pub const AGREEMENT_REFUSED: &str = "relation.agreement.refused";
+    /// The first actor helped a side of a duel or a war and joined it, or gave up and left it. It
+    /// has the facts of `relation.agreement.started`, the side as `side`, which is `side_a` or
+    /// `side_b`, and `joined`, which is `true` or `false`. The `reason` is `help` or `surrender`.
+    pub const AGREEMENT_HELPER: &str = "relation.agreement.helper";
+    /// The first actor is the middle of a safe zone, or no longer. The payload has the radius as
+    /// `metres`, which is 0 when the zone is gone, and as `reason` the mod that asked for it.
+    pub const SAFE_ZONE_CHANGED: &str = "relation.safe_zone.changed";
+    /// The story protects the first actor, or it no longer does. The payload has `protected`
+    /// (`true` or `false`) and `reason`.
+    pub const PROTECTED_CHANGED: &str = "relation.protected.changed";
+    /// The first actor is disguised as a member of a faction, or no longer. The payload has
+    /// `faction`, which is left out when the disguise is gone, `disguised` (`true` or `false`)
+    /// and `reason`.
+    pub const DISGUISE_CHANGED: &str = "faction.disguise.changed";
     /// A faction looks for somebody, or no longer does. The first actor is the character when it
     /// is one. The payload has `owner` and `group` as `faction.reputation.changed`, `faction`,
     /// `wanted` (`true` or `false`), `bounty` and `reason`.

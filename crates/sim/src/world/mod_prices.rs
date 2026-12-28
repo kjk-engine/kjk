@@ -65,6 +65,17 @@ fn on_sale(state: &State, library: &Library) -> BTreeMap<Key, (SimId, PriceRow)>
     rows
 }
 
+impl super::SimWorld {
+    /// Lets the hooks of all mods change these prices, as for a store that a player has open. No
+    /// store and no player gets them. `kjk mod check` tries the hooks with it.
+    pub fn try_prices(&mut self, asked: PriceAsk, rows: Vec<PriceRow>) -> Vec<PriceRow> {
+        let mut asked = [(asked, rows)];
+        ask(&mut self.world, &mut asked);
+        let [(_, rows)] = asked;
+        rows
+    }
+}
+
 /// The stage's part. It does nothing without a hook or without an open store.
 pub(super) fn quote_prices(world: &mut World) {
     let scripts = world.resource::<Scripts>();

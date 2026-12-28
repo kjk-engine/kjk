@@ -126,6 +126,7 @@ probes = [
     "combat_builtin/probes",
     "game/probes",
     "game_render/probes",
+    "game_vehicles/probes",
     "game_action_hud?/probes",
     "game_rtwp_hud?/probes",
     "commands/probes",

@@ -18,8 +18,8 @@ use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimI
 use sim_world::combat::sheet::factions;
 use sim_world::contacts::{ContactLevel, Contacts};
 use sim_world::craft::{
-    AttachSlot, Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftSystems, Order,
-    Presence, Seats, SpaceObject, StatEffect, Wing,
+    AttachSlot, Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftStats, CraftSystems,
+    Order, Presence, Seats, SpaceObject, StatEffect, Wing,
 };
 use sim_world::object::Side;
 use sim_world::travel::{Goal, Travel};
@@ -61,6 +61,14 @@ pub struct InGalaxy {
 }
 
 impl InGalaxy {
+    /// The star system that the origin of the cell is in.
+    pub(super) fn system(&self) -> Option<InternId> {
+        match self.spot {
+            Some(Spot::In { system, .. }) => Some(system),
+            _ => None,
+        }
+    }
+
     /// The star system in which something at `at` in the cell is, and where it is there, in
     /// millimetres.
     fn find(&self, at: CraftPos) -> Option<(InternId, [i64; 3])> {
@@ -223,6 +231,7 @@ pub(crate) type Columns = (
     Option<&'static CraftSystems>,
     Option<&'static CraftPilot>,
     Option<&'static Travel>,
+    Option<&'static CraftStats>,
 );
 
 type Column<'a> = (
@@ -232,6 +241,7 @@ type Column<'a> = (
     Option<&'a CraftSystems>,
     Option<&'a CraftPilot>,
     Option<&'a Travel>,
+    Option<&'a CraftStats>,
 );
 
 /// A craft with everything that a mod or a script can read of it.
@@ -243,6 +253,8 @@ pub(crate) struct CraftRow<'a> {
     systems: Option<&'a CraftSystems>,
     pilot: Option<&'a CraftPilot>,
     travel: Option<&'a Travel>,
+    /// The mass of its cargo, in kilograms.
+    cargo_kg: u32,
     known: Known,
 }
 
@@ -266,16 +278,19 @@ pub(crate) fn gather<'a>(
 ) -> Vec<CraftRow<'a>> {
     let mut rows: Vec<_> = crafts
         .filter(|(_, body, ..)| around.level.vehicles().vehicle(body.class).is_some())
-        .map(|(id, body, seats, systems, pilot, travel)| CraftRow {
-            id: id.0,
-            around,
-            body,
-            seats,
-            systems,
-            pilot,
-            travel,
-            known: Known::default(),
-        })
+        .map(
+            |(id, body, seats, systems, pilot, travel, stats)| CraftRow {
+                id: id.0,
+                around,
+                body,
+                seats,
+                systems,
+                pilot,
+                travel,
+                cargo_kg: stats.map_or(0, |stats| stats.load.cargo_kg as u32),
+                known: Known::default(),
+            },
+        )
         .collect();
     rows.sort_unstable_by_key(|row| row.id);
     rows
@@ -371,6 +386,7 @@ fn character(things: &[Thing], who: SimId) -> Option<&Character> {
 pub(crate) struct ShipSeen {
     id: SimId,
     facts: CraftFacts,
+    cargo_kg: u32,
     parts: Vec<PartFacts>,
     seats: Vec<SeatFacts>,
     contacts: Vec<ContactFacts>,
@@ -387,6 +403,7 @@ impl ShipSeen {
         Some(Self {
             id: craft,
             facts: seen.craft(craft)?,
+            cargo_kg: seen.cargo(craft)?,
             parts: seen.parts(craft).to_vec(),
             seats: seen.seats(craft).to_vec(),
             contacts: seen.contacts(craft).to_vec(),
@@ -475,6 +492,11 @@ impl Crafts for ForScripts<'_> {
     fn craft(&self, craft: SimId) -> Option<CraftFacts> {
         let own = self.own(craft).map(|own| own.facts);
         own.or_else(|| self.seen().craft(craft))
+    }
+
+    fn cargo(&self, craft: SimId) -> Option<u32> {
+        let own = self.own(craft).map(|own| own.cargo_kg);
+        own.or_else(|| self.seen().cargo(craft))
     }
 
     fn parts(&self, craft: SimId) -> &[PartFacts] {
@@ -623,6 +645,10 @@ impl<'r, 'a> Seen<'r, 'a> {
     fn craft(self, craft: SimId) -> Option<CraftFacts> {
         let row = self.row(craft)?;
         *row.known.facts.get_or_init(|| self.facts_of(row))
+    }
+
+    fn cargo(self, craft: SimId) -> Option<u32> {
+        self.row(craft).map(|row| row.cargo_kg)
     }
 
     fn parts(self, craft: SimId) -> &'r [PartFacts] {
@@ -843,6 +869,10 @@ impl Crafts for Reader<'_> {
         self.seen().craft(craft)
     }
 
+    fn cargo(&self, craft: SimId) -> Option<u32> {
+        self.seen().cargo(craft)
+    }
+
     fn parts(&self, craft: SimId) -> &[PartFacts] {
         self.seen().parts(craft)
     }
@@ -950,6 +980,7 @@ pub(super) fn change(
         CraftRequest::Dock { craft } => craft_docks::dock(world, craft),
         CraftRequest::Undock { craft } => craft_docks::undock(world, craft),
         CraftRequest::CrewSkill { craft, seat, skill } => train(world, craft, seat, skill),
+        CraftRequest::Cargo { craft, kg } => load(world, craft, kg),
         _ => change_systems(world, mod_id, about, request),
     })
 }
@@ -1110,6 +1141,17 @@ fn train(
         .filter(|nth| vehicle.seats[*nth].repairs() || vehicle.has_gunner(*nth))
         .ok_or(refusals::SEAT)?;
     seats.0.get_mut(nth).ok_or(refusals::SEAT)?.crew_skill = skill;
+    Ok(())
+}
+
+/// The cargo of the craft has the mass `kg` from now on. A craft that cannot move has no use
+/// for it.
+fn load(world: &mut World, craft: SimId, kg: u32) -> Result<(), Refusal> {
+    let mut crafts = world.query::<(&Id, &mut CraftStats)>();
+    let (_, mut stats) = (crafts.iter_mut(world))
+        .find(|(id, _)| id.0 == craft)
+        .ok_or(refusals::NOT_NOW)?;
+    stats.load.cargo_kg = kg as f32;
     Ok(())
 }
 

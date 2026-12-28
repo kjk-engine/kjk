@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use net::handshake::{Credentials, JoinKey};
-use net::io::{Clock, SocketConfig, Udp};
+use net::io::{Clock, FineTimer, SocketConfig, Udp};
 use net::session::msg::LevelRequest;
 use net::session::server::{RECONNECT_US, Server, ServerConfig, ServerEvent};
 use net::wire::{ClientModsSummary, PeerTarget};
@@ -67,6 +67,7 @@ pub fn universe(
     say: Say<'_>,
 ) -> Result<(), String> {
     let own = settings.universe(nth)?;
+    let _timer = FineTimer::start();
     let mut database = Files::open(settings.folder.join("database")).map_err(text)?;
     // The common clock goes on from the last tick of the whole server.
     let last = (0..settings.universes.len() as u16)

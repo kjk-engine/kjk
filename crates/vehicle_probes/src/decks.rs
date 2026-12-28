@@ -1,453 +1,245 @@
-//! Checks of ships whose inside is an area of the game (`vehicle_api::records::InsideArea`).
-//!
-//! The inside of the courier is the area `deck` in these checks, and the airlock of the ship is in
-//! a second area, the `hold`. The universe asks the host for these areas and lets them follow the
-//! ship. The front of the ship is not along the same axis in the ship and in the area.
+//! Checks of ships that touch down: on the ground of a moon without air, and on the deck of
+//! another craft, which then takes them along.
 
 use std::sync::Arc;
 
+use collision::BoxWorld;
 use record::parse_record_toml;
-use sim::action::Action;
+use sim::Command;
 use sim::probe::{Checks, check};
-use sim::{Command, Level, Seat, TickInput, UniverseRecording, buttons};
-use sim_core::universe::{CellFrame, FrameMotion};
-use sim_core::{CellId, CellKind, SimId};
+use sim_core::math::sub;
+use sim_core::universe::{CellFrame, CellKind, GravityField};
+use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
+use sim_world::craft::{AttachSlot, Contact, CraftBody, RigidState, vehicle_buttons};
+use vehicle_api::VehicleCatalog;
 
-use crate::boarding::stand_at;
-use crate::docks::level_of;
-use crate::guns::put_as;
-use crate::ports::{HALL, STATION, area};
-use crate::ramps::Place;
-use crate::traffic::catalogs;
-use crate::travel::{GUEST, PILOT, Trip, level_for};
-use crate::{CELL as SPACE, COURIER, Drive, checked, ground};
+use crate::{CELL, COURIER, Drive, ahead, checked, holding, length, level_on, soles};
 
-const DECKS: &str = r#"
+/// A flat ship that drifts on because its assist is off.
+const BARGE: &str = "probe.decks:vehicle/barge";
+
+const RECORDS: &str = r#"
+schema = 1
+
 [[records]]
-record = "kjk.vehicles:vehicle/courier"
-[records.fields.inside]
-walls = []
-windows = []
+record = "probe.decks:vehicle/barge"
+[records.fields]
+name = "Barge"
+mass_kg = 90000
+hull = [{ at = [0.0, 0.0, 0.0], half = [20.0, 15.0, 1.0] }]
+tuning = { vacuum = "probe.decks:handling/barge" }
 
-[records.fields.inside.area]
-module = "Deck"
-more = ["hold"]
-at = [40.0, 20.0, 1.0]
-facing_deg = 90.0
-
-[records.fields.inside.area.doors]
-airlock = { module = "hold", tag = "wp_lock" }
-ramp = { at = [46.0, 30.0, 0.0], facing_deg = 180.0 }
+[[records]]
+record = "probe.decks:handling/barge"
+[records.fields]
+model = "space"
+top_speed_m_s = 200.0
+accel_m_s2 = 5.0
+brake_m_s2 = 5.0
+pitch_deg_s = 5.0
+yaw_deg_s = 5.0
+roll_deg_s = 5.0
+assist = "off"
 "#;
 
-/// The cells of the two areas.
-pub(crate) const DECK: CellId = CellId(22);
-pub(crate) const HOLD: CellId = CellId(23);
+/// The height at which the courier floats with its landing gear out, in metres.
+const FLOATS_M: f32 = 4.5;
+/// How far the belly of the courier is under its middle, in metres.
+const BELLY_M: f32 = 2.0;
 
-/// Where the second player stands after leaving the seat of the copilot, in the area.
-const AT_SEAT: [f32; 3] = [40.6, 25.4, 0.0];
+fn catalog() -> Result<VehicleCatalog, String> {
+    let own = parse_record_toml(RECORDS, "decks.rec.toml")?;
+    checked(&vehicle_builtin::records()?.with(&[("probe.decks".to_string(), own)])?)
+}
 
-/// In front of the ramp's door in the area, and behind this door.
-const AT_RAMP: [f32; 2] = [44.0, 30.0];
-const OUT_OF_DECK: [f32; 2] = [47.0, 30.0];
-
-/// The airlock in the hold. People come in along the X axis.
-const LOCK_AT: [f32; 2] = [12.0, 8.0];
-const OUT_OF_HOLD: [f32; 2] = [11.0, 8.0];
-
-/// Where the ship stands in the field. Its ramp reaches the ground 3 m in front of the middle and
-/// 4.2 m to the left.
-const SHIP_AT: [f32; 2] = [20.0, 0.0];
-const BESIDE_RAMP: [f32; 2] = [23.0, 9.0];
-const UP_RAMP: [f32; 2] = [23.0, 3.5];
-
-/// The level of the area `cell` of the ship.
-pub(crate) fn deck(space: &Level, cell: CellId) -> Level {
-    match cell {
-        HOLD => area(space, "hold", ("wp_lock", LOCK_AT, 0.0)),
-        _ => area(space, "deck", ("wp_other", [0.0, 0.0], 0.0)),
+/// The pilot holds the landing gear out and moves up with 1, down with -1 or not at all.
+fn gear(up: i8) -> Command {
+    Command {
+        up: up * 127,
+        ..holding(Command::default(), vehicle_buttons::LANDING_GEAR)
     }
 }
 
-fn text() -> String {
-    [crate::ports::TEXT, DECKS].concat()
+/// The player in the pilot's seat of a courier above the ground of a moon.
+fn above_moon() -> Result<Drive, String> {
+    let mut frame = CellFrame::root(CELL).of_kind(CellKind::Space);
+    frame.gravity = GravityField::Uniform { thousandths: 160 };
+    frame.medium = Medium::Vacuum;
+    let level = level_on(BoxWorld::floor(1_000.0, 0.0, 1.0), catalog()?)?;
+    let mut drive = Drive::in_frame(level, frame, 1)?.parked(COURIER, [-6.5, -0.6, 2.2], true)?;
+    drive.enter(0);
+    drive.seated(0)?;
+    Ok(drive)
 }
 
-/// Whether somebody is in the cell `cell` within 1.5 m of `at`.
-fn is_near((home, at): Place, (cell, wanted): (CellId, [f32; 3])) -> bool {
-    let off = std::array::from_fn(|axis| at[axis] - wanted[axis]);
-    home == cell && crate::length(off) < 1.5
-}
-
-impl Trip {
-    /// Two players in the seats of a courier near the station. Nobody made an inside for it.
-    fn in_seats() -> Result<Self, String> {
-        let away_m = [400.0, 0.0, 0.0];
-        let (drive, universe, ship) =
-            Self::begin_in_traffic(catalogs(&text())?, away_m, |level| level)?;
-        let mut trip = Self::over(drive, universe, (ship, STATION), true);
-        trip.sits_down(&[PILOT, GUEST])?;
-        trip.asks_for_decks()
-    }
-
-    /// The same two players in a courier that stands in the field.
-    fn on_ground() -> Result<Self, String> {
-        let (vehicles, universe) = catalogs(&text())?;
-        let universe = Arc::new(universe);
-        let level = level_of("field", ground(), &Arc::new(vehicles));
-        let level = level.with_universe(Arc::clone(&universe));
-        let mut drive = Drive::among_cells(5, level, CellFrame::root(SPACE), 2)?;
-        let [x, y] = SHIP_AT;
-        let ship = put_as(&mut drive, COURIER, [x, y, 3.0], (0.0, [0.0; 3]), |_| {})?;
-        for (seat, side) in [(PILOT, 4.0), (GUEST, -4.0)] {
-            stand_at(&mut drive, seat, (SPACE, [x + 6.5, y + side, 0.0]))?;
-        }
-        let mut trip = Self::over(drive, universe, (ship, STATION), true);
-        trip.sits_down(&[PILOT, GUEST])?;
-        let down = Command {
-            up: -127,
-            ..Command::default()
-        };
-        trip.fly(down, 1.5)?;
-        trip.asks_for_decks()
-    }
-
-    /// The players `who` take the seats with the same numbers.
-    fn sits_down(&mut self, who: &[Seat]) -> Result<(), String> {
-        let vehicle = self.ship;
-        let mut input = TickInput::default();
-        for &player in who {
-            let seat = player.0;
-            input.act(player, Action::EnterSeat { vehicle, seat });
-        }
-        self.tick(&input)?;
-        let craft = self.drive.universe.craft(vehicle).ok_or("no ship")?;
-        let seats = craft.seats.ok_or("the ship has no seats")?;
-        match seats.0[..2].iter().all(|seat| seat.occupant.is_some()) {
-            true => Ok(()),
-            false => Err("a player does not get into a seat".into()),
-        }
-    }
-
-    /// The host can load areas from now on, and the universe looks at its ships.
-    fn asks_for_decks(mut self) -> Result<Self, String> {
-        self.drive.universe.set_moves_players(true);
-        self.fly(Command::default(), 1.5)?;
-        Ok(self)
-    }
-
-    fn wanted(&self) -> Vec<String> {
-        self.drive.universe.wanted_modules()
-    }
-
-    /// The ship that the area `cell` follows.
-    fn leader(&self, cell: CellId) -> Option<SimId> {
-        let frame = self.drive.universe.frames().get(&cell)?;
-        match frame.motion {
-            FrameMotion::Anchored { entity, .. } if frame.kind == CellKind::Interior => {
-                Some(entity)
-            }
-            _ => None,
-        }
-    }
-
-    /// The second player leaves the seat, if there is room.
-    fn guest_stands_up(&mut self) -> Result<Place, String> {
-        let mut input = TickInput::default();
-        input.insert(PILOT, Command::default());
-        let command = Command {
-            buttons: buttons::USE_HELD,
-            ..Command::default()
-        };
-        input.insert(GUEST, command);
-        self.tick(&input)?;
-        self.fly(Command::default(), 0.3)?;
-        self.guest_place()
-    }
-
-    /// The second player goes down the ramp of the ship and in again.
-    fn goes_out(
-        &mut self,
-        between: impl Fn(&mut Self) -> Result<(), String>,
-    ) -> Result<[Place; 3], String> {
-        self.opens(DECK)?;
-        self.fly(Command::default(), 1.5)?;
-        between(self)?;
-        let up = self.guest_stands_up()?;
-        between(self)?;
-        self.walks(AT_RAMP)?;
-        let outside = self.walks(OUT_OF_DECK)?;
-        between(self)?;
-        self.walks(BESIDE_RAMP)?;
-        between(self)?;
-        let inside = self.walks(UP_RAMP)?;
-        between(self)?;
-        Ok([up, outside, inside])
-    }
-}
-
-fn said(places: &[Place]) -> String {
-    let each = (places.iter()).map(|(cell, at)| format!("{at:.2?} in {}", cell.0));
-    each.collect::<Vec<_>>().join(", at ")
-}
-
-/// The second player stands up in the area while the ship flies, and sits down again.
-fn flies() -> Result<String, String> {
-    let mut trip = Trip::in_seats()?;
-    let asked = trip.wanted();
-    let (early, _) = trip.guest_stands_up()?;
-    trip.opens(DECK)?;
-    trip.fly(Command::default(), 1.5)?;
-    let follows = trip.leader(DECK) == Some(trip.ship);
-    // The host stores an area that nobody asks for, so the ship asks for one that runs too.
-    let still = trip.wanted();
-    let up = trip.guest_stands_up()?;
-    trip.fly(crate::ahead(1.0), 2.0)?;
-    let after = trip.guest_place()?;
-    trip.walks([40.0, 10.0])?;
-    trip.walks([AT_SEAT[0], AT_SEAT[1]])?;
-    trip.sits_down(&[GUEST])?;
-    trip.is_steered()?;
-    let (home, _) = trip.guest_place()?;
+/// A ship over a moon floats at the height of its record while its gear is out. It touches
+/// down when the pilot lets it sink, and it stays there without the gear.
+fn moon() -> Result<String, String> {
+    let mut drive = above_moon()?;
+    drive.run(gear(1), 1.0);
+    drive.run(gear(0), 8.0);
+    let floats = drive.body()?;
+    let height = floats.body.pos.metres_f32()[2];
+    drive.run(gear(-1), 5.0);
+    let stands = drive.body()?;
+    drive.run(gear(0), 3.0);
+    let rests = drive.body()?;
+    let low = rests.body.pos.metres_f32()[2];
     check(
-        asked == ["deck"]
-            && still == asked
-            && early == SPACE
-            && follows
-            && is_near(up, (DECK, AT_SEAT))
-            && is_near(after, up)
-            && home == SPACE,
+        (height - FLOATS_M).abs() < 0.1
+            && floats.contact == Contact::Free
+            && stands.contact == Contact::Ground
+            && rests.contact == Contact::Ground
+            && low < BELLY_M + 0.25
+            && length(rests.body.vel) < 0.1,
         format!(
-            "the ship asks for {asked:?} and later for {still:?}. The area follows the ship: {follows}. The second player stays in the seat before it runs: {}. After that they stand at {}. They sit in the ship again: {}",
-            early == SPACE,
-            said(&[up, after]),
-            home == SPACE
+            "it floats {height:.2} m high ({:?}), and it stands {low:.2} m high ({:?})",
+            floats.contact, rests.contact
         ),
     )
 }
 
-/// The ship stands on the ground, and its ramp leads out of the area.
-fn over_the_ramp() -> Result<String, String> {
-    let mut trip = Trip::on_ground()?;
-    let asked = trip.wanted();
-    let before = trip.doors();
-    let [up, outside, inside] = trip.goes_out(|_| Ok(()))?;
-    let ramps = trip.doors();
-    let [x, y] = SHIP_AT;
+/// A ship that sinks too fast has not touched down at the moment when it hits the ground.
+fn too_fast() -> Result<String, String> {
+    let mut drive = above_moon()?;
+    drive.run(gear(1), 3.0);
+    let down = [0.0, 0.0, -9.0];
+    let own = drive.craft;
+    let cell = drive.universe.cell_mut(CELL).ok_or("no cell")?;
+    cell.sim_mut().change_craft(own, |craft| {
+        if let Some(body) = &mut craft.body {
+            body.body.vel = down;
+        }
+    });
+    let mut first = None;
+    for _ in 0..1_000 {
+        let before = drive.body()?.body.vel[2];
+        drive.step(
+            holding(Command::default(), vehicle_buttons::ASSIST_OFF),
+            None,
+        );
+        let now = drive.body()?;
+        // The ground takes the speed away.
+        if now.body.vel[2] > before + 1.0 {
+            first = Some((before, now.contact));
+            break;
+        }
+    }
+    let (speed, contact) = first.ok_or("the ship never reached the ground")?;
     check(
-        asked == ["deck"]
-            && [before, ramps] == [0, 1]
-            && is_near(up, (DECK, AT_SEAT))
-            && is_near(outside, (SPACE, [x + 3.0, y + 4.7, 0.0]))
-            && is_near(inside, (DECK, [45.4, 30.0, 0.0])),
+        speed < -4.0 && contact == Contact::Free,
         format!(
-            "the ship asks for {asked:?}. It has {before} ramps before the area runs and {ramps} after that. The second player comes out at {}",
-            said(&[up, outside, inside])
+            "it hits the ground with {:.1} m/s and is {contact:?}",
+            -speed
         ),
     )
 }
 
-/// The airlock of the ship is in its second area. The ship docks at a station that has an area too.
-fn through_the_hold() -> Result<String, String> {
-    let (mut trip, station) = Trip::in_seats()?.beside_station()?;
-    trip.opens(DECK)?;
-    trip.fly(Command::default(), 1.5)?;
-    trip.docks(station)?;
-    trip.fly(Command::default(), 1.5)?;
-    let asked = trip.wanted();
-    trip.opens(HOLD)?;
-    trip.opens(HALL)?;
-    trip.fly(Command::default(), 1.5)?;
-    let parent = (trip.drive.universe.frames().get(&HOLD)).and_then(|frame| frame.parent);
-    let doors = trip.doors();
-    // The doors of the game would bring the player here.
-    trip.guest_stands_up()?;
-    stand_at(&mut trip.drive, GUEST, (HOLD, [15.0, 8.0, 0.0]))?;
-    let hall = trip.walks(OUT_OF_HOLD)?;
-    trip.walks([10.0, 10.0])?;
-    let hold = trip.walks([10.0, 2.0])?;
-    trip.is_steered()?;
-    check(
-        asked == ["deck", "hold"]
-            && parent == Some(DECK)
-            && doors == 1
-            && is_near(hall, (HALL, [10.0, 6.0, 0.0]))
-            && is_near(hold, (HOLD, [13.0, 8.0, 0.0])),
-        format!(
-            "the docked ship asks for {asked:?}. The hold belongs to the deck: {}. {doors} doors are open. The second player comes out at {}",
-            parent == Some(DECK),
-            said(&[hall, hold])
-        ),
-    )
-}
-
-/// A game has each area once, and a host can say that it has no such area.
-fn only_one() -> Result<String, String> {
-    let mut trip = Trip::in_seats()?;
-    trip.opens(DECK)?;
-    trip.fly(Command::default(), 1.5)?;
-    // The second player flies the same kind of ship.
-    let at = [0.0, 300.0, 0.0];
-    let other = put_as(&mut trip.drive, COURIER, at, (0.0, [0.0; 3]), |_| {})?;
-    trip.guest_stands_up()?;
-    let beside = [at[0] + 6.5, at[1] + 0.6, at[2]];
-    stand_at(&mut trip.drive, GUEST, (SPACE, beside))?;
-    let sit = Action::EnterSeat {
-        vehicle: other,
-        seat: 0,
+/// The player in a courier 6 m above a barge that drifts with `drift`.
+fn above_barge(drift: [f32; 3]) -> Result<(Drive, SimId), String> {
+    let catalog = catalog()?;
+    let mut drive = Drive::on_foot(BoxWorld::new(), catalog, true)?;
+    let from = soles(&drive.character()?).map(f64::from);
+    let vehicles = Arc::clone(drive.level.vehicles());
+    let def = (vehicles.vehicle(InternId::of(BARGE))).ok_or("there is no barge")?;
+    // The middle of the courier is 1 m above the player's soles.
+    let at = [from[0] - 6.5, from[1] - 0.6, from[2] + 1.0 - 6.0];
+    let body = RigidState {
+        vel: drift,
+        ..RigidState::at(
+            CraftPos::from_metres(at).ok_or("the place is out of reach")?,
+            DetQuat::IDENTITY,
+        )
     };
-    let mut input = TickInput::default();
-    input.act(GUEST, sit);
-    trip.tick(&input)?;
-    trip.fly(Command::default(), 2.0)?;
-    let sits = trip.drive.universe.craft(other);
-    let sits = sits.and_then(|craft| craft.seats?.0[0].occupant);
-    let first = trip.leader(DECK) == Some(trip.ship) && sits.is_some();
-    let (stays, _) = trip.guest_stands_up()?;
-
-    let mut without = Trip::in_seats()?;
-    let is_told = without.drive.universe.refuse_module("DECK");
-    without.fly(Command::default(), 2.0)?;
-    let asked = without.wanted();
-    let (waits, _) = without.guest_stands_up()?;
-    without.is_steered()?;
-    check(
-        first && stays == SPACE && is_told && asked.is_empty() && waits == SPACE,
-        format!(
-            "the area stays with the first ship: {first}. The pilot of the second ship stays in the seat: {}. After the host said no the ship asks for {asked:?}, and the player stays in the seat: {}",
-            stays == SPACE,
-            waits == SPACE
-        ),
-    )
+    let craft = vehicles.new_craft(def, body, Medium::Vacuum, PartInstanceId::default);
+    let barge = (drive.universe.spawn_craft_in_cell(CELL, &craft)).ok_or("no number is left")?;
+    let mut drive = drive.parked(COURIER, [-6.5, -0.6, 1.0], true)?;
+    drive.enter(0);
+    drive.seated(0)?;
+    Ok((drive, barge))
 }
 
-/// The same walk is the same after loads, with the cells in the other order, and in a recording.
-fn repeats() -> Result<String, String> {
-    let mut plain = Trip::on_ground()?;
-    plain.recording = Some(UniverseRecording::start(&mut plain.drive.universe));
-    plain.goes_out(|_| Ok(()))?;
-    let mut saved = Trip::on_ground()?;
-    saved.goes_out(Trip::reload)?;
-    let mut turned = Trip::on_ground()?;
-    turned.backwards = true;
-    turned.goes_out(|_| Ok(()))?;
-    let recording = plain.recording.take().ok_or("there is no recording")?;
-    let level = plain.drive.level.clone();
-    let replayed = UniverseRecording::decode(&recording.encode())
-        .map_err(|error| error.to_string())?
-        .replay(|cell| level_for(cell, &level));
-    let why = replayed.as_ref().err().cloned().unwrap_or_else(String::new);
-    let [loaded, backwards] = [&saved, &turned].map(|other| other.hash == plain.hash);
-    check(
-        loaded && backwards && replayed.is_ok(),
-        format!(
-            "equal after loads {loaded}, with the cells in the other order {backwards}, in a recording of {} ticks {} {why}",
-            recording.ticks.len(),
-            replayed.is_ok()
-        ),
-    )
+fn body_of(drive: &mut Drive, craft: SimId) -> Result<CraftBody, String> {
+    let state = drive.universe.craft(craft).ok_or("the craft is gone")?;
+    state.body.ok_or("the craft has no body".into())
 }
 
-/// The ships of the two games. Each has an inside that is an area, and enough power.
-fn of_the_games() -> Result<String, String> {
-    let mut says = Vec::new();
-    for (game, wanted) in [
-        (vfs::Game::Kotor1, ["ebon_hawk", "leviathan"].as_slice()),
-        (vfs::Game::Kotor2, &["ebon_hawk", "harbinger", "ravager"]),
-    ] {
-        let mut records = vehicle_builtin::records()?;
-        records.add(space_kotor::records(game)?)?;
-        let catalog = checked(&records)?;
-        let own = |name: &str| name.starts_with("kjk.space:");
-        let short = catalog.power_warnings(own);
-        if !short.is_empty() {
-            return Err(short.join("\n"));
-        }
-        for name in wanted {
-            let id = crate::travel::id(&format!("kjk.space:vehicle/{name}"));
-            let ship = (catalog.vehicle(id)).ok_or(format!("there is no {name}"))?;
-            let area = (ship.inside_area()).ok_or(format!("the {name} has no area inside"))?;
-            let ways = ship
-                .hardpoints
-                .iter()
-                .filter(|h| h.is_port() || h.is_ramp());
-            let closed: Vec<&str> = (ways.map(|way| way.name.as_str()))
-                .filter(|way| !area.doors.contains_key(*way))
-                .collect();
-            if !closed.is_empty() {
-                return Err(format!("no door of the {name} belongs to {closed:?}"));
-            }
-            says.push(format!("{} {name} {}", game.key(), area.module));
+/// A ship lands on a deck that moves. The other craft takes it along and does not run into
+/// it. The ship leaves with the speed of the deck.
+fn deck() -> Result<String, String> {
+    let drift = [3.0, 0.0, 0.0];
+    let (mut drive, barge) = above_barge(drift)?;
+    for _ in 0..1_500 {
+        drive.step(gear(-1), None);
+        if drive.body()?.contact != Contact::Free {
+            break;
         }
     }
-    Ok(says.join(", "))
-}
-
-/// Each change to the record of the courier is wrong, and the engine says where.
-fn wrong_records() -> Result<String, String> {
-    const WRONG: [(&str, &str, &str); 9] = [
-        ("walls = []\n", "", "inside.area"),
-        ("\"Deck\"", "\"deck.mod\"", "inside.area.module"),
-        ("[\"hold\"]", "[\"DECK\"]", "inside.area.more[0]"),
-        ("[40.0, 20.0, 1.0]", "[900.0, 0.0, 0.0]", "inside.area.at"),
-        (
-            "facing_deg = 90.0",
-            "facing_deg = 900.0",
-            "inside.area.facing_deg",
-        ),
-        (
-            "{ module = \"hold\", tag = \"wp_lock\" }",
-            "{ module = \"hold\" }",
-            "inside.area.doors.airlock",
-        ),
-        (
-            "module = \"hold\", tag",
-            "module = \"attic\", tag",
-            "inside.area.doors.airlock.module",
-        ),
-        ("airlock = {", "window = {", "inside.area.doors.window"),
-        (
-            "ramp = { at",
-            "ramp = { module = \"hold\", at",
-            "inside.area.doors.ramp.module",
-        ),
-    ];
-    let problems = |text: &str| -> Result<String, String> {
-        let own = parse_record_toml(&format!("schema = 1\n{text}"), "decks.rec.toml")?;
-        let records = vehicle_builtin::records()?.with(&[("probe.decks".to_string(), own)])?;
-        Ok(checked(&records).err().unwrap_or_default())
+    let own = drive.craft;
+    let on = drive.state()?.attached;
+    let stands = drive.body()?.contact;
+    if stands != Contact::TouchedDown(barge)
+        || on.is_none_or(|on| (on.parent, on.slot) != (barge, AttachSlot::Deck))
+    {
+        return Err(format!("the ship is {stands:?} and held by {on:?}"));
+    }
+    let apart = |drive: &mut Drive| -> Result<[f32; 3], String> {
+        let (ship, deck) = (body_of(drive, own)?, body_of(drive, barge)?);
+        Ok(ship.body.pos.minus(deck.body.pos))
     };
-    let right = problems(DECKS)?;
-    if !right.is_empty() {
-        return Err(right);
-    }
-    for (from, to, wanted) in WRONG {
-        let changed = DECKS.replacen(from, to, 1);
-        let said = problems(&changed)?;
-        if changed == DECKS || !said.contains(wanted) {
-            return Err(format!("`{to}` should be wrong at {wanted}: {said:?}"));
+    let before = apart(&mut drive)?;
+    // The barge now rises towards the ship that stands on it.
+    let cell = drive.universe.cell_mut(CELL).ok_or("no cell")?;
+    cell.sim_mut().change_craft(barge, |craft| {
+        if let Some(body) = &mut craft.body {
+            body.body.vel = [3.0, 0.0, 6.0];
         }
-    }
-    Ok(format!("{} wrong records", WRONG.len()))
+    });
+    drive.run(Command::default(), 3.0);
+    let (moved, risen) = (
+        length(sub(apart(&mut drive)?, before)),
+        body_of(&mut drive, barge)?.body.vel[2],
+    );
+    drive.step(gear(1), None);
+    let off = drive.body()?;
+    let up = off.body.vel[2];
+    drive.run(gear(1), 1.0);
+    let away = length(sub(apart(&mut drive)?, before));
+    check(
+        moved < 0.01
+            && (risen - 6.0).abs() < 0.01
+            && off.contact == Contact::Free
+            && up > 7.0
+            && away > 2.0,
+        format!(
+            "the ship moved {moved:.3} m on the deck, the barge kept {risen:.2} m/s, and the ship left it with {up:.1} m/s and was {away:.1} m further away after a second"
+        ),
+    )
 }
 
+/// Without its landing gear a ship in free space does not come to stand on another craft.
+fn no_gear() -> Result<String, String> {
+    let (mut drive, _) = above_barge([0.0; 3])?;
+    let down = Command {
+        up: -127,
+        ..Command::default()
+    };
+    drive.run(down, 3.0);
+    let near = drive.body()?.contact;
+    drive.run(ahead(0.3), 1.0);
+    let after = drive.body()?.contact;
+    check(
+        near == Contact::Free && after == Contact::Free,
+        format!("it is {near:?} on the deck and {after:?} later"),
+    )
+}
+
+/// The probe group `decks`.
 pub fn probes() -> Checks {
     vec![
-        ("a player stands up in the area of a ship", flies()),
-        (
-            "people walk out of the area of a ship over its ramp",
-            over_the_ramp(),
-        ),
-        (
-            "people walk through a port in another area of a ship",
-            through_the_hold(),
-        ),
-        ("only one ship has an area", only_one()),
-        (
-            "a walk out of an area that is saved, turned round and replayed",
-            repeats(),
-        ),
-        ("the ships of both games", of_the_games()),
-        ("wrong areas of ships", wrong_records()),
+        ("a ship floats over a moon and touches down", moon()),
+        ("a ship that falls has not touched down", too_fast()),
+        ("a ship lands on a deck that moves", deck()),
+        ("a ship without landing gear does not land", no_gear()),
     ]
 }

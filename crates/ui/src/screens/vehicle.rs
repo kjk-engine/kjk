@@ -295,6 +295,24 @@ impl Vehicle {
                     }
                     words
                 });
+                let chances = self.part(view).filter(|new| new.rolls > 0).map(|new| {
+                    let mut words = own(&match new.rolls {
+                        1 => "Each of these parts changes 1 number by chance: ".to_string(),
+                        rolls => format!("Each of these parts changes {rolls} numbers by chance: "),
+                    });
+                    words.extend(&new.chances);
+                    words.push(b'.');
+                    words
+                });
+                let changes = place
+                    .filter(|place| !place.changes.is_empty())
+                    .map(|place| {
+                        let mut words = place.part.clone();
+                        words.extend(own(strings::PART_CHANGES));
+                        words.extend(&place.changes);
+                        words.push(b'.');
+                        words
+                    });
                 let old = match place.map(|place| (place.part.is_empty(), place.worth)) {
                     Some((false, Some(worth))) => own(&format!(
                         "The workshop pays {worth} credits when it takes the old part out."
@@ -307,7 +325,14 @@ impl Vehicle {
                     true => Vec::new(),
                     false => own(strings::PART_NO_WORKSHOP),
                 };
-                sentences(&[new.unwrap_or_else(Vec::new), old, has, closed])
+                sentences(&[
+                    changes.unwrap_or_else(Vec::new),
+                    new.unwrap_or_else(Vec::new),
+                    chances.unwrap_or_else(Vec::new),
+                    old,
+                    has,
+                    closed,
+                ])
             }
         }
     }
@@ -484,6 +509,7 @@ pub(super) fn stand_in(
         name: own(name),
         price,
         refused: own(refused),
+        ..PartChoiceView::default()
     };
     let places = vec![
         PartPlaceView {
@@ -492,8 +518,13 @@ pub(super) fn stand_in(
             part: own("Twin laser turret"),
             condition: 80,
             worth: Some(1_600),
+            changes: own("mass -8%, yaw rate +5%"),
             choices: vec![
-                choice(1, "Heavy laser turret", 5_400, ""),
+                PartChoiceView {
+                    rolls: 2,
+                    chances: own("mass -10% to 0%, yaw rate 5% to 10%, sensor range 5% to 15%"),
+                    ..choice(1, "Heavy laser turret", 5_400, "")
+                },
                 choice(2, "Light ion cannon", 400, ""),
                 choice(3, "Tractor beam", 900, "The vehicle gets too heavy."),
             ],
@@ -504,6 +535,7 @@ pub(super) fn stand_in(
             part: own("Large reactor"),
             condition: 100,
             worth: None,
+            changes: Vec::new(),
             choices: vec![choice(4, "Small reactor", -1_000, "")],
         },
         PartPlaceView {

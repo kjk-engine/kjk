@@ -94,13 +94,16 @@ fn companions_sit_down() -> Result<String, String> {
     let saved = goes_on_in(&mut drive, Command::default())?;
     let took = drive.waits_for(who, 1)? + 2.0;
     let rides = drive.in_seats()?;
+    drive.finishes();
     let gets_off = drive.tells(crew(who, None));
+    drive.run(Command::default(), 1.0);
     let alone = drive.in_seats()?;
     drive.run(Command::default(), 0.5);
     // This time the companion stands beside the bike.
     let again = drive.tells(crew(who, Some("passenger")));
     let near = drive.waits_for(who, 1)?;
     drive.step(using(), None);
+    drive.run(Command::default(), 2.0);
     let after = drive.in_seats()?;
     let at = |drive: &mut Drive, who: SimId| -> Result<[f32; 3], String> {
         let snapshot = drive.snapshot()?;

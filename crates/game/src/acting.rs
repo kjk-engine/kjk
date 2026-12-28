@@ -193,6 +193,19 @@ pub fn riding(bound: &Bound, pose: &str) -> Acting {
     }
 }
 
+/// What a character plays that gets into the seat of a vehicle or out of it: the clip of `bound`
+/// with the name `name`, which began at `since` and shows for `ms`. The character stays in the
+/// last pose of a clip that is shorter. There is nothing for a body without the clip.
+pub fn getting(bound: &Bound, name: &str, since: u64, ms: u32) -> Option<Acting> {
+    let (animation, _) = (bound.iter()).find(|(_, clip)| clip.name().eq_ignore_ascii_case(name))?;
+    Some(Acting {
+        animation: *animation,
+        since,
+        ms,
+        origin: Default::default(),
+    })
+}
+
 /// A whirlwind's victim spinning (`EffectWhirlWind`), `animations.2da`
 /// row 75 `whirlwind`, which the table marks looping.
 pub const WHIRLWIND: u16 = asset_odyssey::creature::LOOPED + 75;

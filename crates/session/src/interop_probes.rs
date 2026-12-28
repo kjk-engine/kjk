@@ -29,6 +29,8 @@ pub const SAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mo
 pub struct Modules {
     /// The module of the sample Bounty Prices.
     pub prices: PathBuf,
+    /// The module of the sample Faction Ledger.
+    pub guilds: PathBuf,
     /// The test guest `relay` (`crates/wasm_host/guests/relay`).
     pub relay: PathBuf,
     /// The test guest `broker` (`crates/wasm_host/guests/broker`).
@@ -67,7 +69,7 @@ impl Scratch {
     ) -> Result<PathBuf, String> {
         let folder = self.0.join(id);
         let text = format!(
-            "[mod]\nid = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"0.2\"\n{manifest}"
+            "[mod]\nid = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"0.2\"\n{manifest}\n[streaming]\nmulti_cell = true\n"
         );
         for (name, bytes) in [("mod.toml", text.as_bytes())].iter().chain(files) {
             let file = folder.join(name);
@@ -829,16 +831,38 @@ fn kill(run: &mut Run, nth: u32) {
     run.tell(ENGINE, "character.died", &payload, actors);
 }
 
-/// What a call of the mod's functions takes on average, for the person who sets the numbers of
-/// fuel. The fuel is what the limits for all mods together count, with the call itself.
-pub fn cost_of_call(of: &ModCost, is_script: bool) -> String {
+/// The fuel that the limits for all mods together count, with the calls themselves.
+fn counted_fuel(of: &ModCost, is_script: bool) -> u64 {
     let calls = of.cost.calls.max(1);
-    let fuel = if is_script {
+    if is_script {
         use script_host::limits::{CALL_COST, OP_COST, TIER2_OP_FUEL_WEIGHT};
         calls * CALL_COST + of.cost.fuel / TIER2_OP_FUEL_WEIGHT * OP_COST
     } else {
         calls * mod_abi::interop::FUEL_CALL + of.cost.fuel
-    };
+    }
+}
+
+/// The most time that the systems of all mods may take in one tick, in milliseconds.
+pub const GOAL_MS: f64 = 0.4;
+
+/// Experiment E11. A tick in which the systems use all of their fuel for work like that of the
+/// mod has to stay below [`GOAL_MS`]. The times depend on the computer, so no other check uses it.
+pub fn within_goal(of: &ModCost, is_script: bool) -> Result<String, String> {
+    let limit = sim_core::systems::MOST_FUEL_OF_TICK;
+    let each = of.cost.nanos as f64 / counted_fuel(of, is_script) as f64;
+    let full = each * limit as f64 / 1e6;
+    let says = format!(
+        "{}. A tick with {limit} units would take {full:.2} ms, and the goal is {GOAL_MS} ms",
+        cost_of_call(of, is_script)
+    );
+    check(of.cost.calls > 0 && full <= GOAL_MS, says)
+}
+
+/// What a call of the mod's functions takes on average, for the person who sets the numbers of
+/// fuel. The fuel is what the limits for all mods together count, with the call itself.
+pub fn cost_of_call(of: &ModCost, is_script: bool) -> String {
+    let calls = of.cost.calls.max(1);
+    let fuel = counted_fuel(of, is_script);
     format!(
         "{}: {} calls, {} fuel and {:.1} µs for a call, {:.3} ns for a unit",
         of.mod_id,
@@ -849,17 +873,39 @@ pub fn cost_of_call(of: &ModCost, is_script: bool) -> String {
     )
 }
 
-/// What a call of the Bounty Board and of Bounty Prices takes.
-pub fn cost_of_samples(modules: &Modules) -> Result<String, String> {
+/// What the Bounty Board and Bounty Prices use for 400 bounties.
+fn samples_run(modules: &Modules) -> Result<Vec<ModCost>, String> {
     let scratch = Scratch::new("costs")?;
     let mut run = Run::new(&samples(&scratch, modules)?)?;
     for nth in 0..400 {
         kill(&mut run, nth);
     }
-    let lines: Vec<String> = (run.world.mod_costs().iter())
+    Ok(run.world.mod_costs())
+}
+
+/// What a call of the Bounty Board and of Bounty Prices takes.
+pub fn cost_of_samples(modules: &Modules) -> Result<String, String> {
+    let lines: Vec<String> = (samples_run(modules)?.iter())
         .map(|of| cost_of_call(of, of.mod_id == "bounty-board"))
         .collect();
     Ok(lines.join("\n  "))
+}
+
+/// Experiment E11 with the samples that need no vehicle. `vehicle_probes::mods` has the others.
+pub fn fuel_goal(modules: &Modules) -> Checks {
+    let costs = samples_run(modules).and_then(|mut costs| {
+        costs.push(crate::campaign_probes::markets_run(modules)?);
+        Ok(costs)
+    });
+    match costs {
+        Ok(costs) => (costs.iter())
+            .map(|of| {
+                let is_script = of.mod_id == "bounty-board";
+                ("the fuel of a real mod", within_goal(of, is_script))
+            })
+            .collect(),
+        Err(why) => vec![("the fuel of a real mod", Err(why))],
+    }
 }
 
 fn bounties(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {

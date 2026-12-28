@@ -10,7 +10,7 @@
 //! towards the way it moves, and it can be steered again once it is fast enough.
 
 use sim_core::math::{Vec3, add, dot, fclamp, fmax, fmin, scale};
-use sim_world::craft::{Contact, CraftBody, CraftStats, vehicle_buttons};
+use sim_world::craft::{Contact, CraftBody, CraftStats, Load, vehicle_buttons};
 use vehicle_api::{HandlingModel, HandlingStep, ModelKey, VehicleDef};
 
 use crate::ground::{lean, under};
@@ -65,10 +65,6 @@ const SCRAPES_M_S2: f32 = 12.0;
 /// How quickly a ship that nothing holds up tips over onto its belly when it
 /// touches the ground, as a share of the way in a second.
 const TIPS_HZ: f32 = 1.5;
-
-/// How close to the ground the belly of a ship is when it stands there, in
-/// metres. A ship that lands or that somebody calls is put 0.15 m above the ground.
-const STANDS_M: f32 = 0.2;
 
 const SPEED: [f32; 2] = [0.0, rules::vehicles::limits::AIR_M_S];
 
@@ -232,8 +228,10 @@ impl HandlingModel for Atmosphere {
                 numbers[key::YAW] * RADIANS,
                 numbers[key::ROLL] * RADIANS,
             ],
+            pull: [0.0; 2],
             top_speed: numbers[key::TOP_SPEED],
             boost_speed: numbers[key::BOOST_SPEED],
+            load: Load::default(),
         }
     }
 
@@ -272,6 +270,7 @@ impl HandlingModel for Atmosphere {
         // wind. The axes are those of the ship, as in the model `space`.
         let stick = control.rotate.map(|v| f32::from(v) / FULL_ROTATE);
         let [pitch, yaw, roll] = stats.turn;
+        let [pulls_up, pulls_left] = crate::pulls(&control, stats);
         let body = &mut craft.body;
         let level = if stick[2] == 0.0 && roll > 0.0 {
             let top = body.rot.inverse().turn_f32(up);
@@ -287,8 +286,8 @@ impl HandlingModel for Atmosphere {
         };
         let wanted = [
             (stick[2] * roll + level) * steers,
-            -stick[0] * pitch * steers - wind[2] * falls,
-            stick[1] * yaw * steers + wind[1] * falls,
+            -fclamp(stick[0] * pitch + pulls_up, -pitch, pitch) * steers - wind[2] * falls,
+            fclamp(stick[1] * yaw + pulls_left, -yaw, yaw) * steers + wind[1] * falls,
         ];
         let quick = fmin(n[key::TURN_RESPONSE] * dt, 1.0);
         body.spin =
@@ -361,13 +360,14 @@ impl HandlingModel for Atmosphere {
             own = scale(own, SPEED[1] / speed);
         }
         body.vel = body.rot.turn_f32(own);
+        let arrives = body.vel;
         slide(body, step);
 
         // What the ground does. It carries the weight that neither the wings nor
         // the repulsors hold.
         let belly = fmax(-step.vehicle.bounds.0[2], 0.1);
-        let stands =
-            under(craft, step, down, belly).is_some_and(|ground| ground.height < belly + STANDS_M);
+        let ground = under(craft, step, down, belly).filter(|ground| ground.carries(step, belly));
+        let stands = ground.is_some();
         if stands && throttle <= 0.0 && rise <= 0.0 {
             scrape(craft, up, SCRAPES_M_S2 * idle * dt);
         }
@@ -375,11 +375,9 @@ impl HandlingModel for Atmosphere {
             let part = fmin((1.0 - steers) * TIPS_HZ * dt, 1.0);
             craft.body.rot = lean(craft.body.rot, below.normal, part);
         }
-        craft.contact = if stands {
-            Contact::Ground
-        } else {
-            Contact::Free
-        };
+        craft.contact = ground.map_or(Contact::Free, |ground| {
+            ground.contact((craft, arrives), step, (down, belly))
+        });
     }
 }
 

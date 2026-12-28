@@ -74,7 +74,11 @@ pub(super) fn falls(
     ),
     scripts: Res<super::scripts::Scripts>,
     mut notices: ResMut<Notices>,
-    (mut lost, mut reviving): (ResMut<Lost>, ResMut<Reviving>),
+    (mut lost, mut reviving, mut helped): (
+        ResMut<Lost>,
+        ResMut<Reviving>,
+        ResMut<sim_world::Helped>,
+    ),
     mut actors: Query<(
         &Id,
         Option<&Avatar>,
@@ -141,8 +145,26 @@ pub(super) fn falls(
         return;
     }
     let seats = acting(&rows, super::lent(&scripts.state.party));
-    chosen(&mut rows, &seats, &inputs.0, now, &mut notices.0, book);
-    revive(&mut rows, &seats, anims, now, &mut reviving.0, book);
+    let changed = &*scripts.state.reputation;
+    chosen(
+        &mut rows,
+        (&seats, changed),
+        &inputs.0,
+        now,
+        &mut notices.0,
+        book,
+    );
+    let done = revive(
+        &mut rows,
+        (&seats, changed),
+        anims,
+        now,
+        &mut reviving.0,
+        book,
+    );
+    if changed.allegiances.is_some() {
+        helped.0.extend(done);
+    }
     let any_in_combat = in_combat.0 || party_view.as_deref().is_some_and(|v| v.any_in_combat);
     if !any_in_combat {
         let down_min_ms = book.downed.rising.down_min_ms;
@@ -370,10 +392,11 @@ fn begin(rows: &mut [Row], by: usize, at: usize, now: u64, book: &rules::RuleBoo
 /// The revives chosen in the target block (`Action::Revive`), in the
 /// order sent: each begins on its body, the seat's body letting go of any
 /// other it revives, when the body is a downed party member ahead in reach
-/// that no other revives; else the seat is told why not.
+/// that no other revives and that the rules of a duel or a war let it help;
+/// else the seat is told why not.
 fn chosen(
     rows: &mut [Row],
-    seats: &[(Seat, usize)],
+    (seats, changed): (&[(Seat, usize)], &crate::module::Adjustments),
     inputs: &TickInput,
     now: u64,
     notices: &mut Vec<(Seat, Notice)>,
@@ -396,7 +419,7 @@ fn chosen(
                     .fallen
                     .and_then(|fallen| fallen.revive)
                     .is_some_and(|revive| revive.by != reviver);
-                if other {
+                if other || !changed.lets_help(reviver.0, body.0) {
                     Some(Notice::CannotRevive)
                 } else if !rows[by].5.0.alive()
                     || ahead(&rows[by].4.0, &rows[at].4.0, book).is_none()
@@ -426,15 +449,17 @@ fn chosen(
     }
 }
 
-/// The revives (see the module documentation, 4 and 5).
+/// The revives (see the module documentation, 4 and 5). It gives who got
+/// whom up in this step.
 fn revive(
     rows: &mut [Row],
-    seats: &[(Seat, usize)],
+    (seats, changed): (&[(Seat, usize)], &crate::module::Adjustments),
     anims: &AnimTable,
     now: u64,
     reviving: &mut u64,
     book: &rules::RuleBook,
-) {
+) -> Vec<(SimId, SimId)> {
+    let mut done = Vec::new();
     let seat_of = |by: usize| {
         seats
             .iter()
@@ -465,7 +490,7 @@ fn revive(
                 && ahead(&reviver.4.0, &rows[at].4.0, book).is_some();
             on.then_some(seat)
         });
-        let (.., player, fighting) = &mut rows[at];
+        let (id, .., player, fighting) = &mut rows[at];
         match keeps {
             None => {
                 if let Some(fallen) = &mut fighting.0.fallen {
@@ -476,6 +501,7 @@ fn revive(
                 *reviving |= party::bit(seat);
                 if now >= revive.from_ms + u64::from(revive.needs_ms) {
                     stand_with_rules(&mut player.0, &mut fighting.0, anims, now, book);
+                    done.push((revive.by, id.0));
                 }
             }
         }
@@ -488,6 +514,7 @@ fn revive(
         }
         let nearest = (0..rows.len())
             .filter(|&at| rows[at].5.0.downed())
+            .filter(|&at| changed.lets_help(rows[by].0.0.0, rows[at].0.0.0))
             .filter_map(|at| ahead(&rows[by].4.0, &rows[at].4.0, book).map(|far| (far, at)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, at)) = nearest else { continue };
@@ -495,6 +522,7 @@ fn revive(
         *reviving |= bit;
         begin(rows, by, at, now, book);
     }
+    done
 }
 
 /// How long a reviver of rank `rank` holds use (ms).

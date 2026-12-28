@@ -531,6 +531,7 @@ impl Universe {
         level: Level,
     ) -> Result<Self, InstallError> {
         let mode = UniverseMode::multi_cell(max_active_cells)?;
+        level.check_areas(max_active_cells)?;
         let mut cell = CellWorld::new(root_id, config, level)?;
         let (shared, authority) = derive_cell_rng_streams(config.seed, root_id);
         {
@@ -1664,7 +1665,10 @@ impl Universe {
                 }
                 Action::CellReady { cell, ready } => self.note_ready(*seat, *cell, *ready),
                 Action::OrderTravel(order) => journeys.push((*seat, *order)),
-                order @ (Action::AnswerTrade { .. } | Action::SkipTime { .. }) => {
+                order @ (Action::AnswerTrade { .. }
+                | Action::SkipTime { .. }
+                | Action::AnswerAgreement { .. }
+                | Action::GiveUp) => {
                     orders.push((*seat, order.clone()));
                 }
                 _ => {
@@ -2140,6 +2144,8 @@ impl Universe {
                     let held = self.campaign.scripts.mods.trades.get(number);
                     held.and_then(|held| self.home_of_trade(&held.trade))
                 }
+                // Only the cell of the player knows who else is aboard the same craft.
+                Action::GiveUp => self.index.seats.get(seat).copied(),
                 _ => None,
             };
             let home = home.filter(|cell| self.cells.contains_key(cell));

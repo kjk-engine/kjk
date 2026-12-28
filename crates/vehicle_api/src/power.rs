@@ -14,7 +14,7 @@
 //! runs ahead of the host therefore gets the same numbers.
 
 use sim_core::craft::{Stat, part_state};
-use sim_core::math::{fmax, fmin};
+use sim_core::math::{fclamp, fmax, fmin};
 use sim_world::craft::{
     ControlFrame, CraftStats, CraftSystems, FittedPart, MAX_PARTS, MOST_PIPS, vehicle_buttons,
 };
@@ -93,6 +93,11 @@ pub struct PartRules {
     pub overcharge: f32,
     /// How much of its signature a cloaked craft keeps.
     pub cloaked: f32,
+    /// How much of its turn rates a craft loses when none of its engines works.
+    pub turn_lost: f32,
+    /// How fast the engines on one side turn a craft by themselves at full thrust when
+    /// those on the other side do not work, as a share of its turn rate.
+    pub pull: f32,
 }
 
 impl Default for PartRules {
@@ -106,6 +111,8 @@ impl Default for PartRules {
             burst: [1.0; 2],
             overcharge: 1.0,
             cloaked: 1.0,
+            turn_lost: 0.0,
+            pull: 0.0,
         }
     }
 }
@@ -294,6 +301,48 @@ impl Supply {
     }
 }
 
+/// The engines of a craft and how much of their work they do.
+#[derive(Debug, Default)]
+struct Engines {
+    /// How far each one is to the left and above, in metres from the middle of the craft,
+    /// and how much of its work it does, from 0 to 1.
+    all: Vec<([f32; 2], f32)>,
+}
+
+impl Engines {
+    fn add(&mut self, at: [f32; 3], works: f32) {
+        self.all.push(([at[1], at[2]], works));
+    }
+
+    /// How much of their work all of them do together. A craft without a part of this kind
+    /// has its engines built in, and these always work.
+    fn working(&self) -> f32 {
+        if self.all.is_empty() {
+            return 1.0;
+        }
+        self.all.iter().map(|(_, works)| works).sum::<f32>() / self.all.len() as f32
+    }
+
+    /// How much the engines turn the nose up and to the left, from -1 to 1. It is 1 when
+    /// every engine below or on the right side works and none of the others does. Then the
+    /// craft turns towards the engines that are broken.
+    fn lopsided(&self) -> [f32; 2] {
+        let count = fmax(self.all.len() as f32, 1.0);
+        let turn = |axis: usize| {
+            let middle = self.all.iter().map(|(at, _)| at[axis]).sum::<f32>() / count;
+            let (mut push, mut arms) = (0.0, 0.0);
+            for (at, works) in &self.all {
+                let arm = at[axis] - middle;
+                push -= arm * works;
+                arms += arm.abs();
+            }
+            // Engines that are all in one line cannot turn the craft.
+            if arms > 0.01 { 2.0 * push / arms } else { 0.0 }
+        };
+        [turn(1), turn(0)]
+    }
+}
+
 /// Whether nothing but a lack of power keeps `part` from working.
 const fn is_able(part: &FittedPart) -> bool {
     part.on && part.integrity > 0 && !part.hot
@@ -388,7 +437,7 @@ impl VehicleCatalog {
                 Some(usual * (2.0 - share(fitted.integrity, rules.worn_at)))
             })
             .reduce(|a, b| if b < a { b } else { a })
-            .map(|times| times * systems.times(Stat::JumpTime))
+            .map(|times| times * self.times(systems, Some(&supply), Stat::JumpTime, rules))
     }
 
     /// Whether `effect` lasts on a craft with these parts.
@@ -456,12 +505,43 @@ impl VehicleCatalog {
         if self.has_effect(systems, Effect::SensorCloak) {
             senses.signature *= rules.cloaked;
         }
-        senses.sensors_m *= systems.times(Stat::Sensors);
-        senses.signature *= systems.times(Stat::Signature);
+        let times = |stat| self.times(systems, Some(supply), stat, rules);
+        senses.sensors_m *= times(Stat::Sensors);
+        senses.signature *= times(Stat::Signature);
         senses
     }
 
-    /// Changes `stats` by what the parts of a craft do now.
+    /// How many times as large as usual the mods and the rolled numbers of the parts make a
+    /// number of the craft. All of them add up. `supply` says which of the parts work.
+    pub(crate) fn times(
+        &self,
+        systems: &CraftSystems,
+        supply: Option<&Supply>,
+        stat: Stat,
+        rules: &PartRules,
+    ) -> f32 {
+        let own = systems.times(stat);
+        if !self.has_rolls {
+            return own;
+        }
+        let rolled = (systems.parts.iter().take(MAX_PARTS).enumerate())
+            .filter(|(nth, _)| supply.is_none_or(|supply| supply.works(*nth)))
+            .filter_map(|(_, fitted)| Some((self.part(fitted.part)?, fitted)))
+            .filter(|(part, _)| !part.rolled.is_empty())
+            .map(|(part, fitted)| {
+                let by: i32 = (part.rolls(fitted.instance))
+                    .filter(|(rolled, _)| rolled.covers(stat))
+                    .map(|(_, by)| i32::from(by))
+                    .sum();
+                by as f32 / 1_000.0 * share(fitted.integrity, rules.worn_at)
+            })
+            .sum::<f32>();
+        // Without any mass a craft would speed up without end.
+        fmax(own + rolled, if stat == Stat::Mass { 0.1 } else { 0.0 })
+    }
+
+    /// Changes `stats` by what the parts, the crew and the cargo of a craft do now. The order
+    /// is that of docs/VEHICLES.md, "How the numbers of a vehicle add up".
     pub(crate) fn tuned(
         &self,
         vehicle: &VehicleDef,
@@ -470,8 +550,7 @@ impl VehicleCatalog {
         rules: &PartRules,
     ) -> CraftStats {
         let supply = self.supply(systems, rules);
-        // How many engines the craft has, and how much of their work they do.
-        let (mut engines, mut pushing) = (0.0, 0.0);
+        let mut engines = Engines::default();
         for (nth, fitted) in systems.parts.iter().enumerate() {
             let Some(part) = self.part(fitted.part) else {
                 continue;
@@ -479,8 +558,9 @@ impl VehicleCatalog {
             stats.mass_kg += part.record.mass_kg;
             let whole = share(fitted.integrity, rules.worn_at);
             if part.record.kind == ENGINE {
-                engines += 1.0;
-                pushing += if supply.works(nth) { whole } else { 0.0 };
+                let place = vehicle.hardpoints.iter().find(|h| h.id == fitted.hardpoint);
+                let at = place.map_or([0.0; 3], |place| place.record.at);
+                engines.add(at, if supply.works(nth) { whole } else { 0.0 });
             }
             if !supply.works(nth) {
                 continue;
@@ -489,14 +569,21 @@ impl VehicleCatalog {
                 change(&mut stats, name, *by, whole);
             }
         }
-        stats.mass_kg *= systems.times(Stat::Mass);
+        let is_changed = self.has_rolls || !systems.effects.is_empty();
+        let times = |stat| self.times(systems, Some(&supply), stat, rules);
+        stats.turn = stats.turn.map(|turn| turn * stats.load.crew);
+        if is_changed {
+            stats.mass_kg *= times(Stat::Mass);
+        }
+        stats.mass_kg += stats.load.cargo_kg;
         // More mass on the same engines means less acceleration.
         let slower = vehicle.record.mass_kg / fmax(stats.mass_kg, 1.0);
         let power = supply.boosted(Channel::Engines, rules);
         let (mut speed, mut push) = (power, power * slower);
-        if engines > 0.0 {
-            push *= pushing / engines;
-        }
+        let working = engines.working();
+        push *= working;
+        // The thrusters that turn the craft get their power from the engines too.
+        let turns = power * (1.0 - rules.turn_lost * (1.0 - working));
         if self.has_effect(systems, Effect::AfterburnerBurst) {
             let [faster, harder] = rules.burst;
             speed *= faster;
@@ -506,18 +593,22 @@ impl VehicleCatalog {
         let brakes = stats.thrust[1] * slower;
         stats.thrust = stats.thrust.map(|thrust| thrust * push);
         stats.thrust[1] = brakes;
+        stats.turn = stats.turn.map(|turn| turn * turns);
         stats.top_speed *= speed;
         stats.boost_speed *= speed;
-        if !systems.effects.is_empty() {
+        if is_changed {
             for (thrust, stat) in stats.thrust.iter_mut().zip(Stat::OF_THRUST) {
-                *thrust *= systems.times(stat);
+                *thrust *= times(stat);
             }
             for (turn, stat) in stats.turn.iter_mut().zip(Stat::OF_TURN) {
-                *turn *= systems.times(stat);
+                *turn *= times(stat);
             }
-            stats.top_speed *= systems.times(Stat::TopSpeed);
-            stats.boost_speed *= systems.times(Stat::BoostSpeed);
+            stats.top_speed *= times(Stat::TopSpeed);
+            stats.boost_speed *= times(Stat::BoostSpeed);
         }
+        let [pitch, yaw, _] = stats.turn;
+        let [up, left] = engines.lopsided();
+        stats.pull = [up * pitch * rules.pull, left * yaw * rules.pull];
         within_limits(stats)
     }
 
@@ -690,7 +781,9 @@ pub(crate) fn within_limits(stats: CraftStats) -> CraftStats {
         mass_kg: fmax(stats.mass_kg, 1.0),
         thrust: stats.thrust.map(|thrust| within(thrust, HARDEST)),
         turn: stats.turn.map(|turn| within(turn, QUICKEST)),
+        pull: stats.pull.map(|pull| fclamp(pull, -QUICKEST, QUICKEST)),
         top_speed: within(stats.top_speed, FASTEST),
         boost_speed: within(stats.boost_speed, FASTEST),
+        load: stats.load,
     }
 }

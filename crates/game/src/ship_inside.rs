@@ -16,6 +16,9 @@
 //!
 //! The character finds the seats and the damaged parts of the ship from the room. Their
 //! places count from the middle of the ship, which is the middle of the room ([`around`]).
+//!
+//! Whoever sits in a seat of the ship is in the cell of the ship and not in the room. The room
+//! shows these people as guests in its snapshots ([`Crew::seat`]). They can only be looked at.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,13 +30,16 @@ use bevy::prelude::*;
 use collision::Brush;
 use net::session::client::CellPicture;
 use sim::craft::CraftState;
-use sim::{CraftPos, DetQuat, InGalaxy, InternId, Level, RigidXform, SimId, Snapshot};
+use sim::{
+    CellId, CraftPos, DetQuat, EntityState, InGalaxy, InternId, Level, Presented, Rebase,
+    RigidXform, SimId, Snapshot,
+};
 use vehicle_api::VehicleCatalog;
 use vehicle_api::records::{InsideRecord, RoomBox};
 
 use crate::course;
 use crate::net_join::Joined;
-use crate::sim_host::{OwnView, SceneSwap};
+use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_view;
 use crate::vehicle_shots::{self, DrawnShot, DrawnShots, OwnShots};
 use crate::vehicle_use::{self, DrawnCraft, DrawnCrafts};
@@ -137,6 +143,18 @@ fn model(inside: &InsideRecord) -> ModelIr {
     let walls = inside.walls.iter().map(|wall| (wall.clone(), false));
     let windows = inside.windows.iter().map(|window| (window.clone(), true));
     of_boxes("ship_inside", walls.chain(windows))
+}
+
+/// The room as it is drawn around the camera of somebody in a seat, with its pictures. The walls
+/// have the light of the lamps in them, because the scene has only the light of open space.
+pub fn cockpit(inside: &InsideRecord) -> (ModelIr, BTreeMap<String, TextureIr>) {
+    let mut room = model(inside);
+    for mesh in &mut room.meshes {
+        let lamps = std::mem::replace(&mut mesh.ambient, [0.0; 3]);
+        mesh.self_illum = std::array::from_fn(|part| lamps[part] * LAMPS[part]);
+        mesh.shadow = false;
+    }
+    (room, plates().collect())
 }
 
 /// The shutters of the windows of a room.
@@ -253,6 +271,117 @@ pub fn around(own: &OwnView, level: &Level) -> Option<(SimId, CraftState)> {
 fn own_craft(snapshot: &Snapshot, id: SimId) -> Option<&CraftState> {
     let at = (snapshot.crafts).binary_search_by_key(&id, |(id, _)| *id);
     Some(&snapshot.crafts[at.ok()?].1)
+}
+
+/// Those who sit in the ship around the room, as they are in the room. The ship is `ship` in the
+/// snapshot `outside`.
+fn crew(outside: &Snapshot, ship: SimId, catalog: &VehicleCatalog) -> Vec<EntityState> {
+    let seated = || {
+        let craft = own_craft(outside, ship)?;
+        let body = craft.body?;
+        let seats = &catalog.vehicle(body.class)?.seats;
+        let taken = craft.seats.as_ref()?.0.iter();
+        let people = seats.iter().zip(taken).filter_map(|(seat, taken)| {
+            let mut state = *outside.get(taken.occupant?)?;
+            state.rebase(RigidXform {
+                from: body.body.rot.inverse(),
+                ..RigidXform::IDENTITY
+            });
+            let way = |axis: usize| f64::from(seat.record.at[axis] - state.position[axis]);
+            state.rebase(RigidXform::by_mm(std::array::from_fn(|axis| {
+                (way(axis) * 1_000.0).round() as i64
+            })));
+            // The room does not move, although the ship around it does.
+            state.velocity = [0.0; 3];
+            if let Some(player) = &mut state.player {
+                player.velocity = [0.0; 3];
+            }
+            Some(state)
+        });
+        Some(people.collect())
+    };
+    seated().unwrap_or_else(Vec::new)
+}
+
+/// Those who sit in the ship around the room `level`. They are guests in the snapshots of the room.
+pub fn guests(own: &OwnView, level: &Level) -> Vec<SimId> {
+    let seated = || {
+        let (picture, ship) = own_ship(own, level)?;
+        let seats = own_craft(picture.shown.current(), ship)?.seats.as_ref()?;
+        Some(seats.0.iter().filter_map(|seat| seat.occupant).collect())
+    };
+    seated().unwrap_or_else(Vec::new)
+}
+
+/// What the player's character `me` can choose as a target in `snapshot`. Nobody can choose the
+/// [`guests`] of a room.
+pub(crate) fn targets(
+    (level, snapshot): (&Level, &Snapshot),
+    me: SimId,
+    own: Option<&OwnView>,
+) -> Vec<sim::target::Candidate> {
+    let mut all = sim::target::candidates(level, snapshot, Some(me));
+    let guests = own.map_or_else(Vec::new, |own| guests(own, level));
+    if !guests.is_empty() {
+        all.retain(|candidate| {
+            let who = sim::target::entity(snapshot, candidate.index);
+            who.is_none_or(|who| !guests.contains(&who.id))
+        });
+    }
+    all
+}
+
+/// The snapshots of the room with the people in the seats of the ship.
+#[derive(Default)]
+pub struct Crew {
+    /// The last snapshots of the room, and what they became. A snapshot is a copy with guests, which
+    /// takes time, so each is made once.
+    made: Vec<(Arc<Snapshot>, Arc<Snapshot>)>,
+}
+
+/// How many snapshots [`Crew`] keeps. More of them than this do not come in one frame, unless the
+/// game stood still for a while.
+const KEPT: usize = 32;
+
+impl Crew {
+    /// Puts the people in the seats of the ship into the snapshots that are drawn, when `level` is
+    /// a room. `level_of` finds the level of another cell.
+    pub fn seat<'l>(
+        &mut self,
+        presented: &mut PresentedSnapshot,
+        own: &OwnView,
+        level: &Level,
+        level_of: impl Fn(CellId) -> Option<&'l Level>,
+    ) {
+        let outside = own_ship(own, level).and_then(|(picture, ship)| {
+            let shown = picture.shown.current();
+            let people = crew(shown, ship, level.vehicles());
+            Some((level_of(picture.cell)?, shown, people)).filter(|(.., people)| !people.is_empty())
+        });
+        let Some((their_level, shown, people)) = outside else {
+            self.made.clear();
+            return;
+        };
+        let mut with_crew = |own: &Arc<Snapshot>| {
+            let is_it = |(from, _): &&(Arc<Snapshot>, _)| Arc::ptr_eq(from, own);
+            if let Some((_, made)) = self.made.iter().find(is_it) {
+                return Arc::clone(made);
+            }
+            let made = own.with_guests(level, (their_level, shown), people.iter().copied());
+            let made = Arc::new(made);
+            if self.made.len() >= KEPT {
+                self.made.remove(0);
+            }
+            self.made.push((Arc::clone(own), Arc::clone(&made)));
+            made
+        };
+        let shown = &presented.0;
+        let [from, to] = [shown.previous_shared(), shown.current_shared()].map(&mut with_crew);
+        presented.0 = Presented::between(from, to, shown.alpha());
+        for fresh in &mut presented.1 {
+            *fresh = with_crew(fresh);
+        }
+    }
 }
 
 /// Adds what is outside of the ship to the crafts and the shots that are drawn.

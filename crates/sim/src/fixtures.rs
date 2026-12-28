@@ -197,10 +197,12 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 lock: Some(crate::SimId(41)),
                 lock_ms: 700,
                 busy_ms: 30,
+                leaving: Some(1),
                 prey: Some(crate::SimId(41)),
                 error: [-6, 15],
                 player: sim_world::craft::Presence::Away(400),
                 crew_skill: Some(7),
+                shut: Some(true),
             }])),
             systems: Some(CraftSystems {
                 parts: vec![part],
@@ -223,8 +225,13 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 mass_kg: 9_000.0,
                 thrust: [40.0, 20.0, 10.0, 10.0, 15.0, 15.0],
                 turn: [1.0, 0.5, 2.0],
+                pull: [0.0, 0.125],
                 top_speed: 200.0,
                 boost_speed: 300.0,
+                load: sim_world::craft::Load {
+                    crew: 1.0625,
+                    cargo_kg: 1_500.0,
+                },
             }),
             attached: Some(Attached {
                 parent,
@@ -1298,7 +1305,7 @@ fn mods() -> crate::script::mods::ModCampaign {
 
 /// Everything that the campaign can know about factions.
 fn factions() -> crate::script::factions::FactionLedger {
-    use crate::script::factions::{FactionLedger, Mark, NewFaction, Running, pair};
+    use crate::script::factions::{Asked, FactionLedger, Mark, NewFaction, Running, pair};
     use sim_core::campaign::Owner;
     use sim_core::faction::{Agreement, AgreementKind, Ends, Membership, Reputation};
     let guild = sim_core::InternId::of("fixture-mod:faction/guild");
@@ -1317,6 +1324,17 @@ fn factions() -> crate::script::factions::FactionLedger {
             },
         },
         until_ms: Some(3_700_000),
+        helpers: [(3, true)].into(),
+        gave_up: [6].into(),
+    };
+    let asked = Asked {
+        running: Running {
+            helpers: Default::default(),
+            gave_up: Default::default(),
+            ..duel.clone()
+        },
+        waits_for: [1, 6].into(),
+        until_ms: 95_000,
     };
     let reputation = Reputation {
         fame: 300,
@@ -1348,5 +1366,9 @@ fn factions() -> crate::script::factions::FactionLedger {
         groups: [(1, 2)].into(),
         made: [(wolves, made)].into(),
         marks: [((1, 2), mark)].into(),
+        asked: [(3, asked)].into(),
+        safe_zones: [(9, 25)].into(),
+        protected: [8].into(),
+        disguises: [(1, wolves)].into(),
     }
 }

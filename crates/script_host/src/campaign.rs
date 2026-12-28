@@ -158,6 +158,7 @@ pub(crate) fn register(engine: &mut Engine, caps: ScriptCaps) {
         engine.register_fn("list_crafts", || list_crafts(0));
         engine.register_fn("list_crafts", list_crafts);
         engine.register_fn("read_craft", read_craft);
+        engine.register_fn("read_craft_cargo", read_craft_cargo);
         engine.register_fn("read_craft_parts", read_craft_parts);
         engine.register_fn("read_craft_seats", read_craft_seats);
         engine.register_fn("read_craft_contacts", read_craft_contacts);
@@ -262,6 +263,10 @@ fn register_vehicles(engine: &mut Engine) {
     engine.register_fn("set_crew_skill", |craft: i64, seat: &str, skill: i64| {
         require_vehicle("set_crew_skill")?;
         request(CraftRequest::crew_skill(craft_arg(craft)?, named(seat), skill).map_err(rhai_err)?)
+    });
+    engine.register_fn("set_craft_cargo", |craft: i64, kg: i64| {
+        require_vehicle("set_craft_cargo")?;
+        request(CraftRequest::cargo(craft_arg(craft)?, kg).map_err(rhai_err)?)
     });
     engine.register_fn("dock_craft", |craft: i64| {
         require_vehicle("dock_craft")?;
@@ -621,6 +626,15 @@ fn read_craft(craft: i64) -> Answer<Dynamic> {
     })?;
     charge(fields_of(&read))?;
     Ok(read)
+}
+
+/// The mass of the cargo of a craft in kilograms, or nothing when there is no such craft.
+fn read_craft_cargo(craft: i64) -> Answer<Dynamic> {
+    require_vehicle("read_craft_cargo")?;
+    let craft = craft_arg(craft)?;
+    let kg = crafts(|crafts| crafts.cargo(craft))?;
+    charge(1)?;
+    Ok(kg.map_or(Dynamic::UNIT, whole))
 }
 
 /// Where a ship is in the galaxy and where it goes.

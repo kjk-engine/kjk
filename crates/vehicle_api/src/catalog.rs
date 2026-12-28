@@ -7,12 +7,12 @@ use std::sync::Arc;
 use collision::BoxTree;
 use collision::box_tree::EXTENSION;
 use record_types::{CatalogError, FieldError, FromRecord, Value, join, listed};
-use sim_core::craft::SEAT_CHANNELS;
+use sim_core::craft::{SEAT_CHANNELS, STAT_CHANGE, Stat};
 use sim_core::math::{fmax, fmin};
-use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId};
+use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimRng};
 use sim_world::craft::{
-    CraftBody, CraftState, CraftStats, CraftSystems, MAX_PARTS, MAX_SEATS, RigidState, SeatState,
-    Seats, SpaceObject,
+    CraftBody, CraftState, CraftStats, CraftSystems, Load, MAX_PARTS, MAX_SEATS, RigidState,
+    SeatState, Seats, SpaceObject,
 };
 
 use crate::by_id::ById;
@@ -129,6 +129,38 @@ impl SeatDef {
             gunner: InternId::of(record.crew.as_deref().unwrap_or(REGULAR_GUNNER)),
             record,
         }
+    }
+
+    /// Checks the fields that depend on each other.
+    fn check(&self) -> Result<(), FieldError> {
+        let path = join("seats", &self.name);
+        let record = &self.record;
+        for (field, name, ms) in [
+            ("enter", &record.enter, record.enter_ms),
+            ("leave", &record.leave, record.leave_ms),
+        ] {
+            if name.is_some() && ms == 0 {
+                return Err(FieldError::new(
+                    join(&path, field),
+                    format!("the seat also needs `{field}_ms`, which says how long it takes"),
+                ));
+            }
+        }
+        let grips = join(&path, "ik");
+        for (field, long) in [
+            ("hands", record.ik.hands.len()),
+            ("hands_at", record.ik.hands_at.len()),
+            ("feet", record.ik.feet.len()),
+            ("feet_at", record.ik.feet_at.len()),
+        ] {
+            if long > 2 {
+                return Err(FieldError::new(
+                    join(&grips, field),
+                    format!("it has {long} entries, and a character has 2 hands and 2 feet"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Whether the seat controls `channel`, such as `flight`. A channel can have
@@ -451,6 +483,9 @@ fn is_close(
     })
 }
 
+/// How many numbers of the vehicle one part changes by chance at most.
+const MOST_ROLLS: usize = 4;
+
 /// A checked part.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PartDef {
@@ -473,6 +508,41 @@ pub struct PartDef {
     pub pod: Option<InternId>,
     /// The function of a mod that works for it.
     pub hook: Option<HookDef>,
+    /// What each part of this kind changes by chance, with the smallest and the largest change
+    /// in thousandths.
+    pub(crate) rolled: Vec<(Stat, [i16; 2])>,
+}
+
+impl PartDef {
+    /// How many numbers each part of this kind changes by chance, and which ones it can change.
+    /// Each has the smallest and the largest change in thousandths.
+    pub fn chances(&self) -> (usize, &[(Stat, [i16; 2])]) {
+        (self.rolled.len().min(MOST_ROLLS), &self.rolled)
+    }
+
+    /// What the one part with the number `instance` changes, in thousandths. The number alone
+    /// decides it, so the part keeps it for good and every computer finds the same. A part
+    /// that has no number yet changes nothing.
+    pub fn rolls(&self, instance: PartInstanceId) -> impl Iterator<Item = (Stat, i16)> {
+        let mut dice = SimRng::new(instance.0, self.id.0);
+        let mut left = self.rolled.len();
+        let mut wanted = if instance == PartInstanceId::default() {
+            0
+        } else {
+            left.min(MOST_ROLLS)
+        };
+        self.rolled.iter().filter_map(move |(stat, [low, high])| {
+            // Each of those that are left is as likely as the others.
+            let is_picked = wanted > 0 && dice.below(left as u32) < wanted as u32;
+            left -= 1;
+            if !is_picked {
+                return None;
+            }
+            wanted -= 1;
+            let steps = (i32::from(*high) - i32::from(*low)) as u32 + 1;
+            Some((*stat, (i32::from(*low) + dice.below(steps) as i32) as i16))
+        })
+    }
 }
 
 /// A checked record of what a gun fires.
@@ -603,6 +673,8 @@ pub struct VehicleCatalog {
     damage: Damage,
     costs: Vec<ModelCost>,
     has_part_hooks: bool,
+    /// Whether any part changes something by chance.
+    pub(crate) has_rolls: bool,
     has_planners: bool,
     has_scripts: bool,
     guides: Guides,
@@ -785,6 +857,7 @@ impl VehicleCatalog {
         catalog.tunings.settle();
         catalog.parts.settle();
         catalog.has_part_hooks = catalog.parts.values().any(|part| part.hook.is_some());
+        catalog.has_rolls = catalog.parts.values().any(|part| !part.rolled.is_empty());
         catalog.has_planners = (catalog.pilots.values()).any(|pilot| pilot.planner.is_some());
         catalog.shots.settle();
         if catalog.damage_types.len() > MOST_DAMAGE_TYPES {
@@ -1478,8 +1551,10 @@ impl VehicleCatalog {
             object: vehicle.object.as_ref().map(|_| SpaceObject::default()),
         };
         let body = state.body.as_ref();
-        state.stats =
-            body.and_then(|body| self.stats(body, state.systems.as_ref(), &PartRules::default()));
+        state.stats = body.and_then(|body| {
+            let systems = state.systems.as_ref();
+            self.stats(body, systems, Load::default(), &PartRules::default())
+        });
         state
     }
 
@@ -1492,11 +1567,13 @@ impl VehicleCatalog {
     }
 
     /// What a craft with this body and these parts can do now: the numbers of its
-    /// tuning, changed by its parts. A craft without a tuning has none.
+    /// tuning, changed by its parts, its crew and its cargo. A craft without a tuning has
+    /// none.
     pub fn stats(
         &self,
         body: &CraftBody,
         systems: Option<&CraftSystems>,
+        load: Load,
         rules: &PartRules,
     ) -> Option<CraftStats> {
         if let Some(mount) = self.mount(body.class) {
@@ -1504,11 +1581,13 @@ impl VehicleCatalog {
         }
         let (vehicle, tuning) = (self.vehicle(body.class)?, self.tuning(body.tuning)?);
         let stats = tuning.model.stats(&tuning.numbers, vehicle);
+        let stats = CraftStats { load, ..stats };
         let changes =
             |systems: &&CraftSystems| !systems.parts.is_empty() || !systems.effects.is_empty();
         Some(match systems.filter(changes) {
             Some(systems) => self.tuned(vehicle, stats, systems, rules),
-            None => stats,
+            None if load == Load::default() => stats,
+            None => self.tuned(vehicle, stats, &CraftSystems::default(), rules),
         })
     }
 }
@@ -1608,6 +1687,9 @@ pub(crate) fn with_seats(
     let mut seats: Vec<SeatDef> = (record.seats.iter())
         .map(|(name, seat)| SeatDef::new(name.clone(), seat.clone()))
         .collect();
+    for seat in &seats {
+        seat.check()?;
+    }
     seats.sort_by(|a, b| (a.record.order, &a.name).cmp(&(b.record.order, &b.name)));
     if seats.len() > MAX_SEATS {
         return Err(FieldError::new(
@@ -1943,6 +2025,28 @@ fn size(size: u8, path: &str) -> Result<(), FieldError> {
     }
 }
 
+/// What a part of `record` changes by chance.
+fn rolled(record: &PartRecord) -> Result<Vec<(Stat, [i16; 2])>, FieldError> {
+    let [least, most] = STAT_CHANGE;
+    (record.rolled.iter())
+        .map(|(name, [low, high])| {
+            let at = join("rolled", name);
+            let stat = Stat::named(name).ok_or_else(|| {
+                let names: Vec<&str> = Stat::ALL.map(Stat::name).to_vec();
+                let says = format!("there is no such number. The names are {}", listed(&names));
+                FieldError::new(at.clone(), says)
+            })?;
+            if low > high || *low < least || *high > most {
+                let says = format!(
+                    "it goes from {low} to {high}. The first number is the smaller one, and both are from {least} to {most}"
+                );
+                return Err(FieldError::new(at, says));
+            }
+            Ok((stat, [*low as i16, *high as i16]))
+        })
+        .collect()
+}
+
 fn part(
     id: InternId,
     name: &str,
@@ -1958,6 +2062,7 @@ fn part(
             format!("there is no such number. The names are {}", listed(&DELTAS)),
         ));
     }
+    let rolled = rolled(&record)?;
     if record.gun.is_some() && record.kind != GUN {
         return Err(FieldError::new(
             "kind",
@@ -2068,6 +2173,7 @@ fn part(
         output: u32::try_from(record.power_output).unwrap_or(0),
         fires: record.gun.as_ref().map(|gun| InternId::of(&gun.shot)),
         pod: record.pod.as_deref().map(InternId::of),
+        rolled,
         record,
     })
 }

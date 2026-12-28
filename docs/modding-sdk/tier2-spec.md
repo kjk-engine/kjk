@@ -17,7 +17,7 @@ Three samples belong to this document.
 - `samples/mods/bounty-board` is a script. It pays a reward when certain creatures die.
 - `samples/mods/bounty-prices` is a WebAssembly module with a service. The Bounty Board asks it
   how much a bounty is worth.
-- `samples/mods/faction-ledger` is a script. It adds three guilds with ranks, and a screen that
+- `samples/mods/faction-ledger` is a script with a small module for its prices. It adds three guilds with ranks, and a screen that
   shows them.
 
 ## The manifest
@@ -53,7 +53,14 @@ conditions = ["has_bounty"]
 [events.subscribe]
 "bounty.*" = true
 "character.died" = { with_player = true }
+
+[streaming]
+multi_cell = true
 ```
+
+`multi_cell = true` says that the script works when several areas are active at once. A server
+refuses a script without it. `docs/MODS.md`, "Mods in a game with several active areas", says what
+to check before.
 
 `[scripts]` has these keys. Only `entry` is needed.
 
@@ -244,6 +251,7 @@ vehicle is that number. The names of vehicles, parts, seats and hardpoints are t
 |---|---|
 | `list_crafts()`, `list_crafts(after)` | The numbers of the vehicles, from the lowest one above `after` on. |
 | `read_craft(craft)` | A map with what is known of the vehicle, or `()`. |
+| `read_craft_cargo(craft)` | The mass of the cargo in kilograms, or `()` when there is no such vehicle. |
 | `read_craft_parts(craft)` | One map for each part, with `part`, `hardpoint`, `integrity`, `heat`, `wait_ms`, `works`, `is_active`, `is_on` and `is_too_hot`. |
 | `read_craft_seats(craft)` | One map for each seat, with `seat`, `occupant`, `steers`, `is_player` and `has_crew`. |
 | `read_craft_contacts(craft)` | One map for each vehicle that the sensors have found, with `craft`, `vehicle`, `level`, `age_ms`, `is_enemy`, the place `x`, `y`, `z` and the speed `vel_x`, `vel_y`, `vel_z`. `level` is `detected`, `identified` or `scanned`. `hull` is the share of the hull that is left, and `strength` says how strong the vehicle is compared with others. Both are 0 until the vehicle is identified. |
@@ -289,6 +297,7 @@ The next functions ask for a change. When the change is not possible, the mod re
 | `seat_character(who, craft, seat)` | A character takes a seat. With `""` it takes the first free one. |
 | `unseat_character(who)` | A character gets up from its seat. |
 | `set_crew_skill(craft, seat, skill)` | The crew member without a body in the seat has this skill, from 0 to 255. -1 stands for what the record of the seat says. |
+| `set_craft_cargo(craft, kg)` | The cargo of the craft has this mass from now on, in kilograms, from 0 to 16,000,000. A heavier craft speeds up and brakes more slowly. |
 | `dock_craft(craft)`, `undock_craft(craft)` | A ship docks at the port within its reach, or leaves its port. |
 | `start_travel(craft, how)`, `start_travel(craft, how, place)` | A ship goes on a journey. |
 

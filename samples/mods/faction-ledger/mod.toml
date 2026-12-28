@@ -1,6 +1,6 @@
 [mod]
 id = "faction-ledger"
-name = "Faction Ledger (Rhai Faction Sample)"
+name = "Faction Ledger (Faction Sample)"
 version = "0.1.0"
 schema_version = 1
 redistributable = true
@@ -8,15 +8,16 @@ game = "tsl"
 tier = 2
 engine_api = "0.2"
 authors = ["kjk-engine"]
-description = "Three guilds with three ranks each. A player joins a guild, wins fame and rises in rank. A screen shows the guilds, the fame and the ranks."
+description = "Three guilds with three ranks each. A player joins a guild, wins fame and rises in rank. A screen shows the guilds, the fame and the ranks. Merchants sell to members for less, and members of the Dock Guild can use its speeder."
 
-# The parts of the engine that the script uses.
+# The parts of the engine that the script and the module use.
 [requires]
-interfaces = ["kjk.faction@1", "kjk.store@1", "kjk.view_tables@1"]
+interfaces = ["kjk.faction@1", "kjk.store@1", "kjk.view_tables@1", "kjk.economy@1"]
 
 [capabilities]
 kv = true
 scripts = true
+wasm = true
 records = true
 inputs = true
 ui = true
@@ -38,9 +39,21 @@ tag = 1
 [scripts]
 entry = "scripts/ledger.rhai"
 
+# The function that lowers the prices for members, built from the Rust crate in `wasm/` with
+# `kjk mod build samples/mods/faction-ledger`. A script cannot change prices.
+[wasm]
+module = "faction_ledger.wasm"
+
+[wasm.hooks]
+kjk_price_quote = 0
+
 [events.subscribe]
 "screen.*" = true
 "faction.*" = true
 "character.died" = true
 "barter.completed" = true
 "change.refused" = true
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

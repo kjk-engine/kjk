@@ -128,6 +128,9 @@ impl Road {
     }
 
     fn with(mut drive: Drive) -> Result<Self, String> {
+        // These people pay no attention to vehicles. The group `people and vehicles` checks what
+        // the others do.
+        on_foot::dodging(&mut drive.universe, 0)?;
         drive.step(Command::default(), None);
         let person = (drive.snapshot()?.entities.iter())
             .find(|entity| entity.id != drive.player && entity.fighter.is_some())
@@ -364,6 +367,7 @@ fn goes_on() -> Result<String, String> {
             .map_err(|error| error.to_string())
     };
     let mut saved = load()?;
+    on_foot::dodging(&mut saved, 0)?;
     let mut input = TickInput::default();
     input.insert(PLAYER, ahead(1.0));
     for _ in 0..3 * TICKS_A_SECOND {

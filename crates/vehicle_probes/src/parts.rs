@@ -6,12 +6,14 @@ use record::{ContentRecords, parse_record_toml};
 use rules::RuleBook;
 use sim::action::{Action, CheatOrder};
 use sim::cheats::{Outcome, Rule};
+use sim::combat::sheet::{Ability, skills};
 use sim::notice::Notice;
 use sim::probe::{Checks, check};
 use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy};
+use sim_core::craft::Stat;
 use sim_core::{CraftPos, InternId, PartInstanceId, SimId};
 use sim_world::craft::{
-    ControlFrame, CraftBody, CraftMissile, CraftState, CraftStats, CraftSystems, FittedPart,
+    ControlFrame, CraftBody, CraftMissile, CraftState, CraftStats, CraftSystems, FittedPart, Load,
     RigidState, vehicle_buttons,
 };
 use vehicle_api::{BALANCED, Channel, Effect, PartRules, VehicleCatalog, VehicleDef};
@@ -48,6 +50,19 @@ cooldown_ms = 4000
 record = "kjk.vehicles:vehicle/speeder_bike"
 [records.fields.loadout]
 booster = "probe.parts:part/booster"
+
+[[records]]
+record = "probe.parts:part/crafted_engine"
+[records.fields]
+name = "Crafted engine"
+kind = "engine"
+size = 2
+[records.fields.rolled]
+accel = [50, 200]
+top_speed = [10, 100]
+yaw = [50, 200]
+shield = [10, 100]
+signature = [-100, -10]
 
 [[records]]
 record = "probe.parts:part/tiny_reactor"
@@ -316,6 +331,142 @@ fn gets_hot() -> Result<String, String> {
             "the gun stopped after {:.1} s and fired again after {:.1} s of rest",
             seconds(stopped),
             seconds(again - stopped)
+        ),
+    )
+}
+
+/// One of two engines is broken. The ship has half its thrust, turns more slowly, and
+/// turns to the side of the broken engine while the pilot only goes ahead. The pilot can
+/// steer against that.
+fn engine_loss() -> Result<String, String> {
+    let mut fight = flight()?;
+    let whole = stats(&mut fight)?;
+    change(&mut fight, |systems| {
+        let left = InternId::of("engine_left");
+        for part in systems
+            .parts
+            .iter_mut()
+            .filter(|part| part.hardpoint == left)
+        {
+            part.integrity = 0;
+        }
+    })?;
+    fight.wait(0.1);
+    let (half, rules) = (stats(&mut fight)?, rules());
+    let turned = |fight: &mut Fight, command: Command| -> Result<f32, String> {
+        let before = crate::heading(&fight.drive.body()?.body);
+        fight.drive.run(command, 1.0);
+        Ok(crate::heading(&fight.drive.body()?.body) - before)
+    };
+    let pulled = turned(&mut fight, ahead(1.0))?;
+    // As much of the stick as the engine turns the ship, to the other side.
+    let against = turned(
+        &mut fight,
+        crate::turning(ahead(1.0), [0.0, -rules.pull, 0.0]),
+    )?;
+    let share = |of: fn(&CraftStats) -> f32| of(&half) / of(&whole);
+    let (thrust, turn) = (share(|stats| stats.thrust[0]), share(|stats| stats.turn[1]));
+    let wanted = half.turn[1] * rules.pull;
+    check(
+        whole.pull == [0.0; 2]
+            && (thrust - 0.5).abs() < 0.001
+            && (turn - (1.0 - rules.turn_lost * 0.5)).abs() < 0.001
+            && (half.pull[1] - wanted).abs() < 0.001
+            && half.pull[0].abs() < 0.001
+            && pulled > 3.0
+            && against.abs() < pulled * 0.35,
+        format!(
+            "with one engine the ship has {thrust:.2} of its thrust and {turn:.2} of its turn rate, turns {pulled:.1} degrees to the left in a second, and {against:.1} degrees when the pilot steers against it"
+        ),
+    )
+}
+
+/// A crafted part changes up to four numbers of its ship by chance. It keeps them, and another
+/// part of the same kind has others.
+fn rolls() -> Result<String, String> {
+    let (catalog, rules) = (tuned()?, rules());
+    let part = (catalog.part(InternId::of("probe.parts:part/crafted_engine")))
+        .ok_or("there is no crafted engine")?;
+    let of = |number: u64| part.rolls(PartInstanceId(number)).collect::<Vec<_>>();
+    let all: Vec<_> = (1..=200).map(of).collect();
+    let within = all.iter().flatten().all(|(stat, by)| match stat {
+        Stat::Signature => (-100..=-10).contains(by),
+        Stat::Accel | Stat::Yaw => (50..=200).contains(by),
+        _ => (10..=100).contains(by),
+    });
+    let has_four = all.iter().all(|rolls| rolls.len() == 4);
+    let differs = all.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    if !within || !has_four || differs < 190 || of(7) != all[6] || !of(0).is_empty() {
+        return Err(format!("the engines have {:?} and so on", &all[..3]));
+    }
+    // What one such engine does to a whole ship.
+    let (vehicle, mut systems) = craft_of(&catalog, COURIER)?;
+    let body = CraftBody::new(
+        vehicle.id,
+        vehicle.tuning(sim_core::Medium::Vacuum),
+        RigidState::default(),
+    );
+    let stats = |systems: &CraftSystems| {
+        (catalog.stats(&body, Some(systems), Load::default(), &rules)).ok_or("no stats")
+    };
+    let left = place(vehicle, &systems, "engine_left")?;
+    systems.parts[left].part = part.id;
+    systems.parts[left].instance = PartInstanceId::default();
+    let plain = stats(&systems)?;
+    let number = (1..=200)
+        .find(|number| of(*number).iter().any(|(stat, _)| *stat == Stat::Accel))
+        .ok_or("no engine speeds a ship up")?;
+    systems.parts[left].instance = PartInstanceId(number);
+    let rolled = stats(&systems)?;
+    let by = (of(number).iter())
+        .find(|(stat, _)| *stat == Stat::Accel)
+        .map_or(0, |(_, by)| *by);
+    let share = rolled.thrust[0] / plain.thrust[0];
+    check(
+        (share - 1.0 - f32::from(by) / 1_000.0).abs() < 0.001,
+        format!(
+            "each of 200 engines has 4 numbers, and {differs} differ from the one before. An engine with {by} thousandths more thrust makes the ship {share:.3} times as strong"
+        ),
+    )
+}
+
+/// A cargo as heavy as the ship halves its thrust until it is gone. A pilot with 8 points of
+/// Dexterity modifier and Awareness turns the ship 8% faster, and there is a limit.
+fn crew_and_cargo() -> Result<String, String> {
+    let mut fight = flight()?;
+    let plain = stats(&mut fight)?;
+    let own = fight.drive.craft;
+    let loaded = |fight: &mut Fight, kg: f32| -> Result<CraftStats, String> {
+        let cell = fight.drive.universe.cell_mut(CELL).ok_or("no cell")?;
+        cell.sim_mut().change_craft(own, |craft| {
+            if let Some(stats) = &mut craft.stats {
+                stats.load.cargo_kg = kg;
+            }
+        });
+        fight.wait(0.1);
+        stats(fight)
+    };
+    let full = loaded(&mut fight, plain.mass_kg)?;
+    let empty = loaded(&mut fight, 0.0)?;
+    let mut skilled = |points: u8| -> Result<f32, String> {
+        crate::repairs::train(&mut fight.drive, |sheet| {
+            sheet.abilities[Ability::Dexterity as usize] = 14;
+            sheet.skills[skills::AWARENESS] = (points - 2) as _;
+        })?;
+        fight.wait(0.1);
+        Ok(stats(&mut fight)?.turn[1] / plain.turn[1])
+    };
+    let (good, best) = (skilled(8)?, skilled(60)?);
+    let share = full.thrust[0] / plain.thrust[0];
+    check(
+        (share - 0.5).abs() < 0.001
+            && (full.thrust[1] / plain.thrust[1] - 0.5).abs() < 0.001
+            && (full.mass_kg - 2.0 * plain.mass_kg).abs() < 1.0
+            && empty == plain
+            && (good - 1.08).abs() < 0.001
+            && (best - 1.15).abs() < 0.001,
+        format!(
+            "with the cargo the ship has {share:.2} of its thrust. A pilot with 8 points turns it {good:.2} times as fast and one with 60 points {best:.2} times"
         ),
     )
 }
@@ -659,6 +810,9 @@ pub fn probes() -> Checks {
         ("a key gives a channel more power", presets()),
         ("the guns fire faster with more power", guns_are_faster()),
         ("a gun that is too hot stops", gets_hot()),
+        ("a ship with one engine turns by itself", engine_loss()),
+        ("a crafted part keeps what it got by chance", rolls()),
+        ("the cargo and the pilot change a ship", crew_and_cargo()),
         ("the afterburner burns and rests", afterburner()),
         ("an overcharged shield charges at once", overcharge()),
         ("a cloak hides a ship", cloak()),

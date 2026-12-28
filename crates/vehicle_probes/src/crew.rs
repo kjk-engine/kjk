@@ -767,6 +767,7 @@ impl Fighting {
             medium: Medium::Vacuum,
             gravity: [0.0; 3],
             around: &Empty,
+            book: &rules::DEFAULTS,
         };
         for tick in seen + 1..works {
             let given = self.given.iter().rev().find(|(at, _)| *at <= tick);

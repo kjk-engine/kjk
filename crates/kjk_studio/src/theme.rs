@@ -52,6 +52,8 @@ pub mod vehicle {
     pub const HARDPOINT: Color32 = Color32::from_rgb(0xF0, 0xA8, 0x50);
     pub const DOCK: Color32 = Color32::from_rgb(0x62, 0xD4, 0xDC);
     pub const WHEEL: Color32 = Color32::from_rgb(0xC9, 0x9C, 0xF0);
+    pub const ROOM: Color32 = Color32::from_rgb(0xB5, 0xA6, 0x82);
+    pub const WINDOW: Color32 = Color32::from_rgb(0xC6, 0xE6, 0xF2);
     pub const MODEL: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
     pub const PART: Color32 = Color32::from_rgb(0x9A, 0x76, 0x48);
     pub const GRID: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);

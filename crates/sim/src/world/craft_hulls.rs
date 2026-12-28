@@ -135,6 +135,11 @@ impl<'a> Hulls<'a> {
         &self.list[nth]
     }
 
+    /// The hull of the craft `id`, if that one has a hull.
+    pub fn of(&self, id: SimId) -> Option<&Hull<'a>> {
+        Some(&self.list[self.place_of(id).ok()?])
+    }
+
     /// The places in the list of the hulls that can have a part within `far` metres of `at`,
     /// by rising number.
     pub fn near(&self, at: Vec3, far: f32) -> Vec<usize> {

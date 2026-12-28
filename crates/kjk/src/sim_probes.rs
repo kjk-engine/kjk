@@ -172,6 +172,7 @@ const GROUPS: &[Group] = &[
     ("shadow cutouts", game_render::shadow_tiles::probes),
     ("room queries", kjk_game::room_query_probes),
     ("autosave", kjk_game::sim_host::autosave_probes),
+    ("save thread", kjk_game::sim_host::save_thread_probes),
     ("solo reload", kjk_game::solo_reload_probes),
     (
         "perfect-block slow motion",
@@ -263,6 +264,7 @@ const GROUPS: &[Group] = &[
     ("wheels and legs", vehicle_probes::rolling::probes),
     ("mounts", vehicle_probes::mounts::probes),
     ("run over", vehicle_probes::run_over::probes),
+    ("people and vehicles", vehicle_probes::on_foot::probes),
     ("vehicle orders", vehicle_probes::crew_orders::probes),
     ("dunes", || {
         vehicle_probes::dunes::probes(&kjk_game::discover())
@@ -304,9 +306,10 @@ const GROUPS: &[Group] = &[
     ("helm", vehicle_probes::helm::probes),
     ("travel", vehicle_probes::travel::probes),
     ("landing", vehicle_probes::landing::probes),
+    ("decks", vehicle_probes::decks::probes),
     ("ramps", vehicle_probes::ramps::probes),
     ("ports into areas", vehicle_probes::ports::probes),
-    ("areas inside of ships", vehicle_probes::decks::probes),
+    ("areas inside of ships", vehicle_probes::ship_areas::probes),
     ("forced docks", vehicle_probes::forced::probes),
     ("escape pods", vehicle_probes::pods::probes),
     ("a raid", vehicle_probes::raid::probes),
@@ -322,6 +325,8 @@ const GROUPS: &[Group] = &[
     ("squads", vehicle_probes::squads::probes),
     ("ship fights", vehicle_probes::encounters::probes),
     ("vehicle keys", kjk_game::vehicle_use::probes),
+    ("hands and feet", kjk_game::limbs::probes::probes),
+    ("riders", game_vehicles::rider_probes::probes),
     ("vehicles in KOTOR's mode", kjk_game::combat_modes::seat_probes),
     ("joystick", kjk_game::joystick::probes),
     ("vehicle network", vehicle_probes::network::probes),

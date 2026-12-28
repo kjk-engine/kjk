@@ -447,6 +447,24 @@ choice! {
         ChaseLow = "chase_low",
         /// Behind the first turret of the seat, on the outside of the hull.
         Turret = "turret",
+        /// At the eyes of the character, inside of the vehicle. The view leans with the
+        /// vehicle. A vehicle with an inside shows its room around the camera, without its
+        /// hull.
+        Cockpit = "cockpit",
+        /// Around the vehicle, further away than `chase`. The player looks around freely, and
+        /// the mouse wheel brings the camera closer. The view does not steer the vehicle.
+        Orbit = "orbit",
+        /// On the path of the vehicle, behind it. The camera looks ahead along the path.
+        /// Behind a vehicle without a path it keeps its place.
+        Rail = "rail",
+    }
+}
+
+impl SeatCamera {
+    /// Whether where the player looks has nothing to do with where the vehicle goes. The keys
+    /// and the joystick alone steer the vehicle then.
+    pub const fn looks_around(self) -> bool {
+        matches!(self, Self::Orbit | Self::Rail)
     }
 }
 
@@ -508,11 +526,23 @@ record! {
         /// character whose model lacks it sits as on a chair.
         pose: Option<String> = None,
         /// What the character's hands and feet hold on to.
-        ik: GripRecord = GripRecord { hands: Vec::new(), feet: Vec::new() },
-        /// The animation of entering the seat.
+        ik: GripRecord = GripRecord {
+            hands: Vec::new(),
+            hands_at: Vec::new(),
+            feet: Vec::new(),
+            feet_at: Vec::new(),
+        },
+        /// The animation of entering the seat, by the same names as in `pose`. The character
+        /// goes from where it stands to the seat in the meantime, and the seat controls nothing
+        /// until the character sits. It needs `enter_ms`.
         enter: Option<String> = None,
-        /// The animation of leaving the seat.
+        /// How long the character needs to enter, in milliseconds.
+        enter_ms: u16 = 0,
+        /// The animation of leaving the seat. It needs `leave_ms`.
         leave: Option<String> = None,
+        /// How long the character needs to leave, in milliseconds. A character that leaves a
+        /// vehicle faster than the rule `vehicles.seats.jump_off_m_s` jumps off at once.
+        leave_ms: u16 = 0,
         /// Where a character stands after leaving, in metres from the middle of
         /// the vehicle. The first place that is not blocked is used. When all of
         /// them are blocked, places around the hull are tried too. In a ship
@@ -542,6 +572,10 @@ record! {
         /// The camera of the player in the seat. Without this field a seat that turns
         /// turrets has the camera `turret`, and every other seat has `chase`.
         camera: Option<SeatCamera> = None,
+        /// Where the camera `cockpit` is, in metres from the middle of the vehicle. Without
+        /// this field it is where the eyes of a sitting character are. A player who uses first
+        /// person looks out from the same place.
+        camera_at: Option<[f32; 3]> = None,
         /// Whether shots can hit the character in the seat, who can also use a
         /// pistol there.
         open: bool = false,
@@ -558,13 +592,19 @@ record! {
 }
 
 record! {
-    /// What a character in a seat holds on to, as the names of nodes of the
-    /// vehicle's model.
+    /// What a character in a seat holds on to. Every list has an entry for the left side and
+    /// one for the right side of the character.
     pub struct GripRecord {
-        /// For the left and the right hand.
+        /// The nodes of the vehicle's model that the hands hold. The hands go along when the
+        /// nodes move.
         hands: Vec<String> = Vec::new(),
-        /// For the left and the right foot.
+        /// Where the palms of the hands are, in metres along the axes of the vehicle. They count
+        /// from the nodes in `hands`, or from the middle of the vehicle without them.
+        hands_at: Vec<[f32; 3]> = Vec::new(),
+        /// The nodes of the vehicle's model that the feet stand on.
         feet: Vec<String> = Vec::new(),
+        /// Where the soles of the feet are under the ankles, in the same way.
+        feet_at: Vec<[f32; 3]> = Vec::new(),
     }
 }
 
@@ -878,6 +918,10 @@ record! {
         /// name ends with `_mul` for a factor and has `_add_` before the unit for a
         /// sum.
         tuning_deltas: BTreeMap<String, f32> = BTreeMap::new(),
+        /// The numbers of the vehicle that each part of this kind changes by chance, as a
+        /// crafted part does. Each has the smallest and the largest change in thousandths, such
+        /// as `[-20, 80]`. A part gets up to four of them, and it keeps them for good.
+        rolled: BTreeMap<String, [i32; 2]> = BTreeMap::new(),
         /// What the part does when its key is pressed.
         active: Option<ActiveRecord> = None,
         /// The function of a mod that works for the part, as the mod's id and the name of the

@@ -29,6 +29,7 @@ pub mod mod_state;
 pub mod modes;
 pub mod motion;
 pub mod muzzle;
+pub mod native_hooks;
 pub mod notice;
 pub mod object;
 pub mod party;
@@ -84,6 +85,7 @@ pub use muzzle::{
     AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim, aim_for, chest, chest_of, crosshair, eye,
     hand_muzzle, muzzle, shot_muzzle,
 };
+pub use native_hooks::{NativeComponent, NativeHooks, NativeSystem};
 pub use notice::{ModNotice, ModNoticeSink, Notice, Notices};
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
 pub use party::{PartyState, ReadyCheck};
@@ -97,8 +99,8 @@ pub use stages::{
 };
 pub use stances::InstanceNames;
 pub use step::{
-    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heals, Id, NextId, Placed, RuleBookRes,
-    SABER, ShotTraps, Spent, StepReason, Streams, TorsoSent, humanoid_space,
+    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heal, Heals, Helped, Id, NextId, Placed,
+    RuleBookRes, SABER, ShotTraps, Spent, StepReason, Streams, TorsoSent, humanoid_space,
     humanoid_space_with_rules,
 };
 pub use universe_views::{

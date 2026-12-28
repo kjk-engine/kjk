@@ -5,13 +5,15 @@ use collision::{Brush, BrushWorld};
 use record::parse_record_toml;
 use sim::Command;
 use sim::probe::{Checks, check};
+use sim_core::universe::{CellFrame, GravityField};
 use sim_core::{InternId, Medium};
-use sim_world::craft::{CraftBody, RigidState, vehicle_buttons};
+use sim_world::craft::{Contact, CraftBody, RigidState, vehicle_buttons};
 use vehicle_api::VehicleCatalog;
 use vehicle_handling::{rail, walker, wheeled};
 
 use crate::{
-    Drive, TICKS_A_SECOND, ahead, any_tick_of, checked, heading, holding, length, turning,
+    CELL, Drive, TICKS_A_SECOND, ahead, any_tick_of, checked, heading, holding, length, level_on,
+    turning,
 };
 
 pub(crate) const ROVER: &str = "probe.wheels:vehicle/rover";
@@ -216,6 +218,11 @@ fn driving(vehicle: &str, brushes: Vec<Brush>, height: f64) -> Result<Drive, Str
         drive.seated(0)?;
     }
     Ok(drive)
+}
+
+/// The racer on its track, with the player in the pilot's seat.
+pub fn racing() -> Result<Drive, String> {
+    driving(RACER, Vec::new(), 1.3)
 }
 
 /// How far the nose is above the horizon, in degrees.
@@ -566,6 +573,35 @@ fn steady(vehicle: &str) -> Result<String, String> {
     any_tick_of(&catalog, vehicle, Medium::Air)
 }
 
+/// A walker stands on the ground of a moon without air. In open space nothing carries it.
+fn stands_without_air() -> Result<String, String> {
+    const MOON: &str = r#"
+schema = 1
+[[records]]
+record = "probe.wheels:vehicle/walker"
+[records.fields.tuning]
+vacuum = "probe.wheels:handling/walker"
+"#;
+    let mut found = Vec::new();
+    for gravity in [
+        GravityField::Uniform { thousandths: 166 },
+        GravityField::ZeroG,
+    ] {
+        let mut frame = CellFrame::root(CELL);
+        (frame.medium, frame.gravity) = (Medium::Vacuum, gravity);
+        let level = level_on(crate::ground(), catalog(MOON)?)?;
+        let mut drive = Drive::in_frame(level, frame, 1)?.parked(WALKER, [0.0, 6.0, 4.0], true)?;
+        drive.run(Command::default(), 3.0);
+        let craft = drive.body()?;
+        found.push((craft.contact, place(&craft)[2]));
+    }
+    let [moon, space] = [found[0], found[1]];
+    check(
+        moon.0 == Contact::Ground && (moon.1 - 4.0).abs() < 0.2 && space.0 == Contact::Free,
+        format!("on the moon it is {moon:?}, and in open space {space:?}"),
+    )
+}
+
 /// The probe group `wheels and legs`.
 pub fn probes() -> Checks {
     vec![
@@ -581,6 +617,10 @@ pub fn probes() -> Checks {
         ("a walker climbs only what it can", walks_uphill()),
         ("a train follows its rails", train()),
         ("a racer stays on its track", races()),
+        (
+            "a walker stands on a moon without air",
+            stands_without_air(),
+        ),
         ("wrong wheels and paths are refused", refused()),
         ("a rover handles the same with long ticks", steady(ROVER)),
         ("a tank handles the same with long ticks", steady(TANK)),

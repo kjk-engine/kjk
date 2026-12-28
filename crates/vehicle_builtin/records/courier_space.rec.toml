@@ -15,3 +15,5 @@ yaw_deg_s = 45.0
 roll_deg_s = 90.0
 turn_response_hz = 3.0
 assist = "velocity"
+# The landing gear.
+hover_height_m = 4.5

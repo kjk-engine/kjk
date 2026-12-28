@@ -31,8 +31,9 @@ pub struct NativePlugin {
     /// different versions cannot play together, and a recording is played only
     /// with the version that made it.
     pub version: &'static str,
-    /// Whether the crate works when several areas are active at once. The
-    /// engine keeps to one area when a crate does not.
+    /// Whether the crate works when several areas are active at once. A world
+    /// with several areas is refused when a crate does not
+    /// ([`Engine::check_several_cells`]).
     pub several_cells: bool,
 }
 
@@ -179,8 +180,17 @@ impl Engine {
         self.0.registries.get(&TypeId::of::<R>())?.downcast_ref()
     }
 
-    /// Whether every crate works when several areas are active at once.
-    pub fn several_cells(&self) -> bool {
-        self.0.plugins.iter().all(|plugin| plugin.several_cells)
+    /// Whether every crate works when several areas are active at once. A program asks before it
+    /// makes a world with several areas. The error names the crates that do not.
+    pub fn check_several_cells(&self) -> Result<(), String> {
+        let bound = self.0.plugins.iter().filter(|plugin| !plugin.several_cells);
+        let bound: Vec<&str> = bound.map(|plugin| plugin.id).collect();
+        match bound.is_empty() {
+            true => Ok(()),
+            false => Err(format!(
+                "several areas are active at once in this game, and these crates of the program do not work with that: {}",
+                bound.join(", ")
+            )),
+        }
     }
 }

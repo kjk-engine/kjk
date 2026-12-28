@@ -1,7 +1,8 @@
 //! Fifty mods at once (experiment E18 of the design). All of them change the same ship. Some have
 //! only records, some a script, and some a module with functions for events, hits, sensors and
 //! parts, or with a system. The checks look whether every conflict is named, and whether all of
-//! them together keep the limits of a tick in a large battle.
+//! them together keep the limits of a tick in a large battle. One more check gives all fifty mods
+//! a system, which is more than a tick has room for.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use collision::BoxWorld;
+use mod_abi::interop::FUEL_CALL;
 use session::interop_probes::Scratch;
 use sim::Command;
 use sim::hooks::{Hooks, ModHooks};
@@ -33,6 +35,11 @@ const MODS: usize = 50;
 const SHIPS: usize = 72;
 /// How long the battle is, in seconds. The two sides meet after about 12.
 const SECONDS: u64 = 20;
+/// How long the battle is in which every mod has a system.
+const SECONDS_OF_SYSTEMS: u64 = 4;
+/// The most calls in which one system can be ahead of another one. That is the work of two
+/// periods.
+const MOST_AHEAD: u64 = 8;
 
 /// What a mod of the profile has besides its records.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -63,16 +70,30 @@ fn role(nth: usize) -> Role {
     }
 }
 
+/// The first part of the id of each mod.
+const KINDS: [(&str, Role); 6] = [
+    ("tune", Role::Records),
+    ("script", Role::Script),
+    ("hits", Role::Hits),
+    ("rules", Role::Rules),
+    ("part", Role::Part),
+    ("system", Role::System),
+];
+
 fn id(nth: usize) -> String {
-    let kind = match role(nth) {
-        Role::Records => "tune",
-        Role::Script => "script",
-        Role::Hits => "hits",
-        Role::Rules => "rules",
-        Role::Part => "part",
-        Role::System => "system",
-    };
+    id_as(role(nth), nth)
+}
+
+fn id_as(role: Role, nth: usize) -> String {
+    let (kind, _) = KINDS[role as usize];
     format!("{kind}-{nth:02}")
+}
+
+/// What the mod with this id has.
+fn role_of(id: &str) -> Option<Role> {
+    let (kind, _) = id.rsplit_once('-')?;
+    let found = KINDS.iter().find(|(own, _)| *own == kind)?;
+    Some(found.1)
 }
 
 const MODULE: &str = r#"tier = 1
@@ -138,11 +159,15 @@ entry = "main.rhai"
         ),
         Role::Rules => rules_manifest("modify"),
         Role::Part => format!("{MODULE}[vehicle.parts.reads]\n{wasm}kjk_part_tick = 0\n"),
-        Role::System => {
-            let cadence = if nth % 20 == 8 { "hz25" } else { "hz5" };
-            format!("{MODULE}{wasm}kjk_system_tick = 0\n[wasm.system]\ncadence = \"{cadence}\"\n")
-        }
+        Role::System => system_manifest(if nth % 20 == 8 { "hz25" } else { "hz5" }),
     }
+}
+
+/// A mod with a system that runs at the rate `cadence`.
+fn system_manifest(cadence: &str) -> String {
+    format!(
+        "{MODULE}[wasm]\nmodule = \"crowd.wasm\"\n[wasm.hooks]\nkjk_system_tick = 0\n[wasm.system]\ncadence = \"{cadence}\"\n"
+    )
 }
 
 const SCRIPT: &str = r#"
@@ -169,8 +194,8 @@ fn hardpoint(nth: usize) -> &'static str {
     ["utility_1", "utility_2"][nth / 10 % 2]
 }
 
-/// What the mod number `nth` changes in the courier, and its own part.
-fn records(nth: usize) -> String {
+/// What the mod number `nth` changes in the courier.
+fn change(nth: usize) -> String {
     let field = FIELDS[nth % 5];
     let value = match field {
         "sensors_m" => format!("{}.0", 8_000 + nth),
@@ -179,10 +204,15 @@ fn records(nth: usize) -> String {
         "name" => format!("\"Courier of {}\"", id(nth)),
         _ => format!("{}", 5_000 + nth),
     };
-    let mut text = format!(
+    format!(
         "schema = 1\n[[records]]\nrecord = \"{COURIER}\"\n[records.fields]\nhull_points = {}\n{field} = {value}\n",
         1_800 + nth
-    );
+    )
+}
+
+/// What the mod number `nth` changes in the courier, and its own part.
+fn records(nth: usize) -> String {
+    let mut text = change(nth);
     if role(nth) == Role::Part {
         let own = id(nth);
         text += &format!(
@@ -305,14 +335,21 @@ struct Fought {
     dropped: u64,
     missed: u64,
     late: u64,
+    /// How often the functions of each mod were called.
+    calls: Vec<u64>,
     hash: String,
 }
 
 fn battle(profile: Profile, has_mods: bool) -> Result<Fought, String> {
-    fought_with(profile.catalog, has_mods.then_some(profile.hooks as _))
+    let mods = has_mods.then_some(profile.hooks as _);
+    fought_with(profile.catalog, mods, SECONDS)
 }
 
-fn fought_with(catalog: VehicleCatalog, mods: Option<Arc<dyn ModHooks>>) -> Result<Fought, String> {
+fn fought_with(
+    catalog: VehicleCatalog,
+    mods: Option<Arc<dyn ModHooks>>,
+    seconds: u64,
+) -> Result<Fought, String> {
     let level = level_of("void", BoxWorld::new(), &Arc::new(catalog)).with_mods(mods);
     let mut fight = Fight::with(Drive::in_level(level, true)?, WHOLE)?;
     line_up(&mut fight, SHIPS - 1, 0.0)?;
@@ -328,10 +365,11 @@ fn fought_with(catalog: VehicleCatalog, mods: Option<Arc<dyn ModHooks>>) -> Resu
         dropped: 0,
         missed: 0,
         late: 0,
+        calls: Vec::new(),
         hash: String::new(),
     };
     let mut before = costs(&mut fight)?;
-    for _ in 0..SECONDS * TICKS_A_SECOND {
+    for _ in 0..seconds * TICKS_A_SECOND {
         let start = Instant::now();
         fight.drive.step(Command::default(), None);
         fought.ticks_ms.push(start.elapsed().as_secs_f64() * 1e3);
@@ -339,10 +377,8 @@ fn fought_with(catalog: VehicleCatalog, mods: Option<Arc<dyn ModHooks>>) -> Resu
         let mut of_tick: BTreeMap<Role, (Vec<Cost>, u64)> = BTreeMap::new();
         for (now, before) in now.iter().zip(&before) {
             let cost = now.cost.since(before.cost);
-            let nth: usize = (now.mod_id.rsplit('-').next())
-                .and_then(|nth| nth.parse().ok())
-                .ok_or("a mod has another name")?;
-            let (costs, events) = of_tick.entry(role(nth)).or_default();
+            let role = role_of(&now.mod_id).ok_or("a mod has another name")?;
+            let (costs, events) = of_tick.entry(role).or_default();
             costs.push(cost);
             *events += now.events.received - before.events.received;
         }
@@ -364,6 +400,7 @@ fn fought_with(catalog: VehicleCatalog, mods: Option<Arc<dyn ModHooks>>) -> Resu
         fought.dropped += cost.events.dropped;
         fought.missed += cost.vehicles.missed;
         fought.late += cost.system.late;
+        fought.calls.push(cost.cost.calls);
         let why = (cost.events.last_fault.as_ref())
             .or(cost.vehicles.last_fault.as_ref())
             .or(cost.system.last_fault.as_ref());
@@ -381,7 +418,8 @@ fn fought_with(catalog: VehicleCatalog, mods: Option<Arc<dyn ModHooks>>) -> Resu
 }
 
 /// In a battle of 72 ships all functions of the mods together keep the limits of each tick, none
-/// of them goes wrong, and a second run is the same.
+/// of them goes wrong, and a second run is the same. The systems use less than half of their
+/// limits, so each of them is done with a period before the next one begins.
 pub(crate) fn limits(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let roots = write_all(scratch, modules)?;
     let fought = battle(Profile::of(&roots)?, true)?;
@@ -413,7 +451,7 @@ pub(crate) fn limits(scratch: &Scratch, modules: &Modules) -> Result<(bool, Stri
     let heard = [Role::Hits, Role::Script].map(|role| (of(role).events, of(role).most_events));
     is_kept &= heard.iter().all(|(all, _)| *all > 0);
     Ok((
-        is_kept && fought.faults.is_empty() && again.hash == fought.hash,
+        is_kept && fought.late == 0 && fought.faults.is_empty() && again.hash == fought.hash,
         format!(
             "the most fuel in one tick: {}. The mods with hits and with scripts heard {heard:?} events (all and the most in a tick). {} were lost, {} turns, hits and looks were left out and {} periods of systems were late. Mods that went wrong: {:?}. The hash {}, and the same again: {}",
             lines.join(", "),
@@ -423,6 +461,43 @@ pub(crate) fn limits(scratch: &Scratch, modules: &Modules) -> Result<(bool, Stri
             fought.faults,
             fought.hash,
             again.hash == fought.hash
+        ),
+    ))
+}
+
+/// All fifty mods have a system that runs 25 times a second, which is much more than a tick has
+/// room for. The calls wait for a later tick, none of them goes wrong, and the systems
+/// take turns.
+pub(crate) fn systems(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
+    let crowd = read(&modules.crowd)?;
+    let roots: Vec<PathBuf> = (0..MODS)
+        .map(|nth| {
+            let records = change(nth);
+            let files: [(&str, &[u8]); 2] = [
+                ("records/ship.rec.toml", records.as_bytes()),
+                ("crowd.wasm", &crowd),
+            ];
+            scratch.with(&id_as(Role::System, nth), &system_manifest("hz25"), &files)
+        })
+        .collect::<Result<_, _>>()?;
+    let profile = Profile::of(&roots)?;
+    let mods: Arc<dyn ModHooks> = profile.hooks;
+    let fought = fought_with(profile.catalog, Some(mods), SECONDS_OF_SYSTEMS)?;
+    let used = fought.used.get(&Role::System).ok_or("no system ran")?;
+    let least = fought.calls.iter().min().copied().unwrap_or(0);
+    let most = fought.calls.iter().max().copied().unwrap_or(0);
+    // The last call of a tick begins only when all of its own fuel is left.
+    let is_kept = used.most <= MOST_FUEL_OF_TICK + FUEL_CALL;
+    Ok((
+        is_kept
+            && fought.faults.is_empty()
+            && fought.late > 0
+            && fought.calls.len() == MODS
+            && least > 0
+            && most <= least + MOST_AHEAD,
+        format!(
+            "the systems used {} of {MOST_FUEL_OF_TICK} units in the busiest tick. {} periods were late. Each system was called between {least} and {most} times. Mods that went wrong: {:?}",
+            used.most, fought.late, fought.faults
         ),
     ))
 }
@@ -505,7 +580,7 @@ fn cost_of_reads() -> Result<String, String> {
     let reads = Reads::default();
     let mods: Arc<dyn ModHooks> = Arc::new(ReadsAll(Arc::clone(&reads)));
     let catalog = Profile::of(&[])?.catalog;
-    fought_with(catalog, Some(mods))?;
+    fought_with(catalog, Some(mods), SECONDS)?;
     let reads = *reads.lock().unwrap_or_else(PoisonError::into_inner);
     let lines: Vec<String> = (READS.iter().zip(reads))
         .map(|(name, [calls, rows, nanos])| {

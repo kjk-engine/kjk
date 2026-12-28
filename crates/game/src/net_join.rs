@@ -1252,9 +1252,10 @@ const WAITING_FOR_HOST: &str = "Waiting for the host";
 pub(crate) fn advance(
     input: PlayerInput,
     mut joined: ResMut<Joined>,
-    (mut presented, mut authority): (
+    (mut presented, mut authority, mut crew): (
         ResMut<PresentedSnapshot>,
         ResMut<crate::sim_host::AuthoritySnapshot>,
+        Local<crate::ship_inside::Crew>,
     ),
     mut own: ResMut<OwnView>,
     mut facts: ResMut<DumpFacts>,
@@ -1861,6 +1862,10 @@ pub(crate) fn advance(
     }
     presented.1 = kept.rebuilt;
     own.fresh = kept.predicted;
+    if shows {
+        let level_of = |cell| joined.cells.level(cell);
+        crew.seat(&mut presented, &own, &swap.level, level_of);
+    }
     let (audit, cell_audit) = if joined.rebuilt.is_some() {
         (client.take_audit(), client.take_cell_audit())
     } else {

@@ -604,7 +604,9 @@ impl Fold {
     ) {
         self.shared(base, cell, out, |fold, base, cell, out| {
             fold_fields! { fold, FactionLedger, base, cell, out;
-                map: reputations, relations, members, wanted, agreements, groups, made, marks;
+                map: reputations, relations, members, wanted, agreements, groups, made, marks,
+                    asked, safe_zones, disguises;
+                set: protected;
                 highest: faded_day, next_agreement;
                 [by hand:]
             }

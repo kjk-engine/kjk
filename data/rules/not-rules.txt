@@ -1513,6 +1513,7 @@ crates/sim/src/world/craft_stages.rs MAX_DEPTH  # how many crafts can hold one a
 crates/sim/src/action.rs ENTER_SEAT  # a player action's wire tag
 crates/sim/src/action.rs MAKE_CHARACTER  # a player action's wire tag
 crates/sim/src/creation.rs NAME_LETTERS  # the longest name that fits on the screens of the other players
+crates/sim/src/world/craft_guns.rs SMALL_ARMS  # the name of the shot type that hand weapons have against a hull
 crates/sim/src/world/craft_seats.rs AT_SEAT_M  # how far from its seat a character is that the universe has just put there
 crates/sim/src/world/craft_seats.rs DROP_M  # how far the ground is looked for under the place where a character leaves a vehicle
 crates/sim_world/src/input.rs BITS  # a wire size: the bits of each steering axis
@@ -1536,6 +1537,7 @@ crates/sim_world/src/craft.rs FIRST  # a bit flag of the buttons that fire the g
 crates/sim_world/src/craft.rs GROUPS  # how many of the bits of a trigger are for guns
 crates/sim_world/src/craft.rs JUMP  # a bit flag of a control frame
 crates/sim_world/src/craft.rs LANDING_GEAR  # a bit flag of a control frame
+crates/sim_world/src/craft.rs LOCK  # a bit flag of the buttons of a seat
 crates/sim_world/src/craft.rs MAX_CRAFTS  # how many crafts a snapshot of a cell holds
 crates/sim_world/src/craft.rs MAX_MISSILES  # how many guided missiles a cell holds
 crates/sim_world/src/craft.rs MAX_PARTS  # how many parts the saved form of a craft holds
@@ -1671,6 +1673,7 @@ crates/mod_abi/src/faction.rs MOST_RELATION  # the end of the scale on which mod
 crates/mod_abi/src/faction.rs MOST_REPUTATION  # the end of the scale on which mods write fame and infamy
 crates/mod_abi/src/faction.rs WORDS  # the names of the kinds of agreements for scripts
 crates/sim/src/script/factions.rs DAY_MS  # a unit, how many milliseconds a day has
+crates/sim/src/script/factions.rs HAS_MORE  # a bit flag of the snapshot, more follows the rivals of an area
 crates/sim/src/snapshot.rs HAS_ALLEGIANCES  # a bit flag of the snapshot, the area has characters with factions of mods
 crates/sim_world/src/factions.rs FIRST_LABEL  # the first number after the 256 factions of the game
 crates/mod_abi/src/interact.rs ACTOR_FUEL  # a limit on the work of a mod in a call
@@ -1836,6 +1839,8 @@ crates/sim/src/action.rs ORDER_CRAFT  # a player action's wire tag
 crates/sim/src/action.rs ORDER_WING  # a player action's wire tag
 crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
 crates/sim/src/action.rs USE_SCREEN  # a player action's wire tag
+crates/sim/src/action.rs ANSWER_AGREEMENT  # a player action's wire tag
+crates/sim/src/action.rs GIVE_UP  # a player action's wire tag
 crates/sim/src/fight_groups.rs LOOK_TICKS  # the fight is looked at once in so many ticks, which is a quarter of a second
 crates/sim/src/fight_groups.rs START_M_S  # how fast both groups fly at the start, in metres per second
 crates/sim/src/fight_groups.rs TICK_MS  # the length of a tick, as in the game
@@ -1877,6 +1882,9 @@ crates/sim/src/world/craft_around.rs ROUNDING_M  # room for the rounding of a di
 crates/sim/src/world/craft_fleets.rs WHOLE  # a whole hull has so many thousandths
 crates/sim/src/world/craft_hulls.rs SPARE  # room for the rounding of a distance, as a share of it
 crates/sim/src/world/craft_hulls.rs SPREADS  # a probe's cases
+crates/sim/src/world/craft_range.rs CASES  # a probe's cases
+crates/sim/src/world/craft_range.rs FAST_M  # a probe's fastest shot
+crates/sim/src/world/craft_range.rs SPARE_M  # room for the rounding of a distance
 crates/sim/src/world/craft_pods.rs STEPS  # how many places along its way are looked at for a new pod
 crates/sim/src/world/craft_pods.rs STEP_M  # how far a pod goes along its way at a time when its place is looked for, in metres, and how often
 crates/sim/src/world/craft_repairs.rs WHOLE  # a part without any damage has so many points
@@ -1888,6 +1896,7 @@ crates/sim/src/world/ship_fight.rs TRIES  # how often it does that at most
 crates/sim_core/src/campaign.rs MOST_MONEY  # the most money of one purse
 crates/sim_core/src/campaign.rs MOST_REQUESTS_OF_MOD  # the most changes that one mod can ask for in one tick
 crates/sim_core/src/craft.rs ALL  # a table with one entry for each kind
+crates/sim_core/src/craft.rs MOST_CARGO_KG  # a check of what a script asks for, the largest mass of a cargo that the game takes
 crates/sim_core/src/craft.rs MOST_DAMAGE_CALLS  # for how many hits in a tick the host asks the damage hook of one mod
 crates/sim_core/src/craft.rs MOST_FUEL_OF_CRAFTS  # the most fuel that the part hooks and the planners of all mods use in a tick
 crates/sim_core/src/craft.rs MOST_FUEL_OF_HITS  # the most fuel that the damage hooks of all mods use in a tick
@@ -1992,6 +2001,7 @@ crates/space_core/src/hyperdrive.rs KEYS  # model key schema table for the built
 crates/space_core/src/hyperdrive.rs MOST_SHIPS  # So many ships are the most that one place in space can have at full detail
 crates/space_core/src/hyperdrive.rs MOST_STAGES  # The most parts that a jump can have
 crates/space_core/src/market.rs KEYS  # model key schema table for the built-in market price model
+crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the rooms of the Ebon Hawk that have another name in KOTOR 2
 crates/space_kotor/src/lib.rs KOTOR  # embedded built-in K1 space record file entry
 crates/space_kotor/src/lib.rs TSL  # embedded built-in TSL space record file entry
 crates/space_kotor/src/lib.rs EBON_HAWK  # embedded built-in record file entry of the Ebon Hawk
@@ -2071,6 +2081,7 @@ crates/vehicle_api/src/catalog.rs MOST_DAMAGE_TYPES  # The most damage types tha
 crates/vehicle_api/src/catalog.rs MOST_HEAT_PER_S  # The most heat that one part can make in a second, in percent of what it can take
 crates/vehicle_api/src/catalog.rs MOST_JUMP  # record validation upper bound: maximum jump-drive speed factor
 crates/vehicle_api/src/catalog.rs MOST_POWER  # The most power that one part can make or use
+crates/vehicle_api/src/catalog.rs MOST_ROLLS  # how many modifiers of one part are rolled at most. A part keeps only its own number, and its modifiers are worked out from that number, so another limit would change the parts that players already have
 crates/vehicle_api/src/catalog.rs MOST_SIZE  # The largest size of a part and of a hardpoint
 crates/vehicle_api/src/catalog.rs STEP_OUT_M  # How far from the hull the exits of a seat are that has none in its record
 crates/vehicle_api/src/damage.rs MOST_SIDES  # The number of shields that a craft has at most
@@ -2080,7 +2091,10 @@ crates/vehicle_api/src/encounter.rs LATEST_S  # How long after the beginning of 
 crates/vehicle_api/src/encounter.rs MOST_SHIPS  # The most ships that one group can have
 crates/vehicle_api/src/hull.rs LINES  # How many lines along each side of a hull say how large it is
 crates/vehicle_api/src/inside.rs FAR_M  # record validation upper bound: how far from the middle of a ship a box of its room can be
+crates/vehicle_api/src/inside.rs HEAD_M  # a check of a record for a warning: how high the head of somebody who stands in a room is
 crates/vehicle_api/src/inside.rs MOST_BOXES  # record validation upper bound: how many boxes the room of a ship can have
+crates/vehicle_api/src/inside.rs NEAR_FLOOR_M  # a check of a record for a warning: how close to the floor a place has to be
+crates/vehicle_api/src/inside.rs WAIST_M  # a check of a record for a warning: how wide somebody who stands in a room is, from the middle to the side
 crates/vehicle_api/src/mount.rs FULL_ROTATE  # The largest value of [`ControlFrame::rotate`]
 crates/vehicle_api/src/mount.rs FULL_TRANSLATE  # The largest value of [`ControlFrame::translate`]
 crates/vehicle_api/src/mount.rs HELD_BACK_M_S  # How much slower than it wants to be a creature can go before it gives up its speed, in metres per second. Something is in its way then
@@ -2180,7 +2194,6 @@ crates/vehicle_handling/src/atmosphere.rs SCRAPES_M_S2  # How much slower a ship
 crates/vehicle_handling/src/atmosphere.rs SIDE_LIFT  # How much of the lift the hull and the fins have to the sides
 crates/vehicle_handling/src/atmosphere.rs SPEED  # model key range pair referencing rules::vehicles::limits::AIR_M_S
 crates/vehicle_handling/src/atmosphere.rs STALL_SPEED  # model key index in KEYS table
-crates/vehicle_handling/src/atmosphere.rs STANDS_M  # How close to the ground the belly of a ship is when it stands there, in metres. A ship that lands or that somebody calls is put 0.15 m above the ground
 crates/vehicle_handling/src/atmosphere.rs STRAFE_ACCEL  # model key index in KEYS table
 crates/vehicle_handling/src/atmosphere.rs STRAFE_SPEED  # model key index in KEYS table
 crates/vehicle_handling/src/atmosphere.rs TIPS_HZ  # How quickly a ship that nothing holds up tips over onto its belly when it touches the ground, as a share of the way in a second
@@ -2247,7 +2260,9 @@ crates/vehicle_handling/src/space.rs BOOST_ACCEL  # model key index in KEYS tabl
 crates/vehicle_handling/src/space.rs BOOST_SPEED  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs BRAKE  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs COUNT  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs HOVER_HEIGHT  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs KEYS  # model key schema table
+crates/vehicle_handling/src/space.rs NEAR_GROUND_M  # when the search for the ground is left out to save time. It is farther than the height at which a ship touches down, so it changes no result
 crates/vehicle_handling/src/space.rs PITCH  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs REVERSE_SPEED  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs ROLL  # model key index in KEYS table
@@ -2309,3 +2324,6 @@ crates/vehicle_handling/src/wheeled.rs TURN_GRIP  # How much of the grip a turn 
 crates/vehicle_handling/src/wheeled.rs TURN_RADIUS  # model key index in KEYS table
 crates/vehicle_handling/src/wheeled.rs TURN_RESPONSE  # model key index in KEYS table
 crates/vehicle_handling/src/wheeled.rs WALL  # A surface that is steeper than this is a wall for a wheel. It is the cosine of the angle to the vehicle's top
+crates/sim/src/events.rs MOST_CHANGED_BYTES_PER_SECOND  # a limit for mods, above which a mod is named and nothing changes in the game
+crates/sim/src/world/mod_sync.rs EVERY_TICK_MS  # how long a row of a mod has to change before the mod is named for it
+crates/sim_world/src/native_hooks.rs FIRST_NATIVE  # the first number of the hooks of native crates

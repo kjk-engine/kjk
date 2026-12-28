@@ -197,12 +197,13 @@ of the host.
 | 57 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
 | 58 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
 | 59 | `story.space_travel` | `craft_stages::space_travel` | ScriptAndStory | Yes |
-| 60 | `story.mod_events` | `mod_events` | ScriptAndStory | Yes |
-| 61 | `story.mod_mirror` | `mod_mirror` | ScriptAndStory | Yes |
+| 60 | `story.mod_systems` | `mod_systems` | ScriptAndStory | Yes |
+| 61 | `story.mod_events` | `mod_events` | ScriptAndStory | Yes |
+| 62 | `story.mod_mirror` | `mod_mirror` | ScriptAndStory | Yes |
 
-Stage 1 always runs. Stages 5 to 60 run only while `party::running` is
+Stage 1 always runs. Stages 5 to 61 run only while `party::running` is
 true, that is while no player has paused the game. The condition
-`party::running` sits on the group of stages 5 to 60, so it is checked once
+`party::running` sits on the group of stages 5 to 61, so it is checked once
 per tick, after `party::breaks`. It must stay on the group. A script can
 pause the party in the middle of a tick, and a check before each system
 would then stop the systems after that script.
@@ -216,7 +217,7 @@ leader change, solo mode change and `[sim]` mod switch
 `SwitchWeaponsOn`), any player's AI style change for a companion that
 player may set (`Action::AiStyle`), and a mod action whose input declares
 `pause_policy = "run_zero_dt"`. No time passes in a zero-time step. Stages
-2, 4 and 61 run under `party::stepping`, which is true in every step that
+2, 4 and 62 run under `party::stepping`, which is true in every step that
 runs and in every zero-time step. Stage 3 runs under `party::zero_dt` and
 runs only in zero-time steps. The game's own combat stages, 28 to 32, also
 run under `modes::combat_action_live`. They are skipped while an active
@@ -482,8 +483,25 @@ has a function that adds what it has. `combat_builtin`, `vehicle_builtin`,
   versions cannot play together. The name starts with the name of the project,
   such as `kjk.vehicles`. The same name cannot be added twice.
 - `several_cells` in the description of a crate says whether it works when several
-  areas are active at once. The engine keeps to one area when a crate does not.
-- `stages` adds systems to the stages in the table above.
+  areas are active at once. A program that wants several areas does not start with a
+  crate that does not, and the message names the crate.
+- `stages` adds systems to the stages in the table above. The same object can also give hooks
+  (`SimPlugin::hooks`). `NativeHooks` has one field for each function that a WASM module can offer,
+  so a crate can do everything that a mod can do, such as changing damage or prices, hearing events,
+  working at a fixed rate, and keeping values, tables and components in the save. The hooks run in
+  the same places and with the same limits as those of a mod.
+- A crate offers services with `NativeHooks::services`. Mods and other crates ask them by the name
+  of the interface, such as `my_crate.prices@1`. A mod that offers the same interface goes before
+  the crate. A mod does not name the interface of a crate in `[requires].interfaces`, because the
+  profile knows only the interfaces of mods. It asks `service_has` instead. A crate asks services
+  with `sim_core::services::Services`.
+- `NativeHooks::schema_version` is the version of what a crate keeps in the save. When a save has a
+  lower version, `NativeHooks::save_upgrade` converts it. A save with a higher version is refused.
+  A crate with the version 0 does not appear among the mods of a save.
+- `NativeHooks::players` is a rule that only a crate can give. It says how players in different
+  groups stand to each other, and it takes the place of the key `players` under `[session]`. It
+  knows the two characters, their groups and the area. The host asks it, and the answers travel to
+  the clients in the snapshot. When several crates have such a rule, the first one counts.
 - `combat_mode` adds a combat mode.
 - `registry` returns the registry of another API crate, such as the handling
   models and AI pilots of `vehicle_api`, and the generators of star systems of

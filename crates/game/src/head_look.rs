@@ -234,7 +234,7 @@ pub fn hostile_to_party(
     let npc = sim::module::Side {
         id: entity.id.0,
         faction: fighter.faction.unwrap_or(sheet.faction),
-        party: false,
+        party: sim::party_member(entity),
     };
     let party = sim::module::Side {
         id: who.map_or(u32::MAX, |who| who.0),

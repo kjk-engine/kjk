@@ -18,6 +18,10 @@ character that leaves a seat steps to the first exit of the seat that is not
 blocked. In space an exit without ground under it is blocked too. If every exit is
 blocked, the character stays in the seat. A character that is knocked out or dies
 in a seat falls out of it.
+
+The record of a seat can give the time that a character needs to get in and to get out.
+The seat controls nothing in that time. A character that leaves a vehicle faster than
+{vehicles.seats.jump_off_m_s} jumps off at once.
 """
 
 [seats.reach_m]
@@ -28,6 +32,88 @@ range = [0.5, 20.0]
 summary = "A character can enter a vehicle within {vehicles.seats.reach_m} of its hull, of the seat or of one of the seat's exits."
 source = "ours"
 see = "sim::world::craft_seats::vehicle_seats"
+
+[seats.jump_off_m_s]
+name = "Jump-Off Speed"
+value = 3.0
+unit = "m/s"
+range = [0.0, 1000.0]
+summary = "A character that leaves a vehicle faster than {vehicles.seats.jump_off_m_s} jumps off at once. From a slower one the character gets out in the time that the seat gives."
+source = "ours"
+see = "sim::world::craft_seats::gets_up"
+
+[landing]
+title = "Touching Down"
+summary = """
+A ship has touched down when its belly is on the ground, the ground is no steeper than
+{vehicles.landing.slope_deg}, and the ship does not come down faster than
+{vehicles.landing.sink_m_s}. It can also touch down on another craft, such as the deck
+of a carrier. The other craft then takes it along until its pilot flies off. A ship in
+space needs landing gear for this. While the gear is out, the ship stays level and
+floats over the ground or the deck below it. It comes down with no more than
+{vehicles.landing.down_m_s} while its pilot holds the key that sinks.
+"""
+
+[landing.slope_deg]
+name = "Steepest Landing Place"
+value = 18.0
+unit = "°"
+range = [0.0, 80.0]
+summary = "A ship cannot touch down on ground that is steeper than {vehicles.landing.slope_deg}."
+source = "ours"
+see = "vehicle_handling::ground::Under::contact"
+
+[landing.sink_m_s]
+name = "Fastest Descent"
+value = 4.0
+unit = "m/s"
+range = [0.1, 100.0]
+summary = "A ship cannot touch down while it sinks faster than {vehicles.landing.sink_m_s}."
+source = "ours"
+see = "vehicle_handling::ground::Under::contact"
+
+[landing.off_m_s]
+name = "Speed Away from a Deck"
+value = 2.0
+unit = "m/s"
+range = [0.0, 100.0]
+summary = "A ship that flies off from the deck of another craft leaves it with {vehicles.landing.off_m_s}."
+source = "ours"
+see = "sim::world::craft_decks::run"
+
+[landing.stands_m]
+name = "Height of a Standing Ship"
+value = 0.2
+unit = "m"
+range = [0.16, 1.0]
+summary = "A ship stands on the ground when its belly is less than {vehicles.landing.stands_m} above it. A ship that lands or that somebody calls is put 0.15 m above the ground."
+source = "ours"
+see = "vehicle_handling::ground::Under::carries"
+
+[landing.down_m_s]
+name = "Speed of a Landing"
+value = 2.0
+unit = "m/s"
+range = [0.1, 100.0]
+summary = "A ship with its landing gear out comes down with up to {vehicles.landing.down_m_s} while its pilot holds the key that sinks."
+source = "ours"
+see = "vehicle_handling::space"
+
+[landing.rise_share_s]
+name = "Return to the Floating Height"
+value = 1.5
+range = [0.1, 20.0]
+summary = "A ship that floats over the ground moves back to its height with {vehicles.landing.rise_share_s} times the missing height in each second."
+source = "ours"
+see = "vehicle_handling::space"
+
+[landing.level_share_s]
+name = "Levelling over the Ground"
+value = 2.0
+range = [0.1, 20.0]
+summary = "A ship that floats over the ground turns level with it. It makes up {vehicles.landing.level_share_s} times the missing angle in each second."
+source = "ours"
+see = "vehicle_handling::space"
 
 [dock]
 title = "Docking"
@@ -335,7 +421,23 @@ see = "vehicle_api::power::VehicleCatalog::favoured"
 name = "Power of the Engines"
 value = 0.25
 range = [0.0, 1.0]
-summary = "With 8 points of power a vehicle is faster by {vehicles.power.engine_gain} of its usual speed than with 4. With no points it is slower by as much. How fast it speeds up changes in the same way."
+summary = "With 8 points of power a vehicle is faster by {vehicles.power.engine_gain} of its usual speed than with 4. With no points it is slower by as much. How fast it speeds up and how fast it turns change in the same way."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::tuned"
+
+[power.turn_lost]
+name = "Turning Without Engines"
+value = 0.5
+range = [0.0, 1.0]
+summary = "A vehicle whose engines are all broken turns more slowly by {vehicles.power.turn_lost} of its usual turn rate. When one of two engines is broken it loses half of that. The same share of its thrust is gone as of its engines."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::tuned"
+
+[power.lopsided_pull]
+name = "Pull of a Broken Engine"
+value = 0.25
+range = [0.0, 1.0]
+summary = "A ship whose engines work only on one side turns towards the other side by itself. At full thrust it turns with {vehicles.power.lopsided_pull} of its turn rate. With less thrust it turns more slowly. The pilot can steer against it."
 source = "ours"
 see = "vehicle_api::power::VehicleCatalog::tuned"
 
@@ -548,7 +650,26 @@ this mistake is. The points are the Dexterity modifier and the ranks in Awarenes
 together. Each point makes the mistake smaller by {vehicles.crew.aim_per_point} of
 what it is without any, up to {vehicles.crew.aim_most}. A crew member without a body
 has points in the vehicle's own record.
+
+A pilot with these skills makes the vehicle turn faster. Each point adds
+{vehicles.crew.turn_per_point} of the usual turn rate, up to {vehicles.crew.turn_most}.
 """
+
+[crew.turn_per_point]
+name = "Skill of a Pilot"
+value = 0.01
+range = [0.0, 1.0]
+summary = "Each point of Dexterity modifier and each rank in Awareness of the pilot makes the vehicle turn faster by {vehicles.crew.turn_per_point} of its usual turn rate."
+source = "ours"
+see = "sim::world::craft_systems::pilots"
+
+[crew.turn_most]
+name = "Best Pilot"
+value = 0.15
+range = [0.0, 1.0]
+summary = "The skills of the pilot make a vehicle turn faster by at most {vehicles.crew.turn_most} of its usual turn rate."
+source = "ours"
+see = "sim::world::craft_systems::pilots"
 
 [crew.aim_per_point]
 name = "Aim of a Companion"
@@ -908,6 +1029,104 @@ range = [0.1, 50.0]
 summary = "A character that a vehicle stands on, such as a ship that lands on it, is pushed out from under it at {vehicles.run_over.push_m_s:bare} metres per second."
 source = "ours"
 see = "sim::world::craft_ramming::run_over"
+
+[minds]
+title = "People on Foot and Vehicles"
+summary = """
+A character that nobody plays knows about the vehicles near it. It jumps out of the way
+when a vehicle is about to run into it. Some do not see the vehicle in time. An enemy of
+the people in a vehicle shoots at the vehicle when its weapon can damage the hull. If the
+weapon cannot do that, the character runs away from a vehicle with guns.
+
+A character that sees an enemy vehicle also gets into a free seat with guns that is close
+enough. A character at the controls of a vehicle flies or drives it when the vehicle has
+an AI pilot in its record. Companions wait for an order before they get into a vehicle.
+"""
+
+[minds.dodge_ms]
+name = "Time to Jump out of the Way"
+type = "u64"
+value = 1100
+unit = "ms"
+range = [0, 10000]
+summary = "A character that nobody plays starts to leave the way of a vehicle {vehicles.minds.dodge_ms:s} before the vehicle would hit it."
+source = "ours"
+see = "sim::world::craft_minds::Traffic::ways_out"
+
+[minds.dodge_share]
+name = "Share of People Who Jump out of the Way"
+type = "u16"
+value = 600
+unit = "‰"
+range = [0, 1000]
+summary = "{vehicles.minds.dodge_share:pct} of the characters see a vehicle that comes at them in time to jump out of its way."
+source = "ours"
+see = "sim::world::minds::beside_traffic"
+
+[minds.dodge_dice_ms]
+name = "Time until Somebody Looks Again"
+type = "u64"
+value = 4000
+unit = "ms"
+range = [1, 60000]
+summary = "Whether a character sees a vehicle that comes at it is decided anew every {vehicles.minds.dodge_dice_ms:s}."
+source = "ours"
+see = "sim::world::minds::beside_traffic"
+
+[minds.dodge_room_m]
+name = "Room beside a Vehicle"
+value = 0.4
+unit = "m"
+range = [0.0, 10.0]
+summary = "A character that jumps out of the way goes on until {vehicles.minds.dodge_room_m} are free between it and the hull that comes past."
+source = "ours"
+see = "sim::world::craft_minds::Traffic::ways_out"
+
+[minds.free_m]
+name = "Room to Run"
+value = 1.5
+unit = "m"
+range = [0.1, 20.0]
+summary = "A character runs away from a vehicle only where no wall is within {vehicles.minds.free_m}."
+source = "ours"
+see = "sim::world::minds::beside_traffic"
+
+[minds.flee_m]
+name = "Distance to a Dangerous Vehicle"
+value = 25.0
+unit = "m"
+range = [0.0, 500.0]
+summary = "A character runs away from an enemy vehicle with guns that is within {vehicles.minds.flee_m} when its own weapon cannot damage the hull."
+source = "ours"
+see = "sim::world::craft_minds::Traffic::flight"
+
+[minds.board_m]
+name = "Distance to a Seat with Guns"
+value = 15.0
+unit = "m"
+range = [0.0, 500.0]
+summary = "A character that sees an enemy vehicle gets into a free seat with guns within {vehicles.minds.board_m}. With 0 nobody does."
+source = "ours"
+see = "sim::world::craft_minds::man_the_seats"
+
+[minds.alarm_m]
+name = "Distance to an Enemy Vehicle"
+value = 150.0
+unit = "m"
+range = [0.0, 5000.0]
+summary = "A character gets into a seat with guns when an enemy vehicle is within {vehicles.minds.alarm_m}."
+source = "ours"
+see = "sim::world::craft_minds::man_the_seats"
+
+[minds.look_ticks]
+name = "Ticks between Two Looks for a Seat"
+type = "u64"
+value = 60
+unit = "ticks"
+range = [1, 6000]
+summary = "A character looks for a seat with guns once in {vehicles.minds.look_ticks}."
+source = "ours"
+see = "sim::world::craft_minds::man_the_seats"
 
 [mounts]
 title = "Mounts"

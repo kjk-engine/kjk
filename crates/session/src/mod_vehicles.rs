@@ -125,7 +125,7 @@ mod handling {
     use record::HandlingSection;
     use sim_core::Medium;
     use sim_core::math::{Vec3, add as plus};
-    use sim_world::craft::{CraftBody, CraftStats, RigidState, vehicle_buttons};
+    use sim_world::craft::{CraftBody, CraftStats, Load, RigidState, vehicle_buttons};
     use vehicle_api::{HandlingModel, HandlingStep, ModelKey, Surroundings, VehicleDef};
     use vehicle_handling::outside::{Push, push};
     use wasm_host::GuestPool;
@@ -214,8 +214,10 @@ mod handling {
                 mass_kg: vehicle.record.mass_kg,
                 thrust: self.stats.thrust.map(number),
                 turn: self.stats.turn.map(|at| number(at) * RADIANS),
+                pull: [0.0; 2],
                 top_speed: number(self.stats.top_speed),
                 boost_speed: number(self.stats.boost_speed),
+                load: Load::default(),
             }
         }
 

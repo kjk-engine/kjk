@@ -236,6 +236,8 @@ fn reads() -> Result<String, String> {
     Text("record", GetVehicleRecord(oShip));
     Text("record of a player", GetVehicleRecord());
     Number("hull", GetVehicleHull(oShip));
+    Number("cargo", GetVehicleCargo(oShip));
+    SetVehicleCargo(oShip, 12000);
     Number("most hull", GetMaxVehicleHull(oShip));
     Number("front", GetVehicleShield(oShip, VEHICLE_SIDE_FRONT));
     Number("rear", GetVehicleShield(oShip, VEHICLE_SIDE_REAR));

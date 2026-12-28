@@ -73,6 +73,12 @@ Set up a joystick, a throttle or pedals for vehicles. With a USE, such as pitch,
 
 Available: anywhere. Example: `joystick pitch`
 
+### `seat WORDS`
+
+Sit down in a seat of the closest vehicle, or change to another seat of the one that you sit in. WORDS is the name of the seat in the record of the vehicle, such as pilot, or its number, such as 1. "seat camera KIND" gives you another camera in every seat. KIND is chase, chase_low, turret, cockpit, orbit or rail. For orbit, three more numbers say how many degrees to the left of the nose and up from the vehicle the camera is, and how many times further away than usual. "seat camera off" brings the camera of the seat back.
+
+Available: in-game. Example: `seat camera orbit 90 10 1`
+
 ## Character
 
 ### `god`
@@ -226,6 +232,12 @@ Available: in-game. Example: `voyage jump tatooine`
 Move the clock of the campaign forward by MINUTES. Characters, fights and conversations do not change. Mods hear of it, for example an economy whose prices go on. When players are in several areas, somebody in each of these areas has to enter this command within a minute. The clock then moves by the shortest time that somebody asked for. Some projects do not allow it.
 
 Available: in-game. Example: `skiptime 480`
+
+### `challenge ANSWER`
+
+Answer a duel or a war that somebody asks you to join. "accept" accepts the oldest one that waits for your answer, and "refuse" refuses it. "giveup" gives up every duel and every war that you are in.
+
+Available: in-game. Example: `challenge accept`
 
 ### `refit PARTS`
 

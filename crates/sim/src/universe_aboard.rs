@@ -168,7 +168,7 @@ impl Universe {
             return Vec::new();
         };
         let catalog = std::sync::Arc::clone(cell.sim().level().vehicles());
-        let rising = craft_seats::rising(cell.peek(), craft, pressed, asked);
+        let rising = craft_seats::rising(cell.peek(), craft, (pressed, asked), false);
         let mut went = Vec::new();
         for one in rising {
             if self.is_held_back(one.seat, inside) {
@@ -250,12 +250,12 @@ impl Universe {
         if from == home {
             let world = &mut cell.sim_mut().world;
             craft_seats::let_out(world, who);
-            craft_seats::sit(world, who, (craft, nth));
+            craft_seats::sit(world, who, (craft, nth), true);
             return Ok(None);
         }
         let went = self.carry_over(who, (inside, home), at);
         if let Some(cell) = self.cell_mut(home) {
-            craft_seats::sit(&mut cell.sim_mut().world, who, (craft, nth));
+            craft_seats::sit(&mut cell.sim_mut().world, who, (craft, nth), false);
         }
         went.map(Some).ok_or(Notice::CannotUse)
     }

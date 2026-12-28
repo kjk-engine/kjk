@@ -162,9 +162,10 @@ impl VehicleCatalog {
             faster *= rules.overcharge;
             all.recharge_after_ms = 0;
         }
-        if !systems.effects.is_empty() {
-            faster *= systems.times(Stat::ShieldRecharge);
-            all.points = (all.points as f32 * systems.times(Stat::Shield)) as i32;
+        if self.has_rolls || !systems.effects.is_empty() {
+            let times = |stat| self.times(systems, Some(&supply), stat, rules);
+            faster *= times(Stat::ShieldRecharge);
+            all.points = (all.points as f32 * times(Stat::Shield)) as i32;
         }
         all.recharge_per_s = (all.recharge_per_s as f32 * faster) as u32;
         all
@@ -201,6 +202,15 @@ impl VehicleCatalog {
             waits[side] = wait.saturating_sub(msec) as u16;
         }
         (points, waits)
+    }
+
+    /// Whether a hit with `shot` takes points from the hull of `vehicle` when no shield stops it.
+    pub fn can_hurt(&self, vehicle: &VehicleDef, shot: &ShotDef) -> bool {
+        let [armour, hull] = self.damage_type(shot).map_or([1_000; 2], |kind| {
+            let armour = kind.armour_thousandths.of(vehicle.record.armour);
+            [armour, kind.hull_thousandths]
+        });
+        vehicle.record.hull_points > 0 && part_of(u64::from(shot.record.damage), [armour, hull]) > 0
     }
 
     /// A hit with `shot` on a craft takes points from its shield, its hull and its

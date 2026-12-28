@@ -619,6 +619,11 @@ impl NetCells {
         self.cells.get(&self.shown?)?.in_galaxy
     }
 
+    /// The level of `cell`, when it is here.
+    pub fn level(&self, cell: CellId) -> Option<&Level> {
+        self.cells.get(&cell)?.level.as_ref()?.as_ref().ok()
+    }
+
     /// Whether `cell` is open space. The client may not know the cell.
     pub fn is_open_space(&self, cell: CellId) -> Option<bool> {
         let place = &self.cells.get(&cell)?.place;

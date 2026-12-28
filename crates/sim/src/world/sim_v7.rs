@@ -454,7 +454,9 @@ impl<'a> WorldSimV7Host<'a> {
                 match self.relation_between(anchor, snap) {
                     Relation::Hostile => flags |= combatant_flags::HOSTILE,
                     Relation::Party | Relation::Itself => flags |= combatant_flags::PARTY,
-                    Relation::Outsider { .. } => flags |= combatant_flags::NEUTRAL,
+                    Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                        flags |= combatant_flags::NEUTRAL;
+                    }
                 }
             } else {
                 flags |= combatant_flags::NEUTRAL;
@@ -1343,7 +1345,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 Relation::Itself => relation::ITSELF,
                 Relation::Party => relation::PARTY,
                 Relation::Hostile => relation::HOSTILE,
-                Relation::Outsider { .. } => relation::OUTSIDER,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                    relation::OUTSIDER
+                }
             };
             return Some(code);
         }
@@ -1360,7 +1364,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 Relation::Itself => relation::ITSELF,
                 Relation::Party => relation::PARTY,
                 Relation::Hostile => relation::HOSTILE,
-                Relation::Outsider { .. } => relation::OUTSIDER,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                    relation::OUTSIDER
+                }
             },
         )
     }
@@ -2391,7 +2397,9 @@ fn exec_start_cast_power(
                 .get::<Fighting>(te)
                 .is_some_and(|tf| super::in_party(world.get::<Avatar>(te), &tf.0))
         });
-        !(caster_party && target_party)
+        let are_rivals =
+            (world.resource::<sim_world::FactionReputation>().0).parts(c.caster, target_id);
+        !(caster_party && target_party) || are_rivals
     };
     let hostile_or_in_combat = target_is_hostile || world.resource::<super::InCombat>().0;
     let mut cast_duration_ms = DEFAULT_EXCHANGE_DURATION_MS as u16;
@@ -4075,12 +4083,13 @@ fn door_used(world: &mut World) -> bool {
     })
 }
 
-/// Computes actors currently busy at a Pazaak table and whether every seated
-/// player is busy at a table.
+/// Computes actors who take no part in rounds, and whether every seated player is busy at a
+/// Pazaak table. These actors are at a Pazaak table, or in a closed seat of a vehicle.
 fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
+    let shut_in = super::craft_minds::shut_in(world);
     let tabled = world.resource::<super::Tabled>().0.clone();
     if tabled.is_empty() {
-        return (Vec::new(), false);
+        return (shut_in, false);
     }
     let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
     let mut actors: Vec<(SimId, Option<Seat>)> = world
@@ -4117,6 +4126,7 @@ fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
     }
     let all_busy =
         !seat_bodies.is_empty() && seat_bodies.iter().all(|&(_, body)| busy.contains(&body));
+    busy.extend(shut_in);
     (busy, all_busy)
 }
 

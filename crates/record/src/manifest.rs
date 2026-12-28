@@ -1536,6 +1536,16 @@ pub fn is_multi_cell_allowed(mod_id: &str, streaming: Option<&StreamingSection>)
         || streaming.is_some_and(|s| s.multi_cell)
 }
 
+impl ModManifest {
+    /// Whether the mod runs code in the simulation and does not say that this code works when
+    /// several areas are active at once (`[streaming].multi_cell`). A mod without such code works
+    /// with any number of areas.
+    pub fn needs_one_area(&self) -> bool {
+        let has_code = self.wasm.is_some() || self.scripts.is_some();
+        has_code && !is_multi_cell_allowed(&self.id, Some(&self.streaming))
+    }
+}
+
 /// One slot kind of KOTOR's personal action bar declared in `[client].hud_slots`
 /// of a switchable HUD mod's `mod.toml` (Phase E, Part 4.2).
 ///
@@ -2198,14 +2208,51 @@ impl ModManifest {
         })
     }
 
+    /// [`Self::from_toml`] for a file. An error also names the line that has to change.
+    pub(crate) fn with_lines(toml_src: &str) -> Result<Self, String> {
+        Self::from_toml(toml_src).map_err(|why| match line_of(toml_src, &why) {
+            Some(line) => format!("{why}. This is about line {line} of mod.toml"),
+            None => why,
+        })
+    }
+
     /// Reads and validates a `mod.toml` manifest file on disk.
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let failed = |err: &dyn fmt::Display| format!("failed reading {}: {err}", path.display());
         let bytes = path.metadata().map_err(|err| failed(&err))?.len();
         crate::limits::text_files_checked([("mod.toml", bytes)]).map_err(|err| failed(&err))?;
         let src = fs::read_to_string(path).map_err(|err| failed(&err))?;
-        Self::from_toml(&src).map_err(|err| format!("{}: {err}", path.display()))
+        Self::with_lines(&src).map_err(|err| format!("{}: {err}", path.display()))
     }
+}
+
+/// The line of the manifest `src` that the message `why` is about, counted from 1. The messages
+/// name the table and the key between backticks, such as `[mod].tier`.
+fn line_of(src: &str, why: &str) -> Option<usize> {
+    let names: Vec<&str> = why.split('`').skip(1).step_by(2).collect();
+    let (table, rest) = (names.iter())
+        .find_map(|name| name.strip_prefix('[')?.split_once(']'))
+        .filter(|(table, _)| !table.is_empty())?;
+    let alone = || names.iter().find(|name| !name.starts_with('[')).copied();
+    let key = rest.strip_prefix('.').or_else(alone);
+    let key = key.and_then(|key| key.split([' ', '=', '[']).next());
+    let mut head = None;
+    let mut is_there = false;
+    for (nth, line) in (1..).zip(src.lines()) {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            is_there = line.trim_matches(['[', ']']).trim() == table;
+            if is_there {
+                head = head.or(Some(nth));
+            }
+        } else if is_there && let Some((own, _)) = line.split_once('=') {
+            let own = own.trim().trim_matches(['"', '\'']);
+            if Some(own) == key {
+                return Some(nth);
+            }
+        }
+    }
+    head
 }
 
 /// The longest mod ID, in bytes. A mod's ID can reach co-op messages,

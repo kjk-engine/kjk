@@ -66,6 +66,7 @@ pub mod coop_talk;
 mod craft_around;
 pub(crate) mod craft_charts;
 mod craft_choices;
+mod craft_decks;
 mod craft_detail;
 pub(crate) mod craft_docks;
 pub(crate) mod craft_facts;
@@ -75,6 +76,7 @@ mod craft_guns;
 mod craft_harm;
 pub mod craft_hooks;
 pub(crate) mod craft_hulls;
+mod craft_minds;
 mod craft_missiles;
 mod craft_mounts;
 mod craft_news;
@@ -84,7 +86,7 @@ mod craft_pilots;
 mod craft_plans;
 pub(crate) mod craft_pods;
 mod craft_ramming;
-mod craft_range;
+pub(crate) mod craft_range;
 pub(crate) mod craft_repairs;
 pub(crate) mod craft_seats;
 mod craft_sensors;
@@ -174,6 +176,7 @@ mod mod_prices;
 #[cfg(feature = "probes")]
 pub mod mod_probes;
 mod mod_screens;
+mod mod_sync;
 pub(crate) mod mod_systems;
 #[cfg(feature = "probes")]
 pub mod own_item_probes;
@@ -721,11 +724,11 @@ fn thrown(
     ];
 }
 
-use sim_world::Heals;
 #[cfg(feature = "probes")]
 use sim_world::Sides;
 use sim_world::Targets;
 use sim_world::combat::damage::held_with_rules;
+use sim_world::{Heal, Heals};
 
 fn held(sheet: &Sheet, fighter: &Fighter) -> crate::combat::Weapon {
     held_with_rules(sheet, fighter, &rules::DEFAULTS)
@@ -999,6 +1002,7 @@ pub struct SimWorld {
     rows: QueryState<EntityRow, bevy_ecs::query::Allow<Away>>,
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
     craft_rows: crafts::CraftRows,
+    chart_rows: QueryState<&'static sim_world::travel::Charts>,
     live_ids_scratch: Vec<SimId>,
     needs_full_prune: bool,
 }

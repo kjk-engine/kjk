@@ -430,11 +430,7 @@ impl SimWorld {
         world.init_resource::<MadeFaces>();
         world.init_resource::<DespawnedIds>();
         world.insert_resource(super::RuleBookRes(rules));
-        let mut hooks = match level.mods() {
-            Some(mods) => mods.hooks(),
-            None => crate::hooks::Hooks::default(),
-        };
-        hooks.merge_combat_modes(level.combat_modes());
+        let mut hooks = level.make_hooks();
         let locked_odyssey = level
             .odyssey_only()
             .then(|| hooks.lock_odyssey_modes())
@@ -481,6 +477,7 @@ impl SimWorld {
         world.init_resource::<super::mod_systems::SystemTallies>();
         world.init_resource::<super::craft_hooks::CraftTallies>();
         world.init_resource::<super::mod_actors::ActorTallies>();
+        world.init_resource::<super::mod_sync::SyncTallies>();
         world.init_resource::<super::mod_campaign::ModRequests>();
         world.init_resource::<super::mod_factions::Worked>();
         world.init_resource::<super::mod_screens::Sent>();
@@ -553,6 +550,7 @@ impl SimWorld {
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
         let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
         let craft_rows = world.query_filtered::<crafts::CraftRow, crafts::HasCraft>();
+        let chart_rows = world.query();
         let mut world = SimWorld {
             cell_id: crate::CellId::ROOT,
             world,
@@ -560,6 +558,7 @@ impl SimWorld {
             rows,
             restore_rows,
             craft_rows,
+            chart_rows,
             live_ids_scratch: Vec::new(),
             needs_full_prune,
         };
@@ -870,14 +869,20 @@ impl SimWorld {
             .resource::<super::craft_hooks::CraftTallies>()
             .0;
         let characters = &(self.world).resource::<super::mod_actors::ActorTallies>().0;
+        let synced = &(self.world).resource::<super::mod_sync::SyncTallies>().mods;
         let mods = hooks.mod_ids.iter().map(|(index, id)| {
             let own = hooks.costs.get(index);
             let of_models = models.iter().filter(|model| model.mod_index == *index);
             let meters = own.into_iter().chain(of_models.map(|model| &model.meter));
+            let mut heavy = sim_core::costs::Heavy::new();
+            for meter in meters.clone() {
+                sim_core::costs::join_heavy(&mut heavy, meter.heavy());
+            }
             crate::events::ModCost {
                 mod_index: *index,
                 mod_id: id.clone(),
                 cost: meters.map(|meter| meter.read()).sum(),
+                heavy,
                 events: tallies
                     .0
                     .get(index)
@@ -894,6 +899,7 @@ impl SimWorld {
                     .get(index)
                     .cloned()
                     .unwrap_or_else(Default::default),
+                synced: synced.get(index).cloned().unwrap_or_else(Default::default),
             }
         });
         mods.collect()
@@ -1013,7 +1019,7 @@ impl SimWorld {
         let same_combat_modes =
             current.same_combat_modes(level) && current.odyssey_only() == level.odyssey_only();
         let same_stage_plugins = current.same_stage_plugins(level);
-        let same_level = current.id() == level.id()
+        let same_level = (current.name(), current.digest()) == (level.name(), level.digest())
             && Arc::ptr_eq(&current.placed, &level.placed)
             && same_mods
             && same_combat_modes
@@ -1032,11 +1038,8 @@ impl SimWorld {
             // from these plugins, so the restored world must too.
             self.schedule = build_schedule(&level.stage_plugins());
         }
-        if !same_mods {
-            let mut hooks = level
-                .mods()
-                .map_or_else(Default::default, |mods| mods.hooks());
-            hooks.merge_combat_modes(level.combat_modes());
+        if !same_mods || !same_stage_plugins {
+            let mut hooks = level.make_hooks();
             if level.odyssey_only() {
                 hooks.lock_odyssey_modes();
             }
@@ -2289,15 +2292,14 @@ fn players_and_vehicles(world: &World) -> std::collections::BTreeSet<SimId> {
 /// copies `AuthorityOnly` component tables into their paired `AllPeers` mirror
 /// tables on a hash-staggered `(tick + phase) % k == 0` cadence so high-churn
 /// mod state stays inside single-MTU deltas while keeping `Parts::hash() == Snapshot::hash()`.
+/// After that it counts what the mods changed in this tick ([`super::mod_sync`]).
 fn mod_mirror(
     clock: Res<Clock>,
     party: Res<party::PartyState>,
     hooks: Res<crate::hooks::Hooks>,
     mut tables: ResMut<crate::components::ModComponentTables>,
+    mut tallies: ResMut<super::mod_sync::SyncTallies>,
 ) {
-    if hooks.mirrors.is_empty() {
-        return;
-    }
     let dt_ms = u64::from(clock.msec.max(1));
     // A zero-time step copies every mirror at once, so a pause-safe action's
     // change reaches the other players before the game resumes.
@@ -2324,6 +2326,7 @@ fn mod_mirror(
             period_ticks,
         );
     }
+    super::mod_sync::count(&clock, &mut tables, &mut tallies);
 }
 
 /// Builds the immutable `Arc`-backed [`sim_world::CombatLevel`] resource from a

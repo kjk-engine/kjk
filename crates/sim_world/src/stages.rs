@@ -264,6 +264,12 @@ pub trait SimPlugin: Send + Sync {
         std::any::type_name::<Self>()
     }
 
+    /// The hooks of the plugin for a new world, when it has any. They do the same as the
+    /// functions of a WASM module.
+    fn hooks(&self) -> Option<crate::NativeHooks> {
+        None
+    }
+
     /// What the plugin supplies for combat, when it supplies any.
     fn combat(&self) -> Option<&dyn CombatStageExt> {
         None

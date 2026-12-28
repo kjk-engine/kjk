@@ -149,6 +149,7 @@ impl Course<'_> {
             medium: self.medium,
             gravity: self.gravity,
             around,
+            book: &rules::DEFAULTS,
         };
         self.tuning.model.step(&mut self.craft, &step);
     }

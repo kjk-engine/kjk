@@ -40,6 +40,8 @@ pub extern "C" fn init_post_load() {}
 
 /// `[vehicle.handling.stalls]`
 const STALLS: u32 = method("stalls");
+/// `[vehicle.handling.toils]`
+const TOILS: u32 = method("toils");
 /// The only component of the mod, `[components.plates]`.
 const PLATES: u32 = 0;
 /// `[vehicle.parts.looks]`, `[vehicle.parts.breaks]` and `[vehicle.parts.clerk]`
@@ -63,6 +65,12 @@ pub unsafe extern "C" fn kjk_handling(input: *const u8, _: u32, output: *mut u8,
     // Every call counts itself, so that the checks see what is kept.
     let mut state = ctx.state;
     state[0] = state[0].wrapping_add(1);
+    if ctx.model == TOILS {
+        // It works until its fuel is gone.
+        loop {
+            state[0] = core::hint::black_box(state[0].wrapping_add(1));
+        }
+    }
     if ctx.model == STALLS {
         if ctx.translate[0] > 0.9 {
             core::arch::wasm32::unreachable()
@@ -251,8 +259,13 @@ fn order_about(part: &PartRow, row: &mut [u32; 4]) {
             // the end of the tick.
             asks(vehicle::set_crew_skill(new, name_number("pilot"), 9));
             never(vehicle::set_crew_skill(new, name_number("pilot"), 256));
+            asks(vehicle::set_cargo(new, 5_000));
+            never(vehicle::set_cargo(new, 16_000_001));
+            never(vehicle::set_cargo(new, -1));
         }
         2 => {
+            asks(vehicle::cargo(new) == Some(5_000));
+            never(vehicle::cargo(NOBODY).is_some());
             asks(vehicle::order(new, order::FOLLOW, own));
             asks(vehicle::order(new, order::ATTACK, own));
             asks(vehicle::send(new, order::HOLD, [100.0, 200.0, 300.0]));

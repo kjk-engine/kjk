@@ -14,12 +14,14 @@
 pub mod relay;
 #[cfg(feature = "steam")]
 pub mod steam;
+mod timer;
 mod udp;
 
 #[cfg(feature = "relay")]
 pub use relay::{DEFAULT_RELAY_URL, RELAY_ENABLE_ENV, RELAY_URL_ENV, Relay, RelayConfig};
 #[cfg(feature = "steam")]
 pub use steam::{Steam, SteamLinkInfo, SteamStats};
+pub use timer::FineTimer;
 pub use udp::{
     LARGE_RECV_BUFFER, LARGE_SEND_BUFFER, RECV_BUFFER, SEND_BUFFER, SocketConfig, Udp, UdpStats,
     Waker,

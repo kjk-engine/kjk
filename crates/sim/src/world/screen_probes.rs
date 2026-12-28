@@ -1,6 +1,8 @@
 //! Checks of the screens of mods on the host (`kjk.view_tables@1`): who has one open, what a mod
 //! hears of it, and what it sends there. The mod here is native code.
 
+use script_ncs::catalog::Catalog;
+use script_ncs::vm::ObjectId;
 use sim_core::SimId;
 use sim_core::campaign::{Request, SessionRules};
 use sim_core::cold_cx::KvValue;
@@ -10,7 +12,8 @@ use super::mod_probes::{Game, MOD};
 use crate::WorldConfig;
 use crate::action::{Action, ScreenUse, TableRow};
 use crate::notice::{ModScreen, Notice, Screen};
-use crate::probe::{Checks, check};
+use crate::probe::{Checks, check, library};
+use crate::script::Pending;
 use crate::script::mods::ModCampaign;
 use crate::wire::{Reader, Writer};
 
@@ -18,6 +21,7 @@ pub fn probes() -> Checks {
     vec![
         ("a mod opens and closes a screen", opened()),
         ("a player opens a screen", opened_by_the_player()),
+        ("a script of the game opens a screen", opened_by_a_script()),
         ("a screen asks for rows", pages()),
         ("a player uses a screen", pressed()),
         ("limits of screens", limits()),
@@ -149,6 +153,75 @@ fn opened_by_the_player() -> Result<String, String> {
             && seen.is_empty()
             && last == [event("closed", "")],
         format!("heard {first:?}, {second:?} and {last:?}, told {seen:?}"),
+    )
+}
+
+/// The script of a computer opens the screen of a mod for the player who uses it, as the script of
+/// a line in a conversation can do too. The mod learns which computer it was.
+fn opened_by_a_script() -> Result<String, String> {
+    const GAME: &str = "// 0\nobject GetFirstPC();\n";
+    const SCRIPTS: [(&str, &str); 4] = [
+        (
+            "opens",
+            "OpenModScreen(GetFirstPC(), \"probe.trader:market\");",
+        ),
+        ("closes", "CloseModScreen(GetFirstPC());"),
+        ("no_mod", "OpenModScreen(GetFirstPC(), \"nobody:market\");"),
+        ("no_name", "OpenModScreen(GetFirstPC(), \"market\");"),
+    ];
+    let catalog = Catalog::parse(GAME).map_err(|why| why.to_string())?;
+    let mut scripts = Vec::new();
+    for (name, body) in SCRIPTS {
+        let source = format!("#include \"kjk_vehicles\"\nvoid main() {{ {body} }}\n");
+        let ncs = script_ncs::compile::compile(name, source.as_bytes(), &|_| None, &catalog);
+        scripts.push((name, ncs.map_err(|why| why.to_string())?));
+    }
+    let config = WorldConfig {
+        seats: 2,
+        ..WorldConfig::one_seat()
+    };
+    let mut game = Game::asking(config, SessionRules::default(), |level| {
+        level.with_scripts(library(GAME, scripts))
+    })?;
+    game.told();
+    let store = game.store;
+    let mut runs = |script: &str| {
+        let mut state = game.world.script_state().clone();
+        let pending = Pending::new(script, ObjectId(store.0));
+        state.pending.push_back(pending);
+        game.world.set_script_state(state);
+        // The script runs, the host does what it asked for, and the mod hears of it.
+        for _ in 0..3 {
+            game.step([]);
+        }
+        let open = game.world.script_state().mods.screens.get(&0).cloned();
+        (seen(&mut game), heard(&game), open)
+    };
+    let (shown, news, open) = runs("opens");
+    let (closed, end, rest) = runs("closes");
+    let wrong = [runs("no_mod"), runs("no_name")];
+    let screen = name("market");
+    let is_nothing = |(seen, heard, open): &(Vec<_>, Vec<_>, Option<_>)| {
+        seen.is_empty() && heard.is_empty() && open.is_none()
+    };
+    let lines = game.world.script_report().trace_lines();
+    let lines: Vec<&String> = (lines.iter())
+        .filter(|line| line.contains("screen for") || line.contains("OpenModScreen:"))
+        .collect();
+    let faults = &game.world.script_report().faults;
+    check(
+        shown == [(0, ModScreen::Open { screen })]
+            && news == [event("opened", "")]
+            && open.is_some_and(|open| open.about == Some(store))
+            && closed == [(0, ModScreen::Close)]
+            && end == [event("closed", "")]
+            && rest.is_none()
+            && wrong.iter().all(is_nothing)
+            && lines.len() == 2
+            && faults.is_empty(),
+        format!(
+            "shown {shown:?}, heard {news:?}, then {closed:?} and {end:?}. The log says {lines:?} about two wrong names. Faults: {faults:?}"
+        ),
     )
 }
 

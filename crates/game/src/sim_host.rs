@@ -55,6 +55,7 @@ use sim::{
 use crate::lifecycle::{HintAsk, Installer, Prepared};
 use crate::pad::Actions;
 use crate::play::BodyScene;
+use crate::save_thread::{Asker, Slot, Stored, Task, Writing};
 use crate::scene::{Headless, set_primary_scene_commands};
 use crate::settings::{Action, MouseFeel};
 use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, Wait, WorldSlot};
@@ -1241,6 +1242,13 @@ struct Authority {
     /// A script asked for an autosave (`DoSinglePlayerAutoSave`), not yet
     /// taken by `autosave`.
     autosave_asked: bool,
+    /// The save that another thread writes now.
+    writing: Option<Writing>,
+    /// Where the saves go instead of the player's folder. Only a check sets it.
+    saves: Option<std::path::PathBuf>,
+    /// The next save waits for this before it is written. Only a check sets it.
+    #[cfg(feature = "probes")]
+    save_gate: Option<Arc<std::sync::Mutex<()>>>,
     /// The music's volume a script set (`SetMusicVolume`), not yet taken by
     /// `script_music`.
     music_asked: Option<f32>,
@@ -1498,6 +1506,7 @@ impl Plugin for SimHostPlugin {
                 Update,
                 publish_host_net_graph.run_if(resource_exists::<Authority>),
             )
+            .add_systems(Last, finish_save)
             .add_systems(
                 PreUpdate,
                 (
@@ -1862,6 +1871,10 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             solo,
             flight,
             autosave_asked: false,
+            writing: None,
+            saves: None,
+            #[cfg(feature = "probes")]
+            save_gate: None,
             music_asked: None,
             rules,
             damage_taken,
@@ -2987,23 +3000,27 @@ impl SaveRecord<'_> {
 fn save_world(
     mut authority: ResMut<Authority>,
     mut request: ResMut<crate::save_view::SaveRequest>,
-    mut outcome: ResMut<crate::save_view::SaveOutcome>,
+    mut told: SaveTold,
     (made, record): (Option<Res<crate::character::Made>>, SaveRecord),
     showing: Option<Res<crate::movie_view::Showing>>,
     own: Option<Res<OwnSeat>>,
-    settings: Option<Res<crate::settings::Settings>>,
 ) {
+    let authority = &mut *authority;
+    told.tell_written(authority);
+    // One save is written at a time. The next one waits for it.
+    if authority.writing.is_some() {
+        return;
+    }
     let Some(asked) = request.0.take() else {
         return;
     };
     let on_screen = asked.on_screen;
-    let authority = &mut *authority;
     let movie = showing.is_some_and(|showing| showing.0);
     let seat = own.map_or(Seat(0), |own| own.0);
     let character = made.and_then(|made| made.0.clone());
-    let saved = store(
+    let begun = store(
         authority,
-        Slot::Named(asked.slot),
+        (Slot::Named(asked.slot), Asker::Player { on_screen }),
         asked.name,
         asked.area,
         Recorded {
@@ -3015,22 +3032,66 @@ fn save_world(
         },
         movie,
         seat,
-    )
-    .map(|(id, meta, world)| {
-        let host = settings.map_or_else(
-            || crate::settings::Settings::load().host_id().to_string(),
-            |settings| settings.host_id().to_string(),
-        );
-        send_copies(&mut authority.solo, host, &id, &meta, &world);
-        id
-    });
-    if let Err(why) = &saved {
-        warn!(target: "saves", "not saved: {why}");
+    );
+    match begun {
+        Ok(()) => told.tell_written(authority),
+        Err(why) => told.tell_player(Err(why), on_screen),
     }
-    outcome.0 = Some(crate::save_view::Saved {
-        result: saved,
-        on_screen,
-    });
+}
+
+/// Who hears of a save that is written.
+#[derive(bevy::ecs::system::SystemParam)]
+struct SaveTold<'w> {
+    outcome: ResMut<'w, crate::save_view::SaveOutcome>,
+    autosaved: ResMut<'w, crate::save_view::Autosaved>,
+    settings: Option<Res<'w, crate::settings::Settings>>,
+    headless: Option<Res<'w, Headless>>,
+}
+
+impl SaveTold<'_> {
+    /// Tells of the save that another thread wrote, when it is done. A run without a window does
+    /// not measure its frames, so it waits for the save. A script finds the file in the same frame.
+    fn tell_written(&mut self, authority: &mut Authority) {
+        let waits = self.headless.as_ref().is_some_and(|headless| headless.0);
+        let is_done = |writing: &mut Writing| waits || writing.is_done();
+        let Some(writing) = authority.writing.take_if(is_done) else {
+            return;
+        };
+        let (asker, stored) = writing.finish();
+        match (asker, stored) {
+            (Asker::Player { on_screen }, stored) => {
+                let result = stored.map(|stored| {
+                    let host = self.settings.as_ref().map_or_else(
+                        || crate::settings::Settings::load().host_id().to_string(),
+                        |settings| settings.host_id().to_string(),
+                    );
+                    let Stored { id, meta, copy, .. } = stored;
+                    send_copies(&mut authority.solo, host, &id, &meta, &copy);
+                    id
+                });
+                self.tell_player(result, on_screen);
+            }
+            (Asker::Game, Ok(_)) => self.autosaved.0 = true,
+            (Asker::Game, Err(why)) => warn!(target: "saves", "no autosave: {why}"),
+        }
+    }
+
+    fn tell_player(&mut self, result: Result<String, String>, on_screen: bool) {
+        if let Err(why) = &result {
+            warn!(target: "saves", "not saved: {why}");
+        }
+        self.outcome.0 = Some(crate::save_view::Saved { result, on_screen });
+    }
+}
+
+/// The program ends. The save that another thread writes is finished first.
+fn finish_save(mut exits: MessageReader<AppExit>, authority: Option<ResMut<Authority>>) {
+    if exits.read().next().is_some()
+        && let Some(mut authority) = authority
+        && let Some(writing) = &mut authority.writing
+    {
+        writing.wait();
+    }
 }
 
 /// The host's world now as a save's bytes (for a bug report), none
@@ -3052,12 +3113,6 @@ pub(crate) fn current_save(world: &mut World) -> Option<Vec<u8>> {
     Some(save.encode())
 }
 
-/// Where a save goes: a slot (a new number without one), or the autosaves.
-pub(crate) enum Slot {
-    Named(Option<String>),
-    Auto,
-}
-
 /// What a save records of the player's game beside the world: the
 /// character made in character creation, and the portraits of the party
 /// members, the leader's first (`saves::Meta::party`).
@@ -3072,29 +3127,19 @@ pub(crate) struct Recorded {
     pub layers: Vec<saves::ProfileLayerMeta>,
 }
 
-/// A save that was written.
-pub(crate) struct Written {
-    pub id: String,
-    pub meta: saves::Meta,
-    /// The save's bytes for the other players (`send_copies`).
-    pub copy: Vec<u8>,
-    /// The hash of the save's own bytes.
-    pub hash: blake3::Hash,
-}
-
-/// The world saved into `slot`, named `name`, in the area called `area`,
-/// stamped with this build; its id, meta and bytes. Refused as KOTOR
-/// refuses (`saves::refusal` for `seat`), while a module loads and during a
-/// `movie`.
+/// Saves the world into `slot` for `asker`, named `name`, in the area called
+/// `area`, stamped with this build. Another thread encodes and writes the save
+/// (`Authority::writing`). Refused as KOTOR refuses (`saves::refusal` for
+/// `seat`), while a module loads and during a `movie`.
 fn store(
     authority: &mut Authority,
-    slot: Slot,
+    (slot, asker): (Slot, Asker),
     name: String,
     area: String,
     made: Recorded,
     movie: bool,
     seat: Seat,
-) -> Result<(String, saves::Meta, Vec<u8>), String> {
+) -> Result<(), String> {
     authority.settle();
     let snapshot = authority.world.snapshot();
     let refused = if authority.job.is_some() {
@@ -3107,21 +3152,28 @@ fn store(
     if let Some(why) = refused {
         return Err(why);
     }
+    let level = authority.world.level().clone();
     let save = authority.save_of(snapshot);
-    let written = write_save(&save, authority.world.level(), slot, (name, area), made)?;
-    Ok((written.id, written.meta, written.copy))
+    let root = authority.saves.clone();
+    #[cfg_attr(not(feature = "probes"), expect(unused_mut))]
+    let mut task = task_of((save, level), (root, slot), (name, area), made)?;
+    #[cfg(feature = "probes")]
+    {
+        task.gate = authority.save_gate.take();
+    }
+    authority.writing = Some(Writing::start(task, asker)?);
+    Ok(())
 }
 
-/// Writes `save`, whose level is `level`, into `slot`, with its name and the area it shows.
-pub(crate) fn write_save(
-    save: &Save,
-    level: &Level,
-    slot: Slot,
+/// What the thread for saves needs to write `save`, whose level is `level`, into `slot` of the
+/// folder `root`, with its name and the area it shows. Without a `root` it is the player's folder.
+pub(crate) fn task_of(
+    (save, level): (Save, Level),
+    (root, slot): (Option<std::path::PathBuf>, Slot),
     (name, area): (String, String),
     made: Recorded,
-) -> Result<Written, String> {
+) -> Result<Task, String> {
     let snapshot = &save.snapshot;
-    let hash = snapshot.hash();
     let place = snapshot.place.as_ref();
     let meta = saves::Meta {
         name,
@@ -3149,33 +3201,15 @@ pub(crate) fn write_save(
         profile_layers: made.layers,
         ..saves::Meta::default()
     };
-    let world = save.encode();
-    let copy = save.encode_without_authority();
-    let story = saves::Story::of(save, level);
-    let root = crate::save_view::folder().ok_or("no folder for saves here")?;
-    let id = match slot {
-        Slot::Named(slot) => {
-            saves::write_encoded(&root, slot.as_deref(), &world, &meta, Some(&story))?
-        }
-        Slot::Auto => saves::write_auto(&root, &world, &meta, Some(&story))?,
-    };
-    // The screenshot beside the save, which the save screens show. The
-    // save's folder is new, so a screenshot of an earlier save in the same
-    // slot is gone.
-    if let Some(shot) = made.shot.as_deref()
-        && let Err(why) = saves::write_shot(&root, &id, ui::assets::SHOT_FILE, &shot.png)
-    {
-        warn!(target: "saves", id, "the save's screenshot is not written: {why}");
-    }
-    // The whole save's hash (the VM's state too): a load of it says the
-    // same (`play::load`).
-    let bytes = blake3::hash(&world);
-    info!(target: "saves", id, tick = snapshot.tick, %hash, save = %bytes, "saved");
-    Ok(Written {
-        id,
+    Ok(Task {
+        save,
+        level,
+        root: (root.or_else(crate::save_view::folder)).ok_or("no folder for saves here")?,
+        slot,
         meta,
-        copy,
-        hash: bytes,
+        shot: made.shot,
+        #[cfg(feature = "probes")]
+        gate: None,
     })
 }
 
@@ -3301,6 +3335,193 @@ pub fn slow_motion_probes() -> sim::probe::Checks {
     )]
 }
 
+/// A host that plays `world` alone, without a window and without a system, for the checks. Its run
+/// folder is `dir`.
+#[cfg(feature = "probes")]
+fn app_of(dir: &std::path::Path, world: SimWorld) -> Result<App, String> {
+    let mut app = App::new();
+    app.insert_resource(Headless(true))
+        .init_resource::<Time<Real>>()
+        .init_resource::<AnimationTime>()
+        .init_resource::<HeldTick>()
+        .init_resource::<WorldTick>()
+        .init_resource::<DumpFacts>()
+        .init_resource::<ModuleRequest>()
+        .init_resource::<Waited>()
+        .init_resource::<Frozen>()
+        .init_resource::<MenuHush>()
+        .init_resource::<ReloadRequest>()
+        .init_resource::<VehicleReload>()
+        .init_resource::<ModCostsAsked>()
+        .init_resource::<CameraAim>()
+        .init_resource::<crate::preload::PreloadIntent>()
+        .init_resource::<States>()
+        .insert_resource(RunFolder(dir.to_path_buf()));
+
+    let setup = SimSetup {
+        setup: Setup {
+            world: sim::WorldConfig::one_seat(),
+            rate: TickRate::default(),
+            pilot: 1,
+        },
+        level: Level::arena(),
+        driver: Driver::Player(None),
+        aim: None,
+        recording: None,
+        world: Some(world),
+        lifecycle: None,
+        net: Net::Solo,
+        seat: Seat(0),
+        step_policy: StepPolicy {
+            batch: true,
+            async_queue: true,
+            landing: Landing::Always,
+        },
+        rules: Arc::new(rules::RuleBook::defaults()),
+        mod_inputs: session::mod_hooks::ModInputs::default(),
+        view_profile: None,
+    };
+    install(app.world_mut(), setup)?;
+    Ok(app)
+}
+
+/// The saves that another thread writes (`save_thread`), with the system that the game has. One is
+/// asked for while the last one is still being written, and one cannot be written.
+#[cfg(feature = "probes")]
+pub fn save_thread_probes() -> sim::probe::Checks {
+    vec![
+        (
+            "a save waits for the one before it",
+            in_a_folder("waits", saves_in_turn),
+        ),
+        (
+            "a save that fails is told to the player",
+            in_a_folder("fails", failed_save),
+        ),
+    ]
+}
+
+/// Runs a check in a new folder, which is gone afterwards.
+#[cfg(feature = "probes")]
+fn in_a_folder(
+    tag: &str,
+    run: impl FnOnce(&std::path::Path) -> Result<String, String>,
+) -> Result<String, String> {
+    let dir = std::env::temp_dir().join(format!("kjk-save-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let done = run(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    done
+}
+
+/// A host with the system that saves, as in a game with a window. The saves go to `saves`.
+#[cfg(feature = "probes")]
+fn saving_app(dir: &std::path::Path, saves: std::path::PathBuf) -> Result<App, String> {
+    let world = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena())
+        .map_err(|error| error.to_string())?;
+    let mut app = app_of(dir, world)?;
+    app.insert_resource(Headless(false))
+        .init_resource::<crate::save_view::SaveRequest>()
+        .init_resource::<crate::save_view::SaveOutcome>()
+        .init_resource::<crate::save_view::Autosaved>()
+        .add_systems(Update, save_world);
+    app.world_mut().resource_mut::<Authority>().saves = Some(saves);
+    Ok(app)
+}
+
+/// Asks for a save with this name, as the Save screen does.
+#[cfg(feature = "probes")]
+fn ask_for_save(app: &mut App, name: &str) {
+    let asked = crate::save_view::Asked {
+        shot: None,
+        slot: None,
+        name: name.to_string(),
+        area: "Probe".to_string(),
+        on_screen: true,
+        party: Vec::new(),
+    };
+    app.world_mut()
+        .resource_mut::<crate::save_view::SaveRequest>()
+        .0 = Some(asked);
+}
+
+/// Runs frames until the player hears of a save, for at most 20 seconds.
+#[cfg(feature = "probes")]
+fn hear_of_save(app: &mut App) -> Result<crate::save_view::Saved, String> {
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_secs(20) {
+        app.update();
+        let mut outcome = app
+            .world_mut()
+            .resource_mut::<crate::save_view::SaveOutcome>();
+        if let Some(saved) = outcome.0.take() {
+            return Ok(saved);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Err("the player heard nothing of the save for 20 seconds".to_string())
+}
+
+#[cfg(feature = "probes")]
+fn saves_in_turn(dir: &std::path::Path) -> Result<String, String> {
+    let root = dir.join("saves");
+    let mut app = saving_app(dir, root.clone())?;
+    // The first save cannot go on until the check lets it.
+    let gate = Arc::new(std::sync::Mutex::new(()));
+    app.world_mut().resource_mut::<Authority>().save_gate = Some(Arc::clone(&gate));
+    let closed = gate.lock().map_err(|error| error.to_string())?;
+    ask_for_save(&mut app, "first");
+    app.update();
+    ask_for_save(&mut app, "second");
+    for _ in 0..20 {
+        app.update();
+    }
+    let world = app.world();
+    let waits = world
+        .resource::<crate::save_view::SaveRequest>()
+        .0
+        .is_some();
+    let is_quiet = world
+        .resource::<crate::save_view::SaveOutcome>()
+        .0
+        .is_none();
+    drop(closed);
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        let id = hear_of_save(&mut app)?.result?;
+        let (save, meta) = saves::read(&root, &id)?;
+        names.push((meta.name, save.snapshot.entities.len()));
+    }
+    let kept: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
+    sim::probe::check(
+        waits && is_quiet && kept == ["first", "second"],
+        format!(
+            "While the first save was being written the second one waited: {waits}, and the player heard nothing: {is_quiet}. The saves on the disk, each with its number of entities, are {names:?}."
+        ),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn failed_save(dir: &std::path::Path) -> Result<String, String> {
+    // No folder can be made where a file is.
+    let file = dir.join("a-file");
+    std::fs::write(&file, b"no folder").map_err(|error| error.to_string())?;
+    let mut app = saving_app(dir, file)?;
+    ask_for_save(&mut app, "lost");
+    let lost = hear_of_save(&mut app)?;
+    let why = lost.result.err().unwrap_or_default();
+    app.world_mut().resource_mut::<Authority>().saves = Some(dir.join("saves"));
+    ask_for_save(&mut app, "next");
+    let next = hear_of_save(&mut app)?.result;
+    sim::probe::check(
+        !why.is_empty() && lost.on_screen && next.is_ok(),
+        format!(
+            "The player heard on the Save screen: {why:?}. The next save, in a folder that exists, gave {next:?}."
+        ),
+    )
+}
+
 /// `ViewClock` unit probes plus host-level `sim_host::advance` probes verifying
 /// async presentation when `Snapshot::time_ms` diverges from `rate.time_ms(tick)`
 /// (reloaded saves, repeated pauses).
@@ -3336,49 +3557,7 @@ fn probe_host_clock_offset(
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
 
-    let mut app = App::new();
-    app.insert_resource(Headless(true))
-        .init_resource::<Time<Real>>()
-        .init_resource::<AnimationTime>()
-        .init_resource::<HeldTick>()
-        .init_resource::<WorldTick>()
-        .init_resource::<DumpFacts>()
-        .init_resource::<ModuleRequest>()
-        .init_resource::<Waited>()
-        .init_resource::<Frozen>()
-        .init_resource::<MenuHush>()
-        .init_resource::<ReloadRequest>()
-        .init_resource::<VehicleReload>()
-        .init_resource::<ModCostsAsked>()
-        .init_resource::<CameraAim>()
-        .init_resource::<crate::preload::PreloadIntent>()
-        .init_resource::<States>()
-        .insert_resource(RunFolder(dir.clone()));
-
-    let setup = SimSetup {
-        setup: Setup {
-            world: sim::WorldConfig::one_seat(),
-            rate: TickRate::default(),
-            pilot: 1,
-        },
-        level: Level::arena(),
-        driver: Driver::Player(None),
-        aim: None,
-        recording: None,
-        world: Some(world),
-        lifecycle: None,
-        net: Net::Solo,
-        seat: Seat(0),
-        step_policy: StepPolicy {
-            batch: true,
-            async_queue: true,
-            landing: Landing::Always,
-        },
-        rules: Arc::new(rules::RuleBook::defaults()),
-        mod_inputs: session::mod_hooks::ModInputs::default(),
-        view_profile: None,
-    };
-    install(app.world_mut(), setup)?;
+    let mut app = app_of(&dir, world)?;
     app.add_systems(Update, advance);
 
     let mut playing_frames = 0usize;
@@ -3541,7 +3720,7 @@ fn autosave(
         Option<Res<crate::movie_view::Showing>>,
         Option<Res<SceneSwap>>,
     ),
-    (own, mut autosaved): (Option<Res<OwnSeat>>, ResMut<crate::save_view::Autosaved>),
+    (own, mut told): (Option<Res<OwnSeat>>, SaveTold),
     (made, from_save, mut commands): (
         Option<Res<crate::character::Made>>,
         Option<Res<FromSave>>,
@@ -3585,6 +3764,7 @@ fn autosave(
     }
     let now = Instant::now();
     if !due.owed
+        || authority.writing.is_some()
         || due
             .tried
             .is_some_and(|tried| now - tried < Duration::from_secs(1))
@@ -3611,7 +3791,7 @@ fn autosave(
         .to_string();
     match store(
         &mut authority,
-        Slot::Auto,
+        (Slot::Auto, Asker::Game),
         name,
         area,
         Recorded {
@@ -3624,9 +3804,9 @@ fn autosave(
         movie,
         seat,
     ) {
-        Ok(_) => {
+        Ok(()) => {
             due.made(time_ms);
-            autosaved.0 = true;
+            told.tell_written(&mut authority);
         }
         // KOTOR's refusals pass: the autosave waits for them.
         Err(why) if why.starts_with("You cannot save") => {
@@ -3649,6 +3829,10 @@ fn reload_start(
     id: &str,
     loading: &mut Loading,
 ) -> Result<Option<u64>, String> {
+    // It can be the save that is written now.
+    if let Some(writing) = &mut authority.writing {
+        writing.wait();
+    }
     let (save, meta) =
         crate::save_view::read(id).map_err(|why| format!("The save does not load: {why}"))?;
     info!(target: "saves", id, "reloading");

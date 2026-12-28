@@ -25,6 +25,7 @@ pub mod encounters;
 pub mod engine_parts;
 pub mod fair;
 pub mod forced;
+mod getting_in;
 pub mod guns;
 pub mod handoffs;
 pub mod hawk;
@@ -45,6 +46,7 @@ pub mod network;
 pub mod newcomers;
 pub mod news;
 pub mod objects;
+pub mod on_foot;
 pub mod orders;
 pub mod parts;
 pub mod pilots;
@@ -67,6 +69,7 @@ pub mod scripts;
 pub mod sensors;
 pub mod servers;
 pub mod shields;
+pub mod ship_areas;
 pub mod squadron;
 pub mod squads;
 pub mod storage;
@@ -303,7 +306,7 @@ impl Drive {
     }
 
     /// A bike next to the player, who stands still.
-    fn bike() -> Result<Self, String> {
+    pub fn bike() -> Result<Self, String> {
         Self::new(BIKE, [0.0, 2.0, 0.9], false)
     }
 
@@ -351,12 +354,14 @@ impl Drive {
         }
     }
 
+    /// The player gets into the seat `seat` and sits there afterwards.
     fn enter(&mut self, seat: u8) {
         let vehicle = self.craft;
         self.step(
             Command::default(),
             Some(Action::EnterSeat { vehicle, seat }),
         );
+        self.finishes();
     }
 
     fn state(&mut self) -> Result<CraftState, String> {
@@ -563,6 +568,8 @@ fn leaves() -> Result<String, String> {
         ..Command::default()
     };
     drive.step(press, None);
+    drive.finishes();
+    drive.step(Command::default(), None);
     let seat = drive.seat()?;
     drive.run(Command::default(), 1.0);
     let (body, state) = (drive.body()?.body, drive.character()?);
@@ -731,6 +738,11 @@ fn goes_on() -> Result<String, String> {
 /// The same check for the vehicle that the player of `drive` steers with `command`.
 fn goes_on_in(drive: &mut Drive, command: Command) -> Result<String, String> {
     drive.run(command, 1.0);
+    goes_on_from_here(drive, command)
+}
+
+/// The same from this moment on.
+fn goes_on_from_here(drive: &mut Drive, command: Command) -> Result<String, String> {
     let head = drive.universe.to_head().encode();
     let load = |level: &Level| {
         let head = UniverseHead::decode(&head).map_err(|error| error.to_string())?;
@@ -970,7 +982,7 @@ fn any_tick_of(catalog: &VehicleCatalog, vehicle: &str, medium: Medium) -> Resul
 
 /// The probe group `seats`.
 pub fn seats() -> Checks {
-    vec![
+    let mut checks: Checks = vec![
         ("a character enters a seat", enters()),
         ("a running character sits still in a seat", sits_still()),
         ("a seat out of reach is refused", too_far()),
@@ -980,7 +992,9 @@ pub fn seats() -> Checks {
             "a character jumps off a moving bike",
             leaves_while_driving(),
         ),
-    ]
+    ];
+    checks.extend(getting_in::probes());
+    checks
 }
 
 /// The probe group `hover`.

@@ -28,7 +28,7 @@ use super::craft_missiles::Mark;
 use super::craft_systems::part_rules;
 use super::scripts::Scripts;
 use super::{Avatar, Level, Object, PlayerSheet, RuleBookRes, Static};
-use crate::combat::sheet::{Ability, factions, skills};
+use crate::combat::sheet::{Ability, Sheet, factions, skills};
 use crate::input::Seat;
 
 /// Everything that a craft is for an AI pilot.
@@ -492,11 +492,7 @@ impl Sky<'_, '_> {
         let mut riders: Vec<Rider> = (self.people.iter())
             .map(|(id, avatar, fighting, sheet, object)| {
                 let player = super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent);
-                let points = || {
-                    let sheet = super::sheet_of(sheet, object);
-                    sheet.modifier(Ability::Dexterity)
-                        + sheet.skill_with_rules(skills::AWARENESS, &self.rulebook.0)
-                };
+                let points = || hand(&super::sheet_of(sheet, object), &self.rulebook.0);
                 Rider {
                     id: id.0,
                     party: in_party(avatar, &fighting.0),
@@ -593,6 +589,12 @@ pub(super) fn side((nth, camp): (usize, &Camp)) -> Side {
         faction: camp.faction,
         party: camp.party,
     }
+}
+
+/// How well a character with this sheet aims a gun and steers a vehicle: the Dexterity modifier
+/// and the ranks in Awareness together.
+pub(super) fn hand(sheet: &Sheet, book: &RuleBook) -> i32 {
+    sheet.modifier(Ability::Dexterity) + sheet.skill_with_rules(skills::AWARENESS, book)
 }
 
 /// The seats of a craft whose guns an AI gunner fires now. `barrels` are the guns of each seat.

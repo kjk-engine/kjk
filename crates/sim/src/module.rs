@@ -20,7 +20,9 @@ use crate::combat::sheet::SheetSimExt as _;
 use crate::spawner::EncounterSimExt as _;
 use crate::wire::{DecodeError, Writer};
 
+pub use sim_core::campaign::Owner;
 pub use sim_world::Bulk;
+pub use sim_world::factions::Question;
 pub use sim_world::object::{
     Adjustments, Boarding, Body, Link, Lock, MapNote, ObjectData, ObjectKind, Opens, Repute,
     Senses, Side, Standing, Strike, TRIGGER_REACH_M, Toughness, UNADJUSTED, Ways, adjust,

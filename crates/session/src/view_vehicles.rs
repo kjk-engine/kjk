@@ -296,7 +296,8 @@ impl Look<'_> {
         let systems = craft.systems.as_ref();
         let supply = systems.map(|systems| catalog.supply(systems, self.rules));
         let senses = catalog.senses(vehicle, systems.zip(supply.as_ref()), self.rules);
-        let stats = (craft.stats).or_else(|| catalog.stats(body, systems, self.rules));
+        let stats =
+            (craft.stats).or_else(|| catalog.stats(body, systems, Default::default(), self.rules));
         let lock = lock_of((catalog, self.rules), craft, nth);
         let steers = vehicle.steering(seats) == Some(usize::from(nth));
         let vel = self.pose(id)?.vel;

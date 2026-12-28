@@ -1,7 +1,9 @@
 //! Checks of what a hit does to a vehicle: its shields, its armour, its hull and
 //! its parts.
 
+use collision::UNIT;
 use record::{ContentRecords, parse_record_toml};
+use sim::combat::{Missile, Weapon};
 use sim::probe::{Checks, check};
 use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy};
 use sim_core::{InternId, SimId};
@@ -445,6 +447,53 @@ armour = "thick"
     Ok("a shield on a part of another kind, a ship without the parts that it needs, and an unknown armour".into())
 }
 
+/// A blaster bolt of a character takes points from the hull of a light vehicle, and none from
+/// a warship. The bolt is gone after that. `vehicle` stands 150 m in front of the player.
+fn shot_at(vehicle: &str, space: bool) -> Result<(i32, bool), String> {
+    let catalog = checked(&vehicle_builtin::records()?)?;
+    let mut drive = Drive::with(
+        vehicle,
+        [150.0, 0.0, 1.0],
+        space,
+        (crate::ground(), catalog),
+    )?;
+    let from = crate::soles(&drive.character()?);
+    let hull = |drive: &mut Drive| -> Result<i32, String> {
+        Ok(drive.state()?.systems.ok_or("no systems")?.hull)
+    };
+    let before = hull(&mut drive)?;
+    let owner = drive.player;
+    let bolt = Missile {
+        owner,
+        weapon: Weapon::UNARMED,
+        cadence_ms: 500,
+        share: 1_000,
+        base: [from[0] + 1.0, from[1], from[2] + 1.0].map(|part| part / UNIT),
+        from_ms: drive.snapshot()?.time_ms,
+        velocity: [60.0 / UNIT, 0.0, 0.0],
+        half_size: 1.0,
+        blockable: true,
+        until_ms: drive.snapshot()?.time_ms + 10_000,
+        lob: None,
+        held: None,
+        scripted: false,
+        power: false,
+    };
+    let bolt = (drive.universe.spawn_bolt_in_cell(crate::CELL, bolt)).ok_or("no bolt")?;
+    drive.run(Command::default(), 3.5);
+    let is_gone = !(drive.snapshot()?.entities.iter()).any(|entity| entity.id == bolt);
+    Ok((before - hull(&mut drive)?, is_gone))
+}
+
+fn small_arms() -> Result<String, String> {
+    let (bike, bike_gone) = shot_at(crate::BIKE, false)?;
+    let (frigate, frigate_gone) = shot_at("kjk.vehicles:vehicle/frigate", true)?;
+    check(
+        bike == 6 && frigate == 0 && bike_gone && frigate_gone,
+        format!("a bolt takes {bike} points from a bike and {frigate} from a frigate"),
+    )
+}
+
 /// Every check, by name.
 pub fn probes() -> Checks {
     vec![
@@ -463,6 +512,7 @@ pub fn probes() -> Checks {
             warship(),
         ),
         ("a shield is as good as its generator", generators()),
+        ("a blaster bolt hurts a bike and no warship", small_arms()),
         ("a loaded game has the same shields", goes_on()),
         ("wrong shields and armour are refused", refused()),
     ]

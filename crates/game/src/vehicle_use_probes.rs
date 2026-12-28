@@ -18,9 +18,9 @@ use vehicle_probes::{Drive, TICK_MS};
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 
 use super::{
-    Action, Actions, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide, Key, Look,
-    Quat, Seated, Travel, VehicleUse, angles_of, look_view_angles, looking, seated, side_turn,
-    steer, turn_rates, turned_on_way,
+    Action, Actions, AskedCamera, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide,
+    Key, Look, Place, Quat, SeatCamera, Seated, Travel, VehicleUse, angles_of, between, chase,
+    look_view_angles, looking, nearby, seated, side_turn, steer, turn_rates, turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -485,6 +485,179 @@ fn screen() -> Result<String, String> {
     )
 }
 
+/// The camera of the player at `pilot`, who looks along `view` with the field of view of 60
+/// degrees, and the vehicle as it is drawn.
+fn camera(pilot: &mut Pilot, view: [f32; 3], first: bool) -> Result<(Chase, DrawnCraft), String> {
+    let snapshot = pilot.drive.snapshot()?;
+    let seated = pilot.used.seated.ok_or("the player sits in no vehicle")?;
+    let catalog = pilot.drive.catalog();
+    let craft = between(catalog, (&snapshot, &snapshot, 1.0), seated.vehicle);
+    let craft = craft.ok_or("the vehicle is not drawn")?;
+    let crafts = [(seated.vehicle, craft.clone())].into();
+    let look = (view, 60.0, first);
+    let camera = chase(Some(&pilot.used), &crafts, pilot.drive.level(), look);
+    Ok((camera.ok_or("the seat has no camera")?, craft))
+}
+
+fn asked(kind: SeatCamera, side: Option<[f32; 2]>) -> Option<AskedCamera> {
+    Some(AskedCamera {
+        kind,
+        side,
+        far: 1.0,
+    })
+}
+
+/// The camera in the cockpit stands at the place in the record and leans with the vehicle. A
+/// player with the camera in first person has the same one.
+fn from_cockpit() -> Result<String, String> {
+    let mut pilot = Pilot::new(Drive::riding()?);
+    pilot.command()?;
+    let (behind, _) = camera(&mut pilot, [0.0; 3], false)?;
+    let (first, _) = camera(&mut pilot, [0.0; 3], true)?;
+    pilot.used.asked_camera = asked(SeatCamera::Cockpit, None);
+    let (inside, mut craft) = camera(&mut pilot, [0.0; 3], false)?;
+    let vehicle = pilot.drive.catalog().vehicle(craft.class);
+    let seat = &vehicle.ok_or("no such vehicle")?.seats[0].record;
+    let eyes = Vec3::from_array(seat.camera_at.ok_or("the seat has no `camera_at`")?);
+    let off = (Vec3::from_array(inside.at) - craft.at).distance(craft.rot * eyes);
+    // The vehicle leans to its right by 30 degrees, and the player looks along its nose.
+    craft.rot = Quat::from_rotation_z(0.7) * Quat::from_rotation_x(30.0_f32.to_radians());
+    let ahead = [0.0, 0.7_f32.to_degrees(), 0.0];
+    let leaning = Chase::from_seat(seat, &craft, (ahead, None), 60.0);
+    let turn = {
+        let (forward, right, up) = sim::math::angle_vectors(leaning.angles);
+        let [forward, right, up] = [forward, right, up].map(Vec3::from_array);
+        let axes = [Vec3::X, Vec3::NEG_Y, Vec3::Z].map(|axis| craft.rot * axis);
+        [forward - axes[0], right - axes[1], up - axes[2]]
+            .map(Vec3::length)
+            .into_iter()
+            .fold(0.0, f32::max)
+    };
+    check(
+        !behind.is_inside && inside.is_inside && first == inside && off < 0.001 && turn < 0.001,
+        format!(
+            "the camera is {:.1} mm off the eyes, and in a vehicle that leans by 30 degrees its axes are {turn:.4} off those of the vehicle. The camera in first person is the same: {}",
+            off * 1_000.0,
+            first == inside
+        ),
+    )
+}
+
+/// The camera around the vehicle is further away than the usual one, and only the keys steer.
+fn around() -> Result<String, String> {
+    let mut pilot = Pilot::new(Drive::riding()?);
+    pilot.command()?;
+    let far = |camera: &Chase| Vec3::from_array(camera.at).distance(Vec3::from_array(camera.pivot));
+    let (behind, _) = camera(&mut pilot, [10.0, 0.0, 0.0], false)?;
+    pilot.used.asked_camera = asked(SeatCamera::Orbit, None);
+    let (around, _) = camera(&mut pilot, [10.0, 0.0, 0.0], false)?;
+    pilot.used.closer = 4.0;
+    let (closer, _) = camera(&mut pilot, [10.0, 0.0, 0.0], false)?;
+    pilot.used.asked_camera = asked(SeatCamera::Orbit, Some([90.0, 20.0]));
+    let (left, craft) = camera(&mut pilot, [10.0, 0.0, 0.0], false)?;
+    let to_left = (Vec3::from_array(left.at) - Vec3::from_array(left.pivot)).normalize();
+    let stands = to_left.dot(craft.rot * Vec3::Y);
+
+    pilot.used.looks_around = true;
+    pilot.keys.set_held(Key::Forward, true);
+    pilot.look.yaw += 90.0;
+    let nose = |pilot: &mut Pilot| -> Result<f32, String> {
+        let [x, y, _] = pilot.drive.body()?.body.rot.turn_f32([1.0, 0.0, 0.0]);
+        Ok(y.atan2(x).to_degrees())
+    };
+    let before = nose(&mut pilot)?;
+    pilot.settle(1.0)?;
+    let looked = nose(&mut pilot)? - before;
+    pilot.keys.set_held(Key::Left, true);
+    pilot.settle(1.0)?;
+    let turned = nose(&mut pilot)? - before;
+    check(
+        far(&around) > 1.5 * far(&behind)
+            && far(&closer) < 0.7 * far(&around)
+            && stands > 0.9
+            && looked.abs() < NEAR_DEG
+            && turned > 20.0,
+        format!(
+            "it is {:.1} m away, and {:.1} m after 4 notches of the wheel. The usual camera is {:.1} m away. A look to the side turns the bike by {looked:.1} degrees, and 1 s of the key by {turned:.0} degrees",
+            far(&around),
+            far(&closer),
+            far(&behind)
+        ),
+    )
+}
+
+/// The camera on the path stays on it while the vehicle goes to the side, and sees the vehicle.
+fn on_rail() -> Result<String, String> {
+    let mut pilot = Pilot::new(vehicle_probes::rolling::racing()?);
+    pilot.used.asked_camera = asked(SeatCamera::Rail, None);
+    pilot.keys.set_held(Key::Forward, true);
+    let (mut off, mut wide) = (0.0_f32, 0.0_f32);
+    for _ in 0..6_000 / TICK_MS {
+        pilot.step()?;
+        let (camera, craft) = camera(&mut pilot, [0.0; 3], false)?;
+        let catalog = pilot.drive.catalog();
+        let vehicle = catalog.vehicle(craft.class).ok_or("no such vehicle")?;
+        let path = catalog.path(vehicle).ok_or("it has no path")?;
+        let at = Vec3::from_array(camera.at);
+        let nearest = Vec3::from_array(path.at(path.nearest(camera.at)).at);
+        // Before the start of the path the camera is behind it.
+        if path.nearest(camera.at) > 0.1 {
+            off = off.max((at - nearest).truncate().length());
+        }
+        let forward = Vec3::from_array(sim::math::angle_vectors(camera.angles).0);
+        let to = (craft.at - at).try_normalize().ok_or("no way")?;
+        wide = wide.max(forward.angle_between(to).to_degrees());
+    }
+    pilot.used.asked_camera = None;
+    check(
+        off < 0.05 && wide < 30.0,
+        format!(
+            "in 6 s the camera was at most {off:.3} m beside the path, and the vehicle at most {wide:.0} degrees off the middle of the picture"
+        ),
+    )
+}
+
+/// The console's `seat` command.
+fn seat_command() -> Result<String, String> {
+    let mut drive = Drive::riding()?;
+    let snapshot = drive.snapshot()?;
+    let player = drive.player();
+    let place = Place {
+        crafts: nearby(&snapshot, None).collect(),
+        catalog: drive.catalog(),
+        at: Vec3::ZERO,
+    };
+    let mut used = VehicleUse {
+        seated: seated(&snapshot, drive.catalog(), player),
+        ..VehicleUse::default()
+    };
+    let mut run = |line: &str| {
+        let words: Vec<String> = line.split(' ').map(str::to_string).collect();
+        let done = used.carry_out(&words, &place);
+        (done, used.asked_camera)
+    };
+    let (by_name, by_number) = (run("passenger").0, run("2").0);
+    let to_seat = |done: &Result<Option<Action>, String>| {
+        matches!(done, Ok(Some(Action::EnterSeat { seat: 1, .. })))
+    };
+    let wrong = [run("cellar").0.is_err(), run("camera moon").0.is_err()];
+    let (_, camera) = run("camera orbit 90 10 2");
+    let (_, none) = run("camera off");
+    let is_camera = camera.is_some_and(|camera| {
+        camera.kind == SeatCamera::Orbit && camera.side == Some([90.0, 10.0]) && camera.far == 2.0
+    });
+    check(
+        to_seat(&by_name)
+            && to_seat(&by_number)
+            && wrong == [true; 2]
+            && is_camera
+            && none.is_none(),
+        format!(
+            "the name gives {by_name:?} and the number gives {by_number:?}. The camera that was asked for is {camera:?}"
+        ),
+    )
+}
+
 /// A pilot above Halvane Prime chooses a goal. The view begins with the star systems of the
 /// records, and it finds the generated ones around the ship in the snapshot.
 fn generated_goals() -> Result<String, String> {
@@ -577,6 +750,177 @@ fn stars_of_a_room() -> Result<String, String> {
     )
 }
 
+/// The room of the courier that the player of `drive` is in, and what somebody in the room has of
+/// the world: an empty room and the cell in which the ship is.
+struct Room {
+    level: sim::Level,
+    /// The snapshot of the room, in which nobody is.
+    nobody: Arc<sim::Snapshot>,
+    own: OwnView,
+}
+
+impl Room {
+    fn of(drive: &mut Drive) -> Result<Self, String> {
+        let body = drive.body()?;
+        let outside = Arc::new(drive.snapshot()?);
+        let level = drive.level().inside_of(body.class);
+        let mut nobody = (*outside).clone();
+        (nobody.crafts, nobody.entities) = (Vec::new(), Vec::new());
+        let nobody = Arc::new(nobody);
+        let own = OwnView {
+            presented: sim::Presented::shared(Arc::clone(&nobody)),
+            fresh: Vec::new(),
+            correction: [0.0; 3],
+            followed: None,
+            contacts: None,
+            place: None,
+            others: vec![CellPicture {
+                cell: sim::CellId(1),
+                shown: sim::Presented::shared(outside),
+                way: RigidXform::by_mm(body.body.pos.to_mm().map(|mm| -mm)),
+            }],
+        };
+        Ok(Self {
+            level: level.ok_or("the ship has no room")?,
+            nobody,
+            own,
+        })
+    }
+
+    /// The room with the people in the seats of the ship, as it is drawn.
+    fn shown(&self, crew: &mut crate::ship_inside::Crew, drive: &Drive) -> PresentedSnapshot {
+        let fresh = vec![Arc::clone(&self.nobody)];
+        let mut shown = PresentedSnapshot(sim::Presented::shared(Arc::clone(&self.nobody)), fresh);
+        crew.seat(&mut shown, &self.own, &self.level, |_| Some(drive.level()));
+        shown
+    }
+}
+
+/// The pilot of a courier in flight, as somebody in the room of the ship sees them. The pilot sits
+/// in the seat, looks along the ship and cannot be chosen as a target. Each snapshot of the room
+/// becomes one with the pilot only once.
+fn crew_in_the_room() -> Result<String, String> {
+    let mut pilot = Pilot::new(Drive::flying()?);
+    pilot.keys.set_held(Key::Forward, true);
+    pilot.look.yaw += 40.0;
+    pilot.settle(2.0)?;
+    let (player, body) = (pilot.drive.player(), pilot.drive.body()?);
+    let room = Room::of(&mut pilot.drive)?;
+    let vehicle = room.level.vehicles().vehicle(body.class);
+    let seat = &(vehicle.ok_or("no such ship")?).seats[0].record;
+    let mut crew = crate::ship_inside::Crew::default();
+    let [shown, again] = [(); 2].map(|()| room.shown(&mut crew, &pilot.drive));
+    let guest = shown.0.current().get(player);
+    let guest = guest.ok_or("the room has no pilot")?;
+    let off = Vec3::from_array(guest.position).distance(Vec3::from_array(seat.at));
+    let view = guest.player.ok_or("the pilot has no body")?.view;
+    let nose = {
+        let there = pilot.drive.snapshot()?;
+        let there = there.get(player).and_then(|pilot| pilot.player);
+        let [x, y, _] = body.body.rot.turn_f32([1.0, 0.0, 0.0]);
+        let yaw = there.ok_or("the pilot has no body")?.view[1] - y.atan2(x).to_degrees();
+        (view[1] - yaw + 540.0).rem_euclid(360.0) - 180.0
+    };
+    let is_once = Arc::ptr_eq(shown.0.current_shared(), again.0.current_shared())
+        && Arc::ptr_eq(shown.0.current_shared(), &shown.1[0]);
+    let guests = crate::ship_inside::guests(&room.own, &room.level);
+    check(
+        off < 0.01 && nose.abs() < 0.1 && is_once && guests == [player],
+        format!(
+            "the pilot is {:.1} mm off the seat and looks {nose:.2} degrees to the side of where they look in the ship. The snapshot was made once: {is_once}",
+            off * 1_000.0
+        ),
+    )
+}
+
+/// A companion in the seat beside the pilot, as somebody in the room of the ship sees them. The
+/// room knows from which record the companion was made. Neither the target key nor the pointer of a
+/// mod can choose the companion.
+fn companion_in_the_room() -> Result<String, String> {
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let (player, body) = (drive.player(), drive.body()?);
+    let outside = drive.snapshot()?;
+    let room = Room::of(&mut drive)?;
+    let shown = room.shown(&mut crate::ship_inside::Crew::default(), &drive);
+    let inside = shown.0.current();
+    let guests = crate::ship_inside::guests(&room.own, &room.level);
+    let who = *(guests.iter().find(|who| **who != player)).ok_or("nobody sits beside the pilot")?;
+    let companion = inside.get(who).ok_or("the room has no companion")?;
+    let vehicle = room.level.vehicles().vehicle(body.class);
+    let seats = &vehicle.ok_or("no such ship")?.seats;
+    let at = Vec3::from_array(companion.position);
+    let off = (seats.iter())
+        .map(|seat| at.distance(Vec3::from_array(seat.record.at)))
+        .fold(f32::INFINITY, f32::min);
+    let template = |level: &sim::Level, snapshot: &sim::Snapshot| {
+        let facts = sim::Instances::in_snapshot(level, snapshot);
+        let facts = facts.of_entity(snapshot.get(who)?)?;
+        Some(facts.template.clone())
+    };
+    let made = [
+        template(drive.level(), &outside),
+        template(&room.level, inside),
+    ];
+    let has = |all: &[sim::target::Candidate]| {
+        let is_it = |one: &sim::target::Candidate| {
+            sim::target::entity(inside, one.index).is_some_and(|entity| entity.id == who)
+        };
+        all.iter().any(is_it)
+    };
+    let (level, own) = (&room.level, &room.own);
+    let without_rule = has(&sim::target::candidates(level, inside, None));
+    let with_key = has(&crate::ship_inside::targets(
+        (level, inside),
+        player,
+        Some(own),
+    ));
+    // The pointer of a mod in the middle of the window, two metres in front of the companion.
+    let drawn = |guests: &[sim::SimId]| crate::target_view::DrawnTargets {
+        guests: guests.iter().map(|who| who.0).collect(),
+        ..Default::default()
+    };
+    let camera = session::view_rig::ViewCamera {
+        pos: (at + Vec3::new(2.0, 0.0, 0.2)).to_array(),
+        yaw_deg: 180.0,
+        pitch_deg: 0.0,
+        fov_deg: 60.0,
+        viewport: [800.0, 600.0],
+    };
+    let points_at = |drawn: &crate::target_view::DrawnTargets| {
+        let world = crate::view_mods::build_frame_world(crate::view_mods::FrameWorldArgs {
+            current: inside,
+            prev: inside,
+            alpha: 1.0,
+            level: None,
+            own_seat: None,
+            targeted_object: None,
+            camera: Some(camera),
+            drawn: Some(drawn),
+            held_hover: None,
+            build_ext: false,
+        });
+        world
+            .pick_world(400.0, 300.0, 50.0)
+            .is_some_and(|pick| pick.entity_id == who.0)
+    };
+    let with_pointer = points_at(&drawn(&guests));
+    let without_guests = points_at(&drawn(&[]));
+    check(
+        guests.len() == 2
+            && off < 0.01
+            && made[0].is_some()
+            && made[0] == made[1]
+            && without_rule
+            && !with_key
+            && without_guests
+            && !with_pointer,
+        format!(
+            "the companion is {:.1} mm off the seat and was made from {made:?}. Without the list of guests, the target key would find the companion: {without_rule}, and the pointer: {without_guests}. With it: {with_key} and {with_pointer}",
+            off * 1_000.0
+        ),
+    )
+}
+
 /// The probe group `vehicle keys`.
 pub fn probes() -> Checks {
     vec![
@@ -590,6 +934,13 @@ pub fn probes() -> Checks {
         ("a ship with an order flies by itself", helm()),
         ("the view turns with a ship in a fast flight", turns_along()),
         ("a ship far away does not tremble", far()),
+        (
+            "the camera in a cockpit leans with the vehicle",
+            from_cockpit(),
+        ),
+        ("the camera around a vehicle does not steer it", around()),
+        ("the camera on a path stays on it", on_rail()),
+        ("the console finds a seat and a camera", seat_command()),
         ("the use key leaves on its second press", use_key()),
         (
             "the screen shows the crew, the squad and the parts",
@@ -599,6 +950,14 @@ pub fn probes() -> Checks {
         (
             "the room of a ship knows generated systems",
             stars_of_a_room(),
+        ),
+        (
+            "the room of a ship shows who sits in the seats",
+            crew_in_the_room(),
+        ),
+        (
+            "nobody in the room can choose a companion in a seat",
+            companion_in_the_room(),
         ),
         ("a passenger and a character on foot do not steer", others()),
     ]

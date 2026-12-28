@@ -76,11 +76,13 @@
       "world/mod_interact",
       "world/mod_prices",
       "world/mod_screens",
+      "world/mod_sync",
       "world/mod_systems",
       "trade_desk"
     ],
     "vehicles": [
       "world/craft_around",
+      "world/craft_decks",
       "world/craft_docks",
       "world/craft_objects",
       "world/craft_pods",

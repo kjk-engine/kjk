@@ -8,14 +8,15 @@
 
 use bevy_ecs::prelude::{DetectChangesMut, World};
 use sim_core::SimId;
-use sim_core::math::fmax;
+use sim_core::math::{fmax, fmin};
 use sim_world::craft::{
-    CraftBody, CraftMissile, CraftStats, CraftSystems, Seats, triggers, vehicle_buttons,
+    AttachSlot, Attached, Cargo, CraftBody, CraftMissile, CraftPilot, CraftStats, CraftSystems,
+    Seats, triggers, vehicle_buttons,
 };
 use sim_world::{Clock, Id};
 use vehicle_api::{Channel, Effect, PartRules, Supply, VehicleCatalog, VehicleDef};
 
-use super::{RuleBookRes, Static, StepReason, Streams};
+use super::{Object, PlayerSheet, RuleBookRes, Static, StepReason, Streams, craft_sky, sheet_of};
 use rules::RuleBook;
 
 /// The channel of a seat that shares the power.
@@ -46,6 +47,8 @@ pub fn part_rules(book: &RuleBook) -> PartRules {
         burst: [effects.burst_speed, effects.burst_push],
         overcharge: effects.overcharge,
         cloaked: effects.cloaked,
+        turn_lost: power.turn_lost,
+        pull: power.lopsided_pull,
     }
 }
 
@@ -163,19 +166,59 @@ fn shields(world: &mut World, rules: &PartRules) {
     }
 }
 
+/// How many times as fast a vehicle turns because of the skills of the character who sits in
+/// it, by the rising number of the character.
+fn pilots(world: &mut World) -> Vec<(SimId, f32)> {
+    let mut people = world.query::<(&Id, &Attached, Option<&PlayerSheet>, Option<&Object>)>();
+    if people.iter(world).next().is_none() {
+        return Vec::new();
+    }
+    let book = std::sync::Arc::clone(&world.resource::<RuleBookRes>().0);
+    let crew = &book.vehicles.crew;
+    let mut pilots: Vec<(SimId, f32)> = (people.iter(world))
+        .filter(|(_, on, ..)| matches!(on.slot, AttachSlot::Seat(_)))
+        .map(|(id, _, sheet, object)| {
+            let points = craft_sky::hand(&sheet_of(sheet, object), &book).max(0) as f32;
+            (
+                id.0,
+                1.0 + fmin(points * crew.turn_per_point, crew.turn_most),
+            )
+        })
+        .collect();
+    pilots.sort_unstable_by_key(|(id, _)| *id);
+    pilots
+}
+
 fn stats(world: &mut World, rules: &PartRules, predicts: bool) {
     let level = world.resource::<Static>().0.clone();
+    // A client does not know the sheets of others. The host has said what they do.
+    let pilots = if predicts { Vec::new() } else { pilots(world) };
+    let skill = |craft: &CraftBody, seats: &Seats| {
+        let vehicle = level.vehicles().vehicle(craft.class)?;
+        let pilot = seats.0.get(vehicle.steering(seats)?)?.occupant?;
+        let at = pilots.binary_search_by_key(&pilot, |(id, _)| *id).ok()?;
+        Some(pilots[at].1)
+    };
     let mut crafts = world.query::<(
         &CraftBody,
         Option<&CraftSystems>,
         Option<&Seats>,
+        Option<&CraftPilot>,
         &mut CraftStats,
     )>();
-    for (craft, systems, seats, mut stats) in crafts.iter_mut(world) {
+    for (craft, systems, seats, pilot, mut stats) in crafts.iter_mut(world) {
         if predicts && !has_crew(seats) {
             continue;
         }
-        if let Some(now) = level.vehicles().stats(craft, systems, rules) {
+        let mut load = stats.load;
+        if !predicts {
+            load.crew = seats.and_then(|seats| skill(craft, seats)).unwrap_or(1.0);
+            // The pilot has thrown it away.
+            if pilot.is_some_and(|pilot| pilot.cargo == Cargo::Dropped) {
+                load.cargo_kg = 0.0;
+            }
+        }
+        if let Some(now) = level.vehicles().stats(craft, systems, load, rules) {
             stats.set_if_neq(now);
         }
     }

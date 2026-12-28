@@ -10,13 +10,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use faction_api::{FactionCatalog, FactionDef};
-use sim_core::campaign::{Belonging, Owner, SessionRules};
+use sim_core::campaign::{Belonging, HelperRule, Owner, SessionRules};
 use sim_core::faction::{
     Agreement, AgreementKind, Ends, MOST_MEMBERSHIPS, MOST_RELATION, MOST_REPUTATION, Membership,
     Regard, Reputation,
 };
 use sim_core::{InternId, SimId};
-use sim_world::factions::{Allegiance, Allegiances, FIRST_LABEL, Label};
+use sim_world::factions::{Allegiance, Allegiances, FIRST_LABEL, Label, Question, Terms};
+use sim_world::native_hooks::{PlayersRule, Strangers};
 use vehicle_api::Access;
 
 use super::mods::{decode_owner, encode_owner};
@@ -34,6 +35,21 @@ pub struct Running {
     pub agreement: Agreement,
     /// The campaign's clock at which it ends.
     pub until_ms: Option<u64>,
+    /// The characters who helped a side and so joined it, each with whether that is the second
+    /// side (`HelperRule::Joins`).
+    pub helpers: BTreeMap<u32, bool>,
+    /// The players' characters who gave up. A group gives up when all of its players did.
+    pub gave_up: BTreeSet<u32>,
+}
+
+/// A duel or a war that begins when the players of both sides accept it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub running: Running,
+    /// The players' characters who have not answered yet.
+    pub waits_for: BTreeSet<u32>,
+    /// The simulation time at which the question is over.
+    pub until_ms: u64,
 }
 
 /// A faction that a mod made while the game runs.
@@ -81,6 +97,16 @@ pub struct FactionLedger {
     pub made: BTreeMap<InternId, NewFaction>,
     /// By the attacker and the victim.
     pub marks: BTreeMap<(u32, u32), Mark>,
+    /// The duels and wars that wait for an answer. They get their numbers together with
+    /// `agreements`.
+    pub asked: BTreeMap<u64, Asked>,
+    /// The safe zones, by the character, the thing or the craft in the middle of each, with the
+    /// radius in metres.
+    pub safe_zones: BTreeMap<u32, u32>,
+    /// The characters and crafts that the story protects.
+    pub protected: BTreeSet<u32>,
+    /// The disguised characters, each with the faction that others take it for a member of.
+    pub disguises: BTreeMap<u32, InternId>,
 }
 
 /// The order of two factions in [`FactionLedger::relations`].
@@ -104,15 +130,32 @@ impl FactionLedger {
         self.groups.get(&who).copied().unwrap_or(0)
     }
 
-    /// The number of the agreement that the mod `mod_id` calls `number`.
+    /// The number of the agreement that the mod `mod_id` calls `number`. It runs, or it waits for
+    /// an answer.
     pub fn agreement_of(&self, mod_id: &str, number: u32) -> Option<u64> {
-        let mut all = self.agreements.iter();
+        let waiting = self.asked.iter().map(|(order, own)| (order, &own.running));
+        let mut all = self.agreements.iter().chain(waiting);
         let is_it = |own: &Running| own.mod_id == mod_id && own.agreement.number == number;
         all.find(|(_, own)| is_it(own)).map(|(order, _)| *order)
     }
 
+    /// Whether the ledger has something that its first form in a save had no place for.
+    fn has_more(&self) -> bool {
+        let has_more = |own: &Running| !own.helpers.is_empty() || !own.gave_up.is_empty();
+        self.agreements.values().any(has_more)
+            || !self.asked.is_empty()
+            || !self.safe_zones.is_empty()
+            || !self.protected.is_empty()
+            || !self.disguises.is_empty()
+    }
+
     pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u8(u8::from(!self.is_blank()));
+        let has_more = self.has_more();
+        out.u8(match (self.is_blank(), has_more) {
+            (true, _) => 0,
+            (false, false) => 1,
+            (false, true) => 2,
+        });
         if self.is_blank() {
             return;
         }
@@ -172,12 +215,68 @@ impl FactionLedger {
             out.u8(u8::from(mark.group.is_some()));
             out.u32(mark.group.unwrap_or(0));
         }
+        if has_more {
+            self.encode_more(out);
+        }
+    }
+
+    fn encode_more(&self, out: &mut Writer) {
+        for own in self.agreements.values() {
+            own.encode_more(out);
+        }
+        out.u32(self.asked.len() as u32);
+        for (order, own) in &self.asked {
+            out.u64(*order);
+            own.running.encode(out);
+            encode_ids(&own.waits_for, out);
+            out.u64(own.until_ms);
+        }
+        out.u32(self.safe_zones.len() as u32);
+        for (at, metres) in &self.safe_zones {
+            out.u32(*at);
+            out.u32(*metres);
+        }
+        encode_ids(&self.protected, out);
+        out.u32(self.disguises.len() as u32);
+        for (who, faction) in &self.disguises {
+            out.u32(*who);
+            faction.encode(out);
+        }
+    }
+
+    fn decode_more(&mut self, input: &mut Reader) -> Result<(), DecodeError> {
+        for own in self.agreements.values_mut() {
+            own.decode_more(input)?;
+        }
+        for _ in 0..input.u32()? {
+            let order = input.u64()?;
+            let own = Asked {
+                running: Running::decode(input)?,
+                waits_for: decode_ids(input)?,
+                until_ms: input.u64()?,
+            };
+            self.asked.insert(order, own);
+        }
+        for _ in 0..input.u32()? {
+            let (at, metres) = (input.u32()?, input.u32()?);
+            self.safe_zones.insert(at, metres);
+        }
+        self.protected = decode_ids(input)?;
+        for _ in 0..input.u32()? {
+            let who = input.u32()?;
+            self.disguises.insert(who, InternId::decode(input)?);
+        }
+        Ok(())
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
         let mut ledger = Self::default();
-        if input.u8()? == 0 {
-            return Ok(ledger);
+        let at = input.at();
+        let form = input.u8()?;
+        match form {
+            0 => return Ok(ledger),
+            1 | 2 => {}
+            _ => return Err(input.invalid("form of what is known about factions", at)),
         }
         for _ in 0..input.u32()? {
             let key = decode_key(input)?;
@@ -252,6 +351,9 @@ impl FactionLedger {
                 },
             );
         }
+        if form == 2 {
+            ledger.decode_more(input)?;
+        }
         Ok(ledger)
     }
 
@@ -275,13 +377,26 @@ impl FactionLedger {
         to.groups.extend(groups);
         self.marks
             .retain(|(attacker, victim), _| !goes(*attacker) && !goes(*victim));
-        self.agreements
-            .retain(|_, own| !own.agreement.sides.iter().any(|side| is_theirs(*side)));
+        let stays = |own: &Running| !own.agreement.sides.iter().any(|side| is_theirs(*side));
+        self.agreements.retain(|_, own| stays(own));
+        for own in self.agreements.values_mut() {
+            own.helpers.retain(|who, _| !goes(*who));
+            own.gave_up.retain(|who| !goes(*who));
+        }
+        (self.asked)
+            .retain(|_, own| stays(&own.running) && !own.waits_for.iter().any(|who| goes(*who)));
+        let safe_zones = self.safe_zones.extract_if(.., |at, _| goes(*at));
+        to.safe_zones.extend(safe_zones);
+        let protected = self.protected.extract_if(.., |who| goes(*who));
+        to.protected.extend(protected);
+        let disguises = self.disguises.extract_if(.., |who, _| goes(*who));
+        to.disguises.extend(disguises);
         // The other universe has to know the factions that the characters are members of.
         let mut named: BTreeSet<InternId> =
             to.members.values().flatten().map(|of| of.faction).collect();
         named.extend(to.reputations.keys().map(|(_, faction)| *faction));
         named.extend(to.wanted.keys().map(|(_, faction)| *faction));
+        named.extend(to.disguises.values());
         let made = self.made.iter().filter(|(id, _)| named.contains(id));
         to.made
             .extend(made.map(|(id, faction)| (*id, faction.clone())));
@@ -298,6 +413,9 @@ impl FactionLedger {
         self.reputations.extend(from.reputations.clone());
         self.wanted.extend(from.wanted.clone());
         self.groups.extend(from.groups.clone());
+        self.safe_zones.extend(from.safe_zones.clone());
+        self.protected.extend(from.protected.clone());
+        self.disguises.extend(from.disguises.clone());
         for (id, faction) in &from.made {
             self.made.entry(*id).or_insert_with(|| faction.clone());
         }
@@ -310,7 +428,37 @@ fn decode_key(input: &mut Reader) -> Result<(Owner, InternId), DecodeError> {
     Ok((owner, InternId::decode(input)?))
 }
 
+fn encode_ids(ids: &BTreeSet<u32>, out: &mut Writer) {
+    out.u32(ids.len() as u32);
+    for id in ids {
+        out.u32(*id);
+    }
+}
+
+fn decode_ids(input: &mut Reader) -> Result<BTreeSet<u32>, DecodeError> {
+    (0..input.u32()?).map(|_| input.u32()).collect()
+}
+
 impl Running {
+    /// What the first form of the ledger in a save had no place for.
+    fn encode_more(&self, out: &mut Writer) {
+        out.u32(self.helpers.len() as u32);
+        for (who, is_second) in &self.helpers {
+            out.u32(*who);
+            out.u8(u8::from(*is_second));
+        }
+        encode_ids(&self.gave_up, out);
+    }
+
+    fn decode_more(&mut self, input: &mut Reader) -> Result<(), DecodeError> {
+        for _ in 0..input.u32()? {
+            let (who, is_second) = (input.u32()?, input.u8()? != 0);
+            self.helpers.insert(who, is_second);
+        }
+        self.gave_up = decode_ids(input)?;
+        Ok(())
+    }
+
     fn encode(&self, out: &mut Writer) {
         out.string(&self.mod_id);
         let agreement = &self.agreement;
@@ -351,6 +499,8 @@ impl Running {
                 ends,
             },
             until_ms: Some(input.u64()?).filter(|value| *value > 0),
+            helpers: BTreeMap::new(),
+            gave_up: BTreeSet::new(),
         })
     }
 }
@@ -361,6 +511,8 @@ pub struct Present {
     pub side: Side,
     /// The characters in the seats of a craft. It is on the side of each of them.
     pub crew: Vec<u32>,
+    /// It is in a safe zone or in a scene, or the story protects it.
+    pub is_safe: bool,
 }
 
 /// The ledger with the records of the factions and the rules of the session.
@@ -371,6 +523,13 @@ pub struct FactionBook<'a> {
     /// How the games' own factions stand to each other in the area.
     pub standing: Option<Standing<'a>>,
     pub session: SessionRules,
+    /// The name of the area, in lower case letters. It is empty in space.
+    pub area: &'a str,
+    /// The star system that the place is in.
+    pub system: Option<InternId>,
+    /// What native code of the project says about players in different groups
+    /// (`NativeHooks::players`).
+    pub players: Option<&'a dyn PlayersRule>,
 }
 
 impl<'a> FactionBook<'a> {
@@ -453,9 +612,10 @@ impl<'a> FactionBook<'a> {
         let ids = all
             .iter()
             .flat_map(|own| own.crew.iter().chain([&own.side.id]));
-        let members = ids.filter_map(|id| self.ledger.members.get(id));
-        for member in members.flatten() {
-            labels.insert(member.faction, 0);
+        for id in ids {
+            let members = self.ledger.members.get(id).into_iter().flatten();
+            labels.extend(members.map(|member| (member.faction, 0)));
+            labels.extend(self.ledger.disguises.get(id).map(|faction| (*faction, 0)));
         }
         // What the ledger still has of a mod that is gone counts for nothing.
         labels.retain(|faction, _| self.def(*faction).is_some());
@@ -466,6 +626,74 @@ impl<'a> FactionBook<'a> {
             labels.insert(of.id, Label::from(row));
         }
         labels
+    }
+
+    /// Whether `side` is `owner` or belongs to it.
+    fn is_of(&self, owner: Owner, side: Side) -> bool {
+        match owner {
+            Owner::Holder(who) => who.0 == side.id,
+            Owner::Character(who) => who.entity() == Some(SimId(side.id)),
+            Owner::Group(group) => side.party && self.ledger.group(side.id) == group,
+            Owner::Faction(faction) => {
+                self.ledger.rank(SimId(side.id), faction).is_some()
+                    || self.row(faction) == Some(party_faction(side))
+            }
+            Owner::World => true,
+        }
+    }
+
+    /// Whether `side` fights on the first or the second side of an agreement, as a helper too.
+    pub fn is_on(&self, running: &Running, is_second: bool, side: Side) -> bool {
+        self.is_of(running.agreement.sides[usize::from(is_second)], side)
+            || running.helpers.get(&side.id) == Some(&is_second)
+    }
+
+    /// Whether `faction` rules the place.
+    fn is_territory_of(&self, faction: InternId) -> bool {
+        let is_here = |name: &String| {
+            name.eq_ignore_ascii_case(self.area) || Some(InternId::of(name)) == self.system
+        };
+        (self.def(faction)).is_some_and(|def| def.record.territory.iter().any(is_here))
+    }
+
+    /// What an agreement makes of its sides.
+    fn terms(&self, kind: AgreementKind) -> Terms {
+        match kind {
+            AgreementKind::Truce => Terms::Peace,
+            AgreementKind::Bounty => Terms::Bounty,
+            AgreementKind::Duel | AgreementKind::War
+                if self.session.helpers == HelperRule::Refused =>
+            {
+                Terms::Closed
+            }
+            _ => Terms::Fight,
+        }
+    }
+
+    /// What native code of the project says about the players here who are in different groups,
+    /// where it is something else than the rule of the session.
+    fn strangers(&self, all: &[Present]) -> Vec<((u32, u32), Regard)> {
+        let Some(rule) = self.players else {
+            return Vec::new();
+        };
+        let players = all.iter().map(|own| own.side).filter(|side| side.party);
+        let players: Vec<(u32, u32)> = players
+            .map(|side| (side.id, self.ledger.group(side.id)))
+            .collect();
+        let mut found = Vec::new();
+        for (nth, (a, group)) in players.iter().enumerate() {
+            for (b, other) in players[nth + 1..].iter().filter(|(_, of)| of != group) {
+                let regard = rule.of(&Strangers {
+                    who: [SimId(*a), SimId(*b)],
+                    groups: [*group, *other],
+                    area: self.area,
+                });
+                if regard != self.session.players {
+                    found.push(((*a, *b), regard));
+                }
+            }
+        }
+        found
     }
 
     /// What the characters and the crafts of an area have beside the factions of the game. `None`
@@ -490,39 +718,44 @@ impl<'a> FactionBook<'a> {
                 });
             }
         }
-        let is_on = |owner: Owner, side: Side| match owner {
-            Owner::Holder(who) => who.0 == side.id,
-            Owner::Character(who) => who.entity() == Some(SimId(side.id)),
-            Owner::Group(group) => side.party && self.ledger.group(side.id) == group,
-            Owner::Faction(faction) => {
-                self.ledger.rank(SimId(side.id), faction).is_some()
-                    || !side.party && self.row(faction) == Some(side.faction)
-                    || side.party && self.row(faction) == Some(crate::module::party_faction(side))
-            }
-            Owner::World => true,
-        };
+        let is_on = |owner: Owner, side: Side| self.is_of(owner, side);
         let mut fights = Vec::new();
-        let mut agreements: Vec<&Agreement> = Vec::new();
+        let mut agreements: Vec<&Running> = Vec::new();
         for own in self.ledger.agreements.values() {
             let agreement = &own.agreement;
             let is_here = |side: Owner| all.iter().any(|own| is_on(side, own.side));
             if agreement.sides.iter().any(|side| is_here(*side)) && fights.len() < 1 << 15 {
-                fights.push(agreement.kind.is_fight());
-                agreements.push(agreement);
+                fights.push(self.terms(agreement.kind));
+                agreements.push(own);
             }
         }
+        // Whoever looks for a disguised character does not know it.
+        let looks_for = |side: Side, faction: InternId| {
+            !self.ledger.wanted.is_empty()
+                && !self.ledger.disguises.contains_key(&side.id)
+                && (self.ledger.wanted)
+                    .keys()
+                    .any(|(owner, by)| *by == faction && is_on(*owner, side))
+        };
         let of = |side: Side| {
             let id = side.id;
-            let members = self.ledger.members.get(&id).map_or(&[][..], Vec::as_slice);
+            let disguise = self.ledger.disguises.get(&id).map(|faction| Membership {
+                faction: *faction,
+                rank: 0,
+            });
+            let members = match &disguise {
+                Some(disguise) => std::slice::from_ref(disguise),
+                None => self.ledger.members.get(&id).map_or(&[][..], Vec::as_slice),
+            };
             let mut own = Allegiance {
                 id,
                 group: if side.party { self.ledger.group(id) } else { 0 },
                 ..Allegiance::default()
             };
-            for (agreement, nth) in agreements.iter().zip(0..) {
-                let [a, b] = agreement.sides.map(|owner| is_on(owner, side));
-                own.agreements.extend(a.then_some((nth, false)));
-                own.agreements.extend(b.then_some((nth, true)));
+            for (running, nth) in agreements.iter().zip(0..) {
+                let on = [false, true].into_iter();
+                let on = on.filter(|is_second| self.is_on(running, *is_second, side));
+                own.agreements.extend(on.map(|is_second| (nth, is_second)));
             }
             let known = members.iter().filter(|of| labels.contains_key(&of.faction));
             own.is.extend(known.clone().map(|of| labels[&of.faction]));
@@ -539,11 +772,11 @@ impl<'a> FactionBook<'a> {
                 let Some(def) = self.def(*faction) else {
                     continue;
                 };
-                let reputation = self.reputation(counts, *faction);
-                let is_wanted = !self.ledger.wanted.is_empty()
-                    && (self.ledger.wanted)
-                        .keys()
-                        .any(|(owner, by)| by == faction && is_on(*owner, side));
+                let reputation = match disguise {
+                    Some(_) => Reputation::default(),
+                    None => self.reputation(counts, *faction),
+                };
+                let is_wanted = looks_for(side, *faction);
                 let mut relations = known
                     .clone()
                     .filter(|of| of.faction != *faction)
@@ -570,11 +803,22 @@ impl<'a> FactionBook<'a> {
             own
         };
         let mut people: BTreeMap<u32, Allegiance> = BTreeMap::new();
+        // Those whom somebody looks for, in the territory of the faction that does.
+        let mut outlaws: BTreeSet<u32> = BTreeSet::new();
+        let claims = (self.ledger.wanted.keys()).map(|(_, faction)| *faction);
+        let claims: BTreeSet<InternId> = claims.filter(|of| self.is_territory_of(*of)).collect();
         for present in all {
-            people.insert(present.side.id, of(present.side));
+            let side = present.side;
+            people.insert(side.id, of(side));
+            if claims.iter().any(|faction| looks_for(side, *faction)) {
+                outlaws.insert(side.id);
+            }
         }
         // A craft is on the side of everybody in it.
         for present in all.iter().filter(|own| !own.crew.is_empty()) {
+            if present.crew.iter().any(|who| outlaws.contains(who)) {
+                outlaws.insert(present.side.id);
+            }
             let crew = present.crew.iter().filter_map(|id| people.get(id).cloned());
             let crew: Vec<Allegiance> = crew.collect();
             let Some(own) = people.get_mut(&present.side.id) else {
@@ -599,13 +843,38 @@ impl<'a> FactionBook<'a> {
             }
             own
         });
-        let people: Vec<Allegiance> = people.filter(|own| !own.is_plain()).collect();
-        (!people.is_empty()).then(|| Allegiances {
-            people,
+        let disguised = (self.ledger.disguises.iter())
+            .filter(|(who, _)| is_here(**who))
+            .filter_map(|(who, faction)| Some((*who, self.row(*faction)?)));
+        let asked = self.ledger.asked.iter();
+        let asked = asked.filter(|(_, own)| own.waits_for.iter().any(|who| is_here(*who)));
+        let found = Allegiances {
+            people: people.filter(|own| !own.is_plain()).collect(),
             fights,
             groups: self.session.players,
             rivals: Vec::new(),
-        })
+            safe: (all.iter().filter(|own| own.is_safe))
+                .map(|own| own.side.id)
+                .collect(),
+            outlaws: outlaws.into_iter().collect(),
+            disguised: disguised.collect(),
+            players: self.strangers(all),
+            asked: asked
+                .map(|(number, own)| Question {
+                    number: *number,
+                    kind: own.running.agreement.kind,
+                    sides: own.running.agreement.sides,
+                    waits_for: own.waits_for.iter().copied().collect(),
+                })
+                .collect(),
+        };
+        let is_plain = found.people.is_empty()
+            && found.safe.is_empty()
+            && found.outlaws.is_empty()
+            && found.disguised.is_empty()
+            && found.players.is_empty()
+            && found.asked.is_empty();
+        (!is_plain).then_some(found)
     }
 
     /// The agreements whose time is over.
@@ -660,11 +929,20 @@ fn decode_labels(input: &mut Reader) -> Result<Vec<Label>, DecodeError> {
     Ok(labels)
 }
 
+/// Set in the first byte when more follows the rivals. The byte has a [`Regard`], which never needs
+/// this bit.
+const HAS_MORE: u8 = 1 << 7;
+
 pub(crate) fn encode_allegiances(own: &Allegiances, out: &mut Writer) {
-    out.u8(own.groups as u8);
+    let has_more = !own.safe.is_empty()
+        || !own.outlaws.is_empty()
+        || !own.disguised.is_empty()
+        || !own.players.is_empty()
+        || !own.asked.is_empty();
+    out.u8(own.groups as u8 | if has_more { HAS_MORE } else { 0 });
     out.u16(own.fights.len() as u16);
-    for is_fight in &own.fights {
-        out.u8(u8::from(*is_fight));
+    for terms in &own.fights {
+        out.u8(*terms as u8);
     }
     out.u32(own.people.len() as u32);
     for one in &own.people {
@@ -687,6 +965,88 @@ pub(crate) fn encode_allegiances(own: &Allegiances, out: &mut Writer) {
             out.u32(*other);
         }
     }
+    if !has_more {
+        return;
+    }
+    let list = |ids: &[u32], out: &mut Writer| {
+        out.u32(ids.len() as u32);
+        for id in ids {
+            out.u32(*id);
+        }
+    };
+    list(&own.safe, out);
+    list(&own.outlaws, out);
+    out.u32(own.disguised.len() as u32);
+    for (who, row) in &own.disguised {
+        out.u32(*who);
+        out.u8(*row);
+    }
+    out.u32(own.players.len() as u32);
+    for ((a, b), regard) in &own.players {
+        out.u32(*a);
+        out.u32(*b);
+        out.u8(*regard as u8);
+    }
+    out.u32(own.asked.len() as u32);
+    for question in &own.asked {
+        out.u64(question.number);
+        out.u8(question.kind as u8);
+        for side in question.sides {
+            encode_owner(Some(side), out);
+        }
+        list(&question.waits_for, out);
+    }
+}
+
+/// Numbers in rising order.
+fn decode_rising(input: &mut Reader) -> Result<Vec<u32>, DecodeError> {
+    let mut ids: Vec<u32> = Vec::new();
+    for _ in 0..input.u32()? {
+        ids.push(rising(input, ids.last().copied())?);
+    }
+    Ok(ids)
+}
+
+fn decode_regard(input: &mut Reader) -> Result<Regard, DecodeError> {
+    let at = input.at();
+    let regard = Regard::of_number(i32::from(input.u8()?));
+    regard.ok_or_else(|| input.invalid("relation of groups", at))
+}
+
+/// What follows the rivals.
+fn decode_more(input: &mut Reader, own: &mut Allegiances) -> Result<(), DecodeError> {
+    own.safe = decode_rising(input)?;
+    own.outlaws = decode_rising(input)?;
+    for _ in 0..input.u32()? {
+        let who = rising(input, own.disguised.last().map(|(who, _)| *who))?;
+        own.disguised.push((who, input.u8()?));
+    }
+    for _ in 0..input.u32()? {
+        let at = input.at();
+        let pair = (input.u32()?, input.u32()?);
+        if own.players.last().is_some_and(|(last, _)| *last >= pair) {
+            return Err(input.invalid("order of pairs of players", at));
+        }
+        own.players.push((pair, decode_regard(input)?));
+    }
+    for _ in 0..input.u32()? {
+        let number = input.u64()?;
+        let at = input.at();
+        let kind = AgreementKind::of_number(input.u8()?);
+        let kind = kind.ok_or_else(|| input.invalid("kind of an agreement", at))?;
+        let mut side = || -> Result<Owner, DecodeError> {
+            let at = input.at();
+            decode_owner(input)?.ok_or_else(|| input.invalid("side of an agreement", at))
+        };
+        let sides = [side()?, side()?];
+        own.asked.push(Question {
+            number,
+            kind,
+            sides,
+            waits_for: decode_rising(input)?,
+        });
+    }
+    Ok(())
 }
 
 /// A number that has to be above `last`.
@@ -701,10 +1061,15 @@ fn rising(input: &mut Reader, last: Option<u32>) -> Result<u32, DecodeError> {
 
 pub(crate) fn decode_allegiances(input: &mut Reader) -> Result<Allegiances, DecodeError> {
     let at = input.at();
-    let groups = Regard::of_number(i32::from(input.u8()?));
+    let first = input.u8()?;
+    let groups = Regard::of_number(i32::from(first & !HAS_MORE));
     let groups = groups.ok_or_else(|| input.invalid("relation of groups", at))?;
-    let fights = (0..input.u16()?).map(|_| Ok(input.u8()? != 0));
-    let fights = fights.collect::<Result<Vec<bool>, DecodeError>>()?;
+    let fights = (0..input.u16()?).map(|_| {
+        let at = input.at();
+        let terms = Terms::of_number(input.u8()?);
+        terms.ok_or_else(|| input.invalid("terms of an agreement", at))
+    });
+    let fights = fights.collect::<Result<Vec<Terms>, DecodeError>>()?;
     let mut people: Vec<Allegiance> = Vec::new();
     for _ in 0..input.u32()? {
         let id = rising(input, people.last().map(|one| one.id))?;
@@ -737,10 +1102,15 @@ pub(crate) fn decode_allegiances(input: &mut Reader) -> Result<Allegiances, Deco
         }
         rivals.push((who, others));
     }
-    Ok(Allegiances {
+    let mut own = Allegiances {
         people,
         fights,
         groups,
         rivals,
-    })
+        ..Allegiances::default()
+    };
+    if first & HAS_MORE != 0 {
+        decode_more(input, &mut own)?;
+    }
+    Ok(own)
 }

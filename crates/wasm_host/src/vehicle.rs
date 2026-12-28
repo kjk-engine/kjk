@@ -8,11 +8,12 @@ use mod_abi::vehicle::{
     self as abi, CRAFT_DAMAGE_FUEL, Cast, CraftDamageCtx, CraftHarm as Harm, FUEL_CAST,
     FUEL_CONTACT, FUEL_CRAFT, HANDLING_FUEL, HandlingCtx, HandlingOut, IMPORT_CAST,
     IMPORT_CHANGE_CRAFT_HULL, IMPORT_CHANGE_CRAFT_STAT, IMPORT_CREATE_CRAFT, IMPORT_DOCK_CRAFT,
-    IMPORT_LIST_CRAFTS, IMPORT_ORDER_CRAFT, IMPORT_READ_CRAFT, IMPORT_READ_CRAFT_CONTACTS,
-    IMPORT_READ_CRAFT_PARTS, IMPORT_READ_CRAFT_SEATS, IMPORT_REFIT_CRAFT_PART, IMPORT_REMOVE_CRAFT,
-    IMPORT_SEAT_CHARACTER, IMPORT_SET_CRAFT_PART, IMPORT_SET_CRAFT_PILOT, IMPORT_SET_CREW_SKILL,
-    IMPORT_SWITCH_CRAFT_PART, IMPORT_UNDOCK_CRAFT, IMPORT_UNSEAT_CHARACTER, NO_PART, PART_FUEL,
-    PartRow, PartsCtx, VEHICLE_MODULE,
+    IMPORT_LIST_CRAFTS, IMPORT_ORDER_CRAFT, IMPORT_READ_CRAFT, IMPORT_READ_CRAFT_CARGO,
+    IMPORT_READ_CRAFT_CONTACTS, IMPORT_READ_CRAFT_PARTS, IMPORT_READ_CRAFT_SEATS,
+    IMPORT_REFIT_CRAFT_PART, IMPORT_REMOVE_CRAFT, IMPORT_SEAT_CHARACTER, IMPORT_SET_CRAFT_CARGO,
+    IMPORT_SET_CRAFT_PART, IMPORT_SET_CRAFT_PILOT, IMPORT_SET_CREW_SKILL, IMPORT_SWITCH_CRAFT_PART,
+    IMPORT_UNDOCK_CRAFT, IMPORT_UNSEAT_CHARACTER, NO_PART, PART_FUEL, PartRow, PartsCtx,
+    VEHICLE_MODULE,
 };
 use mod_abi::wasm::{
     SIM_ERR_INVALID_CMD, SIM_ERR_INVALID_PTR, SIM_ERR_NOT_FOUND, SIM_ERR_UNAVAILABLE,
@@ -41,10 +42,11 @@ const L: ValType = ValType::I64;
 const F: ValType = ValType::F32;
 
 /// Every function of this file with its parameters. All of them give an `i32`.
-pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 20] = [
+pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 22] = [
     (VEHICLE_MODULE, IMPORT_CAST, &[I, I, F, I]),
     (VEHICLE_MODULE, IMPORT_LIST_CRAFTS, &[I; 3]),
     (VEHICLE_MODULE, IMPORT_READ_CRAFT, &[I; 2]),
+    (VEHICLE_MODULE, IMPORT_READ_CRAFT_CARGO, &[I]),
     (VEHICLE_MODULE, IMPORT_READ_CRAFT_PARTS, &[I; 4]),
     (VEHICLE_MODULE, IMPORT_READ_CRAFT_SEATS, &[I; 4]),
     (VEHICLE_MODULE, IMPORT_READ_CRAFT_CONTACTS, &[I; 4]),
@@ -60,6 +62,7 @@ pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 20] = [
     (VEHICLE_MODULE, IMPORT_SEAT_CHARACTER, &[I, I, L]),
     (VEHICLE_MODULE, IMPORT_UNSEAT_CHARACTER, &[I]),
     (VEHICLE_MODULE, IMPORT_SET_CREW_SKILL, &[I, L, I]),
+    (VEHICLE_MODULE, IMPORT_SET_CRAFT_CARGO, &[I; 2]),
     (VEHICLE_MODULE, IMPORT_DOCK_CRAFT, &[I]),
     (VEHICLE_MODULE, IMPORT_UNDOCK_CRAFT, &[I]),
 ];
@@ -158,6 +161,18 @@ pub(crate) fn register(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
                     crafts.craft(SimId(craft as u32)).ok_or(SIM_ERR_NOT_FOUND)
                 })?;
                 write_one(caller, out, &facts)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        VEHICLE_MODULE,
+        IMPORT_READ_CRAFT_CARGO,
+        |mut caller: C<'_>, craft: i32| {
+            answer(&mut caller, FUEL_ROW, |caller| {
+                let kg = crafts(caller, |crafts| {
+                    crafts.cargo(id(craft)).ok_or(SIM_ERR_NOT_FOUND)
+                })?;
+                Ok(i32::try_from(kg).unwrap_or(i32::MAX))
             })
         },
     )?;
@@ -380,6 +395,15 @@ fn register_crews(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
             asks(&mut caller, |_| {
                 CraftRequest::crew_skill(id(craft), name(seat), i64::from(skill))
                     .map_err(|_| SIM_ERR_INVALID_CMD)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        VEHICLE_MODULE,
+        IMPORT_SET_CRAFT_CARGO,
+        |mut caller: C<'_>, craft: i32, kg: i32| {
+            asks(&mut caller, |_| {
+                CraftRequest::cargo(id(craft), i64::from(kg)).map_err(|_| SIM_ERR_INVALID_CMD)
             })
         },
     )?;

@@ -984,7 +984,7 @@ fn skip_time(world: &mut World, seconds: u32) -> Result<(), Refusal> {
 }
 
 /// Carries out what the players and the host ordered in this tick for the whole campaign
-/// (`Action::AnswerTrade`, `Action::SkipTime`).
+/// (`Action::AnswerTrade`, `Action::SkipTime`, `Action::AnswerAgreement`, `Action::GiveUp`).
 pub(crate) fn obey(world: &mut World, seat: Seat, order: &Action) {
     match order {
         Action::AnswerTrade { number, refusal } => {
@@ -995,6 +995,10 @@ pub(crate) fn obey(world: &mut World, seat: Seat, order: &Action) {
             answer(world, *number, &approval);
         }
         Action::SkipTime { seconds } => wait(world, seat, *seconds),
+        Action::AnswerAgreement { number, accept } => {
+            mod_factions::answer(world, seat, *number, *accept);
+        }
+        Action::GiveUp => mod_factions::give_up(world, seat),
         _ => {}
     }
 }

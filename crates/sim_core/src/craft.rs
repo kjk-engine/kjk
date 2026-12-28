@@ -272,6 +272,10 @@ impl Stat {
     }
 }
 
+/// The heaviest cargo of a craft, in kilograms. A single-precision number has every whole
+/// kilogram up to about this mass.
+pub const MOST_CARGO_KG: u32 = 16_000_000;
+
 /// What a mod wants to change about a craft. It happens at the end of the tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CraftRequest {
@@ -335,6 +339,8 @@ pub enum CraftRequest {
         seat: InternId,
         skill: Option<u8>,
     },
+    /// The cargo of the craft has this mass from now on, in kilograms.
+    Cargo { craft: SimId, kg: u32 },
     /// Asks for a dock port, as the pilot's key does.
     Dock { craft: SimId },
     /// Leaves the dock port.
@@ -535,6 +541,15 @@ impl CraftRequest {
         Ok(Self::CrewSkill { craft, seat, skill })
     }
 
+    /// The request for the mass of a cargo, as a mod or a script writes it.
+    pub fn cargo(craft: SimId, kg: i64) -> Result<Self, String> {
+        let known = u32::try_from(kg).ok().filter(|kg| *kg <= MOST_CARGO_KG);
+        let kg = known.ok_or_else(|| {
+            format!("the mass of a cargo goes from 0 to {MOST_CARGO_KG} kg, and this is {kg}")
+        })?;
+        Ok(Self::Cargo { craft, kg })
+    }
+
     /// The craft or the character in whose cell it happens.
     pub const fn about(&self) -> SimId {
         match self {
@@ -548,6 +563,7 @@ impl CraftRequest {
             | Self::Remove { craft }
             | Self::Seat { craft, .. }
             | Self::CrewSkill { craft, .. }
+            | Self::Cargo { craft, .. }
             | Self::Dock { craft }
             | Self::Undock { craft }
             | Self::Travel { craft, .. } => *craft,
@@ -583,6 +599,7 @@ impl CraftRequest {
             Self::Seat { .. } => "seat",
             Self::Unseat { .. } => "unseat",
             Self::CrewSkill { .. } => "crew_skill",
+            Self::Cargo { .. } => "cargo",
             Self::Dock { .. } => "dock",
             Self::Undock { .. } => "undock",
             Self::Travel { .. } => "travel",
@@ -633,6 +650,8 @@ pub trait Crafts {
     fn list(&self, after: u32, most: usize) -> Vec<SimId>;
     /// What is known of a craft. `None` when there is no such craft.
     fn craft(&self, craft: SimId) -> Option<CraftFacts>;
+    /// The mass of the craft's cargo, in kilograms. `None` when there is no such craft.
+    fn cargo(&self, craft: SimId) -> Option<u32>;
     fn parts(&self, craft: SimId) -> &[PartFacts];
     fn seats(&self, craft: SimId) -> &[SeatFacts];
     /// What the craft's sensors know of others, by rising number.

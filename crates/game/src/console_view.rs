@@ -1148,7 +1148,10 @@ type Starts<'w> = (
         ResMut<'w, crate::sim_host::VehicleReload>,
         ResMut<'w, crate::sim_host::ModCostsAsked>,
     ),
-    Option<ResMut<'w, crate::joystick::Joystick>>,
+    (
+        Option<ResMut<'w, crate::joystick::Joystick>>,
+        Option<ResMut<'w, crate::vehicle_use::VehicleUse>>,
+    ),
 );
 
 fn run_lines(
@@ -1156,7 +1159,13 @@ fn run_lines(
     (swap, loading, presented, own, targeted): Shown,
     mut ui: Option<ResMut<crate::ui_view::Ui>>,
     (mut outgoing, mut screens, mut visuals, mut dump): Sinks,
-    (mut intents, mut later, mut mark, (mut vehicles_again, mut costs_asked), mut joystick): Starts,
+    (
+        mut intents,
+        mut later,
+        mut mark,
+        (mut vehicles_again, mut costs_asked),
+        (mut joystick, mut vehicle),
+    ): Starts,
     (mut log, mut mods): (ResMut<ConsoleLog>, Local<ModCommands>),
 ) {
     if requests.0.is_empty() && !overlay.wants_facts() {
@@ -1246,6 +1255,11 @@ fn run_lines(
                     Effect::Joystick(words) => {
                         if let Some(joystick) = &mut joystick {
                             joystick.ask(words);
+                        }
+                    }
+                    Effect::Seat(words) => {
+                        if let Some(vehicle) = &mut vehicle {
+                            vehicle.ask(words);
                         }
                     }
                     Effect::Start(start) => {

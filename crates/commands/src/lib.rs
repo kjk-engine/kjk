@@ -374,6 +374,8 @@ pub enum Effect {
     ReloadVehicles,
     /// The player shows which axis of a joystick does what, or asks for it.
     Joystick(Vec<String>),
+    /// The player sits down in a seat of a vehicle, or has another camera there.
+    Seat(Vec<String>),
 }
 
 /// What `Effect::Start` asks for.

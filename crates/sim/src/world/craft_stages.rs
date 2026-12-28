@@ -13,7 +13,7 @@ use collision::Body;
 use sim_core::{InternId, Medium, SimId};
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, ControlFrame, CraftBody, CraftMissile, CraftPilot,
-    CraftShots, CraftStats, CraftSystems, Helm, Presence, RigidState, Seats, triggers,
+    CraftShots, CraftStats, CraftSystems, Helm, Load, Presence, RigidState, Seats, triggers,
     vehicle_buttons,
 };
 use sim_world::travel::Travel;
@@ -21,12 +21,13 @@ use sim_world::{Clock, Fighting, Id, Placed, in_party};
 use vehicle_api::records::DisconnectPolicy;
 use vehicle_api::{HandlingStep, VehicleCatalog, VehicleDef};
 
-use super::craft_around::{Around, Hull};
+use super::craft_around::{Around, Carried, Hull};
 use super::craft_detail::LastPressed;
 use super::craft_hulls::Hulls;
 use super::scripts::Scripts;
-use super::{Avatar, Inputs, Object, Player, RuleBookRes, Static, StepReason, door_states};
-use super::{craft_systems, craft_travel, craft_turrets};
+use super::{Avatar, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, StepReason};
+use super::{craft_minds, craft_systems, craft_travel, craft_turrets, door_states, sheet_of};
+use crate::action::Action;
 use crate::input::{Command, buttons};
 use crate::math;
 
@@ -75,6 +76,7 @@ fn fires(command: &Command) -> u8 {
         (is_down(buttons::ATTACK), triggers::FIRST),
         (is_down(buttons::ALT_ATTACK), triggers::SECOND),
         (command.extra & NEXT_TARGET != 0, triggers::NEXT),
+        (command.extra & TARGET_LOCK != 0, triggers::LOCK),
     ]
     .into_iter()
     .chain(
@@ -88,14 +90,17 @@ fn fires(command: &Command) -> u8 {
 /// The key that picks the next target.
 const NEXT_TARGET: u64 = vehicle_buttons::NEXT_TARGET as u64;
 
+/// The key that locks the missiles on the target at the crosshair.
+const TARGET_LOCK: u64 = vehicle_buttons::TARGET_LOCK as u64;
+
 /// The keys that work once for each time they go down: the one that docks, the one for the
-/// escape pod, the one that uses an object, the one that picks the next target, and those that
-/// share the power.
+/// escape pod, the one that uses an object, the two that choose a target, and those that share the
+/// power.
 const ONCE: u64 = {
     let [engines, shields, weapons, systems] = vehicle_buttons::POWER;
     let power = engines | shields | weapons | systems;
     let own = vehicle_buttons::DOCK | vehicle_buttons::EJECT | vehicle_buttons::USE_OBJECT;
-    (own | power) as u64 | NEXT_TARGET
+    (own | power) as u64 | NEXT_TARGET | TARGET_LOCK
 };
 
 /// What a character in a seat does with its own body: nothing but look around.
@@ -201,8 +206,13 @@ fn takeover(
             }
         }
     }
+    // A stranger in the pilot's seat keeps the AI pilot that flies for them
+    // (`craft_minds::man_the_seats`).
+    let is_stranger = steering
+        .and_then(|nth| crew[nth])
+        .is_some_and(|who| !who.is_keyed && !who.party);
     pilot
-        .is_some_and(|pilot| pilot.stands_in)
+        .is_some_and(|pilot| pilot.stands_in && !is_stranger)
         .then_some(Takeover::HandBack)
 }
 
@@ -227,9 +237,10 @@ pub(super) fn is_by_hand(control: &ControlFrame) -> bool {
 
 /// `Stage::InputVehicleControls`: the commands of seated players become the
 /// controls of their crafts. Their characters only look around in the
-/// meantime. A creature that is ridden gets its pace and its direction here. When the
-/// player of a pilot is not there, the vehicle does what its record says ([`takeover`]). An
-/// order for the helm ends when somebody steers by hand.
+/// meantime. In an open seat without guns a character also fires its pistol. A creature that
+/// is ridden gets its pace and its direction here. When the player of a pilot is not there, the
+/// vehicle does what its record says ([`takeover`]). An order for the helm ends when somebody
+/// steers by hand.
 #[allow(clippy::type_complexity)]
 pub(super) fn vehicle_controls(
     (level, scripts, clock, rulebook, physics): (
@@ -245,13 +256,20 @@ pub(super) fn vehicle_controls(
         ResMut<LastPressed>,
     ),
     mut crafts: Query<Manned>,
-    mut people: Query<(&Id, Option<&Avatar>, &mut Fighting, &mut Player, &Attached)>,
+    mut people: Query<(
+        &Id,
+        Option<&Avatar>,
+        (Option<&Object>, Option<&PlayerSheet>),
+        &mut Fighting,
+        &mut Player,
+        &Attached,
+    )>,
     mut commands: Commands,
 ) {
     let lent = super::lent(&scripts.state.party);
     let mut asked: Vec<Seated> = Vec::new();
-    for (id, avatar, mut fighting, mut player, on) in &mut people {
-        let AttachSlot::Seat(_) = on.slot else {
+    for (id, avatar, (object, sheet), mut fighting, mut player, on) in &mut people {
+        let AttachSlot::Seat(nth) = on.slot else {
             continue;
         };
         let mut seated = Seated {
@@ -267,7 +285,20 @@ pub(super) fn vehicle_controls(
             continue;
         };
         let mut command = inputs.0.get(seat).copied();
-        let rest = command.as_ref().map(at_rest);
+        let own_seat = crafts.iter().find(|(craft, ..)| craft.0 == on.parent);
+        let has_free_hands = !scripts.state.party.restrict
+            && own_seat.is_some_and(|(_, _, craft, seats, ..)| {
+                let vehicle = level.0.vehicles().vehicle(craft.class);
+                let seat = vehicle.and_then(|vehicle| vehicle.seats.get(usize::from(nth)));
+                (seat.zip(seats.0.get(usize::from(nth))))
+                    .is_some_and(|(seat, state)| craft_minds::frees_the_hands(seat, state))
+            });
+        let shoots = has_free_hands
+            && craft_minds::has_pistol(&sheet_of(sheet, object), &fighting.0, &rulebook.0);
+        let rest = command.as_ref().map(|command| match shoots {
+            true => craft_minds::with_pistol(at_rest(command), command),
+            false => at_rest(command),
+        });
         if let Some(command) = &mut command {
             command.extra &= !(fighting.0.last_command.extra & ONCE);
         }
@@ -275,6 +306,10 @@ pub(super) fn vehicle_controls(
             inputs.0.insert(seat, rest);
             seat_inputs.insert(seat, rest);
             fighting.0.last_command = rest;
+            if shoots {
+                let puts_away = inputs.0.actions().contains(&(seat, Action::Holster));
+                craft_minds::draws(&mut fighting.0, puts_away);
+            }
             // The movement of the character, which does this for everybody on
             // foot, does not run.
             player.0.command_angles = command.angles;
@@ -308,6 +343,10 @@ pub(super) fn vehicle_controls(
         let mut also = 0;
         for (nth, state) in seats.0.iter_mut().enumerate() {
             let who = state.occupant.and_then(of);
+            // Who gets in or out does nothing else.
+            let is_busy = state.is_busy();
+            let msec = u16::try_from(clock.msec).unwrap_or(u16::MAX);
+            state.busy_ms = state.busy_ms.saturating_sub(msec);
             // Only the host knows who is connected.
             if !predicting {
                 state.player = who.map_or(Presence::Never, |who| {
@@ -318,7 +357,8 @@ pub(super) fn vehicle_controls(
                 state.fires = 0;
                 continue;
             };
-            let command = &who.command;
+            let idle = || who.command.as_ref().map(Command::idle);
+            let command = &if is_busy { idle() } else { who.command };
             let frame = command.as_ref().map(control_of);
             if command.is_some() || !predicting {
                 state.fires = command.as_ref().map_or(0, fires);
@@ -454,7 +494,7 @@ pub(super) fn vehicles(
         ),
         (Without<Attached>, Without<CraftMissile>),
     >,
-    held: Query<(&Id, &CraftBody), With<Attached>>,
+    held: Query<(&Id, &CraftBody, &Attached)>,
     people: Query<(&Id, Option<&Avatar>), With<Attached>>,
     (inputs, scripts): (Res<Inputs>, Res<Scripts>),
 ) {
@@ -465,8 +505,10 @@ pub(super) fn vehicles(
     let full = rulebook.0.movement.air.gravity * collision::UNIT;
     let mut all_hulls = Hulls::new(hulls(
         catalog,
-        free.iter().map(|(id, craft, ..)| (id, craft)).chain(&held),
+        (free.iter().map(|(id, craft, ..)| (id, craft)))
+            .chain(held.iter().map(|(id, craft, _)| (id, craft))),
     ));
+    let carried = Carried::of(held.iter().map(|(id, _, on)| (id.0, on.parent)));
     let mut crafts: Vec<_> = free.iter_mut().collect();
     crafts.sort_unstable_by_key(|(id, ..)| id.0);
     let own: Option<Vec<SimId>> = (clock.reason == StepReason::Predict).then(|| {
@@ -517,7 +559,9 @@ pub(super) fn vehicles(
                 continue;
             };
             let known = stats.filter(|_| !changed).copied();
-            let anew = || catalog.stats(craft, *systems, &craft_systems::part_rules(&rulebook.0));
+            let load = stats.map_or_else(Load::default, |stats| stats.load);
+            let rules = || craft_systems::part_rules(&rulebook.0);
+            let anew = || catalog.stats(craft, *systems, load, &rules());
             let Some(mut stats) = known.or_else(anew) else {
                 continue;
             };
@@ -526,6 +570,7 @@ pub(super) fn vehicles(
                 let [_, brakes, ..] = stats.thrust;
                 stats.thrust = [0.0, brakes, 0.0, 0.0, 0.0, 0.0];
                 stats.turn = [0.0; 3];
+                stats.pull = [0.0; 2];
             }
             let hull = Hull::of(id.0, vehicle, &craft.body);
             let flies = tuning.model.flies();
@@ -537,7 +582,8 @@ pub(super) fn vehicles(
                 stats: &stats,
                 medium: physics.medium,
                 gravity: physics.gravity.pull(craft.body.pos.metres(), full),
-                around: &Around::new(world, &all_hulls, &hull, flies, clock.msec),
+                around: &Around::new(world, (&all_hulls, &carried), &hull, flies, clock.msec),
+                book: &rulebook.0,
             };
             match travel.filter(|travel| travel.is_on_way()) {
                 Some(travel) => {
@@ -580,6 +626,7 @@ pub(super) fn drift(body: &mut RigidState, msec: u32) {
 pub(super) fn vehicle_systems(world: &mut World) {
     craft_systems::run(world);
     super::craft_docks::docks(world);
+    super::craft_decks::run(world);
     if world.resource::<Clock>().reason != StepReason::Predict {
         super::craft_repairs::run(world);
         super::craft_objects::run(world);

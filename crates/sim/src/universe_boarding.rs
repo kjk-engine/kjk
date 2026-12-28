@@ -147,7 +147,7 @@ impl Universe {
             let Some(cell) = self.cell_mut(home) else {
                 continue;
             };
-            let rising = craft_seats::rising(cell.peek(), beside.craft, pressed, asked);
+            let rising = craft_seats::rising(cell.peek(), beside.craft, (pressed, asked), true);
             for one in rising.iter().filter(|one| !one.falls) {
                 if self.is_held_back(one.seat, inside) {
                     continue;
