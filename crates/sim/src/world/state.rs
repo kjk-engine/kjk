@@ -971,7 +971,7 @@ impl SimWorld {
         let same_combat_modes =
             current.same_combat_modes(level) && current.odyssey_only() == level.odyssey_only();
         let same_stage_plugins = current.same_stage_plugins(level);
-        let same_level = current.id() == level.id()
+        let same_level = (current.name(), current.digest()) == (level.name(), level.digest())
             && Arc::ptr_eq(&current.placed, &level.placed)
             && same_mods
             && same_combat_modes
