@@ -94,7 +94,7 @@ ui.workspace = true
 ui_probes.workspace = true
 universe_host = { workspace = true, features = ["probes"] }
 vfs = { workspace = true, features = ["probes"] }
-xtask = { path = "../../xtask" }
+xtask = { path = "../../xtask", default-features = false }
 # The WASM mod host and the adversarial modules its test builds
 # (`phase2a3_wasm_host`), a profile's WASM mods (`phase2a3_wasm_mods`,
 # `session/wasm-mods`) and the step time with WASM hooks
@@ -137,7 +137,7 @@ rig = [
 ]
 editor = ["dep:edit", "dep:save_editor"]
 wasm = ["dep:wasm_host", "dep:wasm-encoder", "session/wasm-mods"]
-script-mods = ["dep:script_host", "session/script-mods"]
+script-mods = ["dep:script_host"]
 
 # Each folder in `tests/` with a `main.rs` is one test binary that holds the
 # files of that folder. The WASM mod host's tests (`tests/wasm`): only with

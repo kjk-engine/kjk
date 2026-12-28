@@ -206,6 +206,7 @@ pub struct CharacterView {
     /// be worn and whether this member may use it. The list is shared with
     /// the game, which keeps it from frame to frame, so a view made each
     /// frame does not copy the items.
+    #[serde(with = "arc_slice")]
     pub owned: Arc<[Owned]>,
     /// What it wears, by `INVENTORY_SLOT_*`.
     pub worn: Vec<(u8, Owned)>,
@@ -740,6 +741,7 @@ pub struct UpgradePart {
 pub struct UpgradeChoice {
     pub id: u32,
     /// Shared by every slot that lists the upgrade.
+    #[serde(with = "arc_value")]
     pub part: Arc<UpgradePart>,
     pub fits: bool,
 }
@@ -2017,6 +2019,7 @@ pub struct ViewModel {
     pub store: Option<StoreView>,
     /// The items the upgrade bench lists, shared with the game as
     /// `CharacterView::owned` is. The game fills them while a bench is open.
+    #[serde(with = "arc_slice")]
     pub upgrades: Arc<[UpgradeItem]>,
     /// TSL's workbench a script opened, while it is open.
     pub workbench: Option<WorkbenchView>,
@@ -2312,5 +2315,45 @@ mod games {
         (Vec::<String>::deserialize(from)?.iter())
             .map(|key| game(key))
             .collect()
+    }
+}
+
+/// Serializes an `Arc<T>` by value so `serde` needs no `rc` feature.
+mod arc_value {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &Arc<T>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.as_ref().serialize(to)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Arc<T>, D::Error> {
+        T::deserialize(from).map(Arc::new)
+    }
+}
+
+/// Serializes an `Arc<[T]>` as a sequence so `serde` needs no `rc` feature.
+mod arc_slice {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        values: &Arc<[T]>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        values.as_ref().serialize(to)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Arc<[T]>, D::Error> {
+        Vec::<T>::deserialize(from).map(Arc::from)
     }
 }

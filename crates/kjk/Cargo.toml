@@ -76,13 +76,14 @@ wgpu = { version = "30", default-features = false, features = [
     "dx12",
     "metal",
     "vulkan",
-    "naga-ir",
     "fragile-send-sync-non-atomic-wasm",
 ] }
 # `kjk report`: a player's bug report opened.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # `kjk lighting pack`: the SHA256SUMS the launcher checks a download with.
-sha2 = { version = "0.10", optional = true }
+# `default-features = false` keeps `sha2` and `digest` on the same features as
+# `ed25519-dalek`, so `probes` reuses `record` and its callers from `kjk`.
+sha2 = { version = "0.10", default-features = false, optional = true }
 
 [features]
 default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "steam", "wasm-mods"]
