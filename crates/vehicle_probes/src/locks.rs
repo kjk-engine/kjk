@@ -142,7 +142,7 @@ fn locks() -> Result<String, String> {
     drive.script("unlocks")?;
     let read = [drive.said("before"), drive.said("front")];
     notes.same("what the script read", read, ["1".into(), "0".into()]);
-    let head = drive.universe.to_head().encode();
+    let (head, saved_at) = (drive.universe.to_head().encode(), drive.tick);
     let sits = drive.tries(BEHIND)?;
     notes.same("the unlocked seat", sits, (Some(BEHIND), vec![]));
     drive.script("locks")?;
@@ -161,6 +161,7 @@ fn locks() -> Result<String, String> {
     let own = drive.level.clone();
     let loaded = Universe::from_head(&head, |_| own.clone(), UniverseLoadPolicy::default());
     drive.universe = loaded.map_err(|error| error.to_string())?.universe;
+    drive.tick = saved_at;
     let sits = drive.tries(BEHIND)?;
     notes.same("after loading", sits, (Some(BEHIND), vec![]));
     notes.same("faults", faults, Vec::new());
