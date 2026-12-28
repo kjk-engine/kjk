@@ -20,11 +20,14 @@ use super::cells_msg::{
 };
 pub use super::cells_probes::viewer::Past;
 use super::client::confirmed_mask;
-use super::crossings::{ClientCrossings, drawn};
+use super::crossings::{ClientCrossings, drawn as drawn_from};
+use super::drawn::{self, Tracks};
 use super::msg::{CommandRun, Commands, Fragment, Message, Payload, read_cells_hold};
 use super::parts::{Assembly, CellPart, Fragments};
 use super::probes::credentials;
-use crate::codec::{CELL_RING, CLIENT_RING, CellRebuilt, Check, ClientRing, CodecError, Held};
+use crate::codec::{
+    Begun, CELL_RING, CLIENT_RING, CellRebuilt, Check, ClientRing, CodecError, Held, rebuild_state,
+};
 use crate::handshake::{self, Credentials, Refusal};
 use crate::link::Link;
 use crate::wire::{self, Class, frame};
@@ -48,6 +51,7 @@ pub struct ClientCell {
     parts: Assembly<u64>,
     /// The players' commands of the ticks that were rebuilt.
     commands: BTreeMap<u64, TickInput>,
+    tracks: Tracks,
     /// When the client was told of the cell, and when its first snapshot came.
     since: NetTime,
     first_at: Option<NetTime>,
@@ -70,6 +74,35 @@ impl ClientCell {
     fn newest(&self, now: NetTime, rebuild_us: u64) -> Option<&CellRebuilt> {
         let rebuilds = (self.first_at).is_some_and(|at| now.since(at) < rebuild_us);
         self.ring.newest().filter(|_| !rebuilds)
+    }
+
+    /// Rebuilds a snapshot, and puts the crafts that the player only sees at their `places`
+    /// (`drawn::Tracks`).
+    fn receive(
+        &mut self,
+        id: CellId,
+        payload: &Payload<'_>,
+        waiting: &[u32],
+        places: &[u8],
+    ) -> Result<Check, CodecError> {
+        const WRONG: CodecError = CodecError::Invalid {
+            what: "places of crafts",
+            at: 0,
+        };
+        let (header, delta, base) = match self.ring.begin(payload.header, payload.packed)? {
+            Begun::Held(_) => return Ok(payload.header.check),
+            Begun::New {
+                header,
+                delta,
+                base,
+            } => (header, delta, base),
+        };
+        let places = drawn::read(places).map_err(|_| WRONG)?;
+        let mut made = rebuild_state(id.0, &header, delta, base.as_ref(), waiting)?;
+        let tracks = (self.tracks.follow(&mut made, base.as_ref(), &places)).map_err(|_| WRONG)?;
+        let check = self.ring.keep_cell(made)?.state.check;
+        self.tracks = tracks;
+        Ok(check)
     }
 }
 
@@ -114,6 +147,7 @@ impl ClientCells {
             join: CellJoin::new(told.epoch),
             parts: Assembly::default(),
             commands: BTreeMap::new(),
+            tracks: Tracks::default(),
             since: now,
             first_at: None,
             rebuilt: 0,
@@ -186,13 +220,12 @@ impl ClientCells {
             self.error("no baseline");
             return None;
         };
-        let Ok((commands, waiting)) = payload.read_behind(base) else {
+        let Ok((commands, waiting, places)) = payload.read_all(base) else {
             self.error("snapshot not read");
             return None;
         };
         let is_keyframe = payload.header.baseline.is_none();
-        let made = (cell.ring).receive_cell(id.0, payload.header, payload.packed, &waiting);
-        match made.map(|made| made.state.check) {
+        match cell.receive(id, &payload, &waiting, places) {
             Ok(check) => {
                 cell.commands.insert(tick, commands);
                 while cell.commands.len() > COMMANDS {
@@ -241,7 +274,7 @@ impl ClientCells {
         let state = |made: &CellRebuilt, id| made.newest(id).map(|(since, _)| since);
         let mut shown = Vec::new();
         for id in ids {
-            let from = drawn(id, tick, &self.crossings, &rings, state);
+            let from = drawn_from(id, tick, &self.crossings, &rings, state);
             let since = from.and_then(|from| {
                 let ring = rings.iter().find(|(cell, _)| *cell == from.cell)?.1;
                 Some((from.cell, state(ring.get(from.tick)?, id)?))
@@ -678,6 +711,7 @@ impl CellClient {
             };
             let adopted = CellRebuilt::adopted(made, cell.frame, cell.ring.newest());
             if cell.ring.keep(adopted).is_ok() {
+                cell.tracks = Tracks::of(&made.snapshot, cell.frame.moved_steps);
                 cell.commands.insert(made.tick, commands.clone());
             }
         }

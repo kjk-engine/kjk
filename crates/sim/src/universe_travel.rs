@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use sim_core::craft::Journey;
 use sim_core::quat::{DVec3, cross, dot};
-use sim_core::universe::{CellFrame, CrossingEntry};
+use sim_core::universe::{CellFrame, CellKind, CrossingEntry};
 use sim_core::{CellId, CraftPos, DetQuat, InternId, MAX_ORIGIN_MM, SimId, SimRng};
 use sim_world::travel::{Cruise, Descent, Goal, Jump, Refusal, Travel};
 use space_api::records::BodyKind;
@@ -598,7 +598,7 @@ impl Universe {
     /// A host that records the game records this too (`RecordedCellLifecycle`).
     pub fn interrupt_travel(&mut self, id: SimId) -> bool {
         let travel = self.craft(id).and_then(|craft| craft.travel);
-        let ends = travel.is_some_and(|on| !matches!(on, Travel::Descent(_)));
+        let ends = travel.is_some_and(|on| !matches!(on, Travel::Descent(_) | Travel::Moored(_)));
         if ends {
             self.space.journeys.interrupts.insert(id);
         }
@@ -621,7 +621,7 @@ impl Universe {
                 let gone = now.saturating_sub(jump.since_ms).min(whole);
                 self.pull_out((cell, id), &ship, (&jump, gone, whole), None, &sky);
             }
-            Some(Travel::Descent(_)) | None => {}
+            Some(Travel::Descent(_) | Travel::Moored(_)) | None => {}
         }
     }
 
@@ -652,12 +652,14 @@ impl Universe {
                     Travel::Cruise(cruise) => self.fly_on(cell, id, cruise),
                     Travel::Jump(jump) => self.jump_on(cell, id, jump),
                     Travel::Descent(descent) => self.descend((cell, id), descent, &mut went),
+                    Travel::Moored(_) => {}
                 }
             }
         }
         self.bring_ambushes();
         let before = clock.time_ms.saturating_sub(u64::from(clock.msec));
         if before / LOOKS_MS != clock.time_ms / LOOKS_MS {
+            went.extend(self.moor_ships());
             self.forget_journeys();
             self.chart_ships();
         }
@@ -756,7 +758,7 @@ impl Universe {
             .collect()
     }
 
-    fn put_travel(&mut self, cell: CellId, id: SimId, travel: Option<Travel>) {
+    pub(crate) fn put_travel(&mut self, cell: CellId, id: SimId, travel: Option<Travel>) {
         if let Some(cell) = self.cell_mut(cell) {
             craft_travel::set(&mut cell.sim_mut().world, id, travel);
         }
@@ -841,9 +843,13 @@ impl Universe {
         if !is_open {
             return self.order_launch((cell, id), &ship, order);
         }
+        if let Some(Travel::Moored(site)) = ship.travel {
+            return self.cast_off((cell, id), &ship, site, order);
+        }
         let sky = self.sky(cell).ok_or(Refusal::NotNow)?;
         let goal = match (order, ship.travel) {
-            (_, Some(Travel::Jump(_) | Travel::Descent(_))) | (TravelOrder::Stop, None) => {
+            (_, Some(Travel::Jump(_) | Travel::Descent(_) | Travel::Moored(_)))
+            | (TravelOrder::Stop, None) => {
                 return Err(Refusal::NotNow);
             }
             (TravelOrder::Stop, Some(Travel::Charging { goal, .. })) => {
@@ -963,8 +969,11 @@ impl Universe {
     }
 
     /// Whether every player on board has the cell that the ship `id` goes to. The ship could
-    /// go since `from_ms`. It waits for them, but not for ever.
-    pub(crate) fn crew_has_berth(&self, id: SimId, from_ms: u64) -> bool {
+    /// go since `from_ms`. It waits for them, but not for ever. A player who does not have the
+    /// cell in open space then counts as one who lost the connection ([`PortalWaits::late`]).
+    ///
+    /// [`PortalWaits::late`]: crate::PortalWaits::late
+    pub(crate) fn crew_has_berth(&mut self, id: SimId, from_ms: u64) -> bool {
         let Some(berth) = self.space.journeys.berths.get(&id) else {
             return true;
         };
@@ -973,9 +982,21 @@ impl Universe {
         let rules = self.rules();
         let most_ms = match self.space.journeys.is_on_way(berth.cell) {
             true => rules.space.cells.handoff_wait_ms,
-            false => rules.space.cells.client_wait_ms,
+            false => rules.space.cells.journey_wait_ms,
         };
-        !self.waits.on || berth.seats.iter().all(has) || waited_ms >= most_ms
+        if !self.waits.on || berth.seats.iter().all(has) {
+            return true;
+        }
+        if waited_ms < most_ms {
+            return false;
+        }
+        let frame = self.frames().get(&berth.cell);
+        if frame.is_some_and(|frame| frame.kind == CellKind::Space) {
+            let late = berth.seats.iter().filter(|seat| !has(seat));
+            let late: Vec<(Seat, CellId)> = late.map(|seat| (*seat, berth.cell)).collect();
+            self.waits.late.extend(late);
+        }
+        true
     }
 
     /// The ship `lead` came from another universe while it was on its way. It goes on in the
@@ -1032,7 +1053,7 @@ impl Universe {
                 system_of(sky.catalog.site(descent.site)?.of)?
             }
             Travel::Descent(descent) => descent.site,
-            Travel::Charging { .. } | Travel::Cruise(_) => return None,
+            Travel::Charging { .. } | Travel::Cruise(_) | Travel::Moored(_) => return None,
         };
         self.space.elsewhere.get(&place).copied()
     }
@@ -1140,7 +1161,7 @@ impl Universe {
             }
             Travel::Jump(jump) => self.told(id, TravelStep::Entered(jump.to)),
             Travel::Descent(descent) => self.told(id, TravelStep::Descending(descent.site)),
-            Travel::Charging { .. } => {}
+            Travel::Charging { .. } | Travel::Moored(_) => {}
         }
         Ok(())
     }

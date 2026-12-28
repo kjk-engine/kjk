@@ -192,7 +192,9 @@ The frigate also has a tractor beam. The key for the special part switches it on
 It pulls a ship that is up to 400 m away from the airlock on the left side. The key that
 docks lets the ship go again.
 
-Four ships of the games are vehicles too. `vehicle ebon_hawk` calls the Ebon Hawk in both games.
+Four ships of the games are vehicles too. A campaign with flights has the Ebon Hawk where the story
+has it ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md), "The ships of the story"). Everywhere else
+`vehicle ebon_hawk` calls it, in both games.
 In KOTOR, `vehicle leviathan` calls the Leviathan, which is 600 m long. In KOTOR 2,
 `vehicle harbinger` calls the Harbinger with 300 m, and `vehicle ravager` calls the Ravager with
 1,200 m. The games have a model of the Ebon Hawk alone, so kjk draws the other three from shapes. The insides of these ships are the areas of the games. A campaign with flights
@@ -530,6 +532,12 @@ the ship has landed. All of these rooms together can use half of the cells that 
 at once. The rule `space.insides.most_share` sets this share. A room that nobody is in gives up
 its place when an area or a group of ships in space needs it, and it comes back later. A player
 whose ship has no room at the moment stays in the seat.
+
+In such a room and in open space, only 48 characters act in every tick of the game. These are
+the characters of the players and those nearest to them. The others act in every fifth tick, and
+then they do as much as in five ticks. The rules are `space.cells.most_lively` and
+`space.cells.slow_every`. The limit counts for each room and each part of space alone, because
+each of them is stepped on a thread of its own. An area on the ground has no such limit.
 
 #### Gravity inside of a ship
 
@@ -1861,10 +1869,10 @@ The game writes these values for layouts and view mods. On foot only
 | `vehicle_handling` | The models `hover`, `wheeled`, `walker`, `rail`, `atmosphere` and `space`. |
 | `vehicle_ai` | The AI pilots `fighter` and `captain`, and `helm`, which carries out orders. |
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
-| `server_port` | The ports of a server without game files and of the space stage, and which of them run. The server and the game make the same port from its name (`docs/SERVER.md`). |
+| `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on
@@ -1878,7 +1886,7 @@ squads (`world/craft_squads.rs`), the functions of mods for parts and AI pilots
 (`world/craft_hooks.rs`, `world/craft_parts.rs`, `world/craft_plans.rs`), the escape pods and wrecks (`world/craft_pods.rs`), the objects in space (`world/craft_objects.rs`), the ship fights that take the place of turret fights
 (`world/ship_fight.rs`), the mounts (`world/craft_mounts.rs`) and what a vehicle can
 run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`), the crews that board each other's ships (`universe_boarding.rs`), the ramps of ships that have landed (`universe_ramps.rs`), the seats inside a ship
-(`universe_aboard.rs`) and the rooms and areas that ships get by themselves (`universe_insides.rs`). `docs/SIM.md` describes these two.
+(`universe_aboard.rs`) and the rooms and areas that ships get by themselves (`universe_insides.rs`). `docs/SIM.md` describes these two. The ships of the story of a game are in `universe_story_ships.rs`.
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
 `crates/vehicle_api/src/inside.rs` makes the boxes of the rooms from the record.
 `crates/game/src/ship_rooms.rs` makes the model of the rooms and works out the light of the lamps.
@@ -1999,6 +2007,11 @@ the cell of the area to the ship. The cells of the other areas of the ship are a
 the first one. The origin of an area is not the middle of the ship. `VehicleDef::seen_inside` says
 where the ship is for somebody in the area, and `VehicleDef::body_of_inside` says where the area is
 for everybody outside. The checks are the group `areas inside of ships` of `kjk sim probes`.
+
+Only a campaign asks its host for the areas inside of ships, and a campaign runs in one process. A
+ship whose inside is an area cannot go to another universe of a server
+(`HandoffRefused::AreaInside`), because each universe has an area only once. The ships of a server
+have rooms, and those go along.
 
 The computer of the player who steers predicts the vehicle, so the controls
 answer at once. The host sends the exact state, and the prediction starts again
@@ -2143,8 +2156,8 @@ for 10 seconds gets a cell of its own. The origin of a cell moves along with its
 ships. A cell that no player needs is stored, and it comes back when a ship comes
 close. The numbers are in `data/rules/space.toml`.
 
-A host has to turn this on. The game does not do that yet, because a game that is
-played alone has only one cell with ships.
+A host has to turn this on. The server does it for its universes, and the game does it for
+a campaign with flights (`game::campaign_host`). KOTOR and TSL without flights never do.
 
 The check `space cells` covers each of these steps in the simulation. The check `six
 pilots` is a session with six players who meet, part and meet again. Their packets

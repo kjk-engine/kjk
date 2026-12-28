@@ -396,9 +396,9 @@ impl Painted {
 fn paint(made: &CellRebuilt, spot: Spot, put: &[Put<'_>], gone: &[SimId]) -> Arc<Snapshot> {
     let way = spot.since(made.frame.moved_steps);
     if way == RigidXform::IDENTITY && put.is_empty() && gone.is_empty() {
-        return made.snapshot.clone();
+        return made.shown.clone();
     }
-    let mut snapshot = (*made.snapshot).clone();
+    let mut snapshot = (*made.shown).clone();
     if way != RigidXform::IDENTITY {
         snapshot.rebase(way);
     }
@@ -666,5 +666,130 @@ impl Pictures {
         };
         let others = self.cells.iter().filter(|one| view.cell != Some(one.cell));
         self.others = others.filter_map(show).collect();
+    }
+}
+
+/// Checks for `kjk net probes`.
+#[cfg(feature = "probes")]
+pub(crate) mod probes {
+    use sim::{CellKind, SimWorld, WorldConfig};
+
+    use super::*;
+    use crate::codec::{CELL_RING, Rebuilt};
+    use crate::probes::Probes;
+
+    /// The space around a station, the room inside of a ship with the player, and the cell that
+    /// the ship gets for its journey.
+    const STATION: CellId = CellId(0);
+    const ROOM: CellId = CellId(1);
+    const JOURNEY: CellId = CellId(2);
+    /// The ship goes into that cell in this tick.
+    const GOES: u64 = 10;
+    const LAST: u64 = 24;
+    /// The origins of the two cells in space, and where the ship begins, in millimetres.
+    const ORIGINS_MM: [i64; 2] = [0, 1_000_000];
+    const BEGINS_MM: i64 = 500_000;
+    /// The ship flies 100 m in a second, so it flies this far in a microsecond and in a tick.
+    const MM_A_US: f64 = 0.1;
+    const MM_A_TICK: i64 = 800;
+
+    /// The frame of `cell` at `tick`. The room is measured from the cell that the ship is in.
+    fn frame(cell: CellId, tick: u64) -> CellFrame {
+        let ship = BEGINS_MM + MM_A_TICK * tick as i64;
+        let (parent, x) = match (cell, tick < GOES) {
+            (STATION, _) => (None, ORIGINS_MM[0]),
+            (JOURNEY, _) => (None, ORIGINS_MM[1]),
+            (_, true) => (Some(STATION), ship - ORIGINS_MM[0]),
+            (_, false) => (Some(JOURNEY), ship - ORIGINS_MM[1]),
+        };
+        let kind = match parent {
+            Some(_) => CellKind::Interior,
+            None => CellKind::Space,
+        };
+        CellFrame {
+            parent,
+            origin_mm: [x, 0, 0],
+            ..CellFrame::root(cell).of_kind(kind)
+        }
+    }
+
+    /// How far from their places the client draws the two cells in space, in millimetres at
+    /// most, and in how many pictures it had both of them and only one of them. It gets the
+    /// snapshots of the ship's new cell from the tick `from` on.
+    fn draws(from: u64) -> Result<(f64, [usize; 2]), String> {
+        let level = sim::determinism::proving_ground();
+        let world = SimWorld::new(WorldConfig::one_seat(), level);
+        let mut world = world.map_err(|error| error.to_string())?;
+        let snapshot = world.snapshot();
+        let ring = |cell: CellId, from: u64| -> Result<ClientRing<CellRebuilt>, String> {
+            let mut ring = ClientRing::new(1, CELL_RING);
+            for tick in (from..=LAST).step_by(2) {
+                let mut then = snapshot.clone();
+                then.tick = tick;
+                let made = CellRebuilt::adopted(&Rebuilt::of(then), frame(cell, tick), None);
+                (ring.keep_cell(made)).map_err(|error| format!("{error:?}"))?;
+            }
+            Ok(ring)
+        };
+        let rings = [ring(STATION, 2)?, ring(ROOM, 2)?, ring(JOURNEY, from)?];
+        let crossings = ClientCrossings::default();
+        let (rate, mut pictures) = (TickRate::default(), Pictures::default());
+        let view = Spot::of(&frame(ROOM, LAST));
+        let (mut most_mm, mut seen) = (0.0_f64, [0; 2]);
+        for (news, us) in (time_us(rate, 2)..=time_us(rate, LAST))
+            .step_by(3_000)
+            .enumerate()
+        {
+            // Later snapshots have not arrived yet.
+            let known = |cell: CellId, ring: &ClientRing<CellRebuilt>| {
+                let first = ring.after(0).next().map_or(0, |made| made.state.tick);
+                cell != JOURNEY || time_us(rate, first) <= us + time_us(rate, 2)
+            };
+            let known = Known {
+                rate,
+                rings: ([STATION, ROOM, JOURNEY].into_iter().zip(&rings))
+                    .filter(|(cell, ring)| known(*cell, ring))
+                    .collect(),
+                crossings: &crossings,
+            };
+            pictures.draw(&known, news as u64, us, view);
+            if pictures.of(view).is_none() {
+                return Err(format!("the room is not drawn at {us} µs"));
+            }
+            let ship = BEGINS_MM as f64 + us as f64 * MM_A_US;
+            for other in &pictures.others {
+                let own = ORIGINS_MM[usize::from(other.cell == JOURNEY)];
+                let at = other
+                    .way
+                    .apply_metres([0.0; 3])
+                    .map(|part| f64::from(part) * 1e3);
+                most_mm = most_mm.max((at[0] - (own as f64 - ship)).abs());
+            }
+            match pictures.others.len() {
+                2 => seen[0] += 1,
+                1 => seen[1] += 1,
+                _ => {}
+            }
+        }
+        Ok((most_mm, seen))
+    }
+
+    /// A ship leaves the cell at a station. The room inside of it is then measured from another
+    /// cell than before.
+    pub(crate) fn probes(probes: &mut Probes) {
+        let (early, late) = (draws(2), draws(GOES + 6));
+        let is_right = |made: &Result<(f64, [usize; 2]), String>| {
+            made.as_ref().is_ok_and(|(most_mm, _)| *most_mm < 1.0)
+        };
+        let all = matches!(early, Ok((_, [both, 0])) if both > 0);
+        let some = matches!(late, Ok((_, [both, one])) if both > 0 && one > 0);
+        probes.check(
+            "a ship with a room goes into another cell",
+            "the client draws both cells within 1 mm of their places, also when it gets the new cell late",
+            is_right(&early) && is_right(&late) && all && some,
+            format!(
+                "farthest off in mm, and pictures with both cells and with one: {early:?}; with the new cell 6 ticks late {late:?}"
+            ),
+        );
     }
 }

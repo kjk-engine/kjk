@@ -119,6 +119,7 @@ mod universe_ramps;
 mod universe_riders;
 mod universe_space;
 pub mod universe_stash;
+mod universe_story_ships;
 mod universe_traffic;
 mod universe_travel;
 mod universe_traveller;

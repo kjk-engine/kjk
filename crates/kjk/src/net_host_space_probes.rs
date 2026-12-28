@@ -410,6 +410,7 @@ fn alone(courtyard: bool) -> Result<String, String> {
         ended: None,
     };
     let begun = Instant::now();
+    let mut ticks = 0;
     for turn in 0u32.. {
         let now = solo::now();
         while let Some(datagram) = Transport::recv(&mut udp) {
@@ -428,6 +429,7 @@ fn alone(courtyard: bool) -> Result<String, String> {
             player.fly(turn / 250);
         }
         player.client.frame(now, Command::default());
+        ticks = (player.client.authority()).map_or(ticks, |world| world.tick);
         while let Some((to, bytes)) = player.client.poll_transmit(now) {
             Transport::send(&mut udp, to, &bytes);
         }
@@ -441,7 +443,9 @@ fn alone(courtyard: bool) -> Result<String, String> {
             let (been, ended) = (&player.been, &player.ended);
             return check(
                 is_right,
-                format!("the player was in {been:?} within {took:.0} s. Then: {ended:?}"),
+                format!(
+                    "the player was in {been:?} within {took:.0} s, in which the world took {ticks} ticks. Then: {ended:?}"
+                ),
             );
         }
         std::thread::sleep(Duration::from_millis(2));

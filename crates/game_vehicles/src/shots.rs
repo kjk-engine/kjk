@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use kjk_game::fx_model::{Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::hud_api::{
-    DrawnCrafts, DrawnShot, DrawnShots, PresentedSnapshot, SceneSwap, ShotKey,
+    DrawnCrafts, DrawnShot, DrawnShots, OwnView, PresentedSnapshot, SceneSwap, ShotKey,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
@@ -395,12 +395,30 @@ impl Flash {
     }
 }
 
+impl Shots {
+    /// Moves what was drawn in the last frame by `by` metres, because the origin of the cell
+    /// moved.
+    fn follow_origin(&mut self, by: DVec3) {
+        for shot in self.flying.values_mut() {
+            shot.exact += by;
+            shot.at = shot.exact.as_vec3();
+        }
+        for flash in self.flashes.iter_mut().filter(|flash| flash.on.is_none()) {
+            flash.at += by;
+        }
+        for wreck in self.wrecks.values_mut() {
+            wreck.exact += by;
+        }
+    }
+}
+
 /// Draws every shot and every hit, and asks for their sounds.
 #[allow(clippy::too_many_arguments)]
 pub fn draw<H: RenderHub>(
     mut shots: ResMut<Shots>,
     (drawn, crafts): (Res<DrawnShots>, Res<DrawnCrafts>),
-    (presented, swap, time): (Res<PresentedSnapshot>, Res<SceneSwap>, Res<Time>),
+    (presented, own): (Res<PresentedSnapshot>, Option<Res<OwnView>>),
+    (swap, time): (Res<SceneSwap>, Res<Time>),
     primary: PrimaryScene,
     (cameras, origin): (
         Query<&GlobalTransform, SceneCamera>,
@@ -415,6 +433,11 @@ pub fn draw<H: RenderHub>(
     let shots = &mut *shots;
     if shots.space.is_some_and(|space| !transforms.contains(space)) {
         *shots = Shots::default();
+    }
+    if let Some(way) = own.and_then(|own| own.moved) {
+        shots.follow_origin(DVec3::from_array(
+            way.delta_mm.map(|mm| mm as f64 / 1_000.0),
+        ));
     }
     let catalog = swap.level.vehicles();
     let mut gone = std::mem::take(&mut shots.wrecks);

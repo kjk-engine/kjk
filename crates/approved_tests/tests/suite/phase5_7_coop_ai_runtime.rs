@@ -739,10 +739,11 @@ fn old_unpause_snapshot_loads() {
         out.push(rule_byte);
         out.extend_from_slice(&ready_mask.to_le_bytes());
         // Copy ai_styles + mod_nav_goals + mod_facing_goals, skip Phase D's 5 bytes
-        // plus M3's 2-byte empty `link_crossings` length and the 2-byte empty lengths of
-        // `crafts` and `shots`, copy remaining cold/mod sections.
+        // plus M3's 2-byte empty `link_crossings` length, the 2-byte empty lengths of
+        // `crafts` and `shots` and the 1-byte empty length of `absent`, copy remaining
+        // cold/mod sections.
         out.extend_from_slice(&current[ai_styles_at..phase_d_tail_at]);
-        out.extend_from_slice(&current[phase_d_tail_at + 11..newest_at]);
+        out.extend_from_slice(&current[phase_d_tail_at + 12..newest_at]);
         out.extend_from_slice(&current[newest_end..]);
         out
     };

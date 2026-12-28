@@ -1241,13 +1241,19 @@ impl<'a> Payload<'a> {
     /// The seat commands, coded against `base` (the baseline's; empty for
     /// a keyframe).
     pub fn read_seats(&self, base: &TickInput) -> Result<TickInput, WireError> {
-        self.read_behind(base).map(|(commands, _)| commands)
+        self.read_all(base).map(|(commands, ..)| commands)
     }
 
     /// The seat commands, and the places of the rows that wait
     /// (`codec::CellState::waiting`). A classic payload does not say which
     /// rows wait.
     pub fn read_behind(&self, base: &TickInput) -> Result<(TickInput, Vec<u32>), WireError> {
+        (self.read_all(base)).map(|(commands, waiting, _)| (commands, waiting))
+    }
+
+    /// `read_behind`, and the places of the crafts that the player only sees, which `drawn::read`
+    /// reads.
+    pub fn read_all(&self, base: &TickInput) -> Result<(TickInput, Vec<u32>, &'a [u8]), WireError> {
         let mut input = Reader::new(self.seats);
         let count = input.count("seats", usize::from(MAX_SEATS))?;
         let mut commands = TickInput::default();
@@ -1262,17 +1268,20 @@ impl<'a> Payload<'a> {
             commands.insert(Seat(seat), read_command(&mut input, &before)?);
         }
         let mut waiting = Vec::new();
+        let mut drawn = &[][..];
         if self.form == Form::Cell {
             waiting = read_waiting(&mut input)?;
-            // What the player only sees, and what only the player knows. A
-            // later host may send some, which this build does not read.
-            for what in ["view only", "private"] {
+            let mut section = |what| {
                 let len = input.count(what, MAX_PARTS * PART)?;
-                input.take(len, what)?;
-            }
+                input.take(len, what)
+            };
+            drawn = section("view only")?;
+            // What only the player knows. A later host may send some, which this
+            // build does not read.
+            section("private")?;
         }
         input.finish()?;
-        Ok((commands, waiting))
+        Ok((commands, waiting, drawn))
     }
 }
 
@@ -1340,7 +1349,8 @@ pub fn put_payload_body_for(
 
 /// Appends what follows the cell form of a snapshot (`parts`): the seat
 /// commands, the places of the rows that wait (`codec::CellState::waiting`),
-/// and the two sections that are always empty yet. A place is written as its
+/// the crafts that the player only sees (`drawn::Chosen::places`), and a section
+/// that is always empty yet. The place of a row is written as its
 /// distance from the row after the last one, so it needs one byte unless more
 /// than 127 rows are between them.
 pub fn put_cell_seats(
@@ -1349,6 +1359,7 @@ pub fn put_cell_seats(
     base: &TickInput,
     only_seat: Option<Seat>,
     waiting: impl ExactSizeIterator<Item = u32>,
+    drawn: &[u8],
 ) {
     put_seats(out, commands, base, only_seat);
     put_varint(out, waiting.len() as u64);
@@ -1357,7 +1368,9 @@ pub fn put_cell_seats(
         put_varint(out, u64::from(at - next));
         next = at + 1;
     }
-    out.extend_from_slice(&[0, 0]);
+    put_varint(out, drawn.len() as u64);
+    out.extend_from_slice(drawn);
+    out.push(0);
 }
 
 fn put_seats(out: &mut Vec<u8>, commands: &TickInput, base: &TickInput, only_seat: Option<Seat>) {

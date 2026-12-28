@@ -169,8 +169,15 @@ fn list_bytes(view: &CellState) -> usize {
     use crate::session::msg::put_cell_seats;
     let nobody = TickInput::default();
     let mut bytes = [Vec::new(), Vec::new()];
-    put_cell_seats(&mut bytes[0], &nobody, &nobody, None, view.waiting());
-    put_cell_seats(&mut bytes[1], &nobody, &nobody, None, std::iter::empty());
+    put_cell_seats(&mut bytes[0], &nobody, &nobody, None, view.waiting(), &[]);
+    put_cell_seats(
+        &mut bytes[1],
+        &nobody,
+        &nobody,
+        None,
+        std::iter::empty(),
+        &[],
+    );
     bytes[0].len() - bytes[1].len()
 }
 

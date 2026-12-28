@@ -103,6 +103,9 @@ pub enum HandoffRefused {
     NoRoom,
     /// The bytes or the levels are wrong.
     Damaged(String),
+    /// The inside of the ship is an area of the game. A universe has each area once, and only
+    /// the host that loaded it knows what belongs to it.
+    AreaInside,
 }
 
 impl std::fmt::Display for HandoffRefused {
@@ -120,6 +123,10 @@ impl std::fmt::Display for HandoffRefused {
             Self::Seat(seat) => write!(f, "{seat:?} is not free"),
             Self::NoRoom => write!(f, "there is no room for it"),
             Self::Damaged(why) => write!(f, "{why}"),
+            Self::AreaInside => write!(
+                f,
+                "the inside of the ship is an area of the game, and areas stay on their server"
+            ),
         }
     }
 }

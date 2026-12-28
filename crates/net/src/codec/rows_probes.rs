@@ -18,6 +18,7 @@ use super::{
 use crate::probes::{Probes, mutate, quietly};
 use crate::session::cells_probes::viewer::{self, Lane, Past, bytes_of, send};
 use crate::session::cells_rows::Wish;
+use crate::session::drawn_probes;
 
 /// The cell that the recorded run stands for.
 pub(super) const CELL: CellId = CellId(3);
@@ -39,8 +40,8 @@ pub(crate) fn probes() -> Probes {
 
 /// The snapshots of a run with 4 seats, and the frame of their cell. A third
 /// of the entities changes only in every eighth tick. The entities have
-/// three components, one of which comes and goes. The frame moves in every
-/// fourth tick.
+/// three components, one of which comes and goes. Six ships fight there. The
+/// frame moves in every fourth tick.
 fn recorded() -> Vec<(Snapshot, Arc<[u8]>)> {
     let run = determinism_run(4, 240);
     let shots = run.shots.iter().filter(|shot| shot.epoch == 0);
@@ -88,6 +89,7 @@ fn recorded() -> Vec<(Snapshot, Arc<[u8]>)> {
                     rows: rows(every, slow, size),
                 });
             }
+            drawn_probes::fight(&mut snapshot, 6);
             let frame = CellFrame::at_mm(CELL, [tick as i64 / 4 * 31, -5, 1 << 40])
                 .of_kind(CellKind::Interior);
             (snapshot, sim::cell_frame_bytes(&frame).into())
@@ -365,6 +367,23 @@ fn check_covers(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
                 let (hot, cold) = joined.split_at(row.hot.len() - 1);
                 (row.hot, row.cold) = (hot.into(), cold.into());
             }),
+        ),
+        (
+            "a craft missing".into(),
+            Box::new(|parts| drop(parts.crafts.pop())),
+        ),
+        (
+            "a craft's body".into(),
+            Box::new(|parts| flip(&mut parts.crafts[1].hot)),
+        ),
+        (
+            "what else a craft has".into(),
+            Box::new(|parts| flip(&mut parts.crafts[1].cold)),
+        ),
+        ("a shot".into(), Box::new(|parts| parts.shots[9] ^= 1)),
+        (
+            "the end of the tail".into(),
+            Box::new(|parts| parts.tail_end.push(1)),
         ),
         (
             "the modules left".into(),

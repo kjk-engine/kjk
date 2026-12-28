@@ -153,6 +153,8 @@ mod saber_styles_probes;
 #[cfg(feature = "probes")]
 mod sample_mods;
 #[cfg(feature = "probes")]
+mod server_areas_probes;
+#[cfg(feature = "probes")]
 mod sith_bleed_probes;
 #[cfg(feature = "probes")]
 mod space_pictures;

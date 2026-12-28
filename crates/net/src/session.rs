@@ -50,6 +50,9 @@ pub mod crowd;
 #[cfg(feature = "probes")]
 pub mod digest;
 mod doorways;
+pub mod drawn;
+#[cfg(feature = "probes")]
+pub(crate) mod drawn_probes;
 pub mod lobby;
 #[cfg(feature = "probes")]
 pub mod lobby_probes;

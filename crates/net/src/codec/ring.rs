@@ -217,6 +217,9 @@ pub struct ClientRing<R = Rebuilt> {
     epoch: u16,
     held: VecDeque<R>,
     capacity: usize,
+    /// The newest baseline that a frame named. The host uses it until it hears that the client
+    /// has a newer snapshot, so it stays even when newer snapshots fill the ring.
+    base: Option<u64>,
 }
 
 impl<R: Held> ClientRing<R> {
@@ -225,6 +228,7 @@ impl<R: Held> ClientRing<R> {
             epoch,
             held: VecDeque::with_capacity(capacity),
             capacity,
+            base: None,
         }
     }
 
@@ -242,6 +246,7 @@ impl<R: Held> ClientRing<R> {
         self.epoch = epoch;
         self.held.clear();
         self.held.extend(first);
+        self.base = None;
     }
 
     /// The newest snapshot held: what the client confirms.
@@ -323,11 +328,23 @@ impl<R: Held> ClientRing<R> {
         }
     }
 
+    /// The place of the snapshot that goes when a full ring takes another. It is the oldest one,
+    /// or the one after it while the oldest one is the baseline of the frames that come.
+    fn first_to_go(&self) -> usize {
+        let is_base = (self.held.front()).is_some_and(|oldest| self.base == Some(oldest.tick()));
+        usize::from(is_base && self.capacity > 1)
+    }
+
+    /// Whether a snapshot that would come to the place `at` is too old for the full ring.
+    fn is_stale(&self, at: usize) -> bool {
+        self.held.len() == self.capacity && at <= self.first_to_go()
+    }
+
     /// What `receive` does before the rebuild. The caller then rebuilds
     /// the frame, on a thread of its own if it wants, and hands the result
     /// to `keep`. Nothing may be kept in between.
     pub fn begin<'f>(
-        &self,
+        &mut self,
         header: FrameHeader,
         delta: &'f [u8],
     ) -> Result<Begun<'f, R::Base>, CodecError> {
@@ -340,18 +357,19 @@ impl<R: Held> ClientRing<R> {
         match self.held.binary_search_by_key(&header.tick, R::tick) {
             Ok(held) if self.holds(&header) => return Ok(Begun::Held(held)),
             Ok(_) => {}
-            Err(0) if self.held.len() == self.capacity => {
+            Err(at) if self.is_stale(at) => {
                 return Err(CodecError::Stale { tick: header.tick });
             }
             Err(_) => {}
         }
         let base = match header.baseline {
             None => None,
-            Some(tick) => Some(
-                self.get(tick)
-                    .ok_or(CodecError::NoBaseline { tick })?
-                    .base(),
-            ),
+            Some(tick) => {
+                let held = self.get(tick).ok_or(CodecError::NoBaseline { tick })?;
+                let base = held.base();
+                self.base = self.base.max(Some(tick));
+                Some(base)
+            }
         };
         Ok(Begun::New {
             header,
@@ -372,17 +390,19 @@ impl<R: Held> ClientRing<R> {
                 return Ok(&self.held[held]);
             }
             Ok(held) => return Ok(&self.held[held]),
-            Err(0) if self.held.len() == self.capacity => {
+            Err(at) if self.is_stale(at) => {
                 return Err(CodecError::Stale {
                     tick: rebuilt.tick(),
                 });
             }
             Err(at) => at,
         };
+        let is_full = self.held.len() == self.capacity;
+        let gone = self.first_to_go();
         self.held.insert(at, rebuilt);
-        // Over-full only if it was full, when `at` is past the oldest.
-        let at = if self.held.len() > self.capacity {
-            self.held.pop_front();
+        // In a full ring `at` is past the one that goes.
+        let at = if is_full {
+            self.held.remove(gone);
             at - 1
         } else {
             at

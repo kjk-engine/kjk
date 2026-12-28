@@ -36,6 +36,12 @@ impl Throttle {
         }
     }
 
+    /// The bytes that each send can have when one goes every `every_us` microseconds, if there is
+    /// a limit.
+    pub fn per_send(&self, every_us: u64) -> Option<usize> {
+        usize::try_from(self.most? * every_us / 1_000_000).ok()
+    }
+
     pub fn blocked(&self, now: NetTime) -> bool {
         self.most.is_some() && now < self.free_at
     }

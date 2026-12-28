@@ -45,6 +45,8 @@ pub(crate) struct Seen {
     pub has_given_up: bool,
     /// Whether its pilot gets away from its enemies.
     pub flees: bool,
+    /// How easy its kind of ship is to find.
+    pub signature: f32,
 }
 
 /// The crafts of `ids` that are in the cell.
@@ -94,6 +96,7 @@ pub(crate) fn look(world: &mut World, ids: &BTreeSet<SimId>) -> BTreeMap<SimId, 
                 has_given_up: pilot.is_some_and(|pilot| pilot.choice == Choice::Surrender),
                 flees: pilot
                     .is_some_and(|pilot| matches!(pilot.choice, Choice::Flee | Choice::DropCargo)),
+                signature: vehicle.record.signature,
             };
             Some((id.0, seen))
         })

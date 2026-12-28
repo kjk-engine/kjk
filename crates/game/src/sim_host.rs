@@ -370,6 +370,9 @@ pub struct OwnView {
     /// The other cells that the client has, such as the one in which the ship around the
     /// player's character flies.
     pub others: Vec<net::session::client::CellPicture>,
+    /// The way from the places of the last frame to those of this one. It is only there in the
+    /// frame in which the origin of the shown cell has moved.
+    pub moved: Option<sim::RigidXform>,
     /// The people in the room of the ship in which the player's character sits. They are only
     /// there while the camera is at its eyes.
     pub walkers: Option<crate::ship_inside::Walkers>,
@@ -1529,6 +1532,7 @@ impl Plugin for SimHostPlugin {
                             .run_if(resource_exists::<Authority>),
                         (
                             crate::net_join::advance,
+                            crate::net_cells::follow_origin,
                             crate::net_cells::follow,
                             crate::campaign_view::systems(),
                             crate::own_character::choose,

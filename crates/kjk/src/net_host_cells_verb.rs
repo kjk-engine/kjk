@@ -401,6 +401,7 @@ fn play(
         spec.address.port()
     );
 
+    let _timer = net::io::FineTimer::start();
     let until = solo::now().plus(spec.seconds * 1_000_000);
     let (mut events, mut most) = (Vec::new(), 0);
     loop {

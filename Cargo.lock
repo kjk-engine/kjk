@@ -5105,6 +5105,7 @@ name = "kjk_server"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "collision",
  "combat_builtin",
  "content_catalog",
  "ctrlc",
@@ -7662,18 +7663,23 @@ dependencies = [
 name = "server_port"
 version = "0.0.0"
 dependencies = [
+ "asset_odyssey",
+ "blake3",
  "collision",
  "content_catalog",
  "faction_api",
  "faction_builtin",
+ "fmt_odyssey",
  "kjk_anim",
  "net",
  "record",
+ "session",
  "sim",
  "sim_core",
  "space_api",
  "universe_host",
  "vehicle_api",
+ "vfs",
 ]
 
 [[package]]

@@ -288,8 +288,14 @@ fn capsules() -> Result<String, String> {
 /// The player leaves in the middle of the fight and comes back after a long time. The fight has
 /// ended by itself, and only one side can still fight. Nothing more happens afterwards.
 fn ends_alone() -> Result<String, String> {
+    let armed = |ships: &BTreeMap<SimId, Found>, is_raider: bool| {
+        let mut ships = ships.values().filter(|ship| ship.hull > 0);
+        ships.any(|ship| ship.faction.is_some_and(|own| (own == 1) == is_raider))
+    };
     let mut trip = near_battle(NEAR)?;
-    trip.fly(Command::default(), 5.0)?;
+    trip.fly(Command::default(), 2.0)?;
+    let at_first = found(&mut trip)?;
+    let both_fight = armed(&at_first, true) && armed(&at_first, false);
     put_at(&mut trip, FAR)?;
     trip.fly(Command::default(), 1.1)?;
     let left = trip.drive.universe.encounter_ships(id(BATTLE));
@@ -305,19 +311,17 @@ fn ends_alone() -> Result<String, String> {
     put_at(&mut trip, NEAR)?;
     trip.fly(Command::default(), 1.1)?;
     let back = found(&mut trip)?;
-    let armed = |is_raider: bool| {
-        let mut ships = back.values().filter(|ship| ship.hull > 0);
-        ships.any(|ship| ship.faction.is_some_and(|own| (own == 1) == is_raider))
-    };
-    let (raiders, others) = (armed(true), armed(false));
+    let (raiders, others) = (armed(&back, true), armed(&back, false));
     check(
-        left == Some(5)
+        // A ship can be destroyed before the player leaves.
+        both_fight
+            && left.is_some_and(|ships| (2..=5).contains(&ships))
             && seen[0] == seen[1]
             && seen[0].1 == 0
             && seen[0].0 == Some(back.len())
             && !(raiders && others),
         format!(
-            "{left:?} ships were at the place when the player left after 5 s. Two hours later there were {:?}, and an hour after that {:?}. Raiders who can fight are there {raiders}, and others who can fight {others}",
+            "{left:?} ships were at the place when the player left after 2 s, and both sides could still fight: {both_fight}. Two hours later there were {:?}, and an hour after that {:?}. Raiders who can fight are there {raiders}, and others who can fight {others}",
             seen[0].0, seen[1].0
         ),
     )

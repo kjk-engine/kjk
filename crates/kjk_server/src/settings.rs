@@ -42,10 +42,15 @@ pub struct Settings {
     pub ships: u8,
     /// Players have to know it.
     pub password: Option<String>,
+    /// The most that each player is sent, in thousands of bytes per second. With 0 there is no
+    /// limit.
+    pub player_kb_s: u32,
     /// Players have to have the same build. Without the setting it is that of the program.
     pub build: String,
     /// Record files that change the star systems and the vehicles.
     pub records: Vec<PathBuf>,
+    /// The folders of KOTOR 1 and KOTOR 2. With them ships can land in the areas of KOTOR 1.
+    pub games: Option<[PathBuf; 2]>,
     /// A universe is saved after so many seconds in any case.
     pub save_every_s: u32,
     /// So many recordings of each universe are kept. Each one has a minute. With 0 there are
@@ -82,8 +87,14 @@ impl Settings {
                 true => Some(all.text("password")?),
                 false => None,
             },
+            player_kb_s: all.number("player_kb_s", 0, 0..=100_000)?,
             build: all.text_or("build", env!("KJK_GIT_SHA"))?,
             records: all.texts("records")?.into_iter().map(path).collect(),
+            games: match (all.has("kotor1"), all.has("kotor2")) {
+                (false, false) => None,
+                // The Force powers of KOTOR 2 are in KOTOR 1 too.
+                _ => Some([path(all.text("kotor1")?), path(all.text("kotor2")?)]),
+            },
             save_every_s: all.number("save_every_s", 30, 1..=3_600)?,
             recordings: all.number("recordings", 0, 0..=10_000)?,
             universes: all.universes()?,

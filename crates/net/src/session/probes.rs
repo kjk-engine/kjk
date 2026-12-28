@@ -1544,7 +1544,14 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
         let mut bytes = Vec::new();
         crate::codec::encode_cell(b.tick, b.parts(), base, &mut bytes);
         let waiting = waiting.iter().copied();
-        super::msg::put_cell_seats(&mut bytes, &input, &TickInput::default(), None, waiting);
+        super::msg::put_cell_seats(
+            &mut bytes,
+            &input,
+            &TickInput::default(),
+            None,
+            waiting,
+            &[],
+        );
         bytes
     });
     let large = vec![7; PART + 10];

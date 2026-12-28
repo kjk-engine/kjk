@@ -8,6 +8,7 @@ use net::codec::{CellRebuilt, Rebuilt};
 use net::session::correct_probes::{Correction, Corrections};
 use record::parse_record_toml;
 use sim::action::{Action, HelmOrder};
+use sim::combat::sheet::factions;
 use sim::probe::{Checks, check};
 use sim::{Command, Snapshot, TickInput, WorldConfig, buttons, cell_frame_bytes, read_cell_frame};
 use sim_core::universe::{CellFrame, CellKind, FrameForces, GravityField, MOST_FRAMES_ABOVE};
@@ -18,7 +19,7 @@ use vehicle_api::VehicleCatalog;
 
 use crate::docks::level_of;
 use crate::squadron::board;
-use crate::{CELL, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, vehicles};
+use crate::{CELL, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, ground, vehicles};
 
 const OWNER: &str = "probe.forces";
 
@@ -58,6 +59,7 @@ fn numbers() -> Result<String, String> {
         gravity,
         medium: Medium::Air,
         forces: forces.map(|[speeds_up, turns]| FrameForces::of(speeds_up, turns)),
+        slows_people: true,
     };
     let (normal, still) = (GravityField::NORMAL, [0.0; 3]);
     let wheel = GravityField::Spin {
@@ -304,6 +306,75 @@ fn nests() -> Result<String, String> {
     )
 }
 
+/// So many people fall in a cell besides the player, from so many metres.
+const PEOPLE: usize = 60;
+const FALL_M: f32 = 3.0;
+
+/// In how many ticks each of the people moved while they fell in a cell of the kind `kind`, and
+/// in which tick each one came to the floor. Each one is a metre farther from the player than
+/// the one before.
+fn falls_in(kind: CellKind) -> Result<Vec<(u64, u64)>, String> {
+    let level = level_of("hall", ground(), &Arc::new(vehicles()?));
+    let frame = CellFrame::root(CELL).of_kind(kind);
+    let mut drive = Drive::among_cells(3, level, frame, 1)?;
+    drive.run(Command::default(), 0.2);
+    let mut people = Vec::new();
+    for nth in 0..PEOPLE {
+        let side = if nth % 2 == 0 { -1.0 } else { 1.0 };
+        let at = [2.0 + nth as f32, side, FALL_M].map(|metres| metres / UNIT);
+        let made =
+            (drive.universe).spawn_npc_in_cell(CELL, "CROWD", "n_crowd", at, 50, factions::NEUTRAL);
+        people.push(made.ok_or("the cell has no number left")?);
+    }
+    let heights = |drive: &mut Drive| -> Result<Vec<f32>, String> {
+        let world = world_of(drive, CELL)?;
+        let height = |id| {
+            let body = world.entities.iter().find(|entity| entity.id == id)?;
+            Some(body.player?.origin[2] * UNIT)
+        };
+        let all: Option<Vec<f32>> = people.iter().map(|id| height(*id)).collect();
+        all.ok_or("somebody is gone".to_string())
+    };
+    let mut falls = vec![(0, 0); PEOPLE];
+    let mut before = heights(&mut drive)?;
+    for tick in 1..=2 * TICKS_A_SECOND {
+        drive.step(Command::default(), None);
+        let now = heights(&mut drive)?;
+        for (fall, (was, is)) in falls.iter_mut().zip(before.iter().zip(&now)) {
+            if (was - is).abs() > 0.001 {
+                *fall = (fall.0 + 1, tick);
+            }
+        }
+        before = now;
+    }
+    Ok(falls)
+}
+
+/// Only the people nearest to the player move in every tick when too many are in a ship. The
+/// others fall just as fast.
+fn slow_people() -> Result<String, String> {
+    let rules = &rules::DEFAULTS.space.cells;
+    let [area, ship] = [CellKind::Module, CellKind::Interior].map(falls_in);
+    let (area, ship) = (area?, ship?);
+    // The character of the player is one of those who act in every tick.
+    let lively = usize::try_from(rules.most_lively).map_err(|error| error.to_string())? - 1;
+    let least = area.iter().map(|fall| fall.0).min().unwrap_or(0);
+    let (near, far) = ship.split_at(lively.min(ship.len()));
+    let is_same = near == &area[..near.len()];
+    let are_slow = (far.iter().zip(&area[near.len()..])).all(|(slow, usual)| {
+        slow.0.abs_diff(usual.0 / rules.slow_every) <= 2
+            && slow.1.abs_diff(usual.1) <= rules.slow_every
+    });
+    check(
+        least > 40 && is_same && !far.is_empty() && are_slow,
+        format!(
+            "in an area each one moved in at least {least} ticks of the fall. In a ship the nearest {} did the same: {is_same}. The others moved in so many ticks and were down in this one: {far:?}, and in the area it was {:?}",
+            near.len(),
+            &area[near.len()..]
+        ),
+    )
+}
+
 /// More checks of the probe group `rooms in ships`.
 pub fn probes() -> Checks {
     vec![
@@ -317,5 +388,6 @@ pub fn probes() -> Checks {
             feels_the_same_ahead(),
         ),
         ("cells lie at most five deep", nests()),
+        ("only so many people act in every tick", slow_people()),
     ]
 }

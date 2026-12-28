@@ -1498,7 +1498,7 @@ void GiveXPToCreature(object oCreature, int nGiveXPAmount);
     // Everything belongs to the party again.
     let desk = Arc::clone(&game.desk);
     let shared = Profile(Arc::new(move || asking(&desk, SessionRules::default())));
-    game.level = shop()?.with_mods(Some(Arc::new(shared)));
+    game.level = (game.level.clone()).with_mods(Some(Arc::new(shared)));
     game.reload()?;
     game.steps(2);
     let state = game.world.script_state();

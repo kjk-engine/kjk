@@ -1657,11 +1657,13 @@ fn populate_resources(
         gravity: level.kind().gravity(),
         medium: level.kind().medium(),
         forces: None,
+        slows_people: false,
     });
     world.insert_resource(sim_world::craft::CraftShots(snapshot.shots.clone()));
     world.insert_resource(sim_world::craft::CraftHits::default());
     world.insert_resource(history::crafts_of(snapshot));
     world.insert_resource(super::craft_seats::Insides::default());
+    world.insert_resource(super::craft_seats::Late::default());
     world.insert_resource(super::craft_facts::CellPlace::default());
     world.insert_resource(super::craft_facts::OwnShip::default());
     world.insert_resource(super::craft_detail::SimpleCrafts::default());

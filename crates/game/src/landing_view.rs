@@ -41,19 +41,32 @@ pub(crate) struct Way<'a> {
     site: &'a SiteDef,
     descent: Descent,
     now_ms: u64,
+    /// The story of the game has the ship at the area. Its pilot sees the planet from close by.
+    is_moored: bool,
 }
 
 /// The way on which the ship in `snapshot` is. The cell of such a ship has no other ship that
 /// does something else.
 pub(crate) fn way<'a>(snapshot: &Snapshot, universe: &'a UniverseCatalog) -> Option<Way<'a>> {
-    let descent = (snapshot.crafts.iter()).find_map(|(_, craft)| match craft.travel {
-        Some(Travel::Descent(descent)) => Some(descent),
-        _ => None,
-    })?;
+    let (descent, is_moored) =
+        (snapshot.crafts.iter()).find_map(|(_, craft)| match craft.travel {
+            Some(Travel::Descent(descent)) => Some((descent, false)),
+            // It is where a ship is that begins to take off.
+            Some(Travel::Moored(site)) => {
+                let descent = Descent {
+                    site,
+                    is_up: true,
+                    until_ms: u64::MAX,
+                };
+                Some((descent, true))
+            }
+            _ => None,
+        })?;
     Some(Way {
         site: universe.site(descent.site)?,
         descent,
         now_ms: snapshot.time_ms,
+        is_moored,
     })
 }
 
@@ -164,7 +177,7 @@ fn cover(mut air: ResMut<Air>, time: Res<Time>, own: Res<OwnView>, swap: Res<Sce
     let universe = swap.level.universe();
     let next = world_around(&own, &swap.level)
         .and_then(|(snapshot, _)| way(snapshot, universe))
-        .filter(Way::is_masked)
+        .filter(|way| way.is_masked() && !way.is_moored)
         .map(|way| way.air(universe));
     let now = air.toward(next, time.delta_secs());
     if *air != now {
