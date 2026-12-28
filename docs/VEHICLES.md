@@ -223,7 +223,8 @@ to repair a part.
   engine room of a ship that characters can walk in.
 - A crew member in an engineer's seat repairs the part that is damaged the most. This
   needs no key. The freighter and the frigate have such a seat. In the frigate a member of
-  the ship's own crew works there while the seat is empty.
+  the ship's own crew works there while the seat is empty. This member stops when the ship is out
+  of action. A character can still repair the engines or the reactor then, and the ship works again.
 - A station with a workshop repairs everything of a docked ship. The waystation is one.
 - A workshop on the ground repairs everything of a vehicle or a ship that stands beside it and that
   is not faster than 0.5 m/s. It does not work in open space.
@@ -512,6 +513,10 @@ at x = 0.
 kjk has these pieces, all under `kjk.vehicles:furniture/`: `chair`, `console`, `screen`, `bunk`,
 `holotable`, `table`, `bench`, `locker`, `crate`, `barrel`, `shelf`, `column`, `pipes`, `machine`,
 `reactor`, `engine`, `lamp`, `medical_bed`, `pod_hatch`, `airlock_hatch` and `ladder`.
+
+Leave at least 1.2 m between two pieces of furniture, or between a piece and a wall, where people
+walk through. A character is 0.76 m wide. In a narrower gap near a doorway, a character that walks
+fast can get stuck at the edge of the doorway.
 
 The game works out the light of the lamps once when it loads the room. The light of the lamps falls
 on the walls and the furniture, and they throw shadows.
@@ -1236,6 +1241,12 @@ ports is close to a free port of another vehicle, faces it and is slow enough. T
 limits are in the chapter "Docking" of [`RULEBOOK.md`](RULEBOOK.md). A port does
 not fit a port that is smaller than itself. The other vehicle then draws the ship to
 its port. An enemy ship does not open its ports until it is out of action.
+
+The hulls of the two ships must let their ports come within 3 m of each other. A port on the side of
+a ship should therefore be one of the outermost places of that side. The wings of the courier reach
+1.6 m past its airlock. A ship whose wings reach 3 m or more past its port cannot dock at another
+ship with a flat side. The check "every ship docks at every other one" in the group `docks` flies
+every pair of kjk's ships together, and the hulls have to let the ports come within 2 m.
 
 While two ships are docked, people walk through the doorway between their insides. A mod can shut
 this doorway. Its record names one of its components in the field `shut_by` of the port.
@@ -2300,6 +2311,11 @@ seat for that time. `crates/game_vehicles/src/riders.rs` draws the way between t
 seat, and holds the hands and the feet to their places. The check `riders` of `kjk sim probes` lets a
 player get on a bike and off it, and it measures each step of the drawn way. The check `hands and
 feet` measures how close a hand and a foot come to a place (`crates/game/src/limbs.rs`).
+
+The group `vehicle systems` of `kjk sim probes` builds every system that draws vehicles, ships and
+space, with the renderer of the game and without a window. A system that asks for the same data twice
+compiles, but the game stops with the error B0002 when it starts. This group finds such a system. The
+code is in `crates/game/src/system_probes.rs`.
 
 A shot is not an entity. `Snapshot::shots` has where it started, its speed and the
 time, and every computer works out where it is from these three. Only the host takes

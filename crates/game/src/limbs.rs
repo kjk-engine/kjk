@@ -9,6 +9,7 @@
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
 
+use crate::scene::to_mat4;
 use crate::transforms::Transforms;
 
 /// The nodes of an arm, for the left and the right side: the shoulder, the elbow, the wrist, and
@@ -65,10 +66,7 @@ impl Limbs {
             let mut all = model.nodes.iter();
             all.position(|node| node.name.eq_ignore_ascii_case(name))
         };
-        let place = |node: usize| {
-            let [.., at] = model.nodes[node].world;
-            Vec3::new(at[0], at[1], at[2])
-        };
+        let place = |node: usize| to_mat4(&model.nodes[node].world).w_axis.truncate();
         let limb = |names: [&str; 3], end: &dyn Fn(usize) -> End, hang: Vec3| {
             let [first, middle, last] = names.map(find);
             let (first, middle, last) = (first?, middle?, last?);
@@ -195,6 +193,9 @@ pub mod probes {
     /// How far an end may be from its place, in metres.
     const NEAR_M: f32 = 0.002;
 
+    /// How high the ankles of the body are over its soles, in metres.
+    const ANKLE_M: f32 = 0.1;
+
     /// The nodes of the body: the name, the parent and the place seen from the parent. The upper
     /// arm is 0.29 m long and the forearm 0.26 m. The palm is 0.08 m from the wrist. The body looks
     /// along its Y axis, and the arms hang down with the elbows a little to the back.
@@ -231,7 +232,7 @@ pub mod probes {
             let above = parent.map_or(IDENTITY, |parent| model.nodes[parent].world);
             let mut world = above;
             for (axis, by) in translation.into_iter().enumerate() {
-                world[3][axis] += by;
+                world[axis][3] += by;
             }
             model.nodes.push(NodeIr {
                 name: name.into(),
@@ -310,8 +311,9 @@ pub mod probes {
         Ok((end.distance(wanted), body))
     }
 
-    /// Hands and feet come to places in front of the body, beside it and over it. The bones keep
-    /// their lengths, an elbow goes down or to the back, and a knee goes to the front.
+    /// Hands and feet come to places in front of the body, beside it and over it. It is the sole that
+    /// comes to the place, and the ankle is over it. The bones keep their lengths, an elbow goes
+    /// down or to the back, and a knee goes to the front.
     fn reaches() -> Result<String, String> {
         let hands = [
             [-0.2, 0.4, 1.3],
@@ -322,6 +324,7 @@ pub mod probes {
         let feet = [[-0.1, 0.3, 0.4], [-0.3, 0.1, 0.2], [-0.15, 0.5, 0.6]];
         let places = (hands.iter().map(|at| (true, *at))).chain(feet.iter().map(|at| (false, *at)));
         let (mut most_off, mut most_longer, mut wrong) = (0.0_f32, 0.0_f32, Vec::new());
+        let mut ankles_off = 0.0_f32;
         for (is_arm, [x, y, z]) in places {
             for side in 0..2 {
                 let x = if side == 0 { x } else { -x };
@@ -330,6 +333,9 @@ pub mod probes {
                 let first = [[2, 6], [10, 13]][usize::from(!is_arm)][side];
                 let [root, middle, last] =
                     [0, 1, 2].map(|nth| body.stands(first + nth).translation);
+                if !is_arm {
+                    ankles_off = ankles_off.max((last.z - z - ANKLE_M).abs());
+                }
                 for (bone, node) in [(middle - root, first + 1), (last - middle, first + 2)] {
                     let long = Vec3::from_array(NODES[node].2).length();
                     most_longer = most_longer.max((bone.length() - long).abs());
@@ -346,10 +352,11 @@ pub mod probes {
             }
         }
         check(
-            most_off < NEAR_M && most_longer < NEAR_M && wrong.is_empty(),
+            most_off < NEAR_M && ankles_off < NEAR_M && most_longer < NEAR_M && wrong.is_empty(),
             format!(
-                "the ends are at most {:.2} mm off, the bones change by {:.2} mm, and these limbs bend to the wrong side: {wrong:?}",
+                "the ends are at most {:.2} mm off, the ankles are at most {:.2} mm from their height over the soles, the bones change by {:.2} mm, and these limbs bend to the wrong side: {wrong:?}",
                 most_off * 1_000.0,
+                ankles_off * 1_000.0,
                 most_longer * 1_000.0
             ),
         )

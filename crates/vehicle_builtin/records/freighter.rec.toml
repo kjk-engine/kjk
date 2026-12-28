@@ -306,7 +306,7 @@ furniture = [
     { kind = "kjk.vehicles:furniture/pipes", at = [9.35, 1.0, 1.08], facing_deg = 270, size = [0.3, 5.0, 0.4] },
     { kind = "kjk.vehicles:furniture/screen", at = [9.35, -1.0, 0.0], facing_deg = 90 },
     # The hold.
-    { kind = "kjk.vehicles:furniture/holotable", at = [3.6, 2.9, -1.0], size = [1.7, 1.7, 1.6] },
+    { kind = "kjk.vehicles:furniture/holotable", at = [3.6, 2.5, -1.0], size = [1.7, 1.7, 1.6] },
     { kind = "kjk.vehicles:furniture/table", at = [3.4, -3.0, -1.0], size = [0.9, 1.8, 0.75] },
     { kind = "kjk.vehicles:furniture/bench", at = [2.5, -3.0, -1.0] },
     { kind = "kjk.vehicles:furniture/crate", at = [-2.8, 4.0, -1.0] },

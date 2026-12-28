@@ -399,7 +399,7 @@ fn drifts() -> Result<String, String> {
 pub fn on_a_stage(
     stage: impl Fn(&VehicleCatalog, &VehicleDef) -> (String, LevelCraft),
 ) -> Result<String, String> {
-    let mut found = Vec::new();
+    let (mut done, mut wrong) = (Vec::new(), Vec::new());
     for name in [COURIER, FREIGHTER, "kjk.vehicles:vehicle/frigate"] {
         let whole = vehicles()?;
         let ship = whole.vehicle(InternId::of(name)).ok_or("no such ship")?;
@@ -430,11 +430,22 @@ pub fn on_a_stage(
         let is_gone = drive.state().is_err();
         let on = ship_of(&mut drive).and_then(|on| drive.universe.craft(on));
         let drifts = on.is_some_and(|on| is_a(&on, ADRIFT));
-        found.push((name, start.is_wreck && is_out && stays && is_gone && drifts));
+        let steps = [
+            ("it starts as a wreck", start.is_wreck),
+            ("it is out of action", is_out),
+            ("it stays for a while", stays),
+            ("it is gone afterwards", is_gone),
+            ("its pilot drifts", drifts),
+        ];
+        let failed = steps.iter().filter(|(_, is_right)| !is_right);
+        wrong.extend(failed.map(|(step, _)| format!("{name}: {step}")));
+        done.push(name);
     }
     check(
-        found.iter().all(|(_, is_right)| *is_right),
-        format!("each ship breaks up at its time, and its pilot drifts in space: {found:?}"),
+        wrong.is_empty(),
+        format!(
+            "each ship breaks up at its time, and its pilot drifts in space: {done:?}. Not true: {wrong:?}"
+        ),
     )
 }
 
