@@ -46,8 +46,10 @@ fn soles(now: &Snapshot, who: SimId, bike: &DrawnCraft) -> Option<Vec3> {
 fn watch(mut drive: Drive, first: impl FnOnce(&mut Drive, SimId)) -> Result<(Walk, Drive), String> {
     let who = drive.player();
     let mut before = Arc::new(drive.snapshot()?);
-    let (id, craft) = before.crafts.first().ok_or("there is no bike")?;
-    let (id, body) = (*id, craft.body.ok_or("the bike has no body")?);
+    // Somebody who rides is in the list too, without a body of a vehicle.
+    let (id, body) = (before.crafts.iter())
+        .find_map(|(id, craft)| Some((*id, craft.body?)))
+        .ok_or("there is no bike")?;
     let bike = |now: &Snapshot| {
         let craft = now.crafts.iter().find(|(own, _)| *own == id)?;
         Some(DrawnCraft::around(&craft.1.body?))
