@@ -1043,9 +1043,10 @@ mod level_tests {
         let levels = decode_rgba16f(&data, 256, 256).expect("levels");
         let lights = decode_rgba16f_f32(&data, 256, 256).expect("lights");
         for (level, light) in levels.as_chunks::<4>().0.iter().zip(lights) {
-            let root = light[0].clamp(0.0, 1.0);
-            let gamma = if root.is_nan() { 0.0 } else { root.powf(0.453_125) };
-            assert!((f32::from(level[0]) - gamma * 255.0).abs() < 0.51, "{light:?}");
+            let r4 = light[0].clamp(0.0, 1.0).sqrt().sqrt();
+            let (r8, r16) = (r4.sqrt(), r4.sqrt().sqrt());
+            let gamma = r4 * r8 * r16 * r16.sqrt().sqrt();
+            assert_eq!(level[0], (gamma * 255.0).round() as u8, "{light:?}");
             assert_eq!(level[0], level[1]);
             assert_eq!(level[0], level[2]);
             assert_eq!(level[3], (light[3].clamp(0.0, 1.0) * 255.0).round() as u8);
