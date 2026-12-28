@@ -938,7 +938,8 @@ fn settle(world: &mut World, entity: Entity, on: Attached) {
 }
 
 /// The ship that is closest to the character `who`, with a free seat in it where the character
-/// can sleep. That is no seat in which somebody steers.
+/// can sleep. It is never the seat of the pilot. A seat from which nobody steers comes before that
+/// of a copilot.
 pub(super) fn berth(world: &mut World, who: SimId) -> Option<(SimId, u8)> {
     let person = person_of(world, who)?;
     let vehicles = vehicles(world);
@@ -956,14 +957,17 @@ pub(super) fn berth(world: &mut World, who: SimId) -> Option<(SimId, u8)> {
     ships.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
     ships.iter().find_map(|(_, ship)| {
         let def = catalog.vehicle(ship.craft.class)?;
-        let nth = def.seats.iter().enumerate().find_map(|(nth, seat)| {
-            let place = (ship.id, u8::try_from(nth).ok()?);
-            let fits = !seat.steers()
+        let is_free = |nth: usize, seat: &SeatDef| {
+            let place = u8::try_from(nth).ok().map(|nth| (ship.id, nth));
+            Some(nth) != def.pilot_seat()
                 && !seat.is_remote()
-                && mod_factions::lets_in(world, person.side, seat.access());
-            (fits && free_seat(world, &person, &vehicles, place).is_some()).then_some(place.1)
-        });
-        Some((ship.id, nth?))
+                && mod_factions::lets_in(world, person.side, seat.access())
+                && place.is_some_and(|at| free_seat(world, &person, &vehicles, at).is_some())
+        };
+        let (nth, _) = (def.seats.iter().enumerate())
+            .filter(|(nth, seat)| is_free(*nth, seat))
+            .min_by_key(|(nth, seat)| (seat.steers(), *nth))?;
+        Some((ship.id, u8::try_from(nth).ok()?))
     })
 }
 
