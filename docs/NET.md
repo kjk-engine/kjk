@@ -599,6 +599,13 @@ needs (`Server::set_interest`).
   the trades and the pazaak matches of the cell end once, in the tick of the
   request.
 
+- The player who hosts a campaign with flights: the game of this player joins the host in the same
+  program over the network, as the others do. Before that, `Server::reserve_for_host` keeps a seat
+  for this player. It is the first seat, or the seat that the co-op lobby gave to the host when
+  another player has the first one. The first seat plays the main character. When its player leaves
+  for good, `Server::host_goes_first` sends the host's game away and lets it join again on the
+  first seat. A game that hosts for others through a relay reaches its own host directly.
+
 `kjk net probes` plays whole sessions with this loop over links that lose, delay
 and reorder packets (`universe_host::probes`). `--only TEXT` plays only those with
 the text in their name. `kjk net host-time` measures the

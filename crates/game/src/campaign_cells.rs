@@ -64,7 +64,7 @@ impl Known {
     }
 
     /// Gives a new cell to the module of `request`.
-    fn add(&self, request: InstallRequest) -> CellId {
+    pub(crate) fn add(&self, request: InstallRequest) -> CellId {
         let mut cells = self.lock();
         let last = cells.keys().next_back();
         let cell = last.map_or(FIRST, |last| CellId(last.0 + 1));

@@ -578,3 +578,7 @@ pub fn copy(universe: &mut Universe, seat: Seat) -> Result<Copy, String> {
         head,
     })
 }
+
+#[cfg(feature = "probes")]
+#[path = "campaign_host_probes.rs"]
+pub mod probes;

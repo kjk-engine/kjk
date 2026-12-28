@@ -697,7 +697,8 @@ allows it with `Universe::set_moves_players`. [`NET.md`](NET.md) describes the m
 
 `crates/game/src/campaign_host.rs` starts the host of a campaign with flights, and
 `crates/game/src/campaign_cells.rs` gives each module its cell. `crates/game/src/landing_view.rs`
-draws the way down for `masked`.
+draws the way down for `masked`. The checks are the groups `view of a landing` and `saves with
+flights` of `kjk sim probes`, and the group `sessions with cells` of `kjk net probes`.
 
 ### Star systems of a generator in the simulation
 

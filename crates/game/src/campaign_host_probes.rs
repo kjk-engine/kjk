@@ -1,0 +1,95 @@
+//! Checks of the file that a save of a campaign with flights has beside its world, and of the
+//! numbers that the modules of such a campaign get.
+
+use sim::probe::{Checks, check};
+
+use super::*;
+
+fn request(module: &str) -> InstallRequest {
+    InstallRequest {
+        game: "k1".into(),
+        module: module.into(),
+        arrival: "wp_door".into(),
+        seats: 3,
+        players: 2,
+    }
+}
+
+/// A campaign that was saved in its second module.
+fn saved() -> Result<Saved, String> {
+    let level = sim::determinism::proving_ground();
+    let home = CellId(1);
+    let world = SimWorld::new_with_rules(
+        WorldConfig::one_seat(),
+        level,
+        Arc::new(rules::RuleBook::defaults()),
+    );
+    let mut world = world.map_err(|why| why.to_string())?;
+    let hash = *blake3::hash(&world.snapshot().encode()).as_bytes();
+    let mut universe = Universe::from_single_cell(CellWorld::from_sim(home, world), 7);
+    Ok(Saved {
+        world: hash,
+        home,
+        known: [
+            (FIRST, request("danm13")),
+            (home, request("danm14aa")),
+            (CellId(5), request("tat_m17ab")),
+        ]
+        .into(),
+        head: universe.to_head().encode(),
+    })
+}
+
+/// The file is the same after it was read, and a damaged one is refused.
+fn is_read_again() -> Result<String, String> {
+    let saved = saved()?;
+    let bytes = saved.encode();
+    let read = Saved::decode(&bytes).map_err(|why| why.to_string())?;
+    let begins = read.begins()?;
+    let mut other = bytes.clone();
+    other[0] ^= 1;
+    let mut newer = bytes.clone();
+    newer[4] += 1;
+    let longer = [&bytes[..], &[0]].concat();
+    let wrong = [&other[..], &newer, &longer, &bytes[..bytes.len() - 1], &[]];
+    let refused = wrong.iter().filter(|wrong| Saved::decode(wrong).is_err());
+    let refused = refused.count();
+    check(
+        read == saved && begins == request("danm14aa") && refused == wrong.len(),
+        format!(
+            "the file has {} bytes and is the same after it was read: {}. The players begin in {}. {refused} of {} damaged files are refused",
+            bytes.len(),
+            read == saved,
+            begins.module,
+            wrong.len()
+        ),
+    )
+}
+
+/// A module keeps its cell, and a new one gets a number that nobody had.
+fn keeps_numbers() -> Result<String, String> {
+    let known = Known::new(saved()?.known);
+    let old = known.cell_of("DANM13");
+    let unknown = known.cell_of("sta_m45aa");
+    let new = known.add(request("sta_m45aa"));
+    let again = known.cell_of("sta_m45aa");
+    let first = Known::default().add(request("end_m01aa"));
+    check(
+        old == Some(FIRST)
+            && unknown.is_none()
+            && new == CellId(6)
+            && again == Some(new)
+            && first == FIRST,
+        format!(
+            "a module of the save has the cell {old:?}. A new module gets {new:?} and keeps it: {}. The first module of a campaign gets {first:?}",
+            again == Some(new)
+        ),
+    )
+}
+
+pub fn probes() -> Checks {
+    vec![
+        ("the universe of a save is read again", is_read_again()),
+        ("modules keep their cells", keeps_numbers()),
+    ]
+}

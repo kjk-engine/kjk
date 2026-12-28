@@ -329,6 +329,8 @@ const GROUPS: &[Group] = &[
     ("generated systems", vehicle_probes::charts::probes),
     ("planets of the games", crate::space_probes::probes),
     ("landing places of the games", crate::space_probes::landings),
+    ("view of a landing", kjk_game::landing_view_probes::probes),
+    ("saves with flights", kjk_game::campaign_host::probes::probes),
     ("bulks", sim::bulk_probes::probes),
     ("instances", sim::instance_probes::probes),
     ("tucked", sim::tucked_probes::probes),

@@ -61,14 +61,17 @@ pub(crate) fn way<'a>(snapshot: &Snapshot, universe: &'a UniverseCatalog) -> Opt
 pub(crate) fn loading(own: &OwnView, level: &sim::Level) -> Option<String> {
     let (snapshot, _) = world_around(own, level)?;
     let way = way(snapshot, level.universe())?;
-    let is_late = way.now_ms > way.descent.until_ms + LATE_MS;
-    let shows = !way.descent.is_up && (!way.is_masked() || is_late);
-    shows.then(|| way.site.record.module.to_ascii_lowercase())
+    (way.shows_loading()).then(|| way.site.record.module.to_ascii_lowercase())
 }
 
 impl Way<'_> {
     fn is_masked(&self) -> bool {
         self.site.record.transition == TransitionKind::Masked
+    }
+
+    fn shows_loading(&self) -> bool {
+        let is_late = self.now_ms > self.descent.until_ms + LATE_MS;
+        !self.descent.is_up && (!self.is_masked() || is_late)
     }
 
     /// How far down the ship is, from 0 in space to 1 at the area.
@@ -168,3 +171,7 @@ fn cover(mut air: ResMut<Air>, time: Res<Time>, own: Res<OwnView>, swap: Res<Sce
         *air = now;
     }
 }
+
+#[cfg(feature = "probes")]
+#[path = "landing_view_probes.rs"]
+pub mod probes;
