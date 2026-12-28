@@ -671,7 +671,7 @@ fn build_leaf_shape_buffer(
         }
     }
 
-    let handle = buffers.add(ShaderBuffer::from(raw));
+    let handle = buffers.add(ShaderBuffer::new(raw, RenderAssetUsages::RENDER_WORLD));
     (handle, max_corners)
 }
 
@@ -694,7 +694,7 @@ fn encode_leaf_instances(instances: &[GpuLeafInstance]) -> ShaderBuffer {
             }
         }
     }
-    ShaderBuffer::from(raw)
+    ShaderBuffer::new(raw, RenderAssetUsages::RENDER_WORLD)
 }
 
 #[inline]
