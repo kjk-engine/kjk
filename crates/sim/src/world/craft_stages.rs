@@ -157,7 +157,7 @@ enum Takeover {
 ///
 /// With the policy `ai` the ship's own pilot flies while the player of the pilot is
 /// away. In space it also flies when the pilot's seat is empty and somebody is in
-/// another seat.
+/// another seat, or when a player walks about inside of the ship (`is_walked`).
 ///
 /// With the policy `despawn` the vehicle stays for some time and is then removed. Its
 /// characters stay where they are. They could not stay in a vacuum, so a ship in space
@@ -169,6 +169,7 @@ fn takeover(
     (seats, crew): (&Seats, &[Option<&Seated>]),
     (body, medium): (&CraftBody, Medium),
     (pilot, helm): (Option<&CraftPilot>, Option<&Helm>),
+    is_walked: bool,
 ) -> Option<Takeover> {
     let player = |nth: usize| seats.0[nth].player;
     let steering = vehicle.steering(seats);
@@ -181,15 +182,17 @@ fn takeover(
                 && medium == Medium::Vacuum
                 && body.contact.craft().is_none()
                 && helm.is_none();
-            let first = crew.iter().flatten().next();
-            if let Some(first) = first.filter(|_| is_away || is_adrift) {
+            let first = (crew.iter().flatten().next())
+                .map(|first| (first.party, first.faction))
+                .or_else(|| is_walked.then_some((true, None)));
+            if let Some((party, faction)) = first.filter(|_| is_away || is_adrift) {
                 let skill = record.autopilot.as_deref().filter(|_| pilot.is_none())?;
                 return Some(Takeover::Pilot(CraftPilot {
-                    party: first.party,
+                    party,
                     stands_in: true,
                     ..CraftPilot::new(
                         InternId::of(skill),
-                        super::craft_spawn::faction_or_neutral(first.faction),
+                        super::craft_spawn::faction_or_neutral(faction),
                     )
                 }));
             }
@@ -251,11 +254,12 @@ pub(super) fn vehicle_controls(
         Res<RuleBookRes>,
         Res<CellPhysics>,
     ),
-    (mut inputs, mut seat_inputs, mut last, late): (
+    (mut inputs, mut seat_inputs, mut last, late, insides): (
         ResMut<Inputs>,
         ResMut<sim_world::SeatInputs>,
         ResMut<LastPressed>,
         Res<super::craft_seats::Late>,
+        Res<super::craft_seats::Insides>,
     ),
     mut crafts: Query<Manned>,
     mut people: Query<(
@@ -423,7 +427,8 @@ pub(super) fn vehicle_controls(
             .map(|seat| seat.occupant.and_then(of))
             .collect();
         let own = (&*craft, physics.medium);
-        match takeover(vehicle, (&*seats, &crew), own, (pilot, helm)) {
+        let is_walked = insides.is_walked(id.0);
+        match takeover(vehicle, (&*seats, &crew), own, (pilot, helm), is_walked) {
             Some(Takeover::Pilot(pilot)) => {
                 commands.entity(entity).insert(pilot);
             }

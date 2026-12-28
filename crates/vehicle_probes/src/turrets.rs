@@ -4,16 +4,21 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use collision::{BoxWorld, Solid};
 use record::parse_record_toml;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
-use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, buttons};
+use sim::{
+    Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, WorldConfig,
+    buttons,
+};
 use sim_core::math::{scale, sub};
 use sim_core::{InternId, PartInstanceId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{CraftPilot, CraftShot, Presence};
 use vehicle_api::{aimed, apart};
 
+use crate::docks::{ABOARD, FLOOR_M, frame_of, level_of};
 use crate::guns::{Fight, WHOLE, put, put_as};
 use crate::parts::change_of;
 use crate::{
@@ -33,7 +38,7 @@ const BOTTOM_GUN: u8 = 2;
 /// The player in the seat `seat` of a freighter in open space. The freighter is turned
 /// to the left by `yaw` degrees.
 pub(crate) fn aboard(seat: u8, yaw: f32) -> Result<Fight, String> {
-    let drive = Drive::on_foot(collision::BoxWorld::new(), vehicles()?, true)?;
+    let drive = Drive::on_foot(BoxWorld::new(), vehicles()?, true)?;
     aboard_of(drive, seat, yaw)
 }
 
@@ -279,6 +284,52 @@ fn takes_over() -> Result<String, String> {
     )
 }
 
+/// The deck of the freighter.
+const DECK: [[f32; 3]; 2] = [[-16.0, -8.0, FLOOR_M - 0.5], [17.0, 8.0, FLOOR_M]];
+
+/// The only player gets up from the pilot's seat and stands in the ship. The freighter's own
+/// pilot then flies and fights, and it hands the ship back when the player sits down.
+fn flies_alone() -> Result<String, String> {
+    let mut fight = aboard(PILOT, 0.0)?;
+    let ship = fight.drive.craft;
+    let catalog = Arc::clone(fight.drive.level.vehicles());
+    let deck = BoxWorld::new().with(Solid::level(DECK[0], DECK[1]));
+    let inside = level_of("inside", deck, &catalog);
+    let (frame, config) = (frame_of(ABOARD, ship), WorldConfig::one_seat());
+    (fight.drive.universe).activate_cell(ABOARD, frame, inside, config)?;
+    let foe = enemy(&mut fight, [3_000.0, 200.0, 0.0], 180.0)?;
+    fight.drive.run(Command::default(), 0.5);
+    let before = fight.drive.state()?.pilot;
+    let start = fight.middle()?;
+    let leave = Command {
+        buttons: buttons::USE,
+        ..Command::default()
+    };
+    fight.drive.step(leave, None);
+    fight.drive.run(Command::default(), 8.0);
+    let home = fight.drive.universe.seat_cell(PLAYER);
+    let pilot = fight.drive.state()?.pilot.ok_or("nobody flies the ship")?;
+    let moved = length(sub(fight.middle()?, start));
+    fight.drive.enter(PILOT);
+    fight.drive.seated(PILOT)?;
+    fight.drive.run(Command::default(), 0.1);
+    let after = fight.drive.state()?.pilot;
+    check(
+        before.is_none()
+            && home == Some(ABOARD)
+            && pilot.stands_in
+            && pilot.party
+            && pilot.target == Some(foe)
+            && moved > 50.0
+            && after.is_none(),
+        format!(
+            "the player stood in {home:?}, and the ship flew {moved:.0} m by itself and attacked the enemy: {}. It handed the ship back: {}",
+            pilot.target == Some(foe),
+            after.is_none()
+        ),
+    )
+}
+
 /// A bike that goes away when its driver loses the connection.
 const SHORT_STAY: &str = r#"
 schema = 1
@@ -379,12 +430,7 @@ fn another_gunner() -> Result<String, String> {
     let own = parse_record_toml(SHORT_SIGHTED, "short_sighted.rec.toml")?;
     let records = vehicle_builtin::records()?.with(&[("probe.turrets".to_string(), own)])?;
     let scripts = [("changes", CHANGES), ("back", BACK)];
-    let level = crate::scripts::level(
-        collision::BoxWorld::new(),
-        checked(&records)?,
-        &scripts,
-        Vec::new(),
-    )?;
+    let level = crate::scripts::level(BoxWorld::new(), checked(&records)?, &scripts, Vec::new())?;
     let mut fight = aboard_of(Drive::in_level(level, true)?, PILOT, 0.0)?;
     fight.drive.script("changes")?;
     let refused = fight.drive.log("gunner refused").len();
@@ -534,6 +580,10 @@ pub fn probes() -> Checks {
         ("the crew fires the turrets", crew_defends()),
         ("a player has a turret alone", player_keeps_turret()),
         ("the ship's own pilot takes over", takes_over()),
+        (
+            "the ship's own pilot flies while the player walks about",
+            flies_alone(),
+        ),
         ("a vehicle leaves without its driver", goes_away()),
         ("a saved fight with gunners goes on", goes_on()),
         ("a script chooses another gunner", another_gunner()),

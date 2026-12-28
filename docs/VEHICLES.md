@@ -1626,6 +1626,15 @@ connection. With `wait` the vehicle goes on under its flight assist until the pl
 back. With `ai` the pilot in the field `autopilot` takes over. With `despawn` the vehicle
 is removed after `despawn_after_s` seconds.
 
+When the pilot of a ship gets up, the next person in a seat with the channel `flight` steers,
+such as the copilot. A ship in space without such a person flies by itself when its record has
+`on_disconnect = "ai"`. The pilot in the field `autopilot` then flies while somebody sits in
+another seat or a player walks about inside of the ship. This pilot attacks enemies, and without
+enemies it stops the ship. The player gets the ship back by sitting down in the pilot's seat. The
+AI pilot does not take over while the ship carries out an order, while it is docked, and on the
+ground. The freighter and the frigate of kjk have such a pilot. The courier has none, so it goes on
+under its flight assist.
+
 ### Squads
 
 Several ships that come together form a squad. One of them is the leader. The others keep

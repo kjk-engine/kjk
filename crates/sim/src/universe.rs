@@ -1801,7 +1801,7 @@ impl Universe {
             physics: (self.frames.values())
                 .map(|frame| (frame.id, CellPhysics::of(frame)))
                 .collect(),
-            insides: Insides::new(self.ships_with_insides()),
+            insides: Insides::new(self.ships_with_insides(), self.ships_walked_in()),
             decks: self.decks().into_keys().collect(),
             repairs: FromInside::new(self.repairs_inside(input)),
             places: self.places_for_mods(),

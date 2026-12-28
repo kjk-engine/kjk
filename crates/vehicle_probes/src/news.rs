@@ -20,6 +20,7 @@ use vehicle_api::{DamageRules, Strike, VehicleCatalog};
 use crate::docks::{Voyage, level_of};
 use crate::guns::{Fight, WHOLE};
 use crate::parts::change_of;
+use crate::sensors::moved;
 use crate::travel::Trip;
 use crate::{BIKE, COURIER, Drive, checked, vehicles};
 
@@ -400,6 +401,34 @@ fn ports() -> Result<String, String> {
     )
 }
 
+/// The sensors of the player's ship find a ship, identify it, scan it and lose it again.
+fn sightings() -> Result<String, String> {
+    let numbers = crate::sensors::numbers()?;
+    let mut fight = Fight::new()?;
+    fight.drive.universe.keep_mod_events(true);
+    let far = [0.0, numbers.range_m * 3.0, 0.0];
+    let other = fight.target(COURIER, [0.0, numbers.range_m - 60.0, 0.0], 0.0, [0.0; 3])?;
+    fight.wait(0.2);
+    let close = numbers.range_m * numbers.rules.scan_share - 60.0;
+    moved(&mut fight, other, [0.0, close, 0.0])?;
+    fight.wait(numbers.rules.scan_ms as f32 / 1_000.0 + 0.5);
+    moved(&mut fight, other, far)?;
+    fight.wait(numbers.forget_ms as f32 / 1_000.0 + 0.5);
+    let (own, heard) = (fight.drive.craft, Heard::from(&mut fight.drive.universe));
+    let of_own = Heard(
+        (heard.0.into_iter())
+            .filter(|event| event.actors == [Some(own), Some(other)])
+            .collect(),
+    );
+    let list = of_own.list(&["space.contact"], &["level", "contact", "cargo"]);
+    let wanted = [
+        "space.contact.detected detected",
+        "space.contact.scanned scanned courier none",
+        "space.contact.lost",
+    ];
+    check(list == wanted, list.join(", "))
+}
+
 /// A ship flies from Dantooine to Tatooine, and pirates pull it out of its jump.
 fn journeys() -> Result<String, String> {
     let mut trip = Trip::new(true)?;
@@ -434,6 +463,15 @@ fn journeys() -> Result<String, String> {
         let from = number(event, "from");
         from != i64::from(event.cell.0)
     });
+    // The old cell hears about the same journeys.
+    let left: Vec<_> = (heard.of(topics::SPACE_CELL_LEFT).into_iter())
+        .filter(own)
+        .collect();
+    let is_same_way = entered.len() == left.len()
+        && (entered.iter().zip(&left)).all(|(entered, left)| {
+            number(entered, "from") == i64::from(left.cell.0)
+                && number(left, "to") == i64::from(entered.cell.0)
+        });
     let ticks = heard.of(topics::SPACE_ABSTRACT_TICK);
     let clocks: Vec<i64> = ticks.iter().map(|event| number(event, "seconds")).collect();
     let is_steady = clocks.windows(2).all(|pair| pair[1] == pair[0] + 1);
@@ -444,14 +482,16 @@ fn journeys() -> Result<String, String> {
         list == wanted
             && is_own
             && is_there
+            && is_same_way
             && entered.len() == 2
             && is_steady
             && (ticks.len() as i64 - seconds as i64).abs() <= 1
             && pirates >= 3,
         format!(
-            "{}. The ship came into {} new cells and found {pirates} other ships. {} seconds were told, and {seconds} went by",
+            "{}. The ship came into {} new cells, left {} and found {pirates} other ships. {} seconds were told, and {seconds} went by",
             list.join(", "),
             entered.len(),
+            left.len(),
             ticks.len(),
         ),
     )
@@ -464,6 +504,7 @@ pub fn probes() -> Checks {
         ("a mod changes what hits do", plated()),
         ("a crate has other rules of damage", other_rules()),
         ("mods hear how ships dock", ports()),
+        ("mods hear what sensors find", sightings()),
         ("mods hear of journeys", journeys()),
     ]
 }

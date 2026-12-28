@@ -55,15 +55,20 @@ const AT_SEAT_M: f32 = 0.1;
 #[derive(Debug, Clone, Default, Resource)]
 pub(crate) struct Insides {
     crafts: Option<Arc<BTreeSet<SimId>>>,
+    /// Those with a player inside who does not sit in a seat.
+    walked: Option<Arc<BTreeSet<SimId>>>,
     /// The cell itself is inside of a craft.
     is_inside: bool,
 }
 
 impl Insides {
-    /// A list without any craft needs no memory, because every rewind of a client makes one.
-    pub fn new(crafts: BTreeSet<SimId>) -> Self {
+    /// The `crafts` with an inside, and those that a player walks about in. A list without any
+    /// craft needs no memory, because every rewind of a client makes one.
+    pub fn new(crafts: BTreeSet<SimId>, walked: BTreeSet<SimId>) -> Self {
+        let kept = |crafts: BTreeSet<SimId>| (!crafts.is_empty()).then(|| Arc::new(crafts));
         Self {
-            crafts: (!crafts.is_empty()).then(|| Arc::new(crafts)),
+            crafts: kept(crafts),
+            walked: kept(walked),
             is_inside: false,
         }
     }
@@ -78,6 +83,11 @@ impl Insides {
 
     pub fn has(&self, craft: SimId) -> bool {
         (self.crafts.as_ref()).is_some_and(|crafts| crafts.contains(&craft))
+    }
+
+    /// Whether a player walks about inside of `craft`.
+    pub fn is_walked(&self, craft: SimId) -> bool {
+        (self.walked.as_ref()).is_some_and(|crafts| crafts.contains(&craft))
     }
 
     pub fn crafts(&self) -> impl Iterator<Item = SimId> {
