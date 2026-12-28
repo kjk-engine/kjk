@@ -259,7 +259,7 @@ fn is_plant(tap: vec2<i32>) -> bool {
 // things. A start of 4 cm jumps over the edge of a groove.
 fn sun_start(lin_depth: f32, ndotl: f32) -> vec2<f32> {
     let far = vec2<f32>(0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05, max(0.04, lin_depth * 0.0015));
-    let near = vec2<f32>(0.006 + lin_depth * 0.0006 + (1.0 - ndotl) * 0.006, max(0.004, lin_depth * 0.0003));
+    let near = vec2<f32>(0.001 + lin_depth * 0.0001, 0.0005);
     return select(far, near, is_split());
 }
 
