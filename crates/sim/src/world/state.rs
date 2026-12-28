@@ -390,11 +390,7 @@ impl SimWorld {
         world.init_resource::<MadeFaces>();
         world.init_resource::<DespawnedIds>();
         world.insert_resource(super::RuleBookRes(rules));
-        let mut hooks = match level.mods() {
-            Some(mods) => mods.hooks(),
-            None => crate::hooks::Hooks::default(),
-        };
-        hooks.merge_combat_modes(level.combat_modes());
+        let mut hooks = level.make_hooks();
         let locked_odyssey = level
             .odyssey_only()
             .then(|| hooks.lock_odyssey_modes())
@@ -989,11 +985,8 @@ impl SimWorld {
             // from these plugins, so the restored world must too.
             self.schedule = build_schedule(&level.stage_plugins());
         }
-        if !same_mods {
-            let mut hooks = level
-                .mods()
-                .map_or_else(Default::default, |mods| mods.hooks());
-            hooks.merge_combat_modes(level.combat_modes());
+        if !same_mods || !same_stage_plugins {
+            let mut hooks = level.make_hooks();
             if level.odyssey_only() {
                 hooks.lock_odyssey_modes();
             }

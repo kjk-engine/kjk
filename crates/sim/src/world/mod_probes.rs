@@ -12,7 +12,7 @@ use sim_core::campaign::{
 };
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, KvNamespaceSpec, KvSync, KvValue};
 use sim_core::events::{EventSubscription, fact, topics};
-use sim_core::hooks::HookKey;
+use sim_core::hooks::{ComponentDescriptor, ComponentSize, ComponentSync, HookKey};
 use sim_core::prices::{PriceAsk, PriceHook, PriceRow, PriceSource};
 use sim_core::systems::{
     self, Cadence, Called, Cursor, MOST_FUEL_OF_CALL, MOST_FUEL_OF_TICK, System, SystemHook,
@@ -49,6 +49,7 @@ pub fn probes() -> Checks {
         ("creatures and quests of mods", encounters()),
         ("time goes forward", skipped()),
         ("players in two areas", two_areas()),
+        ("hooks of a crate in native code", native_crate()),
         ("a save with large tables", large_tables()),
     ]
 }
@@ -1936,6 +1937,132 @@ fn large_tables() -> Result<String, String> {
         format!(
             "{} MiB in 8 tables. The simulation's thread needed less than 0.5 ms for a save's copy, and a tick was at most 0.5 ms slower than with empty tables. The tables came back from the save the same. The other players get not one byte of them.",
             bytes >> 20,
+        ),
+    )
+}
+
+/// A crate in native code with hooks. It counts the ticks in the save and tells everybody about
+/// each tenth one. It hears of what it told, writes to a component and makes goods cost twice as
+/// much.
+struct NativeCrate {
+    /// How many events it heard, and the character that it marks for each of them.
+    heard: Arc<Mutex<(u32, Option<SimId>)>>,
+}
+
+const COUNTER: &str = "probe-project.counter";
+
+struct Counting;
+
+impl SystemHook for Counting {
+    fn run(&self, _: Work, _: Cursor, _: u64, cx: &mut ColdCx<'_>) -> Called {
+        let before = match cx.kv_get(KvSync::AuthorityOnly, "ticks") {
+            Some(KvValue::Int(before)) => *before,
+            _ => 0,
+        };
+        let count = before + 1;
+        let kept = cx.kv_set(KvSync::AuthorityOnly, "ticks", KvValue::Int(count));
+        let mut done = kept.map_err(|why| format!("{why:?}"));
+        if count % 10 == 0 {
+            done = done.and_then(|()| cx.emit_event("counter.ten", count.to_string().into_bytes()));
+        }
+        Called {
+            fuel: 1_000,
+            more: done.map(|()| None),
+        }
+    }
+}
+
+impl sim_world::SimPlugin for NativeCrate {
+    fn register_systems(&self, _: &mut bevy_ecs::schedule::Schedule) {}
+
+    fn hooks(&self) -> Option<sim_world::NativeHooks> {
+        use sim_core::hooks::{ComponentLifetime, ComponentPlaces, EntityKinds};
+
+        let heard = Arc::clone(&self.heard);
+        let hears = move |_: &DeferredModEvent, _: u16, cx: &mut ColdCx<'_>| {
+            let mut heard = heard.lock().expect("no check panicked");
+            heard.0 += 1;
+            (heard.1).map_or(Ok(()), |who| cx.comp_set(0, who, vec![7]))
+        };
+        Some(sim_world::NativeHooks {
+            id: COUNTER.to_string(),
+            system: Some(sim_world::NativeSystem {
+                cadence: Cadence::EveryTick,
+                run_in_dialogue: false,
+                on_time_advance: false,
+                hook: Arc::new(Counting),
+            }),
+            events: vec![("counter.*".to_string(), Box::new(hears))],
+            prices: vec![Arc::new(Markup {
+                percent: 200,
+                fails: false,
+            })],
+            components: vec![sim_world::NativeComponent {
+                id: "mark".to_string(),
+                size: ComponentSize::Fixed(1),
+                sync: ComponentSync::AllPeers,
+                lifetime: ComponentLifetime::Entity,
+                places: ComponentPlaces::default(),
+                on: EntityKinds::ALL,
+            }],
+            values: Some(KvNamespaceSpec::default_for(COUNTER)),
+            ..sim_world::NativeHooks::default()
+        })
+    }
+}
+
+/// The hooks of a crate run beside those of a mod, and a world that is made from a snapshot has
+/// them too. What the crate keeps is in the snapshot.
+fn native_crate() -> Result<String, String> {
+    let heard = Arc::new(Mutex::new((0, None)));
+    let own = NativeCrate {
+        heard: Arc::clone(&heard),
+    };
+    let mut game = Game::asking(
+        WorldConfig::one_seat(),
+        SessionRules::default(),
+        move |level| level.with_stage_plugins(vec![Arc::new(own) as Arc<dyn sim_world::SimPlugin>]),
+    )?;
+    let ticks = |world: &SimWorld| {
+        let value = world.mod_kv().get(COUNTER, KvSync::AuthorityOnly, "ticks");
+        value.cloned()
+    };
+    heard.lock().expect("no check panicked").1 = Some(game.players[0]);
+    let store = game.store;
+    game.give(store.0, "blade", 1, false)?;
+    game.open_store(game.players[0]);
+    game.steps(30);
+    let price = game.last.goods.offer(game.players[0].0, true, "blade");
+    let told: Vec<_> = game.heard();
+    let of_mod = told.iter().filter(|(topic, _)| topic == "counter.ten");
+    let of_mod = of_mod.count();
+    let of_crate = heard.lock().expect("no check panicked").0;
+    let marks = game.world.mod_components().to_sections().0;
+    let is_marked = marks.iter().any(|of| of.mod_id == COUNTER);
+    let before = ticks(&game.world);
+    let mut again = SimWorld::from_snapshot(&game.world.snapshot(), game.level.clone())
+        .map_err(|why| why.to_string())?;
+    let mut input = TickInput::default();
+    input.insert(Seat(0), Command::default());
+    let tick = game.tick + 1;
+    again.advance_only(tick, &input, TICK_MS, StepReason::Authority);
+    game.step([]);
+    let is_same = again.snapshot().hash() == game.world.snapshot().hash();
+    let after = ticks(&again);
+    let counted = |value: &Option<KvValue>| match value {
+        Some(KvValue::Int(count)) => *count,
+        _ => 0,
+    };
+    check(
+        of_mod >= 3
+            && of_crate >= 3
+            && is_marked
+            && price == Some(2 * BLADE * 110 / 100)
+            && counted(&after) == counted(&before) + 1
+            && is_same,
+        format!(
+            "The crate counted {before:?} ticks and heard {of_crate} events. The mod heard {of_mod} of them. The component is on a character: {is_marked}. A blade with a price of {} costs {price:?}. After a snapshot the count is {after:?}, and both worlds are the same: {is_same}.",
+            BLADE * 110 / 100
         ),
     )
 }

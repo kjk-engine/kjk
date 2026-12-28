@@ -446,6 +446,21 @@ impl Level {
         self.mods.as_ref()
     }
 
+    /// New hooks for a world in this level. They are those of the mods, those of the crates in
+    /// native code (`SimPlugin::hooks`) and the combat modes.
+    pub(crate) fn make_hooks(&self) -> crate::hooks::Hooks {
+        let mut hooks = self
+            .mods()
+            .map_or_else(Default::default, |mods| mods.hooks());
+        let plugins = self.stage_plugins();
+        let native = plugins.iter().filter_map(|plugin| plugin.hooks());
+        for (nth, of) in (0..).zip(native) {
+            hooks.add_native(nth, of);
+        }
+        hooks.merge_combat_modes(self.combat_modes());
+        hooks
+    }
+
     /// Returns every `[sim]` mode specification on this level from both profile
     /// mods and built-in combat modes in ascending `mod_index` order.
     #[inline]
