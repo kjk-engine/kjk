@@ -10,6 +10,7 @@ description = "The crowns of trees: thin branches, twigs and leaves that sway in
 
 [dependencies]
 crown = { path = "../crown" }
+asset_odyssey.workspace = true
 game.workspace = true
 game_render.workspace = true
 bevy.workspace = true

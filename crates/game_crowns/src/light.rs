@@ -10,6 +10,7 @@ use kjk_game::sky_now::BakedLight;
 use kjk_game::viewer::LoadedScene;
 
 use crate::build::{AreaCrowns, TWIG_VECS, WOOD_VECS};
+use crate::outside::Outside;
 
 /// The side of a cell, and one step of the light's way, in metres.
 const CELL_M: f32 = 0.35;
@@ -68,8 +69,22 @@ impl Shade {
         if way == Vec3::ZERO {
             return 1.0;
         }
+        self.after(at, way, OWN_M)
+    }
+
+    /// The same for a point outside of this crown.
+    pub fn behind(&self, at: Vec3, way: Vec3) -> f32 {
+        let high = self.low + self.size.as_vec3() * CELL_M;
+        let (a, b) = ((self.low - at) / way, (high - at) / way);
+        let (first, last) = (a.min(b).max_element(), a.max(b).min_element());
+        if self.dense.is_empty() || last <= first.max(0.0) {
+            return 1.0;
+        }
+        self.after(at, way, first.max(0.0) + 0.01)
+    }
+
+    fn after(&self, at: Vec3, way: Vec3, mut far: f32) -> f32 {
         let mut met = 0.0;
-        let mut far = OWN_M;
         loop {
             let cell = ((at + way * far - self.low) / CELL_M).floor();
             if cell.cmplt(Vec3::ZERO).any() || cell.cmpge(self.size.as_vec3()).any() {
@@ -95,19 +110,30 @@ impl Shade {
 }
 
 /// The twigs and the wood with their share of each sun, which comes from
-/// `ways` (game space).
-pub fn lit(area: &AreaCrowns, ways: [Vec3; 2]) -> (Vec<Four>, Vec<Four>) {
+/// `ways` (game space). `outside` is what the rest of the level lets through.
+pub fn lit(
+    area: &AreaCrowns,
+    ways: [Vec3; 2],
+    outside: Option<&Outside>,
+) -> (Vec<Four>, Vec<Four>) {
+    let past = |all: Option<&[f32; 2]>, sun: usize| all.map_or(1.0, |all| all[sun]);
     let (mut twigs, mut wood) = (area.twigs.clone(), area.wood.clone());
     for tree in &area.trees {
         for k in tree.twigs.clone() {
             let own = &mut twigs[k * TWIG_VECS..][..TWIG_VECS];
             let at = Vec3::from_slice(&own[0][..3]);
-            [own[3][0], own[3][1]] = ways.map(|way| tree.shade.through(at, way));
+            let outside = outside.and_then(|all| all.twigs.get(k));
+            for sun in 0..2 {
+                own[3][sun] = tree.shade.through(at, ways[sun]) * past(outside, sun);
+            }
         }
         for k in tree.wood.clone() {
             let own = &mut wood[k * WOOD_VECS..][..WOOD_VECS];
             let at = (Vec3::from_slice(&own[0][..3]) + Vec3::from_slice(&own[1][..3])) * 0.5;
-            [own[5][0], own[5][1]] = ways.map(|way| tree.shade.through(at, way));
+            let outside = outside.and_then(|all| all.wood.get(k));
+            for sun in 0..2 {
+                own[5][sun] = tree.shade.through(at, ways[sun]) * past(outside, sun);
+            }
         }
     }
     (twigs, wood)

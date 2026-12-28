@@ -94,7 +94,8 @@ struct Varyings {
     // number of the leaf.
     @if(!PREPASS_PIPELINE) @location(4) @interpolate(flat) light: vec4<f32>,
     // x the kind, y the tree, z what it is: 0 a leaf, 1 a twig, 2 a thorn, 3 a
-    // branch; w how long the leaf is in thousandths of a metre.
+    // branch. Its next 8 bits hold `Corner::stands`. w how long the leaf is in
+    // thousandths of a metre.
     @if(!PREPASS_PIPELINE) @location(5) @interpolate(flat) what: vec4<u32>,
     // The way along the leaf.
     @if(!PREPASS_PIPELINE) @location(6) along: vec3<f32>,
@@ -118,6 +119,9 @@ struct Corner {
     dice: f32,
     what: u32,
     long: f32,
+    // How much of the shade that its leaves give each other a leaf stands for,
+    // from 0 for a leaf that is only itself to 1.
+    stands: f32,
 }
 
 // How a leaf turns about its foot in the wind, in the twig's own space.
@@ -165,6 +169,7 @@ fn twig_corner(corner: u32, form: u32, part: Moved, kind: Kind, model: u32) -> C
         let left = 1.0 - part.f.x;
         size *= select(left, sqrt((count - (count - next) * left * left) / next), f32(leaf) < next);
     }
+    out.stands = saturate(log2(COUNTS[0] / mix(count, next, part.f.x)) / 3.0);
     // A larger leaf keeps its middle.
     let c = place.xyz * size - vec3<f32>(0.0, 0.5 * (size - 1.0), 0.0);
     let far = kind.thin_wood.w;
@@ -246,13 +251,18 @@ fn vertex(in: Attributes) -> Varyings {
     out.along = (clock.world_from_local * vec4<f32>(c.along, 0.0)).xyz;
     out.on = c.on;
     out.light = vec4<f32>(select(part.e.xyz, vec3<f32>(part.f.w, 1.0, part.d.w), wood), c.dice);
-    out.what = vec4<u32>(number, (packed >> 8u) & 0xfffu, c.what, u32(c.long * 1000.0));
+    out.what = vec4<u32>(number, (packed >> 8u) & 0xfffu, c.what | (u32(c.stands * 255.0) << 8u), u32(c.long * 1000.0));
 }
     return out;
 }
 
 @if(PREPASS_PIPELINE) {
 @if(MOTION_VECTOR_PREPASS) {
+// Marks a pixel of a crown for `rt_direct.wesl` (`is_leaf`), which then sends
+// no rays from it. No surface has such a normal. Grass in front of a leaf
+// writes the alpha of a plant over it.
+const LEAF_MARK: vec4<f32> = vec4<f32>(1.0, 1.0, 1.0, 1.0 / 3.0);
+
 struct Motion {
     @if(NORMAL_PREPASS) @location(0) normal: vec4<f32>,
     @location(1) motion_vector: vec2<f32>,
@@ -265,9 +275,7 @@ fn fragment(in: Varyings) -> Motion {
     var out: Motion;
     out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
 @if(NORMAL_PREPASS) {
-    // Only the alpha is written. It marks the pixel as a plant's, and
-    // `rt_direct.wesl` then traces the suns' rays from it.
-    out.normal = vec4<f32>(0.0);
+    out.normal = LEAF_MARK;
 }
     return out;
 }
@@ -314,17 +322,6 @@ struct LightList {
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var<storage, read> lights: LightList;
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage, read> rain_map_params: rain_map::RainMapParams;
 
-@if(CROWN_TRACED) {
-// The suns' reach over the view (`RtDirectGrid` in `rt_direct.wesl`).
-struct TracedSuns {
-    dims_flags: vec4<u32>,
-    vp_bounds: vec4<f32>,
-    unread: array<vec4<f32>, 2>,
-    texels: array<vec4<u32>>,
-}
-@group(constants::MATERIAL_BIND_GROUP) @binding(14) var<storage, read> traced: TracedSuns;
-}
-
 @if(CLOUD_SHADE) {
 @group(constants::MATERIAL_BIND_GROUP) @binding(15) var cloud_shade_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(16) var cloud_shade_sampler: sampler;
@@ -335,26 +332,6 @@ fn clouds_let(position: vec3<f32>, way: vec3<f32>) -> vec2<f32> {
     let uv = (position.xz - way.xz * (position.y / max(way.y, 0.05))) / 4096.0 + 0.5;
     return textureSampleLevel(cloud_shade_texture, cloud_shade_sampler, uv, 0.0).xy;
 }
-}
-
-// `render_options.rs`: the ray-traced direct light is on.
-const RT_DIRECT_BIT: u32 = 128u;
-
-/// The share of each sun that the rays found at `pixel`, or 1 without rays.
-fn traced_suns(pixel: vec2<f32>) -> vec2<f32> {
-    var reach = vec2<f32>(1.0);
-@if(CROWN_TRACED) {
-    let flags = traced.dims_flags.z;
-    let dims = max(traced.dims_flags.xy, vec2<u32>(1u));
-    let place = (pixel - traced.vp_bounds.xy) / max(traced.vp_bounds.zw, vec2<f32>(1.0));
-    let at = min(vec2<u32>(max(place, vec2<f32>(0.0)) * vec2<f32>(dims)), dims - vec2<u32>(1u));
-    let tile = (at.y >> 3u) * ((dims.x + 7u) >> 3u) + (at.x >> 3u);
-    let index = (tile << 6u) | ((at.y & 7u) << 3u) | (at.x & 7u);
-    let texel = traced.texels[min(index, max(arrayLength(&traced.texels), 1u) - 1u)];
-    let suns = vec2<f32>(f32((texel.w >> 16u) & 0xffu), f32(texel.w >> 24u)) * (1.0 / 255.0);
-    reach = select(reach, suns, (lights.enhanced & RT_DIRECT_BIT) != 0u && (flags & 1u) != 0u);
-}
-    return reach;
 }
 
 /// The light from all sides but the suns on a surface that faces `n`, from
@@ -410,6 +387,15 @@ fn noise(p: vec2<f32>) -> f32 {
     );
 }
 
+// A leaf that stands for others also stands for the shade that they give each
+// other. The share of the sky falls by this power, and the share of the light
+// that shines through it by this much.
+const DEEP: f32 = 2.0;
+const DIM: f32 = 0.55;
+
+// How strongly the leaves of a twig shade each other from the suns.
+const NEAR: f32 = 1.2;
+
 // How deep the cracks of the bark are, in metres.
 const BARK_DEEP_M: f32 = 0.007;
 
@@ -437,7 +423,9 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
     let kind = kinds[in.what.x];
     let eye_way = normalize(in.world_position - view.world_position);
     let upper = normalize(in.normal);
-    let is_leaf = in.what.z == 0u;
+    let what = in.what.z & 0xffu;
+    let stands = f32(in.what.z >> 8u) / 255.0;
+    let is_leaf = what == 0u;
     let dice = in.light.w;
     // The side that the camera sees.
     let seen = select(-upper, upper, dot(upper, eye_way) < 0.0);
@@ -470,7 +458,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
         albedo = mix(albedo, kind.other.rgb * 0.8, dry * fract(dice * 5.3));
         rough = kind.through.w;
         shine = kind.lower.w;
-    } else if in.what.z == 2u {
+    } else if what == 2u {
         albedo = kind.thorn.rgb;
     } else {
         // Thin wood is darker than the arm that a branch grows from.
@@ -498,14 +486,14 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
 
     // The sky and the light from the ground and the walls. A leaf also lets
     // some of the light of its other side through.
-    let open = in.light.z;
+    let open = pow(in.light.z, 1.0 + DEEP * stands);
+    through *= 1.0 - DIM * stands;
     var lit = albedo * soft_light(in.what.y, normal) * open;
     lit += through * soft_light(in.what.y, -normal) * (0.35 * open);
 
-    // The suns. The rays say what else stands in the way. A leaf is in the sun
-    // or in the shade of other leaves, by the share of the sun that gets
-    // through the crown to its twig.
-    var reach = traced_suns(in.position.xy);
+    // The suns. A leaf is in the sun or in the shade, by the share of the sun
+    // that gets to its twig through the crown and past the level (`outside.rs`).
+    var reach = vec2<f32>(1.0);
 @if(CLOUD_SHADE) {
     reach *= vec2<f32>(clouds_let(in.world_position, probes.sun_way.xyz).x, clouds_let(in.world_position, probes.sun2_way.xyz).y);
 }
@@ -519,7 +507,9 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
         let gets = in.light[i];
         let edge = 0.10 + 0.10 * noise(in.on * 2.0 + dice * 50.0);
         let single = smoothstep(-edge, edge, gets - fract(dice * 91.7 + 0.13 * in.on.x));
-        let own = reach[i] * select(gets, mix(gets, single, 0.85), is_leaf);
+        // The leaves of the twig itself, which that share does not count.
+        let near = step(fract(dice * 57.3 + 0.21), pow(gets, NEAR));
+        let own = reach[i] * select(gets, mix(gets, single, 0.85) * near, is_leaf);
         if own <= 0.0 {
             continue;
         }

@@ -4115,6 +4115,7 @@ dependencies = [
 name = "game_crowns"
 version = "0.0.0"
 dependencies = [
+ "asset_odyssey",
  "bevy",
  "console",
  "crown",

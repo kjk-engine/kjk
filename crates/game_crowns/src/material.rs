@@ -244,14 +244,14 @@ impl Material for CrownMaterial {
             && kjk_game::render_options::overdraw_debug() == 0;
         if let Some(fragment) = descriptor.fragment.as_mut() {
             if prepass {
-                // The alpha marks the pixels as a plant's, from which
-                // `rt_direct.wesl` traces the suns.
+                // The colour marks the pixels as leaves, which know their
+                // share of the suns (`LEAF_MARK` in `crown.wesl`).
                 if fragment.shader_defs.contains(&"NORMAL_PREPASS".into())
                     && let Some(Some(normal)) = fragment.targets.first_mut()
                 {
                     let marks = (fragment.shader_defs).contains(&"MOTION_VECTOR_PREPASS".into());
                     normal.write_mask = if marks {
-                        ColorWrites::ALPHA
+                        ColorWrites::ALL
                     } else {
                         ColorWrites::empty()
                     };

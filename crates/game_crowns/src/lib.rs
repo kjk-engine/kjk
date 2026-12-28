@@ -28,6 +28,7 @@ use bevy::camera::visibility::NoAutoAabb;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use console::AnimationTime;
 use kjk_game::area_builds::AreaBuilder;
 use kjk_game::crowns::{self, Mode};
@@ -39,6 +40,7 @@ mod build;
 mod draw;
 mod light;
 mod material;
+mod outside;
 
 use build::AreaCrowns;
 use material::{CrownMaterial, CrownParams};
@@ -116,6 +118,8 @@ struct Now {
     clock: Handle<ShaderBuffer>,
     /// The sun that the twigs' light was worked out for, and the probes.
     sun: [Vec3; 2],
+    /// What the level lets through of these suns, once it is worked out.
+    outside: Option<Task<outside::Outside>>,
     probes: std::sync::Weak<kjk_game::light_probes::AreaProbes>,
 }
 
@@ -242,6 +246,7 @@ fn spawn(
         around,
         clock,
         sun: [Vec3::ZERO; 2],
+        outside: None,
         probes: std::sync::Weak::new(),
     });
 }
@@ -293,10 +298,32 @@ fn relight(
         sun.map_or(Vec3::ZERO, |sun| scene::game_to_bevy().inverse() * sun.way)
     };
     let ways = [way(suns.first), way(suns.second)];
+    let mut light = None;
     // A third of a degree cannot be seen in the crown.
     if (ways.iter().zip(&now.sun)).any(|(a, b)| a.distance(*b) > 0.006) {
         now.sun = ways;
-        let (twigs, wood) = light::lit(&now.area, ways);
+        let (area, level) = (now.area.clone(), outside::solid(loaded));
+        let work = async move {
+            let started = std::time::Instant::now();
+            let outside = outside::of(&area, &level, ways);
+            debug!(
+                "crowns: the suns past the level took {:?}",
+                started.elapsed()
+            );
+            outside
+        };
+        now.outside = Some(AsyncComputeTaskPool::get().spawn(work));
+        light = Some(light::lit(&now.area, ways, None));
+    }
+    if let Some(outside) = now
+        .outside
+        .as_mut()
+        .and_then(|task| block_on(poll_once(task)))
+    {
+        now.outside = None;
+        light = Some(light::lit(&now.area, now.sun, Some(&outside)));
+    }
+    if let Some((twigs, wood)) = light {
         for (handle, all) in [(&now.twigs, twigs), (&now.wood, wood)] {
             if let Some(mut buffer) = buffers.get_mut(handle) {
                 kjk_game::shader_data::replace_bytes(&mut buffer, bytes_of(&all));
