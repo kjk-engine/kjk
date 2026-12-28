@@ -181,6 +181,33 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
             }
         }
     }
+    // The rivers as a mod's rooms draw them. They can be longer than KOTOR's
+    // own, which the water above is read from.
+    let mut rivers: Vec<[Vec3; 3]> = Vec::new();
+    for placed in (scene.rooms.iter()).filter_map(|room| scene.models.get(room.model?)) {
+        let Some(drawn) = kjk_game::replacement::draw_meshes(&scene.area_data, &placed.ir, true)
+        else {
+            continue;
+        };
+        let frame = Mat4::from_quat(to_bevy) * kjk_game::scene::placement(placed);
+        let rest = kjk_game::scene::node_rest_transforms(&placed.ir.nodes);
+        for mesh in drawn.iter() {
+            let name = mesh.texture.as_deref().unwrap_or("");
+            let facts = facts(scene, mesh.texture.as_deref());
+            let kind = kind_of(files, name, facts, mesh.alpha, &liquid_index);
+            if !matches!(kind, Kind::Water(Role::River, _)) {
+                continue;
+            }
+            let node = frame * rest.get(mesh.node).copied().unwrap_or(Mat4::IDENTITY);
+            let corner = |i: u32| mesh.positions.get(i as usize).copied();
+            rivers.extend(
+                (mesh.indices.as_chunks::<3>().0.iter()).filter_map(|[a, b, c]| {
+                    let corners = [corner(*a)?, corner(*b)?, corner(*c)?];
+                    Some(corners.map(|p| node.transform_point3(Vec3::from_array(p))))
+                }),
+            );
+        }
+    }
     // The height range of every mesh the files name, for the log.
     let mut named: std::collections::BTreeMap<String, (f32, f32, usize)> = Default::default();
     for placed in &scene.models {
@@ -274,6 +301,7 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         bodies: &bodies,
         water: &water,
         solids: &solids,
+        rivers: &rivers,
         textures: &textures,
         texture_names: &floor_textures,
         paint: &paint,
@@ -859,6 +887,8 @@ pub(super) struct Layers<'a> {
     pub(super) bodies: &'a [Body],
     pub(super) water: &'a [WaterTri],
     pub(super) solids: &'a [Tri],
+    /// The rivers' triangles as a mod draws them, where one does.
+    pub(super) rivers: &'a [[Vec3; 3]],
     pub(super) textures: &'a [FloorTexture],
     /// The floor textures' names, for the log.
     pub(super) texture_names: &'a [String],
@@ -1261,6 +1291,11 @@ impl Layers<'_> {
         // second, which drew the swash's front in steps.
         let offset = arrival.iter().copied().fold(f32::MAX, f32::min).max(0.0);
 
+        let of_river: Vec<bool> = (body.iter())
+            .map(|&b| b >= 0 && self.bodies[b as usize].role == Role::River)
+            .collect();
+        let away = away_from_river(is_river_cell, self.rivers, grid);
+
         let mut out = Vec::with_capacity(cells * 4 * 2 * 4);
         let mut push = |v: [f32; 4]| {
             for c in v {
@@ -1273,6 +1308,14 @@ impl Layers<'_> {
             }
         };
         for cell in 0..cells {
+            // Each cell without water of its own takes the level of the
+            // nearest body, so without this a river drew its wet line round
+            // every pit behind its banks that is deeper than the river.
+            if of_river[cell] && away[cell] > RIVER_MEETS_M {
+                let away = away[cell].min(200.0);
+                push([-50.0, -away, away, body[cell] as f32]);
+                continue;
+            }
             push([
                 depth[cell].clamp(-50.0, 500.0),
                 edge[cell].clamp(-200.0, 2000.0),
@@ -1658,6 +1701,26 @@ fn fill_nearest(body: &mut [i32], n: usize) {
     }
 }
 
+/// How far from a river's water something can stand and still meet it.
+const RIVER_MEETS_M: f32 = 4.0;
+
+/// The distance in metres from each cell to a river's water: to the cells
+/// that `known` holds, and to those that the triangles of `rivers` cover.
+fn away_from_river(mut known: Vec<bool>, rivers: &[[Vec3; 3]], grid: &Grid) -> Vec<f32> {
+    let n = grid.n;
+    for corners in rivers {
+        let Some((x0, z0, x1, z1)) = grid.cover(corners) else {
+            continue;
+        };
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                known[z * n + x] |= inside(corners, grid.centre(x, z)).is_some();
+            }
+        }
+    }
+    distance(&known, n, grid.cell)
+}
+
 /// The distance in metres from each cell to the nearest set cell of `mask`.
 fn distance(mask: &[bool], n: usize, cell: f32) -> Vec<f32> {
     kjk_game::water_sdf::euclidean_distance_transform(mask, n, n, cell, cell)
@@ -2007,6 +2070,33 @@ fn bake_river_flow(
                     filled[c] = true;
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A river that a mod draws longer than KOTOR's own, which `known` holds.
+    #[test]
+    fn a_pit_is_away_from_the_river_and_its_longer_part_is_not() {
+        let grid = Grid {
+            min: Vec2::ZERO,
+            cell: 1.0,
+            n: 20,
+        };
+        let known = (0..400).map(|cell| cell % 20 < 4 && cell < 200).collect();
+        let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+        let longer = [
+            [corner(0.0, 0.0), corner(4.0, 0.0), corner(4.0, 20.0)],
+            [corner(0.0, 0.0), corner(4.0, 20.0), corner(0.0, 20.0)],
+        ];
+        let away = away_from_river(known, &longer, &grid);
+        for (cell, away) in away.iter().enumerate() {
+            let column = cell % 20;
+            assert_eq!(*away <= 0.0, column < 4, "cell {cell}");
+            assert_eq!(*away > RIVER_MEETS_M, column > 7, "cell {cell}");
         }
     }
 }
