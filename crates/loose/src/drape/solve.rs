@@ -106,6 +106,10 @@ const PIECE: f32 = 0.025;
 /// reason, and it is left there, in metres.
 const THROUGH: f32 = 0.10;
 
+/// Cloth that was below other cloth is brought back there from this height above it, in metres,
+/// also when it turned over or slid out at the open edge.
+const RISEN: f32 = 0.030;
+
 /// The slope at which cloth that hangs away from the body leaves a weapon that presses on it, as
 /// the sine and the cosine of its angle.
 const VALLEY: [f32; 2] = [0.5, 0.866];
@@ -1789,12 +1793,16 @@ impl Drape {
         let p = field.place[low];
         let room = cut.thickness[usize::from(part.guide)] + super::pattern::LAYER;
         let found = self.found_above[slot];
-        if let Seen::Away = found.seen(field, p, room + SLACK) {
+        let turn = self.clock as usize + low;
+        // Another fold of the cloth above may have come closer than the one that was found, so
+        // the nearest one of all is looked for now and then.
+        let away = matches!(found.seen(field, p, room + SLACK), Seen::Away);
+        if away && !turn.is_multiple_of(4) {
             return;
         }
         let far = |k: u16| field.place[usize::from(k)].distance_squared(p);
         let mut seed = found.point;
-        if seed == NONE || (self.clock as usize + low).is_multiple_of(16) {
+        if seed == NONE || away || turn.is_multiple_of(16) {
             let starts = part.beacons.iter().copied().chain([seed]);
             seed = (starts.filter(|&k| k != NONE))
                 .min_by(|&a, &b| far(a).total_cmp(&far(b)))
@@ -1810,19 +1818,34 @@ impl Drape {
         let (reach, away) = (1.55 * apart, way.length() - 0.7 * apart);
         self.found_above[slot] = Found::away(field, seed, p, away.max(0.0));
         let up = way.dot(field.normal[k]);
-        // Only cloth that faces the same way belongs below it.
-        if way.length_squared() - up * up > reach * reach
-            || field.normal[low].dot(field.normal[k]) < 0.3
-        {
+        let aside = way.length_squared() - up * up;
+        let was_under = std::mem::replace(&mut self.beneath[slot], false);
+        if aside > reach * reach {
+            return;
+        }
+        // Only cloth that faces the same way belongs below it, and only as far as it reaches.
+        // Cloth that was below it stays there when it turns over, or when it slides out at the
+        // open edge.
+        let turned = field.normal[low].dot(field.normal[k]) < 0.3;
+        if turned && !was_under {
             return;
         }
         let (far, normal) = measure(field, &cut.sample_patch[k], reach, p);
+        let beyond = cut.at_edge[k] && self.beyond(pattern, k, way);
+        self.beneath[slot] = if turned || beyond {
+            was_under && far < RISEN
+        } else {
+            far < if was_under { THROUGH } else { 0.0 }
+        };
+        if turned && far.abs() >= RISEN {
+            return;
+        }
         if -far > room + SLACK {
             self.found_above[slot] = Found::away(field, seed, p, (-0.8 * far).min(0.8 * NEAR));
             return;
         }
         let stiff = pattern.sample_free[k];
-        if far > THROUGH || stiff < 0.02 || cut.at_edge[k] && self.beyond(pattern, k, way) {
+        if far > THROUGH || stiff < 0.02 || beyond && !self.beneath[slot] {
             return;
         }
         let from = field.place[k];
