@@ -202,6 +202,7 @@ pub mod line_map;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
+pub mod load_memory;
 pub mod look_file;
 pub mod loose_parts;
 pub mod loose_view;
