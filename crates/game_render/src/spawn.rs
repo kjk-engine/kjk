@@ -3382,15 +3382,18 @@ impl<'t> Spawner<'t> {
             skin.vertex_joints.len() == part.positions.len()
                 && skin.vertex_weights.len() == part.positions.len()
         });
-        // A see-through sheet stands in the ray structures as its outline.
+        // A see-through sheet stands in the ray structures as its outline. The
+        // bake's rule says which one does (`LAYER_ALPHA` in `kjk`'s baker): a
+        // sheet with a lightmap is a layer on the ground, such as wet sand. A
+        // crown that sways throws the shadow it has at rest, as in the bake.
         let sheet = self.casts_live
+            && lightmap.is_none()
             && matches!(surface, Surface::Cutout | Surface::OpaqueAlpha)
             && skinned.is_none()
-            && part.dangly.is_none()
             && self.move_part.is_none()
             && water.is_none()
             && part.alpha >= 0.99
-            && diffuse.is_some_and(|facts| facts.alpha && !facts.decal && facts.envmap.is_none());
+            && diffuse.is_some_and(|facts| facts.alpha && facts.envmap.is_none() && facts.bumpmap.is_none());
         let outline = texture.filter(|_| sheet).and_then(|name| {
             let small = (self.small_tex.entry(name))
                 .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir))
