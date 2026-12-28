@@ -55,9 +55,11 @@ The suns' direct light comes from the ray-traced direct light, and only where th
 - **Leaves** and other sheets with a see-through texture stop the sun with the outline of the texture (`leaf_outline.rs`). A ray cannot read a texture. The outline is as fine as the soft edge of a shadow needs, at least 4 cm a texel. A sheet with finer parts than that, such as a tuft of grass, throws no shadow.
 - Meshes with a lightmap of a room without walkable ground stop the sun as well. The rooms of the sky never do.
 
-## Where clouds go
+## Clouds
 
-`SkyNow::set_clouds` takes the shares of the light that clouds let through: of the suns' bounced light, and of the sky's two parts, by colour. Nothing calls it yet. A cloud's shadow on one place of the ground is not among them. It takes its share of the direct sun where the surfaces add that sun.
+`game_sky` calls `SkyNow::set_clouds` with the shares of the light that clouds let through: of the suns' bounced light, and of the sky's two parts, by colour. The shares follow the clouds over about 40 seconds and change in steps of 2%, because each step adds the lightmaps up again. The first shares of an area are taken at once.
+
+A cloud's shadow on one place of the ground is not among them. The surfaces multiply the direct sun by it where they add that sun (`SKY.md`, "Clouds").
 
 ## Open
 

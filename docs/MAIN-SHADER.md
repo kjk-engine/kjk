@@ -23,6 +23,7 @@ The main surface shader draws every Odyssey mesh: rooms, characters, placeables,
 | `odyssey_micro_shadow.wesl` | the micro-shadow of a pixel's cracks (`micro_shadow`) and the open sky it sees (`surface_open`), which only a rock wall changes |
 | `odyssey_surround.wesl` | what an ordinary surface with a roughness mirrors of the baked light or the light probes' light around it (`surround_mirror`) |
 | `odyssey_hide.wesl` | the light that a creature's damp hide mirrors (`HIDE_SURFACE`), and the numbers of its look (`HideLook`, binding 94), which come from the creature's mod |
+| `odyssey_cloud_shade.wesl` | the light of each sun under the clouds (`first_sun`, `second_sun`, docs/SKY.md), behind the switch `CLOUD_SHADE` |
 | `odyssey_sun_stencil.wesl` | the shadow of a turning fan in the first sun's light (`sun_stencil`, docs/SKY.md), behind the switch `SUN_STENCIL` |
 | `odyssey_remaster_helpers.wesl` | two helpers of the remaster: the ground's debug map (`with_ground_map`) and the share of a plant's shadow a glowing texel takes (`tex_glow_share`) |
 

@@ -29,6 +29,7 @@ use kjk_game::scene::{Culling, RoomOf, RoomsCulled, PrimaryScene};
 use kjk_game::sky_file::Sky;
 use kjk_game::sky_now::{Reader, SkyNow, SkySet, Suns};
 
+mod clouds;
 mod faces;
 mod surface;
 mod tables;
@@ -40,7 +41,12 @@ pub const SHADERS: &[kjk_game::shader_checks::SystemShader] = &[
     kjk_game::system_shader!("sky_dome.wesl", clamped = ["bodies["]),
     kjk_game::system_shader!("sky_ship.wesl", clamped = ["ships["]),
     kjk_game::system_shader!("sky_trail.wesl", clamped = ["points["]),
+    kjk_game::system_shader!("sky_clouds.wesl"),
+    kjk_game::system_shader!("sky_cloud_make.wesl"),
 ];
+
+/// The place of the shader that makes the clouds in `SHADERS`.
+const CLOUD_MAKE: usize = 6;
 
 pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
     name: "sky",
@@ -68,6 +74,7 @@ impl Plugin for SkyPlugin {
             .resource_mut::<Assets<Image>>()
             .insert(&SKY_TABLE, sky_table());
         game_render::warmup::register_stand_ins(app, WARMUP_KIND, 0, stand_in);
+        game_render::warmup::register_stand_ins(app, WARMUP_CLOUDS, 0, clouds_stand_in);
         app.add_plugins(MaterialPlugin::<DomeMaterial>::default())
             .add_systems(
                 Update,
@@ -80,6 +87,7 @@ impl Plugin for SkyPlugin {
             );
         faces::add(app);
         tables::add(app);
+        clouds::add(app);
         traffic::add(app);
     }
 }
@@ -136,7 +144,10 @@ struct BodyNow {
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[bind_group_data(DomeKey)]
 struct DomeMaterial {
+    /// Whether its shader draws clouds. A stand-in has none of their pictures.
+    clouded: bool,
     #[uniform(0)]
     params: DomeParams,
     #[texture(1)]
@@ -147,22 +158,87 @@ struct DomeMaterial {
     #[texture(4, dimension = "2d_array")]
     #[sampler(5)]
     faces: Handle<Image>,
+    #[texture(6, dimension = "2d_array")]
+    #[sampler(7)]
+    cloud_lights: Option<Handle<Image>>,
+    #[texture(8, dimension = "2d_array")]
+    cloud_mores: Option<Handle<Image>>,
+    #[texture(9, dimension = "2d_array")]
+    cloud_near: Option<Handle<Image>>,
+    #[texture(10)]
+    #[sampler(11)]
+    thin: Option<Handle<Image>>,
+    #[texture(12, filterable = false)]
+    cloud_now: Option<Handle<Image>>,
+}
+
+impl DomeMaterial {
+    /// Takes the clouds' pictures, or lets them go.
+    fn with_clouds(mut self, on: bool) -> DomeMaterial {
+        let picture = |handle: Handle<Image>| on.then_some(handle);
+        self.clouded = on;
+        self.cloud_lights = picture(clouds::LIGHTS);
+        self.cloud_mores = picture(clouds::MORES);
+        self.cloud_near = picture(clouds::NEAR);
+        self.thin = picture(clouds::THIN);
+        self.cloud_now = picture(clouds::NOW);
+        self
+    }
+}
+
+/// Whether the shader draws clouds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct DomeKey {
+    clouds: bool,
+}
+
+impl From<&DomeMaterial> for DomeKey {
+    fn from(material: &DomeMaterial) -> DomeKey {
+        DomeKey {
+            clouds: material.clouded,
+        }
+    }
 }
 
 /// What the warm-up calls the calculated sky's mesh.
 const WARMUP_KIND: &str = "sky_dome";
+/// The same with clouds.
+const WARMUP_CLOUDS: &str = "sky_dome_clouds";
+
+/// The kinds of the box without and with clouds.
+fn warmup_kinds(clouds: bool) -> game_render::warmup::WarmupMesh {
+    game_render::warmup::WarmupMesh(if clouds {
+        &[WARMUP_CLOUDS]
+    } else {
+        &[WARMUP_KIND]
+    })
+}
 
 fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
+    put_stand_in(entity, world, false);
+}
+
+fn clouds_stand_in(_words: &[&str], entity: Entity, world: &mut World) {
+    put_stand_in(entity, world, true);
+}
+
+fn put_stand_in(entity: Entity, world: &mut World, clouds: bool) {
     let bodies = world
         .resource_mut::<Assets<ShaderBuffer>>()
         .add(kjk_game::shader_data::buffer_of(&vec![BodyNow::default()]));
     let material = world
         .resource_mut::<Assets<DomeMaterial>>()
         .add(DomeMaterial {
+            clouded: clouds,
             params: DomeParams::default(),
             table: SKY_TABLE,
             bodies,
             faces: faces::BLANK,
+            cloud_lights: None,
+            cloud_mores: None,
+            cloud_near: None,
+            thin: None,
+            cloud_now: None,
         });
     world.entity_mut(entity).insert(MeshMaterial3d(material));
 }
@@ -188,7 +264,7 @@ impl Material for DomeMaterial {
         _: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
-        _: MaterialPipelineKey<Self>,
+        key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.vertex.buffers = vec![
             layout
@@ -198,6 +274,11 @@ impl Material for DomeMaterial {
         descriptor.primitive.cull_mode = None;
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(false);
+        }
+        if key.bind_group_data.clouds
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push("SKY_CLOUDS".into());
         }
         Ok(())
     }
@@ -301,6 +382,7 @@ fn follow(
     mut materials: ResMut<Assets<DomeMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     faces: Res<faces::Faces>,
+    mut clouds: clouds::Follow,
     mut shown: Local<Vec<BodyNow>>,
     mut commands: Commands,
 ) {
@@ -312,17 +394,25 @@ fn follow(
             commands.entity(dome).despawn();
         }
         wanted.set_if_neq(tables::Wanted(None));
+        clouds.show(None);
         return;
     };
     let suns = now.suns(Reader::Sky);
     wanted.set_if_neq(tables::Wanted(Some(tables::Air::of(sky, &suns))));
+    let clouded = clouds.show(Some((sky, &suns)));
     let params = dome_params(
         sky,
         &suns,
         linear_main_active(lighting.as_deref(), &cameras),
     );
     let bodies = bodies_now(sky, &suns);
-    if let Some((_, material)) = domes.iter().next() {
+    if let Some((dome, material)) = domes.iter().next() {
+        if (materials.get(&material.0)).is_some_and(|material| material.clouded != clouded)
+            && let Some(mut material) = materials.get_mut(&material.0)
+        {
+            *material = material.clone().with_clouds(clouded);
+            commands.entity(dome).insert(warmup_kinds(clouded));
+        }
         // Another number of bodies needs another buffer, so each change makes one.
         if *shown != bodies
             && let Some(mut material) = materials.get_mut(&material.0)
@@ -344,14 +434,25 @@ fn follow(
     commands.spawn((
         Dome,
         Name::new("calculated sky"),
-        game_render::warmup::WarmupMesh(&[WARMUP_KIND]),
+        warmup_kinds(clouded),
         Mesh3d(meshes.add(Cuboid::from_length(2.0 * BOX_M))),
-        MeshMaterial3d(materials.add(DomeMaterial {
-            params,
-            table: SKY_TABLE,
-            bodies: buffer,
-            faces: faces.0.clone(),
-        })),
+        MeshMaterial3d(
+            materials.add(
+                DomeMaterial {
+                    clouded,
+                    params,
+                    table: SKY_TABLE,
+                    bodies: buffer,
+                    faces: faces.0.clone(),
+                    cloud_lights: None,
+                    cloud_mores: None,
+                    cloud_near: None,
+                    thin: None,
+                    cloud_now: None,
+                }
+                .with_clouds(clouded),
+            ),
+        ),
         NoFrustumCulling,
         NotShadowCaster,
         NotShadowReceiver,

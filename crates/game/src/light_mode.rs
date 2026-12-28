@@ -220,6 +220,19 @@ pub fn sun_stencil_in_shaders() -> bool {
     SUN_STENCIL.load(Ordering::Relaxed)
 }
 
+static CLOUD_SHADE: AtomicBool = AtomicBool::new(false);
+
+/// Records whether clouds shade the land of the scene drawn, or of the one
+/// expected (`cloud_shade`), so that only such an area's shaders hold the
+/// code for it.
+pub fn note_cloud_shade(on: bool) {
+    CLOUD_SHADE.store(on, Ordering::Relaxed);
+}
+
+pub fn cloud_shade_in_shaders() -> bool {
+    CLOUD_SHADE.load(Ordering::Relaxed)
+}
+
 /// How an area is lit, as far as the shaders are compiled differently for
 /// it (`expect_area`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -233,6 +246,8 @@ pub struct AreaLight {
     pub untraced: bool,
     /// Whether its first sun has a stencil (`note_sun_stencil`).
     pub sun_stencil: bool,
+    /// Whether clouds shade its land (`note_cloud_shade`).
+    pub cloud_shade: bool,
 }
 
 /// Whether the area being loaded is expected to be drawn under its baked
@@ -247,6 +262,7 @@ static EXPECT_UNTRACED: AtomicBool = AtomicBool::new(false);
 pub fn expect_area(light: AreaLight) {
     expect_baked(light.baked, light.untraced);
     note_sun_stencil(light.sun_stencil);
+    note_cloud_shade(light.cloud_shade);
     ACTIVE_SCENE_FITTED.store(light.fitted, Ordering::Relaxed);
 }
 

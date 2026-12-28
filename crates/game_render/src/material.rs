@@ -564,6 +564,10 @@ impl Plugin for OdysseyMaterialPlugin {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .insert(&crate::hiz::HIZ, crate::hiz::image());
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &kjk_game::cloud_shade::CLOUD_SHADE,
+            kjk_game::cloud_shade::image(),
+        );
         // The rain map a material of an area with weather binds
         // (`WeatherBound`), empty until such an area loads.
         let _ = app
@@ -983,6 +987,12 @@ pub struct OdysseyBound {
     /// reflections through (`odyssey_water_reflect.wesl`).
     #[texture(70, filterable = false, visibility(fragment))]
     hiz: Handle<Image>,
+    /// The shade of the clouds (`kjk_game::cloud_shade`), which only the
+    /// shaders of an area with clouds read. Sampled with
+    /// `water_sdf_sampler`: a stage may have 16 samplers, and the ground's
+    /// materials have them all.
+    #[texture(88, visibility(fragment))]
+    cloud_shade: Handle<Image>,
     /// In a look-dev build, the look-dev values: the spare values, then the
     /// numbers of the armed functions (`lookdev::VALUES`).
     #[cfg(feature = "disk-shaders")]
@@ -1672,6 +1682,7 @@ impl OdysseyMaterial {
             water_waves: kjk_game::water_field::WATER_WAVES,
             water_params: kjk_game::water_field::WATER_PARAMS,
             hiz: crate::hiz::HIZ,
+            cloud_shade: kjk_game::cloud_shade::CLOUD_SHADE,
             #[cfg(feature = "disk-shaders")]
             lookdev_values: crate::lookdev::VALUES,
             #[cfg(feature = "disk-shaders")]
@@ -4535,6 +4546,8 @@ pub struct OdysseyKey {
     fitted: bool,
     /// The first sun shines through a stencil (`SUN_STENCIL`).
     sun_stencil: bool,
+    /// Clouds shade the land (`CLOUD_SHADE`).
+    cloud_shade: bool,
     /// Enhanced lighting is active (`rolloff::enhanced_in_shaders`), gating
     /// the ray-query shader variant so Classic + TAA stays on the main shader.
     enhanced: bool,
@@ -4694,6 +4707,7 @@ impl OdysseyKey {
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: kjk_game::light_mode::in_shaders(),
             sun_stencil: enhanced && !particles && kjk_game::light_mode::sun_stencil_in_shaders(),
+            cloud_shade: enhanced && !particles && kjk_game::light_mode::cloud_shade_in_shaders(),
             enhanced,
             traced: kjk_game::render_options::traced_in_shaders(),
             rt_direct: kjk_game::render_options::rt_direct_in_shaders()
@@ -5443,6 +5457,9 @@ impl Material for OdysseyMaterial {
             }
             if key.sun_stencil {
                 fragment.shader_defs.push("SUN_STENCIL".into());
+            }
+            if key.cloud_shade {
+                fragment.shader_defs.push("CLOUD_SHADE".into());
             }
             if use_rays && key.rt_direct && !key.non_room && !key.particles {
                 fragment.shader_defs.push("RT_DIRECT_SHADING".into());

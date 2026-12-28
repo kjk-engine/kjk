@@ -79,6 +79,12 @@ impl Compiled {
         compiled
     }
 
+    /// Makes the scene wait another frame for a pass that has not finished
+    /// what the first picture of an area needs.
+    pub fn wait(&self) {
+        self.0.asked.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// A render pipeline a pass draws with this frame, once it is compiled.
     /// While it compiles the pass skips its work and the scene waits for
     /// it (`passes_ready`).

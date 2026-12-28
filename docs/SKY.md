@@ -146,6 +146,82 @@ seed = 1                             # another whole number gives another face; 
 - A body hides the stars behind it, and a later body of the file stands in front of an earlier one. The discs of the suns are drawn over all bodies.
 - The ground hides the part of a body that is below the horizon.
 
+### Clouds
+
+`[clouds]` gives a calculated sky clouds. They are drawn under Enhanced lighting, in front of the suns, the moons and the stars. An area without the table runs none of the clouds' passes and has none of their pictures.
+
+A file needs only a `kind`. Each kind starts from its own numbers, and each number has a key. A preset in `sky/presets.toml` can hold the long form.
+
+```toml
+[clouds]
+kind = "heaps"           # banks, heaps, blanket or storm
+seed = 1                 # another whole number gives other clouds
+cover = 0.4              # how much of the sky they take, from 0 to 1; not for banks
+base_m = 1250            # how high they hang
+height_m = 2300          # how tall the tallest stand
+density = 1.0            # how thick the cloud is, against its kind
+detail = 1.15            # how dark the creases are; 0 is the calculated light
+base_light = 0.3         # how much brighter the bases are than the calculated light
+wind = [12.0, 5.0]       # metres a second toward east and north, up where the clouds are
+change = 1.4             # how fast their bumps change, in metres a second
+brightness = 1.0         # the suns' light on the clouds against their light on the land
+sun_colour = [1.0, 0.85, 0.64]  # the hue of the first sun's light on them, or the sun's own without it
+soft_light = 1.0         # the light of the sky and the land on them; less makes darker clouds
+shade = 1.0              # how much of the suns' light their shade takes from the land
+
+[clouds.thin]            # the flat, high layer; without the table there is none
+amount = 1.0             # how thick it is
+height_m = 7000
+streak_deg = -95         # the way its streaks run, counterclockwise from east
+size_m = 34000           # how large its pattern is
+sun_side = 0.0           # 1 keeps it on the first sun's side of the sky
+fill = 0.02              # more closes its gaps
+broad = 0.0              # from fine threads (0) to broad veils (1)
+```
+
+The kinds are:
+
+- `banks`: long, shallow clouds. Each is placed by hand with a `[[clouds.bank]]`.
+- `heaps`: separate clouds with flat bases.
+- `blanket`: one closed cover with thinner and thicker places.
+- `storm`: a heavy, uneven cover with one opening.
+
+```toml
+[[clouds.bank]]          # 24 at most
+bearing_deg = -119       # where it stands, counterclockwise from east
+distance_m = 11200
+wide_deg = 46
+deep_m = 3000            # from its near side to its far one
+height_m = 550
+density = 1.0            # against the density of all the clouds
+```
+
+These keys shape all the clouds of an area. The numbers are those of `heaps`.
+
+| Key | Number | What it sets |
+|---|---|---|
+| `edge_m` | 55 | How soft the edges are. |
+| `bumps_m` | 460 | How far the bumps reach out of the tops. |
+| `base_bumps_m` | 50 | How far they reach out of the bases. |
+| `bump_size_m` | 4600 | How large the bumps are. |
+| `fine_size_m` | 1150 | How large the small bumps on them are. |
+| `stretch` | 1 | How much longer the bumps are along the wind than across it. |
+| `haze_m` | 46000 | How far away the air hides most of a cloud. |
+| `repeat_m` | 72000 | How far away the same clouds come again. |
+
+**Time.** Where the clouds stand follows from the file and the game's shared time alone, so all players of a session see the same sky. The console's `anim SECONDS` holds the clouds, and so does the variable `KJK_CLOUD_SECONDS`. Use one of them for pictures that are compared. `KJK_CLOUD_SPEED=20` makes the clouds drift 20 times as fast, and `KJK_CLOUD_START=600` starts them 600 seconds later.
+
+**How they are drawn.** The game follows rays through the thick clouds into a round picture of the whole sky, 2048 pixels wide. It makes 1 of 64 pixels in each frame. It keeps three pictures: two are shown, one going over into the other, while the third is made. The sky's shader moves the shown pictures by the wind and by the way the player went since they were made. The pictures hold how strongly a cloud answers each sun, the sky and the land, and no colours. The colours are multiplied in when the sky is drawn. The thin layer is worked out for each pixel of sky. All of it takes about 180 MB on the graphics card.
+
+**The clouds' light on the land.**
+
+- A map of 4096 m around the middle of the area holds what the clouds let through of each sun. Its cells are 16 m wide. It moves with the clouds in every frame. Rooms, placeables, people and plants multiply each sun's direct light by it (`first_sun` and `second_sun` in `odyssey_cloud_shade.wesl`, `ground_light` in `grass.wesl`). This works with ray tracing and without it.
+- `SkyNow::set_clouds` gets the mean shade and what the clouds change of the sky's light. In an area with a split bake (`SPLIT-LIGHT.md`) the baked light follows slowly, in steps of 2%.
+- An area whose lightmaps hold the suns' direct light, as an old bake does, keeps that part of the light under a cloud.
+- An area's shaders hold the code for the shade only when its clouds shade the land. When kjk Studio adds the first clouds to an area that is open, the shade shows after the area is loaded again.
+
+Water, reflections, particles, light beams and far trees do not know the clouds yet. kjk Studio has no controls for them yet.
+
 ### The night eye
 
 In the dark, the eye hardly tells colours apart, and it takes blue-green light much better than red. An area with a calculated sky shows this in its final picture. The darker a pixel is, the more it loses its colour and shifts toward `[night_eye]`'s hue. Lamps, lightsabers and lit doorways keep their colours, and so does what is blue already, such as the night sky.

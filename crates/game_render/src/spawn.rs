@@ -5786,6 +5786,8 @@ pub(crate) fn activate_area(
         kjk_game::light_mode::note_scene_mode(loaded.lighting_mode);
         let stencil_before = kjk_game::light_mode::sun_stencil_in_shaders();
         kjk_game::light_mode::note_sun_stencil(loaded.sky.stencil().is_some());
+        let clouds_before = kjk_game::light_mode::cloud_shade_in_shaders();
+        kjk_game::light_mode::note_cloud_shade(loaded.sky.cloud_shade());
         if let Some(lighting) = state.lighting_mode.as_deref() {
             let traced = state.ray_queries.as_deref().is_some_and(|q| q.traced);
             let active_visual = kjk_game::visual_settings::active(state.visual_settings.as_deref());
@@ -5814,6 +5816,7 @@ pub(crate) fn activate_area(
         }
         if kjk_game::light_mode::in_shaders() != fitted_before
             || kjk_game::light_mode::sun_stencil_in_shaders() != stencil_before
+            || kjk_game::light_mode::cloud_shade_in_shaders() != clouds_before
             || kjk_game::render_options::rt_direct_in_shaders() != rt_direct_before
             || kjk_game::render_options::compute_shadow_rays_in_shaders() != compute_shadows_before
         {

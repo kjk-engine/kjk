@@ -204,12 +204,27 @@ fn suns_reach(pixel: vec2<f32>, baked: f32) -> vec2<f32> {
     return reach;
 }
 
+@if(CLOUD_SHADE) {
+@group(constants::MATERIAL_BIND_GROUP) @binding(15) var cloud_shade_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(16) var cloud_shade_sampler: sampler;
+
+/// What the clouds let through of a sun at `position`
+/// (`odyssey_cloud_shade.wesl`).
+fn clouds_let(position: vec3<f32>, way: vec3<f32>) -> vec2<f32> {
+    let uv = (position.xz - way.xz * (position.y / max(way.y, 0.05))) / 4096.0 + 0.5;
+    return textureSampleLevel(cloud_shade_texture, cloud_shade_sampler, uv, 0.0).xy;
+}
+}
+
 /// The light of the lightmap's texel under a plant, with the suns' direct
 /// light on the ground there where the bake leaves it out. The ground faces
 /// `up`. Everything that shades a plant works on this light, so a plant looks
 /// the same whichever way the area holds its suns.
-fn ground_light(mapped: vec4<f32>, up: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
-    let reach = suns_reach(pixel, mapped.a);
+fn ground_light(mapped: vec4<f32>, up: vec3<f32>, pixel: vec2<f32>, position: vec3<f32>) -> vec3<f32> {
+    var reach = suns_reach(pixel, mapped.a);
+@if(CLOUD_SHADE) {
+    reach *= vec2<f32>(clouds_let(position, probes.sun_way.xyz).x, clouds_let(position, probes.sun2_way.xyz).y);
+}
     let first = probes.sun_colour.rgb * (max(dot(up, probes.sun_way.xyz), 0.0) * reach.x * step(0.5, probes.sun_way.w));
     let second = probes.sun2_colour.rgb * (max(dot(up, probes.sun2_way.xyz), 0.0) * reach.y * step(0.5, probes.sun2_way.w));
     let live = select(0.0, 1.0, (lights.enhanced & SPLIT_LIGHT_BIT) != 0u);
@@ -2239,7 +2254,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let across = in.change_up.yz;
         up = vec3<f32>(across.x, sqrt(max(1.0 - dot(across, across), 0.0)), across.y);
 }
-        mapped = ground_light(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0), up, in.position.xy);
+        mapped = ground_light(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0), up, in.position.xy, in.world_position);
     }
     let is_linear_lightmap = has_lightmap && (flags & LINEAR_LIGHTMAP) != 0u;
     let linear_main = clock_list.now.z > 0.5;
@@ -2563,7 +2578,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 
     var mapped = vec3<f32>(0.35);
     if has_lightmap {
-        mapped = ground_light(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0), normalize(in.host), in.position.xy);
+        mapped = ground_light(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0), normalize(in.host), in.position.xy, in.world_position);
     }
     var lit = vec3<f32>(0.0);
     if grass.flash_at.w > 0.0 {
@@ -2763,7 +2778,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
 
     var mapped = vec3<f32>(0.35);
     if has_lightmap {
-        mapped = ground_light(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0), normalize(in.host), in.position.xy);
+        mapped = ground_light(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0), normalize(in.host), in.position.xy, in.world_position);
     }
     var lit = vec3<f32>(0.0);
     if grass.flash_at.w > 0.0 {

@@ -100,6 +100,8 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 import kjk::odyssey_surround::{Sides, light_on_bump, room_sides, sideways, surround_mirror};
 @if(SUN_STENCIL) import kjk::odyssey_sun_stencil::{sun_stencil};
+import kjk::odyssey_cloud_shade::{first_sun, second_sun};
+@if(CLOUD_SHADE) import kjk::odyssey_cloud_shade::{stand_under_clouds};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{
     COAT_SSR, ROCK_FILM_LAMP_GLINT, coat, rock_film_glint, rock_film_glint_at, rock_film_sky_glint
 };
@@ -1173,6 +1175,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
 }
+@if(CLOUD_SHADE) {
+    stand_under_clouds(in.world_position.xyz);
+}
     let lightmap = lightmap_texel.rgb;
     let raw_has_normal = dot(in.world_normal, in.world_normal) > 1e-8;
     let geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_normal);
@@ -1743,9 +1748,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if baked_room && (lights.enhanced & INDIRECT_BAKE_BIT) != 0u && (lights.enhanced & RT_DIRECT_BIT) == 0u
             && probe_list.sun_way.w > 0.5 && raw_has_normal
         {
-            var suns = probe_list.sun_colour.rgb * max(dot(geom_normal, probe_list.sun_way.xyz), 0.0);
+            var suns = first_sun() * max(dot(geom_normal, probe_list.sun_way.xyz), 0.0);
             if probe_list.sun2_way.w > 0.5 {
-                suns += probe_list.sun2_colour.rgb * max(dot(geom_normal, probe_list.sun2_way.xyz), 0.0);
+                suns += second_sun() * max(dot(geom_normal, probe_list.sun2_way.xyz), 0.0);
             }
             lin += suns * clamp(lightmap_texel.a, 0.0, 1.0) * ao_lin;
         }
@@ -2395,9 +2400,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 if near.caster_mask != 0u && s1_face > 0.0 {
                     s1_shadow = fitted_visibility(position, surface_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false, 0u);
                 }
-                sun_direct = sun_direct + probe_list.sun_colour.rgb * (s1_face * sun1_vis * s1_shadow);
+                sun_direct = sun_direct + first_sun() * (s1_face * sun1_vis * s1_shadow);
                 if pbr_on && has_normal {
-                    pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (sun1_vis * s1_shadow);
+                    pbr_spec = pbr_spec + first_sun() * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (sun1_vis * s1_shadow);
                 }
             }
             if probe_list.sun2_way.w > 0.5 && sun2_vis > 0.0 {
@@ -2406,9 +2411,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 if near.caster_mask != 0u && s2_face > 0.0 {
                     s2_shadow = fitted_visibility(position, surface_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false, 1u);
                 }
-                sun_direct = sun_direct + probe_list.sun2_colour.rgb * (s2_face * sun2_vis * s2_shadow);
+                sun_direct = sun_direct + second_sun() * (s2_face * sun2_vis * s2_shadow);
                 if pbr_on && has_normal {
-                    pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (sun2_vis * s2_shadow);
+                    pbr_spec = pbr_spec + second_sun() * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (sun2_vis * s2_shadow);
                 }
             }
             incident_direct = fitted_direct + sun_direct;
@@ -2539,9 +2544,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(SUN_STENCIL) {
                     reach.x *= sun_stencil(position);
 }
-                    let first = probe_list.sun_colour.rgb
+                    let first = first_sun()
                         * (max(0.0, dot(normal, probe_list.sun_way.xyz)) * reach.x * step(0.5, probe_list.sun_way.w));
-                    let second = probe_list.sun2_colour.rgb
+                    let second = second_sun()
                         * (max(0.0, dot(normal, probe_list.sun2_way.xyz)) * reach.y * step(0.5, probe_list.sun2_way.w));
                     let lit = decode_22(lighting) + first + second;
                     lighting = encode_22(min(lit, vec3<f32>(1.0)));
@@ -2793,16 +2798,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let sun_vis = lightmap_texel.a * unshadowed * fitted_kept;
             if sun_vis > 0.01 && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5 {
 @if(BARK) {
-                pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(bark_wet_normal, view_dir, probe_list.sun_way.xyz, max(pbr.roughness, 0.22), pbr.f0) * sun_vis;
+                pbr_spec = pbr_spec + first_sun() * ggx_spec(bark_wet_normal, view_dir, probe_list.sun_way.xyz, max(pbr.roughness, 0.22), pbr.f0) * sun_vis;
 } @else {
-                pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
+                pbr_spec = pbr_spec + first_sun() * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
 }
             }
             if sun_vis > 0.01 && probe_list.sun2_way.w > 0.5 && probe_list.sun_curve.w < 0.5 {
 @if(BARK) {
-                pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(bark_wet_normal, view_dir, probe_list.sun2_way.xyz, max(pbr.roughness, 0.22), pbr.f0) * sun_vis;
+                pbr_spec = pbr_spec + second_sun() * ggx_spec(bark_wet_normal, view_dir, probe_list.sun2_way.xyz, max(pbr.roughness, 0.22), pbr.f0) * sun_vis;
 } @else {
-                pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
+                pbr_spec = pbr_spec + second_sun() * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
 }
             }
             if !is_room_emissive && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.01 {
@@ -3402,14 +3407,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // sun, `rt_direct.wesl` traced from the skin's other side.
             if raw_has_normal && rt_di.weight >= 0.05 {
                 through_light = built_through
-                    * (probe_list.sun_colour.rgb * (max(0.0, -dot(geom_normal, probe_list.sun_way.xyz)) * rt_sun1_vis * step(0.5, probe_list.sun_way.w))
-                        + probe_list.sun2_colour.rgb * (max(0.0, -dot(geom_normal, probe_list.sun2_way.xyz)) * rt_sun2_vis * step(0.5, probe_list.sun2_way.w)));
+                    * (first_sun() * (max(0.0, -dot(geom_normal, probe_list.sun_way.xyz)) * rt_sun1_vis * step(0.5, probe_list.sun_way.w))
+                        + second_sun() * (max(0.0, -dot(geom_normal, probe_list.sun2_way.xyz)) * rt_sun2_vis * step(0.5, probe_list.sun2_way.w)));
             }
 }
             let sun_iters = select(2u, 0u, shadows.debug == 0xffffffffu);
             for (var si = 0u; si < sun_iters; si++) {
                 let s_way = select(probe_list.sun_way, probe_list.sun2_way, si == 1u);
-                let s_col_raw = select(probe_list.sun_colour.rgb, probe_list.sun2_colour.rgb, si == 1u);
+                let s_col_raw = select(first_sun(), second_sun(), si == 1u);
                 var s_vis = select(rt_sun1_vis, rt_sun2_vis, si == 1u);
                 if s_way.w > 0.5 && raw_has_normal {
                     let s_face = max(0.0, dot(geom_normal, s_way.xyz));
@@ -3511,18 +3516,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         rt_spec += (vec3<f32>(1.95, 1.08, 0.34) * glints * smoothstep(0.86, 0.998, rt_vis)
                             + vec3<f32>(0.15, 0.091, 0.034) * sheen) * (rt_sun1_vis * rt_vis);
 } @else {
-                        rt_spec += probe_list.sun_colour.rgb * glints * smoothstep(0.90,0.998,rt_sun1_vis * rt_vis);
+                        rt_spec += first_sun() * glints * smoothstep(0.90,0.998,rt_sun1_vis * rt_vis);
 }
                     }
 }
-                    rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * rt_vis) * SUN_SHINE;
+                    rt_spec = rt_spec + first_sun() * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * rt_vis) * SUN_SHINE;
                 }
                 if probe_list.sun2_way.w > 0.5 && rt_sun2_vis > 0.01 {
 @if(SAND_RELIEF) {
                     // The second sun lights the grains' facets too.
-                    rt_spec += probe_list.sun2_colour.rgb * (ground_sparkle(view_dir, probe_list.sun2_way.xyz, shade_normal) * smoothstep(0.90,0.998,rt_sun2_vis * rt_vis));
+                    rt_spec += second_sun() * (ground_sparkle(view_dir, probe_list.sun2_way.xyz, shade_normal) * smoothstep(0.90,0.998,rt_sun2_vis * rt_vis));
 }
-                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (rt_sun2_vis * rt_vis) * SUN_SHINE;
+                    rt_spec = rt_spec + second_sun() * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (rt_sun2_vis * rt_vis) * SUN_SHINE;
                 }
             }
             var rt_ibl = vec3<f32>(0.0);
@@ -3594,10 +3599,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let lobe2 = pow(max(0.0,dot(n,h2)),15.0);
             // The colours below were chosen under the midday suns, so each
             // follows its light as a share of what those suns gave.
-            let day1 = probe_list.sun_colour.rgb * probe_list.sun_way.w / vec3<f32>(0.520,0.404,0.249);
-            let day2 = probe_list.sun2_colour.rgb * probe_list.sun2_way.w / vec3<f32>(0.452,0.307,0.171);
-            let day = (probe_list.sun_colour.rgb * max(probe_list.sun_way.y * probe_list.sun_way.w,0.0)
-                + probe_list.sun2_colour.rgb * max(probe_list.sun2_way.y * probe_list.sun2_way.w,0.0)
+            let day1 = first_sun() * probe_list.sun_way.w / vec3<f32>(0.520,0.404,0.249);
+            let day2 = second_sun() * probe_list.sun2_way.w / vec3<f32>(0.452,0.307,0.171);
+            let day = (first_sun() * max(probe_list.sun_way.y * probe_list.sun_way.w,0.0)
+                + second_sun() * max(probe_list.sun2_way.y * probe_list.sun2_way.w,0.0)
                 + gi_lin) / vec3<f32>(0.856,0.613,0.364);
             let beam = beam1*lobe1*rt_sun1_vis*day1 + 0.76*beam2*lobe2*rt_sun2_vis*day2;
             let skim = 1.0-smoothstep(0.16,0.74,view_dir.y);
@@ -3635,7 +3640,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if sand_air > 0.0 {
                 // The grains' own colour in the light that reaches them.
                 let scatter = vec3<f32>(1.684, 1.179, 0.648)
-                    * (probe_list.sun_colour.rgb * rt_sun1_vis + gi_lin);
+                    * (first_sun() * rt_sun1_vis + gi_lin);
                 colour = mix(colour, scatter, sand_air);
             }
 }
@@ -3863,7 +3868,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     var sand_sun_col = vec3<f32>(1.15, 1.12, 1.02) * shore_amb;
                     if probe_list.sun_way.w > 0.5 {
                         sand_sun_dir = probe_list.sun_way.xyz;
-                        sand_sun_col = probe_list.sun_colour.rgb;
+                        sand_sun_col = first_sun();
                     } else if lights.sun_pos_valid.w > 0.5 {
                         let to_l = lights.sun_pos_valid.xyz - in.world_position.xyz;
                         let ld = length(to_l);

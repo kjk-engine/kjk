@@ -3,6 +3,7 @@
 //! declared here, which `cargo xtask publish-check` checks.
 
 mod cell_streaming;
+mod clouds;
 mod dismemberment_cuts;
 mod floor_pieces;
 mod flora_files;
