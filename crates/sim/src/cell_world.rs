@@ -27,6 +27,7 @@ use crate::snapshot::{EntityState, Snapshot, Stash};
 use crate::universe_crossing::forget_the_dead;
 use crate::visitors::Visitors;
 use crate::wire::{Reader, Versions, Writer};
+use crate::world::scripts::Scripts;
 use crate::world::{Level, Module, RewindPoint, SimWorld, StepReason, WorldConfig};
 
 /// Where a cell gets its random numbers and its ids from. What a stash, a save
