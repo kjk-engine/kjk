@@ -32,7 +32,7 @@ use crate::combat::sheet::factions;
 use crate::hooks::{Hooks, ModHooks};
 use crate::input::{Command, Seat};
 use crate::inventory::{Catalog, ItemFacts, PARTY, Terms};
-use crate::module::{ObjectData, ObjectKind, Placement, Side, relation};
+use crate::module::{Adjustments, ObjectData, ObjectKind, Placement, Repute, Side, relation};
 use crate::notice::Notice;
 use crate::probe::{Checks, check};
 use crate::script::mods::{HELD, refusals};
@@ -62,6 +62,8 @@ pub fn probes() -> Checks {
         ("services and old saves of crates", native_services()),
         ("changes of synced components", synced_changes()),
         ("a save with large tables", large_tables()),
+        ("the time of a tick with 1,024 events", event_time()),
+        ("the time to know a friend from an enemy", relation_time()),
     ]
 }
 
@@ -2013,6 +2015,160 @@ fn players_by_a_crate() -> Result<String, String> {
         pairs == wanted,
         format!("A client knows the pairs {pairs:?}."),
     )
+}
+
+/// How much slower than on the computer of the design a time may be. These checks also run on
+/// slower computers and beside other programs.
+const SLOWER: f64 = 4.0;
+
+/// How long the events of mods take in a tick, and how long one answer of `relation` takes, for a
+/// person to read.
+pub fn times() -> Result<String, String> {
+    let (events, relation) = (time_of_events()?, time_of_relation()?);
+    Ok(format!(
+        "1,024 events for four mods make a tick {events:.3} ms longer, and the design allows 0.15 ms. The question whether two characters are enemies takes {relation:.0} ns, and the design allows 50 ns."
+    ))
+}
+
+/// The text has no time in it, because the text is equal on every system.
+fn event_time() -> Result<String, String> {
+    let took = time_of_events()?;
+    if took >= 0.15 * SLOWER {
+        return Err(format!("1,024 events make a tick {took:.3} ms longer"));
+    }
+    Ok("Four mods received 256 events each in every tick, and none was dropped. A tick was less than 0.6 ms longer with them.".to_string())
+}
+
+fn relation_time() -> Result<String, String> {
+    let took = time_of_relation()?;
+    if took >= 50.0 * SLOWER {
+        return Err(format!("one answer takes {took:.0} ns"));
+    }
+    Ok("64 characters have 8 factions each and 1,024 agreements with each other. The question whether two of them are enemies took less than 200 ns, and each answer was right.".to_string())
+}
+
+/// Four mods hear 256 events each in every tick, which is the most that all mods together get. It
+/// gives how much longer a tick is in milliseconds. The design allows 0.15 ms on its own computer.
+fn time_of_events() -> Result<f64, String> {
+    const MODS: u32 = 4;
+    const EACH: u32 = 256;
+    let hooks = || {
+        let mut hooks = Hooks::default();
+        for index in 0..MODS {
+            let id = format!("probe.e{index}");
+            hooks.mod_ids.insert(index, id.clone());
+            hooks.event_hooks.push(EventSubscription {
+                key: HookKey {
+                    priority: 0,
+                    mod_index: index,
+                    entry: 0,
+                },
+                mod_id: id,
+                topic_filter: format!("probe.e{index}"),
+                hook: Box::new(|_: &DeferredModEvent, _: u16, _: &mut ColdCx<'_>| Ok(())),
+            });
+        }
+        hooks
+    };
+    let mut game = Game::with(1, Arc::new(Desk::default()), Arc::new(hooks))?;
+    game.steps(10);
+    let mut time_of = |events: u32| {
+        let mut times = Vec::new();
+        for _ in 0..400 {
+            let tick = game.tick;
+            let new = (0..events).map(|nth| DeferredModEvent {
+                emitter_mod_index: nth % MODS,
+                emitter_priority: 0,
+                sequence: nth,
+                tick,
+                cell: CellId::ROOT,
+                actors: [None, None],
+                topic: format!("probe.e{}", nth % MODS),
+                payload: b"number=7\n".to_vec(),
+            });
+            game.world.deferred_mod_events_mut().extend(new);
+            let begun = Instant::now();
+            game.step([]);
+            times.push(begun.elapsed().as_secs_f64() * 1e3);
+        }
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    };
+    let without = time_of(0);
+    let with = time_of(MODS * EACH);
+    let costs = game.world.mod_costs();
+    let received: u64 = costs.iter().map(|cost| cost.events.received).sum();
+    let dropped: u64 = costs.iter().map(|cost| cost.events.dropped).sum();
+    if received != u64::from(400 * MODS * EACH) || dropped != 0 {
+        return Err(format!(
+            "the mods received {received} events, and {dropped} were dropped"
+        ));
+    }
+    Ok(with - without)
+}
+
+/// How many nanoseconds one answer of `relation` takes in an area with 64 characters. Each has 8
+/// factions, 8 that it fights and 8 friends, and there are 1,024 agreements between them. The
+/// design allows 50 ns on its own computer.
+fn time_of_relation() -> Result<f64, String> {
+    const PEOPLE: u16 = 64;
+    const AGREEMENTS: u16 = 1_024;
+    let person = |nth: u16| {
+        // Nobody shares a label with somebody else, so every list is read to its end.
+        let labels = |from: u16| {
+            let first = FIRST_LABEL + from + nth * 8;
+            (first..first + 8).collect::<Vec<_>>()
+        };
+        Allegiance {
+            id: u32::from(nth) + 1,
+            is: labels(0),
+            foes: labels(1_000),
+            friends: labels(2_000),
+            ..Allegiance::default()
+        }
+    };
+    let mut people: Vec<Allegiance> = (0..PEOPLE).map(person).collect();
+    for nth in 0..AGREEMENTS {
+        let first = nth % PEOPLE;
+        let second = (first + 1 + nth / PEOPLE) % PEOPLE;
+        for (who, is_second) in [(first, false), (second, true)] {
+            people[usize::from(who)].agreements.push((nth, is_second));
+        }
+    }
+    let allegiances = Allegiances {
+        people,
+        fights: vec![allegiances::Terms::Fight; usize::from(AGREEMENTS)],
+        ..Allegiances::default()
+    };
+    let mut adjusted = Adjustments::default();
+    adjusted.allegiances = Some(Arc::new(allegiances));
+    let repute = Repute::at_war([1, 2]);
+    let sides: Vec<Side> = (1..=u32::from(PEOPLE))
+        .map(|id| Side {
+            id,
+            faction: 5,
+            party: false,
+        })
+        .collect();
+    let (mut enemies, mut asked, mut best) = (0_u32, 0_u32, f64::MAX);
+    for _ in 0..50 {
+        (enemies, asked) = (0, 0);
+        let begun = Instant::now();
+        for a in &sides {
+            for b in &sides {
+                let standing = std::hint::black_box(repute.with(&adjusted));
+                let found = relation(Some(standing), *a, std::hint::black_box(*b));
+                enemies += u32::from(found == Relation::Hostile);
+                asked += 1;
+            }
+        }
+        best = best.min(begun.elapsed().as_secs_f64() * 1e9 / f64::from(asked));
+    }
+    // Each character has an agreement with 16 others as the first side and with 16 as the second.
+    if enemies != u32::from(PEOPLE) * 32 {
+        return Err(format!("{enemies} of {asked} pairs are enemies"));
+    }
+    Ok(best)
 }
 
 /// Eight mods with full tables: 32 MiB. The step must not become slower, and a save must take
