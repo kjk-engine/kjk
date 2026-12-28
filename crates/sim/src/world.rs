@@ -86,7 +86,7 @@ mod craft_pilots;
 mod craft_plans;
 pub(crate) mod craft_pods;
 mod craft_ramming;
-mod craft_range;
+pub(crate) mod craft_range;
 pub(crate) mod craft_repairs;
 pub(crate) mod craft_seats;
 mod craft_sensors;

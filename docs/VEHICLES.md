@@ -1605,7 +1605,7 @@ choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A
 crate can choose the ships in another way with the trait `DetailPolicy`, and a mod with a WASM module
 can do it with `[space.detail]`.
 
-Three shortcuts make a battle faster and do not change what happens in it. The check
+Four shortcuts make a battle faster and do not change what happens in it. The check
 `large battles` compares each of them with the slow way.
 
 - In every tick, each ship looks for others that it could run into. The hulls of all ships
@@ -1618,6 +1618,19 @@ Three shortcuts make a battle faster and do not change what happens in it. The c
   behind the ship without a look at all others.
 
 ### Many ships in one star system
+- The ships and the characters that a shot can hit are sorted along one axis too. Each of them has
+  a box around its way in the tick, and a shot gets the exact test only with those whose box it
+  touches (`world/craft_range.rs`).
+
+Shots and sensors do not use a grid, because a grid would not make them faster. In a battle of 300
+ships in a cube with sides of 3 km, a shot looks at about 10 to 20 ships of the sorted list. It
+compares six numbers with each of them, and fewer than one shot in ten gets an exact test. A grid
+would have to be filled anew in every tick, and each shot would have to look up at least one of its
+squares.
+
+The sensors of the ships of kjk reach 4 to 12 km. A battle is smaller than that, so a grid would find
+every ship of the battle for every other one. A tenth of the ships looks around in each tick. With 300
+ships this is 9,000 distances in a tick.
 
 Ships in open space fly in cells that the universe makes by itself
 (`Universe::set_space_lives`). Two groups of ships that come within 10 km of each

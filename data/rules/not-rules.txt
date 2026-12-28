@@ -1869,6 +1869,9 @@ crates/sim/src/world/craft_around.rs ROUNDING_M  # room for the rounding of a di
 crates/sim/src/world/craft_fleets.rs WHOLE  # a whole hull has so many thousandths
 crates/sim/src/world/craft_hulls.rs SPARE  # room for the rounding of a distance, as a share of it
 crates/sim/src/world/craft_hulls.rs SPREADS  # a probe's cases
+crates/sim/src/world/craft_range.rs CASES  # a probe's cases
+crates/sim/src/world/craft_range.rs FAST_M  # a probe's fastest shot
+crates/sim/src/world/craft_range.rs SPARE_M  # room for the rounding of a distance
 crates/sim/src/world/craft_pods.rs STEPS  # how many places along its way are looked at for a new pod
 crates/sim/src/world/craft_pods.rs STEP_M  # how far a pod goes along its way at a time when its place is looked for, in metres, and how often
 crates/sim/src/world/craft_repairs.rs WHOLE  # a part without any damage has so many points
