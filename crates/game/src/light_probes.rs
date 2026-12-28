@@ -2383,7 +2383,7 @@ fn light_objects(
             sun2_way,
             sun2_colour,
             room_sides: std::array::from_fn(|room| {
-                state.sides.get(room).copied().unwrap_or_default()
+                (state.sides.get(room)).map_or(GpuSides::default(), |sides| *sides)
             }),
             ..default()
         });

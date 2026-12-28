@@ -776,6 +776,7 @@ pub(crate) struct Area {
     wind: crate::area_wind::AreaWind,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update(
     primary: crate::scene::PrimaryScene,
     view: Option<Res<crate::play_view::View>>,
@@ -1011,12 +1012,12 @@ mod tests {
         let [windward, lee] = [-0.25, 0.25].map(|x| Vec2::new(x, 0.0));
         for step in 0..600 {
             prints.fill(1.0 / 60.0, Vec2::X, Vec2::ZERO, |_| 1.0, &mut uploads);
-            for i in 0..6 {
+            for (i, last) in last.iter_mut().enumerate() {
                 let [a, b] = [-0.0001, 0.0001].map(|x| depth(&prints, at(i) + Vec2::new(x, 0.0)));
                 assert!((a - b).abs() < 0.002, "print {i}: {a} {b}");
                 // It creeps: no redraw changes the middle by a sixth of its depth.
-                assert!((a - last[i]).abs() < fresh.abs() / 6.0, "print {i}: {} {a}", last[i]);
-                last[i] = a;
+                assert!((a - *last).abs() < fresh.abs() / 6.0, "print {i}: {last} {a}");
+                *last = a;
                 let [a, b] = [windward, lee].map(|p| depth(&prints, at(i) + p) / fresh);
                 assert!(a < b + 0.05, "print {i} at step {step}: {a} {b}");
                 if step == 300 {

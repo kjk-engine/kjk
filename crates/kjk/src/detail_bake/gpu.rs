@@ -36,7 +36,7 @@ use vfs::resolver::Resolver;
 use wgpu::util::DeviceExt as _;
 
 use super::{
-    FAR_LIGHT, Facts, Field, Fitted, GAIN, GAMMA, LIFT, LIGHT_CELL, LightGrid, PLACE_BYTES,
+    FAR_LIGHT, Facts, Fitted, GAIN, GAMMA, LIFT, LIGHT_CELL, LightGrid, PLACE_BYTES,
     Point, SHORT, Still, Stored, Texels, WALL_RAYS, bounds, direct, directions, points,
     room_of_name, still_placeables, stored_level, texels, write_sets,
 };
@@ -1315,16 +1315,6 @@ fn twin_corners(
         }
     }
     values
-}
-
-/// A field laid out as the shader reads it: each lightmap's new texels one
-/// after the other, `w` 1 where a texel has a value.
-fn flat(field: &Field) -> Vec<[f32; 4]> {
-    field
-        .iter()
-        .flatten()
-        .map(|value| value.map_or([0.0; 4], |v| four(v, 1.0)))
-        .collect()
 }
 
 /// What a bake that stays open for its area keeps from one bake to the next
