@@ -655,7 +655,9 @@ The host works out what a vehicle can do in this order.
 3. The skill of the pilot. Each point of Dexterity modifier and Awareness makes the vehicle turn
    1% faster, up to 15%.
 4. The changes of mods (`change_craft_stat`) and of crafted parts. All of them add up.
-5. The mass of the cargo. A script sets it with `set_craft_cargo` or `SetVehicleCargo`. A vehicle
+5. The mass of the cargo. A script sets it with `set_craft_cargo` or `SetVehicleCargo` and reads it
+   with `read_craft_cargo` or `GetVehicleCargo`. A WASM mod does the same with `set_cargo` and
+   `cargo`. A vehicle
    that is twice as heavy speeds up and brakes half as fast. A pilot who throws the cargo away
    gets rid of this mass.
 6. Broken engines and the power of the engines.

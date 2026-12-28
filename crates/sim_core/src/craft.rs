@@ -650,6 +650,8 @@ pub trait Crafts {
     fn list(&self, after: u32, most: usize) -> Vec<SimId>;
     /// What is known of a craft. `None` when there is no such craft.
     fn craft(&self, craft: SimId) -> Option<CraftFacts>;
+    /// The mass of the craft's cargo, in kilograms. `None` when there is no such craft.
+    fn cargo(&self, craft: SimId) -> Option<u32>;
     fn parts(&self, craft: SimId) -> &[PartFacts];
     fn seats(&self, craft: SimId) -> &[SeatFacts];
     /// What the craft's sensors know of others, by rising number.

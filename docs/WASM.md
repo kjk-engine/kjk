@@ -654,6 +654,7 @@ hook they answer `SIM_ERR_UNAVAILABLE`.
 |---|---|---|
 | `list(after, out)` | The numbers of the vehicles, from the lowest one above `after` on. | 800, and 50 for each vehicle |
 | `read(craft)` | The place, the speed, the hull, the shields, the sensors and the state of a vehicle, as `CraftFacts` (120 bytes). | 2,400 |
+| `cargo(craft)` | The mass of its cargo in kilograms. | 50 |
 | `parts(craft, first, out)` | Its parts, as `PartFacts` (40 bytes each). | 800, and 50 for each part |
 | `seats(craft, first, out)` | Its seats and who sits there, as `SeatFacts` (24 bytes each). The last number is the skill of a crew member without a body. | 800, and 50 for each seat |
 | `contacts(craft, first, out)` | What its sensors have found, as `ContactFacts` (56 bytes each). | 800, and 300 for each contact |
@@ -694,6 +695,7 @@ read, but not in a service. In an action that runs while the game is paused they
 | `remove(craft)` | A vehicle or an object that this mod created disappears. |
 | `seat(who, craft, seat)`, `unseat(who)` | A character takes a seat, wherever in the area it is, or gets up. |
 | `set_crew_skill(craft, seat, skill)` | The crew member without a body in the seat has this skill, from 0 to 255. -1 stands for what the record of the seat says. A seat without such a crew member gets one when it has guns that the pilot does not fire, or the channel `repair`. |
+| `set_cargo(craft, kg)` | The cargo of the vehicle has this mass from now on, in kilograms, from 0 to 16,000,000. A heavier vehicle speeds up and brakes more slowly. |
 | `dock(craft)`, `undock(craft)` | A ship docks at the port that is within its reach, or leaves its port. |
 
 `kjk.space@1` is the import module `kjk_space_v1`. Its functions are in `mod_abi::space::space`.

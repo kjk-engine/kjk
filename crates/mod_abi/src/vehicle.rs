@@ -46,6 +46,8 @@ pub const IMPORT_CAST: &str = "cast";
 pub const IMPORT_LIST_CRAFTS: &str = "list_crafts";
 /// `read_craft(craft, out) -> 0`
 pub const IMPORT_READ_CRAFT: &str = "read_craft";
+/// `read_craft_cargo(craft) -> kilograms`
+pub const IMPORT_READ_CRAFT_CARGO: &str = "read_craft_cargo";
 /// `read_craft_parts(craft, first, out, cap) -> how many parts were written`
 pub const IMPORT_READ_CRAFT_PARTS: &str = "read_craft_parts";
 /// `read_craft_seats(craft, first, out, cap) -> how many seats were written`
@@ -76,6 +78,8 @@ pub const IMPORT_SEAT_CHARACTER: &str = "seat_character";
 pub const IMPORT_UNSEAT_CHARACTER: &str = "unseat_character";
 /// `set_crew_skill(craft, seat: i64, skill) -> 0`
 pub const IMPORT_SET_CREW_SKILL: &str = "set_crew_skill";
+/// `set_craft_cargo(craft, kilograms) -> 0`
+pub const IMPORT_SET_CRAFT_CARGO: &str = "set_craft_cargo";
 /// `dock_craft(craft) -> 0`
 pub const IMPORT_DOCK_CRAFT: &str = "dock_craft";
 /// `undock_craft(craft) -> 0`
@@ -753,6 +757,8 @@ pub mod vehicle {
         fn list_raw(after: u32, out: *mut u32, cap: u32) -> i32;
         #[link_name = "read_craft"]
         fn craft_raw(craft: u32, out: *mut CraftFacts) -> i32;
+        #[link_name = "read_craft_cargo"]
+        fn cargo_raw(craft: u32) -> i32;
         #[link_name = "read_craft_parts"]
         fn parts_raw(craft: u32, first: u32, out: *mut PartFacts, cap: u32) -> i32;
         #[link_name = "read_craft_seats"]
@@ -783,6 +789,8 @@ pub mod vehicle {
         fn unseat_raw(who: u32) -> i32;
         #[link_name = "set_crew_skill"]
         fn crew_raw(craft: u32, seat: u64, skill: i32) -> i32;
+        #[link_name = "set_craft_cargo"]
+        fn load_raw(craft: u32, kg: i32) -> i32;
         #[link_name = "dock_craft"]
         fn dock_raw(craft: u32) -> i32;
         #[link_name = "undock_craft"]
@@ -809,6 +817,12 @@ pub mod vehicle {
         // SAFETY: the host defines the import with this signature and writes one `CraftFacts`.
         let status = unsafe { craft_raw(craft, &raw mut out) };
         (status == 0).then_some(out)
+    }
+
+    /// The mass of a vehicle's cargo in kilograms. `None` when no such vehicle is there.
+    pub fn cargo(craft: u32) -> Option<u32> {
+        // SAFETY: the host defines the import with this signature.
+        u32::try_from(unsafe { cargo_raw(craft) }).ok()
     }
 
     /// The parts of a vehicle from the one at the place `first` on.
@@ -925,6 +939,13 @@ pub mod vehicle {
     pub fn set_crew_skill(craft: u32, seat: u64, skill: i32) -> bool {
         // SAFETY: as in `change_hull`.
         unsafe { crew_raw(craft, seat, skill) == 0 }
+    }
+
+    /// The cargo of a vehicle has this mass from now on, in kilograms, from 0 to 16,000,000. A
+    /// heavier vehicle speeds up and brakes more slowly.
+    pub fn set_cargo(craft: u32, kg: i32) -> bool {
+        // SAFETY: as in `change_hull`.
+        unsafe { load_raw(craft, kg) == 0 }
     }
 
     /// Asks for a dock port as the pilot's key does. A port within reach takes the vehicle.

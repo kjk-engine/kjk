@@ -244,6 +244,7 @@ vehicle is that number. The names of vehicles, parts, seats and hardpoints are t
 |---|---|
 | `list_crafts()`, `list_crafts(after)` | The numbers of the vehicles, from the lowest one above `after` on. |
 | `read_craft(craft)` | A map with what is known of the vehicle, or `()`. |
+| `read_craft_cargo(craft)` | The mass of the cargo in kilograms, or `()` when there is no such vehicle. |
 | `read_craft_parts(craft)` | One map for each part, with `part`, `hardpoint`, `integrity`, `heat`, `wait_ms`, `works`, `is_active`, `is_on` and `is_too_hot`. |
 | `read_craft_seats(craft)` | One map for each seat, with `seat`, `occupant`, `steers`, `is_player` and `has_crew`. |
 | `read_craft_contacts(craft)` | One map for each vehicle that the sensors have found, with `craft`, `vehicle`, `level`, `age_ms`, `is_enemy`, the place `x`, `y`, `z` and the speed `vel_x`, `vel_y`, `vel_z`. `level` is `detected`, `identified` or `scanned`. `hull` is the share of the hull that is left, and `strength` says how strong the vehicle is compared with others. Both are 0 until the vehicle is identified. |

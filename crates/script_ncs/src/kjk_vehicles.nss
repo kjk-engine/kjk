@@ -253,3 +253,6 @@ void CloseModScreen(object oPlayer);
 // The cargo of oVehicle has the mass nKilograms from now on, from 0 to 16000000. A vehicle that
 // carries more speeds up more slowly and needs longer to stop.
 void SetVehicleCargo(object oVehicle, int nKilograms);
+
+// The mass of the cargo of oVehicle in kilograms. It is 0 for something that is no vehicle.
+int GetVehicleCargo(object oVehicle = OBJECT_SELF);

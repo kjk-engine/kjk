@@ -251,8 +251,13 @@ fn order_about(part: &PartRow, row: &mut [u32; 4]) {
             // the end of the tick.
             asks(vehicle::set_crew_skill(new, name_number("pilot"), 9));
             never(vehicle::set_crew_skill(new, name_number("pilot"), 256));
+            asks(vehicle::set_cargo(new, 5_000));
+            never(vehicle::set_cargo(new, 16_000_001));
+            never(vehicle::set_cargo(new, -1));
         }
         2 => {
+            asks(vehicle::cargo(new) == Some(5_000));
+            never(vehicle::cargo(NOBODY).is_some());
             asks(vehicle::order(new, order::FOLLOW, own));
             asks(vehicle::order(new, order::ATTACK, own));
             asks(vehicle::send(new, order::HOLD, [100.0, 200.0, 300.0]));
