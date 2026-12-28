@@ -1846,7 +1846,7 @@ impl Drape {
             let outer = self.normal[usize::from(sample.main)] * pattern.cut.outward[guide];
             for (first, rods) in rods.iter().enumerate() {
                 let near = rods.near(p, Vec3A::ZERO, TELLS);
-                for at in 4 * first..(4 * first + 4).min(count) {
+                for (at, votes) in votes.iter_mut().enumerate().skip(4 * first).take(4) {
                     let slot = s * count + at;
                     if near & (1 << (at % 4)) == 0 {
                         self.over[slot] = 0;
@@ -1868,8 +1868,8 @@ impl Drape {
                         0 => [side > 0, out < 0.0],
                         known => [known > 0, known < 0],
                     };
-                    votes[at][0] += u32::from(close && over);
-                    votes[at][1] += u32::from(close && below);
+                    votes[0] += u32::from(close && over);
+                    votes[1] += u32::from(close && below);
                     // Cloth changes its side only around an end of the weapon.
                     let around = side != 0 && (a == ends[0] || a == ends[1]);
                     if self.over[slot] == 0 || around {

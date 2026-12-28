@@ -1386,6 +1386,7 @@ impl MpfbMorphBank {
 
 /// Evaluates sparse morphed positions & normals into caller-owned scratch slices
 /// with O(1) pre-indexed delta lookup and dirty-stamped partial normal renormalization.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_channel_deltas_to_mesh_fast(
     base_pos: &[[f32; 3]],
     base_nrm: &[[f32; 3]],

@@ -25,8 +25,8 @@ fn face_json() -> serde_json::Value {
         follow[PARTS + part][part] = 1.0;
     }
     // The lid follows its own bone fully and the eye a third of the way.
-    for part in 0..PARTS {
-        follow[part][2 * PARTS + part] = 1.0;
+    for (part, lid) in follow.iter_mut().take(PARTS).enumerate() {
+        lid[2 * PARTS + part] = 1.0;
     }
     follow[3][PARTS + 3] = 0.3;
     // The lip also moves up by half of what the brow moves to the side.

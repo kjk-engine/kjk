@@ -302,6 +302,7 @@ fn hidden_of(all: &[u32], kept: &[u32]) -> Vec<[u32; 3]> {
 
 /// System: measures the clothes when a command asked for it. It runs after
 /// the bones and the soft parts have their places for the frame.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn check_clothes(
     mut cs: ResMut<CharacterState>,
     primary: PrimaryScene,

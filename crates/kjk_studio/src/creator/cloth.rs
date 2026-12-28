@@ -352,6 +352,7 @@ fn props(dressed: &Dressed, body: usize, scene: &LoadedScene, ir: &ModelIr) -> V
 
 /// System: moves the loose cloth of the clothes. It runs after the bones and
 /// the soft parts have their places for the frame.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn move_cloth(
     time: Res<Time>,
     state: Res<EditorState>,

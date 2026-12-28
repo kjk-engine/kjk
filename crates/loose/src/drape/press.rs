@@ -451,19 +451,20 @@ impl Drape {
                 if on_line(middle, rod.ends).distance_squared(middle) >= far * far {
                     continue;
                 }
-                for at in start as usize..end as usize {
+                let own = start as usize..end as usize;
+                for (at, placed) in own.clone().zip(&mut prime[own]) {
                     let (samples, weights) = &cut.blend[at];
                     let up = (samples.iter().zip(weights).filter(|(s, _)| **s != NONE))
                         .map(|(&s, &w)| outer(s) * w)
                         .sum::<Vec3A>()
                         .normalize_or(outer(s as u16));
-                    let seat = rod.sees(prime[at].place, -up);
+                    let seat = rod.sees(placed.place, -up);
                     let over = seat.over(radius) + LAYER;
                     if over > 0.0 && seat.beside < radius + WIDE {
                         let lift = over * over / (over + 0.5 * LAYER);
                         let counts =
                             rod.counts(&seat, up, radius) * self.lies_over(pattern, guide, at, rod);
-                        prime[at].place += up * (lift * counts * pattern.prime[at].share);
+                        placed.place += up * (lift * counts * pattern.prime[at].share);
                     }
                 }
             }

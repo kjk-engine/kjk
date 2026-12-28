@@ -615,8 +615,8 @@ pub fn hair_follows_controls_and_skin() {
     ];
     let near = [0.02, 0.01, 0.01];
     for (i, share) in [0.0, 0.0, 1.0, 0.5].into_iter().enumerate() {
-        for axis in 0..3 {
-            let want = style.v[i][axis] + far[i][axis] + share * (near[axis] - far[i][axis]);
+        for (axis, near) in near.into_iter().enumerate() {
+            let want = style.v[i][axis] + far[i][axis] + share * (near - far[i][axis]);
             close(
                 moved[i][axis],
                 want,

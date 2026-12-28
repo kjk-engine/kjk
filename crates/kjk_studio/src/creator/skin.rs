@@ -792,6 +792,7 @@ fn turned(data: &[u8], size: usize) -> Vec<u8> {
 
 /// Mixes the rows from `from` on. Each texel holds the colour, the roughness
 /// and the normal.
+#[allow(clippy::too_many_arguments)]
 fn compose_rows(
     base: &Base,
     blur: Option<&[u8]>,
@@ -867,8 +868,8 @@ fn compose_rows(
             }
             let mask = f32::from(*m) / 255.0;
             let m = (mask * amount).clamp(0.0, 1.0);
-            for axis in 0..3 {
-                color[i][axis] = color[i][axis] * (1.0 - m) + paint[axis] * detail[i] * m;
+            for (color, paint) in color[i].iter_mut().zip(paint) {
+                *color = *color * (1.0 - m) + paint * detail[i] * m;
             }
             rough[i] += mask * amount * more_rough;
         }

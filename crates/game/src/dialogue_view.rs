@@ -1866,7 +1866,7 @@ fn lips(
         && face.models != scene.models.len()
     {
         let count = scene.models.len();
-        let talk = head_talk(screen, (scene, &swap), (&models, &faces), body);
+        let talk = head_talk(screen, (scene, &swap), &models, &faces, body);
         if let Some(face) = screen.face.as_mut() {
             face.talk = talk;
             face.models = count;
@@ -1966,10 +1966,8 @@ fn drawn_body(
 fn head_talk(
     screen: &mut Screen,
     (scene, swap): (&crate::viewer::LoadedScene, &SceneSwap),
-    (models, faces): (
-        &Query<(Entity, &SceneModel), Without<DormantCell>>,
-        &Query<&mut crate::face_rig::FaceRig>,
-    ),
+    models: &Query<(Entity, &SceneModel), Without<DormantCell>>,
+    faces: &Query<&mut crate::face_rig::FaceRig>,
     body: usize,
 ) -> Option<Mouth> {
     let resolver = module_resolver(screen, swap)?;

@@ -812,6 +812,9 @@ fn build_ray_tris(
 /// texture coordinates, its node's transform and its small texture.
 type RayTriMesh<'a> = (&'a [[f32; 3]], &'a [[f32; 2]], Mat4, Option<&'a SmallTex>);
 
+/// The lowest and the highest corner of a model at rest.
+type Corners = (Vec3, Vec3);
+
 /// `build_ray_tris` with slices of at least `min` triangles. It also gives
 /// how many slices were worked.
 fn build_ray_tris_cut(
@@ -2202,7 +2205,7 @@ impl<'t> Spawner<'t> {
 
     /// The model `ir` and its corners at rest as the reading thread left them,
     /// when it is one of a character that came in portions.
-    fn arrived_model(&self, ir: &ModelIr) -> Option<(Arc<ModelIr>, Option<(Vec3, Vec3)>)> {
+    fn arrived_model(&self, ir: &ModelIr) -> Option<(Arc<ModelIr>, Option<Corners>)> {
         let shared = self.shared.filter(|_| self.arrived)?;
         let arrived = (shared.arrived.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         (arrived.iter())
