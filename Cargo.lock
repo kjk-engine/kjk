@@ -2995,6 +2995,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "crown"
+version = "0.0.0"
+dependencies = [
+ "glam 0.33.11",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "crunchy"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4097,6 +4107,20 @@ dependencies = [
  "distance",
  "game",
  "game_render",
+ "vfs",
+]
+
+[[package]]
+name = "game_crowns"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "console",
+ "crown",
+ "game",
+ "game_render",
+ "serde",
+ "toml",
  "vfs",
 ]
 
@@ -5240,6 +5264,7 @@ dependencies = [
  "bevy",
  "embed-resource",
  "game_blown_sand",
+ "game_crowns",
  "game_distance",
  "game_effects",
  "game_eyes",
@@ -8105,6 +8130,7 @@ name = "studio"
 version = "0.0.0"
 dependencies = [
  "game_blown_sand",
+ "game_crowns",
  "game_distance",
  "game_effects",
  "game_eyes",

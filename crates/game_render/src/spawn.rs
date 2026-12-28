@@ -1450,6 +1450,9 @@ pub(crate) struct Spawner<'t> {
     /// merged with other meshes, and marked `scene::BackgroundStrip`, so the
     /// background can hide it while it draws its band.
     pub(crate) strips: Vec<String>,
+    /// The rooms' meshes that the area's crowns take the place of. Such a mesh
+    /// is drawn alone, marked `scene::CrownReplaced`, and no ray meets it.
+    pub(crate) crowned: Vec<kjk_game::crowns::Replaced>,
     /// The textures of the falls' layers (`water_falls`), with each one's
     /// rank among its fall's layers. Empty in an area with no falls.
     /// The area's bark (`kjk_game::surface_bark`), which takes over the
@@ -1840,6 +1843,7 @@ impl<'t> Spawner<'t> {
             walls: Vec::new(),
             walls_except: Vec::new(),
             strips: Vec::new(),
+            crowned: Vec::new(),
             falls: Vec::new(),
             fall_feet: Vec::new(),
             fall_bodies: Vec::new(),
@@ -2692,6 +2696,9 @@ impl<'t> Spawner<'t> {
         let strip = is_room
             && (self.strips.iter())
                 .any(|pattern| kjk_game::hanging::glob_match(pattern, node_name(placed, part)));
+        let crowned = is_room
+            && (self.crowned.iter())
+                .any(|mesh| mesh.is(&placed.ir.name, node_name(placed, part), part.texture.as_deref()));
         let built = (self.built.as_deref())
             .filter(|_| is_room && !barked)
             .and_then(|built| built.material_of(part.texture.as_deref()));
@@ -3436,6 +3443,7 @@ impl<'t> Spawner<'t> {
         // sheet with a lightmap is a layer on the ground, such as wet sand. A
         // crown that sways throws the shadow it has at rest, as in the bake.
         let sheet = self.casts_live
+            && !crowned
             && lightmap.is_none()
             && matches!(surface, Surface::Cutout | Surface::OpaqueAlpha)
             && skinned.is_none()
@@ -3490,6 +3498,7 @@ impl<'t> Spawner<'t> {
         }
         if let Some(merge) = merge
             && !strip
+            && !crowned
             && !merge.dynamic.get(part.node).copied().unwrap_or(true)
             && skinned.is_none()
             && part.dangly.is_none()
@@ -3660,6 +3669,9 @@ impl<'t> Spawner<'t> {
                     if strip {
                         commands.entity(child).insert(kjk_game::scene::BackgroundStrip);
                     }
+                    if crowned {
+                        commands.entity(child).insert(kjk_game::scene::CrownReplaced);
+                    }
                     commands.entity(parent_entity).add_child(child);
                 }
                 self.tally.drawn += 1;
@@ -3798,6 +3810,9 @@ impl<'t> Spawner<'t> {
             if strip {
                 commands.entity(child).insert(kjk_game::scene::BackgroundStrip);
             }
+            if crowned {
+                commands.entity(child).insert(kjk_game::scene::CrownReplaced);
+            }
             if let Some(room) = self.room {
                 commands.entity(child).insert(room_tag(room));
                 // Under a bake, a room's mesh lit as an object takes the
@@ -3817,6 +3832,7 @@ impl<'t> Spawner<'t> {
                 if (self.walled || (self.casts_live && lightmap.is_some()))
                     && material::writes_depth(surface)
                     && surface != Surface::Cutout
+                    && !crowned
                     && !outlined
                     && skinned.is_none()
                     && part.dangly.is_none()
@@ -4788,6 +4804,7 @@ pub(crate) fn build_cell(
     // lighting.
     if site.enhanced {
         spawner.strips = kjk_game::impostor_band::strip_patterns(&loaded.area_data);
+        spawner.crowned = kjk_game::crowns::replaced(&loaded.area_data);
         spawner.floor_shapes = loaded.floor_shapes.clone();
         spawner.dunes = loaded.ground.clone().filter(|g| g.ground.sand_wind != [0.0; 2]);
     }

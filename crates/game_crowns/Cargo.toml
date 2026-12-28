@@ -1,0 +1,28 @@
+[package]
+name = "game_crowns"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The crowns of trees: thin branches, twigs and leaves that sway in the area's wind, chosen and drawn by the graphics card."
+
+
+[dependencies]
+crown = { path = "../crown" }
+game.workspace = true
+game_render.workspace = true
+bevy.workspace = true
+vfs.workspace = true
+toml = "1"
+serde.workspace = true
+console.workspace = true
+
+[features]
+# The crowns' checks, with the hub's and the game's.
+probes = ["game/probes", "game_render/probes"]
+# The crowns' shaders read from their files (`game/disk-shaders`).
+disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
+
+[lints]
+workspace = true

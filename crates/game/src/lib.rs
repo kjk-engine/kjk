@@ -86,6 +86,7 @@ pub mod cloud_shade;
 pub mod console_view;
 pub mod course;
 pub mod crash;
+pub mod crowns;
 pub mod creature_file;
 pub mod creature_prints;
 pub mod dangly;
