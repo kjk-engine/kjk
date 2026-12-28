@@ -43,6 +43,42 @@ pub const SKY: &str = "sky:";
 /// `--stage wreck:<ship>` shows a ship that breaks up (`Stage::wreck`).
 pub const WRECK: &str = "wreck:";
 
+/// `--stage fleet:<body>` shows 64 ships and a station in front of a body (`Stage::fleet`).
+pub const FLEET: &str = "fleet:";
+
+/// What a stage near a body of a star system shows: `BODY[@RADII[@DEGREES[@SHIPS]]]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct View<'a> {
+    /// The id of the record of the body, or the last part of it.
+    body: &'a str,
+    /// How far away the middle of the body is, in its radii.
+    radii: f64,
+    /// How far the viewer has gone around the body from its day side.
+    turned_deg: f64,
+    ships: Option<usize>,
+}
+
+impl<'a> View<'a> {
+    fn parse(text: &'a str) -> Result<Self, String> {
+        let mut words = text.split('@');
+        let body = words.next().unwrap_or_default();
+        let mut number = |usual: f64| match words.next() {
+            Some(word) => (word.parse::<f64>()).map_err(|_| format!("`{word}` is no number")),
+            None => Ok(usual),
+        };
+        let (radii, turned_deg) = (number(4.0)?, number(55.0)?);
+        let ships = (words.next())
+            .map(|word| (word.parse()).map_err(|_| format!("`{word}` is no number of ships")))
+            .transpose()?;
+        Ok(Self {
+            body,
+            radii,
+            turned_deg,
+            ships,
+        })
+    }
+}
+
 /// The id of the record of a ship. `name` is this id, or the name of one of kjk's ships.
 fn ship_id(name: &str) -> String {
     match name.contains(':') {
@@ -102,7 +138,7 @@ pub fn is_area(name: &str) -> bool {
         crate::space_arena::NAME,
         crate::arena::SANDBOX,
     ];
-    let of_others = ["ja:", "arena:", "arena@", ROOMS, SKY, WRECK];
+    let of_others = ["ja:", "arena:", "arena@", ROOMS, SKY, WRECK, FLEET];
     !built.contains(&name)
         && !server_port::is_port(name)
         && !of_others.iter().any(|start| name.starts_with(start))
@@ -567,15 +603,43 @@ impl Stage {
         profile: Option<&crate::profile::LoadedProfile>,
         combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
-        use crate::space_arena;
-        let mut words = view.split('@');
-        let body = words.next().unwrap_or_default();
-        let mut number = |usual: f64| match words.next() {
-            Some(word) => (word.parse::<f64>()).map_err(|_| format!("`{word}` is no number")),
-            None => Ok(usual),
-        };
-        let (radii, turned_deg) = (number(4.0)?, number(55.0)?);
+        let view = View::parse(view)?;
         let stage = Self::space(discovery, anims, seats, profile, combat_modes)?;
+        stage.near(&view, 90.0)
+    }
+
+    /// The same with the body ahead of the courier, `ships` more ships in front of it, and a
+    /// station that is 5 km away. A third `@` behind the body is the number of ships, which is 63
+    /// without it.
+    fn fleet(
+        discovery: &Discovery,
+        view: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        use crate::space_arena;
+        let view = View::parse(view)?;
+        let ships = view.ships.unwrap_or(space_arena::FLEET);
+        if ships > space_arena::MOST_FLEET {
+            return Err(format!(
+                "{ships} ships are too many. The stage has room for {}",
+                space_arena::MOST_FLEET
+            ));
+        }
+        let stage = Self::space(discovery, anims, seats, profile, combat_modes)?;
+        let stage = stage.near(&view, 0.0)?;
+        Ok(Stage {
+            level: (stage.level.clone()).with_crafts(space_arena::fleet(ships)),
+            ..stage
+        })
+    }
+
+    /// The space stage with the sky near the body of `view`, which is in the direction `yaw_deg`.
+    fn near(self, view: &View<'_>, yaw_deg: f64) -> Result<Stage, String> {
+        use crate::space_arena;
+        let (stage, body) = (self, view.body);
         let stars = stage.level.universe();
         let is_meant = |name: &str| name == body || name.rsplit('/').next() == Some(body);
         let at = (stars.places())
@@ -584,7 +648,10 @@ impl Stage {
                     .body(place.id)
                     .is_some_and(|body| is_meant(&body.name))
             })
-            .and_then(|place| space_arena::near_body(stars, place.id, radii, turned_deg))
+            .and_then(|place| {
+                let way = (view.radii, view.turned_deg);
+                space_arena::near_body(stars, place.id, way, yaw_deg)
+            })
             .ok_or_else(|| format!("there is no body `{body}`"))?;
         let scene = space_arena::scene_at(&space_arena::collision(), stars, Some(at));
         Ok(Stage {
@@ -843,6 +910,9 @@ impl Stage {
             }
             _ if let Some(ship) = name.strip_prefix(WRECK) => {
                 Stage::wreck(discovery, ship, anims, seats, profile, combat_modes)
+            }
+            _ if let Some(view) = name.strip_prefix(FLEET) => {
+                Stage::fleet(discovery, view, anims, seats, profile, combat_modes)
             }
             _ if server_port::is_port(name) => {
                 Stage::server_port(discovery, name, anims, seats, profile, combat_modes)

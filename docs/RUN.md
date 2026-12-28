@@ -460,6 +460,17 @@ GPU time of the upscaler's resolve (`taa_upscale`) and of the sharpening
 (`sharpen`). `taa-sharpen-off` is `taa` with the options' Sharpening off,
 to compare with `taa`, where it is at Medium.
 
+`space-potato`, `space-standard` and `space-high` compare the game with the
+drawing targets in space (`docs/VEHICLES.md`, "Drawing targets in space"). Each
+has the settings and the picture size of such a computer. They set
+`KJK_STREAM_TIER` and time the graphics card. Without `--scenes` they run
+`space_fleet` and `space_fleet_outside`. The bench then prints for each number
+whether it is within the target, and it ends with an error when one is not.
+
+```bash
+kjk bench --preset space-standard --label space
+```
+
 `kjk compare-pictures` tells how far two pictures of one size differ. It
 prints the largest and the mean difference of a colour channel, in steps
 of 255, and how many pixels differ by more than 2 steps. `--out` writes a

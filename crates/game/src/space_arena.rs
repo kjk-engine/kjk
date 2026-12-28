@@ -183,6 +183,59 @@ pub fn wreck(ship: &VehicleDef) -> LevelCraft {
     }
 }
 
+/// Where the station of [`fleet`] is. It is 5 km ahead of the courier.
+const FAR_STATION: [f64; 3] = [4_900.0, -950.0, 260.0];
+
+/// How many ships [`fleet`] has when nobody says a number. The courier beside the pad is the 64th.
+pub const FLEET: usize = 63;
+/// The most ships that it can have. One cell has room for 300 crafts.
+pub const MOST_FLEET: usize = 290;
+
+/// The courier beside the pad, `ships` other ships ahead of it, and a station behind them. Every
+/// eighth ship is a frigate, every fourth of the others is a freighter, and the rest are couriers.
+/// Nobody flies them, so that two runs show the same picture. Eight ships are in a row, and each
+/// row is farther away, wider and higher than the one before.
+pub fn fleet(ships: usize) -> Vec<LevelCraft> {
+    let [courier, station] = <[LevelCraft; 2]>::try_from(crafts())
+        .unwrap_or_else(|_| unreachable!("the stage starts with a courier and a station"));
+    let ahead = (0..ships.min(MOST_FLEET)).map(|nth| {
+        let (row, column) = ((nth / 8) as f64, (nth % 8) as f64);
+        let kind = match (nth % 8, nth % 4) {
+            (7, _) => "kjk.vehicles:vehicle/frigate",
+            (_, 3) => "kjk.vehicles:vehicle/freighter",
+            _ => "kjk.vehicles:vehicle/courier",
+        };
+        let far = 260.0 + 230.0 * row;
+        let wide = 0.16 * far + 40.0;
+        // A frigate is 190 m long, so it is beside its row and over it.
+        let [aside, over] = if column == 7.0 {
+            [130.0, 90.0]
+        } else {
+            [0.0; 2]
+        };
+        LevelCraft {
+            vehicle: InternId::of(kind),
+            at: [
+                far + 12.0 * column,
+                (column - 3.5) * wide * 0.4 + aside,
+                25.0 + 0.09 * far + 14.0 * ((nth * 5) % 7) as f64 + over,
+            ],
+            yaw_deg: 150.0 + 9.0 * column as f32,
+            pilot: None,
+            is_wreck: false,
+        }
+    });
+    let station = LevelCraft {
+        at: FAR_STATION,
+        ..station
+    };
+    [courier]
+        .into_iter()
+        .chain(ahead)
+        .chain([station])
+        .collect()
+}
+
 /// The station that the stage is beside.
 pub fn beside() -> InternId {
     InternId::of(BESIDE)
@@ -270,13 +323,14 @@ const AHEAD_DEG: f64 = 15.0;
 const ABOVE: f64 = 0.3;
 
 /// A place that is `radii` radii of the body `body` away from its middle. The body is over the
-/// horizon in the direction of the Y axis there. Seen from the body, the star and the viewer are
-/// `turned_deg` degrees apart, so 0 shows the day side and 180 shows the night side.
+/// horizon in the direction `yaw_deg` there, which is 90 for the Y axis. Seen from the body, the
+/// star and the viewer are `turned_deg` degrees apart, so 0 shows the day side and 180 shows the
+/// night side.
 pub fn near_body(
     stars: &UniverseCatalog,
     body: InternId,
-    radii: f64,
-    turned_deg: f64,
+    (radii, turned_deg): (f64, f64),
+    yaw_deg: f64,
 ) -> Option<sim::InGalaxy> {
     let system = stars.place(body)?.system;
     let radius_mm = stars.body(body)?.record.radius_km * 1e6;
@@ -297,7 +351,9 @@ pub fn near_body(
     let ahead = -to_viewer;
     let right = ahead.cross(DVec3::Z).normalize_or(DVec3::X);
     let axes = DMat3::from_cols(right, ahead, right.cross(ahead));
-    let turn = DQuat::from_mat3(&axes) * DQuat::from_rotation_x(-AHEAD_DEG.to_radians());
+    let turn = DQuat::from_mat3(&axes)
+        * DQuat::from_rotation_x(-AHEAD_DEG.to_radians())
+        * DQuat::from_rotation_z((90.0 - yaw_deg).to_radians());
     Some(sim::InGalaxy {
         spot: Some(space_api::Spot::In { system, at_mm }),
         rot: sim::DetQuat::nearest(turn.to_array()),

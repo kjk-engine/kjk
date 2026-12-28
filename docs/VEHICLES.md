@@ -1986,6 +1986,36 @@ The sensors of the ships of kjk reach 4 to 12 km. A battle is smaller than that,
 every ship of the battle for every other one. A tenth of the ships looks around in each tick. With 300
 ships this is 9,000 distances in a tick.
 
+### Drawing targets in space
+
+The game should be this fast in space. The scene for it has 64 ships, a station that is 5 km away, a planet
+seen from its orbit, and the inside of one ship.
+
+| Computer | Picture and frame rate | Time of the graphics card | Draw calls | Video memory |
+|---|---|---|---|---|
+| Potato | 1280 x 800 with 40 frames in a second | under 22 ms | 1,500 | 1.5 GB |
+| Standard | 1920 x 1080 with 60 frames in a second | under 14 ms | 3,000 | 3 GB |
+| High | 2560 x 1440 with 120 frames in a second | under 7 ms | 6,000 | 5 GB |
+
+`kjk play --stage fleet:grand_ammar` shows this scene. The name behind the colon is a body, as with `sky:`,
+and the two numbers behind it mean the same. The body is ahead of the courier. A third number is how many
+ships are there beside the courier. It is 63 without the number and at most 290. Nobody flies these ships.
+
+These commands measure the scene from the cockpit and from outside, and they compare it with the targets.
+None of them has been run yet, so the numbers in the table are only what the design asks for.
+
+```
+kjk bench --preset space-potato --label space
+kjk bench --preset space-standard --label space
+kjk bench --preset space-high --label space
+```
+
+This command saves two pictures of the scene and ends.
+
+```
+kjk play --stage fleet:grand_ammar@2 --headless --cmds "seat pilot; wait 1s; seat camera cockpit; ui look to 0 0; wait 5s; screenshot cockpit; camera -120 0 30 0 -3 70; wait 1s; screenshot fleet; quit"
+```
+
 ### Many ships in one star system
 
 Ships in open space fly in cells that the universe makes by itself

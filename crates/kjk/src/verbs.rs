@@ -220,7 +220,9 @@ pub(crate) enum Verb {
         /// `taa-quality`, `taa-balanced`, `taa-performance`,
         /// `taa-ultra-performance` and `dlss-performance` set the
         /// anti-aliasing alone. `taa-sharpen-off` is `taa` with the
-        /// Sharpening setting off
+        /// Sharpening setting off. `space-potato`, `space-standard` and
+        /// `space-high` run the two scenes with 64 ships in space and
+        /// compare them with the drawing targets of such a computer
         #[arg(long, default_value = "default")]
         preset: String,
         /// Only these scenes (a comma list); all but the held-out ones

@@ -130,6 +130,8 @@ pub(crate) struct Start {
     /// belt seen from space, such as `sky:grand_ammar`. `sky:grand_ammar@5@120` shows it from a
     /// distance of 5 radii and 120 degrees away from the middle of its day side. Or it is
     /// `wreck:SHIP`, a ship such as `wreck:freighter` that breaks up after 10 seconds.
+    /// `fleet:BODY`, 64 ships and a station in front of a planet, such as `fleet:grand_ammar@5`.
+    /// A third `@` with a number changes how many ships are there beside the first one.
     /// `kjk play`'s is `course` when it is left out
     #[arg(long)]
     pub(crate) stage: Option<String>,
@@ -502,6 +504,7 @@ pub(crate) fn run(
         || stage.starts_with(kjk_game::stage::ROOMS)
         || stage.starts_with(kjk_game::stage::SKY)
         || stage.starts_with(kjk_game::stage::WRECK)
+        || stage.starts_with(kjk_game::stage::FLEET)
         || stage == kjk_game::arena::SANDBOX
         || stage.starts_with("arena:")
         || stage.starts_with("arena@");
