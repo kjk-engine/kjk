@@ -118,13 +118,13 @@ pub fn light(
             });
         }
     }
-    let mut lit = Vec::new();
-    for part in draw {
+    let lit_of = |part: &MeshIr| {
+        let mut lit = Vec::new();
         let Some(Some(map)) = part.lightmap.as_deref().and_then(|name| maps.get(name)) else {
-            continue;
+            return lit;
         };
         if part.uv2.len() != part.positions.len() {
-            continue;
+            return lit;
         }
         let m = world(part);
         let points: Vec<Vec3> = (part.positions.iter())
@@ -147,7 +147,12 @@ pub fn light(
                 map,
             });
         }
-    }
+        lit
+    };
+    let parts: Vec<&MeshIr> = draw.iter().collect();
+    let lit: Vec<Lit> = (session::par_map(&parts, |part| lit_of(part)).into_iter())
+        .flatten()
+        .collect();
     if lit.is_empty() {
         return found;
     }
