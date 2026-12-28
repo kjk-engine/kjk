@@ -31,7 +31,7 @@ use crate::{
     BIKE, CELL, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, goes_on_in, heading, holding,
     length,
 };
-use crate::{crowd, customs, display, keys, salvage};
+use crate::{crowd, customs, display, garage, keys, salvage};
 use crate::{level_on, turning};
 
 /// The built modules that the checks need.
@@ -1562,7 +1562,7 @@ type Check = fn(&Scratch, &Modules) -> Result<(bool, String), String>;
 
 /// The checks whose names contain one of the words in `only`. Without a word it is all of them.
 pub fn probes(modules: &Modules, only: &[String]) -> Checks {
-    let all: [(&'static str, Check); 35] = [
+    let all: [(&'static str, Check); 36] = [
         ("a module drives a racer", drives),
         ("a racer goes on after a load and in prediction", repeats),
         ("a handling model that goes wrong", goes_wrong),
@@ -1594,6 +1594,7 @@ pub fn probes(modules: &Modules, only: &[String]) -> Checks {
         ("the scanner display", customs::warns),
         ("a pilot collects cargo", salvage::collects),
         ("the wreck field", salvage::field),
+        ("a garage sells parts", garage::sells),
         ("what a player knows of ships", display::knows),
         ("a module draws star systems", display::stars),
         ("wrong drawing modules are refused", display::refused),

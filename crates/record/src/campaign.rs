@@ -138,6 +138,9 @@ pub struct SessionSection {
     pub helpers: HelperRule,
     /// `agreements = "asked"`. Two players have to accept a duel or a war between them.
     pub needs_consent: bool,
+    /// The lowest rank of a member who may take money from the purse of a faction
+    /// (`purse_rank`). Without it every trade of a mod may take some.
+    pub purse_rank: Option<u32>,
 }
 
 impl Default for SessionSection {
@@ -162,6 +165,7 @@ impl Default for SessionSection {
             newcomers: None,
             helpers: HelperRule::Free,
             needs_consent: true,
+            purse_rank: None,
         }
     }
 }
@@ -657,6 +661,7 @@ fn session_section(item: &Item) -> Result<SessionSection, String> {
         "helpers",
         "agreements",
         "newcomers",
+        "purse_rank",
         "belongs_to",
     ];
     known(of, "session", &keys)?;
@@ -678,6 +683,7 @@ fn session_section(item: &Item) -> Result<SessionSection, String> {
             _ => BetweenGroups::Friends,
         },
         attack_mark_s: number(of, "session", "attack_mark_s", (1, MOST_MARK_S))?,
+        purse_rank: number(of, "session", "purse_rank", (0, i64::from(i16::MAX)))?,
         seats: number(of, "session", "seats", (1, MOST_SEATS))?,
         guests: choice(
             of,

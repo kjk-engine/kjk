@@ -26,6 +26,8 @@ pub mod engine_parts;
 pub mod fair;
 pub mod forced;
 mod forces;
+#[cfg(feature = "mods")]
+mod garage;
 mod getting_in;
 pub mod guests;
 pub mod guns;

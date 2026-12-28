@@ -1092,6 +1092,20 @@ fn fit_components(snapshot: &mut Snapshot, level: &Level) -> Vec<String> {
     let mut descriptors = level
         .mods()
         .map_or_else(Vec::new, |mods| mods.components().to_vec());
+    for (nth, native) in (0..).zip(level.native_hooks()) {
+        let mod_index = u32::from(sim_world::native_hooks::FIRST_NATIVE + nth);
+        let components = (0..).zip(native.components);
+        descriptors.extend(components.map(|(local_index, component)| {
+            crate::hooks::ComponentDescriptor {
+                mod_id: native.id.clone(),
+                component_id: component.id,
+                mod_index,
+                local_index,
+                size: component.size,
+                sync: component.sync,
+            }
+        }));
+    }
     for registered in level.combat_modes().entries() {
         let mod_id = &registered.description().id;
         for comp in &registered.description().components {

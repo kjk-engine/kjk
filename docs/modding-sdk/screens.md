@@ -16,7 +16,8 @@ The code of the mod runs on the computer of the host. The screen runs on the com
 player. Nothing is sent while no screen is open.
 
 The sample `samples/mods/dynamic-economy` has a market with 50 rows, and the sample
-`samples/mods/faction-ledger` has a list of factions that is written as a script.
+`samples/mods/faction-ledger` has a list of factions that is written as a script. The sample
+`samples/mods/garage` sells parts for the vehicle in which the player sits.
 
 ## The file of a screen
 

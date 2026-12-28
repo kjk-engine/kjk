@@ -469,13 +469,17 @@ impl Level {
         let mut hooks = self
             .mods()
             .map_or_else(Default::default, |mods| mods.hooks());
-        let plugins = self.stage_plugins();
-        let native = plugins.iter().filter_map(|plugin| plugin.hooks());
-        for (nth, of) in (0..).zip(native) {
+        for (nth, of) in (0..).zip(self.native_hooks()) {
             hooks.add_native(nth, of);
         }
         hooks.merge_combat_modes(self.combat_modes());
         hooks
+    }
+
+    /// New hooks of each crate in native code that has any.
+    pub(crate) fn native_hooks(&self) -> Vec<sim_world::NativeHooks> {
+        let plugins = self.stage_plugins();
+        plugins.iter().filter_map(|plugin| plugin.hooks()).collect()
     }
 
     /// The mods whose versions a save of this level keeps, and the crates in native code that have
@@ -484,8 +488,7 @@ impl Level {
         let mut records = self
             .mods()
             .map_or_else(Vec::new, |mods| mods.mod_records().to_vec());
-        let plugins = self.stage_plugins();
-        let native = plugins.iter().filter_map(|plugin| plugin.hooks());
+        let native = self.native_hooks().into_iter();
         let native = native.filter(|native| native.schema_version > 0);
         records.extend(
             native.map(|native| crate::hooks::native_record(&native.id, native.schema_version)),
