@@ -1969,10 +1969,12 @@ fn held_actions(probes: &mut crate::probes::Probes) {
 }
 
 /// Who can pause the game and end a pause, by the rule of the project
-/// (`Server::set_pause_rule`): the player whose program runs the server, and a guest.
+/// (`Server::set_pause_rule`): the player whose program runs the server, and a guest. Then who
+/// can move the clock (`Server::refuse_waits`) and who does what only the host can (`Server::without_host`).
 fn pause_rules(probes: &mut crate::probes::Probes) {
     use sim::PauseRule;
-    use sim::action::Action;
+    use sim::action::{Action, CheatOrder};
+    use sim::cheats::Rule;
     let own = Peer::Local(9);
     // What reaches the simulation of a break, a resume and another action of each player.
     let reached = |rule: PauseRule| -> Option<Vec<(u8, Action)>> {
@@ -2038,6 +2040,43 @@ fn pause_rules(probes: &mut crate::probes::Probes) {
                 Some(vec![Action::SkipTime { seconds: 60 }, Action::Holster]),
                 Some(vec![Action::Holster]),
             ],
+        format!("{found:?}"),
+    );
+    // The first player of a server without a host does what only the host can. This is the seat
+    // that the simulation takes for the host's.
+    let asked = [
+        Action::Cheat(CheatOrder::Policy(Rule::All)),
+        Action::Cheat(CheatOrder::Credits(1_000)),
+        Action::SetModMode {
+            mod_index: 0,
+            active: true,
+        },
+        Action::Holster,
+    ];
+    let reached = |is_refused: bool| -> Option<Vec<(u8, Action)>> {
+        let (mut server, snapshot) = host_of(1);
+        if is_refused {
+            server.without_host();
+        }
+        let mut hand = Hand::join(&mut server, NetTime(0), Peer::Local(1), None).ok()?;
+        let loaded = Message::Loaded {
+            epoch: 0,
+            tick: snapshot.tick,
+            check: crate::codec::Stepped::new(&snapshot).check(),
+        };
+        hand.send(&mut server, NetTime(0), &loaded);
+        for action in &asked {
+            hand.send(&mut server, NetTime(0), &Message::Action(action.clone()));
+        }
+        let actions = server.actions().into_iter();
+        Some(actions.map(|(seat, action)| (seat.0, action)).collect())
+    };
+    let found = [false, true].map(reached);
+    let all = |actions: &[Action]| actions.iter().map(|own| (0, own.clone())).collect();
+    probes.check(
+        "actions: a server without a host",
+        "the player in the first seat allows cheats, takes credits, turns on a mod and asks for another action; all of it reaches the simulation, but on a server without a host only the other action does",
+        found == [Some(all(&asked)), Some(all(&asked[3..]))],
         format!("{found:?}"),
     );
 }

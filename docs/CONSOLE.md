@@ -23,6 +23,8 @@ running with `--cmds` or `KJK_CONSOLE=1`.
 `Host only` [default], or `All players`). `warp` and `load` are
 always host-only. Players can only edit their own character and
 unclaimed companions.
+- **Servers:** nobody can cheat on a server that runs with the program
+`kjk-server` (`docs/SERVER.md`).
 - Using any cheat outside test maps permanently marks the game and
 its saves **Cheats used**.
 

@@ -364,12 +364,15 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
             server.set_highest_rate(Seat(seat), Some(most));
         }
     }
-    // The world runs on nobody's computer, so nobody is the host who could pause it.
+    // The world runs on nobody's computer, so nobody is the host who could pause it. Without a
+    // project the players do not know each other, and one of them could stop the game for all.
+    let has_project = first.sim().level().mods().is_some();
     server.set_pause_rule(match rules.pause {
-        PauseRule::Host => PauseRule::Nobody,
-        rule => rule,
+        PauseRule::Anyone if has_project => PauseRule::Anyone,
+        _ => PauseRule::Nobody,
     });
     server.refuse_waits();
+    server.without_host();
     Ok(server)
 }
 
