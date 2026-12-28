@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sim_core::campaign::{
     Approval, Belonging, ClockRule, Good, Leg, Owner, PurseId, Request, SessionRules, Trade,
@@ -2279,11 +2279,31 @@ fn players_by_a_crate() -> Result<String, String> {
 /// How much slower than on the computer of the design a time may be. These checks also run on
 /// slower computers and beside other programs.
 const SLOWER: f64 = 4.0;
+/// A time is the fastest of up to so many rounds, because other programs only make a round slower.
+/// The rounds end early when the time is below its limit, but there are at least [`LEAST_ROUNDS`].
+const ROUNDS: u32 = 12;
+const LEAST_ROUNDS: u32 = 3;
+/// So long a check waits between two rounds, so that not all of them meet the same busy moment.
+const PAUSE: Duration = Duration::from_millis(250);
+
+/// Calls `round` until it gives a time below `limit`, or [`ROUNDS`] times. `round` gives the
+/// fastest time until then.
+fn fastest(limit: f64, mut round: impl FnMut() -> f64) -> f64 {
+    let mut best = round();
+    for nth in 1..ROUNDS {
+        if nth >= LEAST_ROUNDS && best < limit {
+            break;
+        }
+        std::thread::sleep(PAUSE);
+        best = round();
+    }
+    best
+}
 
 /// How long the events of mods take in a tick, and how long one answer of `relation` takes, for a
 /// person to read.
 pub fn times() -> Result<String, String> {
-    let (events, relation) = (time_of_events()?, time_of_relation()?);
+    let (events, relation) = (time_of_events(0.0)?, time_of_relation(0.0)?);
     Ok(format!(
         "1,024 events for four mods make a tick {events:.3} ms longer, and the design allows 0.15 ms. The question whether two characters are enemies takes {relation:.0} ns, and the design allows 50 ns."
     ))
@@ -2291,16 +2311,18 @@ pub fn times() -> Result<String, String> {
 
 /// The text has no time in it, because the text is equal on every system.
 fn event_time() -> Result<String, String> {
-    let took = time_of_events()?;
-    if took >= 0.15 * SLOWER {
+    let limit = 0.15 * SLOWER;
+    let took = time_of_events(limit)?;
+    if took >= limit {
         return Err(format!("1,024 events make a tick {took:.3} ms longer"));
     }
     Ok("Four mods received 256 events each in every tick, and none was dropped. A tick was less than 0.6 ms longer with them.".to_string())
 }
 
 fn relation_time() -> Result<String, String> {
-    let took = time_of_relation()?;
-    if took >= 50.0 * SLOWER {
+    let limit = 50.0 * SLOWER;
+    let took = time_of_relation(limit)?;
+    if took >= limit {
         return Err(format!("one answer takes {took:.0} ns"));
     }
     Ok("64 characters have 8 factions each and 1,024 agreements with each other. The question whether two of them are enemies took less than 200 ns, and each answer was right.".to_string())
@@ -2308,9 +2330,11 @@ fn relation_time() -> Result<String, String> {
 
 /// Four mods hear 256 events each in every tick, which is the most that all mods together get. It
 /// gives how much longer a tick is in milliseconds. The design allows 0.15 ms on its own computer.
-fn time_of_events() -> Result<f64, String> {
+/// The rounds end when the time is below `limit`.
+fn time_of_events(limit: f64) -> Result<f64, String> {
     const MODS: u32 = 4;
     const EACH: u32 = 256;
+    const TICKS: u32 = 100;
     let hooks = || {
         let mut hooks = Hooks::default();
         for index in 0..MODS {
@@ -2333,7 +2357,7 @@ fn time_of_events() -> Result<f64, String> {
     game.steps(10);
     let mut time_of = |events: u32| {
         let mut times = Vec::new();
-        for _ in 0..400 {
+        for _ in 0..TICKS {
             let tick = game.tick;
             let new = (0..events).map(|nth| DeferredModEvent {
                 emitter_mod_index: nth % MODS,
@@ -2353,23 +2377,28 @@ fn time_of_events() -> Result<f64, String> {
         times.sort_by(f64::total_cmp);
         times[times.len() / 2]
     };
-    let without = time_of(0);
-    let with = time_of(MODS * EACH);
+    let (mut without, mut with, mut rounds) = (f64::MAX, f64::MAX, 0);
+    let took = fastest(limit, || {
+        without = without.min(time_of(0));
+        with = with.min(time_of(MODS * EACH));
+        rounds += 1;
+        with - without
+    });
     let costs = game.world.mod_costs();
     let received: u64 = costs.iter().map(|cost| cost.events.received).sum();
     let dropped: u64 = costs.iter().map(|cost| cost.events.dropped).sum();
-    if received != u64::from(400 * MODS * EACH) || dropped != 0 {
+    if received != u64::from(rounds * TICKS * MODS * EACH) || dropped != 0 {
         return Err(format!(
             "the mods received {received} events, and {dropped} were dropped"
         ));
     }
-    Ok(with - without)
+    Ok(took)
 }
 
 /// How many nanoseconds one answer of `relation` takes in an area with 64 characters. Each has 8
 /// factions, 8 that it fights and 8 friends, and there are 1,024 agreements between them. The
-/// design allows 50 ns on its own computer.
-fn time_of_relation() -> Result<f64, String> {
+/// design allows 50 ns on its own computer. The rounds end when the time is below `limit`.
+fn time_of_relation(limit: f64) -> Result<f64, String> {
     const PEOPLE: u16 = 64;
     const AGREEMENTS: u16 = 1_024;
     let person = |nth: u16| {
@@ -2410,24 +2439,27 @@ fn time_of_relation() -> Result<f64, String> {
         })
         .collect();
     let (mut enemies, mut asked, mut best) = (0_u32, 0_u32, f64::MAX);
-    for _ in 0..50 {
-        (enemies, asked) = (0, 0);
-        let begun = Instant::now();
-        for a in &sides {
-            for b in &sides {
-                let standing = std::hint::black_box(repute.with(&adjusted));
-                let found = relation(Some(standing), *a, std::hint::black_box(*b));
-                enemies += u32::from(found == Relation::Hostile);
-                asked += 1;
+    let took = fastest(limit, || {
+        for _ in 0..50 {
+            (enemies, asked) = (0, 0);
+            let begun = Instant::now();
+            for a in &sides {
+                for b in &sides {
+                    let standing = std::hint::black_box(repute.with(&adjusted));
+                    let found = relation(Some(standing), *a, std::hint::black_box(*b));
+                    enemies += u32::from(found == Relation::Hostile);
+                    asked += 1;
+                }
             }
+            best = best.min(begun.elapsed().as_secs_f64() * 1e9 / f64::from(asked));
         }
-        best = best.min(begun.elapsed().as_secs_f64() * 1e9 / f64::from(asked));
-    }
+        best
+    });
     // Each character has an agreement with 16 others as the first side and with 16 as the second.
     if enemies != u32::from(PEOPLE) * 32 {
         return Err(format!("{enemies} of {asked} pairs are enemies"));
     }
-    Ok(best)
+    Ok(took)
 }
 
 /// Eight mods with full tables: 32 MiB. The step must not become slower, and a save must take
