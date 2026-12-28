@@ -274,7 +274,7 @@ fn raised_arms_and_close_hands_stay() {
     let mut close = pose(&nodes);
     for (at, side) in [("lforearm_g", 1.0), ("rforearm_g", -1.0)] {
         let at = node(&nodes, at);
-        close[at].1 = Quat::from_rotation_z(side * -1.0) * Quat::from_rotation_x(1.6);
+        close[at].1 = Quat::from_rotation_z(-side) * Quat::from_rotation_x(1.6);
     }
     let hands = worlds(&nodes, &close);
     let [a, b] = ["lhand_g", "rhand_g"].map(|name| hands[node(&nodes, name)].0);
