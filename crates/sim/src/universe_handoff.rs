@@ -157,10 +157,15 @@ impl Universe {
         for id in &group {
             all.extend(self.with_riders(*id, from));
         }
-        let insides: Vec<CellId> = (self.insides().into_iter())
-            .filter(|(craft, _)| all.contains(craft))
-            .map(|(_, inside)| inside)
-            .collect();
+        let mut insides = self.insides();
+        insides.retain(|craft, _| all.contains(craft));
+        if insides
+            .keys()
+            .any(|craft| self.is_area_inside(*craft, from))
+        {
+            return Err(Refused::AreaInside);
+        }
+        let insides: Vec<CellId> = insides.into_values().collect();
         self.check_free((lead, travels), (from, &all), &insides)?;
         let (at, rot) = self.pose_of(lead, from).ok_or(Refused::Gone(lead))?;
 
@@ -505,6 +510,18 @@ impl Universe {
 
     fn body_of(&mut self, seat: Seat, cell: CellId) -> Option<SimId> {
         Some(craft_seats::person(self.cell_mut(cell)?.peek(), seat)?.id)
+    }
+
+    /// Whether the record of `craft` in the cell `home` says that its inside is an area of the
+    /// game.
+    fn is_area_inside(&mut self, craft: SimId, home: CellId) -> bool {
+        let Some(cell) = self.cell_mut(home) else {
+            return false;
+        };
+        let class = cell.craft_body(craft).map(|body| body.class);
+        let vehicles = cell.sim().level().vehicles();
+        let vehicle = class.and_then(|class| vehicles.vehicle(class));
+        vehicle.is_some_and(|vehicle| vehicle.inside_area().is_some())
     }
 
     /// Whether `lead` and all who go with it can go. They are in the cell `from`. `travels`

@@ -1689,6 +1689,11 @@ the first one. The origin of an area is not the middle of the ship. `VehicleDef:
 where the ship is for somebody in the area, and `VehicleDef::body_of_inside` says where the area is
 for everybody outside. The checks are the group `areas inside of ships` of `kjk sim probes`.
 
+Only a campaign asks its host for the areas inside of ships, and a campaign runs in one process. A
+ship whose inside is an area cannot go to another universe of a server
+(`HandoffRefused::AreaInside`), because each universe has an area only once. The ships of a server
+have rooms, and those go along.
+
 The computer of the player who steers predicts the vehicle, so the controls
 answer at once. The host sends the exact state, and the prediction starts again
 from it. The check group `vehicle network` measures how far both are apart. The
