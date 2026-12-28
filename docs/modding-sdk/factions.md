@@ -283,8 +283,10 @@ rank = "captain"
 
 ## A finished example
 
-`samples/mods/faction-ledger` is a script with three guilds. A player joins a guild, rises in it and
-leaves it on a screen of the mod. `screens.md` explains how such a screen works.
+`samples/mods/faction-ledger` is a mod with three guilds. A player joins a guild, rises in it and
+leaves it on a screen of the mod. `screens.md` explains how such a screen works. Merchants sell to
+members for less, because the module of the mod asks for the rank in `kjk_price_quote`. The Dock
+Guild has a speeder that only its members can use, and its members are enemies of the Smugglers.
 
 ## Events
 

@@ -29,6 +29,8 @@ pub const SAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mo
 pub struct Modules {
     /// The module of the sample Bounty Prices.
     pub prices: PathBuf,
+    /// The module of the sample Faction Ledger.
+    pub guilds: PathBuf,
     /// The test guest `relay` (`crates/wasm_host/guests/relay`).
     pub relay: PathBuf,
     /// The test guest `broker` (`crates/wasm_host/guests/broker`).
