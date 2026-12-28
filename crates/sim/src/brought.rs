@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use sim_core::campaign::Newcomers;
 
 use crate::combat::Sheet;
-use crate::combat::sheet::{SheetSimExt as _, flags};
+use crate::combat::sheet::flags;
 use crate::input::Seat;
 use crate::inventory::{Catalog, Item, ItemFacts, slots};
 use crate::levels::Career;
@@ -200,7 +200,7 @@ impl Brought {
 
     pub(crate) fn encode(&self, out: &mut Writer) {
         self.persona.encode(out);
-        self.sheet.encode(out);
+        crate::snapshot::encode_sheet(&self.sheet, out);
         out.u8(self.career.len() as u8);
         for (class, levels) in &self.career {
             out.u8(*class);
@@ -221,7 +221,7 @@ impl Brought {
 
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let persona = Persona::decode(input)?;
-        let sheet = Sheet::decode(input)?;
+        let sheet = crate::snapshot::decode_sheet(input)?;
         let at = input.at();
         let classes = input.u8()?;
         if classes > MOST_CLASSES {
