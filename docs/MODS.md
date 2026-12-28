@@ -510,6 +510,32 @@ A 32-byte component on 160 characters changing once per second adds **11.2 KB/s*
 whereas mutating all 32 bytes every tick adds **366.8 KB/s** (7.10 fragments per
 frame) and triggers the host's per-frame component budget warning (1,024 bytes).
 
+## Mods in a game with several active areas
+
+A server and a flight in space can have several active areas at once. Code that was written for
+one area can go wrong there, so a mod with a script or a WASM module has to say that it works:
+
+```toml
+[streaming]
+multi_cell = true
+```
+
+A game with several active areas refuses a profile with a mod that does not say so, and it names
+the mod. A game with one active area takes every mod. `kjk mod check` warns about a mod with code
+that has no such line. A mod without code does not need it.
+
+Check these points before you write the line:
+
+- A function runs for one area at a time, and it sees only the characters and things of that area.
+- `kjk_system_tick` runs once in a tick for all areas together.
+- The game can do a tick again. A mod therefore keeps what it knows in its tables, its stored
+  values and its components, and not in the memory of its module.
+- A character can walk into another area. Its components go with it. A component that stores a
+  place needs `places` (see "Places in component rows").
+
+A crate of a project outside kjk says the same in its description (`several_cells`, see "The parts
+of an engine" in `docs/SIM.md`).
+
 ## KOTOR II's powers and feats in a modded KOTOR
 
 kjk adds KOTOR II's Force powers and feats to KOTOR when both games are

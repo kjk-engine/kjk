@@ -517,6 +517,7 @@ impl Universe {
         level: Level,
     ) -> Result<Self, InstallError> {
         let mode = UniverseMode::multi_cell(max_active_cells)?;
+        level.check_areas(max_active_cells)?;
         let mut cell = CellWorld::new(root_id, config, level)?;
         let (shared, authority) = derive_cell_rng_streams(config.seed, root_id);
         {

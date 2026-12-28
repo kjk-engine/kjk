@@ -67,7 +67,7 @@ impl Scratch {
     ) -> Result<PathBuf, String> {
         let folder = self.0.join(id);
         let text = format!(
-            "[mod]\nid = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"0.2\"\n{manifest}"
+            "[mod]\nid = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"0.2\"\n{manifest}\n[streaming]\nmulti_cell = true\n"
         );
         for (name, bytes) in [("mod.toml", text.as_bytes())].iter().chain(files) {
             let file = folder.join(name);

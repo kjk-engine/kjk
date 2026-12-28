@@ -482,7 +482,8 @@ has a function that adds what it has. `combat_builtin`, `vehicle_builtin`,
   versions cannot play together. The name starts with the name of the project,
   such as `kjk.vehicles`. The same name cannot be added twice.
 - `several_cells` in the description of a crate says whether it works when several
-  areas are active at once. The engine keeps to one area when a crate does not.
+  areas are active at once. A program that wants several areas does not start with a
+  crate that does not, and the message names the crate.
 - `stages` adds systems to the stages in the table above. The same object can also give hooks
   (`SimPlugin::hooks`). `NativeHooks` has one field for each function that a WASM module can offer,
   so a crate can do everything that a mod can do, such as changing damage or prices, hearing events,

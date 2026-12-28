@@ -76,3 +76,7 @@ kjk_on_event = 0
 module = "customs_view.wasm"
 priority = 0
 components = ["customs:notice"]
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

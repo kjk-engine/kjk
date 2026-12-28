@@ -43,3 +43,7 @@ module = "cloak.wasm"
 [wasm.hooks]
 kjk_part_tick = 0
 kjk_on_event = 0
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

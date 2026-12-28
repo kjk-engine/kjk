@@ -144,6 +144,7 @@ pub struct OwnHost {
 impl OwnHost {
     /// Starts the space stage. The host answers when this returns.
     pub fn start(discovery: &Discovery, spec: &Spec<'_>) -> Result<Self, String> {
+        crate::installs::engine().check_several_cells()?;
         let ja_assets =
             lobby_host::host_has_jedi_academy(discovery, spec.profile.map(|profile| &**profile));
         let assets = SessionAssets::new(discovery, spec.profile, ja_assets)?;

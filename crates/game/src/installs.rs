@@ -772,7 +772,7 @@ pub fn set_engine(engine: sim::Engine) {
 /// What the program is built from. A program that does not say it has only the factions of
 /// the games, and no vehicles and no star systems of its own. The game works without them, and
 /// a mod can still bring some.
-fn engine() -> &'static sim::Engine {
+pub(crate) fn engine() -> &'static sim::Engine {
     ENGINE.get_or_init(|| {
         let mut engine = sim::EngineBuilder::new();
         // An empty engine has nothing of the same name yet.

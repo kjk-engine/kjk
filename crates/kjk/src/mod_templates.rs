@@ -747,7 +747,7 @@ impl ModTemplate {
             },
             ModTemplate::Code => Spec {
                 description: "Lightsabers deal 10% more damage.",
-                capabilities: "wasm = true\n\n[wasm]\nmodule = \"mod.wasm\"\n\n# The functions of the module that kjk calls, each with its place in the order\n# of the mods.\n[wasm.hooks]\nkjk_on_damage = 0",
+                capabilities: "wasm = true\n\n[wasm]\nmodule = \"mod.wasm\"\n\n# The functions of the module that kjk calls, each with its place in the order\n# of the mods.\n[wasm.hooks]\nkjk_on_damage = 0\n\n# The code works when several areas are active at once.\n[streaming]\nmulti_cell = true",
                 more: "The game runs `mod.wasm`, which is the code of the folder `wasm` after a build. So the mod works on a computer without Rust.",
                 files: vec![
                     (

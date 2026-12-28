@@ -1536,6 +1536,16 @@ pub fn is_multi_cell_allowed(mod_id: &str, streaming: Option<&StreamingSection>)
         || streaming.is_some_and(|s| s.multi_cell)
 }
 
+impl ModManifest {
+    /// Whether the mod runs code in the simulation and does not say that this code works when
+    /// several areas are active at once (`[streaming].multi_cell`). A mod without such code works
+    /// with any number of areas.
+    pub fn needs_one_area(&self) -> bool {
+        let has_code = self.wasm.is_some() || self.scripts.is_some();
+        has_code && !is_multi_cell_allowed(&self.id, Some(&self.streaming))
+    }
+}
+
 /// One slot kind of KOTOR's personal action bar declared in `[client].hud_slots`
 /// of a switchable HUD mod's `mod.toml` (Phase E, Part 4.2).
 ///

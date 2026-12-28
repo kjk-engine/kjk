@@ -50,7 +50,14 @@ rows = ["spells.SITH_BLEED"]
 
 [wasm.hooks]
 kjk_on_damage = 0
+
+[streaming]
+multi_cell = true
 ```
+
+`multi_cell = true` says that the module works when several areas are active at once. A server
+refuses a module without it. `docs/MODS.md`, "Mods in a game with several active areas", says what
+to check before.
 
 | Key | Type | Meaning |
 |---|---|---|

@@ -29,6 +29,8 @@ pub struct Campaign {
     pub encounters: Vec<ModEncounter>,
     /// `[session]` with the mod that has it.
     pub session: Option<(String, SessionRules)>,
+    /// The mods whose code works only while one area is active.
+    pub one_area: Vec<String>,
 }
 
 impl Campaign {
@@ -40,6 +42,9 @@ impl Campaign {
         load_index: u32,
     ) -> Result<(), String> {
         let (id, sections) = (&manifest.id, &manifest.campaign);
+        if manifest.needs_one_area() {
+            self.one_area.push(id.clone());
+        }
         if let Some(system) = &sections.system {
             self.systems.insert(load_index, system.clone());
         }

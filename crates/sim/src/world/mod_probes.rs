@@ -49,6 +49,7 @@ pub fn probes() -> Checks {
         ("creatures and quests of mods", encounters()),
         ("time goes forward", skipped()),
         ("players in two areas", two_areas()),
+        ("mods for one area", one_area()),
         ("hooks of a crate in native code", native_crate()),
         ("changes of synced components", synced_changes()),
         ("a save with large tables", large_tables()),
@@ -1938,6 +1939,46 @@ fn large_tables() -> Result<String, String> {
         format!(
             "{} MiB in 8 tables. The simulation's thread needed less than 0.5 ms for a save's copy, and a tick was at most 0.5 ms slower than with empty tables. The tables came back from the save the same. The other players get not one byte of them.",
             bytes >> 20,
+        ),
+    )
+}
+
+/// A profile with a mod that does not say that it works with several areas.
+struct Bound(Vec<String>);
+
+impl ModHooks for Bound {
+    fn hooks(&self) -> Hooks {
+        Hooks::default()
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        [0x5B; 32]
+    }
+
+    fn one_area(&self) -> &[String] {
+        &self.0
+    }
+}
+
+/// A world that can have several active areas refuses a mod that works with one area only, and
+/// names it. A world with one area takes the mod.
+fn one_area() -> Result<String, String> {
+    const HERE: CellId = CellId(1);
+    let made = |most: u8, names: &[&str]| {
+        let names = names.iter().map(|name| (*name).to_string()).collect();
+        let level = shop()?.with_mods(Some(Arc::new(Bound(names))));
+        let config = WorldConfig::one_seat();
+        let made = Universe::new_multi_cell(most, HERE, CellFrame::root(HERE), config, level);
+        Ok::<_, String>(made.map(|_| ()).map_err(|why| why.to_string()))
+    };
+    let several = made(3, &["old.mod", "older.mod"])?;
+    let one = made(1, &["old.mod"])?;
+    let free = made(3, &[])?;
+    let told = several.clone().err().unwrap_or_else(String::new);
+    check(
+        told.contains("old.mod, older.mod") && one.is_ok() && free.is_ok(),
+        format!(
+            "With three areas the game says: {told:?}. With one area the result is {one:?}, and without such a mod it is {free:?}."
         ),
     )
 }

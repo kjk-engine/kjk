@@ -61,3 +61,7 @@ components = ["takedown"]
 [view_wasm]
 module = "stealth_takedown_view.wasm"
 priority = 0
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

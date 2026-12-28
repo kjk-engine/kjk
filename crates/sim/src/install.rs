@@ -75,6 +75,8 @@ pub enum InstallError {
     Seat(Seat),
     /// A number is outside of its limits, such as that of the active cells.
     Limit(OutOfLimits),
+    /// The code of these mods works only while one area is active, and the world has several.
+    OneArea { mods: Vec<String> },
     /// A recording was made with stance sets that the level does not have
     /// exactly (`Recording::check_stances`). `missing` holds the names of the
     /// recording's sets that the level lacks. It is empty when the level only
@@ -118,6 +120,11 @@ impl fmt::Display for InstallError {
                 crate::world::MAX_SEATS - 1
             ),
             InstallError::Limit(broken) => broken.fmt(f),
+            InstallError::OneArea { mods } => write!(
+                f,
+                "several areas are active at once in this game, and these mods do not say that they work with that: {}. Turn them off, or ask their authors for `multi_cell = true` under `[streaming]` in `mod.toml`",
+                mods.join(", ")
+            ),
             InstallError::StanceSets { missing } if missing.is_empty() => f.write_str(
                 "this recording needs other Movie Duels stance sets than this machine has",
             ),

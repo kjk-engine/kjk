@@ -58,3 +58,7 @@ kjk_on_event = 0
 [wasm.system]
 cadence = "hz1"
 on_time_advance = true
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

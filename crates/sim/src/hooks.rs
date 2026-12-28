@@ -559,6 +559,12 @@ pub trait ModHooks: Send + Sync {
         &[]
     }
 
+    /// The mods of the profile whose code works only while one area is active. A world with
+    /// several areas refuses a profile that has any.
+    fn one_area(&self) -> &[String] {
+        &[]
+    }
+
     /// Combat modes provided by this profile.
     fn combat_modes(&self) -> CombatModeRegistry {
         CombatModeRegistry::new()

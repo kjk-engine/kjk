@@ -461,6 +461,18 @@ impl Level {
         hooks
     }
 
+    /// Whether the mods of the level work with `most` active areas at once. The error names those
+    /// that do not say so in their `mod.toml` (`[streaming].multi_cell`).
+    pub fn check_areas(&self, most: u8) -> Result<(), InstallError> {
+        let bound = self.mods().map_or(&[][..], |mods| mods.one_area());
+        match most > 1 && !bound.is_empty() {
+            true => Err(InstallError::OneArea {
+                mods: bound.to_vec(),
+            }),
+            false => Ok(()),
+        }
+    }
+
     /// Returns every `[sim]` mode specification on this level from both profile
     /// mods and built-in combat modes in ascending `mod_index` order.
     #[inline]

@@ -56,10 +56,12 @@ impl Ports {
         records.add(faction_builtin::records()?)?;
         let mut engine = EngineBuilder::new();
         space_builtin::register(&mut engine).map_err(|error| error.to_string())?;
+        let engine = engine.build();
+        engine.check_several_cells()?;
         let content = Content {
             records,
             vehicles: &vehicle_builtin::models(),
-            space: &SpacePlugins::of(&engine.build()),
+            space: &SpacePlugins::of(&engine),
             area: None,
         };
         let made = server_port::Ports::new(content, Arc::new(AnimTable::stand_in()))?;
