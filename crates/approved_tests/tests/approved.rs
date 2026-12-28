@@ -687,6 +687,32 @@ fn double_blades_sharing_a_name() {
     probed("saber blades", &kjk_game::weapons::blade_probes(), 6);
 }
 
+/// Lightsaber blades of mods with a texture that is not added to the picture
+/// (`kjk_game::weapons::modded_blade_probes`,
+/// `game_render::spawn::blade_plane_probes`; issue 1409). kjk drew a blade
+/// with a black core as a solid white one. A made-up hilt with a dark core
+/// and a halo is drawn as its own planes, the halo first and the core over
+/// it, for each way that a texture's TXI can say that it covers what is
+/// behind it. The blade is as long as its vertices when its box is empty. A
+/// black blade casts no light. With the games installed, every lightsaber of
+/// theirs keeps its look. Needs `--features rig`, no graphics card (proposed
+/// 2026-12-28, awaiting approval).
+#[test]
+fn modded_saber_blades() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("modded_saber_blades skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    {
+        probed(
+            "modded blades",
+            &kjk_game::weapons::modded_blade_probes(),
+            3,
+        );
+        probed("blade planes", &game_render::spawn::blade_plane_probes(), 1);
+    }
+}
+
 /// How a holstered lightsaber hangs from its belt loop
 /// (`kjk_game::hilt_stow::probes`, also `kjk sim probes --only hilt_stow`).
 /// The nearest a segment comes to a tapered capsule is within 1 mm of a
