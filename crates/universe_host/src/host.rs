@@ -116,10 +116,10 @@ pub trait Cells: Send {
         active: &BTreeSet<CellId>,
     ) -> Vec<CellChange>;
 
-    /// Ships fly down to these areas, which are records of the kind `site`. The game loads
-    /// them when it can. A ship waits above an area until then. This is said before each
+    /// Ships fly down to these areas. Each is a record of the kind `site` with the name of its
+    /// area. The game loads them when it can. A ship waits above an area until then. This is said before each
     /// `choose` as long as such a ship is there.
-    fn sites_wanted(&mut self, sites: &[InternId]) {
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
         let _ = sites;
     }
 

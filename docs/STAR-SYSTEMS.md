@@ -252,6 +252,8 @@ landings = [
 | `least_ms` | How long the way down or up takes at least, in milliseconds. |
 | `transition` | What the crew sees on the way. `loading` shows the loading screen of the area. `masked` shows the planet coming closer. |
 
+| `copy` | A short name of small letters and digits. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
+
 A site without `landings` cannot be reached with a ship.
 
 With `transition = "masked"` the crew sees the planet come closer, and then the air of the
@@ -419,7 +421,8 @@ charge its drive again and jump on.
 
 Ships can fly between the places of a galaxy on their own. They do this while no player is
 near, too. A host has to turn it on (`Universe::set_space_traffic`). The space stage and a
-campaign with flights do this.
+campaign with flights do this. The planets of KOTOR and KOTOR 2 have no markets and no ships of
+this kind until a mod brings records for them.
 
 This mod has ore for sale at kjk's waystation, a second market, 20 traders and 2 groups of
 raiders.
@@ -572,8 +575,12 @@ spread_m = 300
 | `turn_deg` | How they are turned, as yaw, pitch and roll in degrees. |
 
 When all players are more than 12 km away, the ships and objects are taken away. The game keeps where
-each of them was and how much of its hull was left. Nothing happens there until a player
-comes back. A ship that was destroyed, that got away or that a player took does not come
+each of them was and how much of its hull was left. Nothing moves there until a player
+comes back. Ships that are enemies still fight. The engine works out such a fight without real
+ships, as it does for the traffic. It takes as long as it would take with a player near. A player
+who comes back during the fight finds the ships as they are at that moment. After a fight, the
+winners fight the next enemies who are there. Ships that come later join the side whose enemies
+they share. A ship that was destroyed, that got away or that a player took does not come
 back. An object that was destroyed or used up does not come back either. An object with a
 time limit gets its full time again.
 
@@ -622,9 +629,48 @@ through the whole galaxy. A ship that comes to a star system without such a gala
 charts any more.
 
 A generated system has the same things as one that a person wrote. A ship can fly to its
-planets and dock at its stations. Two things are missing. The ships that fly on their own do
-not go to generated systems, and the stations there have no markets. A generated system has no
-places to land either.
+planets and dock at its stations. The table `settled` of the galaxy says what people have in its
+generated systems. It can have areas for landings, markets, and ships that fly on their own. It
+works with every generator, and it changes nothing in the systems that a person wrote.
+
+In kjk's galaxy every generated station has a market. A quarter of the planets have one too, and
+so do 15% of the moons. Six traders, a patrol of two ships and two raiders fly in every sector that has two
+or more markets. The galaxy has no landing areas, because kjk brings no area of its own. A mod can
+add them. This record puts the area `my_mine` on half of the planets and moons.
+
+```toml
+[[records]]
+record = "kjk.space:galaxy/frontier"
+[records.fields.settled.areas.mine]
+share = 0.5
+[records.fields.settled.areas.mine.site]
+name = "Mine"
+module = "my_mine"
+landings = [{ at = [10, 20, 0], facing_deg = 90 }]
+```
+
+Each entry of `settled` has a name that the mod chooses, here `mine`. Mods that choose different
+names add their entries to those that are there. These are the kinds of entries.
+
+| Entry | Fields |
+|---|---|
+| `areas` | `site` has the fields of a record of the kind `site`. Every place gets the area for itself, so `copy` cannot be used here. |
+| `markets` | `goods` is the same table as in a record of the kind `market`. |
+| `traffic` | The fields of a record of the kind `traffic` without `places` and `always`. The ships fly between all markets of one sector. |
+
+Two more fields say which places get an area or a market.
+
+| Field | Meaning |
+|---|---|
+| `on` | A list with one or more of `planet`, `moon` and `station`. Without this field, areas are on planets and moons, and markets are at stations. |
+| `share` | How many of these places get one, from 0 to 1. Without this field it is 0.2 for areas and 1 for markets. |
+
+A place can have several areas but only one market. When several entries would give it a market, it gets
+the one whose name comes first in the alphabet. The same place always gets the same things,
+and a new entry does not change which places the other entries of areas have.
+
+The ships of a sector begin to fly when a player comes into one of its generated systems for the
+first time. They go on when the player has left.
 
 A generator has a version. A better version of a generator would change a galaxy that
 someone already plays in. kjk therefore keeps every version that a release had, and
@@ -731,9 +777,15 @@ charts. `crates/sim/src/world/craft_charts.rs` gives the level of a cell the sys
 charts of its ships at the beginning of each tick, after a load, and when a ship arrives in the
 cell. In the game, `crates/game/src/charts.rs` does the same for the level that the views read.
 
-The traffic uses the systems of the records alone (`UniverseCatalog::by_hand`), because it has
-to be the same wherever the players are. The campaign keeps which sectors a player was in and
-what made their galaxies (`script::state::Galaxy::generated`).
+The campaign keeps which sectors a player was in and what made their galaxies
+(`script::state::Galaxy::generated`). The traffic and the points of interest use the systems of
+the records and those of all these sectors (`UniverseCatalog::visited`). The traffic therefore does not
+depend on where the players are at the moment.
+
+`crates/space_api/src/settle.rs` adds what people have in the generated systems. It works on the
+records that a generator wrote, so the generator itself does not change. An area with a copy has the name `<module>@<copy>`
+(`sim_core::campaign::copy_of_area`). The game loads the files of the module for it, and keeps the
+state of the area under the whole name.
 
 A server can have several universes (`docs/SERVER.md`). A ship that jumps to a generated system
 stays in the universe in which it is.
@@ -776,7 +828,5 @@ works, because the records of kjk alone change nothing. Two places cannot have t
 
 ## What is not built yet
 
-- Fights at a point of interest that go on while no player is there.
 - The transition `seamless`. kjk refuses a record with it.
-- Traffic, markets and places to land in the star systems that a generator made.
 - Belts and rings in the sky.

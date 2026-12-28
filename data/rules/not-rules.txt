@@ -1933,6 +1933,7 @@ crates/sim_world/src/craft.rs USE_OBJECT  # uses the nearest object in space, su
 crates/sim_world/src/travel.rs MOST_CHARTED  # a damaged or forged ship cannot make the computer fill more sectors of a galaxy than this
 crates/space_api/src/catalog.rs FARTHEST_LANDING_M  # How far from the middle of an area a ship can land, in metres
 crates/space_api/src/catalog.rs MM_PER_KM  # unit conversion: millimetres in a kilometre
+crates/space_api/src/catalog.rs MOST_COPY_NAME  # The most letters in the name of a copy of an area
 crates/space_api/src/catalog.rs MOST_FILE_NAME  # The most letters in the name of a file in a game's archives
 crates/space_api/src/catalog.rs MOST_LANDINGS  # How many places for ships an area has at most
 crates/space_api/src/catalog.rs MOST_MAP_NAME  # The most letters in the name of a map, because the names of its rooms are longer (`level_data::map::NAME_LEN`)
@@ -1949,6 +1950,7 @@ crates/space_api/src/orbit.rs LONGEST_MS  # The longest period, in milliseconds.
 crates/space_api/src/orbit.rs MM_PER_KM  # unit conversion: millimetres in a kilometre
 crates/space_api/src/orbit.rs MS_PER_HOUR  # time conversion: milliseconds in an hour
 crates/space_api/src/orbit.rs TURN  # geometry: radians in a full turn (2*pi)
+crates/space_api/src/settle.rs SHARES  # A number that keeps the random numbers of the shares apart from all others
 crates/space_api/src/traffic.rs GAP_HOURS  # In the steps of a gap, all trips that begin in so many hours are the same
 crates/space_api/src/traffic.rs LONGEST_AGAIN_S  # The longest time until a new group comes, in seconds
 crates/space_api/src/traffic.rs LONGEST_REPAIR_H  # The longest time that the repair of a ship takes, in hours
@@ -2329,5 +2331,6 @@ crates/vehicle_handling/src/wheeled.rs TURN_RADIUS  # model key index in KEYS ta
 crates/vehicle_handling/src/wheeled.rs TURN_RESPONSE  # model key index in KEYS table
 crates/vehicle_handling/src/wheeled.rs WALL  # A surface that is steeper than this is a wall for a wheel. It is the cosine of the angle to the vehicle's top
 crates/sim/src/events.rs MOST_CHANGED_BYTES_PER_SECOND  # a limit for mods, above which a mod is named and nothing changes in the game
+crates/sim/src/universe_encounters.rs WHOLE  # A whole hull has so many thousandths
 crates/sim/src/world/mod_sync.rs EVERY_TICK_MS  # how long a row of a mod has to change before the mod is named for it
 crates/sim_world/src/native_hooks.rs FIRST_NATIVE  # the first number of the hooks of native crates

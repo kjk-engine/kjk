@@ -29,7 +29,7 @@ fn open<'v>(
 ) -> impl Iterator<Item = (&'v SiteDef, &'v MapEntryRecord)> {
     let here = &view.module.name;
     (view.universe.on_galaxy_map())
-        .filter(move |(site, _)| !site.record.module.eq_ignore_ascii_case(here))
+        .filter(move |(site, _)| !site.area.eq_ignore_ascii_case(here))
         .filter(|(_, entry)| {
             let needs = entry.needs_global.as_deref();
             needs.is_none_or(|name| is_set(state, name))
@@ -57,7 +57,7 @@ pub(super) fn travel(step: &mut Step) {
         // none.
         let script = entry.script.clone();
         let movies = entry.movies.clone();
-        let (module, waypoint) = (&site.record.module, &site.record.waypoint);
+        let (module, waypoint) = (&site.area, &site.record.waypoint);
         let to = NewModule {
             by: player,
             module: module.to_ascii_lowercase(),

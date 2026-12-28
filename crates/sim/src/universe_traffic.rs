@@ -284,9 +284,6 @@ impl Universe {
         let Some((cell, catalog)) = known else {
             return;
         };
-        // These ships fly between the systems of the records. Those of a generator are there
-        // only while a player is near.
-        let catalog = catalog.by_hand();
         let now_ms = self.galaxy_ms();
         let before = clock.time_ms.saturating_sub(u64::from(clock.msec));
         let looks = before / LOOKS_MS != clock.time_ms / LOOKS_MS;
@@ -295,6 +292,10 @@ impl Universe {
             self.space.skyways.traffic.wait_until(now_ms);
             return;
         }
+        // These ships fly between the systems of the records and those generated ones that
+        // somebody was near to. The charts of the ships do not matter, because the same ships
+        // have to fly wherever the players are.
+        let catalog = &catalog.visited(&self.campaign().scripts.galaxy.generated);
         // The catalogues and the time stay the same until the end of this.
         let Some(world) = self.cell(cell).map(|cell| cell.sim()) else {
             return;

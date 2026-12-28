@@ -54,7 +54,9 @@ pub struct UniverseView {
     /// (`Universe::rooms`).
     pub rooms: BTreeMap<CellId, InternId>,
     /// The areas that ships fly down to and that do not run (`Universe::wanted_sites`).
-    pub wanted_sites: Vec<InternId>,
+    ///
+    /// Each has the name of its area ([`space_api::SiteDef::area`]).
+    pub wanted_sites: Vec<(InternId, String)>,
     /// The modules that players wait for and that do not run (`Universe::wanted_modules`).
     pub wanted_modules: Vec<String>,
     /// The ships that are on their way to a place of another universe of the server, each
@@ -141,7 +143,10 @@ impl Viewer {
             let told = told.into_iter().flatten();
             notices.extend(told.map(|(seat, notice)| (*cell, seat, notice)));
         }
-        let wanted_sites = universe.wanted_sites();
+        let wanted_sites = universe.wanted_sites().into_iter();
+        let wanted_sites = wanted_sites
+            .filter_map(|site| Some((site, universe.area_of_site(site)?)))
+            .collect();
         let wanted_modules = universe.wanted_modules();
         let departing = universe.bound_elsewhere();
         let interest = asks.interest || crossed;

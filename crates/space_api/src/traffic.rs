@@ -1450,6 +1450,8 @@ impl Traffic {
     /// time more than an hour ago, it has only the groups that are lost or new.
     pub fn catch_up_to(&mut self, skies: Skies<'_>, to_ms: u64) -> Vec<TrafficEvent> {
         let mut told = Vec::new();
+        // This also keeps the catalogue in use until the next time.
+        self.plans.use_catalog(skies.catalog);
         if self.due.is_empty() {
             self.now_ms = self.now_ms.max(to_ms);
         }

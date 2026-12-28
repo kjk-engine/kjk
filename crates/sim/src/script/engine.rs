@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use script_ncs::catalog::Routine;
 use script_ncs::vm::{self, Deferred, Handle, Host, ObjectId, Value};
+use sim_core::campaign::files_of_area;
 
 use super::actions::{Action, Target, Use};
 use super::effects::{self, Applied, Effect, Hold};
@@ -2514,7 +2515,7 @@ impl Engine<'_> {
             // makes no difference to a comparison, because NWScript
             // compares strings without regard to case.
             GetModuleName => string(if view.module.game == TSL {
-                view.module.name.as_str()
+                files_of_area(&view.module.name)
             } else {
                 view.module.title.as_str()
             }),
@@ -3042,7 +3043,7 @@ impl Engine<'_> {
             ),
             // The module's resref (`GetModuleName` is K1's title, and the
             // resref too in TSL).
-            GetModuleFileName => string(view.module.name.as_str()),
+            GetModuleFileName => string(files_of_area(&view.module.name)),
             // KOTOR's Xbox Live packages: K1's PC and Mac releases ship the
             // first, Yavin Station (`liv_m99aa`, `planetary.2da` row 11),
             // which `k_pebn_galaxy` puts on the galaxy map by this check;

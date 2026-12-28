@@ -40,16 +40,14 @@ pub struct Area {
 /// The areas of a game in `stars` where ships can land. The stage `stage` and the ports are not
 /// among them.
 pub fn areas(stars: &UniverseCatalog, stage: &str) -> Vec<Area> {
-    let sites = stars.landable().filter(|site| {
-        let module = &site.record.module;
-        module != stage && !server_port::is_port(module)
-    });
+    let sites = stars.landable();
+    let sites = sites.filter(|site| site.area != stage && !server_port::is_port(&site.area));
     (FIRST..)
         .zip(sites)
         .map(|(number, site)| Area {
             cell: CellId(number),
             site: site.id,
-            module: site.record.module.clone(),
+            module: site.area.clone(),
         })
         .collect()
 }
@@ -62,7 +60,12 @@ pub struct StageCells {
     own: BTreeSet<CellId>,
     /// How many cells the universe runs by itself, and how many can run.
     budget: (usize, usize),
+    /// The name of the game, and the names of its modules for the loader.
+    game: (String, Key),
 }
+
+/// The name that a module of a game has for the loader.
+pub type Key = Box<dyn Fn(&str) -> CellKey + Send>;
 
 impl StageCells {
     /// `ports` has everything but the `areas`, which `installer` loads.
@@ -77,10 +80,11 @@ impl StageCells {
             ..WorldConfig::one_seat()
         };
         let to_load = |area: &Area| (area.cell, (request(installer.key(), area), config));
-        let loader = HostLoader::new(Arc::clone(installer), areas.iter().map(to_load).collect());
+        let known = areas.iter().map(to_load).collect();
+        let loader = HostLoader::new(Arc::clone(installer), known, config);
         let game = installer.game;
-        let key = |module: &str| CellKey::module(game, module);
-        Self::with_loader(ports, areas, (installer.key(), &key), Box::new(loader))
+        let key = Box::new(move |module: &str| CellKey::module(game, module));
+        Self::with_loader(ports, areas, (installer.key(), key), Box::new(loader))
     }
 
     /// The same with another `loader`. `game` and `key` are the names of the game and of its
@@ -88,21 +92,12 @@ impl StageCells {
     pub fn with_loader(
         ports: Box<dyn Cells>,
         areas: &[Area],
-        (game, key): (&str, &dyn Fn(&str) -> CellKey),
+        (game, key): (&str, Key),
         loader: Box<dyn LoadsCells>,
     ) -> Self {
-        let known = |(nth, area): (i64, &Area)| {
-            let known = KnownCell {
-                key: key(&area.module),
-                frame: CellFrame::at_mm(area.cell, [nth * APART_MM, 0, 0]),
-                about: CellAbout {
-                    place: CellPlace::Module(request(game, area)),
-                    level: None,
-                },
-            };
-            (area.cell, known)
-        };
-        let known: BTreeMap<CellId, KnownCell> = (1..).zip(areas).map(known).collect();
+        let known: BTreeMap<CellId, KnownCell> = (areas.iter())
+            .map(|area| (area.cell, known_cell((game, &key), area)))
+            .collect();
         let own = known.keys().copied().collect();
         let mut cells = GameCells::new(StreamPolicyConfig::default(), known, &[], loader);
         for area in areas {
@@ -113,7 +108,22 @@ impl StageCells {
             areas: cells,
             own,
             budget: (0, usize::from(sim::MAX_ACTIVE_CELLS)),
+            game: (game.to_string(), key),
         }
+    }
+
+    /// The game got to know an area in a generated star system, because a ship flies down to it.
+    fn learn(&mut self, site: InternId, module: &str) {
+        let last = self.own.last().map_or(FIRST, |last| last.0 + 1);
+        let area = Area {
+            cell: CellId(last),
+            site,
+            module: module.to_string(),
+        };
+        let (game, key) = &self.game;
+        let (known, request) = (known_cell((game, key), &area), request(game, &area));
+        self.areas.learn((site, area.cell), known, &request);
+        self.own.insert(area.cell);
     }
 
     /// The part that has `cell`.
@@ -123,6 +133,19 @@ impl StageCells {
         } else {
             &mut *self.ports
         }
+    }
+}
+
+/// What the host knows of `area` in the game `game`.
+fn known_cell((game, key): (&str, &Key), area: &Area) -> KnownCell {
+    let nth = i64::from(area.cell.0 - FIRST) + 1;
+    KnownCell {
+        key: key(&area.module),
+        frame: CellFrame::at_mm(area.cell, [nth * APART_MM, 0, 0]),
+        about: CellAbout {
+            place: CellPlace::Module(request(game, area)),
+            level: None,
+        },
     }
 }
 
@@ -159,7 +182,12 @@ impl Cells for StageCells {
         changes
     }
 
-    fn sites_wanted(&mut self, sites: &[InternId]) {
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
+        for (site, module) in sites {
+            if !self.areas.has_site(*site) && !server_port::is_port(module) {
+                self.learn(*site, module);
+            }
+        }
         self.ports.sites_wanted(sites);
         self.areas.sites_wanted(sites);
     }

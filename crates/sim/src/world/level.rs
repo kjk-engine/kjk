@@ -399,7 +399,8 @@ impl Level {
         self.odyssey_only
     }
 
-    /// The same area under another name.
+    /// The same area under another name. A copy of an area has it
+    /// ([`sim_core::campaign::copy_of_area`]).
     #[must_use]
     pub fn renamed(self, name: &str) -> Level {
         let module = self.module.map(|module| {

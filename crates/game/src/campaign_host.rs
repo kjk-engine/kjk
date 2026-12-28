@@ -296,11 +296,10 @@ impl Campaign {
         if let Some(site) = level.universe().landable_in(level.name()) {
             universe.set_home_in_space(Some(Origin::At(site.of)));
         }
-        let stars = Arc::clone(level.universe());
         let active = &[FIRST];
         Ok(Self::new(
             universe,
-            (installer, stars),
+            installer,
             (known, active),
             (players, config, flies),
             (first, snapshot),
@@ -380,10 +379,9 @@ impl Campaign {
             .filter(|cell| saved.known.contains_key(cell))
             .copied()
             .collect();
-        let stars = Arc::clone(area.universe());
         let campaign = Self::new(
             universe,
-            (installer, stars),
+            installer,
             (Known::new(saved.known.clone()), &running),
             (players, config, flies),
             (first, after),
@@ -396,7 +394,7 @@ impl Campaign {
 
     fn new(
         mut universe: Universe,
-        (installer, stars): (&Arc<Installer>, Arc<space_api::UniverseCatalog>),
+        installer: &Arc<Installer>,
         (known, active): (Known, &[CellId]),
         (players, config, flies): (Players, WorldConfig, bool),
         first: (Announcement, Snapshot),
@@ -412,7 +410,7 @@ impl Campaign {
         };
         Self {
             universe,
-            cells: CampaignCells::new(installer, stars, (known, active), players, config),
+            cells: CampaignCells::new(installer, (known, active), players, config),
             about,
             first,
             keys: Vec::new(),

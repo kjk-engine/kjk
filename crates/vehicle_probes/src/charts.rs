@@ -3,6 +3,9 @@
 //! Halvane is in such a galaxy. A courier begins there, high above a planet. It jumps to the
 //! nearest generated system that has a station and is in another sector, and it flies to that
 //! station. Then it jumps to a system that a record describes and that no generator surrounds.
+//!
+//! Other checks look at what people have in the generated systems: markets, ships that fly on
+//! their own, and areas where a ship can land.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -12,14 +15,18 @@ use sim::action::{Goal, TravelOrder};
 use sim::probe::{Checks, check};
 use sim::{
     Command, InGalaxy, Level, SimWorld, Snapshot, TravelStep, Universe, UniverseHead,
-    UniverseLoadPolicy, UniverseRecording,
+    UniverseLoadPolicy, UniverseRecording, WorldConfig,
 };
-use sim_core::InternId;
+use sim_core::campaign::files_of_area;
+use sim_core::universe::CellFrame;
+use sim_core::{CellId, InternId, UniverseId};
 use sim_world::travel::GeneratedGalaxies;
-use space_api::{UniverseCatalog, sector_of};
+use space_api::{HOUR_MS, PlaceKind, Traffic, TrafficStep, UniverseCatalog, sector_of};
 
+use crate::docks::level_of;
+use crate::ground;
 use crate::systems::FrontierV2;
-use crate::traffic::catalogs_with;
+use crate::traffic::{catalogs_with, skies};
 use crate::travel::{Trip, id, level_for};
 
 const HALVANE: &str = "kjk.space:system/halvane";
@@ -56,6 +63,21 @@ fn newer() -> String {
         "{HOME_TEXT}\n[[records]]\nrecord = \"{GALAXY}\"\n[records.fields]\ngenerator_version = 2\n"
     )
 }
+
+/// The same with an area that half of the generated planets and moons have.
+const MINES_TEXT: &str = r#"
+[[records]]
+record = "kjk.space:galaxy/frontier"
+[records.fields.settled.areas.mine]
+share = 0.5
+[records.fields.settled.areas.mine.site]
+name = "Mine"
+module = "mine"
+landings = [{ at = [-60.0, 60.0, 0.0] }]
+"#;
+
+/// The cell of a mine.
+const MINE: CellId = CellId(40);
 
 fn begins() -> Result<Trip, String> {
     Trip::in_traffic(catalogs_with(HOME_TEXT, |_| Ok(()))?, PRIME, AWAY_M)
@@ -405,8 +427,143 @@ fn costs() -> Result<String, String> {
     )
 }
 
+/// The systems of the records, and those of the generator in the sector of Halvane.
+fn visited(text: &str) -> Result<(vehicle_api::VehicleCatalog, Arc<UniverseCatalog>), String> {
+    let (vehicles, universe) = catalogs_with(text, |_| Ok(()))?;
+    let charts = universe.charts_of([id(HALVANE)], &std::collections::BTreeMap::new());
+    let charts = charts.ok_or("Halvane is in no galaxy")?;
+    Ok((vehicles, Arc::new(universe).visited(&charts)))
+}
+
+/// Stations, planets and moons of the generator have markets, and ships fly between them while
+/// nobody looks. A mod adds an area for some planets and moons. This changes no market, and every
+/// place has an area of its own.
+fn people() -> Result<String, String> {
+    let (vehicles, universe) = visited(HOME_TEXT)?;
+    let markets = |stars: &UniverseCatalog| -> Vec<(InternId, InternId)> {
+        stars
+            .markets()
+            .map(|market| (market.id, market.at))
+            .collect()
+    };
+    let own = markets(&universe);
+    let stations = |at: &InternId| universe.station(*at).is_some();
+    let in_stations = own.iter().filter(|(_, at)| stations(at)).count();
+    let all_stations = (universe.places())
+        .filter(|place| place.kind == PlaceKind::Station && place.system != id(HALVANE));
+    let all_stations = all_stations.count();
+    let system = own.first().and_then(|(_, at)| universe.place(*at));
+    let system = system.ok_or("no generated place has a market")?.system;
+
+    let skies = skies(&vehicles, &universe);
+    let (mut traffic, mut next) = (Traffic::default(), 0);
+    traffic.touch(skies, system, 0, &mut || {
+        next += 1;
+        Some(UniverseId(next))
+    });
+    let told = traffic.catch_up_to(skies, 24 * HOUR_MS);
+    let fleets = traffic.fleets().count();
+    // Only the last hour of a gap is told exactly.
+    let traded = (told.iter()).filter(|event| matches!(event.what, TrafficStep::Traded { .. }));
+    let places: BTreeSet<InternId> = (told.iter())
+        .filter_map(|event| match event.what {
+            TrafficStep::Traded { at, .. } | TrafficStep::Arrived(at) => Some(at),
+            _ => None,
+        })
+        .collect();
+    let traded = traded.count();
+
+    let (_, with_mines) = visited(&format!("{HOME_TEXT}{MINES_TEXT}"))?;
+    let sites: Vec<_> = with_mines.landable().collect();
+    let areas: BTreeSet<&str> = sites.iter().map(|site| site.area.as_str()).collect();
+    let is_mine = |site: &&space_api::SiteDef| {
+        let place = with_mines.place(site.of).map(|place| place.kind);
+        let is_ground = matches!(place, Some(PlaceKind::Body(_)));
+        files_of_area(&site.area) == "mine" && is_ground
+    };
+    let bodies = with_mines.places();
+    let bodies = bodies.filter(|place| matches!(place.kind, PlaceKind::Body(_)));
+    let bodies = bodies.count();
+    check(
+        in_stations == all_stations
+            && own.len() >= 2
+            && fleets > 0
+            && !places.is_empty()
+            && markets(&with_mines) == own
+            && !sites.is_empty()
+            && areas.len() == sites.len()
+            && sites.iter().all(is_mine),
+        format!(
+            "{} places have markets, {in_stations} of the {all_stations} stations among them. {fleets} groups of ships fly between them. In the last of 24 hours they traded {traded} times and came to {} places. With the mod {} of {bodies} bodies have a mine, and there are {} different ones",
+            own.len(),
+            places.len(),
+            sites.len(),
+            areas.len(),
+        ),
+    )
+}
+
+/// A courier jumps to a generated system, flies to a body with a mine, lands there and takes off
+/// again. The host hears which area it has to load.
+fn lands() -> Result<String, String> {
+    let text = format!("{HOME_TEXT}{MINES_TEXT}");
+    let mut trip = Trip::in_traffic(catalogs_with(&text, |_| Ok(()))?, PRIME, AWAY_M)?;
+    trip.fly(Command::default(), 2.0)?;
+    let ship = trip.ship;
+    let at_halvane = known(&mut trip.drive.universe, ship)?;
+    let mut goal: Option<(f64, InternId, InternId, InternId)> = None;
+    for site in at_halvane.stars.landable() {
+        let system = at_halvane
+            .stars
+            .place(site.of)
+            .ok_or("no such place")?
+            .system;
+        let far = at_halvane.stars.light_years(id(HALVANE), system);
+        let far = far.ok_or("a system is nowhere")?;
+        if goal.is_none_or(|(least, ..)| far < least) {
+            goal = Some((far, system, site.of, site.id));
+        }
+    }
+    let (_, system, body, site) = goal.ok_or("no body has a mine")?;
+    jumps(&mut trip, system, &mut |_| Ok(()))?;
+    trip.goes(Goal::Cruise(Some(body)))?;
+    trip.until_told(600.0, TravelStep::Ended(Some(body)))?;
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(20.0, TravelStep::Descending(site))?;
+    trip.fly(Command::default(), 1.0)?;
+    let universe = &mut trip.drive.universe;
+    let is_wanted = universe.wanted_sites() == [site];
+    let area = universe.area_of_site(site).ok_or("nobody knows the area")?;
+    let vehicles = trip.drive.level.vehicles();
+    let level = level_of("mine", ground(), vehicles)
+        .with_universe(Arc::clone(&trip.catalog))
+        .renamed(&area);
+    let mut frame = CellFrame::root(MINE);
+    frame.origin_mm = [7_000_000, 0, 0];
+    (trip.drive.universe).activate_cell(MINE, frame, level, WorldConfig::one_seat())?;
+    trip.until_told(10.0, TravelStep::Landed(site))?;
+    trip.fly(Command::default(), 1.0)?;
+    let landed_in = trip.drive.universe.entity_cell(ship);
+    trip.goes(Goal::Launch)?;
+    trip.until_told(20.0, TravelStep::Launched(site))?;
+    trip.until_told(20.0, TravelStep::Risen(body))?;
+    let back_in = trip.drive.universe.entity_cell(ship);
+    check(
+        is_wanted
+            && files_of_area(&area) == "mine"
+            && area != "mine"
+            && landed_in == Some(MINE)
+            && back_in.is_some_and(|cell| cell != MINE),
+        format!(
+            "the host had to load {area}: {is_wanted}. The ship landed in the cell {landed_in:?} and is in {back_in:?} after it took off"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        ("people in generated systems", people()),
+        ("a landing in a generated system", lands()),
         ("a ship visits a generated system", there_and_back()),
         ("a journey that is saved and replayed", repeats()),
         ("an old save in a newer program", newer_program()),

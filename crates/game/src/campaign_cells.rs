@@ -13,7 +13,6 @@ use net::session::cells_msg::CellPlace;
 use net::session::msg::InstallRequest;
 use net::session::server::CellAbout;
 use sim::{CellFrame, CellId, InternId, Level, WorldConfig};
-use space_api::UniverseCatalog;
 use universe_host::host::{CellChange, Cells, Used};
 
 use crate::cell_loader::{LoadedModule, LoadsModules, ModuleLoader};
@@ -134,7 +133,6 @@ pub fn level(installer: &Installer, request: &InstallRequest) -> Result<Level, S
 pub struct CampaignCells {
     cells: GameCells,
     installer: Arc<Installer>,
-    stars: Arc<UniverseCatalog>,
     known: Known,
     players: Players,
 }
@@ -144,7 +142,6 @@ impl CampaignCells {
     /// that run. The worlds of the others begin with `config`.
     pub fn new(
         installer: &Arc<Installer>,
-        stars: Arc<UniverseCatalog>,
         (known, active): (Known, &[CellId]),
         players: Players,
         config: WorldConfig,
@@ -165,7 +162,6 @@ impl CampaignCells {
                 Box::new(loader),
             ),
             installer: Arc::clone(installer),
-            stars,
             known,
             players,
         }
@@ -225,10 +221,9 @@ impl Cells for CampaignCells {
         self.cells.choose(tick, used, active)
     }
 
-    fn sites_wanted(&mut self, sites: &[InternId]) {
-        let stars = Arc::clone(&self.stars);
-        for site in sites.iter().filter_map(|site| stars.site(*site)) {
-            if let Some(cell) = self.cell_of(&site.record.module) {
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
+        for (_, area) in sites {
+            if let Some(cell) = self.cell_of(area) {
                 self.cells.want(cell);
             }
         }

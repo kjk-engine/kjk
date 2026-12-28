@@ -13,6 +13,7 @@ use asset_odyssey::texture::TextureIr;
 use session::{Plan, Request};
 use sim::motion::AnimTable;
 use sim::script::Hints;
+use sim_core::campaign::files_of_area;
 
 use vfs::resolver::Resolver;
 use vfs::{DirIndex, Discovery, Game};
@@ -561,6 +562,7 @@ impl Installer {
     /// install's `LevelData`.
     pub(crate) fn area_additions(&self, module: &str) -> Option<session::AreaAdditions> {
         let level_data = self.install.level_data();
+        let module = files_of_area(module);
         let area = level_data.area(module).cloned().map(Arc::new);
         let ja_prop_triangles = level_data.ja_prop_triangles(module).to_vec();
         if area.is_none() && ja_prop_triangles.is_empty() {
@@ -828,7 +830,15 @@ impl Installer {
         progress: &dyn Fn(f32),
     ) -> Result<Prepared, String> {
         let started = Instant::now();
-        let resolver = self.resolver(&request.module)?;
+        // A copy of an area is the same area under another name.
+        let (area, files) = (&request.module, files_of_area(&request.module));
+        let is_copy = files != area;
+        let of_copy = is_copy.then(|| Request {
+            module: files.to_string(),
+            ..request.clone()
+        });
+        let request = of_copy.as_ref().unwrap_or(request);
+        let resolver = self.resolver(files)?;
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
         progress(OPENED);
         let additions = self.area_additions(&request.module);
@@ -871,6 +881,9 @@ impl Installer {
             .with_faction_records(self.install.factions())
             .with_animations(self.install.animations())
             .with_odyssey_only(self.odyssey_only());
+        if is_copy {
+            plan.level = plan.level.renamed(area);
+        }
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
         }
@@ -1044,6 +1057,7 @@ impl Installer {
     /// module with no `load_<module>` image and no hint shows the area's
     /// name there.
     pub fn loading_screen(&self, module: &str, ask: Option<&mut HintAsk>) -> LoadingScreen {
+        let module = files_of_area(module);
         let global = self.install.base().ok();
         let bar = global.and_then(|resolver| viewer::texture(resolver, "bluefill"));
         let name = format!("load_{module}");

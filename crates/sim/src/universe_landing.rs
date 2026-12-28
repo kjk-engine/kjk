@@ -100,7 +100,7 @@ impl Universe {
                     return false;
                 }
                 let site = sky.landable(*site);
-                site.is_some_and(|site| self.area_of(&site.record.module).is_none())
+                site.is_some_and(|site| self.area_of(&site.area).is_none())
             }));
         }
         let joined = self.joined_crafts();
@@ -112,6 +112,15 @@ impl Universe {
         wanted.sort_unstable();
         wanted.dedup();
         wanted
+    }
+
+    /// The area of the site `site`, as the star systems around the ships know it. Only they have
+    /// the sites of a generated system.
+    pub fn area_of_site(&self, site: InternId) -> Option<String> {
+        self.active_cell_ids().into_iter().find_map(|cell| {
+            let stars = self.cell(cell)?.sim().level().universe();
+            Some(stars.site(site)?.area.clone())
+        })
     }
 
     /// The active cell of the area `module`.
@@ -243,7 +252,7 @@ impl Universe {
         ship: &Ship,
         (site, until_ms): (&SiteDef, u64),
     ) -> Vec<CrossingEntry> {
-        let Some(area) = self.area_of(&site.record.module) else {
+        let Some(area) = self.area_of(&site.area) else {
             return Vec::new();
         };
         if self.known_berth(id) != Some(area) {

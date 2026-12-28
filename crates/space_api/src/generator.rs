@@ -19,6 +19,7 @@ use sim_world::engine::{EngineBuilder, EngineError};
 pub use sim_world::travel::{GeneratedGalaxies, MadeBy};
 
 use crate::records::GALAXY;
+use crate::settle::settle;
 
 /// A light year in kilometres.
 pub const LIGHT_YEAR_KM: i64 = 9_460_730_472_581;
@@ -135,7 +136,9 @@ impl GeneratorRegistry {
                     Some(generator) => {
                         let galaxy = InternId::of(name);
                         for (_, sector) in kept.sectors.iter().filter(|(of, _)| *of == galaxy) {
-                            out.records.extend(generator.sector(name, seed, *sector));
+                            let mut made = generator.sector(name, seed, *sector);
+                            settle((name, &fields), *sector, &mut made);
+                            out.records.extend(made);
                         }
                     }
                     None => out.errors.push(CatalogError {
