@@ -348,22 +348,36 @@ pub fn decode_rgba16f_f32(data: &[u8], width: usize, height: usize) -> Option<Ve
 /// Decodes raw `Rgba16Float` bytes into 8-bit gamma-encoded RGBA bytes for CPU
 /// consumers that only accept `u8` RGBA (clamping HDR highlights above 1.0).
 pub fn decode_rgba16f(data: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
-    let texels = decode_rgba16f_f32(data, width, height)?;
-    let mut out = Vec::with_capacity(texels.len() * 4);
-    for [r, g, b, a] in texels {
-        for ch in [r, g, b] {
-            let x = ch.clamp(0.0, 1.0);
-            let r4 = x.sqrt().sqrt();
-            let r8 = r4.sqrt();
-            let r16 = r8.sqrt();
-            let r64 = r16.sqrt().sqrt();
-            let gamma = r4 * r8 * r16 * r64;
-            out.push((gamma * 255.0).round().clamp(0.0, 255.0) as u8);
-        }
-        out.push((a.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8);
+    let expected = width.checked_mul(height)?.checked_mul(8)?;
+    if data.len() < expected || width == 0 || height == 0 {
+        return None;
+    }
+    let [colour, alpha] = &*LEVEL_OF_HALF;
+    let mut out = Vec::with_capacity(expected / 2);
+    for texel in data[..expected].as_chunks::<8>().0 {
+        let half = |k: usize| usize::from(u16::from_le_bytes([texel[k], texel[k + 1]]));
+        out.extend_from_slice(&[colour[half(0)], colour[half(2)], colour[half(4)], alpha[half(6)]]);
     }
     Some(out)
 }
+
+/// The 8-bit level of every half float, as a colour and as an alpha.
+static LEVEL_OF_HALF: std::sync::LazyLock<[Vec<u8>; 2]> = std::sync::LazyLock::new(|| {
+    let colour = |half: u16| {
+        let r4 = f16_to_f32(half).clamp(0.0, 1.0).sqrt().sqrt();
+        let r8 = r4.sqrt();
+        let r16 = r8.sqrt();
+        let r64 = r16.sqrt().sqrt();
+        let gamma = r4 * r8 * r16 * r64;
+        (gamma * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    let alpha =
+        |half: u16| (f16_to_f32(half).clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8;
+    [
+        (0..=u16::MAX).map(colour).collect(),
+        (0..=u16::MAX).map(alpha).collect(),
+    ]
+});
 
 /// Halves raw `Rgba16Float` bytes by box-filtering 2x2 blocks in linear `f32`
 /// directly from the source byte slice without allocating an intermediate `f32` buffer.
@@ -1014,4 +1028,27 @@ pub fn probes() -> Vec<(&'static str, bool)> {
     results.push(("kjp1 decoder rejects malformed files", kjp_malformed_ok));
 
     results
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    #[test]
+    fn every_half_float_has_the_level_its_light_gives() {
+        let data: Vec<u8> = (0..=u16::MAX)
+            .flat_map(|half| [half, half, half, half])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let levels = decode_rgba16f(&data, 256, 256).expect("levels");
+        let lights = decode_rgba16f_f32(&data, 256, 256).expect("lights");
+        for (level, light) in levels.as_chunks::<4>().0.iter().zip(lights) {
+            let root = light[0].clamp(0.0, 1.0);
+            let gamma = if root.is_nan() { 0.0 } else { root.powf(0.453_125) };
+            assert!((f32::from(level[0]) - gamma * 255.0).abs() < 0.51, "{light:?}");
+            assert_eq!(level[0], level[1]);
+            assert_eq!(level[0], level[2]);
+            assert_eq!(level[3], (light[3].clamp(0.0, 1.0) * 255.0).round() as u8);
+        }
+    }
 }
