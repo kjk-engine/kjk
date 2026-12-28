@@ -6,7 +6,8 @@
 //! the source of the sim's crates. They start at the components, the resources,
 //! the snapshot and the universe, and follow the types of their fields. A place
 //! is a `Vec3`, a `[f32; 3]`, a `[u32; 3]` with the bits of one, a
-//! `collision::Body`, or a height whose name ends with `_z`.
+//! `collision::Body`, the `CraftPos` of a vehicle, or a height whose name ends
+//! with `_z`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,7 +52,8 @@ impl<'ast> Visit<'ast> for Mentions {
     fn visit_type_path(&mut self, of: &'ast syn::TypePath) {
         let path = of.path.segments.iter().map(|part| part.ident.to_string());
         let path: Path = path.collect();
-        match path.last().is_some_and(|name| name == "Vec3") {
+        let is_place = |name: &String| name == "Vec3" || name == "CraftPos";
+        match path.last().is_some_and(is_place) {
             true => self.place = true,
             false => _ = self.types.insert(path),
         }
@@ -390,7 +392,7 @@ fn forgotten_places_are_found() {
         #[derive(Resource)] struct Calls { sees: Box<dyn Fn(Vec3) -> bool>, now: fn(Vec3) }\n\
         struct Passing { at: Vec3 }\n\
         type Way = Option<Goal>;\n\
-        struct Goal { jump_z: f32, bits: [u32; 3] }\n";
+        struct Goal { jump_z: f32, bits: [u32; 3], ship: Option<CraftPos> }\n";
     const PARTS: &str = "\
         pub enum Arm { Still, Reaching { to: [f32; 3] } }\n\
         pub struct Goal(Vec3);\n";
@@ -400,7 +402,7 @@ fn forgotten_places_are_found() {
         impl Rebase for Body { fn rebase(&mut self) { at(self.at); self.arm.rebase(); self.way.rebase() } }\n\
         impl Rebase for Arm { fn rebase(&mut self) { if let Arm::Reaching { to } = self {} } }\n\
         impl Rebase for Marks { fn rebase(&mut self) { self.0.rebase() } }\n\
-        impl Rebase for Goal { fn rebase(&mut self) { self.jump_z += 1.0; self.bits.rebase() } }\n";
+        impl Rebase for Goal { fn rebase(&mut self) { self.jump_z += 1.0; self.bits.rebase(); self.ship.rebase() } }\n";
     let problems = |moved: &str, list: &str| {
         let mut source = Source::default();
         let files = [
@@ -428,6 +430,7 @@ fn forgotten_places_are_found() {
         ("self.0", "self", "world.rs", "Marks.0"),
         ("jump_z", "x", "world.rs", "Goal.jump_z"),
         ("bits", "x", "world.rs", "Goal.bits"),
+        ("self.ship", "self", "world.rs", "Goal.ship"),
     ] {
         let (file, moved) = (
             format!("crates/sim/src/{file}"),

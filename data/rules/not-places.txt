@@ -45,6 +45,7 @@ crates/sim/src/world/scripts.rs StandIns.0  # moved with what a snapshot does no
 crates/sim_world/src/notice.rs Notices.0  # moved one by one
 
 # What belongs to the campaign, to the universe, to another area or to the player.
+crates/sim/src/universe_space.rs Asleep.ships  # in the frame of a stored cell, whose origin does not move
 crates/sim/src/cell_world.rs CellWorld.as_is  # taken again after the cell changed
 crates/sim/src/input.rs TickInput  # a player's orders, which name things by their numbers
 crates/sim/src/script/state.rs CampaignScriptState.places  # each names its cell (`Universe::rebase_frame`)
@@ -68,6 +69,8 @@ crates/sim/src/module.rs Spot.position  # as above
 crates/sim/src/target.rs Spot.at  # as above
 
 # What is worked out again in every tick.
+crates/sim/src/world/craft_news.rs Look.there  # the news of a tick are gone before the next one
+crates/sim_core/src/craft.rs CraftRequest  # carried out in the tick in which a script or a mod asked for it
 crates/sim_world/src/craft.rs CraftHit.shot  # the hits of a tick are gone before the next one
 crates/sim/src/script/mod.rs Change  # carried out in the tick in which a script asked for it
 crates/sim/src/script/mod.rs Made  # put into the world in the tick in which a script made it
