@@ -74,9 +74,14 @@ fn exists(command: &str) -> Option<bool> {
             let (_, verbs) = verbs.split_once(list)?;
             let name = variant(verb);
             let has_verb = [" {", "(", ","].map(|end| verbs.contains(&format!("    {name}{end}")));
-            let experiments = read("crates/kjk/src/net_verbs.rs");
-            let has_experiment =
-                |only| experiments.contains(&format!("Experiment::{}", variant(only)));
+            let (file, choices) = match verb {
+                "space-pictures" => ("space_pictures.rs", "pub enum Which {"),
+                _ => ("net_verbs.rs", "pub(crate) enum Experiment {"),
+            };
+            let experiments = read(&format!("crates/kjk/src/{file}"));
+            let (_, experiments) = experiments.split_once(choices)?;
+            let (experiments, _) = experiments.split_once("\n}")?;
+            let has_experiment = |only| experiments.contains(&format!("    {},", variant(only)));
             has_verb.contains(&true) && after(&words, "--only").is_none_or(has_experiment)
         }
         _ => false,

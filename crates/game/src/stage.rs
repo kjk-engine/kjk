@@ -561,7 +561,10 @@ impl Stage {
         let mut scene = ship_inside::scene(&name, &rooms, vehicle.id, at.as_ref());
         // The ship is in open space, so its windows are open.
         (scene.models).retain(|model| model.ir.name != crate::ship_rooms::SHUTTERS);
-        let level = rooms.with_module(module).with_arena(sim::arena::Rules {
+        // The stage gives the player a lightsaber, and items come from the scripts of the arena.
+        let scripts = (stage.level.scripts().cloned()).ok_or("the stage has no scripts")?;
+        let level = rooms.with_module(module).with_scripts(scripts);
+        let level = level.with_arena(sim::arena::Rules {
             respawn: spawn,
             yaw: 0.0,
             ..arena::rules()

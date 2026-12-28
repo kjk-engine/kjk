@@ -639,7 +639,10 @@ impl<'r, 'a> Seen<'r, 'a> {
     }
 
     fn list(self, after: u32, most: usize) -> Vec<SimId> {
-        let from = self.rows.partition_point(|row| row.id.0 <= after);
+        let from = match after {
+            0 => 0,
+            after => self.rows.partition_point(|row| row.id.0 <= after),
+        };
         let rows = self.rows[from..].iter().take(most);
         rows.map(|row| row.id).collect()
     }

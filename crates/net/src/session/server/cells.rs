@@ -769,6 +769,11 @@ impl Server {
         self.abouts.insert(cell, about);
     }
 
+    /// Forgets what `cell` is. No player needs it any more, and it is not active.
+    pub fn forget_cell(&mut self, cell: CellId) {
+        self.abouts.remove(&cell);
+    }
+
     /// The cells that players have or need. The host makes them active and
     /// keeps them active.
     pub fn cells_in_use(&self) -> BTreeSet<CellId> {

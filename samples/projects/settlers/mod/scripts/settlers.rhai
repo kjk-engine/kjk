@@ -6,7 +6,10 @@
 
 const FIRST_CREDITS = 1000;
 const TAX = 50;
-const TOWN = "faction:settlers:faction/town";
+const TOWN = "settlers:faction/town";
+const TOWN_PURSE = "faction:settlers:faction/town";
+// The fame with the town of somebody who has got the first credits.
+const KNOWN = 1;
 const SPEEDER = "settlers:vehicle/landspeeder";
 const ENGINE = "settlers:part/tuned_engine";
 const ENGINE_PRICE = 600;
@@ -29,7 +32,7 @@ fn pressed(who, control) {
         "BTN_CALL" => calls_speeder(who),
         "BTN_STORE" => stores_speeder(who),
         "BTN_ENGINE" => buys_engine(who),
-        "BTN_TAX" => asks(who, "tax", 0, [#{ from: who, to: TOWN, credits: TAX }]),
+        "BTN_TAX" => asks(who, "tax", 0, [#{ from: who, to: TOWN_PURSE, credits: TAX }]),
     }
 }
 
@@ -48,11 +51,15 @@ fn asks(who, what, ship, parts) {
     request_trade(number, who, parts);
 }
 
-// Everybody gets some credits when they open the datapad for the first time.
+// Everybody gets some credits when they open the datapad for the first time. The table changes at
+// once, so nobody gets them twice in the same moment. Each universe has a table of its own. The fame
+// travels along with the character, so nobody gets the credits again in the other universe.
 fn welcomes(who) {
     let own = permanent_id(who);
     if table_get("settlers", own) != () { return; }
+    if faction_reputation(who, TOWN).fame >= KNOWN { return; }
     table_set("settlers", own, "1");
+    add_fame(who, TOWN, KNOWN);
     asks(who, "welcome", 0, [#{ to: who, credits: FIRST_CREDITS }]);
 }
 
@@ -79,7 +86,10 @@ fn refused(number, reason) {
     let parts = order.split(" ");
     let who = parse_int(parts[1]);
     // The settler gets the first credits the next time.
-    if parts[0] == "welcome" { table_remove("settlers", permanent_id(who)); }
+    if parts[0] == "welcome" {
+        table_remove("settlers", permanent_id(who));
+        add_fame(who, TOWN, -KNOWN);
+    }
     say(who, if reason == "money" { "You have too few credits." } else { `The trade was refused: ${reason}` });
     emit_event("settlers.refused", `${parts[0]} ${reason}`, who, ());
     shows(who);
