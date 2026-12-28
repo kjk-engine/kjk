@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `9a6185fadd57fcc5`.
+Edition `373b11bb67166d33`.
 
 ## Contents
 
@@ -240,6 +240,7 @@ Edition `9a6185fadd57fcc5`.
 - [Falling and Reviving](#downed)
   - [Getting Up](#downed-rising)
   - [Reviving](#downed-revive)
+  - [Waking at a Safe Place](#downed-waking)
 - [Experience and Levels](#progression)
   - [Experience](#progression-experience)
   - [Experience for Mines and Locks](#progression-skill-xp)
@@ -10824,6 +10825,27 @@ A revive always takes at least 1 second.
 
 <sub>Source: ours. Code: `sim::world::falls::revive_ms`.</sub>
 
+### <a id="downed-waking"></a>Waking at a Safe Place
+
+A project can decide that its players do not load a save after a defeat.
+Then the characters of a defeated group lie where they fell for
+5 seconds. After that they wake at the place where the area
+begins, with 50% of their vitality. A
+character aboard a ship or a vehicle wakes where it lies. KOTOR and
+KOTOR II do not use this rule.
+
+<a id="downed-waking-wait-ms"></a>**Time until Waking** = **5 seconds** (`5000 ms`) · `downed.waking.wait_ms`
+
+The characters of a defeated group wake at their safe place after 5 seconds.
+
+<sub>Source: ours. Code: `sim::world::falls::defeat`.</sub>
+
+<a id="downed-waking-vitality-percent"></a>**Vitality on Waking** = **50%** · `downed.waking.vitality_percent`
+
+A character wakes at its safe place with 50% of its vitality.
+
+<sub>Source: ours. Code: `sim::world::falls::defeat`.</sub>
+
 ## <a id="progression"></a>Experience and Levels
 
 The whole party gains experience together. A character with enough
@@ -14622,13 +14644,20 @@ The record of a ship can describe the room inside of it. While a player is aboar
 ship in open space, the room has a cell of its own, in which the crew walks about. All of
 these rooms together have at most 50% of the cells that can be active
 at the same time. A player in another ship cannot stand up from the seat until a room is
-free.
+free. People in such a room feel nothing of the flight, unless the record of the ship says that
+they do.
 
 <a id="space-insides-most-share"></a>**Most Cells for Rooms** = **50%** (`500 ‰`) · `space.insides.most_share`
 
 The rooms inside of ships have at most 50% of the active cells of a game.
 
 <sub>Source: ours. Code: `sim::universe_insides`.</sub>
+
+<a id="space-insides-most-push-m-s2"></a>**Strongest Push of a Flying Ship** = **25 m/s²** · `space.insides.most_push_m_s2`
+
+In a ship whose record says that people feel its flight, the ship pushes them by at most 25 m/s² when it speeds up, slows down or turns. The gravity comes on top.
+
+<sub>Source: ours. Code: `sim_world::craft::CellPhysics::pull_on_people`.</sub>
 
 ### <a id="space-traffic"></a>Ships on Their Own
 
