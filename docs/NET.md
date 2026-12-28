@@ -437,7 +437,8 @@ with one module has the same bytes as before.
   could touch it within half a second (`CellInterest::drawn` names all the others). Of the
   others the player gets a rounded place with 13 bytes. It has the position in steps of
   1/64 m, the rotation, and how far the engines are open. Within 8 km a ship gets a place in
-  every 3rd send, and farther away in every 12th. The shields, the hull and the other
+  every 3rd send, and farther away in every 12th. The first 3 places go one send after the other,
+  because the client can have an old body from a keyframe. The shields, the hull and the other
   components of such a ship go when they changed, at most twice in a second. In the view of
   the player the ship keeps the body that the confirmed snapshot has, so the check still
   covers everything that the client has. The places go behind the rows that wait

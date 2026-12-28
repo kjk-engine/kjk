@@ -22,6 +22,7 @@
 //! ```text
 //! within 8 km     every 3rd send, 21 times in a second
 //! farther away    every 12th send, 5 times in a second
+//! the first 3     every send
 //! ```
 //!
 //! What else a craft has, such as its shields, its hull and its seats, goes when it changed, at
@@ -65,6 +66,9 @@ const NEAR_SENDS: u8 = 3;
 const FAR_SENDS: u8 = 12;
 /// How many sends the other components of a craft wait at least. That is half a second.
 const REST_SENDS: u8 = 31;
+/// The client can have the body of a craft from a keyframe that is older than what it moves a craft
+/// on. So the first places of a craft go one send after the other, in case that one is lost.
+const FIRST_PLACES: u8 = 3;
 /// After so many sends a craft goes even when there is no room, and how many such crafts one send
 /// has at most. That is one second.
 const MOST_SENDS: u8 = 62;
@@ -84,6 +88,8 @@ struct Turn {
     /// Its place, and its other components.
     place: u8,
     rest: u8,
+    /// How many of its first places (`FIRST_PLACES`) have still to go.
+    first: u8,
 }
 
 /// The crafts of one cell for one player's send.
@@ -167,8 +173,9 @@ pub fn choose(crafts: Crafts<'_>, room: &mut usize) -> Chosen {
         }
         let mut turn = (earlier.next_if(|turn| turn.id == row.id)).unwrap_or(Turn {
             id: row.id,
-            place: 0,
+            place: FAR_SENDS,
             rest: 0,
+            first: FIRST_PLACES,
         });
         turn.place = turn.place.saturating_add(1);
         turn.rest = turn.rest.saturating_add(1);
@@ -213,7 +220,8 @@ pub fn choose(crafts: Crafts<'_>, room: &mut usize) -> Chosen {
         if let Ok(turn) = (turns.crafts).binary_search_by_key(&now[craft.at].id, |turn| turn.id) {
             let turn = &mut turns.crafts[turn];
             if craft.place.is_some() {
-                turn.place = 0;
+                turn.first = turn.first.saturating_sub(1);
+                turn.place = if turn.first > 0 { FAR_SENDS } else { 0 };
             }
             if !matches!(craft.pick, CraftPick::Drawn { rest: false, .. }) {
                 turn.rest = 0;
