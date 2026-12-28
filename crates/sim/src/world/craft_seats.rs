@@ -88,6 +88,12 @@ impl Insides {
     }
 }
 
+/// The players whose clients do not have this cell yet, although their ship is in it. The
+/// universe says it before each tick, so no snapshot has it. What they press does not count for
+/// the ship.
+#[derive(Resource, Debug, Clone, Default)]
+pub(crate) struct Late(pub BTreeSet<Seat>);
+
 /// A character that sits in a seat or wants to.
 #[derive(Clone, Copy)]
 pub(crate) struct Person {

@@ -122,8 +122,8 @@ struct Seated {
     faction: Option<u8>,
     /// A player plays it.
     is_keyed: bool,
-    /// What the player asks for. There is none when the player has no connection, or on
-    /// a client that does not know it.
+    /// What the player asks for. There is none when the player has no connection, when the
+    /// player's client does not have the cell yet, or on a client that does not know it.
     command: Option<Command>,
     /// The pitch and the yaw of the view, in degrees.
     view: [f32; 2],
@@ -250,10 +250,11 @@ pub(super) fn vehicle_controls(
         Res<RuleBookRes>,
         Res<CellPhysics>,
     ),
-    (mut inputs, mut seat_inputs, mut last): (
+    (mut inputs, mut seat_inputs, mut last, late): (
         ResMut<Inputs>,
         ResMut<sim_world::SeatInputs>,
         ResMut<LastPressed>,
+        Res<super::craft_seats::Late>,
     ),
     mut crafts: Query<Manned>,
     mut people: Query<(
@@ -317,6 +318,7 @@ pub(super) fn vehicle_controls(
             crate::motion::look_around(&mut player.0, command.angles, &rulebook.0);
             seated.view = [player.0.view[0], player.0.view[1]];
         }
+        let command = command.filter(|_| !late.0.contains(&seat));
         (seated.is_keyed, seated.command) = (true, command);
         asked.push(seated);
     }

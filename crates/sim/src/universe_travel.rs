@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use sim_core::craft::Journey;
 use sim_core::quat::{DVec3, cross, dot};
-use sim_core::universe::{CellFrame, CrossingEntry};
+use sim_core::universe::{CellFrame, CellKind, CrossingEntry};
 use sim_core::{CellId, CraftPos, DetQuat, InternId, MAX_ORIGIN_MM, SimId, SimRng};
 use sim_world::travel::{Cruise, Descent, Goal, Jump, Refusal, Travel};
 use space_api::records::BodyKind;
@@ -960,8 +960,11 @@ impl Universe {
     }
 
     /// Whether every player on board has the cell that the ship `id` goes to. The ship could
-    /// go since `from_ms`. It waits for them, but not for ever.
-    pub(crate) fn crew_has_berth(&self, id: SimId, from_ms: u64) -> bool {
+    /// go since `from_ms`. It waits for them, but not for ever. A player who does not have the
+    /// cell in open space then counts as one who lost the connection ([`PortalWaits::late`]).
+    ///
+    /// [`PortalWaits::late`]: crate::PortalWaits::late
+    pub(crate) fn crew_has_berth(&mut self, id: SimId, from_ms: u64) -> bool {
         let Some(berth) = self.space.journeys.berths.get(&id) else {
             return true;
         };
@@ -972,7 +975,19 @@ impl Universe {
             true => rules.space.cells.handoff_wait_ms,
             false => rules.space.cells.journey_wait_ms,
         };
-        !self.waits.on || berth.seats.iter().all(has) || waited_ms >= most_ms
+        if !self.waits.on || berth.seats.iter().all(has) {
+            return true;
+        }
+        if waited_ms < most_ms {
+            return false;
+        }
+        let frame = self.frames().get(&berth.cell);
+        if frame.is_some_and(|frame| frame.kind == CellKind::Space) {
+            let late = berth.seats.iter().filter(|seat| !has(seat));
+            let late: Vec<(Seat, CellId)> = late.map(|seat| (*seat, berth.cell)).collect();
+            self.waits.late.extend(late);
+        }
+        true
     }
 
     /// The ship `lead` came from another universe while it was on its way. It goes on in the

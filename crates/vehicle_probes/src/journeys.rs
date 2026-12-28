@@ -19,6 +19,7 @@ use sim::{
 };
 use sim_core::universe::{CellFrame, CellKind, GravityField};
 use sim_core::{CellId, IdShare, InternId, Medium};
+use sim_world::craft::Presence;
 use sim_world::travel::{Goal, Travel};
 use universe_host::handoff::{Handoffs, Memory};
 
@@ -317,8 +318,14 @@ fn a_landing() -> Result<String, String> {
 }
 
 /// The ship stays in hyperspace until its players are connected to the other server, but not
-/// for ever.
+/// for ever. When it comes out without them, it is as if they had lost the connection until
+/// their computers have loaded the place.
 fn waits() -> Result<String, String> {
+    let has_player = |trip: &mut Trip| -> Result<bool, String> {
+        let ship = trip.drive.universe.craft(trip.ship);
+        let seats = ship.and_then(|ship| ship.seats).ok_or("the ship is gone")?;
+        Ok(seats.0.iter().any(|seat| seat.player == Presence::Here))
+    };
     let flight = |ready_after_s: Option<f32>| {
         let mut servers = Servers::to_tatooine(Trip::new(true)?)?;
         if let Some(other) = &servers.other {
@@ -332,8 +339,7 @@ fn waits() -> Result<String, String> {
         let Some(Travel::Jump(jump)) = trip.travel()? else {
             return Err("the ship is in no jump".to_string());
         };
-        if let Some(seconds) = ready_after_s {
-            trip.fly(Command::default(), seconds)?;
+        let has_loaded = |trip: &mut Trip| -> Result<(), String> {
             let mut input = TickInput::default();
             for seat in [PILOT, GUEST] {
                 let cells = [
@@ -344,24 +350,38 @@ fn waits() -> Result<String, String> {
                     input.act(seat, Action::CellReady { cell, ready: true });
                 }
             }
-            trip.tick(&input)?;
+            trip.tick(&input).map(|_| ())
+        };
+        if let Some(seconds) = ready_after_s {
+            trip.fly(Command::default(), seconds)?;
+            has_loaded(trip)?;
         }
         let ready_ms = now(trip);
         trip.until_told(200.0, TravelStep::Interdicted(Some(id(LANE))))?;
         let told_ms = now(trip);
-        Ok((ready_ms, told_ms, jump))
+        trip.fly(Command::default(), 0.1)?;
+        let at_first = has_player(trip)?;
+        has_loaded(trip)?;
+        trip.fly(Command::default(), 0.1)?;
+        let steered = [at_first, has_player(trip)?];
+        Ok((ready_ms, told_ms, jump, steered))
     };
     // The pirates wait in the middle of the way.
-    let (ready_ms, told_ms, jump) = flight(Some(70.0))?;
+    let (ready_ms, told_ms, jump, usual) = flight(Some(70.0))?;
     let after_ms = told_ms - ready_ms;
     let is_late = ready_ms > (jump.since_ms + jump.until_ms) / 2;
-    let (_, never_ms, jump) = flight(None)?;
+    let (_, never_ms, jump, late) = flight(None)?;
     let over_ms = never_ms.saturating_sub(jump.until_ms);
     let most_ms = RuleBook::defaults().space.cells.handoff_wait_ms;
     check(
-        is_late && after_ms <= 100 && over_ms >= most_ms && over_ms < most_ms + 100,
+        is_late
+            && after_ms <= 100
+            && over_ms >= most_ms
+            && over_ms < most_ms + 100
+            && usual == [true; 2]
+            && late == [false, true],
         format!(
-            "the pirates came {after_ms} ms after the players were there, although their place on the way was behind the ship already: {is_late}. Without the players they came {:.1} s after the end of the jump",
+            "the pirates came {after_ms} ms after the players were there, although their place on the way was behind the ship already: {is_late}. Without the players they came {:.1} s after the end of the jump. The players steered the ship before they had loaded the place, and after that: {late:?}. When they were there in time: {usual:?}",
             over_ms as f64 / 1_000.0
         ),
     )

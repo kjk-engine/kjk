@@ -746,8 +746,11 @@ because they compare the records with `planetary.2da` and with the areas. The ga
   soon as the charge begins (a berth). The clients of the players on board have the time of
   the charge to load it. The ship then waits for them for at most 30 seconds
   (`cells.journey_wait_ms` in `data/rules/space.toml`). The same wait is at the end of a
-  journey. Ships that only fly close to each other wait for at most 4 seconds, because they
-  would otherwise not see each other in the meantime (`cells.client_wait_ms`).
+  journey. When it is over in open space and a player's computer still does not have the place,
+  the ship goes on without this player. Until the computer is ready, the ship does what it does
+  for a player who lost the connection (`on_disconnect` in the record of the ship). With `ai` its
+  own pilot flies it. Ships that only fly close to each other wait for at most 4 seconds,
+  because they would otherwise not see each other in the meantime (`cells.client_wait_ms`).
 - `crates/sim/src/universe_landing.rs` moves ships between space and an area. A ship that
   lands rests in its cell until the area is an active cell (`Universe::wanted_sites` tells
   the host which areas are needed), the clients have it, and a landing place is free. Then
