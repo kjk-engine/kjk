@@ -346,6 +346,9 @@ pub struct VehicleUse {
     /// Whether the player looks around freely and the view does not steer. The cameras `orbit`
     /// and `rail` are like this.
     looks_around: bool,
+    /// How far the vehicle turns the player's view in this frame, in degrees to the right and
+    /// down (`sim_host::PlayerInput::read`).
+    pub(crate) turned: Vec2,
     /// How many notches of the mouse wheel closer the camera `orbit` is.
     closer: f32,
     /// The camera that the console asked for in place of the one of the seat.
@@ -905,14 +908,15 @@ fn take_keys(
                 .flat_map(|seat| seat.channels().map(str::to_string)),
         );
     }
+    used.turned = Vec2::ZERO;
     let vehicle = |seated: &Option<Seated>| seated.as_ref().map(|seated| seated.vehicle);
     if vehicle(&now) != vehicle(&used.seated) {
         (used.use_was_up, used.closer) = (false, 0.0);
         let front = (now.as_ref()).and_then(|now| turn_to_the_front(snapshot, seat.0, now.rot));
-        actions.look += front.unwrap_or_else(Vec2::default);
+        used.turned += front.unwrap_or_else(Vec2::default);
     }
     let turned = (used.seated.zip(now)).and_then(|(had, now)| turned_on_way(&had, &now));
-    actions.look += turned.unwrap_or_else(Vec2::default);
+    used.turned += turned.unwrap_or_else(Vec2::default);
     used.seated = now;
     used.looks_around = now.is_some_and(|now| {
         let seat = catalog.vehicle(now.class).and_then(|vehicle| {
