@@ -333,11 +333,6 @@ impl Surface {
         &self.triangles
     }
 
-    /// How many triangles it has.
-    pub fn len(&self) -> usize {
-        self.triangles.len()
-    }
-
     /// How far (metres) `point` stands outside the cloth: how far along the
     /// level line from it toward `axis` to the nearest triangle that the
     /// line crosses, when that triangle faces away from `axis`. None for a

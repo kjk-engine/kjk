@@ -228,9 +228,8 @@ fn lifts(
         let half = (half / far).clamp(-1.0, 1.0).asin();
         // Cloth that touches the hilt keeps its side. Cloth over the hilt that has sunk into it
         // by a quarter of its width comes under it.
-        *side = if at - half.max(0.0) * 0.5 <= turn {
-            Side::Under
-        } else if *side == Side::Under && aside <= radius && far <= below + radius && at <= MOST {
+        let stays = *side == Side::Under && aside <= radius && far <= below + radius && at <= MOST;
+        *side = if stays || at - half.max(0.0) * 0.5 <= turn {
             Side::Under
         } else {
             Side::Over
