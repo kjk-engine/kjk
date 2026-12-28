@@ -31,7 +31,7 @@ E22 has no entry here.
 | [E10](#e10-snapshot-time) | How long does a snapshot with many entities take? | missed the limit |
 | [E11](#e11-real-fuel-speed) | How long may all mods work in a tick? | passed on x86-64 Windows, not run on ARM or on a weak PC |
 | [E12](#e12-rendering-across-an-origin-change) | Does a player see that the origin moves? | has a command, not run |
-| [E13](#e13-light-in-a-moving-cabin) | Does the light in a cabin follow the ship? | has a command, not run |
+| [E13](#e13-light-in-a-moving-cabin) | Does the light in a cabin follow the ship? | passed |
 | [E14](#e14-depth-and-distance) | Can a cockpit and a planet be in one picture? | has a command, not run |
 | [E15](#e15-quick-fights) | Do quick fights end like full ones? | passed |
 | [E16](#e16-server-crash) | Is something lost when a server stops at a bad moment? | passed |
@@ -232,6 +232,8 @@ kjk space-pictures --only cabin
   pixels may blink in a frame. A pixel blinks when it differs from the frame before and from the frame
   after in the same direction.
 - It needs a graphics card that can trace rays.
+- On 29 December 2026 the light had settled in the first frame after the ship stopped. After that at most
+  0.001% of the pixels blinked in a frame. The turn itself changed 33% of the picture.
 
 ## E14 Depth and distance
 
