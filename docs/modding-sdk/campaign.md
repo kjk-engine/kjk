@@ -289,3 +289,7 @@ implements `sim_core::campaign::TradeApprover` and calls
 
 A profile with `trade_approval_s` in a program without an approver refuses every trade of a mod
 when its time is over.
+
+The sample `samples/projects/settlers` has a server program with an approver, which writes every
+trade into a file. The other three projects in [`samples/projects`](../../samples/projects/README.md)
+have different rules in `[session]`.

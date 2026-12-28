@@ -280,25 +280,30 @@ pub(crate) fn catalogs_with(
 
 /// A galaxy whose ships fly, without any cells and players.
 #[derive(Clone)]
-struct Galaxy {
+pub(crate) struct Galaxy {
     vehicles: Arc<VehicleCatalog>,
     catalog: Arc<UniverseCatalog>,
     traffic: Traffic,
     next: u64,
-    told: Vec<TrafficEvent>,
+    pub told: Vec<TrafficEvent>,
 }
 
 impl Galaxy {
     /// Nobody was anywhere yet.
     fn unseen(text: &str) -> Result<Self, String> {
         let (vehicles, catalog) = catalogs(text)?;
-        Ok(Self {
-            vehicles: Arc::new(vehicles),
-            catalog: Arc::new(catalog),
+        Ok(Self::over(Arc::new(vehicles), Arc::new(catalog)))
+    }
+
+    /// The same with these star systems.
+    pub fn over(vehicles: Arc<VehicleCatalog>, catalog: Arc<UniverseCatalog>) -> Self {
+        Self {
+            vehicles,
+            catalog,
             traffic: Traffic::default(),
             next: 1,
             told: Vec::new(),
-        })
+        }
     }
 
     /// A player comes into the first star system at the start.
@@ -308,7 +313,7 @@ impl Galaxy {
         Ok(all)
     }
 
-    fn touch(&mut self, system: &str, now_ms: u64) {
+    pub fn touch(&mut self, system: &str, now_ms: u64) {
         let skies = skies(&self.vehicles, &self.catalog);
         let next = &mut self.next;
         self.traffic.touch(skies, id(system), now_ms, &mut || {
@@ -317,7 +322,7 @@ impl Galaxy {
         });
     }
 
-    fn to(&mut self, to_ms: u64) {
+    pub fn to(&mut self, to_ms: u64) {
         let skies = skies(&self.vehicles, &self.catalog);
         self.told.extend(self.traffic.catch_up_to(skies, to_ms));
     }
@@ -338,8 +343,12 @@ impl Galaxy {
     }
 
     fn stock(&self, place: &str, good: &str) -> f64 {
-        (self.traffic.shelves(&self.catalog, id(place)).iter())
-            .find(|shelf| shelf.good == id(good))
+        self.stock_of(id(place), id(good))
+    }
+
+    pub fn stock_of(&self, place: InternId, good: InternId) -> f64 {
+        (self.traffic.shelves(&self.catalog, place).iter())
+            .find(|shelf| shelf.good == good)
             .map_or(0.0, |shelf| shelf.stock)
     }
 

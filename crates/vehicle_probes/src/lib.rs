@@ -55,6 +55,8 @@ pub mod places;
 pub mod plans;
 pub mod pods;
 pub mod ports;
+#[cfg(feature = "mods")]
+pub mod projects;
 pub mod providers;
 pub mod purses;
 pub mod raid;

@@ -7697,6 +7697,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "settlers_host"
+version = "0.0.0"
+dependencies = [
+ "ctrlc",
+ "kjk_server",
+ "record",
+ "rules",
+ "session",
+ "sim",
+ "sim_core",
+]
+
+[[package]]
 name = "sevenz-rust2"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

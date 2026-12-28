@@ -1,0 +1,51 @@
+# Wayfarers
+
+Each player has a character, a purse and a ship. The players look for places, land on planets and go
+aboard wrecks. This project shows that the same content works in three kinds of games.
+
+The mod in this folder has the stars, the ships and the script. It has no `[session]`. Each of the
+folders in `rules/` is a very small mod that has only the rules of a session:
+
+| Mod | Kind of game |
+|---|---|
+| `rules/alone` | One player. The credits belong to the group, and a defeat loads the last save. |
+| `rules/together` | Up to six players in one game. Credits, items and experience belong to the character of each player. |
+| `rules/server` | Up to 32 players on a server without a window that runs all the time. Nobody can pause it. |
+
+A profile has the content and one of the three:
+
+```toml
+[[layers]]
+name = "wayfarers"
+kind = "mod_folder"
+path = "samples/projects/wayfarers"
+
+[[layers]]
+name = "rules"
+kind = "mod_folder"
+path = "samples/projects/wayfarers/rules/together"
+```
+
+- **The star system Lantern** has a planet with a landing place, a moon, a station and three places
+  to find. The landing place is an ordinary module. It has room for three ships.
+- **The own ship.** Shift+G opens a screen with a button that calls the ship. Each character gets one
+  ship. The mod writes down the permanent number of the ship in a table, so the ship stays theirs
+  after a save.
+- **Places to find.** The first character who flies to a place gets 200, 300 or 500 credits.
+- **Wrecks.** A pilot who docks at a ship that is out of action gets 600 credits, once for each
+  wreck. A player can walk into the wreck through the port.
+- **Parts.** The boarding gun shoots at parts and shields and spares the hull. The first ship still
+  has free mounts for a missile launcher, a booster and one more small device.
+
+The script never asks which kind of game it is. It names the character who earned something, and the
+rules of the session say whose purse that is.
+
+## What the check does
+
+`cargo run --release -p vehicle_probes --features mods --example projects -- wayfarers`
+
+One player finds all three places, and the group has 1,000 credits afterwards. Then six players call
+their ships and fly to six different places at the same time. One of these is in another star
+system. The first three players have 300, 500 and 200 credits afterwards, and the other three have
+none. The same happens in a universe of a server, whose players come after it has begun. In the last
+part a ship docks at a wreck and gets 600 credits once.

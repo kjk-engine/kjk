@@ -1,0 +1,68 @@
+# What the stations buy and sell, the ships that fly between them, and the pirates.
+schema = 1
+
+[[records]]
+record = "frontier:good/medicine"
+[records.fields]
+name = "Medicine"
+price = 120
+
+[[records]]
+record = "frontier:good/steel"
+[records.fields]
+name = "Steel"
+price = 45
+
+[[records]]
+record = "frontier:market/haven_dock"
+[records.fields]
+at = "frontier:station/haven_dock"
+goods.medicine = { good = "frontier:good/medicine", stock = 800, most = 1_000, per_hour = 12 }
+goods.steel = { good = "frontier:good/steel", stock = 150, most = 1_000, per_hour = -12 }
+
+[[records]]
+record = "frontier:market/forge_yard"
+[records.fields]
+at = "frontier:station/forge_yard"
+goods.medicine = { good = "frontier:good/medicine", stock = 100, most = 1_000, per_hour = -12 }
+goods.steel = { good = "frontier:good/steel", stock = 850, most = 1_000, per_hour = 12 }
+
+[[records]]
+record = "frontier:traffic/traders"
+[records.fields]
+name = "Trader"
+fleets = 8
+ship = "kjk.vehicles:vehicle/freighter"
+pilot = "kjk.vehicles:pilot/trader"
+faction = 5
+places = ["frontier:station/haven_dock", "frontier:station/forge_yard"]
+
+# Two pirates wait at the wreck of a freighter. New ones come after a day. The faction 1 is hostile
+# to the player, and the script pays a bounty for each of its ships.
+[[records]]
+record = "frontier:poi/quiet_wreck"
+[records.fields]
+name = "Quiet Wreck"
+parent = "frontier:body/anvil"
+what = "wreck"
+orbit = { radius_km = 26_000, period_days = 0.8, phase_deg = 160 }
+encounter = "frontier:encounter/quiet_wreck"
+again_h = 24
+
+[[records]]
+record = "frontier:encounter/quiet_wreck"
+[records.fields.groups.pirates]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/raider"
+count = 2
+at_m = [2_200, 300, 100]
+hull = [0.8, 0.5]
+faction = 1
+[records.fields.groups.wreck]
+ship = "kjk.vehicles:vehicle/freighter"
+count = 1
+adrift = 1
+at_m = [0, 0, 0]
+hull = [0.1, 0.1]
+pilot = "kjk.vehicles:pilot/trader"
+faction = 5
