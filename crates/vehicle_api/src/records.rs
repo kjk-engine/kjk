@@ -1105,6 +1105,12 @@ record! {
         /// The name of the group that these ships attack from the beginning. It has to
         /// come at the same time, and the two factions have to be enemies.
         attacks: Option<String> = None,
+        /// The name of the group at whose ships these ships are docked in the beginning. It
+        /// has to come at the same time and be on the same side. Each ship gets the first
+        /// free dock port that it fits. A ship without a port comes at its place in the
+        /// formation. The carrier lets the ships go one after the other when an enemy is
+        /// within the range of its sensors.
+        docked_at: Option<String> = None,
     }
 }
 

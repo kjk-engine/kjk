@@ -1232,6 +1232,38 @@ limits are in the chapter "Docking" of [`RULEBOOK.md`](RULEBOOK.md). A port does
 not fit a port that is smaller than itself. The other vehicle then draws the ship to
 its port. An enemy ship does not open its ports until it is out of action.
 
+### Carriers
+
+Every vehicle with dock ports can be a carrier. Its fighters are ships with an AI pilot that are
+docked at it.
+
+- In a fight the field `docked_at` of a group docks its ships at the ships of another group. Each ship
+  gets the first free port that it fits. A ship that finds no port flies at its place in the
+  formation.
+- The fighters wait in their ports while no enemy is within the range of the carrier's sensors
+  (`sensors_m`).
+- When an enemy comes, the carrier lets one fighter go every 3 seconds. The fighter in the first port
+  goes first. The rule `vehicles.dock.launch_every_ms` has this time.
+- A fighter with the order to attack somebody leaves its port at any distance. A fighter with the
+  order to follow or to hold its position stays docked until the order changes.
+- A ship with a player in the pilot's seat leaves only when the player presses the key.
+- AI pilots do not go back into the ports by themselves. A mod can dock and undock a ship
+  ([`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md)).
+
+```toml
+[fields.groups.carrier]
+ship = "my_mod:vehicle/carrier"
+pilot = "kjk.vehicles:pilot/regular"
+at_m = [5000.0, 0.0, 0.0]
+
+[fields.groups.fighters]
+ship = "my_mod:vehicle/fighter"
+pilot = "kjk.vehicles:pilot/regular"
+count = 4
+at_m = [5000.0, 300.0, 0.0]
+docked_at = "carrier"
+```
+
 ### Docking by force
 
 A ship can be joined to another one against the will of its crew in two ways.
@@ -1601,6 +1633,7 @@ These are the fields of a group.
 | `adrift` | How many ships of the group are out of action already when it comes. They are the last ones of the group, and they float in space. |
 | `faction` | The faction of the ships, as the number of a row in `repute.2da`. Without this field enemies have the hostile faction 1. Only a fight in open space can have this field. |
 | `attacks` | The name of another group that these ships attack from the beginning. That group has to come at the same time, and the two factions have to be enemies. |
+| `docked_at` | The name of another group at whose ships these ships are docked in the beginning. That group has to come at the same time and be on the same side. See "Carriers". |
 
 At a point of interest three of these fields have another meaning. `at_m` is measured
 from the point of interest, along the axes of the star system. `facing_deg` is measured

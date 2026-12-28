@@ -18,7 +18,7 @@ use vehicle_api::{EncounterDef, SeatDef, VehicleDef, turned};
 
 use super::craft_around::Hull;
 use super::scripts::Scripts;
-use super::{Level, NextId, Static, StepReason, craft_fleets, craft_spawn, crafts};
+use super::{Level, NextId, Static, StepReason, craft_docks, craft_fleets, craft_spawn, crafts};
 use crate::combat::sheet::factions;
 use crate::minigame::{Score, pending};
 
@@ -189,6 +189,10 @@ pub(crate) fn bring(
         came.insert(name, bring_group(world, level, group, ship));
     }
     for (name, group) in groups {
+        let carriers = group.docked_at.as_ref().and_then(|other| came.get(other));
+        if let Some(carriers) = carriers {
+            craft_docks::berth(world, &came[name], carriers);
+        }
         let them = group.attacks.as_ref().and_then(|other| came.get(other));
         let them = them.filter(|them| !them.is_empty());
         for (nth, id) in came[name].iter().enumerate() {

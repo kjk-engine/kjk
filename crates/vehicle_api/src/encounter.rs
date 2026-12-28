@@ -11,6 +11,7 @@ use sim_core::{CraftPos, InternId, Medium};
 use sim_world::craft::RigidState;
 
 use crate::catalog::{VehicleCatalog, VehicleDef, turned};
+use crate::docking::DockPort;
 use crate::records::{EncounterGroup, EncounterRecord, EncounterSide};
 
 /// The most ships that one group can have.
@@ -95,19 +96,23 @@ pub fn check_groups(groups: &BTreeMap<String, EncounterGroup>) -> Result<(), Fie
         ships
             .check()
             .map_err(|wrong| FieldError::new(field(&wrong.path), wrong.says))?;
-        let Some(other) = &ships.attacks else {
-            continue;
-        };
-        let wrong = |says: String| Err(FieldError::new(field("attacks"), says));
-        match groups.get(other).filter(|_| other != name) {
-            None => return wrong(format!("there is no other group `{other}`")),
-            Some(them) if them.after_ms() != ships.after_ms() => {
-                return wrong(format!("`{other}` comes at another time"));
+        let others = [("attacks", &ships.attacks), ("docked_at", &ships.docked_at)];
+        for (which, other) in others {
+            let Some(other) = other else { continue };
+            let wrong = |says: String| Err(FieldError::new(field(which), says));
+            match groups.get(other).filter(|_| other != name) {
+                None => return wrong(format!("there is no other group `{other}`")),
+                Some(them) if them.after_ms() != ships.after_ms() => {
+                    return wrong(format!("`{other}` comes at another time"));
+                }
+                Some(them) if them.fighting() == 0 => {
+                    return wrong(format!("all ships of `{other}` are out of action"));
+                }
+                Some(them) if which == "docked_at" && them.side != ships.side => {
+                    return wrong(format!("`{other}` is on another side"));
+                }
+                Some(_) => {}
             }
-            Some(them) if them.fighting() == 0 => {
-                return wrong(format!("all ships of `{other}` are out of action"));
-            }
-            Some(_) => {}
         }
     }
     Ok(())
@@ -275,7 +280,19 @@ impl EncounterDef {
         }
         for (name, group) in &self.record.groups {
             let field = |field: &str| join(&join("groups", name), field);
-            if let Err(says) = ship_of(&group.ship) {
+            let own = ship_of(&group.ship);
+            let carrier = (group.docked_at.as_ref())
+                .and_then(|other| Some((other, self.record.groups.get(other)?)))
+                .and_then(|(other, them)| Some((other, ship_of(&them.ship).ok()??)));
+            if let (Ok(Some(own)), Some((other, carrier))) = (&own, carrier) {
+                let fits =
+                    |port: DockPort| !port.is_breach && own.docks().any(|mine| port.takes(&mine));
+                if !carrier.docks().any(fits) {
+                    let says = format!("no dock port of the ships in `{other}` takes these ships");
+                    wrong(field("docked_at"), says);
+                }
+            }
+            if let Err(says) = own {
                 wrong(field("ship"), says);
             }
             let pilot = InternId::of(&group.pilot);

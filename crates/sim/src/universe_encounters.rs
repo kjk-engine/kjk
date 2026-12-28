@@ -32,6 +32,7 @@ use crate::universe_space::{Place, within};
 use crate::universe_traffic::{Watcher, between, moved, signature_of, stays};
 use crate::universe_travel::Origin;
 use crate::wire::{DecodeError, Reader, Writer};
+use crate::world::craft_docks;
 use crate::world::craft_fleets::{self, Coming, Seen};
 
 /// A whole hull has so many thousandths.
@@ -56,6 +57,8 @@ struct Ship {
     party: bool,
     /// The group that it attacks.
     attacks: Option<u8>,
+    /// The group at whose ships it is docked, until it has left its port.
+    docked_at: Option<u8>,
     /// From when on it is there, in the time of the galaxy.
     from_ms: u64,
     /// Where it was when no player was near any more, in millimetres from the middle of the
@@ -364,9 +367,13 @@ impl Ship {
             self.has_given_up,
             self.attacks.is_some(),
             self.craft.is_some(),
+            self.docked_at.is_some(),
         ];
         out.u8((is.iter().enumerate()).fold(0, |bits, (nth, is)| bits | u8::from(*is) << nth));
         out.u8(self.attacks.unwrap_or(0));
+        if let Some(group) = self.docked_at {
+            out.u8(group);
+        }
         out.u64(self.from_ms);
         for part in self.at {
             out.u64(part as u64);
@@ -392,6 +399,7 @@ impl Ship {
             input.u8()?,
         ];
         let is = |nth: u8| bits & 1 << nth != 0;
+        let docked_at = if is(4) { Some(input.u8()?) } else { None };
         Ok(Self {
             ship,
             pilot,
@@ -402,6 +410,7 @@ impl Ship {
             party: is(0),
             has_given_up: is(1),
             attacks: is(2).then_some(attacks),
+            docked_at,
             from_ms: input.u64()?,
             at: [
                 input.u64()? as i64,
@@ -465,6 +474,7 @@ fn objects_of(visit: &Visit<'_>) -> impl Iterator<Item = Ship> {
         faction: factions::NEUTRAL,
         party: false,
         attacks: None,
+        docked_at: None,
         from_ms,
         at: moved([0; 3], placed.at.metres()),
         rot: placed.rot,
@@ -509,6 +519,9 @@ fn ships_of(skies: Skies<'_>, groups: &BTreeMap<String, EncounterGroup>, now_ms:
                 faction: own.faction.unwrap_or(factions::HOSTILE_1),
                 party: own.side == EncounterSide::Ally,
                 attacks: (own.attacks.as_ref())
+                    .and_then(number)
+                    .map(|other| other as u8),
+                docked_at: (own.docked_at.as_ref())
                     .and_then(number)
                     .map(|other| other as u8),
                 from_ms: now_ms + own.after_ms(),
@@ -657,6 +670,9 @@ impl Universe {
             ship.craft = Some((id, *home));
             ship.hull = if craft.is_out { 0 } else { craft.hull };
             ship.has_given_up = craft.has_given_up;
+            if !craft.is_bound {
+                ship.docked_at = None;
+            }
             is_near |= !is_away;
             is_held |= craft.is_bound;
             true
@@ -758,6 +774,20 @@ impl Universe {
                 scene.ships[nth].craft = Some((id, cell));
                 new.push(nth);
                 count += usize::from(!ship.is_object());
+            }
+        }
+        for nth in &new {
+            let ship = scene.ships[*nth];
+            let (Some(group), Some((id, _)), true) = (ship.docked_at, ship.craft, ship.flies())
+            else {
+                continue;
+            };
+            let carriers: Vec<SimId> = (scene.ships.iter())
+                .filter(|other| other.group == group && other.hull > 0)
+                .filter_map(|other| other.craft.map(|(id, _)| id))
+                .collect();
+            if let Some(cell) = self.cell_mut(cell) {
+                craft_docks::berth(&mut cell.sim_mut().world, &[id], &carriers);
             }
         }
         for nth in new {

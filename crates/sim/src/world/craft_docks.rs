@@ -16,8 +16,13 @@
 //! through the hull at a hardpoint of the kind `breach`, and it docks there like at
 //! any other port.
 //!
+//! A docked craft with an AI pilot waits at its carrier. When an enemy is within the range of
+//! the carrier's sensors, the carrier lets its crafts go one after the other ([`launches`]).
+//!
 //! A client that runs ahead of the host docks the craft that its own player
 //! steers in the same way. Only the host takes hold of a craft with a beam.
+
+use std::sync::Arc;
 
 use bevy_ecs::prelude::{Entity, Has, With, World};
 use sim_core::events::topics;
@@ -25,7 +30,8 @@ use sim_core::math::{self, fmax_f64};
 use sim_core::quat::{DVec3, dot};
 use sim_core::{CraftPos, DetQuat, SimId};
 use sim_world::craft::{
-    AttachSlot, Attached, Contact, CraftBody, CraftSystems, RigidState, Seats, vehicle_buttons,
+    AttachSlot, Attached, Choice, Contact, CraftBody, CraftPilot, CraftSystems, Order, RigidState,
+    Seats, vehicle_buttons,
 };
 use sim_world::travel::Travel;
 use sim_world::{Clock, Id};
@@ -127,6 +133,10 @@ pub(super) fn docks(world: &mut World) {
     let beams = |craft: &Craft| craft.beam.is_some() && craft.on.is_none() && !is_captor(craft);
     // A client does not know what every other crew stands for.
     let looks = !predicting && crafts.iter().any(|craft| asks(craft) || beams(craft));
+    let launched = match predicting {
+        true => Vec::new(),
+        false => launches(world, level.vehicles(), &crafts, clock),
+    };
     let mut fittings = Fittings::default();
     let flight = looks.then(|| flight_now(world, level.vehicles(), &mut fittings));
     for at in 0..crafts.len() {
@@ -144,7 +154,13 @@ pub(super) fn docks(world: &mut World) {
                     refused = Some(Notice::CannotUse);
                     held = true;
                 }
-                stays(catalog, &craft, (parent, hold), &rules, seconds)
+                match launched.contains(&craft.id) {
+                    true => {
+                        let speed = f64::from(rules.push_m_s);
+                        Some(pushed(catalog, &craft, (parent, hold), speed))
+                    }
+                    false => stays(catalog, &craft, (parent, hold), &rules, seconds),
+                }
             }
             None if asks(&craft) => {
                 tell(world, catalog, &craft, None);
@@ -193,6 +209,120 @@ pub(super) fn docks(world: &mut World) {
             crafts[taken] = now;
             put(world, &now);
         }
+    }
+}
+
+/// The crafts that leave their carriers in this tick. A carrier lets one craft go every
+/// `vehicles.dock.launch_every_ms`, and the one in its first port goes first.
+///
+/// The AI pilot of the craft wants to fight, and somebody whom it attacks is within the range of
+/// the carrier's sensors. A pilot with the order to attack somebody leaves at any distance. A
+/// boarding pod that broke through a hull stays there, and so does a craft that is held by force.
+fn launches(
+    world: &mut World,
+    catalog: &Arc<VehicleCatalog>,
+    crafts: &[Craft],
+    clock: Clock,
+) -> Vec<SimId> {
+    let rules = &world.resource::<RuleBookRes>().0.vehicles.dock;
+    let every_ms = rules.launch_every_ms.max(1);
+    let msec = u64::from(clock.msec);
+    // Every carrier has a time of its own, so that not all of them do it in the same tick.
+    let is_due = |carrier: SimId| {
+        let now = clock.time_ms + u64::from(carrier.0) * 397;
+        now / every_ms != now.saturating_sub(msec) / every_ms
+    };
+    let mut waiting: Vec<(SimId, u8, SimId)> = (crafts.iter())
+        // Whoever sits at the controls decides it.
+        .filter(|craft| !craft.is_disabled && craft.pilot.is_none())
+        .filter_map(|craft| {
+            let hold = craft.held().filter(|hold| !hold.by_force)?;
+            is_due(hold.parent).then_some((hold.parent, hold.theirs, craft.id))
+        })
+        .filter(|(carrier, port, _)| {
+            let carrier = crafts.iter().find(|other| other.id == *carrier);
+            let vehicle = carrier.and_then(|carrier| carrier.vehicle(catalog));
+            let port = vehicle.and_then(|vehicle| vehicle.dock(*port));
+            port.is_some_and(|port| !port.is_breach)
+        })
+        .collect();
+    if waiting.is_empty() {
+        return Vec::new();
+    }
+    let mut all = world.query::<(&Id, &CraftPilot)>();
+    let pilots: Vec<(SimId, CraftPilot)> = (all.iter(world))
+        .filter(|(id, _)| waiting.iter().any(|(.., craft)| *craft == id.0))
+        .filter(|(_, pilot)| {
+            let wants = matches!(pilot.choice, Choice::Fight | Choice::CallForHelp);
+            let may = pilot.order.is_free() || matches!(pilot.order, Order::Attack(_));
+            wants && may && !pilot.stands_in
+        })
+        .map(|(id, pilot)| (id.0, *pilot))
+        .collect();
+    if pilots.is_empty() {
+        return Vec::new();
+    }
+    let mut fittings = Fittings::default();
+    let flight = flight_now(world, catalog, &mut fittings);
+    waiting.retain(|(carrier, _, craft)| {
+        let pilot = pilots.iter().find(|(id, _)| id == craft);
+        let both = flight.find(*craft).zip(flight.find(*carrier));
+        let (Some((_, pilot)), Some((own, carrier))) = (pilot, both) else {
+            return false;
+        };
+        if let Order::Attack(target) = pilot.order {
+            return flight.find(target).is_some();
+        }
+        let reach = f64::from(carrier.seen.vehicle.record.sensors_m);
+        flight.list.iter().any(|other| {
+            let way = other.seen.body.pos.minus(carrier.seen.body.pos);
+            let way = way.map(f64::from);
+            dot(way, way) <= reach * reach && !other.seen.is_disabled && flight.attacks(own, other)
+        })
+    });
+    waiting.sort_unstable();
+    waiting.dedup_by_key(|(carrier, ..)| *carrier);
+    waiting.into_iter().map(|(.., craft)| craft).collect()
+}
+
+/// Docks each of `ships` at one of `carriers` at once. A ship gets the first free port that takes
+/// it. A ship for which there is no port stays where it is.
+pub(crate) fn berth(world: &mut World, ships: &[SimId], carriers: &[SimId]) {
+    let level = world.resource::<Static>().0.clone();
+    let catalog = &**level.vehicles();
+    let mut crafts = crafts(world, catalog);
+    for ship in ships {
+        let Some(at) = crafts.iter().position(|craft| craft.id == *ship) else {
+            continue;
+        };
+        let berth = carriers.iter().find_map(|carrier| {
+            let nth = crafts.iter().position(|craft| craft.id == *carrier)?;
+            let (own, theirs) = (crafts[at].vehicle(catalog)?, crafts[nth].vehicle(catalog)?);
+            if !may_hold(&crafts, nth, *ship) {
+                return None;
+            }
+            let is_free = |port: &DockPort| !is_taken(&crafts, *carrier, port.number);
+            let free = theirs.docks().filter(|port| !port.is_breach);
+            free.filter(is_free).find_map(|port| {
+                let mine = own.docks().find(|mine| port.takes(mine))?;
+                let local = mine.held_by(&port)?;
+                let body = crafts[nth].craft.body.carry(&local)?;
+                let on = Attached {
+                    parent: *carrier,
+                    slot: AttachSlot::Dock(mine.number),
+                    local,
+                };
+                Some((on, port.number, body))
+            })
+        });
+        let Some((on, port, body)) = berth else {
+            continue;
+        };
+        let craft = &mut crafts[at];
+        craft.craft.contact = Contact::Docked(on.parent, port);
+        craft.craft.body = body;
+        craft.on = Some(on);
+        put(world, &crafts[at]);
     }
 }
 

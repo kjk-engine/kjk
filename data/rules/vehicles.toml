@@ -138,6 +138,10 @@ docks where the other ship has a place for boarders to break in.
 When two ships are joined by force, everybody aboard one of them is an enemy of
 everybody aboard the other one until the ships part.
 
+A ship with an AI pilot that is docked at a carrier waits there until an enemy is within
+the range of the carrier's sensors. The carrier then lets its ships go one after the other.
+There are {vehicles.dock.launch_every_ms:s} between two of them.
+
 A ship with an inside can have a ramp. People walk over it between the inside and
 the ground. The ramp is down while the ship stands on the ground and is not faster
 than {vehicles.dock.ramp_m_s}. It goes up when the ship gets ready to take off.
@@ -212,6 +216,16 @@ value = 30.0
 unit = "deg/s"
 range = [0.5, 180.0]
 summary = "A tractor beam turns a ship towards the port with {vehicles.dock.beam_turn_deg_s}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.launch_every_ms]
+name = "Time between Launches of a Carrier"
+type = "u64"
+value = 3000
+unit = "ms"
+range = [8, 600000]
+summary = "A carrier lets one docked ship with an AI pilot go every {vehicles.dock.launch_every_ms:s} while an enemy is within the range of its sensors."
 source = "ours"
 see = "sim::world::craft_docks::docks"
 
