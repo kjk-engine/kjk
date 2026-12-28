@@ -321,6 +321,7 @@ forward, the second is to the left and the third is up.
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
 | `inside` | The inside of a ship. It has rooms with windows and furniture, or it is an area of the game. See "The room inside of a ship" and "An area as the inside of a ship". |
 | `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
+| `engine_sound` | The sound of the engine. It is the name of a sound file of the game, or `ion`, `repulsor` or `motor`. See "The sounds of vehicles". |
 | `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
 | `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
 | `breaks_up_empty` | Whether the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. |
@@ -771,6 +772,7 @@ A part is a record of the kind `part`. Every part has these fields.
 | `hook` | The function of a mod that does the work of the part, such as `cloak:stealth`. See "Events, damage and orders for mods". |
 | `jump_drive` | A ship with this part can jump to other star systems. The number says how many times as long as usual its jumps take ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md)). |
 | `pod` | The vehicle that an escape pod becomes when it leaves the ship. Every part of the kind `pod` needs this field. |
+| `audio` | The sounds of the part, each under the moment at which it plays. See "The sounds of vehicles". |
 | `model`, `fallback_model` | The model of the part. The second one is drawn when the game does not have the first one. |
 | `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. |
 
@@ -1480,6 +1482,66 @@ A ship can also touch down on another craft, such as the deck of a carrier. The 
 takes it along (`AttachSlot::Deck`). The ship leaves the deck when its pilot goes ahead, back or
 up, and it starts with the speed of the deck. A craft never runs into the ships that it takes
 along, neither on its deck nor at its dock ports.
+
+### The sounds of vehicles
+
+Engines, guns, hits, parts and ships that break up make sounds. The view works them out from what
+the players see, so the simulation does not know them. The code is in
+`crates/game/src/ship_sounds.rs`.
+
+**Engines.** An engine is heard while somebody sits in the vehicle or flies it. The engines of a
+ship with rooms also run while its crew walks about in space. An engine is louder and higher when
+the pilot asks for more thrust, and boost makes it 18% higher. The engines of large ships sound
+lower than those of small ones. A vehicle whose engines are all broken is silent, and so is a ship
+that is docked. The player hears the 8 loudest engines at the same time.
+
+The field `engine_sound` of the vehicle names the sound. It can be a sound file of the game or one
+of the three engines that kjk makes itself.
+
+| Name | Sound | Used without the field by |
+|---|---|---|
+| `ion` | A deep rumble with a hiss. | the handling models `space` and `atmosphere` |
+| `repulsor` | A hum. | the handling models `hover` and `rail` |
+| `motor` | A motor that knocks. | all other handling models |
+
+**Parts.** The field `audio` of a part has a sound for each of these moments. `engine` replaces the
+sound of the vehicle's engine. `active` plays when the effect of the part begins. `breaks` plays
+when the part breaks.
+
+```toml
+[fields.audio]
+engine = "ion"
+breaks = "my_mod_bang"
+```
+
+**Distance.** In space sounds go 10 km far. In air they go 1.2 km far. Each sound is as loud as it
+can be within a certain distance and becomes softer behind it. In space this distance is 120 m for
+guns and hits, 40 m for parts and 400 m for a ship that breaks up. In air it is 40 m for guns, 30 m
+for hits, 10 m for parts and 120 m for a ship that breaks up. For engines it is twice the size of
+the vehicle, but at least 25 m in space and 4 m in air.
+
+**Speed.** A vehicle that comes closer sounds higher, and one that goes away sounds lower. In air
+kjk uses the real speed of sound, which is 343 m/s. In space it uses 1,200 m/s, because ships are
+so fast that they would all sound as high as possible with the real number. A sound becomes at most
+twice as high and at least half as high.
+
+**Inside of a ship.** The hull takes the high notes away from a sound that goes through it. Somebody
+in a room or with the camera `cockpit` hears the own ship with 70% of its loudness and without the
+notes above 1,400 Hz. Sounds from outside of the ship have 50% of their loudness, and the notes above
+700 Hz are gone.
+
+**Sound in space.** The sound page of the options has the button "Sound in Space" with three
+choices. The setting is `sound.space`. It changes only what is heard of ships in space.
+
+| Choice | Value | What the player hears |
+|---|---|---|
+| Cinematic | `cinematic` | The engines and guns of all ships. This is the default. |
+| Cockpit | `cockpit` | The own ship and what hits it, both as heard through the hull. |
+| Vacuum | `vacuum` | Nothing with a camera outside of the ship. Inside of a ship it is the same as Cockpit. |
+
+`dump` lists the engines that are heard under `sound.ships`, with the style and with what the hull
+leaves. The group `ship sounds` of `kjk sim probes` checks the styles, the hull, the distance, the
+speed and the engines that kjk makes.
 
 ### Mounts
 

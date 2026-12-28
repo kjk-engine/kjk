@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use audio::wav::WavFile;
 use audio::{
-    Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Falloff, Listener, Mixer, Output, Sound, Stream,
+    Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Falloff, Listener, Mixer, Output, Sound,
+    Stream, Way,
 };
 use bevy::prelude::*;
 use console::{AudioMarks, DumpDue, DumpFacts, GameClock, RunFolder};
@@ -27,6 +28,7 @@ use vfs::resolver::Resolver;
 
 use crate::lifecycle_view::SceneCamera;
 use crate::scene::Headless;
+use crate::ship_sounds::{self, ShipMix, ShipSounds, SpaceSound};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, Waited, shown_ms};
 use crate::viewer_ja::Files;
 
@@ -783,10 +785,24 @@ impl Plugin for SoundPlugin {
             .init_resource::<HushAll>()
             .init_resource::<Now>()
             .init_resource::<Volumes>()
+            .init_resource::<ShipSounds>()
+            .init_resource::<ShipMix>()
+            .init_resource::<SpaceSound>()
             // After the views have asked, in `PostUpdate`.
-            .add_systems(Last, (clock, mix).run_if(resource_exists::<Mixing>));
+            .add_systems(
+                Last,
+                (clock, (ship_sounds::play, mix).chain()).run_if(resource_exists::<Mixing>),
+            );
         install_menu(app.world_mut());
     }
+}
+
+/// Keeps the sound that started for a dump, and forgets the oldest one.
+fn note(cued: &mut std::collections::VecDeque<(f32, String)>, started: (f32, String)) {
+    if cued.len() == CUED_KEPT {
+        cued.pop_front();
+    }
+    cued.push_back(started);
 }
 
 /// The game's time the view shows, for `film`.
@@ -819,7 +835,7 @@ fn mix(
         ResMut<Forget>,
         ResMut<Sounding>,
     ),
-    mut heard_now: ResMut<Now>,
+    (mut heard_now, mut ships, space): (ResMut<Now>, ResMut<ShipMix>, Res<SpaceSound>),
     cameras: Query<&GlobalTransform, SceneCamera>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     (waited, showing): (Option<Res<Waited>>, Option<Res<crate::movie_view::Showing>>),
@@ -865,6 +881,7 @@ fn mix(
         hush.0.clear();
         hush_all.0.clear();
         heard_now.0.clear();
+        *ships = ShipMix::default();
         return;
     };
     // The mix moves to a new default device by itself. Each move is logged,
@@ -979,6 +996,7 @@ fn mix(
             follows: cue.follows,
             gain: cue.gain * if muffle { MUFFLED } else { 1.0 },
             rate: cue.rate,
+            way: Way::Direct,
         };
         mixer.play_at(at_ms, sound);
         match mixing.asked.get_mut(stem) {
@@ -987,10 +1005,32 @@ fn mix(
                 mixing.asked.insert(stem.to_string(), 1);
             }
         }
-        if mixing.cued.len() == CUED_KEPT {
-            mixing.cued.pop_front();
-        }
-        mixing.cued.push_back((cue.ms, cue.name));
+        note(&mut mixing.cued, (cue.ms, cue.name));
+    }
+    let ship_fact = dump_due.0.then(|| ships.fact(*space));
+    for (way, passage) in [Way::Own, Way::Outside].into_iter().zip(ships.passages) {
+        mixer.set_passage(way, passage);
+    }
+    for (cue, way) in ships.cues.drain(..) {
+        let Some(clip) = mixing.bank.clips.get(&cue.name) else {
+            mixing.unknown.insert(cue.name);
+            continue;
+        };
+        let sound = Sound {
+            clip: clip.clone(),
+            emitter: Emitter {
+                at: cue.at,
+                entity: None,
+                falloff: cue.falloff,
+            },
+            channel: cue.channel,
+            follows: false,
+            gain: cue.gain,
+            rate: cue.rate,
+            way,
+        };
+        mixer.play_at(f64::from(cue.ms) + waited_ms, sound);
+        note(&mut mixing.cued, (cue.ms, cue.name));
     }
     for entry in heard_now.0.drain(..) {
         let Some(clip) = mixing.bank.clips.get(&entry.name) else {
@@ -1011,11 +1051,9 @@ fn mix(
             follows: false,
             gain: entry.gain,
             rate: entry.rate,
+            way: Way::Direct,
         });
-        if mixing.cued.len() == CUED_KEPT {
-            mixing.cued.pop_front();
-        }
-        mixing.cued.push_back((now as f32, entry.name));
+        note(&mut mixing.cued, (now as f32, entry.name));
     }
     let mut active_holds = BTreeSet::new();
     mixing
@@ -1052,6 +1090,16 @@ fn mix(
         }
     }
     mixing.occlusion.retain(&active_holds);
+    for (name, hold, way) in ships.loops.drain(..) {
+        if let Some(clip) = mixing.bank.clips.get(&hold.name) {
+            mixer.hold_way(
+                &name,
+                clip,
+                (hold.at, hold.falloff, hold.gain, hold.rate),
+                way,
+            );
+        }
+    }
     for (name, stream, bed) in beds.0.drain(..) {
         mixer.bed(name, stream, bed);
     }
@@ -1079,6 +1127,7 @@ fn mix(
             "started": mixer.counts().0,
             "unheard": mixer.counts().1,
             "listener": mixer.listener().origin.to_array(),
+            "ships": ship_fact,
             "captured_s": mixing.capture.as_ref().map(WavFile::seconds),
             "capture_marks": marks.0,
             "unknown": mixing.unknown,

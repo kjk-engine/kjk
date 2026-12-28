@@ -23,6 +23,7 @@ use ui::vm::KeyRow;
 use crate::camera_tune;
 use crate::display::{Display, DisplayMode};
 use crate::profile_mode::ProfileMode;
+use crate::ship_sounds::SpaceSound;
 use crate::sound::Volumes;
 use crate::ui_view::{Ui, UiIntents};
 use audio::Bus;
@@ -1398,7 +1399,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 94] = [
+const DEFAULTS: [(&str, &str); 95] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1414,6 +1415,7 @@ const DEFAULTS: [(&str, &str); 94] = [
     ("sound.voice", "1.00"),
     ("sound.effects", "1.00"),
     ("sound.movie", "1.00"),
+    (SpaceSound::KEY, "cinematic"),
     ("display.gamma", "0.50"),
     ("display.grass", "true"),
     ("display.mode", "window"),
@@ -1878,7 +1880,13 @@ fn page_keys(page: &str) -> &'static [&'static str] {
         "options_aim_assist" => &crate::aim_assist_tune::TUNING_KEYS,
         "options_aim_hip" => &crate::aim_assist_tune::HIP_KEYS,
         "options_aim_ads" => &crate::aim_assist_tune::ADS_KEYS,
-        "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
+        "options_sound" => &[
+            "sound.music",
+            "sound.voice",
+            "sound.effects",
+            "sound.movie",
+            SpaceSound::KEY,
+        ],
         // The graphics menu's tabs (`ui::screens::graphics`). The window's
         // mode and size are kept, as the Display tab only applies them.
         "options_graphics_display" => &[
@@ -2903,6 +2911,11 @@ impl Settings {
         )
     }
 
+    /// What is heard of ships in space.
+    pub fn space_sound(&self) -> SpaceSound {
+        SpaceSound::named(self.values.get(SpaceSound::KEY).map_or("", String::as_str))
+    }
+
     /// How the window is shown.
     pub fn display(&self) -> Display {
         let get = |key: &str| self.values.get(key).map_or("", String::as_str);
@@ -3801,6 +3814,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.input_devices())
             .insert_resource(settings.aim_assist())
             .insert_resource(settings.volumes())
+            .insert_resource(settings.space_sound())
             .insert_resource(settings.display())
             .insert_resource(settings.shadows())
             .insert_resource(settings.duel())
@@ -3910,11 +3924,12 @@ pub(crate) fn apply(
         ResMut<crate::visual_settings::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, mut cloth, ui, mut devices): (
+    (mut occlusion, mut cloth, ui, mut devices, mut space_sound): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
         ResMut<crate::loose_parts::ClothPhysics>,
         Option<ResMut<Ui>>,
         ResMut<crate::input_devices::InputDevices>,
+        ResMut<SpaceSound>,
     ),
 ) {
     let mut changed = false;
@@ -3938,6 +3953,7 @@ pub(crate) fn apply(
         devices.set_if_neq(settings.input_devices());
         assist.set_if_neq(settings.aim_assist());
         volumes.set_if_neq(settings.volumes());
+        space_sound.set_if_neq(settings.space_sound());
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());

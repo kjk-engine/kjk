@@ -104,6 +104,7 @@ pub(crate) fn object(
         helmsman: None,
         despawn_after_s: 0,
         breaks_up_ms: Some(BREAKS_UP_MS),
+        engine_sound: None,
         breaks_up_sound: record.destroyed_sound,
         breaks_up_empty: false,
         spared: true,

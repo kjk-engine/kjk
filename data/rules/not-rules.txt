@@ -2080,6 +2080,7 @@ crates/vehicle_api/src/catalog.rs MOST_JUMP  # record validation upper bound: ma
 crates/vehicle_api/src/catalog.rs MOST_POWER  # The most power that one part can make or use
 crates/vehicle_api/src/catalog.rs MOST_ROLLS  # how many modifiers of one part are rolled at most. A part keeps only its own number, and its modifiers are worked out from that number, so another limit would change the parts that players already have
 crates/vehicle_api/src/catalog.rs MOST_SIZE  # The largest size of a part and of a hardpoint
+crates/vehicle_api/src/catalog.rs SOUNDS  # The moments at which a part can make a sound
 crates/vehicle_api/src/catalog.rs STEP_OUT_M  # How far from the hull the exits of a seat are that has none in its record
 crates/vehicle_api/src/damage.rs MOST_SIDES  # The number of shields that a craft has at most
 crates/vehicle_api/src/docking.rs DOORWAY_M  # Half the depth, the width and the height of the doorway in a port or a ramp whose record has no `half`, in metres

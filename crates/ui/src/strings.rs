@@ -72,6 +72,10 @@ pub const STIM_EFFECT_HELP: &str = "When on, a brief cyan surge washes in from t
 pub const FORCE_VIGNETTE: &str = "Force Vignette";
 pub const FORCE_VIGNETTE_HELP: &str = "When on, a soft cyan-blue glow swells in from the edges of the screen and slowly fades when a Force Heal lands on you, whether you cast it or a companion did. It is calmer than the medpac's surge: one slow swell over a second, with no colour split, no bending of the view and no change to its width. Small cyan-white sparkles twinkle round the edges of the screen while it shows. It stops at once if you take damage, and nothing of it covers the middle of the screen. While it shows, the low health vignette clears.\n\nThe same glow, without the sparkles, shows when you cast a Force power on yourself, such as Force Speed, Force Aura, Resist Force, Force Valor, Energy Resistance, Fury or Force Sight. Powers you use on others, such as Force Drain, do not show it.\n\nWhen off, nothing is drawn for either of these.\n\nDefault: On.";
 pub const LOW_HEALTH_VIGNETTE_HELP: &str = "When on, a red vignette creeps in from the edges of the screen while your health is at a quarter or less, and creeps back out when it rises above a quarter.\n\nWhen off, no vignette is shown at low health.\n\nDefault: On.";
+pub const SPACE_SOUND_CINEMATIC: &str = "Sound in Space: Cinematic";
+pub const SPACE_SOUND_COCKPIT: &str = "Sound in Space: Cockpit";
+pub const SPACE_SOUND_VACUUM: &str = "Sound in Space: Vacuum";
+pub const SPACE_SOUND_HELP: &str = "What you hear of ships in space.\n\nCinematic: The engines and the guns of all ships, up to 10 km away.\n\nCockpit: Only your own ship and what hits it.\n\nVacuum: Nothing outside of a ship. Inside of a ship you hear this ship and what hits it.\n\nDefault: Cinematic.";
 pub const CAMERA_PRESET_HELP: &str =
     "Camera presets. Changing a slider switches the preset to Custom.";
 pub const DEFAULT_CAMERA: &str = "Default Camera";

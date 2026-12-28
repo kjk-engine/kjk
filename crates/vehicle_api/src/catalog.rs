@@ -56,6 +56,9 @@ const REPAIR: &str = "repair";
 /// The channel that fires the guns of a craft. Its number is the group of guns.
 const WEAPON: &str = "weapon";
 
+/// The moments at which a part can make a sound (`PartRecord::audio`).
+const SOUNDS: [&str; 3] = ["engine", "active", "breaks"];
+
 /// The kind of a hardpoint for a gun, and of a part that fires.
 pub const GUN: &str = "weapon";
 
@@ -2104,6 +2107,12 @@ fn part(
         return Err(FieldError::new(
             join("tuning_deltas", name),
             format!("there is no such number. The names are {}", listed(&DELTAS)),
+        ));
+    }
+    if let Some(name) = (record.audio.keys()).find(|name| !SOUNDS.contains(&name.as_str())) {
+        return Err(FieldError::new(
+            join("audio", name),
+            format!("there is no such moment. The names are {}", listed(&SOUNDS)),
         ));
     }
     let rolled = rolled(&record)?;

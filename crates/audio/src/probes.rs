@@ -20,7 +20,7 @@ use kira::backend::cpal::cpal::{
 
 use crate::device;
 use crate::output::{Host, Lease, Meaning, Opening, Refused, Reports, Timing};
-use crate::{Channel, Clip, Emitter, Falloff, Mixer, Output, Sound};
+use crate::{Channel, Clip, Emitter, Falloff, Mixer, Output, Sound, Way};
 
 /// The rate of the test signal's clip.
 const CLIP_RATE: u32 = 22_050;
@@ -201,6 +201,7 @@ fn signal() -> Result<Sound, String> {
         follows: false,
         gain: 1.0,
         rate: 1.0,
+        way: Way::Direct,
     })
 }
 

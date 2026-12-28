@@ -141,6 +141,10 @@ record! {
         /// the vehicle stays as long as somebody is still aboard. Without this number it
         /// never breaks up. A ship with an inside does not break up either.
         breaks_up_ms: Option<u32> = None,
+        /// The sound of the engine, which plays without an end while the vehicle works. It is
+        /// the name of a sound file of the game, or `ion`, `repulsor` or `motor` for an engine
+        /// of kjk. Without this field the handling model says which engine of kjk it is.
+        engine_sound: Option<String> = None,
         /// The sound of a vehicle out of action that breaks up.
         breaks_up_sound: Option<String> = None,
         /// Whether the vehicle also breaks up when it still works and nobody is in it, as
@@ -1095,7 +1099,10 @@ record! {
         model_scale: f32 = 1.0,
         /// The effects of the part, by the moment they show at.
         vfx: BTreeMap<String, String> = BTreeMap::new(),
-        /// The sounds of the part, by the moment they play at.
+        /// The sounds of the part, by the moment they play at. `engine` plays without an end
+        /// while an engine works, `active` when the effect of the part begins, and `breaks` when
+        /// the part breaks. Each is the name of a sound file of the game. `engine` can also be
+        /// `ion`, `repulsor` or `motor` for an engine of kjk.
         audio: BTreeMap<String, String> = BTreeMap::new(),
     }
 }

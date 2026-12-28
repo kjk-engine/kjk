@@ -167,6 +167,30 @@ pub fn around(own: &OwnView, level: &Level) -> Option<(SimId, CraftState)> {
     Some((ship, craft))
 }
 
+/// The flight of the ship around the player's character.
+pub(crate) struct Flight {
+    pub ship: SimId,
+    /// The ship as in [`around`].
+    pub state: CraftState,
+    /// The cell in which the ship is.
+    pub cell: CellId,
+    /// How fast the ship is, in metres per second along the axes of its inside.
+    pub vel: Vec3,
+}
+
+/// How the ship around `level` flies. There is none when `level` is no inside of a ship.
+pub(crate) fn flight(own: &OwnView, level: &Level) -> Option<Flight> {
+    let (picture, ship) = own_ship(own, level)?;
+    let craft = craft_at(picture, level.vehicles(), ship)?;
+    let (_, state) = around(own, level)?;
+    Some(Flight {
+        ship,
+        state,
+        cell: picture.cell,
+        vel: quat(picture.way.rotation()) * craft.vel,
+    })
+}
+
 fn own_craft(snapshot: &Snapshot, id: SimId) -> Option<&CraftState> {
     let at = (snapshot.crafts).binary_search_by_key(&id, |(id, _)| *id);
     Some(&snapshot.crafts[at.ok()?].1)

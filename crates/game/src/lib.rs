@@ -136,6 +136,7 @@ pub mod port_sky;
 pub mod server_ports;
 pub mod ship_inside;
 pub mod ship_rooms;
+pub mod ship_sounds;
 pub mod space_arena;
 pub mod space_bodies;
 pub mod space_sky;
