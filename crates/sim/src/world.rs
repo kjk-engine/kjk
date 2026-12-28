@@ -163,6 +163,7 @@ pub mod force_probes;
 pub mod held_probes;
 #[cfg(feature = "probes")]
 pub mod hold_probes;
+mod host_orders;
 #[cfg(feature = "probes")]
 pub mod medpac_hit_probes;
 mod minigame;

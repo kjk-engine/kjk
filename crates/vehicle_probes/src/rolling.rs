@@ -220,6 +220,13 @@ fn driving(vehicle: &str, brushes: Vec<Brush>, height: f64) -> Result<Drive, Str
     Ok(drive)
 }
 
+/// The player in `vehicle`, which starts `height` metres up, 20 m in front of a ramp
+/// that rises 1 m in 4 m.
+pub(crate) fn uphill(vehicle: &str, height: f64) -> Result<Drive, String> {
+    let ramp = Brush::ramp([20.0, -20.0, 0.0], [80.0, 20.0, 15.0], 0, false);
+    driving(vehicle, vec![ramp], height)
+}
+
 /// The racer on its track, with the player in the pilot's seat.
 pub fn racing() -> Result<Drive, String> {
     driving(RACER, Vec::new(), 1.3)

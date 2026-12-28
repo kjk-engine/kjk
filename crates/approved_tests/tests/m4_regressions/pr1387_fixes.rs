@@ -6,6 +6,8 @@
 //! - `universe_host` storage term fencing, `.state` chain filtering, and living-cell
 //!   active-budget accounting
 
+use std::collections::{BTreeMap, BTreeSet};
+
 #[test]
 fn box_tree_zero_radius_sweep_hits_flat_faces_without_tunneling() {
     collision::box_tree::probes::zero_radius_sweep_hits_flat_faces_without_tunneling();
@@ -185,4 +187,53 @@ fn net_places_in_the_galaxy_come_back_from_their_bytes() {
 #[test]
 fn net_places_in_the_galaxy_are_told_again_only_after_a_large_step() {
     net::session::places::probes::small_steps_are_no_news();
+}
+
+/// The program `kjk-server` runs on a computer without a screen, because no crate that it
+/// needs, directly or through others, draws pictures, opens a window or plays sounds. `Cargo.lock`
+/// has the crates that each crate needs.
+#[test]
+fn kjk_server_needs_no_crate_for_pictures_or_sounds() {
+    const FOREIGN: [&str; 9] = [
+        "audio",
+        "bevy",
+        "bevy_audio",
+        "bevy_render",
+        "cpal",
+        "game",
+        "main_shader",
+        "wgpu",
+        "winit",
+    ];
+    let lock = std::fs::read_to_string(approved_tests::workspace().join("Cargo.lock"))
+        .expect("the workspace has a Cargo.lock");
+    // Two versions of a crate count as one crate with the needs of both.
+    let mut needs: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for package in lock.split("[[package]]").skip(1) {
+        let name = package
+            .lines()
+            .find_map(|line| line.strip_prefix("name = "));
+        let name = name.expect("a package has a name").trim_matches('"');
+        let of = needs.entry(name).or_default();
+        let list = package.split_once("dependencies = [");
+        for line in list.map_or("", |(_, list)| list).lines() {
+            // The number of a version can follow the name.
+            let quoted = line.trim().strip_prefix('"');
+            of.extend(quoted.and_then(|name| name.split(['"', ' ']).next()));
+        }
+    }
+    let mut known = BTreeSet::from(["kjk_server"]);
+    let mut open = vec!["kjk_server"];
+    while let Some(name) = open.pop() {
+        let more = needs
+            .get(name)
+            .unwrap_or_else(|| panic!("`{name}` is in the file"));
+        open.extend(more.iter().copied().filter(|name| known.insert(*name)));
+    }
+    let foreign: Vec<&&str> = FOREIGN
+        .iter()
+        .filter(|name| known.contains(*name))
+        .collect();
+    assert!(known.contains("universe_host"), "{known:?}");
+    assert!(foreign.is_empty(), "the server needs {foreign:?}");
 }

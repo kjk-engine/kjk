@@ -7,9 +7,11 @@ use collision::BoxWorld;
 use record::{ContentRecords, parse_record_toml};
 use sim::probe::{Checks, check};
 use sim::{
-    Command, Snapshot, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, buttons,
+    Command, Snapshot, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy,
+    WorldConfig, buttons,
 };
-use sim_core::{CraftPos, InternId, SimId};
+use sim_core::universe::{CellFrame, CellKind};
+use sim_core::{CellId, CraftPos, InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{
     Contact, CraftBody, CraftMissile, CraftPilot, CraftState, MAX_MISSILES, RigidState, SeatState,
@@ -521,6 +523,68 @@ fn goes_on() -> Result<String, String> {
     )
 }
 
+/// A ship that begins a fast flight or a jump leaves its cell. The missile behind it has no target
+/// then. It flies straight on until its time is over, also when the ship comes back.
+fn target_leaves() -> Result<String, String> {
+    const ELSEWHERE: CellId = CellId(9);
+    let mut fight = Fight::in_the_void()?;
+    let own = fight.drive.craft;
+    arm(&mut fight, own)?;
+    let frame = CellFrame::root(ELSEWHERE).of_kind(CellKind::Space);
+    let config = WorldConfig {
+        seats: 0,
+        ..WorldConfig::one_seat()
+    };
+    let level = fight.drive.level.clone();
+    (fight.drive.universe)
+        .activate_cell(ELSEWHERE, frame, level, config)
+        .map_err(|why| format!("{why:?}"))?;
+    // It crosses the way of the missile, which therefore turns all the time.
+    let craft = fight.target(COURIER, [1_500.0, -200.0, 40.0], 90.0, [0.0, 90.0, 5.0])?;
+    locked(&mut fight, 3.0)?.ok_or("there is no lock")?;
+    fight.drive.step(launching(), None);
+    let state = |fight: &mut Fight| -> Result<Option<(Option<SimId>, [f32; 3])>, String> {
+        let snapshot = fight.drive.snapshot()?;
+        let first = missiles(&snapshot).first().map(|(_, missile, craft)| {
+            let vel = craft.body.map_or([0.0; 3], |craft| craft.body.vel);
+            (missile.target, vel)
+        });
+        Ok(first)
+    };
+    fight.drive.run(Command::default(), 0.8);
+    let before = state(&mut fight)?.ok_or("the launcher fired no missile")?;
+    fight.drive.run(Command::default(), 0.2);
+    let after = state(&mut fight)?.ok_or("the missile is gone early")?;
+    let goes = |fight: &mut Fight, from, to| fight.drive.universe.rehome_entity(craft, from, to);
+    if !goes(&mut fight, CELL, ELSEWHERE) {
+        return Err("the ship does not leave".into());
+    }
+    fight.drive.run(Command::default(), 0.1);
+    let alone = state(&mut fight)?.ok_or("the missile ended with its target")?;
+    if !goes(&mut fight, ELSEWHERE, CELL) {
+        return Err("the ship does not come back".into());
+    }
+    fight.drive.run(Command::default(), 0.4);
+    let later = state(&mut fight)?.ok_or("the missile ended too early")?;
+    let mut seconds = 1.5;
+    while state(&mut fight)?.is_some() && seconds < 60.0 {
+        fight.drive.run(Command::default(), 0.5);
+        seconds += 0.5;
+    }
+    check(
+        before.0 == Some(craft)
+            && before.1 != after.1
+            && alone.0.is_none()
+            && later.0.is_none()
+            && later.1 == alone.1
+            && seconds < 60.0,
+        format!(
+            "it turned from {:.1?} to {:.1?} m/s behind the ship. Without the ship it had the target {:?} and flew with {:.1?} m/s, and 0.4 s after the ship had come back it had the target {:?} and flew with {:.1?} m/s. It ended after {seconds} s",
+            before.1, after.1, alone.0, alone.1, later.0, later.1
+        ),
+    )
+}
+
 /// The origin of the cell moves while a missile follows a ship. It hits at the same
 /// time as without that.
 fn origin_moves() -> Result<String, String> {
@@ -733,6 +797,7 @@ pub fn probes() -> Checks {
             "a loaded game and a client have the same missiles",
             goes_on(),
         ),
+        ("a missile whose target leaves space", target_leaves()),
         (
             "a move of the origin changes no hit of a missile",
             origin_moves(),

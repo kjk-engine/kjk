@@ -186,6 +186,7 @@ pub(super) struct SeatCells {
     set: Vec<SeatCell>,
     body: Option<SimId>,
     hidden: Arc<BTreeSet<SimId>>,
+    sealed: Arc<BTreeSet<SimId>>,
     crossings: CrossingList,
     gates: Vec<u32>,
     /// How many of the next sends have to go because the gates changed.
@@ -661,6 +662,7 @@ impl World<'_> {
     ) {
         cells.body = wanted.body;
         cells.hidden = wanted.hidden.clone();
+        cells.sealed = wanted.sealed.clone();
         let mut had = std::mem::take(&mut cells.set);
         for interest in wanted.cells.iter().take(MAX_CELLS) {
             let known = (had.iter()).position(|cell| cell.interest.cell == interest.cell);
@@ -1433,6 +1435,7 @@ impl SeatCells {
             conn_id: conn.id,
             body: self.body,
             hidden: self.hidden.clone(),
+            sealed: self.sealed.clone(),
             crossed: crossed.map(|crossing| crossing.entity).collect(),
             universe: UniversePart {
                 tick: host.tick,

@@ -228,7 +228,7 @@ fn hidden_entity(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
         .filter(|(_, row)| row.id != RARE)
         .map(|(at, _)| Pick::Now(at))
         .collect();
-    let redacted = snapshot.redacted(&[RARE].into());
+    let redacted = snapshot.redacted(&[RARE].into(), &BTreeSet::new());
     // How often the number is in the bytes that leave the host, and the
     // snapshot that the client rebuilds.
     let told = |redacted: Option<&sim::Redacted>| {
@@ -261,11 +261,13 @@ fn hidden_entity(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
         ]
     });
     let expected = [picks.len(), 1, 1, 1, 1, 1, 0, 0, 0, 0, 0];
-    let stranger = snapshot.redacted(&[SimId(RARE.0 - 1)].into());
+    let stranger = snapshot.redacted(&[SimId(RARE.0 - 1)].into(), &BTreeSet::new());
     let same = stranger.is_some_and(|told| {
         told.tail == state.parts.tail && told.tail_cold(&state.parts) == state.parts.tail_cold
     });
-    let nobody = snapshot.redacted(&BTreeSet::new()).is_none();
+    let nobody = snapshot
+        .redacted(&BTreeSet::new(), &BTreeSet::new())
+        .is_none();
     probes.check(
         "rows: an entity that the receiver may not know of",
         "its number is nowhere in the bytes that leave the host, although the tail names it in every place that can name an entity; what is about other entities stays; and a tail that names no hidden entity is unchanged",

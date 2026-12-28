@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use sim::craft::CraftShot;
 use sim::determinism::{self, Run, Setup};
 use sim::{EntityPart, Parts, SimId, SimRng, Snapshot, SnapshotHash, Stash, StepReason};
 
@@ -26,6 +27,7 @@ use super::{
     OP_KEEP, OP_NEW, Rebuilt, ServerRing, Stepped, decode, decode_frame, encode, encode_frame,
     put_varint,
 };
+use crate::session::drawn_probes;
 
 /// One check: what it expects, what it found, and whether that passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -590,6 +592,16 @@ pub fn synthetic() -> Probes {
         same && delta.len() == 7 + 12,
     );
 
+    let mut now = base.clone();
+    now.tail_end[1] ^= 1;
+    let (delta, same) = round_trip(Some(&base), &now);
+    probes.check(
+        "end of the tail",
+        "a byte of it changed: its masks and the byte (4), a byte each for the crafts and the shots before it, plus the 13 of an unchanged snapshot",
+        format!("{} bytes, rebuilt {same}", delta.len()),
+        same && delta.len() == 13 + 2 + 4,
+    );
+
     let edits: [(&str, &[(u32, usize)]); 7] = [
         (
             "new between",
@@ -695,6 +707,34 @@ pub fn synthetic() -> Probes {
         "Parts::hash and Parts::bytes match Snapshot::hash and Snapshot::encode byte for byte",
         format!("hash={hash_matches}, bytes={bytes_match}"),
         hash_matches && bytes_match,
+    );
+
+    // Six ships fight. Some shots of the first snapshot are gone in the second one.
+    let fight = |tick: u64| {
+        let mut snapshot = Snapshot::clone(&sim_run.last);
+        snapshot.tick = tick;
+        drawn_probes::fight(&mut snapshot, 6);
+        let parts = snapshot.split();
+        let is_whole = parts.shots.len() == 2 + snapshot.shots.len() * CraftShot::BYTES;
+        (snapshot.shots.len(), is_whole, parts)
+    };
+    let ((before, first_is_whole, base), (after, last_is_whole, now)) = (fight(900), fight(950));
+    let mut found = Vec::new();
+    for base in [None, Some(&base)] {
+        let mut delta = Vec::new();
+        encode(base, &now, &mut delta);
+        let same = decode(base, &delta).is_ok_and(|parts| parts.hash() == now.hash());
+        found.push((delta.len(), same));
+    }
+    probes.check(
+        "ships and shots",
+        "a shot takes CraftShot::BYTES, and ships with shots are rebuilt from nothing and from an earlier snapshot",
+        format!("{before} and {after} shots, whole {first_is_whole} and {last_is_whole}; bytes and rebuilt: {found:?}"),
+        before > 0
+            && after > 0
+            && first_is_whole
+            && last_is_whole
+            && found.iter().all(|(_, same)| *same),
     );
 
     frame_errors(&mut probes);
@@ -930,6 +970,13 @@ fn decoder_errors(probes: &mut Probes, base: &Parts) {
             "keep without baseline",
             "a keep in a keyframe: Invalid",
             vec![2, 0, ((1 << 3) | OP_KEEP) as u8, 0, 2, 0],
+            false,
+            "invalid",
+        ),
+        refused(
+            "keyframe without its end",
+            "a keyframe whose tail does not say that crafts, shots and the tail's end follow: Invalid",
+            [2, 0, 0, 2, 0].into_iter().chain([0; 10]).collect(),
             false,
             "invalid",
         ),

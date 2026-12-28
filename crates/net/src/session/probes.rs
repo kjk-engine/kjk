@@ -2010,6 +2010,36 @@ fn pause_rules(probes: &mut crate::probes::Probes) {
         found.iter().zip(&wanted).all(|(found, wanted)| found.as_ref() == Some(wanted)),
         format!("{found:?}"),
     );
+    // A wait and another action of a player.
+    let waits = |is_refused: bool| -> Option<Vec<Action>> {
+        let (mut server, snapshot) = host_of(1);
+        if is_refused {
+            server.refuse_waits();
+        }
+        let mut hand = Hand::join(&mut server, NetTime(0), Peer::Local(1), None).ok()?;
+        let loaded = Message::Loaded {
+            epoch: 0,
+            tick: snapshot.tick,
+            check: crate::codec::Stepped::new(&snapshot).check(),
+        };
+        hand.send(&mut server, NetTime(0), &loaded);
+        for action in [Action::SkipTime { seconds: 60 }, Action::Holster] {
+            hand.send(&mut server, NetTime(0), &Message::Action(action));
+        }
+        let actions = server.actions().into_iter();
+        Some(actions.map(|(_, action)| action).collect())
+    };
+    let found = [false, true].map(waits);
+    probes.check(
+        "actions: who can move the clock",
+        "a player asks for a wait and for another action; both reach the simulation, but on a server that refuses waits only the other one does",
+        found
+            == [
+                Some(vec![Action::SkipTime { seconds: 60 }, Action::Holster]),
+                Some(vec![Action::Holster]),
+            ],
+        format!("{found:?}"),
+    );
 }
 
 /// `try_start` respects `hold_loaded(true)` (withholding `Message::Loaded`

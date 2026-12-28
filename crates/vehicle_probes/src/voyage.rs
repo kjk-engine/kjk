@@ -4,8 +4,10 @@
 //! airlock into the station and back, sits down again, leaves the port and flies
 //! on with guns that fire. The origin of the space cell moves twice. So the run
 //! needs almost all of the arithmetic of frames that turn, of docking and of
-//! flight. The workflow `sim-determinism` compares the hashes of this run between
-//! Linux on x86-64, Linux on ARM and macOS on ARM.
+//! flight. A short drive with each of the other handling models follows.
+//!
+//! The workflow `sim-determinism` compares the hashes of this run between Linux on
+//! x86-64, Linux on ARM and macOS on ARM.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -16,23 +18,32 @@ use sim::{Command, SnapshotHash, buttons};
 use sim_world::craft::vehicle_buttons;
 
 use crate::docks::{ABOARD, GAP_M, INSIDE, Voyage, level_of, reload};
-use crate::{CELL as SPACE, Drive, TICKS_A_SECOND, holding, turning, vehicles};
+use crate::{CELL as SPACE, Drive, TICKS_A_SECOND, air, holding, rolling, turning, vehicles};
+
+/// Ticks and the hash of the universe after each of them.
+type Hashes = Vec<(u64, SnapshotHash)>;
 
 /// What a run ends with.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
     /// The hash of the universe after each second of the game, and the last one.
-    pub hashes: Vec<(u64, SnapshotHash)>,
+    pub hashes: Hashes,
+    /// The same for a drive with each handling model that this ship does not use.
+    pub drives: Vec<(&'static str, Hashes)>,
 }
 
 impl Report {
     /// One line for each hash. When two computers differ, the first line that is
     /// not the same says when it began.
     pub fn lines(&self) -> String {
-        (self.hashes.iter()).fold(String::new(), |mut lines, (tick, hash)| {
-            let _ = writeln!(lines, "voyage tick {tick} = {hash}");
-            lines
-        })
+        let mut lines = String::new();
+        let drives = self.drives.iter().map(|(name, hashes)| (*name, hashes));
+        for (name, hashes) in std::iter::once(("voyage", &self.hashes)).chain(drives) {
+            for (tick, hash) in hashes {
+                let _ = writeln!(lines, "{name} tick {tick} = {hash}");
+            }
+        }
+        lines
     }
 }
 
@@ -99,7 +110,41 @@ pub fn run(saves: bool) -> Result<Report, String> {
     let end = voyage.drive.step(Command::default(), None);
     let mut hashes = voyage.drive.hashes;
     hashes.push((voyage.drive.tick, end.universe_hash()));
-    Ok(Report { hashes })
+    Ok(Report {
+        hashes,
+        drives: drives()?,
+    })
+}
+
+/// Ten seconds with each handling model that is not the one for space.
+fn drives() -> Result<Vec<(&'static str, Hashes)>, String> {
+    let ahead = Command {
+        forward: 127,
+        ..Command::default()
+    };
+    let up = Command { up: 127, ..ahead };
+    let vehicles = [
+        ("hover", Drive::riding()?, ahead),
+        ("atmosphere", air::courier()?, up),
+        ("wheeled", rolling::uphill(rolling::ROVER, 1.6)?, ahead),
+        ("walker", rolling::uphill(rolling::WALKER, 4.0)?, ahead),
+        ("rail", rolling::racing()?, ahead),
+    ];
+    let mut hashes = Vec::new();
+    for (model, mut drive, start) in vehicles {
+        let from = drive.body()?.body.pos.metres_f32();
+        drive.run(start, 4.0);
+        let aside = Command { right: 90, ..ahead };
+        drive.run(turning(aside, [0.2, -0.3, 0.5]), 4.0);
+        drive.run(Command::default(), 2.0);
+        let to = drive.body()?.body.pos.metres_f32();
+        let way = (to[0] - from[0]).hypot(to[1] - from[1]);
+        if way < 5.0 {
+            return Err(format!("the vehicle with {model} moved only {way:.1} m"));
+        }
+        hashes.push((model, drive.hashes));
+    }
+    Ok(hashes)
 }
 
 fn repeats() -> Result<String, String> {
@@ -111,13 +156,18 @@ fn repeats() -> Result<String, String> {
         if let Some(((tick, _), _)) = differs {
             return Err(format!("{what} differs in tick {tick} or before"));
         }
+        let drives = first.drives.iter().zip(&other.drives);
+        if let Some(((model, _), _)) = drives.into_iter().find(|(own, theirs)| own != theirs) {
+            return Err(format!("{what} differs in the drive with {model}"));
+        }
     }
     let (last, _) = first.hashes.last().ok_or("no hash")?;
     check(
         first == second && first == saved,
         format!(
-            "{:.0} s of the game, also when it is saved and loaded four times",
-            *last as f32 / TICKS_A_SECOND as f32
+            "{:.0} s of the game, also when it is saved and loaded four times, and drives with {} other handling models",
+            *last as f32 / TICKS_A_SECOND as f32,
+            first.drives.len()
         ),
     )
 }

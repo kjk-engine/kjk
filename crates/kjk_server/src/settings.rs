@@ -45,6 +45,9 @@ pub struct Settings {
     /// The most that each player is sent, in thousands of bytes per second. With 0 there is no
     /// limit.
     pub player_kb_s: u32,
+    /// A player in space is sent only the ships that the sensors have found, and hears of the
+    /// goods of a ship only after a scan.
+    pub hide_unknown_ships: bool,
     /// Players have to have the same build. Without the setting it is that of the program.
     pub build: String,
     /// Record files that change the star systems and the vehicles.
@@ -88,6 +91,7 @@ impl Settings {
                 false => None,
             },
             player_kb_s: all.number("player_kb_s", 0, 0..=100_000)?,
+            hide_unknown_ships: all.flag("hide_unknown_ships", false)?,
             build: all.text_or("build", env!("KJK_GIT_SHA"))?,
             records: all.texts("records")?.into_iter().map(path).collect(),
             games: match (all.has("kotor1"), all.has("kotor2")) {

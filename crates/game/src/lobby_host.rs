@@ -589,10 +589,16 @@ fn rules_of(profile: Option<&LoadedProfile>) -> SessionRules {
     session::mod_campaign::session_rules(mods.map(|of| &of.manifest))
 }
 
-/// How many players a lobby with `profile` has room for. The project of the profile decides it,
-/// and else there is room for the main character and two companions.
+/// How many players a lobby with `profile` has room for. The project of the profile decides it.
+/// Otherwise there is room for the main character and two companions, or for
+/// `party.seats.own_characters` players when each guest has a character of their own.
 pub fn seats_of(profile: Option<&LoadedProfile>) -> u8 {
-    rules_of(profile).most_seats(SLOTS as u8)
+    let rules = rules_of(profile);
+    let usual = match rules.guests {
+        GuestPlays::Character => rules::DEFAULTS.party.seats.own_characters,
+        GuestPlays::Companion | GuestPlays::Nobody => SLOTS as u8,
+    };
+    rules.most_seats(usual)
 }
 
 /// Keeps the places of the lobby for the players of the save, by the `keys` of the save. Those of

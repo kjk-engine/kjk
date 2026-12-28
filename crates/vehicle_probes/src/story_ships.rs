@@ -18,8 +18,7 @@ use crate::boarding::stand_at;
 use crate::docks::level_of;
 use crate::guns::put_as;
 use crate::ship_areas::{DECK, DECKS};
-use crate::traffic::catalogs;
-use crate::travel::{DANTOOINE, FIELD, GUEST, PILOT, Trip, id};
+use crate::travel::{DANTOOINE, FIELD, GUEST, PILOT, Trip, catalogs_with, id};
 use crate::{BIKE, CELL as MEADOW, COURIER, Drive, ground};
 
 const SITES: &str = r#"
@@ -51,6 +50,7 @@ record = "probe.trade:site/field"
 module = "field"
 least_ms = 1500
 landings = [{ at = [-60.0, 60.0, 0.0], facing_deg = 90.0 }]
+story_ships = [{ ship = "probe.trade:vehicle/not_there", global = "WHERE_IS_IT", is = 30 }]
 "#;
 
 const AT_MEADOW: (&str, i32) = ("probe.trade:site/meadow", 15);
@@ -64,7 +64,7 @@ const AT_SEATS: [[f32; 3]; 2] = [[39.4, 25.4, 0.0], [40.6, 25.4, 0.0]];
 /// other areas, as in a campaign with flights.
 fn in_meadow(has_flights: bool) -> Result<Trip, String> {
     let text = [SITES, DECKS].concat();
-    let (vehicles, universe) = catalogs(&text)?;
+    let (vehicles, universe) = catalogs_with("probe.trade", &[("story.rec.toml", &text)])?;
     let universe = Arc::new(universe);
     let level = level_of("meadow", ground(), &Arc::new(vehicles));
     let level = level.with_universe(Arc::clone(&universe));
@@ -273,6 +273,19 @@ fn only_with_flights() -> Result<String, String> {
     )
 }
 
+/// A project can use the star systems of a game without its ships.
+fn has_no_record() -> Result<String, String> {
+    let mut trip = in_meadow(true)?;
+    let before = trip.drive.universe.active_cell_ids();
+    trip.story_says(30)?;
+    let after = trip.drive.universe.active_cell_ids();
+    let ships = trip.couriers().len();
+    check(
+        ships == 0 && before == after,
+        format!("{ships} ships came. The cells were {before:?}, and then {after:?}"),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("the story has a ship, and the players fly it", flies()),
@@ -285,5 +298,6 @@ pub fn probes() -> Checks {
             "a game without flights has no such ship",
             only_with_flights(),
         ),
+        ("the story names a ship without a record", has_no_record()),
     ]
 }

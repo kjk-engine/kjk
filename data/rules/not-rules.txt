@@ -450,6 +450,7 @@ crates/sim/src/interest.rs MAX_ALWAYS  # what a co-op client is sent, not what h
 crates/sim/src/interest.rs MAX_SEEN_CELLS  # what a co-op client is sent, not what happens: the most cells for one player
 crates/sim/src/interest.rs MOST_TOUCHING  # what a co-op client is sent, not what happens: the most ships that go as they are because they are near
 crates/sim/src/interest.rs PORTAL_M  # what a co-op client is sent, not what happens: how near a portal is when the cell behind it goes to the player's client
+crates/sim/src/interest.rs SEEN_RADII  # what a co-op client is sent, not what happens: from how many of its radii away a player sees a ship without sensors
 crates/sim/src/interest.rs TOUCH_S  # what a co-op client is sent, not what happens: in how many seconds a ship that goes as it is could touch the own one
 crates/sim/src/instance.rs KEPT_TABLES  # a buffer's size: the instance tables a thread keeps
 crates/sim/src/inventory.rs BELT  # an equipment slot number
@@ -1847,6 +1848,7 @@ crates/sim/src/action.rs ORDER_WING  # a player action's wire tag
 crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
 crates/sim/src/action.rs USE_SCREEN  # a player action's wire tag
 crates/sim/src/action.rs BRING_CHARACTER  # a player action's wire tag
+crates/sim/src/action.rs HOST  # an action's tag in recordings
 crates/sim/src/brought.rs MOST_CLASSES  # a wire limit: the classes of a character that a guest brings along
 crates/sim/src/brought.rs MOST_ITEMS  # a wire limit: the items of a character that a guest brings along
 crates/sim_world/src/step.rs ALL  # what can have become of the character of a player who is away, a list

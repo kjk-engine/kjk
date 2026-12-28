@@ -1039,7 +1039,9 @@ change what the sensors find, for all vehicles or only for some
 (`docs/modding-sdk/tier3-spec.md`, section "Decisions about space").
 
 The list exists only on the host. The host sends each player who joined the list of that player's
-own ship, up to five times a second.
+own ship, up to five times a second. The ships that are not in the list are sent too, because the
+game draws them. A server can hold them back (the setting `hide_unknown_ships` in
+[`SERVER.md`](SERVER.md)).
 
 ### Guided missiles
 
@@ -1872,7 +1874,7 @@ The game writes these values for layouts and view mods. On foot only
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on
@@ -2034,7 +2036,8 @@ instead of 3, and it may be up to 62 ticks ahead. A ship is further off than a b
 after the same loss, because it is about four times as fast.
 
 The check `voyage` flies a ship to a station that turns, docks, walks through the
-airlock both ways, flies on and fires, and moves the origin of the cell twice. The
+airlock both ways, flies on and fires, and moves the origin of the cell twice. After that
+a player drives a vehicle of each other handling model for 10 seconds. The
 workflow `sim-determinism` makes this run on Linux with an x86-64 and an ARM
 processor, on macOS and on Windows, and it compares the hash of every second.
 
@@ -2154,7 +2157,8 @@ Ships in open space fly in cells that the universe makes by itself
 other get into one cell. A group that has been more than 20 km away from the others
 for 10 seconds gets a cell of its own. The origin of a cell moves along with its
 ships. A cell that no player needs is stored, and it comes back when a ship comes
-close. The numbers are in `data/rules/space.toml`.
+close. The numbers are in `data/rules/space.toml`. The host can keep the cell of a ship
+active with the order `HostOrder::KeepActive`.
 
 A host has to turn this on. The server does it for its universes, and the game does it for
 a campaign with flights (`game::campaign_host`). KOTOR and TSL without flights never do.
