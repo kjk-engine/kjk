@@ -11,8 +11,8 @@ use sim_core::craft::{MOST_STAT_EFFECTS, STAT_EFFECTS_OF_MOD, Stat};
 use sim_core::quat::cross;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 use sim_core::{
-    CellFrame, CraftPos, DetQuat, FrameForces, GravityField, InternId, Medium, PartInstanceId,
-    Rebase, RigidXform, SimId,
+    CellFrame, CellKind, CraftPos, DetQuat, FrameForces, GravityField, InternId, Medium,
+    PartInstanceId, Rebase, RigidXform, SimId,
 };
 
 use crate::travel::{Charts, Travel};
@@ -48,6 +48,9 @@ pub struct CellPhysics {
     pub gravity: GravityField,
     pub medium: Medium,
     pub forces: Option<FrameForces>,
+    /// Whether only the characters nearest to a player act in every tick. It is so in open
+    /// space and inside of ships.
+    pub slows_people: bool,
 }
 
 impl CellPhysics {
@@ -57,6 +60,7 @@ impl CellPhysics {
             gravity: frame.gravity,
             medium: frame.medium,
             forces: frame.forces,
+            slows_people: matches!(frame.kind, CellKind::Space | CellKind::Interior),
         }
     }
 
@@ -1076,6 +1080,17 @@ impl Wing {
     }
 }
 
+/// A place out of the reach of the new frame stays as it is.
+impl Rebase for Order {
+    fn rebase(&mut self, way: RigidXform) {
+        if let Self::Hold(place) | Self::Go(place) = self
+            && let Some(there) = way.apply_craft(*place)
+        {
+            *place = there;
+        }
+    }
+}
+
 /// What an AI pilot was told to do.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Order {
@@ -1320,14 +1335,9 @@ impl CraftPilot {
 /// again soon.
 impl Rebase for CraftPilot {
     fn rebase(&mut self, way: RigidXform) {
-        let held = ([Some(&mut self.order), self.planned.as_mut()]
-            .into_iter()
-            .flatten())
-        .filter_map(|order| match order {
-            Order::Hold(place) | Order::Go(place) => Some(place),
-            _ => None,
-        });
-        for place in [&mut self.place, &mut self.away].into_iter().chain(held) {
+        self.order.rebase(way);
+        self.planned.rebase(way);
+        for place in [&mut self.place, &mut self.away] {
             if let Some(there) = way.apply_craft(*place) {
                 *place = there;
             }

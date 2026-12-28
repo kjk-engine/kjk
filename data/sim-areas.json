@@ -28,7 +28,8 @@
       "moves",
       "walk",
       "skeleton/",
-      "world/movement"
+      "world/movement",
+      "world/paces"
     ],
     "world_kotor": [
       "script/",

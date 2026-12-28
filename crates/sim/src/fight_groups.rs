@@ -239,6 +239,7 @@ pub fn run(
         gravity: GravityField::ZeroG,
         medium: Medium::Vacuum,
         forces: None,
+        slows_people: false,
     });
     world.world.insert_resource(CraftHitLog::default());
     if terms.detail == Detail::Simple {

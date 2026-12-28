@@ -1657,6 +1657,7 @@ fn populate_resources(
         gravity: level.kind().gravity(),
         medium: level.kind().medium(),
         forces: None,
+        slows_people: false,
     });
     world.insert_resource(sim_world::craft::CraftShots(snapshot.shots.clone()));
     world.insert_resource(sim_world::craft::CraftHits::default());

@@ -378,7 +378,12 @@ fn pull_on(
 /// of what re-stepping costs (the authority moves everyone).
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
-    (module, clock, physics): (Res<Module>, Res<Clock>, Res<CellPhysics>),
+    (module, clock, physics, slow): (
+        Res<Module>,
+        Res<Clock>,
+        Res<CellPhysics>,
+        Res<super::paces::Slow>,
+    ),
     (inputs, grenade_keys, hooks, saber_move_hooks, mut mod_components, modes): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
@@ -703,6 +708,9 @@ pub(super) fn move_actors(
     let _ = &mut move_meter;
     for (id, avatar, object, sheet, player, fighting) in actors.iter_mut() {
         let (id, avatar, object, sheet) = (*id, *avatar, *object, *sheet);
+        let Some(clock) = slow.clock(id.0, &clock) else {
+            continue;
+        };
         let placed_object = object;
         let ridden = super::craft_mounts::ridden_as(&ridden, id.0);
         if predicting && avatar.is_none() {

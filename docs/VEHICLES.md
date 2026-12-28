@@ -417,6 +417,12 @@ at once. The rule `space.insides.most_share` sets this share. A room that nobody
 its place when an area or a group of ships in space needs it, and it comes back later. A player
 whose ship has no room at the moment stays in the seat.
 
+In such a room and in open space, only 48 characters act in every tick of the game. These are
+the characters of the players and those nearest to them. The others act in every fifth tick, and
+then they do as much as in five ticks. The rules are `space.cells.most_lively` and
+`space.cells.slow_every`. The limit counts for each room and each part of space alone, because
+each of them is stepped on a thread of its own. An area on the ground has no such limit.
+
 #### Gravity inside of a ship
 
 People inside of a ship notice nothing of its flight, unless the record has `feels_flight = true`.

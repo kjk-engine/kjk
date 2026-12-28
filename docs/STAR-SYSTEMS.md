@@ -371,6 +371,12 @@ lanes_only = 1
 | `launch_charge_s` | 4 | How long a ship prepares before it takes off, in seconds. |
 | `arrive_km`, `arrive_radii` | 15, 0.1 | How far from a surface a ship comes out. The first number is in kilometres and the second one in radii of the body. The larger distance counts. |
 
+A ship waits before it comes out of a jump or rises from an area when 300 other ships are
+already within 20 km of that place. It asks again every second and comes out as soon as there
+are fewer. The limit is a number of ships and not the time that the computer needs for them,
+because a recording must have the same result on every computer. Rules of another crate can
+have another limit (`TravelRules::waits`), and a mod can change the answer.
+
 A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
 `most_s`. A damaged drive takes longer, up to twice as long.
 
@@ -738,7 +744,10 @@ because they compare the records with `planetary.2da` and with the areas. The ga
   squad, and it rests in there. That cell is nowhere until the ship arrives.
 - When something else is in the ship's cell, the universe makes the cell for the journey as
   soon as the charge begins (a berth). The clients of the players on board have the time of
-  the charge to load it. The ship then waits for them for at most 4 seconds.
+  the charge to load it. The ship then waits for them for at most 30 seconds
+  (`cells.journey_wait_ms` in `data/rules/space.toml`). The same wait is at the end of a
+  journey. Ships that only fly close to each other wait for at most 4 seconds, because they
+  would otherwise not see each other in the meantime (`cells.client_wait_ms`).
 - `crates/sim/src/universe_landing.rs` moves ships between space and an area. A ship that
   lands rests in its cell until the area is an active cell (`Universe::wanted_sites` tells
   the host which areas are needed), the clients have it, and a landing place is free. Then

@@ -970,7 +970,7 @@ impl Universe {
         let rules = self.rules();
         let most_ms = match self.space.journeys.is_on_way(berth.cell) {
             true => rules.space.cells.handoff_wait_ms,
-            false => rules.space.cells.client_wait_ms,
+            false => rules.space.cells.journey_wait_ms,
         };
         !self.waits.on || berth.seats.iter().all(has) || waited_ms >= most_ms
     }

@@ -114,6 +114,7 @@ mod history;
 pub mod item_uses;
 pub mod locks;
 pub mod objects;
+mod paces;
 pub mod remote;
 pub mod uses;
 pub use history::REWIND_MS;
@@ -1677,6 +1678,7 @@ impl SimWorld {
             .is_empty();
         self.world.resource_mut::<DespawnedIds>().track = tracked;
         component_kinds::before_step(&mut self.world);
+        paces::choose(&mut self.world);
         self.schedule.run(&mut self.world);
         // Drop component rows for despawned entities at the end of every step
         // (rather than inside `snapshot()`) so `advance_only` and `step` keep

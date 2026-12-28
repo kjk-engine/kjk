@@ -438,7 +438,7 @@ fn has_charge_mark(fighter: &crate::combat::Fighter) -> bool {
 /// The think system (see the module documentation).
 #[allow(clippy::type_complexity)]
 pub(super) fn think(
-    clock: Res<Clock>,
+    (clock, slow): (Res<Clock>, Res<super::paces::Slow>),
     level: Res<Static>,
     scripts: Res<super::scripts::Scripts>,
     (
@@ -1268,6 +1268,9 @@ pub(super) fn think(
     );
     let traffic = Traffic::of(level.0.vehicles(), &crafts);
     for (id, avatar, object, sheet, player, mut fighting) in minds {
+        let Some(clock) = slow.clock(id.0, &clock) else {
+            continue;
+        };
         let fighter = &mut fighting.0;
         if fighter.alive() && super::craft_mounts::ridden_as(&ridden, id.0).is_some() {
             super::craft_mounts::reins(fighter);
