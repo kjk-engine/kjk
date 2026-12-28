@@ -2304,6 +2304,11 @@ seat, and holds the hands and the feet to their places. The check `riders` of `k
 player get on a bike and off it, and it measures each step of the drawn way. The check `hands and
 feet` measures how close a hand and a foot come to a place (`crates/game/src/limbs.rs`).
 
+The group `vehicle systems` of `kjk sim probes` builds every system that draws vehicles, ships and
+space, with the renderer of the game and without a window. A system that asks for the same data twice
+compiles, but the game stops with the error B0002 when it starts. This group finds such a system. The
+code is in `crates/game/src/system_probes.rs`.
+
 A shot is not an entity. `Snapshot::shots` has where it started, its speed and the
 time, and every computer works out where it is from these three. Only the host takes
 hull points away.
