@@ -1513,6 +1513,7 @@ crates/sim/src/world/craft_stages.rs MAX_DEPTH  # how many crafts can hold one a
 crates/sim/src/action.rs ENTER_SEAT  # a player action's wire tag
 crates/sim/src/action.rs MAKE_CHARACTER  # a player action's wire tag
 crates/sim/src/creation.rs NAME_LETTERS  # the longest name that fits on the screens of the other players
+crates/sim/src/world/craft_guns.rs SMALL_ARMS  # the name of the shot type that hand weapons have against a hull
 crates/sim/src/world/craft_seats.rs AT_SEAT_M  # how far from its seat a character is that the universe has just put there
 crates/sim/src/world/craft_seats.rs DROP_M  # how far the ground is looked for under the place where a character leaves a vehicle
 crates/sim_world/src/input.rs BITS  # a wire size: the bits of each steering axis
@@ -1993,6 +1994,7 @@ crates/space_core/src/hyperdrive.rs KEYS  # model key schema table for the built
 crates/space_core/src/hyperdrive.rs MOST_SHIPS  # So many ships are the most that one place in space can have at full detail
 crates/space_core/src/hyperdrive.rs MOST_STAGES  # The most parts that a jump can have
 crates/space_core/src/market.rs KEYS  # model key schema table for the built-in market price model
+crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the rooms of the Ebon Hawk that have another name in KOTOR 2
 crates/space_kotor/src/lib.rs KOTOR  # embedded built-in K1 space record file entry
 crates/space_kotor/src/lib.rs TSL  # embedded built-in TSL space record file entry
 crates/space_kotor/src/lib.rs EBON_HAWK  # embedded built-in record file entry of the Ebon Hawk

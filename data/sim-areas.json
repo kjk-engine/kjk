@@ -82,6 +82,7 @@
     ],
     "vehicles": [
       "world/craft_around",
+      "world/craft_decks",
       "world/craft_docks",
       "world/craft_objects",
       "world/craft_pods",
