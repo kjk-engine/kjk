@@ -340,7 +340,7 @@ pub(super) fn containers(
             // those, `CSWGuiContainer::SetupGiveMode`), once a step.
             Action::Put { item, count, .. } => {
                 let givable = state.items.get(&item).is_some_and(|held| {
-                    held.holder == crate::inventory::PARTY && held.slot.is_none() && !held.plot
+                    held.holder == state.pack_of(who.0) && held.slot.is_none() && !held.plot
                 });
                 if !givable || count == Some(0) || put_now.contains(&item) {
                     refuse(&mut notices, Notice::CannotUse);

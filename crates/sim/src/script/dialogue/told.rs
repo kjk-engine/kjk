@@ -22,6 +22,8 @@ pub struct Told {
     pub barks: Vec<Bark>,
     pub tokens: BTreeMap<i32, String>,
     pub picked: Option<PickedReply>,
+    /// The place stands still while any of its players talks (`Conversations::StopPlace`).
+    pub stops_place: bool,
 }
 
 impl Told {
@@ -46,11 +48,16 @@ impl Told {
     /// (`party`), or each of the seats' bodies (`seat_bodies`, at least
     /// one) stands in one.
     pub fn holds_world(&self, seat_bodies: &[ObjectId]) -> bool {
-        holds_world(&self.conversations, seat_bodies)
+        holds_world(&self.conversations, self.stops_place, seat_bodies)
     }
 
     pub(crate) fn encode(&self, out: &mut Writer) {
-        encode_told(out, &self.conversations, &self.barks, &self.tokens);
+        encode_told(
+            out,
+            (&self.conversations, self.stops_place),
+            &self.barks,
+            &self.tokens,
+        );
         encode_picked(out, self.picked.as_ref());
     }
 
@@ -94,6 +101,8 @@ impl Told {
                 .collect::<Result<_, _>>()?;
             let (shown_ms, until_ms) = (input.u64()?, input.u64()?);
             let flags = input.u8()?;
+            // Every conversation says it, because it matters only while there is one.
+            told.stops_place |= flags & 32 != 0;
             // By seat, one each, below `MAX_SEATS`, at a reply offered: one
             // state, one encoding.
             let mut marks = BTreeMap::new();
@@ -227,7 +236,7 @@ pub(super) fn bodies(input: &mut Reader) -> Result<Vec<ObjectId>, DecodeError> {
 
 pub(super) fn encode_told(
     out: &mut Writer,
-    conversations: &[Conversation],
+    (conversations, stops_place): (&[Conversation], bool),
     barks: &[Bark],
     tokens: &BTreeMap<i32, String>,
 ) {
@@ -250,7 +259,8 @@ pub(super) fn encode_told(
             | u8::from(c.paused) << 1
             | u8::from(c.party) << 2
             | u8::from(c.locked) << 3
-            | u8::from(c.runs_on) << 4);
+            | u8::from(c.runs_on) << 4
+            | u8::from(stops_place) << 5);
         out.u8(c.marks.len() as u8);
         for (seat, nth) in &c.marks {
             out.u8(*seat);

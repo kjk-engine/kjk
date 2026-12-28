@@ -333,6 +333,7 @@ impl Belongings {
                 };
             }
             by_id!(xp);
+            by_id!(hoards);
             by_id!(careers);
             by_id!(unspent);
             by_id!(party.ai_styles);
@@ -342,6 +343,12 @@ impl Belongings {
         // The credits of the party stay, but a player's own go along.
         let players = &mut from.mods.players;
         (to.mods.players).extend(players.extract_if(.., |_, player| goes(player.own)));
+        if !to.mods.players.is_empty() {
+            to.mods.own = from.mods.own;
+        }
+        if from.mods.players.is_empty() {
+            from.mods.own = Default::default();
+        }
         let purses = &mut from.mods.money;
         let own = purses.extract_if(.., |purse, _| match purse.owner {
             Owner::Holder(who) => everybody.contains(&who),
@@ -381,11 +388,15 @@ impl Belongings {
         }
         to.items.touch();
         to.xp.extend(&self.scripts.xp);
+        to.hoards.extend(&self.scripts.hoards);
         to.careers.extend(self.scripts.careers.clone());
         to.unspent.extend(&self.scripts.unspent);
         (to.party.ai_styles).extend(&self.scripts.party.ai_styles);
         to.levelling.extend(self.scripts.levelling.iter().cloned());
         let mods = &self.scripts.mods;
+        if to.mods.players.is_empty() {
+            to.mods.own = mods.own;
+        }
         for (seat, player) in &mods.players {
             let seat = seats.get(&Seat(*seat)).map_or(*seat, |seat| seat.0);
             to.mods.players.insert(seat, *player);

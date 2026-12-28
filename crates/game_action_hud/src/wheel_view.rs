@@ -674,8 +674,8 @@ impl Listed {
             list,
             kinds,
             chosen,
-            mines: sim::carried_mine_kits(&snapshot.goods, level),
-            mine: laid_kit(snapshot, level, (sheet, fighter), active),
+            mines: sim::carried_mine_kits(&snapshot.goods, level, means.me),
+            mine: laid_kit(snapshot, level, (means.me, sheet, fighter), active),
         }
     }
 

@@ -150,7 +150,8 @@ A script has no such function. It uses the events `actor.held` and `actor.releas
 ## Unconscious characters
 
 `set_unconscious(who, duration_ms, wakes_on_damage)` makes a character fall. With a duration of 0
-it lies there until a mod wakes it. `wake_actor(who)` wakes it.
+it lies there until a mod wakes it. `wake_actor(who)` wakes it. It also wakes a character of the
+players that lies there after a defeat (`campaign.md`, "Defeat").
 
 - It is no part of the fight. When the last enemy is unconscious, the fight is over.
 - It does not count as killed. The script for its death does not run, and nobody gets experience

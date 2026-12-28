@@ -306,7 +306,7 @@ pub(crate) fn run(
                 host_session(
                     &discovery,
                     HostSpec {
-                        seats: session::lobby::SLOTS as u8,
+                        seats: kjk_game::lobby_host::seats_of(spec.profile.as_deref()),
                         guests: sim::Guests::Companions,
                         save: started.save.as_ref(),
                         made: started.character.as_ref(),

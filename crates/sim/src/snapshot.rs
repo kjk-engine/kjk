@@ -3548,7 +3548,12 @@ impl Snapshot {
 pub struct Progress {
     /// The entry each quest has reached, the latest updated last.
     pub journal: Vec<(String, i32)>,
+    /// The party's XP, or that of the first player when each player has
+    /// their own.
     pub xp: i32,
+    /// The players with XP of their own, by seat. It is empty when the party
+    /// shares its XP (`script::mods::Shares`).
+    pub learners: Vec<(crate::script::mods::Purse, i32)>,
     /// The levels taken in play, by character id: its classes and levels
     /// in each (`State::careers`), what the level-up screen offers from.
     pub careers: std::collections::BTreeMap<u32, crate::levels::Career>,
@@ -3829,7 +3834,22 @@ impl Progress {
             out.u32(*id);
             out.u8(*npc);
         }
-        out.u8(u8::from(self.unjoined_switch));
+        let has_learners = !self.learners.is_empty();
+        out.u8(u8::from(self.unjoined_switch) | u8::from(has_learners) << 1);
+        if has_learners {
+            out.u8(self.learners.len() as u8);
+            for (who, xp) in &self.learners {
+                who.encode(out);
+                out.u32(*xp as u32);
+            }
+        }
+    }
+
+    /// The XP that counts for the level of `who`, a character of the party
+    /// (`script::State::learner`).
+    pub fn xp_of(&self, who: SimId) -> i32 {
+        let its = self.learners.iter().find(|(player, _)| player.has(who.0));
+        its.map_or(self.xp, |(_, xp)| *xp)
     }
 
     fn decode(input: &mut Reader) -> Result<Progress, DecodeError> {
@@ -3900,12 +3920,25 @@ impl Progress {
                 companions.insert(id, input.u8()?);
             }
         }
-        let unjoined_switch = input
-            .since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05)
-            && input.u8()? != 0;
+        let flags = match input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05)
+        {
+            true => input.u8()?,
+            false => 0,
+        };
+        let unjoined_switch = flags & 1 != 0;
+        let mut learners = Vec::new();
+        if flags & 2 != 0 {
+            for _ in 0..input.u8()? {
+                learners.push((
+                    crate::script::mods::Purse::decode(input)?,
+                    input.u32()? as i32,
+                ));
+            }
+        }
         Ok(Progress {
             journal,
             xp,
+            learners,
             careers,
             unspent,
             kills,

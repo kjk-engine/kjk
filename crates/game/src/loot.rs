@@ -473,7 +473,7 @@ fn show(
                 })),
                 "party": snapshot
                     .goods
-                    .carried(sim::inventory::PARTY)
+                    .carried(snapshot.goods.pack_of(me_id.unwrap_or(0)))
                     .map(|(_, item)| item.template.clone())
                     .collect::<Vec<_>>(),
                 "worn": me_id.map(worn_by),
@@ -545,7 +545,7 @@ fn show(
     // its plot ones); one given waits until the party no longer has it.
     let carried: Vec<_> = snapshot
         .goods
-        .carried(sim::inventory::PARTY)
+        .carried(snapshot.goods.pack_of(me_id.unwrap_or(0)))
         .filter(|(_, item)| !item.plot)
         .collect();
     given.0.retain(|asked| asked.waiting(&carried));

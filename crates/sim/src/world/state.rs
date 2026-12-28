@@ -9,6 +9,7 @@ use bevy_ecs::schedule::ScheduleConfigs;
 use bevy_ecs::system::ScheduleSystem;
 use sim_core::CellIds;
 use sim_world::craft::CraftBody;
+use sim_world::party::Pauses;
 
 pub(super) type EntityRow = (
     &'static Id,
@@ -455,6 +456,7 @@ impl SimWorld {
         let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
         mod_settings.register_mod_ids(&hooks.mod_ids);
         install_saber_move_hooks(&mut world, &hooks);
+        world.insert_resource(Pauses(hooks.session.pause));
         world.insert_resource(hooks);
         world.insert_resource(mod_settings);
         world.insert_resource(sim_v7::ModNavGoals::from_snapshot(&snapshot.mod_nav_goals));
@@ -602,6 +604,8 @@ impl SimWorld {
             active.refresh(&hooks.sim_modes);
         }
         install_saber_move_hooks(&mut self.world, &hooks);
+        let pauses = Pauses(hooks.session.pause);
+        self.world.insert_resource(pauses);
         self.world.insert_resource(hooks);
         {
             let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
@@ -2167,6 +2171,7 @@ fn mod_events(world: &mut World) {
     super::mod_prices::quote_prices(world);
     settle_mods(world);
     super::mod_interact::keep_up(world);
+    super::falls::defeat::defeats(world);
 }
 
 /// While a break holds, a player can still use the screen of a mod. The mod hears of it in the

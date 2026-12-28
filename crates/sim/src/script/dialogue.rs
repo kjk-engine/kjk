@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use fmt_odyssey::dlg::{Call, Dlg, Link, Node, NodeFade};
 use script_ncs::vm::{ObjectId, Value};
+use sim_core::campaign::Conversations;
 
 use super::actions::Action;
 use super::engine::{Bound, Engine, int, last, object, text, truth};
@@ -348,11 +349,18 @@ pub(super) fn bark(
 
 /// Whether one of `conversations` holds the world (S1): one holds every
 /// seat (`party`), or each of the seats' bodies (`seat_bodies`, at least
-/// one) stands in one. One in a cell that never stops (`runs_on`) does not
-/// count.
-fn holds_world(conversations: &[Conversation], seat_bodies: &[ObjectId]) -> bool {
+/// one) stands in one. With `stops_place` one of the bodies is enough. One in
+/// a cell that never stops (`runs_on`) does not count.
+fn holds_world(
+    conversations: &[Conversation],
+    stops_place: bool,
+    seat_bodies: &[ObjectId],
+) -> bool {
     let stopping = conversations.iter().filter(|c| !c.runs_on);
-    stopping.clone().any(|c| c.party)
+    let has_player = |c: &Conversation| seat_bodies.iter().any(|body| c.holds(*body));
+    stopping
+        .clone()
+        .any(|c| c.party || stops_place && has_player(c))
         || !seat_bodies.is_empty()
             && seat_bodies
                 .iter()
@@ -528,6 +536,9 @@ pub struct Talk {
     /// not carry it. The snapshot does, and `SimWorld::set_script_state`
     /// takes it from there.
     pub picked: Option<PickedReply>,
+    /// What a conversation of one player does to the others, as the project decides. Every step
+    /// sets it (`world::scripts`), so the script state's bytes do not carry it.
+    pub rule: Conversations,
 }
 
 /// Universe-global campaign fields of [`Talk`] (`PR 4.0a`).
@@ -556,6 +567,7 @@ pub struct TalkCell {
     pub(crate) hurt: Vec<ObjectId>,
     pub(crate) released: Vec<(ObjectId, Release)>,
     pub picked: Option<PickedReply>,
+    pub rule: Conversations,
 }
 
 impl Talk {
@@ -580,6 +592,7 @@ impl Talk {
             hurt,
             released,
             picked,
+            rule,
         } = self;
         (
             TalkCampaign {
@@ -603,6 +616,7 @@ impl Talk {
                 hurt,
                 released,
                 picked,
+                rule,
             },
         )
     }
@@ -630,6 +644,7 @@ impl Talk {
             hurt,
             released,
             picked,
+            rule,
         } = cell;
         Self {
             conversations,
@@ -650,6 +665,7 @@ impl Talk {
             hurt,
             released,
             picked,
+            rule,
         }
     }
 }
@@ -1070,7 +1086,12 @@ impl Talk {
     /// Whether a conversation under way holds the world (S1), the seats'
     /// bodies `seat_bodies`: what KOTOR's dialog state is to its barks.
     pub fn holds_world(&self, seat_bodies: &[ObjectId]) -> bool {
-        holds_world(&self.conversations, seat_bodies)
+        holds_world(&self.conversations, self.stops_place(), seat_bodies)
+    }
+
+    /// Whether the place stands still while any of its players talks.
+    pub(crate) fn stops_place(&self) -> bool {
+        self.rule == Conversations::StopPlace
     }
 
     /// [`Self::bark_line`] reading a live [`rules::RuleBook`].
@@ -1135,11 +1156,12 @@ impl Talk {
             barks: self.barks.clone(),
             tokens: self.tokens.clone(),
             picked: self.picked.clone(),
+            stops_place: self.stops_place(),
         }
     }
 
     pub(super) fn encode(&self, out: &mut Writer) {
-        encode_told(out, &self.conversations, &self.barks, &self.tokens);
+        encode_told(out, (&self.conversations, false), &self.barks, &self.tokens);
         out.u32(self.asked.len() as u32);
         for start in &self.asked {
             out.u32(start.owner.0);
@@ -1646,6 +1668,12 @@ fn cutscene(dlg: &Dlg) -> bool {
 }
 
 impl Step<'_> {
+    /// Whether a conversation of one player leaves the others alone, because the project says so.
+    /// One player alone plays as in the games.
+    fn is_private_rule(&self) -> bool {
+        self.state.talk.rule == Conversations::Private && self.view.together()
+    }
+
     /// The companion leading the party in its player's hands
     /// (`world::lent`), whose conversations are the party's as a
     /// player's own character's are (`party_pc`).

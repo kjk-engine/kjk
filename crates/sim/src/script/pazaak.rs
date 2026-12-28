@@ -76,7 +76,7 @@ pub(super) fn start(
     };
     let held = state
         .items
-        .held_by(crate::inventory::PARTY)
+        .held_by(state.pack_of(player.0))
         .map(|(_, item)| (item.template.as_str(), item.stack));
     let available = decks.owned(held);
     let gold = state.gold_of(state.payer(player.0));

@@ -1849,6 +1849,9 @@ crates/sim/src/handoff.rs FORMAT  # the format version of a ship that goes to an
 crates/sim/src/inventory.rs HAS_MORE  # the bit of the gold that says that purses and offers follow at the end
 crates/sim/src/script/engine.rs VEHICLES  # the number of the vehicle functions among the groups of script functions
 crates/sim/src/script/mods.rs HELD  # the holder of the items that trades without an answer took
+crates/sim/src/script/mods.rs OWN_EXPERIENCE  # bit flag in a save: the players have experience of their own
+crates/sim/src/script/mods.rs OWN_ITEMS  # bit flag in a save: the players have items of their own
+crates/sim/src/script/mods.rs SHARED_CREDITS  # bit flag in a save: the players share their credits
 crates/sim/src/script/state.rs ENTER_SEAT  # `ActionEnterSeat`'s and `ActionLeaveVehicle`'s codes in a save
 crates/sim/src/script/state.rs LEAVE_SEAT  # the code of `ActionLeaveVehicle` in a save
 crates/sim/src/script/vehicles.rs NOBODY  # what `GetVehicleFaction` gives when nobody is in the vehicle (`VEHICLE_FACTION_NONE`)

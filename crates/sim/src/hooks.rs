@@ -557,6 +557,11 @@ pub trait ModHooks: Send + Sync {
     /// keeps (`Recording::profile`).
     fn digest(&self) -> [u8; 32];
 
+    /// What the project of the profile decides about its sessions, without starting any mod.
+    fn session(&self) -> sim_core::campaign::SessionRules {
+        self.hooks().session
+    }
+
     /// `(mod_index, tag)` pairs of mod actions that run while the party is
     /// paused, in a step in which no time passes.
     fn pause_actions(&self) -> &[(u16, u16)] {

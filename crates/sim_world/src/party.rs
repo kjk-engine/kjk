@@ -3,6 +3,7 @@
 
 use bevy_ecs::prelude::Resource;
 use sim_core::SimId;
+use sim_core::campaign::PauseRule;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 
 use crate::input::Seat;
@@ -37,6 +38,18 @@ impl ReadyCheck {
             ready: input.u64()?,
             since_ms: input.u64()?,
         })
+    }
+}
+
+/// Who can pause the game, as the project decides. The server asks before a player's pause
+/// reaches the simulation, so only the pauses of mods look here.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pauses(pub PauseRule);
+
+impl Pauses {
+    /// Whether a mod can pause the game. A mod pauses it in the name of the host.
+    pub fn of_mods(self) -> bool {
+        self.0 != PauseRule::Nobody
     }
 }
 

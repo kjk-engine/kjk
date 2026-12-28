@@ -403,6 +403,7 @@ struct Gathered {
     items: u64,
     gold: i32,
     purses: Vec<(u8, i32)>,
+    packs: Vec<script::mods::Purse>,
     trades: BTreeMap<u32, crate::inventory::Trade>,
     costs: BTreeMap<u16, f32>,
     floor: BTreeMap<u32, (String, crate::inventory::Lying)>,
@@ -555,13 +556,13 @@ fn kill_xp(
     view: &View,
     library: &script::Library,
     state: &script::State,
-    dead: ObjectId,
+    (dead, by): (ObjectId, Option<u32>),
     book: &rules::RuleBook,
 ) -> i32 {
     let worth = || {
         let thing = view.thing(dead)?;
         let character = thing.character?;
-        let main = (view.thing(view.first_main_character(&state.party)))
+        let main = (view.thing(script::xp::main_character(view, state, by)))
             .and_then(|main| main.character)
             .map(|main| (main.faction, main.level));
         let (faction, level) = match main {
@@ -589,7 +590,8 @@ fn kill_xp(
         }
         let facts = view.facts(dead)?;
         let experience = library.experience();
-        let xp = state.xp(crate::inventory::PARTY);
+        let learner = by.map_or(state.first_learner(), |by| state.learner(by));
+        let xp = state.xp(learner);
         let potential = library.classes().potential_level(level, xp);
         if crate::combat::passive::Game::named(&view.module.game)
             != crate::combat::passive::Game::Tsl
@@ -1494,8 +1496,9 @@ pub(super) fn scripts(
         party_view: active_party_view,
     };
     let state = &mut scripts.state;
-    let own_credits = hooks.session.own_credits;
-    if own_credits || !state.mods.players.is_empty() {
+    state.talk.rule = hooks.session.conversations;
+    let shares = script::mods::Shares::of(&hooks.session);
+    if shares.any() || !state.mods.players.is_empty() {
         let acts = |seat: u8| seat_bodies.iter().find(|(of, _)| *of == seat);
         let here = seats.iter().map(|(seat, own)| {
             let acts = acts(seat.0).map_or(own.0, |(_, body)| body.0);
@@ -1506,7 +1509,19 @@ pub(super) fn scripts(
         let elsewhere = active_party_view.map(|view| view.seat_cells.keys());
         let elsewhere = elsewhere.into_iter().flatten().filter(|seat| is_away(seat));
         let elsewhere = elsewhere.map(|seat| seat.0).collect();
-        state.follow_rule(own_credits, &here, &elsewhere);
+        // A companion begins with what the first player has, as the party's companions do. Any
+        // other character begins with what its level needs.
+        let start = |state: &State, who: u32| {
+            let mut companions = state.party.available.values();
+            if companions.any(|npc| npc.object == Some(who)) {
+                return state.xp(state.first_learner());
+            }
+            let character = view.thing(ObjectId(who)).and_then(|thing| thing.character);
+            let level = character.map_or(1, |character| character.worn.level);
+            let needed = library.classes().next(level.saturating_sub(1));
+            needed.filter(|_| level > 1).unwrap_or(0)
+        };
+        state.follow_rule(shares, &here, &elsewhere, start);
     }
     // What the party had before this step. Another cell can have changed it since the last
     // one, and that cell tells the mods about it.
@@ -2128,8 +2143,8 @@ pub(super) fn scripts(
                 [Some(id.0), by],
                 &[("tag", tag)],
             ));
-            let xp = kill_xp(&view, library, state, id, book);
-            state.reward(xp, &mut scripts.notices);
+            let xp = kill_xp(&view, library, state, (id, by), book);
+            state.reward(&view, by, xp, &mut scripts.notices);
             script::xp::tell_pc_level(library, &view, state);
             if xp > 0 {
                 std::sync::Arc::make_mut(&mut progressed.0)
@@ -2410,7 +2425,7 @@ pub(super) fn scripts(
                         super::item_uses::Character {
                             id: ObjectId(id.0.0),
                             holder: if in_party(avatar, fighter) {
-                                crate::inventory::PARTY
+                                scripts.state.pack_of(id.0.0)
                             } else {
                                 id.0.0
                             },
@@ -2431,6 +2446,7 @@ pub(super) fn scripts(
             items: state.items.stamp(),
             gold: state.gold,
             purses: state.player_purses(),
+            packs: state.player_packs(),
             trades: state.trades.clone(),
             costs: state.cost_multipliers.clone(),
             floor: state.floor.clone(),
@@ -2664,7 +2680,10 @@ fn passes_on(
 /// (`now_ms`) is up.
 fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed) {
     use crate::snapshot::{Feedback, Kill, Status};
-    let xp = state.xp(crate::inventory::PARTY);
+    let xp = state.xp(state.first_learner());
+    let players = state.mods.players.values();
+    let players = players.filter(|_| state.mods.own.experience);
+    let learners: Vec<_> = players.map(|who| (*who, state.xp(who.own))).collect();
     let current = &progressed.0;
     let expired = current
         .kills
@@ -2686,6 +2705,7 @@ fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed)
         .collect();
     let unjoined_switch = state.is_object_switch();
     let differs = current.xp != xp
+        || current.learners != learners
         || current.journal != state.journal
         || current.careers != state.careers
         || current.unspent != state.unspent
@@ -2709,6 +2729,7 @@ fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed)
     if differs {
         shown.journal.clone_from(&state.journal);
         shown.xp = xp;
+        shown.learners = learners;
         shown.careers.clone_from(&state.careers);
         shown.unspent.clone_from(&state.unspent);
         shown.companions = companions;

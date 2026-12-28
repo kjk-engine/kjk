@@ -175,7 +175,7 @@ impl Engine<'_> {
                         self.library.quest_xp(tag, entry),
                         self.book,
                     );
-                    self.out.story_xp(self.state, xp);
+                    self.out.story_xp(self.view, self.state, xp);
                     super::xp::tell_pc_level(self.library, self.view, self.state);
                 }
                 Value::Int(0)

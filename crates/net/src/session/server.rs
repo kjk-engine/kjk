@@ -72,7 +72,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use sim::action::Action;
-use sim::{Announcement, CellId, Command, Parts, Seat, Snapshot, TickInput, TickRate};
+use sim::{Announcement, CellId, Command, Parts, PauseRule, Seat, Snapshot, TickInput, TickRate};
 
 pub use cells::{CellAbout, CellView, CellsStep, GroupMove, Kept, LEAVE_US};
 #[cfg(feature = "probes")]
@@ -256,6 +256,11 @@ const KEYFRAME_EVERY_US: u64 = 2_000_000;
 const KEYFRAME_WAIT_US: u64 = 6_000_000;
 /// The most actions of one player that wait for the next tick.
 pub const MAX_WAITING_ACTIONS: usize = 320;
+
+/// What a player reads whose pause the project does not allow.
+const NO_PAUSES: &str = "This game cannot be paused.";
+/// What a guest reads when only the host can pause the game.
+const NOT_THE_HOST: &str = "Only the host can pause this game or end the pause.";
 
 /// Whether one more `action` of `seat` may wait. One `Resume` always may, because
 /// in a break the others wait until it comes.
@@ -912,6 +917,8 @@ pub struct Server {
     /// connects: the first, unless a co-op lobby seated a guest there
     /// (`begin`).
     host_seat: u8,
+    /// Who can pause the game for everybody (`set_pause_rule`).
+    pause: PauseRule,
     /// Consecutive unchanged ticks with default commands and no actions.
     idle_ticks: u32,
     /// Last tick checked for per-mod component frame byte warnings.
@@ -983,6 +990,7 @@ impl Server {
             next_copy: 0,
             lobby: None,
             host_seat: 0,
+            pause: PauseRule::Anyone,
             last_comp_warn_tick: 0,
             comp_warn_counts: std::collections::BTreeMap::new(),
             mod_traffic: ModTraffic::default(),
@@ -1025,6 +1033,29 @@ impl Server {
     /// Updates whether this session uses Jedi Academy assets.
     pub fn set_ja_assets(&mut self, ja_assets: bool) {
         self.ja_assets = ja_assets;
+    }
+
+    /// Who can pause the game and end a pause, as the project decides. The pause of a player who
+    /// cannot do it never reaches the simulation, and the player is told so. `PauseRule::Host`
+    /// means the player whose program runs this server. A program without such a player gives
+    /// `PauseRule::Nobody` instead.
+    pub fn set_pause_rule(&mut self, rule: PauseRule) {
+        self.pause = rule;
+    }
+
+    /// Why the player in `seat` cannot do `action`, which begins or ends a pause. There is no
+    /// answer for every other action, and for a player who can do it.
+    fn no_pause(&self, seat: Seat, action: &Action) -> Option<&'static str> {
+        let begins = *action == Action::Break;
+        if !begins && *action != Action::Resume {
+            return None;
+        }
+        match self.pause {
+            PauseRule::Anyone => None,
+            PauseRule::Host => (seat.0 != self.host_seat).then_some(NOT_THE_HOST),
+            // A save can hold a pause from a time when the project had another rule.
+            PauseRule::Nobody => begins.then_some(NO_PAUSES),
+        }
     }
 
     /// Gives the co-op lobby the host's credentials for the other value of
@@ -2123,7 +2154,10 @@ impl Server {
                 let action = cells::action_without_cell(self.cells.as_deref(), switched, action)
                     .filter(|action| has_room(&self.actions, seat, action));
                 match action {
-                    Some(action) => self.actions.push((seat, action)),
+                    Some(action) => match self.no_pause(seat, &action) {
+                        Some(why) => self.notice(seat, why),
+                        None => self.actions.push((seat, action)),
+                    },
                     None => connection.stats.actions_dropped += 1,
                 }
             }

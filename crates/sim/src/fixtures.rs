@@ -1270,6 +1270,11 @@ fn mods() -> crate::script::mods::ModCampaign {
     crate::script::mods::ModCampaign {
         skipped_ms: 3_600_000,
         players: [(0, crate::script::mods::Purse { own: 1, acts: 2 })].into(),
+        own: crate::script::mods::Shares {
+            credits: true,
+            items: true,
+            experience: false,
+        },
         money: [
             (PurseId::credits_of(own), 60),
             (PurseId::credits_of(guild), 0),

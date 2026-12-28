@@ -388,6 +388,7 @@ impl Step<'_> {
             .map(|c| c.id)
             .collect();
         self.cut(own, why);
+        let is_private_rule = self.is_private_rule();
         let talk = &mut self.state.talk;
         let at = talk.index(id)?;
         for c in &mut talk.conversations {
@@ -401,7 +402,7 @@ impl Step<'_> {
         if computer {
             c.asker = user;
         }
-        c.party = !computer && !c.runs_on;
+        c.party = !computer && !c.runs_on && !is_private_rule;
         c.asking = ObjectId::INVALID;
         if c.party {
             self.out.changes.push(crate::script::Change::Gather {

@@ -157,7 +157,8 @@ pub(super) fn change(
         }
         InteractRequest::Wake { who } => {
             let entity = entity_of(world, who).ok_or(refusals::HOLDER)?;
-            if !fighting(world, entity)?.0.unconscious() {
+            let fighter = &fighting(world, entity)?.0;
+            if !fighter.unconscious() && !fighter.downed() {
                 return Err(refusals::NOT_NOW);
             }
             wake(world, who, "mod");

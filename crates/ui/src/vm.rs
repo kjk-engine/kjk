@@ -1448,8 +1448,8 @@ pub struct LobbyView {
     pub hero: Option<LobbyHeroView>,
     /// Every recruited companion, in the party selection screen's order.
     pub companions: Vec<LobbyCompanionView>,
-    /// The three player slots, the host's first.
-    pub slots: [Option<LobbySlotView>; 3],
+    /// A slot for each player that there can be, the host's first.
+    pub slots: Vec<Option<LobbySlotView>>,
     /// Where friends join ("192.168.1.20:7777"), shown to the host.
     pub address: String,
     /// Optional STUN join code ("K4P-9TX"), shown to the host beside `address`.

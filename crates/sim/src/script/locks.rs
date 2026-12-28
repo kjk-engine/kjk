@@ -9,7 +9,6 @@ use script_ncs::vm::{ObjectId, Value};
 use super::actions::Action;
 use super::engine::{Bound, Engine, int, object, truth};
 use super::{Change, Hook, Pending, Step, last};
-use crate::inventory::PARTY;
 use crate::module::Lock;
 use crate::world::locks::carried_tagged;
 
@@ -184,7 +183,7 @@ impl Step<'_> {
         let party = (self.view.thing(who))
             .and_then(|thing| thing.character.as_ref())
             .is_some_and(|character| character.party);
-        let holders = [Some(who.0), party.then_some(PARTY)];
+        let holders = [Some(who.0), party.then(|| self.state.pack_of(who.0))];
         let catalog = self.library.items();
         let Some(key) = (holders.into_iter().flatten())
             .find_map(|holder| carried_tagged(self.state, catalog, holder, &lock.key))

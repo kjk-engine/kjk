@@ -5,7 +5,9 @@ ready check: `PARTY.md`; the party's fall: `FALLING.md`.
 
 ## Seats and bodies
 - `kjk host` holds 3 seats (`--seats`; one more is refused "the host's 3
-  seats are all taken"). On a module the guests play the party's
+  seats are all taken"). A project can say how many players its world takes
+  (`[session] seats`), and the lobby then has as many places. With `guests =
+  "nobody"` the game does not open a lobby. On a module the guests play the party's
   companions (`--guests companions`); on the course, the duel floor and
   the ring a player each, and 2 seats unless told (every seat's player
   stands from the start, so a third would stand idle).

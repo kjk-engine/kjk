@@ -306,6 +306,7 @@ Guild has a speeder that only its members can use, and its members are enemies o
 | `relation.protected.changed` | The character. | `protected`, `reason` |
 | `relation.wanted.changed` | The character, if it is one. | `owner`, `group`, `faction`, `bounty`, `wanted`, `reason` |
 | `relation.group.changed` | The player's character. | `group`, `old_group`, `reason` |
+| `relation.group.defeated` | The first character of the group. | `group` |
 
 `reason` is the id of the mod that asked for the change, or `time` when the game did it because
 time passed. `owner` is `character`, `group`, `faction` or `world`.

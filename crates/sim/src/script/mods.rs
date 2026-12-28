@@ -147,9 +147,11 @@ pub struct ModCampaign {
     /// How far the campaign's clock is ahead of the time that was played, because somebody
     /// rested, waited or travelled.
     pub skipped_ms: u64,
-    /// The players by their seats, when each of them has credits of their own
-    /// (`[session.belongs_to]`). It is empty when the party has one purse for everybody.
+    /// The players by their seats, when each of them has something of their own
+    /// (`[session.belongs_to]`). It is empty when everything belongs to the party.
     pub players: BTreeMap<u8, Purse>,
+    /// What each of `players` has for themselves. Without players it is nothing.
+    pub own: Shares,
     /// Money beside the credits of the party (`State::gold`) and of the creatures
     /// (`State::purses`). The players' own credits are here too.
     pub money: BTreeMap<PurseId, i64>,
@@ -176,13 +178,81 @@ pub struct OpenScreen {
     pub about: Option<SimId>,
 }
 
-/// A player with credits of their own.
+/// A player with credits, items or experience of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Purse {
-    /// The player's own character. The credits are its.
+    /// The player's own character. The credits, the items and the experience are its.
     pub own: u32,
     /// The character that the player plays now.
     pub acts: u32,
+}
+
+impl Purse {
+    /// Whether the player plays `body` or has it as their own character.
+    pub fn has(&self, body: u32) -> bool {
+        self.own == body || self.acts == body
+    }
+
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        out.u32(self.own);
+        out.u32(self.acts);
+    }
+
+    pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        Ok(Self {
+            own: input.u32()?,
+            acts: input.u32()?,
+        })
+    }
+}
+
+/// What the character of each player has for itself, by the rules of the project. The party has
+/// the rest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shares {
+    pub credits: bool,
+    pub items: bool,
+    pub experience: bool,
+}
+
+/// The bits beside the number of players that say what is their own. A state from before them
+/// has players only when the credits are their own.
+const SHARED_CREDITS: u32 = 1 << 29;
+const OWN_ITEMS: u32 = 1 << 30;
+const OWN_EXPERIENCE: u32 = 1 << 31;
+
+impl Shares {
+    pub fn of(rules: &sim_core::campaign::SessionRules) -> Self {
+        let is_own = |of| of == sim_core::campaign::Belonging::Character;
+        Self {
+            credits: rules.own_credits,
+            items: is_own(rules.items),
+            experience: is_own(rules.experience),
+        }
+    }
+
+    pub fn any(self) -> bool {
+        self.credits || self.items || self.experience
+    }
+
+    /// The bits for a list of players.
+    fn bits(self) -> u32 {
+        let bit = |is_on: bool, bit| if is_on { bit } else { 0 };
+        bit(self.any() && !self.credits, SHARED_CREDITS)
+            | bit(self.items, OWN_ITEMS)
+            | bit(self.experience, OWN_EXPERIENCE)
+    }
+
+    /// Takes the bits off the number of players.
+    fn from_bits(count: u32) -> (Self, u32) {
+        let players = count & !(SHARED_CREDITS | OWN_ITEMS | OWN_EXPERIENCE);
+        let own = Self {
+            credits: players > 0 && count & SHARED_CREDITS == 0,
+            items: count & OWN_ITEMS != 0,
+            experience: count & OWN_EXPERIENCE != 0,
+        };
+        (own, players)
+    }
 }
 
 /// How long a player wants to rest or wait.
@@ -232,11 +302,10 @@ impl ModCampaign {
             return;
         }
         out.u64(self.skipped_ms);
-        out.u32(self.players.len() as u32);
+        out.u32(self.players.len() as u32 | self.own.bits());
         for (seat, player) in &self.players {
             out.u8(*seat);
-            out.u32(player.own);
-            out.u32(player.acts);
+            player.encode(out);
         }
         out.u32(self.money.len() as u32);
         for (purse, money) in &self.money {
@@ -275,10 +344,9 @@ impl ModCampaign {
         }
         let skipped_ms = input.u64()?;
         let mut players = BTreeMap::new();
-        for _ in 0..input.u32()? {
-            let seat = input.u8()?;
-            let (own, acts) = (input.u32()?, input.u32()?);
-            players.insert(seat, Purse { own, acts });
+        let (own_things, count) = Shares::from_bits(input.u32()?);
+        for _ in 0..count {
+            players.insert(input.u8()?, Purse::decode(input)?);
         }
         let mut money = BTreeMap::new();
         for _ in 0..input.u32()? {
@@ -297,6 +365,7 @@ impl ModCampaign {
         Ok(Self {
             skipped_ms,
             players,
+            own: own_things,
             money,
             trades,
             next_trade: input.u64()?,
@@ -481,54 +550,100 @@ impl State {
     /// each player has their own, or else the party's. The first player pays for a companion
     /// whom nobody plays.
     pub fn payer(&self, body: u32) -> u32 {
-        let mut players = self.mods.players.values();
-        let is_it = |player: &&Purse| player.own == body || player.acts == body;
-        let first = self.mods.players.values().next();
-        players
-            .find(is_it)
-            .or(first)
+        self.owner_of(self.mods.own.credits, body)
+    }
+
+    /// Who carries the items of a character of the party: the own character of the player who
+    /// plays it, when each player has their own items, or else the party. A companion whom
+    /// nobody plays uses the items of the first player.
+    pub fn pack_of(&self, body: u32) -> u32 {
+        self.owner_of(self.mods.own.items, body)
+    }
+
+    /// Whose experience a character of the party has: that of the player who plays it, when
+    /// each player has their own, or else the party's. A companion whom nobody plays has that
+    /// of the first player.
+    pub fn learner(&self, body: u32) -> u32 {
+        self.owner_of(self.mods.own.experience, body)
+    }
+
+    fn owner_of(&self, is_own: bool, body: u32) -> u32 {
+        let players = || self.mods.players.values().filter(|_| is_own);
+        let player = players().find(|player| player.has(body));
+        player
+            .or(players().next())
             .map_or(PARTY, |player| player.own)
+    }
+
+    /// Whether `holder` carries items of the party or of a player (`pack_of`).
+    pub fn is_pack(&self, holder: u32) -> bool {
+        let mut players = self.mods.players.values();
+        holder == PARTY || (self.mods.own.items && players.any(|player| player.own == holder))
+    }
+
+    /// Whether `holder` has the experience of the party or of a player (`learner`).
+    pub(crate) fn is_learner(&self, holder: u32) -> bool {
+        let mut players = self.mods.players.values();
+        holder == PARTY || (self.mods.own.experience && players.any(|player| player.own == holder))
+    }
+
+    /// Everybody whom `pack_of` can name. The party is always one of them.
+    pub(crate) fn packs(&self) -> Vec<u32> {
+        let players = self.mods.players.values();
+        let own = players.filter(|_| self.mods.own.items);
+        std::iter::once(PARTY)
+            .chain(own.map(|player| player.own))
+            .collect()
+    }
+
+    /// The players with items of their own, for the screens.
+    pub(crate) fn player_packs(&self) -> Vec<Purse> {
+        let players = self.mods.players.values().copied();
+        players.filter(|_| self.mods.own.items).collect()
     }
 
     /// The credits of each player, by seat. It is empty when the party has one purse.
     pub fn player_purses(&self) -> Vec<(u8, i32)> {
         let players = self.mods.players.iter();
+        let players = players.filter(|_| self.mods.own.credits);
         players
             .map(|(seat, player)| (*seat, self.gold_of(player.own)))
             .collect()
     }
 
-    /// Follows the session's rule about whom credits belong to. `here` has the players of this
-    /// world, each with their own character and the character that they play, and `elsewhere`
-    /// the seats of the players in other cells. The credits stay with a player whose character
-    /// is another one now. When the rule was changed, the first player gets the credits of the
-    /// party, or the party gets those of all players.
+    /// Follows the session's rules about whom credits, items and experience belong to. `here`
+    /// has the players of this world, each with their own character and the character that they
+    /// play, and `elsewhere` the seats of the players in other cells. The credits and the items
+    /// stay with a player whose character is another one now, and the experience stays with the
+    /// character. When a rule was changed, the first player gets what the party had, or the
+    /// party gets what all players had. The experience of the party is then that of the player
+    /// with the most. `start` says how much experience a new character has.
     pub(crate) fn follow_rule(
         &mut self,
-        is_own: bool,
+        rule: Shares,
         here: &BTreeMap<u8, Purse>,
         elsewhere: &BTreeSet<u8>,
+        start: impl Fn(&Self, u32) -> i32,
     ) {
         // Every cell works on a copy of the campaign. Only one of them may move a purse, or it
         // would be moved twice. That is the cell of the player, or that of the first player.
         let first = here.keys().next().copied();
         let is_first = first.is_some_and(|first| elsewhere.iter().all(|other| *other > first));
-        if !is_own {
-            let players = self.mods.players.iter();
-            let is_ours =
-                |seat: u8| here.contains_key(&seat) || (is_first && !elsewhere.contains(&seat));
-            let ours: Vec<(u8, Purse)> = players
-                .filter(|(seat, _)| is_ours(**seat))
-                .map(|(seat, player)| (*seat, *player))
-                .collect();
-            for (seat, player) in ours {
+        let is_ours =
+            |seat: u8| here.contains_key(&seat) || (is_first && !elsewhere.contains(&seat));
+        let players = self.mods.players.iter();
+        let ours: Vec<(u8, Purse)> = players
+            .filter(|(seat, _)| is_ours(**seat))
+            .map(|(seat, player)| (*seat, *player))
+            .collect();
+        for (_, player) in &ours {
+            self.join_party(rule, player.own);
+        }
+        if !rule.any() {
+            for (seat, _) in ours {
                 self.mods.players.remove(&seat);
-                let purse = PurseId::credits_of(Owner::Holder(SimId(player.own)));
-                let own = self.mods.money.remove(&purse).unwrap_or(0);
-                self.gold = self
-                    .gold
-                    .saturating_add(i32::try_from(own).unwrap_or(i32::MAX));
             }
+            self.mods.own = Shares::default();
             return;
         }
         for (&seat, &player) in here {
@@ -538,18 +653,84 @@ impl State {
             }
             if let Some(was) = was.filter(|was| was.own != player.own) {
                 let purse = |who| PurseId::credits_of(Owner::Holder(SimId(who)));
-                let own = self.mods.money.remove(&purse(was.own)).unwrap_or(0);
-                self.mods.add(purse(player.own), own);
+                if rule.credits {
+                    let own = self.mods.money.remove(&purse(was.own)).unwrap_or(0);
+                    self.mods.add(purse(player.own), own);
+                }
+                if rule.items {
+                    self.move_pack(was.own, player.own);
+                }
             }
             self.mods.players.insert(seat, player);
         }
-        // What a story begins with are credits of the party.
-        if is_first
-            && self.gold > 0
-            && let Some(player) = first.and_then(|first| here.get(&first))
+        self.mods.own = match self.mods.players.is_empty() {
+            true => Shares::default(),
+            false => rule,
+        };
+        // What a story begins with belongs to the party.
+        if is_first && let Some(player) = first.and_then(|first| here.get(&first)) {
+            let own = player.own;
+            if rule.credits && self.gold > 0 {
+                let gold = std::mem::take(&mut self.gold);
+                self.add_gold(own, gold);
+            }
+            if rule.items {
+                self.move_pack(PARTY, own);
+            }
+            let xp = self.xp(PARTY);
+            if rule.experience && xp > 0 {
+                self.xp.remove(&PARTY);
+                self.give_xp(own, xp);
+            }
+        }
+        if rule.experience {
+            for player in here.values() {
+                if !self.xp.contains_key(&player.own) {
+                    let xp = start(self, player.own);
+                    self.xp.insert(player.own, xp);
+                }
+            }
+        }
+    }
+
+    /// The party gets what the player with the character `own` no longer has for themselves.
+    fn join_party(&mut self, rule: Shares, own: u32) {
+        if !rule.credits {
+            let purse = PurseId::credits_of(Owner::Holder(SimId(own)));
+            let credits = self.mods.money.remove(&purse).unwrap_or(0);
+            let credits = i32::try_from(credits).unwrap_or(i32::MAX);
+            self.gold = self.gold.saturating_add(credits);
+        }
+        if !rule.items && self.mods.own.items {
+            self.move_pack(own, PARTY);
+        }
+        if !rule.experience
+            && self.mods.own.experience
+            && let Some(xp) = self.xp.remove(&own)
         {
-            let gold = std::mem::take(&mut self.gold);
-            self.add_gold(player.own, gold);
+            let party = self.xp(PARTY);
+            self.xp.insert(PARTY, party.max(xp));
+        }
+    }
+
+    /// Everything that `from` carries goes to `to`. What `from` wears stays.
+    fn move_pack(&mut self, from: u32, to: u32) {
+        let carried = self.items.held_by(from);
+        let carried: Vec<u32> = carried
+            .filter(|(_, item)| item.slot.is_none())
+            .map(|(id, _)| id)
+            .collect();
+        for id in carried {
+            if let Some(mut item) = self.items.get_mut(&id) {
+                item.holder = to;
+            }
+        }
+        for lab in [false, true] {
+            let had = self.stock_of(from, lab);
+            if had > 0 {
+                self.change_stock(from, lab, -had);
+                self.change_stock(to, lab, had);
+            }
         }
     }
 
@@ -582,7 +763,7 @@ impl State {
         }
         match purse.owner {
             // With credits of their own the group's purse is one more purse.
-            Owner::Group(0) if self.mods.players.is_empty() => Some(PARTY),
+            Owner::Group(0) if !self.mods.own.credits => Some(PARTY),
             Owner::Holder(who) => Some(who.0),
             _ => None,
         }
@@ -590,7 +771,7 @@ impl State {
 
     /// Whether the character `who` is a player's own one with a purse of its own.
     pub(super) fn has_own_purse(&self, who: u32) -> bool {
-        self.mods.players.values().any(|player| player.own == who)
+        self.mods.own.credits && self.mods.players.values().any(|player| player.own == who)
     }
 
     /// Takes everything that the parts of a trade need, and makes the items that are new. When
@@ -751,7 +932,7 @@ impl State {
                 has.any(|(_, has)| has.infinite && has.template == item.template)
             });
             match to {
-                Some(PARTY) if is_money => {
+                Some(to) if is_money && self.is_pack(to) => {
                     self.items.remove(&held.item);
                     self.add_money(purse, i64::from(stack));
                 }
@@ -759,9 +940,7 @@ impl State {
                 _ => drop(self.items.remove(&held.item)),
             }
         }
-        library.map_or_else(Default::default, |library| {
-            self.pool_carried(library, PARTY)
-        })
+        library.map_or_else(Default::default, |library| self.pool_packs(library))
     }
 
     /// Takes an item that never runs out off a store's list.

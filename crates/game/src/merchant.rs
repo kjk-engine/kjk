@@ -15,7 +15,7 @@
 
 use bevy::prelude::*;
 use sim::action::Action;
-use sim::inventory::{Goods, Item, PARTY, Trade, price};
+use sim::inventory::{Goods, Item, Trade, price};
 use ui::assets::GuiAssets;
 use ui::vm::{StoreView, Ware};
 
@@ -93,7 +93,7 @@ fn view(
             })
             .collect(),
         offers: goods
-            .carried(PARTY)
+            .carried(goods.pack_of(trader))
             .filter(|(_, item)| !item.plot)
             .map(|held| {
                 let terms = (terms.markdown, offer(false, held.1));

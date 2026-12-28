@@ -647,6 +647,7 @@ impl Solo {
             ..server_config(start.seats(), rate, hosting, join_key, credentials.clone())
         };
         let pause_actions = level.pause_actions();
+        let pause_rule = level.session_rules().pause;
         let mut items_combat_switchable = Vec::new();
         let mut items_combat_always = false;
         for spec in level.sim_mode_specs() {
@@ -677,6 +678,7 @@ impl Solo {
                     locked.library = library;
                     locked.server.set_allow_client_mods(allow_client_mods);
                     locked.server.set_ja_assets(ja_assets);
+                    locked.server.set_pause_rule(pause_rule);
                     locked.server.begin(now(), config, request, &open.seats);
                 }
                 let OpenNet {
@@ -702,6 +704,7 @@ impl Solo {
                 // pipeline warm-up) stalls both sides, so neither times the
                 // other out.
                 server.in_process(host_end.remote());
+                server.set_pause_rule(pause_rule);
                 let address =
                     (socket.as_ref()).and_then(|socket| socket.inner().udp_end()?.address());
                 let recv_buffer = (socket.as_ref()).and_then(|socket| socket.inner().recv_buffer());

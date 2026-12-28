@@ -3,7 +3,8 @@
 //! request and its own player's choices here, and sends the result to every
 //! guest.
 //!
-//! The lobby has three slots. Slot 0 is the host. Slots 1 and 2 are guests.
+//! The lobby has three slots, or as many as the project allows (`Lobby::with_seats`). Slot 0 is
+//! the host, and the others are guests.
 //! Exactly one player plays the story's character (`Playing::Hero`). That is
 //! the save's main character, or the character the story makes the player
 //! play in a part of the story with a switched character, such as KOTOR 2
@@ -26,7 +27,8 @@ use sim::script::party_choice::Choice;
 pub use collision_odyssey::Collision;
 pub use sim::combat::passive::Game;
 
-/// The lobby's player slots. Slot 0 is the host.
+/// The lobby's player slots when the project does not say how many players there can be. Slot 0
+/// is the host.
 pub const SLOTS: usize = 3;
 /// The companion places beside the main character.
 pub const COMPANION_PLACES: usize = 2;
@@ -117,7 +119,8 @@ pub struct Lobby {
     pub ja_assets: bool,
     pub companions: Vec<Companion>,
     pub with_party: Vec<u8>,
-    pub slots: [Option<Slot>; SLOTS],
+    /// One place for each player that there can be, at least the host's.
+    pub slots: Vec<Option<Slot>>,
 }
 
 impl Lobby {
@@ -133,7 +136,7 @@ impl Lobby {
             ja_assets: true,
             companions: Vec::new(),
             with_party: Vec::new(),
-            slots: [
+            slots: vec![
                 Some(Slot {
                     name: host,
                     playing: Playing::Hero,
@@ -148,6 +151,13 @@ impl Lobby {
         }
     }
 
+    /// The lobby with a slot for each of `seats` players. The host always has one. This is for
+    /// a lobby that nobody has joined yet.
+    pub fn with_seats(mut self, seats: u8) -> Lobby {
+        self.slots.resize_with(usize::from(seats.max(1)), || None);
+        self
+    }
+
     fn companion(&self, npc: u8) -> Option<&Companion> {
         self.companions
             .iter()
@@ -156,7 +166,7 @@ impl Lobby {
 
     /// The slot whose player plays `npc`.
     fn played_by(&self, npc: u8) -> Option<usize> {
-        (0..SLOTS).find(|&slot| self.playing(slot) == Some(Playing::Companion(npc)))
+        (0..self.slots.len()).find(|&slot| self.playing(slot) == Some(Playing::Companion(npc)))
     }
 
     /// What slot `slot` plays, when a player is in it.
@@ -167,7 +177,7 @@ impl Lobby {
     /// The slot whose player plays the story's character. The lobby keeps
     /// exactly one; slot 0 is named if a caller broke that.
     pub fn hero_slot(&self) -> usize {
-        (0..SLOTS)
+        (0..self.slots.len())
             .find(|&slot| self.playing(slot) == Some(Playing::Hero))
             .unwrap_or(0)
     }
@@ -176,7 +186,7 @@ impl Lobby {
     /// slot does, the host plays it, and when more than one does, every one
     /// after the first flies a droid. Whether anything changed.
     pub fn keep_one_hero(&mut self) -> bool {
-        let heroes: Vec<usize> = (0..SLOTS)
+        let heroes: Vec<usize> = (0..self.slots.len())
             .filter(|&slot| self.playing(slot) == Some(Playing::Hero))
             .collect();
         match heroes.as_slice() {
@@ -198,7 +208,7 @@ impl Lobby {
     /// slot order, then the required companions no player chose, then those
     /// the host put in a free place. Never more than `COMPANION_PLACES`.
     pub fn party(&self) -> Vec<u8> {
-        let played = (0..SLOTS).filter_map(|slot| match self.playing(slot) {
+        let played = (0..self.slots.len()).filter_map(|slot| match self.playing(slot) {
             Some(Playing::Companion(npc)) => Some(npc),
             _ => None,
         });
@@ -261,7 +271,7 @@ impl Lobby {
     /// Puts a guest named `name` in the first free guest slot, with the
     /// default companion. The slot, or `None` when the lobby is full.
     pub fn join(&mut self, name: String) -> Option<usize> {
-        let slot = (1..SLOTS).find(|&slot| self.slots[slot].is_none())?;
+        let slot = (1..self.slots.len()).find(|&slot| self.slots[slot].is_none())?;
         self.join_at(slot, name).then_some(slot)
     }
 
@@ -340,7 +350,7 @@ impl Lobby {
     /// character, the host plays it again, and the companion the host had
     /// becomes free.
     pub fn leave(&mut self, slot: usize) {
-        if slot == 0 || slot >= SLOTS {
+        if slot == 0 || slot >= self.slots.len() {
             return;
         }
         let hero = self.playing(slot) == Some(Playing::Hero);
@@ -419,7 +429,7 @@ impl Lobby {
 
     /// Clears the Ready mark of every slot whose character changed since
     /// `before`.
-    fn unready_changed(&mut self, before: &[Option<Slot>; SLOTS]) {
+    fn unready_changed(&mut self, before: &[Option<Slot>]) {
         for (slot, was) in self.slots.iter_mut().zip(before).skip(1) {
             if let (Some(slot), Some(was)) = (slot, was)
                 && slot.playing != was.playing
@@ -475,7 +485,7 @@ impl Lobby {
                     .is_some_and(|companion| companion.choice == Choice::Open)
             })
             .collect();
-        let guests: Vec<usize> = (1..SLOTS)
+        let guests: Vec<usize> = (1..self.slots.len())
             .filter(|&slot| self.slots[slot].is_some())
             .collect();
         for &slot in &guests {
@@ -497,7 +507,7 @@ impl Lobby {
     pub fn seats(&self) -> Vec<(usize, u8, Playing)> {
         let hero = self.hero_slot();
         let mut next = 0u8;
-        (0..SLOTS)
+        (0..self.slots.len())
             .filter_map(|slot| {
                 let playing = self.playing(slot)?;
                 let seat = if slot == hero {
@@ -718,6 +728,31 @@ pub mod probes {
                     made: true,
                     playing: [Some(Hero), Some(Plays(6)), Some(Plays(5))],
                     party: &[6, 5],
+                    ready: [true, false, false],
+                    seats: &[(0, 0), (1, 1), (2, 2)],
+                },
+            ),
+            (
+                "a project with five places lets a fourth and a fifth player in, who fly droids",
+                usual(0),
+                |lobby| {
+                    *lobby = lobby.clone().with_seats(5);
+                    let joins =
+                        (0..5).filter(|guest| lobby.join(format!("guest {guest}")).is_some());
+                    // The names, the droids and the seats of the two that the usual lobby lacks.
+                    joins.count() == 4
+                        && [3, 4].map(|slot| lobby.playing(slot)) == [Some(Droid); 2]
+                        && lobby.seats().iter().map(|(_, seat, _)| *seat).eq(0..5)
+                        && {
+                            lobby.leave(4);
+                            lobby.leave(3);
+                            true
+                        }
+                },
+                Want {
+                    made: true,
+                    playing: [Some(Hero), Some(Plays(0)), Some(Plays(1))],
+                    party: &[0, 1],
                     ready: [true, false, false],
                     seats: &[(0, 0), (1, 1), (2, 2)],
                 },
@@ -972,7 +1007,7 @@ pub mod probes {
                 let made = operation(&mut lobby);
                 let playing: Vec<Option<Playing>> =
                     (0..SLOTS).map(|slot| lobby.playing(slot)).collect();
-                let ready: Vec<bool> = (lobby.slots.iter())
+                let ready: Vec<bool> = (lobby.slots.iter().take(SLOTS))
                     .map(|slot| slot.as_ref().is_some_and(|slot| slot.ready))
                     .collect();
                 let party = lobby.party();

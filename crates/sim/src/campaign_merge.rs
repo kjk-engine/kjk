@@ -47,7 +47,7 @@ use crate::campaign::CampaignState;
 use crate::cell_world::CellWorld;
 use crate::components::ModComponentTables;
 use crate::fog::Explored;
-use crate::inventory::{Item, Items, PARTY};
+use crate::inventory::{Item, Items};
 use crate::kv::{DeferredModEvents, ModKvStore};
 use crate::module::Adjustments;
 use crate::script::dialogue::{Talk, TalkCampaign};
@@ -562,7 +562,8 @@ impl Fold {
 
     fn progress(&mut self, base: &Progress, cell: &Progress, out: &mut Progress) {
         fold_fields! { self, Progress, base, cell, out;
-            value: unjoined_switch;
+            // The cells work out `learners` again from what was merged.
+            value: unjoined_switch, learners;
             map: careers, unspent, companions;
             list: kills, statuses, feedback;
             sum: xp;
@@ -583,6 +584,7 @@ impl Fold {
 
     fn mods(&mut self, base: &ModCampaign, cell: &ModCampaign, out: &mut ModCampaign) {
         fold_fields! { self, ModCampaign, base, cell, out;
+            value: own;
             map: players, trades, made, waits, screens;
             money: money;
             // Two cells that skip time in the same tick skip it together. The
@@ -828,15 +830,17 @@ pub(crate) fn join_stacks(base: &CampaignState, cell: &CellWorld, out: &mut Camp
     else {
         return;
     };
-    let carried = |all: &Items, id: u32| {
-        (all.get(&id)).is_some_and(|item| item.holder == PARTY && item.slot.is_none())
-    };
-    for (id, item) in items.held_by(PARTY) {
-        if carried(items, id) && !carried(base, id) {
-            let facts = state.item_facts(library.items(), &item.template);
-            let most = facts.map_or(1, |facts| facts.stacking);
-            let others = |other| !carried(items, other);
-            (out.scripts.items).add_to(id, PARTY, most, others);
+    for pack in state.packs() {
+        let carried = |all: &Items, id: u32| {
+            (all.get(&id)).is_some_and(|item| item.holder == pack && item.slot.is_none())
+        };
+        for (id, item) in items.held_by(pack) {
+            if carried(items, id) && !carried(base, id) {
+                let facts = state.item_facts(library.items(), &item.template);
+                let most = facts.map_or(1, |facts| facts.stacking);
+                let others = |other| !carried(items, other);
+                (out.scripts.items).add_to(id, pack, most, others);
+            }
         }
     }
 }

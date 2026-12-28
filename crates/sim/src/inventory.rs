@@ -862,6 +862,9 @@ pub struct Goods {
     /// The credits of each player, by seat, when the project gives each of
     /// them their own (`[session.belongs_to]`). `gold` is not theirs then.
     pub purses: Vec<(u8, i32)>,
+    /// The players who carry items for themselves, by seat. It is empty when
+    /// the party shares its items (`script::mods::Shares`).
+    pub packs: Vec<crate::script::mods::Purse>,
     /// The prices that mods made in the trades, in the place of the prices
     /// that follow from the stores' terms.
     pub offers: Vec<crate::script::quotes::Offer>,
@@ -933,6 +936,15 @@ impl Goods {
         own.map_or(self.gold, |(_, gold)| *gold)
     }
 
+    /// Who carries the items that `body`, a character of the party, uses:
+    /// the party (`PARTY`), or the own character of its player
+    /// (`script::State::pack_of`).
+    pub fn pack_of(&self, body: u32) -> u32 {
+        let its = self.packs.iter().find(|player| player.has(body));
+        its.or(self.packs.first())
+            .map_or(PARTY, |player| player.own)
+    }
+
     /// The price of an item in the trade of `trader`, when mods made one.
     pub fn offer(&self, trader: u32, is_buying: bool, template: &str) -> Option<u32> {
         let mut offers = self.offers.iter();
@@ -944,7 +956,7 @@ impl Goods {
     }
 
     pub(crate) fn encode(&self, out: &mut Writer) {
-        let has_more = !self.purses.is_empty() || !self.offers.is_empty();
+        let has_more = !self.purses.is_empty() || !self.offers.is_empty() || !self.packs.is_empty();
         out.u32(self.gold as u32 | if has_more { HAS_MORE } else { 0 });
         out.u32(self.items.len() as u32);
         for (id, item) in &self.items {
@@ -986,6 +998,8 @@ impl Goods {
             }
             out.u32(self.offers.len() as u32);
             self.offers.iter().for_each(|offer| offer.encode(out));
+            out.u8(self.packs.len() as u8);
+            self.packs.iter().for_each(|player| player.encode(out));
         }
     }
 
@@ -1066,7 +1080,7 @@ impl Goods {
                 seen_templates.insert(input.string()?);
             }
         }
-        let (mut purses, mut offers) = (Vec::new(), Vec::new());
+        let (mut purses, mut offers, mut packs) = (Vec::new(), Vec::new(), Vec::new());
         if has_more {
             for _ in 0..input.u8()? {
                 purses.push((input.u8()?, input.u32()? as i32));
@@ -1074,10 +1088,14 @@ impl Goods {
             for _ in 0..input.u32()? {
                 offers.push(crate::script::quotes::Offer::decode(input)?);
             }
+            for _ in 0..input.u8()? {
+                packs.push(crate::script::mods::Purse::decode(input)?);
+            }
         }
         Ok(Goods {
             gold,
             purses,
+            packs,
             offers,
             items,
             trades,
@@ -1535,18 +1553,18 @@ pub struct Device {
     pub template: String,
 }
 
-/// The devices the party carries in `goods` that a character of race `race`
-/// may use, one for each `spells.2da` row, the lowest row first. An item
+/// The devices the party carries in `goods` that `who`, a character of race
+/// `race`, may use, one for each `spells.2da` row, the lowest row first. An item
 /// with no uses left is not taken, as the sim does not take it
 /// (`world::item_uses`). `catalog` is the module's.
 pub fn devices(
-    goods: &Goods,
+    (goods, who): (&Goods, crate::SimId),
     catalog: &Catalog,
     race: u8,
     rows: impl Fn(u16) -> RowUse,
 ) -> Vec<Device> {
     let mut devices: Vec<Device> = Vec::new();
-    for (item, held) in goods.carried(PARTY) {
+    for (item, held) in goods.carried(goods.pack_of(who.0)) {
         let Some(facts) = goods.facts(catalog, &held.template) else {
             continue;
         };

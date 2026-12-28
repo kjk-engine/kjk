@@ -57,7 +57,7 @@ pub(super) fn spend(
         .filter(|(user, row)| {
             let user = ObjectId(user.0);
             state
-                .casting(catalog, holder(view, &state.party, user), user, *row)
+                .casting(catalog, holder(view, state, user), user, *row)
                 .is_some_and(|item| {
                     let template = state.items.get(&item).map(|item| item.template.clone());
                     let took = state.spend(catalog, out, item);
@@ -95,13 +95,17 @@ fn device_rows<'a>(
     rows
 }
 
-/// The `spells.2da` rows of the devices the party carries that a character
-/// of race `race` may use (`device_rows`).
-pub(super) fn party_devices(state: &State, library: &Library, race: u8) -> Vec<u16> {
+/// The `spells.2da` rows of the devices the party carries that `who`, a
+/// character of race `race`, may use (`device_rows`).
+pub(super) fn party_devices(
+    state: &State,
+    library: &Library,
+    (who, race): (ObjectId, u8),
+) -> Vec<u16> {
     let catalog = library.items();
     let held = state
         .items
-        .held_by(crate::inventory::PARTY)
+        .held_by(state.pack_of(who.0))
         .filter(|(_, item)| item.slot.is_none())
         .filter_map(|(_, item)| {
             let facts = state.item_facts(catalog, &item.template)?;

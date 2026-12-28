@@ -147,6 +147,9 @@ pub mod topics {
     /// The first actor is in another group of players. The payload has `group`, `old_group` and
     /// `reason`.
     pub const GROUP_CHANGED: &str = "relation.group.changed";
+    /// Nobody of a group of players stands any more, and the project's rule for a defeat is
+    /// `safe_place` or `script`. The first actor is one of the group. The payload has `group`.
+    pub const GROUP_DEFEATED: &str = "relation.group.defeated";
 
     /// A move of two characters began. The first actor does it and the second one is the other
     /// character. The payload has the mod that asked for it as `mod` and the time that the move

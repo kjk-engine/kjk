@@ -5,7 +5,7 @@
 //! lobby     = flags u8 (1: a save is chosen), [summary],
 //!             saber rules text, collision u8, show replies u8 (0 off, 1 on),
 //!             count u8, companion*, count u8, npc u8*,
-//!             slot*   (exactly SLOTS of them)
+//!             count u8 (1 to 64), slot*
 //! summary   = save bytes, area bytes, game u8 (0 KOTOR, 1 KOTOR 2),
 //!             saved varint, hero bytes, class bytes, level u8,
 //!             portrait text
@@ -17,13 +17,15 @@
 //! bytes     = varint(len) then the bytes: game text in its code page
 //! ```
 
-use ::session::lobby::{Collision, Companion, Game, Lobby, Playing, SLOTS, Slot, Summary};
+use ::session::lobby::{Collision, Companion, Game, Lobby, Playing, Slot, Summary};
 use sim::script::party_choice::Choice;
 
 use crate::wire::{MAX_CLIENT_MODS, MAX_TEXT, Reader, WireError, put_text, put_u16, put_varint};
 
 /// The most companions a lobby lists (KOTOR 2 has 12).
 const MAX_COMPANIONS: usize = 16;
+/// The most slots of a lobby, one for each seat of a world.
+const MAX_SLOTS: usize = sim::MAX_SEATS as usize;
 
 fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     let bytes = &bytes[..bytes.len().min(MAX_TEXT)];
@@ -83,7 +85,9 @@ pub fn put_lobby(out: &mut Vec<u8>, lobby: &Lobby) {
     let with_party = &lobby.with_party[..lobby.with_party.len().min(MAX_COMPANIONS)];
     out.push(with_party.len() as u8);
     out.extend_from_slice(with_party);
-    for slot in &lobby.slots {
+    let slots = &lobby.slots[..lobby.slots.len().min(MAX_SLOTS)];
+    out.push(slots.len() as u8);
+    for slot in slots {
         let Some(slot) = slot else {
             out.push(0);
             continue;
@@ -151,7 +155,11 @@ pub fn read_lobby(input: &mut Reader<'_>) -> Result<Lobby, WireError> {
         .collect::<Result<Vec<_>, WireError>>()?;
     let count = input.count("with party", MAX_COMPANIONS)?;
     let with_party = input.take(count, "with party")?.to_vec();
-    let mut slots: [Option<Slot>; SLOTS] = Default::default();
+    let count = input.count("slots", MAX_SLOTS)?;
+    if count == 0 {
+        return Err(invalid("slots"));
+    }
+    let mut slots: Vec<Option<Slot>> = vec![None; count];
     for slot in &mut slots {
         if !flag(input, "slot")? {
             continue;
