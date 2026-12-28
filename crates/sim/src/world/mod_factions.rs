@@ -1,28 +1,36 @@
 //! What mods read and change about factions, reputation, agreements and groups
 //! (`sim_core::faction`), and what each area works out from it for `module::relation`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use bevy_ecs::query::Allow;
-use sim_core::campaign::{ModRequest, Owner, Request};
+use sim_core::campaign::{Conversations, HelperRule, ModRequest, Owner, Request};
 use sim_core::events::topics;
 use sim_core::faction::{
-    Agreement, FactionRequest, Factions, MOST_AGREEMENTS, MOST_FACTION_NAME_BYTES,
-    MOST_MEMBERSHIPS, MOST_NEW_FACTIONS, MOST_RELATION, Membership, Regard, Reputation,
+    Agreement, AgreementKind, Ends, FactionRequest, Factions, MOST_AGREEMENTS,
+    MOST_FACTION_NAME_BYTES, MOST_MEMBERSHIPS, MOST_NEW_FACTIONS, MOST_RELATION, Membership,
+    Regard, Reputation,
 };
 use sim_core::{InternId, SimId};
+use sim_world::Helped;
 use sim_world::combat::sheet::factions::PLAYER;
 use sim_world::craft::Seats;
 use vehicle_api::Access;
 
+use super::craft_facts::CellPlace;
 use super::mod_campaign::{Reader, SCRIPTS, cell_of, is_cell, tell};
+use super::scene::{Held, HeldExt as _};
 use super::scripts::Scripts;
-use super::{Away, Clock, Fighting, Id, Static};
+use super::{Away, Clock, Fighting, Id, RuleBookRes, Static, Talking};
 use crate::events::Told;
 use crate::hooks::Hooks;
+use crate::input::Seat;
 use crate::module::{Adjustments, Repute, Side, relation};
-use crate::script::factions::{FactionBook, FactionLedger, Mark, Present, Running, day_of, pair};
+use crate::script::factions::{
+    Asked, FactionBook, FactionLedger, Mark, Present, Running, day_of, pair,
+};
 use crate::script::mods::{Refusal, refusals};
 
 /// What the area worked out last, so that it does nothing while nothing changes.
@@ -30,6 +38,7 @@ use crate::script::mods::{Refusal, refusals};
 pub(crate) struct Worked {
     ledger: Arc<FactionLedger>,
     present: Vec<Present>,
+    system: Option<InternId>,
     result: Arc<Adjustments>,
 }
 
@@ -56,7 +65,16 @@ fn book(world: &World) -> FactionBook<'_> {
         ledger: &state.mods.factions,
         standing: level.repute().map(|table| table.with(&state.reputation)),
         session: world.resource::<Hooks>().session,
+        area: level.module().map_or("", |module| &module.name),
+        system: system_of(world),
+        players: world.resource::<Hooks>().players.as_deref(),
     }
+}
+
+/// The star system in which a part of space is.
+fn system_of(world: &World) -> Option<InternId> {
+    let place = world.get_resource::<CellPlace>()?.0?;
+    place.system()
 }
 
 /// Whether a character with this side can use a seat with this access.
@@ -86,6 +104,42 @@ fn name_of(world: &World, faction: InternId) -> String {
         .map_or_else(|| faction.0.to_string(), Clone::clone)
 }
 
+/// Whether the players talk while the others play on, and somebody here talks now.
+fn has_private_talks(world: &World) -> bool {
+    world.resource::<Hooks>().session.conversations == Conversations::Private
+        && !world.resource::<Talking>().0.conversations.is_empty()
+}
+
+/// Whether the place or the story protects somebody who is here (the first rule of
+/// `module::relation`).
+fn is_safe(world: &World, reader: &Reader<'_>, who: SimId) -> bool {
+    let ledger = ledger_of(world);
+    if ledger.protected.contains(&who.0) {
+        return true;
+    }
+    if has_private_talks(world) {
+        let talking = &world.resource::<Talking>().0;
+        if world.resource::<Held>().talks(talking, who) {
+            return true;
+        }
+    }
+    let Some(own) = reader.condition(who) else {
+        return false;
+    };
+    let is_near = |(at, metres): (&u32, &u32)| {
+        let zone = reader.condition(SimId(*at));
+        zone.is_some_and(|zone| !is_farther(zone.at_m, own.at_m, f64::from(*metres)))
+    };
+    ledger.safe_zones.iter().any(is_near)
+}
+
+/// Whether two places are farther from each other than `metres`.
+fn is_farther(a: [f32; 3], b: [f32; 3], metres: f64) -> bool {
+    let away = sim_core::math::sub(a, b).map(f64::from);
+    let away: f64 = away.iter().map(|part| part * part).sum();
+    away > metres * metres
+}
+
 /// Everybody in the area who can be on a side, by rising number.
 fn present(world: &World) -> Vec<Present> {
     let reader = Reader::new(vec![world]);
@@ -95,6 +149,7 @@ fn present(world: &World) -> Vec<Present> {
             all.extend(reader.side(id.0).map(|side| Present {
                 side,
                 crew: Vec::new(),
+                is_safe: is_safe(world, &reader, id.0),
             }));
         }
     }
@@ -107,6 +162,7 @@ fn present(world: &World) -> Vec<Present> {
             all.extend(reader.side(id.0).map(|side| Present {
                 side,
                 crew: crew.collect(),
+                is_safe: is_safe(world, &reader, id.0),
             }));
         }
     }
@@ -121,6 +177,8 @@ pub(crate) fn has_work(world: &World) -> bool {
     !state.mods.factions.is_blank()
         || state.reputation.allegiances.is_some()
         || world.resource::<Hooks>().session.attack_mark_ms.is_some()
+        || world.resource::<Hooks>().players.is_some()
+        || has_private_talks(world)
 }
 
 /// Works it out again when the universe changed what the campaign knows about factions, so that
@@ -140,8 +198,10 @@ pub(crate) fn work_out(world: &mut World) {
     let state = &world.resource::<Scripts>().state;
     let (ledger, changed) = (&state.mods.factions, &state.reputation);
     let was = world.resource::<Worked>();
+    let system = system_of(world);
     let is_same = (Arc::ptr_eq(&was.ledger, ledger) || was.ledger == *ledger)
         && was.present == present
+        && was.system == system
         && was.result.iter().eq(changed.iter())
         && was.result.boardings == changed.boardings;
     let result = if is_same {
@@ -165,6 +225,7 @@ pub(crate) fn work_out(world: &mut World) {
     *world.resource_mut::<Worked>() = Worked {
         ledger,
         present,
+        system,
         result,
     };
 }
@@ -177,12 +238,14 @@ fn table_of(world: &World) -> &Repute {
     level.repute().unwrap_or(&NONE)
 }
 
-/// Marks those who attacked somebody in this tick who was no enemy.
-pub(crate) fn mark_attacks(world: &mut World) {
+/// The attacks of this tick, each with the attacker and the victim. A project without a rule about
+/// them has none.
+fn attacks(world: &mut World) -> Vec<(SimId, SimId)> {
     let by_craft = std::mem::take(&mut world.resource_mut::<CraftAttacks>().0);
-    let Some(lasts_ms) = world.resource::<Hooks>().session.attack_mark_ms else {
-        return;
-    };
+    let session = world.resource::<Hooks>().session;
+    if session.attack_mark_ms.is_none() && session.helpers != HelperRule::Joins {
+        return Vec::new();
+    }
     let now = world.resource::<Clock>().time_ms;
     let mut attacks = by_craft;
     if let Some(mut people) = world.try_query::<(&Id, &Fighting)>() {
@@ -191,13 +254,78 @@ pub(crate) fn mark_attacks(world: &mut World) {
             attacks.extend(last.map(|(by, _)| (by, id.0)));
         }
     }
+    attacks.sort_unstable();
+    attacks.dedup();
+    attacks
+}
+
+/// Who joins a side of a duel or a war in this tick, because it helped the side. A heal and a
+/// revive are help. An attack on the other side is help too, unless the two are enemies anyway.
+fn joiners(world: &mut World, attacks: &[(SimId, SimId)]) -> Vec<FactionRequest> {
+    let helped = std::mem::take(&mut world.resource_mut::<Helped>().0);
+    if world.resource::<Hooks>().session.helpers != HelperRule::Joins {
+        return Vec::new();
+    }
+    let reader = Reader::new(vec![&*world]);
+    let own = book(world);
+    // Whether a character or somebody in the craft is on each side.
+    let sides = |running: &Running, who: SimId| {
+        let mut all: Vec<Side> = reader.side(who).into_iter().collect();
+        all.extend(
+            reader
+                .crew(who)
+                .into_iter()
+                .filter_map(|who| reader.side(who)),
+        );
+        let is_on = |nth: usize| all.iter().any(|side| own.is_on(running, nth == 1, *side));
+        [0, 1].map(is_on)
+    };
+    let attacked = attacks
+        .iter()
+        .filter(|(attacker, victim)| reader.regard(*attacker, *victim) != Some(Regard::Enemy));
+    let deeds =
+        (helped.iter().map(|pair| (*pair, false))).chain(attacked.map(|pair| (*pair, true)));
+    let mut joiners: Vec<(u64, SimId, bool)> = Vec::new();
+    for ((who, other), is_attack) in deeds {
+        for (order, running) in &own.ledger.agreements {
+            let kind = running.agreement.kind;
+            if !matches!(kind, AgreementKind::Duel | AgreementKind::War) {
+                continue;
+            }
+            let is_second = match sides(running, other) {
+                [true, false] => false,
+                [false, true] => true,
+                _ => continue,
+            };
+            if who != other && sides(running, who) == [false, false] {
+                joiners.push((*order, who, is_second != is_attack));
+            }
+        }
+    }
+    joiners.sort_unstable();
+    joiners.dedup_by_key(|(order, who, _)| (*order, *who));
+    let joiners = joiners.into_iter();
+    joiners
+        .map(|(order, who, is_second)| FactionRequest::Help {
+            order,
+            who,
+            is_second,
+        })
+        .collect()
+}
+
+/// Marks those who attacked somebody in this tick who was no enemy.
+fn mark_attacks(world: &mut World, attacks: Vec<(SimId, SimId)>) {
+    let Some(lasts_ms) = world.resource::<Hooks>().session.attack_mark_ms else {
+        return;
+    };
     if attacks.is_empty() {
         return;
     }
-    attacks.sort_unstable();
-    attacks.dedup();
+    let now = world.resource::<Clock>().time_ms;
     let reader = Reader::new(vec![&*world]);
     let ledger = ledger_of(world);
+    let changed = &world.resource::<Scripts>().state.reputation.allegiances;
     let mut marks = Vec::new();
     for (attacker, victim) in attacks {
         let (Some(from), Some(to)) = (reader.side(attacker), reader.side(victim)) else {
@@ -206,7 +334,9 @@ pub(crate) fn mark_attacks(world: &mut World) {
         let key = (attacker.0, victim.0);
         let group = |side: Side| side.party.then(|| ledger.group(side.id));
         let is_own = from.party && group(from) == group(to);
-        let is_enemy = reader.regard(attacker, victim) == Some(Regard::Enemy);
+        // An attack on somebody whom a faction looks for, or one of a contract, is allowed.
+        let is_fair = (changed.as_ref()).is_some_and(|all| all.is_fair(attacker.0, victim.0));
+        let is_enemy = is_fair || reader.regard(attacker, victim) == Some(Regard::Enemy);
         if attacker == victim || is_own || is_enemy && !ledger.marks.contains_key(&key) {
             continue;
         }
@@ -235,12 +365,13 @@ pub(crate) fn is_due(world: &World) -> bool {
     let now = world.resource::<Clock>().time_ms;
     let campaign_ms = super::state::moment(world).campaign_ms;
     ledger.marks.values().any(|mark| mark.until_ms <= now)
+        || ledger.asked.values().any(|asked| asked.until_ms <= now)
         || !book(world).overdue(campaign_ms).is_empty()
         || !ledger.reputations.is_empty() && ledger.faded_day != day_of(campaign_ms)
 }
 
-/// What only time changes: agreements and marks end, and factions forget infamy. In a universe
-/// one cell does it for all of them.
+/// What only time changes: agreements, questions and marks end, and factions forget infamy. In a
+/// universe one cell does it for all of them.
 pub(crate) fn keep_up(world: &mut World) {
     let now = world.resource::<Clock>().time_ms;
     let campaign_ms = super::state::moment(world).campaign_ms;
@@ -259,12 +390,19 @@ pub(crate) fn keep_up(world: &mut World) {
         set_reputation(world, (owner, faction), to, "time");
     }
     for order in overdue {
-        end(world, order, "time");
+        end(world, order, Ends::TIME, None);
+    }
+    let asked = ledger_of(world).asked.iter();
+    let late = asked.filter(|(_, asked)| asked.until_ms <= now);
+    let late: Vec<u64> = late.map(|(order, _)| *order).collect();
+    for order in late {
+        withdraw(world, order, Ends::TIME, None);
     }
 }
 
-/// The agreements that end because of what the characters here do, each with the reason.
-fn broken(world: &World) -> Vec<(u64, &'static str)> {
+/// The agreements that end because of what the characters here do, each with the reason and the
+/// side that lost by it.
+fn broken(world: &World) -> Vec<(u64, &'static str, Option<bool>)> {
     let reader = Reader::new(vec![world]);
     let own = |side: Owner| match side {
         Owner::Holder(who) => reader.condition(who),
@@ -277,25 +415,33 @@ fn broken(world: &World) -> Vec<(u64, &'static str)> {
         let are_holders = sides.iter().all(is_holder);
         let sides = sides.map(own);
         let least = i32::from(ends.health_percent.unwrap_or(0));
-        let mut here = sides.iter().flatten();
-        if here.clone().any(|side| side.is_dead) {
-            broken.push((*order, "death"));
-        } else if here.any(|side| side.percent.is_some_and(|percent| percent < least)) {
-            broken.push((*order, "health"));
-        } else if let Some(most_mm) = ends.distance_mm {
-            let is_far = match sides {
-                [Some(a), Some(b)] => {
-                    let away = sim_core::math::sub(a.at_m, b.at_m).map(f64::from);
-                    let away: f64 = away.iter().map(|part| part * part).sum();
-                    let most = f64::from(most_mm) / 1000.0;
-                    away > most * most
-                }
-                [None, None] => false,
-                // Somebody who is in another place is too far away.
-                _ => are_holders,
-            };
-            if is_far {
-                broken.push((*order, "distance"));
+        // The first of the two sides of which this is true. Nobody lost when it is true of both.
+        let loser = |is_lost: &dyn Fn(&Condition) -> bool| {
+            let lost = sides
+                .each_ref()
+                .map(|side| side.as_ref().is_some_and(is_lost));
+            match lost {
+                [false, false] => None,
+                [true, true] => Some(None),
+                [_, is_second] => Some(Some(is_second)),
+            }
+        };
+        let is_weak = |side: &Condition| side.percent.is_some_and(|percent| percent < least);
+        if let Some(loser) = loser(&|side| side.is_dead) {
+            broken.push((*order, Ends::DEATH, loser));
+        } else if let Some(loser) = loser(&is_weak) {
+            broken.push((*order, Ends::HEALTH, loser));
+        } else if let ([Some(a), Some(b)], Some(most_mm)) = (sides, ends.distance_mm)
+            && is_farther(a.at_m, b.at_m, f64::from(most_mm) / 1000.0)
+        {
+            broken.push((*order, Ends::DISTANCE, None));
+        } else if let ([Some(_), None] | [None, Some(_)], true) = (sides, are_holders) {
+            // One of the two is in another place. Nobody knows here which of them left.
+            let is_duel = running.agreement.kind == AgreementKind::Duel;
+            if ends.distance_mm.is_some() {
+                broken.push((*order, Ends::DISTANCE, None));
+            } else if is_duel {
+                broken.push((*order, Ends::PLACE, None));
             }
         }
     }
@@ -304,15 +450,24 @@ fn broken(world: &World) -> Vec<(u64, &'static str)> {
 
 /// The work of an area at the end of its tick, after the requests of the mods.
 pub(crate) fn finish(world: &mut World) {
-    mark_attacks(world);
-    let broken = broken(world);
+    let mut attacks = attacks(world);
+    let mut asks = joiners(world, &attacks);
+    // Whoever joined a side by an attack is an enemy by that.
+    let joined: Vec<SimId> = asks.iter().filter_map(FactionRequest::who).collect();
+    attacks.retain(|(attacker, _)| !joined.contains(attacker));
+    mark_attacks(world, attacks);
+    let broken = broken(world).into_iter();
+    asks.extend(broken.map(|(order, reason, loser)| FactionRequest::Stop {
+        order,
+        reason,
+        loser,
+    }));
     if is_cell(world) {
         let cell = cell_of(world);
-        if !broken.is_empty() {
+        if !asks.is_empty() {
             let overlay = world.get_resource_or_insert_with(sim_world::CampaignOverlay::default);
             let overlay = overlay.into_inner();
-            for (order, reason) in broken {
-                let request = FactionRequest::Stop { order, reason };
+            for request in asks {
                 overlay.push(sim_world::CampaignIntent::ModRequest(ModRequest {
                     mod_index: SCRIPTS,
                     cell,
@@ -324,11 +479,138 @@ pub(crate) fn finish(world: &mut World) {
         if is_due(world) {
             keep_up(world);
         }
-        for (order, reason) in broken {
-            end(world, order, reason);
+        for request in asks {
+            // Both kinds of request are always possible.
+            let _ = change(world, super::mod_campaign::SCRIPTS_ID, request);
         }
     }
     work_out(world);
+}
+
+/// The characters of all players, wherever they are.
+fn players(world: &World) -> Vec<(Seat, SimId)> {
+    let view = world.get_resource::<sim_world::UniversePartyView>();
+    match view.filter(|view| !view.entities.is_empty()) {
+        Some(view) => (view.entities.values())
+            .filter_map(|entity| Some((entity.seat?, entity.id)))
+            .collect(),
+        None => super::mod_screens::players(world),
+    }
+}
+
+/// The players' characters who decide for a side of an agreement. For a craft these are the
+/// players aboard, and for a group all of its players. Whoever joins a faction agrees to its
+/// wars, so nobody decides for a faction.
+fn deciders(world: &World, side: Owner) -> BTreeSet<u32> {
+    let players = players(world).into_iter().map(|(_, who)| who);
+    match side {
+        Owner::Holder(who) => {
+            let crew = Reader::new(vec![world]).crew(who);
+            players
+                .filter(|own| *own == who || crew.contains(own))
+                .map(|who| who.0)
+                .collect()
+        }
+        Owner::Group(group) => {
+            let ledger = ledger_of(world);
+            players
+                .map(|who| who.0)
+                .filter(|who| ledger.group(*who) == group)
+                .collect()
+        }
+        Owner::Character(_) | Owner::Faction(_) | Owner::World => BTreeSet::new(),
+    }
+}
+
+/// The players' characters who have to accept an agreement before it starts. Nobody has to when
+/// only one side has players.
+fn asks_whom(world: &World, agreement: &Agreement) -> BTreeSet<u32> {
+    let needs = world.resource::<Hooks>().session.needs_consent
+        && matches!(agreement.kind, AgreementKind::Duel | AgreementKind::War);
+    if !needs {
+        return BTreeSet::new();
+    }
+    let [a, b] = agreement.sides.map(|side| deciders(world, side));
+    match a.is_empty() || b.is_empty() {
+        true => BTreeSet::new(),
+        false => &a | &b,
+    }
+}
+
+/// A player accepts or refuses the duel or the war with the number `number`, or the oldest one that
+/// waits for it (`Action::AnswerAgreement`).
+pub(super) fn answer(world: &mut World, seat: Seat, number: Option<u64>, accepts: bool) {
+    let players = players(world);
+    let Some((_, who)) = players.into_iter().find(|(of, _)| *of == seat) else {
+        return;
+    };
+    let is_asked = |asked: &Asked| asked.waits_for.contains(&who.0);
+    let ledger = ledger_of(world);
+    let mut own = ledger.asked.iter().filter(|(_, asked)| is_asked(asked));
+    let found = own.find(|(order, _)| number.is_none_or(|number| number == **order));
+    let Some(number) = found.map(|(order, _)| *order) else {
+        return;
+    };
+    if !accepts {
+        withdraw(world, number, "refused", Some(who));
+        return;
+    }
+    let asked = &mut ledger_mut(world).asked;
+    let Some(own) = asked.get_mut(&number) else {
+        return;
+    };
+    own.waits_for.remove(&who.0);
+    if own.waits_for.is_empty()
+        && let Some(own) = asked.remove(&number)
+    {
+        let reason = own.running.mod_id.clone();
+        begin(world, number, own.running, &reason);
+    }
+}
+
+/// A player gives up every duel and every war that the character is in (`Action::GiveUp`). A group
+/// loses when all of its players gave up. A helper only leaves the fight.
+pub(super) fn give_up(world: &mut World, seat: Seat) {
+    let players = players(world);
+    let Some((_, who)) = players.into_iter().find(|(of, _)| *of == seat) else {
+        return;
+    };
+    let ledger = ledger_of(world);
+    let fights = ledger.agreements.iter().filter(|(_, own)| {
+        let kind = own.agreement.kind;
+        matches!(kind, AgreementKind::Duel | AgreementKind::War)
+    });
+    let mut deeds = Vec::new();
+    for (order, own) in fights {
+        if let Some(is_second) = own.helpers.get(&who.0) {
+            deeds.push((*order, *is_second, None));
+            continue;
+        }
+        let of = own.agreement.sides.map(|side| deciders(world, side));
+        for (side, is_second) in of.into_iter().zip([false, true]) {
+            if side.contains(&who.0) {
+                deeds.push((*order, is_second, Some(side)));
+            }
+        }
+    }
+    for (order, is_second, side) in deeds {
+        let Some(own) = ledger_mut(world).agreements.get_mut(&order) else {
+            continue;
+        };
+        match side {
+            None => {
+                own.helpers.remove(&who.0);
+                let own = own.clone();
+                say_helper(world, &own, (who, is_second, false));
+            }
+            Some(side) => {
+                own.gave_up.insert(who.0);
+                if side.is_subset(&own.gave_up) {
+                    end(world, order, Ends::SURRENDER, Some(is_second));
+                }
+            }
+        }
+    }
 }
 
 /// The facts of an event about `owner`: its kind, and the number of a group.
@@ -394,24 +676,69 @@ fn side_text(world: &World, side: Owner) -> String {
     }
 }
 
-fn say_agreement(world: &mut World, topic: &'static str, own: &Running, reason: &str) {
+/// The name of a side of an agreement among the facts of an event.
+const fn side_word(is_second: bool) -> &'static str {
+    if is_second { "side_b" } else { "side_a" }
+}
+
+/// What an event says about an agreement.
+fn agreement_facts(world: &World, own: &Running, reason: &str) -> Vec<(&'static str, String)> {
     let [a, b] = own.agreement.sides;
-    let facts = [
+    vec![
         ("kind", own.agreement.kind.word().to_string()),
         ("number", own.agreement.number.to_string()),
         ("by", own.mod_id.clone()),
         ("side_a", side_text(world, a)),
         ("side_b", side_text(world, b)),
         ("reason", reason.to_string()),
-    ];
-    let actors = [a, b].map(|side| owner_facts(side).0);
+    ]
+}
+
+fn say_agreement(world: &mut World, topic: &'static str, own: &Running, reason: &str) {
+    let facts = agreement_facts(world, own, reason);
+    let actors = own.agreement.sides.map(|side| owner_facts(side).0);
     say(world, topic, actors, &facts);
 }
 
-fn end(world: &mut World, order: u64, reason: &str) {
-    if let Some(own) = ledger_mut(world).agreements.remove(&order) {
-        say_agreement(world, topics::AGREEMENT_ENDED, &own, reason);
-    }
+/// Tells that `who` joined a side of a duel or a war as a helper, or left it.
+fn say_helper(world: &mut World, own: &Running, (who, is_second, joined): (SimId, bool, bool)) {
+    let reason = if joined { "help" } else { Ends::SURRENDER };
+    let mut facts = agreement_facts(world, own, reason);
+    facts.push(("side", side_word(is_second).to_string()));
+    facts.push(("joined", joined.to_string()));
+    say(world, topics::AGREEMENT_HELPER, [Some(who.0), None], &facts);
+}
+
+/// An agreement starts now.
+fn begin(world: &mut World, order: u64, mut running: Running, reason: &str) {
+    let now = super::state::moment(world).campaign_ms;
+    let lasts = running.agreement.ends.seconds;
+    let lasts = lasts.map(|seconds| u64::from(seconds) * 1000);
+    running.until_ms = lasts.map(|lasts| now.saturating_add(lasts));
+    ledger_mut(world).agreements.insert(order, running.clone());
+    say_agreement(world, topics::AGREEMENT_STARTED, &running, reason);
+}
+
+/// An agreement ends. `loser` says which side lost, when one did.
+fn end(world: &mut World, order: u64, reason: &str, loser: Option<bool>) {
+    let Some(own) = ledger_mut(world).agreements.remove(&order) else {
+        return;
+    };
+    let mut facts = agreement_facts(world, &own, reason);
+    facts.extend(loser.map(|is_second| ("loser", side_word(is_second).to_string())));
+    let actors = own.agreement.sides.map(|side| owner_facts(side).0);
+    say(world, topics::AGREEMENT_ENDED, actors, &facts);
+}
+
+/// A duel or a war that waits for an answer does not start. `by` is the character of the player who
+/// refused it.
+fn withdraw(world: &mut World, order: u64, reason: &str, by: Option<SimId>) {
+    let Some(own) = ledger_mut(world).asked.remove(&order) else {
+        return;
+    };
+    let facts = agreement_facts(world, &own.running, reason);
+    let actors = [by.map(|who| who.0), None];
+    say(world, topics::AGREEMENT_REFUSED, actors, &facts);
 }
 
 /// The owner of a reputation or a mark, as the ledger has it.
@@ -561,30 +888,121 @@ pub(super) fn change(
             if own.ledger.agreement_of(mod_id, agreement.number).is_some() {
                 return Err(refusals::NUMBER);
             }
-            if own.ledger.agreements.len() >= MOST_AGREEMENTS {
+            if own.ledger.agreements.len() + own.ledger.asked.len() >= MOST_AGREEMENTS {
                 return Err(refusals::FULL);
             }
-            let now = super::state::moment(world).campaign_ms;
-            let lasts = agreement
-                .ends
-                .seconds
-                .map(|seconds| u64::from(seconds) * 1000);
             let running = Running {
                 mod_id: mod_id.to_string(),
                 agreement: Agreement { sides, ..agreement },
-                until_ms: lasts.map(|lasts| now.saturating_add(lasts)),
+                until_ms: None,
+                helpers: Default::default(),
+                gave_up: BTreeSet::new(),
             };
+            let waits_for = asks_whom(world, &running.agreement);
             let ledger = ledger_mut(world);
             let order = ledger.next_agreement;
             ledger.next_agreement = order + 1;
-            ledger.agreements.insert(order, running.clone());
-            say_agreement(world, topics::AGREEMENT_STARTED, &running, mod_id);
+            if waits_for.is_empty() {
+                begin(world, order, running, mod_id);
+                return Ok(());
+            }
+            let answer_ms = world
+                .get_resource::<RuleBookRes>()
+                .map_or(rules::world::factions::ANSWER_MS, |book| {
+                    book.0.world.factions.answer_ms
+                });
+            let until_ms = world.resource::<Clock>().time_ms.saturating_add(answer_ms);
+            let asked = Asked {
+                running: running.clone(),
+                waits_for,
+                until_ms,
+            };
+            ledger_mut(world).asked.insert(order, asked);
+            say_agreement(world, topics::AGREEMENT_ASKED, &running, mod_id);
         }
         FactionRequest::End { number } => {
             let order = own.ledger.agreement_of(mod_id, number);
-            end(world, order.ok_or(refusals::NUMBER)?, mod_id);
+            let order = order.ok_or(refusals::NUMBER)?;
+            withdraw(world, order, mod_id, None);
+            end(world, order, mod_id, None);
         }
-        FactionRequest::Stop { order, reason } => end(world, order, reason),
+        FactionRequest::Stop {
+            order,
+            reason,
+            loser,
+        } => end(world, order, reason, loser),
+        FactionRequest::Help {
+            order,
+            who,
+            is_second,
+        } => {
+            // Another cell can have ended the agreement in the same tick.
+            let agreements = &mut ledger_mut(world).agreements;
+            if let Some(own) = agreements.get_mut(&order)
+                && own.helpers.insert(who.0, is_second).is_none()
+            {
+                let own = own.clone();
+                say_helper(world, &own, (who, is_second, true));
+            }
+        }
+        FactionRequest::SafeZone { at, metres } => {
+            if metres > 0 && reader.row(at).is_none() {
+                return Err(refusals::HOLDER);
+            }
+            let zones = &mut ledger_mut(world).safe_zones;
+            let was = match metres {
+                0 => zones.remove(&at.0),
+                _ => zones.insert(at.0, metres),
+            };
+            if was.unwrap_or(0) != metres {
+                let facts = [
+                    ("metres", metres.to_string()),
+                    ("reason", mod_id.to_string()),
+                ];
+                say(world, topics::SAFE_ZONE_CHANGED, [Some(at.0), None], &facts);
+            }
+        }
+        FactionRequest::Protect { who, on } => {
+            if on {
+                member(who)?;
+            }
+            let protected = &mut ledger_mut(world).protected;
+            let is_new = match on {
+                true => protected.insert(who.0),
+                false => protected.remove(&who.0),
+            };
+            if is_new {
+                let facts = [
+                    ("protected", on.to_string()),
+                    ("reason", mod_id.to_string()),
+                ];
+                say(
+                    world,
+                    topics::PROTECTED_CHANGED,
+                    [Some(who.0), None],
+                    &facts,
+                );
+            }
+        }
+        FactionRequest::Disguise { who, faction } => {
+            if let Some(faction) = faction {
+                exists(faction)?;
+                member(who)?;
+            }
+            let disguises = &mut ledger_mut(world).disguises;
+            let was = match faction {
+                Some(faction) => disguises.insert(who.0, faction),
+                None => disguises.remove(&who.0),
+            };
+            if was != faction {
+                let mut facts = vec![
+                    ("disguised", faction.is_some().to_string()),
+                    ("reason", mod_id.to_string()),
+                ];
+                facts.extend(faction.map(|faction| ("faction", name_of(world, faction))));
+                say(world, topics::DISGUISE_CHANGED, [Some(who.0), None], &facts);
+            }
+        }
         FactionRequest::Wanted {
             of,
             faction,
@@ -689,7 +1107,7 @@ fn remove(world: &mut World, faction: InternId, mod_id: &str) {
         .map(|(order, _)| *order)
         .collect();
     for order in agreements {
-        end(world, order, "faction");
+        end(world, order, "faction", None);
     }
     let own = ledger_of(world);
     let members = own.members.keys().map(|who| SimId(*who));
@@ -704,6 +1122,7 @@ fn remove(world: &mut World, faction: InternId, mod_id: &str) {
     ledger.made.remove(&faction);
     ledger.reputations.retain(|(_, of), _| *of != faction);
     ledger.wanted.retain(|(_, of), _| *of != faction);
+    ledger.disguises.retain(|_, of| *of != faction);
     ledger
         .relations
         .retain(|(a, b), _| *a != faction && *b != faction);
@@ -844,6 +1263,19 @@ impl Factions for Reader<'_> {
             return Some(Regard::Enemy);
         }
         Some(regard)
+    }
+
+    fn may_hurt(&self, a: SimId, b: SimId) -> Option<bool> {
+        let (from, to) = (self.side(a)?, self.side(b)?);
+        let world = self.world_of(a);
+        let changed = &world.resource::<Scripts>().state.reputation;
+        let is_craft = |who| self.row(who).is_some_and(|row| row.is_craft);
+        // The guns of a craft hurt whatever they hit.
+        if is_craft(a) || is_craft(b) {
+            return Some(!changed.protects(a.0, b.0));
+        }
+        let standing = Some(table_of(world).with(changed));
+        Some(sim_world::factions::may_hurt(standing, from, to))
     }
 
     fn agreements(&self, of: Owner) -> Vec<(String, Agreement)> {

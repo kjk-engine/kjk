@@ -713,6 +713,17 @@ fn cheat_orders() -> Result<String, String> {
                 "skiptime 480",
                 Ok(vec![Effect::Order(Action::SkipTime { seconds: 28_800 })]),
             ),
+            (
+                "challenge accept",
+                Ok(vec![Effect::Order(Action::AnswerAgreement {
+                    number: None,
+                    accept: true,
+                })]),
+            ),
+            (
+                "challenge giveup",
+                Ok(vec![Effect::Order(Action::GiveUp)]),
+            ),
             ("voyage stop", travel(TravelOrder::Stop)),
             ("voyage cruise", travel(TravelOrder::Go(Goal::Cruise(None)))),
             (

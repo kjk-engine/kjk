@@ -790,7 +790,7 @@ fn requests(
 
 /// The conversations asking the host in, in order, when `seat` is the
 /// host's.
-fn asking(snapshot: &Snapshot, seat: sim::Seat) -> Vec<&Conversation> {
+pub(crate) fn asking(snapshot: &Snapshot, seat: sim::Seat) -> Vec<&Conversation> {
     if seat != sim::Seat(0) {
         return Vec::new();
     }

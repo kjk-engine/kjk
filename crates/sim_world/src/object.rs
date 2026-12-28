@@ -901,20 +901,27 @@ impl Standing<'_> {
         (self.adjusted.boardings.iter()).any(|boarding| boarding.parts(a, b))
     }
 
+    /// Whether a safe zone or the story keeps `a` and `b` from hurting each other.
+    #[inline]
+    pub fn protects(&self, a: u32, b: u32) -> bool {
+        self.adjusted.protects(a, b)
+    }
+
     /// Whether `a` and `b` are enemies, for a rule that compares only the factions of the game.
     /// `is_enemy` is what these say. It counts when neither of the two has more than a faction of
     /// the game.
     #[inline]
     pub fn are_enemies(&self, a: Side, b: Side, is_enemy: bool) -> bool {
-        self.allied(a, b)
-            .map_or(is_enemy, |relation| relation == Relation::Hostile)
+        let relation = self.allied(a, b);
+        !self.protects(a.id, b.id)
+            && relation.map_or(is_enemy, |relation| relation == Relation::Hostile)
     }
 
     /// How `a` stands to `b` when one of them has more than a faction of the game.
     #[inline]
     fn allied(&self, a: Side, b: Side) -> Option<Relation> {
         let allegiances = self.adjusted.allegiances.as_ref()?;
-        let (from, to) = (party_faction(a), party_faction(b));
+        let (from, to) = (allegiances.row(a), allegiances.row(b));
         let (is_enemy, is_friend) = (|| self.hostile(from, to), || self.friendly(from, to));
         allegiances.relation((a, b), is_enemy, is_friend)
     }
@@ -930,8 +937,23 @@ pub struct Side {
 }
 
 /// How `a` stands to `b`, the one rule every system asks.
+///
+/// The first of these rules that applies decides. 1. The place and the story, which are the safe
+/// zones and the characters that nobody can hurt. 2. The agreements, with boardings among them.
+/// 3. The groups of players. 4. What one of the two did or is, such as wanted. 5. The factions.
+/// 6. What the project says about players in different groups.
 #[inline]
 pub fn relation(standing: Option<Standing<'_>>, a: Side, b: Side) -> Relation {
+    match unprotected(standing, a, b) {
+        found @ (Relation::Itself | Relation::Party) => found,
+        _ if standing.is_some_and(|standing| standing.protects(a.id, b.id)) => Relation::Protected,
+        found => found,
+    }
+}
+
+/// The rules of [`relation`] after the first one.
+#[inline]
+fn unprotected(standing: Option<Standing<'_>>, a: Side, b: Side) -> Relation {
     if a.id == b.id {
         Relation::Itself
     } else if standing.is_some_and(|standing| standing.parts(a.id, b.id)) {

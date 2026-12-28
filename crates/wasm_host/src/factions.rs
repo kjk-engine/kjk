@@ -2,12 +2,13 @@
 
 use mod_abi::campaign::FUEL_REQUEST;
 use mod_abi::faction::{
-    AgreementRow, FACTION_MODULE, IMPORT_ADD_REPUTATION, IMPORT_CLEAR_WANTED,
-    IMPORT_CREATE_FACTION, IMPORT_END_AGREEMENT, IMPORT_JOIN, IMPORT_LEAVE, IMPORT_LIST_AGREEMENTS,
-    IMPORT_LIST_FACTIONS, IMPORT_PARDON, IMPORT_RANK, IMPORT_READ_GROUP, IMPORT_READ_WANTED,
-    IMPORT_RELATION, IMPORT_RELATION_OF, IMPORT_REMOVE_FACTION, IMPORT_REPUTATION,
-    IMPORT_SET_GROUP, IMPORT_SET_RANK, IMPORT_SET_RELATION, IMPORT_SET_WANTED,
-    IMPORT_START_AGREEMENT, MOST_FACTION_NAME_BYTES, MemberRow,
+    AgreementRow, FACTION_MODULE, IMPORT_ADD_REPUTATION, IMPORT_CLEAR_DISGUISE,
+    IMPORT_CLEAR_WANTED, IMPORT_CREATE_FACTION, IMPORT_END_AGREEMENT, IMPORT_JOIN, IMPORT_LEAVE,
+    IMPORT_LIST_AGREEMENTS, IMPORT_LIST_FACTIONS, IMPORT_MAY_HURT, IMPORT_PARDON, IMPORT_RANK,
+    IMPORT_READ_GROUP, IMPORT_READ_WANTED, IMPORT_RELATION, IMPORT_RELATION_OF,
+    IMPORT_REMOVE_FACTION, IMPORT_REPUTATION, IMPORT_SET_DISGUISE, IMPORT_SET_GROUP,
+    IMPORT_SET_PROTECTED, IMPORT_SET_RANK, IMPORT_SET_RELATION, IMPORT_SET_SAFE_ZONE,
+    IMPORT_SET_WANTED, IMPORT_START_AGREEMENT, MOST_FACTION_NAME_BYTES, MemberRow,
 };
 use mod_abi::interop::FUEL_READ;
 use mod_abi::wasm::{SIM_ERR_INVALID_CMD, SIM_ERR_NOT_FOUND, SIM_ERR_UNAVAILABLE};
@@ -25,12 +26,13 @@ const I: ValType = ValType::I32;
 const L: ValType = ValType::I64;
 
 /// Every function with its parameters. All of them give an `i32`.
-pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 21] = [
+pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 26] = [
     (FACTION_MODULE, IMPORT_REPUTATION, &[I, L, L]),
     (FACTION_MODULE, IMPORT_RELATION, &[L, L, I]),
     (FACTION_MODULE, IMPORT_RANK, &[I, L, I]),
     (FACTION_MODULE, IMPORT_LIST_FACTIONS, &[I; 3]),
     (FACTION_MODULE, IMPORT_RELATION_OF, &[I; 2]),
+    (FACTION_MODULE, IMPORT_MAY_HURT, &[I; 2]),
     (FACTION_MODULE, IMPORT_LIST_AGREEMENTS, &[I, L, I, I, I]),
     (FACTION_MODULE, IMPORT_READ_WANTED, &[I, L, L]),
     (FACTION_MODULE, IMPORT_READ_GROUP, &[I; 1]),
@@ -45,6 +47,10 @@ pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 21] = [
     (FACTION_MODULE, IMPORT_SET_WANTED, &[I, L, L, I]),
     (FACTION_MODULE, IMPORT_CLEAR_WANTED, &[I, L, L]),
     (FACTION_MODULE, IMPORT_SET_GROUP, &[I; 2]),
+    (FACTION_MODULE, IMPORT_SET_SAFE_ZONE, &[I; 2]),
+    (FACTION_MODULE, IMPORT_SET_PROTECTED, &[I; 2]),
+    (FACTION_MODULE, IMPORT_SET_DISGUISE, &[I, L]),
+    (FACTION_MODULE, IMPORT_CLEAR_DISGUISE, &[I; 1]),
     (FACTION_MODULE, IMPORT_CREATE_FACTION, &[I, I, I, I, L]),
     (FACTION_MODULE, IMPORT_REMOVE_FACTION, &[L; 1]),
 ];
@@ -54,6 +60,7 @@ pub(crate) fn register(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
     reads(linker)?;
     standing(linker)?;
     agreements(linker)?;
+    protection(linker)?;
     made(linker)
 }
 
@@ -141,6 +148,17 @@ fn reads(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
                 let (a, b) = (SimId(a as u32), SimId(b as u32));
                 let found = factions(caller, |all| all.regard(a, b))?;
                 Ok(found.ok_or(SIM_ERR_NOT_FOUND)? as i32)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        FACTION_MODULE,
+        IMPORT_MAY_HURT,
+        |mut caller: C<'_>, a: i32, b: i32| {
+            answer(&mut caller, FUEL_READ, |caller| {
+                let (a, b) = (SimId(a as u32), SimId(b as u32));
+                let found = factions(caller, |all| all.may_hurt(a, b))?;
+                Ok(i32::from(found.ok_or(SIM_ERR_NOT_FOUND)?))
             })
         },
     )?;
@@ -323,6 +341,63 @@ fn agreements(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
                     of: owner(kind, which)?,
                     faction: faction(of),
                     bounty: None,
+                };
+                asks(caller, request)
+            })
+        },
+    )?;
+    Ok(())
+}
+
+/// Safe zones, the protection of the story, and disguises.
+fn protection(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
+    linker.func_wrap(
+        FACTION_MODULE,
+        IMPORT_SET_SAFE_ZONE,
+        |mut caller: C<'_>, at: i32, metres: i32| {
+            answer(&mut caller, FUEL_REQUEST, |caller| {
+                let request = FactionRequest::SafeZone {
+                    at: SimId(at as u32),
+                    metres: u32::try_from(metres).map_err(|_| SIM_ERR_INVALID_CMD)?,
+                };
+                asks(caller, request)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        FACTION_MODULE,
+        IMPORT_SET_PROTECTED,
+        |mut caller: C<'_>, who: i32, on: i32| {
+            answer(&mut caller, FUEL_REQUEST, |caller| {
+                let request = FactionRequest::Protect {
+                    who: SimId(who as u32),
+                    on: on != 0,
+                };
+                asks(caller, request)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        FACTION_MODULE,
+        IMPORT_SET_DISGUISE,
+        |mut caller: C<'_>, who: i32, of: i64| {
+            answer(&mut caller, FUEL_REQUEST, |caller| {
+                let request = FactionRequest::Disguise {
+                    who: SimId(who as u32),
+                    faction: Some(faction(of)),
+                };
+                asks(caller, request)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        FACTION_MODULE,
+        IMPORT_CLEAR_DISGUISE,
+        |mut caller: C<'_>, who: i32| {
+            answer(&mut caller, FUEL_REQUEST, |caller| {
+                let request = FactionRequest::Disguise {
+                    who: SimId(who as u32),
+                    faction: None,
                 };
                 asks(caller, request)
             })

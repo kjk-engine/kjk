@@ -498,6 +498,10 @@ has a function that adds what it has. `combat_builtin`, `vehicle_builtin`,
 - `NativeHooks::schema_version` is the version of what a crate keeps in the save. When a save has a
   lower version, `NativeHooks::save_upgrade` converts it. A save with a higher version is refused.
   A crate with the version 0 does not appear among the mods of a save.
+- `NativeHooks::players` is a rule that only a crate can give. It says how players in different
+  groups stand to each other, and it takes the place of the key `players` under `[session]`. It
+  knows the two characters, their groups and the area. The host asks it, and the answers travel to
+  the clients in the snapshot. When several crates have such a rule, the first one counts.
 - `combat_mode` adds a combat mode.
 - `registry` returns the registry of another API crate, such as the handling
   models and AI pilots of `vehicle_api`, and the generators of star systems of

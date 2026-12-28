@@ -454,7 +454,9 @@ impl<'a> WorldSimV7Host<'a> {
                 match self.relation_between(anchor, snap) {
                     Relation::Hostile => flags |= combatant_flags::HOSTILE,
                     Relation::Party | Relation::Itself => flags |= combatant_flags::PARTY,
-                    Relation::Outsider { .. } => flags |= combatant_flags::NEUTRAL,
+                    Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                        flags |= combatant_flags::NEUTRAL;
+                    }
                 }
             } else {
                 flags |= combatant_flags::NEUTRAL;
@@ -1346,7 +1348,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 Relation::Itself => relation::ITSELF,
                 Relation::Party => relation::PARTY,
                 Relation::Hostile => relation::HOSTILE,
-                Relation::Outsider { .. } => relation::OUTSIDER,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                    relation::OUTSIDER
+                }
             };
             return Some(code);
         }
@@ -1363,7 +1367,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 Relation::Itself => relation::ITSELF,
                 Relation::Party => relation::PARTY,
                 Relation::Hostile => relation::HOSTILE,
-                Relation::Outsider { .. } => relation::OUTSIDER,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                    relation::OUTSIDER
+                }
             },
         )
     }

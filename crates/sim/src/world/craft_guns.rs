@@ -16,6 +16,7 @@
 
 use bevy_ecs::prelude::{Commands, Entity, Query, QueryState, Res, ResMut, With, World};
 use bevy_ecs::system::{ParamSet, SystemParam};
+use sim_core::campaign::HelperRule;
 use sim_core::math::{Vec3, mad, scale, sub};
 use sim_core::{CraftPos, SimId};
 use sim_world::craft::{
@@ -486,10 +487,14 @@ pub(super) fn vehicle_hits(
         .collect();
     placed.sort_unstable_by_key(|(id, _)| *id);
     let mut hooks = craft_harm::Asked::default();
-    let marks_attacks = (world.resource::<crate::hooks::Hooks>().session)
-        .attack_mark_ms
-        .is_some();
+    let session = world.resource::<crate::hooks::Hooks>().session;
+    let marks_attacks = session.attack_mark_ms.is_some() || session.helpers == HelperRule::Joins;
     for hit in hits {
+        // Nobody can hurt anybody in a safe zone.
+        let changed = &world.resource::<sim_world::FactionReputation>().0;
+        if changed.protects(hit.shot.shooter.0, hit.craft.0) {
+            continue;
+        }
         let Ok(at) = placed.binary_search_by_key(&hit.craft, |(id, _)| *id) else {
             continue;
         };

@@ -12,6 +12,7 @@ use sim_core::campaign::{
 };
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, KvNamespaceSpec, KvSync, KvValue};
 use sim_core::events::{EventSubscription, fact, topics};
+use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest, Regard};
 use sim_core::hooks::{ComponentDescriptor, ComponentSize, ComponentSync, HookKey};
 use sim_core::prices::{PriceAsk, PriceHook, PriceRow, PriceSource};
 use sim_core::services::{self, NativeService, RpcRequest, Services};
@@ -21,13 +22,16 @@ use sim_core::systems::{
 };
 use sim_core::tables::{KeyKind, RowSize, TableSpec, Tables};
 use sim_core::{CellId, SimId, SimRng, UniverseId};
+use sim_world::native_hooks::{PlayersRule, Strangers};
 
 use super::SimWorld;
 use crate::action::Action;
+use crate::combat::Relation;
+use crate::combat::sheet::factions;
 use crate::hooks::{Hooks, ModHooks};
 use crate::input::{Command, Seat};
 use crate::inventory::{Catalog, ItemFacts, PARTY, Terms};
-use crate::module::{ObjectData, ObjectKind, Placement};
+use crate::module::{ObjectData, ObjectKind, Placement, Side, relation};
 use crate::notice::Notice;
 use crate::probe::{Checks, check};
 use crate::script::mods::{HELD, refusals};
@@ -50,6 +54,7 @@ pub fn probes() -> Checks {
         ("creatures and quests of mods", encounters()),
         ("time goes forward", skipped()),
         ("players in two areas", two_areas()),
+        ("a crate decides who fights whom", players_by_a_crate()),
         ("mods for one area", one_area()),
         ("hooks of a crate in native code", native_crate()),
         ("services and old saves of crates", native_services()),
@@ -339,6 +344,22 @@ impl Game {
         // The mod heard that the players came.
         game.desk.heard();
         Ok(game)
+    }
+
+    /// How the character `a` stands to the character `b`, as the game of every player works it out.
+    pub fn relation(&self, a: SimId, b: SimId) -> Option<Relation> {
+        let side = |who: SimId| {
+            let body = self.last.get(who)?;
+            let faction = body.fighter.as_ref().and_then(|fighter| fighter.faction);
+            let of_sheet = body.sheet.as_ref().map(|sheet| sheet.faction);
+            Some(Side {
+                id: who.0,
+                faction: faction.or(of_sheet).unwrap_or(factions::NEUTRAL),
+                party: crate::party_member(body),
+            })
+        };
+        let standing = self.last.standings(self.world.level().module()?);
+        Some(relation(Some(standing), side(a)?, side(b)?))
     }
 
     /// The mod of [`Self::asking`] asks for this in its next run.
@@ -1705,7 +1726,7 @@ fn skipped() -> Result<String, String> {
 fn two_areas() -> Result<String, String> {
     const HERE: CellId = CellId(1);
     const THERE: CellId = CellId(2);
-    let run = |order: bool| -> Result<(String, bool, [u8; 32]), String> {
+    let run = |order: bool| -> Result<(String, bool, [[u8; 32]; 2]), String> {
         let desk = Arc::new(Desk::default());
         let of = Arc::clone(&desk);
         let session = SessionRules {
@@ -1810,6 +1831,34 @@ fn two_areas() -> Result<String, String> {
         let agreed = universe.campaign().scripts.mods.skipped_ms;
         step(&mut universe, Vec::new());
         let skips = desk.skips.lock().map_err(|_| "a check panicked")?.clone();
+        // A duel of the two. Each accepts it in the own area. It ends at once, because they are
+        // not in the same place.
+        desk.heard();
+        desk.ask(Request::Faction(FactionRequest::Start(Agreement {
+            number: 1,
+            kind: AgreementKind::Duel,
+            sides: [first, second].map(Owner::Holder),
+            ends: Ends::default(),
+        })));
+        for _ in 0..3 {
+            step(&mut universe, Vec::new());
+        }
+        for seat in [1, 0] {
+            let answer = Action::AnswerAgreement {
+                number: None,
+                accept: true,
+            };
+            step(&mut universe, vec![(seat, answer)]);
+        }
+        let hash = [hash, step(&mut universe, Vec::new())];
+        step(&mut universe, Vec::new());
+        let duel: Vec<String> = (desk.heard().into_iter())
+            .filter_map(|(topic, facts)| {
+                let word = topic.strip_prefix("relation.agreement.")?;
+                let reason = facts.split("reason=").nth(1).unwrap_or("");
+                Some(format!("{word} {reason}"))
+            })
+            .collect();
         let (mut sums, mut blades) = (Vec::new(), Vec::new());
         for cell in [HERE, THERE] {
             let state = universe.cell_script_state(cell).ok_or("no cell")?;
@@ -1829,14 +1878,20 @@ fn two_areas() -> Result<String, String> {
             })
         });
         let told = format!(
-            "answers {answers:?}, money {sums:?}, blades {blades:?}, stores {shops:?}. Alone a player moved the clock by {alone} ms, together by {agreed} ms, and the system heard {skips:?}."
+            "answers {answers:?}, money {sums:?}, blades {blades:?}, stores {shops:?}. Alone a player moved the clock by {alone} ms, together by {agreed} ms, and the system heard {skips:?}. The duel of the two gave {duel:?}."
         );
         let is_right = answers == ["yes", "yes", "yes", refusals::MONEY]
             && sums == [[450, 250]; 2]
             && blades == [2, 2]
             && shops == [Some((150, 3)); 2]
             && (alone, agreed) == (0, 3_600_000)
-            && skips == [3_600];
+            && skips == [3_600]
+            && duel
+                == [
+                    format!("asked {MOD}"),
+                    format!("started {MOD}"),
+                    "ended place".to_string(),
+                ];
         Ok((told, is_right, hash))
     };
     let (told, is_right, hash) = run(false)?;
@@ -1847,6 +1902,51 @@ fn two_areas() -> Result<String, String> {
             "{told} The other order of the cells gives the same: {}",
             again.2 == hash
         ),
+    )
+}
+
+/// The groups 1 and 2 are enemies in every area that has a name.
+struct Feud;
+
+impl PlayersRule for Feud {
+    fn of(&self, strangers: &Strangers<'_>) -> Regard {
+        let mut groups = strangers.groups;
+        groups.sort_unstable();
+        match groups == [1, 2] && !strangers.area.is_empty() {
+            true => Regard::Enemy,
+            false => Regard::Neutral,
+        }
+    }
+}
+
+/// A crate says how players in different groups stand to each other. Each client gets its answers
+/// with the snapshot.
+fn players_by_a_crate() -> Result<String, String> {
+    let mut game = Game::hooked(3, |hooks| hooks.players = Some(Arc::new(Feud)))?;
+    let players = game.players.clone();
+    for (group, who) in (1..).zip(&players) {
+        let request = FactionRequest::Group { who: *who, group };
+        game.ask(Request::Faction(request));
+    }
+    game.steps(3);
+    let sent = Snapshot::decode(&game.last.encode()).map_err(|why| why.to_string())?;
+    let known = sent.standing.allegiances.as_ref();
+    let pairs = known.map(|own| own.players.clone()).unwrap_or_default();
+    let of = |a: usize, b: usize| {
+        (
+            players[a].0.min(players[b].0),
+            players[a].0.max(players[b].0),
+        )
+    };
+    let mut wanted = [
+        (of(0, 1), Regard::Enemy),
+        (of(0, 2), Regard::Neutral),
+        (of(1, 2), Regard::Neutral),
+    ];
+    wanted.sort_by_key(|(pair, _)| *pair);
+    check(
+        pairs == wanted,
+        format!("A client knows the pairs {pairs:?}."),
     )
 }
 

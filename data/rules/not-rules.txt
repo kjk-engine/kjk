@@ -1668,6 +1668,7 @@ crates/mod_abi/src/faction.rs MOST_RELATION  # the end of the scale on which mod
 crates/mod_abi/src/faction.rs MOST_REPUTATION  # the end of the scale on which mods write fame and infamy
 crates/mod_abi/src/faction.rs WORDS  # the names of the kinds of agreements for scripts
 crates/sim/src/script/factions.rs DAY_MS  # a unit, how many milliseconds a day has
+crates/sim/src/script/factions.rs HAS_MORE  # a bit flag of the snapshot, more follows the rivals of an area
 crates/sim/src/snapshot.rs HAS_ALLEGIANCES  # a bit flag of the snapshot, the area has characters with factions of mods
 crates/sim_world/src/factions.rs FIRST_LABEL  # the first number after the 256 factions of the game
 crates/mod_abi/src/interact.rs ACTOR_FUEL  # a limit on the work of a mod in a call
@@ -1833,6 +1834,8 @@ crates/sim/src/action.rs ORDER_CRAFT  # a player action's wire tag
 crates/sim/src/action.rs ORDER_WING  # a player action's wire tag
 crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
 crates/sim/src/action.rs USE_SCREEN  # a player action's wire tag
+crates/sim/src/action.rs ANSWER_AGREEMENT  # a player action's wire tag
+crates/sim/src/action.rs GIVE_UP  # a player action's wire tag
 crates/sim/src/fight_groups.rs LOOK_TICKS  # the fight is looked at once in so many ticks, which is a quarter of a second
 crates/sim/src/fight_groups.rs START_M_S  # how fast both groups fly at the start, in metres per second
 crates/sim/src/fight_groups.rs TICK_MS  # the length of a tick, as in the game

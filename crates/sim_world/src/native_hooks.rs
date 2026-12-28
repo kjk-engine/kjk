@@ -11,9 +11,11 @@
 
 use std::sync::Arc;
 
+use sim_core::SimId;
 use sim_core::cold_cx::{ConditionHook, KvNamespaceSpec, SaveUpgradeHook};
 use sim_core::craft::{CraftDamageHook, PartHook, PlanHook};
 use sim_core::events::EventHook;
+use sim_core::faction::Regard;
 use sim_core::hooks::{
     AiTactic, CombatTickHook, ComponentLifetime, ComponentPlaces, ComponentSize, ComponentSync,
     ComponentTick, DamageHook, EntityKinds, ModAction, ModeChangeHook, MotionHook, PowerEffect,
@@ -50,6 +52,27 @@ pub struct NativeSystem {
     /// Whether it hears of time skips.
     pub on_time_advance: bool,
     pub hook: Arc<dyn SystemHook>,
+}
+
+/// Two characters of players in different groups.
+#[derive(Debug, Clone, Copy)]
+pub struct Strangers<'a> {
+    /// The two characters. The one with the smaller number comes first.
+    pub who: [SimId; 2],
+    /// Their groups.
+    pub groups: [u32; 2],
+    /// The name of the area, in lower case letters. It is empty in space.
+    pub area: &'a str,
+}
+
+/// Decides how players in different groups stand to each other when no other rule says it. It
+/// takes the place of the key `players` under `[session]`.
+///
+/// The host asks it when somebody comes into an area or something about the factions changes, and
+/// it sends the answers to the players. The rule can only use what [`Strangers`] has. The same
+/// question must always get the same answer.
+pub trait PlayersRule: Send + Sync {
+    fn of(&self, strangers: &Strangers<'_>) -> Regard;
 }
 
 /// The hooks of one crate for one world. Two worlds never share a hook, so
@@ -114,4 +137,7 @@ pub struct NativeHooks {
     pub schema_version: u32,
     /// `kjk_on_save_upgrade`. It runs when a save with a lower version is loaded.
     pub save_upgrade: Option<Box<dyn SaveUpgradeHook>>,
+    /// How players in different groups stand to each other. When several crates have such a rule,
+    /// that of the first one counts.
+    pub players: Option<Arc<dyn PlayersRule>>,
 }

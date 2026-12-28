@@ -37,8 +37,15 @@ pub(super) fn mod_systems(world: &mut World) {
 /// them.
 fn obey(world: &mut World) {
     let orders = world.resource::<super::Inputs>().0.actions().iter();
-    let is_ours =
-        |action: &Action| matches!(action, Action::AnswerTrade { .. } | Action::SkipTime { .. });
+    let is_ours = |action: &Action| {
+        matches!(
+            action,
+            Action::AnswerTrade { .. }
+                | Action::SkipTime { .. }
+                | Action::AnswerAgreement { .. }
+                | Action::GiveUp
+        )
+    };
     let orders = orders.filter(|(_, action)| is_ours(action.bare()));
     let orders: Vec<_> = orders.cloned().collect();
     for (seat, order) in orders {

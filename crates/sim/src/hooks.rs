@@ -139,6 +139,9 @@ pub struct Hooks {
     pub actors: Vec<sim_core::craft::ModHook<dyn sim_core::interact::ActorHook>>,
     /// What the project decides about its sessions (`[session]`).
     pub session: sim_core::campaign::SessionRules,
+    /// How players in different groups stand to each other, when a crate of the project decides it.
+    /// It goes before the key `players` in the rules of the session.
+    pub players: Option<std::sync::Arc<dyn sim_world::native_hooks::PlayersRule>>,
     /// What counts the costs of each mod's code, by `sim_mod_index`. The simulation never
     /// reads it.
     pub costs: std::collections::BTreeMap<u32, std::sync::Arc<sim_core::costs::Meter>>,
@@ -242,7 +245,9 @@ impl Hooks {
             asks,
             schema_version,
             save_upgrade,
+            players,
         } = native;
+        self.players = self.players.take().or(players);
         for (interface, service) in services {
             (self.services).offer(&interface, (mod_index, &mod_id), service);
         }
