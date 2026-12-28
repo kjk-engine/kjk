@@ -346,6 +346,11 @@ every recording has to have the same end as the server had, and the memory may n
 of an hour on, the middle value of the last quarter may be at most 5% and 16 MiB above that of the
 second quarter. This run has not been done yet.
 
+A server forgets what nobody can ask for any more. Every ten seconds each active cell forgets the
+characters who died in it and whose bodies are gone. The items go too that nobody could take from
+them. The cell also forgets the times of old hits, and it keeps the newest 1,000 lines of each list of
+what its scripts reported.
+
 ## ARM Linux
 
 `kjk-server` and the example `proof` also run on Linux for 64-bit ARM (`aarch64-unknown-linux-gnu`).
