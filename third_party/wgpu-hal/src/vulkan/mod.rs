@@ -1670,10 +1670,7 @@ fn map_host_device_oom_err(err: vk::Result) -> crate::DeviceError {
 /// - VK_ERROR_OUT_OF_DEVICE_MEMORY
 /// - VK_ERROR_DEVICE_LOST
 fn map_host_device_oom_and_lost_err(err: vk::Result) -> crate::DeviceError {
-    match err {
-        vk::Result::ERROR_DEVICE_LOST => get_lost_err(),
-        other => map_host_device_oom_err(other),
-    }
+    map_host_device_oom_err(err)
 }
 
 /// Maps
@@ -1745,9 +1742,24 @@ fn map_pipeline_err(err: vk::Result) -> crate::DeviceError {
 
 /// Returns [`crate::DeviceError::Unexpected`] or panics if the `internal_error_panic`
 /// feature flag is enabled.
-fn get_unexpected_err(_err: vk::Result) -> crate::DeviceError {
+///
+/// kjk: a lost device is [`crate::DeviceError::Lost`] from every call, because drivers return
+/// it from calls whose documentation does not list it. Any other error is logged with its name,
+/// and the first one with the calls that led to it, because `Unexpected` has neither.
+fn get_unexpected_err(err: vk::Result) -> crate::DeviceError {
+    static TRACED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if TRACED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        log::error!("a Vulkan call failed: {err:?}");
+    } else {
+        let calls = std::backtrace::Backtrace::force_capture();
+        log::error!("a Vulkan call failed: {err:?}\n{calls}");
+    }
+    if err == vk::Result::ERROR_DEVICE_LOST {
+        return get_lost_err();
+    }
+
     #[cfg(feature = "internal_error_panic")]
-    panic!("Unexpected Vulkan error: {_err:?}");
+    panic!("Unexpected Vulkan error: {err:?}");
 
     #[allow(unreachable_code)]
     crate::DeviceError::Unexpected

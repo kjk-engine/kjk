@@ -1819,6 +1819,19 @@ impl Step<'_> {
         if let Some(fade) = self.out.fade(self.view).filter(|fade| fade.conversation) {
             self.out.fade = Some(fade.lifted(now));
         }
+        // Reset non-lying dialog animations and transient combat locks for
+        // participating actors when a dialogue finishes so skipped movies or
+        // cutscenes cannot leave attacks locked.
+        for who in [owner, pc] {
+            if who != ObjectId::INVALID {
+                self.out
+                    .changes
+                    .push(crate::script::Change::ResetDialogPose {
+                        who,
+                        keep_posture: true,
+                    });
+            }
+        }
         let library = self.library;
         let Some(dlg) = library.dialogue(dialog) else {
             self.state.talk.missed_script.remove(&id);

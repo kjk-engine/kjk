@@ -229,7 +229,9 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   figure's own `camerahook` (a human's 1.63 m, so the view's middle is at
   0.9 m), seeing 22.726° top to bottom; T3-M4, HK-47 and Zaalbar have hooks
   of their own on the stage (`camerahookt`, `camerahookh`, `camerahookz`),
-  picked by tag. The stage's lights, as the pose sets them, light the figure with
+  picked by tag or by the body's model. Hanharr uses Zaalbar's. The party
+  selection's companion stands on the same stage and has the same hooks. The
+  stage's lights, as the pose sets them, light the figure with
   no ambient (the key light's 50× strength kept to full, its hue kept: an
   assumption). A 3D view's image is drawn texel for texel (`ui.wgsl`).
   Behind it the stage's

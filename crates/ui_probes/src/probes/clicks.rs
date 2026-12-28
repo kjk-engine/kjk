@@ -503,11 +503,12 @@ fn equip_slot_hover() -> Check {
         character: Some(CharacterView {
             id: 5,
             worn: vec![(0, owns(9, b"Helmet", 0))],
-            owned: vec![
+            owned: [
                 owns(10, b"Visor", 0),
                 owns(11, b"Gloves", 3),
                 owns(12, b"Robe", 1),
-            ],
+            ]
+            .into(),
             ..CharacterView::default()
         }),
         ..ViewModel::default()
@@ -746,7 +747,7 @@ fn equip_pad_buttons() -> Check {
     let vm = ViewModel {
         character: Some(CharacterView {
             id: 5,
-            owned: vec![owns(12)],
+            owned: [owns(12)].into(),
             ..CharacterView::default()
         }),
         ..ViewModel::default()

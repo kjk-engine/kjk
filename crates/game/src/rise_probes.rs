@@ -8,17 +8,19 @@
 //! nineteen deaths: each get-up's first frame,
 //! turned as the view turns it (`cast::getup_turn`), lies on the side the
 //! death left the body on, its head where the death's lies, its pelvis
-//! near.
+//! near. And a body that a push threw down gets up with its head where it was.
 
 use std::collections::BTreeMap;
+use std::f32::consts::FRAC_PI_2;
 
 use bevy::ecs::system::SystemState;
 use bevy::prelude::*;
+use ragdoll::Frame;
 use sim::combat::idle::Acting;
 
 use crate::cast;
 use crate::probe_kit::{Checks, check, not_installed};
-use crate::{acting, viewer};
+use crate::{acting, ragdolls, viewer};
 
 /// The body: Deadeye Duncan's (a type B body, its head on `headhook`).
 const BODY: &str = "pmbcm";
@@ -37,6 +39,7 @@ pub fn probes() -> Checks {
         ("up from a lying clip", lying_clip_ends()),
         ("a hood thrown back stays back", hood_stays_off()),
         ("get-ups start where deaths lie", getups_start_lying()),
+        ("a head stays on after a fall", head_stays_on()),
     ]
 }
 
@@ -156,6 +159,82 @@ fn lying_clip_ends() -> Result<String, String> {
     )
 }
 
+/// The node a head of its own hangs on.
+const HEAD_HOOK: &str = "headhook";
+
+/// A body lies on its back after a push and gets up (`ragdolls::ease_up`).
+/// Its head hangs on `headhook`, which its standing clip does not key. The
+/// head is back at its place on the neck once the body stands, when the
+/// nodes that the fall placed go back to rest before each frame. Without
+/// that, the head sinks into the chest and stays there.
+fn head_stays_on() -> Result<String, String> {
+    let Some(index) = crate::k1_index() else {
+        return Ok(not_installed(vfs::Game::Kotor1));
+    };
+    let resolver = crate::k1_open(&index, None)?;
+    let body = body(&resolver, (BODY, HEAD_HOOK))?;
+    let rest: std::sync::Arc<cast::Rest> = std::sync::Arc::from(&body.rest[..]);
+    let template = ragdolls::fitted(&body.placed.ir, &rest, |skeleton| {
+        ragdoll::Template::fit(&ragdoll::humanoid::PLAN, skeleton)
+    })?;
+    let standing = ragdolls::model_space(&rest, |_, _, local| local);
+    let on_its_back = Frame::new(Vec3::Z * 0.2, Quat::from_rotation_x(FRAC_PI_2));
+    let places = ragdolls::parts_at(&template, on_its_back, &standing);
+    let part = |part: usize| (part, ragdoll::Side::Neg, places[part]);
+    let rise = ragdolls::Rise {
+        body: (0..places.len()).map(part).collect(),
+        riders: template.riders.iter().map(|on| part(on.part)).collect(),
+        doll: std::sync::Arc::new(ragdolls::Doll {
+            template: std::sync::Arc::new(template),
+            rest,
+        }),
+        from_ms: 0.0,
+    };
+    let slipped = |fell: Option<&ragdolls::Doll>| {
+        let mut world = World::new();
+        let root = world.spawn(Transform::default()).id();
+        let nodes = spawned(&mut world, &body.rest);
+        let mut state: SystemState<Query<&mut Transform>> = SystemState::new(&mut world);
+        let mut scratch = ragdolls::RiseScratch::default();
+        for frame in 0..=RISE_FRAMES {
+            let Ok(mut transforms) = state.get_mut(&mut world) else {
+                return f32::NAN;
+            };
+            cast::at_rest((&nodes, &body.rest, &body.held), fell, &mut transforms);
+            if frame < RISE_FRAMES {
+                let share = frame as f32 / RISE_FRAMES as f32;
+                ragdolls::ease_up(&rise, share, (root, &nodes), &mut scratch, &mut transforms);
+            }
+        }
+        world
+            .get::<Transform>(nodes[body.node])
+            .map_or(f32::NAN, |t| t.translation.distance(body.rest[body.node].1))
+    };
+    let [before, after] = [None, Some(&*rise.doll)].map(slipped);
+    check(
+        body.held[body.node] && before > 0.05 && after < 0.001,
+        format!(
+            "{HEAD_HOOK} is {after:.3} m from its place once the body stands, and {before:.3} m \
+             when only the nodes that the standing clip keys go back to rest"
+        ),
+    )
+}
+
+/// The frames a body takes to get up in `head_stays_on`: 300 ms at 60 a
+/// second.
+const RISE_FRAMES: usize = 18;
+
+/// An entity for each node of a body at its `rest`.
+fn spawned(world: &mut World, rest: &cast::Rest) -> Vec<Entity> {
+    (rest.iter())
+        .map(|&(_, t, r)| {
+            world
+                .spawn(Transform::from_translation(t).with_rotation(r))
+                .id()
+        })
+        .collect()
+}
+
 /// The Handmaiden's robe (TSL's `P_HandmaidenBB`, Atris's academy), its
 /// hood's middle and the dialog clip `Hood_Off` throws it back by
 /// (`creature::DIALOG_CLIPS`), its length.
@@ -214,14 +293,7 @@ fn played(
 ) -> f32 {
     let rest = &body.rest[..];
     let mut world = World::new();
-    let nodes: Vec<Entity> = rest
-        .iter()
-        .map(|&(_, t, r)| {
-            world
-                .spawn(Transform::from_translation(t).with_rotation(r))
-                .id()
-        })
-        .collect();
+    let nodes = spawned(&mut world, rest);
     let bound = acting::bind(&body.placed, &body.clips, &nodes);
     let mut shows = acting::Shows::default();
     let mut state: SystemState<Query<&mut Transform>> = SystemState::new(&mut world);
@@ -248,8 +320,8 @@ fn played(
         };
         match from {
             Start::Stale => {}
-            Start::Rest => cast::at_rest((&nodes, rest, &[]), &mut transforms),
-            Start::Held => cast::at_rest((&nodes, rest, &body.held), &mut transforms),
+            Start::Rest => cast::at_rest((&nodes, rest, &[]), None, &mut transforms),
+            Start::Held => cast::at_rest((&nodes, rest, &body.held), None, &mut transforms),
         }
         for (clip, at, weight) in shows.shown(&bound, now, (0, None)) {
             clip.pose_over(at, weight, &mut transforms);

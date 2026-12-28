@@ -15,7 +15,7 @@ use asset_odyssey::module::{AreaGrass, AreaWeather, Kind, Missing, ModuleIr, Sou
 use asset_odyssey::texture::TextureIr;
 use asset_odyssey::weather::Fall;
 use bevy::log::warn;
-use bevy::math::Vec3;
+use bevy::math::{Vec2, Vec3};
 use collision_odyssey::Surfaces;
 use fmt_odyssey::ResType;
 use fmt_odyssey::bwm::Walkmesh;
@@ -26,6 +26,7 @@ use vfs::{Discovery, Game};
 
 use crate::lights::{AreaLight, Fog};
 use crate::model_fx::{Chunk, ModelFx};
+use crate::stored_fill::LightmapFace;
 use crate::weapons::{Arms, Owner};
 
 /// What `Viewer::place_appearance` dresses a creature in: its
@@ -276,6 +277,10 @@ pub struct LoadedScene {
     /// carries an animated line's camera) and their cutscenes' stunt models
     /// (`StuntList`), by lowercase name.
     pub cutscene_models: BTreeMap<String, Arc<ModelIr>>,
+    /// Scene model indices for placed placeables named by a staged dialogue's
+    /// `StuntList`, even when the stunt model name is empty, so `prop_merge`
+    /// keeps their root transform movable.
+    pub stunt_placeables: std::collections::BTreeSet<usize>,
     /// Whether runtime lighting applies; a lone model (`kjk view`) has no
     /// area or lights and is drawn unlit.
     pub lit: bool,
@@ -344,6 +349,12 @@ pub struct LoadedScene {
     /// (`fitted_lights::level`), whichever lightmap the rooms show. Empty
     /// for an area that shows no bake.
     pub stored_lightmaps: BTreeMap<String, TextureIr>,
+    /// Synthesized lightmaps loaded from `unlit_maps.txt` for room meshes that
+    /// shipped without a lightmap, by name in lower case.
+    pub unlit_lightmaps: BTreeSet<String>,
+    /// Drawn room meshes with synthesized unlit lightmap coordinates applied,
+    /// keyed by room model index in `models`.
+    pub unlit_room_meshes: BTreeMap<usize, Arc<Vec<MeshIr>>>,
     /// What a viewer draws over the first model to show its loose parts.
     pub loose: Option<crate::loose_view::Loose>,
     /// The area water SDF texture and params prebuilt off the main thread.
@@ -749,6 +760,11 @@ pub struct BladeSpec {
     /// stretched along the blade so the core ends where the blade does.
     /// 0 for a blade drawn as JA's.
     pub reach: f32,
+    /// How far past `origin` the hilt's guard reaches (metres): metal around
+    /// most of the blade, as on KOTOR's short and double-bladed hilts. The
+    /// blade's glow and coloured edge start at its end, and only the white
+    /// core shows inside it. 0 for a hilt without one.
+    pub guard: f32,
     /// For a crossguard's side blade, the main blade it is lit with (its
     /// index among the hilt's blades); `None` for a main blade
     /// (`weapons::kotor_blades`).
@@ -787,6 +803,7 @@ impl BladeSpec {
             own: None,
             meshes: Vec::new(),
             reach: 0.0,
+            guard: 0.0,
             follows: None,
             trail_only: false,
         }
@@ -1752,6 +1769,9 @@ impl LoadedScene {
     /// lightmap is drawn in the place of (`stored_lightmaps`), or the one
     /// the area draws.
     pub fn stored_lightmap(&self, name: &str) -> Option<&TextureIr> {
+        if self.unlit_lightmaps.contains(&name.to_ascii_lowercase()) {
+            return None;
+        }
         stored_or_drawn(&self.stored_lightmaps, &self.textures, name)
     }
 
@@ -2902,78 +2922,82 @@ fn variable_folders() -> Vec<std::path::PathBuf> {
 ///
 /// The numbers are the bake's (`stored_fill`).
 /// With `floor` the stored light times `fill` is the least the texel shows,
-/// and not added (`BAKED_FLOORS`).
-fn add_stored_fill(picture: &mut image::RgbaImage, stored: &TextureIr, fill: f32, floor: bool) {
+/// and not added (`BAKED_FLOORS`). `faces` are the triangles that the room
+/// meshes draw with the lightmap (`StoredTexels::levels`).
+fn add_stored_fill(
+    picture: &mut image::RgbaImage,
+    stored: &TextureIr,
+    faces: &[LightmapFace],
+    fill: f32,
+    floor: bool,
+) {
     use crate::stored_fill::{GAIN, GAMMA, level_of, linear_of};
     let Some(texels) = crate::stored_fill::StoredTexels::of(stored) else {
         return;
     };
-    let (w, h) = (picture.width() as usize, picture.height() as usize);
-    for y in 0..h {
-        for x in 0..w {
-            // The stored light here, read between the four nearest texels.
-            let u = (x as f32 + 0.5) / w as f32;
-            let v = (y as f32 + 0.5) / h as f32;
-            let added = texels.at(u, v).powf(GAMMA) * fill;
-            // The baked level back to linear light, with its easing undone.
-            let pixel = picture.get_pixel_mut(x as u32, y as u32);
-            let level = Vec3::new(
-                f32::from(pixel[0]),
-                f32::from(pixel[1]),
-                f32::from(pixel[2]),
-            ) / 255.0
-                * GAIN;
-            let light = if floor {
-                linear_of(level).max(added)
-            } else {
-                linear_of(level) + added
-            };
-            // And the sum eased again, as the bake eases it.
-            let level = level_of(light);
-            let bytes = (level / GAIN).clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
-            pixel[0] = bytes.x.round() as u8;
-            pixel[1] = bytes.y.round() as u8;
-            pixel[2] = bytes.z.round() as u8;
-        }
+    let levels = texels.levels(faces, (picture.width() as usize, picture.height() as usize));
+    for (pixel, stored) in picture.pixels_mut().zip(levels) {
+        let added = stored.powf(GAMMA) * fill;
+        // The baked level back to linear light, with its easing undone.
+        let level = Vec3::new(
+            f32::from(pixel[0]),
+            f32::from(pixel[1]),
+            f32::from(pixel[2]),
+        ) / 255.0
+            * GAIN;
+        let light = if floor {
+            linear_of(level).max(added)
+        } else {
+            linear_of(level) + added
+        };
+        // And the sum eased again, as the bake eases it.
+        let level = level_of(light);
+        let bytes = (level / GAIN).clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
+        pixel[0] = bytes.x.round() as u8;
+        pixel[1] = bytes.y.round() as u8;
+        pixel[2] = bytes.z.round() as u8;
     }
 }
 
-/// Adds the stored fill and floor to a `.klm` lightmap, on every mip level.
+/// Adds the stored fill and floor to a `.klm` lightmap, and makes its smaller
+/// levels from the result, as `decode_klm` makes them from the bake's light.
 /// A `.klm` texel is linear light at its whole level, with no 1 / `GAIN` and
 /// no easing, so the fill is added to it directly, as it is to a hybrid
 /// probe's linear light (`stored_fill::with_fill_linear`). The texel then
 /// shows its lamps plus `fill` times the stored light, and at least `floor`
-/// times the stored light. The sunlit share in alpha does not change.
+/// times the stored light. The sunlit share in alpha does not change. `faces`
+/// are the triangles that the room meshes draw with the lightmap
+/// (`StoredTexels::levels`).
 fn add_stored_fill_klm(
     klm: &mut TextureIr,
     stored: &TextureIr,
+    faces: &[LightmapFace],
     fill: Option<f32>,
     floor: Option<f32>,
 ) {
-    use asset_odyssey::lightmap::{decode_rgba16f_f32, pack_texel};
+    use asset_odyssey::lightmap::{decode_rgba16f_f32, halve_rgba16f, pack_texel};
     let Some(texels) = crate::stored_fill::StoredTexels::of(stored) else {
         return;
     };
-    let (width, height) = (klm.width as usize, klm.height as usize);
-    for (level, mip) in klm.mips.iter_mut().enumerate() {
-        let (w, h) = ((width >> level).max(1), (height >> level).max(1));
-        let Some(pixels) = decode_rgba16f_f32(mip, w, h) else {
-            continue;
-        };
-        let mut out = Vec::with_capacity(mip.len());
-        for (i, [r, g, b, a]) in pixels.into_iter().enumerate() {
-            // The stored level at the middle of this texel of this level.
-            let u = ((i % w) as f32 + 0.5) / w as f32;
-            let v = ((i / w) as f32 + 0.5) / h as f32;
-            let light = crate::stored_fill::with_fill_linear(
-                Vec3::new(r, g, b),
-                texels.at(u, v),
-                fill,
-                floor,
-            );
-            out.extend_from_slice(&pack_texel([light.x, light.y, light.z, a]));
-        }
-        *mip = out;
+    let (mut w, mut h) = (klm.width as usize, klm.height as usize);
+    let Some((first, smaller)) = klm.mips.split_first_mut() else {
+        return;
+    };
+    let Some(pixels) = decode_rgba16f_f32(first, w, h) else {
+        return;
+    };
+    let mut above: Vec<u8> = (pixels.into_iter().zip(texels.levels(faces, (w, h))))
+        .flat_map(|([r, g, b, a], stored)| {
+            let light =
+                crate::stored_fill::with_fill_linear(Vec3::new(r, g, b), stored, fill, floor);
+            pack_texel([light.x, light.y, light.z, a])
+        })
+        .collect();
+    first.clone_from(&above);
+    for mip in smaller {
+        above = halve_rgba16f(&above, w, h);
+        (w, h) = ((w / 2).max(1), (h / 2).max(1));
+        mip.clone_from(&above);
     }
 }
 
@@ -3033,10 +3057,11 @@ pub fn klm_is_dead(klm: &TextureIr, stored: &TextureIr) -> bool {
 /// back the stored lightmaps it replaced along with any dead-`.klm` lightmap
 /// names that fell back to stored floor, by name in lower case.
 /// `room_lightmaps` names, in lower case, the lightmaps that the area's
-/// room meshes draw.
+/// room meshes draw, and `faces` holds the triangles they draw with each.
 fn baked_lightmaps(
     used: &[Used],
     room_lightmaps: &BTreeSet<String>,
+    faces: &LightmapFaces,
     textures: &mut BTreeMap<String, TextureIr>,
 ) -> (BTreeMap<String, TextureIr>, BTreeSet<String>) {
     let mut stored = BTreeMap::new();
@@ -3052,7 +3077,8 @@ fn baked_lightmaps(
         .map(|(name, tex)| (name.clone(), tex.clone()))
         .collect();
     let decoded = par_map(&entries, |(name, tex)| {
-        let (baked, dir_ref, dead) = detail_baked_with_fill(used, room_lightmaps, name, tex)?;
+        let (baked, dir_ref, dead) =
+            detail_baked_with_fill(used, room_lightmaps, faces, name, tex)?;
         let baked = crate::scene::fit_to_gpu(&baked, Some(name)).unwrap_or(baked);
         let dir = dir_ref.and_then(|(source, file)| {
             let dir_ir = load_dir_lightmap(source, file)?;
@@ -3080,7 +3106,10 @@ fn baked_lightmaps(
     (stored, dead_klms)
 }
 
-fn load_dir_lightmap(source: &crate::level_data::BakeSource, file: &str) -> Option<TextureIr> {
+pub(crate) fn load_dir_lightmap(
+    source: &crate::level_data::BakeSource,
+    file: &str,
+) -> Option<TextureIr> {
     let bytes = source.read(file)?;
     let rgba = match image::load_from_memory(&bytes) {
         Ok(img) => img.into_rgba8(),
@@ -3181,7 +3210,8 @@ pub fn detail_baked_from_source(
         fit: None,
     }];
     let rooms = BTreeSet::new();
-    let (baked, _, _) = detail_baked_with_fill(&used, &rooms, name, texture)?;
+    let (baked, _, _) =
+        detail_baked_with_fill(&used, &rooms, &LightmapFaces::new(), name, texture)?;
     Some(baked)
 }
 
@@ -3202,18 +3232,21 @@ fn detail_baked<'a>(
     name: &str,
     texture: &TextureIr,
 ) -> Option<(TextureIr, Option<DirLightmapRef<'a>>)> {
-    let (baked, dir, _) = detail_baked_with_fill(used, room_lightmaps, name, texture)?;
+    let faces = LightmapFaces::new();
+    let (baked, dir, _) = detail_baked_with_fill(used, room_lightmaps, &faces, name, texture)?;
     Some((baked, dir))
 }
 
 fn detail_baked_with_fill<'a>(
     used: &'a [Used],
     room_lightmaps: &BTreeSet<String>,
+    faces: &LightmapFaces,
     name: &str,
     texture: &TextureIr,
 ) -> Option<(TextureIr, Option<DirLightmapRef<'a>>, bool)> {
     let key = name.to_ascii_lowercase();
     let (folder, source) = lightmap_source(used, room_lightmaps, &key)?;
+    let faces = faces.get(&key).map_or(&[][..], Vec::as_slice);
     if texture.cube || texture.frames > 1 {
         return None;
     }
@@ -3235,7 +3268,7 @@ fn detail_baked_with_fill<'a>(
                     floor = Some(DEAD_KLM_FLOOR);
                 }
                 if fill.is_some() || floor.is_some() {
-                    add_stored_fill_klm(&mut klm, texture, fill, floor);
+                    add_stored_fill_klm(&mut klm, texture, faces, fill, floor);
                 }
                 Some((
                     TextureIr {
@@ -3294,10 +3327,10 @@ fn detail_baked_with_fill<'a>(
             };
             if source != Picture::FallBack {
                 if let Some(fill) = folder.fills.get(&key) {
-                    add_stored_fill(&mut picture, texture, *fill, false);
+                    add_stored_fill(&mut picture, texture, faces, *fill, false);
                 }
                 if let Some(share) = folder.floors.get(&key) {
-                    add_stored_fill(&mut picture, texture, *share, true);
+                    add_stored_fill(&mut picture, texture, faces, *share, true);
                 }
             }
             Some((
@@ -4138,6 +4171,7 @@ pub fn load_model_playing(
         cameras: Vec::new(),
         map: None,
         cutscene_models: BTreeMap::new(),
+        stunt_placeables: Default::default(),
         lit: false,
         blades: Vec::new(),
         shown: Vec::new(),
@@ -4407,17 +4441,42 @@ fn room_clips(ir: &ModelIr) -> (Vec<Arc<AnimationIr>>, BTreeMap<u8, Arc<Animatio
     (loops, scripted)
 }
 
-/// The lightmaps, in lower case, that the room meshes of `rooms` draw: the
-/// meshes not hung under a reference node, as the renderer lights them as
-/// rooms.
-fn room_lightmaps(rooms: &[RoomView], models: &[Placed]) -> BTreeSet<String> {
+/// The room meshes of `rooms` that draw with a lightmap, each with that
+/// lightmap's name in lower case. A mesh hung under a reference node is not
+/// one of them, because the renderer does not light it as a room.
+fn lightmapped_meshes<'a>(
+    rooms: &'a [RoomView],
+    models: &'a [Placed],
+) -> impl Iterator<Item = (String, &'a MeshIr)> {
     (rooms.iter())
         .filter_map(|room| models.get(room.model?))
         .flat_map(|placed| placed.ir.meshes.iter())
         .filter(|mesh| !mesh.referenced)
-        .filter_map(|mesh| mesh.lightmap.as_deref())
-        .map(str::to_ascii_lowercase)
+        .filter_map(|mesh| Some((mesh.lightmap.as_deref()?.to_ascii_lowercase(), mesh)))
+}
+
+/// The lightmaps, in lower case, that the room meshes of `rooms` draw.
+fn room_lightmaps(rooms: &[RoomView], models: &[Placed]) -> BTreeSet<String> {
+    lightmapped_meshes(rooms, models)
+        .map(|(name, _)| name)
         .collect()
+}
+
+/// The triangles that room meshes draw with each lightmap, by the lightmap's
+/// name in lower case.
+type LightmapFaces = BTreeMap<String, Vec<LightmapFace>>;
+
+/// The `LightmapFaces` of the room meshes of `rooms`.
+fn lightmap_faces(rooms: &[RoomView], models: &[Placed]) -> LightmapFaces {
+    let mut faces = LightmapFaces::new();
+    for (name, mesh) in lightmapped_meshes(rooms, models) {
+        let corner = |index: u32| mesh.uv2.get(index as usize).copied().map(Vec2::from_array);
+        faces.entry(name).or_default().extend(
+            (mesh.indices.as_chunks::<3>().0.iter())
+                .filter_map(|&[a, b, c]| Some([corner(a)?, corner(b)?, corner(c)?])),
+        );
+    }
+    faces
 }
 
 /// The lightmaps that the replacements of `rooms` add and the game files do
@@ -5208,18 +5267,41 @@ pub fn module_scene_with(
         }
         lm_names.insert(new.name);
     }
-    let (stored_lightmaps, dead_klms) = baked_lightmaps(&used, &lm_names, &mut textures);
+    // A lightmap never repeats. This comes before the bake, which reads the
+    // stored lightmaps up to their edges.
     for (name, tex) in &mut textures {
         if lm_names.contains(&name.to_ascii_lowercase()) {
             tex.facts.clamp = true;
         }
     }
+    let faces = if used.is_empty() {
+        LightmapFaces::new()
+    } else {
+        lightmap_faces(&rooms, &models)
+    };
+    let (stored_lightmaps, dead_klms) = baked_lightmaps(&used, &lm_names, &faces, &mut textures);
     // Baked lightmaps and directional maps replace stock VFS entries from bake
     // files, so remove any VFS provenance for them (`M3`).
     for lm in stored_lightmaps.keys() {
         tex_provenance.remove(&lm.to_ascii_lowercase());
     }
     tex_provenance.retain(|k, _| !k.ends_with("_dir"));
+    let used_bake_sources: Vec<crate::level_data::BakeSource> = used
+        .iter()
+        .map(|entry| entry.folder.source.clone())
+        .collect();
+    // An area that asks for its surfaces with no lightmap to be dark
+    // (`dark_unlit`) keeps that rule, so it takes no lightmaps for them.
+    let unlit = crate::unlit_lightmap::load_for_scene(
+        area_baked && !dark,
+        &used_bake_sources,
+        &area_data,
+        &rooms,
+        &models,
+        &lm_names,
+        &mut textures,
+        &mut tex_provenance,
+    );
     laps.lap("textures");
     let stored = Stored {
         resolver,
@@ -5253,10 +5335,6 @@ pub fn module_scene_with(
         .area(module)
         .map_or_else(Vec::new, |area| area.effects.clone());
     let sun = crate::sun::of_area(&level_data, module);
-    let used_bake_sources: Vec<crate::level_data::BakeSource> = used
-        .iter()
-        .map(|entry| entry.folder.source.clone())
-        .collect();
     let mut scene = LoadedScene {
         game: Some(game),
         loose: None,
@@ -5268,6 +5346,8 @@ pub fn module_scene_with(
         area_data: Arc::clone(&area_data),
         dark_unlit: dark,
         stored_lightmaps,
+        unlit_lightmaps: unlit.lightmaps,
+        unlit_room_meshes: unlit.room_meshes,
         water_sdf: None,
         surroundings: None,
         look: crate::look_file::Look::read(resolver, module),
@@ -5298,6 +5378,7 @@ pub fn module_scene_with(
         pull_backs: pull_backs(resolver),
         map: area.map,
         cutscene_models: BTreeMap::new(),
+        stunt_placeables: Default::default(),
         lit: true,
         blades: Vec::new(),
         shown: Vec::new(),

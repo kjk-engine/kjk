@@ -359,7 +359,7 @@ pub(super) fn tagged<'a>(
         .chain(made)
         .filter(move |((of, placed), _)| *of == tag || (!placed.is_empty() && *placed == tag))
         .map(|(_, tagged)| tagged)
-        .filter(|tagged| !out.deleted.contains(&tagged.id))
+        .filter(|tagged| !out.deleted.contains(&tagged.id) && !out.destroyed.contains(&tagged.id))
 }
 
 /// The `nth` (from 1) nearest of `found` (distance, object), ties by id;
@@ -3344,7 +3344,7 @@ pub enum Change {
     /// `who` stands up from any loop it sits or meditates in as a player
     /// starts a conversation with it, unless it lies down or is stunned or
     /// dead (`Fighter::debilitated`): its gesture is forgotten too.
-    ResetDialogPose { who: ObjectId },
+    ResetDialogPose { who: ObjectId, keep_posture: bool },
     /// `who` struck by a scene's shot that landed without its bolt, its
     /// answer row `row` (`effects::blows::struck`).
     Struck { who: ObjectId, row: u16 },
@@ -3436,6 +3436,10 @@ pub enum Change {
     /// (`SetLightsaberPowered`), held lit until a script lets go, or by a
     /// scene's blow, lit as in a fight (`combat::Sheath`).
     SaberPower { who: ObjectId, on: bool, held: bool },
+    /// Holds `who`'s equipped weapon in hand during a conversation
+    /// (`combat::Sheath::Lit`) without changing `saber.on` or blocking
+    /// `light_cutscene_sabers`.
+    HoldWeapon { who: ObjectId },
     /// `who` used an item of `spells.2da` row `row` on itself that an item
     /// button takes (Use Item, an item talent; `script::items`): its fighter
     /// takes it as that button's press would (`combat::items::Pack::queued`).

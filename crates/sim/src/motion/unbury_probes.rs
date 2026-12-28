@@ -90,7 +90,36 @@ pub fn probes() -> Checks {
             "unbury_wall_frees_into_the_room",
             freed_from_the_wall(&level),
         ),
+        (
+            "unbury_keeps_inside_the_walkmesh_edge",
+            kept_inside_the_edge(),
+        ),
     ]
+}
+
+/// A body whose middle is shut in a window's frame, half a metre from a
+/// wall of the walkmesh's edge (10 cm thick), with nothing beyond that wall
+/// and the frame's bulk on the room's side (Citadel Station's sloped
+/// windows). The nearest spot with room for its box is past the wall, where
+/// no floor is. The body is not put there.
+fn kept_inside_the_edge() -> Result<String, String> {
+    /// Where the edge's wall begins, along Y (metres).
+    const EDGE_M: f32 = 0.5;
+    let mut builder = LevelBuilder::new();
+    let solid = Tag::level(Contents::SOLID, 0);
+    builder.aabb([-4.0, -4.0, -1.0], [4.0, EDGE_M, 0.0], solid);
+    builder.aabb([-4.0, -4.0, 0.0], [4.0, 0.1, 4.0], solid);
+    builder.aabb(
+        [-4.0, EDGE_M, -1.0],
+        [4.0, EDGE_M + 0.1, 4.0],
+        Tag::level(Contents::WALK_CLIP, 0),
+    );
+    let (_, rest) = settle(&builder.build(), [0.0, 0.0, -SOLE_Z + 0.25]);
+    let across = rest.origin[1] * UNIT;
+    check(
+        across < EDGE_M,
+        format!("the body comes to rest {across:.2} m along, the edge's wall at {EDGE_M} m"),
+    )
 }
 
 /// Where a body let go at `origin` (units) stands after the steps it takes

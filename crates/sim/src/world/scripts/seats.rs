@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::action::CraftOrder;
+use crate::action::Fitting;
 
 /// The players' trading, equipping and item actions (`script::stores`,
 /// `script::items`; whose a member's equipment and items are,
@@ -360,18 +361,30 @@ pub(super) fn seat_actions(
                 }
                 continue;
             }
-            Action::Fit {
-                item,
-                upgrade,
-                replace,
-            } => script::items::may_upgrade(view, state, *seat, player, *item)
-                .and_then(|()| state.fit(catalog, out, *item, *upgrade, *replace, book)),
-            Action::Unfit { item, row } => {
-                script::items::may_upgrade(view, state, *seat, player, *item)
-                    .and_then(|()| state.unfit(catalog, out, *item, *row))
-            }
             // An upgrade bench's visit, made whole; its wearer's as it was.
-            Action::Assemble { item, changes } => {
+            // One change alone is a visit of one, so that it too changes one
+            // of a stack and not every item in it.
+            Action::Fit { .. } | Action::Unfit { .. } | Action::Assemble { .. } => {
+                let alone;
+                let (item, changes): (&u32, &[Fitting]) = match action {
+                    Action::Fit {
+                        item,
+                        upgrade,
+                        replace,
+                    } => {
+                        alone = [Fitting::In {
+                            upgrade: *upgrade,
+                            replace: *replace,
+                        }];
+                        (item, &alone)
+                    }
+                    Action::Unfit { item, row } => {
+                        alone = [Fitting::Out(*row)];
+                        (item, &alone)
+                    }
+                    Action::Assemble { item, changes } => (item, changes),
+                    _ => unreachable!("matched above"),
+                };
                 script::items::may_upgrade(view, state, *seat, player, *item).and_then(|()| {
                     let wearer = state
                         .items
@@ -400,13 +413,7 @@ pub(super) fn seat_actions(
                         .items
                         .get(item)
                         .and_then(|held| state.item_facts(catalog, &held.template))
-                        .is_some_and(|facts| {
-                            !facts.plot
-                                && facts.trap.is_none()
-                                && facts.spell.is_some_and(|spell| {
-                                    crate::combat::items::use_of(spell.row).is_some()
-                                })
-                        })
+                        .is_some_and(crate::inventory::ItemFacts::used_by_combat_mode)
                 {
                     continue;
                 }

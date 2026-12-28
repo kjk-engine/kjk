@@ -246,6 +246,28 @@ pub(super) fn hurt(
                         };
                     if took {
                         fighter.force.hold = *hold;
+                        let state_id = match hold {
+                            Hold::Stun => effects::state::STUNNED,
+                            Hold::Paralyze => effects::state::PARALYZED,
+                            Hold::Fear => effects::state::FRIGHTENED,
+                            Hold::Sleep => effects::state::SLEEP,
+                            Hold::DroidStun => effects::state::DROID_STUN,
+                            Hold::Whirlwind => effects::state::WHIRLWIND,
+                            Hold::Choke => effects::state::CHOKE,
+                            Hold::Ears => effects::state::PARALYZED,
+                        };
+                        let lasting = effects::Lasting {
+                            modifies: effects::Modifies::Hold,
+                            amount: 0,
+                            of: state_id,
+                            until: fighter.force.stunned_until,
+                            spell: applied.spell,
+                            by: by.0,
+                            id: applied.id,
+                            at: now,
+                            third: 0,
+                        };
+                        effects::add_with_rules(fighter, lasting, now, rulebook);
                     } else if kind != HoldKind::Story
                         && *hold != Hold::Ears
                         && fighter.alive()
@@ -602,6 +624,18 @@ pub(super) fn hurt(
                             let held = until.map_or(0, |until| until.saturating_sub(now));
                             let ms = held.saturating_add(rulebook.force_effects.knockdown.extra_ms);
                             fighter.knock_down(now, ms);
+                            let lasting = effects::Lasting {
+                                modifies: effects::Modifies::Knockdown,
+                                amount: 0,
+                                of: 0,
+                                until: now.saturating_add(ms),
+                                spell: applied.spell,
+                                by: by.0,
+                                id: applied.id,
+                                at: now,
+                                third: 0,
+                            };
+                            effects::add_with_rules(fighter, lasting, now, rulebook);
                         }
                     }
                 }

@@ -4,10 +4,14 @@
 
 #[path = "../classic_mock/mod.rs"]
 mod classic_mock;
+mod fsr_context;
 #[path = "../vanilla_gff/mod.rs"]
 mod vanilla_gff;
 
+mod batch2_classic_combat_and_recovery;
+mod batch4_gameplay_and_arrivals;
 mod companion_maps;
+mod death_clip_throws;
 mod dialogue_voices;
 mod loose_cloth;
 mod main_shader_soft_switches;
@@ -125,6 +129,7 @@ mod replay_corpus;
 mod shader_lookdev_rewrite;
 mod sim_inputs_boundary;
 mod sim_inputs_golden;
+mod store_cache_recovery;
 mod studio_bake_serve;
 mod studio_editor;
 mod studio_formats_and_ja;
@@ -134,5 +139,6 @@ mod studio_nav_links;
 mod studio_new_maps;
 mod studio_release;
 mod studio_sdk_core;
+mod unlit_room_lightmaps;
 mod vanilla_save_import;
 mod vanilla_save_reader;

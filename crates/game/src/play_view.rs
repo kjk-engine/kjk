@@ -6400,12 +6400,16 @@ fn stage_stunts(
                     Some((index, scene.models.get(index)?, *root, nodes.as_slice()))
                 });
             if let Some((index, placed, root, nodes)) = placeable {
-                if on_mark((placed, root, nodes), mark, transforms) {
-                    if let Some(staged_models) = &mut staged_models {
-                        staged_models.0.insert(index);
-                    }
-                } else if let Ok(mut t) = transforms.get_mut(root) {
-                    *t = Transform::from_translation(place).with_rotation(turn);
+                let moved = on_mark((placed, root, nodes), mark, transforms)
+                    || match transforms.get_mut(root) {
+                        Ok(mut t) => {
+                            *t = Transform::from_translation(place).with_rotation(turn);
+                            true
+                        }
+                        Err(_) => false,
+                    };
+                if moved && let Some(staged_models) = &mut staged_models {
+                    staged_models.0.insert(index);
                 }
             }
             continue;

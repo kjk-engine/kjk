@@ -31,7 +31,10 @@
 # the settings with its own reader (canon/settings.py).
 [ $# -ge 2 ] && [ $# -le 4 ] || { sed -n '2,31p' "$0"; exit 2; }
 module=$1 game=$2 label=${3:-$(date +%m%d-%H%M)} folder=${4:-bake-$1}
-. "$(dirname "$0")/bake-env.sh" "$folder"
+# Some shells, such as Debian's sh, do not pass a sourced file its arguments,
+# so the folder is this script's own first argument here.
+set -- "$folder"
+. "$(dirname "$0")/bake-env.sh"
 # kjk reads the module's bake settings as kjk Studio reads them, and prints
 # one setting a line: its name, a tab and its value. A flag of detail-bake
 # is one line for each of its arguments.

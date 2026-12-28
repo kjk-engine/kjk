@@ -236,6 +236,7 @@ A tool over MCP has the same options as the command. The names are the same, wit
 | `try my-quest --script my_quest_pay --on my_quest` | `try` with `{ "mod": "my-quest", "script": "my_quest_pay", "on": "my_quest" }` |
 | `try my-area --module tar_m02ac` | `try` with `{ "mod": "my-area", "module": "tar_m02ac" }` |
 | `try my-menus --menus` | `try` with `{ "mod": "my-menus", "menus": true }` |
+| `try my-start --start new-game` | `try` with `{ "mod": "my-start", "start": "new-game" }`. The scripts of the mod run in a new game. |
 | `try my-staff --in-profile` | `try` with `{ "mod": "my-staff", "in_profile": true }` |
 
 `picks 2,1` means that the player takes the second reply the first time and the first reply the second time. `kjk mod <command> --help` lists the options of a command in a terminal.
@@ -387,8 +388,8 @@ The games can show the letters of Western European languages, dashes such as —
 
 - **The tool stops after a minute.** Some AI programs wait only a minute for a tool, and the first `try` on a slow computer can take longer. Raise the limit in the program's settings, or run the same command in a terminal with `--json`. In Codex the setting is `tool_timeout_sec`.
 - **`try` answers with `failure`.** With the error code `MOD_INVALID`, kjk did not start the game, and `issues` has the mistakes of the mod. With `TRIAL_FAILED`, the game or a script failed. Read `log`, `last_message` and the files in `log_files`. Undo your last change, and try again.
-- **The new thing is not in the pictures.** Read `warnings` of `check` and `issues` of `try`. Then call `try` with `give`, `talk`, `power`, `module` or `menus` to name what you want to see.
-- **The mod needs another mod.** Name the other mod in `[requires]` in `mod.toml`, and pass `in_profile` to `preview` and `try`.
+- **The new thing is not in the pictures.** Read `warnings` of `check` and `issues` of `try`. Then call `try` with `give`, `talk`, `power`, `script`, `module`, `menus` or `start` to name what you want to see. When `notes` says that kjk cannot tell where the changes show, it started a new game, and the pictures can miss them.
+- **The mod needs another mod.** Name the other mod in `[requires]` in `mod.toml`, and add it to the active profile. `preview` and `try` take it from there.
 - **kjk cannot find the game.** `preview` and `try` need the game on the player's computer. `check` still reads the mod's files.
 
 ## Issues

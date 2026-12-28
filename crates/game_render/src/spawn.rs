@@ -1200,6 +1200,11 @@ pub(crate) struct Spawner<'t> {
     /// The stored lightmaps that baked ones replace in `irs`
     /// (`LoadedScene::stored_lightmaps`). Empty but for an area's scene.
     stored: &'t BTreeMap<String, TextureIr>,
+    /// Synthesized unlit room lightmap names loaded from `unlit_maps.txt`.
+    unlit_lightmaps: &'t BTreeSet<String>,
+    /// Room meshes with synthesized unlit lightmap coordinates applied, keyed
+    /// by model index in `LoadedScene::models`.
+    unlit_room_meshes: &'t BTreeMap<usize, Arc<Vec<asset_odyssey::model::MeshIr>>>,
     /// One image per frame for each flip-book diffuse, and its rate.
     frames: BTreeMap<&'t str, (Vec<Handle<Image>>, f32)>,
     area: AreaLight,
@@ -1303,6 +1308,11 @@ fn build_cutouts(scenes: Option<Res<ActiveScenes>>, mut images: ResMut<Assets<Im
 
 /// No stored lightmap, for a scene that shows no bake.
 static NO_STORED: BTreeMap<String, TextureIr> = BTreeMap::new();
+/// No synthesized unlit room lightmap names.
+static NO_UNLIT_LIGHTMAPS: BTreeSet<String> = BTreeSet::new();
+/// No synthesized unlit room mesh overrides.
+static NO_UNLIT_ROOM_MESHES: BTreeMap<usize, Arc<Vec<asset_odyssey::model::MeshIr>>> =
+    BTreeMap::new();
 
 /// The cut-out textures of one spawn whose mips are rescaled for Enhanced
 /// lighting (`rescaled_cutout_ir`). They are found only under Enhanced
@@ -1576,6 +1586,8 @@ impl<'t> Spawner<'t> {
             cutouts: Cutouts::default(),
             small_tex: BTreeMap::new(),
             stored: &NO_STORED,
+            unlit_lightmaps: &NO_UNLIT_LIGHTMAPS,
+            unlit_room_meshes: &NO_UNLIT_ROOM_MESHES,
             frames,
             area,
             cache: BTreeMap::new(),
@@ -1814,22 +1826,29 @@ impl<'t> Spawner<'t> {
         let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
         // A mod's replacement of the room or the model (`replacement`), drawn
-        // only. A room whose replacement gives its meshes new lightmaps is
-        // drawn replaced only under a bake, the one thing that can light
-        // them. A room's parts apply only under a bake.
-        let replaced = (self.area_data.as_deref())
-            .filter(|area_data| area_data.has_replacements())
-            .and_then(|area_data| {
-                let drawn = if self.area.baked {
-                    kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)
-                } else {
-                    kjk_game::replacement::unbaked_meshes(area_data, &placed.ir, is_room)
-                }?;
-                (!is_room
-                    || self.area.baked
-                    || kjk_game::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
-                .then_some(drawn)
-            });
+        // only. When an accepted bake supplies synthesized lightmaps for unlit
+        // room meshes (`unlit_maps.txt`), those patched meshes already sit on
+        // top of any room replacement. A room whose replacement gives its
+        // meshes new lightmaps is drawn replaced only under a bake, the one
+        // thing that can light them. A room's parts apply only under a bake.
+        let unlit = (is_room && self.area.baked)
+            .then(|| self.unlit_room_meshes.get(&index).cloned())
+            .flatten();
+        let replaced = unlit.or_else(|| {
+            (self.area_data.as_deref())
+                .filter(|area_data| area_data.has_replacements())
+                .and_then(|area_data| {
+                    let drawn = if self.area.baked {
+                        kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)
+                    } else {
+                        kjk_game::replacement::unbaked_meshes(area_data, &placed.ir, is_room)
+                    }?;
+                    (!is_room
+                        || self.area.baked
+                        || kjk_game::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
+                    .then_some(drawn)
+                })
+        });
         let draw: &[asset_odyssey::model::MeshIr] = replaced
             .as_deref()
             .map_or(&placed.ir.meshes, |meshes| meshes.as_slice());
@@ -2240,9 +2259,13 @@ impl<'t> Spawner<'t> {
         let room_flat = self.room.is_some() && !lit_as_object && lightmap.is_none();
         // Under the fitted lights' trial a room's lamp that the files do
         // not set to glow glows by how lit its stored lightmap shows it.
+        // Synthesized unlit room lightmaps have no vanilla stored lightmap.
         let switched = if is_room {
             crate::fitted_lights::switched_on(part, self.area.fitted, || {
                 let name = part.lightmap.as_deref()?;
+                if self.unlit_lightmaps.contains(&name.to_ascii_lowercase()) {
+                    return None;
+                }
                 kjk_game::viewer::stored_or_drawn(self.stored, self.irs, name).cloned()
             })
         } else {
@@ -3155,6 +3178,7 @@ impl<'t> Spawner<'t> {
                             .spawn((
                                 Mesh3d(mesh.clone()),
                                 MeshMaterial3d(material.clone()),
+                                crate::saber_capsule::guard_tag(spec.guard),
                                 Transform::IDENTITY,
                                 Visibility::Hidden,
                                 UNIT_BOX,
@@ -3722,6 +3746,8 @@ pub(crate) fn build_cell(
     spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(site.enhanced, images);
     spawner.stored = &loaded.stored_lightmaps;
+    spawner.unlit_lightmaps = &loaded.unlit_lightmaps;
+    spawner.unlit_room_meshes = &loaded.unlit_room_meshes;
     spawner.render_cell = cell;
     spawner.dormant = hidden;
     spawner.ray_slot = Some(slot);
@@ -3908,7 +3934,10 @@ pub(crate) fn build_cell(
         });
         spawner.solid = false;
         spawner.bakes = !is_room && !placeables.contains(&index) && !doors.contains(&index);
-        spawner.merge_prop = !is_room && placeables.contains(&index) && !doors.contains(&index);
+        spawner.merge_prop = !is_room
+            && placeables.contains(&index)
+            && !doors.contains(&index)
+            && !loaded.stunt_placeables.contains(&index);
         spawner.room_referenced = referenced_models.contains(&index);
         spawner.vertex_light = loaded.probes.placeables.get(&index).cloned();
         spawner.light_model = index;

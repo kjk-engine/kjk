@@ -353,7 +353,7 @@ impl Upgrade {
                 .choices
                 .iter()
                 .find(|choice| choice.id == *id)
-                .map(|choice| &choice.part),
+                .map(|choice| &*choice.part),
             Some(None) => None,
             None => slot.fitted.as_ref().map(|(_, part)| part),
         }

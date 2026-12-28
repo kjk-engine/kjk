@@ -11,7 +11,7 @@ description = "KOTOR's screens without an engine: layouts drawn into a draw list
 exclude = ["art/**/*.blend"]
 
 [dependencies]
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 fmt_odyssey.workspace = true
 asset_odyssey.workspace = true

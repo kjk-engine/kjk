@@ -52,6 +52,7 @@ const GROUPS: &[Group] = &[
     ("video memory", kjk_game::video_memory::probes),
     ("video memory authority", video_memory_authority_probes),
     ("background pipelines", kjk_game::pipelines::background_probes),
+    ("fsr context", kjk_game::fsr_release_probes),
     ("klm lightmap", klm_lightmap_probes),
     ("fitted lights", game_render::fitted_lights::probes),
     ("light probes", kjk_game::light_probes::probes::probes),
@@ -244,6 +245,10 @@ const GROUPS: &[Group] = &[
     #[cfg(feature = "combat-action")]
     ("block reticle view", game_action_hud::block_reticle_view::probes),
     ("equip numbers", kjk_game::character::probes),
+    (
+        "kept item lists",
+        kjk_game::character::kept_item_probes::probes,
+    ),
     (
         "target block point",
         kjk_game::target_view::menu_node_probes,

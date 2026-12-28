@@ -370,12 +370,17 @@ pub fn signed(value: i32) -> String {
     }
 }
 
-/// Entries as list rows, the selected one `selected`.
-pub fn rows(entries: &[crate::vm::Entry], selected: Option<usize>) -> ControlState {
+/// Entries as list rows, the selected one `selected`. The entries are only
+/// read: a row shows an entry's name, icon and count, so its description,
+/// the longest part of it, is never copied.
+pub fn rows<'a>(
+    entries: impl IntoIterator<Item = &'a crate::vm::Entry>,
+    selected: Option<usize>,
+) -> ControlState {
     ControlState {
         list: Some(crate::paint::ListView {
             rows: entries
-                .iter()
+                .into_iter()
                 .map(|entry| crate::paint::Row {
                     text: entry.name.clone(),
                     icon: entry.icon.clone(),

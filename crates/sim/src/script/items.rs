@@ -1103,7 +1103,7 @@ impl State {
             .filter(|facts| facts.slots & 1 << slots::rules(slot) != 0)
             .map(|facts| facts.weapon);
         let Some(weapon) = taken else {
-            self.carry(out, ObjectId(item), PARTY);
+            self.stow(catalog, out, ObjectId(item), PARTY);
             return;
         };
         let Some(&[right, left]) = slots::SETS.iter().find(|set| set.contains(&slot)) else {
@@ -1117,7 +1117,7 @@ impl State {
                 .zip(weapon)
                 .is_some_and(|(right, left)| pairs(&right, &left));
             if !paired {
-                self.carry(out, ObjectId(item), PARTY);
+                self.stow(catalog, out, ObjectId(item), PARTY);
             }
         } else if let Some(off) = self.held_weapon(catalog, holder, left)
             && !weapon.is_some_and(|right| pairs(&right, &off))

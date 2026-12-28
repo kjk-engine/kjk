@@ -22,9 +22,11 @@
 //!   the item kinds, then mines, leaves out what
 //!   is on the bar, what is hidden and lower tiers not shown, and lists
 //!   mines only for a character with a rank in Demolitions;
-//! - a device the party carries is offered for the bar but never shown on
-//!   the wheel, goes in the first empty slot once, stays off after the
-//!   player takes it off, and is left off a full bar;
+//! - a device the party carries is offered for the bar, goes in the first
+//!   empty slot once, stays off after the player takes it off, and is left
+//!   off a full bar;
+//! - the wheel lists a device the party carries whenever it is not on the
+//!   bar, with the item kinds, and leaves it out while it is on the bar;
 //! - a bar from a snapshot older than devices on the bar reads no device;
 //! - a player's bar is filled by the host's first step, and a client's
 //!   predicted step leaves it unfilled;
@@ -260,17 +262,14 @@ const GRENADE: u16 = 87;
 /// The Sonic Emitter's `spells.2da` row in K1.
 const SONIC: u16 = 68;
 
-/// A device the party carries (the Sonic Emitter) is offered for the bar
-/// but never shown on the wheel. The bar's placement puts it in the first
-/// empty slot once. After the player takes it off the bar, it stays off.
-/// A full bar only marks it as seen.
+/// A device the party carries (the Sonic Emitter) is offered for the bar.
+/// The bar's placement puts it in the first empty slot once. After the
+/// player takes it off the bar, it stays off. A full bar only marks it as
+/// seen.
 fn devices_placed() -> Result<String, String> {
     let sheet = soldier();
-    let (offered, on_wheel) = with_rules((false, &[SONIC]), |rules| {
-        let offered = crate::combat::bar::assignable(&sheet, rules);
-        let on_wheel = wheel(&sheet, rules, 0, &|_| false);
-        let device = Content::Device(SONIC);
-        (offered.contains(&device), on_wheel.contains(&device))
+    let offered = with_rules((false, &[SONIC]), |rules| {
+        crate::combat::bar::assignable(&sheet, rules).contains(&Content::Device(SONIC))
     });
     let mut bar = Bar::default();
     for slot in 0..4 {
@@ -290,7 +289,6 @@ fn devices_placed() -> Result<String, String> {
     let full_has = full.slot_of(Content::Device(SONIC)).is_some();
     check(
         offered
-            && !on_wheel
             && placed
             && slot == Some(4)
             && !again
@@ -300,10 +298,65 @@ fn devices_placed() -> Result<String, String> {
             && full_seen
             && !full_has,
         format!(
-            "offered {offered}, on the wheel {on_wheel}, placed {placed} in {slot:?}, \
+            "offered {offered}, placed {placed} in {slot:?}, \
              placed again {again}, placed after clearing {after_clear}, \
              a full bar changed {full_placed}, seen {full_seen}, holds it {full_has}"
         ),
+    )
+}
+
+/// The wheel lists a device the party carries (the Sonic Emitter) whenever
+/// it is not on the bar: on a bar that was full when the device came, and
+/// after the player takes it off the bar. It is listed with the item kinds,
+/// after them and before mines. A device on the bar is not listed, and no
+/// device is listed when the party carries none.
+fn devices_on_wheel() -> Result<String, String> {
+    let mut sheet = soldier();
+    sheet.skills[skills::DEMOLITIONS] = 1;
+    let device = Content::Device(SONIC);
+    let full = |sheet: &mut Sheet| {
+        for slot in 0..SLOTS {
+            sheet.bar.put(slot, Content::Power(slot as u16));
+        }
+        sheet.bar.place_devices(&[SONIC]);
+    };
+    let taken_off = |sheet: &mut Sheet| {
+        sheet.bar.place_devices(&[SONIC]);
+        let slot = sheet.bar.slot_of(Content::Device(SONIC));
+        sheet.bar.clear(slot.unwrap_or(SLOTS));
+    };
+    let on_bar = |sheet: &mut Sheet| {
+        sheet.bar.place_devices(&[SONIC]);
+    };
+    type Case<'a> = (&'a str, &'a [u16], &'a dyn Fn(&mut Sheet), bool);
+    let cases: [Case; 4] = [
+        ("a full bar", &[SONIC], &full, true),
+        ("taken off the bar", &[SONIC], &taken_off, true),
+        ("on the bar", &[SONIC], &on_bar, false),
+        ("none carried", &[], &|_| {}, false),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(name, devices, set, want)| {
+            let mut sheet = sheet;
+            set(&mut sheet);
+            let listed = with_rules((true, *devices), |rules| {
+                wheel(&sheet, rules, 0, &|_| false)
+            });
+            let at = listed.iter().position(|content| *content == device);
+            let items = listed
+                .iter()
+                .rposition(|content| matches!(content, Content::Item(_)));
+            let mine = listed.iter().position(|content| *content == Content::Mine);
+            let placed = at.is_none_or(|at| items.is_none_or(|items| items < at))
+                && at.is_none_or(|at| mine.is_none_or(|mine| at < mine));
+            let right = at.is_some() == *want && placed;
+            (!right).then(|| format!("{name}: listed {listed:?}"))
+        })
+        .collect();
+    check(
+        wrong.is_empty(),
+        format!("{} cases, wrong {wrong:?}", cases.len()),
     )
 }
 
@@ -1247,8 +1300,9 @@ fn wrist_launcher_shelf() -> Result<String, String> {
 
 pub fn probes() -> Checks {
     type Case = fn() -> Result<String, String>;
-    let cases: [(&'static str, Case); 23] = [
+    let cases: [(&'static str, Case); 24] = [
         ("bar_devices_placed", devices_placed),
+        ("bar_devices_on_wheel", devices_on_wheel),
         ("bar_device_snapshot", device_snapshot),
         ("bar_put_and_swap", put_and_swap),
         ("bar_put_out_of_range", put_out_of_range),

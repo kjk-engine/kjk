@@ -227,6 +227,16 @@ pub struct ItemFacts {
 }
 
 impl ItemFacts {
+    /// Whether a combat mode that replaces `items.combat` takes this item's use
+    /// into its own queue: a medpac, a stim, a shield, a grenade or another
+    /// item of a known kind (`items::use_of`). The engine uses every other
+    /// item itself, such as a plot device or a mine.
+    pub fn used_by_combat_mode(&self) -> bool {
+        !self.plot
+            && self.trap.is_none()
+            && (self.spell).is_some_and(|spell| items::use_of(spell.row).is_some())
+    }
+
     fn digest(&self, out: &mut Writer) {
         out.string(&self.template);
         out.string(&self.tag);
@@ -1501,8 +1511,9 @@ pub fn kinds<'a>(
 /// floor. The item must not be one that is worn in a slot to be used, it
 /// must be for race `race`, and `rows` must say that the row has an impact
 /// script and is used on the item's own user. The player can put a device
-/// on the action bar (`combat::bar::Content::Device`). The power wheel
-/// never lists one.
+/// on the action bar (`combat::bar::Content::Device`). The power wheel lists
+/// every device the party carries that is not on the bar
+/// (`combat::bar::wheel`).
 pub fn device_row(facts: &ItemFacts, race: u8, rows: impl Fn(u16) -> RowUse) -> Option<u16> {
     let row = facts.spell?.row;
     let data = rows(row);
@@ -1525,8 +1536,9 @@ pub struct Device {
 }
 
 /// The devices the party carries in `goods` that a character of race `race`
-/// may use, one for each `spells.2da` row, the lowest row first. `catalog`
-/// is the module's.
+/// may use, one for each `spells.2da` row, the lowest row first. An item
+/// with no uses left is not taken, as the sim does not take it
+/// (`world::item_uses`). `catalog` is the module's.
 pub fn devices(
     goods: &Goods,
     catalog: &Catalog,
@@ -1538,6 +1550,9 @@ pub fn devices(
         let Some(facts) = goods.facts(catalog, &held.template) else {
             continue;
         };
+        if held.uses(facts) == 0 {
+            continue;
+        }
         let Some(row) = device_row(facts, race, &rows) else {
             continue;
         };

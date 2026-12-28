@@ -478,6 +478,22 @@ fn on_board(
     crafts
 }
 
+/// The party members (`party`: each with its box origin, units) whose boxes
+/// a companion put at `origin` stands inside, as its `Jam::passing` names
+/// them. An arrival with no room round it (the narrow way into Taris's
+/// sewers) puts companions on the player's own place. They walk through
+/// each other until they have parted, else each holds the other where it is.
+fn inside_of(origin: [f32; 3], party: &[(SimId, [f32; 3])]) -> [u32; 2] {
+    let mut inside = party
+        .iter()
+        .filter(|(_, other)| {
+            (0..2).all(|axis| (origin[axis] - other[axis]).abs() < 2.0 * motion::HALF_WIDTH)
+                && (origin[2] - other[2]).abs() < motion::STAND_HEIGHT - motion::SOLE_Z
+        })
+        .map(|(id, _)| id.0 | crate::world::BODY);
+    std::array::from_fn(|_| inside.next().unwrap_or(0))
+}
+
 /// A party member carried into a module: the downed arrive standing at 1
 /// HP (I30 P11; an arrival is out of combat), clear of every timed effect.
 /// One a script hid in the module left is drawn in the new one, because
@@ -836,6 +852,11 @@ pub(crate) fn assemble(
             alive.then_some((player.origin, crate::world::strikes::humanoid_space(own)))
         }))
         .collect();
+    let mut party_at: Vec<(SimId, [f32; 3])> = avatars
+        .iter()
+        .map(|avatar| avatar.id)
+        .zip(origins.iter().copied())
+        .collect();
     for (companion, template) in &companions {
         let made = crate::snapshot::Spawned {
             kind: ObjectKind::Creature,
@@ -867,6 +888,8 @@ pub(crate) fn assemble(
             });
         stood.push((origin, space));
         let mut player = MotionState::standing(origin, spot.yaw);
+        player.jam.passing = inside_of(origin, &party_at);
+        party_at.push((companion.id, origin));
         // One a guest drives, or the one leading the party, turns from its
         // seat's commands, as a player. Its view is set from the commands it
         // had, so the seat's next commands keep it facing the arrival's way.
