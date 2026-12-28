@@ -43,6 +43,16 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
   `cargo kjk-probes` aliases in `.cargo/config.toml`) turns on
   `game/probes`, the layers' probes, and the remaining checking verbs
   (`kjk sim probes`, `kjk gui probes`, `kjk bench`, etc.).
+- `crates/headless_verbs` (package and library `headless_verbs`): the parts
+  of the command line that need neither the game nor Bevy's renderer, such
+  as `kjk check` and `kjk formats`. `crates/kjk` runs them, so each command
+  keeps its name. `cargo check -p headless_verbs` checks an edit here
+  without compiling the game. The crate must never depend on `game`,
+  `game_render` or `bevy`. A verb moves here when nothing that it uses
+  needs the game.
+- `crates/outln` (package and library `outln`): the macro `outln!`, which
+  prints a line and exits quietly when the reader of the output is gone.
+  It has no dependencies.
 - `crates/kjk_studio` (package `kjk_studio`, library `kjk_studio`): kjk
   Studio, built on `game` and `game_render`.
 - `crates/launcher` (package `launcher`, the program `kjk`) and

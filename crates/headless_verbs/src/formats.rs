@@ -128,25 +128,25 @@ fn archives_written_back(index: &DirIndex, tallies: &mut BTreeMap<String, Tally>
         {
             continue;
         }
-        let tally = tallies
-            .entry(format!("{extension} (archive)"))
-            .or_default();
+        let tally = tallies.entry(format!("{extension} (archive)")).or_default();
         tally.copies += 1;
-        let read = std::fs::read(path).map_err(|error| error.to_string()).and_then(|bytes| {
-            let archive = Erf::parse(&bytes).map_err(|error| error.to_string())?;
-            let resources = archive
-                .entries
-                .iter()
-                .map(|entry| {
-                    let at = entry.offset as usize;
-                    let data = bytes
-                        .get(at..at + entry.size as usize)
-                        .ok_or_else(|| format!("{}.{} runs past the end", entry.resref, entry.restype))?;
-                    Ok((entry.resref.clone(), entry.restype, data.to_vec()))
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok((bytes, archive.kind, resources))
-        });
+        let read = std::fs::read(path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                let archive = Erf::parse(&bytes).map_err(|error| error.to_string())?;
+                let resources = archive
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        let at = entry.offset as usize;
+                        let data = bytes.get(at..at + entry.size as usize).ok_or_else(|| {
+                            format!("{}.{} runs past the end", entry.resref, entry.restype)
+                        })?;
+                        Ok((entry.resref.clone(), entry.restype, data.to_vec()))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok((bytes, archive.kind, resources))
+            });
         let (bytes, kind, resources) = match read {
             Ok(read) => read,
             Err(error) => {
@@ -164,12 +164,16 @@ fn archives_written_back(index: &DirIndex, tallies: &mut BTreeMap<String, Tally>
         };
         let kept = Erf::parse(&written).is_ok_and(|again| {
             again.entries.len() == resources.len()
-                && again.entries.iter().zip(&resources).all(|(entry, (resref, restype, data))| {
-                    let at = entry.offset as usize;
-                    entry.resref == *resref
-                        && entry.restype == *restype
-                        && written.get(at..at + entry.size as usize) == Some(data.as_slice())
-                })
+                && again
+                    .entries
+                    .iter()
+                    .zip(&resources)
+                    .all(|(entry, (resref, restype, data))| {
+                        let at = entry.offset as usize;
+                        entry.resref == *resref
+                            && entry.restype == *restype
+                            && written.get(at..at + entry.size as usize) == Some(data.as_slice())
+                    })
         });
         if written == bytes {
             tally.same += 1;
@@ -280,9 +284,7 @@ pub fn run(discovery: &Discovery, game: &str) -> ExitCode {
             continue;
         }
         if extension == "lyt" || extension == "vis" {
-            let tally = tallies
-                .entry(format!("{extension} (text)"))
-                .or_default();
+            let tally = tallies.entry(format!("{extension} (text)")).or_default();
             tally.copies += 1;
             tally.parsed += 1;
             let label = format!("{} {}.{extension}", copy.source, copy.name);
@@ -375,7 +377,8 @@ pub fn run(discovery: &Discovery, game: &str) -> ExitCode {
                     let label = format!("{} {}.{extension}", copy.source, copy.name);
                     if written == bytes {
                         tally.same += 1;
-                    } else if fmt_odyssey::bwm::Walkmesh::parse(&written).as_ref() == Ok(&walkmesh) {
+                    } else if fmt_odyssey::bwm::Walkmesh::parse(&written).as_ref() == Ok(&walkmesh)
+                    {
                         tally.differs.push(format!(
                             "{label}: {} vs {} bytes, first difference at {}",
                             written.len(),
@@ -492,7 +495,10 @@ pub fn run(discovery: &Discovery, game: &str) -> ExitCode {
                         }
                         for controller in &node.controllers {
                             if controller.kind == mdl::CONTROLLER_SCALE
-                                && controller.values.first().is_some_and(|s| (s - 1.0).abs() > 0.001)
+                                && controller
+                                    .values
+                                    .first()
+                                    .is_some_and(|s| (s - 1.0).abs() > 0.001)
                             {
                                 note("node with a rest scale other than 1".into());
                             }

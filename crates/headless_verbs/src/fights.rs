@@ -220,7 +220,9 @@ impl Ledger {
             };
             let on_party = of_party(entity);
             for event in fighter.events.iter().flatten() {
-                if !matches!(event.result, Outcome::Hit | Outcome::Critical) || event.weapon.is_none() {
+                if !matches!(event.result, Outcome::Hit | Outcome::Critical)
+                    || event.weapon.is_none()
+                {
                     continue;
                 }
                 let Some(by) = event.by.and_then(|by| snapshot.get(by)) else {
@@ -291,7 +293,13 @@ impl Ledger {
                 from = at;
             }
         }
-        Value::Array(fights.into_iter().filter(|hits| !hits.is_empty()).map(fight).collect())
+        Value::Array(
+            fights
+                .into_iter()
+                .filter(|hits| !hits.is_empty())
+                .map(fight)
+                .collect(),
+        )
     }
 }
 
@@ -315,7 +323,11 @@ impl Side {
     /// member's mean forecast over its hits, or over the hits it took if
     /// it landed none.
     fn per_round(&self) -> f32 {
-        let landed: f32 = self.rounds.values().map(|(sum, hits, _)| sum / *hits as f32).sum();
+        let landed: f32 = self
+            .rounds
+            .values()
+            .map(|(sum, hits, _)| sum / *hits as f32)
+            .sum();
         let silent: f32 = self
             .back
             .iter()
@@ -339,7 +351,9 @@ impl Side {
 fn delivery(hits: &[Hit], of: impl Fn(&Hit) -> bool) -> Value {
     let mut spans: BTreeMap<u32, (u64, u64, f32, u32, f32)> = BTreeMap::new();
     for hit in hits.iter().filter(|hit| !hit.by_party && of(hit)) {
-        let span = spans.entry(hit.by).or_insert((hit.at_ms, hit.at_ms, 0.0, 0, 0.0));
+        let span = spans
+            .entry(hit.by)
+            .or_insert((hit.at_ms, hit.at_ms, 0.0, 0, 0.0));
         span.1 = hit.at_ms;
         span.2 += hit.forecast;
         span.3 += 1;
