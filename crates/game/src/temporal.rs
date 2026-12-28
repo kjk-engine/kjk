@@ -54,11 +54,9 @@ use bevy::camera::RenderTarget;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::core_pipeline::prepass::{
     BackgroundMotionVectorsBindGroup, BackgroundMotionVectorsPipelineId, MotionVectorPrepass,
-    PreviousViewData,
 };
-use bevy::math::Vec3A;
 use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{MaterialPipeline, MaterialPipelineKey, PreviousGlobalTransform};
+use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 use bevy::render::render_resource::{
@@ -872,23 +870,16 @@ fn remove_dlss(camera: &mut EntityCommands) {
 /// The epoch and the place of the render origin in the last frame.
 type LastOrigin = Option<(u64, [i64; 3])>;
 
-/// Whether something that is at `now` moved with the render origin, which moved by `shift`.
-/// `before` is where it was in the last frame.
-fn went_along(now: Vec3, before: Vec3, shift: Vec3) -> bool {
-    now.distance_squared(before - shift) < now.distance_squared(before)
-}
-
 /// Keeps the resolve's history when the render origin moves (`RenderOrigin`). Nothing moves in
-/// the picture then. So the places of the last frame, which the motion vectors start from, move
-/// along with the origin. A body with a skeleton keeps no history in this one frame, because its
-/// bones of the last frame are on the graphics card.
-#[allow(clippy::type_complexity)]
+/// the picture then, and [`cut`] must not take the move for a jump of the camera. So the place of
+/// the camera in the last frame moves along with the origin.
+///
+/// The motion vectors need nothing. Bevy has the last frame's places of the camera and of all
+/// meshes, and both count from the origin of the last frame.
 fn keep_history(
     origin: Option<Res<RenderOrigin>>,
     mut last: Local<LastOrigin>,
     mut poses: Query<(&GlobalTransform, &mut LastPose)>,
-    mut views: Query<(&GlobalTransform, &mut PreviousViewData)>,
-    mut meshes: Query<(&GlobalTransform, &mut PreviousGlobalTransform)>,
 ) {
     let had = *last;
     *last = origin
@@ -902,28 +893,10 @@ fn keep_history(
     }
     let shift = origin.delta_bevy_from(at_mm);
     for (now, mut pose) in &mut poses {
-        if went_along(now.translation(), pose.at, shift) {
-            pose.at -= shift;
-        }
-    }
-    let (along, back) = (
-        Mat4::from_translation(shift),
-        Mat4::from_translation(-shift),
-    );
-    for (now, mut view) in &mut views {
-        let before = view.view_from_world.inverse().w_axis.truncate();
-        if went_along(now.translation(), before, shift) {
-            view.view_from_world *= along;
-            view.clip_from_world *= along;
-            view.unjittered_clip_from_world *= along;
-            view.world_from_clip = back * view.world_from_clip;
-        }
-    }
-    for (now, mut mesh) in &mut meshes {
-        if went_along(now.translation(), mesh.0.translation.into(), shift) {
-            // Bevy takes the place of this frame for the next one only when it is newer than
-            // the last change here.
-            mesh.bypass_change_detection().0.translation -= Vec3A::from(shift);
+        let (now, moved) = (now.translation(), pose.at - shift);
+        // The camera of a model that has a place of its own does not move with the origin.
+        if now.distance_squared(moved) < now.distance_squared(pose.at) {
+            pose.at = moved;
         }
     }
 }
@@ -1086,89 +1059,43 @@ fn motion_debug(
     }
 }
 
-/// The origin moves by 72 m, and everything that is drawn stays where it was for the camera. The
-/// motion vectors begin at the same places as without the move, and the history stays. A model
-/// that has its own place beside the area does not move with the origin.
+/// The origin moves by 72 m while the camera moves by 2 m in the frame. Only these 2 m count as a
+/// movement. A camera that has its own place beside the area does not move with the origin.
 #[cfg(feature = "probes")]
 fn history_stays() -> Result<String, String> {
-    use bevy::camera::CameraProjection;
     let mut world = World::new();
     world.init_resource::<RenderOrigin>();
-    let lens = PerspectiveProjection {
-        fov: 1.0,
-        aspect_ratio: 1.5,
-        ..default()
+    let mut camera = |at: Vec3, now: Vec3| {
+        let last = LastPose {
+            at,
+            step: 2.0,
+            facing: Quat::IDENTITY,
+            fov: 0.0,
+            drew: true,
+        };
+        world
+            .spawn((GlobalTransform::from_translation(now), last))
+            .id()
     };
-    let proj = lens.get_clip_from_view();
-    let (was, eye) = (
-        Vec3::new(3_900.0, 20.0, -7.0),
-        Vec3::new(3_902.0, 20.0, -7.0),
-    );
-    let view_from_world = Mat4::from_translation(-was);
-    let clip_from_world = proj * view_from_world;
-    let camera = world
-        .spawn((
-            GlobalTransform::from_translation(eye),
-            LastPose {
-                at: was,
-                step: 2.0,
-                facing: Quat::IDENTITY,
-                fov: 0.0,
-                drew: true,
-            },
-            PreviousViewData {
-                view_from_world,
-                clip_from_world,
-                unjittered_clip_from_world: clip_from_world,
-                clip_from_view: proj,
-                world_from_clip: clip_from_world.inverse(),
-                view_from_clip: proj.inverse(),
-            },
-        ))
-        .id();
-    let mut thing = |now: Vec3, before: Vec3| {
-        let before = bevy::math::Affine3A::from_translation(before);
-        let now = GlobalTransform::from_translation(now);
-        world.spawn((now, PreviousGlobalTransform(before))).id()
-    };
-    let ship = thing(
-        Vec3::new(3_950.0, 21.0, -90.0),
-        Vec3::new(3_949.0, 21.0, -90.0),
-    );
-    let beside = thing(Vec3::ONE, Vec3::ZERO);
-    let seen = |world: &World| -> Option<Vec3> {
-        let view = world.get::<PreviousViewData>(camera)?;
-        let ship = world.get::<PreviousGlobalTransform>(ship)?;
-        Some(
-            view.unjittered_clip_from_world
-                .project_point3(ship.0.translation.into()),
-        )
-    };
+    let was = Vec3::new(3_900.0, 20.0, -7.0);
+    let eye = was + Vec3::X * 2.0;
+    let (own, beside) = (camera(was, eye), camera(Vec3::ZERO, Vec3::ONE));
     let follow = world.register_system(keep_history);
     let run = |world: &mut World| world.run_system(follow).map_err(|error| error.to_string());
     run(&mut world)?;
-    let before = seen(&world).ok_or("the camera has no last frame")?;
     let mut origin = world.resource_mut::<RenderOrigin>();
     let shift = (origin.rebase_by_mm([72_000, 0, 0])).ok_or("the origin does not move")?;
-    for moved in [camera, ship] {
-        let now = world.get::<GlobalTransform>(moved).copied();
-        let now = now.ok_or("something is gone")?.translation() - shift;
-        world
-            .entity_mut(moved)
-            .insert(GlobalTransform::from_translation(now));
-    }
+    world
+        .entity_mut(own)
+        .insert(GlobalTransform::from_translation(eye - shift));
     run(&mut world)?;
-    let after = seen(&world).ok_or("the camera has no last frame")?;
-    // In pixels of a screen that is 1,920 wide.
-    let off = (after - before).truncate().length() * 960.0;
-    let pose = world.get::<LastPose>(camera).ok_or("the camera is gone")?;
-    let step = pose.at.distance(eye - shift);
-    let stays = (world.get::<PreviousGlobalTransform>(beside))
-        .is_some_and(|own| own.0.translation == Vec3A::ZERO);
+    let last = |camera: Entity| world.get::<LastPose>(camera).ok_or("a camera is gone");
+    let step = last(own)?.at.distance(eye - shift);
+    let stays = last(beside)?.at == Vec3::ZERO;
     sim::probe::check(
-        off < 0.05 && (step - 2.0).abs() < 0.01 && stays,
+        (step - 2.0).abs() < 0.01 && stays,
         format!(
-            "after a move of {:.0} m the last place of a ship is {off:.3} pixels beside the one before, the camera moved {step:.2} m in the frame, and a model beside the area stays: {stays}",
+            "in a frame with a move of the origin by {:.0} m the camera moved {step:.2} m, and a camera beside the area stays: {stays}",
             shift.length()
         ),
     )
