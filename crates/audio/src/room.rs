@@ -9,6 +9,12 @@
 //! and sparser than a small one. What goes round loses its high sounds
 //! faster than its low ones, as air and soft walls take them.
 //!
+//! A line rings at as many pitches as it is long. A small room with a long
+//! echo has short lines, and the few pitches of those are heard one by one, as
+//! in a metal tube. So each line of such a room has an all-pass filter in it
+//! (`Hall::nests`), which adds pitches and leaves the first echoes where they
+//! are.
+//!
 //! There are two such echoes (`Hall`). On a change of room the new sounds go
 //! to the other one, set up for the new room, and the old one rings out. So
 //! the last room is still heard dying away behind the listener, and no
@@ -158,6 +164,16 @@ const LONGEST_GAP: f32 = 0.1;
 /// strong they are. Without them a click comes back as a rattle.
 const SMEARS: [f32; 4] = [0.0031, 0.0047, 0.0083, 0.0127];
 const SMEAR: f32 = 0.6;
+/// How long all lines of a room are together with their all-pass filters, as a
+/// share of its decay, if they are not longer already. From about this on its
+/// pitches lie so close that none is heard alone.
+const DENSE: f32 = 0.5;
+/// The most that the filters add to a line on average (seconds), and how far
+/// the shortest and the longest are from that: the first line has the longest.
+/// Also how much of its sound a filter sends round again.
+const MOST_NEST: f32 = 0.08;
+const NESTS: [f32; 2] = [1.45, 0.55];
+const NEST: f32 = 0.5;
 /// How long sounds take to move from one room's echo to the next one's, and
 /// an echo to be put out when a third room needs it (seconds).
 const MOVE: f32 = 0.25;
@@ -201,9 +217,10 @@ impl Ring {
         }
     }
 
-    /// `sample` smeared over the ring's length, as loud as before.
-    fn smear(&mut self, sample: f32, share: f32) -> f32 {
-        let old = self.oldest();
+    /// `sample` smeared over the ring's length, of which `keep` is left of what
+    /// comes out of it: as loud as before at 1.
+    fn smear(&mut self, sample: f32, share: f32, keep: f32) -> f32 {
+        let old = self.oldest() * keep;
         let new = sample + old * share;
         self.write(new);
         old - new * share
@@ -236,6 +253,13 @@ struct Hall {
     /// How much each of them sends round again.
     shares: [f32; SMEARS.len()],
     lines: [Ring; LINES],
+    /// The all-pass filter in each line, where the room needs them.
+    nests: [Ring; LINES],
+    /// How much is left after the length of each. The filter holds some pitches
+    /// longer than others, so with the loss outside of it they would die away
+    /// slower.
+    nest_keeps: [f32; LINES],
+    nested: bool,
     /// What each line keeps on a round, and how much of its last sample it
     /// blends in (which takes the high sounds).
     keeps: [f32; LINES],
@@ -259,6 +283,9 @@ impl Hall {
             smears: std::array::from_fn(|_| SMEARS.map(|smear| Ring::new(smear, rate))),
             shares: [0.0; SMEARS.len()],
             lines: std::array::from_fn(|_| Ring::new(LONGEST, rate)),
+            nests: std::array::from_fn(|_| Ring::new(MOST_NEST * NESTS[0], rate)),
+            nest_keeps: [1.0; LINES],
+            nested: false,
             keeps: [0.0; LINES],
             blends: [0.0; LINES],
             last: [0.0; LINES],
@@ -292,17 +319,39 @@ impl Hall {
         let turn = (std::f32::consts::TAU * HIGH_HZ / rate).cos();
         let mut kept = 0.0;
         let mut longest = 0;
+        let long: [f32; LINES] = std::array::from_fn(|at| {
+            (room.size / SOUND_SPEED * SPREAD[at])
+                .clamp(SHORTEST * (1.0 + at as f32 / LINES as f32), LONGEST)
+        });
+        let missing = (room.decay * DENSE - long.iter().sum::<f32>()) / LINES as f32;
+        self.nested = missing > 0.0;
+        let samples = |seconds: f32, ring: &Ring| {
+            next_prime((seconds * rate) as usize).min(ring.samples.len())
+        };
+        // What is left of a sound after `len` samples, if it dies away in `decay`.
+        let keeps = |len: usize, decay: f32| 10f32.powf(-3.0 * len as f32 / rate / decay);
         for (at, line) in self.lines.iter_mut().enumerate() {
-            let seconds = (room.size / SOUND_SPEED * SPREAD[at])
-                .clamp(SHORTEST * (1.0 + at as f32 / LINES as f32), LONGEST);
-            let len = next_prime((seconds * rate) as usize).min(line.samples.len());
+            let mut len = samples(long[at], line);
             line.set(len);
+            self.keeps[at] = keeps(len, room.decay);
+            let mut power = self.keeps[at].powi(2);
+            if self.nested {
+                // No line next to another has a filter of nearly its length.
+                let along = ((at * 7) % LINES) as f32 / (LINES - 1) as f32;
+                let share = NESTS[0] + (NESTS[1] - NESTS[0]) * along;
+                let nest = &mut self.nests[at];
+                nest.set(samples(missing.min(MOST_NEST) * share, nest));
+                len += nest.len;
+                let keep = keeps(nest.len, room.decay);
+                self.nest_keeps[at] = keep;
+                // The power of what the filter makes of a click.
+                let (share, keep) = (NEST * NEST, keep * keep);
+                power *= share + (1.0 - share).powi(2) * keep / (1.0 - share * keep);
+            }
             longest = longest.max(len);
-            let seconds = len as f32 / rate;
-            let keeps = |decay: f32| 10f32.powf(-3.0 * seconds / decay);
-            self.keeps[at] = keeps(room.decay);
-            self.blends[at] = blend(keeps(room.decay * room.high) / self.keeps[at], turn);
-            kept += self.keeps[at].powi(2) / LINES as f32;
+            let high = keeps(len, room.decay * room.high) / keeps(len, room.decay);
+            self.blends[at] = blend(high, turn);
+            kept += power / LINES as f32;
         }
         self.last = [0.0; LINES];
         // A click goes into half the lines and each round keeps `kept` of
@@ -340,11 +389,14 @@ impl Hall {
             let late = self.gaps[side].oldest();
             self.gaps[side].write(sides[side]);
             (self.smears[side].iter_mut().zip(self.shares))
-                .fold(late, |sound, (ring, share)| ring.smear(sound, share))
+                .fold(late, |sound, (ring, share)| ring.smear(sound, share, 1.0))
         });
         let mut round = [0.0f32; LINES];
         for (at, sample) in round.iter_mut().enumerate() {
-            let old = self.lines[at].oldest();
+            let mut old = self.lines[at].oldest();
+            if self.nested {
+                old = self.nests[at].smear(old, NEST, self.nest_keeps[at]);
+            }
             let last = &mut self.last[at];
             *last = old + (*last - old) * self.blends[at];
             *sample = *last * self.keeps[at];

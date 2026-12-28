@@ -17,12 +17,16 @@ use crate::viewer::{LoadedScene, RoomView};
 /// Rows of `soundeax.2da`.
 const PADDED: u8 = 1;
 pub(super) const HANGAR: u8 = 10;
+const BATHROOM: u8 = 3;
+const STONE_CORRIDOR: u8 = 13;
+const SEWER: u8 = 21;
 
 pub fn probes() -> Checks {
     vec![
         ("a click rings in a hangar and not in the open", tails()),
         ("every kind dies away in its own time", decays()),
         ("no kind grows louder under a long noise", steady()),
+        ("small rooms do not ring at single pitches", pitches()),
         ("a menu's sound never echoes", menus()),
         ("music never echoes, a sound object's bed does", beds()),
         ("a voice echoes less than a step", voices()),
@@ -237,6 +241,53 @@ fn steady() -> Result<String, String> {
     )
 }
 
+/// The echo of a click in the small rooms that echo long, next to noise that
+/// dies away alike: how far its loudness from pitch to pitch (400 to 4000 Hz)
+/// strays from that of the pitches round it. Noise strays by 5.7 dB. A sewer
+/// pipe whose lines had no filters strayed by 14.5 dB and rang like metal.
+fn pitches() -> Result<String, String> {
+    const STEP_HZ: f32 = 4.0;
+    let mut shown = Vec::new();
+    let mut worst = 0.0f32;
+    for kind in [BATHROOM, STONE_CORRIDOR, SEWER] {
+        let mut mixer = mixer(kind, 1.0)?;
+        let click = (0..64).map(|at| if at == 0 { 1.0 } else { 0.0 });
+        mixer.play_at(1000.0, sound(clip(click)?)?);
+        let mix = run(&mut mixer, 900.0);
+        let left: Vec<f32> = (mix.iter().step_by(2).copied())
+            .skip((CAPTURE_RATE * 150 / 1000) as usize)
+            .take(32_768)
+            .collect();
+        let power = |hz: f32| -> f32 {
+            let turn = std::f32::consts::TAU * hz / CAPTURE_RATE as f32;
+            let (mut last, mut before) = (0.0f64, 0.0f64);
+            for (at, sample) in left.iter().enumerate() {
+                let window = (std::f32::consts::PI * at as f32 / left.len() as f32).sin();
+                let next = f64::from(sample * window * window) + 2.0 * f64::from(turn).cos() * last
+                    - before;
+                (before, last) = (last, next);
+            }
+            (last * last + before * before - 2.0 * f64::from(turn).cos() * last * before) as f32
+        };
+        let powers: Vec<f32> = (0..=900)
+            .map(|step| power(400.0 + STEP_HZ * step as f32))
+            .collect();
+        let round = (150.0 / STEP_HZ) as usize;
+        let strays: Vec<f32> = (powers.iter().enumerate())
+            .map(|(at, power)| {
+                let near = &powers[at.saturating_sub(round)..(at + round).min(powers.len())];
+                10.0 * (power * near.len() as f32 / near.iter().sum::<f32>()).log10()
+            })
+            .collect();
+        let mean = strays.iter().sum::<f32>() / strays.len() as f32;
+        let stray = strays.iter().map(|by| (by - mean).powi(2)).sum::<f32>();
+        let stray = (stray / strays.len() as f32).sqrt();
+        shown.push(format!("{} {stray:.1} dB", room::name(kind)));
+        worst = worst.max(stray);
+    }
+    check(worst < 9.0, shown.join(", "))
+}
+
 fn menus() -> Result<String, String> {
     let mut mixer = mixer(HANGAR, 1.0)?;
     mixer.play_now(burst()?);
@@ -424,7 +475,7 @@ fn hurrying() -> Result<String, String> {
         Ok(mix)
     };
     // A cave, a hangar and a sewer pipe.
-    let (rush, stay) = (play([8, HANGAR, 21])?, play([21, 21, 21])?);
+    let (rush, stay) = (play([8, HANGAR, SEWER])?, play([SEWER; 3])?);
     let share = level(&rush, 1500, 2000) / level(&stay, 1500, 2000);
     check(
         jump(&rush) < jump(&stay) * 1.2 && (0.6..1.6).contains(&share),

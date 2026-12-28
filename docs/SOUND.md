@@ -153,8 +153,17 @@ original games passed it to the sound card (EAX). kjk has its own reverb.
   (seconds to -60 dB), a shorter decay for high frequencies, a pre-delay and a
   level. All values are kjk's own, and none are taken from another program. The
   reverb is a stereo feedback delay network with 16 delay lines behind 4 all-pass
-  filters. It takes about 0.4% of one core. When the listener changes rooms, the
-  old reverb rings out while the new one starts.
+  filters. When the listener changes rooms, the old reverb rings out while the new
+  one starts.
+- **Small rooms with a long reverb**, such as `SEWERPIPE` and `STONECORRIDOR`,
+  have short delay lines. Short lines only ring at a few frequencies, which sounds
+  metallic. These rooms therefore have an all-pass filter in each line
+  (`Hall::nests`), until all lines together are half as long as the decay time.
+  The first reflections stay where they are. Between 400 and 4000 Hz, the spectrum
+  of a sewer's reverb varies by 6.3 dB. Without the filters it varies by 14.5 dB,
+  and noise by 5.7 dB.
+- **Cost**: the reverb takes about 0.25% of one core, with or without the filters in
+  the lines.
 - **What gets reverb** (`audio::mixer`): effects at full level, and voices at
   half level, because conversation voices are played as if they were close. The
   interface, music, ambience and movies get none. The ambience files already
