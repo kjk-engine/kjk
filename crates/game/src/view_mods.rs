@@ -1715,7 +1715,10 @@ pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
                     standing,
                 )
         });
+        // Somebody of another cell can only be looked at.
+        let is_guest = drawn.is_some_and(|drawn| drawn.guests.contains(&e.id.0));
         let pick = if e.id.0 == own_entity
+            || is_guest
             || door_open_or_opening
             || dead_non_revivable
             || non_usable_prop
@@ -1869,7 +1872,7 @@ pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
             } else {
                 f.hp > 0 && f.alive() && hostile
             };
-            if targetable {
+            if targetable && !is_guest {
                 eflags |= entity_flags::TARGETABLE;
             }
         } else if targetable_ids.contains(&e.id.0) {

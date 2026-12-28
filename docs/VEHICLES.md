@@ -414,9 +414,9 @@ whose ship has no room at the moment stays in the seat.
 | `leave`, `leave_ms` | The animation of leaving the seat and how long it takes. |
 | `ik` | What the hands and the feet hold on to. See "Hands and feet". |
 | `exits` | Where a character can stand after leaving. The first place that is not blocked is used. |
+| `open` | With `true`, the character sits in the open. Bolts, shots and characters outside of the vehicle can hit the character there, and the character can use a pistol. Without this field the seat is closed. See "Pistols from open seats". |
 | `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. A name such as `my_mod:sensors` is a channel of a mod. The keys of that mod that belong to the channel work in the seat ([`MODS.md`](MODS.md), section "Keys for a seat in a vehicle"). |
 | `camera` | Where the camera is. It is `chase`, `chase_low`, `turret`, `cockpit`, `orbit` or `rail`. See "The cameras of a seat". |
-| `open` | With `true`, the character sits in the open. Bolts, shots and characters outside of the vehicle can hit the character there, and the character can use a pistol. Without this field the seat is closed. See "Pistols from open seats". |
 | `camera_at` | Where the camera `cockpit` is, in metres from the middle of the vehicle. Without this field it is 0.25 m in front of `at` and 0.75 m above it, where the eyes of a sitting character are. |
 | `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. |
 | `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
@@ -1246,11 +1246,6 @@ The driver counts as the attacker, so the victim's friends know whom to attack. 
 fire off, a vehicle does not hurt the driver's own party. A vehicle that rolls without a driver
 hurts everybody. The numbers are in the section `vehicles.run_over` of the rules.
 
-### Hand weapons against vehicles
-
-A blaster bolt of a character hits the first vehicle in its way. What it does there is in the
-record `kjk.vehicles:shot/small_arms`. It takes 6 points from the hull of a vehicle with light
-armour, such as a speeder bike, and 2 points from a fighter. It does nothing to a tank or a
 ### Pistols from open seats
 
 A character in an open seat can fire a blaster pistol, or one in each hand, while the vehicle drives.
@@ -1286,6 +1281,11 @@ Characters that nobody plays watch the vehicles near them. These rules are in th
 A character does none of this during a scene or a conversation, or while a script tells it to use a
 certain attack.
 
+### Hand weapons against vehicles
+
+A blaster bolt of a character hits the first vehicle in its way. What it does there is in the
+record `kjk.vehicles:shot/small_arms`. It takes 6 points from the hull of a vehicle with light
+armour, such as a speeder bike, and 2 points from a fighter. It does nothing to a tank or a
 warship. Bolts do not hit the vehicle that the character sits in or a vehicle whose crew the
 character cannot hurt. A mod changes the numbers with records of the same names.
 
@@ -1499,7 +1499,9 @@ and the catalogue knows the model of each tuning.
 A character that enters or leaves is in the seat already. `SeatState::busy_ms` counts the time
 down, and `SeatState::leaving` has the number of the exit. The simulation keeps the character at the
 seat for that time. `crates/game_vehicles/src/riders.rs` draws the way between the ground and the
-seat, and holds the hands and the feet to their places.
+seat, and holds the hands and the feet to their places. The check `riders` of `kjk sim probes` lets a
+player get on a bike and off it, and it measures each step of the drawn way. The check `hands and
+feet` measures how close a hand and a foot come to a place (`crates/game/src/limbs.rs`).
 
 A shot is not an entity. `Snapshot::shots` has where it started, its speed and the
 time, and every computer works out where it is from these three. Only the host takes
@@ -1616,8 +1618,6 @@ Four shortcuts make a battle faster and do not change what happens in it. The ch
   parts have changed (`world/craft_fittings.rs`).
 - The missiles that follow a ship are in a sorted list, so a pilot finds the nearest one
   behind the ship without a look at all others.
-
-### Many ships in one star system
 - The ships and the characters that a shot can hit are sorted along one axis too. Each of them has
   a box around its way in the tick, and a shot gets the exact test only with those whose box it
   touches (`world/craft_range.rs`).
@@ -1631,6 +1631,8 @@ squares.
 The sensors of the ships of kjk reach 4 to 12 km. A battle is smaller than that, so a grid would find
 every ship of the battle for every other one. A tenth of the ships looks around in each tick. With 300
 ships this is 9,000 distances in a tick.
+
+### Many ships in one star system
 
 Ships in open space fly in cells that the universe makes by itself
 (`Universe::set_space_lives`). Two groups of ships that come within 10 km of each

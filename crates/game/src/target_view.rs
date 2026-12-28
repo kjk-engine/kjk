@@ -25,7 +25,7 @@
 //! The block shows the revive's progress in its bar, "Reviving" beneath;
 //! the downed player's own block shows its reviver and the same bar.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
@@ -43,7 +43,7 @@ use asset_odyssey::hooks;
 use crate::play_view::Aim;
 use crate::scene::{DormantCell, PrimaryScene, RenderCell, SceneModel};
 use crate::ship_inside;
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
+use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
 use crate::ui_view::Ui;
 
 /// The command a walk to a target or a revive's hold steers the player by,
@@ -799,6 +799,9 @@ pub struct DrawnTargets {
     /// A creature's pick radius from its appearance's `hitradius`, and the
     /// height of its drawn model over its soles (metres).
     pub sizes: BTreeMap<u32, (f32, f32)>,
+    /// Those who are drawn here and are in another cell, such as the people in the seats of the
+    /// ship around a room. Nobody can choose them as a target.
+    pub guests: BTreeSet<u32>,
 }
 
 /// The node of a creature's drawn model where the original games centre
@@ -861,7 +864,7 @@ pub fn reticle_node_probes() -> sim::probe::Checks {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn drawn_targets(
     presented: Option<Res<PresentedSnapshot>>,
-    swap: Option<Res<SceneSwap>>,
+    (swap, own): (Option<Res<SceneSwap>>, Option<Res<OwnView>>),
     (roots, heights): (
         Option<Res<crate::cast::BodyRoots>>,
         Option<Res<crate::cast::BodyHeights>>,
@@ -942,7 +945,12 @@ fn drawn_targets(
             offsets.insert(id, (to_game * (point - base)).to_array());
         }
     }
-    let next = DrawnTargets { offsets, sizes };
+    let guests = own.map_or_else(Vec::new, |own| ship_inside::guests(&own, level));
+    let next = DrawnTargets {
+        offsets,
+        sizes,
+        guests: guests.into_iter().map(|who| who.0).collect(),
+    };
     if *drawn != next {
         *drawn = next;
     }
@@ -1837,7 +1845,7 @@ pub fn drawn_targets_probes() -> sim::probe::Checks {
     add_drawn_targets(&mut app);
     let kept = DrawnTargets {
         offsets: [(1, [0.0, 0.0, 1.0])].into(),
-        sizes: BTreeMap::new(),
+        ..DrawnTargets::default()
     };
     app.insert_resource(kept.clone());
     app.world_mut().run_schedule(PostUpdate);

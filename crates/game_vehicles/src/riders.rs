@@ -118,6 +118,23 @@ impl Stand {
     }
 }
 
+/// Where the character in the seat `nth` of `craft` is on its way `way`. It got in from the place
+/// `from`.
+fn place(
+    (vehicle, nth): (&VehicleDef, usize),
+    way: Way,
+    craft: &DrawnCraft,
+    from: Option<Stand>,
+) -> Stand {
+    let seat = Stand::seat(&vehicle.seats[nth].record);
+    let other = match way {
+        Way::Sits => return seat,
+        Way::Out(_, exit) => Stand::exit(vehicle, nth, exit, craft),
+        Way::In(_) => from.unwrap_or(seat),
+    };
+    seat.towards(other, way.away())
+}
+
 /// Where each character that gets into a seat came from.
 type Starts = BTreeMap<SimId, Stand>;
 
@@ -181,23 +198,6 @@ fn hold(
     }
 }
 
-/// Bodies moved under a `RenderOrigin`-centered root while seated so riders
-/// keep exact alignment with craft hulls far from the cell origin.
-#[derive(Default)]
-pub struct SeatedBodies {
-    generation: u32,
-    /// What seated bodies hang from when the render origin is shifted. It has
-    /// the axes of the game, and its middle is the render origin (`looks.space`).
-    space: Option<Entity>,
-    /// Original parent (`SceneRoot`, or `None` if unparented) of each reparented body root.
-    reparented: BTreeMap<Entity, Option<Entity>>,
-}
-
-/// Restores a reparented body to its original parent (or detaches it when it had none).
-fn restore_parent(
-    body: Entity,
-    old_parent: Option<Entity>,
-    transforms: &Query<&mut Transform>,
 /// How far ahead of its eyes somebody who aims a pistol points the arm, in metres. The arm is
 /// shorter than that, so it is straight.
 const AIMS_M: f32 = 10.0;
@@ -237,6 +237,23 @@ fn point(
     }
 }
 
+/// Bodies moved under a `RenderOrigin`-centered root while seated so riders
+/// keep exact alignment with craft hulls far from the cell origin.
+#[derive(Default)]
+pub struct SeatedBodies {
+    generation: u32,
+    /// What seated bodies hang from when the render origin is shifted. It has
+    /// the axes of the game, and its middle is the render origin (`looks.space`).
+    space: Option<Entity>,
+    /// Original parent (`SceneRoot`, or `None` if unparented) of each reparented body root.
+    reparented: BTreeMap<Entity, Option<Entity>>,
+}
+
+/// Restores a reparented body to its original parent (or detaches it when it had none).
+fn restore_parent(
+    body: Entity,
+    old_parent: Option<Entity>,
+    transforms: &Query<&mut Transform>,
     commands: &mut Commands,
 ) {
     if !transforms.contains(body) {
@@ -367,21 +384,13 @@ pub fn sit(
             if shifted {
                 attach_to_space(root, &mut state, &parents, &mut kept, &mut commands);
             }
-            let place = Stand::seat(&seat.record);
-            let place = match way {
-                Way::Sits => place,
-                Way::Out(_, exit) => {
-                    let exit = Stand::exit(vehicle, nth, exit, craft);
-                    place.towards(exit, way.away())
-                }
-                Way::In(_) => {
-                    let from = (starts.get(&who).copied())
-                        .or_else(|| start(&presented.0, who, craft, transform.rotation))
-                        .unwrap_or_else(|| Stand::exit(vehicle, nth, 0, craft));
-                    came.insert(who, from);
-                    place.towards(from, way.away())
-                }
-            };
+            let from = matches!(way, Way::In(_)).then(|| {
+                (starts.get(&who).copied())
+                    .or_else(|| start(&presented.0, who, craft, transform.rotation))
+                    .unwrap_or_else(|| Stand::exit(vehicle, nth, 0, craft))
+            });
+            came.extend(from.map(|from| (who, from)));
+            let place = place((vehicle, nth), way, craft, from);
             transform.translation = at + craft.rot * place.at;
             transform.rotation = craft.rot * place.turn;
             let scale = transform.scale;
@@ -393,6 +402,10 @@ pub fn sit(
                     |name, transforms| looks.node(id, name, transforms),
                     &mut transforms,
                 );
+                let aim = aims(now, who, seat).filter(|_| way == Way::Sits);
+                if let Some(aim) = aim {
+                    point(limbs, (place, scale), (craft.rot, aim), &mut transforms);
+                }
             }
         }
     }
@@ -402,10 +415,6 @@ pub fn sit(
         .keys()
         .copied()
         .filter(|body| !kept.contains(body))
-                let aim = aims(now, who, seat).filter(|_| way == Way::Sits);
-                if let Some(aim) = aim {
-                    point(limbs, (place, scale), (craft.rot, aim), &mut transforms);
-                }
         .collect();
     for body in left {
         let Some(old_parent) = state.reparented.remove(&body) else {
@@ -414,3 +423,8 @@ pub fn sit(
         restore_parent(body, old_parent, &transforms, &mut commands);
     }
 }
+
+/// The probe group `riders`.
+#[cfg(feature = "probes")]
+#[path = "riders_probes.rs"]
+pub mod probes;

@@ -750,6 +750,52 @@ fn stars_of_a_room() -> Result<String, String> {
     )
 }
 
+/// The room of the courier that the player of `drive` is in, and what somebody in the room has of
+/// the world: an empty room and the cell in which the ship is.
+struct Room {
+    level: sim::Level,
+    /// The snapshot of the room, in which nobody is.
+    nobody: Arc<sim::Snapshot>,
+    own: OwnView,
+}
+
+impl Room {
+    fn of(drive: &mut Drive) -> Result<Self, String> {
+        let body = drive.body()?;
+        let outside = Arc::new(drive.snapshot()?);
+        let level = drive.level().inside_of(body.class);
+        let mut nobody = (*outside).clone();
+        (nobody.crafts, nobody.entities) = (Vec::new(), Vec::new());
+        let nobody = Arc::new(nobody);
+        let own = OwnView {
+            presented: sim::Presented::shared(Arc::clone(&nobody)),
+            fresh: Vec::new(),
+            correction: [0.0; 3],
+            followed: None,
+            contacts: None,
+            place: None,
+            others: vec![CellPicture {
+                cell: sim::CellId(1),
+                shown: sim::Presented::shared(outside),
+                way: RigidXform::by_mm(body.body.pos.to_mm().map(|mm| -mm)),
+            }],
+        };
+        Ok(Self {
+            level: level.ok_or("the ship has no room")?,
+            nobody,
+            own,
+        })
+    }
+
+    /// The room with the people in the seats of the ship, as it is drawn.
+    fn shown(&self, crew: &mut crate::ship_inside::Crew, drive: &Drive) -> PresentedSnapshot {
+        let fresh = vec![Arc::clone(&self.nobody)];
+        let mut shown = PresentedSnapshot(sim::Presented::shared(Arc::clone(&self.nobody)), fresh);
+        crew.seat(&mut shown, &self.own, &self.level, |_| Some(drive.level()));
+        shown
+    }
+}
+
 /// The pilot of a courier in flight, as somebody in the room of the ship sees them. The pilot sits
 /// in the seat, looks along the ship and cannot be chosen as a target. Each snapshot of the room
 /// becomes one with the pilot only once.
@@ -759,54 +805,117 @@ fn crew_in_the_room() -> Result<String, String> {
     pilot.look.yaw += 40.0;
     pilot.settle(2.0)?;
     let (player, body) = (pilot.drive.player(), pilot.drive.body()?);
-    let outside = Arc::new(pilot.drive.snapshot()?);
-    let space = pilot.drive.level();
-    let room = space.inside_of(body.class).ok_or("the ship has no room")?;
-    let seat = &(room.vehicles().vehicle(body.class).ok_or("no such ship")?).seats[0].record;
-    let mut nobody = (*outside).clone();
-    (nobody.crafts, nobody.entities) = (Vec::new(), Vec::new());
-    let nobody = Arc::new(nobody);
-    let own = OwnView {
-        presented: sim::Presented::shared(Arc::clone(&nobody)),
-        fresh: Vec::new(),
-        correction: [0.0; 3],
-        followed: None,
-        contacts: None,
-        place: None,
-        others: vec![CellPicture {
-            cell: sim::CellId(1),
-            shown: sim::Presented::shared(Arc::clone(&outside)),
-            way: RigidXform::by_mm(body.body.pos.to_mm().map(|mm| -mm)),
-        }],
-    };
+    let room = Room::of(&mut pilot.drive)?;
+    let vehicle = room.level.vehicles().vehicle(body.class);
+    let seat = &(vehicle.ok_or("no such ship")?).seats[0].record;
     let mut crew = crate::ship_inside::Crew::default();
-    let mut show = || {
-        let fresh = vec![Arc::clone(&nobody)];
-        let mut shown = PresentedSnapshot(sim::Presented::shared(Arc::clone(&nobody)), fresh);
-        crew.seat(&mut shown, &own, &room, |_| Some(space));
-        shown
-    };
-    let (shown, again) = (show(), show());
-    let guest = shown
-        .0
-        .current()
-        .get(player)
-        .ok_or("the room has no pilot")?;
+    let [shown, again] = [(); 2].map(|()| room.shown(&mut crew, &pilot.drive));
+    let guest = shown.0.current().get(player);
+    let guest = guest.ok_or("the room has no pilot")?;
     let off = Vec3::from_array(guest.position).distance(Vec3::from_array(seat.at));
     let view = guest.player.ok_or("the pilot has no body")?.view;
     let nose = {
-        let there = outside.get(player).and_then(|pilot| pilot.player);
+        let there = pilot.drive.snapshot()?;
+        let there = there.get(player).and_then(|pilot| pilot.player);
         let [x, y, _] = body.body.rot.turn_f32([1.0, 0.0, 0.0]);
         let yaw = there.ok_or("the pilot has no body")?.view[1] - y.atan2(x).to_degrees();
         (view[1] - yaw + 540.0).rem_euclid(360.0) - 180.0
     };
     let is_once = Arc::ptr_eq(shown.0.current_shared(), again.0.current_shared())
         && Arc::ptr_eq(shown.0.current_shared(), &shown.1[0]);
-    let guests = crate::ship_inside::guests(&own, &room);
+    let guests = crate::ship_inside::guests(&room.own, &room.level);
     check(
         off < 0.01 && nose.abs() < 0.1 && is_once && guests == [player],
         format!(
             "the pilot is {:.1} mm off the seat and looks {nose:.2} degrees to the side of where they look in the ship. The snapshot was made once: {is_once}",
+            off * 1_000.0
+        ),
+    )
+}
+
+/// A companion in the seat beside the pilot, as somebody in the room of the ship sees them. The
+/// room knows from which record the companion was made. Neither the target key nor the pointer of a
+/// mod can choose the companion.
+fn companion_in_the_room() -> Result<String, String> {
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let (player, body) = (drive.player(), drive.body()?);
+    let outside = drive.snapshot()?;
+    let room = Room::of(&mut drive)?;
+    let shown = room.shown(&mut crate::ship_inside::Crew::default(), &drive);
+    let inside = shown.0.current();
+    let guests = crate::ship_inside::guests(&room.own, &room.level);
+    let who = *(guests.iter().find(|who| **who != player)).ok_or("nobody sits beside the pilot")?;
+    let companion = inside.get(who).ok_or("the room has no companion")?;
+    let vehicle = room.level.vehicles().vehicle(body.class);
+    let seats = &vehicle.ok_or("no such ship")?.seats;
+    let at = Vec3::from_array(companion.position);
+    let off = (seats.iter())
+        .map(|seat| at.distance(Vec3::from_array(seat.record.at)))
+        .fold(f32::INFINITY, f32::min);
+    let template = |level: &sim::Level, snapshot: &sim::Snapshot| {
+        let facts = sim::Instances::in_snapshot(level, snapshot);
+        let facts = facts.of_entity(snapshot.get(who)?)?;
+        Some(facts.template.clone())
+    };
+    let made = [
+        template(drive.level(), &outside),
+        template(&room.level, inside),
+    ];
+    let has = |all: &[sim::target::Candidate]| {
+        let is_it = |one: &sim::target::Candidate| {
+            sim::target::entity(inside, one.index).is_some_and(|entity| entity.id == who)
+        };
+        all.iter().any(is_it)
+    };
+    let (level, own) = (&room.level, &room.own);
+    let without_rule = has(&sim::target::candidates(level, inside, None));
+    let with_key = has(&crate::ship_inside::targets(
+        (level, inside),
+        player,
+        Some(own),
+    ));
+    // The pointer of a mod in the middle of the window, two metres in front of the companion.
+    let drawn = |guests: &[sim::SimId]| crate::target_view::DrawnTargets {
+        guests: guests.iter().map(|who| who.0).collect(),
+        ..Default::default()
+    };
+    let camera = session::view_rig::ViewCamera {
+        pos: (at + Vec3::new(2.0, 0.0, 0.2)).to_array(),
+        yaw_deg: 180.0,
+        pitch_deg: 0.0,
+        fov_deg: 60.0,
+        viewport: [800.0, 600.0],
+    };
+    let points_at = |drawn: &crate::target_view::DrawnTargets| {
+        let world = crate::view_mods::build_frame_world(crate::view_mods::FrameWorldArgs {
+            current: inside,
+            prev: inside,
+            alpha: 1.0,
+            level: None,
+            own_seat: None,
+            targeted_object: None,
+            camera: Some(camera),
+            drawn: Some(drawn),
+            held_hover: None,
+            build_ext: false,
+        });
+        world
+            .pick_world(400.0, 300.0, 50.0)
+            .is_some_and(|pick| pick.entity_id == who.0)
+    };
+    let with_pointer = points_at(&drawn(&guests));
+    let without_guests = points_at(&drawn(&[]));
+    check(
+        guests.len() == 2
+            && off < 0.01
+            && made[0].is_some()
+            && made[0] == made[1]
+            && without_rule
+            && !with_key
+            && without_guests
+            && !with_pointer,
+        format!(
+            "the companion is {:.1} mm off the seat and was made from {made:?}. Without the list of guests, the target key would find the companion: {without_rule}, and the pointer: {without_guests}. With it: {with_key} and {with_pointer}",
             off * 1_000.0
         ),
     )
@@ -845,6 +954,10 @@ pub fn probes() -> Checks {
         (
             "the room of a ship shows who sits in the seats",
             crew_in_the_room(),
+        ),
+        (
+            "nobody in the room can choose a companion in a seat",
+            companion_in_the_room(),
         ),
         ("a passenger and a character on foot do not steer", others()),
     ]
