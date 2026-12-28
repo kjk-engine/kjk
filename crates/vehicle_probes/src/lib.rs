@@ -48,6 +48,7 @@ pub mod news;
 pub mod objects;
 pub mod on_foot;
 pub mod orders;
+pub mod parallel;
 pub mod parts;
 pub mod pilots;
 pub mod places;
