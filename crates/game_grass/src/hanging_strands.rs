@@ -737,6 +737,12 @@ fn hash_f32(seed: u32, salt: u32) -> f32 {
     (hash_u32(seed ^ salt.wrapping_mul(0x9e37_79b9)) & 0x00ff_ffff) as f32 / 16_777_215.0
 }
 
+/// The mesh file of a kind's leaves, or of the whole plant, when it has any.
+fn mesh_of(kind: &HangingKind) -> Option<&str> {
+    let leafy = kind.leaf_spacing_m > 0.005 || kind.shape != hanging::KindShape::Strand;
+    kind.mesh.as_deref().filter(|_| leafy)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_strands_and_leaves(
     commands: &mut Commands,
@@ -776,10 +782,6 @@ fn spawn_strands_and_leaves(
 
     // Every kind's leaves and their simple forms, each mesh read once.
     let mut files: HashMap<&str, OnceLock<Option<Arc<Vec<ObjVariant>>>>> = HashMap::new();
-    let mesh_of = |kind: &HangingKind| -> Option<&str> {
-        let leafy = kind.leaf_spacing_m > 0.005 || kind.shape != hanging::KindShape::Strand;
-        kind.mesh.as_deref().filter(|_| leafy)
-    };
     for mesh in rules.kinds.iter().filter_map(mesh_of) {
         files.entry(mesh).or_default();
     }
