@@ -60,13 +60,20 @@ pub fn arms_of(limbs: &[grow::Limb], dice: &mut crate::Dice) -> (Vec<Limb>, Vec<
     let mut place = vec![(NO_ARM, 0.0f32); limbs.len()];
     let mut arms: Vec<Arm> = Vec::new();
     for &k in &order {
-        let Some(parent) = limbs[k].parent else { continue };
+        let Some(parent) = limbs[k].parent else {
+            continue;
+        };
         let step = limbs[k].at.distance(limbs[parent].at);
         place[k] = match place[parent] {
             (NO_ARM, _) if limbs[k].radius >= TRUNK * thickest => continue,
             (NO_ARM, _) => {
                 let pivot = limbs[k].at;
-                arms.push(Arm { pivot, reach: Vec3::ZERO, long: 0.0, dice: dice.roll() });
+                arms.push(Arm {
+                    pivot,
+                    reach: Vec3::ZERO,
+                    long: 0.0,
+                    dice: dice.roll(),
+                });
                 (arms.len() as u32 - 1, 0.0)
             }
             (arm, far) => (arm, far + step),
@@ -124,9 +131,19 @@ pub struct Held {
 /// The wood that holds the point `at`: the piece of a limb whose surface is
 /// nearest to it.
 pub fn held(limbs: &[Limb], at: Vec3) -> Held {
-    let mut best = (f32::INFINITY, Held { arm: NO_ARM, bend: 0.0, middle: at, radius: 0.0 });
+    let mut best = (
+        f32::INFINITY,
+        Held {
+            arm: NO_ARM,
+            bend: 0.0,
+            middle: at,
+            radius: 0.0,
+        },
+    );
     for limb in limbs {
-        let Some(from) = limbs.get(limb.parent as usize) else { continue };
+        let Some(from) = limbs.get(limb.parent as usize) else {
+            continue;
+        };
         let way = limb.at - from.at;
         let t = ((at - from.at).dot(way) / way.length_squared().max(1e-9)).clamp(0.0, 1.0);
         let middle = from.at + way * t;
@@ -135,7 +152,15 @@ pub fn held(limbs: &[Limb], at: Vec3) -> Held {
         if far < best.0 {
             // The first piece of an arm leaves the trunk, which stands still.
             let bend = from.bend + (limb.bend - from.bend) * t;
-            best = (far, Held { arm: limb.arm, bend, middle, radius });
+            best = (
+                far,
+                Held {
+                    arm: limb.arm,
+                    bend,
+                    middle,
+                    radius,
+                },
+            );
         }
     }
     best.1
@@ -147,7 +172,11 @@ mod tests {
 
     #[test]
     fn the_trunk_stands_and_the_arms_give_way_toward_their_tips() {
-        let limb = |x: f32, z: f32, radius, parent| grow::Limb { at: Vec3::new(x, 0.0, z), radius, parent };
+        let limb = |x: f32, z: f32, radius, parent| grow::Limb {
+            at: Vec3::new(x, 0.0, z),
+            radius,
+            parent,
+        };
         let limbs = [
             limb(0.0, 0.0, 1.0, None),
             limb(0.0, 3.0, 0.9, Some(0)),

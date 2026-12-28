@@ -4028,6 +4028,7 @@ dependencies = [
  "collision_odyssey",
  "commands",
  "console",
+ "crown",
  "dlss_wgpu",
  "fmt_ja",
  "fmt_odyssey",

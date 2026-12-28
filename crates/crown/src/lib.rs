@@ -103,7 +103,13 @@ pub struct Crown {
 impl Crown {
     pub fn write(&self) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
-        let counts = [self.branches.len(), self.wood.len(), self.twigs.len(), self.limbs.len(), self.arms.len()];
+        let counts = [
+            self.branches.len(),
+            self.wood.len(),
+            self.twigs.len(),
+            self.limbs.len(),
+            self.arms.len(),
+        ];
         for count in counts {
             out.extend((count as u32).to_le_bytes());
         }
@@ -129,7 +135,12 @@ impl Crown {
         }
         for l in &self.limbs {
             words(&l.at.to_array());
-            words(&[l.radius, f32::from_bits(l.parent), f32::from_bits(l.arm), l.bend]);
+            words(&[
+                l.radius,
+                f32::from_bits(l.parent),
+                f32::from_bits(l.arm),
+                l.bend,
+            ]);
         }
         for a in &self.arms {
             words(&a.pivot.to_array());
@@ -149,9 +160,13 @@ impl Crown {
         for count in &mut counts {
             *count = words.number()? as usize;
         }
-        let need = counts[0] * 44 + counts[1] * 72 + counts[2] * 48 + counts[3] * 28 + counts[4] * 32;
+        let need =
+            counts[0] * 44 + counts[1] * 72 + counts[2] * 48 + counts[3] * 28 + counts[4] * 32;
         if words.left.len() != need {
-            return Err(format!("it should hold {need} more bytes and holds {}", words.left.len()));
+            return Err(format!(
+                "it should hold {need} more bytes and holds {}",
+                words.left.len()
+            ));
         }
         let mut crown = Crown::default();
         for own in 0..counts[0] as u32 {
@@ -187,7 +202,12 @@ impl Crown {
         for _ in 0..counts[2] {
             crown.twigs.push(Twig {
                 at: words.vec3()?,
-                turn: Quat::from_array([words.real()?, words.real()?, words.real()?, words.real()?]),
+                turn: Quat::from_array([
+                    words.real()?,
+                    words.real()?,
+                    words.real()?,
+                    words.real()?,
+                ]),
                 scale: words.real()?,
                 branch: words.number()?,
                 along: words.real()?,
@@ -213,12 +233,14 @@ impl Crown {
             });
         }
         let arms = crown.arms.len() as u32;
-        let mut held = (crown.branches.iter().map(|b| b.arm)).chain(crown.limbs.iter().map(|l| l.arm));
+        let mut held =
+            (crown.branches.iter().map(|b| b.arm)).chain(crown.limbs.iter().map(|l| l.arm));
         if held.any(|arm| arm != NO_ARM && arm >= arms) {
             return Err("a part names an arm that the file does not have".to_string());
         }
         let branches = crown.branches.len() as u32;
-        let named = (crown.wood.iter().map(|w| w.branch)).chain(crown.twigs.iter().map(|t| t.branch));
+        let named =
+            (crown.wood.iter().map(|w| w.branch)).chain(crown.twigs.iter().map(|t| t.branch));
         if named.into_iter().any(|branch| branch >= branches) {
             return Err("a part names a branch that the file does not have".to_string());
         }
@@ -232,7 +254,10 @@ struct Words<'a> {
 
 impl Words<'_> {
     fn take<const N: usize>(&mut self) -> Result<[u8; N], String> {
-        let (first, left) = self.left.split_first_chunk::<N>().ok_or("the file ends too early")?;
+        let (first, left) = self
+            .left
+            .split_first_chunk::<N>()
+            .ok_or("the file ends too early")?;
         self.left = left;
         Ok(*first)
     }
@@ -243,7 +268,10 @@ impl Words<'_> {
 
     fn real(&mut self) -> Result<f32, String> {
         let value = f32::from_le_bytes(self.take()?);
-        value.is_finite().then_some(value).ok_or_else(|| "it holds something that is not a number".to_string())
+        value
+            .is_finite()
+            .then_some(value)
+            .ok_or_else(|| "it holds something that is not a number".to_string())
     }
 
     fn vec3(&mut self) -> Result<Vec3, String> {
@@ -320,8 +348,19 @@ mod tests {
                 model: 2,
                 dice: 0.7,
             }],
-            limbs: vec![Limb { at: Vec3::Z, radius: 0.4, parent: NO_BRANCH, arm: 0, bend: 0.2 }],
-            arms: vec![Arm { pivot: Vec3::Z, reach: Vec3::X, long: 1.2, dice: 0.6 }],
+            limbs: vec![Limb {
+                at: Vec3::Z,
+                radius: 0.4,
+                parent: NO_BRANCH,
+                arm: 0,
+                bend: 0.2,
+            }],
+            arms: vec![Arm {
+                pivot: Vec3::Z,
+                reach: Vec3::X,
+                long: 1.2,
+                dice: 0.6,
+            }],
         };
         let bytes = crown.write();
         assert_eq!(Crown::read(&bytes), Ok(crown));

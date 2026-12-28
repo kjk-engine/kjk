@@ -54,15 +54,18 @@ pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrat
         app.add_plugins(CrownPlugin);
     },
     shaders: SHADERS,
-    area_builders: &[AreaBuilder {
-        name: "crowns",
-        after: &[],
-        build: build::build_area,
-    }, AreaBuilder {
-        name: "swaying arms",
-        after: &[],
-        build: build::limbs_of_area,
-    }],
+    area_builders: &[
+        AreaBuilder {
+            name: "crowns",
+            after: &[],
+            build: build::build_area,
+        },
+        AreaBuilder {
+            name: "swaying arms",
+            after: &[],
+            build: build::limbs_of_area,
+        },
+    ],
     vertex_attributes: &[],
     probes: &[],
 };
@@ -81,7 +84,12 @@ impl Plugin for CrownPlugin {
                     spawn
                         .after(scene::SceneSpawn)
                         .before(kjk_game::pipelines::WarmupStart),
-                    (relight, tick.after(kjk_game::limb_sway::sway), hide_replaced).after(spawn),
+                    (
+                        relight,
+                        tick.after(kjk_game::limb_sway::sway),
+                        hide_replaced,
+                    )
+                        .after(spawn),
                 ),
             );
     }
@@ -117,7 +125,11 @@ fn bytes_of(all: &[[f32; 4]]) -> Vec<u8> {
 
 fn buffer(all: &[[f32; 4]]) -> ShaderBuffer {
     // A buffer may not be empty.
-    let bytes = if all.is_empty() { vec![0; 16] } else { bytes_of(all) };
+    let bytes = if all.is_empty() {
+        vec![0; 16]
+    } else {
+        bytes_of(all)
+    };
     ShaderBuffer::new(bytes, RenderAssetUsages::RENDER_WORLD)
 }
 
@@ -151,7 +163,9 @@ fn spawn(
         commands.entity(entity).try_despawn();
     }
     *drawn = Drawn::default();
-    let (Some(area), Some(root), true) = (area, primary.root(), enhanced) else { return };
+    let (Some(area), Some(root), true) = (area, primary.root(), enhanced) else {
+        return;
+    };
     drawn.hides = true;
     if crowns::mode() == Mode::Bare {
         return;
@@ -198,7 +212,9 @@ fn spawn(
     commands.entity(root).add_child(entity);
     let shading = crowns::mode() != Mode::Unshaded;
     for tree in area.trees.iter().filter(|_| shading) {
-        let Some((mesh, surface)) = stand_in(tree) else { continue };
+        let Some((mesh, surface)) = stand_in(tree) else {
+            continue;
+        };
         let copy = commands
             .spawn((
                 CrownPart,
@@ -236,7 +252,12 @@ fn stand_in(tree: &build::Tree) -> Option<(Mesh, game_render::ray_structures::Ra
     if tree.stand_in.is_empty() {
         return None;
     }
-    let positions: Vec<[f32; 3]> = tree.stand_in.iter().flatten().map(|p| p.to_array()).collect();
+    let positions: Vec<[f32; 3]> = tree
+        .stand_in
+        .iter()
+        .flatten()
+        .map(|p| p.to_array())
+        .collect();
     let indices: Vec<u32> = (0..positions.len() as u32).collect();
     let colour = pack_albedo_flags(tree.ray_colour, false);
     let surface = (tree.stand_in.iter())
@@ -247,9 +268,12 @@ fn stand_in(tree: &build::Tree) -> Option<(Mesh, game_render::ray_structures::Ra
             corner_light: [0; 3],
         })
         .collect();
-    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_indices(Indices::U32(indices));
+    let mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_indices(Indices::U32(indices));
     Some((mesh, RayTriSurface(Arc::new(surface))))
 }
 
@@ -261,7 +285,9 @@ fn relight(
     mut drawn: ResMut<Drawn>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
-    let (Some(loaded), Some(now)) = (primary.get(), &mut drawn.crowns) else { return };
+    let (Some(loaded), Some(now)) = (primary.get(), &mut drawn.crowns) else {
+        return;
+    };
     let suns = sky.suns(Reader::Crowns);
     let way = |sun: Option<kjk_game::sky_now::Sun>| {
         sun.map_or(Vec3::ZERO, |sun| scene::game_to_bevy().inverse() * sun.way)
@@ -295,13 +321,18 @@ fn tick(
     (time, held): (Res<Time>, Res<AnimationTime>),
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
     cameras: Query<&Msaa, kjk_game::scene_view::SceneCamera>,
-    (turns, mut frame): (Res<kjk_game::limb_sway::LimbTurns>, ResMut<draw::CrownFrame>),
+    (turns, mut frame): (
+        Res<kjk_game::limb_sway::LimbTurns>,
+        ResMut<draw::CrownFrame>,
+    ),
     mut written: Local<[Vec4; material::CLOCK_VECS]>,
 ) {
     let Some(now) = &drawn.crowns else { return };
     let seconds = scene::animation_seconds(&time, &held);
     let linear = kjk_game::rolloff::linear_main_active(lighting.as_deref(), &cameras);
-    let root = places.get(now.entity).map_or(Mat4::IDENTITY, GlobalTransform::to_matrix);
+    let root = places
+        .get(now.entity)
+        .map_or(Mat4::IDENTITY, GlobalTransform::to_matrix);
     let last = if written[1..5] == [Vec4::ZERO; 4] {
         root
     } else {
@@ -327,7 +358,11 @@ fn tick(
 
 /// KOTOR's own leaves hidden while a crown stands in their place.
 fn hide_replaced(drawn: Res<Drawn>, mut meshes: Query<&mut Visibility, With<CrownReplaced>>) {
-    let want = if drawn.hides { Visibility::Hidden } else { Visibility::Inherited };
+    let want = if drawn.hides {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
     for mut visibility in &mut meshes {
         visibility.set_if_neq(want);
     }

@@ -25,7 +25,11 @@ pub enum Shape {
     Sheets(Vec<[Vec3; 3]>),
     /// In the upper part of an ellipsoid: its middle, its half axes, and how
     /// much of it is hollow, from 0 to 1.
-    Dome { middle: Vec3, half: Vec3, hollow: f32 },
+    Dome {
+        middle: Vec3,
+        half: Vec3,
+        hollow: f32,
+    },
 }
 
 struct Node {
@@ -77,7 +81,9 @@ pub fn grow(limbs: &[Limb], ties: &[Vec3], shape: &Shape, kind: &Kind, seed: u64
     let mut places = places(shape, kind, &mut dice);
     settle(&mut places, own.settle);
     let inside = |at: Vec3| {
-        limbs.iter().any(|limb| limb.at.distance(at) < limb.radius + 0.05)
+        limbs
+            .iter()
+            .any(|limb| limb.at.distance(at) < limb.radius + 0.05)
     };
     places.retain(|&place| !inside(place));
     ends(&mut nodes, limbs, &places, own, &mut dice);
@@ -87,7 +93,11 @@ pub fn grow(limbs: &[Limb], ties: &[Vec3], shape: &Shape, kind: &Kind, seed: u64
     let twigs = colonize(&mut nodes, &places, own, &mut dice);
     let mut crown = shaped(nodes, twigs, kind, &mut dice);
     (crown.limbs, crown.arms) = arms_of(limbs, &mut dice);
-    for branch in crown.branches.iter_mut().filter(|branch| branch.parent == NO_BRANCH) {
+    for branch in crown
+        .branches
+        .iter_mut()
+        .filter(|branch| branch.parent == NO_BRANCH)
+    {
         let on = held(&crown.limbs, branch.foot);
         (branch.arm, branch.on_parent) = (on.arm, on.bend);
     }
@@ -99,7 +109,9 @@ pub fn grow(limbs: &[Limb], ties: &[Vec3], shape: &Shape, kind: &Kind, seed: u64
 fn arms(limbs: &[Limb], thinner: f32, step: f32) -> Vec<Node> {
     let mut nodes = Vec::new();
     for limb in limbs {
-        let Some(parent) = limb.parent.map(|parent| limbs[parent]) else { continue };
+        let Some(parent) = limb.parent.map(|parent| limbs[parent]) else {
+            continue;
+        };
         if limb.radius > thinner {
             continue;
         }
@@ -130,9 +142,17 @@ fn settle(places: &mut [Vec3], by: f32) {
 
 /// Carries every arm on past its end, and divides it toward the places round
 /// that end.
-fn ends(nodes: &mut Vec<Node>, limbs: &[Limb], places: &[Vec3], own: &crate::kind::Grow, dice: &mut Dice) {
+fn ends(
+    nodes: &mut Vec<Node>,
+    limbs: &[Limb],
+    places: &[Vec3],
+    own: &crate::kind::Grow,
+    dice: &mut Dice,
+) {
     for (k, limb) in limbs.iter().enumerate() {
-        let Some(parent) = limb.parent.map(|parent| limbs[parent]) else { continue };
+        let Some(parent) = limb.parent.map(|parent| limbs[parent]) else {
+            continue;
+        };
         if limb.radius > own.from_radius_m || limbs.iter().any(|other| other.parent == Some(k)) {
             continue;
         }
@@ -158,7 +178,13 @@ fn ends(nodes: &mut Vec<Node>, limbs: &[Limb], places: &[Vec3], own: &crate::kin
         });
         let go_on = |nodes: &mut Vec<Node>, from: usize, way: Vec3| {
             let at = nodes[from].at + way * own.step_m;
-            nodes.push(Node { at, parent: Some(from), way, arm: None, end: false });
+            nodes.push(Node {
+                at,
+                parent: Some(from),
+                way,
+                arm: None,
+                end: false,
+            });
             nodes.len() - 1
         };
         for _ in 0..2 {
@@ -182,13 +208,16 @@ fn parted(all: &[Vec3], most: usize) -> Vec<Vec3> {
     while middles.len() < most.min(all.len()) {
         // The next one starts as far from the others as it can.
         let lonely = |way: &Vec3| middles.iter().map(|m| m.dot(*way)).fold(-1.0, f32::max);
-        let Some(&next) = all.iter().min_by(|a, b| lonely(a).total_cmp(&lonely(b))) else { break };
+        let Some(&next) = all.iter().min_by(|a, b| lonely(a).total_cmp(&lonely(b))) else {
+            break;
+        };
         middles.push(next);
     }
     for _ in 0..8 {
         let mut sums = vec![Vec3::ZERO; middles.len()];
         for way in all {
-            let near = (0..middles.len()).max_by(|&a, &b| middles[a].dot(*way).total_cmp(&middles[b].dot(*way)));
+            let near = (0..middles.len())
+                .max_by(|&a, &b| middles[a].dot(*way).total_cmp(&middles[b].dot(*way)));
             sums[near.unwrap_or(0)] += *way;
         }
         for (middle, sum) in middles.iter_mut().zip(sums) {
@@ -227,7 +256,11 @@ fn places(shape: &Shape, kind: &Kind, dice: &mut Dice) -> Vec<Vec3> {
                 }
             }
         }
-        Shape::Dome { middle, half, hollow } => {
+        Shape::Dome {
+            middle,
+            half,
+            hollow,
+        } => {
             let volume = std::f32::consts::PI * 4.0 / 3.0 * half.element_product();
             for _ in 0..(volume * own.twigs) as usize {
                 let far = dice.between([hollow.powi(3), 1.0]).cbrt();
@@ -284,8 +317,13 @@ fn colonize(
             let from = &nodes[node];
             let toward = (pull / count as f32).normalize_or(from.way);
             // Wood that leaves an arm has no way of its own yet.
-            let straight = if from.arm.is_some() { 0.0 } else { own.straight };
-            let way = toward * (1.0 - straight) + from.way * straight + dice.way() * (0.5 * own.wander);
+            let straight = if from.arm.is_some() {
+                0.0
+            } else {
+                own.straight
+            };
+            let way =
+                toward * (1.0 - straight) + from.way * straight + dice.way() * (0.5 * own.wander);
             // Wood does not turn back on itself.
             let mut way = way.normalize_or(toward);
             let bent = way.dot(from.way);
@@ -324,7 +362,12 @@ fn nearest(nodes: &[Node], first: usize, place: Vec3) -> (usize, f32) {
 }
 
 /// The grown nodes as branches with their wood, and the twigs on them.
-fn shaped(mut nodes: Vec<Node>, mut reached: Vec<(usize, Vec3)>, kind: &Kind, dice: &mut Dice) -> Crown {
+fn shaped(
+    mut nodes: Vec<Node>,
+    mut reached: Vec<(usize, Vec3)>,
+    kind: &Kind,
+    dice: &mut Dice,
+) -> Crown {
     let own = &kind.grow;
     let count = nodes.len();
     // Wood that carries no twig is taken away.
@@ -347,12 +390,16 @@ fn shaped(mut nodes: Vec<Node>, mut reached: Vec<(usize, Vec3)>, kind: &Kind, di
     for k in (0..count).rev() {
         let carried: f32 = children[k].iter().map(|&c| radius[c].powf(own.pipe)).sum();
         // A long branch gets a little thicker by itself.
-        radius[k] = (carried + (0.12 * own.thin_m).powf(own.pipe)).powf(1.0 / own.pipe).max(own.thin_m);
+        radius[k] = (carried + (0.12 * own.thin_m).powf(own.pipe))
+            .powf(1.0 / own.pipe)
+            .max(own.thin_m);
     }
     for _ in 0..3 {
         let before: Vec<Vec3> = nodes.iter().map(|node| node.at).collect();
         for k in 0..count {
-            let (Some(parent), Some(&child)) = (nodes[k].parent, children[k].first()) else { continue };
+            let (Some(parent), Some(&child)) = (nodes[k].parent, children[k].first()) else {
+                continue;
+            };
             nodes[k].at = before[k] * 0.5 + (before[parent] + before[child]) * 0.25;
         }
     }
@@ -382,7 +429,12 @@ fn shaped(mut nodes: Vec<Node>, mut reached: Vec<(usize, Vec3)>, kind: &Kind, di
             .max_by(|&&a, &&b| radius[a].total_cmp(&radius[b]))
         {
             let last = line[line.len() - 1];
-            starts.extend(children[last].iter().filter(|&&c| c != next).map(|&c| (last, c)));
+            starts.extend(
+                children[last]
+                    .iter()
+                    .filter(|&&c| c != next)
+                    .map(|&c| (last, c)),
+            );
             line.push(next);
         }
         let mut far = vec![0.0f32];
@@ -397,7 +449,9 @@ fn shaped(mut nodes: Vec<Node>, mut reached: Vec<(usize, Vec3)>, kind: &Kind, di
             if has_twig[node] || children[node].len() > 1 || radius[node] > BARE {
                 covered = far;
             } else if far - covered > own.bare_m {
-                let aside = dice.way().reject_from(nodes[node].way.normalize_or(Vec3::Z));
+                let aside = dice
+                    .way()
+                    .reject_from(nodes[node].way.normalize_or(Vec3::Z));
                 reached.push((node, aside));
                 covered = far;
             }
@@ -448,7 +502,9 @@ fn shaped(mut nodes: Vec<Node>, mut reached: Vec<(usize, Vec3)>, kind: &Kind, di
         let way = nodes[node].way + side * lean + Vec3::Z * 0.1 + dice.way() * 0.4;
         let way = way.normalize_or(Vec3::Z);
         // Its upper side looks up, more or less.
-        let up = (Vec3::Z + dice.way() * 0.7).reject_from(way).normalize_or(way.any_orthonormal_vector());
+        let up = (Vec3::Z + dice.way() * 0.7)
+            .reject_from(way)
+            .normalize_or(way.any_orthonormal_vector());
         let turn = Quat::from_mat3(&glam::Mat3::from_cols(way.cross(up), way, up));
         crown.twigs.push(Twig {
             at: nodes[node].at,
@@ -465,7 +521,14 @@ fn shaped(mut nodes: Vec<Node>, mut reached: Vec<(usize, Vec3)>, kind: &Kind, di
 
 /// The wood of one branch, two steps a piece. The nodes between two pieces'
 /// ends are moved onto the curve that is drawn there.
-fn wood(line: &[usize], far: &[f32], length: f32, branch: u32, nodes: &mut [Node], radius: &[f32]) -> Vec<Wood> {
+fn wood(
+    line: &[usize],
+    far: &[f32],
+    length: f32,
+    branch: u32,
+    nodes: &mut [Node],
+    radius: &[f32],
+) -> Vec<Wood> {
     let last = line.len() - 1;
     let mut stops: Vec<usize> = (0..line.len()).step_by(2).collect();
     if stops[stops.len() - 1] != last {
@@ -476,12 +539,18 @@ fn wood(line: &[usize], far: &[f32], length: f32, branch: u32, nodes: &mut [Node
     let way = |k: usize| {
         let own = (places[(k + 1).min(last)] - places[k.saturating_sub(1)]).normalize_or(Vec3::Z);
         // It leaves what it grows from a little along the old way.
-        if k == 0 { (own + old_way * 0.8).normalize_or(own) } else { own }
+        if k == 0 {
+            (own + old_way * 0.8).normalize_or(own)
+        } else {
+            own
+        }
     };
     // A bough comes out of its arm as thick as the arm allows, and gets thin
     // over its first half metre. A branch has a small collar.
     let end = nodes[line[0]].end;
-    let arm = nodes[line[0]].arm.map(|arm| if end { 0.95 * arm } else { arm.min(THICKEST) });
+    let arm = nodes[line[0]]
+        .arm
+        .map(|arm| if end { 0.95 * arm } else { arm.min(THICKEST) });
     let thick = |k: usize| {
         let own = radius[line[k.max(1)]];
         match arm {
@@ -525,7 +594,10 @@ struct Grid {
 
 impl Grid {
     fn new(cell: f32) -> Grid {
-        Grid { cell, points: Default::default() }
+        Grid {
+            cell,
+            points: Default::default(),
+        }
     }
 
     fn cell_of(&self, at: Vec3) -> [i32; 3] {
@@ -580,7 +652,12 @@ mod tests {
         for twig in &crown.twigs {
             assert!(on(twig.branch, twig.at), "{twig:?}");
         }
-        assert!(crown.branches.iter().all(|b| b.parent == NO_BRANCH || b.arm == NO_ARM));
+        assert!(
+            crown
+                .branches
+                .iter()
+                .all(|b| b.parent == NO_BRANCH || b.arm == NO_ARM)
+        );
         for branch in crown.branches.iter().filter(|b| b.parent != NO_BRANCH) {
             assert!(on(branch.parent, branch.foot), "{branch:?}");
         }

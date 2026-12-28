@@ -103,7 +103,11 @@ impl Named {
             Some((node, texture)) => (node, Some(texture.trim().to_string())),
             None => (name, None),
         };
-        Named { room: room.to_string(), node: node.to_string(), texture }
+        Named {
+            room: room.to_string(),
+            node: node.to_string(),
+            texture,
+        }
     }
 
     pub fn is(&self, room: &str, node: &str, texture: Option<&str>) -> bool {
@@ -125,7 +129,11 @@ pub fn replaced(area_data: &crate::area_data::AreaData) -> Vec<Named> {
         return Vec::new();
     };
     let named = |entry: &Entry| -> Vec<Named> {
-        entry.replaces.iter().map(|mesh| Named::read(&entry.room, mesh)).collect()
+        entry
+            .replaces
+            .iter()
+            .map(|mesh| Named::read(&entry.room, mesh))
+            .collect()
     };
     entries.iter().flat_map(named).collect()
 }
@@ -136,10 +144,17 @@ mod tests {
 
     #[test]
     fn a_mesh_is_named_by_its_node_and_texture() {
-        let whole = Named { room: "a".into(), node: "leaf1".into(), texture: None };
+        let whole = Named {
+            room: "a".into(),
+            node: "leaf1".into(),
+            texture: None,
+        };
         assert!(whole.is("A", "Leaf1", None));
         assert!(!whole.is("b", "leaf1", None));
-        let thin = Named { texture: Some("twig".into()), ..whole };
+        let thin = Named {
+            texture: Some("twig".into()),
+            ..whole
+        };
         assert!(thin.is("a", "leaf1", Some("TWIG")));
         assert!(!thin.is("a", "leaf1", Some("bark")));
         assert!(!thin.is("a", "leaf1", None));

@@ -33,10 +33,15 @@ pub struct Shade {
 
 impl Shade {
     pub fn of(leaves: &[(Vec3, f32)]) -> Shade {
-        let (low, high) = (leaves.iter())
-            .fold((Vec3::MAX, Vec3::MIN), |(low, high), (p, _)| (low.min(*p), high.max(*p)));
+        let (low, high) = (leaves.iter()).fold((Vec3::MAX, Vec3::MIN), |(low, high), (p, _)| {
+            (low.min(*p), high.max(*p))
+        });
         if leaves.is_empty() {
-            return Shade { low: Vec3::ZERO, size: UVec3::ZERO, dense: Vec::new() };
+            return Shade {
+                low: Vec3::ZERO,
+                size: UVec3::ZERO,
+                dense: Vec::new(),
+            };
         }
         let low = low - CELL_M;
         let size = ((high - low) / CELL_M).ceil().as_uvec3() + 2;
@@ -48,9 +53,11 @@ impl Shade {
             let (cell, part) = (at.floor(), at - at.floor());
             for k in 0..8u32 {
                 let step = UVec3::new(k & 1, k >> 1 & 1, k >> 2);
-                let share = Vec3::select(step.cmpeq(UVec3::ONE), part, 1.0 - part).element_product();
+                let share =
+                    Vec3::select(step.cmpeq(UVec3::ONE), part, 1.0 - part).element_product();
                 let c = (cell.max(Vec3::ZERO).as_uvec3() + step).min(size - 1);
-                dense[((c.z * size.y + c.y) * size.x + c.x) as usize] += share * area / CELL_M.powi(3);
+                dense[((c.z * size.y + c.y) * size.x + c.x) as usize] +=
+                    share * area / CELL_M.powi(3);
             }
         }
         Shade { low, size, dense }
@@ -116,7 +123,9 @@ pub fn around(area: &AreaCrowns, scene: &LoadedScene, sky: Option<BakedLight>) -
     let mut out = Vec::with_capacity(area.trees.len() * SIDES);
     let mean = scene.probes.sides();
     for tree in &area.trees {
-        let found = scene.probes.layer_light_at(&scene.rooms, Some(tree.room), tree.middle);
+        let found = scene
+            .probes
+            .layer_light_at(&scene.rooms, Some(tree.room), tree.middle);
         let own = mean[tree.room.min(mean.len() - 1)];
         let (above, below) = (own.above.truncate(), own.below.truncate());
         for side in 0..SIDES {
@@ -131,11 +140,14 @@ pub fn around(area: &AreaCrowns, scene: &LoadedScene, sky: Option<BakedLight>) -
                 _ => sky.sky_high * SKY_ASIDE[0] + sky.sky_low * SKY_ASIDE[1],
             });
             // w says that the light is linear and holds no sun.
-            out.push(match &found {
-                Ok(sample) if !sample.hybrid => sample.light[side].extend(0.0),
-                Ok(sample) => sample.light[side].max(open).max(sky).extend(1.0),
-                Err(_) => open.max(sky).extend(1.0),
-            }.to_array());
+            out.push(
+                match &found {
+                    Ok(sample) if !sample.hybrid => sample.light[side].extend(0.0),
+                    Ok(sample) => sample.light[side].max(open).max(sky).extend(1.0),
+                    Err(_) => open.max(sky).extend(1.0),
+                }
+                .to_array(),
+            );
         }
     }
     out
@@ -157,7 +169,12 @@ mod tests {
     #[test]
     fn the_middle_of_a_crown_is_darker_than_its_edge() {
         let leaves: Vec<(Vec3, f32)> = (0..1000)
-            .map(|k| (Vec3::new((k % 10) as f32, (k / 10 % 10) as f32, (k / 100) as f32) * 0.4, 0.08))
+            .map(|k| {
+                (
+                    Vec3::new((k % 10) as f32, (k / 10 % 10) as f32, (k / 100) as f32) * 0.4,
+                    0.08,
+                )
+            })
             .collect();
         let shade = Shade::of(&leaves);
         let edge = shade.through(Vec3::new(0.0, 1.8, 1.8), Vec3::NEG_X);

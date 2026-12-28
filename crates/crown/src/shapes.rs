@@ -32,13 +32,48 @@ pub struct Form {
 
 /// From near to far.
 pub const FORMS: [Form; 7] = [
-    Form { leaves: LEAVES, rows: 4, stem: true, thorns: true },
-    Form { leaves: LEAVES, rows: 2, stem: true, thorns: false },
-    Form { leaves: LEAVES, rows: 0, stem: true, thorns: false },
-    Form { leaves: 12, rows: 0, stem: false, thorns: false },
-    Form { leaves: 6, rows: 0, stem: false, thorns: false },
-    Form { leaves: 3, rows: 0, stem: false, thorns: false },
-    Form { leaves: 1, rows: 0, stem: false, thorns: false },
+    Form {
+        leaves: LEAVES,
+        rows: 4,
+        stem: true,
+        thorns: true,
+    },
+    Form {
+        leaves: LEAVES,
+        rows: 2,
+        stem: true,
+        thorns: false,
+    },
+    Form {
+        leaves: LEAVES,
+        rows: 0,
+        stem: true,
+        thorns: false,
+    },
+    Form {
+        leaves: 12,
+        rows: 0,
+        stem: false,
+        thorns: false,
+    },
+    Form {
+        leaves: 6,
+        rows: 0,
+        stem: false,
+        thorns: false,
+    },
+    Form {
+        leaves: 3,
+        rows: 0,
+        stem: false,
+        thorns: false,
+    },
+    Form {
+        leaves: 1,
+        rows: 0,
+        stem: false,
+        thorns: false,
+    },
 ];
 
 /// The sides and the rings of a piece of wood, from near to far.
@@ -101,21 +136,41 @@ impl Shapes {
             let first = shapes.indices.len();
             for leaf in 0..form.leaves as u32 {
                 let corner = leaf * LEAF_CORNERS as u32;
-                shapes.indices.extend(leaf_triangles(form.rows).iter().map(|k| corner + k));
+                shapes
+                    .indices
+                    .extend(leaf_triangles(form.rows).iter().map(|k| corner + k));
             }
             if form.stem {
                 for ring in 0..STEM_RINGS as u32 - 1 {
-                    ring_triangles(ring, STEM_SIDES as u32, STEM_SIDES as u32, STEM, &mut shapes.indices);
+                    ring_triangles(
+                        ring,
+                        STEM_SIDES as u32,
+                        STEM_SIDES as u32,
+                        STEM,
+                        &mut shapes.indices,
+                    );
                 }
             }
             if form.thorns {
                 let foot = STEM + (STEM_RINGS * STEM_SIDES) as u32;
                 for thorn in 0..kind.twig.thorns {
                     let at = foot + thorn * 4;
-                    shapes.indices.extend([at, at + 1, at + 3, at + 1, at + 2, at + 3, at + 2, at, at + 3]);
+                    shapes.indices.extend([
+                        at,
+                        at + 1,
+                        at + 3,
+                        at + 1,
+                        at + 2,
+                        at + 3,
+                        at + 2,
+                        at,
+                        at + 3,
+                    ]);
                 }
             }
-            shapes.lists.push([first as u32, (shapes.indices.len() - first) as u32]);
+            shapes
+                .lists
+                .push([first as u32, (shapes.indices.len() - first) as u32]);
         }
         for (sides, rings) in TUBES {
             let first = shapes.indices.len();
@@ -123,13 +178,26 @@ impl Shapes {
                 for side in 0..TUBE_SIDES {
                     let angle = std::f32::consts::TAU * side as f32 / sides as f32;
                     let along = (ring as f32 / (rings - 1) as f32).min(1.0);
-                    shapes.tubes.push([along, angle.cos(), angle.sin(), side as f32 / sides as f32]);
+                    shapes.tubes.push([
+                        along,
+                        angle.cos(),
+                        angle.sin(),
+                        side as f32 / sides as f32,
+                    ]);
                 }
             }
             for ring in 0..rings as u32 - 1 {
-                ring_triangles(ring, sides as u32, TUBE_SIDES as u32, 0, &mut shapes.indices);
+                ring_triangles(
+                    ring,
+                    sides as u32,
+                    TUBE_SIDES as u32,
+                    0,
+                    &mut shapes.indices,
+                );
             }
-            shapes.lists.push([first as u32, (shapes.indices.len() - first) as u32]);
+            shapes
+                .lists
+                .push([first as u32, (shapes.indices.len() - first) as u32]);
         }
         let reach = kind.twig.length_m;
         shapes.middle = 0.55 * reach;
@@ -147,10 +215,17 @@ impl Shapes {
         let own = &kind.twig;
         let long = own.length_m;
         // It bends to one side and then up again.
-        let bend = [dice.between([-0.20, 0.20]) * long, dice.between([-0.14, 0.14]) * long];
+        let bend = [
+            dice.between([-0.20, 0.20]) * long,
+            dice.between([-0.14, 0.14]) * long,
+        ];
         let line = |t: f32| {
             let wave = (t * 3.4).sin();
-            Vec3::new(bend[0] * wave, long * t, bend[1] * wave + 0.10 * long * t * t)
+            Vec3::new(
+                bend[0] * wave,
+                long * t,
+                bend[1] * wave + 0.10 * long * t * t,
+            )
         };
         let way = |t: f32| (line(t + 0.02) - line(t - 0.02)).normalize();
         let first = self.stems.len();
@@ -159,7 +234,10 @@ impl Shapes {
             let (along, across) = (way(t), way(t).any_orthonormal_vector());
             let radius = own.radius_m * (1.0 - 0.6 * t);
             for side in 0..STEM_SIDES {
-                let turn = Quat::from_axis_angle(along, std::f32::consts::TAU * side as f32 / STEM_SIDES as f32);
+                let turn = Quat::from_axis_angle(
+                    along,
+                    std::f32::consts::TAU * side as f32 / STEM_SIDES as f32,
+                );
                 let out = turn * across;
                 // It starts a little inside the wood that carries it.
                 let at = line(t) + out * radius - along * if ring == 0 { 0.01 } else { 0.0 };
@@ -176,13 +254,16 @@ impl Shapes {
             for k in 0..3 {
                 let angle = std::f32::consts::TAU * k as f32 / 3.0;
                 let round = side * angle.cos() + along * angle.sin();
-                self.stems.push([four(line(t) + round * wide, t), four(round, 1.0)]);
+                self.stems
+                    .push([four(line(t) + round * wide, t), four(round, 1.0)]);
             }
-            let tip = line(t) + (out + along * 0.25).normalize() * own.thorn_m * dice.between([0.7, 1.2]);
+            let tip =
+                line(t) + (out + along * 0.25).normalize() * own.thorn_m * dice.between([0.7, 1.2]);
             self.stems.push([four(tip, t), four(out, 1.0)]);
         }
         self.stem_corners = self.stems.len() - first;
-        self.leaves.extend(spread_out(leaves_of(kind, dice, &line, &way)));
+        self.leaves
+            .extend(spread_out(leaves_of(kind, dice, &line, &way)));
     }
 }
 
@@ -208,7 +289,11 @@ fn leaves_of(
         // They go round the twig, and lean to its upper side for the light.
         let round = Quat::from_axis_angle(along, k as f32 * 2.399 + 0.5 * dice.roll());
         let out = round * along.any_orthonormal_vector();
-        let angle = if last { 0.15 } else { kind.twig.angle_deg.to_radians() * dice.between([0.65, 1.35]) * (1.15 - 0.35 * t) };
+        let angle = if last {
+            0.15
+        } else {
+            kind.twig.angle_deg.to_radians() * dice.between([0.65, 1.35]) * (1.15 - 0.35 * t)
+        };
         // The older leaves near its foot hang a little, the young ones rise.
         let lift = 0.34 * t - 0.12;
         let way = (along * angle.cos() + out * angle.sin() + Vec3::Z * lift).normalize();
@@ -232,8 +317,16 @@ fn leaves_of(
                 let hang = Quat::from_rotation_x(-0.22 - 0.12 * side.abs());
                 (stand * open * hang, long * (1.0 - 0.28 * side * side))
             };
-            let own = if fan == 1 { dice_of } else { (dice_of + 0.07 * leaflet as f32).fract() };
-            leaves.push([four(line(t), long), turn.normalize().to_array(), [own, t, 0.0, 0.0]]);
+            let own = if fan == 1 {
+                dice_of
+            } else {
+                (dice_of + 0.07 * leaflet as f32).fract()
+            };
+            leaves.push([
+                four(line(t), long),
+                turn.normalize().to_array(),
+                [own, t, 0.0, 0.0],
+            ]);
         }
     }
     leaves
@@ -250,7 +343,9 @@ fn spread_out(mut left: Vec<[Four; 3]>) -> Vec<[Four; 3]> {
         let score = |leaf: &[Four; 3]| match out.is_empty() {
             // The first one stands in the middle, for the farthest form.
             true => -middle(leaf).distance(mean),
-            false => (out.iter()).map(|one| middle(one).distance(middle(leaf))).fold(f32::INFINITY, f32::min),
+            false => (out.iter())
+                .map(|one| middle(one).distance(middle(leaf)))
+                .fold(f32::INFINITY, f32::min),
         };
         let best = (0..left.len()).max_by(|&a, &b| score(&left[a]).total_cmp(&score(&left[b])));
         out.push(left.swap_remove(best.unwrap_or(0)));
@@ -271,7 +366,11 @@ fn leaf(kind: &Kind, rows: usize, wider: f32) -> Vec<[Four; 2]> {
     let slope = |t: f32| Vec3::new(0.0, 2.0 * own.droop * t, 1.0).normalize();
     let corner = |t: f32, side: f32| {
         let half = 0.5 * own.width * wider * outline(own, t);
-        let at = Vec3::new(side * half * fold.cos(), t, hang(t) + side.abs() * half * fold.sin());
+        let at = Vec3::new(
+            side * half * fold.cos(),
+            t,
+            hang(t) + side.abs() * half * fold.sin(),
+        );
         let normal = Quat::from_rotation_y(-side * fold * 1.2) * slope(t);
         [four(at, t), four(normal, side)]
     };
@@ -317,7 +416,20 @@ fn leaf_triangles(rows: usize) -> Vec<u32> {
     for row in 0..rows as u32 - 1 {
         let a = 1 + 3 * row;
         let b = a + 3;
-        out.extend([a, a + 1, b + 1, a, b + 1, b, a + 1, a + 2, b + 2, a + 1, b + 2, b + 1]);
+        out.extend([
+            a,
+            a + 1,
+            b + 1,
+            a,
+            b + 1,
+            b,
+            a + 1,
+            a + 2,
+            b + 2,
+            a + 1,
+            b + 2,
+            b + 1,
+        ]);
     }
     let last = 1 + 3 * (rows as u32 - 1);
     out.extend([last, last + 1, last + 3, last + 1, last + 2, last + 3]);
@@ -336,7 +448,11 @@ fn ring_triangles(ring: u32, sides: u32, stride: u32, first: u32, out: &mut Vec<
 
 /// The area of a leaf's corners as `leaf` gives them.
 fn area(corners: &[[Four; 2]]) -> f32 {
-    let rows = if corners.len() == 4 { 0 } else { (corners.len() - 2) / 3 };
+    let rows = if corners.len() == 4 {
+        0
+    } else {
+        (corners.len() - 2) / 3
+    };
     let at = |k: u32| Vec3::from_slice(&corners[k as usize][0][..3]);
     (leaf_triangles(rows).chunks_exact(3))
         .map(|t| 0.5 * (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length())
@@ -355,7 +471,10 @@ mod tests {
         for (form, corners) in FORMS.iter().zip(shapes.corners.chunks_exact(LEAF_CORNERS)) {
             let count = if form.rows == 0 { 4 } else { 2 + 3 * form.rows };
             let own = area(&corners[..count]);
-            assert!((own / whole - 1.0).abs() < 0.04, "{form:?} has {own} of {whole}");
+            assert!(
+                (own / whole - 1.0).abs() < 0.04,
+                "{form:?} has {own} of {whole}"
+            );
         }
     }
 

@@ -121,10 +121,19 @@ fn read_area(scene: &LoadedScene, says: bool) -> Option<(Kinds, Vec<Read>)> {
             }
         };
         let Some((room, place)) = crate::room_of(scene, &entry.room) else {
-            warns(format!("{area}: {}: the area has no room {}", entry.file, entry.room));
+            warns(format!(
+                "{area}: {}: the area has no room {}",
+                entry.file, entry.room
+            ));
             continue;
         };
-        trees.push(Read { kind: entry.kind.clone(), entry, room, place, crown });
+        trees.push(Read {
+            kind: entry.kind.clone(),
+            entry,
+            room,
+            place,
+            crown,
+        });
     }
     Some((kinds, trees))
 }
@@ -144,17 +153,22 @@ pub fn limbs_of_area(scene: &LoadedScene, _game: vfs::Game) -> Option<Arc<dyn An
     let trees = trees
         .iter()
         .map(|tree| {
-            let bark = (tree.entry.bark.iter()).map(|mesh| crowns::Named::read(&tree.entry.room, mesh)).collect();
-            TreeLimbs::new(bark, tree.place, &tree.crown, kinds[&tree.kind].0.wind.arm_deg, &wind)
+            let bark = (tree.entry.bark.iter())
+                .map(|mesh| crowns::Named::read(&tree.entry.room, mesh))
+                .collect();
+            TreeLimbs::new(
+                bark,
+                tree.place,
+                &tree.crown,
+                kinds[&tree.kind].0.wind.arm_deg,
+                &wind,
+            )
         })
         .collect();
     Some(Arc::new(AreaLimbs { trees }))
 }
 
-fn pack(
-    kinds: &Kinds,
-    trees: &[Read],
-) -> Option<AreaCrowns> {
+fn pack(kinds: &Kinds, trees: &[Read]) -> Option<AreaCrowns> {
     let (_, first) = kinds.values().next()?;
     let mut out = AreaCrowns {
         trees: Vec::new(),
@@ -168,7 +182,10 @@ fn pack(
         lists: first.lists.clone(),
         twig_count: 0,
         wood_count: 0,
-        arm_count: 1 + trees.iter().map(|tree| tree.crown.arms.len()).sum::<usize>(),
+        arm_count: 1 + trees
+            .iter()
+            .map(|tree| tree.crown.arms.len())
+            .sum::<usize>(),
         low: Vec3::MAX,
         high: Vec3::MIN,
     };
@@ -189,7 +206,12 @@ fn pack(
         let (leaf, wood, wind) = (&kind.leaf, &kind.wood, &kind.wind);
         let own: [Four; KIND_VECS] = [
             [whole(corners), whole(leaves), whole(stems), whole(tubes)],
-            [whole(shapes.stem_corners), shapes.middle, shapes.radius, leaf.length_m * leaf.width],
+            [
+                whole(shapes.stem_corners),
+                shapes.middle,
+                shapes.radius,
+                leaf.length_m * leaf.width,
+            ],
             linear(leaf.upper, leaf.vary),
             linear(leaf.lower, leaf.shine),
             linear(leaf.through, leaf.roughness),
@@ -203,10 +225,26 @@ fn pack(
     }
     // The first turn of `crown_move.wesl` belongs to wood on no arm.
     let mut first_arm = 1;
-    for (tree, Read { kind, room, place, crown, .. }) in trees.iter().enumerate() {
+    for (
+        tree,
+        Read {
+            kind,
+            room,
+            place,
+            crown,
+            ..
+        },
+    ) in trees.iter().enumerate()
+    {
         let number = kinds.keys().position(|name| name == kind)?;
         let (kind, shapes) = &kinds[kind];
-        add_tree(&mut out, (tree, number, first_arm), (kind, shapes), (*room, *place), crown);
+        add_tree(
+            &mut out,
+            (tree, number, first_arm),
+            (kind, shapes),
+            (*room, *place),
+            crown,
+        );
         first_arm += crown.arms.len() as u32;
     }
     (!out.trees.is_empty()).then_some(out)
@@ -229,7 +267,11 @@ fn add_tree(
             crown::NO_BRANCH => crown::NO_BRANCH,
             own => first_branch + own,
         };
-        let arm = if b.arm == crown::NO_ARM { 0 } else { first_arm + b.arm };
+        let arm = if b.arm == crown::NO_ARM {
+            0
+        } else {
+            first_arm + b.arm
+        };
         out.branches.extend([
             [foot.x, foot.y, foot.z, b.gives],
             [reach.x, reach.y, reach.z, b.on_parent],
@@ -238,8 +280,9 @@ fn add_tree(
     }
     let leaf_area = shapes.leaf_m2 * LEAVES as f32;
     let middle_of = |t: &crown::Twig| at(t.at + t.turn * Vec3::Y * (shapes.middle * t.scale));
-    let leaves: Vec<(Vec3, f32)> =
-        (crown.twigs.iter()).map(|t| (middle_of(t), leaf_area * t.scale * t.scale)).collect();
+    let leaves: Vec<(Vec3, f32)> = (crown.twigs.iter())
+        .map(|t| (middle_of(t), leaf_area * t.scale * t.scale))
+        .collect();
     let shade = Shade::of(&leaves);
     let packed = |model: u32| bits(number as u32 | (tree as u32) << 8 | model << 20);
     let twigs = out.twig_count..out.twig_count + crown.twigs.len();
@@ -249,7 +292,12 @@ fn add_tree(
         out.twigs.extend([
             [p.x, p.y, p.z, t.scale],
             q.to_array(),
-            [bits(first_branch + t.branch), packed(t.model), t.along, t.dice],
+            [
+                bits(first_branch + t.branch),
+                packed(t.model),
+                t.along,
+                t.dice,
+            ],
             [1.0, 1.0, open, kind.wind.twig_deg.to_radians()],
         ]);
         let reach = Vec3::splat(2.5 * shapes.radius * t.scale + 0.3);
@@ -296,7 +344,8 @@ fn stand_in(crown: &Crown, shapes: &Shapes, place: Mat4, turn: Quat) -> Vec<[Vec
             let long = leaf[0][3];
             let own = Quat::from_array(leaf[1]);
             let corner = |k: usize| {
-                let c = Vec3::from_slice(&corners[k][0][..3]) * grown - Vec3::Y * (0.5 * (grown - 1.0));
+                let c =
+                    Vec3::from_slice(&corners[k][0][..3]) * grown - Vec3::Y * (0.5 * (grown - 1.0));
                 let on_twig = Vec3::from_slice(&leaf[0][..3]) + own * c * long;
                 place.transform_point3(t.at) + turn * (t.turn * (on_twig * t.scale))
             };

@@ -17,7 +17,7 @@ use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::SRes;
 use bevy::material::labels::DrawFunctionLabel;
 use bevy::pbr::{
-    MainPassAlphaMaskDrawFunction, PrepassAlphaMaskDrawFunction, PreparedMaterial,
+    MainPassAlphaMaskDrawFunction, PreparedMaterial, PrepassAlphaMaskDrawFunction,
     SetMaterialBindGroup, SetMeshBindGroup, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
     SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup,
 };
@@ -29,7 +29,9 @@ use bevy::render::render_phase::{
     AddRenderCommand, DrawFunctionId, DrawFunctions, PhaseItem, RenderCommand, RenderCommandResult,
     SetItemPipeline, TrackedRenderPass,
 };
-use bevy::render::render_resource::binding_types::{storage_buffer_read_only_sized, storage_buffer_sized};
+use bevy::render::render_resource::binding_types::{
+    storage_buffer_read_only_sized, storage_buffer_sized,
+};
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
     BufferDescriptor, BufferInitDescriptor, BufferUsages, CachedComputePipelineId,
@@ -88,7 +90,9 @@ pub struct DrawPlugin;
 impl Plugin for DrawPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CrownFrame>();
-        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
         render_app
             .init_resource::<Cpu>()
             .init_resource::<Gpu>()
@@ -112,7 +116,9 @@ impl Plugin for DrawPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
         render_app
             .add_render_command::<AlphaMask3d, DrawCrowns>()
             .add_render_command::<AlphaMask3dPrepass, DrawCrownsPrepass>();
@@ -201,7 +207,11 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>) {
             ..default()
         })
     });
-    commands.insert_resource(MovePipeline { layout, twigs, wood });
+    commands.insert_resource(MovePipeline {
+        layout,
+        twigs,
+        wood,
+    });
 }
 
 fn extract(
@@ -228,13 +238,20 @@ fn swap_draws(
     prepass: Res<DrawFunctions<AlphaMask3dPrepass>>,
 ) {
     let Some((_, plan)) = &cpu.crowns else { return };
-    let (Some(main), Some(prepass)) =
-        (main.read().get_id::<DrawCrowns>(), prepass.read().get_id::<DrawCrownsPrepass>())
-    else {
+    let (Some(main), Some(prepass)) = (
+        main.read().get_id::<DrawCrowns>(),
+        prepass.read().get_id::<DrawCrownsPrepass>(),
+    ) else {
         return;
     };
-    let Some(material) = prepared.get_mut(plan.material) else { return };
-    if material.properties.get_draw_function(MainPassAlphaMaskDrawFunction) == Some(main) {
+    let Some(material) = prepared.get_mut(plan.material) else {
+        return;
+    };
+    if material
+        .properties
+        .get_draw_function(MainPassAlphaMaskDrawFunction)
+        == Some(main)
+    {
         return;
     }
     let mut properties = clone_properties(&material.properties);
@@ -249,7 +266,11 @@ fn set_draw(
     id: DrawFunctionId,
 ) {
     let label = label.intern();
-    match properties.draw_functions.iter_mut().find(|(own, _)| *own == label) {
+    match properties
+        .draw_functions
+        .iter_mut()
+        .find(|(own, _)| *own == label)
+    {
         Some((_, function)) => *function = id,
         None => properties.draw_functions.push((label, id)),
     }
@@ -304,8 +325,12 @@ fn prepare(
         gpu.bind_group = None;
         gpu.plan = Some(plan.clone());
     }
-    let (Some(own), Some(camera)) = (&gpu.own, cpu.camera) else { return };
-    let Ok((view, frustum)) = views.get(camera) else { return };
+    let (Some(own), Some(camera)) = (&gpu.own, cpu.camera) else {
+        return;
+    };
+    let Ok((view, frustum)) = views.get(camera) else {
+        return;
+    };
     let [Some(twigs), Some(wood), Some(moved)] =
         [&plan.twigs, &plan.wood, &plan.moved].map(|handle| buffers.get(handle.id()))
     else {
@@ -328,13 +353,20 @@ fn prepare(
             own.lists.as_entire_binding(),
             own.arms.as_entire_binding(),
         ));
-        gpu.bind_group = Some((device.create_bind_group("crown_move", &layout, &entries), ids));
+        gpu.bind_group = Some((
+            device.create_bind_group("crown_move", &layout, &entries),
+            ids,
+        ));
     }
     let bytes = frame_bytes(plan, own, &cpu.frame, view, frustum);
     queue.write_buffer(&own.frame, 0, &bytes);
     // The first arm is the one of wood that grows on none.
     let mut arms = vec![[0.0; 4]; plan.area.arm_count * ARM_VECS];
-    for (to, turn) in arms.chunks_exact_mut(ARM_VECS).skip(1).zip(&cpu.frame.turns) {
+    for (to, turn) in arms
+        .chunks_exact_mut(ARM_VECS)
+        .skip(1)
+        .zip(&cpu.frame.turns)
+    {
         for (to, v) in to.iter_mut().zip([turn.pivot, turn.now, turn.was]) {
             *to = v.extend(0.0).to_array();
         }
@@ -353,11 +385,18 @@ fn frame_bytes(
 ) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(FRAME_BYTES);
     let mut put = |v: [f32; 4]| out.extend(v.iter().flat_map(|v| v.to_le_bytes()));
-    now.world_from_local.to_cols_array_2d().into_iter().for_each(&mut put);
+    now.world_from_local
+        .to_cols_array_2d()
+        .into_iter()
+        .for_each(&mut put);
     for half in &frustum.half_spaces {
         let plane = half.normal_d();
         // The far plane may lie at infinity, which a shader need not handle.
-        let d = if plane.w.is_finite() { plane.w } else { 1.0e30 * plane.w.signum() };
+        let d = if plane.w.is_finite() {
+            plane.w
+        } else {
+            1.0e30 * plane.w.signum()
+        };
         put([plane.x, plane.y, plane.z, d]);
     }
     // The pixels that a metre covers from a metre away.
@@ -376,9 +415,19 @@ fn frame_bytes(
     // The largest of the kinds' twigs, and their leaves' mean width.
     let kinds = || kind.chunks_exact(crate::build::KIND_VECS);
     let most = |of: &dyn Fn(&[[f32; 4]]) -> f32| kinds().map(of).fold(0.0, f32::max);
-    put([most(&|k| k[1][1]), most(&|k| k[1][2]), most(&|k| k[1][3]), 0.0]);
+    put([
+        most(&|k| k[1][1]),
+        most(&|k| k[1][2]),
+        most(&|k| k[1][3]),
+        0.0,
+    ]);
     for list in 0..LISTS_MOST {
-        put([whole(own.starts.get(list).copied().unwrap_or(0) as usize), 0.0, 0.0, 0.0]);
+        put([
+            whole(own.starts.get(list).copied().unwrap_or(0) as usize),
+            0.0,
+            0.0,
+            0.0,
+        ]);
     }
     out
 }
@@ -386,7 +435,11 @@ fn frame_bytes(
 impl Buffers {
     fn of(area: &AreaCrowns, device: &RenderDevice) -> Buffers {
         let filled = |label, contents: &[u8], usage| {
-            device.create_buffer_with_data(&BufferInitDescriptor { label: Some(label), contents, usage })
+            device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
         };
         let empty = |label, size: usize, usage| {
             device.create_buffer(&BufferDescriptor {
@@ -401,7 +454,11 @@ impl Buffers {
         let mut template: Vec<u8> = Vec::new();
         for (list, [first, count]) in area.lists.iter().enumerate() {
             starts.push(room as u32);
-            room += if list < forms { area.twig_count } else { area.wood_count };
+            room += if list < forms {
+                area.twig_count
+            } else {
+                area.wood_count
+            };
             for value in [*count, 0, *first, 0, 0] {
                 template.extend(value.to_le_bytes());
             }
@@ -410,7 +467,11 @@ impl Buffers {
         branches.resize(branches.len().max(16), 0);
         let indices: Vec<u8> = area.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         Buffers {
-            frame: empty("crown_frame", FRAME_BYTES, BufferUsages::STORAGE | BufferUsages::COPY_DST),
+            frame: empty(
+                "crown_frame",
+                FRAME_BYTES,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            ),
             branches: filled("crown_branches", &branches, BufferUsages::STORAGE),
             arms: empty(
                 "crown_arms",
@@ -424,7 +485,11 @@ impl Buffers {
                 BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             ),
             template: filled("crown_template", &template, BufferUsages::COPY_SRC),
-            lists: empty("crown_lists", room * 4, BufferUsages::STORAGE | BufferUsages::VERTEX),
+            lists: empty(
+                "crown_lists",
+                room * 4,
+                BufferUsages::STORAGE | BufferUsages::VERTEX,
+            ),
             starts,
         }
     }
@@ -442,9 +507,10 @@ fn move_and_cull(
     else {
         return;
     };
-    let (Some(twigs), Some(wood)) =
-        (compiled.compute(&cache, pipeline.twigs), compiled.compute(&cache, pipeline.wood))
-    else {
+    let (Some(twigs), Some(wood)) = (
+        compiled.compute(&cache, pipeline.twigs),
+        compiled.compute(&cache, pipeline.wood),
+    ) else {
         return;
     };
     let diagnostics = ctx.diagnostic_recorder();
@@ -484,7 +550,11 @@ impl<P: PhaseItem> RenderCommand<P> for DrawLists {
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
         let gpu = gpu.into_inner();
-        let Some(own) = gpu.own.as_ref().filter(|_| gpu.drawn == Some((item.main_entity(), view))) else {
+        let Some(own) = gpu
+            .own
+            .as_ref()
+            .filter(|_| gpu.drawn == Some((item.main_entity(), view)))
+        else {
             return RenderCommandResult::Success;
         };
         pass.set_index_buffer(own.indices.slice(..), IndexFormat::Uint32);

@@ -222,7 +222,9 @@ impl Material for CrownMaterial {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         let prepass = (descriptor.vertex.shader_defs).contains(&"PREPASS_PIPELINE".into());
-        let _ = layout.0.get_layout(&[kjk_game::grass_blades::SLOT.at_shader_location(0)])?;
+        let _ = layout
+            .0
+            .get_layout(&[kjk_game::grass_blades::SLOT.at_shader_location(0)])?;
         // One number for each twig, from the list of its form.
         descriptor.vertex.buffers = vec![bevy::mesh::VertexBufferLayout {
             array_stride: 4,
@@ -248,7 +250,11 @@ impl Material for CrownMaterial {
                     && let Some(Some(normal)) = fragment.targets.first_mut()
                 {
                     let marks = (fragment.shader_defs).contains(&"MOTION_VECTOR_PREPASS".into());
-                    normal.write_mask = if marks { ColorWrites::ALPHA } else { ColorWrites::empty() };
+                    normal.write_mask = if marks {
+                        ColorWrites::ALPHA
+                    } else {
+                        ColorWrites::empty()
+                    };
                 }
             } else {
                 if kjk_game::render_options::available() {
