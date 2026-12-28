@@ -69,7 +69,9 @@ both `game_grass`, holds the grass of the areas and its shader.
 `crates/game_effects` holds the effects drawn over the scene and its
 characters: the glow shells, the holograms, stealth, the target's glow,
 the fights' and the Force's effects, the area's laid-out effects and the
-dismemberment's cuts. Only the two programs depend on these crates.
+dismemberment's cuts. `crates/game_space` holds the suns, planets, moons,
+rings and belts in the sky of open space, and the ships that are too far
+away for their models. Only the two programs depend on these crates.
 Neither the game, the hub nor the programs' libraries do, so an edit in a
 system compiles the system and the two programs, not the game or the hub.
 A new rendering system goes in a crate of its own when it can. It goes in

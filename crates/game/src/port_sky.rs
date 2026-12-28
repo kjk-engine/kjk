@@ -63,6 +63,9 @@ const SAME_WAY: f32 = 0.999_99;
 /// By how much the colour of a light changes before the port is lit again.
 const SAME_COLOUR: f32 = 0.004;
 
+/// How often the game works out where the star is, in milliseconds.
+const LOOKS_MS: u64 = 250;
+
 const HOURS: f64 = 24.0;
 const MS_PER_HOUR: f64 = 3_600_000.0;
 
@@ -195,6 +198,8 @@ struct Painter {
     job: Option<Mutex<Receiver<Vec<(String, TextureIr)>>>>,
     /// The sides of the new sky that are not in the scene yet.
     ready: Vec<(String, TextureIr)>,
+    /// The galaxy's time when the port was looked at last.
+    looked_ms: Option<u64>,
 }
 
 impl Painter {
@@ -272,21 +277,27 @@ fn renew(
     let galaxy_ms = match &own.place {
         Some(place) => place.now(now_ms).galaxy_ms,
         // No host tells the time on the stage of a port.
-        None => (entry.scene.sky_ms.unwrap_or_default()).saturating_add(now_ms),
+        None => {
+            let begun_ms = entry.scene.sky_at.map_or(0, |at| at.galaxy_ms);
+            begun_ms.saturating_add(now_ms)
+        }
     };
-    let Some(sky) = site.sky(galaxy_ms) else {
-        return;
-    };
-
-    if let (Some(light), Some(lights)) = (light(&sky), lights) {
-        shine(lights, &light);
-    }
-
     painter.poll();
     // One side goes to the graphics card in each frame.
     if let Some((side, picture)) = painter.ready.pop() {
         let scene = &entry.scene.images;
         scene.replace_variants(&side, &picture, &mut images);
+    }
+    let is_new = |looked_ms: u64| looked_ms.abs_diff(galaxy_ms) >= LOOKS_MS;
+    if !painter.looked_ms.is_none_or(is_new) {
+        return;
+    }
+    painter.looked_ms = Some(galaxy_ms);
+    let Some(sky) = site.sky(galaxy_ms) else {
+        return;
+    };
+    if let (Some(light), Some(lights)) = (light(&sky), lights) {
+        shine(lights, &light);
     }
     let star = sky.around().map(|around| around.sun);
     let has_moved = match (painter.star, star) {

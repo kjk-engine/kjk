@@ -279,7 +279,7 @@ pub(super) fn proving_ground_scene(
         lamps: Vec::new(),
         sun: None,
         windowed: false,
-        sky_ms: None,
+        sky_at: None,
         creature_views: Vec::new(),
         arms: BTreeMap::new(),
         sound: None,

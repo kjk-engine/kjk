@@ -126,7 +126,9 @@ pub(crate) struct Start {
     /// `rooms:SHIP`, the rooms inside of a ship such as `rooms:freighter`. `rooms:freighter@90`
     /// turns the ship by 90 degrees, so that the star shines through other windows. Or it is
     /// `port:PLANET`, the port on a planet such as `port:dantooine`. `port:dantooine@18` shows it at 18
-    /// o'clock there, when the star goes down.
+    /// o'clock there, when the star goes down. Or it is `sky:BODY`, a planet, a moon, a star or a
+    /// belt seen from space, such as `sky:grand_ammar`. `sky:grand_ammar@5@120` shows it from a
+    /// distance of 5 radii and 120 degrees away from the middle of its day side.
     /// `kjk play`'s is `course` when it is left out
     #[arg(long)]
     pub(crate) stage: Option<String>,

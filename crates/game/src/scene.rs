@@ -903,7 +903,8 @@ fn frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
     })
 }
 
-pub(crate) fn upload(texture: &TextureIr) -> Image {
+/// `texture` as a picture for the graphics card. A texture with six sides becomes a cube.
+pub fn upload(texture: &TextureIr) -> Image {
     upload_named(None, texture)
 }
 

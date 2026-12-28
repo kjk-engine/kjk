@@ -45,7 +45,6 @@ const GROUPS: &[Group] = &[
     ("scene hold", kjk_game::scene_hold_probes),
     ("legacy blend", game_render::legacy_blend_probes),
     ("entity culling", game_render::entity_cull_probes),
-    ("pictures of planets", game_render::sky_picture_probes),
     ("first pose", game_render::first_pose_probes),
     ("tonemapping", kjk_game::rolloff::probes),
     ("gpu load check", kjk_game::load_check_probes),

@@ -559,7 +559,7 @@ pub fn compose(
         lamps,
         sun,
         windowed: false,
-        sky_ms: None,
+        sky_at: None,
         creature_views,
         arms,
         grass,

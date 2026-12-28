@@ -111,7 +111,11 @@ pub fn scene(level: &Level, galaxy_ms: u64) -> LoadedScene {
         Some(light) => (Some(light.sun), NIGHT_SHADE),
         None => (Some(LAMP), SHADE),
     };
-    scene.sky_ms = Some(galaxy_ms);
+    scene.sky_at = Some(sim::InGalaxy {
+        spot: None,
+        rot: sim::DetQuat::IDENTITY,
+        galaxy_ms,
+    });
     let look = format!("view_far = {FAR:.1}\n");
     scene.look = crate::look_file::Look::parse(&look).ok().map(Into::into);
     scene

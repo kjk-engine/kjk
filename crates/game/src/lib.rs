@@ -135,7 +135,7 @@ pub mod ship_inside;
 pub mod ship_rooms;
 pub mod space_arena;
 pub mod space_bodies;
-mod space_sky;
+pub mod space_sky;
 pub mod space_trips;
 mod space_view;
 pub mod stage_cells;

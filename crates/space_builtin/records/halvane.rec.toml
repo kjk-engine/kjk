@@ -86,6 +86,16 @@ spin = { period_h = 11, tilt_deg = 4 }
 look = "kjk.space:look/grand_ammar"
 
 [[records]]
+record = "kjk.space:body/grand_ammar_ring"
+[records.fields]
+name = "Ring of Grand Ammar"
+kind = "ring"
+parent = "kjk.space:body/grand_ammar"
+radius_km = 118_000
+width_km = 62_000
+look = "kjk.space:look/grand_ammar_ring"
+
+[[records]]
 record = "kjk.space:station/halvane_waystation"
 [records.fields]
 name = "Halvane Waystation"
@@ -125,6 +135,11 @@ record = "kjk.space:look/orsk"
 [records.fields]
 color = [0.42, 0.41, 0.40]
 second_color = [0.26, 0.25, 0.25]
+
+[[records]]
+record = "kjk.space:look/grand_ammar_ring"
+[records.fields]
+color = [0.78, 0.69, 0.56]
 
 [[records]]
 record = "kjk.space:look/grand_ammar"

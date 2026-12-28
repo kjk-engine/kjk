@@ -11,6 +11,10 @@
 //! parts of every craft, because the snapshot names them. A part that is broken is
 //! not drawn. A turret turns to where its gunner aims.
 //!
+//! In space a ship can be farther away than the camera sees. Its model then stands nearer and is as
+//! much smaller, so it looks the same. A ship that is seen very small has no model here. It is in
+//! the list [`FarCrafts`], from which the crate `game_space` draws it.
+//!
 //! While the camera is at the eyes of somebody in a seat ([`Cockpit`]), a vehicle whose record has
 //! an inside shows its room, and its own model is hidden with its parts.
 
@@ -25,12 +29,13 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kjk_game::exterior_sun::{Rooms, SunlitRooms};
 use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
-use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneSwap};
+use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneCamera, SceneSwap};
 use kjk_game::lights::AreaLight;
 use kjk_game::model_fx::ModelFx;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact};
 use kjk_game::ship_inside;
+use kjk_game::space_bodies::{Far, FarCraft, FarCrafts, SpaceSky};
 use kjk_game::viewer::Placed;
 use sim::craft::CraftSystems;
 use sim::{DetQuat, InternId, SimId, Snapshot};
@@ -482,38 +487,82 @@ fn model_in<'l>(
     })
 }
 
+/// Half of the size of `vehicle` along its own axes, in metres. The box with this size around the
+/// middle of the vehicle has the whole hull in it.
+fn half_of(vehicle: &VehicleDef) -> Vec3 {
+    let (least, most) = vehicle.bounds;
+    let far = Vec3::from_array(least).abs();
+    far.max(Vec3::from_array(most).abs()).max(Vec3::splat(0.1))
+}
+
 /// Puts every model where its craft is, and moves its wheels or its legs. The
 /// places count from the render origin, which is near the camera, so that a ship
 /// far from the middle of its area does not tremble. The sunlight in the rooms around the
-/// camera moves with them.
+/// camera moves with them. A ship in space that is far away comes nearer and is smaller.
+#[allow(clippy::too_many_arguments)]
 pub fn place(
     mut looks: ResMut<Looks>,
     (crafts, swap): (Res<DrawnCrafts>, Res<SceneSwap>),
     mut sunlit: ResMut<SunlitRooms>,
+    (space, mut far): (Res<SpaceSky>, ResMut<FarCrafts>),
     origin: Option<Res<RenderOrigin>>,
     time: Res<Time>,
-    (mut transforms, mut seen): (Query<&mut Transform>, Query<&mut Visibility>),
+    mut moved: ParamSet<(Query<&mut Transform>, Query<&Transform, SceneCamera>)>,
+    mut seen: Query<&mut Visibility>,
 ) {
     let clock = (time.elapsed_secs_f64(), time.delta_secs());
+    let eye = (moved.p1().iter().next())
+        .filter(|_| space.is_space)
+        .map(|eye| game_to_bevy().inverse() * eye.translation);
+    let mut transforms = moved.p0();
+    let catalog = swap.level.vehicles();
+    let mut tiny: Vec<(f32, FarCraft)> = Vec::new();
     for (id, shown) in &mut looks.bypass_change_detection().crafts {
         let Some(craft) = crafts.0.get(id) else {
             continue;
         };
         let at = game_to_bevy().inverse() * to_bevy_exact(craft.exact, origin.as_deref());
-        let place = Transform::from_translation(at).with_rotation(craft.rot);
+        let mut place = Transform::from_translation(at).with_rotation(craft.rot);
+        let mut is_hidden = shown.room.is_some();
+        if let (Some(eye), Some(vehicle)) = (eye, catalog.vehicle(shown.class)) {
+            let (half, way) = (half_of(vehicle), at - eye);
+            let (radius, distance) = (half.length(), way.length());
+            match Far::of(radius, distance) {
+                Far::Model(share) if share < 1.0 => {
+                    place.translation = eye + way * share;
+                    place.scale = Vec3::splat(share);
+                }
+                Far::Model(_) => {}
+                Far::Tiny => {
+                    is_hidden = true;
+                    let craft = FarCraft {
+                        id: *id,
+                        class: shown.class,
+                        way: way / distance,
+                        away: distance / radius,
+                        rot: craft.rot,
+                        half: half / radius,
+                    };
+                    tiny.push((distance, craft));
+                }
+            }
+        }
         let parts = (shown.fitted.values()).map(|part| (&part.spawned, part.place(&craft.aims)));
-        let hull = match shown.room {
-            Some(_) => Visibility::Hidden,
-            None => Visibility::Inherited,
+        let visibility = |is_hidden: bool| match is_hidden {
+            true => Visibility::Hidden,
+            false => Visibility::Inherited,
         };
+        let hull = visibility(is_hidden);
+        // The particles stand in the scene and not in the model, so they are not smaller with it.
+        let spray = visibility(is_hidden || place.scale.x < 1.0);
         for (spawned, own) in std::iter::once((&shown.spawned, shown.place)).chain(parts) {
             if let Ok(mut transform) = transforms.get_mut(spawned.root) {
                 *transform = place * own;
             }
-            let sprays = spawned.sprays.iter().map(|spray| spray.entity);
-            for entity in std::iter::once(spawned.root).chain(sprays) {
+            let sprays = spawned.sprays.iter().map(|one| (one.entity, spray));
+            for (entity, is_seen) in std::iter::once((spawned.root, hull)).chain(sprays) {
                 if let Ok(mut seen) = seen.get_mut(entity) {
-                    seen.set_if_neq(hull);
+                    seen.set_if_neq(is_seen);
                 }
             }
         }
@@ -521,8 +570,7 @@ pub fn place(
             && let Ok(mut transform) = transforms.get_mut(room.root)
         {
             *transform = place;
-            let inside = (swap.level.vehicles().vehicle(shown.class))
-                .and_then(|vehicle| vehicle.inside.clone());
+            let inside = (catalog.vehicle(shown.class)).and_then(|vehicle| vehicle.inside.clone());
             let axes = Transform::from_rotation(game_to_bevy());
             sunlit.0 = inside.map(|inside| Rooms {
                 ship: shown.class,
@@ -531,5 +579,9 @@ pub fn place(
             });
         }
         (shown.parts).animate(&mut shown.spawned, craft, clock, &mut transforms);
+    }
+    if !(tiny.is_empty() && far.0.is_empty()) {
+        tiny.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        far.0 = tiny.into_iter().map(|(_, craft)| craft).collect();
     }
 }

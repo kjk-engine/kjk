@@ -305,8 +305,9 @@ pub struct LoadedScene {
     /// It is the room inside of a ship, so its sun shines into it through
     /// its windows alone (`exterior_sun`).
     pub windowed: bool,
-    /// It is a port, and its sky was painted for this moment of the galaxy's time (`port_sky`).
-    pub sky_ms: Option<u64>,
+    /// The place in the galaxy that its sky was made for, when it is in open space
+    /// (`space_view`). A port on a planet has only the galaxy's time in it (`port_sky`).
+    pub sky_at: Option<sim::InGalaxy>,
     /// A module's creatures, to move and animate as the sim has them.
     pub creature_views: Vec<CreatureView>,
     /// In a play scene, every character's weapon models (`weapons::arm`).
@@ -5394,7 +5395,7 @@ pub fn module_scene_with(
         lamps,
         sun,
         windowed: false,
-        sky_ms: None,
+        sky_at: None,
         creature_views,
         arms: BTreeMap::new(),
         sound: None,

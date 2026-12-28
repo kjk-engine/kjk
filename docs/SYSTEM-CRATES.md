@@ -3,7 +3,8 @@
 This page is for a person who moves a rendering system out of the rendering
 hub (`crates/game_render`) into a crate of its own. The grass
 (`crates/game_grass`) was the first such crate, and it is the example
-throughout. The effects (`crates/game_effects`) are the second.
+throughout. The effects (`crates/game_effects`) are the second. The sky of
+open space (`crates/game_space`) is the third.
 
 ## Why a system lives in a crate of its own
 
@@ -42,7 +43,7 @@ kjk_studio` and `cargo tree -e normal -p game_render` show no system crate.
   under their `disk-shaders` feature.
 - **The programs.** Each program hands its commit stamp and its systems to
   its library. Add the new system after the systems already there:
-  `kjk::run(stamp, &[game_grass::SYSTEM, game_effects::SYSTEM])` in
+  `kjk::run(stamp, &[game_grass::SYSTEM, game_effects::SYSTEM, game_space::SYSTEM])` in
   `crates/launcher/src/kjk.rs`, and the same list in
   `crates/studio/src/kjk_studio.rs`.
 

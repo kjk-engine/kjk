@@ -37,6 +37,9 @@ pub const ROOMS: &str = "rooms:";
 /// `--stage port:<planet>` shows the port on a planet (`Stage::port`).
 pub const PORT: &str = "port:";
 
+/// `--stage sky:<body>` shows a planet, a moon, a star or a belt from space (`Stage::sky`).
+pub const SKY: &str = "sky:";
+
 /// A level to move in.
 pub struct Stage {
     pub name: String,
@@ -493,6 +496,45 @@ impl Stage {
         })
     }
 
+    /// The pad of the space stage near a body of a star system, to look at that body. `view` is the
+    /// id of the record of the body or the last part of it, such as `grand_ammar`. The number
+    /// behind an `@` is the distance from the middle of the body in its radii, which is 4 without
+    /// it. The number behind a second `@` is how far the viewer has gone around the body from its
+    /// day side, in degrees.
+    fn sky(
+        discovery: &Discovery,
+        view: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        use crate::space_arena;
+        let mut words = view.split('@');
+        let body = words.next().unwrap_or_default();
+        let mut number = |usual: f64| match words.next() {
+            Some(word) => (word.parse::<f64>()).map_err(|_| format!("`{word}` is no number")),
+            None => Ok(usual),
+        };
+        let (radii, turned_deg) = (number(4.0)?, number(55.0)?);
+        let stage = Self::space(discovery, anims, seats, profile, combat_modes)?;
+        let stars = stage.level.universe();
+        let is_meant = |name: &str| name == body || name.rsplit('/').next() == Some(body);
+        let at = (stars.places())
+            .find(|place| {
+                stars
+                    .body(place.id)
+                    .is_some_and(|body| is_meant(&body.name))
+            })
+            .and_then(|place| space_arena::near_body(stars, place.id, radii, turned_deg))
+            .ok_or_else(|| format!("there is no body `{body}`"))?;
+        let scene = space_arena::scene_at(&space_arena::collision(), stars, Some(at));
+        Ok(Stage {
+            scene: Some(Box::new(scene)),
+            ..stage
+        })
+    }
+
     /// The port `name` of a server without game files (`crate::server_ports`). The characters
     /// come from KOTOR 1, whose star systems the server has too.
     fn server_port(
@@ -737,6 +779,9 @@ impl Stage {
             }
             _ if let Some(place) = name.strip_prefix(PORT) => {
                 Stage::port(discovery, place, anims, seats, profile, combat_modes)
+            }
+            _ if let Some(view) = name.strip_prefix(SKY) => {
+                Stage::sky(discovery, view, anims, seats, profile, combat_modes)
             }
             _ if server_port::is_port(name) => {
                 Stage::server_port(discovery, name, anims, seats, profile, combat_modes)

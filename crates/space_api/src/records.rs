@@ -122,6 +122,9 @@ record! {
         /// it is the distance from the middle of the parent to the middle of the
         /// rocks.
         radius_km: f64,
+        /// How wide a belt or a ring is, from its inner edge to its outer one, in
+        /// kilometres. With 0 it is 40% of its radius. Other bodies have no width.
+        width_km: f64 = 0.0,
         /// Ships that are closer than this to the middle of the body move along
         /// with it. The distance is in kilometres.
         space_radius_km: f64 = 0.0,

@@ -1690,6 +1690,21 @@ than 4 km away from it. The places of ships, and of the camera behind them, are
 subtracted from it with all their digits. The check `a ship far away does not
 tremble` of the group `vehicle keys` measures this.
 
+### Ships that are far away
+
+The camera sees about 20 km far, and a cell of open space can be larger than that. The game therefore
+draws a far ship in one of three ways (`crates/game/src/space_bodies.rs`).
+
+- Up to 18 km from the camera the model of the ship is at its real place.
+- Behind that, the model comes closer to the camera and shrinks by the same factor. The ship looks as
+  large as at its real distance. Its engine trails are not drawn any more.
+- A ship that is less than about 6 pixels long on a screen with 1,080 lines has no model. It is a box with
+  the size of the ship and with the light of the star on it, and when it is even smaller it is a point of
+  light. The crate `game_space` draws both in the same way as the planets.
+
+A station that is in another part of the star system is a point of light too. It becomes a model when it is
+in the same cell as the camera.
+
 ### Many ships in one battle
 
 A battle can have more ships than the simulation can work out in full. In a cell with
