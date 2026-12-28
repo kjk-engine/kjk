@@ -66,10 +66,16 @@ fn close_hulls() -> Result<String, String> {
     )
 }
 
-/// The sorted list finds the same crafts for a shot as a test of every craft.
+/// The sorted list finds the same crafts for a shot as a test of every craft. All three axes
+/// together leave fewer crafts for the exact test than one of them. Where the crafts are far apart,
+/// only a few are left. In the last case they are so close together that a shot meets every fourth of
+/// them.
 fn close_shots() -> Result<String, String> {
     let cases = craft_range_probes::the_list_finds_what_is_close(&vehicles()?)?;
-    let is_right = (cases.iter()).all(|case| case.met > 0 && case.close * 20 < case.pairs);
+    let (last, others) = cases.split_last().ok_or("there are no cases")?;
+    let is_right = (cases.iter()).all(|case| case.met > 0 && case.close < case.along)
+        && others.iter().all(|case| case.close * 20 < case.along)
+        && last.close < last.met * 2;
     let counts: Vec<String> = (cases.iter())
         .map(|case| {
             format!(
