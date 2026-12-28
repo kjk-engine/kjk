@@ -37,6 +37,11 @@ use crate::{
 const LEAF_CHUNK_M: f32 = 16.0;
 const HANG_FAR_M: f32 = 52.0;
 const HANG_FADE_START_M: f32 = 38.0;
+/// `strand_ribbon` in `grass.wesl` widens a stem by its knots, by at most this factor.
+const STEM_KNOT_GIRTH: f32 = 1.22;
+/// `strand_ribbon` keeps a stem at least 0.85 pixels wide on each side of its middle. This is that
+/// width in metres at `HANG_FAR_M`, for the smallest view and the widest lens the shader allows.
+const STEM_FAR_HALF_WIDTH_M: f32 = 0.85 * 2.0 * HANG_FAR_M / (480.0 * 0.5);
 
 /// A spawned hanging-strand or hanging-leaf batch for one room.
 #[derive(Component)]
@@ -110,6 +115,37 @@ struct GpuLeafVert {
     uv_pad: [f32; 4],
 }
 
+/// A box that grows with what is put into it.
+#[derive(Clone, Copy)]
+struct Extent {
+    min: Vec3,
+    max: Vec3,
+}
+
+impl Extent {
+    const EMPTY: Extent = Extent {
+        min: Vec3::INFINITY,
+        max: Vec3::NEG_INFINITY,
+    };
+
+    fn add(&mut self, center: Vec3, half: Vec3) {
+        self.min = self.min.min(center - half);
+        self.max = self.max.max(center + half);
+    }
+
+    fn of_points(points: &[[f32; 3]]) -> Extent {
+        let mut extent = Extent::EMPTY;
+        for &point in points {
+            extent.add(Vec3::from_array(point), Vec3::ZERO);
+        }
+        extent
+    }
+
+    fn aabb(&self) -> Aabb {
+        Aabb::from_min_max(self.min, self.max)
+    }
+}
+
 /// GPU layout of one leaf cluster instance along a strand (`5 * vec4<f32>`).
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -119,6 +155,36 @@ struct GpuLeafInstance {
     z_touch: [f32; 4],
     rock_len: [f32; 4],
     meta: [f32; 4],
+}
+
+impl GpuLeafInstance {
+    fn variant(&self) -> usize {
+        self.meta[3] as usize
+    }
+
+    /// The box of this plant, turned and scaled as `hang_leaf_eval` in `grass.wesl` does it.
+    /// `shape` is the box of the plant's variant in the variant's own space.
+    fn extent(&self, shape: &Extent) -> (Vec3, Vec3) {
+        let [x, y, z, scale] = self.anchor_scale;
+        let y_dir = Vec4::from_array(self.y_along).truncate().normalize();
+        let z_dir = Vec4::from_array(self.z_touch).truncate().normalize();
+        let turn = Mat3::from_cols(y_dir.cross(z_dir).normalize(), y_dir, z_dir);
+        let center = (shape.min + shape.max) * 0.5;
+        let half = (shape.max - shape.min) * 0.5;
+        (
+            Vec3::new(x, y, z) + turn * center * scale,
+            turn.abs() * half * scale.abs(),
+        )
+    }
+}
+
+fn piece_bounds(plants: &[GpuLeafInstance], shapes: &[Extent]) -> Aabb {
+    let mut extent = Extent::EMPTY;
+    for plant in plants {
+        let (center, half) = plant.extent(&shapes[plant.variant().min(shapes.len() - 1)]);
+        extent.add(center, half);
+    }
+    extent.aabb()
 }
 
 struct StemTextures {
@@ -132,6 +198,7 @@ struct KindLeafAssets {
     shape_buf: Handle<ShaderBuffer>,
     max_corners: usize,
     variant_count: usize,
+    extents: Vec<Extent>,
     art: Option<Handle<Image>>,
     normal: Option<Handle<Image>>,
     rough: Option<Handle<Image>>,
@@ -585,6 +652,10 @@ fn spawn_strands_and_leaves(
                     shape_buf,
                     max_corners,
                     variant_count: variants.len(),
+                    extents: variants
+                        .iter()
+                        .map(|variant| Extent::of_points(&variant.positions))
+                        .collect(),
                     art,
                     normal,
                     rough,
@@ -689,8 +760,7 @@ fn spawn_strands_and_leaves(
         let mut colors: Vec<[f32; 4]> = Vec::new();
         let mut infos: Vec<[f32; 4]> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
-        let mut bmin = Vec3::splat(f32::INFINITY);
-        let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+        let mut extent = Extent::EMPTY;
 
         for s_idx in strand_indices {
             let s = &bake.strands[s_idx];
@@ -742,8 +812,8 @@ fn spawn_strands_and_leaves(
                     s.radius_m
                 };
 
-                bmin = bmin.min(p);
-                bmax = bmax.max(p);
+                let half_width = (radius * STEM_KNOT_GIRTH).max(STEM_FAR_HALF_WIDTH_M);
+                extent.add(p, Vec3::splat(half_width));
 
                 positions.push(joints[k].position);
                 normals.push(dir.to_array());
@@ -787,8 +857,7 @@ fn spawn_strands_and_leaves(
         mesh.insert_attribute(STRAND_INFO, infos);
         mesh.insert_indices(Indices::U32(indices));
 
-        let pad = Vec3::splat(0.35);
-        let aabb = Aabb::from_min_max(bmin - pad, bmax + pad);
+        let aabb = extent.aabb();
 
         let material = materials.add(GrassMaterial {
             params: GrassParams {
@@ -840,6 +909,7 @@ fn spawn_strands_and_leaves(
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material),
             aabb,
+            crate::chunk_range(&aabb, HANG_FAR_M),
             NoAutoAabb,
             Transform::IDENTITY,
             vis,
@@ -852,7 +922,7 @@ fn spawn_strands_and_leaves(
     //    16 m cells per `(room, lightmap, kind)` so frustum and distance culling
     //    skip off-screen walls cleanly.
     type LeafChunkKey = (usize, u16, u16, i32, i32);
-    let mut leaf_chunks: HashMap<LeafChunkKey, (Vec<GpuLeafInstance>, Vec3, Vec3)> = HashMap::new();
+    let mut leaf_chunks: HashMap<LeafChunkKey, Vec<GpuLeafInstance>> = HashMap::new();
     let mut total_leaf_clusters = 0usize;
 
     for s in &bake.strands {
@@ -961,16 +1031,8 @@ fn spawn_strands_and_leaves(
                 let cell_y = (anchor.y / LEAF_CHUNK_M).floor() as i32;
                 let entry = leaf_chunks
                     .entry((usize::from(s.room), s.lightmap, s.kind, cell_x, cell_y))
-                    .or_insert_with(|| {
-                        (
-                            Vec::new(),
-                            Vec3::splat(f32::INFINITY),
-                            Vec3::splat(f32::NEG_INFINITY),
-                        )
-                    });
-                entry.1 = entry.1.min(anchor);
-                entry.2 = entry.2.max(anchor);
-                entry.0.push(GpuLeafInstance {
+                    .or_default();
+                entry.push(GpuLeafInstance {
                     anchor_scale: [anchor.x, anchor.y, anchor.z, scale],
                     y_along: [y_dir.x, y_dir.y, y_dir.z, along],
                     z_touch: [z_dir.x, z_dir.y, z_dir.z, touching],
@@ -1028,16 +1090,8 @@ fn spawn_strands_and_leaves(
             let cell_y = (p_bud.y / LEAF_CHUNK_M).floor() as i32;
             let entry = leaf_chunks
                 .entry((usize::from(s.room), s.lightmap, s.kind, cell_x, cell_y))
-                .or_insert_with(|| {
-                    (
-                        Vec::new(),
-                        Vec3::splat(f32::INFINITY),
-                        Vec3::splat(f32::NEG_INFINITY),
-                    )
-                });
-            entry.1 = entry.1.min(p_bud);
-            entry.2 = entry.2.max(p_bud);
-            entry.0.push(GpuLeafInstance {
+                .or_default();
+            entry.push(GpuLeafInstance {
                 anchor_scale: [p_bud.x, p_bud.y, p_bud.z, tip_scale],
                 y_along: [y_dir.x, y_dir.y, y_dir.z, j_bud.along],
                 z_touch: [z_dir.x, z_dir.y, z_dir.z, j_bud.touching],
@@ -1127,16 +1181,8 @@ fn spawn_strands_and_leaves(
         let cell_y = (p.y / LEAF_CHUNK_M).floor() as i32;
         let entry = leaf_chunks
             .entry((usize::from(h.room), h.lightmap, h.kind, cell_x, cell_y))
-            .or_insert_with(|| {
-                (
-                    Vec::new(),
-                    Vec3::splat(f32::INFINITY),
-                    Vec3::splat(f32::NEG_INFINITY),
-                )
-            });
-        entry.1 = entry.1.min(p);
-        entry.2 = entry.2.max(p);
-        entry.0.push(GpuLeafInstance {
+            .or_default();
+        entry.push(GpuLeafInstance {
             anchor_scale: [p.x, p.y, p.z, h.scale],
             y_along: [y_dir.x, y_dir.y, y_dir.z, 0.5],
             z_touch: [z_dir.x, z_dir.y, z_dir.z, if flat { 0.8 } else { 0.3 }],
@@ -1160,24 +1206,17 @@ fn spawn_strands_and_leaves(
     // 402dxn), then the size classes of whole chunks still kept 2.9 GB.
     let mut blank_leaf_meshes: HashMap<usize, Handle<Mesh>> = HashMap::new();
     let mut leaf_pieces = Vec::with_capacity(leaf_chunks.len());
-    for (key, (instances, _, _)) in leaf_chunks {
+    for (key, instances) in leaf_chunks {
         let max_corners = leaf_assets_by_kind
             .get(usize::from(key.2))
             .and_then(Option::as_ref)
             .map_or(1, |assets| assets.max_corners.max(1));
         let per_piece = (LEAF_PIECE_CORNERS / max_corners).max(1);
         for piece in instances.chunks(per_piece) {
-            let (bmin, bmax) = piece.iter().fold(
-                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                |(lo, hi), inst| {
-                    let p = Vec3::new(inst.anchor_scale[0], inst.anchor_scale[1], inst.anchor_scale[2]);
-                    (lo.min(p), hi.max(p))
-                },
-            );
-            leaf_pieces.push((key, (piece.to_vec(), bmin, bmax)));
+            leaf_pieces.push((key, piece.to_vec()));
         }
     }
-    for ((room_idx, lm_idx, kind_u16, _cx, _cy), (instances, bmin, bmax)) in leaf_pieces {
+    for ((room_idx, lm_idx, kind_u16, _cx, _cy), instances) in leaf_pieces {
         let kind_idx = usize::from(kind_u16);
         let Some(kind) = rules.kinds.get(kind_idx) else {
             continue;
@@ -1226,8 +1265,7 @@ fn spawn_strands_and_leaves(
             .or_insert_with(|| meshes.add(kjk_game::grass_blades::blank_mesh(corner_count)))
             .clone();
 
-        let pad = Vec3::splat(0.45);
-        let aabb = Aabb::from_min_max(bmin - pad, bmax + pad);
+        let aabb = piece_bounds(&instances, &assets.extents);
 
         let material = materials.add(GrassMaterial {
             params: GrassParams {
@@ -1284,6 +1322,7 @@ fn spawn_strands_and_leaves(
             Mesh3d(mesh),
             MeshMaterial3d(material),
             aabb,
+            crate::chunk_range(&aabb, HANG_FAR_M),
             NoAutoAabb,
             Transform::IDENTITY,
             vis,
@@ -1380,6 +1419,56 @@ fn leaf_basis(
     y_dir = z_dir.cross(x_dir).normalize();
 
     (y_dir, z_dir)
+}
+
+/// The box of a piece holds every corner of its plants, placed as `hang_leaf_eval` places them, and
+/// a camera within `HANG_FAR_M` of a corner is within the piece's range.
+#[cfg(feature = "probes")]
+pub(crate) fn boxes_probe() -> Result<String, String> {
+    let shapes: [&[[f32; 3]]; 2] = [
+        &[[-0.6, 0.0, -2.8], [0.6, 0.3, 0.0], [0.1, 0.1, -1.0]],
+        &[[-0.5, -0.4, 0.0], [0.5, 0.5, 1.1], [0.0, 0.2, 0.4]],
+    ];
+    let extents = shapes.map(Extent::of_points);
+    let plants: Vec<GpuLeafInstance> = (0..200u32)
+        .map(|seed| {
+            let pick = |salt: u32| hash_f32(seed, salt) * 2.0 - 1.0;
+            let y_dir = Vec3::new(pick(1), pick(2), pick(3) + 0.01).normalize();
+            let z_dir = (Vec3::new(pick(4), pick(5), pick(6)) + y_dir.any_orthogonal_vector() * 2.0)
+                .normalize();
+            GpuLeafInstance {
+                anchor_scale: [pick(7) * 8.0, pick(8) * 8.0, pick(9) * 20.0, 1.0 + 0.4 * pick(10)],
+                y_along: y_dir.extend(0.5).to_array(),
+                z_touch: z_dir.extend(0.5).to_array(),
+                rock_len: [0.0, 0.0, 1.0, 1.0],
+                meta: [0.0, 0.0, 0.0, (seed % 2) as f32 + 0.9],
+            }
+        })
+        .collect();
+    let (mut corners, mut outside, mut culled) = (0usize, 0usize, 0usize);
+    for piece in plants.chunks(5) {
+        let bounds = piece_bounds(piece, &extents);
+        let range = crate::chunk_range(&bounds, HANG_FAR_M);
+        for plant in piece {
+            let [x, y, z, scale] = plant.anchor_scale;
+            let y_dir = Vec4::from_array(plant.y_along).truncate();
+            let z_dir = Vec4::from_array(plant.z_touch).truncate();
+            let x_dir = y_dir.cross(z_dir).normalize();
+            for &[a, b, c] in shapes[plant.variant()] {
+                let corner = Vec3::new(x, y, z) + (x_dir * a + y_dir * b + z_dir * c) * scale;
+                let off = (corner - Vec3::from(bounds.center)).abs();
+                corners += 1;
+                outside += usize::from(off.cmpgt(Vec3::from(bounds.half_extents) + 1e-3).any());
+                let away = (corner - Vec3::from(bounds.center)).normalize_or(Vec3::X);
+                let eye = corner + away * (HANG_FAR_M - 0.01);
+                culled += usize::from(range.is_culled(eye.distance(bounds.center.into())));
+            }
+        }
+    }
+    crate::check(
+        outside == 0 && culled == 0,
+        format!("{corners} corners, {outside} outside their box, {culled} left out within {HANG_FAR_M} m"),
+    )
 }
 
 #[allow(dead_code)]
