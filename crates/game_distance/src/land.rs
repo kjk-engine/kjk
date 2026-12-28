@@ -280,6 +280,26 @@ fn threads() -> usize {
         .min(8)
 }
 
+/// What `one` gives for each of `count` places, worked out on all threads.
+fn each(count: usize, one: impl Fn(usize) -> f32 + Sync) -> Vec<f32> {
+    let mut all = vec![0.0; count];
+    {
+        let next = std::sync::Mutex::new(all.chunks_mut(COLUMNS * 4).enumerate());
+        std::thread::scope(|scope| {
+            for _ in 0..threads() {
+                scope.spawn(|| {
+                    while let Some((n, part)) = next.lock().ok().and_then(|mut next| next.next()) {
+                        for (i, value) in part.iter_mut().enumerate() {
+                            *value = one(n * COLUMNS * 4 + i);
+                        }
+                    }
+                });
+            }
+        });
+    }
+    all
+}
+
 /// The land in full: a place for each column of each ring.
 struct Rings<'a> {
     radii: &'a [f32],
@@ -378,20 +398,7 @@ impl Rings<'_> {
             }
             down * free * steep * deep
         };
-        let mut moves = vec![0.0_f32; self.places.len()];
-        let next = std::sync::Mutex::new(moves.chunks_mut(COLUMNS * 4).enumerate());
-        std::thread::scope(|scope| {
-            for _ in 0..threads() {
-                scope.spawn(|| {
-                    while let Some((n, part)) = next.lock().ok().and_then(|mut next| next.next()) {
-                        for (i, by) in part.iter_mut().enumerate() {
-                            *by = one(n * COLUMNS * 4 + i);
-                        }
-                    }
-                });
-            }
-        });
-        drop(next);
+        let moves = each(self.places.len(), one);
         for (place, by) in self.places.iter_mut().zip(moves) {
             place.at.z += by;
         }
@@ -486,21 +493,7 @@ impl Rings<'_> {
             }
             open
         };
-        let mut sun = vec![1.0; self.places.len()];
-        let next = std::sync::Mutex::new(sun.chunks_mut(COLUMNS * 4).enumerate());
-        std::thread::scope(|scope| {
-            for _ in 0..threads() {
-                scope.spawn(|| {
-                    while let Some((n, part)) = next.lock().ok().and_then(|mut next| next.next()) {
-                        for (i, open) in part.iter_mut().enumerate() {
-                            *open = one(n * COLUMNS * 4 + i);
-                        }
-                    }
-                });
-            }
-        });
-        drop(next);
-        sun
+        each(self.places.len(), one)
     }
 
     fn picture(&self, bands: [[f32; 3]; 4], land: &Land, sun: Option<Vec3>) -> Picture {
@@ -1091,7 +1084,8 @@ impl<'a> Shaper<'a> {
                 const CORNERS: usize = 5;
                 let ring = |up: f32, wide: f32| -> [Vec3; CORNERS] {
                     std::array::from_fn(|k| {
-                        let way = Vec2::from_angle(k as f32 / CORNERS as f32 * 6.283);
+                        let way =
+                            Vec2::from_angle(k as f32 / CORNERS as f32 * std::f32::consts::TAU);
                         let slant = if up > 0.9 { 0.10 * way.x } else { 0.0 };
                         let at = turn.rotate(way * Vec2::new(1.0, 0.6)) * half * wide + leans * up;
                         (foot + at).extend(z + high * (up + slant))
