@@ -1624,6 +1624,9 @@ impl SimWorld {
     }
 
     fn advance(&mut self, tick: u64, input: &TickInput, msec: u32, reason: StepReason) {
+        // The ECS writes down every component that is removed until somebody clears the list. No
+        // system reads it. Without this, a world would need more memory with every shot.
+        self.world.clear_trackers();
         {
             let mut clock = self.world.resource_mut::<Clock>();
             assert_eq!(
