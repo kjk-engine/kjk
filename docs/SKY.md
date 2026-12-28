@@ -40,7 +40,7 @@ opening = 3.7            # the radius of the opening the fan hangs in; no light 
 
 - `shadow_width` also says how fast the edges of the shadow get softer below the fan.
 - The room's light must be baked with `kjk detail-bake --indirect-sun --open-sky`, and without the fan. Without `--open-sky` the bake takes the roof's opening for a skylight and lights the whole room from it. The bake then stores how much of the sun each point sees, and the game draws the sun and the shadow live.
-- A placeable must take the probes' light. A bake with `--placeable-light` gives it stored light, which leaves the live sun out.
+- A placeable must take the probes' light. A bake with `--placeable-light` gives it stored light, which leaves the live sun out. In an area with a split bake (`SPLIT-LIGHT.md`) such a placeable takes the live sun too.
 - The dust in the air does not show the shadow.
 - Only the first sun can have a stencil. An area gets the shader code for it when it loads.
 
