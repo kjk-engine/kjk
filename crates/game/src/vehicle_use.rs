@@ -511,13 +511,16 @@ pub struct DrawnCraft {
 }
 
 impl DrawnCraft {
-    /// The ship around the room that is drawn. It is in the middle of the room and does not turn.
+    /// The ship around the room or the area that is drawn, with the body that
+    /// `ship_inside::around` gives it. It does not move.
     pub fn around(craft: &CraftBody) -> Self {
+        let exact = DVec3::from_array(craft.body.pos.metres());
+        let rot = craft.body.rot.unit().map(|part| part as f32);
         Self {
             class: craft.class,
-            at: Vec3::ZERO,
-            exact: DVec3::ZERO,
-            rot: Quat::IDENTITY,
+            at: exact.as_vec3(),
+            exact,
+            rot: Quat::from_array(rot).normalize(),
             vel: Vec3::ZERO,
             moving: Moving::default(),
             aims: Vec::new(),

@@ -153,20 +153,25 @@ pub fn in_combat(characters: &[Combatant], rules: Rules<'_>, now: u64) -> bool {
     keepers(characters, rules, now).next().is_some() || duel(characters, rules, now)
 }
 
-/// With friendly fire on, a party member another party member struck
-/// within `COMBAT_MS` (`in_combat`'s duel).
+/// A party member another party member struck within `COMBAT_MS` (`in_combat`'s duel), with
+/// friendly fire on or when the two are enemies by a rule of a mod.
 fn duel(characters: &[Combatant], rules: Rules<'_>, now: u64) -> bool {
     use crate::combat::fighter::Life;
-    rules.friendly_fire != FriendlyFire::Off
-        && (characters.iter())
-            .filter(|c| c.party && c.life != Life::Dead)
-            .any(|member| {
-                member.struck_by.is_some_and(|(by, at)| {
-                    by != member.id
-                        && now < at + super::COMBAT_MS
-                        && characters.iter().any(|c| c.id == by && c.party)
-                })
+    let may_hurt = |a: SimId, b: SimId| {
+        let are_rivals =
+            |standing: crate::module::Standing<'_>| standing.adjusted().parts(a.0, b.0);
+        rules.friendly_fire != FriendlyFire::Off || rules.repute.is_some_and(are_rivals)
+    };
+    (characters.iter())
+        .filter(|c| c.party && c.life != Life::Dead)
+        .any(|member| {
+            member.struck_by.is_some_and(|(by, at)| {
+                by != member.id
+                    && now < at + super::COMBAT_MS
+                    && may_hurt(by, member.id)
+                    && characters.iter().any(|c| c.id == by && c.party)
             })
+        })
 }
 
 /// The characters as the in-combat test sees them.
@@ -538,12 +543,13 @@ pub(super) fn ready(
     mut notices: ResMut<crate::notice::Notices>,
     level: Res<super::Static>,
     rulebook: Res<super::RuleBookRes>,
-    (scripts, talking, holding, tabled, mut leaving): (
+    (scripts, talking, holding, tabled, mut leaving, view): (
         Res<super::scripts::Scripts>,
         Res<super::Talking>,
         Res<super::Holding>,
         Res<super::Tabled>,
         ResMut<Leaving>,
+        Option<Res<sim_world::UniversePartyView>>,
     ),
     bodies: Query<(&Avatar, &Id, &Player, &Fighting)>,
     companions: Query<(&Id, &Player), Without<Avatar>>,
@@ -571,9 +577,16 @@ pub(super) fn ready(
         })
         .collect();
     standing.sort_by_key(|(seat, ..)| *seat);
-    let needed = standing
-        .iter()
-        .fold(0, |bits, (seat, ..)| bits | bit(*seat));
+    // In a universe that moves groups, only the group of the one who asks goes.
+    let goes = |asker: Seat, seat: Seat| {
+        let group = view.as_deref().and_then(|view| view.goes_with.get(&asker));
+        group.is_none_or(|group| group.contains(&seat))
+    };
+    let needed = |asker: Seat| {
+        (standing.iter())
+            .filter(|(seat, ..)| goes(asker, *seat))
+            .fold(0, |bits, (seat, ..)| bits | bit(*seat))
+    };
     // The seats whose bodies cannot ready (`kept`), and whose ready leaves
     // what they are in, only while more than one seat plays a body (R11):
     // one player goes as before. Read as the last step's scripts left them.
@@ -693,7 +706,9 @@ pub(super) fn ready(
     }
     // Everyone ready (or forced) and no fight: the party goes.
     party.ready = match check {
-        Some(proposal) if !in_combat && (forced || needed & !proposal.ready == 0) => {
+        Some(proposal)
+            if !in_combat && (forced || needed(proposal.asked_by) & !proposal.ready == 0) =>
+        {
             if authority {
                 module.pending = Some(crate::snapshot::Transition {
                     seat: proposal.asked_by,

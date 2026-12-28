@@ -1300,7 +1300,7 @@ fn mods() -> crate::script::mods::ModCampaign {
 
 /// Everything that the campaign can know about factions.
 fn factions() -> crate::script::factions::FactionLedger {
-    use crate::script::factions::{FactionLedger, Mark, NewFaction, Running, pair};
+    use crate::script::factions::{Asked, FactionLedger, Mark, NewFaction, Running, pair};
     use sim_core::campaign::Owner;
     use sim_core::faction::{Agreement, AgreementKind, Ends, Membership, Reputation};
     let guild = sim_core::InternId::of("fixture-mod:faction/guild");
@@ -1319,6 +1319,17 @@ fn factions() -> crate::script::factions::FactionLedger {
             },
         },
         until_ms: Some(3_700_000),
+        helpers: [(3, true)].into(),
+        gave_up: [6].into(),
+    };
+    let asked = Asked {
+        running: Running {
+            helpers: Default::default(),
+            gave_up: Default::default(),
+            ..duel.clone()
+        },
+        waits_for: [1, 6].into(),
+        until_ms: 95_000,
     };
     let reputation = Reputation {
         fame: 300,
@@ -1350,5 +1361,9 @@ fn factions() -> crate::script::factions::FactionLedger {
         groups: [(1, 2)].into(),
         made: [(wolves, made)].into(),
         marks: [((1, 2), mark)].into(),
+        asked: [(3, asked)].into(),
+        safe_zones: [(9, 25)].into(),
+        protected: [8].into(),
+        disguises: [(1, wolves)].into(),
     }
 }

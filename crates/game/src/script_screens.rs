@@ -257,8 +257,10 @@ fn site(assets: &mut GuiAssets, universe: &UniverseCatalog, id: InternId) -> Opt
 }
 
 /// The galaxy map's planets (`planetary.2da` rows): those `available`, each
-/// `selectable` or not (bit n: row n), opened on `current`. The `sites` of the
-/// star systems come after them.
+/// `selectable` or not (bit n: row n), opened on `current`. The name, the model
+/// and the picture that a mod writes into the records of the star systems come
+/// before those of the table. The `sites` of the star systems come after the
+/// planets.
 fn galaxy(
     assets: &mut GuiAssets,
     current: Option<u8>,
@@ -269,19 +271,26 @@ fn galaxy(
     let mut planets: Vec<PlanetView> = (0..assets.rows(PLANETARY))
         .filter(|row| Screen::has_planet(available, *row))
         .filter_map(|row| {
+            let number = u8::try_from(row).ok()?;
+            let own = universe.map_row(number);
+            // A mod's planet has its words in the cells themselves.
+            let name = match own.and_then(|own| own.name.as_ref()) {
+                Some(name) => words(assets, name),
+                None => (assets.cell_text_or_written(PLANETARY, row, "name")).unwrap_or(Vec::new()),
+            };
             Some(PlanetView {
-                row: u8::try_from(row).ok()?,
+                row: number,
                 site: None,
                 tag: assets.cell_as_written(PLANETARY, row, "guitag")?,
-                // A mod's planet has its words in the cells themselves.
-                name: assets
-                    .cell_text_or_written(PLANETARY, row, "name")
-                    .unwrap_or(Vec::new()),
+                name,
                 description: assets
                     .cell_text_or_written(PLANETARY, row, "description")
                     .unwrap_or(Vec::new()),
-                model: assets.cell(PLANETARY, row, "model"),
-                icon: assets.cell(PLANETARY, row, "icon"),
+                model: (own.and_then(|own| own.model.clone()))
+                    .or_else(|| assets.cell(PLANETARY, row, "model")),
+                icon: (own.and_then(|own| own.icon.as_ref()))
+                    .map(|icon| icon.to_ascii_lowercase())
+                    .or_else(|| assets.cell(PLANETARY, row, "icon")),
                 selectable: Screen::has_planet(selectable, row),
             })
         })

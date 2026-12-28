@@ -17,3 +17,7 @@ entry = "scripts/main.rhai"
 # The events that the script hears.
 [events.subscribe]
 "barter.completed" = { with_player = true }
+
+# The code works when several areas are active at once.
+[streaming]
+multi_cell = true

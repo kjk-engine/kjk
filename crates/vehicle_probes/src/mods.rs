@@ -251,6 +251,56 @@ pub(crate) fn last_fault(drive: &mut Drive, id: &str) -> Option<String> {
     cost.events.last_fault
 }
 
+/// What `kjk mod check` says after the vehicles of the samples fought for a moment, and after those
+/// of a mod whose handling model works until its fuel is gone.
+fn tried(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
+    const TOILS: &str = r#"
+schema = 1
+[[records]]
+record = "mechanic:handling/toils"
+[records.fields]
+model = "mechanic:toils"
+[[records]]
+record = "mechanic:vehicle/toils"
+[records.fields]
+name = "Toils"
+mass_kg = 300
+hull = [{ at = [0.0, 0.0, 0.0], half = [1.5, 0.5, 0.4] }]
+tuning = { air = "mechanic:handling/toils" }
+[records.fields.seats.pilot]
+kind = "pilot"
+at = [0.0, 0.0, 0.4]
+channels = ["flight"]
+open = true
+"#;
+    let says = |root: PathBuf| {
+        let roots = [root];
+        let profile = Profile::of(&roots)?;
+        let (_, patches) = opened(&roots)?;
+        let own: Vec<String> = (patches.iter().flat_map(|(_, patches)| patches))
+            .map(|patch| patch.record.to_string())
+            .collect();
+        let is_own = |name: &str| own.iter().any(|own| own == name);
+        let catalog = Arc::new(profile.catalog);
+        session::mod_trials::vehicles_tried(&profile.hooks, &catalog, is_own)
+    };
+    let mut good = says(racer(scratch, modules)?)?;
+    good.extend(says(sample(scratch, "cloak", &modules.cloak)?)?);
+    good.extend(says(sample(scratch, "customs", &modules.customs)?)?);
+    let toils = mechanic(
+        scratch,
+        modules,
+        &format!("{MODELS}[vehicle.handling.toils]\n"),
+    )?;
+    std::fs::write(toils.join("records/toils.rec.toml"), TOILS).map_err(|why| why.to_string())?;
+    let bad = says(toils)?;
+    let is_named = |text: &String| text.contains("kjk_handling") && text.starts_with(MECHANIC);
+    Ok((
+        good.is_empty() && bad.len() == 1 && bad.iter().all(is_named),
+        format!("The samples: {good:?}. The mod that uses all of its fuel: {bad:?}"),
+    ))
+}
+
 /// The racer floats, speeds up, turns with one engine, brakes, and its engines get hot.
 fn drives(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let profile = Profile::of(&[racer(scratch, modules)?])?;
@@ -1509,10 +1559,11 @@ type Check = fn(&Scratch, &Modules) -> Result<(bool, String), String>;
 
 /// The checks whose names contain one of the words in `only`. Without a word it is all of them.
 pub fn probes(modules: &Modules, only: &[String]) -> Checks {
-    let all: [(&'static str, Check); 33] = [
+    let all: [(&'static str, Check); 35] = [
         ("a module drives a racer", drives),
         ("a racer goes on after a load and in prediction", repeats),
         ("a handling model that goes wrong", goes_wrong),
+        ("the trial of kjk mod check", tried),
         ("a module changes what hits do", hurts),
         ("wrong handling models are refused", refused),
         ("a module hides a ship", hides),
@@ -1546,6 +1597,7 @@ pub fn probes(modules: &Modules, only: &[String]) -> Checks {
         ("what a guest knows of ships", display::told),
         ("conflicts between fifty mods", crowd::conflicts),
         ("fifty mods in a battle", crowd::limits),
+        ("fifty systems in a battle", crowd::systems),
     ];
     let is_wanted =
         |name: &str| only.is_empty() || only.iter().any(|word| name.contains(word.as_str()));
@@ -1600,9 +1652,38 @@ pub fn cost_of_driving(modules: &Modules) -> Result<String, String> {
     ))
 }
 
+/// What the mod `id` used. `None` when none of its functions was called.
+fn used_by(drive: &mut Drive, id: &str) -> Option<sim::events::ModCost> {
+    let mut costs = (drive.universe.cell_mut(CELL)?.sim().mod_costs()).into_iter();
+    costs.find(|cost| cost.mod_id == id && cost.cost.calls > 0)
+}
+
 /// What a call of the functions of the mod `id` took on average. `None` when there was none.
 fn cost_of_mod(drive: &mut Drive, id: &str) -> Option<String> {
-    let costs = drive.universe.cell_mut(CELL)?.sim().mod_costs();
-    let own = (costs.iter()).find(|cost| cost.mod_id == id && cost.cost.calls > 0)?;
-    Some(session::interop_probes::cost_of_call(own, false))
+    let own = used_by(drive, id)?;
+    Some(session::interop_probes::cost_of_call(&own, false))
+}
+
+/// Experiment E11 with the samples for vehicles. `session::interop_probes` has the others.
+pub fn fuel_goal(modules: &Modules) -> Checks {
+    let raced = || -> Result<_, String> {
+        let scratch = Scratch::new("fuel-racer")?;
+        let profile = Profile::of(&[racer(&scratch, modules)?])?;
+        let mut drive = profile.riding(RACER, 1.4)?;
+        drive.run(Command::default(), 60.0);
+        used_by(&mut drive, RACER_ID).ok_or("the podracer was not driven".to_string())
+    };
+    let hidden = || -> Result<_, String> {
+        let scratch = Scratch::new("fuel-cloak")?;
+        let (mut fight, _) = shadowed(&scratch, modules)?;
+        fight.wait(60.0);
+        used_by(&mut fight.drive, "cloak").ok_or("the cloak did nothing".to_string())
+    };
+    let judged = |of: Result<sim::events::ModCost, String>| {
+        of.and_then(|of| session::interop_probes::within_goal(&of, false))
+    };
+    vec![
+        ("the fuel of the podracer", judged(raced())),
+        ("the fuel of the cloak", judged(hidden())),
+    ]
 }

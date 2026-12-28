@@ -91,6 +91,17 @@ impl RigidState {
         std::array::from_fn(|axis| middle[axis] + turned[axis])
     }
 
+    /// The velocity of the place `at`, in metres of the frame, which moves with the body, and
+    /// the body's spin about axes that are turned by `rot` in the frame.
+    pub fn moving_at(&self, at: [f64; 3], rot: DetQuat) -> ([f32; 3], [f32; 3]) {
+        let middle = self.pos.metres();
+        let way = std::array::from_fn(|axis| at[axis] - middle[axis]);
+        let into = self.rot.inverse();
+        let velocity = self.velocity_at(into.turn(way).map(|part| part as f32));
+        let spin = rot.inverse().turn_f32(self.rot.turn_f32(self.spin));
+        (velocity, spin)
+    }
+
     /// Whether the body has a place in the frame that `way` leads to.
     pub fn reaches(&self, way: RigidXform) -> bool {
         way.apply_craft(self.pos).is_some()

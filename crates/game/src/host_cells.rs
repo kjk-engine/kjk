@@ -9,8 +9,9 @@
 //! barrier at a portal is not used here: in a session with several cells every
 //! portal waits for the players' clients (`sim::Universe::set_portals_wait`).
 //!
-//! No game mode uses these cells yet. The probes and the city experiment do. The
-//! space stage has cells of its own (`server_port::cells`).
+//! A campaign whose ships fly uses these cells (`campaign_cells`), and so do the
+//! probes and the city experiment. The space stage has cells of its own
+//! (`server_port::cells`).
 //!
 //! [`UniverseHost`]: universe_host::host::UniverseHost
 
@@ -104,6 +105,12 @@ impl GameCells {
     /// The game got to know another cell, such as the inside of a new ship.
     pub fn add(&mut self, cell: CellId, known: KnownCell) {
         self.known.insert(cell, known);
+    }
+
+    /// `cell`, which the game knows, is loaded before the next `choose`, although no player is
+    /// told of it yet. This is said again before each `choose` as long as somebody needs it.
+    pub fn want(&mut self, cell: CellId) {
+        self.wanted.insert(cell);
     }
 
     /// The cells that could not be used.
@@ -231,7 +238,7 @@ impl Cells for GameCells {
 
     fn sites_wanted(&mut self, sites: &[InternId]) {
         let cells = sites.iter().filter_map(|site| self.sites.get(site));
-        self.wanted = cells.copied().collect();
+        self.wanted.extend(cells);
     }
 
     fn failed(&mut self, cell: CellId, error: &str) {

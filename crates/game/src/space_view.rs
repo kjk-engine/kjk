@@ -104,8 +104,20 @@ pub fn scene(name: &str, universe: &UniverseCatalog, at: Option<&InGalaxy>) -> L
 }
 
 /// From where the player sees the sky. The host tells no place for the cell of a ship that is on
-/// its way. While such a ship flies fast through a star system, the snapshot says where it is.
-fn viewpoint(told: &InGalaxy, now_ms: u64, snapshot: &Snapshot) -> InGalaxy {
+/// its way. While such a ship flies fast through a star system, the snapshot says where it is. On
+/// the way down to an area the view works it out (`landing_view`).
+fn viewpoint(
+    told: &InGalaxy,
+    now_ms: u64,
+    snapshot: &Snapshot,
+    universe: &UniverseCatalog,
+) -> InGalaxy {
+    if told.spot.is_none()
+        && let Some(way) = crate::landing_view::way(snapshot, universe)
+        && let Some(at) = way.place(universe, now_ms, told)
+    {
+        return at;
+    }
     let cruise = || {
         (snapshot.crafts.iter()).find_map(|(_, craft)| match craft.travel {
             Some(Travel::Cruise(cruise)) => Some(cruise),
@@ -128,7 +140,7 @@ fn viewpoint(told: &InGalaxy, now_ms: u64, snapshot: &Snapshot) -> InGalaxy {
 /// The world around the player in the level `level`, and the turn from there to what the player
 /// sees. There is none when `level` has no space around it, or when the client does not have the
 /// cell around a ship.
-fn world_around<'a>(own: &'a OwnView, level: &Level) -> Option<(&'a Snapshot, Quat)> {
+pub(crate) fn world_around<'a>(own: &'a OwnView, level: &Level) -> Option<(&'a Snapshot, Quat)> {
     if level.is_open_space() {
         return Some((own.presented.current(), Quat::IDENTITY));
     }
@@ -284,7 +296,7 @@ fn renew(
                 return;
             };
             let now_ms = place.now(snapshot.time_ms).galaxy_ms;
-            let at = viewpoint(&place.told, now_ms, snapshot);
+            let at = viewpoint(&place.told, now_ms, snapshot, level.universe());
             (at, turn, place.told.spot.is_none())
         }
         (None, Some(at)) => (at, Quat::IDENTITY, false),

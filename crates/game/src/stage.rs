@@ -79,6 +79,24 @@ pub fn duel_level(anims: Arc<AnimTable>) -> sim::Level {
         .with_friendly_fire(sim::combat::FriendlyFire::Full)
 }
 
+/// Whether the stage `name` is an area of a game, and none of the stages that
+/// kjk builds itself (`Stage::named_with_profile_and_modes`).
+pub fn is_area(name: &str) -> bool {
+    let built = [
+        "course",
+        "duel",
+        "ring",
+        "arena",
+        crate::floor_arena::NAME,
+        crate::space_arena::NAME,
+        crate::arena::SANDBOX,
+    ];
+    let of_others = ["ja:", "arena:", "arena@", ROOMS, SKY];
+    !built.contains(&name)
+        && !server_port::is_port(name)
+        && !of_others.iter().any(|start| name.starts_with(start))
+}
+
 impl Stage {
     /// The I13 test course (`course`), for `seats` players.
     pub fn course(anims: Arc<AnimTable>, seats: u8) -> Stage {

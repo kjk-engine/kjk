@@ -9,11 +9,14 @@
 
 use std::collections::BTreeSet;
 
-use record::{ContentRecords, GameRecords, RecordProblem, catalog_of};
+use record::{ContentRecords, GameRecords, RecordId, RecordProblem, catalog_of};
 use sim_world::engine::Engine;
 use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog, Value};
 use vehicle_api::{CatalogError, VehicleCatalog, VehicleModels, shapes};
 use vfs::Game;
+
+/// The owner of the star systems that kjk itself brings.
+const OWN_SPACE: &str = "kjk.space";
 
 /// The records that the crates of `engine` bring to the game `game`.
 pub fn records_of(engine: &Engine, game: Game) -> Result<ContentRecords, String> {
@@ -74,16 +77,28 @@ pub fn universe(
     let kinds = space_api::records::schemas().map(|(kind, _)| kind);
     catalog_of(records, &kinds, |read| {
         let catalog = universe_of(read, vehicles, plugins, kept)?;
+        let catalog = catalog.with_map_rows(|record, field| is_changed(records, record, field));
         if catalog.generated_galaxies().next().is_none() {
             return Ok(catalog);
         }
         let (read, vehicles, plugins) = (read.to_vec(), vehicles.clone(), plugins.clone());
+        let first = catalog.clone();
         Ok(catalog.growing(move |kept| {
-            universe_of(&read, &vehicles, &plugins, kept).map_err(|errors| {
+            let grown = universe_of(&read, &vehicles, &plugins, kept).map_err(|errors| {
                 let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
                 lines.join("\n")
-            })
+            })?;
+            Ok(grown.with_map_rows_of(&first))
         }))
+    })
+}
+
+/// Whether a mod wrote the field `field` of `record`.
+fn is_changed(records: &ContentRecords, record: &str, field: &str) -> bool {
+    let record = RecordId::parse(record).ok().and_then(|id| records.get(&id));
+    record.is_some_and(|record| {
+        let origin = record.origin(field).map(|origin| origin.mod_id.as_str());
+        record.fields().contains_key(field) && origin != Some(OWN_SPACE)
     })
 }
 

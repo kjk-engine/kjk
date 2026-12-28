@@ -12,16 +12,39 @@
 //! is in is also stored when another cell needs its place, and it comes back when a place is
 //! free.
 //!
+//! The record can name an area of the game instead of a room (`InsideArea`), such as `ebo_m12aa`
+//! for the Ebon Hawk. The host loads this area like one that players go to
+//! ([`Universe::wanted_modules`]), and then its cell follows the ship. It keeps its number, and
+//! its own doors lead where they always do. The other areas of the ship follow it. Such a ship
+//! has its area also on the ground while a player is near it, because people walk in over its
+//! ramp. A game has each area once, so only one ship at a time has it. The others have no
+//! inside until that ship is gone.
+//!
 //! This happens once a second together with everything else in open space
 //! (`crate::universe_space`), and only in a universe whose space lives.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sim_core::universe::{CellFrame, FrameMotion};
-use sim_core::{CellId, CellKind, InternId, SimId};
+use sim_core::universe::{CellFrame, FrameMotion, frame_and_parents};
+use sim_core::{CellId, CellKind, DetQuat, InternId, SimId};
+use vehicle_api::records::InsideArea;
 
 use crate::universe::Universe;
+use crate::world::craft_docks::{Joined, ramps_down};
 use crate::world::{Level, WorldConfig};
+
+/// `frame` as that of a cell inside of a ship, with its origin at the origin of its parent. How
+/// time passes and how things fall in an area of the game stays as it is.
+fn at_origin(frame: CellFrame) -> CellFrame {
+    CellFrame {
+        kind: CellKind::Interior,
+        motion: FrameMotion::Fixed,
+        origin_mm: [0; 3],
+        origin_um: [0; 3],
+        rot: DetQuat::IDENTITY,
+        ..frame
+    }
+}
 
 /// A ship that needs its room.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +82,16 @@ impl Universe {
         let needed = self.ships_with_players();
         self.leave_rooms(&needed, now);
         let mut have = self.insides();
+        let joined = match needed.is_empty() {
+            true => Vec::new(),
+            false => self.joined_crafts(),
+        };
+        (self.space.awaited, self.space.areas) = Default::default();
         for (ship, Needs { home, class }) in needed {
+            if let Some(area) = self.area_of_ship(home, class) {
+                self.join_area((ship, home, class), &area, &joined);
+                continue;
+            }
             let known = have.get(&ship).copied();
             if known.is_some_and(|room| self.cell(room).is_some() || !self.is_room(room)) {
                 continue;
@@ -73,7 +105,7 @@ impl Universe {
             let level = (self.open_level(home)).and_then(|level| level.inside_of(class));
             let Some(level) = level else { continue };
             let Some(room) = known.or_else(|| self.space.new_number()) else {
-                return;
+                break;
             };
             let frame = CellFrame {
                 parent: Some(home),
@@ -91,6 +123,91 @@ impl Universe {
             }
         }
         self.follow_anchors();
+    }
+
+    /// The area of the game that is the inside of a ship with the record `class` in `home`.
+    fn area_of_ship(&self, home: CellId, class: InternId) -> Option<InsideArea> {
+        let vehicle = self.cell(home)?.sim().level().vehicles().vehicle(class)?;
+        vehicle.inside_area().cloned()
+    }
+
+    /// Lets the cell of `area` follow `ship`, which is in the cell `home` and has the record
+    /// `class`. When the area does not run yet, the ship waits for it. `joined` are the crafts
+    /// that are at a port.
+    fn join_area(
+        &mut self,
+        (ship, home, class): (SimId, CellId, InternId),
+        area: &InsideArea,
+        joined: &[(CellId, Joined)],
+    ) {
+        let small = |module: &str| module.to_ascii_lowercase();
+        let module = small(&area.module);
+        let Some(inside) = self.area_of(&module) else {
+            if self.moves_players() && !self.space.missing.contains(&module) {
+                self.space.awaited.insert(ship, module.clone());
+                self.space.areas.insert(module);
+            }
+            return;
+        };
+        if !self.lead_area(ship, home, inside) {
+            return;
+        }
+        self.space.areas.insert(module);
+        // The other areas of the ship are beside it only while somebody needs them.
+        for module in &area.more {
+            let deck = self
+                .area_of(module)
+                .and_then(|deck| self.frames().get(&deck));
+            let joins = |deck: &CellFrame| deck.parent != Some(inside) && deck.id != home;
+            if let Some(deck) = deck.copied().filter(joins) {
+                self.set_frame(CellFrame {
+                    parent: Some(inside),
+                    ..at_origin(deck)
+                });
+            }
+        }
+        for (_, pair) in joined {
+            let ends = [(pair.craft, pair.port), (pair.parent, pair.parent_port)];
+            for (_, port) in ends.iter().filter(|(craft, _)| *craft == ship) {
+                let deck = (self.cell(home))
+                    .and_then(|cell| cell.sim().level().vehicles().vehicle(class))
+                    .and_then(|def| def.door_inside(&def.hardpoints[usize::from(port.number)].name))
+                    .and_then(|door| door.module.as_deref())
+                    .map(small);
+                let missing = &self.space.missing;
+                let deck = deck.filter(|deck| !missing.contains(deck));
+                self.space.areas.extend(deck);
+            }
+        }
+    }
+
+    /// Lets the running area `inside` follow `ship`. The answer is false when another ship has
+    /// it, or when the ship is in it.
+    fn lead_area(&mut self, ship: SimId, home: CellId, inside: CellId) -> bool {
+        let Some(frame) = self.frames().get(&inside).copied() else {
+            return false;
+        };
+        if frame_and_parents(self.frames(), home).any(|above| above.id == inside) {
+            return false;
+        }
+        let owner = match frame.motion {
+            FrameMotion::Anchored { entity, .. } => Some(entity),
+            FrameMotion::Fixed => None,
+        };
+        if owner != Some(ship) {
+            if owner.is_some_and(|owner| self.entity_cell(owner).is_some()) {
+                return false;
+            }
+            self.set_frame(CellFrame {
+                parent: Some(home),
+                motion: FrameMotion::Anchored {
+                    cell: home,
+                    entity: ship,
+                },
+                ..at_origin(frame)
+            });
+        }
+        true
     }
 
     /// The active rooms that nobody is in.
@@ -125,18 +242,27 @@ impl Universe {
     /// The ships with a room in their record that a player is aboard of, and those that such
     /// a ship is docked to or that are docked to it.
     fn ships_with_players(&mut self) -> BTreeMap<SimId, Needs> {
-        let insides = self.insides();
         let homes = self.seat_cells();
         let mut crewed: BTreeSet<SimId> = BTreeSet::new();
-        for (ship, room) in &insides {
-            if homes.values().any(|home| home == room) {
-                crewed.insert(*ship);
+        for (deck, ship) in self.decks() {
+            if homes.values().any(|home| *home == deck) {
+                crewed.insert(ship);
             }
         }
         let cells: BTreeSet<CellId> = homes.values().copied().collect();
-        for cell in cells {
-            if let Some(cell) = self.cell_mut(cell) {
-                crewed.extend(crate::world::craft_seats::with_players(cell.peek()));
+        for home in cells {
+            let Some(cell) = self.cell_mut(home) else {
+                continue;
+            };
+            crewed.extend(crate::world::craft_seats::with_players(cell.peek()));
+            // People can walk into an area over the ramp of its ship.
+            for (ship, _) in ramps_down(cell.peek()) {
+                let class = cell.craft_body(ship).map(|body| body.class);
+                let vehicles = cell.sim().level().vehicles();
+                let vehicle = class.and_then(|class| vehicles.vehicle(class));
+                if vehicle.is_some_and(|vehicle| vehicle.inside_area().is_some()) {
+                    crewed.insert(ship);
+                }
             }
         }
         if crewed.is_empty() {

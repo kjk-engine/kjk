@@ -429,6 +429,31 @@ impl OpenNet {
         }
     }
 
+    /// The lobby ends and its session begins as `config` and `request` say. Its server and its
+    /// socket go to a host that is not this game's own (`crate::own_host`). The players of the
+    /// lobby are kept, and `allows` and `has_ja` are as in [`Server::set_allow_client_mods`] and
+    /// [`Server::set_ja_assets`].
+    pub(crate) fn hand_over(
+        self,
+        config: ServerConfig,
+        request: LevelRequest,
+        (allows, has_ja): (bool, bool),
+    ) -> Result<(Server, Netem<Socket>), String> {
+        let socket = self.net.stop();
+        let mut socket = socket.ok_or("the network of the lobby has stopped")?;
+        let hosted = Arc::into_inner(self.hosted).ok_or("the lobby is still in use")?;
+        let hosted = hosted.into_inner();
+        let hosted = hosted.unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (to, bytes) in hosted.waiting {
+            socket.send(to, &bytes);
+        }
+        let mut server = hosted.server;
+        server.set_allow_client_mods(allows);
+        server.set_ja_assets(has_ja);
+        server.begin(now(), config, request, &self.seats);
+        Ok((server, socket))
+    }
+
     /// Lets the net thread send what the server queued (a closing lobby's
     /// goodbyes) before the lobby is dropped.
     pub fn flush(&self) {

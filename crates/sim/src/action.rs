@@ -426,6 +426,15 @@ pub enum Action {
     SkipTime { seconds: u32 },
     /// What the player does on a screen of a mod.
     UseScreen(Box<ScreenUse>),
+    /// The player accepts or refuses a duel or a war that waits for its answer
+    /// (`module::Allegiances::asked`).
+    AnswerAgreement {
+        /// The number of the question. Without one the oldest question for the player counts.
+        number: Option<u64>,
+        accept: bool,
+    },
+    /// The player gives up every duel and every war of its character.
+    GiveUp,
 }
 
 /// What a player does on a screen of a mod (`Action::UseScreen`). The mod hears of it.
@@ -1120,6 +1129,8 @@ const ANSWER_TRADE: u8 = 96;
 const SKIP_TIME: u8 = 97;
 const USE_SCREEN: u8 = 98;
 const ORDER_CRAFT: u8 = 99;
+const ANSWER_AGREEMENT: u8 = 120;
+const GIVE_UP: u8 = 121;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -1711,6 +1722,14 @@ impl Action {
                 out.u8(USE_SCREEN);
                 used.encode(out);
             }
+            Action::AnswerAgreement { number, accept } => {
+                out.u8(ANSWER_AGREEMENT);
+                out.u8(u8::from(*accept) | u8::from(number.is_some()) << 1);
+                if let Some(number) = number {
+                    out.u64(*number);
+                }
+            }
+            Action::GiveUp => out.u8(GIVE_UP),
         }
     }
 
@@ -2049,6 +2068,17 @@ impl Action {
                 seconds: input.u32()?,
             },
             USE_SCREEN => Action::UseScreen(Box::new(ScreenUse::decode(input)?)),
+            ANSWER_AGREEMENT => {
+                let flags = input.u8()?;
+                Action::AnswerAgreement {
+                    accept: flags & 1 != 0,
+                    number: match flags & 2 {
+                        0 => None,
+                        _ => Some(input.u64()?),
+                    },
+                }
+            }
+            GIVE_UP => Action::GiveUp,
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -2126,7 +2156,11 @@ impl Action {
             Action::InCell { action, .. }
                 if matches!(
                     **action,
-                    Action::OrderTravel(_) | Action::AnswerTrade { .. } | Action::SkipTime { .. }
+                    Action::OrderTravel(_)
+                        | Action::AnswerTrade { .. }
+                        | Action::SkipTime { .. }
+                        | Action::AnswerAgreement { .. }
+                        | Action::GiveUp
                 ) =>
             {
                 ActionRoute::Universe
@@ -2155,6 +2189,8 @@ impl Action {
             | Action::OrderTravel(_)
             | Action::AnswerTrade { .. }
             | Action::SkipTime { .. }
+            | Action::AnswerAgreement { .. }
+            | Action::GiveUp
             | Action::Cheat(_) => ActionRoute::Universe,
             // Cross-cell entity-targeted actions:
             Action::Lead(id)
@@ -2301,6 +2337,8 @@ impl Action {
             | Action::OrderTravel(_)
             | Action::AnswerTrade { .. }
             | Action::SkipTime { .. }
+            | Action::AnswerAgreement { .. }
+            | Action::GiveUp
             | Action::UseScreen(_) => None,
         }
     }

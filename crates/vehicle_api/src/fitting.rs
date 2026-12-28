@@ -154,7 +154,7 @@ impl VehicleCatalog {
 
     /// What [`Self::short_of_power`] says about each vehicle and each set of parts whose
     /// id is one of `own`.
-    pub fn power_warnings(&self, own: impl Fn(&str) -> bool) -> Vec<String> {
+    pub(crate) fn power_warnings(&self, own: impl Fn(&str) -> bool) -> Vec<String> {
         let vehicles = self.vehicles().map(|vehicle| (&vehicle.name, vehicle.id));
         let loadouts = self.loadouts().map(|loadout| (&loadout.name, loadout.id));
         (vehicles.chain(loadouts))

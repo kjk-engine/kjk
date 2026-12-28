@@ -137,6 +137,16 @@ summary = "At {world.factions.mod_friends_at_least:bare} and above, the members 
 source = "ours"
 see = "sim::script::factions::Resolver"
 
+[factions.answer_ms]
+name = "Answer to a Duel or a War"
+type = "u64"
+unit = "ms"
+value = 60_000
+range = [5_000, 600_000]
+summary = "A project can let the players of both sides accept a duel or a war before it starts. They have {world.factions.answer_ms:s} to answer. After that time it does not start."
+source = "ours"
+see = "sim::world::mod_factions"
+
 [interactions]
 title = "Moves and Noises of Mods"
 summary = """

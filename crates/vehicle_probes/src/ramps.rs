@@ -33,11 +33,11 @@ turn_deg = [-90.0, 0.0, 0.0]
 const SHIP_AT: [f32; 2] = [20.0, 0.0];
 
 /// In front of the door and of the stairs, in the ship.
-const AT_DOOR: [f32; 2] = [3.0, 0.5];
+pub(crate) const AT_DOOR: [f32; 2] = [3.0, 0.5];
 const AT_STAIRS: [f32; 2] = [1.0, -1.0];
 
 /// Behind the doorways, for somebody who walks out of the ship.
-const THROUGH_DOOR: [f32; 2] = [3.0, 4.0];
+pub(crate) const THROUGH_DOOR: [f32; 2] = [3.0, 4.0];
 const DOWN_STAIRS: [f32; 2] = [1.0, -6.0];
 
 /// Where somebody waits outside, in front of the ramp and of the stairs.
@@ -54,12 +54,12 @@ const GROUND_M: f32 = -2.15;
 const SITE: &str = "probe.lane:site/field";
 
 /// Where the second player is: the cell, and the soles in metres.
-type Place = (CellId, [f32; 3]);
+pub(crate) type Place = (CellId, [f32; 3]);
 
 impl Trip {
     /// Two players in a ship that floats a little above the ground until its pilot sets it
     /// down. The second player may walk about.
-    fn landed(area: Level) -> Result<Self, String> {
+    pub(crate) fn landed(area: Level) -> Result<Self, String> {
         let mut trip = Self::in_level(area)?;
         trip.stood = None;
         let floating = trip.ramps();
@@ -85,13 +85,13 @@ impl Trip {
         Ok((home, state.ok_or("the second player has no body")?))
     }
 
-    fn guest_place(&mut self) -> Result<Place, String> {
+    pub(crate) fn guest_place(&mut self) -> Result<Place, String> {
         let (cell, state) = self.guest_now()?;
         Ok((cell, soles(&state)))
     }
 
     /// The second player walks to `goal` in their cell, or until they are in another one.
-    fn walks(&mut self, goal: [f32; 2]) -> Result<Place, String> {
+    pub(crate) fn walks(&mut self, goal: [f32; 2]) -> Result<Place, String> {
         let (start, _) = self.guest_now()?;
         for _ in 0..60 * TICKS_A_SECOND {
             let (cell, state) = self.guest_now()?;
@@ -122,7 +122,7 @@ impl Trip {
     }
 
     /// The same over all of `goals`.
-    fn walks_over(&mut self, goals: &[[f32; 2]]) -> Result<Place, String> {
+    pub(crate) fn walks_over(&mut self, goals: &[[f32; 2]]) -> Result<Place, String> {
         for goal in goals {
             self.walks(*goal)?;
         }
@@ -158,13 +158,13 @@ impl Trip {
     }
 }
 
-fn field() -> Result<Level, String> {
+pub(crate) fn field() -> Result<Level, String> {
     Trip::area("field", ground())
 }
 
 /// Whether two places are the same to within 60 cm. The players walk with some speed, and the
 /// steps of the stairs are 60 cm long.
-fn is_at((cell, at): Place, wanted: Place) -> bool {
+pub(crate) fn is_at((cell, at): Place, wanted: Place) -> bool {
     let off: [f32; 3] = std::array::from_fn(|axis| at[axis] - wanted.1[axis]);
     cell == wanted.0 && crate::length(off) < 0.6
 }

@@ -74,6 +74,9 @@ pub mod bolt_hits;
 pub mod by_hand;
 pub mod camera_trace;
 pub mod camera_tune;
+pub mod campaign_cells;
+pub mod campaign_host;
+mod campaign_view;
 pub mod cast;
 pub mod cell_frames;
 pub mod cell_loader;
@@ -165,6 +168,9 @@ mod ja_footsteps;
 pub mod joystick;
 pub mod lamps;
 mod landing_fx;
+mod landing_view;
+#[cfg(feature = "probes")]
+pub use landing_view::probes as landing_view_probes;
 pub mod latency;
 pub mod launch_times;
 pub mod leader_view;
@@ -312,6 +318,7 @@ pub use room_queries::probes as room_query_probes;
 pub mod run_files;
 mod saber_flight;
 pub mod save_shot;
+mod save_thread;
 pub mod save_view;
 pub mod scene;
 pub mod scene_camera;
@@ -490,6 +497,10 @@ pub struct HostSpec<'a> {
     /// A saved game to go on from (its module is the stage; the seats stay
     /// these, its guests taking its companions).
     pub save: Option<&'a sim::Save>,
+    /// The id of `save` in the folder of the saves, when it is there.
+    pub save_id: Option<&'a str>,
+    /// The settings of the player count in the world. A run without a window has none.
+    pub has_settings: bool,
     pub party: ByHandParty<'a>,
     /// Only players who prove this password join.
     pub password: Option<&'a str>,
@@ -571,16 +582,6 @@ pub fn host_session(
     if !(1..=sim::MAX_SEATS).contains(&spec.seats) {
         return Err(format!("seats: 1 to {}", sim::MAX_SEATS));
     }
-    let socket = match spec.lobby {
-        Some(open) => solo::Listening::Lobby(Box::new(open)),
-        None => {
-            let mut raw = listen_socket_for(spec.address, spec.steam, spec.seats)?;
-            if spec.relay {
-                raw = beside_relay(raw, true, spec.relay_url, spec.seats)?;
-            }
-            solo::Listening::Socket(Box::new(net::netem::Netem::new(raw, spec.conditions)))
-        }
-    };
     let ByHandParty {
         followers,
         gold,
@@ -613,6 +614,38 @@ pub fn host_session(
         combat_modes: spec.combat_modes.clone(),
         force_stand_in: spec.force_stand_in,
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
+    };
+    if campaign_host::has_flight(&play_options) {
+        let settings =
+            (spec.has_settings).then(|| settings::Settings::load().of_profile(profile.as_deref()));
+        let own = own_host::Spec {
+            joins: own_host::Joins::Players {
+                seats: spec.seats,
+                address: spec.address,
+                password: spec.password,
+                steam: spec.steam,
+                relay: spec.relay,
+                relay_url: spec.relay_url,
+                allow_client_mods: spec.allow_client_mods,
+            },
+            sheet: spec.sheet,
+            conditions: spec.conditions,
+            profile: profile.as_ref(),
+            combat_modes: &spec.combat_modes,
+            status: &|text| (spec.status)(text),
+        };
+        let from = (spec.save_id, settings.as_ref());
+        return campaign_host::start(discovery, play_options, from, &own, spec.lobby, spec.status);
+    }
+    let socket = match spec.lobby {
+        Some(open) => solo::Listening::Lobby(Box::new(open)),
+        None => {
+            let mut raw = listen_socket_for(spec.address, spec.steam, spec.seats)?;
+            if spec.relay {
+                raw = beside_relay(raw, true, spec.relay_url, spec.seats)?;
+            }
+            solo::Listening::Socket(Box::new(net::netem::Netem::new(raw, spec.conditions)))
+        }
     };
     let mut loaded = play::load(discovery, &play_options)?;
     // Players must have this build and the data the world is built from:
@@ -718,7 +751,7 @@ fn beside_steam(socket: net::io::Socket) -> net::io::Socket {
 /// `socket` with a STUN join-code room beside it (`io::Relay`). When `required`
 /// is false (menu lobby), `KJK_RELAY=0` or signaling errors are logged without
 /// blocking local hosting.
-fn beside_relay(
+pub(crate) fn beside_relay(
     socket: net::io::Socket,
     required: bool,
     url_override: Option<&str>,
@@ -905,6 +938,8 @@ pub struct JoinSpec<'a> {
     /// The character that the player brings along, by quick creation: a class
     /// (a row of `classes.2da`), a player portrait and a name.
     pub made: Option<(u8, &'a str, &'a str)>,
+    /// The token of a seat that the host keeps for this player (`own_host`).
+    pub token: Option<u64>,
     /// A player's game: it joins with the seat token it kept for this host
     /// and keeps the one it is given (`seat_tokens`).
     pub remember: bool,
@@ -926,6 +961,16 @@ pub struct JoinSpec<'a> {
 pub fn join_session(
     discovery: &vfs::Discovery,
     spec: JoinSpec<'_>,
+) -> Result<play::Loaded, String> {
+    join_with(discovery, spec, None)
+}
+
+/// [`join_session`] for a player whose program has loaded a stage already. When the session
+/// begins in `begun` with the same animations, it is not loaded again.
+fn join_with(
+    discovery: &vfs::Discovery,
+    spec: JoinSpec<'_>,
+    begun: Option<play::Loaded>,
 ) -> Result<play::Loaded, String> {
     // Every game this machine has: the host's check names the ones its
     // world needs. Each game is fingerprinted with its own profile.
@@ -986,13 +1031,16 @@ pub fn join_session(
     }
     let ways = net_join::join_ways(&profiles, data);
     let credentials = |way: &net_join::JoinWay| {
-        solo::credentials_with_rules_and_client_mods(
+        let own = solo::credentials_with_rules_and_client_mods(
             spec.name,
             way.data.clone(),
             &way.rules,
             &way.client_mods,
-        )
-        .with_combat_modes(spec.combat_modes.mode_versions())
+        );
+        net::handshake::Credentials {
+            reconnect: spec.token,
+            ..own.with_combat_modes(spec.combat_modes.mode_versions())
+        }
     };
     (spec.status)(format!("Connecting to {}", spec.host));
     if solo::dirty() {
@@ -1084,7 +1132,24 @@ pub fn join_session(
     // here stand in no set as the host's do.
     let sets = joining.stances && joining.ja_assets;
     let guest = play::Guest { players };
-    let mut loaded = play::load_for(discovery, &options, Some(guest), sets)?;
+    let is_begun = |here: &play::Loaded| {
+        let first = here
+            .sim
+            .lifecycle
+            .as_ref()
+            .and_then(|own| own.first.as_ref());
+        let has_sets = (here.sim.level.anims().stances()).is_some_and(|sets| !sets.is_empty());
+        first.is_some_and(|first| {
+            first.module.eq_ignore_ascii_case(&stage)
+                && Some(first.players) == players
+                && first.seats == seats
+        }) && has_sets == sets
+            && here.sim.level.odyssey_only() != joining.ja_assets
+    };
+    let mut loaded = match begun.filter(is_begun) {
+        Some(begun) => begun,
+        None => play::load_for(discovery, &options, Some(guest), sets)?,
+    };
     if let Some(made) = spec.made {
         let level = &loaded.sim.level;
         let own = |resolver: &vfs::resolver::Resolver| {
@@ -1121,27 +1186,26 @@ pub fn own_host_session(
     status: &(dyn Fn(String) + Sync),
 ) -> Result<play::Loaded, String> {
     let host = own_host::OwnHost::start(discovery, spec)?;
-    let password = match spec.joins {
-        own_host::Joins::Players { password, .. } => password,
-        own_host::Joins::Nobody => None,
-    };
+    let address = host.address().to_string();
     let join = JoinSpec {
-        host: &host.address().to_string(),
-        name: "player",
-        password,
-        conditions: net::netem::Conditions::default(),
-        moves: None,
         sim_blades: view.sim_blades,
-        plan_delay: std::time::Duration::ZERO,
         trace: view.trace,
         made: view.made,
-        remember: false,
-        status,
-        profiles: spec.profile.into_iter().cloned().collect(),
         bake: view.bake,
-        combat_modes: spec.combat_modes.clone(),
+        ..own_host::joins((&address, host.token()), spec, status)
     };
-    let mut loaded = join_session(discovery, join)?;
+    join_own_host(discovery, join, None, host)
+}
+
+/// Joins `host`, which runs inside of this program and ends with the session. `here` is what the
+/// program has loaded already, if anything ([`join_with`]).
+fn join_own_host(
+    discovery: &vfs::Discovery,
+    join: JoinSpec<'_>,
+    here: Option<play::Loaded>,
+    host: own_host::OwnHost,
+) -> Result<play::Loaded, String> {
+    let mut loaded = join_with(discovery, join, here)?;
     if let sim_host::Net::Join(joining) = &mut loaded.sim.net {
         joining.own_host = Some(host);
     }

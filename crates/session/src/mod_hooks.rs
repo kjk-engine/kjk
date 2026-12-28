@@ -1382,6 +1382,8 @@ pub struct ViewBenchStats {
     pub p50_us: f64,
     pub p95_us: f64,
     pub avg_fuel: f64,
+    /// The fuel of the most expensive frame.
+    pub most_fuel: u64,
 }
 
 /// Validates a `[view_wasm]` module's bytes against the client-side view WASM
@@ -1515,7 +1517,7 @@ pub fn bench_view_module(id: &str, bytes: &[u8], frames: usize) -> Result<ViewBe
         }
 
         let mut times_us = Vec::with_capacity(measured_frames);
-        let mut total_fuel: u64 = 0;
+        let (mut total_fuel, mut most_fuel) = (0_u64, 0);
         for i in 0..measured_frames {
             let mut input = base_input.clone();
             input.sim_tick = 200 + i as u64;
@@ -1527,6 +1529,7 @@ pub fn bench_view_module(id: &str, bytes: &[u8], frames: usize) -> Result<ViewBe
                 wasm_host::ViewStepResult::Ok(out) => {
                     times_us.push(t0.elapsed().as_secs_f64() * 1e6);
                     total_fuel = total_fuel.saturating_add(out.fuel_used);
+                    most_fuel = out.fuel_used.max(most_fuel);
                 }
                 wasm_host::ViewStepResult::Fault(f) => {
                     return Err(format!("view bench fault at frame {i}: {f}"));
@@ -1546,6 +1549,7 @@ pub fn bench_view_module(id: &str, bytes: &[u8], frames: usize) -> Result<ViewBe
             p50_us,
             p95_us,
             avg_fuel,
+            most_fuel,
         })
     }
     #[cfg(not(feature = "wasm-mods"))]
@@ -1889,7 +1893,7 @@ impl ModHooks for ProfileMods {
             ..Default::default()
         };
         #[cfg(feature = "wasm-mods")]
-        let hub = wasm_host::RpcHub::new();
+        let hub = hooks.services.clone();
         #[cfg(feature = "wasm-mods")]
         for module in &self.modules {
             if module.hooks.is_empty() {
@@ -1926,6 +1930,10 @@ impl ModHooks for ProfileMods {
             &hub,
         );
         hooks
+    }
+
+    fn one_area(&self) -> &[String] {
+        &self.interop.campaign.one_area
     }
 
     fn combat_modes(&self) -> combat_api::CombatModeRegistry {

@@ -2,9 +2,10 @@
 //! rate, the campaign tables, the encounters and the rules of the session.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use record::{BetweenGroups, ModuleMoves, ReputationOwner, SystemSection, TableKey, TableValue};
-use sim::hooks::ModEncounter;
+use sim::hooks::{ModEncounter, ModHooks as _};
 use sim_core::TransitionRule;
 use sim_core::campaign::{
     AbsentRule, Belonging, ClockRule, Conversations, DefeatRule, GuestPlays, HelperRule, Newcomers,
@@ -12,6 +13,8 @@ use sim_core::campaign::{
 };
 use sim_core::faction::Regard;
 use sim_core::tables::{KeyKind, RowSize, TableSpec, check_specs};
+
+use crate::mod_hooks::ProfileMods;
 
 /// What the mods of a profile declare for the campaign.
 #[derive(Clone, Debug, Default)]
@@ -26,6 +29,8 @@ pub struct Campaign {
     pub encounters: Vec<ModEncounter>,
     /// `[session]` with the mod that has it.
     pub session: Option<(String, SessionRules)>,
+    /// The mods whose code works only while one area is active.
+    pub one_area: Vec<String>,
 }
 
 impl Campaign {
@@ -37,6 +42,9 @@ impl Campaign {
         load_index: u32,
     ) -> Result<(), String> {
         let (id, sections) = (&manifest.id, &manifest.campaign);
+        if manifest.needs_one_area() {
+            self.one_area.push(id.clone());
+        }
         if let Some(system) = &sections.system {
             self.systems.insert(load_index, system.clone());
         }
@@ -226,13 +234,102 @@ fn owner(of: ReputationOwner) -> Belonging {
     }
 }
 
+/// The length of a tick in the trials.
+pub(crate) const TICK_MS: u32 = 8;
+
+/// A library without a script. The code of mods runs only where there is one.
+pub(crate) fn no_scripts() -> Result<sim::script::Library, String> {
+    let catalog = script_ncs::catalog::Catalog::parse("").map_err(|why| why.to_string())?;
+    Ok(sim::script::Library::new(
+        catalog,
+        BTreeMap::new(),
+        Default::default(),
+    ))
+}
+
+/// An empty area with one player, in which the code of `mods` runs.
+pub(crate) fn empty_area(mods: &Arc<ProfileMods>) -> Result<sim::SimWorld, String> {
+    let level = sim::determinism::proving_ground()
+        .with_scripts(no_scripts()?)
+        .with_stage_plugins(Vec::new())
+        .with_mods(Some(mods.clone()));
+    sim::SimWorld::new(sim::WorldConfig::one_seat(), level)
+        .map_err(|why| format!("The mods cannot be tried: {why}"))
+}
+
+/// Gives the player in an empty area one row of each synced component of `mods`, and runs the
+/// area for a moment. Every byte of a row is 1, so a point in time is far away and a countdown
+/// is long. Gives a warning for each component that changes in every tick, and for each mod that
+/// changes too many bytes in a second. `kjk mod check` shows them. A component that is not for
+/// characters is not tried.
+pub fn components_tried(mods: &Arc<ProfileMods>) -> Result<Vec<String>, String> {
+    use sim_core::hooks::{ComponentSize, ComponentSync, EntityKind};
+    const TICKS: u64 = 2 * 1_000 / TICK_MS as u64;
+
+    let mut hooks = mods.hooks();
+    let synced: Vec<_> = (hooks.components.drain(..))
+        .filter(|of| of.sync == ComponentSync::AllPeers)
+        .filter(|of| {
+            let kinds = hooks.component_kinds.get(&(of.mod_index, of.local_index));
+            kinds.is_none_or(|kinds| kinds.has(EntityKind::Character))
+        })
+        .collect();
+    if synced.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut world = empty_area(mods)?;
+    let mut input = sim::TickInput::default();
+    input.insert(sim::Seat(0), sim::Command::default());
+    world.advance_only(1, &input, TICK_MS, sim::StepReason::Authority);
+    let first = world.snapshot();
+    let player = (first.body(sim::Seat(0)))
+        .ok_or("The empty area has no player")?
+        .id;
+    let tables = world.mod_components_mut();
+    for of in &synced {
+        let bytes = match of.size {
+            ComponentSize::Fixed(bytes) | ComponentSize::Variable(bytes) => usize::from(bytes),
+        };
+        if let Some(table) = tables.index_of(of.mod_index, of.local_index) {
+            tables.set(table, player, vec![1; bytes]);
+        }
+    }
+    for tick in 2..=TICKS {
+        world.advance_only(tick, &input, TICK_MS, sim::StepReason::Authority);
+    }
+    let costs = world.mod_costs();
+    Ok(costs.iter().flat_map(sync_warnings).collect())
+}
+
+/// What is wrong with the changes of a mod's synced components.
+fn sync_warnings(cost: &sim::events::ModCost) -> Vec<String> {
+    use sim::events::MOST_CHANGED_BYTES_PER_SECOND;
+    let (id, synced) = (&cost.mod_id, &cost.synced);
+    let restless = synced.every_tick.iter().map(|component| {
+        format!(
+            "{id}: the synced component \"{component}\" changes in every tick, so the game sends it to every player again and again. Store the time at which something ends instead of a number that counts, or keep the number in an `authority_only` component with a `mirror`"
+        )
+    });
+    let large = (synced.over > 0).then(|| {
+        format!(
+            "{id}: the synced components changed {} bytes in one second for one character. A mod should change at most {MOST_CHANGED_BYTES_PER_SECOND} bytes in a second for all entities together",
+            synced.most
+        )
+    });
+    restless.chain(large).collect()
+}
+
+/// The functions of a system.
+pub(crate) const OF_SYSTEMS: [&str; 2] = [
+    mod_abi::campaign::EXPORT_SYSTEM_TICK,
+    mod_abi::campaign::EXPORT_TIME_ADVANCE,
+];
+
 /// Runs the systems of `mods` for some periods in an empty area with one player, and then after
 /// a skip of a day. Gives a warning for each one that fails, that is late or that uses more than
 /// half of a limit. `kjk mod check` shows them. A profile without systems is not run.
-pub fn tried(mods: crate::mod_hooks::ProfileMods) -> Result<Vec<String>, String> {
-    use sim::hooks::ModHooks as _;
-    use sim_core::systems::{Cadence, MOST_FUEL_OF_CALL};
-    const TICK_MS: u32 = 8;
+pub fn tried(mods: &Arc<ProfileMods>) -> Result<Vec<String>, String> {
+    use sim_core::systems::Cadence;
     /// The ticks after the skip of time.
     const AFTER_SKIP: u64 = 100;
 
@@ -242,14 +339,7 @@ pub fn tried(mods: crate::mod_hooks::ProfileMods) -> Result<Vec<String>, String>
     if systems.is_empty() {
         return Ok(Vec::new());
     }
-    let catalog = script_ncs::catalog::Catalog::parse("").map_err(|why| why.to_string())?;
-    let library = sim::script::Library::new(catalog, BTreeMap::new(), Default::default());
-    let level = sim::determinism::proving_ground()
-        .with_scripts(library)
-        .with_stage_plugins(Vec::new())
-        .with_mods(Some(std::sync::Arc::new(mods)));
-    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level)
-        .map_err(|why| format!("The systems cannot be tried: {why}"))?;
+    let mut world = empty_area(mods)?;
     for tick in 1..=ticks + AFTER_SKIP {
         let mut input = sim::TickInput::default();
         input.insert(sim::Seat(0), sim::Command::default());
@@ -278,13 +368,17 @@ pub fn tried(mods: crate::mod_hooks::ProfileMods) -> Result<Vec<String>, String>
                 cadence.name()
             ));
         }
-        if tally.most_fuel > MOST_FUEL_OF_CALL / 2 {
-            warnings.push(format!(
-                "{id}: a call of the system used {} units of fuel, and one call has {MOST_FUEL_OF_CALL}. Stay below half of it, and go on in the next call (`SYSTEM_MORE`)",
-                tally.most_fuel
-            ));
-        }
         let calls = cadence.calls();
+        // `mod_trials::calls_tried` tells of the other functions.
+        let mut of_system = cost.heavy.clone();
+        of_system.retain(|function, _| OF_SYSTEMS.contains(function));
+        for text in sim_core::costs::heavy_calls(&of_system) {
+            let way = match calls {
+                1 => "Do less in one call, or choose a slower cadence",
+                _ => "Go on in the next call (`SYSTEM_MORE`)",
+            };
+            warnings.push(format!("{id}: {text}. {way}"));
+        }
         if cadence != Cadence::EveryTick && tally.most_calls > calls / 2 {
             warnings.push(format!(
                 "{id}: the system needs {} calls for one period, and the cadence \"{}\" has {calls}. Stay below half of them",

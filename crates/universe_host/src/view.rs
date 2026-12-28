@@ -9,7 +9,7 @@ use sim::interest::{AddedInterest, Doors, SeatInterest};
 use sim::notice::Notice;
 use sim::{
     CellFrame, CellId, CellKind, CellWorld, Checkpoint, DeferredModEvent, FrameMotion, InGalaxy,
-    InternId, Portal, Seat, SimId, Snapshot, Universe,
+    InternId, Portal, Seat, SimId, Snapshot, Universe, frame_and_parents,
 };
 
 /// Whom a host asks about.
@@ -55,6 +55,8 @@ pub struct UniverseView {
     pub rooms: BTreeMap<CellId, InternId>,
     /// The areas that ships fly down to and that do not run (`Universe::wanted_sites`).
     pub wanted_sites: Vec<InternId>,
+    /// The modules that players wait for and that do not run (`Universe::wanted_modules`).
+    pub wanted_modules: Vec<String>,
     /// The ships that are on their way to a place of another universe of the server, each
     /// with the number of that universe (`Universe::bound_elsewhere`).
     pub departing: Vec<(SimId, u16)>,
@@ -73,6 +75,8 @@ pub struct UniverseView {
     pub without: Vec<Seat>,
     /// Who holds the game, if anybody does.
     pub paused_by: Option<Seat>,
+    /// The players whom the host has to bring to another module. There are none when the
+    /// universe does that itself (`Universe::moves_players`).
     pub leaving: Vec<Leaving>,
     /// What the players of each cell are told of the tick.
     pub notices: Vec<(CellId, Seat, Notice)>,
@@ -98,10 +102,14 @@ fn places(
         .filter_map(|seat| universe.seat_cell(*seat))
         .collect();
     // The room inside of a ship turns with it. The game knows how, so it is told the place of
-    // the cell in which the ship flies.
-    let outside = |cell: CellId| match universe.frames().get(&cell).map(|frame| frame.motion) {
-        Some(FrameMotion::Anchored { cell, .. }) => cell,
-        _ => cell,
+    // the cell in which the ship flies. A ship can be inside of another one.
+    let outside = |cell: CellId| {
+        let mut above = frame_and_parents(universe.frames(), cell);
+        let ship = above.find_map(|frame| match frame.motion {
+            FrameMotion::Anchored { cell, .. } => Some(cell),
+            FrameMotion::Fixed => None,
+        });
+        ship.unwrap_or(cell)
     };
     (cells.into_iter())
         .filter_map(|cell| Some((cell, universe.in_galaxy(outside(cell))?)))
@@ -132,6 +140,7 @@ impl Viewer {
             notices.extend(told.map(|(seat, notice)| (*cell, seat, notice)));
         }
         let wanted_sites = universe.wanted_sites();
+        let wanted_modules = universe.wanted_modules();
         let departing = universe.bound_elsewhere();
         let interest = asks.interest || crossed;
         let inhabited = match interest {
@@ -161,6 +170,7 @@ impl Viewer {
             rooms: universe.rooms(),
             living,
             wanted_sites,
+            wanted_modules,
             departing,
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, doors.gates(*seat, snapshots)))
@@ -173,6 +183,7 @@ impl Viewer {
                 .collect(),
             paused_by: universe.campaign().paused_by,
             leaving: (universe.module_transitions().iter())
+                .filter(|_| !universe.moves_players())
                 .map(|transition| Leaving {
                     cell: transition.cell,
                     module: transition.module.clone(),

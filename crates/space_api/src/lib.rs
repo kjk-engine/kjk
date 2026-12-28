@@ -38,8 +38,8 @@ mod trip;
 use sim_world::engine::Engine;
 
 pub use catalog::{
-    BodyDef, GalaxyDef, LaneDef, LookDef, Place, PlaceKind, PoiDef, PortDef, SiteDef, StationDef,
-    SystemDef, UniverseCatalog,
+    BodyDef, GalaxyDef, LaneDef, LookDef, MapRow, Place, PlaceKind, PoiDef, PortDef, SiteDef,
+    StationDef, SystemDef, UniverseCatalog,
 };
 pub use encounters::{
     EncounterChange, EncounterEngine, EncounterProvider, Groups, OwnEncounters, RecordedEncounters,

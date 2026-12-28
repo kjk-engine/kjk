@@ -40,3 +40,7 @@ topics = ["bounty.*"]
 entities = ["bounty_target_taris", "bounty_target_nar_shaddaa"]
 quests = ["bounty_taris_01"]
 conditions = ["has_bounty"]
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

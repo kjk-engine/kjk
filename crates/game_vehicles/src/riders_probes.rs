@@ -50,12 +50,7 @@ fn watch(mut drive: Drive, first: impl FnOnce(&mut Drive, SimId)) -> Result<(Wal
     let (id, body) = (*id, craft.body.ok_or("the bike has no body")?);
     let bike = |now: &Snapshot| {
         let craft = now.crafts.iter().find(|(own, _)| *own == id)?;
-        let body = craft.1.body?.body;
-        Some(DrawnCraft {
-            exact: bevy::math::DVec3::from_array(body.pos.metres()),
-            rot: Quat::from_array(body.rot.unit().map(|part| part as f32)).normalize(),
-            ..DrawnCraft::around(&craft.1.body?)
-        })
+        Some(DrawnCraft::around(&craft.1.body?))
     };
     let catalog = Arc::clone(drive.level().vehicles());
     let vehicle = catalog.vehicle(body.class).ok_or("no such vehicle")?;

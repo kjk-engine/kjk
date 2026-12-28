@@ -124,6 +124,8 @@ pub struct Hooks {
     pub systems: Vec<sim_core::systems::System>,
     /// The groups of creatures that the mods declare (`[encounters.<name>]`).
     pub encounters: Vec<ModEncounter>,
+    /// The services of the mods and the crates, and those who ask them.
+    pub services: sim_core::services::RpcHub,
     /// The hooks that change the prices of stores, in the load order of the mods.
     pub prices: Vec<sim_core::prices::PriceSource>,
     /// The hooks that change what hits do to crafts, in the load order of the mods.
@@ -137,6 +139,9 @@ pub struct Hooks {
     pub actors: Vec<sim_core::craft::ModHook<dyn sim_core::interact::ActorHook>>,
     /// What the project decides about its sessions (`[session]`).
     pub session: sim_core::campaign::SessionRules,
+    /// How players in different groups stand to each other, when a crate of the project decides it.
+    /// It goes before the key `players` in the rules of the session.
+    pub players: Option<std::sync::Arc<dyn sim_world::native_hooks::PlayersRule>>,
     /// What counts the costs of each mod's code, by `sim_mod_index`. The simulation never
     /// reads it.
     pub costs: std::collections::BTreeMap<u32, std::sync::Arc<sim_core::costs::Meter>>,
@@ -175,6 +180,16 @@ pub(crate) fn condition(
     Some(of.hook.holds(&name, speaker, &mut cx).unwrap_or(false))
 }
 
+/// The record of a crate in native code that a save keeps. The program itself is its version.
+pub(crate) fn native_record(id: &str, schema_version: u32) -> sim_core::cold_cx::SavedModRecord {
+    sim_core::cold_cx::SavedModRecord {
+        id: id.to_owned(),
+        version: String::new(),
+        schema_version,
+        digest: [0; 32],
+    }
+}
+
 impl Hooks {
     /// Sorted, deduplicated mod IDs that both register a `kjk_move_tick`
     /// motion hook and declare at least one `AllPeers` component. Prediction
@@ -195,6 +210,152 @@ impl Hooks {
         ids.sort();
         ids.dedup();
         ids
+    }
+
+    /// Adds the hooks of a crate in native code. `nth` is its place among the crates with hooks.
+    pub fn add_native(&mut self, nth: u16, native: sim_world::NativeHooks) {
+        use sim_core::craft::ModHook;
+
+        let mod_index = u32::from(sim_world::native_hooks::FIRST_NATIVE + nth);
+        let sim_world::NativeHooks {
+            id: mod_id,
+            priority,
+            damage,
+            status,
+            power,
+            tactic,
+            saber_move,
+            action,
+            component_tick,
+            motion,
+            combat_tick,
+            mode_change,
+            events,
+            conditions,
+            system,
+            prices,
+            craft_damage,
+            craft_parts,
+            craft_planners,
+            actors,
+            components,
+            values,
+            tables,
+            services,
+            asks,
+            schema_version,
+            save_upgrade,
+            players,
+        } = native;
+        self.players = self.players.take().or(players);
+        for (interface, service) in services {
+            (self.services).offer(&interface, (mod_index, &mod_id), service);
+        }
+        if let Some(asks) = asks {
+            asks.connect(self.services.clone(), mod_index);
+        }
+        if schema_version > 0 {
+            self.mod_records
+                .push(native_record(&mod_id, schema_version));
+        }
+        if let Some(hook) = save_upgrade {
+            (self.save_upgrades).insert(mod_index, (mod_id.clone(), hook));
+        }
+        let key = |entry: u32| HookKey {
+            priority,
+            mod_index,
+            entry,
+        };
+        // The number `mod_index` belongs to this crate alone, so no key is there already.
+        macro_rules! add {
+            ($($list:ident),*) => {$(
+                for (entry, hook) in (0..).zip($list) {
+                    let added = self.$list.insert(key(entry), hook);
+                    debug_assert!(added.is_ok(), "a hook of {mod_id} has the key of another one");
+                }
+            )*};
+        }
+        add!(
+            damage,
+            status,
+            power,
+            tactic,
+            saber_move,
+            action,
+            component_tick,
+            motion,
+            combat_tick,
+            mode_change
+        );
+        fn with_mod<T: ?Sized>(
+            (mod_index, mod_id): (u32, &str),
+            hooks: Vec<std::sync::Arc<T>>,
+        ) -> impl Iterator<Item = ModHook<T>> {
+            hooks.into_iter().map(move |hook| ModHook {
+                mod_index,
+                mod_id: mod_id.to_owned(),
+                hook,
+            })
+        }
+        let of = (mod_index, mod_id.as_str());
+        self.craft_damage.extend(with_mod(of, craft_damage));
+        self.craft_parts.extend(with_mod(of, craft_parts));
+        self.craft_planners.extend(with_mod(of, craft_planners));
+        self.actors.extend(with_mod(of, actors));
+        self.prices.extend(
+            prices
+                .into_iter()
+                .map(|hook| sim_core::prices::PriceSource {
+                    mod_index,
+                    mod_id: mod_id.clone(),
+                    hook,
+                }),
+        );
+        let events = (0..).zip(events).map(|(entry, (topic_filter, hook))| {
+            sim_core::events::EventSubscription {
+                key: key(entry),
+                mod_id: mod_id.clone(),
+                topic_filter,
+                hook,
+            }
+        });
+        self.event_hooks.extend(events);
+        self.event_hooks.sort_by_key(|of| of.key);
+        for (script, hook) in conditions {
+            // The mod of a player goes before the crate.
+            let condition = self.conditions.entry(script.to_ascii_lowercase());
+            condition.or_insert_with(|| sim_core::cold_cx::Condition {
+                mod_index,
+                mod_id: mod_id.clone(),
+                hook,
+            });
+        }
+        self.systems
+            .extend(system.map(|system| sim_core::systems::System {
+                mod_index,
+                mod_id: mod_id.clone(),
+                cadence: system.cadence,
+                run_in_dialogue: system.run_in_dialogue,
+                on_time_advance: system.on_time_advance,
+                hook: system.hook,
+            }));
+        for (local_index, component) in (0..).zip(components) {
+            let at = (mod_index, local_index);
+            self.component_lifetimes.insert(at, component.lifetime);
+            self.component_places.insert(at, component.places);
+            self.component_kinds.insert(at, component.on);
+            self.components.push(ComponentDescriptor {
+                mod_id: mod_id.clone(),
+                component_id: component.id,
+                size: component.size,
+                sync: component.sync,
+                mod_index,
+                local_index,
+            });
+        }
+        self.kv_specs.extend(values);
+        self.table_specs.extend(tables);
+        self.mod_ids.insert(mod_index, mod_id);
     }
 
     /// Whether no list has a hook.
@@ -429,6 +590,12 @@ pub trait ModHooks: Send + Sync {
 
     /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
     fn mod_settings(&self) -> &[ModSettingDefault] {
+        &[]
+    }
+
+    /// The mods of the profile whose code works only while one area is active. A world with
+    /// several areas refuses a profile that has any.
+    fn one_area(&self) -> &[String] {
         &[]
     }
 

@@ -454,7 +454,9 @@ impl<'a> WorldSimV7Host<'a> {
                 match self.relation_between(anchor, snap) {
                     Relation::Hostile => flags |= combatant_flags::HOSTILE,
                     Relation::Party | Relation::Itself => flags |= combatant_flags::PARTY,
-                    Relation::Outsider { .. } => flags |= combatant_flags::NEUTRAL,
+                    Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                        flags |= combatant_flags::NEUTRAL;
+                    }
                 }
             } else {
                 flags |= combatant_flags::NEUTRAL;
@@ -1346,7 +1348,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 Relation::Itself => relation::ITSELF,
                 Relation::Party => relation::PARTY,
                 Relation::Hostile => relation::HOSTILE,
-                Relation::Outsider { .. } => relation::OUTSIDER,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                    relation::OUTSIDER
+                }
             };
             return Some(code);
         }
@@ -1363,7 +1367,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 Relation::Itself => relation::ITSELF,
                 Relation::Party => relation::PARTY,
                 Relation::Hostile => relation::HOSTILE,
-                Relation::Outsider { .. } => relation::OUTSIDER,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                    relation::OUTSIDER
+                }
             },
         )
     }
@@ -2394,7 +2400,9 @@ fn exec_start_cast_power(
                 .get::<Fighting>(te)
                 .is_some_and(|tf| super::in_party(world.get::<Avatar>(te), &tf.0))
         });
-        !(caster_party && target_party)
+        let are_rivals =
+            (world.resource::<sim_world::FactionReputation>().0).parts(c.caster, target_id);
+        !(caster_party && target_party) || are_rivals
     };
     let hostile_or_in_combat = target_is_hostile || world.resource::<super::InCombat>().0;
     let mut cast_duration_ms = DEFAULT_EXCHANGE_DURATION_MS as u16;

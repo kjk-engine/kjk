@@ -612,7 +612,21 @@ pub(crate) fn run(
             if flies {
                 return fly(&options);
             }
-            play::load(&discover(), &options).map(|mut loaded| {
+            // The log of the animations reads the world of a game without flight.
+            let loaded = match audit_log {
+                Some(_) => play::load(&discover(), &options),
+                None => {
+                    let has_settings = !headless;
+                    kjk_game::campaign_host::play_alone(
+                        &discover(),
+                        options,
+                        None,
+                        has_settings,
+                        &|_| {},
+                    )
+                }
+            };
+            loaded.map(|mut loaded| {
                 loaded.view.audit_log = audit_log;
                 loaded
             })

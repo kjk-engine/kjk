@@ -488,6 +488,19 @@ object:
   Each mod can count on 512 bytes of them. When a profile needs more than 4,096 bytes, the error
   names the mods that declare more than 512 bytes. `kjk mod check` warns about such a mod.
 
+A third limit covers changes. One mod should change at most 8,192 bytes of its `all_peers`
+components in one second, for all entities together. A component with 32 bytes on 160 characters
+can change once a second and stays below it. The game drops nothing when a mod is above the limit,
+because every player has to know the same state. It says so in these places:
+
+- The log names the mod, and it names each `all_peers` component of which one row changed in
+  every tick of a whole second.
+- The console command `mods costs` shows the most bytes that changed in one second, from half of
+  the limit on. It lists the components that change in every tick.
+- `kjk mod check` gives a character in an empty area one row of each `all_peers` component and runs
+  the mod for two seconds. It warns about a component that changes in every tick. It does not try
+  components that are only for vehicles or objects.
+
 Store **end timestamps** (`start_ms`, `end_ms`), not per-tick countdowns or
 counters, in `all_peers` components. Unchanged component bytes compress to a
 single `BLOB_SAME` flag bit on the wire. In 3-player LAN measurements
@@ -496,6 +509,32 @@ characters adds only **0.03 KB/s** per client (100% single-datagram frames).
 A 32-byte component on 160 characters changing once per second adds **11.2 KB/s**,
 whereas mutating all 32 bytes every tick adds **366.8 KB/s** (7.10 fragments per
 frame) and triggers the host's per-frame component budget warning (1,024 bytes).
+
+## Mods in a game with several active areas
+
+A server and a flight in space can have several active areas at once. Code that was written for
+one area can go wrong there, so a mod with a script or a WASM module has to say that it works:
+
+```toml
+[streaming]
+multi_cell = true
+```
+
+A game with several active areas refuses a profile with a mod that does not say so, and it names
+the mod. A game with one active area takes every mod. `kjk mod check` warns about a mod with code
+that has no such line. A mod without code does not need it.
+
+Check these points before you write the line:
+
+- A function runs for one area at a time, and it sees only the characters and things of that area.
+- `kjk_system_tick` runs once in a tick for all areas together.
+- The game can do a tick again. A mod therefore keeps what it knows in its tables, its stored
+  values and its components, and not in the memory of its module.
+- A character can walk into another area. Its components go with it. A component that stores a
+  place needs `places` (see "Places in component rows").
+
+A crate of a project outside kjk says the same in its description (`several_cells`, see "The parts
+of an engine" in `docs/SIM.md`).
 
 ## KOTOR II's powers and feats in a modded KOTOR
 
@@ -756,8 +795,8 @@ files in its mod folder or packed `.kjkmod` archive:
   `try-conversation`, `sim replay` and `sim view`. Use
   `kjk mod new <id-or-dir> --template studio --game <k1|tsl>` to scaffold a Studio
   mod. The templates `vehicle`, `rover` and `mount` make a mod with something to
-  ride, and `ship` makes a mod with a small ship whose parts can be changed
-  (`docs/VEHICLES.md`). `planet` makes a mod with a planet for the galaxy
+  ride. `ship` makes a mod with a small ship whose parts can be changed and a
+  shuttle with a room inside (`docs/VEHICLES.md`). `planet` makes a mod with a planet for the galaxy
   map (`docs/STAR-SYSTEMS.md`). Use `kjk mod schemas <mod folder>` to write a file that
   lets a text editor show the fields of every record, and
   `cargo xtask publish-lights <mod folder>` to copy a mod's lighting

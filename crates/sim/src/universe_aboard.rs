@@ -6,7 +6,8 @@
 //! ship's cell as long as it sits. When it stands up, it goes into the inside, to
 //! the exits of the seat. When somebody inside sits down, the way is the reverse.
 //! The numbers of a vehicle's record are right for both cells, because the middle
-//! of the inside is the middle of the ship.
+//! of a room is the middle of the ship. An area of the game has another origin, and
+//! the record says where the ship is in it (`VehicleDef::seen_inside`).
 //!
 //! The script of a seat with a check is asked in the cell in which the character is, because the
 //! scripts there know the character. So somebody inside of the ship stays there until the cells
@@ -16,7 +17,7 @@ use std::collections::BTreeMap;
 
 use sim_core::math::Vec3;
 use sim_core::universe::CrossingEntry;
-use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, SimId};
+use sim_core::{CellId, InternId, Medium, SimId};
 use sim_world::craft::RigidState;
 
 use crate::action::Action;
@@ -148,9 +149,9 @@ impl Universe {
         if !is_in_space || !person.is_free() || self.is_held_back(person.seat, home) {
             return Err(Notice::CannotUse);
         }
+        let ship = self.ship_inside(home, craft);
         let cell = self.cell_mut(home).ok_or(Notice::CannotUse)?;
-        // The middle of the inside is the middle of the ship.
-        let pod = craft_pods::launch(&mut cell.sim_mut().world, craft, Some(person.at()))?;
+        let pod = craft_pods::launch(&mut cell.sim_mut().world, craft, Some(from(&ship, person)))?;
         let body = cell.craft_body(pod).ok_or(Notice::CannotUse)?;
         let place = body.body.pos.metres_f32();
         let place = place.map(|metres| metres / collision::UNIT);
@@ -191,8 +192,10 @@ impl Universe {
             let room = (self.cell_mut(inside).zip(catalog.vehicle(body.class)))
                 .and_then(|(cell, def)| craft_seats::way_inside(cell.peek(), def, &one));
             let at_seat = || {
-                let at = one.at.pos.metres_f32();
-                at.map(|metres| metres / collision::UNIT)
+                let ship = catalog.vehicle(body.class).map(|def| def.seen_inside());
+                let ship = ship.unwrap_or_else(RigidState::default);
+                let at = ship.point(one.at.pos.metres_f32());
+                at.map(|metres| metres as f32 / collision::UNIT)
             };
             let Some(place) = room.or_else(|| one.falls.then(at_seat)) else {
                 continue;
@@ -406,8 +409,7 @@ impl Universe {
             else {
                 continue;
             };
-            // The middle of the inside is the middle of the ship.
-            let body = RigidState::at(CraftPos::ORIGIN, DetQuat::IDENTITY);
+            let body = vehicle.seen_inside();
             found.extend(craft_repairs::by_hand(
                 cell.peek(),
                 vehicle,
@@ -417,6 +419,18 @@ impl Universe {
             ));
         }
         found
+    }
+
+    /// The ship `craft` of the cell `home` as somebody inside of it sees it.
+    pub(crate) fn ship_inside(&mut self, home: CellId, craft: SimId) -> RigidState {
+        let class = (self.cell_mut(home))
+            .and_then(|cell| cell.craft_body(craft))
+            .map(|body| body.class);
+        let level = self.cell(home).map(|cell| cell.sim().level());
+        level
+            .zip(class)
+            .and_then(|(level, class)| level.vehicles().vehicle(class))
+            .map_or_else(RigidState::default, |def| def.seen_inside())
     }
 
     /// Whether the client of the player `seat` does not have the cell `to` yet. A
@@ -443,4 +457,12 @@ impl Universe {
             portal_id: OVER_A_SEAT,
         })
     }
+}
+
+/// Where `person`, who is in the inside of a ship, is as the ship itself sees it, in metres from
+/// its middle. `ship` is the ship as somebody inside sees it.
+fn from(ship: &RigidState, person: &Person) -> Vec3 {
+    let (at, middle) = (person.at(), ship.pos.metres());
+    let way = std::array::from_fn(|axis| f64::from(at[axis]) - middle[axis]);
+    ship.rot.inverse().turn(way).map(|part| part as f32)
 }

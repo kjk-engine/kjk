@@ -108,19 +108,39 @@ fn quat(rot: DetQuat) -> Quat {
     Quat::from_array(rot.unit().map(|part| part as f32)).normalize()
 }
 
-/// The cell in which the ship around the room `level` is, and the ship. There is none when
-/// `level` is no such room, or when the client does not have that cell.
+/// The records of the ships that can be around `level`: the one that has it as its room, or
+/// those that have this area of the game as their inside.
+fn classes(level: &Level) -> Vec<InternId> {
+    if let Some(room) = level.ship_around() {
+        return vec![room];
+    }
+    (level.vehicles().vehicles())
+        .filter(|vehicle| {
+            let area = vehicle.inside_area();
+            area.is_some_and(|area| area.module.eq_ignore_ascii_case(level.name()))
+        })
+        .map(|vehicle| vehicle.id)
+        .collect()
+}
+
+/// The cell in which the ship around `level` is, and the ship. There is none when `level` is
+/// no inside of a ship, or when the client does not have that cell.
 fn own_ship<'a>(own: &'a OwnView, level: &Level) -> Option<(&'a CellPicture, SimId)> {
-    let class = level.ship_around()?;
+    if own.others.is_empty() {
+        return None;
+    }
+    let classes = classes(level);
     let catalog = level.vehicles();
-    let is_it = |craft: &CraftState| craft.body.is_some_and(|body| body.class == class);
+    let vehicle = catalog.vehicle(*classes.first()?)?;
+    let middle = DVec3::from_array(vehicle.seen_inside().pos.metres());
+    let is_it = |craft: &CraftState| craft.body.is_some_and(|body| classes.contains(&body.class));
     let near = own.others.iter().flat_map(|picture| {
         let crafts = picture.shown.current().crafts.iter();
         crafts
             .filter(|(_, craft)| is_it(craft))
             .filter_map(move |(id, _)| {
                 let at = craft_at(picture, catalog, *id)?.exact;
-                let away = moved(picture.way, at)?.length();
+                let away = moved(picture.way, at)?.distance(middle);
                 (away <= SAME_PLACE_M).then_some((away, picture, *id))
             })
     });
@@ -135,13 +155,15 @@ pub(crate) fn world_around<'a>(own: &'a OwnView, level: &Level) -> Option<(&'a S
     Some((picture.shown.current(), turn))
 }
 
-/// The ship around the room `level`, as somebody in the room sees it: its middle is the middle
-/// of the room, and it does not turn. There is none when `level` is no such room.
+/// The ship around `level`, as somebody in there sees it: it does not turn, and its middle is
+/// the middle of the room, or where the record says for an area of the game. There is none when
+/// `level` is no inside of a ship.
 pub fn around(own: &OwnView, level: &Level) -> Option<(SimId, CraftState)> {
     let (picture, ship) = own_ship(own, level)?;
     let mut craft = own_craft(picture.shown.current(), ship)?.clone();
-    let body = &mut craft.body.as_mut()?.body;
-    (body.pos, body.rot) = (CraftPos::default(), DetQuat::IDENTITY);
+    let body = craft.body.as_mut()?;
+    let there = level.vehicles().vehicle(body.class)?.seen_inside();
+    (body.body.pos, body.body.rot) = (there.pos, there.rot);
     Some((ship, craft))
 }
 
@@ -264,6 +286,7 @@ impl Crew {
 /// Adds what is outside of the ship to the crafts and the shots that are drawn.
 pub(crate) fn look_out(
     (own, swap): (Res<OwnView>, Res<SceneSwap>),
+    joined: Option<Res<Joined>>,
     mut crafts: ResMut<DrawnCrafts>,
     mut shots: ResMut<DrawnShots>,
 ) {
@@ -271,6 +294,12 @@ pub(crate) fn look_out(
     let Some((outside, ship)) = own_ship(&own, level) else {
         return;
     };
+    // An area of the game has no shutters. What stands beside the ship on the ground is not
+    // where the windows of the area are.
+    let in_space = || joined.and_then(|joined| joined.cells.is_open_space(outside.cell));
+    if !sim::is_inside(level.name()) && in_space() != Some(true) {
+        return;
+    }
     let (way, shown) = (outside.way, &outside.shown);
     let history = [
         Arc::clone(shown.previous_shared()),

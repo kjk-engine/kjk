@@ -36,6 +36,10 @@ record! {
         /// something about each other, the lower number counts. A mod can change a relation
         /// while the game runs.
         default_relations: BTreeMap<String, i16> = BTreeMap::new(),
+        /// The places that the faction rules. Each is the name of an area, such as `tar_m02aa`,
+        /// or the id of a star system. Everybody may attack somebody there whom the faction looks
+        /// for.
+        territory: Vec<String> = Vec::new(),
         /// The ranks of members, each under its own name.
         ranks: BTreeMap<String, RankRecord> = BTreeMap::new(),
         /// The faction stands for this row of the game's own table of factions

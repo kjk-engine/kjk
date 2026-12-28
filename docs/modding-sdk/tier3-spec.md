@@ -50,7 +50,14 @@ rows = ["spells.SITH_BLEED"]
 
 [wasm.hooks]
 kjk_on_damage = 0
+
+[streaming]
+multi_cell = true
 ```
+
+`multi_cell = true` says that the module works when several areas are active at once. A server
+refuses a module without it. `docs/MODS.md`, "Mods in a game with several active areas", says what
+to check before.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -244,13 +251,13 @@ on_time_advance = true
 - **Skips of time.** With `on_time_advance = true` the function `kjk_on_time_advance` runs after
   the campaign's clock went forward. It receives the seconds and can divide its work into 32
   calls.
-- **Too much work.** The systems of all mods together have 1,000,000 units of fuel in a tick.
+- **Too much work.** The systems of all mods together have 520,000 units of fuel in a tick.
   What does not fit waits for the next tick, and no call is lost. The console command
   `mods costs` shows how often a system was late, and the log names it.
 
 A mod should stay below half of each limit. `kjk mod check` runs the system for a short time in an
 empty area, and warns when it uses more than half of the fuel of a call or of the calls of a
-period.
+period. The section "Half of every limit" says how it tries the other functions.
 
 `mod_abi::campaign::work` reads the arguments of both functions.
 
@@ -579,6 +586,10 @@ in six of these decisions. All of these functions run only on the host, and they
 | `[space.encounters]` | `kjk_space_encounter` | Which ships are at a point of interest. | `poi`, `system`, `encounter` |
 | `[space.generators.<name>]` | `kjk_space_generate` | Which star systems a galaxy has. | |
 
+The section `[space]` itself has one key, and it needs no function and no interface. With
+`flight = true` ships can fly from planet to planet in a campaign with this mod
+(`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
+
 Several mods can want the same decision. Each section except the last one therefore has the key
 `way`, which says how the mod takes part.
 
@@ -702,7 +713,7 @@ and never time, so every computer in co-op reaches them at the same point.
 
 | What the functions do | Limit of all mods in a tick | What happens above it |
 |---|---|---|
-| Systems (`kjk_system_tick`, `kjk_on_time_advance`) | 1,000,000 units of fuel | The call waits for the next tick. |
+| Systems (`kjk_system_tick`, `kjk_on_time_advance`) | 520,000 units of fuel | The call waits for the next tick. |
 | Events (`kjk_on_event`, `on_event` of scripts) | 400,000 units of fuel, and 1,024 events. Each mod can get 256 of them. | The event waits for the next tick. At most 1,024 events can wait, and the rest are dropped and counted. |
 | Parts and plans of AI pilots (`kjk_part_tick`, `kjk_pilot_plan`) | 400,000 units of fuel. Parts come first. | The part or the pilot is left out until its next regular turn. |
 | Hits on vehicles (`kjk_on_craft_damage`) | 400,000 units of fuel, and 32 calls for each mod | The hit keeps the result that it has. |
@@ -712,9 +723,31 @@ and never time, so every computer in co-op reaches them at the same point.
 A read of the host costs fuel too. Gathering many ships or many rows of a table is often most of the
 work of a mod. The prices are in `docs/WASM.md`.
 
-A mod cannot count on the whole limit, because other mods use it as well. Stay below half of the
-limits of a call, and let a function run no more often than it has to. The console command
-`mods costs` shows the calls, the fuel and the time of each mod, and what was left out.
+A mod cannot count on the whole limit, because other mods use it as well. Let a function run no
+more often than it has to. The console command `mods costs` shows the calls, the fuel and the time
+of each mod, and what was left out.
+
+### Half of every limit
+
+Every function of a mod should use less than half of the fuel that one call may use, and a script
+less than half of its operations. A later version of the module host can count more fuel for the
+same work. A mod that stays below half goes on working then.
+
+`kjk mod check` tries the code of a mod for a moment and names each function that uses more than
+half.
+
+- Each event that the mod asks for comes once, without its facts.
+- The player gets one row of each component for characters.
+- A store asks for the prices of 64 goods.
+- The vehicles and the ships that the mod adds or changes fight against others of the same kind for
+  10 seconds, in space and over flat ground. The pilots, the turrets, the missiles, the parts and
+  the sensors work in this fight.
+- A view module draws 8 frames with 40 characters and 40 ships.
+
+The check does not try anything while a module is not built, or while another mod is missing that
+the mod needs. The trial does not know what a mod waits for, so a function can use more in the
+game. The game writes the same words into its log when a function uses more than half. `mods costs`
+lists these functions too.
 
 `docs/wasm-host-findings.md` has the measurements behind these numbers.
 

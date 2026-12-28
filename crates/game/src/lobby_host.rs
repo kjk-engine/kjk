@@ -1115,7 +1115,7 @@ fn start(world: &mut World, mut host: LobbyHost) {
         .cloned()
         .unwrap_or_else(crate::session_flow::RunContext::default);
     let job = crate::session_flow::host_from_lobby(
-        save,
+        (save, chosen.id.clone()),
         chosen.character.clone(),
         chosen.game,
         host.port,

@@ -447,8 +447,9 @@ what the functions do.
 |---|---|---|
 | `reputation`, `relation`, `rank`, `wanted`, `group` | Read one fact. | 800 |
 | `regard(a, b)` | How one character stands to another one. | 800 |
+| `may_hurt(a, b)` | Whether an attack of one character does damage to another one. | 800 |
 | `of_character(who, rows)`, `agreements(owner, skip, rows)` | Read rows. | 800, and 50 for each row |
-| `add_reputation_of`, `pardon`, `set_relation`, `join`, `set_rank`, `leave`, `start`, `end`, `set_wanted`, `clear_wanted`, `set_group`, `create`, `remove` | Ask for a change. | 2,000 |
+| `add_reputation_of`, `pardon`, `set_relation`, `join`, `set_rank`, `leave`, `start`, `end`, `set_wanted`, `clear_wanted`, `set_group`, `set_safe_zone`, `set_protected`, `set_disguise`, `clear_disguise`, `create`, `remove` | Ask for a change. | 2,000 |
 
 `kjk.interact@1` is the import module `kjk_interact_v1`. `docs/modding-sdk/interactions.md`
 explains what the functions do.

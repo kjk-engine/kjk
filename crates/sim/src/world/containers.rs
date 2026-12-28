@@ -378,6 +378,8 @@ pub(super) fn containers(
             | Action::OrderTravel(_)
             | Action::AnswerTrade { .. }
             | Action::SkipTime { .. }
+            | Action::AnswerAgreement { .. }
+            | Action::GiveUp
             | Action::UseScreen(_) => continue,
         };
         if count == Some(0) {

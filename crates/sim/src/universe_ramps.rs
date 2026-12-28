@@ -9,15 +9,18 @@
 //! down on the ramp and step onto the ground, as through every other portal. The
 //! insides of the games have a door that is at another place than the ramp of the
 //! model. People then come out at the foot of the ramp when they go through the door,
-//! and nobody looks or shoots through it.
+//! and nobody looks or shoots through it. For a ship whose inside is an area of the game, the
+//! record names the door or the waypoint of the area (`InsideArea::doors`).
 
 use sim_core::math::Vec3;
 use sim_core::universe::{CrossingEntry, Portal, PortalSpec, RigidXform, frame_xform};
-use sim_core::{CellId, SimId};
+use sim_core::{CellId, CraftPos, SimId};
+use sim_world::craft::RigidState;
 use vehicle_api::Ramp;
 
 use crate::universe::Universe;
 use crate::universe_docks::{BAND_M, BOX_M, way_in};
+use crate::universe_ports::{BACK_M, HIGH_M, is_gate};
 use crate::world::craft_docks::ramps_down;
 use crate::world::craft_seats;
 
@@ -42,9 +45,11 @@ pub(crate) const fn is_ramp(portal: u32) -> bool {
 }
 
 /// Whether what comes to `portal` can go through it: a character, a craft or a shot. A
-/// craft does not fit on a ramp. A shot flies up a ramp that is a part of the inside.
+/// craft does not fit on a ramp. A shot flies up a ramp that is a part of the inside. Only
+/// characters go through the port of a station into an area.
 pub(crate) fn lets_over(portal: &Portal, is_character: bool, is_craft: bool) -> bool {
-    !is_ramp(portal.spec.id) || is_character || portal.is_seamless() && !is_craft
+    let is_way = is_ramp(portal.spec.id) || is_gate(portal);
+    !is_way || is_character || portal.is_seamless() && !is_craft
 }
 
 const fn number(ship: SimId, nth: usize) -> u32 {
@@ -62,21 +67,51 @@ impl Universe {
         }
         let mut wanted: Vec<Portal> = Vec::new();
         for home in self.active_cell_ids() {
-            let Some(cell) = self.cell_mut(home) else {
-                continue;
-            };
-            for (ship, ramps) in ramps_down(cell.peek()) {
+            let down = (self.cell_mut(home)).map(|cell| ramps_down(cell.peek()));
+            for (ship, ramps) in down.into_iter().flatten() {
                 let Some(&inside) = insides.get(&ship).filter(|inside| **inside != home) else {
                     continue;
                 };
-                let ramps = ramps.iter().enumerate();
-                wanted.extend(ramps.filter_map(|(nth, ramp)| {
+                for (nth, ramp) in ramps.iter().enumerate() {
                     let id = number(ship, nth);
-                    portal(id, ramp, (inside, home))
-                }));
+                    let ramp = self.ramp_inside((home, ship), inside, (nth, ramp));
+                    let ramp = ramp.as_ref();
+                    wanted.extend(ramp.and_then(|ramp| portal(id, ramp, (inside, home))));
+                }
             }
         }
         self.replace_portals(wanted, |portal| is_ramp(portal.spec.id));
+    }
+
+    /// The ramp `nth` of `ship`, which is in the cell `home`, as somebody in the cell `inside`
+    /// of the ship sees it.
+    fn ramp_inside(
+        &mut self,
+        (home, ship): (CellId, SimId),
+        inside: CellId,
+        (nth, ramp): (usize, &Ramp),
+    ) -> Option<Seen> {
+        let class = self.cell_mut(home)?.craft_body(ship)?.class;
+        let vehicle = self.cell(home)?.sim().level().vehicles().vehicle(class)?;
+        if vehicle.inside_area().is_none() {
+            return Some(Seen {
+                ramp: *ramp,
+                in_area: false,
+            });
+        }
+        let mut ramps = vehicle.hardpoints.iter().filter(|h| h.is_ramp());
+        let door = vehicle.door_inside(&ramps.nth(nth)?.name);
+        // The place is on the floor, and the middle of the doorway is above it.
+        let door = self.door_of_ship(inside, door)?;
+        let middle = door.point([0.0, 0.0, ramp.half[2]]);
+        Some(Seen {
+            ramp: Ramp {
+                foot: vehicle.seen_inside().carry(&ramp.foot)?,
+                door: RigidState::at(CraftPos::from_metres(middle)?, door.rot),
+                half: ramp.half,
+            },
+            in_area: true,
+        })
     }
 
     /// Lets somebody go over a ramp, together with all who are attached to them. The
@@ -115,7 +150,10 @@ impl Universe {
             up.apply_metres(down.inverse().apply_metres(at))
         };
         let there = |[ahead, left]: [f32; 2], lift: f32| {
-            let beside = foot.turn([ahead, left, 0.0]);
+            let beside = match into {
+                true => door.turn([ahead, left, 0.0]),
+                false => foot.turn([ahead, left, 0.0]),
+            };
             let [x, y, z] = match into {
                 true => {
                     let at = climb(out.inverse().apply_metres(at), foot, door);
@@ -145,23 +183,42 @@ impl Universe {
     }
 }
 
+/// A ramp as somebody inside of its ship sees it.
+struct Seen {
+    ramp: Ramp,
+    /// The door of the ramp is a door or a waypoint of an area of the game.
+    in_area: bool,
+}
+
 /// The ramp with the number `id` between the cell inside of a ship and the one that the
 /// ship stands in. Both boxes are given along the axes of their doorways. There is none
 /// when a doorway is out of the reach of a cell.
-fn portal(id: u32, ramp: &Ramp, (inside, home): (CellId, CellId)) -> Option<Portal> {
-    let [near, far] = BOX_M.map(|metres| metres / collision::UNIT);
-    let [_, side, up] = ramp.half.map(|metres| metres / collision::UNIT);
-    let [lower, higher] = UNEVEN_M.map(|metres| metres / collision::UNIT);
+fn portal(id: u32, seen: &Seen, (inside, home): (CellId, CellId)) -> Option<Portal> {
+    let Seen { ramp, in_area } = seen;
+    let units = |metres: f32| metres / collision::UNIT;
+    let [near, far] = BOX_M.map(units);
+    let [_, side, up] = ramp.half.map(units);
+    let [lower, higher] = UNEVEN_M.map(units);
+    // The box inside begins at the door. That of an area reaches further, because the door is
+    // where the area has one.
+    let ([begins, ends], [low, high]) = match in_area {
+        true => {
+            let [low, high] = HIGH_M.map(units);
+            (BACK_M.map(units), [up + low, high - up])
+        }
+        false => ([near, far], [up; 2]),
+    };
+    let is_seamless = ramp.is_seamless() && !in_area;
     let mut portal = Portal::new(PortalSpec {
         id,
         cell_a: inside,
         cell_b: home,
-        a_to_b_min_units: [near, -side, -up],
-        a_to_b_max_units: [far, side, up],
+        a_to_b_min_units: [begins, -side, -low],
+        a_to_b_max_units: [ends, side, high],
         // From outside people come the other way, to the side of the ship.
         b_to_a_min_units: [-far, -side, -up - lower],
         b_to_a_max_units: [-near, side, up + higher],
-        band_half_depth_units: match ramp.is_seamless() {
+        band_half_depth_units: match is_seamless {
             true => BAND_M / collision::UNIT,
             false => 0.0,
         },

@@ -224,7 +224,8 @@ choice! {
 }
 
 record! {
-    /// The inside of a ship. All places are in metres from the middle of the ship. X is
+    /// The inside of a ship. It is a room that `walls` describes, or an area of the game that
+    /// `area` names. The places of the room are in metres from the middle of the ship. X is
     /// forward, Y is left and Z is up, as for the hull.
     pub struct InsideRecord {
         /// The rooms by their names. Each has a floor, a ceiling and four walls.
@@ -241,6 +242,9 @@ record! {
         windows: Vec<RoomBox> = Vec::new(),
         /// What stands in the rooms.
         furniture: Vec<PlacedRecord> = Vec::new(),
+        /// The area of the game that is the inside of the ship. A ship with an area has no
+        /// rooms, walls, windows or furniture of its own.
+        area: Option<InsideArea> = None,
     }
 }
 
@@ -366,6 +370,48 @@ record! {
         color: Option<[f32; 3]> = None,
         /// Whether the shape glows in its colour.
         glows: bool = false,
+    }
+}
+
+record! {
+    /// An area of the game that is the inside of a ship. The seats, their exits and the repair
+    /// spots of the ship are measured from the middle of the ship as always, and `at` and
+    /// `facing_deg` say where in the area that is. A game has each area once, so only one ship
+    /// at a time has it as its inside.
+    pub struct InsideArea {
+        /// The module of the area, such as `ebo_m12aa`.
+        module: String,
+        /// The modules of the other areas of the same ship. The doors of the game lead there,
+        /// and these areas fly with the ship too.
+        more: Vec<String> = Vec::new(),
+        /// Where the middle of the ship is in the area `module`, in metres. The areas of the
+        /// games are often larger than the hull, so it is best to let one place fit, such as
+        /// the cockpit.
+        at: [f32; 3] = [0.0; 3],
+        /// Where the front of the ship points in the area, in degrees. 0 is along the X axis
+        /// of the area, and 90 is along its Y axis.
+        facing_deg: f32 = 0.0,
+        /// Where people come in, for the ship's hardpoints of the kinds `dock`, `breach` and
+        /// `ramp`, each under the name of the hardpoint. One without an entry leads to the
+        /// place where the area `module` begins.
+        doors: BTreeMap<String, AreaDoor> = BTreeMap::new(),
+    }
+}
+
+record! {
+    /// Where people come into an area that is the inside of a ship. It is the place of a door or
+    /// a waypoint (`tag`), or a place of its own (`at`). The way back to the port or the ramp
+    /// begins behind that place.
+    pub struct AreaDoor {
+        /// The area, when it is one of the others of the ship. A ramp cannot lead there.
+        module: Option<String> = None,
+        /// The tag of a door or a waypoint. People come in there as they do in the game.
+        tag: Option<String> = None,
+        /// The place on the floor, in metres of the area.
+        at: Option<[f32; 3]> = None,
+        /// The direction in which people come in at `at`, in degrees like `facing_deg` of the
+        /// area.
+        facing_deg: f32 = 0.0,
     }
 }
 

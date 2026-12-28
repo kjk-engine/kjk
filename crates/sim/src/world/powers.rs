@@ -173,6 +173,19 @@ impl Scene<'_> {
         self.relation(a, b) == Relation::Hostile
     }
 
+    /// Whether the rules of a duel or a war let `a` heal `b`.
+    fn lets_help(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (self.people[a].id.0, self.people[b].id.0);
+        self.standing
+            .is_none_or(|standing| standing.adjusted().lets_help(a, b))
+    }
+
+    /// Whether somebody here has more than a faction of the game.
+    fn has_allegiances(&self) -> bool {
+        let has = |standing: crate::module::Standing<'_>| standing.adjusted().allegiances.is_some();
+        self.standing.is_some_and(has)
+    }
+
     /// Whether a power that friendly fire governs may take `b` from `a`.
     fn harms(&self, a: usize, b: usize) -> bool {
         !self.level.friendly_fire().spares(self.relation(a, b))
@@ -374,7 +387,7 @@ pub(super) fn force(
         ResMut<super::scripts::StandIns>,
     ),
     mut ordered: ResMut<super::scripts::Ordered>,
-    mut let_go: ResMut<super::scripts::LetGo>,
+    (mut let_go, mut helped): (ResMut<super::scripts::LetGo>, ResMut<sim_world::Helped>),
     scripts: Res<super::scripts::Scripts>,
     (history, rules, held, talking, in_combat, book, modes): (
         Res<super::history::History>,
@@ -516,6 +529,7 @@ pub(super) fn force(
         payments: 0,
         ordered: &mut ordered.0,
         let_go: &mut let_go.0,
+        helped: &mut helped.0,
         deferred: &scripts.state.delayed,
         library: level.0.scripts().map(|library| &**library),
         regeneration: level
@@ -681,6 +695,8 @@ struct Cast<'a, 'b> {
     /// The scripted grips let go (`scripts::LetGo`), and the scripts'
     /// deferred code, whose ticks a scripted grip holds for.
     let_go: &'a mut Vec<(script_ncs::vm::ObjectId, u16, script_ncs::vm::ObjectId)>,
+    /// Who healed whom, for the rules of duels and wars (`sim_world::Helped`).
+    helped: &'a mut Vec<(SimId, SimId)>,
     deferred: &'a [crate::script::Delayed],
     library: Option<&'a crate::script::Library>,
     /// TSL's natural healing, unless a script turned it off
@@ -2066,6 +2082,7 @@ impl Cast<'_, '_> {
         let origin = self.person(at).ps.origin;
         let hurt: Vec<usize> = (0..self.fighters.len())
             .filter(|&them| self.scene.side(at, them) && self.fighters[them].alive())
+            .filter(|&them| self.scene.lets_help(at, them))
             .filter(|&them| {
                 self.fighters[them].hp < i32::from(self.person(them).sheet.max_hp) * 100
             })
@@ -2090,6 +2107,10 @@ impl Cast<'_, '_> {
             let max_hp = self.person(them).sheet.max_hp;
             let fighter = &mut self.fighters[them];
             fighter.hp = (fighter.hp + points(each, max_hp)).min(i32::from(max_hp) * 100);
+            if them != at && self.scene.has_allegiances() {
+                let (by, to) = (self.person(at).id, self.person(them).id);
+                self.helped.push((by, to));
+            }
         }
     }
 

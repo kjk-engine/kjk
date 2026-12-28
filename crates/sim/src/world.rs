@@ -176,6 +176,7 @@ mod mod_prices;
 #[cfg(feature = "probes")]
 pub mod mod_probes;
 mod mod_screens;
+mod mod_sync;
 pub(crate) mod mod_systems;
 #[cfg(feature = "probes")]
 pub mod own_item_probes;
@@ -723,11 +724,11 @@ fn thrown(
     ];
 }
 
-use sim_world::Heals;
 #[cfg(feature = "probes")]
 use sim_world::Sides;
 use sim_world::Targets;
 use sim_world::combat::damage::held_with_rules;
+use sim_world::{Heal, Heals};
 
 fn held(sheet: &Sheet, fighter: &Fighter) -> crate::combat::Weapon {
     held_with_rules(sheet, fighter, &rules::DEFAULTS)
@@ -1001,6 +1002,7 @@ pub struct SimWorld {
     rows: QueryState<EntityRow, bevy_ecs::query::Allow<Away>>,
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
     craft_rows: crafts::CraftRows,
+    chart_rows: QueryState<&'static sim_world::travel::Charts>,
     live_ids_scratch: Vec<SimId>,
     needs_full_prune: bool,
 }
@@ -1153,6 +1155,11 @@ impl SimWorld {
     pub fn set_show_replies(&mut self, on: bool) {
         let scripts = &mut self.world.resource_mut::<scripts::Scripts>();
         scripts.state.talk.hide_replies = !on;
+    }
+
+    /// Whether the players see the replies that somebody chooses ([`Self::set_show_replies`]).
+    pub fn shows_replies(&self) -> bool {
+        !self.script_state().talk.hide_replies
     }
 
     /// Whether targeted blocks apply. They apply only under the Advanced

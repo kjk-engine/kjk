@@ -90,6 +90,7 @@ impl Universe {
             ..begins.config
         };
         let share = begins.share.checked().ok_or("there is no such universe")?;
+        (begins.level.check_areas(begins.max_active_cells)).map_err(|why| why.to_string())?;
         // Nothing in the first cell can have a number of another universe, so the cell comes
         // to one that is there already.
         let nothing = begins.level.as_open_space();

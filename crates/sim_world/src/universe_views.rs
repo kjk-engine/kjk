@@ -266,6 +266,9 @@ pub struct PartyFacts {
     /// A switch of the combat mode is asked for or waits, and one of the cells
     /// blocks it, for example with a conversation. It waits in every cell then.
     pub mode_switch_waits: bool,
+    /// The seats that go along when a seat leaves for another module. It is empty when
+    /// everybody in the cell goes along.
+    pub goes_with: BTreeMap<Seat, BTreeSet<Seat>>,
 }
 
 /// The [`PartyFacts`] of a tick, as one cell sees them. All cells share them.

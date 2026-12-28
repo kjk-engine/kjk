@@ -40,6 +40,8 @@ pub extern "C" fn init_post_load() {}
 
 /// `[vehicle.handling.stalls]`
 const STALLS: u32 = method("stalls");
+/// `[vehicle.handling.toils]`
+const TOILS: u32 = method("toils");
 /// The only component of the mod, `[components.plates]`.
 const PLATES: u32 = 0;
 /// `[vehicle.parts.looks]`, `[vehicle.parts.breaks]` and `[vehicle.parts.clerk]`
@@ -63,6 +65,12 @@ pub unsafe extern "C" fn kjk_handling(input: *const u8, _: u32, output: *mut u8,
     // Every call counts itself, so that the checks see what is kept.
     let mut state = ctx.state;
     state[0] = state[0].wrapping_add(1);
+    if ctx.model == TOILS {
+        // It works until its fuel is gone.
+        loop {
+            state[0] = core::hint::black_box(state[0].wrapping_add(1));
+        }
+    }
     if ctx.model == STALLS {
         if ctx.translate[0] > 0.9 {
             core::arch::wasm32::unreachable()

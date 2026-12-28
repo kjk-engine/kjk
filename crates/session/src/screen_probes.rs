@@ -6,13 +6,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sim::Seat;
+use sim::WorldConfig;
 use sim::action::{Action, ScreenUse};
+use sim::combat::Relation;
+use sim::interact_probes::{Post, Stage};
 use sim::inventory::PARTY;
 use sim::mod_probes::Game;
 use sim::notice::{ModScreen, Notice, Screen};
 use sim::probe::{Checks, check};
+use sim_core::InternId;
 use sim_core::campaign::Owner;
 use sim_core::cold_cx::{KvSync, KvValue};
+use sim_core::faction::Membership;
 use sim_core::screens::{Cell, Page};
 
 use crate::interop_probes::{Modules, SAMPLES, Scratch, Screen as Drawing, opened};
@@ -474,29 +479,127 @@ fn terminal(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Stri
     ))
 }
 
-/// Two players use the sample Faction Ledger. One of them joins a guild and rises in rank.
-fn ledger(scratch: &Scratch) -> Result<(bool, String), String> {
-    const ID: &str = "faction-ledger";
-    const DOCKS: &str = "faction-ledger:faction/dock_guild";
+const LEDGER: &str = "faction-ledger";
+const DOCKS: InternId = InternId::of("faction-ledger:faction/dock_guild");
+const SMUGGLERS: InternId = InternId::of("faction-ledger:faction/smugglers");
+
+/// A game of `seats` players with the sample Faction Ledger, its built module and its guilds.
+/// `posts` says where characters stand who are nobody's enemy.
+fn guilds(
+    scratch: &Scratch,
+    modules: &Modules,
+    seats: u8,
+    posts: &[Post],
+) -> Result<Stage, String> {
     const FILES: [&str; 3] = ["mod.toml", "scripts/ledger.rhai", "records/guilds.rec.toml"];
-    let (from, root) = (Path::new(SAMPLES).join(ID), scratch.folder().join(ID));
-    for file in FILES {
+    let (from, root) = (
+        Path::new(SAMPLES).join(LEDGER),
+        scratch.folder().join(LEDGER),
+    );
+    let mut files = FILES.map(|file| (file, from.join(file))).to_vec();
+    files.push(("faction_ledger.wasm", modules.guilds.clone()));
+    for (file, from) in files {
         let to = root.join(file);
         let folder = to.parent().ok_or("a file has no folder")?;
         std::fs::create_dir_all(folder).map_err(|why| why.to_string())?;
-        std::fs::copy(from.join(file), &to).map_err(|why| format!("{file}: {why}"))?;
+        std::fs::copy(&from, &to).map_err(|why| format!("{}: {why}", from.display()))?;
     }
     let records = std::fs::read_to_string(root.join(FILES[2])).map_err(|why| why.to_string())?;
     let records = record::parse_record_toml(&records, FILES[2])?;
-    let records = faction_builtin::records()?.with(&[(ID.to_string(), records)])?;
+    let records = faction_builtin::records()?.with(&[(LEDGER.to_string(), records)])?;
     let catalog =
         faction_builtin::catalog(&records).map_err(|problems| record::list_problems(&problems))?;
     let mods = Arc::new(opened(&[root])?);
-    let mut game = Game::with_mods_on(2, mods, |level| {
+    let config = WorldConfig {
+        seats,
+        ..WorldConfig::one_seat()
+    };
+    let mut stage = Stage::with_mods(config, mods, posts, |level| {
         level.with_faction_records(Arc::new(catalog))
     })?;
-    game.steps(2);
-    game.told();
+    stage.game.steps(2);
+    stage.game.told();
+    Ok(stage)
+}
+
+/// The calls of mods that failed.
+fn faults(game: &Game) -> Vec<String> {
+    let costs = game.world.mod_costs();
+    let found = costs.iter().map(|cost| cost.events.last_fault.clone());
+    found.flatten().collect()
+}
+
+/// A player joins the Dock Guild and rises in it. The price of a merchant falls each time, and a
+/// smuggler becomes an enemy. Nothing changes for the other player, who joins nobody.
+fn membership(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
+    // The smuggler stands behind the wall in the middle of the ground.
+    let post = Post {
+        at: [1.0, -3.0],
+        ..Post::default()
+    };
+    let mut stage = guilds(scratch, modules, 2, &[post])?;
+    let smuggler = stage.guards[0];
+    let game = &mut stage.game;
+    let [who, other] = [game.players[0], game.players[1]];
+    game.give(game.store.0, "blade", 1, true)?;
+    let mut state = game.world.script_state().clone();
+    let factions = Arc::make_mut(&mut state.mods.factions);
+    let faction = SMUGGLERS;
+    (factions.members).insert(smuggler.0, vec![Membership { faction, rank: 0 }]);
+    game.world.set_script_state(state);
+    let press = |game: &mut Game, control: &str| {
+        let used = ScreenUse::Press {
+            control: control.to_string(),
+            row: None,
+            number: 0,
+        };
+        game.step([(0, Action::UseScreen(Box::new(used)))]);
+        game.steps(4);
+    };
+    let screen = format!("{LEDGER}:ledger");
+    let opened = ScreenUse::Opened { screen };
+    game.step([(0, Action::UseScreen(Box::new(opened)))]);
+    let mut seen = Vec::new();
+    for control in ["", "BTN_JOIN", "BTN_RISE"] {
+        if control == "BTN_RISE" {
+            let store = game.store;
+            for _ in 0..5 {
+                game.tell("character.died", &[], [Some(store), Some(who)]);
+            }
+            game.steps(2);
+        }
+        if !control.is_empty() {
+            press(game, control);
+        }
+        game.open_store(who);
+        game.open_store(other);
+        // The merchant asks for new prices once a second.
+        game.steps(130);
+        seen.push([who, other].map(|player| {
+            let price = game.last.goods.offer(player.0, true, "blade");
+            let relation = game.relation(smuggler, player);
+            (price, relation == Some(Relation::Hostile))
+        }));
+    }
+    let usual = seen[0][0].0.ok_or("the merchant has no price")?;
+    let less = |percent: u32| Some(usual * (100 - percent) / 100);
+    let wanted = [(less(0), false), (less(5), true), (less(10), true)];
+    let faults = faults(game);
+    let is_right = usual > 20
+        && seen.iter().map(|of| of[0]).eq(wanted)
+        && seen.iter().all(|of| of[1] == (Some(usual), false))
+        && faults.is_empty();
+    Ok((
+        is_right,
+        format!(
+            "What a blade costs, and whether the smuggler is an enemy, for the player who joins and for the other one: {seen:?}. Faults: {faults:?}"
+        ),
+    ))
+}
+
+/// Two players use the sample Faction Ledger. One of them joins a guild and rises in rank.
+fn ledger(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
+    let mut game = guilds(scratch, modules, 2, &[])?.game;
     let who = game.players[0];
     let act = |seat: u8, used| (seat, Action::UseScreen(Box::new(used)));
     let ask = |table: &str| ScreenUse::Ask {
@@ -563,18 +666,13 @@ fn ledger(scratch: &Scratch) -> Result<(bool, String), String> {
     ];
     let state = game.world.script_state();
     let members = &state.mods.factions.members;
-    let docks = sim_core::InternId::of(DOCKS);
     let rank = members.get(&who.0).and_then(|of| {
-        let own = of.iter().find(|member| member.faction == docks);
+        let own = of.iter().find(|member| member.faction == DOCKS);
         own.map(|member| member.rank)
     });
     let mark = ranks.rows.iter().find(|(_, cells)| cells[0] == ">");
     let mark = mark.map(|(_, cells)| cells[1].clone());
-    let costs = game.world.mod_costs();
-    let faults: Vec<_> = costs
-        .iter()
-        .filter_map(|cost| cost.events.last_fault.clone())
-        .collect();
+    let faults = faults(&game);
     let is_right = is_listed
         && said == wanted
         && rank == Some(1)
@@ -612,6 +710,13 @@ pub fn probes(modules: &Modules) -> Checks {
             "the Market Terminal of Dynamic Economy",
             of(&|scratch| terminal(scratch, modules)),
         ),
-        ("the Faction Ledger", of(&ledger)),
+        (
+            "the Faction Ledger",
+            of(&|scratch| ledger(scratch, modules)),
+        ),
+        (
+            "what a member of a guild gets",
+            of(&|scratch| membership(scratch, modules)),
+        ),
     ]
 }

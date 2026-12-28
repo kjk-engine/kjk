@@ -41,3 +41,7 @@ module = "bounty_prices.wasm"
 [wasm.hooks]
 kjk_on_event = 0
 kjk_service_call = 0
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

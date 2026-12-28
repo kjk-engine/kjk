@@ -289,6 +289,15 @@ impl<const KIND: u8> IdCounter<KIND> {
         None
     }
 
+    /// This counter when every number before `next` is given out. There is no answer when
+    /// `next` is not in the run from which the next number comes.
+    fn counted_on(mut self, next: u32) -> Option<Self> {
+        let run = self.spans.iter_mut().find(|span| span.left() > 0)?;
+        let count = next.checked_sub(run.next)?;
+        (count < run.left()).then(|| run.cut(count))?;
+        Some(self)
+    }
+
     /// Moves the used up runs to the back.
     fn close_ranks(&mut self) {
         self.spans.sort_by_key(|span| span.left() == 0);
@@ -369,6 +378,17 @@ impl CellIds {
     /// The runs of each kind, in the order of [`IdKind::ALL`].
     const fn runs(&self) -> [[IdSpan; SPANS]; IdKind::ALL.len()] {
         [self.entity.spans, self.item.spans, self.effect.spans]
+    }
+
+    /// These counters after a copy of the cell has counted on as a world alone, to where
+    /// `alone` is now. There is no answer when the copy gave out numbers that this cell
+    /// has not leased.
+    pub fn counted_on(&self, alone: &Self) -> Option<Self> {
+        Some(Self {
+            entity: self.entity.counted_on(alone.entity.peek())?,
+            item: self.item.counted_on(alone.item.peek())?,
+            effect: self.effect.counted_on(alone.effect.peek())?,
+        })
     }
 
     /// Whether something could not be made since the last lease, because no

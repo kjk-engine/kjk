@@ -73,6 +73,7 @@ resources! {
         torsos: sim_world::TorsoSent,
         hits: super::Hits,
         heals: sim_world::Heals,
+        helped: sim_world::Helped,
         blades: sim_world::Blades,
         casts: sim_world::Casts,
         opened: super::scripts::Opened,

@@ -17,7 +17,7 @@ Three samples belong to this document.
 - `samples/mods/bounty-board` is a script. It pays a reward when certain creatures die.
 - `samples/mods/bounty-prices` is a WebAssembly module with a service. The Bounty Board asks it
   how much a bounty is worth.
-- `samples/mods/faction-ledger` is a script. It adds three guilds with ranks, and a screen that
+- `samples/mods/faction-ledger` is a script with a small module for its prices. It adds three guilds with ranks, and a screen that
   shows them.
 
 ## The manifest
@@ -53,7 +53,14 @@ conditions = ["has_bounty"]
 [events.subscribe]
 "bounty.*" = true
 "character.died" = { with_player = true }
+
+[streaming]
+multi_cell = true
 ```
+
+`multi_cell = true` says that the script works when several areas are active at once. A server
+refuses a script without it. `docs/MODS.md`, "Mods in a game with several active areas", says what
+to check before.
 
 `[scripts]` has these keys. Only `entry` is needed.
 

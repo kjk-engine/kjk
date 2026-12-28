@@ -446,6 +446,48 @@ impl Level {
         self.mods.as_ref()
     }
 
+    /// New hooks for a world in this level. They are those of the mods, those of the crates in
+    /// native code (`SimPlugin::hooks`) and the combat modes.
+    pub(crate) fn make_hooks(&self) -> crate::hooks::Hooks {
+        let mut hooks = self
+            .mods()
+            .map_or_else(Default::default, |mods| mods.hooks());
+        let plugins = self.stage_plugins();
+        let native = plugins.iter().filter_map(|plugin| plugin.hooks());
+        for (nth, of) in (0..).zip(native) {
+            hooks.add_native(nth, of);
+        }
+        hooks.merge_combat_modes(self.combat_modes());
+        hooks
+    }
+
+    /// The mods whose versions a save of this level keeps, and the crates in native code that have
+    /// a version of their own (`NativeHooks::schema_version`).
+    pub(crate) fn saved_records(&self) -> Vec<sim_core::cold_cx::SavedModRecord> {
+        let mut records = self
+            .mods()
+            .map_or_else(Vec::new, |mods| mods.mod_records().to_vec());
+        let plugins = self.stage_plugins();
+        let native = plugins.iter().filter_map(|plugin| plugin.hooks());
+        let native = native.filter(|native| native.schema_version > 0);
+        records.extend(
+            native.map(|native| crate::hooks::native_record(&native.id, native.schema_version)),
+        );
+        records
+    }
+
+    /// Whether the mods of the level work with `most` active areas at once. The error names those
+    /// that do not say so in their `mod.toml` (`[streaming].multi_cell`).
+    pub fn check_areas(&self, most: u8) -> Result<(), InstallError> {
+        let bound = self.mods().map_or(&[][..], |mods| mods.one_area());
+        match most > 1 && !bound.is_empty() {
+            true => Err(InstallError::OneArea {
+                mods: bound.to_vec(),
+            }),
+            false => Ok(()),
+        }
+    }
+
     /// Returns every `[sim]` mode specification on this level from both profile
     /// mods and built-in combat modes in ascending `mod_index` order.
     #[inline]
@@ -781,7 +823,8 @@ impl Level {
 
     /// The room inside of the ship with the record `ship`, with the vehicles, the star
     /// systems and the mods of this level. The middle of the room is the middle of the ship.
-    /// There is none when the record describes no room.
+    /// There is none when the record describes no room, or when the inside is an area of the
+    /// game.
     pub fn inside_of(&self, ship: InternId) -> Option<Level> {
         let inside = self.vehicles.vehicle(ship)?.inside.as_ref()?;
         let solids = inside

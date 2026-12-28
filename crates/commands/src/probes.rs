@@ -713,6 +713,17 @@ fn cheat_orders() -> Result<String, String> {
                 "skiptime 480",
                 Ok(vec![Effect::Order(Action::SkipTime { seconds: 28_800 })]),
             ),
+            (
+                "challenge accept",
+                Ok(vec![Effect::Order(Action::AnswerAgreement {
+                    number: None,
+                    accept: true,
+                })]),
+            ),
+            (
+                "challenge giveup",
+                Ok(vec![Effect::Order(Action::GiveUp)]),
+            ),
             ("voyage stop", travel(TravelOrder::Stop)),
             ("voyage cruise", travel(TravelOrder::Go(Goal::Cruise(None)))),
             (
@@ -814,7 +825,7 @@ fn completion() -> Result<String, String> {
         |list: &[&str]| -> Vec<String> { list.iter().map(|name| name.to_string()).collect() };
     cases(
         &[
-            ("spa", names(&["spawn"])),
+            ("spa", names(&["spawn", "space"])),
             ("spawn g_s", names(&["g_sithtroop01", "g_sithtroop05"])),
             ("spawn jedi", names(&["g_darkjedi01"])),
             ("attribute w", names(&["wisdom"])),
@@ -822,7 +833,7 @@ fn completion() -> Result<String, String> {
             ("level jedi", names(&["JediGuardian", "JediWeaponMaster"])),
             ("arena sp", names(&["spawn"])),
             ("ARENA sp", names(&["spawn"])),
-            ("heal; spa", names(&["spawn"])),
+            ("heal; spa", names(&["spawn", "space"])),
             (
                 "help cl",
                 names(&["clear", "clearfoes", "clip", "vehicle", "reloadvehicles"]),

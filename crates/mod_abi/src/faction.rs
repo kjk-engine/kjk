@@ -7,9 +7,10 @@
 //! A mod never changes any of it itself. It asks for a change, and the host carries it out after
 //! all hooks of the tick or refuses it. A change that happens gives one of the events
 //! `faction.reputation.changed`, `faction.rank.changed`, `faction.membership.changed`,
-//! `faction.relation.changed`, `relation.agreement.started`, `relation.agreement.ended`,
-//! `relation.wanted.changed` and `relation.group.changed`. A change that is refused gives the
-//! event `change.refused`.
+//! `faction.relation.changed`, `faction.disguise.changed`, `relation.agreement.asked`,
+//! `relation.agreement.started`, `relation.agreement.ended`, `relation.wanted.changed`,
+//! `relation.group.changed`, `relation.safe_zone.changed` and `relation.protected.changed`. A
+//! change that is refused gives the event `change.refused`.
 
 use crate::campaign::Owner;
 
@@ -28,6 +29,8 @@ pub const IMPORT_RANK: &str = "faction_rank";
 pub const IMPORT_LIST_FACTIONS: &str = "list_actor_factions";
 /// `relation_of(a, b) -> regard`
 pub const IMPORT_RELATION_OF: &str = "relation_of";
+/// `may_hurt(a, b) -> 0 | 1`
+pub const IMPORT_MAY_HURT: &str = "may_hurt";
 /// `list_agreements(owner_kind, owner, skip, out, max_rows) -> rows`
 pub const IMPORT_LIST_AGREEMENTS: &str = "list_agreements";
 /// `read_wanted(owner_kind, owner, faction) -> bounty`
@@ -56,6 +59,14 @@ pub const IMPORT_SET_WANTED: &str = "set_wanted";
 pub const IMPORT_CLEAR_WANTED: &str = "clear_wanted";
 /// `set_group(who, group) -> 0`
 pub const IMPORT_SET_GROUP: &str = "set_group";
+/// `set_safe_zone(who, metres) -> 0`
+pub const IMPORT_SET_SAFE_ZONE: &str = "set_safe_zone";
+/// `set_protected(who, on) -> 0`
+pub const IMPORT_SET_PROTECTED: &str = "set_protected";
+/// `set_disguise(who, faction) -> 0`
+pub const IMPORT_SET_DISGUISE: &str = "set_disguise";
+/// `clear_disguise(who) -> 0`
+pub const IMPORT_CLEAR_DISGUISE: &str = "clear_disguise";
 /// `create_faction(id, id_len, title, title_len, like) -> 0`
 pub const IMPORT_CREATE_FACTION: &str = "create_faction";
 /// `remove_faction(faction) -> 0`
@@ -100,8 +111,8 @@ impl Regard {
     }
 }
 
-/// What two sides agreed on. A truce makes them friends, and each other kind makes them
-/// enemies.
+/// What two sides agreed on. A truce makes them friends. A bounty lets the first side attack the
+/// second one. Each other kind makes them enemies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum AgreementKind {
@@ -110,19 +121,23 @@ pub enum AgreementKind {
     Boarding = 2,
     Hunt = 3,
     Truce = 4,
+    /// The contract of a bounty hunter. The first side may attack the second one, which may fight
+    /// back. It counts after the groups of players.
+    Bounty = 5,
 }
 
 impl AgreementKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Duel,
         Self::War,
         Self::Boarding,
         Self::Hunt,
         Self::Truce,
+        Self::Bounty,
     ];
 
     /// The words of the kinds, as events and scripts have them.
-    pub const WORDS: [&'static str; 5] = ["duel", "war", "boarding", "hunt", "truce"];
+    pub const WORDS: [&'static str; 6] = ["duel", "war", "boarding", "hunt", "truce", "bounty"];
 
     pub fn of_number(number: u8) -> Option<Self> {
         Self::ALL.get(usize::from(number)).copied()
@@ -135,11 +150,6 @@ impl AgreementKind {
     pub fn of_word(word: &str) -> Option<Self> {
         let at = Self::WORDS.iter().position(|of| *of == word)?;
         Some(Self::ALL[at])
-    }
-
-    /// Whether the two sides fight each other.
-    pub const fn is_fight(self) -> bool {
-        !matches!(self, Self::Truce)
     }
 }
 
@@ -241,6 +251,8 @@ pub mod faction {
         fn faction_rank(who: u32, faction: u64, out: *mut i32) -> i32;
         fn list_actor_factions(who: u32, out: *mut MemberRow, rows: u32) -> i32;
         fn relation_of(a: u32, b: u32) -> i32;
+        #[link_name = "may_hurt"]
+        fn can_hurt(a: u32, b: u32) -> i32;
         fn list_agreements(
             kind: u32,
             which: u64,
@@ -265,6 +277,14 @@ pub mod faction {
         fn ask_unwanted(kind: u32, which: u64, faction: u64) -> i32;
         #[link_name = "set_group"]
         fn ask_group(who: u32, group: u32) -> i32;
+        #[link_name = "set_safe_zone"]
+        fn ask_safe_zone(who: u32, metres: u32) -> i32;
+        #[link_name = "set_protected"]
+        fn ask_protected(who: u32, on: u32) -> i32;
+        #[link_name = "set_disguise"]
+        fn ask_disguise(who: u32, faction: u64) -> i32;
+        #[link_name = "clear_disguise"]
+        fn ask_no_disguise(who: u32) -> i32;
         #[link_name = "create_faction"]
         fn ask_faction(
             id: *const u8,
@@ -331,6 +351,14 @@ pub mod faction {
         // SAFETY: the host defines the import with this signature.
         let found = maybe(unsafe { relation_of(a, b) })?;
         Ok(found.and_then(|number| Regard::of_number(number as i32)))
+    }
+
+    /// Whether an attack of `a` that is meant for `b` does damage. [`regard`] says who attacks on
+    /// sight, which is another question. `None` when one of them is not here.
+    pub fn may_hurt(a: u32, b: u32) -> Result<Option<bool>, i32> {
+        // SAFETY: the host defines the import with this signature.
+        let found = maybe(unsafe { can_hurt(a, b) })?;
+        Ok(found.map(|number| number != 0))
     }
 
     /// Reads the agreements in which `owner` is a side into `rows`, without the first `skip`
@@ -472,6 +500,32 @@ pub mod faction {
     pub fn set_group(who: u32, group: u32) -> Result<(), i32> {
         // SAFETY: the host defines the import with this signature.
         asked(unsafe { ask_group(who, group) })
+    }
+
+    /// Asks that nobody can hurt anybody within `metres` of a character, a thing or a craft. With
+    /// 0 metres the safe zone ends.
+    pub fn set_safe_zone(who: u32, metres: u32) -> Result<(), i32> {
+        // SAFETY: the host defines the import with this signature.
+        asked(unsafe { ask_safe_zone(who, metres) })
+    }
+
+    /// Asks that the story protects a character or a craft, or that it no longer does. Nobody can
+    /// hurt them, and they can hurt nobody.
+    pub fn set_protected(who: u32, on: bool) -> Result<(), i32> {
+        // SAFETY: the host defines the import with this signature.
+        asked(unsafe { ask_protected(who, u32::from(on)) })
+    }
+
+    /// Asks that others take a character for a member of this faction.
+    pub fn set_disguise(who: u32, faction: u64) -> Result<(), i32> {
+        // SAFETY: the host defines the import with this signature.
+        asked(unsafe { ask_disguise(who, faction) })
+    }
+
+    /// Asks that the disguise of a character ends.
+    pub fn clear_disguise(who: u32) -> Result<(), i32> {
+        // SAFETY: the host defines the import with this signature.
+        asked(unsafe { ask_no_disguise(who) })
     }
 
     /// Asks for a new faction with the id `my_mod:faction/<name>`. It gets the ranks and the

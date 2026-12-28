@@ -170,16 +170,27 @@ impl Group {
 
 /// Puts the character of `seat` on the deck of the ship.
 pub(crate) fn stand_in(drive: &mut Drive, seat: Seat, place: [f32; 2]) -> Result<(), String> {
-    let body = drive.snapshot()?.body(seat).ok_or("a player is gone")?.id;
+    stand_at(drive, seat, (ABOARD, [place[0], place[1], FLOOR_M]))
+}
+
+/// Puts a player into the cell `to`, with the soles at `place`, in metres.
+pub(crate) fn stand_at(
+    drive: &mut Drive,
+    seat: Seat,
+    (to, place): (CellId, [f32; 3]),
+) -> Result<(), String> {
     let universe = &mut drive.universe;
-    if !universe.rehome_entity(body, SPACE, ABOARD) {
-        return Err(format!("{seat:?} does not get into the ship"));
+    let from = universe.seat_cell(seat).ok_or("a player is in no cell")?;
+    let body = (universe.cell_mut(from)).and_then(|cell| Some(cell.snapshot().body(seat)?.id));
+    let body = body.ok_or("a player is gone")?;
+    if from != to && !universe.rehome_entity(body, from, to) {
+        return Err(format!("{seat:?} does not get into {to:?}"));
     }
-    let mut origin = [place[0], place[1], FLOOR_M].map(|metres| metres / UNIT);
+    let mut origin = place.map(|metres| metres / UNIT);
     origin[2] -= sim::motion::SOLE_Z;
-    let inside = universe.cell_mut(ABOARD).ok_or("the ship has no inside")?;
-    let is_there = inside.sim_mut().put_character(body, origin);
-    (is_there.then_some(())).ok_or(format!("{seat:?} is not in the ship"))
+    let cell = universe.cell_mut(to).ok_or("the cell does not run")?;
+    let is_there = cell.sim_mut().put_character(body, origin);
+    (is_there.then_some(())).ok_or(format!("{seat:?} is not in {to:?}"))
 }
 
 /// Flies the ship of the player `GROUP + nth` around the station. The goal is always

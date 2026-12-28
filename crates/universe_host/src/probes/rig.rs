@@ -236,6 +236,7 @@ impl Setup {
             living: 0,
             max_active: usize::MAX,
             no_room: BTreeSet::new(),
+            called: BTreeSet::new(),
         })
     }
 
@@ -306,6 +307,8 @@ pub(super) struct RigCells {
     max_active: usize,
     /// The cells for which a character waits and that have no room.
     no_room: BTreeSet<CellId>,
+    /// The cells of the modules that players wait for.
+    called: BTreeSet<CellId>,
 }
 
 impl Cells for RigCells {
@@ -327,6 +330,20 @@ impl Cells for RigCells {
         self.max_active = max_active;
     }
 
+    fn modules_wanted(&mut self, modules: &[String]) -> Vec<String> {
+        let mut missing = modules.to_vec();
+        missing.retain(|name| {
+            let has = |cell: &&Planned| {
+                let module = cell.level.module();
+                module.is_some_and(|module| module.name.eq_ignore_ascii_case(name))
+            };
+            let cell = self.cells.values().find(has).map(|cell| cell.id);
+            self.called.extend(cell);
+            cell.is_none()
+        });
+        missing
+    }
+
     fn choose(
         &mut self,
         tick: u64,
@@ -336,9 +353,14 @@ impl Cells for RigCells {
         let mut changes = Vec::new();
         // The cells for which a character waits come first. Without room, a
         // cell that is only near is stored for them.
-        let (first, others): (Vec<CellId>, Vec<CellId>) = (used.keys())
+        let called = std::mem::take(&mut self.called);
+        let all: BTreeSet<&CellId> = used.keys().chain(&called).collect();
+        let is_first = |cell: &CellId| {
+            called.contains(cell) || used.get(cell).is_some_and(|used| used.waited_for)
+        };
+        let (first, others): (Vec<CellId>, Vec<CellId>) = (all.into_iter())
             .filter(|cell| !active.contains(cell))
-            .partition(|cell| used[cell].waited_for);
+            .partition(|cell| is_first(cell));
         let limit = self.room.min(self.max_active);
         let occupied = active.len().saturating_add(self.living);
         let free = limit.saturating_sub(occupied);

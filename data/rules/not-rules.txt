@@ -1461,6 +1461,10 @@ crates/sim/src/universe_docks.rs BOX_M  # how far behind a doorway a character i
 crates/sim/src/universe_docks.rs DOORWAY  # a bit flag in the number of a portal
 crates/sim/src/universe_band.rs LETS_GO  # in which of two cells a fight at a portal is, not what happens in it: how much farther an enemy is when it no longer keeps a character
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
+crates/sim/src/universe_io.rs IS_OPEN  # a bit flag of a stored move to another module: when its cell opened is stored too
+crates/sim/src/universe_io.rs MOVES_PLAYERS  # a bit flag beside the stored rule about whom a script moves to another module
+crates/sim/src/universe_io.rs ONE_CELL  # a bit flag of a stored move to another module: only one cell moves
+crates/sim/src/universe_io.rs ONE_GROUP  # a bit flag of a stored move to another module: only some players move
 crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
 crates/sim/src/universe_io.rs UNIVERSE_REC_FORMAT  # format version for KJRU multi-cell universe recordings
 crates/sim/src/universe_near.rs AHEAD_S  # what a client restores to predict its own character: for how many seconds of flight it looks ahead of a craft that the player steers
@@ -1668,6 +1672,7 @@ crates/mod_abi/src/faction.rs MOST_RELATION  # the end of the scale on which mod
 crates/mod_abi/src/faction.rs MOST_REPUTATION  # the end of the scale on which mods write fame and infamy
 crates/mod_abi/src/faction.rs WORDS  # the names of the kinds of agreements for scripts
 crates/sim/src/script/factions.rs DAY_MS  # a unit, how many milliseconds a day has
+crates/sim/src/script/factions.rs HAS_MORE  # a bit flag of the snapshot, more follows the rivals of an area
 crates/sim/src/snapshot.rs HAS_ALLEGIANCES  # a bit flag of the snapshot, the area has characters with factions of mods
 crates/sim_world/src/factions.rs FIRST_LABEL  # the first number after the 256 factions of the game
 crates/mod_abi/src/interact.rs ACTOR_FUEL  # a limit on the work of a mod in a call
@@ -1834,6 +1839,8 @@ crates/sim/src/action.rs ORDER_CRAFT  # a player action's wire tag
 crates/sim/src/action.rs ORDER_WING  # a player action's wire tag
 crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
 crates/sim/src/action.rs USE_SCREEN  # a player action's wire tag
+crates/sim/src/action.rs ANSWER_AGREEMENT  # a player action's wire tag
+crates/sim/src/action.rs GIVE_UP  # a player action's wire tag
 crates/sim/src/fight_groups.rs LOOK_TICKS  # the fight is looked at once in so many ticks, which is a quarter of a second
 crates/sim/src/fight_groups.rs START_M_S  # how fast both groups fly at the start, in metres per second
 crates/sim/src/fight_groups.rs TICK_MS  # the length of a tick, as in the game
@@ -1849,6 +1856,8 @@ crates/sim/src/script/vehicles.rs NOBODY  # what `GetVehicleFaction` gives when 
 crates/sim/src/script/vehicles.rs PARTY  # the number of the party among the factions (`VEHICLE_FACTION_PARTY`)
 crates/sim/src/snapshot.rs HAS_BOARDINGS  # set in the number of standings when the boardings follow them
 crates/sim/src/universe_boarding.rs BEHIND_M  # where somebody comes out behind a port: how far behind it and how far to the side, in metres
+crates/sim/src/universe_ports.rs BACK_M  # how far behind the place where people come out of a port into an area the way back begins and ends, in metres
+crates/sim/src/universe_ports.rs HIGH_M  # how far the way back to a port reaches below and above the floor of the area, in metres
 crates/sim/src/universe_ramps.rs ASIDE_M  # how far beside the ramp somebody is put when another one stands in front of it: along the way out and to the left, in metres
 crates/sim/src/universe_ramps.rs LIFTS_M  # how much higher somebody is put when the ground is in the way, in metres
 crates/sim/src/universe_ramps.rs RAMP  # the bit that the number of every ramp has
@@ -1989,8 +1998,15 @@ crates/space_core/src/hyperdrive.rs KEYS  # model key schema table for the built
 crates/space_core/src/hyperdrive.rs MOST_SHIPS  # So many ships are the most that one place in space can have at full detail
 crates/space_core/src/hyperdrive.rs MOST_STAGES  # The most parts that a jump can have
 crates/space_core/src/market.rs KEYS  # model key schema table for the built-in market price model
+crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the rooms of the Ebon Hawk that have another name in KOTOR 2
 crates/space_kotor/src/lib.rs KOTOR  # embedded built-in K1 space record file entry
 crates/space_kotor/src/lib.rs TSL  # embedded built-in TSL space record file entry
+crates/space_kotor/src/lib.rs EBON_HAWK  # embedded built-in record file entry of the Ebon Hawk
+crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the names of the module and of the line of text that the Ebon Hawk has in TSL
+crates/space_kotor/src/lib.rs CAPITAL_SPACE  # embedded built-in record file entry of how a capital ship handles in space
+crates/space_kotor/src/lib.rs LEVIATHAN  # embedded built-in K1 record file entry of the Leviathan
+crates/space_kotor/src/lib.rs HARBINGER  # embedded built-in TSL record file entry of the Harbinger
+crates/space_kotor/src/lib.rs RAVAGER  # embedded built-in TSL record file entry of the Ravager
 crates/vehicle_ai/src/captain.rs AVOID  # model key index in KEYS table
 crates/vehicle_ai/src/captain.rs BOW_DEG  # The guns in the bow fire when the target is this many degrees away from its direction at most
 crates/vehicle_ai/src/captain.rs CHAFF  # model key index in KEYS table
@@ -2075,14 +2091,17 @@ crates/vehicle_api/src/inside.rs FAR_M  # record validation upper bound: how far
 crates/vehicle_api/src/inside.rs FRAME_M  # the look of the frame around a doorway, which stops nobody
 crates/vehicle_api/src/inside.rs FRAME_OUT_M  # the look of the frame around a doorway, which stops nobody
 crates/vehicle_api/src/inside.rs GREY  # the colour of stairs and frames that have none in the record
+crates/vehicle_api/src/inside.rs HEAD_M  # a check of a record for a warning: how high the head of somebody who stands in a room is
 crates/vehicle_api/src/inside.rs MOST_BOXES  # record validation upper bound: how many boxes the rooms of a ship can have
 crates/vehicle_api/src/inside.rs MOST_HOLES  # record validation upper bound: how many doorways and windows a ship can have
 crates/vehicle_api/src/inside.rs MOST_ROOMS  # record validation upper bound: how many rooms a ship can have
 crates/vehicle_api/src/inside.rs MOST_SHAPES  # record validation upper bound: how many shapes the furniture of a ship can have
+crates/vehicle_api/src/inside.rs NEAR_FLOOR_M  # a check of a record for a warning: how close to the floor a place has to be
 crates/vehicle_api/src/inside.rs QUARTERS  # the four quarter turns, without rounding
 crates/vehicle_api/src/inside.rs STEP_M  # record validation: the highest step of stairs that a character of KOTOR walks up
 crates/vehicle_api/src/inside.rs THROUGH_M  # a hole for a window goes through every wall that a record can have
 crates/vehicle_api/src/inside.rs TOUCH_M  # room for the rounding of a place, in metres
+crates/vehicle_api/src/inside.rs WAIST_M  # a check of a record for a warning: how wide somebody who stands in a room is, from the middle to the side
 crates/vehicle_api/src/inside.rs WALL_M  # record validation bounds: the thinnest and the thickest wall
 crates/vehicle_api/src/mount.rs FULL_ROTATE  # The largest value of [`ControlFrame::rotate`]
 crates/vehicle_api/src/mount.rs FULL_TRANSLATE  # The largest value of [`ControlFrame::translate`]
@@ -2313,3 +2332,6 @@ crates/vehicle_handling/src/wheeled.rs TURN_GRIP  # How much of the grip a turn 
 crates/vehicle_handling/src/wheeled.rs TURN_RADIUS  # model key index in KEYS table
 crates/vehicle_handling/src/wheeled.rs TURN_RESPONSE  # model key index in KEYS table
 crates/vehicle_handling/src/wheeled.rs WALL  # A surface that is steeper than this is a wall for a wheel. It is the cosine of the angle to the vehicle's top
+crates/sim/src/events.rs MOST_CHANGED_BYTES_PER_SECOND  # a limit for mods, above which a mod is named and nothing changes in the game
+crates/sim/src/world/mod_sync.rs EVERY_TICK_MS  # how long a row of a mod has to change before the mod is named for it
+crates/sim_world/src/native_hooks.rs FIRST_NATIVE  # the first number of the hooks of native crates

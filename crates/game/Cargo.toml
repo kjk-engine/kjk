@@ -54,6 +54,7 @@ golden.workspace = true
 mod_abi.workspace = true
 mod_assets.workspace = true
 sim.workspace = true
+sim_core.workspace = true
 wasm_host = { workspace = true, optional = true }
 collision.workspace = true
 collision_odyssey.workspace = true
@@ -121,7 +122,6 @@ dlss_wgpu = { version = "6", optional = true }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
-    "Win32_Media",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",

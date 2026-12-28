@@ -288,7 +288,7 @@ jobs:
           KJK_INTEROP_DIGESTS: ${{ runner.temp }}/digests/interop.txt
           KJK_VEHICLE_MOD_DIGESTS: ${{ runner.temp }}/digests/vehicles.txt
         run: |
-          for crate in {bounty-prices,dynamic-economy,podracer,cloak,customs,stealth-takedown}/wasm {customs,stealth-takedown}/view_wasm; do
+          for crate in {bounty-prices,dynamic-economy,faction-ledger,podracer,cloak,customs,stealth-takedown}/wasm {customs,stealth-takedown}/view_wasm; do
             (cd samples/mods/$crate && cargo build --release --locked --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/guests")
           done
           (cd crates/wasm_host/guests && cargo build --release --locked --target wasm32-unknown-unknown -p relay -p broker -p arbiter -p warden -p usher -p throng -p painter -p mechanic -p spotter -p crowd --target-dir "$RUNNER_TEMP/guests")

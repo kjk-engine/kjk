@@ -422,6 +422,52 @@ pub(crate) fn landed(
     })
 }
 
+/// How a vehicle fits on a landing place of an area where no other vehicle is.
+#[cfg(feature = "probes")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandingRoom {
+    /// How far the ground under the middle of the vehicle is above the height that the record
+    /// says, in metres. There is no number when no ground is near.
+    pub ground_m: Option<f32>,
+    /// How much higher the vehicle stands than on flat ground, in metres.
+    pub raised_m: f32,
+    /// How many parts of the hull have something solid between them and the middle of the vehicle.
+    pub blocked: usize,
+}
+
+/// Looks how the vehicle `class` fits on the place `landing` of `level`.
+#[cfg(feature = "probes")]
+pub fn landing_room(
+    level: &Level,
+    class: InternId,
+    landing: &LandingRecord,
+) -> Option<LandingRoom> {
+    let vehicle = level.vehicles().vehicle(class)?;
+    let rot = turned([landing.facing_deg, 0.0, 0.0]);
+    let above = sim_core::math::fmax(LIFT_M - vehicle.bounds.0[2], vehicle.rest_height);
+    Some(level.with(None, |collision| {
+        let lowest = landing.at[2] + above;
+        let highest = clear_height(collision, vehicle, rot, landing.at);
+        let height = sim_core::math::fmax(highest, lowest);
+        let middle = [landing.at[0], landing.at[1], height];
+        let is_blocked = |bumper: &&vehicle_api::Bumper| {
+            let half = bumper.radius * 0.5;
+            let extents = Extents {
+                mins: [-half; 3],
+                maxs: [half; 3],
+            };
+            let to = add(middle, rot.turn_f32(bumper.at));
+            let hit = collision.trace(middle, to, &extents, Contents::PLAYER_SOLID);
+            hit.start_solid || hit.fraction < 1.0
+        };
+        LandingRoom {
+            ground_m: ground_near(collision, landing.at).map(|ground| ground - landing.at[2]),
+            raised_m: height - lowest,
+            blocked: vehicle.bumpers.iter().filter(is_blocked).count(),
+        }
+    }))
+}
+
 /// The hulls of all vehicles.
 pub(super) fn hulls<'l>(world: &mut World, level: &'l Level) -> Vec<Hull<'l>> {
     (world.query::<(&Id, &CraftBody)>().iter(world))

@@ -87,16 +87,30 @@ struct Ahead {
     moves: Moving,
 }
 
-/// How `entity` moves in `there`. A craft turns with its cell, and no other
-/// entity does.
-fn moves(there: &CellRebuilt, entity: SimId) -> Option<Moving> {
+/// The origin of a cell is at most so far from the middle of a ship that is the same place, in
+/// metres. The two are rounded in different ways.
+const SAME_PLACE_M: f64 = 0.01;
+
+/// How the origin of `frame` moves with its anchor `entity`, which is in `there`. A craft turns
+/// with its cell, and no other entity does. The origin of an area of the game that is the inside
+/// of a ship is not the middle of the ship.
+fn moves(there: &CellRebuilt, frame: &CellFrame, entity: SimId) -> Option<Moving> {
     let crafts = &there.snapshot.crafts;
     let craft = crafts.binary_search_by_key(&entity, |(id, _)| *id).ok();
     let moves = match craft.and_then(|at| crafts[at].1.body) {
-        Some(craft) => Moving {
-            velocity: craft.body.vel,
-            spin: craft.body.spin,
-        },
+        Some(craft) => {
+            let origin: [f64; 3] = std::array::from_fn(|axis| {
+                frame.origin_mm[axis] as f64 / 1e3 + f64::from(frame.origin_um[axis]) / 1e6
+            });
+            let middle = craft.body.pos.metres();
+            let is_near = |axis: usize| (origin[axis] - middle[axis]).abs() < SAME_PLACE_M;
+            let is_same = (0..3).all(is_near) && frame.rot == craft.body.rot;
+            let (velocity, spin) = match is_same {
+                true => (craft.body.vel, craft.body.spin),
+                false => craft.body.moving_at(origin, frame.rot),
+            };
+            Moving { velocity, spin }
+        }
         None => Moving {
             velocity: there.newest(entity)?.1.velocity,
             spin: Vec3::default(),
@@ -129,10 +143,10 @@ impl FramesAhead {
             if let Some(parent) = frame.parent {
                 let parents = ring(parent)?;
                 let there = parents.get(made.state.tick)?;
-                frame.follow_parent((parents.newest()?.frame).since(there.frame.moved_steps))?;
                 if let FrameMotion::Anchored { entity, .. } = frame.motion {
-                    moving = moves(there, entity).unwrap_or_else(Moving::default);
+                    moving = moves(there, &frame, entity).unwrap_or_else(Moving::default);
                 }
+                frame.follow_parent((parents.newest()?.frame).since(there.frame.moved_steps))?;
             }
             let then = frame.moved_steps;
             let mut steps = [0; 3];

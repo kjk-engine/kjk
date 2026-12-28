@@ -38,3 +38,7 @@ rows = ["spells.SITH_BLEED"]
 [wasm.hooks]
 kjk_on_damage = 0
 kjk_component_tick = 0
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

@@ -15,16 +15,19 @@ use crate::limits::MAX_ARRAY_SIZE;
 use crate::module::ScriptCaps;
 
 /// The names of all functions, for the error of a script that has not declared the capability.
-pub(crate) const NAMES: [&str; 21] = [
+pub(crate) const NAMES: [&str; 28] = [
     "faction_reputation",
     "faction_relation",
     "faction_rank",
     "list_actor_factions",
     "relation_of",
+    "may_hurt",
     "list_agreements",
     "read_wanted",
     "read_group",
     "add_reputation",
+    "add_fame",
+    "add_infamy",
     "pardon",
     "set_faction_relation",
     "set_faction_rank",
@@ -35,6 +38,10 @@ pub(crate) const NAMES: [&str; 21] = [
     "set_wanted",
     "clear_wanted",
     "set_group",
+    "set_safe_zone",
+    "set_protected",
+    "set_disguise",
+    "clear_disguise",
     "create_faction",
     "remove_faction",
 ];
@@ -65,6 +72,24 @@ pub(crate) fn register(engine: &mut Engine, caps: ScriptCaps) {
             })
         },
     );
+    engine.register_fn("add_fame", |of: Dynamic, faction: &str, fame: i64| {
+        require("add_fame")?;
+        asks(FactionRequest::Reputation {
+            of: owner_of(&of)?,
+            faction: InternId::of(faction),
+            fame: change(fame)?,
+            infamy: 0,
+        })
+    });
+    engine.register_fn("add_infamy", |of: Dynamic, faction: &str, infamy: i64| {
+        require("add_infamy")?;
+        asks(FactionRequest::Reputation {
+            of: owner_of(&of)?,
+            faction: InternId::of(faction),
+            fame: 0,
+            infamy: change(infamy)?,
+        })
+    });
     engine.register_fn("pardon", |of: Dynamic, faction: &str| {
         require("pardon")?;
         asks(FactionRequest::Pardon {
@@ -137,6 +162,32 @@ pub(crate) fn register(engine: &mut Engine, caps: ScriptCaps) {
             group: u32_arg(group, "a group")?,
         })
     });
+    engine.register_fn("set_safe_zone", |who: i64, metres: i64| {
+        require("set_safe_zone")?;
+        asks(FactionRequest::SafeZone {
+            at: person(who)?,
+            metres: u32_arg(metres, "the size of a safe zone")?,
+        })
+    });
+    engine.register_fn("set_protected", |who: i64, on: bool| {
+        require("set_protected")?;
+        let who = person(who)?;
+        asks(FactionRequest::Protect { who, on })
+    });
+    engine.register_fn("set_disguise", |who: i64, faction: &str| {
+        require("set_disguise")?;
+        asks(FactionRequest::Disguise {
+            who: person(who)?,
+            faction: Some(InternId::of(faction)),
+        })
+    });
+    engine.register_fn("clear_disguise", |who: i64| {
+        require("clear_disguise")?;
+        asks(FactionRequest::Disguise {
+            who: person(who)?,
+            faction: None,
+        })
+    });
     engine.register_fn("create_faction", |id: &str, title: &str, like: &str| {
         require("create_faction")?;
         asks(FactionRequest::Create {
@@ -202,6 +253,12 @@ fn register_reads(engine: &mut Engine) {
         };
         let found = factions(|all| all.regard(a, b))?.map(word);
         Answer::Ok(found.map_or(Dynamic::UNIT, |word| Dynamic::from(word.to_string())))
+    });
+    engine.register_fn("may_hurt", |a: i64, b: i64| {
+        require("may_hurt")?;
+        let (a, b) = (person(a)?, person(b)?);
+        let found = factions(|all| all.may_hurt(a, b))?;
+        Answer::Ok(found.map_or(Dynamic::UNIT, Dynamic::from))
     });
     engine.register_fn("list_agreements", |of: Dynamic| {
         require("list_agreements")?;

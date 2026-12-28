@@ -197,7 +197,9 @@ A vehicle is shown from above, from the right and from the front. The grey lines
 | Blue | A box of the hull. Shots and walls hit these boxes. |
 | Green | A seat. The line shows where the character looks. The green rings are the places where the character gets out. |
 | Orange | A hardpoint, which is a place for a part. The line shows where the part looks. |
-| Cyan | A dock port. |
+| Cyan | A dock port, a ramp or a place where boarders break in. |
+| Beige | A box of the room inside of a ship, such as a wall or the floor. |
+| Pale blue | A window of the room inside. |
 | Purple | A wheel. |
 | Red | An item with a mistake in one of its fields. |
 
@@ -206,6 +208,7 @@ A vehicle is shown from above, from the right and from the front. The grey lines
 - Turn the wheel to see more or less of the vehicle. Drag with the right mouse button to move the view. The button "Fit the view" shows the whole vehicle again.
 - The button Mirror adds a copy of an item on the other side of the vehicle. A hardpoint named `gun_left` gets a copy named `gun_right`.
 - The button Copy (Ctrl+D) adds a copy at the same place, and Remove (Delete) takes the item away.
+- The boxes of the room inside hide much of the other items. The check box "Show the room" above the plans hides them.
 - Changing the name of a hardpoint also changes it in the sets of parts of the mod.
 
 The form on the right has every field of the picked item. Without a picked item it has the fields of the whole vehicle. Point at the name of a field to read what the field does. "Set" adds a field that the record does not have, and "×" takes one away. A field that names another record has a list of the records that fit. For a hardpoint these are the parts of the right kind and size.
@@ -216,7 +219,7 @@ Undo (Ctrl+Z) and Redo (Ctrl+Y) work on all files of the mod. Save (Ctrl+S) writ
 
 A mod that uses parts of another mod needs that mod too. Name its folder with `--mod`, which can be there more than once. The editor knows the handling models that come with kjk. It does not know those that a project adds with its own Rust code.
 
-`--headless` runs the editor without a window, and `--cmds` gives it commands, such as `edit pick seats.pilot; edit set seats.pilot.at [2.0, 0.0, 0.3]; edit save; quit`. The commands are `show ID`, `pick PATH`, `set PATH VALUE`, `add hull|wheels|seats|hardpoints`, `copy`, `mirror`, `rename NAME`, `remove`, `create KIND NAME [LIKE]`, `undo`, `redo` and `save`.
+`--headless` runs the editor without a window, and `--cmds` gives it commands, such as `edit pick seats.pilot; edit set seats.pilot.at [2.0, 0.0, 0.3]; edit save; quit`. The commands are `show ID`, `pick PATH`, `set PATH VALUE`, `add hull|wheels|seats|hardpoints|inside.walls|inside.windows`, `copy`, `mirror`, `rename NAME`, `remove`, `create KIND NAME [LIKE]`, `undo`, `redo` and `save`.
 
 ## Lighting, Lamps, Sun, and Bakes
 
