@@ -125,11 +125,11 @@ fn a_tufts_simple_form_hides_as_much_with_fewer_blades() {
     };
     let (mut plant, mut ids) = (Vec::new(), Vec::new());
     let mut points = 0;
-    // A blade from `root` to `end` that bows in its middle, as two quads
-    // and a tip.
-    let mut blade = |root: Vec3, end: Vec3, wide: f32, stalk, frond| {
+    // A blade from `root` to `end` that bows in its middle and faces the
+    // way `turn`, as two quads and a tip.
+    let mut blade = |root: Vec3, end: Vec3, turn: f32, wide: f32, stalk, frond| {
         let middle = |t: f32| root.lerp(end, t) + Vec3::X * (0.05 * t * (1.0 - t));
-        let half = Vec3::Y * (0.5 * wide);
+        let half = Vec3::new(-turn.sin(), turn.cos(), 0.0) * (0.5 * wide);
         let p = [
             middle(0.0) - half,
             middle(0.0) + half,
@@ -151,13 +151,13 @@ fn a_tufts_simple_form_hides_as_much_with_fewer_blades() {
         let (turn, reach) = (k as f32 * 2.4, 0.05 + 0.005 * k as f32);
         let way = Vec3::new(turn.cos(), turn.sin(), 0.0) * reach;
         let up = Vec3::Z * (0.6 + 0.01 * (k * 7 % 40) as f32);
-        blade(way, 2.0 * way + up, 0.01, None, k as f32);
+        blade(way, 2.0 * way + up, turn, 0.01, None, k as f32);
     }
-    blade(Vec3::ZERO, Vec3::Z, 0.004, None, 100.0);
+    blade(Vec3::ZERO, Vec3::Z, 0.0, 0.004, None, 100.0);
     for k in 0..8 {
         let from = Vec3::Z * (0.7 + 0.03 * k as f32);
         let end = from + Vec3::new(0.03, 0.0, 0.04);
-        blade(from, end, 0.006, Some((from, 0.8)), 100.0);
+        blade(from, end, k as f32, 0.006, Some((from, 0.8)), 100.0);
     }
     let area = |p: [Vec3; 3]| 0.5 * (p[1] - p[0]).cross(p[2] - p[0]).length();
     let raised = |p: [Vec3; 3]| area(p) * (p[0].z + p[1].z + p[2].z) / 3.0;
@@ -194,12 +194,14 @@ fn a_tufts_simple_form_hides_as_much_with_fewer_blades() {
         .iter()
         .map(|t| area([placed(&t[0]), placed(&t[1]), placed(&t[2])]))
         .sum();
-    // What each form hides, seen from 20 degrees above the ground on four
-    // sides, as squares of a grid.
+    // What each form hides, seen from 20 degrees above the ground, as squares
+    // of a grid. A few wide blades look very different from side to side, and
+    // each plant of a field stands at its own turn, so all sides count.
     let hides = |triangles: &[[Vec3; 3]]| {
         let mut hidden = 0;
-        for turn in [0.2f32, 1.0, 1.8, 2.6] {
-            let mut grid = vec![false; 300 * 300];
+        for side in 0..24 {
+            let turn = side as f32 * std::f32::consts::TAU / 24.0;
+            let mut grid = vec![false; 400 * 400];
             let right = Vec3::new(turn.cos(), turn.sin(), 0.0);
             let back = Vec3::new(-turn.sin(), turn.cos(), 0.0);
             let seen = |p: Vec3| {
@@ -216,7 +218,7 @@ fn a_tufts_simple_form_hides_as_much_with_fewer_blades() {
                         let side = |k: usize| (t[(k + 1) % 3] - t[k]).perp_dot(at - t[k]);
                         let sides = [side(0), side(1), side(2)];
                         if sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0) {
-                            grid[y * 300 + x] = true;
+                            grid[y * 400 + x] = true;
                         }
                     }
                 }

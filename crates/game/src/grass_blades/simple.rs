@@ -39,6 +39,8 @@ const BEND_KEPT: f32 = 0.5;
 /// A widened part is at most this share of its length wide. A shorter part,
 /// such as a petal, grows longer as well.
 const WIDEST: f32 = 0.4;
+/// A kept blade grows at most this many times as long.
+const TALLEST: f32 = 1.35;
 /// The views in which a plant's two forms must hide as much: degrees above
 /// the ground, and round the plant.
 const HIDING_VIEWS: [(f32, f32); 6] = [
@@ -120,6 +122,19 @@ impl Part {
     fn root(&self) -> Vec3 {
         self.middles().first().copied().unwrap_or(Vec3::ZERO)
     }
+}
+
+/// How far from its root, along the strip, the middle of its area lies.
+fn balance(middles: &[Vec3], halves: &[Vec3]) -> f32 {
+    let (mut from, mut sum, mut all) = (0.0, 0.0, 0.0);
+    for (m, h) in middles.windows(2).zip(halves.windows(2)) {
+        let long = m[0].distance(m[1]);
+        let (a, b) = (h[0].length(), h[1].length());
+        sum += long * (from * (a + b) + long * (a + 2.0 * b) / 3.0);
+        all += long * (a + b);
+        from += long;
+    }
+    sum / all.max(1e-12)
 }
 
 /// The area of a strip with these middles and half widths.
@@ -408,6 +423,16 @@ pub(super) fn simplify(template: &mut [ShapeVertex], ids: &[usize]) -> Option<Si
         }
         let steps = bends_kept(&middles, slack);
         let pick = |of: &[Vec3]| steps.iter().map(|&s| of[s]).collect::<Vec<_>>();
+        // A blade without its middle steps is widest at its root, so its
+        // cover sinks. It grows longer until its cover stands as high again.
+        // A stem keeps its length, for what hangs on it.
+        if group.len() > 1 {
+            let sunk = balance(&pick(&middles), &pick(&halves)).max(1e-9);
+            let taller = (balance(&middles, &halves) / sunk).clamp(1.0, TALLEST);
+            for middle in &mut middles {
+                *middle = root + (*middle - root) * taller;
+            }
+        }
         let wider = area_of_group / area(&pick(&middles), &pick(&halves)).max(1e-12);
         // Each step's new middle and half width: its own where it stays,
         // else its place on the straight piece between the steps that do.
@@ -439,9 +464,15 @@ pub(super) fn simplify(template: &mut [ShapeVertex], ids: &[usize]) -> Option<Si
             widened: group.len() > 1,
         });
     }
+    // The kept blades may reach farther than any did before.
     let size = template
         .iter()
         .map(|v| v.place.length())
+        .chain(
+            blades
+                .iter()
+                .flat_map(|b| b.placed.iter().map(|p| p.0.length())),
+        )
         .fold(1e-6f32, f32::max);
     let width = hiding_width(&parts, &blades, size);
     let mut strips = Vec::new();
