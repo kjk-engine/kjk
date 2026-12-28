@@ -3065,7 +3065,7 @@ impl SaveTold<'_> {
                         || crate::settings::Settings::load().host_id().to_string(),
                         |settings| settings.host_id().to_string(),
                     );
-                    let Stored { id, meta, copy } = stored;
+                    let Stored { id, meta, copy, .. } = stored;
                     send_copies(&mut authority.solo, host, &id, &meta, &copy);
                     id
                 });
