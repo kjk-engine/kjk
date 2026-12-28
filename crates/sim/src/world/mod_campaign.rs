@@ -6,7 +6,7 @@
 //! other cells.
 
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
@@ -1032,8 +1032,8 @@ pub(crate) fn obey(world: &mut World, seat: Seat, order: &Action) {
     }
 }
 
-/// A player wants to rest or wait. The clock goes on as soon as somebody in each area with
-/// players wants that, by the shortest time that somebody asked for.
+/// A player wants to rest or wait. The clock goes on as soon as somebody of each of the
+/// [`who_agrees`] wants that, by the shortest time that somebody asked for.
 fn wait(world: &mut World, seat: Seat, seconds: u32) {
     let (most_skip, wait_ms) = world.get_resource::<RuleBookRes>().map_or(
         (MOST_SKIP_S, rules::space::campaign::WAITS_FOR_OTHERS_MS),
@@ -1049,29 +1049,57 @@ fn wait(world: &mut World, seat: Seat, seconds: u32) {
         return;
     }
     let now = world.resource::<Clock>().time_ms;
-    let view = world.get_resource::<sim_world::UniversePartyView>();
-    let places = view
-        .map(|view| view.seat_cells.clone())
-        .unwrap_or_else(std::collections::BTreeMap::new);
+    let needed = who_agrees(world, clock);
     let waits = &mut world.resource_mut::<Scripts>().state.mods.waits;
     waits.retain(|_, wait| wait.until_ms > now);
     let until_ms = now.saturating_add(wait_ms);
     waits.insert(seat.0, Wait { seconds, until_ms });
-    let is_agreed = |place: &CellId| {
-        let mut there = places.iter().filter(|(_, cell)| *cell == place);
-        there.any(|(seat, _)| waits.contains_key(&seat.0))
-    };
-    if places.values().all(is_agreed) {
+    let is_agreed =
+        |players: &BTreeSet<Seat>| players.iter().any(|seat| waits.contains_key(&seat.0));
+    if needed.iter().all(is_agreed) {
         let shortest = waits.values().map(|wait| wait.seconds).min();
         waits.clear();
         skip(world, shortest.unwrap_or(seconds));
         return;
     }
     let mut notices = world.resource_mut::<crate::notice::Notices>();
-    for of in places.keys() {
+    for of in needed.iter().flatten() {
         let by = seat;
         notices.0.push((*of, Notice::WantsToWait { by, seconds }));
     }
+}
+
+/// The players who have to agree before the clock goes on. One player of each set is enough. A set
+/// is a group of players with [`ClockRule::Agreed`], and a player without a group is alone then.
+/// Otherwise a set is everybody in one area. A cell alone needs nobody else.
+fn who_agrees(world: &mut World, clock: ClockRule) -> Vec<BTreeSet<Seat>> {
+    let facts = world.get_resource::<sim_world::UniversePartyView>();
+    let facts = facts.cloned().unwrap_or_default();
+    let mut sets: BTreeMap<(u32, u32), BTreeSet<Seat>> = BTreeMap::new();
+    if clock != ClockRule::Agreed {
+        for (seat, cell) in &facts.seat_cells {
+            sets.entry((cell.0, 0)).or_default().insert(*seat);
+        }
+        return sets.into_values().collect();
+    }
+    let mut players: Vec<(Seat, SimId)> = (facts.entities.values())
+        .filter_map(|entry| Some((entry.seat?, entry.id)))
+        .collect();
+    if !facts.several_cells {
+        let mut all = world.query::<(&Id, &Avatar)>();
+        players = (all.iter(world))
+            .map(|(id, avatar)| (avatar.0, id.0))
+            .collect();
+    }
+    let factions = &world.resource::<Scripts>().state.mods.factions;
+    for (seat, id) in players {
+        let set = match factions.group(id.0) {
+            0 => (0, u32::from(seat.0)),
+            group => (group, 0),
+        };
+        sets.entry(set).or_default().insert(seat);
+    }
+    sets.into_values().collect()
 }
 
 fn skip(world: &mut World, seconds: u32) {

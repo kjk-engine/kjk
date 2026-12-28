@@ -258,7 +258,7 @@ quests = "world"
 
 | Key | Values | Meaning |
 |---|---|---|
-| `clock` | `"free"`, `"agreed"` or `"fixed"` | With `"free"` the clock moves forward when somebody in each place with players wants to wait. With `"agreed"` somebody in each group of players has to want it. With `"fixed"` nobody can move the clock forward. |
+| `clock` | `"free"`, `"agreed"` or `"fixed"` | With `"free"` the clock moves forward when somebody in each place with players wants to wait. With `"agreed"` somebody in each group of players has to want it, and a player without a group counts as a group. With `"fixed"` nobody can move the clock forward. |
 | `trade_approval_s` | 1 to 600 | The project approves the trades of mods itself, and a trade waits this many seconds for the answer. |
 | `credits` | `"group"` or `"character"` | With `"character"` each player has credits of their own. |
 | `items`, `experience` | `"group"` or `"character"` | With `"character"` each player's character keeps the items and the experience that it gets. |
