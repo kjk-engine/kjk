@@ -1727,7 +1727,7 @@ impl Step<'_> {
     fn holds(&mut self, link: &Link, id: u32, owner: ObjectId, pc: ObjectId) -> bool {
         let mut test = |call: &Call, not: bool| -> Option<bool> {
             (!call.script.is_empty()).then(|| {
-                let said = (self.view.asks)(&call.script, owner);
+                let said = (self.view.asks)(&call.script, [owner, pc]);
                 let is_so =
                     said.unwrap_or_else(|| self.call(call, id, owner, pc).unwrap_or(0) != 0);
                 is_so != not

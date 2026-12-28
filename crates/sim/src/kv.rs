@@ -12,6 +12,7 @@ use sim_core::cold_cx::{
     MAX_EVENT_TOPIC_BYTES, MAX_KV_BYTES_PER_MOD, MAX_KV_BYTES_PROFILE, MAX_KV_KEY_BYTES,
     MAX_KV_KEYS_PER_MOD,
 };
+use sim_core::faction::Factions;
 use sim_core::hooks::PendingModNotice;
 use sim_core::tables::Tables;
 use sim_core::wire::{ByteReader as Reader, DecodeError, Writer};
@@ -256,15 +257,18 @@ fn decode_deferred_events_with_seam6(
 pub struct DeferredModEvents(pub Vec<DeferredModEvent>);
 
 /// The values that mods keep, for a hook that can only read. It has no components.
-pub struct KvReader<'a>(pub &'a ModKvStore);
+pub struct KvReader<'a> {
+    pub kv: &'a ModKvStore,
+    pub factions: &'a dyn Factions,
+}
 
 impl ColdCxBackend for KvReader<'_> {
     fn kv_get(&self, mod_id: &str, sync: KvSync, key: &str) -> Option<&KvValue> {
-        self.0.get(mod_id, sync, key)
+        self.kv.get(mod_id, sync, key)
     }
 
     fn kv_get_exported(&self, target_mod_id: &str, sync: KvSync, key: &str) -> Option<&KvValue> {
-        self.0.get_exported(target_mod_id, sync, key)
+        self.kv.get_exported(target_mod_id, sync, key)
     }
 
     fn kv_set(
@@ -298,7 +302,7 @@ impl ColdCxBackend for KvReader<'_> {
     }
 
     fn rng_counter(&self, mod_id: &str) -> u64 {
-        self.0.rng_counter(mod_id)
+        self.kv.rng_counter(mod_id)
     }
 
     fn rng_set_counter(&mut self, _: &str, _: u64) {}
@@ -316,7 +320,11 @@ impl ColdCxBackend for KvReader<'_> {
     fn pop_notice(&mut self) {}
 
     fn tables(&self) -> Option<&Tables> {
-        Some(&self.0.data().tables)
+        Some(&self.kv.data().tables)
+    }
+
+    fn factions(&self) -> Option<&dyn Factions> {
+        Some(self.factions)
     }
 }
 

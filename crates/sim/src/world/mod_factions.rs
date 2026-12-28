@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use bevy_ecs::query::Allow;
-use sim_core::campaign::{Conversations, HelperRule, ModRequest, Owner, Request};
+use sim_core::campaign::{Conversations, HelperRule, ModRequest, Owner, Request, SessionRules};
 use sim_core::events::topics;
 use sim_core::faction::{
     Agreement, AgreementKind, Ends, FactionRequest, Factions, MOST_AGREEMENTS,
@@ -24,10 +24,11 @@ use super::mod_campaign::{Reader, SCRIPTS, cell_of, is_cell, tell};
 use super::scene::{Held, HeldExt as _};
 use super::scripts::Scripts;
 use super::{Away, Clock, Fighting, Id, RuleBookRes, Static, Talking};
+use crate::Level;
 use crate::events::Told;
 use crate::hooks::Hooks;
 use crate::input::Seat;
-use crate::module::{Adjustments, Repute, Side, relation};
+use crate::module::{Adjustments, Repute, Side, Standing, relation};
 use crate::script::factions::{
     Asked, FactionBook, FactionLedger, Mark, Present, Running, day_of, pair,
 };
@@ -97,11 +98,7 @@ pub(super) fn lets_dock(world: &World, craft: SimId, access: Access<'_>) -> bool
 
 /// The name of a faction, as events have it.
 fn name_of(world: &World, faction: InternId) -> String {
-    let made = ledger_of(world).made.get(&faction).map(|made| &made.name);
-    let level = &world.resource::<Static>().0;
-    let known = || level.faction_records().get(faction).map(|def| &def.name);
-    made.or_else(known)
-        .map_or_else(|| faction.0.to_string(), Clone::clone)
+    book(world).name(faction)
 }
 
 /// Whether the players talk while the others play on, and somebody here talks now.
@@ -799,7 +796,7 @@ pub(super) fn change(
             infamy,
         } => {
             exists(faction)?;
-            let of = reader.reputation_owner(kept(&reader, of)?);
+            let of = own.reputation_owner(kept(&reader, of)?, |who| reader.is_party(who));
             let to = own.reputation(of, faction).changed(fame, infamy);
             set_reputation(world, (of, faction), to, mod_id);
         }
@@ -808,7 +805,7 @@ pub(super) fn change(
             if !def.record.can_pardon {
                 return Err(refusals::RULES);
             }
-            let of = reader.reputation_owner(kept(&reader, of)?);
+            let of = own.reputation_owner(kept(&reader, of)?, |who| reader.is_party(who));
             let to = Reputation {
                 infamy: 0,
                 ..own.reputation(of, faction)
@@ -1207,27 +1204,13 @@ impl Reader<'_> {
     fn book(&self) -> FactionBook<'_> {
         book(self.worlds[0])
     }
-
-    /// Whose reputation counts for `owner`.
-    fn reputation_owner(&self, owner: Owner) -> Owner {
-        match owner {
-            Owner::Holder(who) => self.book().reputation_of(Side {
-                id: who.0,
-                faction: 0,
-                party: self.is_party(who),
-            }),
-            Owner::Character(who) => match who.entity() {
-                Some(who) => self.reputation_owner(Owner::Holder(who)),
-                None => owner,
-            },
-            owner => owner,
-        }
-    }
 }
 
 impl Factions for Reader<'_> {
     fn reputation(&self, of: Owner, faction: InternId) -> Reputation {
-        self.book().reputation(self.reputation_owner(of), faction)
+        let book = self.book();
+        let of = book.reputation_owner(of, |who| self.is_party(who));
+        book.reputation(of, faction)
     }
 
     fn relation(&self, a: InternId, b: InternId) -> Option<i16> {
@@ -1235,13 +1218,12 @@ impl Factions for Reader<'_> {
     }
 
     fn name(&self, faction: InternId) -> Option<String> {
-        self.book().def(faction)?;
-        Some(name_of(self.worlds[0], faction))
+        let book = self.book();
+        book.def(faction).map(|_| book.name(faction))
     }
 
     fn memberships(&self, who: SimId) -> Vec<Membership> {
-        let members = &ledger_of(self.worlds[0]).members;
-        members.get(&who.0).map_or_else(Vec::new, Clone::clone)
+        self.book().memberships(who)
     }
 
     fn regard(&self, a: SimId, b: SimId) -> Option<Regard> {
@@ -1279,27 +1261,93 @@ impl Factions for Reader<'_> {
     }
 
     fn agreements(&self, of: Owner) -> Vec<(String, Agreement)> {
-        let of = match of {
-            Owner::Character(who) => who.entity().map_or(of, Owner::Holder),
-            of => of,
-        };
-        let all = ledger_of(self.worlds[0]).agreements.values();
-        all.filter(|own| own.agreement.sides.contains(&of))
-            .map(|own| (own.mod_id.clone(), own.agreement))
-            .collect()
+        self.book().agreements(of)
     }
 
     fn wanted(&self, of: Owner, faction: InternId) -> Option<u32> {
-        let of = match of {
-            Owner::Character(who) => Owner::Holder(who.entity()?),
-            of => of,
-        };
-        let wanted = &ledger_of(self.worlds[0]).wanted;
-        wanted.get(&(of, faction)).copied()
+        self.book().wanted(of, faction)
     }
 
     fn group(&self, who: SimId) -> Option<u32> {
         let is_party = self.is_party(who);
         is_party.then(|| ledger_of(self.worlds[0]).group(who.0))
+    }
+}
+
+/// The factions as a condition of a conversation sees them. The scripts of the area run at that
+/// time, so nobody can read the world. This is what was true when they began.
+pub(super) struct Here<'a> {
+    pub level: &'a Level,
+    pub ledger: Arc<FactionLedger>,
+    /// How the scripts changed the games' own factions.
+    pub changed: Arc<Adjustments>,
+    pub session: SessionRules,
+    /// The characters of the area.
+    pub side: &'a dyn Fn(SimId) -> Option<Side>,
+}
+
+impl Here<'_> {
+    fn standing(&self) -> Option<Standing<'_>> {
+        self.level.repute().map(|table| table.with(&self.changed))
+    }
+
+    fn book(&self) -> FactionBook<'_> {
+        FactionBook {
+            catalog: self.level.faction_records(),
+            ledger: &self.ledger,
+            standing: self.standing(),
+            session: self.session,
+            // Only who attacks whom depends on these three, and `changed` has that already.
+            area: "",
+            system: None,
+            players: None,
+        }
+    }
+
+    fn is_party(&self, who: SimId) -> bool {
+        (self.side)(who).is_some_and(|side| side.party)
+    }
+}
+
+impl Factions for Here<'_> {
+    fn reputation(&self, of: Owner, faction: InternId) -> Reputation {
+        let book = self.book();
+        let of = book.reputation_owner(of, |who| self.is_party(who));
+        book.reputation(of, faction)
+    }
+
+    fn relation(&self, a: InternId, b: InternId) -> Option<i16> {
+        self.book().relation(a, b)
+    }
+
+    fn name(&self, faction: InternId) -> Option<String> {
+        let book = self.book();
+        book.def(faction).map(|_| book.name(faction))
+    }
+
+    fn memberships(&self, who: SimId) -> Vec<Membership> {
+        self.book().memberships(who)
+    }
+
+    fn regard(&self, a: SimId, b: SimId) -> Option<Regard> {
+        let (from, to) = ((self.side)(a)?, (self.side)(b)?);
+        Some(sim_world::factions::regard(self.standing(), from, to))
+    }
+
+    fn may_hurt(&self, a: SimId, b: SimId) -> Option<bool> {
+        let (from, to) = ((self.side)(a)?, (self.side)(b)?);
+        Some(sim_world::factions::may_hurt(self.standing(), from, to))
+    }
+
+    fn agreements(&self, of: Owner) -> Vec<(String, Agreement)> {
+        self.book().agreements(of)
+    }
+
+    fn wanted(&self, of: Owner, faction: InternId) -> Option<u32> {
+        self.book().wanted(of, faction)
+    }
+
+    fn group(&self, who: SimId) -> Option<u32> {
+        self.is_party(who).then(|| self.ledger.group(who.0))
     }
 }

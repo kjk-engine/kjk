@@ -4,9 +4,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use fmt_odyssey::dlg::Dlg;
+use fmt_odyssey::gff::{GffField, GffStruct, GffValue, LocString};
 use record::parse_record_toml;
+use script_ncs::vm::ObjectId;
 use sim::mod_probes::Game;
+use sim::module::{ObjectData, ObjectKind, Placement};
 use sim::probe::{Checks, check};
+use sim::script::dialogue::Start;
 use sim::script::factions::FactionLedger;
 use sim_core::cold_cx::{KvSync, KvValue};
 
@@ -214,14 +219,20 @@ const HEARD: [(&str, i64); 18] = [
     ("name", 1),
 ];
 
-/// Uses all functions with the mod `id`, and gives what came of it.
-fn uses(id: &str, root: PathBuf) -> Result<(bool, String), String> {
+/// Gives a level the factions of the games and those of the city.
+fn city() -> Result<impl Fn(sim::Level) -> sim::Level, String> {
     let records = parse_record_toml(CITY, "city")?;
     let records = faction_builtin::records()?.with(&[("city".to_string(), records)])?;
     let catalog =
         faction_builtin::catalog(&records).map_err(|problems| record::list_problems(&problems))?;
+    let catalog = Arc::new(catalog);
+    Ok(move |level: sim::Level| level.with_faction_records(Arc::clone(&catalog)))
+}
+
+/// Uses all functions with the mod `id`, and gives what came of it.
+fn uses(id: &str, root: PathBuf) -> Result<(bool, String), String> {
+    let on = city()?;
     let mods = Arc::new(opened(&[root])?);
-    let on = |level: sim::Level| level.with_faction_records(Arc::new(catalog));
     let mut game = Game::with_mods_on(2, mods, on)?;
     let (a, b) = (game.players[0], game.players[1]);
     game.steps(2);
@@ -308,6 +319,114 @@ fn script(scratch: &Scratch) -> Result<(bool, String), String> {
     ))
 }
 
+/// A script that lets the first player join the watch and answers a condition of a conversation.
+const GREETER: &str = r#"
+const WATCH = "city:faction/watch";
+
+fn on_event(ctx) {
+    add_faction_membership(ctx.actors[0], WATCH, 0);
+    add_fame(ctx.actors[0], WATCH, 300);
+}
+
+fn on_dialog_cond(ctx) {
+    ctx.speaker != ctx.listener
+        && faction_rank(ctx.listener, WATCH) == 0
+        && faction_reputation(ctx.listener, WATCH).fame == 300
+}
+"#;
+
+/// A conversation that begins with the line 0 when the condition `is_watch` holds, and else with
+/// the line 1.
+fn greeting() -> Dlg {
+    let of = |fields: Vec<(&str, GffValue)>| GffStruct {
+        id: 0,
+        fields: (fields.into_iter())
+            .map(|(label, value)| GffField {
+                label: label.as_bytes().to_vec(),
+                value,
+            })
+            .collect(),
+    };
+    let line = |text: &str| {
+        let text = LocString {
+            strref: u32::MAX,
+            strings: vec![(0, text.as_bytes().to_vec())],
+        };
+        of(vec![("Text", GffValue::LocString(text))])
+    };
+    let start = |index: u32, condition: &str| {
+        of(vec![
+            ("Index", GffValue::Dword(index)),
+            ("Active", GffValue::ResRef(condition.as_bytes().to_vec())),
+        ])
+    };
+    let lines = ["Welcome back, recruit.", "Who are you?"].map(line);
+    Dlg::read(&of(vec![
+        ("EntryList", GffValue::List(lines.to_vec())),
+        (
+            "StartingList",
+            GffValue::List(vec![start(0, "is_watch"), start(1, "")]),
+        ),
+    ]))
+}
+
+/// A clerk greets a member of the watch in another way than somebody else. The script of a mod
+/// answers the condition of the conversation with the rank and the fame of the player who talks.
+fn greets(scratch: &Scratch) -> Result<(bool, String), String> {
+    let manifest = "[requires]\ninterfaces = [\"kjk.faction@1\"]\n[scripts]\nentry = \"main.rhai\"\nconditions = [\"is_watch\"]\n[session.belongs_to]\nreputation = \"character\"\n[events.subscribe]\n\"test.join\" = true\n";
+    let root = scratch.script("greeter", manifest, GREETER)?;
+    let with_city = city()?;
+    let mut lines = Vec::new();
+    for seat in 0..2 {
+        let mods = Arc::new(opened(std::slice::from_ref(&root))?);
+        let mut clerk = 0;
+        let on = |level: sim::Level| {
+            let level = with_city(level);
+            let (Some(module), Some(scripts)) = (level.module(), level.scripts()) else {
+                return level;
+            };
+            let mut module = (**module).clone();
+            let scripts = (**scripts).clone().with_dialogue("greeting", greeting());
+            let at = module.entry.position;
+            clerk = module.placements.len() as u32;
+            module.placements.push(Placement::Own(ObjectData {
+                sheet: Some(sim::combat::Sheet::dev_soldier()),
+                ..ObjectData::bare(ObjectKind::Creature, "clerk", [at[0], at[1] + 2.0, at[2]])
+            }));
+            level.with_module(module).with_scripts(scripts)
+        };
+        let mut game = Game::with_mods_on(2, mods, on)?;
+        game.steps(2);
+        game.tell("test.join", &[], [Some(game.players[0]), None]);
+        game.steps(3);
+        let place = sim::Kind::Object(ObjectKind::Creature, clerk);
+        let clerk = game.last.entities.iter().find(|one| one.kind == place);
+        let clerk = ObjectId(clerk.ok_or("the clerk is not there")?.id.0);
+        let player = ObjectId(game.players[seat].0);
+        let mut state = game.world.script_state().clone();
+        state.talk.asked.push(Start {
+            owner: clerk,
+            pc: player,
+            asker: player,
+            partner: ObjectId::INVALID,
+            dialog: "greeting".to_string(),
+            bark: false,
+            cue: None,
+            after_talk: None,
+        });
+        game.world.set_script_state(state);
+        game.steps(2);
+        let talks = &game.world.script_state().talk.conversations;
+        lines.push(talks.first().map(|talk| (talk.entry, talk.pc == player)));
+    }
+    Ok((
+        lines == [Some((0, true)), Some((1, true))],
+        format!(
+            "the first line for a member and for somebody else, and whether that player talks: {lines:?}"
+        ),
+    ))
+}
+
 /// A check that needs a folder for its mods. It says whether everything is right and what it saw.
 type Uses<'a> = dyn Fn(&Scratch) -> Result<(bool, String), String> + 'a;
 
@@ -324,5 +443,6 @@ pub fn probes(modules: &Modules) -> Checks {
             of(&|scratch| module(scratch, modules)),
         ),
         ("what a script does with factions", of(&script)),
+        ("a conversation that knows the ranks", of(&greets)),
     ]
 }

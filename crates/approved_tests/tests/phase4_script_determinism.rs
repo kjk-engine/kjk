@@ -282,7 +282,7 @@ fn cold_cx_atomic_rollback_on_script_fault_and_read_only_dialog_cond() {
             notices: &mut notices,
         };
         let mut cx = ColdCx::new("rollback-mod", 0, 0, true, &mut backend);
-        let res = module.on_dialog_cond("check", 1, &mut cx, None);
+        let res = module.on_dialog_cond("check", [1, 2], &mut cx, None);
         assert!(
             res.is_err(),
             "mutation in read-only on_dialog_cond must fail"
@@ -492,7 +492,7 @@ fn bounty_board_sample_end_to_end_and_deterministic_digest() {
             };
             let mut cx = ColdCx::new(&manifest.id, 0, scripts_sec.priority, true, &mut backend);
             let cond_ok = module
-                .on_dialog_cond("has_bounty", 1, &mut cx, None)
+                .on_dialog_cond("has_bounty", [1, 2], &mut cx, None)
                 .expect("dialog cond succeeds");
             assert!(cond_ok);
             cx.commit();

@@ -110,7 +110,7 @@ A script contains any of these functions. Each one gets one argument, `ctx`, wit
 | `on_quest_stage(ctx)` | A quest of the journal gets a new state. | `quest`, `stage` |
 | `on_item_use(ctx)` | Somebody uses an item. | `item`, `user`, `target` |
 | `on_dialog_action(ctx)` | A line of a conversation runs a script. | `tag` (the script's name in lower case letters), `speaker` |
-| `on_dialog_cond(ctx)` | A conversation asks a condition of `[scripts].conditions`. | `tag`, `speaker` |
+| `on_dialog_cond(ctx)` | A conversation asks a condition of `[scripts].conditions`. | `tag`, `speaker`, `listener` |
 | `on_event(ctx)` | Something happens that the mod listens to. | `topic`, `payload`, `binary`, `data`, `actors`, `emitter_mod_index`, `wave`, `sequence`, `tick` |
 | `on_save_upgrade(from, to)` | A save of an older version of the mod is loaded. | |
 
@@ -380,7 +380,8 @@ create_object(#{
 station, a star system or a landing area (`docs/STAR-SYSTEMS.md`).
 
 The functions for tables, money, the campaign and vehicles work in `on_event` and the other
-functions that events call. A condition of a conversation cannot use them.
+functions that events call. A condition of a conversation cannot use them. It can read the
+factions ("Conditions of conversations").
 
 ### Numbers
 
@@ -496,7 +497,20 @@ the line is shown. A mod can answer in the place of such a script.
 2. Write `has_bounty` as the condition of the line in the conversation (`Active` in a `.dlg`
    file). The script does not have to exist.
 3. Answer in `on_dialog_cond(ctx)` with `true` or `false`. `ctx.tag` is the name in lower case
-   letters.
+   letters. `ctx.speaker` is the character to whom the conversation belongs, and `ctx.listener` is
+   the player's character who talks with it.
+
+A mod with the interface `kjk.faction@1` can use the functions there that read the factions
+([`factions.md`](factions.md)). This condition holds for a member of the City Watch with the rank 1
+or higher and at least 100 points of fame.
+
+```rhai
+fn on_dialog_cond(ctx) {
+    let rank = faction_rank(ctx.listener, "city:faction/watch");
+    let known = faction_reputation(ctx.listener, "city:faction/watch");
+    rank != () && rank >= 1 && known.fame >= 100
+}
+```
 
 The function can only read. `kv_set` and `emit_event` fail there. A call that fails counts as
 "no". Two mods that answer the same condition cannot be in one profile, and the message names
