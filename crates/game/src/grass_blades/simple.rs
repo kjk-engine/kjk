@@ -565,6 +565,42 @@ pub(super) fn triangles(steps: &[(usize, bool)]) -> Vec<u32> {
     out
 }
 
+/// A leaf turns simple where it is 4 pixels wide, and a blade where it is 0.3
+/// pixels wide (`flora_cull`'s `LEAF_SIMPLE_PX` and `SIMPLE_PX`). So a leaf
+/// counts as a blade of this share of its width.
+const LEAF_AS_BLADE: f32 = 0.3 / 4.0;
+
+/// The simple form of the plant `template` when it is made of leaves
+/// (`leaf_sheets`), with each corner's way to it (`ShapeVertex::far`). `None`,
+/// with nothing changed, when it is not.
+pub(super) fn simplify_leaves(template: &mut [ShapeVertex]) -> Option<SimpleForm> {
+    let places: Vec<[f32; 3]> = template.iter().map(|v| v.place.to_array()).collect();
+    let uvs: Vec<[f32; 2]> = template.iter().map(|v| v.uv.to_array()).collect();
+    let form = crate::leaf_sheets::simplify(Triangles {
+        places: &places,
+        uvs: &uvs,
+    });
+    if form.triangles.is_empty() {
+        return None;
+    }
+    for (v, moved) in template.iter_mut().zip(&form.moved) {
+        v.far = *moved - v.place;
+    }
+    let sheets = form.corners.as_chunks::<4>().0.iter();
+    Some(SimpleForm {
+        strips: sheets
+            .map(|sheet| {
+                let [a, b, c, d] = sheet.map(|corner| corner.0 as usize);
+                Strip {
+                    pairs: vec![[a, b], [d, c]],
+                    tip: None,
+                }
+            })
+            .collect(),
+        blade: form.wide * LEAF_AS_BLADE,
+    })
+}
+
 /// The simple form of a mesh of strips that is no plant of the ground, such as
 /// hanging grass. `points` are its corners' points in the file. The width is its
 /// blades' mean width. `None` when the mesh is not made of strips.
@@ -592,6 +628,7 @@ pub fn strips(mesh: Triangles, points: &[usize]) -> Option<SimpleLeaves> {
             .map(|c| (c as u32, template[c].place + template[c].far))
             .collect(),
         triangles: triangles(&steps),
+        moved: Vec::new(),
         wide: form.blade,
     })
 }

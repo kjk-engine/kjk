@@ -1149,7 +1149,10 @@ fn mesh_variants(
         .map(|(mut object, ids)| {
             if !lie {
                 find_fronds(&mut object, &ids);
-                forms.extend(simple::simplify(&mut object, &ids));
+                forms.extend(
+                    simple::simplify(&mut object, &ids)
+                        .or_else(|| simple::simplify_leaves(&mut object)),
+                );
             }
             object
         })

@@ -560,6 +560,7 @@ impl CullBlock {
                 reach.until = f32::INFINITY;
             }
             let dice = dice(middle.to_array());
+            let wide = wide * (1.0 + FORM_SPREAD * (2.0 * dice - 1.0));
             let simple = if turns { simple } else { NO_LIST };
             plants.push([
                 middle.x,

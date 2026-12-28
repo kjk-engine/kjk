@@ -36,6 +36,9 @@ pub struct SimpleLeaves {
     pub corners: Vec<(u32, Vec3)>,
     /// Three numbers of `corners` a triangle.
     pub triangles: Vec<u32>,
+    /// Where each of the mesh's own corners lies on the simple form. A stalk's
+    /// lie at its middle. Empty for a mesh of strips.
+    pub moved: Vec<Vec3>,
     /// The side (metres) of a square as large as one leaf.
     pub wide: f32,
 }
@@ -46,7 +49,7 @@ pub fn simplify(shape: Triangles) -> SimpleLeaves {
         let (a, b, c) = (place(3 * t), place(3 * t + 1), place(3 * t + 2));
         0.5 * (b - a).cross(c - a)
     };
-    let mut parts: Vec<(Vec<usize>, f32)> = parts_of(shape)
+    let parts: Vec<(Vec<usize>, f32)> = parts_of(shape)
         .into_iter()
         .map(|part| {
             let area = part.iter().map(|&t| across(t).length()).sum();
@@ -54,7 +57,9 @@ pub fn simplify(shape: Triangles) -> SimpleLeaves {
         })
         .collect();
     let largest = parts.iter().map(|part| part.1).fold(0.0, f32::max);
-    parts.retain(|part| part.1 >= STALK_SHARE * largest);
+    let (kept, stalks): (Vec<_>, Vec<_>) =
+        (parts.into_iter()).partition(|part| part.1 >= STALK_SHARE * largest);
+    let parts = kept;
     let mean = parts.iter().map(|part| part.1).sum::<f32>() / parts.len().max(1) as f32;
     let sheets = parts
         .iter()
@@ -97,9 +102,43 @@ pub fn simplify(shape: Triangles) -> SimpleLeaves {
         let after = hidden(&now, size).max(1);
         by = (by * (before as f32 / after as f32).sqrt()).clamp(1.0, GROWS);
     }
+    let corners = grown(by);
+    let mut moved = Vec::new();
+    if !sheets.is_empty() {
+        moved = whole;
+        for (stalk, _) in &stalks {
+            let own = || stalk.iter().flat_map(|&t| 3 * t..3 * t + 3);
+            let middle = own().map(place).sum::<Vec3>() / (3 * stalk.len()) as f32;
+            for corner in own() {
+                moved[corner] = middle;
+            }
+        }
+        for (((part, _), sheet), new) in parts.iter().zip(&sheets).zip(corners.as_chunks::<4>().0) {
+            let uv = |corner: usize| Vec2::from_array(shape.uvs[corner]);
+            // The sheet's sides on the picture, from its first corner.
+            let (one, two) = (uv(sheet[1]) - uv(sheet[0]), uv(sheet[3]) - uv(sheet[0]));
+            let [a, b, c, d] = new.map(|corner| corner.1);
+            for corner in part.iter().flat_map(|&t| 3 * t..3 * t + 3) {
+                let at = uv(corner) - uv(sheet[0]);
+                let x = (at.dot(one) / one.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                let y = (at.dot(two) / two.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                // On the one or the other of the sheet's two triangles.
+                moved[corner] = if x >= y {
+                    a + (b - a) * x + (c - b) * y
+                } else {
+                    a + (d - a) * y + (c - d) * x
+                };
+                let own = (0..4).find(|&k| shape.places[sheet[k]] == shape.places[corner]);
+                if let Some(k) = own {
+                    moved[corner] = new[k].1;
+                }
+            }
+        }
+    }
     SimpleLeaves {
-        corners: grown(by),
+        corners,
         triangles,
+        moved,
         wide: mean.sqrt(),
     }
 }
