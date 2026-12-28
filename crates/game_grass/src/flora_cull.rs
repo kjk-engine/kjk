@@ -39,7 +39,7 @@
 //! and the same buffers. All leaves of one room, lightmap and kind are one
 //! patch, and each of their chunks is a square. A leaf's sphere takes the
 //! place of a plant's, and one call draws all lists of a patch where the
-//! device allows it (`CullGpu::joined`). A cluster whose leaves are small on
+//! device allows it (`GpuSet::joined`). A cluster whose leaves are small on
 //! the screen is drawn in its simple form (`leaf_sheets`, `LEAF_SIMPLE_PX`).
 //!
 //! The plants kept are drawn by the same shader as before, so the picture
@@ -76,9 +76,10 @@ use bevy::render::render_resource::binding_types::{
     storage_buffer_read_only_sized, storage_buffer_sized,
 };
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
-    BufferDescriptor, BufferInitDescriptor, BufferUsages, CachedComputePipelineId,
-    ComputePassDescriptor, ComputePipelineDescriptor, IndexFormat, PipelineCache, ShaderStages,
+    BindGroup, BindGroupEntries, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferInitDescriptor, BufferUsages,
+    CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, IndexFormat,
+    PipelineCache, ShaderStages,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::sync_world::{MainEntity, RenderEntity};
@@ -303,10 +304,15 @@ pub struct Leaf {
 #[derive(Component, Clone)]
 pub struct FloraCull(pub Arc<CullBlock>);
 
-/// Counts the spawns of the shaped grass, so the render world builds the
-/// cull's buffers again once after each.
+/// The two sets of plants the cull keeps in buffers of their own, so that new
+/// grass on the ground does not build the hanging leaves' again.
+pub const GROUND: usize = 0;
+pub const HANGING: usize = 1;
+
+/// Counts the spawns of the plants of each set, so the render world builds
+/// the set's buffers again once after each.
 #[derive(Resource, Default)]
-pub struct FloraCullGeneration(pub u64);
+pub struct FloraCullGeneration(pub [u64; 2]);
 
 /// What the cull takes from the main world each frame: the place the
 /// plants are judged from in the sun's shadow (`grass::CLOCK`'s eye), the
@@ -785,6 +791,15 @@ type DrawFloraPrepass = (
 /// views and choices.
 #[derive(Resource, Default)]
 struct CullCpu {
+    sets: [CpuSet; 2],
+    frame: FloraCullFrame,
+    /// The render world's scene cameras this frame.
+    cameras: Vec<Entity>,
+}
+
+/// The patches of one set of plants.
+#[derive(Default)]
+struct CpuSet {
     generation: Option<u64>,
     /// Set when the patches changed since the buffers were built.
     changed: bool,
@@ -794,9 +809,6 @@ struct CullCpu {
     /// For each patch of `patches`: 1 when it is shown this frame, and 2
     /// when it casts a shadow (it is not `NotShadowCaster`).
     shown: Vec<u32>,
-    frame: FloraCullFrame,
-    /// The render world's scene cameras this frame.
-    cameras: Vec<Entity>,
 }
 
 /// One patch's lists in the buffers.
@@ -807,14 +819,19 @@ struct PatchLists {
     count: u32,
     /// Its place among the patches.
     index: u32,
-    /// Its lists are drawn by one call (`CullGpu::joined`).
+    /// Its lists are drawn by one call (`GpuSet::joined`).
     joined: bool,
-    hangs: bool,
 }
 
 /// The cull's buffers and what the draws need to read them.
 #[derive(Resource, Default)]
 struct CullGpu {
+    sets: [GpuSet; 2],
+}
+
+/// The buffers of one set of plants.
+#[derive(Default)]
+struct GpuSet {
     /// Each patch's place among the patches, and its lists.
     patch_of: HashMap<MainEntity, PatchLists>,
     /// Every list, in the order of the patches.
@@ -831,7 +848,8 @@ struct CullGpu {
     /// hold a plant this frame.
     reaches: Vec<ListReach>,
     drawn: Vec<bool>,
-    /// For each view and patch whether it can hold a plant this frame.
+    /// For each view and patch of hanging leaves whether it can hold a leaf
+    /// this frame. Empty for the ground's plants.
     seen: Vec<bool>,
     /// The device can start a draw at any plant of the bound list, so all
     /// lists of a patch of hanging leaves are drawn by one call.
@@ -921,34 +939,36 @@ fn extract(
     >,
     cameras: Extract<Query<(&RenderEntity, &Camera), kjk_game::scene_view::SceneCamera>>,
 ) {
-    let count = patches.iter().len();
-    if cpu.generation != Some(generation.0) || cpu.patches.len() != count {
-        let mut listed: Vec<_> = patches
-            .iter()
-            .map(|(entity, cull, _, material, _)| (entity, cull.0.clone(), material.0.id()))
-            .collect();
-        listed.sort_by_key(|(entity, ..)| *entity);
-        cpu.materials = listed.iter().map(|(_, _, material)| *material).collect();
-        cpu.patches = listed
-            .into_iter()
-            .map(|(entity, cull, _)| (MainEntity::from(entity), cull))
-            .collect();
-        cpu.generation = Some(generation.0);
-        cpu.changed = true;
-    }
-    let mut shown = vec![0u32; cpu.patches.len()];
-    let place: HashMap<MainEntity, usize> = cpu
-        .patches
-        .iter()
-        .enumerate()
-        .map(|(index, (entity, _))| (*entity, index))
-        .collect();
-    for (entity, _, visibility, _, no_shadow) in &patches {
-        if let Some(&index) = place.get(&MainEntity::from(entity)) {
-            shown[index] = u32::from(visibility.get()) | (u32::from(!no_shadow) << 1);
+    for (kind, set) in cpu.sets.iter_mut().enumerate() {
+        let own = || (patches.iter()).filter(|patch| usize::from(patch.1.0.hangs) == kind);
+        let generation = generation.0[kind];
+        if set.generation != Some(generation) || set.patches.len() != own().count() {
+            let mut listed: Vec<_> = own()
+                .map(|(entity, cull, _, material, _)| (entity, cull.0.clone(), material.0.id()))
+                .collect();
+            listed.sort_by_key(|(entity, ..)| *entity);
+            set.materials = listed.iter().map(|(_, _, material)| *material).collect();
+            set.patches = listed
+                .into_iter()
+                .map(|(entity, cull, _)| (MainEntity::from(entity), cull))
+                .collect();
+            set.generation = Some(generation);
+            set.changed = true;
         }
+        let mut shown = vec![0u32; set.patches.len()];
+        let place: HashMap<MainEntity, usize> = set
+            .patches
+            .iter()
+            .enumerate()
+            .map(|(index, (entity, _))| (*entity, index))
+            .collect();
+        for (entity, _, visibility, _, no_shadow) in own() {
+            if let Some(&index) = place.get(&MainEntity::from(entity)) {
+                shown[index] = u32::from(visibility.get()) | (u32::from(!no_shadow) << 1);
+            }
+        }
+        set.shown = shown;
     }
-    cpu.shown = shown;
     cpu.frame = **frame;
     cpu.cameras = cameras
         .iter()
@@ -967,7 +987,7 @@ fn swap_draws(
     prepass: Res<DrawFunctions<AlphaMask3dPrepass>>,
     shadow: Res<DrawFunctions<Shadow>>,
 ) {
-    if cpu.materials.is_empty() {
+    if cpu.sets.iter().all(|set| set.materials.is_empty()) {
         return;
     }
     let (Some(main), Some(prepass), Some(shadow)) = (
@@ -977,7 +997,7 @@ fn swap_draws(
     ) else {
         return;
     };
-    for id in &cpu.materials {
+    for id in cpu.sets.iter().flat_map(|set| &set.materials) {
         let Some(material) = prepared.get_mut(*id) else {
             continue;
         };
@@ -1139,6 +1159,19 @@ fn view_bytes(
     }
 }
 
+/// A view the cull runs for: the scene camera, or one of its sun's cascades.
+struct Placed {
+    view: Entity,
+    name: &'static str,
+    /// Its `View` (`flora_cull.wesl`).
+    bytes: Vec<u8>,
+    /// The place its plants are judged from, and its `form`.
+    eye: Vec3,
+    form: f32,
+    /// A camera's.
+    frustum: Option<Frustum>,
+}
+
 /// The buffers built again after a spawn, this frame's views placed, and
 /// the frame's numbers written.
 #[allow(clippy::too_many_arguments)]
@@ -1155,20 +1188,18 @@ fn prepare(
     suns: Query<&ExtractedDirectionalLight>,
 ) {
     let Some(pipeline) = pipeline else { return };
-    let gpu = &mut *gpu;
-    if std::mem::take(&mut cpu.changed) {
-        build_statics(&cpu, gpu, &device);
+    for (own, set) in cpu.sets.iter_mut().zip(&mut gpu.sets) {
+        if std::mem::take(&mut own.changed) {
+            build_statics(own, set, &device);
+        }
+        set.view_of.clear();
+        set.views = 0;
     }
-    gpu.view_of.clear();
-    gpu.views = 0;
-    if cpu.patches.is_empty() || gpu.statics.is_none() {
+    if cpu.sets.iter().all(|set| set.patches.is_empty()) {
         return;
     }
     // The scene cameras, each followed by its sun's cascades.
-    let mut placed: Vec<(Entity, Vec<u8>, &'static str)> = Vec::new();
-    // Per placed view, the place its plants are judged from and its `form`.
-    let mut judged: Vec<(Vec3, f32)> = Vec::new();
-    let mut frusta: Vec<Option<Frustum>> = Vec::new();
+    let mut placed: Vec<Placed> = Vec::new();
     for &camera in &cpu.cameras {
         let Ok((view, frustum)) = views.get(camera) else {
             continue;
@@ -1181,8 +1212,6 @@ fn prepare(
         let pixels = 0.5 * view.viewport.w as f32 * view.clip_from_view.y_axis.y;
         let reach = |px: f32| if px > 0.0 { pixels / px } else { 0.0 };
         let leaf = Vec2::new(reach(leaf_simple_px()), reach(leaf_thin_px()));
-        judged.push((view.world_from_view.translation(), form));
-        frusta.push(Some(*frustum));
         let mut bytes = Vec::with_capacity(VIEW_BYTES);
         view_bytes(
             frustum,
@@ -1195,7 +1224,14 @@ fn prepare(
             &mut bytes,
         );
         let world_from_view = view.world_from_view;
-        placed.push((camera, bytes, "camera"));
+        placed.push(Placed {
+            view: camera,
+            name: "camera",
+            bytes,
+            eye: view.world_from_view.translation(),
+            form,
+            frustum: Some(*frustum),
+        });
         let Ok(cascades) = lights.get(camera) else {
             continue;
         };
@@ -1226,42 +1262,70 @@ fn prepare(
                 eye,
                 true,
                 band,
-                gpu.fall.max(SHADOW_DROP_M),
+                gpu.sets[GROUND].fall.max(SHADOW_DROP_M),
                 form,
                 leaf,
                 &mut bytes,
             );
-            judged.push((eye, form));
-            frusta.push(None);
-            placed.push((cascade, bytes, "cascade"));
+            placed.push(Placed {
+                view: cascade,
+                name: "cascade",
+                bytes,
+                eye,
+                form,
+                frustum: None,
+            });
         }
     }
     placed.truncate(MOST_VIEWS);
-    if placed.is_empty() {
+    let layout = cache.get_bind_group_layout(&pipeline.layout);
+    for (kind, (own, set)) in cpu.sets.iter().zip(&mut gpu.sets).enumerate() {
+        // The hanging leaves cast no shadow.
+        let views: Vec<&Placed> = placed
+            .iter()
+            .filter(|view| kind == GROUND || view.frustum.is_some())
+            .collect();
+        prepare_set(own, set, &cpu.frame, &views, &layout, &device, &queue);
+    }
+}
+
+/// The buffers of one set of plants made ready for this frame's views.
+fn prepare_set(
+    cpu: &CpuSet,
+    gpu: &mut GpuSet,
+    now: &FloraCullFrame,
+    placed: &[&Placed],
+    layout: &BindGroupLayout,
+    device: &RenderDevice,
+    queue: &RenderQueue,
+) {
+    if placed.is_empty() || cpu.patches.is_empty() || gpu.statics.is_none() {
         return;
     }
     let views_now = placed.len() as u32;
     if gpu.dynamics.is_none() || gpu.room < views_now {
-        build_dynamics(gpu, &device, views_now.max(3));
+        // Room for the camera and its sun's two cascades from the start.
+        let least = if cpu.patches[0].1.hangs { 1 } else { 3 };
+        build_dynamics(gpu, device, views_now.max(least));
         gpu.bind_group = None;
     }
     let (Some(statics), Some(dynamics)) = (&gpu.statics, &gpu.dynamics) else {
         return;
     };
     let mut frame = Vec::with_capacity(FRAME_BYTES);
-    for value in cpu.frame.world_from_local.to_cols_array() {
+    for value in now.world_from_local.to_cols_array() {
         frame.extend(value.to_le_bytes());
     }
     for value in [
         gpu.lists.len() as u32,
         gpu.region,
         views_now,
-        u32::from(cpu.frame.flat),
+        u32::from(now.flat),
     ] {
         frame.extend(value.to_le_bytes());
     }
-    for (_, bytes, _) in &placed {
-        frame.extend_from_slice(bytes);
+    for view in placed {
+        frame.extend_from_slice(&view.bytes);
     }
     frame.resize(FRAME_BYTES, 0);
     queue.write_buffer(&dynamics.frame, 0, &frame);
@@ -1270,10 +1334,9 @@ fn prepare(
         queue.write_buffer(&statics.shown, 0, &shown);
     }
     if gpu.bind_group.is_none() {
-        let layout = cache.get_bind_group_layout(&pipeline.layout);
         gpu.bind_group = Some(device.create_bind_group(
             "flora_cull",
-            &layout,
+            layout,
             &BindGroupEntries::sequential((
                 dynamics.frame.as_entire_binding(),
                 statics.squares.as_entire_binding(),
@@ -1285,36 +1348,32 @@ fn prepare(
             )),
         ));
     }
-    for (index, (view, ..)) in placed.iter().enumerate() {
-        gpu.view_of.insert(*view, index as u32);
-    }
-    let local_from_world = cpu.frame.world_from_local.inverse();
+    let local_from_world = now.world_from_local.inverse();
     gpu.drawn.clear();
-    for &(eye, form) in judged.iter().take(placed.len()) {
-        let eye = local_from_world.transform_point3(eye);
+    gpu.seen.clear();
+    for (index, view) in placed.iter().enumerate() {
+        gpu.view_of.insert(view.view, index as u32);
+        let eye = local_from_world.transform_point3(view.eye);
         gpu.drawn.extend(
             gpu.reaches
                 .iter()
-                .map(|reach| reach.holds_any(eye, form, cpu.frame.flat)),
+                .map(|reach| reach.holds_any(eye, view.form, now.flat)),
         );
+        if let Some(frustum) = &view.frustum
+            && cpu.patches.iter().any(|(_, block)| block.hangs)
+        {
+            let seen = |block: &CullBlock| block.seen(frustum, view.eye, &now.world_from_local);
+            gpu.seen
+                .extend(cpu.patches.iter().map(|(_, block)| seen(block)));
+        }
     }
-    gpu.seen.clear();
-    for (&(eye, _), frustum) in judged.iter().zip(&frusta).take(placed.len()) {
-        gpu.seen
-            .extend(cpu.patches.iter().map(|(_, block)| match frustum {
-                Some(frustum) if block.hangs => {
-                    block.seen(frustum, eye, &cpu.frame.world_from_local)
-                }
-                _ => !block.hangs,
-            }));
-    }
-    gpu.view_names = placed.iter().map(|(.., name)| *name).collect();
+    gpu.view_names = placed.iter().map(|view| view.name).collect();
     gpu.views = views_now;
 }
 
 /// The patches' plants, squares and lists put in the buffers that stay
 /// until the next spawn.
-fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
+fn build_statics(cpu: &CpuSet, gpu: &mut GpuSet, device: &RenderDevice) {
     gpu.patch_of.clear();
     gpu.lists.clear();
     gpu.reaches.clear();
@@ -1343,7 +1402,6 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
     let (lowest, highest) = cpu
         .patches
         .iter()
-        .filter(|(_, block)| !block.hangs)
         .flat_map(|(_, block)| block.plants.iter().map(|plant| plant[2]))
         .fold((f32::MAX, f32::MIN), |(low, high), z| {
             (low.min(z), high.max(z))
@@ -1363,7 +1421,6 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
                 count: block.lists.len() as u32,
                 index: patch as u32,
                 joined: gpu.joined && block.hangs,
-                hangs: block.hangs,
             },
         );
         let own = *index_of
@@ -1454,7 +1511,7 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
 
 /// The buffers that hold `views` views: the frame's numbers, the draws'
 /// arguments and the template they start from each frame, and the lists.
-fn build_dynamics(gpu: &mut CullGpu, device: &RenderDevice, views: u32) {
+fn build_dynamics(gpu: &mut GpuSet, device: &RenderDevice, views: u32) {
     let mut template = Vec::with_capacity(views as usize * gpu.lists.len() * ARGS_BYTES as usize);
     for _ in 0..views {
         for ((list, &first), &plant) in gpu.lists.iter().zip(&gpu.firsts).zip(&gpu.first_plants) {
@@ -1513,15 +1570,17 @@ fn cull(
     cache: Res<PipelineCache>,
     compiled: Res<kjk_game::pipelines::Compiled>,
     (cpu, device): (Res<CullCpu>, Res<RenderDevice>),
-    mut counts: Local<log::CullLog>,
+    mut counts: Local<[log::CullLog; 2]>,
     mut ctx: RenderContext,
 ) {
-    let (Some(pipeline), Some(dynamics), Some(bind_group)) =
-        (pipeline, &gpu.dynamics, &gpu.bind_group)
-    else {
-        return;
-    };
-    if gpu.views == 0 || gpu.squares == 0 {
+    let Some(pipeline) = pipeline else { return };
+    let ready: Vec<(&GpuSet, &Dynamics, &BindGroup)> = gpu
+        .sets
+        .iter()
+        .filter(|set| set.views > 0 && set.squares > 0)
+        .filter_map(|set| Some((set, set.dynamics.as_ref()?, set.bind_group.as_ref()?)))
+        .collect();
+    if ready.is_empty() {
         return;
     }
     let Some(compute) = compiled.compute(&cache, pipeline.id) else {
@@ -1531,21 +1590,30 @@ fn cull(
     let diagnostics = diagnostics.as_deref();
     let encoder = ctx.command_encoder();
     let time_span = diagnostics.time_span(encoder, "flora_cull");
-    let bytes = u64::from(gpu.views) * gpu.lists.len() as u64 * ARGS_BYTES;
-    encoder.copy_buffer_to_buffer(&dynamics.template, 0, &dynamics.args, 0, bytes);
+    for (set, dynamics, _) in &ready {
+        let bytes = u64::from(set.views) * set.lists.len() as u64 * ARGS_BYTES;
+        encoder.copy_buffer_to_buffer(&dynamics.template, 0, &dynamics.args, 0, bytes);
+    }
     {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("flora_cull"),
             timestamp_writes: None,
         });
         pass.set_pipeline(compute);
-        pass.set_bind_group(0, bind_group, &[]);
-        let across = gpu.squares.min(MOST_GROUPS);
-        let down = gpu.squares.div_ceil(across);
-        pass.dispatch_workgroups(across, down, gpu.views);
+        for (set, _, bind_group) in &ready {
+            pass.set_bind_group(0, *bind_group, &[]);
+            let across = set.squares.min(MOST_GROUPS);
+            let down = set.squares.div_ceil(across);
+            pass.dispatch_workgroups(across, down, set.views);
+        }
     }
     time_span.end(encoder);
-    log::after_cull(&gpu, &cpu, &device, encoder, &mut counts);
+    for (what, ((set, own), counts)) in ["flora", "leaf"]
+        .into_iter()
+        .zip(gpu.sets.iter().zip(&cpu.sets).zip(counts.iter_mut()))
+    {
+        log::after_cull(what, set, own, &device, encoder, counts);
+    }
 }
 
 /// The last command of a shaped patch's draw: each of its lists drawn by
@@ -1565,14 +1633,18 @@ impl<P: PhaseItem> RenderCommand<P> for DrawFloraLists {
         gpu: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
-        let gpu = gpu.into_inner();
-        let (Some(dynamics), Some(statics)) = (&gpu.dynamics, &gpu.statics) else {
+        let entity = item.main_entity();
+        let Some((gpu, patch)) = gpu
+            .into_inner()
+            .sets
+            .iter()
+            .find_map(|set| Some((set, set.patch_of.get(&entity)?)))
+        else {
             return RenderCommandResult::Success;
         };
-        let (Some(&slot), Some(patch)) = (
-            gpu.view_of.get(&view),
-            gpu.patch_of.get(&item.main_entity()),
-        ) else {
+        let (Some(dynamics), Some(statics), Some(&slot)) =
+            (&gpu.dynamics, &gpu.statics, gpu.view_of.get(&view))
+        else {
             return RenderCommandResult::Success;
         };
         let seen = slot as usize * gpu.issued.patches() + patch.index as usize;
@@ -1587,7 +1659,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawFloraLists {
             pass.set_index_buffer(statics.indices.slice(..), IndexFormat::Uint32);
             let at = (u64::from(slot) * lists + u64::from(patch.first)) * ARGS_BYTES;
             pass.multi_draw_indexed_indirect(&dynamics.args, at, patch.count);
-            gpu.issued.add::<P>(slot, patch.index, 1, true);
+            gpu.issued.add::<P>(slot, patch.index, 1);
             return RenderCommandResult::Success;
         }
         let mut draws = 0;
@@ -1610,7 +1682,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawFloraLists {
                 pass.draw_indexed_indirect(&dynamics.args, at);
             }
         }
-        gpu.issued.add::<P>(slot, patch.index, draws, patch.hangs);
+        gpu.issued.add::<P>(slot, patch.index, draws);
         RenderCommandResult::Success
     }
 }

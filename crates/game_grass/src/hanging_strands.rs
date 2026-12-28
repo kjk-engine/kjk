@@ -32,7 +32,7 @@ use kjk_game::scene::{self, Culling, PrimaryScene};
 use kjk_game::shading_file::HangLook;
 use kjk_game::viewer::LoadedScene;
 
-use crate::flora_cull::{CullBlock, FloraCull, FloraCullGeneration, Leaf, List};
+use crate::flora_cull::{CullBlock, FloraCull, FloraCullGeneration, HANGING, Leaf, List};
 use crate::{
     ALPHA_TEST, BAKED, CLOCK, FOGGED, GrassMaterial, GrassParams, HANG_ART, HANG_NORMAL,
     HANG_ROUGH, LIGHTMAPPED, LINEAR_LIGHTMAP, STRAND_INFO, STRAND_MODE_LEAF, STRAND_MODE_LEAF_CULLED, STRAND_MODE_STEM,
@@ -430,7 +430,7 @@ pub(crate) fn sync_strands(
                 if cache.contacts.len() + 20 > kjk_game::surface_walls::WALL_ROOT_WORDS {
                     bevy::log::warn!("hanging root contact grid full, some contacts omitted");
                 }
-                generation.0 += 1;
+                generation.0[HANGING] += 1;
                 bevy::log::info!("hanging root contacts: {} words", cache.contacts.len());
                 if visible {
                     kjk_game::surface_walls::upload_root_contacts(&mut buffers, &cache.contacts);

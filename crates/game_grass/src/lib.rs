@@ -1399,7 +1399,7 @@ fn spawn(
             }
         }
         spawned_cells.insert(cell, (root, enhanced));
-        generation.0 += 1;
+        generation.0[flora_cull::GROUND] += 1;
         let is_active = entry.state == scene::CellRenderState::Active;
         if is_active {
             *lit_for = None;
