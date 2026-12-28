@@ -1026,6 +1026,13 @@ impl SimWorld {
         self.cell_id = cell_id;
     }
 
+    /// Lets everything fall in this world as in the cell with the frame `frame`. No snapshot
+    /// says how that is.
+    pub fn falls_as_in(&mut self, frame: &crate::CellFrame) {
+        let physics = sim_world::craft::CellPhysics::of(frame);
+        self.world.insert_resource(physics);
+    }
+
     /// Extracts the universe-global [`crate::CampaignState`] from this world.
     pub fn extract_campaign(&self) -> crate::CampaignState {
         crate::CampaignState::extract_from_world(&self.world)

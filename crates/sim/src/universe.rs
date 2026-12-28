@@ -22,8 +22,9 @@ use sim_core::cold_cx::DeferredModEvent;
 use sim_core::craft::CraftRequest;
 use sim_core::hooks::ComponentLifetime;
 use sim_core::universe::{
-    CellFrame, CrossingEntry, FrameMotion, ModuleTransition, Portal, PortalSpec, RigidXform,
-    TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_xform,
+    CellFrame, CrossingEntry, FrameMotion, MOST_FRAMES_ABOVE, ModuleTransition, Portal, PortalSpec,
+    RigidXform, TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_and_parents,
+    frame_xform,
 };
 use sim_core::{
     CampaignIdAllocator, CellId, CellIds, IdKind, IdMarks, IdShare, OutOfLimits, PartInstanceId,
@@ -650,6 +651,12 @@ impl Universe {
         self.settle_portals(frame.id);
     }
 
+    /// How many frames there are above `frame`.
+    pub(crate) fn frames_above(&self, frame: &CellFrame) -> usize {
+        let parent = frame.parent;
+        parent.map_or(0, |parent| frame_and_parents(&self.frames, parent).count())
+    }
+
     /// The portals of the cell `gone` are portals of `keep` from now on, and stay
     /// where they are. A portal between the two cells is of no use any longer.
     pub(crate) fn hand_over_portals(&mut self, gone: CellId, keep: CellId) {
@@ -1267,6 +1274,12 @@ impl Universe {
         config: WorldConfig,
     ) -> Result<(), String> {
         let rules = self.rules();
+        let above = self.frames_above(&frame);
+        if above > MOST_FRAMES_ABOVE {
+            return Err(format!(
+                "cannot activate cell {cell_id:?}: it would have {above} frames above it, and it can have {MOST_FRAMES_ABOVE}"
+            ));
+        }
         if let Some(stashed) = self.stashed_cells.get(&cell_id) {
             // A cell that does not come back stays in the stash.
             let mut state = stashed.decompress().map_err(|e| e.to_string())?;
@@ -1782,13 +1795,7 @@ impl Universe {
             neighbors,
             inputs: cell_inputs,
             physics: (self.frames.values())
-                .map(|frame| {
-                    let physics = CellPhysics {
-                        gravity: frame.gravity,
-                        medium: frame.medium,
-                    };
-                    (frame.id, physics)
-                })
+                .map(|frame| (frame.id, CellPhysics::of(frame)))
                 .collect(),
             insides: Insides::new(self.ships_with_insides()),
             decks: self.decks().into_keys().collect(),
@@ -1799,6 +1806,8 @@ impl Universe {
         if let Some(applied) = &mut self.applied {
             plan.settle(Arc::make_mut(applied));
         }
+
+        let movements = anchor::movements(&self.frames, &mut self.cells);
 
         // =====================================================================
         // STEP 2: Step active CellWorlds (side by side, or in reversed test order)
@@ -1835,6 +1844,10 @@ impl Universe {
         // The ships have flown on, and the cells inside them follow before
         // anybody goes through a portal.
         self.follow_anchors();
+        if effective_msec > 0 {
+            let seconds = effective_msec as f32 / 1_000.0;
+            anchor::note_forces(&mut self.frames, &mut self.cells, &movements, seconds);
+        }
         let joined = self.joined_crafts();
         self.dock_doors(&joined);
         self.board(&joined);
@@ -2521,7 +2534,7 @@ impl Universe {
                     {
                         staying.insert(id.0);
                     }
-                    if anchor::moves(&self.frames, id.0, owner) {
+                    if !anchor::lets_in(&self.frames, id.0, owner) {
                         ships.insert(id.0);
                     }
                     if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
@@ -2704,7 +2717,7 @@ impl Universe {
                         // doorway. In their own one they are in the way of shots,
                         // but not behind it, where all shots would fly to them.
                         let is_ship = with_locked(id.0, fighter)
-                            .any(|one| anchor::moves(&self.frames, one, dst_cell));
+                            .any(|one| !anchor::lets_in(&self.frames, one, dst_cell));
                         let is_skipped = if is_ship { is_past } else { has_way };
                         if is_skipped {
                             continue;
@@ -2784,7 +2797,7 @@ impl Universe {
         let state = source.and_then(|cell| cell.entity(entry.sim_id));
         let fighter = state.as_ref().and_then(|state| state.fighter.as_ref());
         with_locked(entry.sim_id, fighter)
-            .any(|one| anchor::moves(&self.frames, one, entry.target_cell))
+            .any(|one| !anchor::lets_in(&self.frames, one, entry.target_cell))
     }
 
     fn universe_hash_prefix(&self) -> Arc<[u8]> {

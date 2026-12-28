@@ -11,7 +11,8 @@ use sim_core::craft::{MOST_STAT_EFFECTS, STAT_EFFECTS_OF_MOD, Stat};
 use sim_core::quat::cross;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 use sim_core::{
-    CraftPos, DetQuat, GravityField, InternId, Medium, PartInstanceId, Rebase, RigidXform, SimId,
+    CellFrame, CraftPos, DetQuat, FrameForces, GravityField, InternId, Medium, PartInstanceId,
+    Rebase, RigidXform, SimId,
 };
 
 use crate::travel::{Charts, Travel};
@@ -46,6 +47,68 @@ pub const MAX_CRAFTS: usize = 4_096;
 pub struct CellPhysics {
     pub gravity: GravityField,
     pub medium: Medium,
+    pub forces: Option<FrameForces>,
+}
+
+impl CellPhysics {
+    /// The physics of the cell with the frame `frame`.
+    pub fn of(frame: &CellFrame) -> Self {
+        Self {
+            gravity: frame.gravity,
+            medium: frame.medium,
+            forces: frame.forces,
+        }
+    }
+
+    /// What pulls at a character besides `full`, the gravity of the KOTOR games, in metres
+    /// per second squared. The character is at `place`, in metres of the cell, and it moves
+    /// with `velocity` there. The pull that comes from the movement of the cell is at most
+    /// `most`. There is none in a cell where characters walk and fall as in the games.
+    ///
+    /// Characters stand on a floor with their feet down the cell's Z axis. So they do not
+    /// notice the gravity of a planet that the cell lies beside, nor that there is none in
+    /// open space.
+    pub fn pull_on_people(
+        &self,
+        (place, velocity): ([f64; 3], [f32; 3]),
+        full: f32,
+        most: f32,
+    ) -> Option<[f32; 3]> {
+        let own = match self.gravity {
+            GravityField::NORMAL | GravityField::ZeroG | GravityField::Radial { .. } => None,
+            GravityField::Uniform { .. } | GravityField::Spin { .. } => {
+                let [x, y, z] = self.gravity.pull(place, full);
+                Some([x, y, z + full])
+            }
+        };
+        let Some(forces) = self.forces else {
+            return own;
+        };
+        let mut spin = forces.spin();
+        // A wheel turns as fast as its gravity needs, whatever the ship around it does. That
+        // gravity is the part of the centrifugal force which is in `own`.
+        let wheel = self.gravity.spin_squared(full);
+        if wheel > 0.0 {
+            spin[0] = wheel.sqrt();
+        }
+        let away = cross(spin, cross(spin, place));
+        let aside = cross(spin, velocity.map(f64::from));
+        let known = [0.0, wheel * place[1], wheel * place[2]];
+        let speeds_up = forces.acceleration();
+        let felt: [f64; 3] = std::array::from_fn(|axis| {
+            -speeds_up[axis] - away[axis] - 2.0 * aside[axis] - known[axis]
+        });
+        let strong = felt.iter().map(|part| part * part).sum::<f64>().sqrt();
+        let share = if strong > f64::from(most) {
+            f64::from(most) / strong
+        } else {
+            1.0
+        };
+        let own = own.unwrap_or_default();
+        Some(std::array::from_fn(|axis| {
+            own[axis] + (felt[axis] * share) as f32
+        }))
+    }
 }
 
 /// A rigid body in the frame of its cell, or in that of the craft that it is

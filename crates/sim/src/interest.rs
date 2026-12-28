@@ -198,7 +198,7 @@ impl<'a> Doors<'a> {
     fn can_enter(&self, body: Option<&EntityState>, cell: CellId) -> bool {
         body.is_none_or(|body| {
             with_locked(body.id, body.fighter.as_ref())
-                .all(|one| !anchor::moves(self.universe.frames(), one, cell))
+                .all(|one| anchor::lets_in(self.universe.frames(), one, cell))
         })
     }
 

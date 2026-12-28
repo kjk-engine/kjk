@@ -1656,6 +1656,7 @@ fn populate_resources(
     world.insert_resource(sim_world::craft::CellPhysics {
         gravity: level.kind().gravity(),
         medium: level.kind().medium(),
+        forces: None,
     });
     world.insert_resource(sim_world::craft::CraftShots(snapshot.shots.clone()));
     world.insert_resource(sim_world::craft::CraftHits::default());

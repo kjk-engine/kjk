@@ -232,6 +232,15 @@ record! {
         /// The area of the game that is the inside of the ship. A ship with an area has no
         /// `walls` and no `windows`.
         area: Option<InsideArea> = None,
+        /// How strong the gravity inside is. 1 is that of the KOTOR games.
+        gravity: f32 = 1.0,
+        /// Only for a room. It is a wheel that turns about the X axis of the ship, and people
+        /// stand with their feet away from this axis. `gravity` is the strength at this
+        /// distance from the axis, in metres. Nearer to the axis it is weaker.
+        wheel_m: Option<f32> = None,
+        /// Whether the people inside feel how the ship speeds up, slows down and turns. It
+        /// pushes them about when it is stronger than their hold on the floor.
+        feels_flight: bool = false,
     }
 }
 

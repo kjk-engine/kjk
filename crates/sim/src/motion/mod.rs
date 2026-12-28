@@ -208,6 +208,11 @@ struct Move<'a, 'b> {
     trapped: bool,
     room: SearchedOnce,
     freed: SearchedOnce,
+    /// What pulls at the body besides the gravity of the rulebook, in units per
+    /// second squared (`move_body_with_rules`).
+    pull: Vec3,
+    /// How much speed that gives in this step, in whole units per second.
+    gained: Vec3,
 }
 
 /// The world does not change within a step, and a body wedged in the level
@@ -252,10 +257,13 @@ pub fn move_body(
         anims,
         arms,
         &rules::DEFAULTS,
+        [0.0; 3],
     )
 }
 
-/// [`move_body`] driven by a runtime [`rules::RuleBook`].
+/// [`move_body`] driven by a runtime [`rules::RuleBook`]. `pull` is what pulls at
+/// the body besides the gravity of the rulebook, in units per second squared. In
+/// a ship that speeds up, or in one with a weak gravity, there is such a pull.
 #[allow(clippy::too_many_arguments)]
 pub fn move_body_with_rules(
     ps: &mut MotionState,
@@ -266,10 +274,28 @@ pub fn move_body_with_rules(
     anims: &AnimTable,
     arms: Option<&mut Arms>,
     rules: &rules::RuleBook,
+    pull: Vec3,
 ) -> Touches {
     let mut step = Move::new(ps, command, msec, time_ms, (collision, anims), arms, rules);
+    // Who is held in the air does not fall, so nothing else pulls at them either.
+    if pull != [0.0; 3] && step.ps.gravity != 0.0 {
+        step.pull = pull;
+        step.gained = whole_gains(pull, step.ms, time_ms);
+    }
     step.run();
     step.touches
+}
+
+/// The speed that `pull` gives in the step of `ms` milliseconds that ends at
+/// `time_ms`, in whole units per second. A step rounds the speed to whole units, so
+/// a weak pull would be lost if each step had its own share of it.
+fn whole_gains(pull: Vec3, ms: i32, time_ms: u64) -> Vec3 {
+    let before = time_ms.saturating_sub(u64::from(ms.unsigned_abs()));
+    let [before, now] = [before, time_ms].map(|at| at as f64 / 1_000.0);
+    pull.map(|part| {
+        let until = |at: f64| (f64::from(part) * at).round();
+        (until(now) - until(before)) as f32
+    })
 }
 
 /// A step of a body KOTOR's walker moves (`walk::kotor_step`'s `stepped`):
@@ -472,6 +498,8 @@ impl<'a, 'b> Move<'a, 'b> {
             trapped: false,
             room: SearchedOnce::default(),
             freed: SearchedOnce::default(),
+            pull: [0.0; 3],
+            gained: [0.0; 3],
             ps,
         }
     }
@@ -488,15 +516,33 @@ impl Move<'_, '_> {
         self.arms.as_deref().and_then(|arms| arms.motion_out)
     }
 
-    /// Effective gravity for this step, applying `MotionOut::gravity_permille`
+    /// The body's own gravity in this step, applying `MotionOut::gravity_permille`
     /// without mutating `ps.gravity` (which Force Grip also writes).
     #[inline]
-    pub(super) fn effective_gravity(&self) -> f32 {
+    fn own_gravity(&self) -> f32 {
         match self.motion_out() {
             Some(mo) if mo.gravity_permille != 1000 => {
                 self.ps.gravity * (mo.gravity_permille as f32 / 1000.0)
             }
             _ => self.ps.gravity,
+        }
+    }
+
+    /// Effective gravity for this step: the body's own, less what pulls it up.
+    #[inline]
+    pub(super) fn effective_gravity(&self) -> f32 {
+        self.own_gravity() - self.gained[2] / self.seconds
+    }
+
+    /// The pull moves the body along the floor, and off the floor when it is
+    /// stronger than the gravity. Friction holds a body that stands on the
+    /// ground against a weak one.
+    fn be_pulled(&mut self) {
+        for axis in 0..2 {
+            self.ps.velocity[axis] += self.gained[axis];
+        }
+        if self.on_walkable && self.pull[2] > self.own_gravity() {
+            self.leave_ground();
         }
     }
 
@@ -571,6 +617,7 @@ impl Move<'_, '_> {
                 self.set_jump_start(self.ps.origin[2]);
             }
         }
+        self.be_pulled();
         if dead {
             self.corpse_slide();
         }

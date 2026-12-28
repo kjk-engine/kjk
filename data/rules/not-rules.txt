@@ -1500,6 +1500,7 @@ crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origi
 crates/sim_core/src/universe.rs LEAST_APART  # a guard against a portal without a direction
 crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a universe can step at once
 crates/sim_core/src/universe.rs MAX_ORIGIN_MM  # how far from zero the origin of a cell can be
+crates/sim_core/src/universe.rs MOST_FRAMES_ABOVE  # how many cells can be around another one, as a ship is around the inside of a fighter in its hangar
 crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm
 crates/sim_core/src/universe.rs UM_PER_MM  # unit conversion, micrometres in a millimetre
 crates/sim_core/src/craft_pos.rs CRAFT_STEPS_PER_M  # a craft's position is kept in steps of 1/16,384 m
@@ -2097,6 +2098,7 @@ crates/vehicle_api/src/encounter.rs LATEST_S  # How long after the beginning of 
 crates/vehicle_api/src/encounter.rs MOST_SHIPS  # The most ships that one group can have
 crates/vehicle_api/src/hull.rs LINES  # How many lines along each side of a hull say how large it is
 crates/vehicle_api/src/inside.rs FAR_M  # record validation upper bound: how far from the middle of a ship a box of its room can be
+crates/vehicle_api/src/inside.rs GRAVITY  # record validation bounds: how weak and how strong the gravity inside of a ship can be
 crates/vehicle_api/src/inside.rs HEAD_M  # a check of a record for a warning: how high the head of somebody who stands in a room is
 crates/vehicle_api/src/inside.rs MOST_BOXES  # record validation upper bound: how many boxes the room of a ship can have
 crates/vehicle_api/src/inside.rs NEAR_FLOOR_M  # a check of a record for a warning: how close to the floor a place has to be

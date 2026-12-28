@@ -14,7 +14,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sim_core::universe::{CellFrame, CellKind, FrameMotion, GravityField, Medium, Tier, TimeRule};
+use sim_core::universe::{
+    CellFrame, CellKind, FrameForces, FrameMotion, GravityField, Medium, Tier, TimeRule,
+};
 use sim_core::{CellId, DecodeError, DetQuat, OutOfLimits, SimId, within};
 
 use crate::cell_world::{CellSources, CellState};
@@ -281,6 +283,12 @@ pub(crate) fn encode_cell_frame(frame: &CellFrame, out: &mut Writer) {
     for steps in frame.moved_steps {
         out.u32(steps as u32);
     }
+    out.u8(u8::from(frame.forces.is_some()));
+    if let Some(FrameForces { speeds_up, turns }) = frame.forces {
+        for part in speeds_up.into_iter().chain(turns) {
+            out.u32(part as u32);
+        }
+    }
 }
 
 pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, DecodeError> {
@@ -336,6 +344,17 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         input.u32()? as i32,
         input.u32()? as i32,
     ];
+    let forces = match input.u8()? {
+        0 => None,
+        1 => {
+            let mut three = || -> Result<[i32; 3], DecodeError> {
+                Ok([input.u32()?, input.u32()?, input.u32()?].map(|part| part as i32))
+            };
+            let (speeds_up, turns) = (three()?, three()?);
+            Some(FrameForces { speeds_up, turns })
+        }
+        _ => return Err(wrong("FrameForces", input.at())),
+    };
     let frame = CellFrame {
         id,
         parent,
@@ -345,6 +364,7 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         rot,
         motion,
         gravity,
+        forces,
         medium,
         tier,
         time,

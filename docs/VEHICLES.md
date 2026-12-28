@@ -392,6 +392,9 @@ windows = [
 | `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. |
 | `from`, `to` | The corner of a box with the smallest numbers, and the corner with the largest numbers. |
 | `color` | How much red, green and blue light the box reflects, each from 0 to 1. |
+| `gravity` | How strong the gravity inside is, from 0.1 to 3. 1 is the gravity of the KOTOR games, and the field has this value when it is missing. |
+| `wheel_m` | The room is a wheel that turns about the X axis of the ship. `gravity` is the strength at this distance from the axis, in metres. It can be from 1 to 500. |
+| `feels_flight` | With `true` the people inside feel how the ship flies. The field is `false` when it is missing. |
 
 The walls and the windows can have 512 boxes together. Let the floor go on for about 1.3 m
 behind a dock port and behind the door to a ramp, and put a wall there. A character then has
@@ -413,6 +416,35 @@ the ship has landed. All of these rooms together can use half of the cells that 
 at once. The rule `space.insides.most_share` sets this share. A room that nobody is in gives up
 its place when an area or a group of ships in space needs it, and it comes back later. A player
 whose ship has no room at the moment stays in the seat.
+
+#### Gravity inside of a ship
+
+People inside of a ship notice nothing of its flight, unless the record has `feels_flight = true`.
+Then three things pull at them:
+
+- When the ship speeds up, slows down or changes its direction, they are pushed the other way.
+- When the ship turns, they are pushed away from the axis about which it turns.
+- When they walk or jump while the ship turns, they are pushed to the side (the Coriolis force).
+
+All three together push with at most 25 m/s². The rule `space.insides.most_push_m_s2` sets this
+number. A character that stands on the floor holds on against a push of up to about 15 m/s² along
+the floor. A stronger push moves the character. A character that jumps is moved by every push. A
+push upwards that is stronger than the gravity lifts a character off the floor.
+
+In a wheel the floor is on the inside of the rim, below the axis. People stand with their feet
+along the negative Z axis of the ship, as in every room, so the floor should only be a small part
+of the rim. The gravity gets weaker nearer to the axis. With `feels_flight = true` people in the
+wheel also feel that it turns. Who runs along the rim in the direction of the turn gets heavier,
+and who runs against it gets lighter. The rim turns as fast as `gravity` and `wheel_m` need, and
+the ship does not have to turn for this.
+
+An area as the inside of a ship can have `gravity` and `feels_flight` too. They stand in
+`[fields.inside]`, beside `area`. Only a room can be a wheel.
+
+These forces work on characters that move by the keys of a player, that stand, that jump or
+that lie on the floor. They do not work on a character that a script or its own mind walks along
+a path, on objects, on shots, or on vehicles inside of the ship. A change of the ship's rate of
+turn alone is not felt either.
 
 ### An area as the inside of a ship
 
@@ -1632,6 +1664,17 @@ windows of the record (`ship_inside.rs` in `game`). It also has the snapshots of
 which the ship flies. From these it draws the other ships and their shots, and it turns the
 sky and the light of the star in each frame as the ship turns. The people who sit in the seats
 of the own ship are in the other cell, and a player in the room does not see them yet.
+
+The frame of the cell says how strong the gravity is and whether people feel the flight
+(`CellFrame::forces`). After each tick the universe compares how fast the ship was before and
+after it, and writes the result into the frame (`anchor::note_forces`). A cell inside of a cell
+adds what the outer one feels. `CellPhysics::pull_on_people` turns this into one more
+acceleration for the movement step of a character. The frames are saved and sent, so the
+computer of a player predicts the own character with the same pull. The checks are in the group
+`rooms in ships` of `kjk sim probes`.
+
+A cell can have at most four others around it (`MOST_FRAMES_ABOVE`). A fighter in the hangar of a
+ship needs three. A ship cannot fly into another one when its own inside would lie deeper.
 
 When the inside is an area of the game, the universe asks the host for it
 (`Universe::wanted_modules`), as it does for players who go to another area. Then it attaches

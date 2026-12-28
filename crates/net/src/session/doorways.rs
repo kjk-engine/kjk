@@ -21,7 +21,8 @@ use std::sync::Arc;
 use sim::interest::{goes_through, take_through};
 use sim::math::sub;
 use sim::{
-    EntityState, Level, Portal, RigidXform, RuleBook, SimId, SimWorld, Snapshot, frame_xform,
+    CellFrame, EntityState, Level, Portal, RigidXform, RuleBook, SimId, SimWorld, Snapshot,
+    frame_xform,
 };
 
 use super::spots::{FramesAhead, Spot};
@@ -60,10 +61,11 @@ pub(super) struct Doorways {
 /// Worlds that are not used any more. The next world is made in one of them.
 pub(super) type Spares = Vec<Box<SimWorld>>;
 
-/// The world of `snapshot`, in one of `spares` if that is possible.
+/// The world of `snapshot`, in one of `spares` if that is possible. Things fall in it as in the
+/// cell with the frame `frame`.
 pub(super) fn world_of(
     snapshot: &Snapshot,
-    level: &Level,
+    (level, frame): (&Level, &CellFrame),
     rules: &Arc<RuleBook>,
     spares: &mut Spares,
 ) -> Option<Box<SimWorld>> {
@@ -74,10 +76,13 @@ pub(super) fn world_of(
     if let Some(mut world) = spare.or_else(|| spares.pop())
         && world.restore_from(snapshot, level).is_ok()
     {
+        world.falls_as_in(frame);
         return Some(world);
     }
     let made = SimWorld::from_snapshot_with_rules(snapshot, level.clone(), rules.clone());
-    made.ok().map(Box::new)
+    let mut made = made.ok()?;
+    made.falls_as_in(frame);
+    Some(Box::new(made))
 }
 
 impl Doorways {
@@ -99,7 +104,8 @@ impl Doorways {
             return Some(left);
         }
         let few = (room.made).near(self.own, enters, room.spot.moved_steps);
-        let mut world = world_of(&few, &room.level, &self.rules, &mut self.spares)?;
+        let place = (&room.level, &room.made.frame);
+        let mut world = world_of(&few, place, &self.rules, &mut self.spares)?;
         world.set_cell_id(room.spot.cell?);
         Some(world)
     }
