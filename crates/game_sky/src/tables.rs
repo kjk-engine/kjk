@@ -192,6 +192,14 @@ pub(crate) struct Made {
     held: Option<(Air, TextureViewId)>,
 }
 
+impl Made {
+    /// Whether `image` holds the sky wanted. It holds nothing of use before
+    /// the first tables are made, which waits for their pipelines.
+    pub(crate) fn holds(&self, wanted: &Wanted, image: &GpuImage) -> bool {
+        wanted.0.is_some() && self.held == wanted.0.map(|air| (air, image.texture_view.id()))
+    }
+}
+
 fn tools(device: &RenderDevice, cache: &PipelineCache) -> Tools {
     let size = NonZeroU64::new(Air::min_size().get());
     let uniform = || uniform_buffer_sized(false, size);
