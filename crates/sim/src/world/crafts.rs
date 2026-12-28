@@ -25,6 +25,8 @@ pub struct LevelCraft {
     pub yaw_deg: f32,
     /// The record of the AI pilot who flies it, and the pilot's faction.
     pub pilot: Option<(InternId, u8)>,
+    /// It is out of action from the start. In space it breaks up as soon as its record says.
+    pub is_wreck: bool,
 }
 
 impl LevelCraft {
@@ -37,6 +39,9 @@ impl LevelCraft {
         if let Some((pilot, faction)) = self.pilot {
             hasher.update(&pilot.0.to_le_bytes());
             hasher.update(&[faction]);
+        }
+        if self.is_wreck {
+            hasher.update(b"wreck");
         }
     }
 }
@@ -88,6 +93,12 @@ fn starts(level: &Level) -> impl Iterator<Item = CraftState> {
         let body = RigidState::at(at, vehicle_api::turned([start.yaw_deg, 0.0, 0.0]));
         let mut craft = catalog.new_craft(vehicle, body, medium, PartInstanceId::default);
         craft.pilot = (start.pilot).map(|(skill, faction)| CraftPilot::new(skill, faction));
+        if start.is_wreck {
+            super::craft_fleets::wear(vehicle, &mut craft, 0);
+            if let Some(systems) = &mut craft.systems {
+                systems.spent_ms = 0;
+            }
+        }
         Some(craft)
     })
 }

@@ -8,8 +8,11 @@
 //! on foot (`universe_aboard`).
 //!
 //! A craft whose record has `breaks_up_ms` is removed some time after it was put out of
-//! action in space. Everybody in its seats leaves in the pods first. When there are not
-//! enough of them, the wreck stays.
+//! action in space. Everybody in its seats leaves in the pods first.
+//!
+//! Who has no pod drifts in space ([`set_adrift`]). That is so for everybody who is left when a
+//! wreck breaks up, and for a player who presses the key in a craft out of action. The character
+//! sits in an object (`VehicleRecord::adrift`) until a ship takes it on board (`craft_objects`).
 //!
 //! The crew of a ship that is out of action leaves it too when no player is aboard. That is
 //! an AI pilot, the crew in the seats that nobody sits in, and every character without a
@@ -19,14 +22,14 @@
 
 use bevy_ecs::prelude::World;
 use sim_core::events::topics;
-use sim_core::math::{add, dot, scale, sub};
+use sim_core::math::{add, dot, normalize, scale, sub};
 use sim_core::{Medium, PartInstanceId, SimId};
 use sim_world::Id;
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, Choice, CraftBody, CraftPilot, CraftSystems, Order,
     Presence, RigidState, Seats, vehicle_buttons,
 };
-use vehicle_api::{HardpointDef, VehicleDef, turned};
+use vehicle_api::{ADRIFT, HardpointDef, VehicleCatalog, VehicleDef, turned};
 
 use super::craft_around::Hull;
 use super::craft_news::CraftNews;
@@ -73,14 +76,69 @@ pub(super) fn from_seats(world: &mut World) {
             continue;
         };
         let gone = match is_in_space && person.is_free() {
-            true => launch(world, on.parent, None),
+            true => launch(world, on.parent, None).map(|pod| put_in(world, person.id, pod)),
             false => Err(Notice::CannotUse),
         };
-        match gone {
-            Ok(pod) => put_in(world, person.id, pod),
-            Err(notice) => world.resource_mut::<Notices>().0.push((seat, notice)),
+        let gone = gone.or_else(|notice| {
+            let can = is_in_space && person.is_free() && is_wreck(world, on.parent);
+            let adrift = can.then(|| set_adrift(world, person.id, on.parent));
+            adrift.flatten().map(|_| ()).ok_or(notice)
+        });
+        if let Err(notice) = gone {
+            world.resource_mut::<Notices>().0.push((seat, notice));
         }
     }
+}
+
+/// Whether the craft `id` is out of action.
+fn is_wreck(world: &mut World, id: SimId) -> bool {
+    let level = world.resource::<Static>().0.clone();
+    let mut all = world.query::<(&Id, &CraftBody, &CraftSystems)>();
+    let craft = (all.iter(world)).find(|(own, ..)| own.0 == id);
+    craft.is_some_and(|(_, craft, systems)| {
+        let vehicle = level.vehicles().vehicle(craft.class);
+        vehicle.is_some_and(|vehicle| vehicle.is_disabled(Some(systems)))
+    })
+}
+
+/// The object that somebody becomes who leaves `vehicle` without a pod. There is none when the
+/// records of the game have no such object.
+fn adrift_from<'c>(catalog: &'c VehicleCatalog, vehicle: &VehicleDef) -> Option<&'c VehicleDef> {
+    let name = vehicle.record.adrift.as_deref().unwrap_or(ADRIFT);
+    let object = catalog.vehicle(sim_core::InternId::of(name))?;
+    (object.object.is_some() && !object.seats.is_empty()).then_some(object)
+}
+
+/// The character `who` leaves its seat in the craft `ship` without a pod. It drifts away from the
+/// middle of the craft in an object of its own, whose number is the answer. The craft has to be
+/// in space.
+fn set_adrift(world: &mut World, who: SimId, ship: SimId) -> Option<SimId> {
+    let level = world.resource::<Static>().0.clone();
+    let catalog = &**level.vehicles();
+    let speed_m_s = (world.resource::<RuleBookRes>().0.vehicles.pods).adrift_m_s;
+    let mut all = world.query::<(&Id, &CraftBody, &Seats)>();
+    let (_, craft, seats) = (all.iter(world)).find(|(id, ..)| id.0 == ship)?;
+    let (body, vehicle) = (craft.body, catalog.vehicle(craft.class)?);
+    let nth = (seats.0.iter()).position(|seat| seat.occupant == Some(who))?;
+    let seat = &vehicle.seats.get(nth)?.record;
+    let object = adrift_from(catalog, vehicle)?;
+    let mut away = seat.at;
+    if normalize(&mut away) == 0.0 {
+        // Somebody in the very middle goes up.
+        away = [0.0, 0.0, 1.0];
+    }
+    let away = scale(body.rot.turn_f32(away), speed_m_s);
+    let rot = body.rot.after(turned([seat.facing_deg, 0.0, 0.0]));
+    let pos = body.pos.past(body.rot.turn(seat.at.map(f64::from)))?;
+    let there = RigidState {
+        vel: add(body.velocity_at(seat.at), away),
+        ..RigidState::at(pos, rot)
+    };
+    let craft = catalog.new_craft(object, there, Medium::Vacuum, PartInstanceId::default);
+    let number = world.resource_mut::<NextId>().take()?;
+    crafts::put(&mut world.spawn(Id(number)), Some(&craft));
+    put_in(world, who, number);
+    Some(number)
 }
 
 /// A pod that a craft still has: its place, and the vehicle that it becomes.
@@ -438,6 +496,7 @@ pub(super) fn break_up(world: &mut World) {
         for who in craft_seats::seated(world, id) {
             match launch(world, id, None) {
                 Ok(pod) => put_in(world, who, pod),
+                Err(_) if set_adrift(world, who, id).is_some() => {}
                 Err(_) => break,
             }
         }

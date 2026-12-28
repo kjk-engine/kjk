@@ -1203,6 +1203,14 @@ impl VehicleCatalog {
                     wrong(field.into(), format!("there is no pilot record `{name}`"));
                 }
             }
+            if let Some(name) = &vehicle.record.adrift {
+                let id = InternId::of(name);
+                let object = self.vehicle(id).filter(|object| object.object.is_some());
+                if !there(id, object.is_some_and(|object| !object.seats.is_empty())) {
+                    let says = format!("there is no object record `{name}` with a seat");
+                    wrong("adrift".into(), says);
+                }
+            }
             for seat in &vehicle.seats {
                 let Some(name) = &seat.record.crew else {
                     continue;

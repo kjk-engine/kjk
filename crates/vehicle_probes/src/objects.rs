@@ -669,6 +669,11 @@ fn wrong_records() -> Result<String, String> {
         )
     };
     let port = |fields: &str| object(&format!("[records.fields.ports.lock]\n{fields}"));
+    let person = |fields: &str, seat: &str| {
+        object(&format!(
+            "{fields}\n[records.fields.seats.suit]\nkind = \"passenger\"\nat = [0.0, 0.0, 0.0]\n{seat}"
+        ))
+    };
     let cases = [
         (object("use_m = -1.0"), "use_m"),
         (object("used_up = true"), "`used_up` and `use_text`"),
@@ -680,10 +685,23 @@ fn wrong_records() -> Result<String, String> {
         (object("stays_s = 0"), "stays_s"),
         (port("kinds = [\"weapon\"]"), "ports.lock"),
         (port("kinds = [\"dock\"]\nrequired = true"), "ports.lock"),
-        (object("seats = {}"), "seats"),
+        (object("wheels = {}"), "wheels"),
         (
             "\n[[records]]\nrecord = \"probe.objects:loadout/wrong\"\n[records.fields]\nname = \"Wrong\"\nvehicle = \"probe.objects:object/capsule\"\n".to_string(),
             "is an object",
+        ),
+        (
+            person("hull_points = 5\nuse_m = 10.0", ""),
+            "cannot have this field",
+        ),
+        (person("", ""), "no ship can take the people"),
+        (
+            person("use_m = 10.0", "channels = [\"flight\"]\n"),
+            "controls nothing",
+        ),
+        (
+            "\n[[records]]\nrecord = \"kjk.vehicles:vehicle/courier\"\n[records.fields]\nadrift = \"probe.objects:object/capsule\"\n".to_string(),
+            "with a seat",
         ),
         (
             "\n[[records]]\nrecord = \"probe.objects:encounter/wrong\"\n[records.fields.groups.all]\nship = \"probe.objects:object/capsule\"\npilot = \"kjk.vehicles:pilot/raider\"\n".to_string(),

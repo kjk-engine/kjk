@@ -303,7 +303,8 @@ pub mod topics {
     /// The payload has the record of the object as `object`, that of the ship as `vehicle`, and
     /// the number of the character who steers the ship as `who`. The fact `by` is `key` when the
     /// pilot pressed the key for it, and `near` when the ship came close to an object that works
-    /// by itself.
+    /// by itself. The fact `rescued` is the number of people in the object whom the ship took on
+    /// board. It is only there when it took somebody.
     pub const SPACE_OBJECT_INTERACTED: &str = "space.object.interacted";
     /// An object in space is not there any more. The first actor is the object. The payload has
     /// its record as `object`. The fact `reason` is `damage` when somebody destroyed it, `used`

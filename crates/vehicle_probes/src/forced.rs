@@ -138,7 +138,11 @@ impl Raid {
         })
     }
 
-    fn change(&mut self, id: SimId, change: impl FnOnce(&mut CraftState)) -> Result<(), String> {
+    pub fn change(
+        &mut self,
+        id: SimId,
+        change: impl FnOnce(&mut CraftState),
+    ) -> Result<(), String> {
         let cell = self.drive.universe.cell_mut(SPACE).ok_or("no cell")?;
         cell.sim_mut().change_craft(id, change);
         Ok(())

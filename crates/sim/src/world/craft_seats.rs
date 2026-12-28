@@ -1278,6 +1278,38 @@ pub(crate) fn way_inside(world: &mut World, def: &VehicleDef, one: &Rising) -> O
     Some(way_out(world, &people, one.id, &vehicles, place, &exits)?.0)
 }
 
+/// Takes the character `who`, who drifts in space, into a free seat of `craft`, however far away
+/// it is. A seat from which nobody steers comes first. The answer is no when no seat is free for
+/// this character. Seats that are locked, have a check or belong to a faction that the character
+/// is not in stay free.
+pub(super) fn take_aboard(world: &mut World, who: SimId, craft: SimId) -> bool {
+    let level = world.resource::<Static>().0.clone();
+    let person = people(world).into_iter().find(|person| person.id == who);
+    let ship = vehicles(world).into_iter().find(|ship| ship.id == craft);
+    let (Some(person), Some(ship)) = (person, ship) else {
+        return false;
+    };
+    let Some(def) = level.vehicles().vehicle(ship.craft.class) else {
+        return false;
+    };
+    let is_free = |nth: usize, seat: &SeatDef| {
+        let state = ship.seats.0.get(nth);
+        state.is_some_and(|state| state.occupant.is_none() && !seat.is_locked(state))
+            && seat.entry_check().is_none()
+            && mod_factions::lets_in(world, person.side, seat.access())
+    };
+    let free = (def.seats.iter().enumerate())
+        .filter(|(nth, seat)| is_free(*nth, seat))
+        .min_by_key(|(nth, seat)| (seat.steers(), *nth))
+        .and_then(|(nth, _)| u8::try_from(nth).ok());
+    let Some(nth) = free else {
+        return false;
+    };
+    let_out(world, who);
+    sit(world, who, (craft, nth), true);
+    true
+}
+
 /// Takes the character `who` out of its seat. It stays at the place of the seat.
 pub(crate) fn let_out(world: &mut World, who: SimId) {
     let Some(person) = people(world).into_iter().find(|person| person.id == who) else {

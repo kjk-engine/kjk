@@ -321,6 +321,7 @@ forward, the second is to the left and the third is up.
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
 | `inside` | The inside of a ship. It has rooms with windows and furniture, or it is an area of the game. See "The room inside of a ship" and "An area as the inside of a ship". |
 | `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
+| `adrift` | The object in which somebody drifts who leaves the vehicle in space without an escape pod. Without this field it is `kjk.vehicles:object/person_adrift`. See "People who drift in space". |
 | `engine_sound` | The sound of the engine. It is the name of a sound file of the game, or `ion`, `repulsor` or `motor`. See "The sounds of vehicles". |
 | `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
 | `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
@@ -1031,11 +1032,45 @@ pod_left = "kjk.vehicles:part/one_person_pod"
 
 A ship without hull points is out of action, and it stays in space as a wreck. With
 `breaks_up_ms` in its record it breaks up after that time and is gone. Characters in its seats
-leave in its pods before that. When the ship does not have enough pods, it stays as long as
-somebody is aboard. A ship with an inside, one that holds another ship and one that is held
-by another ship stay too. The ships of kjk do not have this field, so their wrecks stay. Only
-the escape pod has it. It breaks up ten seconds after nobody is in it any more, so that it does not
-block a dock port.
+leave in its pods before that, and those without a pod drift in space. A ship with an inside, one
+that holds another ship and one that is held by another ship stay. The ships of kjk do not have
+this field, so their wrecks stay. Only the escape pod has it. It breaks up ten seconds after nobody
+is in it any more, so that it does not block a dock port.
+
+When a ship breaks up, everybody sees some flashes and the pieces of its hull. The game cuts the
+model of the ship into 5 to 18 pieces, and a large ship has more of them than a small one. The pieces
+drift apart and turn, and they disappear after 22 to 32 seconds. They are only drawn, so ships fly
+through them. The code is in `crates/game_vehicles/src/pieces.rs`, and the group `pieces of ships` of
+`kjk sim probes` checks it. A mod that wants to leave something behind that ships can use creates an
+object when it hears the event `vehicle.destroyed`.
+
+`kjk play --stage wreck:freighter` shows how a ship breaks up. The ship floats beside the landing pad
+and is out of action, and it breaks up after 10 seconds. It has no rooms and no escape pods there. The
+name behind the colon is the name of a ship of kjk or the ID of a record. These two commands take
+pictures of the pieces and of a pilot who drifts in space.
+
+```
+kjk play --stage wreck:freighter --headless --cmds "camera 30 -60 15 125 -15 60; wait 3s; screenshot wreck; await /vehicles/pieces > 0 60s; screenshot flash; wait 3s; screenshot pieces; quit"
+kjk play --stage wreck:courier --headless --cmds "wait 2s; seat pilot; await /vehicles/pieces > 0 60s; wait 3s; screenshot adrift; quit"
+```
+
+#### People who drift in space
+
+Somebody without an escape pod can leave a ship too. This happens in two cases.
+
+- A ship breaks up, and somebody is still in one of its seats.
+- A player in a seat of a ship that is out of action holds the key for the pods, and no pod is left.
+
+The character then drifts away from the ship with 1.5 m/s. The number is `adrift_m_s` in the section
+`vehicles.pods` of the rules. The pilot of another ship who is within 40 m takes the character on
+board with the key for objects, and the character sits in a free seat of this ship. A seat from which
+nobody steers is taken first. A seat that is locked, has a check or is only for members of a faction
+stays free. Without a free seat the pilot is told that it does not work. Nobody attacks the character
+in the meantime, and shots do not hurt it.
+
+The character sits in an object with a seat. It is the record
+`kjk.vehicles:object/person_adrift`, and a mod can change it. The field `adrift` of a vehicle names
+another object for its crew.
 
 The crew of a ship leaves it too when the ship is out of action and no player is aboard. That is
 the AI pilot, the crew of the guns, and every character in a seat who has no player. One of them
@@ -1088,6 +1123,7 @@ half = [0.82, 0.82, 1.89]
 | `use_text` | What the pilot reads who can use the object with the key. |
 | `used_up` | With `true` the object is gone after a ship used it once. |
 | `stays_s` | How long the object stays, in seconds. Without this field it stays for good. |
+| `seats` | Seats for people who drift in space, each under its own name. They have the fields of the seats of a vehicle, but they control nothing. A ship that uses the object takes the people in it into its own free seats. An object with seats needs `use_m`, and it cannot have `hull_points` or `stays_s`. Without a `model` only the people are drawn. |
 | `ports` | Dock ports, each under its own name. A tractor beam needs one to take the object in tow. |
 | `scripts` | The scripts of a KOTOR mod (NWScript) for the events `used`, `damaged`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
 
@@ -1108,7 +1144,7 @@ rocks that hide a ship from the sensors.
 
 An object that is destroyed, used up or too old disappears, and the event `space.object.destroyed`
 says why. The sensors, the marks on the screen and the functions that read vehicles treat an object
-like a ship. It has no seats, no engine and no side, so AI pilots and gunners do not attack it.
+like a ship. It has no engine and no side, so AI pilots and gunners do not attack it.
 
 These things are not possible yet.
 
@@ -1920,8 +1956,6 @@ records whose IDs give the same number are refused when the game loads.
 
 - Another gunner crew for the guns of an empty seat because a mod wants it.
 - A workshop for vehicles on the ground. The console command `refit` changes their parts.
-- Pieces of a ship that breaks up, and bodies that drift in space. The ship is only gone. A mod can
-  leave an object behind in its place.
 - The people who walk about in the room of a ship, as somebody with the camera `cockpit` in the same
   ship sees them.
 - Models of the Leviathan, the Harbinger and the Ravager from outside. The games have none.

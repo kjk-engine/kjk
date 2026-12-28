@@ -138,9 +138,13 @@ record! {
         despawn_after_s: u32 = 0,
         /// How long the vehicle stays in space after it was put out of action. Then it
         /// breaks up. Characters in its seats leave in its escape pods before that, and
-        /// the vehicle stays as long as somebody is still aboard. Without this number it
-        /// never breaks up. A ship with an inside does not break up either.
+        /// those without a pod drift in space (`adrift`). Without this number it never breaks
+        /// up. A ship with an inside does not break up either.
         breaks_up_ms: Option<u32> = None,
+        /// What somebody becomes who leaves the vehicle in space without an escape pod: a record
+        /// of the kind `object` with a seat. Without this field it is
+        /// `kjk.vehicles:object/person_adrift`.
+        adrift: Option<String> = None,
         /// The sound of the engine, which plays without an end while the vehicle works. It is
         /// the name of a sound file of the game, or `ion`, `repulsor` or `motor` for an engine
         /// of kjk. Without this field the handling model says which engine of kjk it is.
@@ -206,6 +210,10 @@ record! {
         used_up: bool = false,
         /// How long the object stays, in seconds. Without this number it stays for good.
         stays_s: Option<u32> = None,
+        /// The seats of the object, each under its own name. Somebody who drifts in space sits in
+        /// one of them. A ship that uses the object takes them into its free seats. Without a
+        /// model only the people in the seats are drawn.
+        seats: BTreeMap<String, SeatRecord> = BTreeMap::new(),
         /// The dock ports of the object, each under its own name. A tractor beam needs one to
         /// take the object in tow. They are hardpoints of the kind `dock`.
         ports: BTreeMap<String, HardpointRecord> = BTreeMap::new(),

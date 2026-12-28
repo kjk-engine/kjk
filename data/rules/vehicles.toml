@@ -234,8 +234,13 @@ one character. It can dock at a station or at another ship, where the character 
 out. Only a station with a workshop gives the ship a new pod.
 
 Some ships break up a while after they were put out of action in space. Everybody in
-their seats leaves in a pod before that. A wreck with somebody aboard and without a
-pod for them stays as it is.
+their seats leaves in a pod before that.
+
+Somebody without a pod drifts in space. That happens to everybody who is still in a seat when
+the ship breaks up. A player in a seat of a ship that is out of action can also leave it like this
+with the same key. The character moves away from the ship with {vehicles.pods.adrift_m_s}. The pilot
+of another ship can take the character on board when the ship is close and has a free seat.
+Nobody who drifts in space is hurt or attacked.
 
 The crew of a ship leaves it when the ship is out of action and no player is aboard. One
 of them leaves every {vehicles.pods.crew_every_ms:s} for as long as the ship has pods. Their pods
@@ -251,6 +256,15 @@ range = [1.0, 200.0]
 summary = "An escape pod leaves its ship with {vehicles.pods.speed_m_s} on top of the speed of the ship."
 source = "ours"
 see = "sim::world::craft_pods::launch"
+
+[pods.adrift_m_s]
+name = "Speed of a Person Adrift"
+value = 1.5
+unit = "m/s"
+range = [0.0, 50.0]
+summary = "Somebody who leaves a ship in space without a pod moves away from it with {vehicles.pods.adrift_m_s}, on top of the speed of the ship."
+source = "ours"
+see = "sim::world::craft_pods::set_adrift"
 
 [pods.crew_every_ms]
 name = "Time between Pods of a Crew"

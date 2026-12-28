@@ -1,8 +1,8 @@
 //! Things in space that nobody flies.
 //!
-//! A record of the kind `object` becomes a vehicle without seats and engines
-//! ([`VehicleDef::object`]). Sensors, shots, the network and the screen then treat it as they
-//! treat every other vehicle.
+//! A record of the kind `object` becomes a vehicle without engines ([`VehicleDef::object`]). It can
+//! have seats for people who drift in space. Sensors, shots, the network and the screen then treat
+//! it as they treat every other vehicle.
 
 use record_types::{FieldError, FromRecord, Value, join};
 use sim_core::InternId;
@@ -12,7 +12,8 @@ use sim_world::craft::RigidState;
 use crate::catalog::{Shapes, VehicleDef, shaped};
 use crate::docking::{BREACH, DOCK};
 use crate::records::{
-    DisabledBy, DisconnectPolicy, ObjectRecord, ShieldSides, TuningRecord, UsedBy, VehicleRecord,
+    DisabledBy, DisconnectPolicy, ObjectRecord, SeatRecord, ShieldSides, TuningRecord, UsedBy,
+    VehicleRecord,
 };
 use crate::scripts;
 
@@ -28,6 +29,10 @@ const MOST_USE_M: f32 = 10_000.0;
 
 /// The longest time that an object can stay which does not stay for good. It is a month.
 const MOST_STAYS_S: u32 = 30 * 24 * 60 * 60;
+
+/// The object that somebody becomes who leaves a ship in space without an escape pod, when the
+/// record of the ship names no other one (`VehicleRecord::adrift`).
+pub const ADRIFT: &str = "kjk.vehicles:object/person_adrift";
 
 /// Reads and checks a record of the kind `object`.
 pub(crate) fn object(
@@ -70,6 +75,7 @@ pub(crate) fn object(
             ));
         }
     }
+    seats(&record)?;
     scripts::check(&mut record.scripts, &scripts::OF_OBJECTS)?;
     let own = record.clone();
     let vehicle = VehicleRecord {
@@ -96,7 +102,7 @@ pub(crate) fn object(
         sensors_m: 0.0,
         signature: record.signature,
         repairs_docked: false,
-        seats: Default::default(),
+        seats: record.seats,
         hardpoints: record.ports,
         loadout: Default::default(),
         on_disconnect: DisconnectPolicy::Wait,
@@ -104,6 +110,7 @@ pub(crate) fn object(
         helmsman: None,
         despawn_after_s: 0,
         breaks_up_ms: Some(BREAKS_UP_MS),
+        adrift: None,
         engine_sound: None,
         breaks_up_sound: record.destroyed_sound,
         breaks_up_empty: false,
@@ -115,7 +122,46 @@ pub(crate) fn object(
     Ok(object)
 }
 
+/// Checks the seats of an object. Whoever sits there can only wait for a ship, so the object
+/// controls nothing and is never gone by itself.
+fn seats(record: &ObjectRecord) -> Result<(), FieldError> {
+    if record.seats.is_empty() {
+        return Ok(());
+    }
+    if record.use_m == 0.0 {
+        return Err(FieldError::new(
+            "use_m",
+            "it is 0, so no ship can take the people in `seats` on board",
+        ));
+    }
+    if record.hull_points > 0 || record.stays_s.is_some() {
+        let field = match record.stays_s {
+            Some(_) => "stays_s",
+            None => "hull_points",
+        };
+        return Err(FieldError::new(
+            field,
+            "an object with `seats` cannot have this field, because the people in it would be gone with it",
+        ));
+    }
+    let controls = |seat: &SeatRecord| !seat.channels.is_empty() || seat.crew.is_some();
+    match record.seats.iter().find(|(_, seat)| controls(seat)) {
+        Some((name, _)) => Err(FieldError::new(
+            join("seats", name),
+            "a seat of an object controls nothing, so it has neither `channels` nor `crew`",
+        )),
+        None => Ok(()),
+    }
+}
+
 impl VehicleDef {
+    /// Whether it is nothing but the people in its seats, as somebody who drifts in space. Then
+    /// there is nothing else to draw.
+    pub fn is_only_people(&self) -> bool {
+        let object = self.object.as_ref();
+        object.is_some_and(|object| object.model.is_none() && !object.seats.is_empty())
+    }
+
     /// Whether other vehicles and characters run into it.
     pub fn is_solid(&self) -> bool {
         self.object.as_ref().is_none_or(|object| object.solid)

@@ -444,7 +444,7 @@ The game itself sends these events. Their text has one fact on each line, for ex
 | `space.undocked` | The ship, and the one with the port. | `vehicle`, `to`, `port` |
 | `space.contact.detected`, `space.contact.scanned`, `space.contact.lost` | The ship, and what it found. | `vehicle`, `level`, `contact`, `cargo` |
 | `space.object.created` | The new object, and the vehicle near which it appeared. | `mod`, `key`, `object` |
-| `space.object.interacted` | The ship and the object. | `object`, `vehicle`, `by` (`key` or `near`), `who` |
+| `space.object.interacted` | The ship and the object. | `object`, `vehicle`, `by` (`key` or `near`), `who`, and `rescued` with the number of people whom the ship took on board |
 | `space.object.destroyed` | The object, and the ship that did it. | `object`, `reason` (`damage`, `used` or `time`) |
 | `space.abstract.tick` | | `seconds` |
 

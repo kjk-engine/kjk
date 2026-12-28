@@ -532,6 +532,10 @@ impl DrawnCraft {
 #[derive(Resource, Debug, Default)]
 pub struct DrawnCrafts(pub BTreeMap<SimId, DrawnCraft>);
 
+/// How many pieces of ships that broke up are drawn. A dump names the number.
+#[derive(Resource, Debug, Default)]
+pub struct DrawnPieces(pub usize);
+
 pub struct VehicleUsePlugin;
 
 impl Plugin for VehicleUsePlugin {
@@ -539,6 +543,7 @@ impl Plugin for VehicleUsePlugin {
         app.init_resource::<VehicleUse>()
             .init_resource::<DrawnCrafts>()
             .init_resource::<DrawnShots>()
+            .init_resource::<DrawnPieces>()
             .init_resource::<Cockpit>()
             .add_systems(
                 PreUpdate,
@@ -574,7 +579,8 @@ impl Plugin for VehicleUsePlugin {
 /// The vehicles in a run's `dump`: the seat of the player, what the player asks
 /// of it, and every craft and shot that is drawn.
 fn fact(
-    (used, crafts, shots): (Res<VehicleUse>, Res<DrawnCrafts>, Res<DrawnShots>),
+    (used, crafts): (Res<VehicleUse>, Res<DrawnCrafts>),
+    (shots, pieces): (Res<DrawnShots>, Res<DrawnPieces>),
     presented: Res<PresentedSnapshot>,
     mut facts: ResMut<console::DumpFacts>,
 ) {
@@ -635,6 +641,7 @@ fn fact(
         "systems": systems,
         "crafts": crafts,
         "shots": shots.0.len(),
+        "pieces": pieces.0,
         "missiles": missiles.count(),
         "lock": lock,
     });

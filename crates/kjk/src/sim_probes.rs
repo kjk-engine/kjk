@@ -327,6 +327,7 @@ const GROUPS: &[Group] = &[
     ("vehicle keys", kjk_game::vehicle_use::probes),
     ("hands and feet", kjk_game::limbs::probes::probes),
     ("riders", game_vehicles::rider_probes::probes),
+    ("pieces of ships", game_vehicles::piece_probes::probes),
     ("light in rooms", kjk_game::ship_rooms::probes),
     ("sunlight in rooms", kjk_game::exterior_sun::probes::probes),
     ("day and night at ports", day_and_night),

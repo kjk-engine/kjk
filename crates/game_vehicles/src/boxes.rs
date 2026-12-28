@@ -18,6 +18,8 @@ const PART: [u8; 3] = [196, 158, 74];
 /// The colours of a wheel and of its spokes.
 const TYRE: [u8; 3] = [48, 50, 54];
 const SPOKES: [u8; 3] = [170, 172, 178];
+/// The colour of the inner sides of a hull that broke into pieces.
+pub const SOOT: [u8; 3] = [34, 31, 29];
 /// How many flat sides the tread of a wheel has.
 const TREAD: u32 = 20;
 /// How long, wide and thick the two spokes of a wheel are, as shares of its
@@ -250,17 +252,19 @@ pub fn paint_name([red, green, blue]: [u8; 3]) -> String {
     format!("kjk_paint_{red:02x}{green:02x}{blue:02x}")
 }
 
+/// The name and the texture of one colour.
+pub fn paint(colour: [u8; 3]) -> (String, TextureIr) {
+    let [red, green, blue] = colour;
+    let texels = [red, green, blue, 255].repeat((SIDE * SIDE) as usize);
+    let texture = texture_of([SIDE; 2], texels, TextureFacts::default());
+    (paint_name(colour), texture)
+}
+
 /// The textures of [`of_hull`] and [`of_part`], by their names.
 pub fn paints() -> BTreeMap<String, TextureIr> {
-    let one = |colour: [u8; 3]| {
-        let [red, green, blue] = colour;
-        let texels = [red, green, blue, 255].repeat((SIDE * SIDE) as usize);
-        let texture = texture_of([SIDE; 2], texels, TextureFacts::default());
-        (paint_name(colour), texture)
-    };
     (PAINTS.into_iter())
-        .chain([FRONT.colour, PART, TYRE, SPOKES])
-        .map(one)
+        .chain([FRONT.colour, PART, TYRE, SPOKES, SOOT])
+        .map(paint)
         .collect()
 }
 

@@ -860,6 +860,7 @@ fn waits_in_its_area() -> Result<String, String> {
         at: [0.0, 2.0, 0.9],
         yaw_deg: 90.0,
         pilot: None,
+        is_wreck: false,
     };
     let (home, away) = (area("home", vec![bike])?, area("away", Vec::new())?);
     let start = Level::arena().with_stage_plugins(Vec::new());

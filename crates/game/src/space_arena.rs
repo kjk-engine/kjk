@@ -21,6 +21,7 @@ use collision::nav::NavMesh;
 use collision::{Brush, BrushWorld, Ground, Surface};
 use sim::{InternId, LevelCraft};
 use space_api::UniverseCatalog;
+use vehicle_api::{VehicleCatalog, VehicleDef};
 
 use crate::installs::Install;
 use crate::space_sky::{Body, Look};
@@ -140,11 +141,46 @@ pub fn crafts() -> Vec<LevelCraft> {
         at,
         yaw_deg,
         pilot: None,
+        is_wreck: false,
     };
     vec![
         craft("kjk.vehicles:vehicle/courier", COURIER, 0.0),
         craft("kjk.vehicles:vehicle/waystation", STATION, 135.0),
     ]
+}
+
+/// How long the wreck of [`wreck`] stays, in milliseconds.
+const WRECK_MS: u32 = 10_000;
+
+/// The changes to the record of `ship` for a stage where it breaks up, as a file of records. It
+/// has no rooms and no escape pods, because a wreck with rooms stays and its crew leaves in the
+/// pods.
+pub fn breaks_up(catalog: &VehicleCatalog, ship: &VehicleDef) -> String {
+    let mut text = format!(
+        "schema = 1\n\n[[records]]\nrecord = {:?}\n[records.fields]\nbreaks_up_ms = {WRECK_MS}\ninside = {{ clear = true }}\n[records.fields.loadout]\n",
+        ship.name
+    );
+    for (place, part) in &ship.record.loadout {
+        let is_pod = (catalog.part(InternId::of(part))).is_some_and(|part| part.pod.is_some());
+        if is_pod {
+            text += &format!("{place} = {{ clear = true }}\n");
+        }
+    }
+    text
+}
+
+/// The ship `ship` beside the pad in the place of the courier, out of action.
+pub fn wreck(ship: &VehicleDef) -> LevelCraft {
+    let (_, [front, left, _]) = ship.bounds;
+    // The side of the ship is where the pad begins, and the ship ends before the field.
+    let along = f64::from(FIELD[0][0] - 2.0 - front).min(0.0);
+    LevelCraft {
+        vehicle: ship.id,
+        at: [along, f64::from(PAD[0][1] - 0.1 - left), COURIER[2]],
+        yaw_deg: 0.0,
+        pilot: None,
+        is_wreck: true,
+    }
 }
 
 /// The station that the stage is beside.

@@ -177,7 +177,9 @@ fn read(
 ) -> Option<Ready> {
     let found = resolver.and_then(|resolver| {
         let model = (names.iter()).find_map(|name| fx_model::load(resolver, name, true))?;
-        let textures = fx_model::textures(resolver, std::iter::once(&model));
+        let mut textures = fx_model::textures(resolver, std::iter::once(&model));
+        // The pieces of a ship that breaks up are dark inside.
+        textures.extend([boxes::paint(boxes::SOOT)]);
         Some(Ready {
             model,
             textures,
@@ -220,6 +222,25 @@ pub fn uninstall(world: &mut World) {
 }
 
 impl Looks {
+    fn ready(&self, class: InternId) -> Option<&Ready> {
+        match self.classes.get(&class)? {
+            Look::Ready(ready) => ready.as_deref(),
+            Look::Loading(_) => None,
+        }
+    }
+
+    /// The model of a kind of vehicle, and where it is in the vehicle. There is none before one of
+    /// them came into view.
+    pub fn model(&self, class: InternId) -> Option<(&Model, Transform)> {
+        let ready = self.ready(class)?;
+        Some((&ready.model, ready.place))
+    }
+
+    /// The textures of that model.
+    pub fn textures(&self, class: InternId) -> Option<&BTreeMap<String, TextureIr>> {
+        self.ready(class).map(|ready| &ready.textures)
+    }
+
     /// Where the node `name` of the model of `craft` is now, seen from the craft. There is none
     /// while the model is read, and none when the craft is drawn as boxes.
     pub fn node(
@@ -321,10 +342,12 @@ pub fn load<H: RenderHub>(
     let mut old = Vec::new();
     let mut rooms = Vec::new();
     for (id, craft) in &crafts.0 {
-        // The game draws a creature that somebody rides as every creature.
-        let Some(vehicle) =
-            (catalog.vehicle(craft.class)).filter(|vehicle| catalog.mount(vehicle.id).is_none())
-        else {
+        // The game draws a creature that somebody rides as every creature, and somebody who drifts
+        // in space as every character.
+        let is_drawn = |vehicle: &&VehicleDef| {
+            catalog.mount(vehicle.id).is_none() && !vehicle.is_only_people()
+        };
+        let Some(vehicle) = catalog.vehicle(craft.class).filter(is_drawn) else {
             continue;
         };
         if !looks.crafts.contains_key(id) {

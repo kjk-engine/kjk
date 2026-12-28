@@ -504,7 +504,9 @@ fn pods_needed(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Opt
     let is_weak = whole > 0 && systems.hull.saturating_mul(WEAK_HULL) < whole;
     let is_in_need = is_weak || vehicle.is_disabled(Some(systems));
     let left = catalog.pods_left(vehicle, systems).count();
-    (left > 0 && is_in_need && vehicle.is_in_space(body)).then_some(left)
+    // Somebody can leave a wreck without a pod and drifts in space then.
+    let can = left > 0 && is_in_need || vehicle.is_disabled(Some(systems));
+    (can && vehicle.is_in_space(body)).then_some(left)
 }
 
 /// Says which key docks the ship or lets it leave its port, which one opens the screen for the
@@ -540,6 +542,7 @@ pub fn dock(
             let pods = pods_needed(snapshot, catalog, seated.vehicle).map(|left| {
                 let key = key_name(&prompts, EJECT_KEY, "Security");
                 let left = match left {
+                    0 => return format!("Hold {key}: Leave the ship and drift in space"),
                     1 => "1 pod is".to_string(),
                     left => format!("{left} pods are"),
                 };

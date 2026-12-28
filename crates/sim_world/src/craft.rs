@@ -1403,7 +1403,7 @@ impl CraftMissile {
 }
 
 /// What a thing in space has that nobody flies, such as a cargo capsule or a mine. It is a craft
-/// without seats and engines, and its record is of the kind `object`.
+/// without engines, and its record is of the kind `object`. Somebody who drifts in space sits in one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Component)]
 pub struct SpaceObject {
     /// The time of the cell at which it disappears. It is 0 until the first tick of the object,

@@ -40,6 +40,17 @@ pub const PORT: &str = "port:";
 /// `--stage sky:<body>` shows a planet, a moon, a star or a belt from space (`Stage::sky`).
 pub const SKY: &str = "sky:";
 
+/// `--stage wreck:<ship>` shows a ship that breaks up (`Stage::wreck`).
+pub const WRECK: &str = "wreck:";
+
+/// The id of the record of a ship. `name` is this id, or the name of one of kjk's ships.
+fn ship_id(name: &str) -> String {
+    match name.contains(':') {
+        true => name.to_string(),
+        false => format!("kjk.vehicles:vehicle/{name}"),
+    }
+}
+
 /// A level to move in.
 pub struct Stage {
     pub name: String,
@@ -91,7 +102,7 @@ pub fn is_area(name: &str) -> bool {
         crate::space_arena::NAME,
         crate::arena::SANDBOX,
     ];
-    let of_others = ["ja:", "arena:", "arena@", ROOMS, SKY];
+    let of_others = ["ja:", "arena:", "arena@", ROOMS, SKY, WRECK];
     !built.contains(&name)
         && !server_port::is_port(name)
         && !of_others.iter().any(|start| name.starts_with(start))
@@ -461,10 +472,7 @@ impl Stage {
             }
             None => (ship, 0.0),
         };
-        let id = match ship.contains(':') {
-            true => ship.to_string(),
-            false => format!("kjk.vehicles:vehicle/{ship}"),
-        };
+        let id = ship_id(ship);
         let vehicle = (stage.level.vehicles().vehicle(sim::InternId::of(&id)))
             .ok_or_else(|| format!("there is no vehicle `{id}`"))?;
         let rooms = (stage.level.inside_of(vehicle.id))
@@ -510,6 +518,38 @@ impl Stage {
             spawn,
             yaw: 0.0,
             scene: Some(Box::new(scene)),
+            ..stage
+        })
+    }
+
+    /// The space stage with a ship in the place of the courier that is out of action, to look at
+    /// how it breaks up. `ship` is as in [`Self::rooms`]. The ship has no rooms and no escape pods
+    /// here, so somebody who sits in it drifts in space afterwards.
+    fn wreck(
+        discovery: &Discovery,
+        ship: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        use crate::space_arena;
+        let stage = Self::space(discovery, anims, seats, profile, combat_modes)?;
+        let id = ship_id(ship);
+        let catalog = stage.level.vehicles();
+        let vehicle = (catalog.vehicle(sim::InternId::of(&id)))
+            .ok_or_else(|| format!("there is no vehicle `{id}`"))?;
+        if vehicle.record.hull_points <= 0 {
+            return Err(format!("nothing can put the vehicle `{id}` out of action"));
+        }
+        let install = stage.installer.as_ref().ok_or("the stage has no game")?;
+        let changed = space_arena::breaks_up(catalog, vehicle);
+        let wreck = space_arena::wreck(vehicle);
+        let vehicles = install.install().vehicles_with(&changed)?;
+        Ok(Stage {
+            level: (stage.level.clone())
+                .with_vehicles(vehicles)
+                .with_crafts(vec![wreck]),
             ..stage
         })
     }
@@ -800,6 +840,9 @@ impl Stage {
             }
             _ if let Some(view) = name.strip_prefix(SKY) => {
                 Stage::sky(discovery, view, anims, seats, profile, combat_modes)
+            }
+            _ if let Some(ship) = name.strip_prefix(WRECK) => {
+                Stage::wreck(discovery, ship, anims, seats, profile, combat_modes)
             }
             _ if server_port::is_port(name) => {
                 Stage::server_port(discovery, name, anims, seats, profile, combat_modes)

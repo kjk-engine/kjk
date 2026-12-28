@@ -4,6 +4,7 @@
 //!   model, or with one that the game does not have, is drawn as the boxes of
 //!   its hull.
 //! - [`moving`] turns the wheels of vehicles and moves the legs of walkers.
+//! - [`pieces`] cuts the model of a ship that breaks up into pieces that drift apart.
 //! - [`shots`] draws what the guns of vehicles fire, with a flash where it hits,
 //!   and asks for the sounds of both.
 //! - [`jumps`] draws the streaks of light that fly past a ship while it jumps.
@@ -23,9 +24,12 @@ mod hud_parts;
 mod jumps;
 mod looks;
 mod moving;
+mod pieces;
 mod riders;
 mod shots;
 
+#[cfg(feature = "probes")]
+pub use pieces::probes as piece_probes;
 #[cfg(feature = "probes")]
 pub use riders::probes as rider_probes;
 
@@ -51,6 +55,7 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
         teardown::add(app, teardown::Step::PlayEffects, looks::uninstall);
         app.init_resource::<looks::Looks>()
             .init_resource::<shots::Shots>()
+            .init_resource::<pieces::Pieces>()
             .init_resource::<jumps::Streaks>()
             .init_resource::<SunlitRooms>()
             .init_resource::<SpaceSky>()
@@ -62,6 +67,7 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
                     looks::place.in_set(ShipsPlaced),
                     riders::sit,
                     shots::draw::<H>,
+                    pieces::draw::<H>,
                     jumps::draw::<H>.run_if(resource_exists::<OwnView>),
                 )
                     .chain()
