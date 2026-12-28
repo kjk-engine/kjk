@@ -54,7 +54,7 @@ pub enum News {
     NotStored(Box<Handoff>, Crew, String),
     /// A ship wants to come into the universe.
     Comes(Box<Handoff>, Crew),
-    /// The other universe took the ship. Its players belong there now.
+    /// The other universe took the ship and has saved that. Its players belong there now.
     Taken(HandoffId, Crew),
     /// The other universe turned the ship down.
     Declined(Box<Handoff>, Crew),
@@ -91,7 +91,7 @@ impl Ferry {
             let (handoff, crew) = handoffs.read_with_crew(id)?;
             let mut everybody = handoff.everybody.iter();
             if !everybody.any(|one| universe.entity_cell(*one).is_some()) {
-                if handoffs.is_taken(id)? != Some(true) {
+                if handoffs.is_taken_for_good(id)? != Some(true) {
                     under_way.extend(crew.values().copied());
                 }
                 sent.insert(id, crew);
@@ -317,9 +317,10 @@ impl<S: Store> Watch<S> {
             .collect();
         for (id, crew) in sent {
             // The files of a ship that came back stay until its universe has saved that. So a
-            // ship without files was taken, and both universes have saved it already.
+            // ship without files was taken, and both universes have saved it already. Before
+            // the other universe has saved it, it can still turn the ship down.
             let is_there = all.binary_search(&id).is_ok();
-            let is_taken = match self.handoffs.is_taken(id)? {
+            let is_taken = match self.handoffs.is_taken_for_good(id)? {
                 None if is_there => continue,
                 answer => answer.unwrap_or(true),
             };

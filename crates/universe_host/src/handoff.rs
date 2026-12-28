@@ -476,6 +476,20 @@ impl<S: Store> Handoffs<S> {
         Ok(answer.map(|answer| matches!(answer, Answer::Taken(_))))
     }
 
+    /// The same, but the new universe has only taken the ship when a save of it knows that. An
+    /// answer without such a save can be from a process that has lost the universe. The process
+    /// that has it now can still turn the ship down.
+    pub fn is_taken_for_good(&self, id: HandoffId) -> Result<Option<bool>, Failed> {
+        let Some(answer) = self.answer(id)? else {
+            return Ok(None);
+        };
+        if answer == Answer::Declined {
+            return Ok(Some(false));
+        }
+        let saved = self.get(id, File::NewSaved)?;
+        Ok((saved.as_deref() == Some(&[answer.word()])).then_some(true))
+    }
+
     // The functions `send`, `receive`, `decline` and `take_back` change the universe and use
     // the disk at once. A host with a thread for each of the two uses the four functions below
     // (`crate::ferry`). It changes the universe first, and nobody may save the universe and

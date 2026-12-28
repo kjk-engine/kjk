@@ -352,7 +352,7 @@ the rule `absent` says what happens.
 |---|---|
 | `"stays"` | It stands where it was. |
 | `"disappears"` | It is gone from the area. |
-| `"sleeps_aboard"` | It sits down in a free seat of the closest ship in the same place, but never in the seat of the pilot. A character that is inside of a ship stays there. When there is no such ship, the character is gone from the area. |
+| `"sleeps_aboard"` | It sits down in a free seat of the closest ship in the same place, but never in the seat of the pilot. It takes the seat of a copilot only when no other seat is free. A character that is inside of a ship stays there. When there is no such ship, the character is gone from the area. |
 | `"companion"` | The game plays it. It follows a player of its own group and fights beside this player, as a companion does. |
 
 - When the player comes back, the character is there again at the place where it is then.
