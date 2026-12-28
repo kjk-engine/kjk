@@ -718,12 +718,12 @@ pub fn synthetic() -> Probes {
         let is_whole = parts.shots.len() == 2 + snapshot.shots.len() * CraftShot::BYTES;
         (snapshot.shots.len(), is_whole, parts)
     };
-    let ((before, first_is_whole, base), (after, last_is_whole, now)) = (fight(900), fight(950));
+    let ((before, first_is_whole, earlier), (after, last_is_whole, now)) = (fight(900), fight(950));
     let mut found = Vec::new();
-    for base in [None, Some(&base)] {
+    for from in [None, Some(&earlier)] {
         let mut delta = Vec::new();
-        encode(base, &now, &mut delta);
-        let same = decode(base, &delta).is_ok_and(|parts| parts.hash() == now.hash());
+        encode(from, &now, &mut delta);
+        let same = decode(from, &delta).is_ok_and(|parts| parts.hash() == now.hash());
         found.push((delta.len(), same));
     }
     probes.check(
