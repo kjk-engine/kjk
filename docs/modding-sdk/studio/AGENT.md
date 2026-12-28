@@ -593,8 +593,8 @@ Only `kjk-studio character` has these commands.
 - `camera fov <degrees>` (view): Sets how wide the camera sees, from 12 to 90 degrees.
 - `light_set <name>` (view): Picks a set of lights.
 - `light_set load <file...>` (view): Reads sets of lights from a file.
-- `lod high|med|low|auto` (view): Picks the detail level of the character.
-- `character lod high|med|low|auto` (view): Does the same as `lod`.
+- `lod high|med|medium|low|lod0|lod1|lod2|auto` (view): Picks the detail level of the character. `lod0` is high, `lod1` is medium and `lod2` is low.
+- `character lod high|med|medium|low|lod0|lod1|lod2|auto` (view): Does the same as `lod`.
 - `repro` (reads): Answers one line that describes the character, the camera and the light.
 - `repro copy` (reads): Does the same as `repro`.
 - `repro apply <line...>` (view): Shows what a line of `repro` describes.

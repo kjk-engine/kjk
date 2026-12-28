@@ -1447,11 +1447,11 @@ pub static GROUPS: &[Group] = &[
                     "Reads sets of lights from a file.",
                 ),
                 view(
-                    "lod <level:high|med|low|auto>",
-                    "Picks the detail level of the character.",
+                    "lod <level:high|med|medium|low|lod0|lod1|lod2|auto>",
+                    "Picks the detail level of the character. `lod0` is high, `lod1` is medium and `lod2` is low.",
                 ),
                 view(
-                    "character lod <level:high|med|low|auto>",
+                    "character lod <level:high|med|medium|low|lod0|lod1|lod2|auto>",
                     "Does the same as `lod`.",
                 ),
                 reads(
