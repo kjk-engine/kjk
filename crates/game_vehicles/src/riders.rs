@@ -20,10 +20,11 @@ use kjk_game::hud_api::{DrawnCraft, DrawnCrafts, OwnView, PresentedSnapshot, Sce
 use kjk_game::limbs::Limbs;
 use kjk_game::scene::{RenderOrigin, SceneEntity, game_to_bevy, to_bevy_exact};
 use kjk_game::ship_inside;
+use sim::combat::Sheath;
 use sim::craft::SeatState;
-use sim::{Presented, SimId};
-use vehicle_api::VehicleDef;
+use sim::{Presented, SimId, Snapshot};
 use vehicle_api::records::{GripRecord, SeatRecord};
+use vehicle_api::{SeatDef, VehicleDef};
 
 use crate::looks::Looks;
 
@@ -197,6 +198,45 @@ fn restore_parent(
     body: Entity,
     old_parent: Option<Entity>,
     transforms: &Query<&mut Transform>,
+/// How far ahead of its eyes somebody who aims a pistol points the arm, in metres. The arm is
+/// shorter than that, so it is straight.
+const AIMS_M: f32 = 10.0;
+
+/// Where `who` points a pistol from the seat `seat`, seen from the shoulders and along the axes of
+/// the game. There is nothing for somebody whose weapon is away, and in a seat where nobody can
+/// use an own weapon.
+fn aims(now: &Snapshot, who: SimId, seat: &SeatDef) -> Option<Vec3> {
+    if !seat.record.open || seat.guns().next().is_some() {
+        return None;
+    }
+    let at = now.entities.binary_search_by_key(&who, |entity| entity.id);
+    let entity = &now.entities[at.ok()?];
+    let is_out = entity.fighter.as_ref()?.sheath == Sheath::Drawn;
+    let (ahead, ..) = sim::math::angle_vectors(entity.player.as_ref()?.view);
+    is_out.then(|| Vec3::from_array(ahead) * AIMS_M)
+}
+
+/// Stretches the right arm of a body that sits at `stand` in a craft with the turn `rot` along
+/// `aim`.
+fn point(
+    limbs: &Limbs,
+    (stand, scale): (Stand, Vec3),
+    (rot, aim): (Quat, Vec3),
+    transforms: &mut Query<&mut Transform>,
+) {
+    let Some(arm) = &limbs.hands[1] else {
+        return;
+    };
+    let body = Transform::from_rotation(stand.turn).with_scale(scale);
+    let ahead = body
+        .compute_affine()
+        .inverse()
+        .transform_vector3(rot.inverse() * aim);
+    if let Some(shoulder) = arm.root(transforms) {
+        arm.reach(shoulder + ahead, 1.0, transforms);
+    }
+}
+
     commands: &mut Commands,
 ) {
     if !transforms.contains(body) {
@@ -362,6 +402,10 @@ pub fn sit(
         .keys()
         .copied()
         .filter(|body| !kept.contains(body))
+                let aim = aims(now, who, seat).filter(|_| way == Way::Sits);
+                if let Some(aim) = aim {
+                    point(limbs, (place, scale), (craft.rot, aim), &mut transforms);
+                }
         .collect();
     for body in left {
         let Some(old_parent) = state.reparented.remove(&body) else {

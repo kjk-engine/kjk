@@ -10,7 +10,7 @@
 //! has no body moves the controls until somebody steers by hand.
 
 use bevy_ecs::prelude::{Commands, Entity, Query, Res, ResMut, Without};
-use bevy_ecs::system::ParamSet;
+use bevy_ecs::system::{ParamSet, SystemParam};
 use sim_core::SimId;
 use sim_core::math::{dot, fclamp, short_to_degrees};
 use sim_world::contacts::Contacts;
@@ -20,7 +20,7 @@ use sim_world::craft::{
     SeatState, Seats,
 };
 use sim_world::craft_history::CraftHistory;
-use sim_world::{Fighting, Id};
+use sim_world::{Clock, Fighting, Id};
 use vehicle_api::{
     PilotDef, PilotRules, PilotView, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef, apart,
     turned,
@@ -34,7 +34,10 @@ use super::craft_news::CraftNews;
 use super::craft_sensors::{Afloat, look_around};
 use super::craft_sky::{Crafts, Flight, Known, Sky};
 use super::scripts::Scripts;
-use super::{Avatar, Inputs, StepReason, Streams, craft_choices, craft_squads, craft_turrets};
+use super::{
+    Avatar, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, StepReason, Streams,
+    craft_choices, craft_minds, craft_squads, craft_turrets, sheet_of,
+};
 use crate::action::{Action, CraftOrder, HelmOrder};
 use crate::input::Seat;
 use crate::notice::{Notice, Notices};
@@ -420,12 +423,12 @@ fn helm_order(
 }
 
 /// `Stage::MoveVehicleSteer`: what a companion in a seat decided about its own
-/// body is dropped (`minds::think`), and the AI pilots move the controls of their
-/// crafts.
+/// body is dropped (`minds::think`), except that it fires a pistol from an open seat. Then the
+/// AI pilots move the controls of their crafts.
 #[allow(clippy::type_complexity)]
 pub(super) fn vehicle_steer(
     mut both: ParamSet<(
-        (Res<Scripts>, Query<Riders>),
+        (Aboard<'_, '_>, Query<Riders>),
         (
             (Sky<'_, '_>, ResMut<Fittings>),
             (Res<Contacts>, Res<SimpleCrafts>, Res<LastPressed>),
@@ -433,16 +436,28 @@ pub(super) fn vehicle_steer(
         ),
     )>,
 ) {
-    let (scripts, people) = both.p0();
-    rest(&scripts, people);
+    let (aboard, people) = both.p0();
+    rest(&aboard, people);
     let ((sky, fittings), (contacts, simple, last), crafts) = both.p1();
     let fittings = fittings.into_inner();
     steer((&sky, fittings), (&contacts, &simple, &last), crafts);
 }
 
+/// What the characters in seats need to know.
+#[derive(SystemParam)]
+pub(super) struct Aboard<'w, 's> {
+    clock: Res<'w, Clock>,
+    level: Res<'w, Static>,
+    rulebook: Res<'w, RuleBookRes>,
+    scripts: Res<'w, Scripts>,
+    crafts: Query<'w, 's, (&'static Id, &'static CraftBody, &'static Seats)>,
+}
+
 type Riders = (
     &'static Id,
     Option<&'static Avatar>,
+    (Option<&'static Object>, Option<&'static PlayerSheet>),
+    &'static mut Player,
     &'static mut Fighting,
     &'static Attached,
 );
@@ -455,15 +470,40 @@ type Steered = (
     Option<&'static Helm>,
 );
 
-/// Who sits in a seat and is not played by anybody does nothing with its body.
-fn rest(scripts: &Scripts, mut people: Query<'_, '_, Riders>) {
-    let lent = super::lent(&scripts.state.party);
-    for (id, avatar, mut fighting, on) in &mut people {
-        let played = super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent).is_some();
-        if matches!(on.slot, AttachSlot::Seat(_)) && !played {
-            let rest = fighting.0.last_command.idle();
-            fighting.0.last_command = rest;
+/// Who sits in a seat and is not played by anybody does nothing with its body. With a pistol in
+/// an open seat it looks at its enemy and fires.
+fn rest(aboard: &Aboard<'_, '_>, mut people: Query<'_, '_, Riders>) {
+    let book = &aboard.rulebook.0;
+    let lent = super::lent(&aboard.scripts.state.party);
+    let catalog = aboard.level.0.vehicles();
+    for (id, avatar, (object, sheet), mut player, mut fighting, on) in &mut people {
+        let AttachSlot::Seat(nth) = on.slot else {
+            continue;
+        };
+        if super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent).is_some() {
+            continue;
         }
+        let nth = usize::from(nth);
+        let own = aboard
+            .crafts
+            .iter()
+            .find(|(craft, ..)| craft.0 == on.parent);
+        let has_free_hands = own.is_some_and(|(_, craft, seats)| {
+            let seat = (catalog.vehicle(craft.class)).and_then(|vehicle| vehicle.seats.get(nth));
+            (seat.zip(seats.0.get(nth)))
+                .is_some_and(|(seat, state)| craft_minds::frees_the_hands(seat, state))
+        });
+        let fighter = &mut fighting.0;
+        let told = fighter.last_command;
+        fighter.last_command = told.idle();
+        if !has_free_hands || !craft_minds::has_pistol(&sheet_of(sheet, object), fighter, book) {
+            continue;
+        }
+        fighter.last_command = craft_minds::with_pistol(told.idle(), &told);
+        craft_minds::draws(fighter, false);
+        craft_minds::at_ease(fighter, aboard.clock.time_ms);
+        player.0.command_angles = told.angles;
+        crate::motion::look_around(&mut player.0, told.angles, book);
     }
 }
 

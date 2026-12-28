@@ -87,7 +87,7 @@ pub(crate) struct Person {
     pub ejects_before: bool,
     pub on: Option<Attached>,
     /// Whom the character stands with.
-    side: Side,
+    pub(super) side: Side,
 }
 
 impl Person {
@@ -108,7 +108,7 @@ impl Person {
 }
 
 /// A vehicle with seats.
-struct Vehicle {
+pub(super) struct Vehicle {
     entity: Entity,
     id: SimId,
     craft: CraftBody,
@@ -153,6 +153,7 @@ pub(super) fn vehicle_seats(world: &mut World) {
     let mut people = people(world);
     let mut vehicles = vehicles(world);
     free_the_lost(world, &mut people, &mut vehicles);
+    super::craft_minds::man_the_seats(world, &people, &vehicles);
     let pressed: Vec<Seat> = (world.resource::<Inputs>().0.iter())
         .filter(|(_, command)| command.buttons & buttons::USE != 0)
         .map(|(seat, _)| seat)
@@ -530,6 +531,27 @@ fn free_seat(
         return None;
     }
     Some((which, super::ship_fight::seated(vehicle.id, nth, seat)?))
+}
+
+/// Whether the seat `nth` of `vehicle` is free for `person` and lets them in, wherever the person
+/// is in the cell. Nobody comes from outside into a craft with an inside of its own.
+pub(super) fn is_open_to(
+    world: &World,
+    person: &Person,
+    vehicles: &[Vehicle],
+    (vehicle, nth): (SimId, u8),
+) -> bool {
+    let level = &world.resource::<Static>().0;
+    let own = vehicles.iter().find(|found| found.id == vehicle);
+    let seat = own
+        .and_then(|own| level.vehicles().vehicle(own.craft.class))
+        .and_then(|def| def.seats.get(usize::from(nth)));
+    let lets_in = seat.is_some_and(|seat| {
+        !seat.is_shut() && mod_factions::lets_in(world, person.side, seat.access())
+    });
+    lets_in
+        && !world.resource::<Insides>().has(vehicle)
+        && free_seat(world, person, vehicles, (vehicle, nth)).is_some()
 }
 
 /// Sits `people[at]` down in the seat `nth` of `vehicle`, or says why not.

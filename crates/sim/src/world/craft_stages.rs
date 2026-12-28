@@ -25,8 +25,9 @@ use super::craft_around::{Around, Carried, Hull};
 use super::craft_detail::LastPressed;
 use super::craft_hulls::Hulls;
 use super::scripts::Scripts;
-use super::{Avatar, Inputs, Object, Player, RuleBookRes, Static, StepReason, door_states};
-use super::{craft_systems, craft_travel, craft_turrets};
+use super::{Avatar, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, StepReason};
+use super::{craft_minds, craft_systems, craft_travel, craft_turrets, door_states, sheet_of};
+use crate::action::Action;
 use crate::input::{Command, buttons};
 use crate::math;
 
@@ -202,9 +203,14 @@ fn takeover(
         }
     }
     pilot
-        .is_some_and(|pilot| pilot.stands_in)
+        .is_some_and(|pilot| pilot.stands_in && !is_stranger)
         .then_some(Takeover::HandBack)
 }
+    // A stranger in the pilot's seat keeps the AI pilot that flies for them
+    // (`craft_minds::man_the_seats`).
+    let is_stranger = steering
+        .and_then(|nth| crew[nth])
+        .is_some_and(|who| !who.is_keyed && !who.party);
 
 /// The crafts that people sit in.
 type Manned = (
@@ -227,9 +233,10 @@ pub(super) fn is_by_hand(control: &ControlFrame) -> bool {
 
 /// `Stage::InputVehicleControls`: the commands of seated players become the
 /// controls of their crafts. Their characters only look around in the
-/// meantime. A creature that is ridden gets its pace and its direction here. When the
-/// player of a pilot is not there, the vehicle does what its record says ([`takeover`]). An
-/// order for the helm ends when somebody steers by hand.
+/// meantime. In an open seat without guns a character also fires its pistol. A creature that
+/// is ridden gets its pace and its direction here. When the player of a pilot is not there, the
+/// vehicle does what its record says ([`takeover`]). An order for the helm ends when somebody
+/// steers by hand.
 #[allow(clippy::type_complexity)]
 pub(super) fn vehicle_controls(
     (level, scripts, clock, rulebook, physics): (
@@ -245,13 +252,20 @@ pub(super) fn vehicle_controls(
         ResMut<LastPressed>,
     ),
     mut crafts: Query<Manned>,
-    mut people: Query<(&Id, Option<&Avatar>, &mut Fighting, &mut Player, &Attached)>,
+    mut people: Query<(
+        &Id,
+        Option<&Avatar>,
+        (Option<&Object>, Option<&PlayerSheet>),
+        &mut Fighting,
+        &mut Player,
+        &Attached,
+    )>,
     mut commands: Commands,
 ) {
     let lent = super::lent(&scripts.state.party);
     let mut asked: Vec<Seated> = Vec::new();
-    for (id, avatar, mut fighting, mut player, on) in &mut people {
-        let AttachSlot::Seat(_) = on.slot else {
+    for (id, avatar, (object, sheet), mut fighting, mut player, on) in &mut people {
+        let AttachSlot::Seat(nth) = on.slot else {
             continue;
         };
         let mut seated = Seated {
@@ -267,7 +281,20 @@ pub(super) fn vehicle_controls(
             continue;
         };
         let mut command = inputs.0.get(seat).copied();
-        let rest = command.as_ref().map(at_rest);
+        let own_seat = crafts.iter().find(|(craft, ..)| craft.0 == on.parent);
+        let has_free_hands = !scripts.state.party.restrict
+            && own_seat.is_some_and(|(_, _, craft, seats, ..)| {
+                let vehicle = level.0.vehicles().vehicle(craft.class);
+                let seat = vehicle.and_then(|vehicle| vehicle.seats.get(usize::from(nth)));
+                (seat.zip(seats.0.get(usize::from(nth))))
+                    .is_some_and(|(seat, state)| craft_minds::frees_the_hands(seat, state))
+            });
+        let shoots = has_free_hands
+            && craft_minds::has_pistol(&sheet_of(sheet, object), &fighting.0, &rulebook.0);
+        let rest = command.as_ref().map(|command| match shoots {
+            true => craft_minds::with_pistol(at_rest(command), command),
+            false => at_rest(command),
+        });
         if let Some(command) = &mut command {
             command.extra &= !(fighting.0.last_command.extra & ONCE);
         }
@@ -279,6 +306,10 @@ pub(super) fn vehicle_controls(
             // foot, does not run.
             player.0.command_angles = command.angles;
             player.0.command_aim = command.aim;
+            if shoots {
+                let puts_away = inputs.0.actions().contains(&(seat, Action::Holster));
+                craft_minds::draws(&mut fighting.0, puts_away);
+            }
             crate::motion::look_around(&mut player.0, command.angles, &rulebook.0);
             seated.view = [player.0.view[0], player.0.view[1]];
         }

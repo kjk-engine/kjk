@@ -112,6 +112,15 @@ impl Limbs {
 }
 
 impl Limb {
+    /// Where the shoulder or the hip is now, in the space of the model.
+    pub fn root<T: Transforms>(&self, transforms: &T) -> Option<Vec3> {
+        let mut above = Transform::IDENTITY;
+        for node in &self.path[..=self.joints[0]] {
+            above = above.mul_transform(*transforms.read(*node)?);
+        }
+        Some(above.translation)
+    }
+
     /// Bends the limb so that its end comes to `wanted`, in the space of the model. `share` is
     /// how much of the way it goes, from 0 to 1.
     pub fn reach<T: Transforms>(&self, wanted: Vec3, share: f32, transforms: &mut T) {

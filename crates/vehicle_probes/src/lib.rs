@@ -46,6 +46,7 @@ pub mod network;
 pub mod newcomers;
 pub mod news;
 pub mod objects;
+pub mod on_foot;
 pub mod orders;
 pub mod parts;
 pub mod pilots;

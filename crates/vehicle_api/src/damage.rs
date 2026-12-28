@@ -204,6 +204,15 @@ impl VehicleCatalog {
         (points, waits)
     }
 
+    /// Whether a hit with `shot` takes points from the hull of `vehicle` when no shield stops it.
+    pub fn can_hurt(&self, vehicle: &VehicleDef, shot: &ShotDef) -> bool {
+        let [armour, hull] = self.damage_type(shot).map_or([1_000; 2], |kind| {
+            let armour = kind.armour_thousandths.of(vehicle.record.armour);
+            [armour, kind.hull_thousandths]
+        });
+        vehicle.record.hull_points > 0 && part_of(u64::from(shot.record.damage), [armour, hull]) > 0
+    }
+
     /// A hit with `shot` on a craft takes points from its shield, its hull and its
     /// part, by the rules of the engine ([`DamageRules`]). Returns how many points of damage
     /// were left when the hull had none any more. A craft whose record has no hull points

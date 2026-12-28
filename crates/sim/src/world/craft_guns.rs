@@ -31,6 +31,7 @@ use vehicle_api::{Blow, ShotDef, VehicleDef};
 
 use super::craft_detail::SimpleCrafts;
 use super::craft_harm;
+use super::craft_minds::SMALL_ARMS;
 use super::craft_missiles::{self, Flying, launched};
 use super::craft_news::CraftNews;
 use super::craft_ramming::{Street, run_over};
@@ -42,9 +43,6 @@ use super::{Avatar, Inputs, Object, RuleBookRes, Static, StepReason, door_states
 use crate::combat::damage::Source;
 use crate::input::Seat;
 use crate::world::objects::Battering;
-
-/// The record that says what the blaster bolt of a character does to a vehicle.
-const SMALL_ARMS: &str = "kjk.vehicles:shot/small_arms";
 
 /// What the shots of a cell can meet, and where it is noted.
 #[derive(SystemParam)]
