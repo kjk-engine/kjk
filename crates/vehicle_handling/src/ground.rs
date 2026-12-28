@@ -18,10 +18,6 @@ const HEADROOM: f32 = 1.0;
 /// width.
 const CORNER: f32 = 0.8;
 
-/// How close to the ground the belly of a ship is when it stands there, in
-/// metres. A ship that lands or that somebody calls is put 0.15 m above the ground.
-const STANDS_M: f32 = 0.2;
-
 /// The ground under a vehicle.
 pub(crate) struct Under {
     /// How far the vehicle's middle is above it.
@@ -42,8 +38,8 @@ impl Under {
     }
 
     /// Whether a ship whose belly is `belly` metres below its middle stands on it.
-    pub fn carries(&self, belly: f32) -> bool {
-        self.height < belly + STANDS_M
+    pub fn carries(&self, step: &HandlingStep<'_>, belly: f32) -> bool {
+        self.height < belly + step.book.vehicles.landing.stands_m
     }
 
     /// The state of a ship that comes down to this ground with the velocity `vel`. It has
@@ -55,13 +51,14 @@ impl Under {
         step: &HandlingStep<'_>,
         (down, belly): (Vec3, f32),
     ) -> Contact {
-        use rules::vehicles::landing::{SINK_M_S, SLOPE_DEG};
+        let landing = &step.book.vehicles.landing;
         let up = scale(down, -1.0);
         // The cosine of the steepest slope.
-        let steepest = turned([0.0, SLOPE_DEG, 0.0]).turn_f32([0.0, 0.0, 1.0])[2];
+        let steepest = turned([0.0, landing.slope_deg, 0.0]).turn_f32([0.0, 0.0, 1.0])[2];
         let deck = self.moves(step, craft.body.pos.metres_f32(), down);
         let sinks = dot(sub(vel, deck), down);
-        if !self.carries(belly) || dot(self.normal, up) < steepest || sinks > SINK_M_S {
+        if !self.carries(step, belly) || dot(self.normal, up) < steepest || sinks > landing.sink_m_s
+        {
             return Contact::Free;
         }
         match self.craft {

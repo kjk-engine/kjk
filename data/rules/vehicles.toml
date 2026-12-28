@@ -50,7 +50,8 @@ A ship has touched down when its belly is on the ground, the ground is no steepe
 {vehicles.landing.sink_m_s}. It can also touch down on another craft, such as the deck
 of a carrier. The other craft then takes it along until its pilot flies off. A ship in
 space needs landing gear for this. While the gear is out, the ship stays level and
-floats over the ground or the deck below it.
+floats over the ground or the deck below it. It comes down with no more than
+{vehicles.landing.down_m_s} while its pilot holds the key that sinks.
 """
 
 [landing.slope_deg]
@@ -79,6 +80,42 @@ range = [0.0, 100.0]
 summary = "A ship that flies off from the deck of another craft leaves it with {vehicles.landing.off_m_s}."
 source = "ours"
 see = "sim::world::craft_decks::run"
+
+[landing.stands_m]
+name = "Height of a Standing Ship"
+value = 0.2
+unit = "m"
+range = [0.16, 1.0]
+summary = "A ship stands on the ground when its belly is less than {vehicles.landing.stands_m} above it. A ship that lands or that somebody calls is put 0.15 m above the ground."
+source = "ours"
+see = "vehicle_handling::ground::Under::carries"
+
+[landing.down_m_s]
+name = "Speed of a Landing"
+value = 2.0
+unit = "m/s"
+range = [0.1, 100.0]
+summary = "A ship with its landing gear out comes down with up to {vehicles.landing.down_m_s} while its pilot holds the key that sinks."
+source = "ours"
+see = "vehicle_handling::space"
+
+[landing.rise_share_s]
+name = "Return to the Floating Height"
+value = 1.5
+unit = "1/s"
+range = [0.1, 20.0]
+summary = "A ship that floats over the ground moves back to its height with {vehicles.landing.rise_share_s} times the missing height in each second."
+source = "ours"
+see = "vehicle_handling::space"
+
+[landing.level_share_s]
+name = "Levelling over the Ground"
+value = 2.0
+unit = "1/s"
+range = [0.1, 20.0]
+summary = "A ship that floats over the ground turns level with it. It makes up {vehicles.landing.level_share_s} times the missing angle in each second."
+source = "ours"
+see = "vehicle_handling::space"
 
 [dock]
 title = "Docking"

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use rules::RuleBook;
 use sim_core::costs::Meter;
 use sim_core::{InternId, Medium};
 use sim_world::craft::{CraftBody, CraftStats};
@@ -137,6 +138,8 @@ pub struct HandlingStep<'a> {
     /// Metres per second squared, along the axes of the frame.
     pub gravity: [f32; 3],
     pub around: &'a dyn Surroundings,
+    /// The rules of the project, with the numbers that hold for every vehicle.
+    pub book: &'a RuleBook,
 }
 
 impl HandlingStep<'_> {
