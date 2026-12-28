@@ -20,7 +20,9 @@ use kjk_game::fx_model::{Model, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::hud_api::SceneSwap;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
-use kjk_game::scene::{PrimaryScene, RenderOrigin, SceneEntity, game_to_bevy, to_bevy_exact};
+use kjk_game::scene::{
+    PrimaryScene, RenderOrigin, SceneEntity, game_to_bevy, to_bevy_exact, to_mat4,
+};
 use kjk_game::vehicle_use::DrawnPieces;
 use sim::{CellId, InternId, SimId};
 
@@ -179,7 +181,7 @@ fn faces_of(ir: &ModelIr, place: Transform) -> Vec<Face> {
         let (Some(node), None) = (ir.nodes.get(mesh.node), &mesh.skin) else {
             continue;
         };
-        let to_ship = place.to_matrix() * Mat4::from_cols_array_2d(&node.world);
+        let to_ship = place.to_matrix() * to_mat4(&node.world);
         let at = |corner: u32| {
             let own = mesh.positions.get(corner as usize)?;
             Some(to_ship.transform_point3(Vec3::from_array(*own)))
@@ -272,7 +274,7 @@ fn piece_of(ir: &ModelIr, place: Transform, faces: &[&Face]) -> Piece {
     let mut outside = Vec::new();
     for (nth, faces) in by_mesh {
         let mesh = &ir.meshes[nth];
-        let to_ship = place.to_matrix() * Mat4::from_cols_array_2d(&ir.nodes[mesh.node].world);
+        let to_ship = place.to_matrix() * to_mat4(&ir.nodes[mesh.node].world);
         let mut numbers: BTreeMap<u32, u32> = BTreeMap::new();
         let (mut places, mut normals, mut uv, mut corners) = (vec![], vec![], vec![], vec![]);
         for corner in faces.into_iter().flatten() {
@@ -507,11 +509,13 @@ pub fn draw<H: RenderHub>(
 /// Checks of the pieces (`kjk sim probes`, group "pieces of ships").
 #[cfg(feature = "probes")]
 pub mod probes {
+    use asset_odyssey::model::NodeIr;
     use sim::probe::{Checks, check};
 
     use super::*;
 
-    /// A hull like that of a small ship: a box with a wing on each side.
+    /// A hull like that of a small ship: a box with a wing on each side. One wing hangs on a node
+    /// that is moved and turned, as the parts of the models of the games do.
     fn hull() -> ModelIr {
         let parts = [
             ([6.0, 1.5, 1.2], [0.0, 0.0, 0.0]),
@@ -519,7 +523,26 @@ pub mod probes {
             ([2.0, 3.0, 0.2], [-2.0, -4.0, 0.0]),
         ];
         let meshes = parts.map(|(half, at)| grid(Vec3::from_array(half), Vec3::from_array(at)));
-        boxes::model_of("hull", meshes.to_vec())
+        let mut hull = boxes::model_of("hull", meshes.to_vec());
+        let node =
+            Mat4::from_rotation_translation(Quat::from_rotation_x(0.8), Vec3::new(-2.0, 4.0, 0.5));
+        let to_node = node.inverse();
+        let wing = &mut hull.meshes[1];
+        for at in &mut wing.positions {
+            *at = to_node.transform_point3(Vec3::from_array(*at)).to_array();
+        }
+        for normal in &mut wing.normals {
+            *normal = to_node
+                .transform_vector3(Vec3::from_array(*normal))
+                .to_array();
+        }
+        wing.node = hull.nodes.len();
+        hull.nodes.push(NodeIr {
+            // The rows of the matrix come first in a model.
+            world: node.transpose().to_cols_array_2d(),
+            ..hull.nodes[0].clone()
+        });
+        hull
     }
 
     /// A box whose six sides have 8 by 8 squares.
