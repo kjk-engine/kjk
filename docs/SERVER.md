@@ -153,9 +153,24 @@ The server sends only the name of a port, and the game makes the port by itself.
 made from all records of vehicles and star systems. So the game finds out from the name when
 its records are not those of the server.
 
-A project with a world of its own implements the trait `World` and calls `run::universe` in
-its own program. `World::begin` makes a new universe. `World::level_of` finds the levels of a
-saved one. `World::cells` says which cells run, and where a new player begins.
+### A program of your own
+
+The program `kjk-server` runs no code of mods. A project that needs mods on its server makes a
+small program of its own out of the crate `kjk_server`:
+
+- `Ports::with_mods(settings, mods)` gives the world above the mods of the project. `Mods` has
+  their hooks (`session::mod_hooks::opened`), their records, and the plugins of modules for
+  vehicles and star systems. The records in the settings come after those of the mods.
+- `sim::set_trade_approver` gives the program the last word about each trade of a mod
+  ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)). It counts for the whole process.
+- `run::directory` and `run::universe` do everything else.
+
+The sample [`samples/projects/settlers`](../samples/projects/settlers/README.md) is such a
+program. The games of the players need the same mods.
+
+A project with another world implements the trait `World` and gives it to `run::universe`.
+`World::begin` makes a new universe. `World::level_of` finds the levels of a saved one.
+`World::cells` says which cells run, and where a new player begins.
 
 ## Limits
 
