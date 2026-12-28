@@ -61,5 +61,10 @@ The suns' direct light comes from the ray-traced direct light, and only where th
 
 ## Open
 
+- The cost of the live sun on the graphics card is not measured.
+- In the Courtyard the paving has a stronger sheen of the sky than under the old bake. The cause is not known.
+- In the Courtyard some rocks at the river are darker than under the old bake. The cause is not known.
+- Some joints between stones keep a thin lit edge.
 - A river mirrors a picture of the sky, and that picture does not follow a moving sun.
+- Graphics cards without ray tracing are not tested. A moving sun has no true moving shadows there.
 - The bake leaves out most leaves of trees, so the bounced light and the light of the sky pass through them.
