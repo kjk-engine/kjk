@@ -2085,6 +2085,7 @@ crates/vehicle_ai/src/helm.rs REVERSE  # Most ships fly backwards at about this 
 crates/vehicle_ai/src/helm.rs SETTLE  # model key index in KEYS table
 crates/vehicle_ai/src/helm.rs STEADY  # A ship that hardly moves keeps its nose along its side to the other craft. This is the share of its top speed from which on the nose follows the way that it flies
 crates/vehicle_ai/src/helm.rs TURN_SHARE  # model key index in KEYS table
+crates/vehicle_api/src/catalog.rs EFFECTS  # The moments at which a part can have an effect
 crates/vehicle_api/src/catalog.rs LEAST_JUMP  # How much faster and how much slower than usual a jump drive can be
 crates/vehicle_api/src/catalog.rs LEAST_SCALE  # How small the model of a part can be drawn, as a share of its size. It can be as many times larger
 crates/vehicle_api/src/catalog.rs MEDIA  # The number of media, and thus of tunings that a vehicle can have

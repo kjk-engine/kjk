@@ -71,9 +71,9 @@ mod wheels;
 mod workshop;
 
 pub use catalog::{
-    Access, Bumper, GUN, Gun, HardpointDef, MOST_SPREAD, ModelPlace, POD, PartDef, PilotDef,
-    SHIELD, SeatDef, Shapes, ShotDef, Tuning, VehicleCatalog, VehicleDef, model_place, numbers,
-    shapes, turned,
+    Access, BOOST_TRAIL, Bumper, ENGINE_TRAIL, GUN, Gun, HardpointDef, MOST_SPREAD, ModelPlace,
+    POD, PartDef, PilotDef, SHIELD, SeatDef, Shapes, ShotDef, Tuning, VehicleCatalog, VehicleDef,
+    model_place, numbers, shapes, turned,
 };
 pub use chain::{Chain, Provided, Way};
 pub use choice::{ChoiceAsk, ChoiceModel, Situation, choices};

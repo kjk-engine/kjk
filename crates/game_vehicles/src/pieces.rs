@@ -25,7 +25,7 @@ use kjk_game::vehicle_use::DrawnPieces;
 use sim::{CellId, InternId, SimId};
 
 use crate::boxes;
-use crate::looks::{Looks, plain_model};
+use crate::looks::{Looks, coat, plain_model};
 
 /// The fewest and the most pieces of a ship, and for how many metres of its size it has one more.
 const FEWEST: f32 = 5.0;
@@ -61,6 +61,8 @@ const WAITS_S: f32 = 2.0;
 pub struct BrokenUp {
     pub id: SimId,
     pub class: InternId,
+    /// The colour that it was painted in.
+    pub paint: Option<[f32; 3]>,
     /// Where it was in the area, in metres.
     pub exact: DVec3,
     pub rot: Quat,
@@ -463,8 +465,12 @@ pub fn draw<H: RenderHub>(
                     commands: &mut commands,
                 };
                 let (vel, spin) = flight(&ship, (piece.at, piece.size), nth);
+                let mut model = piece.model.copy();
+                if let Some(paint) = ship.paint {
+                    coat(&mut model.placed.ir, paint);
+                }
                 pieces.flying.push(Flying {
-                    root: spawning.spawn(piece.model.copy(), false).root,
+                    root: spawning.spawn(model, false).root,
                     exact: ship.exact + (ship.rot * piece.at).as_dvec3(),
                     rot: ship.rot,
                     vel,
@@ -599,6 +605,7 @@ pub mod probes {
         let ship = BrokenUp {
             id: SimId(41),
             class: InternId::NONE,
+            paint: None,
             exact: DVec3::ZERO,
             rot: Quat::from_rotation_z(0.4),
             vel: Vec3::new(30.0, 0.0, 0.0),

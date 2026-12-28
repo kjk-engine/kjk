@@ -1165,13 +1165,35 @@ record! {
         model_turn_deg: [f32; 3] = [0.0; 3],
         /// How many times as large as usual the model is drawn.
         model_scale: f32 = 1.0,
-        /// The effects of the part, by the moment they show at.
+        /// Simpler models of the part for a camera that is farther away.
+        lods: Vec<LodRecord> = Vec::new(),
+        /// The red, green and blue that the vehicle is painted in, from 0 to 1. The colours of
+        /// its model are multiplied by them. When several parts have a paint, the first one
+        /// counts.
+        paint: Option<[f32; 3]> = None,
+        /// The red, green and blue of the light that the part makes, from 0 to 1. The effect
+        /// `trail` of the field `vfx` has this colour.
+        glow: Option<[f32; 3]> = None,
+        /// The effects of the part, by the moment they show at. `engine_trail` shows while the
+        /// pilot gives thrust, `boost_trail` while the vehicle boosts, and `active` while the
+        /// effect of the part's key lasts. Each is the name of an effect model of the game or
+        /// of a mod. `trail` is a streak of light of kjk behind the part.
         vfx: BTreeMap<String, String> = BTreeMap::new(),
         /// The sounds of the part, by the moment they play at. `engine` plays without an end
         /// while an engine works, `active` when the effect of the part begins, and `breaks` when
-        /// the part breaks. Each is the name of a sound file of the game. `engine` can also be
-        /// `ion`, `repulsor` or `motor` for an engine of kjk.
+        /// the part breaks. Each is the name of a sound file of the game. `engine_loop` is another
+        /// name for `engine`. `engine` can also be `ion`, `repulsor` or `motor` for an engine of kjk.
         audio: BTreeMap<String, String> = BTreeMap::new(),
+    }
+}
+
+record! {
+    /// A simpler model of a part.
+    pub struct LodRecord {
+        /// The model.
+        model: String,
+        /// How far the camera has to be from the vehicle for this model, in metres.
+        from_m: f32,
     }
 }
 

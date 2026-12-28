@@ -942,10 +942,46 @@ A part is a record of the kind `part`. Every part has these fields.
 | `hardpoints`, `loadout` | The places for other parts on this part, and the parts that a new part has there. See "Parts on parts". |
 | `model`, `fallback_model` | The model of the part. The second one is drawn when the game does not have the first one. |
 | `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. |
+| `lods` | Simpler models for a camera that is farther away. Each has a `model` and the distance `from_m` in metres. |
+| `paint` | The red, green and blue that the vehicle is painted in, from 0 to 1. The colours of its model are multiplied by them. When several parts have a paint, the first one counts. A room inside of a ship keeps its colours, and the pieces of a ship that breaks up have its paint. |
+| `glow` | The red, green and blue of the light that the part makes. |
+| `vfx` | The effects of the part, each under the moment at which it shows. See "The effects of parts". |
 
 Everybody sees the parts of every vehicle. A part without a model is not drawn. In a
 vehicle without a model, such a part is drawn as a box too. A broken part is not
 drawn.
+
+#### The effects of parts
+
+`vfx` can have these moments.
+
+| Moment | When the effect shows |
+|---|---|
+| `engine_trail` | While the pilot gives thrust. |
+| `boost_trail` | While the vehicle boosts, and while the effect `afterburner_burst` of the part lasts. |
+| `active` | While the effect of the part's key lasts. |
+
+The value is the name of an effect model of the game or of a mod. Its particles come out of the
+hardpoint to the rear. The value `trail` is a streak of light of kjk in the colour `glow` of the
+part. An engine that works harder has a longer streak. The afterburner of kjk has a blue one.
+
+```toml
+[fields]
+glow = [0.4, 0.65, 1.0]
+vfx = { boost_trail = "trail" }
+```
+
+kjk has three paints for the hardpoint `paint` of the speeder bike. These are
+`kjk.vehicles:part/red_paint`, `kjk.vehicles:part/blue_paint` and `kjk.vehicles:part/black_paint`. A
+workshop has them, and a new bike has none. The command `vehicle bike_racer` puts a red bike with an
+afterburner in front of the player.
+
+This command saves two pictures of this bike while its afterburner burns. The second picture is from
+farther away.
+
+```
+kjk play --headless --cmds "warp danm14aa; wait 5s; vehicle bike_racer; wait 1s; seat pilot; wait 2s; seat camera orbit 150 12 1; seat special; wait 1s; screenshot red_bike; seat camera orbit 150 12 6; wait 300ms; screenshot red_bike_far; quit"
+```
 
 `tuning_deltas` can have these names. A name that ends in `mul` multiplies the number of
 the vehicle, and one with `add` adds to it.

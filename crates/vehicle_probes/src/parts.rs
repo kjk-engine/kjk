@@ -734,6 +734,101 @@ fn priority() -> Result<String, String> {
     )
 }
 
+/// A booster that is written as in the design, with a trail and a sound of its own, and a gun
+/// with two simpler models for a view from far away.
+const LOOKS: &str = r#"
+schema = 1
+
+[[records]]
+record = "probe.looks:part/twin_ion_booster"
+[records.fields]
+name = "Twin Ion Afterburner"
+kind = "booster"
+size = 1
+mass_kg = 28
+power_draw = 4
+heat_per_s = 12
+model = "mod_swp_twin_ion"
+vfx = { boost_trail = "ion_blue_trail" }
+audio = { engine_loop = "swp_ion_hum" }
+[records.fields.tuning_deltas]
+top_speed_mul = 1.15
+boost_speed_add_m_s = 22.0
+accel_mul = 1.25
+[records.fields.active]
+effect = "afterburner_burst"
+slot = "boost"
+duration_ms = 2500
+cooldown_ms = 8000
+heat_cost = 35
+
+[[records]]
+record = "probe.looks:part/fine_gun"
+[records.fields]
+name = "Fine gun"
+kind = "weapon"
+model = "fine"
+lods = [{ model = "plain", from_m = 80.0 }, { model = "box", from_m = 400.0 }]
+[records.fields.gun]
+shot = "kjk.vehicles:shot/light_laser"
+interval_ms = 200
+"#;
+
+/// The records of parts say how the parts look and sound. The paint of a vehicle comes from a
+/// part, and a broken part gives no paint. Wrong looks are refused with the name of the field.
+fn looks() -> Result<String, String> {
+    let with = |more: &str| {
+        let own = parse_record_toml(&format!("{LOOKS}{more}"), "looks.rec.toml")?;
+        checked(&vehicle_builtin::records()?.with(&[("probe.looks".to_string(), own)])?)
+    };
+    let catalog = with("")?;
+    let bike = catalog.vehicle(InternId::of(BIKE)).ok_or("no bike")?;
+    let parts = [
+        ("booster", "probe.looks:part/twin_ion_booster"),
+        ("paint", "kjk.vehicles:part/red_paint"),
+    ];
+    let parts = parts.map(|(at, part)| (at.to_string(), part.to_string()));
+    let mut systems = CraftSystems::default();
+    let fits = catalog.refit(bike, &mut systems, &parts.into(), PartInstanceId::default);
+    fits.map_err(|misfits| format!("{misfits:?}"))?;
+    let paint = catalog.paint(&systems);
+    for part in &mut systems.parts {
+        part.integrity = 0;
+    }
+    let bare = catalog.paint(&systems);
+    let gun = catalog.part(InternId::of("probe.looks:part/fine_gun"));
+    let gun = gun.ok_or("no gun")?;
+    let seen = [10.0, 79.0, 80.0, 399.0, 1_000.0].map(|away_m| gun.lod_at(away_m));
+    let mut said = Vec::new();
+    for (line, field) in [
+        ("paint = [1.0, 2.0, 0.0]", "paint"),
+        ("glow = [-1.0, 0.0, 0.0]", "glow"),
+        ("vfx = { flash = \"trail\" }", "vfx.flash"),
+        ("vfx = { active = \"trail\" }", "vfx.active"),
+        (
+            "lods = [{ model = \"near\", from_m = 50.0 }, { model = \"far\", from_m = 20.0 }]",
+            "lods[1].from_m",
+        ),
+    ] {
+        let wrong = format!(
+            "\n[[records]]\nrecord = \"probe.looks:part/wrong\"\n[records.fields]\nname = \"Wrong\"\nkind = \"paint\"\n{line}\n"
+        );
+        match with(&wrong) {
+            Err(why) if why.contains(field) => said.push(field),
+            Err(why) => return Err(format!("`{line}` does not name `{field}`: {why}")),
+            Ok(_) => return Err(format!("`{line}` was not refused")),
+        }
+    }
+    let wanted = [None, None, Some(0), Some(0), Some(1)];
+    check(
+        paint == Some([0.9, 0.25, 0.2]) && bare.is_none() && seen == wanted,
+        format!(
+            "the paint of the bike is {paint:?}, and {bare:?} when its part is broken. The gun is drawn with the simpler models {seen:?}. Refused in {}",
+            said.join(", ")
+        ),
+    )
+}
+
 /// Every reason why parts do not fit is named with its hardpoint.
 fn misfits() -> Result<String, String> {
     let catalog = tuned()?;
@@ -880,6 +975,7 @@ pub fn probes() -> Checks {
         ("chaff leads missiles astray", chaff()),
         ("the console changes the parts", refits()),
         ("the parts stop by their priority", priority()),
+        ("the records of parts say how they look", looks()),
         ("parts that do not fit are refused", misfits()),
         ("a mod puts a booster into the bike", booster()),
         ("a loaded game and a client have the same parts", goes_on()),

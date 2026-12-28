@@ -107,6 +107,8 @@ pub struct Shots {
 /// A craft that can break up soon.
 struct Wreck {
     class: InternId,
+    /// The colour that it is painted in.
+    paint: Option<[f32; 3]>,
     exact: DVec3,
     rot: Quat,
     /// Metres per second.
@@ -327,12 +329,20 @@ fn wrecks(
             let vehicle = catalog.vehicle(craft.class)?;
             vehicle.record.breaks_up_ms?;
             let found = snapshot.crafts.binary_search_by_key(id, |(id, _)| *id);
-            let is_out = match found {
-                Ok(nth) => vehicle.is_disabled(snapshot.crafts[nth].1.systems.as_ref()),
-                Err(_) => old.contains_key(id),
+            let (is_out, paint) = match found {
+                Ok(nth) => {
+                    let systems = snapshot.crafts[nth].1.systems.as_ref();
+                    let paint = systems.and_then(|systems| catalog.paint(systems));
+                    (vehicle.is_disabled(systems), paint)
+                }
+                Err(_) => (
+                    old.contains_key(id),
+                    old.get(id).and_then(|last| last.paint),
+                ),
             };
             let wreck = Wreck {
                 class: craft.class,
+                paint,
                 exact: craft.exact,
                 rot: craft.rot,
                 vel: craft.vel,
@@ -427,6 +437,7 @@ pub fn draw<H: RenderHub>(
     pieces.new.extend(gone.iter().map(|(id, wreck)| BrokenUp {
         id: *id,
         class: wreck.class,
+        paint: wreck.paint,
         exact: wreck.exact,
         rot: wreck.rot,
         vel: wreck.vel,

@@ -58,7 +58,16 @@ const REPAIR: &str = "repair";
 const WEAPON: &str = "weapon";
 
 /// The moments at which a part can make a sound (`PartRecord::audio`).
-const SOUNDS: [&str; 3] = ["engine", "active", "breaks"];
+const SOUNDS: [&str; 4] = ["engine", "engine_loop", "active", "breaks"];
+
+/// The moments at which a part can have an effect (`PartRecord::vfx`).
+const EFFECTS: [&str; 3] = [ENGINE_TRAIL, BOOST_TRAIL, "active"];
+
+/// The effect of an engine while the pilot gives thrust.
+pub const ENGINE_TRAIL: &str = "engine_trail";
+
+/// The effect of a part while the vehicle boosts.
+pub const BOOST_TRAIL: &str = "boost_trail";
 
 /// The kind of a hardpoint for a gun, and of a part that fires.
 pub const GUN: &str = "weapon";
@@ -543,6 +552,15 @@ pub struct PartDef {
 }
 
 impl PartDef {
+    /// The model of the part for a camera that is `away_m` metres from the vehicle, by its place
+    /// in `lods`. There is none when the camera is close enough for the usual model.
+    pub fn lod_at(&self, away_m: f32) -> Option<usize> {
+        self.record
+            .lods
+            .iter()
+            .rposition(|lod| away_m >= lod.from_m)
+    }
+
     /// How many numbers each part of this kind changes by chance, and which ones it can change.
     /// Each has the smallest and the largest change in thousandths.
     pub fn chances(&self) -> (usize, &[(Stat, [i16; 2])]) {
@@ -776,6 +794,13 @@ impl fmt::Debug for Damage {
 }
 
 impl VehicleCatalog {
+    /// The colour that a craft with these parts is painted in. A destroyed part has no paint
+    /// any more.
+    pub fn paint(&self, systems: &CraftSystems) -> Option<[f32; 3]> {
+        let mut whole = (systems.parts.iter()).filter(|part| part.integrity > 0);
+        whole.find_map(|part| self.part(part.part)?.record.paint)
+    }
+
     /// Whether a vehicle or an object has a script for an event.
     pub fn has_scripts(&self) -> bool {
         self.has_scripts
@@ -2167,6 +2192,37 @@ fn part(
             join("audio", name),
             format!("there is no such moment. The names are {}", listed(&SOUNDS)),
         ));
+    }
+    if let Some(name) = (record.vfx.keys()).find(|name| !EFFECTS.contains(&name.as_str())) {
+        return Err(FieldError::new(
+            join("vfx", name),
+            format!(
+                "there is no such moment. The names are {}",
+                listed(&EFFECTS)
+            ),
+        ));
+    }
+    if record.vfx.contains_key("active") && record.active.is_none() {
+        return Err(FieldError::new(
+            "vfx.active",
+            "the part has no `active`, so nothing begins with its key",
+        ));
+    }
+    for (field, colour) in [("paint", record.paint), ("glow", record.glow)] {
+        if colour.is_some_and(|parts| parts.iter().any(|part| !(0.0..=1.0).contains(part))) {
+            return Err(FieldError::new(
+                field,
+                "each of the three numbers goes from 0 to 1",
+            ));
+        }
+    }
+    let mut last_m = 0.0;
+    for (nth, lod) in record.lods.iter().enumerate() {
+        if lod.from_m <= last_m {
+            let says = format!("it is {}, and it must be more than {last_m}", lod.from_m);
+            return Err(FieldError::new(format!("lods[{nth}].from_m"), says));
+        }
+        last_m = lod.from_m;
     }
     let rolled = rolled(&record)?;
     crate::on_parts::check(&record)?;
