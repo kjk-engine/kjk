@@ -217,9 +217,9 @@ Studio shows the rays for a listener in the level
 ## Doorways
 
 `game::sound::round`. An occluded sound can still reach the listener through an
-open doorway. It then plays from the direction of the doorway. The length of the
-route sets its volume, and it is less muffled than through the wall. All values
-are kjk's own.
+open doorway. The game then mixes what comes through the wall with what comes
+through the doorway. The length of the route sets the volume of the second part,
+and it is less muffled than the first. All values are kjk's own.
 
 - **Route**: the shortest path on the walkable navmesh
   (`collision::nav::NavMesh::ways`), up to 60 m long. Placeables and doors that
@@ -227,17 +227,21 @@ are kjk's own.
   It only runs in frames that update an occluded sound.
 - **Sounds above the floor** use the floor up to 8 m below them, or up to 2 m to
   the side. The sound must be visible from 1.5 m above that floor point or from
-  the last corner of the route. Without a route, the sound plays through the
-  wall.
-- **Direction**: the sound plays from the next corner of the route that is more
-  than 0.5 m away. With partial occlusion, the direction is between that corner
-  and the sound's real position.
+  the last corner of the route.
+- **Sounds over a separate floor**: some floors aren't connected to the rest of the
+  navmesh, such as the stage in the cantina of `207tel`. The route then goes to
+  the best floor point within 10 m of the sound from which it is visible. The 24
+  points with the shortest routes are tried. Without a route, the sound only
+  plays through the wall.
+- **Direction**: the next corner of the route that is more than 0.5 m away. The
+  direction moves back toward the sound's real position with partial occlusion,
+  and if more of the treble comes through the wall than through the doorway.
 - **Muffling**: a straight route has 25% of the wall's effect, and a route that
   turns by 270 degrees has 100%. A route through one doorway between two rooms
   turns by about 100 degrees, which gives a little over half.
-- **Wall or doorway**: the louder of the two is used. To avoid flickering, it
-  only switches when the other one is 10% louder. A sound right behind a wall and
-  far from the door therefore plays through the wall.
+- **Mix** (`audio::Way::and`): the powers of both parts are added, for the volume
+  and for the treble. A sound right behind a wall and far from the door therefore
+  still sounds like it comes through the wall.
 - **Transitions**: the muffling changes over 300 ms. The direction and the
   distance change separately, with a time constant of 100 ms, so a sound that
   changes sides does not pass through the listener.

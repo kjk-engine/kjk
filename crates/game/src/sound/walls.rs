@@ -115,7 +115,7 @@ pub fn heard(
     };
     let round = (rounds.filter(|_| hidden > 0.0)).and_then(|rounds| rounds.to(world, at));
     let (from, to) = (Vec3::from_array(ear), Vec3::from_array(at));
-    let reached = reached(from, (to, falloff), hidden, (round.as_ref(), false));
+    let reached = reached(from, (to, falloff), hidden, round.as_ref());
     Heard {
         ear,
         distance: from.distance(to),
@@ -444,9 +444,8 @@ impl Hidden {
 
     /// What its lines say of it for an ear at `ear` (metres).
     fn reached(&self, ear: Vec3, place: Place) -> Reached {
-        let came_round = self.now.heard_at.is_some();
         let at = (Vec3::from_array(place.at), place.falloff);
-        reached(ear, at, self.hidden, (self.round.as_ref(), came_round))
+        reached(ear, at, self.hidden, self.round.as_ref())
     }
 
     /// Heard at once as its lines say.

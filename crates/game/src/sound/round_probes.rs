@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use audio::{CAPTURE_RATE, Falloff, Listener, Mixer, Output, Sound};
+use audio::{CAPTURE_RATE, Falloff, Listener, Mixer, Output, Sound, Way};
 use bevy::math::Vec3;
 use collision::UNIT;
 use collision::nav::NavMesh;
@@ -21,6 +21,8 @@ pub fn probes() -> Checks {
     vec![
         ("an open doorway lets a hidden sound out", open_door()),
         ("a shut door keeps it behind the wall", shut_door()),
+        ("a sound over a stage comes through the doorway", stage()),
+        ("a wall and a doorway are heard together", together()),
         ("a long way round leaves the wall louder", long_way()),
         ("a sound in the clear stays where it is", in_the_clear()),
         ("a sound that begins comes round at once", begins()),
@@ -46,7 +48,11 @@ fn floor() -> NavMesh {
         quad([-0.1, 0.1], [-1.0, 1.0]),
     ]
     .concat();
-    let mut mesh = NavMesh::build(&faces, 0.0);
+    door_in(NavMesh::build(&faces, 0.0))
+}
+
+/// `mesh` with the door standing on the faces of the doorway.
+fn door_in(mut mesh: NavMesh) -> NavMesh {
     let middle = Vec3::from_array(ground_point(0.0, 0.0, 0.0));
     for face in &mut mesh.faces {
         if middle.distance(Vec3::from_array(face.centre)) < 0.9 {
@@ -110,16 +116,76 @@ fn open_door() -> Result<String, String> {
     let reach = ground.hearing(true, ear()).begins(near(behind()));
     let heard_at = reach.heard_at.ok_or("it does not come round")?;
     let from = heard_at - Vec3::from_array(ear());
-    // The corner of the doorway on this side of it.
+    // The corner of the doorway on this side of it. The sound is as loud as
+    // can be, so it is not farther off than it is.
     let corner = way(ear(), ground_point(0.0, -1.0, 1.5));
     let off = from.angle_between(corner).to_degrees();
     let long = from.length();
     check(
-        off < 3.0 && (8.3..8.8).contains(&long) && (0.4..0.6).contains(&reach.wall),
+        off < 3.0 && (5.9..6.1).contains(&long) && (0.4..0.7).contains(&reach.wall),
         format!(
-            "heard {off:.1}° from the doorway's corner, as {long:.2} m off (6 m through the \
-             wall), {:.2} of the wall left",
+            "heard {off:.1}° from the doorway's corner, as {long:.2} m off, {:.2} of the wall \
+             left",
             reach.wall
+        ),
+    )
+}
+
+/// The same sound over a stage 40 cm high, which no floor leads onto.
+fn stage() -> Result<String, String> {
+    let mut ground = Ground::new()?;
+    let without = ground.hearing(true, ear()).begins(near(behind()));
+    let [a, b, c, d] =
+        [[2.0, -5.0], [4.0, -5.0], [4.0, -3.0], [2.0, -3.0]].map(|[x, y]| ground_point(x, y, 0.4));
+    let stage = NavMesh::build(&[[a, b, c], [a, c, d]], 0.0);
+    let floor: Vec<_> = (ground.mesh.faces.iter())
+        .chain(&stage.faces)
+        .map(|face| face.corners)
+        .collect();
+    ground.mesh = door_in(NavMesh::build(&floor, 0.0));
+    let hearing = ground.hearing(true, ear());
+    let over = hearing.begins(near(behind()));
+    let shut = ground.hearing(false, ear()).begins(near(behind()));
+    let from = |reach: Reach| Some(reach.heard_at? - Vec3::from_array(ear()));
+    let off = (from(without).zip(from(over)))
+        .map(|(without, over)| without.angle_between(over).to_degrees())
+        .ok_or("no route to one of them")?;
+    check(
+        ground.mesh.islands == 2 && off < 5.0 && over.wall < 0.8 && shut.heard_at.is_none(),
+        format!(
+            "{} floors apart, heard {off:.1}° from where it is without the stage, {:.2} of the \
+             wall left; with the door shut {shut:?}",
+            ground.mesh.islands, over.wall
+        ),
+    )
+}
+
+/// A sound through a wall and through a doorway: neither alone is as loud or
+/// has as much treble as both.
+fn together() -> Result<String, String> {
+    let wall = Way {
+        volume: 0.5,
+        wall: 1.0,
+    };
+    let route = |volume: f32| Way { volume, wall: 0.4 };
+    let treble = |way: Way| way.loud() * way.behind();
+    let far = [0.3, 0.2, 0.1, 0.0].map(|volume| wall.and(route(volume)));
+    let louder = (far.windows(2))
+        .all(|pair| pair[0].loud() > pair[1].loud() && treble(pair[0]) > treble(pair[1]));
+    let nothing = far[3];
+    let both = far[1];
+    let power = wall.loud().hypot(route(0.2).loud());
+    check(
+        louder
+            && (nothing.loud() - wall.loud()).abs() < 1e-5
+            && (nothing.wall - 1.0).abs() < 1e-5
+            && (both.loud() - power).abs() < 1e-5,
+        format!(
+            "through the wall {:.3} with {:.3} of treble, both {:.3} with {:.3}",
+            wall.loud(),
+            treble(wall),
+            both.loud(),
+            treble(both)
         ),
     )
 }

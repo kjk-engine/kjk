@@ -4,9 +4,9 @@
 //! Nothing here makes room for a body: a way turns right at a corner.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeSet, BinaryHeap};
 
-use super::{NavMesh, NavProfile, Vec3, distance, lerp};
+use super::{NavMesh, NavProfile, Span, Vec3, distance, flat_length, lerp};
 
 /// A face that is not reached, or that nothing leads into.
 const NONE: u32 = u32::MAX;
@@ -88,6 +88,20 @@ impl NavMesh {
         }
         faces.reverse();
         Some(self.pull_profile(ways.from, to, &faces, 0.0, NavProfile::Walkmesh))
+    }
+
+    /// The faces within `reach` metres of `at`, seen from above, that `ways`
+    /// reach: how long the way to the middle of each is, about, and that middle
+    /// (metres).
+    pub fn reached_near(&self, ways: &Ways, at: Vec3, reach: f32) -> Vec<(f32, Vec3)> {
+        let near: BTreeSet<u32> = self.grid.in_span(Span::round(at, at, reach)).collect();
+        near.into_iter()
+            .filter_map(|face| {
+                let middle = self.faces.get(face as usize)?.centre;
+                let long = self.way_length(ways, face as usize)?;
+                (flat_length(middle, at) <= reach).then_some((long, middle))
+            })
+            .collect()
     }
 
     /// How long the way to the middle of `face` is, about (metres).

@@ -69,13 +69,29 @@ impl Way {
     }
 
     /// What the wall leaves of its high sounds, next to its low ones.
-    fn behind(self) -> f32 {
+    pub fn behind(self) -> f32 {
         1.0 - self.wall * (1.0 - BEHIND_HIGH)
     }
 
     /// What its distance leaves of them.
     fn far(self) -> f32 {
         1.0 - (1.0 - self.volume) * (1.0 - FAR_HIGH)
+    }
+
+    /// One way that sounds as this one and `other` do together: as loud as both
+    /// powers added up, and with as much treble. Its volume is at most 1.
+    pub fn and(self, other: Way) -> Way {
+        let low = self.loud().hypot(other.loud());
+        if low == 0.0 {
+            return self;
+        }
+        let high = (self.loud() * self.behind()).hypot(other.loud() * other.behind());
+        let wall = ((1.0 - high / low) / (1.0 - BEHIND_HIGH)).clamp(0.0, 1.0);
+        let volume = low / Way { volume: 1.0, wall }.through();
+        Way {
+            volume: volume.min(1.0),
+            wall,
+        }
     }
 
     /// What is left of its high sounds, next to its low ones, after both.
