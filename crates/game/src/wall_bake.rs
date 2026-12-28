@@ -257,28 +257,55 @@ pub(crate) fn hash_mesh(h: &mut blake3::Hasher, mesh: &RoomMesh) {
     let part = mesh.part;
     put_str(h, part.texture.as_deref().unwrap_or(""));
     h.update(&(part.positions.len() as u64).to_le_bytes());
-    for p in &part.positions {
-        put_floats(h, p);
-    }
+    put_rows(h, &part.positions);
     h.update(&(part.normals.len() as u64).to_le_bytes());
-    for n in &part.normals {
-        put_floats(h, n);
-    }
+    put_rows(h, &part.normals);
     for uv in [&part.uv1, &part.uv2] {
         h.update(&(uv.len() as u64).to_le_bytes());
-        for t in uv {
-            put_floats(h, t);
-        }
+        put_rows(h, uv);
     }
     h.update(&(part.indices.len() as u64).to_le_bytes());
-    for i in &part.indices {
-        h.update(&i.to_le_bytes());
-    }
+    put_words(h, part.indices.iter().copied());
 }
 
-fn put_floats(h: &mut blake3::Hasher, values: &[f32]) {
-    for v in values {
-        h.update(&v.to_bits().to_le_bytes());
+fn put_rows<const N: usize>(h: &mut blake3::Hasher, rows: &[[f32; N]]) {
+    put_words(h, rows.as_flattened().iter().map(|v| v.to_bits()));
+}
+
+/// Hashes `words` in blocks, which blake3 works on many times faster than on
+/// four bytes at a time. The hash is the same.
+fn put_words(h: &mut blake3::Hasher, words: impl Iterator<Item = u32>) {
+    let mut block = [0u8; 16 * 1024];
+    let mut filled = 0;
+    for word in words {
+        block[filled..filled + 4].copy_from_slice(&word.to_le_bytes());
+        filled += 4;
+        if filled == block.len() {
+            h.update(&block);
+            filled = 0;
+        }
+    }
+    h.update(&block[..filled]);
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+
+    #[test]
+    fn blocks_hash_like_single_numbers() {
+        for count in [0, 1, 1365, 1366, 4096, 9001] {
+            let rows: Vec<[f32; 3]> = (0..count)
+                .map(|i| [i as f32 * 0.37, -(i as f32), 1.0 / (i as f32 + 1.0)])
+                .collect();
+            let mut blocks = blake3::Hasher::new();
+            put_rows(&mut blocks, &rows);
+            let mut single = blake3::Hasher::new();
+            for v in rows.as_flattened() {
+                single.update(&v.to_bits().to_le_bytes());
+            }
+            assert_eq!(blocks.finalize(), single.finalize());
+        }
     }
 }
 
