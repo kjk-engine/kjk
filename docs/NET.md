@@ -63,7 +63,10 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
 - Baselines: a client confirms the newest snapshot it rebuilt with every
   commands frame, a frame held at the horizon too (it makes no new
   command, so it sends the commands not acked yet). After 16 frames in a
-  row against a baseline it no longer holds, it asks for a keyframe. A
+  row against a baseline it no longer holds, it asks for a keyframe. The
+  newest baseline that a frame named stays in the client's ring, also when
+  newer snapshots fill the ring, because the host uses it until it hears
+  of a newer confirmed one (`ClientRing`). A
   frame against a baseline newer than every snapshot it holds is not
   counted: that is a keyframe of at most 16 KiB, still on its way over the
   reliable channel. After a larger one the host sends no difference before
@@ -804,7 +807,7 @@ A server can run several universes, for example one for each planet. A ship goes
 to another with everybody and everything aboard. A character can also go alone. This is
 called a handoff. `UniverseHost` carries it out, and the players then connect to the
 server of the other universe. The program `kjk-server` starts such servers
-(`docs/SERVER.md`). What is still missing is in `docs/superpowers/plans/2026-12-25-space-vehicles-handover.md`.
+(`docs/SERVER.md`, which also lists what is still missing under "Limits").
 
 - **Numbers.** The universes of a server share one set of numbers for characters, items,
   effects, ships and parts. Each universe gives out only its own share (`IdShare`). A ship

@@ -266,7 +266,7 @@ impl Stay {
     }
 
     /// What rebuilds `whole`, or nothing when its snapshot is in `ring`.
-    fn work(&self, cell: CellId, whole: &Whole) -> Result<Option<Work>, CodecError> {
+    fn work(&mut self, cell: CellId, whole: &Whole) -> Result<Option<Work>, CodecError> {
         let Begun::New { header, base, .. } = self.ring.begin(whole.header, &[])? else {
             return Ok(None);
         };
