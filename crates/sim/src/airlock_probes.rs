@@ -12,7 +12,7 @@ use std::sync::Arc;
 use collision::{BoxWorld, UNIT};
 use sim_core::math::fmax_f64;
 use sim_core::quat::{DVec3, dot};
-use sim_core::universe::{CellFrame, CellKind, FrameMotion, PortalSpec};
+use sim_core::universe::{CellFrame, CellKind, FrameForces, FrameMotion, PortalSpec};
 use sim_core::{CellId, CraftPos, DetQuat, InternId, SimId};
 use sim_world::craft::{
     AttachSlot, Attached, Contact, CraftBody, CraftState, RigidState, SeatState, Seats,
@@ -203,6 +203,56 @@ impl Walker {
         input.insert(Seat(0), command);
         Ok((input, (way[0] * way[0] + way[1] * way[1]).sqrt()))
     }
+}
+
+/// How long the work with the frames takes in one tick, in milliseconds on average over
+/// `rounds` ticks. Each of the `ships` flies and turns, has an inside with its own frame, and
+/// has an airlock. The people in every frame feel how it moves.
+pub fn frame_costs(ships: u16, rounds: u32) -> Result<f64, String> {
+    let config = WorldConfig::one_seat();
+    let frame = CellFrame::root(SPACE).of_kind(CellKind::Space);
+    let mut universe = Universe::new_multi_cell(3, SPACE, frame, config, deck())
+        .map_err(|error| format!("{error:?}"))?;
+    for nth in 1..=ships {
+        let at = CraftPos::from_metres([f64::from(nth) * 100.0, 0.0, 0.0]);
+        let at = at.ok_or("the ship is out of reach")?;
+        let body = RigidState {
+            vel: FAR.velocity,
+            spin: FAR.spin,
+            ..RigidState::at(at, DetQuat::IDENTITY)
+        };
+        let class = InternId::of("lab:vehicle/ship");
+        let ship = CraftState {
+            body: Some(CraftBody::new(class, InternId::NONE, body)),
+            ..CraftState::default()
+        };
+        let ship = (universe.spawn_craft_in_cell(SPACE, &ship)).ok_or("no number for the ship")?;
+        let cell = CellId(u32::from(nth));
+        let mut inside = CellFrame::root(cell).of_kind(CellKind::Interior);
+        inside.forces = Some(FrameForces::default());
+        inside.motion = FrameMotion::Anchored {
+            cell: SPACE,
+            entity: ship,
+        };
+        // A game has fewer active cells than this.
+        universe.bring_up(cell, inside, deck(), config)?;
+        let airlock = PortalSpec {
+            id: u32::from(nth),
+            cell_b: cell,
+            ..airlock(at)
+        };
+        (universe.add_portal(airlock)).map_err(|error| format!("{error:?}"))?;
+    }
+    universe.step(1, &TickInput::default(), TICK_MS, StepReason::Authority);
+    let active = universe.active_cell_ids().len();
+    if active != usize::from(ships) + 1 {
+        return Err(format!("only {active} cells are active"));
+    }
+    let start = std::time::Instant::now();
+    for _ in 0..rounds {
+        universe.frame_work(TICK_MS as f32 / 1_000.0);
+    }
+    Ok(start.elapsed().as_secs_f64() * 1_000.0 / f64::from(rounds.max(1)))
 }
 
 /// `universe` as it is now, with its airlock shut.

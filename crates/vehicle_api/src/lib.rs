@@ -105,7 +105,7 @@ pub use sensors::{
 };
 pub use sim_core::craft::Stat;
 pub use squad::{Foe, Member, Orders, Place, Targets, share_out};
-pub use trial::{Stop, Trial, trial};
+pub use trial::{Stop, Trial, drive, trial};
 pub use turret::{
     GunnerDef, GunnerView, OWN_POLICY, PolicyRegistry, Prey, REGULAR_GUNNER, TurretPolicy, aim_at,
     aimed, apart, facing, strayed, turned_towards,

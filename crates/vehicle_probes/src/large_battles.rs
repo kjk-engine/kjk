@@ -180,5 +180,6 @@ pub fn probes() -> Checks {
         ("close shots", close_shots()),
         ("kept fittings", kept_fittings()),
         ("the nearest missiles", nearest_missiles()),
+        ("the memory of a ship", crate::targets::ship_is_small()),
     ]
 }

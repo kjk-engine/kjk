@@ -245,16 +245,15 @@ impl Course<'_> {
     }
 }
 
-/// Drives a new `vehicle` in `medium` with ticks of `msec` milliseconds.
-/// `gravity` is in metres per second squared. A vehicle that cannot move in the
-/// medium has no result.
-pub fn trial(
-    catalog: &VehicleCatalog,
-    vehicle: &VehicleDef,
+/// A new `vehicle` in `medium`, with ticks of `msec` milliseconds and a gravity in metres per
+/// second squared. There is none when the vehicle cannot move there.
+fn course<'a>(
+    catalog: &'a VehicleCatalog,
+    vehicle: &'a VehicleDef,
     medium: Medium,
     gravity: f32,
     msec: u32,
-) -> Option<Trial> {
+) -> Option<Course<'a>> {
     let tuning = catalog.tuning(vehicle.tuning(medium))?;
     let floats = medium != Medium::Vacuum;
     // The vehicle starts a metre above the ground and comes to its own height.
@@ -274,7 +273,7 @@ pub fn trial(
             PartInstanceId(parts)
         },
     );
-    let mut still = Course {
+    Some(Course {
         vehicle,
         tuning,
         path: catalog.path(vehicle),
@@ -283,7 +282,35 @@ pub fn trial(
         gravity: [0.0, 0.0, if floats { -gravity } else { 0.0 }],
         msec: msec.max(1),
         craft: craft.body?,
-    };
+    })
+}
+
+/// A new `vehicle` turns at full speed for `steps` ticks of 8 ms, and nothing else of the
+/// simulation runs. This is for a measurement of the time. The answer is its speed at the end.
+/// There is none when the vehicle cannot move in the medium.
+pub fn drive(
+    catalog: &VehicleCatalog,
+    vehicle: &VehicleDef,
+    medium: Medium,
+    steps: u32,
+) -> Option<f32> {
+    let mut course = course(catalog, vehicle, medium, 9.81, 8)?;
+    course.run(controls(1, [0, 1, 0], 0), steps * 8);
+    Some(course.speed())
+}
+
+/// Drives a new `vehicle` in `medium` with ticks of `msec` milliseconds.
+/// `gravity` is in metres per second squared. A vehicle that cannot move in the
+/// medium has no result.
+pub fn trial(
+    catalog: &VehicleCatalog,
+    vehicle: &VehicleDef,
+    medium: Medium,
+    gravity: f32,
+    msec: u32,
+) -> Option<Trial> {
+    let mut still = course(catalog, vehicle, medium, gravity, msec)?;
+    let floats = medium != Medium::Vacuum;
     const AHEAD: [i16; 3] = [0; 3];
     const LEFT: [i16; 3] = [0, 1, 0];
     let loose = controls(0, AHEAD, 0);

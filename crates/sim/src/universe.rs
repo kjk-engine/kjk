@@ -2651,6 +2651,16 @@ impl Universe {
         anchor::follow(&mut self.frames, &mut self.portals, cells, homes);
     }
 
+    /// What a tick of `seconds` does with the frames of the cells, and the search for those
+    /// who go through a doorway. A measurement calls it without the rest of the tick.
+    #[cfg(feature = "probes")]
+    pub(crate) fn frame_work(&mut self, seconds: f32) {
+        let movements = anchor::movements(&self.frames, &mut self.cells);
+        self.follow_anchors();
+        anchor::note_forces(&mut self.frames, &mut self.cells, &movements, seconds);
+        self.collect_and_apply_crossings(&BTreeSet::new());
+    }
+
     /// Detects Avatars, mobile NPCs (`Player`), & Bolts crossing open `PortalSpec`
     /// boundaries and migrates them deterministically in sorted
     /// `(target_cell, source_cell, sim_id)` order (`S2`, `S3`, `S10`, `B5`).

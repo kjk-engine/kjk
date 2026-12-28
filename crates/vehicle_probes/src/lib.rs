@@ -85,6 +85,7 @@ pub mod squads;
 pub mod storage;
 pub mod story_ships;
 pub mod systems;
+pub mod targets;
 pub mod tows;
 pub mod traffic;
 pub mod travel;
