@@ -700,7 +700,7 @@ fn decode_pending_cast(input: &mut Reader) -> Result<PendingCast, DecodeError> {
 /// Force power (ms). A Force Jump does not count as a power here.
 pub const CAST_PAUSE_MS: u64 = rules::force::pool::CAST_PAUSE_MS;
 
-pub(crate) trait ForceStateWire {
+pub trait ForceStateWire {
     fn encode(&self, out: &mut Writer);
     fn decode(input: &mut Reader) -> Result<ForceState, DecodeError>;
 }

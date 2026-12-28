@@ -1,7 +1,7 @@
 //! The owner-approved test scenarios (`tests/approved.rs`), and what they
 //! share: the workspace's paths, the game installs `.env` names, and the
 //! hash the workflows pin. Only a scenario the owner approved by name
-//! lives here (AGENT.md); `docs/TESTS.md` says what each checks.
+//! lives here (AGENTS.md); `docs/TESTS.md` says what each checks.
 //!
 //! Nothing here depends on Bevy, so `cargo test -p approved_tests` builds
 //! the sim, the collision and their readers alone. The rig's timelines

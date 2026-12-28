@@ -1263,7 +1263,7 @@ impl Classes {
         self.taken_for(sheet, career, choices, banked, None)
     }
 
-    pub(crate) fn digest_into(&self, out: &mut Writer) {
+    pub fn digest_into(&self, out: &mut Writer) {
         out.u32(self.classes.len() as u32);
         for class in &self.classes {
             out.bytes(&[

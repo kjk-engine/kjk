@@ -1,0 +1,7 @@
+#!/bin/sh
+# Installed by `cargo xtask hooks`. Refuses a push when the format check fails,
+# or when clippy finds a problem in a crate that the pushed branch changes.
+# git gives a hook variables such as GIT_DIR. Build scripts that run git would
+# read them, so they are removed first.
+unset $(git rev-parse --local-env-vars)
+exec cargo xtask lint --pushed

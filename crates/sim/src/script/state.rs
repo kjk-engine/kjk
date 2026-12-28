@@ -87,6 +87,11 @@ pub struct Pending {
     pub params: Option<Arc<fmt_odyssey::dlg::Call>>,
     /// The cell whose script library owns this pending script run (`PR 4.0b` / `M1`).
     pub origin_cell: crate::CellId,
+    /// A signalled event (`SignalEvent`) waits behind the code deferred
+    /// before it: its `State::next` when it was signalled. Code with a lower
+    /// `Delayed::order` that is due runs first, as KOTOR keeps both in one
+    /// queue. 0 for an event that waits for none.
+    pub after: u64,
 }
 
 impl Pending {
@@ -103,6 +108,7 @@ impl Pending {
             script_var: 0,
             params: None,
             origin_cell: crate::CellId::ROOT,
+            after: 0,
         }
     }
 }
@@ -385,7 +391,7 @@ pub struct State {
     pub seen_templates: BTreeSet<String>,
     /// True after decoding an older save before `seen_templates` existed so
     /// the next step with an item catalog seeds carried datapads (not saved).
-    pub(crate) seed_seen_datapads: bool,
+    pub seed_seen_datapads: bool,
     /// Whether the world is a story restore of a module the party was
     /// already in (`saves::Story::restore`) whose first step has not run
     /// yet. `GetLoadFromSaveGame` returns 1 while it is set, as both games
@@ -1170,9 +1176,10 @@ impl State {
             })
     }
 
-    /// Whether `who` turns to face whom it talks with: as a script's last
-    /// `SetOrientOnClick` set it, else unless its file says
-    /// `NotReorienting`.
+    /// Whether `who` turns to a player who uses it to start a conversation:
+    /// as a script's last `SetOrientOnClick` set it, else unless its file
+    /// says `NotReorienting`. The turns at the starts of lines do not ask
+    /// this (`dialogue::lines::face_pair`).
     pub fn turns_on_click(&self, who: u32, not_reorienting: bool) -> bool {
         self.orient_on_click
             .get(&who)
@@ -1182,7 +1189,7 @@ impl State {
 
     /// The locals of object `of`, each as its kind (0 for a boolean, 1 for
     /// a number), its index and its value.
-    pub(crate) fn locals_of(&self, of: u32) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
+    pub fn locals_of(&self, of: u32) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
         self.locals_of_owner(crate::LocalOwnerKey::Entity(of))
     }
 
@@ -1206,7 +1213,7 @@ impl State {
         self.locals.extend(copied);
     }
 
-    pub(super) fn defer(
+    pub fn defer(
         &mut self,
         due_ms: u64,
         caller: ObjectId,
@@ -1287,14 +1294,20 @@ impl State {
 
     /// The deferred code due at `now_ms` that was deferred first.
     pub(super) fn next_due(&mut self, now_ms: u64) -> Option<Delayed> {
-        let at = self
-            .delayed
+        let at = self.due_at(now_ms, |_| true)?;
+        Some(self.delayed.remove(at))
+    }
+
+    /// Where in `delayed` the code stands that is due at `now_ms` and was
+    /// deferred first, among the code that `wanted` picks.
+    pub(super) fn due_at(&self, now_ms: u64, wanted: impl Fn(&Delayed) -> bool) -> Option<usize> {
+        self.delayed
             .iter()
             .enumerate()
             .filter(|(_, d)| d.due_ms <= now_ms && !(d.bench && self.bench_up.is_some()))
+            .filter(|(_, d)| wanted(d))
             .min_by_key(|(_, d)| (d.due_ms, d.order))
-            .map(|(at, _)| at)?;
-        Some(self.delayed.remove(at))
+            .map(|(at, _)| at)
     }
 
     /// The upgrade bench a script showed closed at `now_ms`: the code it
@@ -1525,7 +1538,7 @@ impl State {
         self.spell_events.get(n).copied()
     }
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         out.u32(self.numbers.len() as u32);
         for (name, value) in &self.numbers {
             out.string(name);
@@ -1900,7 +1913,7 @@ impl State {
     /// `known` for a module whose catalog is `next`, leaving one whose
     /// catalog was `last`: the facts of every item in play `next` lacks,
     /// and of every upgrade fitted to one (TSL's `Item::fitted`).
-    pub(crate) fn carry_known(
+    pub fn carry_known(
         &mut self,
         last: &crate::inventory::Catalog,
         next: &crate::inventory::Catalog,
@@ -1917,7 +1930,7 @@ impl State {
         self.items.touch();
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<State, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<State, DecodeError> {
         let mut state = State::default();
         for _ in 0..input.u32()? {
             state.numbers.insert(input.string()?, input.u32()? as i32);
@@ -2955,6 +2968,7 @@ fn encode_pendings(out: &mut Writer, pendings: &VecDeque<Pending>) {
             }
         }
         out.u32(pending.origin_cell.0);
+        out.u64(pending.after);
     }
 }
 
@@ -3017,12 +3031,16 @@ fn decode_pendings(input: &mut Reader) -> Result<VecDeque<Pending>, DecodeError>
                 },
                 params: None,
                 origin_cell: crate::CellId::ROOT,
+                after: 0,
             };
             if input.since(crate::since::save::CONSOLE_MOD_COMMANDS) {
                 pending.params = decode_params(input, &pending.script)?;
             }
             if input.since(crate::since::save::M4_WORLD_STREAMING) {
                 pending.origin_cell = crate::CellId(input.u32()?);
+            }
+            if input.since(crate::since::save::FIX_MISSING_SAEDHE_AND_CONVERSATION_FACING) {
+                pending.after = input.u64()?;
             }
             Ok(pending)
         })
@@ -3249,7 +3267,7 @@ impl State {
 
     /// `amount` more gold for `holder` (less for a negative one, never
     /// under none); how much it moved.
-    pub(crate) fn add_gold(&mut self, holder: u32, amount: i32) -> i32 {
+    pub fn add_gold(&mut self, holder: u32, amount: i32) -> i32 {
         let gold = if holder == crate::inventory::PARTY {
             &mut self.gold
         } else {

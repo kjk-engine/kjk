@@ -162,7 +162,7 @@ impl State {
     /// she joins); what it wears stays on it. What it holds of its own is
     /// added to the party's pools (uncapped), its own count left as it was
     /// (QUIRKS Q-0232).
-    pub(crate) fn takes_in(&mut self, catalog: &Catalog, who: u32) {
+    pub fn takes_in(&mut self, catalog: &Catalog, who: u32) {
         let carried: Vec<u32> = self
             .items
             .held_by(who)

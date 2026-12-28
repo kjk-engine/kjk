@@ -26,14 +26,10 @@ use crate::math::DetFloat as _;
 pub mod actions;
 pub mod calls;
 pub mod dialogue;
-#[cfg(feature = "probes")]
-pub mod dialogue_probes;
 pub mod effects;
-mod engine;
+pub mod engine;
 pub use engine::legacy_local_owner_hash;
-mod force;
-#[cfg(feature = "probes")]
-pub(crate) use force::random_destination;
+pub mod force;
 pub mod hooks;
 pub mod influence;
 pub mod items;
@@ -46,33 +42,25 @@ mod maths;
 /// The string and maths routines' workings, for their probes
 /// (`world::routine_probes`).
 #[cfg(feature = "probes")]
-pub(crate) mod mod_routines {
-    pub(crate) use super::engine::{distance, inserted, leading_float};
+pub mod mod_routines {
+    pub use super::engine::{distance, inserted, leading_float};
 
     /// What maths routine `name` gives for `x` (and `y`); `None`: no such.
-    pub(crate) fn maths(name: &str, x: f32, y: f32) -> Option<f32> {
+    pub fn maths(name: &str, x: f32, y: f32) -> Option<f32> {
         super::maths::Maths::named(name).map(|maths| maths.of(x, y))
     }
 }
-#[cfg(feature = "probes")]
-pub mod flee_probes;
-mod minigame;
-#[cfg(feature = "probes")]
-pub(crate) use minigame::answered_drift;
-mod pazaak;
+pub mod minigame;
+pub mod pazaak;
 pub(crate) use minigame::commit as commit_race;
-#[cfg(feature = "probes")]
-pub(crate) use pazaak::deal as deal_pazaak;
 pub(crate) use pazaak::{WatchRule, Watcher};
 pub mod party;
 pub mod party_choice;
 pub mod presentation;
 mod rare;
 mod rows;
-mod shapes;
-#[cfg(feature = "probes")]
-pub use shapes::probes as shape_probes;
-mod state;
+pub mod shapes;
+pub mod state;
 mod stores;
 mod trace_log;
 mod traps;
@@ -81,10 +69,6 @@ pub mod workbench;
 pub mod xp;
 
 pub use actions::DOOR_REACH;
-#[cfg(feature = "probes")]
-pub(crate) use engine::MOVE_TO_LOCATION_RANGE;
-#[cfg(feature = "probes")]
-pub(crate) use engine::chooser_casts;
 pub(crate) use engine::immune_effect;
 pub use engine::{CONVERSATION_RANGE, bound};
 pub use engine::{last, local, local_owner};
@@ -363,7 +347,7 @@ pub(super) fn nearest_first(mut found: Vec<(f32, ObjectId)>) -> impl Iterator<It
 
 /// A whole HP or FP in the fighters' points (`combat::Fighter` keeps
 /// hundredths, C3).
-pub(crate) const HUNDREDTHS: i32 = 100;
+pub const HUNDREDTHS: i32 = 100;
 
 /// Twice a weapon's average damage, to stay in whole numbers: its dice,
 /// its bonus dice and its flat bonus.
@@ -2576,6 +2560,8 @@ pub struct Character {
     pub downed: bool,
     /// Stunned, held or confused (`GetIsDebilitated`).
     pub debilitated: bool,
+    /// Playing a loop that a body lies down in (`combat::gesture::lying`).
+    pub lying: bool,
     /// In a grapple finisher, holding or held (`world::grapples`). Its
     /// weapons stay in its hands until the finisher lets it go.
     pub grappled: bool,
@@ -3121,7 +3107,7 @@ pub struct Made {
     pub yaw: f32,
     /// A companion the party table kept (`make_npc`): made as it was.
     pub kept: Option<party::Kept>,
-    pub(crate) reach: crate::install::Reach,
+    pub reach: crate::install::Reach,
 }
 
 /// What the latest of `changes` that `pick` answers for gives.
@@ -3134,7 +3120,7 @@ pub(crate) fn last_change<T>(
 
 /// The sheet creature `made` stands up with: one a script set on it in the
 /// step, else the one the party table kept for it, else its template's.
-pub(crate) fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Sheet {
+pub fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Sheet {
     let set = last_change(changes, |change| match *change {
         Change::Sheet { who, sheet } if who == made.id => Some(sheet),
         _ => None,
@@ -3196,6 +3182,10 @@ pub enum Change {
         who: ObjectId,
         to: [f32; 3],
         yaw: f32,
+        /// Whether a script asked for it (`JumpToObject`, `JumpToLocation`).
+        /// Both games put such a jump at the front of the queue, so clearing
+        /// the queue later in the step calls it off (`Engine::clear_all`).
+        queued: bool,
     },
     /// Show or hide `who` (`EnableRendering`).
     Render { who: ObjectId, enabled: bool },
@@ -4016,6 +4006,21 @@ impl Step<'_> {
         resumes
     }
 
+    /// Runs the due code that was deferred before `event` was signalled
+    /// (`Pending::after`). The code of an object that is gone stays for the
+    /// step's own pass over the deferred code, which decides whether it still
+    /// runs.
+    fn run_deferred_before(&mut self, event: &Pending) {
+        while self.runs < RUNS_PER_STEP {
+            let waits = |due: &Delayed| due.order < event.after && !self.gone(due.caller);
+            let Some(at) = self.state.due_at(self.view.now_ms, waits) else {
+                return;
+            };
+            let due = self.state.delayed.remove(at);
+            self.run_delayed(&due);
+        }
+    }
+
     /// Runs deferred code `due` for its caller, with what its deferral
     /// carried.
     fn run_delayed(&mut self, due: &Delayed) {
@@ -4231,7 +4236,12 @@ impl Step<'_> {
                         Some((at, yaw))
                             if force_ms.is_some_and(|ms| now >= started + u64::from(ms)) =>
                         {
-                            self.out.changes.push(Change::Jump { who, to: at, yaw });
+                            self.out.changes.push(Change::Jump {
+                                who,
+                                to: at,
+                                yaw,
+                                queued: false,
+                            });
                             let ended = if thing.character.as_ref().is_some_and(|c| c.walking) {
                                 Ended::TimedOutWalking
                             } else {
@@ -4332,7 +4342,12 @@ impl Step<'_> {
                     },
                     Action::Jump { to } => {
                         if let Some((at, yaw)) = self.view.place(*to) {
-                            self.out.changes.push(Change::Jump { who, to: at, yaw });
+                            self.out.changes.push(Change::Jump {
+                                who,
+                                to: at,
+                                yaw,
+                                queued: false,
+                            });
                         }
                         true
                     }
@@ -5130,6 +5145,11 @@ impl Step<'_> {
             if self.gone(pending.caller) {
                 continue;
             }
+            self.run_deferred_before(&pending);
+            if self.runs >= RUNS_PER_STEP {
+                self.state.pending.push_front(pending);
+                return false;
+            }
             if pending.perception != 0
                 && let Some(perceived) = pending.entering
             {
@@ -5142,6 +5162,15 @@ impl Step<'_> {
             let kind = self.view.thing(pending.caller).and_then(|thing| thing.kind);
             let hooked =
                 |hook| self.view.hook(pending.caller, hook).as_deref() == Some(&pending.script);
+            // A first heartbeat (`world::scripts::first_scripts`) whose
+            // creature is dead, or whose spawn script stopped its heartbeats.
+            if kind == Some(ObjectKind::Creature)
+                && hooked(Hook::Heartbeat)
+                && (self.state.heartless.contains(&pending.caller.0)
+                    || self.view.thing(pending.caller).is_some_and(Thing::dead))
+            {
+                continue;
+            }
             if hooked(Hook::Dialogue) {
                 // Kept as the event runs, not as it is queued: a shout
                 // queued after a click must not give the click its number.
@@ -5354,7 +5383,7 @@ pub(crate) const FLOOR_SEARCH_M: f32 = 1.0;
 
 /// Where a character's origin would be (units) to stand at `at` (soles,
 /// metres): a move's goal.
-pub(crate) fn standing(at: [f32; 3]) -> [f32; 3] {
+pub fn standing(at: [f32; 3]) -> [f32; 3] {
     let mut point = at.map(|v| v / collision::UNIT);
     point[2] -= crate::motion::SOLE_Z;
     point
@@ -5912,7 +5941,12 @@ fn puppet_joins(
         .filter(|who| view.thing(*who).is_some());
     let who = match here {
         Some(who) => {
-            out.changes.push(Change::Jump { who, to: at, yaw });
+            out.changes.push(Change::Jump {
+                who,
+                to: at,
+                yaw,
+                queued: false,
+            });
             Some(who)
         }
         None => make(library, state, out, &puppet.template, at, yaw),

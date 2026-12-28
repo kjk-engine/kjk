@@ -49,13 +49,13 @@ impl Told {
         holds_world(&self.conversations, seat_bodies)
     }
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         encode_told(out, &self.conversations, &self.barks, &self.tokens);
         encode_picked(out, self.picked.as_ref());
     }
 
     /// As a snapshot carries it.
-    pub(crate) fn decode(input: &mut Reader) -> Result<Told, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<Told, DecodeError> {
         let mut told = Told::decode_since(
             input,
             crate::since::snapshot::REEL_NOTES,

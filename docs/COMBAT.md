@@ -189,7 +189,7 @@ passing through a neutral Jedi Master leaves the master out of combat, and
 the master's end-of-round script never runs. KOTOR never lets the party
 attack a neutral creature at all. On Dantooine, Zhar's end-of-round script
 moves the Jedi trials to their end, so a few swings near him used to strand
-the story (issue #341). The probe is `sim::strikes::bystander_probes`.
+the story (issue #341). The probe is `sim_probes::strikes::bystander_probes`.
 
 A death KOTOR stages is KOTOR's own instead (`death::in_place`): one in
 a scene (`scene::Held::scene`: a conversation holds the world, or the

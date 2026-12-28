@@ -44,9 +44,17 @@ pub fn docks(window: (f32, f32), vm: &crate::vm::ViewModel) -> bool {
 /// The start of the names of the datapad's made textures.
 pub const PREFIX: &str = "kjk_datapad_";
 
-/// The renders of the body, for a window 2160 pixels high.
-const BODY_K1: &[u8] = include_bytes!("../../art/datapad/datapad-k1.png");
-const BODY_TSL: &[u8] = include_bytes!("../../art/datapad/datapad-tsl.png");
+/// The render of the body, for a window 2160 pixels high. The pictures are in
+/// a function and not in a `const`, because the compiler writes the value of a
+/// `const` into the crate's metadata as well, as text four times as long as
+/// the file. That made each compiled copy of this crate 68 MB larger.
+fn body_png(recoloured: bool) -> &'static [u8] {
+    if recoloured {
+        include_bytes!("../../art/datapad/datapad-k1.png")
+    } else {
+        include_bytes!("../../art/datapad/datapad-tsl.png")
+    }
+}
 
 /// The body's picture for a 1080p window: its size, the screen's opening
 /// in it (left, top, right, bottom), and the radius of the opening's
@@ -357,7 +365,7 @@ impl Cache {
         let render = match kept_render {
             Some(render) => render,
             None => {
-                let render = Arc::new(decode(if recoloured { BODY_K1 } else { BODY_TSL })?);
+                let render = Arc::new(decode(body_png(recoloured))?);
                 let mut kept = self.0.lock().ok()?;
                 if let_go(&kept) {
                     return None;

@@ -393,12 +393,3 @@ pub(super) fn assign(world: &mut World) {
         super::switch::look_on(&mut body, Some(angles));
     }
 }
-
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub(in crate::world) mod probes;
-#[cfg(feature = "probes")]
-pub use probes::{droid_take, led_party, probes};

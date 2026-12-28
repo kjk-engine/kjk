@@ -229,7 +229,7 @@ fn decode_contents(input: &mut Reader) -> Result<Contents, DecodeError> {
     })
 }
 
-pub(crate) trait BarSimExt: Sized {
+pub trait BarSimExt: Sized {
     fn settle(&mut self, sheet: &Sheet, rules: &Rules, hand: u8) -> bool;
     fn encode(&self, out: &mut Writer);
     fn encode_as(&self, out: &mut Writer, versions: crate::wire::Versions);

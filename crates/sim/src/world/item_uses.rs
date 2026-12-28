@@ -19,18 +19,6 @@ use crate::inventory::{Catalog, ItemFacts};
 use crate::script::{Change, Library, Out, State, View, items::holder};
 use crate::snapshot::SimId;
 
-#[cfg(feature = "probes")]
-mod probes;
-
-#[cfg(feature = "probes")]
-pub use probes::probes;
-
-#[cfg(feature = "probes")]
-pub use probes::activated::probes as activated_probes;
-
-#[cfg(feature = "probes")]
-pub use probes::hands_locked_probes;
-
 /// A character as the step found it: who holds its carried items (the
 /// party, or itself), its sheet and its uses not yet taken from them.
 #[derive(Clone, PartialEq)]

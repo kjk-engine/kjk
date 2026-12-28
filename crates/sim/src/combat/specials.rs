@@ -12,7 +12,7 @@ use crate::combat::sheet::Sheet;
 use crate::math;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
-pub(crate) trait ShootingWire: Sized {
+pub trait ShootingWire: Sized {
     fn encode(&self, out: &mut Writer);
     fn decode(input: &mut Reader) -> Result<Self, DecodeError>;
 }

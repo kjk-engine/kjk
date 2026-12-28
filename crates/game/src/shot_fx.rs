@@ -449,10 +449,12 @@ fn disruptor(
 
 /// The probes (`kjk sim probes --only "disruptor beams"`): a companion
 /// leading the party aims its beam from its crosshair line, as the sim
-/// shoots it, and not from its eye.
+/// shoots it, and not from its eye. `party` is that party and its leading
+/// companion (`sim_probes::drivers::led_party`, which the game must not
+/// depend on).
 #[cfg(feature = "probes")]
-pub fn probes() -> sim::probe::Checks {
-    let led = sim::drivers::led_party().and_then(|(snapshot, lent)| {
+pub fn probes(party: Result<(sim::Snapshot, sim::SimId), String>) -> sim::probe::Checks {
+    let led = party.and_then(|(snapshot, lent)| {
         let entity = snapshot
             .get(lent)
             .ok_or("the companion leading is not in the snapshot")?;
