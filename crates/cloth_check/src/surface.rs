@@ -98,6 +98,18 @@ pub fn limb(name: &str) -> u8 {
     }
 }
 
+/// The limb that a node belongs to. A helper bone of the new bodies, such as `rhlp_elbow_g`, belongs
+/// to the limb that it hangs on. `loose_wear` follows the same rule.
+pub fn limb_of(ir: &ModelIr, mut node: usize) -> u8 {
+    while ir.nodes[node].name.to_ascii_lowercase().contains("hlp_") {
+        let Some(parent) = ir.nodes[node].parent else {
+            break;
+        };
+        node = parent;
+    }
+    limb(&ir.nodes[node].name)
+}
+
 impl Surface {
     pub fn new(ir: &ModelIr, meshes: &[usize]) -> Surface {
         Surface::of(ir, meshes, |_, _| true)
@@ -131,10 +143,7 @@ impl Surface {
                     let most = (0..4)
                         .max_by(|&a, &b| weights[a].total_cmp(&weights[b]))
                         .unwrap_or(0);
-                    limbs.insert(
-                        id,
-                        limb(&ir.nodes[skin.joints[usize::from(joints[most])]].name),
-                    );
+                    limbs.insert(id, limb_of(ir, skin.joints[usize::from(joints[most])]));
                 }
             }
             for t in own.indices.as_chunks::<3>().0 {

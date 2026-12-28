@@ -14,7 +14,7 @@ use loose::drape::Prop;
 use crate::cast::Cast;
 use crate::measure::COLOURS;
 use crate::sheets::{Leaves, Sheets, Wrong};
-use crate::surface::limb;
+use crate::surface;
 
 /// The size of a dot in metres. A person of 1.8 m is about 230 dots high.
 pub const DOT: f32 = 2.0 / 256.0;
@@ -414,7 +414,7 @@ impl Eyes {
                     let weights = skin.vertex_weights[k as usize];
                     let most = (0..4).max_by(|&a, &b| weights[a].total_cmp(&weights[b]));
                     let joint = skin.vertex_joints[k as usize][most.unwrap_or(0)];
-                    limb(&cast.ir.nodes[skin.joints[usize::from(joint)]].name)
+                    surface::limb_of(&cast.ir, skin.joints[usize::from(joint)])
                 };
                 let triangles = (cast.drawn[mesh].iter())
                     .map(|&[a, b, c]| {
