@@ -175,12 +175,8 @@ pub(super) fn after_cull(
     let mut patches = vec![(0, 0, 0, 0); cpu.patches.len()];
     for (entity, block) in &cpu.patches {
         if let Some(lists) = gpu.patch_of.get(entity) {
-            patches[lists.index as usize] = (
-                lists.first,
-                lists.count,
-                block.plants.len() as u32,
-                block.longest,
-            );
+            patches[lists.index as usize] =
+                (lists.first, lists.count, block.count(), block.longest);
         }
     }
     log.busy.store(true, Ordering::Release);

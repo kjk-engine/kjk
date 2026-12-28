@@ -75,9 +75,6 @@ struct Square {
 // far card (a piece that lies on the ground, changing over a band).
 // `shadow.w` is the width of its blades (metres, times the plant's own dice)
 // when its far list holds its simple form, 0 for every other plant.
-// A hanging leaf cluster has `LEAF` in `lists`, the width of its leaves in
-// `shadow.w`, a number from 0 to 1 of its own in `shadow.y`, and 1 in
-// `shadow.z` when the leaves are strips.
 struct Plant {
     base: vec4<f32>,
     lift: f32,
@@ -116,12 +113,33 @@ const NO_LIST: u32 = 0xffffu;
 const FORM_SHIFT: u32 = 23u;
 const FORM_WHOLE: u32 = 255u;
 const LANES: u32 = 64u;
-const LEAF: u32 = 0x8000u;
-// The least share of the clusters that is left far away.
+// The least share of the leaf clusters that is left far away.
 const LEAF_LEAST: f32 = 0.25;
 // A cluster's size (times 1 / `LEAF_SIZES`) in its form bits, 0 for its own.
 const LEAF_SIZES: f32 = 127.0;
 const LEAF_GROWN: f32 = 3.0;
+// `flora_cull.rs`'s `FORM_SPREAD` and `LEAF_SCALES`.
+const LEAF_SPREAD: f32 = 0.2;
+const LEAF_SCALES: f32 = 2048.0;
+
+// A hanging leaf cluster: xyz the middle of its sphere (game space, as the
+// bits of floats), and w its scale (times `LEAF_SCALES`) in the low 16 bits,
+// its shape's list within its patch's lists in the next 8, and a number of its
+// own in the last 8.
+@group(0) @binding(2) var<storage, read> leaves: array<vec4<u32>>;
+
+// What the leaf clusters of one list share, at a scale of 1: the radius of
+// their sphere and the width of their leaves (metres). `far` is the distance
+// at which they have faded out. `bits` holds the list of their simple form
+// (`NO_LIST` for none), and above it `STRIPS` when the leaves are strips.
+struct LeafShape {
+    radius: f32,
+    wide: f32,
+    far: f32,
+    bits: u32,
+}
+@group(0) @binding(7) var<storage, read> leaf_shapes: array<LeafShape>;
+const STRIPS: u32 = 0x10000u;
 
 fn in_view(view: View, middle: vec3<f32>, reach: vec3<f32>) -> bool {
     for (var i = 0u; i < 6u; i++) {
@@ -203,24 +221,8 @@ fn cull(
         if !flat && (distance2 >= plant.base.w || (shadow && distance2 >= plant.shadow.x)) {
             continue;
         }
-        let leaf = (plant.lists & LEAF) != 0u;
-        var radius = plant.radius;
-        var size = 0u;
-        if leaf && view.form.w > 0.0 && plant.shadow.z == 0.0 {
-            // The clusters that are left cover what all of them did. One that
-            // is about to be left out shrinks first.
-            let share = clamp(view.form.w * plant.shadow.w / sqrt(distance2), LEAF_LEAST, 1.0);
-            if share < 1.0 {
-                if plant.shadow.y >= share {
-                    continue;
-                }
-                let left = smoothstep(0.0, 0.1, share - plant.shadow.y);
-                size = max(u32(round(LEAF_SIZES * left / sqrt(share))), 1u);
-                radius *= LEAF_GROWN;
-            }
-        }
         let centre = (m * vec4<f32>(plant.base.xyz + vec3<f32>(0.0, 0.0, plant.lift), 1.0)).xyz;
-        if !in_view_sphere(view, centre, radius) {
+        if !in_view_sphere(view, centre, plant.radius) {
             continue;
         }
         let plant_depth = dot(view.depth.xyz, centre) - view.depth.w;
@@ -230,15 +232,6 @@ fn cull(
         let bits = plant.lists;
         var own = index - patch_first;
         let far = bits >> 16u;
-        if leaf {
-            // Strips turn at once where the ground's blades end their change.
-            let turns = select(view.form.z, view.form.x * view.form.y, plant.shadow.z > 0.0);
-            let simple = far != NO_LIST && distance2 > pow(turns * plant.shadow.w, 2.0);
-            let global = square.range.z + select(bits & (LEAF - 1u), far, simple);
-            let slot = atomicAdd(&args[view_index * lists + global].instance_count, 1u);
-            visible[view_index * region + list_starts[global] + slot] = own | (size << FORM_SHIFT);
-            continue;
-        }
         let starts = view.form.x * plant.shadow.w;
         if far != NO_LIST && starts > 0.0 {
             let changed = (sqrt(distance2) / starts - 1.0) / (view.form.y - 1.0);
@@ -261,5 +254,79 @@ fn cull(
             let slot = atomicAdd(&args[view_index * lists + global].instance_count, 1u);
             visible[view_index * region + list_starts[global] + slot] = own;
         }
+    }
+}
+
+// The same test for the hanging leaf clusters, which cast no shadow.
+@compute @workgroup_size(64)
+fn cull_leaves(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let s = group.x + group.y * groups.x;
+    let view_index = group.z;
+    if s >= arrayLength(&squares) || view_index >= frame.counts.z {
+        return;
+    }
+    let square = squares[s];
+    let view = frame.views[view_index];
+    if (shown[square.range.w] & 1u) == 0u {
+        return;
+    }
+    let flat = frame.counts.w != 0u;
+    let m = frame.world_from_local;
+    let turn = mat3x3<f32>(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz));
+    let middle = (m * vec4<f32>(0.5 * (square.low.xyz + square.high.xyz), 1.0)).xyz;
+    let reach = turn * (0.5 * (square.high.xyz - square.low.xyz));
+    if !in_view(view, middle, reach) {
+        return;
+    }
+    if !flat {
+        let nearest = clamp(view.eye.xyz, middle - reach, middle + reach) - view.eye.xyz;
+        if dot(nearest, nearest) >= square.low.w {
+            return;
+        }
+    }
+    let lists = frame.counts.x;
+    let region = frame.counts.y;
+    for (var i = lane; i < square.range.y; i += LANES) {
+        let index = square.range.x + i;
+        let leaf = leaves[index];
+        let scale = f32(leaf.w & 0xffffu) / LEAF_SCALES;
+        let list = square.range.z + ((leaf.w >> 16u) & 0xffu);
+        let dice = f32(leaf.w >> 24u) / 256.0;
+        let shape = leaf_shapes[list];
+        var radius = shape.radius * scale;
+        let centre = (m * vec4<f32>(bitcast<vec3<f32>>(leaf.xyz), 1.0)).xyz;
+        let away = length(view.eye.xyz - centre);
+        if !flat && away >= shape.far + radius {
+            continue;
+        }
+        let wide = shape.wide * scale * (1.0 + LEAF_SPREAD * (2.0 * dice - 1.0));
+        let strips = (shape.bits & STRIPS) != 0u;
+        var size = 0u;
+        if view.form.w > 0.0 && !strips {
+            // The clusters that are left cover what all of them did. One that
+            // is about to be left out shrinks first.
+            let share = clamp(view.form.w * wide / away, LEAF_LEAST, 1.0);
+            if share < 1.0 {
+                if dice >= share {
+                    continue;
+                }
+                let left = smoothstep(0.0, 0.1, share - dice);
+                size = max(u32(round(LEAF_SIZES * left / sqrt(share))), 1u);
+                radius *= LEAF_GROWN;
+            }
+        }
+        if !in_view_sphere(view, centre, radius) {
+            continue;
+        }
+        // Strips turn at once where the ground's blades end their change.
+        let turns = select(view.form.z, view.form.x * view.form.y, strips) * wide;
+        let simple = shape.bits & NO_LIST;
+        let global = select(list, square.range.z + simple, simple != NO_LIST && away > turns);
+        let slot = atomicAdd(&args[view_index * lists + global].instance_count, 1u);
+        visible[view_index * region + list_starts[global] + slot] = (index - square.patch_first) | (size << FORM_SHIFT);
     }
 }

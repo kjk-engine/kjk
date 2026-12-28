@@ -32,7 +32,7 @@ use kjk_game::scene::{self, Culling, PrimaryScene};
 use kjk_game::shading_file::HangLook;
 use kjk_game::viewer::LoadedScene;
 
-use crate::flora_cull::{CullBlock, FloraCull, FloraCullGeneration, HANGING, Leaf, List};
+use crate::flora_cull::{CullBlock, FloraCull, FloraCullGeneration, HANGING, Leaf, LeafShape, List};
 use crate::{
     ALPHA_TEST, BAKED, CLOCK, FOGGED, GrassMaterial, GrassParams, HANG_ART, HANG_NORMAL,
     HANG_ROUGH, LIGHTMAPPED, LINEAR_LIGHTMAP, STRAND_INFO, STRAND_MODE_LEAF, STRAND_MODE_LEAF_CULLED, STRAND_MODE_STEM,
@@ -1527,18 +1527,23 @@ fn spawn_strands_and_leaves(
                 .iter()
                 .map(|leaf| {
                     let variant = leaf.variant().min(assets.extents.len() - 1);
-                    let (middle, radius) = leaf.sphere(&assets.extents[variant]);
                     Leaf {
-                        middle,
-                        radius: radius * 1.001 + 0.005,
+                        middle: leaf.sphere(&assets.extents[variant]).0,
+                        scale: leaf.anchor_scale[3],
                         shape: variant as u32,
-                        wide: assets.wide[variant].0 * leaf.anchor_scale[3].abs(),
-                        strips: assets.wide[variant].1,
                     }
+                })
+                .collect();
+            let shapes: Vec<LeafShape> = (assets.extents.iter().zip(&assets.wide))
+                .map(|(extent, &(wide, strips))| LeafShape {
+                    radius: 0.5 * (extent.max - extent.min).length() * 1.001 + 0.005,
+                    wide,
+                    strips,
                 })
                 .collect();
             let block = CullBlock::of_leaves(
                 &leaves,
+                &shapes,
                 &squares,
                 assets.lists.clone(),
                 assets.indices.clone(),
