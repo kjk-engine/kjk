@@ -12,11 +12,6 @@ use super::{Library, Thing};
 use crate::math::{self, DetFloat as _, Vec3};
 use script_ncs::vm::ObjectId;
 
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::probes;
-
 /// The shapes a script may name (`SHAPE_*`). Both games take any other
 /// number for a sphere.
 enum Kind {
@@ -31,7 +26,7 @@ enum Kind {
 }
 
 /// What a script asks for: a shape of `size` metres at the place `at`.
-pub(super) struct Shape<'a> {
+pub struct Shape<'a> {
     kind: Kind,
     size: f32,
     at: Vec3,
@@ -56,7 +51,7 @@ fn squared(v: Vec3) -> f32 {
 impl<'a> Shape<'a> {
     /// The shape number `shape`. A line and `SHAPE_SPELLCONE` start at the
     /// `caller`, and `SHAPE_CONE` starts at the `given` origin.
-    pub(super) fn new(
+    pub fn new(
         library: &Library,
         shape: i32,
         size: f32,
@@ -103,7 +98,7 @@ impl<'a> Shape<'a> {
     }
 
     /// Whether the shape holds a thing that stands at `p`.
-    fn holds(&self, p: Vec3) -> bool {
+    pub fn holds(&self, p: Vec3) -> bool {
         let (least, most) = self.span();
         if p[0] < least || p[0] > most {
             return false;
@@ -144,7 +139,7 @@ impl<'a> Shape<'a> {
     }
 
     /// `of`, for things given as their places and ids.
-    fn sorted(&self, things: impl IntoIterator<Item = (Vec3, ObjectId)>) -> Vec<ObjectId> {
+    pub fn sorted(&self, things: impl IntoIterator<Item = (Vec3, ObjectId)>) -> Vec<ObjectId> {
         let mut found: Vec<(f32, ObjectId)> = things
             .into_iter()
             .filter(|(at, _)| self.holds(*at))

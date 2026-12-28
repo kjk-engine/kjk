@@ -9,7 +9,7 @@ type Suite = (&'static str, fn() -> Checks);
 #[test]
 fn arrivals_and_companion_alignment() {
     let suites: [Suite; 2] = [
-        ("arrivals", sim::arrival_probes::probes),
+        ("arrivals", sim_probes::arrival_probes::probes),
         ("influence", sim::script::influence::probes),
     ];
     let mut failed = Vec::new();

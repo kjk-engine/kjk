@@ -2706,7 +2706,7 @@ chooser still does not run for the creature. This fix does not change that,
 because it is not the cause of this stall.
 
 **The tests.** The probe group "enemy talents" (`kjk sim probes --only
-"enemy talents"`, `crates/sim/src/world/companion_talent_probes.rs`) has a
+"enemy talents"`, `crates/sim_probes/src/world/companion_talent_probes.rs`) has a
 new case, `generic_medpac_used_without_a_target`. A hurt enemy with no fight
 target runs a generic combat script that uses a medpac on the enemy itself.
 The enemy carries 3 medpacs of its own and ends the case with 2. The case

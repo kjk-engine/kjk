@@ -1,0 +1,20 @@
+[package]
+name = "sim_probes"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The checks on kjk's simulation (`kjk sim probes`), which the approved tests run."
+
+[dependencies]
+sim = { workspace = true, features = ["probes"] }
+bevy_ecs.workspace = true
+collision.workspace = true
+fmt_odyssey.workspace = true
+rules.workspace = true
+script_ncs.workspace = true
+sim_world.workspace = true
+
+[lints]
+workspace = true

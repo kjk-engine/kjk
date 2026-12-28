@@ -53,6 +53,15 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
 - `crates/outln` (package and library `outln`): the macro `outln!`, which
   prints a line and exits quietly when the reader of the output is gone.
   It has no dependencies.
+- `crates/sim_probes` (package and library `sim_probes`): the probes of
+  `sim`. Only `kjk`, `game_action_hud` and the approved tests use it, and
+  only with their `probes` feature. An edit of a probe therefore compiles
+  `sim_probes`, `game_action_hud` and `kjk`, and not `sim`, `game` and the
+  crates between them. For the same reason, `game` and the crates below it
+  must not depend on `sim_probes`. When a check of the game needs a scene
+  that a probe of `sim` stages, it takes the scene as an argument
+  (`kjk_game::shot_fx::probes`). What the probes of several crates share is in
+  `sim::probe` and `sim::trace`.
 - `crates/kjk_studio` (package `kjk_studio`, library `kjk_studio`): kjk
   Studio, built on `game` and `game_render`.
 - `crates/launcher` (package `launcher`, the program `kjk`) and

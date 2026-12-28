@@ -188,7 +188,7 @@ fn take_from_droid() -> Result<String, String> {
 /// `take_from_a_droid`, with the action seat 3 sends chosen by `pick` from
 /// the snapshot seat 3 sees and its seat. The client's views check their
 /// leader key and portrait clicks with it (`leader_view`).
-pub fn droid_take(pick: impl Fn(&Snapshot, Seat) -> Option<Action>) -> Result<String, String> {
+pub fn droid_take(pick: &dyn Fn(&Snapshot, Seat) -> Option<Action>) -> Result<String, String> {
     from_droid(&|snapshot, seat, _| pick(snapshot, seat))
 }
 

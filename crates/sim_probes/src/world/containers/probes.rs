@@ -1,7 +1,6 @@
 //! The probes of `containers` (`kjk sim probes`).
 
 use super::super::Player;
-use super::*;
 use crate::action::Action;
 use crate::input::Seat;
 use crate::module::ObjectKind;

@@ -77,9 +77,9 @@ use crate::snapshot::{SimId, lock};
 pub(crate) mod seats;
 use seats::*;
 mod perceiving;
-pub(crate) use perceiving::*;
+pub use perceiving::*;
 mod apply;
-pub(super) use apply::*;
+pub use apply::*;
 
 /// How often objects' heartbeats run (ms).
 pub const HEARTBEAT_MS: u64 = rules::world::timings::HEARTBEAT_MS;
@@ -249,7 +249,7 @@ pub(crate) use sim_world::Spent;
 
 /// The scripts' state, what they did, and what they want of the world.
 #[derive(Resource, Default, Clone)]
-pub(crate) struct Scripts {
+pub struct Scripts {
     pub state: State,
     pub report: Report,
     /// What the last step's scripts change in the world, tell its players
@@ -283,7 +283,7 @@ pub(crate) struct Scripts {
     /// The step's list of things (`View::things`) as the last step left
     /// it. Each step writes every thing in it again before anything reads
     /// it, so it is no state: it is kept for its memory.
-    pub(super) things: Vec<Thing>,
+    pub things: Vec<Thing>,
     /// Compact `ObjectId` mirror of `things` for cache-friendly lookups; no state.
     pub(super) thing_ids: Vec<ObjectId>,
 }

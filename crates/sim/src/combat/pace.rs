@@ -10,7 +10,7 @@ pub use sim_world::combat::pace::{
     hit_lock_ms, lifted_tier, veteran_with_rules,
 };
 
-pub(crate) trait PaceWire {
+pub trait PaceWire {
     fn encode_as(&self, out: &mut Writer, with_choices: bool);
     fn decode(input: &mut Reader) -> Result<Pace, DecodeError>;
 }
