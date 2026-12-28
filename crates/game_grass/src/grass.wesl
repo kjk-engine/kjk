@@ -1499,6 +1499,12 @@ const HANG_SIZES: f32 = 127.0;
 // How far a culled cluster hangs free is the whole part of `pack.w`, in these
 // steps of a metre.
 const HANG_FREE_STEPS: f32 = 100.0;
+// The same number for a plant that is hung whole: each of its corners hangs by
+// its own depth.
+const HANG_WHOLE_M: f32 = 10.0;
+// A corner of such a plant that is this far (metres) off its host moves freely.
+// One that lies on the host stays still.
+const HANG_OFF_HOST_M: f32 = 0.1;
 
 struct HangLeafVert {
     pos_sway: vec4<f32>,
@@ -1692,7 +1698,18 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, inst: HangLeafInstance, v: Hang
 /// How far (game space) the wind moves a corner of a cluster, `local_off` from its
 /// anchor on its strand. The anchor moves with the strand, and the cluster turns
 /// about it as one stiff piece, so its full and its simple form move alike.
+///
+/// A plant hung whole bends instead: a corner moves by how far it hangs below its
+/// hold, or stands above it.
 fn leaf_swing(inst: HangLeafInstance, local_off: vec3<f32>, free: f32, sky: f32, seconds: f32) -> vec3<f32> {
+    if free >= HANG_WHOLE_M {
+        let host = inst.rock_len.xyz;
+        // On top of its host, a plant falls over the edge and clears it.
+        let loose = mix(saturate(dot(local_off, host) / HANG_OFF_HOST_M), 1.0, smoothstep(0.5, 0.8, host.z));
+        let depth = abs(local_off.z) * loose;
+        let bend = hang_turn(inst.anchor_scale.xyz, host, depth, inst.pack.z, sky, seconds);
+        return vec3<f32>(bend * depth, -0.5 * dot(bend, bend) * local_off.z * loose);
+    }
     let turn = hang_turn(inst.anchor_scale.xyz, inst.rock_len.xyz, free, inst.pack.z, sky, seconds);
     let about = vec3<f32>(turn.y, -turn.x, 0.0) * smoothstep(0.0, 0.15, free);
     return hang_swing(turn, free) + cross(about, local_off);

@@ -579,6 +579,8 @@ fn load_tex_handle(
     Some(handle)
 }
 
+/// `grass.wesl`'s `HANG_WHOLE_M`: a plant that is hung whole and sways.
+const HANG_WHOLE_M: f32 = 10.0;
 /// `grass.wesl`'s `HANG_FREE_STEPS`.
 const HANG_FREE_STEPS: f32 = 100.0;
 
@@ -1422,7 +1424,13 @@ fn spawn_strands_and_leaves(
                 (h.seed & 0xFFFF) as f32 / 65535.0,
                 variant as f32 + sky_packed,
             ],
-            free: 0.0,
+            // A mesh of leaves or strips has a simple form and sways. A solid
+            // one, such as wood or a fungus, has none and stays still.
+            free: if assets.lists[assets.variant_count + variant].vertices > 0 {
+                HANG_WHOLE_M
+            } else {
+                0.0
+            },
         });
         total_leaf_clusters += 1;
     }
@@ -1588,11 +1596,18 @@ fn spawn_strands_and_leaves(
                 .iter()
                 .map(|leaf| {
                     let variant = leaf.variant().min(assets.extents.len() - 1);
+                    let (middle, half) = leaf.extent(&assets.extents[variant]);
+                    // How far its lowest or highest corner hangs from its hold.
+                    let free = if leaf.free < HANG_WHOLE_M {
+                        leaf.free
+                    } else {
+                        (middle.z - leaf.anchor_scale[2]).abs() + half.z
+                    };
                     Leaf {
-                        middle: leaf.sphere(&assets.extents[variant]).0,
+                        middle,
                         scale: leaf.anchor_scale[3],
                         shape: variant as u32,
-                        swing: swings(leaf.free),
+                        swing: swings(free),
                     }
                 })
                 .collect();
