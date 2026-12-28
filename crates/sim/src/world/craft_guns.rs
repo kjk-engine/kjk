@@ -20,15 +20,15 @@
 use bevy_ecs::prelude::{Commands, Entity, Query, QueryState, Res, ResMut, With, World};
 use bevy_ecs::system::{ParamSet, SystemParam};
 use sim_core::campaign::HelperRule;
-use sim_core::math::{Vec3, mad, scale, sub};
-use sim_core::{CraftPos, InternId, SimId};
+use sim_core::math::{Vec3, fmin, mad, scale, sub};
+use sim_core::{CraftPos, InternId, SimId, SimRng};
 use sim_world::craft::{
     Attached, CraftBody, CraftHit, CraftHitLog, CraftHits, CraftMissile, CraftShot, CraftShots,
-    CraftSystems, MAX_MISSILES, MAX_SHOTS, Seats, triggers,
+    CraftSystems, MAX_MISSILES, MAX_SHOTS, SeatState, Seats, triggers,
 };
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Bolt, Clock, History, Hit, Hits, Id, NextId};
-use vehicle_api::{Blow, ShotDef, VehicleDef};
+use vehicle_api::{Blow, MOST_SPREAD, SeatDef, ShotDef, VehicleDef, strayed};
 
 use super::craft_detail::SimpleCrafts;
 use super::craft_harm;
@@ -37,10 +37,11 @@ use super::craft_missiles::{self, Flying, launched};
 use super::craft_news::CraftNews;
 use super::craft_ramming::{Street, run_over};
 use super::craft_range::{self, ActorParts, Crafts, Holders, Range, Struck, Way};
+use super::craft_sky;
 use super::craft_systems;
 use super::mod_factions::CraftAttacks;
 use super::scripts::Scripts;
-use super::{Avatar, Inputs, Object, RuleBookRes, Static, StepReason, door_states};
+use super::{Avatar, Inputs, Object, PlayerSheet, RuleBookRes, Static, StepReason, door_states};
 use crate::combat::damage::Source;
 use crate::input::Seat;
 use crate::world::objects::Battering;
@@ -95,7 +96,17 @@ pub(super) struct Guns<'w, 's> {
             &'static mut CraftSystems,
         ),
     >,
-    people: Query<'w, 's, (&'static Id, Option<&'static Avatar>), With<Attached>>,
+    people: Query<
+        'w,
+        's,
+        (
+            &'static Id,
+            Option<&'static Avatar>,
+            Option<&'static PlayerSheet>,
+            Option<&'static Object>,
+        ),
+        With<Attached>,
+    >,
 }
 
 /// `Stage::CombatVehicleWeapons`: vehicles run people over, the guns fire, and the shots
@@ -271,7 +282,7 @@ fn fire(
     let players: Vec<(SimId, Seat)> = {
         let lent = super::lent(&scripts.state.party);
         let mut players: Vec<_> = (people.iter())
-            .filter_map(|(id, avatar)| {
+            .filter_map(|(id, avatar, ..)| {
                 let seat = super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent)?;
                 Some((id.0, seat))
             })
@@ -283,6 +294,19 @@ fn fire(
         let gunner = gunner?;
         let at = players.binary_search_by_key(&gunner, |(id, _)| *id).ok()?;
         Some(players[at].1)
+    };
+    // How much of the spread of the guns stays with whom fires them. The skills of a companion and
+    // of a crew member without a body make it smaller.
+    let steady = |seat: &SeatDef, state: &SeatState| {
+        let points = match state.occupant {
+            None => i32::from(seat.crew(state).unwrap_or(0)),
+            Some(who) if player(Some(who)).is_some() => 0,
+            Some(who) => (people.iter().find(|(id, ..)| id.0 == who))
+                .map_or(0, |(.., sheet, object)| {
+                    craft_sky::hand(&super::sheet_of(sheet, object), &rulebook.0)
+                }),
+        };
+        1.0 - craft_sky::steadier(points, &rulebook.0)
     };
     let is_ours = |gunner: Option<SimId>| {
         !predicts || player(gunner).is_some_and(|seat| inputs.0.get(seat).is_some())
@@ -358,6 +382,18 @@ fn fire(
                         .unwrap_or(craft.body),
                 };
                 let at = hardpoint.muzzle(along);
+                let along = match gun.spread_deg > 0.0 && guidance.is_none() {
+                    // The host and the player's own computer throw the same dice.
+                    true => {
+                        let gun_id = part.instance.0 ^ u64::from(id.0.0).rotate_left(32);
+                        let mut dice = SimRng::new(gun_id, clock.time_ms);
+                        let (seat, state) = (&vehicle.seats[trigger.seat], &seats.0[trigger.seat]);
+                        let times = catalog.spread(systems, &supply, &part_rules);
+                        let most = fmin(gun.spread_deg * times * steady(seat, state), MOST_SPREAD);
+                        strayed(along, most, &mut dice)
+                    }
+                    false => along,
+                };
                 let along = body.rot.turn_f32(along);
                 let speed = gun.shot.record.speed_m_s;
                 if let Some(from) = CraftPos::from_metres(body.point(at)) {

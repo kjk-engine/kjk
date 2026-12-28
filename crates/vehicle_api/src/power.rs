@@ -572,6 +572,23 @@ impl VehicleCatalog {
         senses
     }
 
+    /// How many times as far as usual the shots of a craft stray: the parts that work with their
+    /// `spread_mul`, then the mods and what the parts got by chance.
+    pub fn spread(&self, systems: &CraftSystems, supply: &Supply, rules: &PartRules) -> f32 {
+        let usual = self.times(systems, Some(supply), Stat::Spread, rules);
+        (systems.parts.iter().enumerate())
+            .filter(|(nth, _)| supply.works(*nth))
+            .filter_map(|(_, fitted)| {
+                let by = self
+                    .part(fitted.part)?
+                    .record
+                    .tuning_deltas
+                    .get("spread_mul")?;
+                Some(1.0 + (by - 1.0) * share(fitted.integrity, rules.worn_at))
+            })
+            .fold(usual, |times, by| fmax(times * by, 0.0))
+    }
+
     /// How many times as large as usual the mods and the rolled numbers of the parts make a
     /// number of the craft. All of them add up. `supply` says which of the parts work.
     pub(crate) fn times(
@@ -789,7 +806,7 @@ pub struct Ran {
 }
 
 /// The names that `PartRecord::tuning_deltas` can have.
-pub(crate) const DELTAS: [&str; 11] = [
+pub(crate) const DELTAS: [&str; 12] = [
     "mass_mul",
     "accel_mul",
     "accel_add_m_s2",
@@ -801,6 +818,7 @@ pub(crate) const DELTAS: [&str; 11] = [
     "boost_speed_add_m_s",
     "sensors_mul",
     "signature_mul",
+    "spread_mul",
 ];
 
 /// Changes `stats` by one entry of a part's `tuning_deltas`. A worn part does only

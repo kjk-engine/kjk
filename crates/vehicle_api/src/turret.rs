@@ -12,7 +12,7 @@ use std::sync::Arc;
 use collision::trig::{atan2_deg, sin_cos_deg};
 use record_types::{FieldError, FromRecord, Value};
 use sim_core::math::{Vec3, cross, dot, fclamp, fmin, mad, scale};
-use sim_core::{DetQuat, InternId, SimId};
+use sim_core::{DetQuat, InternId, SimId, SimRng};
 
 use crate::catalog::{HardpointDef, SeatDef, VehicleDef, turned};
 use crate::records::{ArcRecord, GunnerRecord};
@@ -62,6 +62,26 @@ pub fn aim_at(way: Vec3) -> [i16; 2] {
 pub fn apart(a: Vec3, b: Vec3) -> f32 {
     let around = cross(a, b);
     atan2_deg(dot(around, around).sqrt(), dot(a, b))
+}
+
+/// The direction `along`, turned by at most `most_deg` to a side by chance. Every place in the disc
+/// that a gun can hit is as likely as the others.
+pub fn strayed(along: Vec3, most_deg: f32, dice: &mut SimRng) -> Vec3 {
+    const STEPS: u32 = 1 << 16;
+    let mut share = || dice.below(STEPS) as f32 / STEPS as f32;
+    let (far, around) = (most_deg * share().sqrt(), 360.0 * share());
+    // Any direction that does not point nearly the same way does for the first side.
+    let other = if along[2].abs() < 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let side = cross(along, other);
+    let side = scale(side, 1.0 / dot(side, side).sqrt());
+    let above = cross(side, along);
+    let ((sin_far, cos_far), (sin, cos)) = (sin_cos_deg(far), sin_cos_deg(around));
+    let aside = mad(scale(side, cos), sin, above);
+    mad(scale(along, cos_far), sin_far, aside)
 }
 
 /// The direction `from`, turned towards `to` by at most `most_deg`. Both have the

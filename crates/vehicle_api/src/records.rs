@@ -1248,6 +1248,9 @@ record! {
         shot: String,
         /// How long it takes from one shot to the next.
         interval_ms: u16,
+        /// How far a shot can stray from where the gun points, in degrees. A guided missile
+        /// never strays.
+        spread_deg: f32 = 0.0,
     }
 }
 

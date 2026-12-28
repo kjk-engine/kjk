@@ -794,6 +794,19 @@ and how long it takes from one shot to the next (`interval_ms`). `points` says h
 much damage the part takes. A gun with less than half of its points fires more
 slowly. A gun without any points left does not fire.
 
+A gun can also have `spread_deg`. Each shot then strays from the direction of the gun by chance, by at
+most so many degrees. The spread gets smaller or larger in this order.
+
+1. The parts of the vehicle with `spread_mul` in their `tuning_deltas`. A worn part does only a share
+   of it.
+2. The changes of mods (`change_craft_stat` with `spread`) and of crafted parts.
+3. The skill of a companion or of a crew member without a body who fires the gun. Each point of
+   Dexterity modifier and Awareness takes away 4% of the spread, up to 60%.
+
+A guided missile never strays. The guns of kjk have no spread, and their gunners aim past the target
+by a little instead. A player who fires a gun with a spread sees the own shots at once, because the
+game of the player finds the same directions as the host.
+
 A record of the kind `shot` has the speed, the time that the shot flies, the
 damage, the kind of damage and the look. `sound` is the sound of the gun and
 `hit_sound` is the sound where the shot hits. Both are names of sound files of the
@@ -946,6 +959,7 @@ the vehicle, and one with `add` adds to it.
 | `boost_speed_mul`, `boost_speed_add_m_s` | The speed with boost. |
 | `sensors_mul` | How far the sensors reach. |
 | `signature_mul` | How easy it is to find the vehicle. |
+| `spread_mul` | How far the shots of the guns stray. |
 
 A vehicle with parts of the kind `engine` needs them. When one of two engines is broken,
 the vehicle speeds up half as fast. It also turns more slowly, because the engines feed the
@@ -1880,7 +1894,6 @@ These things are not possible.
 - A mod cannot seat somebody in a ship with rooms inside, and it cannot let somebody out of one.
   Characters walk there.
 - An AI character does not press the keys of a mod in a seat.
-- Guns have no spread, so a mod cannot change it.
 
 ## Values for screens and mods
 

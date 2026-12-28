@@ -319,6 +319,7 @@ const fn number(stat: Stat) -> &'static str {
         Stat::JumpTime => "charging time of the jump drive",
         Stat::Thrust => "thrust in all directions",
         Stat::Turn => "all turn rates",
+        Stat::Spread => "spread of the guns",
     }
 }
 

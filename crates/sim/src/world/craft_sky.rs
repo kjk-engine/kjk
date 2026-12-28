@@ -597,6 +597,12 @@ pub(super) fn hand(sheet: &Sheet, book: &RuleBook) -> i32 {
     sheet.modifier(Ability::Dexterity) + sheet.skill_with_rules(skills::AWARENESS, book)
 }
 
+/// How much of a gunner's mistake and of the spread of the guns `points` take away, from 0 to 1.
+pub(super) fn steadier(points: i32, book: &RuleBook) -> f32 {
+    let rules = &book.vehicles.crew;
+    fmin(points.max(0) as f32 * rules.aim_per_point, rules.aim_most)
+}
+
 /// The seats of a craft whose guns an AI gunner fires now. `barrels` are the guns of each seat.
 ///
 /// A seat without anybody has a gunner when its record names one. A companion fires
@@ -626,17 +632,15 @@ fn gunners<'c>(
         .filter_map(|(nth, ((seat, state), hands))| {
             let gunner = catalog.gunner_in(vehicle, (nth, state))?;
             let points = match hands {
-                Hands::Companion(points) => (*points).max(0),
+                Hands::Companion(points) => *points,
                 Hands::Empty => i32::from(seat.crew(state).unwrap_or(0)),
                 Hands::Player | Hands::Lost => 0,
             };
-            let rules = &book.vehicles.crew;
-            let better = fmin(points as f32 * rules.aim_per_point, rules.aim_most);
             Some(Gunning {
                 seat: nth,
                 state: *state,
                 gunner,
-                aim_error_deg: gunner.record.aim_error_deg * (1.0 - better),
+                aim_error_deg: gunner.record.aim_error_deg * (1.0 - steadier(points, book)),
                 guns: &barrels[nth],
                 locked: locked(catalog, vehicle, (nth, state), own),
             })

@@ -81,6 +81,9 @@ const MEDIA: usize = 3;
 /// The largest size of a part and of a hardpoint.
 const MOST_SIZE: u8 = 5;
 
+/// How far a shot can stray from where its gun points at most, in degrees.
+pub const MOST_SPREAD: f32 = 45.0;
+
 /// The most power that one part can make or use.
 const MOST_POWER: i32 = 10_000;
 
@@ -586,6 +589,8 @@ pub struct ShotDef {
 #[derive(Debug, Clone, Copy)]
 pub struct Gun<'a> {
     pub interval_ms: u16,
+    /// How far a shot can stray, in degrees.
+    pub spread_deg: f32,
     pub shot: &'a ShotDef,
 }
 
@@ -1344,8 +1349,10 @@ impl VehicleCatalog {
     /// What the part `id` fires, if it is a gun.
     pub fn gun(&self, id: InternId) -> Option<Gun<'_>> {
         let part = self.part(id)?;
+        let gun = part.record.gun.as_ref()?;
         Some(Gun {
-            interval_ms: part.record.gun.as_ref()?.interval_ms,
+            interval_ms: gun.interval_ms,
+            spread_deg: gun.spread_deg,
             shot: self.shot(part.fires?)?,
         })
     }
@@ -2194,6 +2201,15 @@ fn part(
             "gun.interval_ms",
             "it is 0, and a gun needs time between two shots",
         ));
+    }
+    if let Some(gun) =
+        (record.gun.as_ref()).filter(|gun| !(0.0..=MOST_SPREAD).contains(&gun.spread_deg))
+    {
+        let says = format!(
+            "it is {}, and it goes from 0 to {MOST_SPREAD}",
+            gun.spread_deg
+        );
+        return Err(FieldError::new("gun.spread_deg", says));
     }
     for (field, number) in [
         ("power_draw", record.power_draw),

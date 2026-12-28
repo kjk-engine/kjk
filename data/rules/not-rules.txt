@@ -30,6 +30,7 @@ crates/mod_abi/src/lib.rs SLOWED  # a bit flag: Slow runs on a character an enem
 crates/mod_abi/src/lib.rs SPEED  # a bit flag: Burst of Speed runs on a character an enemy tactic hook sees
 crates/mod_abi/src/lib.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
 crates/mod_abi/src/lib.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/vehicle.rs SPREAD  # the number of a craft that mods change, part of the ABI
 crates/mod_abi/src/wasm.rs COMP_FLAG_REMOVE  # row header flag bit marking a mod component row for removal
 crates/mod_abi/src/view.rs MODE_CHANGED  # a bit flag in ViewFrame::flags
 crates/mod_abi/src/wasm.rs INIT_NUMBERS_AT  # an offset in the WASM mod interface: where the first init number is
@@ -2094,6 +2095,7 @@ crates/vehicle_api/src/catalog.rs MOST_JUMP  # record validation upper bound: ma
 crates/vehicle_api/src/catalog.rs MOST_POWER  # The most power that one part can make or use
 crates/vehicle_api/src/catalog.rs MOST_ROLLS  # how many modifiers of one part are rolled at most. A part keeps only its own number, and its modifiers are worked out from that number, so another limit would change the parts that players already have
 crates/vehicle_api/src/catalog.rs MOST_SIZE  # The largest size of a part and of a hardpoint
+crates/vehicle_api/src/catalog.rs MOST_SPREAD  # record validation upper bound: how far a shot can stray
 crates/vehicle_api/src/catalog.rs SOUNDS  # The moments at which a part can make a sound
 crates/vehicle_api/src/catalog.rs STEP_OUT_M  # How far from the hull the exits of a seat are that has none in its record
 crates/vehicle_api/src/damage.rs MOST_SIDES  # The number of shields that a craft has at most
@@ -2199,6 +2201,7 @@ crates/vehicle_api/src/trial.rs STEADY_M_S  # A vehicle that gets faster or slow
 crates/vehicle_api/src/trial.rs TRIES  # How often a vehicle is stopped for the mean of its ways
 crates/vehicle_api/src/trial.rs TURNS_IN_MS  # How long a vehicle turns before the turn is measured
 crates/vehicle_api/src/turret.rs EDGE_DEG  # How far outside of its arc a turret still fires at what is there, in degrees. The steps of `SeatState::aim` are smaller than this
+crates/vehicle_api/src/turret.rs STEPS  # how many places the dice of a spread have on each axis
 crates/vehicle_api/src/turret.rs STEPS_PER_DEG  # The steps of a full turn in `SeatState::aim`
 crates/vehicle_api/src/wheels.rs IN_LINE_M  # Wheels that are closer together than this stand in one line, in metres. They cannot hold a vehicle upright
 crates/vehicle_api/src/wheels.rs MAX_WHEELS  # How many wheels a vehicle has at most

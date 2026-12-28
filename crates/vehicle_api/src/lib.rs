@@ -71,8 +71,9 @@ mod wheels;
 mod workshop;
 
 pub use catalog::{
-    Access, Bumper, GUN, Gun, HardpointDef, ModelPlace, POD, PartDef, PilotDef, SHIELD, SeatDef,
-    Shapes, ShotDef, Tuning, VehicleCatalog, VehicleDef, model_place, numbers, shapes, turned,
+    Access, Bumper, GUN, Gun, HardpointDef, MOST_SPREAD, ModelPlace, POD, PartDef, PilotDef,
+    SHIELD, SeatDef, Shapes, ShotDef, Tuning, VehicleCatalog, VehicleDef, model_place, numbers,
+    shapes, turned,
 };
 pub use chain::{Chain, Provided, Way};
 pub use choice::{ChoiceAsk, ChoiceModel, Situation, choices};
@@ -107,6 +108,6 @@ pub use squad::{Foe, Member, Orders, Place, Targets, share_out};
 pub use trial::{Stop, Trial, trial};
 pub use turret::{
     GunnerDef, GunnerView, OWN_POLICY, PolicyRegistry, Prey, REGULAR_GUNNER, TurretPolicy, aim_at,
-    aimed, apart, facing, turned_towards,
+    aimed, apart, facing, strayed, turned_towards,
 };
 pub use wheels::{MAX_WHEELS, WheelDef};
