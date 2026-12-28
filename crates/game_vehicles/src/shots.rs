@@ -7,7 +7,8 @@
 //! hit on a shield has the colour of the shield instead.
 //!
 //! A craft that breaks up is gone in the same way. When a craft that was out of action is
-//! gone, there is a large flash at the place where it was drawn last.
+//! gone, there is a large flash at the place where it was drawn last, and some smaller ones around
+//! it follow. Its hull breaks into pieces ([`crate::pieces`]).
 
 use std::collections::BTreeMap;
 
@@ -32,6 +33,7 @@ use vehicle_api::records::{ShieldRecord, ShotRecord};
 
 use crate::boxes;
 use crate::looks::plain_model;
+use crate::pieces::{BrokenUp, Pieces};
 
 /// How long the flash of a hit is seen, in seconds.
 const FLASH_S: f32 = 0.22;
@@ -50,7 +52,16 @@ const BREAK_UP_S: f32 = 0.9;
 /// corner of its hull.
 const BREAK_UP_WIDE: f32 = 1.6;
 
-/// The colour of this flash.
+/// The smaller flashes after it: how many seconds later each comes, where it is as shares of half
+/// the hull, and how large it is as a share of the first one.
+const LATER_FLASHES: [(f32, [f32; 3], f32); 4] = [
+    (0.25, [0.6, 0.5, 0.2], 0.45),
+    (0.45, [-0.5, -0.6, 0.1], 0.35),
+    (0.8, [0.1, 0.7, -0.3], 0.3),
+    (1.2, [-0.7, 0.2, 0.3], 0.4),
+];
+
+/// The colour of these flashes.
 const FIRE: [f32; 3] = [1.0, 0.55, 0.2];
 
 /// How wide the glow around the streak is, in widths of the shot. The texture
@@ -97,6 +108,7 @@ pub struct Shots {
 struct Wreck {
     class: InternId,
     exact: DVec3,
+    rot: Quat,
     /// Metres per second.
     vel: Vec3,
 }
@@ -123,6 +135,9 @@ struct Flash {
     on: Option<SimId>,
     /// Local offset on `on` when `on` is `Some`, otherwise exact world metres.
     at: DVec3,
+    /// How fast a flash that is on no craft moves, in metres per second.
+    vel: Vec3,
+    /// It is less than 0 before the flash begins.
     age_s: f32,
     lasts_s: f32,
     /// How many times as large as the model it is.
@@ -292,6 +307,7 @@ fn hit(
         kind: shield.unwrap_or(shot.kind),
         on: struck.map(|(_, id, _)| id),
         at: struck.map_or(shot.exact, |(.., at)| at.as_dvec3()),
+        vel: Vec3::ZERO,
         age_s: 0.0,
         lasts_s: FLASH_S,
         wide: 1.0,
@@ -318,6 +334,7 @@ fn wrecks(
             let wreck = Wreck {
                 class: craft.class,
                 exact: craft.exact,
+                rot: craft.rot,
                 vel: craft.vel,
             };
             is_out.then_some((*id, wreck))
@@ -326,19 +343,26 @@ fn wrecks(
 }
 
 impl Wreck {
-    /// The flash where it breaks up.
-    fn flash(&self, catalog: &VehicleCatalog) -> Flash {
+    /// The flashes where it breaks up. The first one is the largest. The others come soon after it
+    /// at other places of the hull.
+    fn flashes(&self, catalog: &VehicleCatalog) -> impl Iterator<Item = Flash> {
         let hull = catalog.vehicle(self.class).map(|vehicle| vehicle.bounds);
         let (low, high) = hull.unwrap_or_else(Default::default);
         let half = (Vec3::from_array(high) - Vec3::from_array(low)) / 2.0;
-        Flash {
+        let wide = half.length().max(1.0) * BREAK_UP_WIDE;
+        let (exact, rot, vel) = (self.exact, self.rot, self.vel);
+        let flash = move |after_s: f32, at: Vec3, wide: f32| Flash {
             kind: InternId::NONE,
             on: None,
-            at: self.exact,
-            age_s: 0.0,
+            at: exact + (rot * (at * half)).as_dvec3(),
+            vel,
+            age_s: -after_s,
             lasts_s: BREAK_UP_S,
-            wide: half.length().max(1.0) * BREAK_UP_WIDE,
-        }
+            wide,
+        };
+        let later = LATER_FLASHES
+            .map(|(after_s, at, share)| flash(after_s, Vec3::from_array(at), wide * share));
+        std::iter::once(flash(0.0, Vec3::ZERO, wide)).chain(later)
     }
 }
 
@@ -358,6 +382,9 @@ impl Flash {
 
     /// It grows quickly and then gets smaller.
     fn size(&self) -> f32 {
+        if self.age_s < 0.0 {
+            return 0.001;
+        }
         let share = self.age_s / self.lasts_s;
         let size = if share < 0.25 {
             0.5 + share * 2.0
@@ -379,7 +406,7 @@ pub fn draw<H: RenderHub>(
         Query<&GlobalTransform, SceneCamera>,
         Option<Res<RenderOrigin>>,
     ),
-    mut heard: ResMut<ShipSounds>,
+    (mut heard, mut pieces): (ResMut<ShipSounds>, ResMut<Pieces>),
     mut transforms: Query<(&mut Transform, &mut Visibility)>,
     mut models: StaticSystemParam<H::Models>,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
@@ -396,6 +423,14 @@ pub fn draw<H: RenderHub>(
     }
     let wrecks = wrecks(&gone, &crafts, presented.0.current(), catalog);
     gone.retain(|id, _| !crafts.0.contains_key(id));
+    pieces.soon.extend(wrecks.values().map(|wreck| wreck.class));
+    pieces.new.extend(gone.iter().map(|(id, wreck)| BrokenUp {
+        id: *id,
+        class: wreck.class,
+        exact: wreck.exact,
+        rot: wreck.rot,
+        vel: wreck.vel,
+    }));
     if shots.looks.is_empty()
         && shots.space.is_none()
         && drawn.0.is_empty()
@@ -435,6 +470,7 @@ pub fn draw<H: RenderHub>(
     let old = std::mem::take(&mut shots.flying);
     for flash in &mut shots.flashes {
         flash.age_s += time.delta_secs();
+        flash.at += (flash.vel * time.delta_secs()).as_dvec3();
     }
     shots.flashes.retain(|flash| flash.stays(&crafts));
     let snapshot = presented.0.current();
@@ -468,7 +504,7 @@ pub fn draw<H: RenderHub>(
             Some(*id),
         );
         (shots.looks.entry(InternId::NONE)).or_insert_with(Look::of_break_up);
-        shots.flashes.push(wreck.flash(catalog));
+        shots.flashes.extend(wreck.flashes(catalog));
     }
     let mut last = None;
     for (key, shot) in &drawn.0 {

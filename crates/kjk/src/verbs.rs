@@ -220,7 +220,9 @@ pub(crate) enum Verb {
         /// `taa-quality`, `taa-balanced`, `taa-performance`,
         /// `taa-ultra-performance` and `dlss-performance` set the
         /// anti-aliasing alone. `taa-sharpen-off` is `taa` with the
-        /// Sharpening setting off
+        /// Sharpening setting off. `space-potato`, `space-standard` and
+        /// `space-high` run the two scenes with 64 ships in space and
+        /// compare them with the drawing targets of such a computer
         #[arg(long, default_value = "default")]
         preset: String,
         /// Only these scenes (a comma list); all but the held-out ones
@@ -253,6 +255,22 @@ pub(crate) enum Verb {
         /// measures the frame rate as a run in a window does
         #[arg(long)]
         headless: bool,
+    },
+    /// Films three scenes in space without a window and compares the frames
+    /// (the experiments E12, E13 and E14 in `docs/EXPERIMENTS.md`). The
+    /// pictures that show the most are kept in
+    /// `kjk-artifacts/space-pictures`. `--size` sets the size of the films,
+    /// which is 960x540 without it
+    SpacePictures {
+        /// Only this film
+        #[arg(long)]
+        only: Option<space_pictures::Which>,
+        /// Only this look: `msaa`, `taa`, `fsr`, `dlss` or `rays`
+        #[arg(long)]
+        look: Option<String>,
+        /// Keep the films, which take 1.5 MB for each frame
+        #[arg(long)]
+        keep: bool,
     },
     /// How far two pictures of one size differ: the largest and the mean
     /// difference of a channel, and the share of pixels that changed. Two
@@ -610,6 +628,14 @@ pub(crate) fn run(
             size: size.map(|(width, height)| format!("{width}x{height}")),
             headless,
         }),
+        Verb::SpacePictures { only, look, keep } => {
+            space_pictures::run(&space_pictures::Options {
+                only,
+                look,
+                size: size.unwrap_or((960, 540)),
+                keep,
+            })
+        }
         Verb::ComparePictures {
             first,
             second,

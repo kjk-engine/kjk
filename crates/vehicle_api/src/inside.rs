@@ -706,7 +706,7 @@ fn is_size(path: &str, size: [f32; 3]) -> Result<(), FieldError> {
     ))
 }
 
-fn is_color(path: &str, color: Option<[f32; 3]>) -> Result<(), FieldError> {
+pub(crate) fn is_color(path: &str, color: Option<[f32; 3]>) -> Result<(), FieldError> {
     let is_share = |part: &f32| (0.0..=1.0).contains(part);
     if color.iter().flatten().all(is_share) {
         return Ok(());

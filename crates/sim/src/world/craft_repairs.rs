@@ -1,11 +1,13 @@
-//! Repairs of the parts of crafts, and of the hull at a station. The workshop of a station also
-//! sells other parts ([`trade`]).
+//! Repairs of the parts of crafts, and of the hull at a workshop. A workshop also sells other
+//! parts ([`trade`]).
 //!
 //! There are three ways to repair a part. A crew member in a seat with the channel
 //! `repair` works on the part that is damaged the most ([`engineers`]). A character who
 //! holds the use key at the repair spot of a part works on that one ([`by_hand`]). Both
 //! can repair a part only up to `vehicles.repair.field_most`. A craft with
-//! `repairs_docked` repairs everything of the crafts that are docked at it.
+//! `repairs_docked` repairs everything of the crafts that are docked at it, and one with
+//! `workshop_m` everything of those that stand beside it on the ground
+//! (`vehicle_api::VehicleCatalog::workshop`).
 //!
 //! The repair spots of a ship with an inside are in another cell than the ship. The
 //! universe finds the characters there before the cells step (`universe_aboard`), and
@@ -24,7 +26,7 @@ use sim_core::campaign::Request;
 use sim_core::craft::CraftRequest;
 use sim_core::math::{dot, scale, sub};
 use sim_core::{InternId, SimId};
-use sim_world::craft::{Attached, Contact, CraftBody, CraftSystems, RigidState, Seats};
+use sim_world::craft::{Attached, CraftBody, CraftSystems, RigidState, Seats};
 use sim_world::{Clock, Id};
 use vehicle_api::{VehicleCatalog, VehicleDef};
 
@@ -245,27 +247,38 @@ pub(super) fn run(world: &mut World) {
     work.extend(beside(world));
     work.extend(engineers(world));
     let level = world.resource::<Static>().0.clone();
-    let mut crafts = world.query::<(&Id, &CraftBody)>();
-    let mut stations: Vec<SimId> = (crafts.iter(world))
-        .filter(|(_, craft)| {
-            let vehicle = level.vehicles().vehicle(craft.class);
-            vehicle.is_some_and(|vehicle| vehicle.record.repairs_docked)
-        })
-        .map(|(id, _)| id.0)
-        .collect();
-    if work.is_empty() && stations.is_empty() {
-        return;
-    }
-    stations.sort_unstable();
+    let catalog = level.vehicles();
     let book = Arc::clone(&world.resource::<RuleBookRes>().0);
     let rules = &book.vehicles.repair;
+    let stands = (!level.is_open_space()).then_some(book.vehicles.workshop.stands_m_s);
+    let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems)>();
+    let mut bodies = world.query::<(&Id, &CraftBody, Option<&CraftSystems>)>();
+    let shops: Vec<_> = (bodies.iter(world))
+        .filter(|(_, craft, _)| {
+            let vehicle = catalog.vehicle(craft.class);
+            vehicle.is_some_and(VehicleDef::has_workshop)
+        })
+        .map(|(id, craft, systems)| (id.0, craft, systems))
+        .collect();
+    if work.is_empty() && shops.is_empty() {
+        return;
+    }
+    // The crafts at a workshop, by rising number.
+    let mut at_shops: Vec<SimId> = Vec::new();
+    if !shops.is_empty() {
+        let is_at = |(id, craft, _): &(&Id, &CraftBody, &CraftSystems)| {
+            let shop = catalog.workshop((id.0, craft), shops.iter().copied(), stands);
+            shop.is_some()
+        };
+        at_shops.extend(crafts.iter(world).filter(is_at).map(|(id, ..)| id.0));
+        at_shops.sort_unstable();
+    }
     let clock = world.resource::<Clock>();
     let tick = (clock.time_ms, clock.msec);
     let mut crafts = world.query::<(&Id, &CraftBody, &mut CraftSystems)>();
     for (id, craft, mut systems) in crafts.iter_mut(world) {
-        let is_at_station =
-            matches!(craft.contact, Contact::Docked(by, _) if stations.binary_search(&by).is_ok());
-        if !is_at_station && !work.iter().any(|work| work.craft == id.0) {
+        let is_at_shop = at_shops.binary_search(&id.0).is_ok();
+        if !is_at_shop && !work.iter().any(|work| work.craft == id.0) {
             continue;
         }
         // Whether anything changed is known only afterwards.
@@ -279,7 +292,7 @@ pub(super) fn run(world: &mut World) {
                     changed = true;
                 }
             };
-            if is_at_station {
+            if is_at_shop {
                 give(rules.station_per_s, WHOLE);
             }
             for work in &work {
@@ -288,9 +301,8 @@ pub(super) fn run(world: &mut World) {
                 }
             }
         }
-        let points =
-            (level.vehicles().vehicle(craft.class)).map_or(0, |vehicle| vehicle.record.hull_points);
-        if is_at_station && own.hull < points {
+        let points = (catalog.vehicle(craft.class)).map_or(0, |vehicle| vehicle.record.hull_points);
+        if is_at_shop && own.hull < points {
             let per_s = points as u64 * u64::from(rules.station_per_s) / 1_000;
             let gain = due(per_s.max(1), tick).min(points as u64) as i32;
             own.hull = (own.hull + gain).min(points);

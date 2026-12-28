@@ -624,7 +624,7 @@ fn gunners<'c>(
             is_manned && vehicle.has_gunner(*nth) && !seat.guns().any(of_players)
         })
         .filter_map(|(nth, ((seat, state), hands))| {
-            let gunner = catalog.gunner_in(vehicle, nth)?;
+            let gunner = catalog.gunner_in(vehicle, (nth, state))?;
             let points = match hands {
                 Hands::Companion(points) => (*points).max(0),
                 Hands::Empty => i32::from(seat.crew(state).unwrap_or(0)),

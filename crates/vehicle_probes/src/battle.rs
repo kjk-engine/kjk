@@ -3,15 +3,17 @@
 //! The program `battle` in `examples` runs it. No probe group has it, because the time
 //! depends on the computer and on what else runs there.
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
-use sim::{Command, Written};
+use collision::BoxWorld;
+use sim::{Command, LevelCraft, Written};
 use sim_core::{InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{CraftPilot, CraftState, CraftSystems, Wing};
 
 use crate::guns::{Fight, put_as};
-use crate::{CELL, COURIER, TICKS_A_SECOND};
+use crate::{CELL, COURIER, Drive, TICKS_A_SECOND, length, level_on, vehicles};
 
 /// How many ships a squad has.
 const SQUAD: usize = 5;
@@ -126,6 +128,32 @@ pub(crate) fn line_up(
         }
     }
     Ok(crafts)
+}
+
+/// `crafts` stand in empty space for `seconds`, and nobody flies them. How many crafts there are, and
+/// how far the one went that went the farthest, in metres. Crafts that touch push each other away.
+pub fn drift(crafts: Vec<LevelCraft>, seconds: u32) -> Result<(usize, f32), String> {
+    let level = level_on(BoxWorld::new(), vehicles()?)?.with_crafts(crafts);
+    let mut drive = Drive::in_level(level, true)?;
+    let places = |drive: &mut Drive| -> Result<BTreeMap<SimId, [f64; 3]>, String> {
+        let crafts = drive.snapshot()?.crafts;
+        let bodies = (crafts.iter())
+            .filter_map(|(id, craft)| Some((*id, craft.body.as_ref()?.body.pos.metres())));
+        Ok(bodies.collect())
+    };
+    drive.step(Command::default(), None);
+    let before = places(&mut drive)?;
+    for _ in 0..u64::from(seconds) * TICKS_A_SECOND {
+        drive.step(Command::default(), None);
+    }
+    let after = places(&mut drive)?;
+    let mut farthest = 0.0_f32;
+    for (id, from) in &before {
+        let to = after.get(id).ok_or("a craft is gone")?;
+        let way = [0, 1, 2].map(|axis| (to[axis] - from[axis]) as f32);
+        farthest = farthest.max(length(way));
+    }
+    Ok((before.len(), farthest))
 }
 
 /// `ships` couriers fight for `seconds` around the player. A ship that is out of action gets

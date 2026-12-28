@@ -1523,6 +1523,7 @@ crates/sim/src/world/state.rs SPACE_STAGES  # the names of the stages of space
 crates/sim/src/world/state.rs VEHICLE_STAGES  # the names of the stages of vehicles
 crates/sim/src/world/craft_around.rs RAY_M  # how thick a ray is that looks for the ground, so that it does not fall through the gaps of a walkmesh
 crates/sim/src/world/craft_spawn.rs CHEST_M  # how high the way to a vehicle from the console has to be free
+crates/sim/src/world/craft_spawn.rs FIXED_LIFT_M  # how far over the ground a vehicle that never moves appears, so that its boxes do not touch the ground
 crates/sim/src/world/craft_spawn.rs GROUND_M  # how far up and down the ground is looked for under a vehicle from the console
 crates/sim/src/world/craft_spawn.rs LIFT_M  # how far over the ground a vehicle from the console appears
 crates/sim/src/world/craft_spawn.rs TURNS_DEG  # the directions in which room for a vehicle from the console is looked for
@@ -1535,6 +1536,7 @@ crates/sim_world/src/craft.rs DOCK  # a bit flag of a control frame
 crates/sim_world/src/craft.rs EJECT  # a bit flag of a control frame
 crates/sim_world/src/craft.rs FIRST  # a bit flag of the buttons that fire the guns of a seat
 crates/sim_world/src/craft.rs GROUPS  # how many of the bits of a trigger are for guns
+crates/sim_world/src/craft.rs HAS_GUNNER  # a bit flag of the saved form of a seat
 crates/sim_world/src/craft.rs JUMP  # a bit flag of a control frame
 crates/sim_world/src/craft.rs LANDING_GEAR  # a bit flag of a control frame
 crates/sim_world/src/craft.rs LOCK  # a bit flag of the buttons of a seat
@@ -1894,6 +1896,7 @@ crates/sim/src/world/craft_pods.rs STEPS  # how many places along its way are lo
 crates/sim/src/world/craft_pods.rs STEP_M  # how far a pod goes along its way at a time when its place is looked for, in metres, and how often
 crates/sim/src/world/craft_repairs.rs WHOLE  # a part without any damage has so many points
 crates/sim/src/world/craft_squads.rs STEP_M  # a ship that flies somewhere gets the place this many metres ahead of it
+crates/sim/src/world/craft_tows.rs SAME_WAY  # two directions are the same when the sine of half the angle between them is less than this
 crates/sim/src/world/craft_turrets.rs STEPS  # how many steps the aiming error of a turret can have
 crates/sim/src/world/craft_turrets.rs STEPS_PER_DEG  # the steps of a full turn in `SeatState::error`
 crates/sim/src/world/ship_fight.rs ASIDE_M  # how far a ship that has no room goes up before it looks for room again
@@ -2124,9 +2127,11 @@ crates/vehicle_api/src/mount.rs NEXT_GAIT_M_S  # A creature that is this much fa
 crates/vehicle_api/src/mount.rs STEERED  # bit flag in CraftBody::model[0] for a steered mount
 crates/vehicle_api/src/mount.rs WINDED  # bit flag in CraftBody::model[0] for a winded mount
 crates/vehicle_api/src/object.rs BREAKS_UP_MS  # How long an object is still there after it was destroyed, in milliseconds. Every player learns of the end in this time and sees it
-crates/vehicle_api/src/object.rs MASS_KG  # The mass of every object, in kilograms. No force moves an object, so nobody notices it
 crates/vehicle_api/src/object.rs MOST_STAYS_S  # The longest time that an object can stay which does not stay for good. It is a month
 crates/vehicle_api/src/object.rs MOST_USE_M  # The farthest that a ship can be from an object that it uses, in metres
+crates/vehicle_api/src/outside.rs FAR_M  # record validation upper bound: how far from the middle of its vehicle a shape of the outside can be
+crates/vehicle_api/src/outside.rs MOST_SHAPES  # record validation upper bound: how many shapes the outside of a vehicle can have
+crates/vehicle_api/src/outside.rs WIDEST  # record validation upper bound: how many times wider or higher than its rear the front of a shape can be
 crates/vehicle_api/src/path.rs MOST_PLACES  # How many places the curve of a path has at most
 crates/vehicle_api/src/path.rs MOST_STEPS  # Into how many steps the curve between two places of the record is cut at most
 crates/vehicle_api/src/path.rs STEP_M  # How far apart two places of the finished curve are at most, in metres
@@ -2194,6 +2199,7 @@ crates/vehicle_api/src/turret.rs EDGE_DEG  # How far outside of its arc a turret
 crates/vehicle_api/src/turret.rs STEPS_PER_DEG  # The steps of a full turn in `SeatState::aim`
 crates/vehicle_api/src/wheels.rs IN_LINE_M  # Wheels that are closer together than this stand in one line, in metres. They cannot hold a vehicle upright
 crates/vehicle_api/src/wheels.rs MAX_WHEELS  # How many wheels a vehicle has at most
+crates/vehicle_api/src/workshop.rs MOST_REACH_M  # record validation upper bound: how far from a vehicle its workshop can work
 crates/vehicle_builtin/src/lib.rs FILES  # The record files of this crate, each with its name
 crates/vehicle_handling/src/atmosphere.rs ACCEL  # model key index in KEYS table
 crates/vehicle_handling/src/atmosphere.rs BOOST_ACCEL  # model key index in KEYS table

@@ -1329,7 +1329,7 @@ pub struct VehicleView {
     pub leads: bool,
     pub places: Vec<PartPlaceView>,
     pub credits: i32,
-    /// Whether the vehicle is docked where a workshop changes its parts.
+    /// Whether the vehicle is at a workshop, which changes its parts.
     pub workshop: bool,
 }
 

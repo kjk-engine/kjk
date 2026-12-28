@@ -211,7 +211,7 @@ pub use crate::sim_host::{InHand, PresentedDoors, view_ms};
 pub use crate::space_view::{Jumping, jumping};
 pub use crate::target_view::{LookTurn, Turning, camera_turn, turn_ms};
 pub use crate::ui_view::UiIntents;
-pub use crate::vehicle_screen::SCREEN_KEY;
+pub use crate::vehicle_screen::{SCREEN_KEY, is_at_workshop};
 pub use crate::vehicle_shots::{DrawnShot, DrawnShots, ShotKey};
 pub use crate::vehicle_use::{
     Cockpit, DrawnCraft, DrawnCrafts, EJECT_KEY, HELM_KEYS, OBJECT_KEY, PART_KEYS, POWER_KEYS,

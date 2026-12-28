@@ -123,6 +123,8 @@ impl Fitted {
 /// What a model is made of when none of its names leads to a model.
 struct Plain {
     boxes: ModelIr,
+    /// The textures of `boxes`.
+    textures: BTreeMap<String, TextureIr>,
     /// Whether the player's log should say that the model is missing.
     warns: bool,
 }
@@ -177,7 +179,9 @@ fn read(
 ) -> Option<Ready> {
     let found = resolver.and_then(|resolver| {
         let model = (names.iter()).find_map(|name| fx_model::load(resolver, name, true))?;
-        let textures = fx_model::textures(resolver, std::iter::once(&model));
+        let mut textures = fx_model::textures(resolver, std::iter::once(&model));
+        // The pieces of a ship that breaks up are dark inside.
+        textures.extend([boxes::paint(boxes::SOOT)]);
         Some(Ready {
             model,
             textures,
@@ -187,15 +191,16 @@ fn read(
     });
     if let (None, false) = (&found, names.is_empty()) {
         let instead = match plain.as_ref().is_some_and(|plain| plain.warns) {
-            true => "so its vehicle is drawn as boxes",
+            true => "so its vehicle is drawn from boxes or shapes",
             false => "so its part is not drawn",
         };
         warn!("the game has no model {}, {instead}", names.join(" or "));
     }
     found.or_else(|| {
+        let plain = plain?;
         Some(Ready {
-            model: plain_model(plain?.boxes),
-            textures: boxes::paints(),
+            model: plain_model(plain.boxes),
+            textures: plain.textures,
             place: Transform::IDENTITY,
             is_plain: true,
         })
@@ -220,6 +225,25 @@ pub fn uninstall(world: &mut World) {
 }
 
 impl Looks {
+    fn ready(&self, class: InternId) -> Option<&Ready> {
+        match self.classes.get(&class)? {
+            Look::Ready(ready) => ready.as_deref(),
+            Look::Loading(_) => None,
+        }
+    }
+
+    /// The model of a kind of vehicle, and where it is in the vehicle. There is none before one of
+    /// them came into view.
+    pub fn model(&self, class: InternId) -> Option<(&Model, Transform)> {
+        let ready = self.ready(class)?;
+        Some((&ready.model, ready.place))
+    }
+
+    /// The textures of that model.
+    pub fn textures(&self, class: InternId) -> Option<&BTreeMap<String, TextureIr>> {
+        self.ready(class).map(|ready| &ready.textures)
+    }
+
     /// Where the node `name` of the model of `craft` is now, seen from the craft. There is none
     /// while the model is read, and none when the craft is drawn as boxes.
     pub fn node(
@@ -321,10 +345,12 @@ pub fn load<H: RenderHub>(
     let mut old = Vec::new();
     let mut rooms = Vec::new();
     for (id, craft) in &crafts.0 {
-        // The game draws a creature that somebody rides as every creature.
-        let Some(vehicle) =
-            (catalog.vehicle(craft.class)).filter(|vehicle| catalog.mount(vehicle.id).is_none())
-        else {
+        // The game draws a creature that somebody rides as every creature, and somebody who drifts
+        // in space as every character.
+        let is_drawn = |vehicle: &&VehicleDef| {
+            catalog.mount(vehicle.id).is_none() && !vehicle.is_only_people()
+        };
+        let Some(vehicle) = catalog.vehicle(craft.class).filter(is_drawn) else {
             continue;
         };
         if !looks.crafts.contains_key(id) {
@@ -446,6 +472,9 @@ fn model_of<'l>(
     look(classes, vehicle.id, || {
         let plain = Plain {
             boxes: boxes::of_hull(vehicle),
+            textures: (boxes::paints().into_iter())
+                .chain(crate::outside::textures(vehicle))
+                .collect(),
             warns: true,
         };
         let names: Vec<String> = vehicle.record.model.iter().cloned().collect();
@@ -477,6 +506,7 @@ fn model_in<'l>(
     look(classes, id, || {
         let plain = half.map(|half| Plain {
             boxes: boxes::of_part(half, is_turret),
+            textures: boxes::paints(),
             warns: false,
         });
         let place = place_of(record.model_at, record.model_turn_deg)

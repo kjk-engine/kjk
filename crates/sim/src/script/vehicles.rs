@@ -420,6 +420,14 @@ fn change(
             return Some(Ok(()));
         }
         "SetCrewSkill" => CraftRequest::crew_skill(craft, hardpoint, i64::from(int(args, 2))),
+        "SetVehicleGunner" => Ok(CraftRequest::Gunner {
+            craft,
+            seat: hardpoint,
+            gunner: match text(args, 2) {
+                "" => InternId::NONE,
+                name => id(name),
+            },
+        }),
         "SetVehicleSeatLocked" => Ok(CraftRequest::SeatLock {
             craft,
             seat: hardpoint,

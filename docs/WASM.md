@@ -696,6 +696,7 @@ read, but not in a service. In an action that runs while the game is paused they
 | `remove(craft)` | A vehicle or an object that this mod created disappears. |
 | `seat(who, craft, seat)`, `unseat(who)` | A character takes a seat, wherever in the area it is, or gets up. |
 | `set_crew_skill(craft, seat, skill)` | The crew member without a body in the seat has this skill, from 0 to 255. -1 stands for what the record of the seat says. A seat without such a crew member gets one when it has guns that the pilot does not fire, or the channel `repair`. |
+| `set_gunner(craft, seat, gunner)` | The gunner with this record fires the guns of the seat while no player does. 0 stands for what the record of the seat says. A seat without a crew member gets one. |
 | `lock_seat(craft, seat, is_locked)` | A seat is locked or unlocked. Nobody can enter a locked seat. Whoever sits there stays. `SeatFacts::state` has the bit `seat_state::LOCKED` then. |
 | `set_cargo(craft, kg)` | The cargo of the vehicle has this mass from now on, in kilograms, from 0 to 16,000,000. A heavier vehicle speeds up and brakes more slowly. |
 | `dock(craft)`, `undock(craft)` | A ship docks at the port that is within its reach, or leaves its port. |

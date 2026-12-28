@@ -370,6 +370,9 @@ pub struct OwnView {
     /// The other cells that the client has, such as the one in which the ship around the
     /// player's character flies.
     pub others: Vec<net::session::client::CellPicture>,
+    /// The people in the room of the ship in which the player's character sits. They are only
+    /// there while the camera is at its eyes.
+    pub walkers: Option<crate::ship_inside::Walkers>,
 }
 
 /// A place in the galaxy that the host told, and the time of the game when it came.

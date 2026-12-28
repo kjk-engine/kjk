@@ -2116,6 +2116,18 @@ impl Install {
         Ok(count)
     }
 
+    /// The vehicles of kjk and of the active profile's mods with the changes in `patch`, which is
+    /// the text of a file of records. A stage that shows something special needs it.
+    pub fn vehicles_with(&self, patch: &str) -> Result<Arc<vehicle_api::VehicleCatalog>, String> {
+        let owner = crate::space_arena::OWNER;
+        let patches = record::parse_record_toml(patch, owner)?;
+        let records = self
+            .content_records()?
+            .with(&[(owner.to_string(), patches)])?;
+        let vehicles = content_catalog::vehicles(&records, &self.plugins.vehicles);
+        (vehicles.map(Arc::new)).map_err(|problems| record::list_problems(&problems))
+    }
+
     /// The records of vehicles, their parts and star systems, with those of the profile's mods.
     fn content_records(&self) -> Result<record::ContentRecords, String> {
         let own = own_records(self.game)?;

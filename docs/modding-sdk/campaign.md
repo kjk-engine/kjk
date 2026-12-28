@@ -37,7 +37,7 @@ The mod has to list these topics under `[events.subscribe]` to hear the answers.
 `screen`. `factions.md`, `interactions.md` and `screens.md` describe the changes of factions,
 characters and screens, and their reasons. For `vehicle` the fact
 `request` says what the mod wanted. It is `stat`, `hull`, `part`, `switch`, `refit`, `pilot`,
-`order`, `create`, `create_object`, `remove`, `seat`, `unseat`, `crew_skill`, `lock`, `cargo`, `dock`, `undock` or
+`order`, `create`, `create_object`, `remove`, `seat`, `unseat`, `crew_skill`, `gunner`, `lock`, `cargo`, `dock`, `undock` or
 `travel`, and the event names the vehicle or the character. `reason` is one of these words.
 
 | Word | Meaning |

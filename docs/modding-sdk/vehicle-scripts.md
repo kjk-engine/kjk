@@ -131,6 +131,7 @@ while nobody sits there. A large ship does not need a character for each of its 
 | Function | What it does |
 |---|---|
 | `SetCrewSkill(oVehicle, sSeat, nSkill)` | Says how good this crew member is, from 0 to 255. It counts like Dexterity modifier and Awareness for one who fires guns, and like Repair for one who repairs. A seat without such a crew member gets one. -1 stands for what the record of the seat says. |
+| `SetVehicleGunner(oVehicle, sSeat, sGunner)` | Says who fires the guns of the seat while no player does. `sGunner` is a record of the kind `gunner`, for example `"kjk.vehicles:gunner/veteran"`. With `""` it is what the record of the seat says. A seat without a crew member gets one. |
 | `GetCrewSkill(oVehicle, sSeat)` | How good this crew member is. It is -1 when the seat has none. |
 
 ### Screens of mods

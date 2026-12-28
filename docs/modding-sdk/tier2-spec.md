@@ -297,6 +297,7 @@ The next functions ask for a change. When the change is not possible, the mod re
 | `seat_character(who, craft, seat)` | A character takes a seat. With `""` it takes the first free one. A locked seat stays empty. The check of a seat is not asked. |
 | `unseat_character(who)` | A character gets up from its seat. |
 | `set_crew_skill(craft, seat, skill)` | The crew member without a body in the seat has this skill, from 0 to 255. -1 stands for what the record of the seat says. |
+| `set_craft_gunner(craft, seat, gunner)` | The gunner with this record fires the guns of the seat while no player does, for example `kjk.vehicles:gunner/veteran`. `""` stands for what the record of the seat says. A seat without a crew member gets one. |
 | `lock_craft_seat(craft, seat, is_locked)` | A seat is locked or unlocked. Nobody can enter a locked seat. Whoever sits there stays. |
 | `set_craft_cargo(craft, kg)` | The cargo of the craft has this mass from now on, in kilograms, from 0 to 16,000,000. A heavier craft speeds up and brakes more slowly. |
 | `dock_craft(craft)`, `undock_craft(craft)` | A ship docks at the port within its reach, or leaves its port. |
@@ -442,9 +443,11 @@ The game itself sends these events. Their text has one fact on each line, for ex
 | `space.dock.granted` | The ship, and the one with the port. | `vehicle`, `to`, `port`, `by` (`port` or `beam`) |
 | `space.dock.refused` | The ship. | `vehicle`, `reason` (`out_of_reach`, `badly_placed`, `no_clearance` or `held`) |
 | `space.undocked` | The ship, and the one with the port. | `vehicle`, `to`, `port` |
+| `space.tow.began` | The ship with the tow line, and what it tows. | `vehicle`, `to` |
+| `space.tow.ended` | The ship with the tow line, and what it towed. | `vehicle`, `to`, `reason` (`let_go`, `torn`, `broken`, `gone`, `manned` or `moved`) |
 | `space.contact.detected`, `space.contact.scanned`, `space.contact.lost` | The ship, and what it found. | `vehicle`, `level`, `contact`, `cargo` |
 | `space.object.created` | The new object, and the vehicle near which it appeared. | `mod`, `key`, `object` |
-| `space.object.interacted` | The ship and the object. | `object`, `vehicle`, `by` (`key` or `near`), `who` |
+| `space.object.interacted` | The ship and the object. | `object`, `vehicle`, `by` (`key` or `near`), `who`, and `rescued` with the number of people whom the ship took on board |
 | `space.object.destroyed` | The object, and the ship that did it. | `object`, `reason` (`damage`, `used` or `time`) |
 | `space.abstract.tick` | | `seconds` |
 

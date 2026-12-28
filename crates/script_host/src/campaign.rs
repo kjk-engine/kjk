@@ -265,6 +265,17 @@ fn register_vehicles(engine: &mut Engine) {
         request(CraftRequest::crew_skill(craft_arg(craft)?, named(seat), skill).map_err(rhai_err)?)
     });
     engine.register_fn(
+        "set_craft_gunner",
+        |craft: i64, seat: &str, gunner: &str| {
+            require_vehicle("set_craft_gunner")?;
+            request(CraftRequest::Gunner {
+                craft: craft_arg(craft)?,
+                seat: named(seat),
+                gunner: named(gunner),
+            })
+        },
+    );
+    engine.register_fn(
         "lock_craft_seat",
         |craft: i64, seat: &str, is_locked: bool| {
             require_vehicle("lock_craft_seat")?;

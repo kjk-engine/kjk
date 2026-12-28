@@ -315,6 +315,7 @@ fn missing_capability_error(fn_name: &str, caps: ScriptCaps) -> Option<String> {
         | "seat_character"
         | "unseat_character"
         | "set_crew_skill"
+        | "set_craft_gunner"
         | "lock_craft_seat"
         | "set_craft_cargo"
         | "dock_craft"

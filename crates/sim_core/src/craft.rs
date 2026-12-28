@@ -339,6 +339,13 @@ pub enum CraftRequest {
         seat: InternId,
         skill: Option<u8>,
     },
+    /// Says who fires the guns of a seat while no player does: a record of the kind `gunner`.
+    /// With [`InternId::NONE`] it is what the record of the seat says.
+    Gunner {
+        craft: SimId,
+        seat: InternId,
+        gunner: InternId,
+    },
     /// Locks a seat, or unlocks it, whatever its record says.
     SeatLock {
         craft: SimId,
@@ -569,6 +576,7 @@ impl CraftRequest {
             | Self::Remove { craft }
             | Self::Seat { craft, .. }
             | Self::CrewSkill { craft, .. }
+            | Self::Gunner { craft, .. }
             | Self::SeatLock { craft, .. }
             | Self::Cargo { craft, .. }
             | Self::Dock { craft }
@@ -606,6 +614,7 @@ impl CraftRequest {
             Self::Seat { .. } => "seat",
             Self::Unseat { .. } => "unseat",
             Self::CrewSkill { .. } => "crew_skill",
+            Self::Gunner { .. } => "gunner",
             Self::SeatLock { .. } => "lock",
             Self::Cargo { .. } => "cargo",
             Self::Dock { .. } => "dock",

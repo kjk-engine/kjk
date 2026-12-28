@@ -9,6 +9,14 @@ record = "kjk.vehicles:vehicle/boarding_pod"
 name = "Boarding pod"
 mass_kg = 9000
 hull = [{ at = [0.0, 0.0, 0.0], half = [3.0, 1.3, 1.3] }]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    { at = [-0.2, 0.0, 0.0], half = [2.7, 1.3, 1.3], kind = "cylinder", front = [0.8, 0.8], color = [0.38, 0.4, 0.44] },
+    { at = [-1.8, 0.0, 0.0], half = [0.25, 1.32, 1.32], kind = "cylinder", color = [0.5, 0.13, 0.1] },
+    # The teeth that hold on to a hull.
+    { at = [2.7, 0.0, 0.0], half = [0.3, 1.1, 1.1], kind = "ring", color = [0.22, 0.23, 0.26] },
+    { at = [-2.95, 0.0, 0.0], half = [0.05, 0.8, 0.8], kind = "cylinder", glows = true, color = [1.0, 0.42, 0.22] },
+]
 tuning = { vacuum = "kjk.vehicles:handling/boarding_pod_space" }
 hull_points = 900
 armour = "heavy"

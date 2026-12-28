@@ -4,7 +4,7 @@
 //!   to get out.
 //! - Squad shows the ships that fly with the own one. The player gives an order to one of them
 //!   or to all of them.
-//! - Parts shows the places for parts. A workshop at a station changes them for credits.
+//! - Parts shows the places for parts. A workshop changes them for credits.
 //!
 //! The three pages share one layout of kjk's own (`data/ui/layouts/vehicle.toml`), because each
 //! of them is a list, a text about the chosen row and a few buttons. The game fills the view

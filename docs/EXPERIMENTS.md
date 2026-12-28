@@ -26,13 +26,13 @@ E22 has no entry here.
 | [E5](#e5-double-spending) | Can two cells spend the same money? | no long run is written down |
 | [E6](#e6-id-exhaustion) | Can a number be given out twice? | no long run is written down |
 | [E7](#e7-integer-positions) | Are positions exact far away from the origin? | passed |
-| [E8](#e8-origin-change-in-a-fight) | Does a fight stay the same when the origin moves? | passed without tow lines |
+| [E8](#e8-origin-change-in-a-fight) | Does a fight stay the same when the origin moves? | passed without tow lines, not run with them |
 | [E9](#e9-300-ships-on-a-small-server) | Can a small server run a battle of 300 ships? | not run on ARM |
 | [E10](#e10-snapshot-time) | How long does a snapshot with many entities take? | missed the limit |
 | [E11](#e11-real-fuel-speed) | How long may all mods work in a tick? | not run on ARM or on a weak PC |
-| [E12](#e12-rendering-across-an-origin-change) | Does a player see that the origin moves? | not run |
-| [E13](#e13-light-in-a-moving-cabin) | Does the light in a cabin follow the ship? | not run |
-| [E14](#e14-depth-and-distance) | Can a cockpit and a planet be in one picture? | not run |
+| [E12](#e12-rendering-across-an-origin-change) | Does a player see that the origin moves? | has a command, not run |
+| [E13](#e13-light-in-a-moving-cabin) | Does the light in a cabin follow the ship? | has a command, not run |
+| [E14](#e14-depth-and-distance) | Can a cockpit and a planet be in one picture? | has a command, not run |
 | [E15](#e15-quick-fights) | Do quick fights end like full ones? | passed |
 | [E16](#e16-server-crash) | Is something lost when a server stops at a bad moment? | passed |
 | [E17](#e17-old-generator) | Does an old save keep its generated systems? | passed |
@@ -138,7 +138,8 @@ cargo run --release -p space_lab
 
 ## E8 Origin change in a fight
 
-The origin of a cell moves again and again while ships fire guns and missiles at each other.
+The origin of a cell moves again and again while ships fire guns and missiles at each other. One
+ship is docked, one player sees the others late, and one ship has a wreck in tow.
 
 ```sh
 cargo run --release -p vehicle_probes --example vehicles -- missiles
@@ -146,6 +147,8 @@ cargo run --release -p vehicle_probes --example vehicles -- missiles
 
 - Pass rule: the check "a move of the origin changes nothing in a whole fight" passes. The same
   shots and missiles hit the same ships as in a fight without the moves.
+- The check "a move of the origin changes nothing on a line" of the group `tow lines` looks at a line
+  alone.
 - It needs nothing else, and CI runs it.
 
 ## E9 300 ships on a small server
@@ -191,30 +194,52 @@ cargo run --release -p vehicle_probes --features mods --example mods -- GUESTS f
 
 ## E12 Rendering across an origin change
 
-The origin moves while the camera flies on. The pictures before and after are compared, with each
-kind of anti-aliasing, with frame generation, with ray-traced light and with trails and sounds.
+The camera flies backwards for 4 seconds in front of 64 ships and a planet, and two ships with engine
+trails fly in the picture. The render origin moves by about 290 m on the way. The same film is made two more
+times with an origin that stays, and each frame is compared with the same frame of these films.
 
-There is no command yet.
+```sh
+kjk space-pictures --only origin
+kjk sim probes --only "ship sounds"
+```
 
-- Pass rule: no picture has a flash or a ghost, and no sound jumps.
-- It needs a graphics card, and DLSS needs one of NVIDIA.
+- Pass rule: no picture has a flash or a ghost, and no sound jumps. The command counts how many pixels
+  differ in a frame. These may be 1.5 times as many as without a move of the origin, and 0.1% of the
+  picture more.
+- It films with MSAA, TAA, FSR, DLSS and ray-traced light. `--look taa` films with only one of them. A
+  kind that the computer does not have is left out, and the command says so.
+- It needs a graphics card, and DLSS needs one of NVIDIA. The three films take about 1.2 GB on the disk
+  and are deleted afterwards.
+- Frame generation is not part of it, because the game makes these frames only in a window. Somebody has
+  to look at it.
+- `KJK_ORIGIN_FOLLOWS_M=300` makes the origin of any run follow the camera at 300 m instead of 4 km.
 
 ## E13 Light in a moving cabin
 
-A ship turns near a star with ray-traced light, and the camera is in its cabin.
+A ship near a star has ray-traced light, and the camera is in its cockpit. The nose of the ship goes up
+by 50 degrees and stops.
 
-There is no command yet.
+```sh
+kjk space-pictures --only cabin
+```
 
-- Pass rule: the light settles in less than 0.5 seconds and does not flicker.
+- Pass rule: the light settles in less than 0.5 seconds and does not flicker. The light has settled when
+  at most 0.5% of the pixels differ from the last frames of the film. After that at most 0.05% of the
+  pixels may blink in a frame. A pixel blinks when it differs from the frame before and from the frame
+  after in the same direction.
 - It needs a graphics card that can trace rays.
 
 ## E14 Depth and distance
 
-One picture has a cockpit, a station 5 km away and a planet 20,000 km away.
+One picture has a cockpit, a station 5 km away and a planet 20,000 km away. The ship turns by a tenth of
+a degree at a time, twelve times.
 
-There is no command yet.
+```sh
+kjk space-pictures --only depth
+```
 
-- Pass rule: no two surfaces flicker where they are close to each other.
+- Pass rule: no two surfaces flicker where they are close to each other. At most 0.05% of the pixels may
+  blink in a frame, as in E13. The picture `depth-blinks` has a white dot for each pixel that did.
 - It needs a graphics card.
 
 ## E15 Quick fights

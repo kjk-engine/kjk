@@ -20,6 +20,9 @@
 //!
 //! Whoever sits in a seat of the ship is in the cell of the ship and not in the room. The room
 //! shows these people as guests in its snapshots ([`Crew::seat`]). They can only be looked at.
+//!
+//! The other way round, somebody in a seat whose camera is `cockpit` sees those who walk about in
+//! the room ([`Walkers`]). They are guests in the snapshots of the cell in which the ship flies.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,8 +33,9 @@ use bevy::math::{Affine3A, DVec3};
 use bevy::prelude::*;
 use net::session::client::CellPicture;
 use sim::craft::CraftState;
+use sim::module::ObjectKind;
 use sim::{
-    CellId, CraftPos, DetQuat, EntityState, InGalaxy, InternId, Level, Presented, Rebase,
+    CellId, CraftPos, DetQuat, EntityState, InGalaxy, InternId, Kind, Level, Presented, Rebase,
     RigidXform, SimId, Snapshot,
 };
 use vehicle_api::{Inside, VehicleCatalog};
@@ -226,8 +230,74 @@ fn crew(outside: &Snapshot, ship: SimId, catalog: &VehicleCatalog) -> Vec<Entity
     seated().unwrap_or_else(Vec::new)
 }
 
-/// Those who sit in the ship around the room `level`. They are guests in the snapshots of the room.
+/// The people in the room of the ship around the camera, as they stand in this ship.
+#[derive(Clone, Debug, Default)]
+pub struct Walkers {
+    /// Each of them with the origin of the character, in metres from the middle of the ship and
+    /// along its axes. It is the place at the moment that is drawn.
+    pub at: BTreeMap<SimId, Vec3>,
+}
+
+/// Whether `entity` is somebody who can walk about.
+fn is_person(entity: &EntityState) -> bool {
+    match entity.kind {
+        Kind::Avatar(_) | Kind::Wanderer => true,
+        Kind::Object(kind, _) => kind == ObjectKind::Creature,
+        Kind::Missile | Kind::Craft => false,
+    }
+}
+
+/// The room inside of `ship`, which flies in the cell that `shown` is of. There is none while the
+/// client does not have the room.
+fn room_in<'a, 'l>(
+    own: &'a OwnView,
+    (shown, catalog, ship): (&Presented, &VehicleCatalog, SimId),
+    level_of: impl Fn(CellId) -> Option<&'l Level>,
+) -> Option<(&'l Level, &'a CellPicture)> {
+    let moment = (shown.previous(), shown.current(), shown.alpha());
+    let ship = vehicle_use::between(catalog, moment, ship)?;
+    let near = own.others.iter().filter_map(|picture| {
+        let level = level_of(picture.cell).filter(|room| room.ship_around() == Some(ship.class))?;
+        let away = moved(picture.way, DVec3::ZERO)?.distance(ship.exact);
+        (away <= SAME_PLACE_M).then_some((away, (level, picture)))
+    });
+    let nearest = near.min_by(|a, b| a.0.total_cmp(&b.0));
+    nearest.map(|(_, room)| room)
+}
+
+/// Where `people` are, whom the last snapshot of `picture` has. It is of the room inside of a ship.
+fn walkers(picture: &CellPicture, people: &[EntityState]) -> Walkers {
+    let shown = &picture.shown;
+    let at = people.iter().map(|who| {
+        let to = Vec3::from_array(who.position);
+        let from = (shown.previous().get(who.id)).map_or(to, |was| Vec3::from_array(was.position));
+        (who.id, from.lerp(to, shown.alpha()))
+    });
+    Walkers { at: at.collect() }
+}
+
+/// `people` of the room inside of `ship`, for the snapshot `outside` of the cell in which it flies.
+/// They are beside the middle of the ship. Their directions are still those of the room, because a
+/// body is posed upright and turned with the ship when it is drawn.
+fn beside(outside: &Snapshot, ship: SimId, people: &[EntityState]) -> Vec<EntityState> {
+    let body = own_craft(outside, ship).and_then(|craft| craft.body);
+    let Some(body) = body else {
+        return Vec::new();
+    };
+    let way = RigidXform::by_mm(body.body.pos.to_mm());
+    let mut people = people.to_vec();
+    for who in &mut people {
+        who.rebase(way);
+    }
+    people
+}
+
+/// Those who are guests in the snapshots of `level`. These are the people who sit in the ship
+/// around this room, or those who walk about in the room of the ship around the camera.
 pub fn guests(own: &OwnView, level: &Level) -> Vec<SimId> {
+    if let Some(walkers) = &own.walkers {
+        return walkers.at.keys().copied().collect();
+    }
     let seated = || {
         let (picture, ship) = own_ship(own, level)?;
         let seats = own_craft(picture.shown.current(), ship)?.seats.as_ref()?;
@@ -254,12 +324,15 @@ pub(crate) fn targets(
     all
 }
 
-/// The snapshots of the room with the people in the seats of the ship.
+/// The snapshots of the room with the people in the seats of the ship, or those of the cell around
+/// the ship with the people in its room.
 #[derive(Default)]
 pub struct Crew {
     /// The last snapshots of the room, and what they became. A snapshot is a copy with guests,
     /// which takes time, so each is made once.
     made: Vec<(Arc<Snapshot>, Arc<Snapshot>)>,
+    /// The ship around the camera, when the guests are the people in its room.
+    ship: Option<SimId>,
 }
 
 /// How many snapshots [`Crew`] keeps. More of them than this do not come in one frame, unless the
@@ -268,29 +341,51 @@ const KEPT: usize = 32;
 
 impl Crew {
     /// Puts the people in the seats of the ship into the snapshots that are drawn, when `level` is
-    /// a room. `level_of` finds the level of another cell.
+    /// a room. While the camera is at the eyes of somebody in the ship `cockpit`, the people in the
+    /// room of this ship are put into them, and the result says where they are. `level_of` finds
+    /// the level of another cell.
     pub fn seat<'l>(
         &mut self,
         presented: &mut PresentedSnapshot,
-        own: &OwnView,
+        (own, cockpit): (&OwnView, Option<SimId>),
         level: &Level,
         level_of: impl Fn(CellId) -> Option<&'l Level>,
-    ) {
+    ) -> Option<Walkers> {
         let outside = own_ship(own, level).and_then(|(picture, ship)| {
-            let shown = picture.shown.current();
-            let people = crew(shown, ship, level.vehicles());
-            Some((level_of(picture.cell)?, shown, people)).filter(|(.., people)| !people.is_empty())
+            let people = crew(picture.shown.current(), ship, level.vehicles());
+            Some((level_of(picture.cell)?, picture, people))
         });
-        let Some((their_level, shown, people)) = outside else {
-            self.made.clear();
-            return;
+        let walk = |ship: SimId| {
+            let around = (&presented.0, &**level.vehicles(), ship);
+            let (room, picture) = room_in(own, around, &level_of)?;
+            // Somebody who has just sat down can still be in the last snapshot of the room.
+            let is_there = |who: &EntityState| presented.0.current().get(who.id).is_some();
+            let people = picture.shown.current().entities.iter().copied();
+            let people = people.filter(|who| is_person(who) && !is_there(who));
+            Some((room, picture, people.collect()))
         };
+        // Whoever is in the room sees no other room of the ship.
+        let ship = cockpit.filter(|_| outside.is_none());
+        let found = outside.or_else(|| walk(ship?));
+        let found = found.filter(|(.., people): &(_, _, Vec<EntityState>)| !people.is_empty());
+        let Some((their_level, picture, people)) = found else {
+            self.made.clear();
+            return None;
+        };
+        if self.ship != ship {
+            self.made.clear();
+            self.ship = ship;
+        }
+        let from = (their_level, picture.shown.current());
         let mut with_crew = |own: &Arc<Snapshot>| {
             let is_it = |(from, _): &&(Arc<Snapshot>, _)| Arc::ptr_eq(from, own);
             if let Some((_, made)) = self.made.iter().find(is_it) {
                 return Arc::clone(made);
             }
-            let made = own.with_guests(level, (their_level, shown), people.iter().copied());
+            let made = match ship {
+                Some(ship) => own.with_guests(level, from, beside(own, ship, &people)),
+                None => own.with_guests(level, from, people.iter().copied()),
+            };
             let made = Arc::new(made);
             if self.made.len() >= KEPT {
                 self.made.remove(0);
@@ -304,6 +399,7 @@ impl Crew {
         for fresh in &mut presented.1 {
             *fresh = with_crew(fresh);
         }
+        ship.map(|_| walkers(picture, &people))
     }
 }
 

@@ -263,3 +263,8 @@ void SetVehicleSeatLocked(object oVehicle, string sSeat, int bLocked);
 
 // Whether a seat of oVehicle is locked.
 int GetIsVehicleSeatLocked(object oVehicle, string sSeat);
+
+// Says who fires the guns of a seat of oVehicle while no player does. sGunner is a record of the
+// kind gunner, for example "kjk.vehicles:gunner/veteran". With "" it is what the record of the
+// seat says. A seat without a crew member gets one.
+void SetVehicleGunner(object oVehicle, string sSeat, string sGunner);
