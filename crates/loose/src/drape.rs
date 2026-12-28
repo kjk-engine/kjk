@@ -56,7 +56,7 @@ use glam::{Affine3A, Mat3A, Quat, Vec3, Vec3A};
 
 pub use clock::Spent;
 pub use cut::{Cut, Dress, Fine, Guide, Hangs, Joint, LIMBS, Prop, Skinned};
-pub use pattern::Pattern;
+pub use pattern::{Pattern, Rules};
 
 use crate::Frame;
 use crate::air::{Air, Gusts, Puff};
@@ -362,6 +362,13 @@ pub struct Drape {
     found: Vec<[Found; LIMBS]>,
     /// The same for the skin of the other half of a bent arm.
     found_beyond: Vec<Found>,
+    /// Whether a flip or a fall has turned each skirt over the waist.
+    turned: Vec<bool>,
+    /// For each sample and each weapon, 1 when the cloth there lies over the weapon, -1 when it
+    /// lies between the weapon and the body, and 0 when the weapon is not near. And for each guide
+    /// and each weapon, whether any of its cloth lies over the weapon.
+    over: Vec<i8>,
+    under: Vec<bool>,
     /// The corners of the feet next to each guide.
     feet: Vec<foot::Feet>,
     /// The cloth as the feet meet it in this step.
@@ -486,6 +493,9 @@ impl Drape {
             rows: Vec::new(),
             found: vec![[Found::NOTHING; LIMBS]; samples],
             found_beyond: vec![Found::NOTHING; samples],
+            turned: vec![false; pattern.cut.hangs.len()],
+            over: Vec::new(),
+            under: Vec::new(),
             feet: vec![foot::Feet::default(); pattern.cut.hangs.len()],
             ahead: Field::default(),
             behind: Vec::new(),
@@ -989,6 +999,9 @@ impl Drape {
         self.clock = self.clock - self.clock % solve::EVERY + solve::EVERY - 2;
         self.found.fill([Found::NOTHING; LIMBS]);
         self.found_beyond.fill(Found::NOTHING);
+        self.turned.fill(false);
+        self.over.fill(0);
+        self.under.fill(false);
         self.feet.iter_mut().for_each(foot::Feet::forget);
         self.kept_cores.iter_mut().for_each(Vec::clear);
         self.kept_arms.iter_mut().for_each(Vec::clear);
@@ -1091,6 +1104,8 @@ impl Drape {
         if !known {
             self.capsules.clear();
             self.aside = vec![Vec3::ZERO; self.props.len() * self.seeds.len()];
+            self.over = vec![0; self.props.len() * self.seeds.len()];
+            self.under = vec![false; self.props.len() * self.turned.len()];
         }
         let done = if time > 0.0 { 1.0 - ago / time } else { 1.0 };
         for (k, hung) in self.props.iter().enumerate() {

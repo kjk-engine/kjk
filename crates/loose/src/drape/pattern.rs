@@ -172,6 +172,22 @@ impl Carried {
     }
 }
 
+/// Rules that help some skirts and harm others, so each garment asks for them itself. Without
+/// them, a skirt moves as it always did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rules {
+    /// The arms are obstacles like any other for a skirt that a flip or a fall has turned over
+    /// the waist. They would press it into the wrong side of themselves otherwise.
+    pub arm: bool,
+    /// Drawn cloth comes all the way out of the crease between two parts of the body that meet,
+    /// as the calf and the seat of a character who kneels. In the middle between the two, both
+    /// would show in front of it.
+    pub crease: bool,
+    /// A skirt that falls down over a hilt or a blade lies on it like a tent. It would be pushed
+    /// through the weapon to the body otherwise.
+    pub hilt: bool,
+}
+
 /// The cloth of a dressed body: made once for each setting of the sliders,
 /// and shared by everybody who wears it.
 #[derive(Debug, Clone)]
@@ -233,6 +249,8 @@ pub struct Pattern {
     /// For each guide, how much of a fold each pass takes back. Where it is `None`,
     /// `Wool::fold` counts.
     pub(super) stiff: Vec<Option<f32>>,
+    /// For each guide, the rules that its garment asks for.
+    pub(super) rules: Vec<Rules>,
     /// The ways to the neighbours in `Cut::ring` at rest, and the normals.
     pub(super) ring: Vec<Vec3A>,
     pub(super) guide_normal: Vec<Vec3A>,
@@ -383,6 +401,7 @@ impl Pattern {
             hang: vec![0.0; guide.len()],
             struts: Vec::new(),
             stiff: Vec::new(),
+            rules: vec![Rules::default(); cut.hangs.len()],
             fours: Vec::new(),
             closed: Vec::new(),
             flats: Vec::new(),
@@ -514,6 +533,11 @@ impl Pattern {
             self.stiff.resize(guide + 1, None);
         }
         self.stiff[guide] = Some(fold);
+    }
+
+    /// Switches rules on for the guide `guide`.
+    pub fn follow(&mut self, guide: usize, rules: Rules) {
+        self.rules[guide] = rules;
     }
 
     /// The points of the fine mesh `mesh` that the cloth moves, by their

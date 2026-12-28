@@ -16,7 +16,7 @@ use asset_odyssey::model::{MeshIr, ModelIr};
 use character_gen::cloth::{ABOVE, Kind, WornGuide};
 use character_gen::dressing::whole_name;
 use glam::{Mat4, Vec3};
-use loose::drape::{Cut, Dress, Fine, Guide, Hangs, Joint, Pattern, Skinned, Wool};
+use loose::drape::{Cut, Dress, Fine, Guide, Hangs, Joint, Pattern, Rules, Skinned, Wool};
 use tracing::warn;
 
 use crate::model::Model;
@@ -298,6 +298,10 @@ impl BodySurface {
             if let Some(fold) = worn.guide.fold {
                 pattern.stiffen(at, fold);
             }
+            let &character_gen::cloth::Guide {
+                arm, crease, hilt, ..
+            } = &*worn.guide;
+            pattern.follow(at, Rules { arm, crease, hilt });
         }
         let pattern = Arc::new(pattern);
         let meshes = (self.fine.iter().enumerate())

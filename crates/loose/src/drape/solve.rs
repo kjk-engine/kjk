@@ -114,6 +114,9 @@ const VALLEY: [f32; 2] = [0.5, 0.866];
 /// twice as far off toward the inner side of the cloth. In metres.
 const NEXT: f32 = 0.03;
 
+/// Cloth this far from a weapon tells on which side of the cloth the weapon lies, in metres.
+const TELLS: f32 = 0.08;
+
 /// A sample that a weapon went through goes back to its side of it, until the two are
 /// this far apart, in metres.
 const PARTED: f32 = 0.25;
@@ -855,6 +858,13 @@ impl Drape {
             self.found_beyond[part.samples.clone()].fill(Found::NOTHING);
         }
         let (trust, quick) = (self.trust(), self.is_quick());
+        let rules = pattern.rules[usize::from(part.guide)];
+        if skirt && rules.arm && !quick {
+            self.turned[usize::from(part.guide)] = self.is_turned(pattern, part);
+        }
+        if skirt && rules.hilt && !rods.is_empty() {
+            self.find_over(pattern, part, &rods);
+        }
         let mut arms = std::mem::take(&mut self.kept_arms[usize::from(part.guide)]);
         if quick {
             arms.iter_mut().for_each(|arm| {
@@ -960,7 +970,7 @@ impl Drape {
                 if quick {
                     // The step between two searches takes the arms that the last one found. And
                     // a limb that was away is still away when it does not touch the sample.
-                    if pattern.cut.stays_out(guide, limb) && !matches!(seen, Seen::Away) {
+                    if self.presses(pattern, guide, limb) && !matches!(seen, Seen::Away) {
                         let own = |arm: &&Arm| arm.contact.sample == s as u32;
                         while let Some(arm) = arms_left.first().filter(own) {
                             arms_left = &arms_left[1..];
@@ -1236,7 +1246,7 @@ impl Drape {
         // lie inside, so the way out of them leads away from the body. It may go a little
         // to the wrong side in a fold.
         let guide = usize::from(pattern.cut.samples[s].guide);
-        let bed = (pattern.cut.stays_out(guide, limb)).then(|| self.bed(pattern, s, p));
+        let bed = (self.presses(pattern, guide, limb)).then(|| self.bed(pattern, s, p));
         let mut side = if let Some(bed) = &bed {
             Facing {
                 way: bed.way,
@@ -1579,6 +1589,28 @@ impl Drape {
         cut.skirt[usize::from(cut.samples[s].guide)] && self.turned_over(pattern, k)
     }
 
+    /// Whether a flip or a fall has turned a skirt inside out over the waist.
+    ///
+    /// The whole skirt tells this. It is crumpled then, and single places of it face any way.
+    fn is_turned(&self, pattern: &Pattern, part: &Part) -> bool {
+        let all = part.samples.len();
+        let turned = (part.samples.clone()).filter(|&s| self.flipped(pattern, s));
+        // It counts as turned until five sixths of it hang again.
+        let share = if self.turned[usize::from(part.guide)] {
+            6
+        } else {
+            3
+        };
+        share * turned.count() > all
+    }
+
+    /// Whether an arm presses a loose part against the body, as beside a skirt that hangs. A
+    /// skirt that is turned over the waist can lie on any side of an arm, so the arm is an
+    /// obstacle like any other there.
+    pub(super) fn presses(&self, pattern: &Pattern, guide: usize, limb: usize) -> bool {
+        pattern.cut.stays_out(guide, limb) && !self.turned[guide]
+    }
+
     /// Finds the other cloth below a sample.
     #[allow(clippy::too_many_arguments)]
     fn touch_cloth(
@@ -1799,6 +1831,89 @@ impl Drape {
         -side.dot(inner) > 0.3 * pattern.cut.samples[k].apart * inner.length()
     }
 
+    /// Finds the cloth of a skirt that lies over a weapon. A skirt that flies up in a jump comes
+    /// down again over the hilt at the hip or in the hand. Most of the time a weapon lies outside
+    /// of the skirt.
+    fn find_over(&mut self, pattern: &Pattern, part: &Part, rods: &[Rods]) {
+        let guide = usize::from(part.guide);
+        let count = self.capsules.len();
+        let mut votes = vec![[0u32; 2]; count];
+        // The samples that have no side yet, with their weapon and the side where they lie.
+        let mut open: Vec<(usize, usize, i8)> = Vec::new();
+        for s in part.samples.clone() {
+            let p = self.cloth.place[s];
+            let sample = &pattern.cut.samples[s];
+            let outer = self.normal[usize::from(sample.main)] * pattern.cut.outward[guide];
+            for (first, rods) in rods.iter().enumerate() {
+                let near = rods.near(p, Vec3A::ZERO, TELLS);
+                for at in 4 * first..(4 * first + 4).min(count) {
+                    let slot = s * count + at;
+                    if near & (1 << (at % 4)) == 0 {
+                        self.over[slot] = 0;
+                        continue;
+                    }
+                    // The sample is still where the last step left it, and so is this weapon.
+                    let ends = self.capsules[at].was;
+                    let a = on_line(p, ends);
+                    let (out, far) = ((p - a).dot(outer), (p - a).length());
+                    // Cloth beside the weapon does not tell a side.
+                    let side = if out.abs() > 0.7 * far {
+                        out.signum() as i8
+                    } else {
+                        0
+                    };
+                    // A weapon that swings meets cloth from further away, which has no vote.
+                    let close = far < self.capsules[at].radius + TELLS;
+                    let [over, below] = match self.over[slot] {
+                        0 => [side > 0, out < 0.0],
+                        known => [known > 0, known < 0],
+                    };
+                    votes[at][0] += u32::from(close && over);
+                    votes[at][1] += u32::from(close && below);
+                    // Cloth changes its side only around an end of the weapon.
+                    let around = side != 0 && (a == ends[0] || a == ends[1]);
+                    if self.over[slot] == 0 || around {
+                        open.push((slot, at, side));
+                    }
+                }
+            }
+        }
+        for (slot, at, side) in open {
+            // New cloth goes with the skirt when most of it lies over the weapon, or the weapon
+            // would stand between two pieces of the skirt. A single fold over the weapon does not
+            // count when most of the skirt lies below it. Cloth beside the weapon has no side
+            // until the skirt clearly has one.
+            let [over, below] = votes[at];
+            let most = over > 2 * below;
+            let falls = over > 2 && most;
+            let new = self.over[slot] == 0;
+            // Cloth that lies on the body has no room for a weapon below it.
+            let s = slot / count;
+            let fits = || {
+                let bed = self.bed(pattern, s, self.cloth.place[s]);
+                bed.left > 2.0 * self.capsules[at].radius
+            };
+            if side < 0 && !(new && falls && fits()) {
+                self.over[slot] = -1;
+            } else if falls || new && side > 0 && most {
+                self.over[slot] = 1;
+            }
+        }
+        for (at, &[over, below]) in votes.iter().enumerate() {
+            // The last folds over a weapon come down when the skirt hangs below it again.
+            let hangs = below > 2 && below > 2 * over;
+            let mut under = false;
+            for s in part.samples.clone() {
+                let side = &mut self.over[s * count + at];
+                if hangs {
+                    *side = (*side).min(0);
+                }
+                under |= *side > 0;
+            }
+            self.under[guide * count + at] = under;
+        }
+    }
+
     /// Finds the weapons that a sample meets.
     fn touch_props(
         &mut self,
@@ -1811,11 +1926,21 @@ impl Drape {
         let skirt = pattern.cut.skirt[guide];
         let mut bed = None;
         let thick = thick + 0.004 + pattern.cut.above(guide, super::pattern::LAYER);
-        let mut near = 0;
-        for at in 0..self.capsules.len() {
+        let count = self.capsules.len();
+        let below = thick - pattern.cut.above(guide, super::pattern::LAYER)
+            + pattern.cut.below(guide, super::pattern::LAYER);
+        let (mut near, mut wide) = (0, 0);
+        for at in 0..count {
+            let under = skirt && self.over[s * count + at] > 0;
             if at % 4 == 0 {
                 near = rods[at / 4].near(p, p - was, thick + SLACK);
+                wide = if skirt && self.under[guide * count..][..count].contains(&true) {
+                    rods[at / 4].near(p, p - was, TELLS)
+                } else {
+                    0
+                };
             }
+            let near = if under { wide } else { near };
             let slot = s * self.capsules.len() + at;
             if near & (1 << (at % 4)) == 0 {
                 self.aside[slot] = Vec3::ZERO;
@@ -1826,7 +1951,7 @@ impl Drape {
                 now: new,
                 radius,
             } = self.capsules[at];
-            let room = radius + thick;
+            let room = radius + if under { below } else { thick };
             let a = on_line(p, new);
             let far = (p - a).length();
             // The place that the sample had against the weapon.
@@ -1841,17 +1966,28 @@ impl Drape {
             let mut way = Vec3A::from(self.aside[slot]);
             let start = from - on_line(from, new);
             // A weapon on the belt or in a hand is outside of a skirt, so it presses the skirt
-            // against the body and never to its side.
+            // against the body and never to its side. A skirt that fell over the weapon lies on
+            // it like a tent.
             if skirt {
-                let bed = *bed.get_or_insert_with(|| self.bed(pattern, s, p));
                 let along = (new[1] - new[0]).normalize_or_zero();
                 let gap = p - a;
+                let bed = if under {
+                    Bed {
+                        way: base.outer,
+                        left: f32::MAX,
+                    }
+                } else {
+                    *bed.get_or_insert_with(|| self.bed(pattern, s, p))
+                };
                 // The next part of the body changes from place to place for cloth that stands
                 // far off, and the cloth would bend around the weapon.
-                let own = -base.outer;
+                let own = if under { base.outer } else { -base.outer };
                 let alone = smooth((bed.left - NEXT) / NEXT) * smooth(2.0 * own.dot(bed.way));
                 let inner = bed.way.lerp(own, alone);
                 let inner = (inner - along * along.dot(inner)).normalize_or_zero();
+                if pattern.rules[guide].hilt && way.dot(inner) < 0.0 {
+                    way = Vec3A::ZERO;
+                }
                 let up = gap.dot(inner);
                 let beside = (gap - inner * up).length();
                 // How high the cloth lies over the middle of the weapon. The weapon is thinner
@@ -1868,14 +2004,18 @@ impl Drape {
                 if inner == Vec3A::ZERO
                     || beside * sin >= room
                     || far > PARTED
-                    || (far >= room + SLACK && !beyond)
+                    || (far >= room + SLACK && !beyond && !under)
                 {
                     self.aside[slot] = Vec3::ZERO;
                     continue;
                 }
                 let out = high - up;
                 let most = bed.left / inner.dot(bed.way).max(FACES);
-                let push = self.give_way(pattern, s, out, most);
+                let push = if under {
+                    out
+                } else {
+                    self.give_way(pattern, s, out, most)
+                };
                 self.aside[slot] = inner.into();
                 self.contacts.push(
                     Contact {

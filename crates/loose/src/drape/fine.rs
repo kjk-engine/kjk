@@ -44,6 +44,11 @@ const CLEARS: f32 = 0.002;
 /// of this.
 const FACING: f32 = 0.2;
 
+/// Cloth in the crease between two parts of the body comes out of the crease when the way is
+/// shorter than the first number. It stays there when the way is longer than the second one.
+/// In metres.
+const CREASE: [f32; 2] = [0.05, 0.08];
+
 /// Where the solver let a sample this deep into a limb, or on its other side, no
 /// point around the sample is pushed, in metres.
 const INSIDE: f32 = 0.01;
@@ -241,7 +246,11 @@ fn squeeze(
             if wants.iter().all(|want| want.1 <= LEAST) {
                 break;
             }
-            let push = between(Vec3A::ZERO, wants.iter().copied());
+            let push = between(
+                Vec3A::ZERO,
+                wants.iter().copied(),
+                pattern.rules[guide].crease,
+            );
             let far = push.length();
             if far <= LEAST {
                 break;
@@ -252,11 +261,44 @@ fn squeeze(
     }
 }
 
+/// The way out of the crease in which two surfaces meet, as the heel and the seat of a character
+/// who kneels, and how much of it counts. A point that only goes to the middle between the two
+/// lies in both of them, and they would show in front of the cloth before they meet.
+fn out_of_crease(
+    from: Vec3A,
+    sides: impl Iterator<Item = (Vec3A, f32, bool)> + Clone,
+) -> Option<(Vec3A, f32)> {
+    let sides = || (sides.clone()).map(|(way, left, _)| (way, left - from.dot(way)));
+    let (a, deep) = sides()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .filter(|side| side.1 > 0.0)?;
+    let (b, other) = sides()
+        .filter(|side| side.0.dot(a) < -FACING)
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    // The shortest way that brings the point out of both. Surfaces that lie flat on each other
+    // have none.
+    let cosine = a.dot(b);
+    let per = 1.0 - cosine * cosine;
+    let (x, y) = (deep - cosine * other, other - cosine * deep);
+    if per < 0.05 || x < 0.0 || y < 0.0 {
+        return None;
+    }
+    let way = (a * x + b * y) / per;
+    let [full, none] = CREASE;
+    let counts = smooth((none - way.length()) / (none - full));
+    (counts > 0.0).then_some((way, counts))
+}
+
 /// Moves a point out of all surfaces around it, from the push `from` on. Each surface has
 /// its way out, the push that it wants, and whether it is a foot. Between two surfaces that
 /// face each other and leave no room, the point ends in the middle. But a boot is hard, and
-/// the point always ends outside of it.
-fn between(from: Vec3A, sides: impl Iterator<Item = (Vec3A, f32, bool)> + Clone) -> Vec3A {
+/// the point always ends outside of it. With `crease`, the point comes out of both surfaces
+/// where they meet close by.
+fn between(
+    from: Vec3A,
+    sides: impl Iterator<Item = (Vec3A, f32, bool)> + Clone,
+    crease: bool,
+) -> Vec3A {
     const ROUNDS: u32 = 6;
     let mut push = from;
     for _ in 0..ROUNDS {
@@ -283,6 +325,9 @@ fn between(from: Vec3A, sides: impl Iterator<Item = (Vec3A, f32, bool)> + Clone)
             })
             .fold(0.0, f32::max);
         push += way * (more - (deep - HIDDEN).max(0.0)).max(0.0);
+    }
+    if crease && let Some((way, counts)) = out_of_crease(from, sides) {
+        push = push.lerp(from + way, counts);
     }
     push
 }
@@ -400,7 +445,9 @@ impl Shown {
             let k = hit.prime as usize;
             if hit.pinched {
                 let sides = hits.iter().map(|hit| (hit.way, hit.left, hit.first));
-                let whole = between(self.raised[k], sides);
+                let guide = cut.samples[usize::from(hit.sample)].guide;
+                let crease = pattern.rules[usize::from(guide)].crease;
+                let whole = between(self.raised[k], sides, crease);
                 let push = whole - self.raised[k];
                 // A point that now lies well above all surfaces is done.
                 let near = |hit: &Hit| hit.left - whole.dot(hit.way) > -CLEARS;
@@ -803,7 +850,8 @@ impl Drape {
                         return None;
                     }
                     self.other_part(pattern, skin, s, middle, size)
-                } else if cut.stays_out(guide, part) || self.is_away(pattern, s, part, size) {
+                } else if self.presses(pattern, guide, part) || self.is_away(pattern, s, part, size)
+                {
                     // `press` keeps a skirt below the arms.
                     None
                 } else {
@@ -886,8 +934,8 @@ impl Drape {
                         }
                     }
                 }
-                shown.lift[s] =
-                    between(Vec3A::ZERO, most.iter().copied().filter(|m| m.1 > f32::MIN));
+                let most = most.iter().copied().filter(|m| m.1 > f32::MIN);
+                shown.lift[s] = between(Vec3A::ZERO, most, pattern.rules[guide].crease);
                 shown.pinches.push(sides);
                 continue;
             }
@@ -974,6 +1022,7 @@ impl Drape {
         // This comes after `raise`, because the points there go up together with their
         // neighbours, and also those below an arm.
         self.press(pattern, (skin, &rods), &mut shown.prime, &mut shown.found);
+        self.tent(pattern, (&rods, &shown.normal), &mut shown.prime);
         shown.follow(pattern, false);
         if !cut.covers.is_empty() {
             let skin = if moves { &shown.skin } else { &self.skin };
