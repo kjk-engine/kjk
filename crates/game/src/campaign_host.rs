@@ -11,16 +11,23 @@
 //! Beside it is the file [`FILE`] with the whole universe. A game without flight reads only the
 //! first one. A save without the second one, for example of the same game before the mod was
 //! added, goes on from its one area.
+//!
+//! Two rules of `[session]` in the `mod.toml` need the same host without any flight. These are
+//! guests with characters of their own (`guests = "character"`), and a new module that not
+//! everybody goes to (`new_module`). In such a campaign nothing happens in open space.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU8;
 
 use net::session::msg::InstallRequest;
+use net::session::server::SeatKey;
 use sim::{
     Announcement, CellId, CellWorld, Level, Origin, Save, Seat, SimWorld, Snapshot, Universe,
     UniverseHead, UniverseLoadPolicy, UniverseMode, WorldConfig,
 };
+use sim_core::campaign::GuestPlays;
+use sim_core::universe::TransitionRule;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 
 use vfs::Discovery;
@@ -46,11 +53,29 @@ pub fn flies(profile: Option<&LoadedProfile>) -> bool {
     mods.into_iter().any(|own| own.manifest.space.flight)
 }
 
+/// Whether a campaign with the mods of `profile` needs a host with a universe.
+fn needs_universe(profile: Option<&LoadedProfile>) -> bool {
+    let mods = profile.into_iter().flat_map(|loaded| &loaded.solved_mods);
+    let rules = session::mod_campaign::session_rules(mods.map(|own| &own.manifest));
+    flies(profile)
+        || rules.guests == GuestPlays::Character
+        || rules.new_module != TransitionRule::Everybody
+}
+
 /// Whether `options` start such a campaign. A stage that is no area of the game does not.
-pub fn has_flight(options: &play::Options<'_>) -> bool {
+pub fn has_universe(options: &play::Options<'_>) -> bool {
     let is_area =
         options.save.is_some() || options.story.is_some() || crate::stage::is_area(options.stage);
-    is_area && options.replay.is_none() && flies(options.profile.as_deref())
+    is_area && options.replay.is_none() && needs_universe(options.profile.as_deref())
+}
+
+/// What the player reads who loads a save from open space without a mod whose ships fly.
+pub const MADE_IN_SPACE: &str = "This save was made in space, in a game with a mod whose ships fly. Turn on that mod in your profile and load the save again.";
+
+/// Refuses the save `id` when the player's character is in open space and no ship flies with the
+/// mods of this session (`flies`). Without the mod there is no such place.
+pub fn check_space(id: &str, flies: bool) -> Result<(), String> {
+    read(id).map_or(Ok(()), |saved| saved.needs_flights(flies))
 }
 
 /// The part of a save that only a campaign with flight has.
@@ -62,6 +87,8 @@ pub struct Saved {
     pub home: CellId,
     /// The modules that have a cell.
     pub known: BTreeMap<CellId, InstallRequest>,
+    /// The seats of guests with characters of their own. The key says whose seat it is.
+    pub keys: Vec<(Seat, SeatKey)>,
     /// The universe, as `UniverseHead::encode` makes it.
     pub head: Vec<u8>,
 }
@@ -81,6 +108,11 @@ impl Saved {
             out.string(&request.arrival);
             out.u8(request.seats);
             out.u8(request.players);
+        }
+        out.u8(self.keys.len() as u8);
+        for (seat, key) in &self.keys {
+            out.u8(seat.0);
+            out.bytes(&key.0);
         }
         out.section(&self.head);
         out.0
@@ -103,6 +135,9 @@ impl Saved {
             };
             known.insert(cell, request);
         }
+        let keys = (0..r.u8()?)
+            .map(|_| Ok((Seat(r.u8()?), SeatKey(r.array()?))))
+            .collect::<Result<_, DecodeError>>()?;
         let len = r.u32()? as usize;
         let head = r.take(len)?.to_vec();
         r.finish()?;
@@ -110,8 +145,23 @@ impl Saved {
             world,
             home,
             known,
+            keys,
             head,
         })
+    }
+
+    /// Whether the player's character is in a cell of open space.
+    fn is_in_space(&self) -> Result<bool, String> {
+        let head = UniverseHead::decode(&self.head).map_err(|why| why.to_string())?;
+        Ok(head.space.like(self.home) != self.home)
+    }
+
+    /// Refuses the save when it was made in space and no ship flies in this session (`flies`).
+    fn needs_flights(&self, flies: bool) -> Result<(), String> {
+        match !flies && self.is_in_space()? {
+            true => Err(MADE_IN_SPACE.to_string()),
+            false => Ok(()),
+        }
     }
 
     /// The area in which the players begin who load the save. A save that was made in space
@@ -183,6 +233,8 @@ pub struct About {
     pub players: Arc<AtomicU8>,
     /// What the areas that nobody has been to begin with.
     pub config: WorldConfig,
+    /// Whether ships fly in it.
+    pub flies: bool,
 }
 
 /// A campaign with flight before the first tick of its host.
@@ -193,6 +245,8 @@ pub struct Campaign {
     /// The area in which players begin whose game was in another campaign, and its world. They
     /// load it before they are told of the universe.
     pub first: (Announcement, Snapshot),
+    /// The seats that are kept for guests with characters of their own ([`Saved::keys`]).
+    pub keys: Vec<(Seat, SeatKey)>,
 }
 
 /// The session in which a save is loaded.
@@ -205,12 +259,12 @@ pub struct Session {
 
 impl Campaign {
     /// The campaign goes on from `world`, which is one area. `config` is what the areas that
-    /// nobody has been to begin with. `players` is that of the session that already runs, if
-    /// there is one ([`About::players`]).
+    /// nobody has been to begin with, and with `flies` ships fly between them. `players` is that
+    /// of the session that already runs, if there is one ([`About::players`]).
     pub fn of_world(
         mut world: SimWorld,
         installer: &Arc<Installer>,
-        config: WorldConfig,
+        (config, flies): (WorldConfig, bool),
         players: Option<Arc<AtomicU8>>,
     ) -> Result<Self, String> {
         let snapshot = world.snapshot();
@@ -248,7 +302,7 @@ impl Campaign {
             universe,
             (installer, stars),
             (known, active),
-            (players, config),
+            (players, config, flies),
             (first, snapshot),
         ))
     }
@@ -260,11 +314,12 @@ impl Campaign {
     pub fn of_saved(
         saved: &Saved,
         (installer, rules): (&Arc<Installer>, &Arc<rules::RuleBook>),
-        config: WorldConfig,
+        (config, flies): (WorldConfig, bool),
         settings: Option<&Settings>,
         party: Option<(&Save, u8)>,
         session: Option<Session>,
     ) -> Result<Self, String> {
+        saved.needs_flights(flies)?;
         let mut head = UniverseHead::decode(&saved.head).map_err(|why| why.to_string())?;
         head.primary_cell = saved.home;
         if let Some(session) = &session {
@@ -326,41 +381,48 @@ impl Campaign {
             .copied()
             .collect();
         let stars = Arc::clone(area.universe());
-        Ok(Self::new(
+        let campaign = Self::new(
             universe,
             (installer, stars),
             (Known::new(saved.known.clone()), &running),
-            (players, config),
+            (players, config, flies),
             (first, after),
-        ))
+        );
+        Ok(Self {
+            keys: saved.keys.clone(),
+            ..campaign
+        })
     }
 
     fn new(
         mut universe: Universe,
         (installer, stars): (&Arc<Installer>, Arc<space_api::UniverseCatalog>),
         (known, active): (Known, &[CellId]),
-        (players, config): (Players, WorldConfig),
+        (players, config, flies): (Players, WorldConfig, bool),
         first: (Announcement, Snapshot),
     ) -> Self {
-        universe.set_space_lives(true);
-        universe.set_space_traffic(true);
+        universe.set_space_lives(flies);
+        universe.set_space_traffic(flies);
         universe.set_moves_players(true);
         let about = About {
             known: known.clone(),
             players: Arc::clone(&players.now),
             config,
+            flies,
         };
         Self {
             universe,
             cells: CampaignCells::new(installer, stars, (known, active), players, config),
             about,
             first,
+            keys: Vec::new(),
         }
     }
 }
 
-/// Loads a game that one player plays alone, as `play::load` does. A campaign whose ships fly gets
-/// a host of its own. `save` is as for [`start`]. A run without a window has no settings.
+/// Loads a game that one player plays alone, as `play::load` does. A campaign that needs a
+/// universe gets a host of its own. `save` is as for [`start`]. A run without a window has no
+/// settings.
 pub fn play_alone(
     discovery: &Discovery,
     options: play::Options<'_>,
@@ -369,7 +431,10 @@ pub fn play_alone(
     status: &(dyn Fn(String) + Sync),
 ) -> Result<play::Loaded, String> {
     let profile = options.profile.clone();
-    if !has_flight(&options) {
+    if let Some(save) = save {
+        check_space(save, flies(profile.as_deref()))?;
+    }
+    if !has_universe(&options) {
         return play::load(discovery, &options);
     }
     let settings = has_settings.then(|| Settings::load().of_profile(profile.as_deref()));
@@ -398,6 +463,7 @@ pub fn start(
     status: &(dyn Fn(String) + Sync),
 ) -> Result<play::Loaded, String> {
     let saved = save.and_then(read);
+    let flies = flies(options.profile.as_deref());
     let begins = saved.as_ref().map(Saved::begins);
     // From here on they can name the area in which the save begins.
     let mut options = options;
@@ -406,7 +472,7 @@ pub fn start(
             // A lobby writes its party into the world of the save.
             let is_new_party = lobby.is_some() || begins.seats < options.seats;
             let from = (saved, begins, is_new_party);
-            Some(go_on(discovery, &mut options, from, settings))
+            Some(go_on(discovery, &mut options, from, (settings, flies)))
         }
         (_, Some(Err(why))) => Some(Err(why.clone())),
         _ => None,
@@ -418,7 +484,7 @@ pub fn start(
                 bevy::log::warn!(target: "saves", "only the area of the save goes on: {why}");
             }
             let mut loaded = play::load(discovery, &options)?;
-            let campaign = begin(&mut loaded.sim, settings)?;
+            let campaign = begin(&mut loaded.sim, (settings, flies))?;
             (loaded, campaign)
         }
     };
@@ -442,7 +508,7 @@ fn go_on<'a>(
     discovery: &Discovery,
     options: &mut play::Options<'a>,
     (saved, begins, is_new_party): (&Saved, &'a InstallRequest, bool),
-    settings: Option<&Settings>,
+    (settings, flies): (Option<&Settings>, bool),
 ) -> Result<(play::Loaded, Campaign), String> {
     // The area is loaded as for a new game. Its world comes from the host.
     let save = options.save.take();
@@ -451,7 +517,7 @@ fn go_on<'a>(
     (options.save, options.stage) = (save, stage);
     let loaded = loaded?;
     let installer = installer(&loaded.sim)?;
-    let config = loaded.sim.setup.world;
+    let config = (loaded.sim.setup.world, flies);
     let from = (installer, &loaded.sim.rules);
     let party = options.save.filter(|_| is_new_party);
     let party = party.map(|save| (save, options.seats));
@@ -460,7 +526,10 @@ fn go_on<'a>(
 }
 
 /// The campaign goes on from the world of `sim`, which was loaded for a game without flight.
-fn begin(sim: &mut SimSetup, settings: Option<&Settings>) -> Result<Campaign, String> {
+fn begin(
+    sim: &mut SimSetup,
+    (settings, flies): (Option<&Settings>, bool),
+) -> Result<Campaign, String> {
     let world = sim.world.take();
     let mut world = world.ok_or("the campaign does not begin in an area of the game")?;
     // The player's own game shows this until the first snapshot of the host is there.
@@ -468,7 +537,7 @@ fn begin(sim: &mut SimSetup, settings: Option<&Settings>) -> Result<Campaign, St
     let shown = SimWorld::from_snapshot_with_rules(&start, sim.level.clone(), sim.rules.clone());
     sim.world = Some(shown.map_err(|why| why.to_string())?);
     set(&mut world, settings);
-    Campaign::of_world(world, installer(sim)?, sim.setup.world, None)
+    Campaign::of_world(world, installer(sim)?, (sim.setup.world, flies), None)
 }
 
 fn installer(sim: &SimSetup) -> Result<&Arc<Installer>, String> {
@@ -488,6 +557,8 @@ pub fn load(
     asks: impl FnOnce(InstallRequest) -> Result<u64, String>,
 ) -> Result<(Campaign, Option<u64>), String> {
     let wrong = |why: String| format!("The save does not load: {why}");
+    check_space(id, about.flies)?;
+    let config = (about.config, about.flies);
     let (save, meta) = crate::save_view::read(id).map_err(wrong)?;
     let players = Arc::clone(&about.players);
     let saved = read(id).and_then(|saved| {
@@ -501,7 +572,7 @@ pub fn load(
         let tick = asks(InstallRequest { seats, ..begins })?;
         let session = Some(Session { tick, players });
         let from = (installer, rules);
-        let campaign = Campaign::of_saved(&saved, from, about.config, settings, party, session);
+        let campaign = Campaign::of_saved(&saved, from, config, settings, party, session);
         return Ok((campaign.map_err(wrong)?, meta.played));
     }
     let place = save.snapshot.place.as_ref();
@@ -518,7 +589,7 @@ pub fn load(
     let world = play::from_save(&save, &level, seats, Some(tick), Arc::clone(rules));
     let (mut world, _) = world.map_err(wrong)?;
     set(&mut world, settings);
-    let campaign = Campaign::of_world(world, installer, about.config, Some(players));
+    let campaign = Campaign::of_world(world, installer, config, Some(players));
     Ok((campaign.map_err(wrong)?, meta.played))
 }
 
@@ -526,20 +597,35 @@ pub fn load(
 pub struct Copy {
     /// The cell with the character of the player.
     pub save: Save,
-    home: CellId,
     pub level: Level,
-    /// What the universe is, for [`Saved::head`].
+    pub rest: Rest,
+}
+
+/// What a save has beside its world.
+pub struct Rest {
+    home: CellId,
     head: UniverseHead,
 }
 
-impl Copy {
-    /// The rest of the save, whose world was written with the hash `world`.
-    pub fn saved(&self, world: blake3::Hash, known: &Known) -> Saved {
-        Saved {
-            world: *world.as_bytes(),
-            home: self.home,
-            known: known.all(),
-            head: self.head.encode(),
+impl Rest {
+    /// Makes [`FILE`] on the thread that writes the save. That thread says the hash of the world
+    /// that it has written. `known` are the modules with a cell, and `keys` is as in
+    /// [`Saved::keys`].
+    pub fn into_file(
+        self,
+        known: BTreeMap<CellId, InstallRequest>,
+        keys: Vec<(Seat, SeatKey)>,
+    ) -> impl FnOnce(blake3::Hash) -> Vec<u8> + Send + 'static {
+        let Self { home, head } = self;
+        move |world| {
+            let saved = Saved {
+                world: *world.as_bytes(),
+                home,
+                known,
+                keys,
+                head: head.encode(),
+            };
+            saved.encode()
         }
     }
 }
@@ -573,9 +659,8 @@ pub fn copy(universe: &mut Universe, seat: Seat) -> Result<Copy, String> {
             feat_labels: world.feat_labels(),
             mods: world.saved_mods(),
         },
-        home,
         level,
-        head,
+        rest: Rest { home, head },
     })
 }
 

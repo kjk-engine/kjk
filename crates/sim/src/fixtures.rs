@@ -302,6 +302,11 @@ fn fill(save: &mut Save, ground: &Level) {
         npc: 0,
         at_ms: 500,
     });
+    snapshot.absent.push(crate::snapshot::Absent {
+        seat: crate::Seat(2),
+        since_ms: 600,
+        is: crate::snapshot::Absence::Follows,
+    });
     snapshot.shots = (snapshot.crafts.iter())
         .map(|(shooter, _)| sim_world::craft::CraftShot {
             kind: InternId::of("fixture:shot/laser"),
@@ -1056,6 +1061,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         paused_by: _,
         ready: _,
         kept: _,
+        absent: _,
         leading: _,
         solo: _,
         minigame: _,
@@ -1100,7 +1106,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
         world_fade_in, video_effect, talk, goods, spawned, visitors, roster, progress, personas,
-        seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
+        seats_held, lost, in_combat, paused_by, ready, kept, absent, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
         targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, crafts, shots, shared, authority, ids, next_cell,
         active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events, contacts, mod_data,

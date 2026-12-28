@@ -66,6 +66,7 @@ fn sample(own_slot: usize) -> ViewModel {
                 slot: 0,
                 player: "host".into(),
             }),
+            own_characters: false,
             companions: vec![
                 companion(0, "Carth Onasi", played(1, "Mia")),
                 companion(1, "Bastila Shan", played(2, "Kalle")),
@@ -501,6 +502,47 @@ fn droids() -> Check {
     )
 }
 
+/// A game whose guests play characters of their own. A guest cannot choose
+/// anybody, and the description strip says when the choice comes. The host
+/// chooses as in every other lobby.
+fn own_characters() -> Check {
+    let with = |own_slot| {
+        let mut vm = sample(own_slot);
+        if let Some(lobby) = vm.lobby.as_mut() {
+            lobby.own_characters = true;
+            for slot in lobby.slots.iter_mut().skip(1).flatten() {
+                slot.character = crate::strings::bytes(crate::strings::LOBBY_OWN_CHARACTER);
+                slot.class_level.clear();
+                slot.portrait = None;
+            }
+        }
+        vm
+    };
+    let (host, guest) = (with(0), with(2));
+    let chosen: Vec<Vec<Intent>> = ["BTN_NPC0", "BTN_NPC1", "BTN_NPC3"]
+        .map(|tag| pressed(&guest, tag))
+        .into();
+    let told = words(&guest, Some("BTN_NPC3"), "LBL_DESC");
+    let slot = words(&guest, None, "LBL_SLOT2");
+    let filled = pressed(&host, "BTN_NPC3");
+    let ready = pressed(&guest, "BTN_DONE");
+    let ok = chosen.iter().all(Vec::is_empty)
+        && told.contains(crate::strings::LOBBY_OWN_CHARACTERS)
+        && slot.contains("Own character")
+        && filled == lobby(LobbyIntent::Fill(2))
+        && ready == lobby(LobbyIntent::Ready(false));
+    check(
+        "lobby_own_characters",
+        if ok {
+            Ok("a guest chooses nobody and reads when the choice comes".into())
+        } else {
+            Err(format!(
+                "the guest's presses {chosen:?}, told {told:?}, slot {slot:?}, the host's press {filled:?}, ready {ready:?}"
+            ))
+        },
+    )
+}
+
 /// Combat rules cycle through Jedi Academy, Advanced, and Classic (No JA)
 /// when the host has Jedi Academy installed, and stay locked to Classic when
 /// the host lacks Jedi Academy.
@@ -673,6 +715,7 @@ pub(super) fn all() -> Vec<Check> {
         presses(),
         descriptions(),
         droids(),
+        own_characters(),
         combat_rules(),
         built(),
         twelve_companions(),

@@ -169,6 +169,8 @@ mod mod_calls;
 pub(crate) mod mod_campaign;
 pub use mod_campaign::MOST_SKIP_S;
 #[cfg(feature = "probes")]
+pub mod guest_probes;
+#[cfg(feature = "probes")]
 pub mod interact_probes;
 pub(crate) mod mod_factions;
 pub(crate) mod mod_interact;
@@ -1003,6 +1005,7 @@ pub struct SimWorld {
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
     craft_rows: crafts::CraftRows,
     chart_rows: QueryState<&'static sim_world::travel::Charts>,
+    absent_rows: QueryState<state::AbsentRow, bevy_ecs::query::Allow<Away>>,
     live_ids_scratch: Vec<SimId>,
     needs_full_prune: bool,
 }

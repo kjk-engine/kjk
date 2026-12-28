@@ -403,6 +403,9 @@ pub enum Action {
     /// A guest says who its own character is, as its player chose it in
     /// character creation (`world::scripts::own_character`). It counts once.
     MakeCharacter(Box<crate::creation::Creation>),
+    /// A guest brings its character from a save of its own (`crate::brought`). It counts once,
+    /// and only where the project allows it.
+    BringCharacter(Box<crate::brought::Brought>),
     /// What the AI pilots do who fly in the squad of the player's ship.
     OrderWing(WingOrder),
     /// What the player's ship does by itself, without anybody who steers it.
@@ -1129,6 +1132,7 @@ const ANSWER_TRADE: u8 = 96;
 const SKIP_TIME: u8 = 97;
 const USE_SCREEN: u8 = 98;
 const ORDER_CRAFT: u8 = 99;
+const BRING_CHARACTER: u8 = 100;
 const ANSWER_AGREEMENT: u8 = 120;
 const GIVE_UP: u8 = 121;
 
@@ -1690,6 +1694,10 @@ impl Action {
                 out.u8(MAKE_CHARACTER);
                 creation.encode(out);
             }
+            Action::BringCharacter(brought) => {
+                out.u8(BRING_CHARACTER);
+                brought.encode(out);
+            }
             Action::OrderWing(order) => {
                 out.u8(ORDER_WING);
                 out.u8(*order as u8);
@@ -2053,6 +2061,9 @@ impl Action {
             MAKE_CHARACTER => {
                 Action::MakeCharacter(Box::new(crate::creation::Creation::decode(input)?))
             }
+            BRING_CHARACTER => {
+                Action::BringCharacter(Box::new(crate::brought::Brought::decode(input)?))
+            }
             ORDER_WING => Action::OrderWing(WingOrder::decode(input)?),
             ORDER_HELM => Action::OrderHelm(HelmOrder::decode(input)?),
             ORDER_CRAFT => Action::OrderCraft(CraftOrder::decode(input)?),
@@ -2146,7 +2157,7 @@ impl Action {
             Action::InCell { action, .. }
                 if matches!(
                     **action,
-                    Action::EnterSeat { .. } | Action::MakeCharacter(_)
+                    Action::EnterSeat { .. } | Action::MakeCharacter(_) | Action::BringCharacter(_)
                 ) =>
             {
                 ActionRoute::SeatCell
@@ -2249,6 +2260,7 @@ impl Action {
             | Action::CrossLink { .. }
             | Action::EnterSeat { .. }
             | Action::MakeCharacter(_)
+            | Action::BringCharacter(_)
             | Action::OrderWing(_)
             | Action::OrderHelm(_)
             | Action::OrderCraft(_)
@@ -2331,6 +2343,7 @@ impl Action {
             | Action::CellReady { .. }
             | Action::EnterSeat { .. }
             | Action::MakeCharacter(_)
+            | Action::BringCharacter(_)
             | Action::OrderWing(_)
             | Action::OrderHelm(_)
             | Action::OrderCraft(_)

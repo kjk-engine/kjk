@@ -1183,6 +1183,7 @@ pub(crate) fn assemble(
         ready: None,
         // The companions stay kept for their seats.
         kept: before.kept.clone(),
+        absent: before.absent.clone(),
         // The party table names the leader's body again once the world
         // stands (`world::lent`).
         leading: None,
@@ -1242,6 +1243,26 @@ impl Fallback {
             level.name()
         )
     }
+}
+
+/// Where the soles of a character are that comes to somebody who stands at `at` in `level` and
+/// looks along `yaw`. Everybody in `taken` keeps the place. `at` and the answer are in metres, and
+/// `taken` are the origins of the others in units.
+pub(crate) fn beside(level: &Level, at: [f32; 3], yaw: f32, taken: &[[f32; 3]]) -> [f32; 3] {
+    let spot = Spot {
+        position: [at[0], at[1], at[2] + motion::SOLE_Z * UNIT],
+        yaw,
+    };
+    let taken: Vec<_> = taken.iter().map(|origin| (*origin, APART)).collect();
+    let stood = stand_players(level, None, spot, &taken, 1);
+    let origin = stood.origins.first();
+    origin.map_or(spot.position, |origin| {
+        [
+            origin[0] * UNIT,
+            origin[1] * UNIT,
+            (origin[2] + motion::SOLE_Z) * UNIT,
+        ]
+    })
 }
 
 /// Finds places for `count` players who arrive at `spot`. `states` are those of the level's

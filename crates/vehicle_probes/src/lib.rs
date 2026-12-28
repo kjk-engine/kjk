@@ -26,6 +26,7 @@ pub mod engine_parts;
 pub mod fair;
 pub mod forced;
 mod getting_in;
+pub mod guests;
 pub mod guns;
 pub mod handoffs;
 pub mod hawk;

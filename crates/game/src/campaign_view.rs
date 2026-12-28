@@ -17,8 +17,9 @@ use sim::notice::Notice;
 use crate::campaign_host::{self, Campaign};
 use crate::net_join::Joined;
 use crate::own_host::{Order, Word};
-use crate::save_thread::{Slot, Stored};
+use crate::save_thread::{Asker, Beside, Slot, Writing};
 use crate::save_view::{Autosaved, Played, SaveOutcome, SaveRequest, Saved, party_now};
+use crate::scene::Headless;
 use crate::settings::Settings;
 use crate::sim_host::{
     AutosaveDue, FromSave, Frozen, MenuHush, Recorded, ReloadRequest, SaveRecord, WorldHere,
@@ -32,7 +33,7 @@ const NO_ANSWER: &str = "The host of the game does not answer.";
 
 /// What runs after the frame of the joined player (`net_join::advance`).
 pub(crate) fn systems() -> ScheduleConfigs<ScheduleSystem> {
-    (hear, load, save, autosave, settle_choices, hold)
+    (hear, load, save, autosave, tell, settle_choices, hold)
         .chain()
         .run_if(hosts)
 }
@@ -65,6 +66,20 @@ struct Autosaves {
 struct Asked {
     autosave: bool,
     is_loaded: bool,
+}
+
+/// The save of the campaign that another thread writes now. The next one waits for it, and so
+/// does a save that is loaded.
+#[derive(Resource, Default)]
+pub(crate) struct Writes(Option<Writing>);
+
+/// The program ends. The save that another thread writes is finished first.
+pub(crate) fn finish_save(mut exits: MessageReader<AppExit>, mut writes: ResMut<Writes>) {
+    if exits.read().next().is_some()
+        && let Some(writing) = &mut writes.0
+    {
+        writing.wait();
+    }
 }
 
 /// Does what the host says to the player's own game.
@@ -110,11 +125,14 @@ fn load(
     mut joined: ResMut<Joined>,
     mut request: ResMut<ReloadRequest>,
     (settings, played): (Option<Res<Settings>>, Option<ResMut<Played>>),
-    (ui, asked): (Option<ResMut<Ui>>, Option<ResMut<Asked>>),
+    (ui, asked, writes): (Option<ResMut<Ui>>, Option<ResMut<Asked>>, Res<Writes>),
     mut kept: Local<Kept>,
 ) {
     if joined.is_added() {
         *kept = Kept::default();
+    }
+    if writes.0.is_some() {
+        return;
     }
     let mut refused = None;
     if let Some(id) = request.0.take() {
@@ -192,14 +210,14 @@ fn begin(joined: &mut Joined, id: &str, settings: Option<&Settings>) -> Result<L
     Ok(loads)
 }
 
-/// Writes the campaign as it is now into `slot`.
+/// Copies the campaign as it is now. Another thread writes it into `slot`.
 fn write(
     joined: &mut Joined,
-    slot: Slot,
+    (slot, asker): (Slot, Asker),
     names: (String, String),
     made: Recorded,
     movie: bool,
-) -> Result<Stored, String> {
+) -> Result<Writing, String> {
     if movie {
         return Err("You cannot save during a movie.".into());
     }
@@ -208,26 +226,29 @@ fn write(
     }
     let seat = joined.joining.seat;
     let host = joined.campaign().ok_or(NO_ANSWER)?;
+    let keys = host.keys().ok_or(NO_ANSWER)?;
     let copy = host.look(move |universe| campaign_host::copy(universe, seat));
-    let copy = copy.ok_or(NO_ANSWER)??;
-    let saved = (copy.save.clone(), copy.level.clone());
-    let written = task_of(saved, (None, slot), names, made)?.run()?;
-    let known = &host.about().ok_or(NO_ANSWER)?.known;
-    let universe = copy.saved(written.hash, known).encode();
-    let root = crate::save_view::folder().ok_or("no folder for saves here")?;
-    saves::write_shot(&root, &written.id, campaign_host::FILE, &universe)?;
-    Ok(written)
+    let campaign_host::Copy { save, level, rest } = copy.ok_or(NO_ANSWER)??;
+    let known = host.about().ok_or(NO_ANSWER)?.known.all();
+    let mut task = task_of((save, level), (None, slot), names, made)?;
+    task.beside = Some(Beside {
+        file: campaign_host::FILE,
+        bytes: Box::new(rest.into_file(known, keys)),
+    });
+    Writing::start(task, asker)
 }
 
-/// Makes the save that the player asked for, and sends the others a copy.
+/// Makes the save that the player asked for.
 fn save(
     mut joined: ResMut<Joined>,
-    mut request: ResMut<SaveRequest>,
+    (mut request, mut writes): (ResMut<SaveRequest>, ResMut<Writes>),
     mut outcome: ResMut<SaveOutcome>,
     (made, record): (Option<Res<crate::character::Made>>, SaveRecord),
     showing: Option<Res<crate::movie_view::Showing>>,
-    settings: Option<Res<Settings>>,
 ) {
+    if writes.0.is_some() {
+        return;
+    }
     let Some(asked) = request.0.take() else {
         return;
     };
@@ -241,24 +262,56 @@ fn save(
     };
     let movie = showing.is_some_and(|showing| showing.0);
     let names = (asked.name, asked.area);
-    let written = write(&mut joined, Slot::Named(asked.slot), names, recorded, movie);
-    if let (Ok(written), Some(host)) = (&written, joined.campaign())
+    let of = (Slot::Named(asked.slot), Asker::Player { on_screen });
+    match write(&mut joined, of, names, recorded, movie) {
+        Ok(writing) => writes.0 = Some(writing),
+        Err(why) => {
+            warn!(target: "saves", "not saved: {why}");
+            let result = Err(why);
+            outcome.0 = Some(Saved { result, on_screen });
+        }
+    }
+}
+
+/// Tells of the save that another thread wrote, when it is done, and sends the other players a
+/// copy. A run without a window does not measure its frames, so it waits for the save. A script
+/// finds the file in the same frame.
+fn tell(
+    mut joined: ResMut<Joined>,
+    mut writes: ResMut<Writes>,
+    (mut outcome, mut autosaved): (ResMut<SaveOutcome>, ResMut<Autosaved>),
+    (settings, headless): (Option<Res<Settings>>, Option<Res<Headless>>),
+) {
+    let waits = headless.is_some_and(|headless| headless.0);
+    let is_done = |writing: &mut Writing| waits || writing.is_done();
+    let Some(writing) = writes.0.take_if(is_done) else {
+        return;
+    };
+    let (asker, stored) = writing.finish();
+    let Asker::Player { on_screen } = asker else {
+        match stored {
+            Ok(_) => autosaved.0 = true,
+            Err(why) => warn!(target: "saves", "no autosave: {why}"),
+        }
+        return;
+    };
+    if let (Ok(stored), Some(host)) = (&stored, joined.campaign())
         && !host.is_alone()
     {
         let install = settings.map_or_else(
             || Settings::load().host_id().to_string(),
             |settings| settings.host_id().to_string(),
         );
-        let of = (&written.meta, &written.copy[..]);
-        host.order(Order::Copy(copy_of(of, &written.id, install, || {
+        let of = (&stored.meta, &stored.copy[..]);
+        host.order(Order::Copy(copy_of(of, &stored.id, install, || {
             "host".into()
         })));
     }
-    if let Err(why) = &written {
+    if let Err(why) = &stored {
         warn!(target: "saves", "not saved: {why}");
     }
     outcome.0 = Some(Saved {
-        result: written.map(|written| written.id),
+        result: stored.map(|stored| stored.id),
         on_screen,
     });
 }
@@ -273,7 +326,7 @@ fn autosave(
         Option<ResMut<Asked>>,
         Option<Res<crate::sim_host::PresentedSnapshot>>,
     ),
-    mut autosaved: ResMut<Autosaved>,
+    mut writes: ResMut<Writes>,
     (made, from_save, mut commands): (
         Option<Res<crate::character::Made>>,
         Option<Res<FromSave>>,
@@ -325,7 +378,7 @@ fn autosave(
     }
     let now = Instant::now();
     let is_soon = |tried: Instant| now - tried < Duration::from_secs(1);
-    if !own.due.owed || own.due.tried.is_some_and(is_soon) {
+    if !own.due.owed || writes.0.is_some() || own.due.tried.is_some_and(is_soon) {
         return;
     }
     own.due.tried = Some(now);
@@ -339,10 +392,16 @@ fn autosave(
     let movie = showing.is_some_and(|showing| showing.0);
     let planet = ui::screens::save_groups::planet_and_area(&area).0;
     let names = (planet.to_string(), area);
-    match write(&mut joined, Slot::Auto, names, recorded, movie) {
-        Ok(_) => {
+    match write(
+        &mut joined,
+        (Slot::Auto, Asker::Game),
+        names,
+        recorded,
+        movie,
+    ) {
+        Ok(writing) => {
             own.due.made(time_ms);
-            autosaved.0 = true;
+            writes.0 = Some(writing);
         }
         // The game cannot be saved in this moment. The autosave waits.
         Err(why) if why.starts_with("You cannot save") => {

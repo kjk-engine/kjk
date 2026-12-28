@@ -247,6 +247,8 @@ struct TickPlan {
     physics: BTreeMap<CellId, CellPhysics>,
     /// The crafts that have an inside of their own.
     insides: Insides,
+    /// The cells inside of ships.
+    decks: BTreeSet<CellId>,
     /// What characters in there repair.
     repairs: FromInside,
     /// Where the cells are in the galaxy. It is empty in a game without mods that could ask.
@@ -289,7 +291,7 @@ impl TickPlan {
         if let Some(physics) = self.physics.get(&id) {
             *world.resource_mut::<CellPhysics>() = *physics;
         }
-        *world.resource_mut::<Insides>() = self.insides.clone();
+        *world.resource_mut::<Insides>() = self.insides.seen_from(self.decks.contains(&id));
         *world.resource_mut::<FromInside>() = self.repairs.clone();
         *world.resource_mut::<CellPlace>() = self
             .places
@@ -1789,6 +1791,7 @@ impl Universe {
                 })
                 .collect(),
             insides: Insides::new(self.ships_with_insides()),
+            decks: self.decks().into_keys().collect(),
             repairs: FromInside::new(self.repairs_inside(input)),
             places: self.places_for_mods(),
             own_ships: self.ships_for_scripts(),

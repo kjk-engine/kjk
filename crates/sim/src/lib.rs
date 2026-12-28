@@ -22,6 +22,7 @@ pub mod action;
 #[cfg(feature = "probes")]
 pub mod airlock_probes;
 mod anchor;
+pub mod brought;
 pub mod campaign;
 mod campaign_merge;
 mod cell_index;
@@ -365,4 +366,4 @@ pub use world::{
 #[cfg(feature = "probes")]
 pub use world::{battle_ring_probes, minds_probes, tactic_probes};
 #[cfg(feature = "probes")]
-pub use world::{interact_probes, mod_probes, screen_probes};
+pub use world::{guest_probes, interact_probes, mod_probes, screen_probes};

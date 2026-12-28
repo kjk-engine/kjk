@@ -93,6 +93,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::all());
     checks.extend(menus::join());
     checks.extend(menus::new_or_load());
+    checks.extend(menus::bring());
     checks.extend(menus::campaign());
     checks.extend(menus::saves());
     checks.extend(menus::save_cheats());

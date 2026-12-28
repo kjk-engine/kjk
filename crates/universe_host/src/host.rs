@@ -306,6 +306,9 @@ pub struct UniverseHost {
     rooms: BTreeMap<CellId, InternId>,
     /// No module starts ([`Self::stay`]).
     stays: bool,
+    /// The seats of the players who have a character are kept for good
+    /// ([`Self::keeping_seats`]).
+    keeps_seats: bool,
     /// The caller holds the game ([`Self::hold`]).
     is_held: bool,
     /// The last tick that the universe takes although the caller holds the game.
@@ -380,6 +383,7 @@ impl UniverseHost {
             over_areas: BTreeSet::new(),
             rooms: BTreeMap::new(),
             stays: false,
+            keeps_seats: false,
             is_held: false,
             answers_until: 0,
             refused: Vec::new(),
@@ -399,6 +403,15 @@ impl UniverseHost {
     #[must_use]
     pub fn stay(mut self) -> Self {
         self.stays = true;
+        self
+    }
+
+    /// With `keeps` the seat of a guest who has a character is kept for good
+    /// (`Server::keep_for_good`), because the character belongs to that player. The first seat
+    /// belongs to the player who hosts and is not kept.
+    #[must_use]
+    pub fn keeping_seats(mut self, keeps: bool) -> Self {
+        self.keeps_seats = keeps;
         self
     }
 
@@ -853,6 +866,10 @@ impl UniverseHost {
         }
         self.change_cells(server, moment.tick);
         self.welcome(server, &view.without);
+        if self.keeps_seats {
+            let guests = view.seated.into_iter().filter(|seat| *seat != Seat(0));
+            server.keep_for_good(guests.collect());
+        }
         self.let_leave(now, &view.departing);
         view.frames
     }

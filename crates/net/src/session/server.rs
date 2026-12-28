@@ -66,7 +66,7 @@ mod places;
 mod throttle;
 mod view;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -178,6 +178,9 @@ impl SeatKey {
         (token != 0).then_some(SeatKey(key))
     }
 }
+
+/// A seat that is kept until this moment is kept for good.
+pub const FOR_GOOD: NetTime = NetTime(u64::MAX);
 
 /// A player who was sent to another server.
 struct SentAway {
@@ -906,6 +909,8 @@ pub struct Server {
     asked: VecDeque<Peer>,
     scratch: Vec<u8>,
     reserved: Vec<Reserved>,
+    /// `keep_for_good`.
+    kept_for_good: BTreeSet<Seat>,
     sent_away: Vec<SentAway>,
     /// Players' actions not yet stepped, by seat in arrival order.
     actions: Vec<(Seat, sim::action::Action)>,
@@ -985,6 +990,7 @@ impl Server {
             asked: VecDeque::new(),
             scratch: Vec::new(),
             reserved: Vec::new(),
+            kept_for_good: BTreeSet::new(),
             sent_away: Vec::new(),
             actions: Vec::new(),
             next_copy: 0,
@@ -1753,6 +1759,35 @@ impl Server {
         is_open
     }
 
+    /// When a player of one of these `seats` leaves, also on purpose, the seat is kept for this
+    /// player as long as the server runs. This is for players whose own characters stay in the
+    /// world without them. Only the player's token gets such a seat back.
+    pub fn keep_for_good(&mut self, seats: BTreeSet<Seat>) {
+        self.kept_for_good = seats;
+    }
+
+    /// The seats of the players who are here, or their slots in the co-op lobby. Each has the
+    /// key of its player's token.
+    pub fn keys_here(&self) -> Vec<(Seat, SeatKey)> {
+        let here = self.connections.iter().flatten();
+        here.filter_map(|slot| Some((slot.conn.seat, SeatKey::of(slot.conn.token)?)))
+            .collect()
+    }
+
+    /// The seats of `keep_for_good` whose players are here, and those that are kept for good
+    /// already. Each has the key of its player's token.
+    pub fn keys_for_good(&self) -> Vec<(Seat, SeatKey)> {
+        let mut here = self.keys_here();
+        here.retain(|(seat, _)| self.kept_for_good.contains(seat));
+        let away = self.reserved.iter().filter(|kept| kept.until == FOR_GOOD);
+        let mut keys: Vec<(Seat, SeatKey)> = here
+            .into_iter()
+            .chain(away.map(|kept| (kept.seat, kept.key)))
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
     /// The player who hosts will not play in this process, but joins like the others. Keeps a
     /// seat until `until` for that player, whose token has the key `key`. It is the first
     /// seat when nobody has it, and else the one that a co-op lobby gave to the host. The answer
@@ -1879,6 +1914,9 @@ impl Server {
         let (index, token) = match (live, back) {
             (Some((old, seat, token)), _) => {
                 self.end(now, old, Refusal::Kicked("joined again".into()), false);
+                if let Some(key) = SeatKey::of(token) {
+                    self.end_reserve(key);
+                }
                 (usize::from(seat.0), token)
             }
             (None, Some((at, token))) => {
@@ -3309,7 +3347,8 @@ impl Server {
     /// Ends a connection (telling the peer, with `tell`). A seat whose
     /// player timed out is kept for its token `RECONNECT_US`; any other
     /// is free at once. In the lobby no seat is kept: the slot and its
-    /// companion are free at once.
+    /// companion are free at once. A seat of `keep_for_good` is kept in
+    /// both, unless the player goes to another server.
     fn end(&mut self, now: NetTime, peer: Peer, why: Refusal, tell: bool) {
         let Some(slot_idx) = self.peer_to_slot.remove(&peer) else {
             return;
@@ -3320,14 +3359,18 @@ impl Server {
         if let Some(seat) = self.seats.get_mut(usize::from(slot.conn.seat.0)) {
             seat.vacate(None);
         }
-        if why == Refusal::Timeout
-            && self.lobby.is_none()
-            && let Some(key) = SeatKey::of(slot.conn.token)
-        {
+        let is_for_good = self.kept_for_good.contains(&slot.conn.seat);
+        let until = match why {
+            Refusal::Moved { .. } => None,
+            _ if is_for_good => Some(FOR_GOOD),
+            Refusal::Timeout if self.lobby.is_none() => Some(now.plus(RECONNECT_US)),
+            _ => None,
+        };
+        if let (Some(until), Some(key)) = (until, SeatKey::of(slot.conn.token)) {
             self.reserved.push(Reserved {
                 key,
                 seat: slot.conn.seat,
-                until: now.plus(RECONNECT_US),
+                until,
             });
         }
         self.leave_cells(&slot.conn);

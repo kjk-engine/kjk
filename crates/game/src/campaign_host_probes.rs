@@ -36,6 +36,7 @@ fn saved() -> Result<Saved, String> {
             (CellId(5), request("tat_m17ab")),
         ]
         .into(),
+        keys: Vec::from_iter(SeatKey::of(7).map(|key| (Seat(2), key))),
         head: universe.to_head().encode(),
     })
 }
@@ -66,6 +67,31 @@ fn is_read_again() -> Result<String, String> {
     )
 }
 
+/// A save that was made in space needs the mod with the flights, and says so. A save that was made
+/// in an area does not.
+fn needs_flights() -> Result<String, String> {
+    let (mut universe, home) = vehicle_probes::landing::in_space()?;
+    let in_space = Saved {
+        world: [0; 32],
+        home,
+        known: [(FIRST, request("field"))].into(),
+        keys: Vec::new(),
+        head: universe.to_head().encode(),
+    };
+    let without = in_space.needs_flights(false);
+    let with = in_space.needs_flights(true);
+    let on_ground = saved()?.needs_flights(false);
+    check(
+        home != FIRST
+            && without == Err(MADE_IN_SPACE.to_string())
+            && with.is_ok()
+            && on_ground.is_ok(),
+        format!(
+            "without the mod a save in space says {without:?}, and with it {with:?}. A save in an area says {on_ground:?}"
+        ),
+    )
+}
+
 /// A module keeps its cell, and a new one gets a number that nobody had.
 fn keeps_numbers() -> Result<String, String> {
     let known = Known::new(saved()?.known);
@@ -91,5 +117,6 @@ pub fn probes() -> Checks {
     vec![
         ("the universe of a save is read again", is_read_again()),
         ("modules keep their cells", keeps_numbers()),
+        ("a save made in space needs flights", needs_flights()),
     ]
 }

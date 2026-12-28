@@ -173,7 +173,9 @@ area at a time. A mod turns this on in its `mod.toml`.
 flight = true
 ```
 
-Without this line in any mod, both games play as they always did.
+Without this line in any mod, both games play as they always did. Two session rules also give
+a campaign several areas at a time, but no flights. They are `guests = "character"` and a
+`new_module` that does not move everybody (`docs/modding-sdk/campaign.md`).
 
 With it the game keeps running while it loads another area. These are the differences.
 
@@ -200,6 +202,10 @@ The game saves such a campaign like any other. The save has the area of the play
 in the same form as every other save. The file `universe.kjku` beside it has all other areas,
 the ships and open space. If the game cannot use this file, it goes on from the one area and
 says so. This happens when the file is damaged, or when the save was made with other records.
+
+A save that was made in space needs the mod that turns flights on. Without such a mod the game does
+not load it. The message says that the save was made in space and that the mod has to be turned on
+in the profile. The save itself does not change, so it loads again when the mod is back.
 
 Several players can play such a campaign together. The host starts it in the co-op lobby or with
 `kjk host`, as any other game. When the player on the first seat leaves for good, the player who
@@ -701,10 +707,14 @@ group `ports into areas`.
 `crates/sim/src/universe_modules.rs` brings players to another module without an install. The host
 allows it with `Universe::set_moves_players`. [`NET.md`](NET.md) describes the messages.
 
-`crates/game/src/campaign_host.rs` starts the host of a campaign with flights, and
+`crates/game/src/campaign_host.rs` starts the host of a campaign with several areas, and
 `crates/game/src/campaign_cells.rs` gives each module its cell. `crates/game/src/landing_view.rs`
 draws the way down for `masked`. The checks are the groups `view of a landing` and `saves with
 flights` of `kjk sim probes`, and the group `sessions with cells` of `kjk net probes`.
+
+The thread that writes saves (`crates/game/src/save_thread.rs`) also writes `universe.kjku`. It writes
+the save first, then this file with the hash of the save. The campaign's list of saves gets
+the new save only after both are on the disk (`campaign_view::tell`).
 
 ### Star systems of a generator in the simulation
 

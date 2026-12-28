@@ -211,13 +211,22 @@ pub fn guest(
     seat: Seat,
     made: (u8, &str, &str),
 ) -> Result<Creation, String> {
+    guest_made(level, resolver, seat, &quick(level, resolver, made)?)
+}
+
+/// The same for a character that the player `made` in character creation.
+pub fn guest_made(
+    level: &Level,
+    resolver: &Resolver,
+    seat: Seat,
+    made: &CharacterDesc,
+) -> Result<Creation, String> {
     if classes(level).is_none() {
         return Err("the host's area has no classes, so no character can be made in it".into());
     }
     let portraits = Portraits::read(&crate::modules::ResolverSource(resolver))
         .ok_or("portraits.2da: not read")?;
-    let made = quick(level, resolver, made)?;
-    creation(&portraits, seat, &made).ok_or(format!("portrait {}: not a player's", made.portrait))
+    creation(&portraits, seat, made).ok_or(format!("portrait {}: not a player's", made.portrait))
 }
 
 /// Seat 0's character of a loaded `world` made again as `made`, wearing

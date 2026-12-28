@@ -73,6 +73,8 @@ pub struct UniverseView {
     pub inhabited: BTreeSet<CellId>,
     /// The seats with a player and without a character.
     pub without: Vec<Seat>,
+    /// The seats with a player and with a character.
+    pub seated: Vec<Seat>,
     /// Who holds the game, if anybody does.
     pub paused_by: Option<Seat>,
     /// The players whom the host has to bring to another module. There are none when the
@@ -158,6 +160,8 @@ impl Viewer {
         };
         let doors = Doors::of(universe);
         let of_seat = |seat: &Seat| doors.interest(*seat, snapshots, &asks.added);
+        let has_character = |seat: &Seat| universe.seat_cell(*seat).is_some();
+        let (seated, without) = asks.seats.iter().copied().partition(has_character);
         UniverseView {
             frames: (snapshots.keys())
                 .filter_map(|cell| Some((*cell, *universe.frames().get(cell)?)))
@@ -178,9 +182,8 @@ impl Viewer {
             places: places(universe, snapshots, &asks.seats),
             interest: interest.then(|| asks.seats.iter().map(of_seat).collect()),
             inhabited,
-            without: (asks.seats.iter().copied())
-                .filter(|seat| universe.seat_cell(*seat).is_none())
-                .collect(),
+            without,
+            seated,
             paused_by: universe.campaign().paused_by,
             leaving: (universe.module_transitions().iter())
                 .filter(|_| !universe.moves_players())
