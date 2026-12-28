@@ -6668,8 +6668,8 @@ fn actor_catalog(member: &Member) -> crate::odyssey_anim::OdysseyClipCatalog {
         Look::Ja => return crate::odyssey_anim::OdysseyClipCatalog::default(),
     };
     let mut catalog = crate::odyssey_anim::OdysseyClipCatalog::default();
-    for &(row, ref clip) in acted {
-        catalog.insert_row(row, clip.clip().name.as_str());
+    for &(animation, ref clip) in acted {
+        catalog.insert_row(animation, clip.clip().name.as_str());
     }
     catalog
 }

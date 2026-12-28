@@ -3355,3 +3355,33 @@ kjk follows these rules, and it also keeps a creature still that lies down
 (QUIRKS.md Q-0791). `docs/DIALOGUE.md` describes the turns. The probes are
 `orient_flag_turns_at_lines`, `orient_flag_gates_the_click` and
 `still_bodies_no_turn`.
+
+## Feat attacks in Classic combat (28 December 2026)
+
+### A1. KOTOR 2's Power Attack, Critical Strike and Flurry look like a normal attack
+
+#### 1. Reported problem
+
+In KOTOR 2, a character who uses Power Attack, Critical Strike or Flurry in
+Classic combat swings the weapon as in a normal attack.
+
+#### 2. What we think the problem is
+
+KOTOR 2 has one animation for each rank of these feats. Its name ends in `a`
+for the first rank, `b` for the second and `c` for the third. kjk did not know
+the names that end in `a`. It also told the attacks apart by names without a
+letter, as in KOTOR 1. The last cause was in the drawing. It looked an
+animation up by its row, but it had stored the animations under another number,
+so some attacks could play an animation that has nothing to do with them.
+
+#### 3. How the original game does it
+
+Each rank of each feat plays its own animation. KOTOR 1 has one animation for
+all three ranks of a feat.
+
+#### 4. How kjk does it now
+
+Each rank plays its own animation, for every kind of melee weapon and for bare
+hands. If the table has no animation for a rank, the character plays the one of
+the next lower rank. The rule is `rounds::Table::feat_row`, and the test is
+`feat_attacks_swing_their_own_clip_in_both_games`.
