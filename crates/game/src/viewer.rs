@@ -2492,28 +2492,39 @@ fn resolve_used_bakes(
     let mut decisions: BTreeMap<usize, (FolderUse, Option<Arc<crate::bake_fingerprint::Fit>>)> =
         BTreeMap::new();
     if !stamped.is_empty() {
-        let started = std::time::Instant::now();
-        let current = crate::bake_fingerprint::current_drawn(resolver, area, area_data);
-        let name = current.print.area.as_str();
-        bevy::log::info!(
-            "{name}: the game's files have the fingerprint rooms {} placeables {} (computed in {:.0} ms)",
-            current.print.rooms,
-            current.print.placeables,
-            started.elapsed().as_secs_f64() * 1000.0
-        );
+        let name = area.resref.to_ascii_lowercase();
+        let name = name.as_str();
+        let drawn = std::cell::LazyCell::new(|| {
+            let started = std::time::Instant::now();
+            let current = crate::bake_fingerprint::current_drawn(resolver, area, area_data);
+            bevy::log::info!(
+                "{name}: the game's files have the fingerprint rooms {} placeables {} (computed in {:.0} ms)",
+                current.print.rooms,
+                current.print.placeables,
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            current
+        });
         // The game's files without the mods' rooms, for the bakes stamped
         // before kjk listed the replaced rooms.
         let plain = std::cell::OnceCell::new();
         let judged: Vec<(usize, Arc<BakeFolder>, Judged)> = (stamped.iter())
             .map(|(index, folder, stamp)| {
-                let current = if made_before_replaced_rooms(folder, stamp, &current) {
+                if let Some(why) = crate::bake_fingerprint::other_format(stamp) {
+                    let refused = Judged {
+                        verdict: Verdict::Refused(why),
+                        fit: None,
+                    };
+                    return (*index, Arc::clone(folder), refused);
+                }
+                let current = if made_before_replaced_rooms(folder, stamp, &drawn) {
                     bevy::log::info!(
                         "{name}: the bake in {} does not say which rooms the mods replaced in it, so the game takes it as made with the mods' rooms",
                         folder.source.label()
                     );
                     plain.get_or_init(|| crate::bake_fingerprint::current(resolver, area))
                 } else {
-                    &current
+                    &*drawn
                 };
                 (*index, Arc::clone(folder), judge(stamp, current))
             })

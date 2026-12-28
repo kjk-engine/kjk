@@ -1069,6 +1069,13 @@ pub fn verdict(stamp: &Fingerprint, current: &Fingerprint) -> Verdict {
     }
 }
 
+/// Why the game refuses a bake stamped `stamp` for its format alone. It is
+/// known without reading the player's files, which takes seconds in an area
+/// with replaced rooms.
+pub fn other_format(stamp: &Fingerprint) -> Option<String> {
+    (stamp.format != FORMAT).then(|| format_differs(stamp.format, FORMAT))
+}
+
 /// Why a bake of format `stamped` is refused by a game that reads `reads`.
 fn format_differs(stamped: u32, reads: u32) -> String {
     format!("the bake's format is {stamped}, and this game reads format {reads}")
