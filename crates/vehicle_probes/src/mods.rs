@@ -1509,7 +1509,7 @@ type Check = fn(&Scratch, &Modules) -> Result<(bool, String), String>;
 
 /// The checks whose names contain one of the words in `only`. Without a word it is all of them.
 pub fn probes(modules: &Modules, only: &[String]) -> Checks {
-    let all: [(&'static str, Check); 33] = [
+    let all: [(&'static str, Check); 34] = [
         ("a module drives a racer", drives),
         ("a racer goes on after a load and in prediction", repeats),
         ("a handling model that goes wrong", goes_wrong),
@@ -1546,6 +1546,7 @@ pub fn probes(modules: &Modules, only: &[String]) -> Checks {
         ("what a guest knows of ships", display::told),
         ("conflicts between fifty mods", crowd::conflicts),
         ("fifty mods in a battle", crowd::limits),
+        ("fifty systems in a battle", crowd::systems),
     ];
     let is_wanted =
         |name: &str| only.is_empty() || only.iter().any(|word| name.contains(word.as_str()));
