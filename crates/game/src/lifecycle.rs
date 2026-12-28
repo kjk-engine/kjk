@@ -234,11 +234,7 @@ pub struct PreparedCellData {
 
 impl PreparedCellData {
     pub fn from_plan(plan: Plan, open_ms: f64, plan_ms: f64) -> Self {
-        let mut h = blake3::Hasher::new();
-        h.update(b"kjk-prepared-cell-v1\0");
-        h.update(plan.level.name().as_bytes());
-        h.update(plan.level.resources().as_bytes());
-        let digest = *h.finalize().as_bytes();
+        let digest = server_port::files::digest(&plan.level);
         Self {
             plan,
             open_ms,

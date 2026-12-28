@@ -7,12 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use collision::BoxWorld;
 use net::handshake::{ClientModsSummary, Credentials, PeerTarget};
 use net::io::{Clock, Udp};
 use net::session::cells_msg::CellPlace;
-use net::session::{Client, ClientConfig, ClientEvent, LevelRequest};
+use net::session::{Client, ClientConfig, ClientEvent, InstallRequest, LevelRequest};
 use net::{NetTime, Peer, Transport};
 use record::{ContentRecords, parse_record_toml};
+use server_port::files::AreaFiles;
 use sim::action::{Action, Goal, TravelOrder};
 use sim::motion::AnimTable;
 use sim::moves::view_angles;
@@ -32,6 +34,27 @@ const FRAME_US: u64 = 8_000;
 const ASKS_EVERY_US: u64 = 500_000;
 /// The game tries so long to join again.
 const REJOIN_US: u64 = 45_000_000;
+
+/// Areas of KOTOR 1 without its files. Each one is a flat field at the height of its landing
+/// places, and it has the name of the real area.
+struct MadeUp;
+
+impl AreaFiles for MadeUp {
+    fn has(&self, _: &str) -> bool {
+        true
+    }
+
+    fn level(&self, request: &InstallRequest) -> Result<Level, String> {
+        // The server goes on while an area is loaded, and this takes as long as a small one.
+        std::thread::sleep(Duration::from_millis(300));
+        let field = BoxWorld::floor(1_000.0, UNDERCITY_M, 1.0);
+        let anims = Arc::new(AnimTable::stand_in());
+        Ok(Level::new(&request.module, Arc::new(field), anims))
+    }
+}
+
+/// The landing places in the undercity of Taris are so high.
+const UNDERCITY_M: f32 = 3.0;
 
 /// What the program `kjk` is built from, as far as it counts for the ports.
 fn engine() -> &'static Engine {
@@ -145,6 +168,14 @@ impl GamePlayer {
     fn level(&mut self, place: &CellPlace) -> Result<Level, String> {
         match place {
             CellPlace::Record(name) => self.port(name),
+            CellPlace::Module(request) => {
+                self.made.push(request.module.clone());
+                let level = MadeUp.level(request)?;
+                Ok(level
+                    .with_combat_modes(combat_builtin::combat_modes())
+                    .with_stage_plugins(combat_builtin::stage_plugins())
+                    .with_odyssey_only(true))
+            }
             CellPlace::Space { like: Some(like) } => Ok(self.level(like)?.as_open_space()),
             CellPlace::Inside {
                 ship,
@@ -298,8 +329,14 @@ impl GamePlayer {
         Ok(begun.elapsed().as_secs_f64())
     }
 
-    /// Flies to a planet that no universe names, lands in its port and takes off again.
-    fn visits(&mut self, clock: &Clock, planet: &str, system: &str) -> Result<f64, String> {
+    /// Flies to a planet that no universe names. It lands in its port and takes off again, and
+    /// then it does the same with the area `area` of the game.
+    fn visits(
+        &mut self,
+        clock: &Clock,
+        (planet, system): (&str, &str),
+        (area, module): (&str, &str),
+    ) -> Result<f64, String> {
         let begun = Instant::now();
         let flies = |goal: Goal| move |own: &mut Self, now| own.travels(now, goal);
         let jump = Goal::Jump(InternId::of(system));
@@ -309,13 +346,26 @@ impl GamePlayer {
             own.spot.is_some_and(is_there) && own.ship().is_some() && !own.is_going()
         };
         self.until(("at the other star", 60), clock, flies(jump), away)?;
-        let land = Goal::Land(server_port::site(planet));
-        self.until(("in the port there", 60), clock, flies(land), |own| {
-            own.is_in_port() && own.ship().is_some()
-        })?;
-        self.until(("in space again", 40), clock, flies(Goal::Launch), |own| {
-            own.character().is_some() && !own.is_in_port()
-        })?;
+        for (what, site) in [
+            ("in the port there", server_port::site(planet)),
+            ("in the area of the game there", InternId::of(area)),
+        ] {
+            let land = Goal::Land(site);
+            self.until((what, 60), clock, flies(land), |own| {
+                own.is_in_port() && own.ship().is_some()
+            })?;
+            let is_area = (self.client.home_cell())
+                .is_some_and(|cell| cell.0 >= server_port::cells::FIRST_AREA);
+            if is_area != (site == InternId::of(area)) {
+                return Err(format!("the ship is not {what}"));
+            }
+            self.until(("in space again", 40), clock, flies(Goal::Launch), |own| {
+                own.character().is_some() && !own.is_in_port()
+            })?;
+        }
+        if !self.made.iter().any(|made| made == module) {
+            return Err(format!("the game never loaded the area {module}"));
+        }
         Ok(begun.elapsed().as_secs_f64())
     }
 
@@ -376,8 +426,9 @@ impl GamePlayer {
             own.character().is_some() && !own.is_in_port()
         })?;
         let walked = self.walks_in_flight(clock)?;
-        let (taris, its_system) = ("kjk.space:body/taris", "kjk.space:system/taris");
-        let visited = self.visits(clock, taris, its_system)?;
+        let taris = ("kjk.space:body/taris", "kjk.space:system/taris");
+        let undercity = ("kjk.space:site/taris_undercity", "tar_m04aa");
+        let visited = self.visits(clock, taris, undercity)?;
         let jump = Goal::Jump(InternId::of(system));
         let crossed = self.until(("on the other server", 60), clock, flies(jump), |own| {
             own.server == there.address && own.ship().is_some()
@@ -404,18 +455,19 @@ impl GamePlayer {
             return Err(format!("the ship on the ground jumped {most} m"));
         }
         Ok(format!(
-            "boarded in {boarded:.1} s, in space {rose:.1} s later, {walked}, on another planet and away again {visited:.1} s later, on the other server {crossed:.1} s later, landed {landed:.1} s later, at most {most:.3} m corrected in the port. The levels: {:?}",
+            "boarded in {boarded:.1} s, in space {rose:.1} s later, {walked}, in the port and in an area of another planet and away again {visited:.1} s later, on the other server {crossed:.1} s later, landed {landed:.1} s later, at most {most:.3} m corrected in the port. The levels: {:?}",
             self.made
         ))
     }
 }
 
 /// A player with the game's client flies to the other universe of a server, and walks about in
-/// the ship on the way. Another player, whose game does not have the mod of the server, is
+/// the ship on the way. The ship lands in an area of the game too, which this check makes up
+/// ([`MadeUp`]). Another player, whose game does not have the mod of the server, is
 /// told so and cannot join.
 pub fn the_game_plays_on_a_server(folder: &Path) -> Result<String, String> {
     let settings = settings(folder, 4)?;
-    let world = Ports::new(&settings)?;
+    let world = Ports::with_files(&settings, Some(&|_| Ok(Arc::new(MadeUp))))?;
     let started = Instant::now();
     let clock: Clock = Arc::new(move || NetTime(started.elapsed().as_micros() as u64 + 1));
     let stops = AtomicBool::new(false);

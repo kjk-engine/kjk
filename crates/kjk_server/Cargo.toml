@@ -16,6 +16,8 @@ path = "src/main.rs"
 blake3.workspace = true
 # The combat modes that the game `kjk` has as well. A game with other modes cannot join.
 combat_builtin = { workspace = true, features = ["combat-action", "combat-rtwp"] }
+# The ground of an area that the checks make up.
+collision = { workspace = true, optional = true }
 # The records of a player's game, for the checks.
 content_catalog = { workspace = true, optional = true }
 # Ctrl+C, and the signal with which systemd and Docker stop a program.
@@ -40,7 +42,7 @@ vfs.workspace = true
 
 [features]
 # Players for the checks.
-probes = ["net/probes", "dep:content_catalog"]
+probes = ["net/probes", "dep:collision", "dep:content_catalog"]
 
 [[example]]
 name = "proof"

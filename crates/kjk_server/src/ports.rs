@@ -1,14 +1,19 @@
-//! The world of a server that has no files of a game. Every planet has a port, which is a flat
-//! field. New players begin in the port that the settings name for their universe, and ships
-//! stand there. They board a ship, fly into space and jump to the star systems of the other
-//! universes. The other ports only run while somebody is there or flies down to them.
+//! The world of the program. Every planet has a port, which is a flat field. New players begin
+//! in the port that the settings name for their universe, and ships stand there. They board a
+//! ship, fly into space and jump to the star systems of the other universes. The other ports
+//! only run while somebody is there or flies down to them.
+//!
+//! A server needs no files of a game. When the settings name the folders of KOTOR, ships can
+//! also land in the areas of KOTOR 1.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use net::session::InstallRequest;
 use record::{ContentRecords, parse_record_toml};
 use server_port::Content;
-use server_port::cells::{self, FIRST as PORT, PortCells};
+use server_port::cells::{self, Area, FIRST as PORT, GameAreas, PortCells};
+use server_port::files::{AreaFiles, Kotor};
 use sim::motion::AnimTable;
 use sim::{Beginning, CellFrame, CellId, DetQuat, Level, Origin, Seat, Universe, WorldConfig};
 use sim_core::{CraftPos, IdShare, InternId, Medium, PartInstanceId};
@@ -35,14 +40,56 @@ const SHIP_HIGH_M: f32 = 3.0;
 /// changes of the settings.
 pub struct Ports {
     settings: Settings,
+    /// The areas of KOTOR 1 where ships can land, and what reads them.
+    areas: Vec<Area>,
+    files: Option<Arc<dyn AreaFiles>>,
     /// Where the new players of each universe begin.
     ports: Vec<Level>,
     /// The ports of all planets.
     others: Vec<(InternId, Level)>,
 }
 
+/// Opens the files of a game for a world with these ports.
+type Opens<'a> = &'a dyn Fn(&server_port::Ports) -> Result<Arc<dyn AreaFiles>, String>;
+
+/// The areas and the ports of the settings with the fights of KOTOR. Nobody has files of Jedi
+/// Academy here.
+fn with_fights(level: Level) -> Level {
+    level
+        .with_combat_modes(combat_builtin::combat_modes())
+        .with_stage_plugins(combat_builtin::stage_plugins())
+        .with_odyssey_only(true)
+}
+
+/// Reads areas of a game as the levels of this world.
+struct WorldAreas {
+    ports: Arc<server_port::Ports>,
+    files: Arc<dyn AreaFiles>,
+}
+
+impl AreaFiles for WorldAreas {
+    fn has(&self, module: &str) -> bool {
+        self.files.has(module)
+    }
+
+    fn level(&self, request: &InstallRequest) -> Result<Level, String> {
+        let level = self.files.level(request)?;
+        Ok(with_fights(self.ports.with_records(level)))
+    }
+}
+
 impl Ports {
     pub fn new(settings: &Settings) -> Result<Self, String> {
+        let open = settings.games.as_ref().map(|[one, two]| {
+            move |ports: &server_port::Ports| -> Result<Arc<dyn AreaFiles>, String> {
+                Ok(Arc::new(Kotor::open([one, two], ports)?))
+            }
+        });
+        Self::with_files(settings, open.as_ref().map(|open| open as Opens<'_>))
+    }
+
+    /// The world of `settings` with the areas that `open` finds, when there is one.
+    pub(crate) fn with_files(settings: &Settings, open: Option<Opens<'_>>) -> Result<Self, String> {
         let mut records: ContentRecords = vehicle_builtin::records()?;
         records.add(space_builtin::records()?)?;
         records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
@@ -64,22 +111,48 @@ impl Ports {
             space: &SpacePlugins::of(&engine),
             area: None,
         };
-        let made = server_port::Ports::new(content, Arc::new(AnimTable::stand_in()))?;
+        let anims = Arc::new(AnimTable::stand_in());
+        let made = Arc::new(match open {
+            Some(_) => server_port::Ports::beside_areas(content, anims)?,
+            None => server_port::Ports::new(content, anims)?,
+        });
         check_names(settings, &made)?;
-        let port = |planet: &str| {
-            // Nobody has files of Jedi Academy here, so all fights are those of KOTOR.
-            made.level(planet)
-                .with_combat_modes(combat_builtin::combat_modes())
-                .with_stage_plugins(combat_builtin::stage_plugins())
-                .with_odyssey_only(true)
-        };
+        let files = open.map(|open| open(&made)).transpose()?;
+        let files = files.map(|files| -> Arc<dyn AreaFiles> {
+            let ports = Arc::clone(&made);
+            Arc::new(WorldAreas { ports, files })
+        });
+        let mut areas = Vec::new();
+        if let Some(files) = &files {
+            areas = cells::areas(made.stars(), "");
+            if let Some(gone) = areas.iter().find(|area| !files.has(&area.module)) {
+                return Err(format!("KOTOR 1 has no area `{}`", gone.module));
+            }
+        }
+        let port = |planet: &str| with_fights(made.level(planet));
         let first = |own: &crate::UniverseSettings| port(&own.planet);
         let other = |planet: &String| (server_port::site(planet), port(planet));
         Ok(Self {
             settings: settings.clone(),
             ports: settings.universes.iter().map(first).collect(),
             others: made.planets().iter().map(other).collect(),
+            areas,
+            files,
         })
+    }
+
+    /// Loads every area of KOTOR 1 where ships can land, and says why one does not load. The
+    /// answer is how many there are.
+    pub fn check_areas(&self) -> Result<usize, String> {
+        for area in &self.areas {
+            self.area(area)?;
+        }
+        Ok(self.areas.len())
+    }
+
+    fn area(&self, area: &Area) -> Result<Level, String> {
+        let files = self.files.as_ref().ok_or("the server has no files")?;
+        files.level(&area.request(vfs::Game::Kotor1.key()))
     }
 
     /// Puts the ships into the first port of a new universe. They are not a part of its level,
@@ -194,18 +267,32 @@ impl World for Ports {
         Ok(universe)
     }
 
-    fn level_of(&self, nth: u16, cell: CellId, _: &str) -> Level {
-        match (cell, cells::other(&self.others, cell)) {
+    fn level_of(&self, nth: u16, cell: CellId, _: &str) -> Result<Level, String> {
+        if let Some(area) = self.areas.iter().find(|area| area.cell == cell) {
+            return self.area(area);
+        }
+        let is_area = (cells::FIRST_AREA..sim::FIRST_OWN_CELL).contains(&cell.0);
+        if is_area {
+            return Err(format!(
+                "the save has the area {} of KOTOR, and this server does not have it. Give the settings the folders of KOTOR again (`kotor1` and `kotor2`)",
+                cell.0
+            ));
+        }
+        Ok(match (cell, cells::other(&self.others, cell)) {
             (PORT, _) => self.port(nth).clone(),
             (_, Some((_, level))) => level.clone(),
             _ => self.port(nth).as_open_space(),
-        }
+        })
     }
 
     fn cells(&self, nth: u16) -> Box<dyn Cells> {
         let begins = |seat| (player_at(seat), 90.0, WorldConfig::one_seat().sheet);
         let first = self.port(nth).name();
-        Box::new(PortCells::new(first, &self.others, begins))
+        let areas = self.files.as_ref().map(|files| {
+            let game = vfs::Game::Kotor1.key();
+            GameAreas::new(game, Arc::clone(files), &self.areas)
+        });
+        Box::new(PortCells::new(first, &self.others, begins).with_areas(areas))
     }
 
     fn settle(&self, nth: u16, universe: &mut Universe) {

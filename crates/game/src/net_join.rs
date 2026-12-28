@@ -163,18 +163,7 @@ impl Joining {
     }
 }
 
-/// What a joined player plans of a module its host installs, or was in
-/// when it joined: the same module for as many players (I30 P21), or the
-/// digests differ and the host's world is refused.
-pub fn planned(install: &InstallRequest) -> session::Request {
-    session::Request::new(
-        &install.game,
-        &install.module,
-        install.arrival(),
-        install.seats,
-    )
-    .with_players(install.players)
-}
+pub use server_port::files::planned;
 
 /// Logs the digests of the level this machine built for the host's world,
 /// as the host logs its own when it installs. When the host refuses the

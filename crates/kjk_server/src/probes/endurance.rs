@@ -37,7 +37,7 @@ use universe_host::storage::Files;
 
 use super::{Player, Players, Processes, Role, settings};
 use crate::run::Say;
-use crate::{Ports, Settings, World, run};
+use crate::{Ports, SavedLevels, Settings, World, run};
 
 /// The mod with which the players pay each other.
 const BANK: &str = "kjk.endurance";
@@ -97,7 +97,7 @@ impl World for Bank {
             max_active_cells: self.settings.cells,
             seats: self.settings.seats,
             root: CellFrame::root(port),
-            level: self.level_of(nth, port, ""),
+            level: self.level_of(nth, port, "")?,
             config: WorldConfig::one_seat(),
             rules: Arc::new(rules::RuleBook::defaults()),
         })?;
@@ -107,9 +107,9 @@ impl World for Bank {
         Ok(universe)
     }
 
-    fn level_of(&self, nth: u16, cell: CellId, module: &str) -> Level {
-        let level = self.ports.level_of(nth, cell, module);
-        level.with_mods(Some(Arc::new(Teller)))
+    fn level_of(&self, nth: u16, cell: CellId, module: &str) -> Result<Level, String> {
+        let level = self.ports.level_of(nth, cell, module)?;
+        Ok(level.with_mods(Some(Arc::new(Teller))))
     }
 
     fn cells(&self, nth: u16) -> Box<dyn Cells> {
@@ -249,11 +249,13 @@ impl Count {
             let claim = database.look(nth, None).map_err(text)?;
             let saved = keeper::load(&claim).map_err(|why| format!("{why:?}"))?;
             let (head, _) = saved.ok_or_else(|| format!("the universe {nth} was never saved"))?;
-            let level = |cell| world.level_of(nth, cell, "");
+            let levels = SavedLevels::new(world, nth);
+            let level = |cell| levels.of(cell, "");
             let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
-            let mut universe = loaded.map_err(text)?.universe;
-            let mut levels = |cell, module: &str| world.level_of(nth, cell, module);
-            let stranded = handoffs.recover(&mut universe, &mut levels).map_err(text)?;
+            let mut universe = levels.end(loaded.map_err(text))?.universe;
+            let mut level = |cell, module: &str| levels.of(cell, module);
+            let stranded = handoffs.recover(&mut universe, &mut level);
+            let stranded = levels.end(stranded.map_err(text))?;
             count.stranded.extend(stranded);
             universes.push(universe);
         }

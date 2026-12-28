@@ -2,8 +2,10 @@
 //! each planet, moon and station has one. New players begin there, and ships land on it.
 //!
 //! The space stage of the game has these ports too, except at the station that the stage itself
-//! belongs to ([`Area`]). Their names begin with other letters, because the star systems are
-//! different with the stage in them. [`cells`] decides when a port runs.
+//! belongs to ([`Area`]). A server that has the files of KOTOR ([`files`]) has ports as well, and
+//! ships can also land in the areas of the game. The names of the ports begin with other letters
+//! in each of these three worlds, because their star systems are different. [`cells`] decides
+//! when a port or an area runs.
 //!
 //! The server and the game of each player make the port by themselves, and both get the same
 //! one. The server sends only its name. The name is made of the planet and of the
@@ -25,14 +27,17 @@ use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
 use vehicle_api::{VehicleCatalog, VehicleModels};
 
 pub mod cells;
+pub mod files;
 
 /// The owner of the records of the ports.
 pub const OWNER: &str = "kjk.server";
 
-/// The name of every port of a server begins with this.
+/// The name of every port of a server without the files of a game begins with this.
 const PREFIX: &str = "port";
 /// The name of every port in a world with an area of the program's own begins with this.
 const AREA_PREFIX: &str = "land";
+/// The name of every port of a server that has the areas of a game begins with this.
+const GAME_PREFIX: &str = "game";
 /// The planet and the fingerprint have so many digits in the name. A module has a name of at
 /// most 16 letters.
 const DIGITS: usize = 6;
@@ -105,7 +110,9 @@ pub fn is_port(level: &str) -> bool {
 /// fingerprint.
 fn parts(level: &str) -> Option<(&'static str, u64, u64)> {
     let begins = |prefix: &&str| level.starts_with(*prefix);
-    let prefix = [PREFIX, AREA_PREFIX].into_iter().find(begins)?;
+    let prefix = [PREFIX, AREA_PREFIX, GAME_PREFIX]
+        .into_iter()
+        .find(begins)?;
     let digits = level.strip_prefix(prefix)?;
     let are_right = digits.len() == 2 * DIGITS && digits.bytes().all(|own| own.is_ascii_hexdigit());
     let (planet, print) = digits.split_at_checked(DIGITS).filter(|_| are_right)?;
@@ -189,7 +196,7 @@ pub struct Content<'a> {
     pub records: ContentRecords,
     pub vehicles: &'a VehicleModels,
     pub space: &'a SpacePlugins,
-    /// A server has none.
+    /// Only the space stage has one.
     pub area: Option<Area<'a>>,
 }
 
@@ -206,19 +213,37 @@ pub struct Ports {
 }
 
 impl Ports {
-    /// The characters move by the times in `anims`.
+    /// The ports of the space stage when `content` has an area, and otherwise those of a server
+    /// without the files of a game. The characters move by the times in `anims`.
     pub fn new(content: Content<'_>, anims: Arc<AnimTable>) -> Result<Self, String> {
-        let says = |problems: Vec<RecordProblem>| list_problems(&problems);
-        let print = fingerprint(&content.records)?;
-        let mut planets = planets(&content.records)?;
-        planets.retain(|planet| content.area.is_none_or(|area| area.planet != planet));
         let prefix = match content.area {
             Some(_) => AREA_PREFIX,
             None => PREFIX,
         };
+        Self::of(prefix, content, anims)
+    }
+
+    /// The ports of a server whose ships can also land in the areas of KOTOR.
+    pub fn beside_areas(content: Content<'_>, anims: Arc<AnimTable>) -> Result<Self, String> {
+        let content = Content {
+            area: None,
+            ..content
+        };
+        Self::of(GAME_PREFIX, content, anims)
+    }
+
+    fn of(
+        prefix: &'static str,
+        content: Content<'_>,
+        anims: Arc<AnimTable>,
+    ) -> Result<Self, String> {
+        let says = |problems: Vec<RecordProblem>| list_problems(&problems);
+        let print = fingerprint(&content.records)?;
+        let mut planets = planets(&content.records)?;
+        planets.retain(|planet| content.area.is_none_or(|area| area.planet != planet));
         let mut own = Vec::new();
-        if content.area.is_none() {
-            // A server has no files of a game.
+        if prefix == PREFIX {
+            // This server has no files of a game.
             own = parse_record_toml(&without_landings(&content.records), OWNER)?;
         }
         for planet in &planets {
@@ -278,7 +303,13 @@ impl Ports {
     pub fn level(&self, planet: &str) -> Level {
         let name = name(self.prefix, InternId::of(planet), self.print);
         let ground = BoxWorld::floor(GROUND_M, 0.0, THICK_M);
-        Level::new(&name, Arc::new(ground), Arc::clone(&self.anims))
+        self.with_records(Level::new(&name, Arc::new(ground), Arc::clone(&self.anims)))
+    }
+
+    /// `level` with the vehicles, the star systems, the factions and the animations of this
+    /// world.
+    pub fn with_records(&self, level: Level) -> Level {
+        level
             .with_vehicles(Arc::clone(&self.vehicles))
             .with_universe(Arc::clone(&self.stars))
             .with_faction_records(Arc::clone(&self.factions))
@@ -287,21 +318,21 @@ impl Ports {
 }
 
 /// The port with the name `port`, made from the records of a player's game. The area in `content`
-/// counts only for a port in a world with an area.
+/// counts only for a port of the space stage.
 pub fn port_of(
     mut content: Content<'_>,
     port: &str,
     anims: Arc<AnimTable>,
 ) -> Result<Level, PortError> {
     let (prefix, planet, print) = parts(port).ok_or(PortError::NoPlanet)?;
-    if prefix == PREFIX {
+    if prefix != AREA_PREFIX {
         content.area = None;
     }
     let own = fingerprint(&content.records).map_err(PortError::Records)?;
     if own & BITS != print {
         return Err(PortError::OtherRecords);
     }
-    let ports = Ports::new(content, anims).map_err(PortError::Records)?;
+    let ports = Ports::of(prefix, content, anims).map_err(PortError::Records)?;
     let is_meant = |id: &&String| InternId::of(id).0 & BITS == planet;
     let planet = ports.planets().iter().find(is_meant);
     Ok(ports.level(planet.ok_or(PortError::NoPlanet)?))
