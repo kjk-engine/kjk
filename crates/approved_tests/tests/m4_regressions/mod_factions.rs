@@ -214,7 +214,7 @@ impl City {
             .map(|entity| entity.id)
             .collect();
         assert_eq!(guards.len(), 3);
-        let city = Self { game, guards };
+        let mut city = Self { game, guards };
         for guard in &city.guards {
             city.ask(FactionRequest::Join {
                 who: *guard,
@@ -222,6 +222,9 @@ impl City {
                 rank: 0,
             });
         }
+        // A test hears only what comes after this.
+        city.game.steps(1);
+        city.game.heard();
         city
     }
 
@@ -746,7 +749,8 @@ fn a_duel_needs_both_players() {
 }
 
 /// A third player shoots at one side of a duel. By the rule of the project it joins the other side
-/// with that, or it can neither hurt nor heal the two, or the duel does not concern it.
+/// with that, or it can neither hurt nor heal the two, or the duel does not concern it. A squad stim
+/// heals only the own group, so the helper is in one group with a side of the duel for that.
 #[test]
 fn helpers_of_a_duel() {
     let of = |helpers| {
@@ -781,6 +785,11 @@ fn helpers_of_a_duel() {
     assert_eq!((lost, joined), (0, false), "it cannot hurt one of them");
     assert!(city.shoots(0, 1)[1] > 0);
     assert!(city.shoots(2, 3)[3] > 0);
+    for nth in 1..=3 {
+        let who = city.game.players[nth];
+        city.asks(FactionRequest::Group { who, group: 9 });
+    }
+    assert_eq!(city.relation(2, 3), Relation::Party);
     let got = city.heals(2);
     assert_eq!(got[1], 0, "it cannot heal one of them");
     assert!(got[3] > 0, "it can heal others: {got:?}");
@@ -812,6 +821,9 @@ fn rivals_inside_the_party() {
     city.asks(FactionRequest::End { number: 1 });
     assert!(city.heals(0)[1] > 0, "a heal for a friend");
 }
+
+/// The animation of the power that the mod casts.
+const CAST_CLIP: u16 = 10_062;
 
 /// Casts a power with the first player as soon as a check names the target.
 #[derive(Default)]
@@ -884,6 +896,7 @@ fn a_cast_at_a_rival_starts_combat() {
         let power = Talent {
             hostile: true,
             cast_ms: 1_000,
+            cast_clips: [0, CAST_CLIP],
             ..Talent::default()
         };
         let talents = Talents {
@@ -924,6 +937,8 @@ fn a_cast_at_a_rival_starts_combat() {
         game.steps(2);
         *caster.cast.lock().expect("no check panicked") = Some(sides);
         game.steps(2);
+        let waits = *caster.cast.lock().expect("no check panicked");
+        assert_eq!(waits, None, "the hook of the mod ran");
         let body = game.last.get(sides[0]).expect("the caster is there");
         let fighter = body.fighter.expect("a player can fight");
         assert!(fighter.acting.is_some(), "the player casts");

@@ -64,6 +64,7 @@ mod mod_manager_m6_small;
 #[cfg(feature = "rig")]
 mod mod_manager_m6_studio;
 mod mod_ui_surfaces_radial_wheel;
+mod old_capabilities;
 mod optional_ja;
 mod perf_job_areas;
 mod phase0_rulebook_staging;

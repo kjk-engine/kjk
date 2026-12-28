@@ -103,6 +103,7 @@ fn rules_of(session: &record::SessionSection) -> SessionRules {
             record::HelperRule::Refused => HelperRule::Refused,
         },
         needs_consent: session.needs_consent,
+        purse_rank: session.purse_rank.and_then(|rank| i16::try_from(rank).ok()),
     }
 }
 

@@ -167,13 +167,14 @@ impl Desk {
         words(&self.stack, &self.vm, tag)
     }
 
-    /// The text about the row that is chosen. It is the only line of a list.
+    /// The text beside the list. It is a list too, with one row for each paragraph.
     fn about(&self) -> String {
-        let list = (self.stack.state_of("LB_DESC", &self.vm)).and_then(|state| state.list);
-        let line = list.and_then(|list| list.rows.into_iter().next());
-        line.map_or_else(String::new, |line| {
-            String::from_utf8_lossy(&line.text).into_owned()
-        })
+        let text = self.stack.state_of("LB_DESC", &self.vm);
+        let rows = text
+            .and_then(|state| state.list)
+            .map_or_else(Vec::new, |list| list.rows);
+        let rows = rows.iter().map(|row| String::from_utf8_lossy(&row.text));
+        rows.collect()
     }
 
     /// Whether each of the four buttons can be pressed.

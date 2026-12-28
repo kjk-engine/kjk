@@ -12,7 +12,7 @@ use sim_core::campaign::{
 };
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, KvNamespaceSpec, KvSync, KvValue};
 use sim_core::events::{EventSubscription, fact, topics};
-use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest, Regard};
+use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest, Membership, Regard};
 use sim_core::hooks::{ComponentDescriptor, ComponentSize, ComponentSync, HookKey};
 use sim_core::prices::{PriceAsk, PriceHook, PriceRow, PriceSource};
 use sim_core::services::{self, NativeService, RpcRequest, Services};
@@ -21,7 +21,8 @@ use sim_core::systems::{
     SystemTally, Work,
 };
 use sim_core::tables::{KeyKind, RowSize, TableSpec, Tables};
-use sim_core::{CellId, SimId, SimRng, UniverseId};
+use sim_core::{CellId, InternId, SimId, SimRng, UniverseId};
+use sim_world::factions::{self as allegiances, Allegiance, Allegiances, FIRST_LABEL};
 use sim_world::native_hooks::{PlayersRule, Strangers};
 
 use super::SimWorld;
@@ -50,6 +51,7 @@ pub fn probes() -> Checks {
         ("a database that answers late", late_answers()),
         ("one purse and six purses", purses()),
         ("items and experience of each player", own_things()),
+        ("who can take money from a faction", purse_ranks()),
         ("owners by their permanent numbers", permanent_owners()),
         ("prices of mods", prices()),
         ("events of items and shops", item_events()),
@@ -1252,6 +1254,69 @@ fn late_answers() -> Result<String, String> {
             && same,
         format!(
             "answers {outcomes:?} after {asked} questions. The party has {gold} credits and the guild {guild}. A replay without the database is the same: {same}"
+        ),
+    )
+}
+
+/// Two players want money from the purse of a guild. The project decides from which rank on a
+/// member gets some.
+fn purse_ranks() -> Result<String, String> {
+    let run = |purse_rank: Option<i16>| -> Result<(Vec<String>, i64), String> {
+        let session = SessionRules {
+            own_credits: true,
+            purse_rank,
+            ..SessionRules::default()
+        };
+        let mut game = Game::new(2, session)?;
+        let faction = InternId::of("guild");
+        let (guild, party) = (Some(Owner::Faction(faction)), Some(Owner::Group(0)));
+        let (first, second) = (game.players[0], game.players[1]);
+        let (me, you) = (Some(Owner::Holder(first)), Some(Owner::Holder(second)));
+        let mut state = game.world.script_state().clone();
+        for owner in [Owner::Faction(faction), Owner::Group(0)] {
+            state.add_money(PurseId::credits_of(owner), 100);
+        }
+        game.world.set_script_state(state);
+        let trade = |number, actor, leg| {
+            let legs = vec![leg];
+            Request::Trade(Trade {
+                number,
+                actor,
+                legs,
+            })
+        };
+        // Nobody is a member yet. Everybody can take money from their own group and put it in.
+        game.desk.ask(trade(1, first, money(guild, me, 10)));
+        game.desk.ask(trade(2, first, money(party, me, 10)));
+        game.desk.ask(trade(3, first, money(me, guild, 5)));
+        game.steps(2);
+        let mut state = game.world.script_state().clone();
+        for (who, rank) in [(first, 3), (second, 2)] {
+            let member = Membership { faction, rank };
+            let factions = Arc::make_mut(&mut state.mods.factions);
+            factions.members.insert(who.0, vec![member]);
+        }
+        game.world.set_script_state(state);
+        game.desk.ask(trade(4, first, money(guild, me, 10)));
+        game.desk.ask(trade(5, second, money(guild, you, 10)));
+        game.steps(2);
+        let heard = game.desk.heard();
+        let of = |number| outcome(&heard, number).unwrap_or_default();
+        Ok((
+            (1..=5).map(of).collect(),
+            game.money(Owner::Faction(faction)),
+        ))
+    };
+    let (with_rule, left) = run(Some(3))?;
+    let (free, left_free) = run(None)?;
+    let refused = refusals::RULES;
+    check(
+        with_rule == [refused, "yes", "yes", "yes", refused]
+            && left == 95
+            && free.iter().all(|answer| answer == "yes")
+            && left_free == 75,
+        format!(
+            "from rank 3 on: {with_rule:?}, and the guild has {left} credits. Without the rule: {free:?}, and it has {left_free}"
         ),
     )
 }
