@@ -829,6 +829,7 @@ A hardpoint is a place for a part. These are its fields.
 | `door_at` | Only for a ramp. The middle of the doorway inside of the ship that leads to the ramp. |
 | `faction`, `rank` | Only for a dock port. Only a ship with a member of this faction in one of its seats can dock here. `rank` is the name of the lowest rank that is enough. Every ship can dock at a vehicle that is out of action. |
 | `breaches` | Only for a dock port. Whether it also docks at the `breach` hardpoints of other ships. |
+| `shut_by` | Only for a dock port and a `breach`. The component of a mod that shuts the port, such as `my_mod:hatch`. See "Dock ports". |
 | `enter_at` | Only for an escape pod. Where a character inside of the ship stands to get into it. |
 | `group` | The group of guns that fire together. It is 0 when the record does not say. |
 | `arc` | How far a turret here can turn. See "Turrets". |
@@ -1231,6 +1232,31 @@ ports is close to a free port of another vehicle, faces it and is slow enough. T
 limits are in the chapter "Docking" of [`RULEBOOK.md`](RULEBOOK.md). A port does
 not fit a port that is smaller than itself. The other vehicle then draws the ship to
 its port. An enemy ship does not open its ports until it is out of action.
+
+While two ships are docked, people walk through the doorway between their insides. A mod can shut
+this doorway. Its record names one of its components in the field `shut_by` of the port.
+
+```toml
+schema = 1
+record = "kjk.vehicles:vehicle/courier"
+
+[fields.hardpoints.airlock]
+shut_by = "my_mod:hatch"
+```
+
+The mod writes the state of the port into the row of the ship. The engine reads only the first byte.
+
+| First byte | Meaning |
+|---|---|
+| 0, or no row | The port is open. |
+| 1 | The ship can dock, but nobody walks through the doorway. |
+| 2 or more | The port takes no ship, and nobody walks through the doorway. |
+
+The other bytes belong to the mod. It can keep there whether the port is locked, hacked, breached or
+sealed. The component needs `sync = "all_peers"`, so that the games of the players know the state too.
+A port that takes no ship refuses the pilot with the reason `no_clearance`. A mod that decides about
+each ship keeps the port at 2, hears `space.dock.requested`, writes 0 for a welcome ship and lets it
+dock with `dock_craft`. Every ship can dock at a vehicle that is out of action.
 
 ### Carriers
 

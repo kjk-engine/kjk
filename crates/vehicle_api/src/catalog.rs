@@ -1919,6 +1919,20 @@ pub(crate) fn with_seats(
                 "only a hardpoint of the kind `dock` breaks through the hull of another vehicle",
             ));
         }
+        if let Some(name) = &hardpoint.record.shut_by {
+            let says = match crate::docking::component(name) {
+                _ if !hardpoint.is_port() => {
+                    "only a hardpoint of the kind `dock` or `breach` has a doorway to another vehicle"
+                }
+                None => {
+                    "it is the ID of a mod and the name of its component, such as `my_mod:hatch`"
+                }
+                Some(_) => "",
+            };
+            if !says.is_empty() {
+                return Err(FieldError::new(join(&path, "shut_by"), says));
+            }
+        }
         rank_has_faction(&path, (&hardpoint.record.faction, &hardpoint.record.rank))?;
         if hardpoint.record.faction.is_some() && !hardpoint.is_dock() {
             return Err(FieldError::new(

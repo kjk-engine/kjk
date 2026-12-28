@@ -46,8 +46,11 @@ impl Universe {
     }
 
     /// Opens the doorway between two crafts that have docked, and takes away
-    /// those of crafts that have parted. A port of a station can lead into an area.
+    /// those of crafts that have parted and those that a mod has shut. A port of a station can
+    /// lead into an area.
     pub(crate) fn dock_doors(&mut self, joined: &[(CellId, Joined)]) {
+        let open = joined.iter().filter(|(_, pair)| !pair.is_shut);
+        let joined: &[(CellId, Joined)] = &open.copied().collect::<Vec<_>>();
         let insides = self.insides();
         let had_none = !self.portals().iter().any(is_doorway);
         let gates = self.gates(joined);

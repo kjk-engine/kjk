@@ -121,6 +121,7 @@ fn place(
             half: own.half,
             door_at: None,
             breaches: false,
+            shut_by: None,
             faction: None,
             rank: None,
             repair_at: below.record.repair_at,

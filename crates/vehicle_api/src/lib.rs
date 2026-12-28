@@ -81,7 +81,7 @@ pub use damage::{Blow, DamageRules, MOST_SIDES, PlainDamage, Shield, Strike};
 pub use detail::{
     Detail, DetailChange, DetailLook, DetailNumbers, DetailPolicy, NearestFirst, details,
 };
-pub use docking::{BREACH, DOCK, DockPort, MOST_RAMPS, RAMP, Ramp};
+pub use docking::{BREACH, DOCK, DockPort, MOST_RAMPS, RAMP, Ramp, component};
 pub use encounter::{EncounterDef, check_groups};
 pub use fitting::{LoadoutDef, Misfit, PartNames};
 pub use guidance::{Guided, GuidedMissile, Launcher, MissileGuide, along, meeting};

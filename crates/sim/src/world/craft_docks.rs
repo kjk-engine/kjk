@@ -35,7 +35,7 @@ use sim_world::craft::{
 };
 use sim_world::travel::Travel;
 use sim_world::{Clock, Id};
-use vehicle_api::{Access, Beam, DockPort, Ramp, VehicleCatalog, VehicleDef};
+use vehicle_api::{Beam, DockPort, HardpointDef, Ramp, VehicleCatalog, VehicleDef};
 
 use super::craft_fittings::Fittings;
 use super::craft_news::CraftNews;
@@ -43,6 +43,7 @@ use super::craft_sky::{Flight, flight_now};
 use super::craft_stages::MAX_DEPTH;
 use super::scripts::Scripts;
 use super::{Avatar, Inputs, RuleBookRes, Static, StepReason, mod_campaign, mod_factions};
+use crate::components::ModComponentTables;
 use crate::events::Told;
 use crate::input::Seat;
 use crate::notice::{Notice, Notices};
@@ -165,8 +166,9 @@ pub(super) fn docks(world: &mut World) {
             None if asks(&craft) => {
                 tell(world, catalog, &craft, None);
                 // A client does not know who is a member of a faction.
-                let lets_in = |access: Access<'_>| {
-                    predicting || mod_factions::lets_dock(world, craft.id, access)
+                let lets_in = |port: (SimId, &HardpointDef)| {
+                    state_of(world, port) < TAKES_NOBODY
+                        && (predicting || mod_factions::lets_dock(world, craft.id, port.1.access()))
                 };
                 let caught = caught(catalog, &crafts, (at, flight.as_ref()), (&limits, &lets_in));
                 caught.map_err(|notice| refused = Some(notice)).ok()
@@ -349,7 +351,9 @@ pub(super) fn dock(world: &mut World, id: SimId) -> Result<(), Refusal> {
     let limits = Limits::of(&world.resource::<RuleBookRes>().0.vehicles.dock);
     let mut fittings = Fittings::default();
     let flight = flight_now(world, level.vehicles(), &mut fittings);
-    let lets_in = |access: Access<'_>| mod_factions::lets_dock(world, id, access);
+    let lets_in = |port: (SimId, &HardpointDef)| {
+        state_of(world, port) < TAKES_NOBODY && mod_factions::lets_dock(world, id, port.1.access())
+    };
     let caught = caught(catalog, &crafts, (at, Some(&flight)), (&limits, &lets_in));
     mod_campaign::tell(world, asked(catalog, &craft, None));
     match caught {
@@ -607,12 +611,12 @@ fn are_enemies(flight: &Flight<'_>, a: SimId, b: SimId) -> bool {
 
 /// The craft at `at` in the port that catches it. Of several ports the nearest
 /// one does. `flight` is none on a client, which does not know who is an enemy. `lets_in` says
-/// whether a port with this access takes the craft.
+/// whether this port of another craft takes the craft.
 fn caught(
     catalog: &VehicleCatalog,
     crafts: &[Craft],
     (at, flight): (usize, Option<&Flight<'_>>),
-    (limits, lets_in): (&Limits, &dyn Fn(Access<'_>) -> bool),
+    (limits, lets_in): (&Limits, &dyn Fn((SimId, &HardpointDef)) -> bool),
 ) -> Result<Craft, Notice> {
     let craft = crafts[at];
     let own = craft.vehicle(catalog).ok_or(Notice::CannotUse)?;
@@ -644,8 +648,8 @@ fn caught(
                 if is_shut || !is_free || !may_hold(crafts, nth, craft.id) {
                     continue;
                 }
-                let access = vehicle.hardpoints[usize::from(theirs.number)].access();
-                if !other.is_disabled && !lets_in(access) {
+                let port = (other.id, &vehicle.hardpoints[usize::from(theirs.number)]);
+                if !other.is_disabled && !lets_in(port) {
                     is_member = false;
                     continue;
                 }
@@ -807,6 +811,30 @@ pub(crate) struct Joined {
     /// One of the two was joined to the other one by force: with a tractor beam, or by
     /// boarders who broke through its hull.
     pub by_force: bool,
+    /// A mod has shut one of the two ports, so nobody walks through.
+    pub is_shut: bool,
+}
+
+/// Nobody walks through the doorway of a port with this state or a higher one.
+const SHUT: u8 = 1;
+
+/// A port with this state or a higher one takes no ship.
+const TAKES_NOBODY: u8 = 2;
+
+/// What a component of a mod says about the port `port` of the craft `craft`
+/// (`HardpointRecord::shut_by`). It is 0 when no mod says anything.
+fn state_of(world: &World, (craft, port): (SimId, &HardpointDef)) -> u8 {
+    let name = port.record.shut_by.as_deref();
+    let Some((owner, own)) = name.and_then(vehicle_api::component) else {
+        return 0;
+    };
+    let Some(tables) = world.get_resource::<ModComponentTables>() else {
+        return 0;
+    };
+    let mut all = tables.descriptors().iter();
+    let table = all.position(|of| of.mod_id == owner && of.component_id == own);
+    let row = table.and_then(|table| tables.get(table, craft));
+    row.and_then(|row| row.first().copied()).unwrap_or(0)
 }
 
 /// Every craft of the cell that is in its place at a port, by rising number.
@@ -825,12 +853,20 @@ pub(crate) fn joined(world: &mut World) -> Vec<Joined> {
             let port = craft.vehicle(catalog)?.dock(hold.own)?;
             let parent_port = parent.vehicle(catalog)?.dock(hold.theirs)?;
             let there = port.held_by(&parent_port)?;
+            let is_shut = [(craft, port.number), (parent, parent_port.number)]
+                .into_iter()
+                .any(|(of, number)| {
+                    let vehicle = of.vehicle(catalog);
+                    let port = vehicle.and_then(|own| own.hardpoints.get(usize::from(number)));
+                    port.is_some_and(|port| state_of(world, (of.id, port)) >= SHUT)
+                });
             (craft.on?.local == there).then_some(Joined {
                 craft: craft.id,
                 port,
                 parent: parent.id,
                 parent_port,
                 by_force: hold.by_force || parent_port.is_breach,
+                is_shut,
             })
         })
         .collect()

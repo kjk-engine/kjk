@@ -865,6 +865,12 @@ record! {
         /// one of its seats. It is a record of the kind `faction`. Every ship can dock at a
         /// vehicle that is out of action.
         faction: Option<String> = None,
+        /// Only for a hardpoint of the kind `dock` or `breach`. A component of a mod, such as
+        /// `my_mod:hatch`. The first byte of the vehicle's row says what the port does. With 0
+        /// or without a row it is open. With 1 nobody walks through its doorway. With 2 it
+        /// takes no ship either. The mod decides what each of them means, for example locked,
+        /// sealed or hacked.
+        shut_by: Option<String> = None,
         /// Only with `faction`. The lowest rank that can dock here, by its name in the record
         /// of the faction. Without this field every member can.
         rank: Option<String> = None,
