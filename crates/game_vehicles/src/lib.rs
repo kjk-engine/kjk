@@ -77,6 +77,7 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
                     pieces::draw::<H>,
                     tows::draw::<H>,
                     trails::draw::<H>,
+                    trails::animate::<H>,
                     jumps::draw::<H>.run_if(resource_exists::<OwnView>),
                 )
                     .chain()

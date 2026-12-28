@@ -294,9 +294,15 @@ impl ContentFields<'_> {
             let context_here = format!("{context}.fields.{path}");
             // A faction names other factions so (`default_relations`).
             let is_id = || RecordId::parse(&name).is_ok_and(|id| id.is_content());
-            if !crate::content::valid_name(&name) && !is_id() {
+            // A set of parts names a place on another part so (`turret_top/left`).
+            let is_place = || {
+                name.split_once('/').is_some_and(|(below, own)| {
+                    crate::content::valid_name(below) && crate::content::valid_name(own)
+                })
+            };
+            if !crate::content::valid_name(&name) && !is_place() && !is_id() {
                 return Err(format!(
-                    "{context_here}: the name of a field may contain only letters, digits, `_` and `-`, or it is the id of a record"
+                    "{context_here}: the name of a field may contain only letters, digits, `_` and `-`. It can also be two such names with a `/` between them, or the id of a record"
                 ));
             }
             let op = match item.as_table_like() {
