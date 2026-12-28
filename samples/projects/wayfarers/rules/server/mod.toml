@@ -1,0 +1,37 @@
+# The rules for a server that runs all the time.
+[mod]
+id = "wayfarers-server"
+name = "Wayfarers, Server"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "tsl"
+tier = 1
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "Up to 32 players in a world that never stops. Nobody can pause it or move its clock."
+
+[requires]
+mods = ["wayfarers"]
+
+[session]
+seats = 32
+guests = "character"
+clock = "fixed"
+conversations = "private"
+pause = "nobody"
+defeat = "safe_place"
+absent = "disappears"
+new_module = "group"
+save_every_min = 1
+players = "neutral"
+agreements = "asked"
+helpers = "joins"
+attack_mark_s = 120
+
+[session.belongs_to]
+credits = "character"
+items = "character"
+experience = "character"
+reputation = "character"
+quests = "world"

@@ -200,7 +200,7 @@ pub(crate) fn level_up_dlg_due(
     else {
         return false;
     };
-    let xp = state.xp(crate::inventory::PARTY);
+    let xp = state.xp(state.first_learner());
     library.classes().may_level(level, xp)
 }
 

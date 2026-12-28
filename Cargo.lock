@@ -5120,6 +5120,7 @@ dependencies = [
  "space_api",
  "space_builtin",
  "space_kotor",
+ "sysinfo",
  "toml_edit",
  "universe_host",
  "vehicle_api",
@@ -7705,6 +7706,19 @@ dependencies = [
  "vehicle_api",
  "vehicle_handling",
  "wasm_host",
+]
+
+[[package]]
+name = "settlers_host"
+version = "0.0.0"
+dependencies = [
+ "ctrlc",
+ "kjk_server",
+ "record",
+ "rules",
+ "session",
+ "sim",
+ "sim_core",
 ]
 
 [[package]]

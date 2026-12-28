@@ -18,7 +18,7 @@ use vehicle_api::ModelKey;
 /// The most parts that a jump can have.
 const MOST_STAGES: f32 = 100.0;
 
-const KEYS: [ModelKey; 22] = [
+const KEYS: [ModelKey; 23] = [
     ModelKey::with(
         "charge_s",
         6.0,
@@ -151,7 +151,16 @@ const KEYS: [ModelKey; 22] = [
         [0.0, 600.0],
         "How long a ship prepares before it leaves an area for space, in seconds.",
     ),
+    ModelKey::with(
+        "range_by_drive",
+        0.0,
+        [0.0, 1.0],
+        "With 1 a ship can jump as far as `range_light_years` divided by the number `jump_drive` of its drive.",
+    ),
 ];
+
+/// A drive counts at least as this much for the range, so that no range is without end.
+const LEAST_DRIVE: f32 = 0.01;
 
 /// The numbers of a record, by their names.
 struct Numbers<'n>(&'n [f32]);
@@ -167,8 +176,12 @@ impl Numbers<'_> {
     fn light_years_per_s(&self) -> f32 {
         self.0[3]
     }
-    fn range(&self) -> f32 {
-        self.0[4]
+    /// How far a ship with this drive can jump, in light years. With 0 there is no limit.
+    fn range(&self, drive: f32) -> f32 {
+        match self.0[22] >= 0.5 {
+            true => self.0[4] / fmax(drive, LEAST_DRIVE),
+            false => self.0[4],
+        }
     }
     fn well_radii(&self) -> f64 {
         f64::from(self.0[5])
@@ -302,7 +315,8 @@ impl TravelRules for Hyperdrive {
         }
         let lane = ask.lane();
         let is_gate = lane.is_some_and(|lane| lane.record.kind == LaneKind::Gate);
-        let is_far = numbers.range() > 0.0 && light_years > f64::from(numbers.range());
+        let range = numbers.range(ask.drive);
+        let is_far = range > 0.0 && light_years > f64::from(range);
         // A ship that was pulled out of a jump goes on where it is.
         let is_on_way = matches!(ask.from, Spot::Between(_));
         if lane.is_none() && !is_on_way && (numbers.lanes_only() || is_far) {

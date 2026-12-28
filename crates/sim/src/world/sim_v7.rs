@@ -1263,12 +1263,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
                         continue;
                     }
                 } else {
-                    let in_party_bag =
-                        item.holder == crate::inventory::PARTY && item.slot.is_none();
-                    let on_self = item.holder == entity_id;
-                    let on_party_bag = item.slot.is_none()
-                        && self.actors.get(&item.holder).is_some_and(|a| a.in_party);
-                    if !(in_party_bag || on_self || on_party_bag) {
+                    let is_member = |id| self.actors.get(&id).is_some_and(|a| a.in_party);
+                    let state = self.scripts_state;
+                    if !item_accessible_to_actor(state, item, entity_id, true, &is_member) {
                         continue;
                     }
                 }
@@ -3485,7 +3482,8 @@ fn exec_lay_mine(
             return;
         };
         let held_ok = kit.slot.is_none()
-            && (kit.holder == c.actor || (actor_in_party && kit.holder == crate::inventory::PARTY));
+            && (kit.holder == c.actor
+                || (actor_in_party && kit.holder == scripts.state.pack_of(c.actor)));
         if !held_ok || kit.stack == 0 {
             return;
         }
@@ -3881,6 +3879,10 @@ fn exec_request_pause(
     if c.flags & (pause_flags::RESUME | pause_flags::FORCE) != 0 {
         return;
     }
+    // A project whose game nobody can pause does not let a mod do it either.
+    if !world.resource::<sim_world::party::Pauses>().of_mods() {
+        return;
+    }
     let seat = super::LEADER_SEAT;
     let did_set = {
         let mut party = world.resource_mut::<super::party::PartyState>();
@@ -4208,6 +4210,7 @@ fn classic_party_info(world: &World) -> (bool, bool, i32) {
 }
 
 fn item_accessible_to_actor(
+    state: &crate::script::State,
     item: &crate::inventory::Item,
     entity_id: u32,
     in_party: bool,
@@ -4216,9 +4219,12 @@ fn item_accessible_to_actor(
     if !in_party {
         return item.holder == entity_id;
     }
-    let in_party_bag = item.holder == crate::inventory::PARTY && item.slot.is_none();
+    let pack = state.pack_of(entity_id);
+    let in_party_bag = item.holder == pack && item.slot.is_none();
     let on_self = item.holder == entity_id;
-    let on_party_bag = item.slot.is_none() && is_party_member(item.holder);
+    // What another player carries for themselves is not for this one.
+    let is_shared = pack == crate::inventory::PARTY;
+    let on_party_bag = is_shared && item.slot.is_none() && is_party_member(item.holder);
     in_party_bag || on_self || on_party_bag
 }
 
@@ -4278,7 +4284,7 @@ fn classic_find_consumable(
     let state = &world.resource::<super::scripts::Scripts>().state;
 
     let match_item = |item: &crate::inventory::Item| -> Option<(u16, u16, u16, u8)> {
-        if !item_accessible_to_actor(item, entity_id, in_party, is_party_member) {
+        if !item_accessible_to_actor(state, item, entity_id, in_party, is_party_member) {
             return None;
         }
         let facts = state.item_facts(catalog, &item.template)?;

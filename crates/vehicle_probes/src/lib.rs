@@ -49,12 +49,15 @@ pub mod news;
 pub mod objects;
 pub mod on_foot;
 pub mod orders;
+pub mod parallel;
 pub mod parts;
 pub mod pilots;
 pub mod places;
 pub mod plans;
 pub mod pods;
 pub mod ports;
+#[cfg(feature = "mods")]
+pub mod projects;
 pub mod providers;
 pub mod purses;
 pub mod raid;

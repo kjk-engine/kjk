@@ -333,9 +333,9 @@ fn edit(
                 state.unspent.remove(&who.0);
             }
             let needed = classes.next(made.level.saturating_sub(1)).unwrap_or(0);
-            let party = crate::inventory::PARTY;
-            if state.xp(party) < needed {
-                state.set_xp(party, needed);
+            let learner = state.learner(who.0);
+            if state.xp(learner) < needed {
+                state.set_xp(learner, needed);
             }
             whole(library, state, out, who, made);
             return Some(true);

@@ -42,6 +42,8 @@ struct Process {
 pub struct Processes {
     program: PathBuf,
     settings: PathBuf,
+    /// What stands after the settings when a universe starts.
+    after: Vec<String>,
     /// What each process says is written into a file of its own in this folder.
     logs: Option<PathBuf>,
     running: Vec<Process>,
@@ -55,10 +57,17 @@ impl Processes {
         Self {
             program,
             settings,
+            after: Vec::new(),
             logs: None,
             running: Vec::new(),
             count: 0,
         }
+    }
+
+    /// The program of a project gets these words after the settings when it starts a universe.
+    pub fn with_words(mut self, words: Vec<String>) -> Self {
+        self.after = words;
+        self
     }
 
     /// From now on a process writes into a file in `folder` instead of the output of the check.
@@ -74,6 +83,9 @@ impl Processes {
         self.count += 1;
         let mut command = Command::new(&self.program);
         command.args(role.words()).arg(&self.settings);
+        if matches!(role, Role::Universe(_)) {
+            command.args(&self.after);
+        }
         let log = (self.logs.as_ref()).map(|folder| folder.join(format!("{number}.log")));
         if let Some(log) = &log {
             let file = File::create(log).map_err(text)?;
@@ -96,6 +108,12 @@ impl Processes {
     pub fn of(&self, role: Role) -> Vec<u32> {
         let same = self.running.iter().filter(|one| one.role == role);
         same.map(|one| one.number).collect()
+    }
+
+    /// The numbers by which the computer knows the processes, each with its role.
+    pub fn ids(&self) -> Vec<(Role, u32)> {
+        let all = self.running.iter();
+        all.map(|one| (one.role, one.child.id())).collect()
     }
 
     /// What the process has written into its file.

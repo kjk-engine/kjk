@@ -590,6 +590,7 @@ impl Begins<'_> {
                 (server, transport)
             }
         };
+        server.set_pause_rule(self.level.session_rules().pause);
         let token = own_token();
         let until = solo::now().plus(OWN_SEAT_US);
         let seat = SeatKey::of(token).and_then(|key| server.reserve_for_host(key, until));

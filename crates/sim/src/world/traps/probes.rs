@@ -1446,7 +1446,13 @@ fn shown_kit(
         (snapshot.entities.iter()).find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))?;
     let sheets = (me.sheet.as_ref()?, me.fighter.as_ref()?);
     let (goods, now) = (&snapshot.goods, snapshot.time_ms);
-    super::next_kit(goods, world.level(), sheets, now, &rules::DEFAULTS)
+    super::next_kit(
+        (&**goods, me.id),
+        world.level(),
+        sheets,
+        now,
+        &rules::DEFAULTS,
+    )
 }
 
 /// `steps` steps at `at`, the lay key pressed on the first (held one step);

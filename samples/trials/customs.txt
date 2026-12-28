@@ -1,0 +1,43 @@
+wait world
+wait 2s
+givecredits 2000
+giveitem contra_codes 3
+seat pilot
+wait 3s
+screenshot 1-on-the-pad
+voyage launch
+wait 12s
+voyage cruise cinder
+wait 16s
+voyage stop
+wait 4s
+screenshot 2-away-from-halvane
+dump 2-away-from-halvane
+voyage jump corsin
+wait 15s
+screenshot 3-in-hyperspace
+wait 25s
+screenshot 4-in-corsin
+dump 4-in-corsin
+voyage cruise checkpoint
+wait 110s
+screenshot 5-at-the-checkpoint
+dump 5-at-the-checkpoint
+ui keys hold KeyW
+wait 5s
+screenshot 6-flies-on
+wait 5s
+screenshot 7-flies-on
+wait 5s
+screenshot 8-flies-on
+wait 5s
+screenshot 9-flies-on
+dump 9-flies-on
+ui keys up KeyW
+wait 6s
+screenshot 10-has-stopped
+dump 10-has-stopped
+ui open inventory
+wait 1s
+screenshot 11-inventory
+quit

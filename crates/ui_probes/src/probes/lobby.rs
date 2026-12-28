@@ -72,7 +72,7 @@ fn sample(own_slot: usize) -> ViewModel {
                 companion(2, "Mission Vao", LobbyCompanionState::Free),
                 companion(3, "Zaalbar", LobbyCompanionState::Unavailable),
             ],
-            slots: [
+            slots: vec![
                 slot("host", "Dax", LobbySlotState::Host, None),
                 slot("Mia", "Carth Onasi", LobbySlotState::Choosing, Some(32)),
                 slot("Kalle", "Bastila Shan", LobbySlotState::Ready, Some(48)),
@@ -98,8 +98,7 @@ fn mia_plays_dax(own_slot: usize) -> ViewModel {
             slot: 0,
             player: "host".into(),
         };
-        let [host, mia, _] = &mut lobby.slots;
-        if let (Some(host), Some(mia)) = (host, mia) {
+        if let [Some(host), Some(mia), ..] = lobby.slots.as_mut_slice() {
             std::mem::swap(&mut host.character, &mut mia.character);
         }
     }

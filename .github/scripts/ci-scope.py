@@ -55,6 +55,13 @@ THIRD_PARTY_MAP: list[tuple[str, list[str]]] = [
 APPROVED_FAST_DISK_FILES: tuple[str, ...] = (
     "docs/",
     "samples/mods/",
+    "samples/trials/",
+    # The rest of `samples/projects/settlers/` is a crate.
+    "samples/projects/frontier/",
+    "samples/projects/gatelanes/",
+    "samples/projects/wayfarers/",
+    "samples/projects/settlers/mod/",
+    "samples/projects/settlers/server.toml",
     ".github/workflows/release.yml",
     ".github/workflows/nexus-release.yml",
     ".github/nexus-upload.sh",

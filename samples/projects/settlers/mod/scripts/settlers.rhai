@@ -1,0 +1,152 @@
+// The datapad of the settlers: the first credits, the speeder that comes when it is called, an
+// engine for a ship, and the tax for the town.
+//
+// The program of the project approves every trade, so the script gives nothing before it has heard
+// `trade.accepted`.
+
+const FIRST_CREDITS = 1000;
+const TAX = 50;
+const TOWN = "faction:settlers:faction/town";
+const SPEEDER = "settlers:vehicle/landspeeder";
+const ENGINE = "settlers:part/tuned_engine";
+const ENGINE_PRICE = 600;
+const ENGINE_PLACE = "engine_left";
+
+fn on_event(ctx) {
+    let who = ctx.actors[0];
+    switch ctx.topic {
+        "screen.opened" => { welcomes(who); shows(who); },
+        "screen.pressed" => pressed(who, ctx.data.control),
+        "trade.accepted" => accepted(parse_int(ctx.data.number)),
+        "trade.refused" => refused(parse_int(ctx.data.number), ctx.data.reason),
+        "vehicle.created" => { if ctx.data["mod"] == "settlers" { has_come(who, parse_int(ctx.data["key"])); } },
+        "change.refused" => { if ctx.data["change"] == "vehicle" { not_changed(who, ctx.data["request"]); } },
+    }
+}
+
+fn pressed(who, control) {
+    switch control {
+        "BTN_CALL" => calls_speeder(who),
+        "BTN_STORE" => stores_speeder(who),
+        "BTN_ENGINE" => buys_engine(who),
+        "BTN_TAX" => asks(who, "tax", 0, [#{ from: who, to: TOWN, credits: TAX }]),
+    }
+}
+
+fn say(who, text) { set_screen_value(who, "said", text); }
+
+fn shows(who) {
+    set_screen_value(who, "credits", read_purse(who, "credits"));
+}
+
+// Asks for a trade and writes down what it is for.
+fn asks(who, what, ship, parts) {
+    let last = kv_get("trades");
+    let number = if last == () { 1 } else { last + 1 };
+    kv_set("trades", number);
+    table_set("orders", number, `${what} ${who} ${ship}`);
+    request_trade(number, who, parts);
+}
+
+// Everybody gets some credits when they open the datapad for the first time.
+fn welcomes(who) {
+    let own = permanent_id(who);
+    if table_get("settlers", own) != () { return; }
+    table_set("settlers", own, "1");
+    asks(who, "welcome", 0, [#{ to: who, credits: FIRST_CREDITS }]);
+}
+
+fn accepted(number) {
+    let order = table_get("orders", number);
+    if order == () { return; }
+    table_remove("orders", number);
+    let parts = order.split(" ");
+    let who = parse_int(parts[1]);
+    if parts[0] == "engine" {
+        refit_craft_part(parse_int(parts[2]), ENGINE_PLACE, ENGINE);
+        say(who, "The new engine is in its place.");
+    } else if parts[0] == "tax" {
+        say(who, "The town thanks you.");
+    }
+    emit_event("settlers.traded", parts[0], who, ());
+    shows(who);
+}
+
+fn refused(number, reason) {
+    let order = table_get("orders", number);
+    if order == () { return; }
+    table_remove("orders", number);
+    let parts = order.split(" ");
+    let who = parse_int(parts[1]);
+    // The settler gets the first credits the next time.
+    if parts[0] == "welcome" { table_remove("settlers", permanent_id(who)); }
+    say(who, if reason == "money" { "You have too few credits." } else { `The trade was refused: ${reason}` });
+    emit_event("settlers.refused", `${parts[0]} ${reason}`, who, ());
+    shows(who);
+}
+
+// The speeder of the settler, or `()` when it is not here.
+fn speeder_of(who) {
+    let own = table_get("speeders", permanent_id(who));
+    if own == () { return (); }
+    let craft = entity_of(parse_int(own));
+    if craft == () || read_craft(craft) == () { return (); }
+    craft
+}
+
+fn calls_speeder(who) {
+    if speeder_of(who) != () {
+        say(who, "Your speeder is here already.");
+        return;
+    }
+    create_craft(#{ vehicle: SPEEDER, near: who, x: 5, z: 1, key: who });
+}
+
+fn has_come(craft, who) {
+    table_set("speeders", permanent_id(who), "" + permanent_id(craft));
+    say(who, "Your speeder is here.");
+}
+
+// Nobody can send a speeder away while somebody sits in it.
+fn stores_speeder(who) {
+    let craft = speeder_of(who);
+    if craft == () { return; }
+    for seat in read_craft_seats(craft) {
+        if seat.occupant != () {
+            say(who, "Somebody sits in your speeder.");
+            return;
+        }
+    }
+    remove_craft(craft);
+    table_remove("speeders", permanent_id(who));
+    say(who, "Your speeder is gone.");
+}
+
+// The ship that the settler steers and that has a place for the engine, or `()`.
+fn ship_of(who) {
+    for craft in list_crafts() {
+        let own = read_craft(craft);
+        if own == () || own.pilot != who { continue; }
+        for part in read_craft_parts(craft) {
+            if part.hardpoint == ENGINE_PLACE { return craft; }
+        }
+    }
+    ()
+}
+
+fn buys_engine(who) {
+    let ship = ship_of(who);
+    if ship == () {
+        say(who, "Sit down at the controls of a ship with two engines first.");
+        return;
+    }
+    asks(who, "engine", ship, [#{ from: who, credits: ENGINE_PRICE }]);
+}
+
+// The engine did not fit after all. The pilot gets the credits back.
+fn not_changed(craft, request) {
+    if request != "refit" || craft == () { return; }
+    let ship = read_craft(craft);
+    if ship == () || ship.pilot == () { return; }
+    asks(ship.pilot, "refund", 0, [#{ to: ship.pilot, credits: ENGINE_PRICE }]);
+}

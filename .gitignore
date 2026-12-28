@@ -30,6 +30,7 @@ dlss_*.so
 *.cwasm
 /crates/wasm_host/guests/target/
 /samples/mods/*/wasm/target/
+/samples/trials/my-ship/
 
 # A look-dev build's spare slots (docs/MAIN-SHADER.md, "Spare slots").
 /crates/game/src/lookdev.toml

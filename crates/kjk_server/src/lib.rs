@@ -4,7 +4,8 @@
 //! tells them where the others are ([`run::directory`]). All of them read the same
 //! [`Settings`]. What a universe looks like comes from a [`World`]. The program `kjk-server`
 //! has the star systems and the vehicles that come with kjk and needs no files of a game
-//! ([`Ports`]).
+//! ([`Ports`]). A project with a program of its own can give it mods ([`Mods`]). The sample
+//! `samples/projects/settlers` is such a program.
 
 #[cfg(feature = "probes")]
 pub mod game_probes;
@@ -15,7 +16,7 @@ pub mod replay;
 pub mod run;
 mod settings;
 
-pub use ports::Ports;
+pub use ports::{Mods, Ports};
 pub use settings::{Settings, UniverseSettings};
 
 use sim::{CellId, Level, Universe};

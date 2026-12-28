@@ -34,6 +34,8 @@ const CASES: &[(&str, Case)] = &[
     ("get_up_at_combat_end", get_up),
     ("whole_party_down", whole_party_down),
     ("lost_as_the_fight_ends", lost_as_the_fight_ends),
+    ("defeat_wakes_at_a_safe_place", wakes_at_a_safe_place),
+    ("defeat_waits_for_a_mod", waits_for_a_mod),
     ("arrives_standing", arrives_standing),
     ("left_party_gets_up", left_party_gets_up),
     ("revive_by_use", revive_by_use),
@@ -568,6 +570,96 @@ fn lost_as_the_fight_ends() -> Result<String, String> {
         return Err(format!("lost {:?}, lives {lives:?}", run.last.lost));
     }
     Ok("lost; out of combat nobody gets up".into())
+}
+
+impl Run {
+    /// A game of a project with this rule for a defeat. The guest has a group of its own.
+    fn of_project(rule: sim_core::campaign::DefeatRule) -> Result<Run, String> {
+        let mut run = Run::new(2, false)?;
+        let mut hooks = crate::hooks::Hooks::default();
+        hooks.session.defeat = rule;
+        run.world.set_hooks(hooks);
+        let guest = run.id(Who::Guest);
+        let mut state = run.world.script_state().clone();
+        let factions = std::sync::Arc::make_mut(&mut state.mods.factions);
+        factions.groups.insert(guest.0, 2);
+        run.world.set_script_state(state);
+        run.step(&[]);
+        Ok(run)
+    }
+
+    /// Puts the host `metres` farther along x.
+    fn carry_host(&mut self, metres: f32) {
+        let id = self.host;
+        let mut bodies = self.world.world.query::<(&Id, &mut Player)>();
+        for (own, mut body) in bodies.iter_mut(&mut self.world.world) {
+            if own.0 == id {
+                body.0.origin[0] += metres / collision::UNIT;
+            }
+        }
+    }
+
+    fn at(&self, who: Who) -> [f32; 3] {
+        let id = self.id(who);
+        self.last.get(id).map_or([0.0; 3], |entity| entity.position)
+    }
+}
+
+/// With the rule `safe_place` the host's group falls while the guest fights on. The group wakes
+/// where the area begins, and the game is not lost.
+fn wakes_at_a_safe_place() -> Result<String, String> {
+    let mut run = Run::of_project(sim_core::campaign::DefeatRule::SafePlace)?;
+    let entry = run.at(Who::Host);
+    run.carry_host(-4.0);
+    run.step(&[]);
+    run.hit(Who::Ally, 999);
+    run.step(&[]);
+    run.step(&[]);
+    let one_down = super::defeat::is_held(run.ally, &run.fighter(Who::Ally));
+    run.hit(Who::Host, 999);
+    run.step(&[]);
+    run.step(&[]);
+    let far = (run.at(Who::Host)[0] - entry[0]).abs();
+    run.hold(u64::from(rules::downed::waking::WAIT_MS) - 100, &[]);
+    let lies = [Who::Host, Who::Ally, Who::Guest].map(|who| run.fighter(who).alive());
+    run.hold(300, &[]);
+    let stands = [Who::Host, Who::Ally, Who::Guest].map(|who| run.fighter(who).alive());
+    let hp = run.fighter(Who::Host).hp;
+    let half = i32::from(Sheet::dev_soldier().max_hp) * rules::downed::waking::VITALITY_PERCENT;
+    let near = (run.at(Who::Host)[0] - entry[0]).abs();
+    crate::probe::check(
+        !one_down
+            && far > 3.0
+            && lies == [false, false, true]
+            && stands == [true; 3]
+            && hp == half
+            && near < 1.0
+            && run.last.lost.is_none(),
+        format!(
+            "the host fell {far:.1} m from the entry and woke {near:.1} m from it with {hp} of {half} hundredths. Standing after the fall {lies:?} and at the end {stands:?}. The game is lost: {}",
+            run.last.lost.is_some()
+        ),
+    )
+}
+
+/// With the rule `script` a defeated group lies until a mod gets somebody up.
+fn waits_for_a_mod() -> Result<String, String> {
+    let mut run = Run::of_project(sim_core::campaign::DefeatRule::Script)?;
+    for who in [Who::Host, Who::Ally, Who::Foe] {
+        run.hit(who, u16::MAX);
+    }
+    run.step(&[]);
+    run.hold(10_000, &[]);
+    let lies = [Who::Host, Who::Ally].map(|who| run.fighter(who).alive());
+    let request = sim_core::interact::InteractRequest::Wake { who: run.host };
+    let woken = super::super::mod_interact::change(&mut run.world.world, "probe", request);
+    // The fight is over, so the ally gets up now as after any other fight.
+    run.hold(500, &[]);
+    let stands = [Who::Host, Who::Ally].map(|who| run.fighter(who).alive());
+    crate::probe::check(
+        lies == [false; 2] && woken.is_ok() && stands == [true; 2] && run.last.lost.is_none(),
+        format!("standing after 10 s {lies:?}, the mod's order {woken:?}, then {stands:?}"),
+    )
 }
 
 /// A module installed while the host and the ally are down: both arrive

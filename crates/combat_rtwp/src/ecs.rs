@@ -64,7 +64,7 @@ use sim_world::notice::{ModNoticeSink, Notice, Notices};
 use sim_world::object::{
     Object, ObjectData, ObjectKind, Side, Standing, relation as module_relation,
 };
-use sim_world::party::PartyState;
+use sim_world::party::{PartyState, Pauses};
 use sim_world::stages::{CombatStageExt, SimPlugin, Stage, StagePluginSet, StageSet};
 use sim_world::{
     Avatar, BashableRegard, ClassicInputAction, ClassicScriptCmd, ClassicSimOps, ClassicStepView,
@@ -2380,6 +2380,10 @@ fn exec_request_pause(
     seat_count: u8,
 ) {
     if c.flags & (pause_flags::RESUME | pause_flags::FORCE) != 0 {
+        return;
+    }
+    // A project whose game nobody can pause does not let a mod do it either.
+    if !world.resource::<Pauses>().of_mods() {
         return;
     }
     let seat = LEADER_SEAT;

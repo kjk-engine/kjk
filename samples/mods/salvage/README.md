@@ -30,6 +30,7 @@ one script, so nothing has to be built.
 `docs/VEHICLES.md` has all fields of an object in the section "Objects in space". The functions of
 scripts are in `docs/modding-sdk/tier2-spec.md`, section "Vehicles".
 
-The game itself cannot fly to another star system yet, so the wreck field is there only in a session
-whose host has turned on cells in open space. In the space stage of the game the script puts three
-containers, two mines and a rock in front of the first ship that a player enters.
+To try the mod, start the space stage of the game and fly to the wreck field. The commands for this
+and what you should see are in `samples/trials/README.md`. A level with open space can also have no
+star systems at all. There the script puts three containers, two mines and a rock in front of the
+first ship that a player enters.

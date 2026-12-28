@@ -15,7 +15,7 @@ use super::mod_campaign::{CampaignBackend, Reader, Stores};
 use super::scripts::Scripts;
 use super::{Clock, Static, state};
 use crate::hooks::Hooks;
-use crate::inventory::{PARTY, price};
+use crate::inventory::price;
 use crate::kv::WorldColdBackend;
 use crate::script::quotes::{Quote, Quotes};
 use crate::script::{Library, State};
@@ -30,7 +30,7 @@ fn on_sale(state: &State, library: &Library) -> BTreeMap<Key, (SimId, PriceRow)>
         let terms = trade.terms;
         let sides = [
             (terms.sells, true, trade.store, terms.markup),
-            (terms.buys, false, PARTY, terms.markdown),
+            (terms.buys, false, state.pack_of(*trader), terms.markdown),
         ];
         for (is_open, is_buying, holder, percent) in sides {
             if !is_open {

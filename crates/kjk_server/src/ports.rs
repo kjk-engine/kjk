@@ -6,9 +6,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use record::{ContentRecords, parse_record_toml};
+use record::{ContentRecords, RecordPatch, parse_record_toml};
 use server_port::Content;
 use server_port::cells::{self, FIRST as PORT, PortCells};
+use sim::hooks::ModHooks;
 use sim::motion::AnimTable;
 use sim::{Beginning, CellFrame, CellId, DetQuat, Level, Origin, Seat, Universe, WorldConfig};
 use sim_core::{CraftPos, IdShare, InternId, Medium, PartInstanceId};
@@ -16,6 +17,7 @@ use sim_world::craft::RigidState;
 use sim_world::engine::EngineBuilder;
 use space_api::SpacePlugins;
 use universe_host::host::Cells;
+use vehicle_api::VehicleModels;
 
 use crate::{Settings, World};
 
@@ -31,8 +33,23 @@ const TO_SHIPS_M: f32 = 14.0;
 /// The middle of a ship is so high above the ground. It then settles on it.
 const SHIP_HIGH_M: f32 = 3.0;
 
+/// What the mods of a project add to its server. The game of each player needs the same mods.
+#[derive(Default)]
+pub struct Mods {
+    /// Their code and the rules of the session.
+    pub hooks: Option<Arc<dyn ModHooks>>,
+    /// The records of each mod with its id, in the load order of the mods. The records in the
+    /// settings come after them.
+    pub records: Vec<(String, Vec<RecordPatch>)>,
+    /// The ways to move that vehicles can have. Without them there are only those of kjk.
+    pub vehicles: Option<VehicleModels>,
+    /// The rules for travel and trade, and the generators of galaxies. Without them there are
+    /// only those of kjk.
+    pub space: Option<SpacePlugins>,
+}
+
 /// The star systems, the vehicles, the factions and the animations that come with kjk, with the
-/// changes of the settings.
+/// changes of the mods and of the settings.
 pub struct Ports {
     settings: Settings,
     /// Where the new players of each universe begin.
@@ -43,25 +60,34 @@ pub struct Ports {
 
 impl Ports {
     pub fn new(settings: &Settings) -> Result<Self, String> {
+        Self::with_mods(settings, Mods::default())
+    }
+
+    /// The same for a server with the mods of a project.
+    pub fn with_mods(settings: &Settings, mods: Mods) -> Result<Self, String> {
         let mut records: ContentRecords = vehicle_builtin::records()?;
         records.add(space_builtin::records()?)?;
         records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
+        records.add(faction_builtin::records()?)?;
         let mut own = Vec::new();
         for file in &settings.records {
             let name = file.display().to_string();
             let text = std::fs::read_to_string(file).map_err(|why| format!("{name}: {why}"))?;
             own.extend(parse_record_toml(&text, &name)?);
         }
-        let mut records = records.with(&[(OWNER.to_string(), own)])?;
-        records.add(faction_builtin::records()?)?;
+        let mut patches = mods.records;
+        patches.push((OWNER.to_string(), own));
+        let records = records.with(&patches)?;
         let mut engine = EngineBuilder::new();
         space_builtin::register(&mut engine).map_err(|error| error.to_string())?;
         let engine = engine.build();
         engine.check_several_cells()?;
+        let vehicles = mods.vehicles.unwrap_or_else(vehicle_builtin::models);
+        let space = mods.space.unwrap_or_else(|| SpacePlugins::of(&engine));
         let content = Content {
             records,
-            vehicles: &vehicle_builtin::models(),
-            space: &SpacePlugins::of(&engine),
+            vehicles: &vehicles,
+            space: &space,
             area: None,
         };
         let made = server_port::Ports::new(content, Arc::new(AnimTable::stand_in()))?;
@@ -72,6 +98,7 @@ impl Ports {
                 .with_combat_modes(combat_builtin::combat_modes())
                 .with_stage_plugins(combat_builtin::stage_plugins())
                 .with_odyssey_only(true)
+                .with_mods(mods.hooks.clone())
         };
         let first = |own: &crate::UniverseSettings| port(&own.planet);
         let other = |planet: &String| (server_port::site(planet), port(planet));

@@ -1517,7 +1517,8 @@ fn facts(
         let snapshot = presented.0.current();
         facts.host = own.0 == sim::Seat(0);
         facts.cheats = snapshot.cheats.rule;
-        facts.xp = Some(snapshot.progress.xp);
+        let me = snapshot.body(own.0).map(|me| me.id);
+        facts.xp = Some(me.map_or(snapshot.progress.xp, |me| snapshot.progress.xp_of(me)));
         facts.target = target
             .and_then(|index| sim::target::entity(snapshot, index))
             .map(|entity| entity.id);

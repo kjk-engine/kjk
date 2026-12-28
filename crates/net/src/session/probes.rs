@@ -1961,6 +1961,50 @@ fn held_actions(probes: &mut crate::probes::Probes) {
     );
 }
 
+/// Who can pause the game and end a pause, by the rule of the project
+/// (`Server::set_pause_rule`): the player whose program runs the server, and a guest.
+fn pause_rules(probes: &mut crate::probes::Probes) {
+    use sim::PauseRule;
+    use sim::action::Action;
+    let own = Peer::Local(9);
+    // What reaches the simulation of a break, a resume and another action of each player.
+    let reached = |rule: PauseRule| -> Option<Vec<(u8, Action)>> {
+        let (mut server, snapshot) = host_of(2);
+        server.in_process(own);
+        server.set_pause_rule(rule);
+        let host = Hand::join(&mut server, NetTime(0), own, None).ok()?;
+        let guest = Hand::join(&mut server, NetTime(0), Peer::Local(1), None).ok()?;
+        let loaded = Message::Loaded {
+            epoch: 0,
+            tick: snapshot.tick,
+            check: crate::codec::Stepped::new(&snapshot).check(),
+        };
+        for mut hand in [host, guest] {
+            hand.send(&mut server, NetTime(0), &loaded);
+            for action in [Action::Break, Action::Resume, Action::Holster] {
+                hand.send(&mut server, NetTime(0), &Message::Action(action));
+            }
+        }
+        let actions = server.actions().into_iter();
+        Some(actions.map(|(seat, action)| (seat.0, action)).collect())
+    };
+    let all = [Action::Break, Action::Resume, Action::Holster];
+    let of = |seat: u8, from: usize| all[from..].iter().map(move |action| (seat, action.clone()));
+    let rules = [PauseRule::Anyone, PauseRule::Host, PauseRule::Nobody];
+    let found = rules.map(reached);
+    let wanted: [Vec<(u8, Action)>; 3] = [
+        of(0, 0).chain(of(1, 0)).collect(),
+        of(0, 0).chain(of(1, 2)).collect(),
+        of(0, 1).chain(of(1, 1)).collect(),
+    ];
+    probes.check(
+        "actions: who can pause the game",
+        "each player asks for a break, for the end of it and for another action; with the rule for everybody all of it reaches the simulation; with the rule for the host the guest's break and its end do not; with the rule for nobody no break does, but the end of one does",
+        found.iter().zip(&wanted).all(|(found, wanted)| found.as_ref() == Some(wanted)),
+        format!("{found:?}"),
+    );
+}
+
 /// `try_start` respects `hold_loaded(true)` (withholding `Message::Loaded`
 /// until released), and timing out into `rejoin_attempt` clears any withheld
 /// `Loaded` bytes so an old epoch's `Loaded` never reaches a new session.
@@ -2340,6 +2384,7 @@ pub fn seat_probes() -> crate::probes::Probes {
         format!("{taken:?}"),
     );
     held_actions(&mut probes);
+    pause_rules(&mut probes);
     abandoned_install_actions(&mut probes);
     rejoin_withheld_loaded(&mut probes);
 

@@ -189,7 +189,6 @@ fn carry(
     out: &mut Out,
     book: &rules::RuleBook,
 ) -> Outcome {
-    let party = crate::inventory::PARTY;
     let console = &book.world.console;
     match order {
         // Set before the step's other orders (`policy`).
@@ -200,7 +199,7 @@ fn carry(
                 return Outcome::Unknown;
             }
             for _ in 0..(*count).clamp(1, console.items_most) {
-                state.make_item(catalog, template, party, 1, None);
+                state.make_item(catalog, template, state.pack_of(acting.0), 1, None);
             }
             Outcome::Done
         }
@@ -214,9 +213,10 @@ fn carry(
             Outcome::Done
         }
         CheatOrder::Xp(amount) => {
-            let total = i64::from(state.xp(party)) + i64::from(*amount);
+            let learner = state.learner(acting.0);
+            let total = i64::from(state.xp(learner)) + i64::from(*amount);
             let total = total.clamp(0, i64::from(console.xp_most));
-            state.set_xp(party, i32::try_from(total).unwrap_or(console.xp_most));
+            state.set_xp(learner, i32::try_from(total).unwrap_or(console.xp_most));
             Outcome::Done
         }
         CheatOrder::Heal { who } => {

@@ -750,6 +750,12 @@ pub const LOBBY_READY: &str = "Ready";
 pub const LOBBY_CONNECTING: &str = "Connecting";
 pub const LOBBY_OPEN: &str = "Open";
 pub const LOBBY_WAITING: &str = "Waiting for a player";
+pub const LOBBY_NO_GUESTS: &str = "Other players cannot join this game.";
+
+/// The heading over the players of a lobby with more places than fit on the screen.
+pub fn lobby_players(here: usize, places: usize) -> String {
+    format!("{LOBBY_PLAYERS}: {here} of {places}")
+}
 pub const COMPUTER_WAITING_HOST: &str = "Waiting for the host...";
 pub const RECONNECTING_HOST: &str = "Connection to the host lost. Reconnecting...";
 pub const LOBBY_DROID: &str = "Remote droid";

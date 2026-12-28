@@ -44,5 +44,9 @@ mods = ["dep:mod_abi", "dep:session"]
 name = "mods"
 required-features = ["mods"]
 
+[[example]]
+name = "projects"
+required-features = ["mods"]
+
 [lints]
 workspace = true

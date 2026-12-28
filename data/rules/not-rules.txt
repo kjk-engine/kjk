@@ -1850,6 +1850,9 @@ crates/sim/src/handoff.rs FORMAT  # the format version of a ship that goes to an
 crates/sim/src/inventory.rs HAS_MORE  # the bit of the gold that says that purses and offers follow at the end
 crates/sim/src/script/engine.rs VEHICLES  # the number of the vehicle functions among the groups of script functions
 crates/sim/src/script/mods.rs HELD  # the holder of the items that trades without an answer took
+crates/sim/src/script/mods.rs OWN_EXPERIENCE  # bit flag in a save: the players have experience of their own
+crates/sim/src/script/mods.rs OWN_ITEMS  # bit flag in a save: the players have items of their own
+crates/sim/src/script/mods.rs SHARED_CREDITS  # bit flag in a save: the players share their credits
 crates/sim/src/script/state.rs ENTER_SEAT  # `ActionEnterSeat`'s and `ActionLeaveVehicle`'s codes in a save
 crates/sim/src/script/state.rs LEAVE_SEAT  # the code of `ActionLeaveVehicle` in a save
 crates/sim/src/script/vehicles.rs NOBODY  # what `GetVehicleFaction` gives when nobody is in the vehicle (`VEHICLE_FACTION_NONE`)
@@ -1995,6 +1998,7 @@ crates/space_builtin/src/frontier.rs STATIONS_PERCENT  # Of a hundred systems, t
 crates/space_builtin/src/frontier.rs YEAR_AT  # A planet at this distance from a star like the sun takes a year
 crates/space_builtin/src/lib.rs FILES  # The record files of this crate, each with its name
 crates/space_core/src/hyperdrive.rs KEYS  # model key schema table for the built-in hyperdrive travel model
+crates/space_core/src/hyperdrive.rs LEAST_DRIVE  # keeps the range of a very good drive finite
 crates/space_core/src/hyperdrive.rs MOST_SHIPS  # So many ships are the most that one place in space can have at full detail
 crates/space_core/src/hyperdrive.rs MOST_STAGES  # The most parts that a jump can have
 crates/space_core/src/market.rs KEYS  # model key schema table for the built-in market price model

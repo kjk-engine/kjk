@@ -140,11 +140,12 @@ pub(crate) fn with_bar_of<R>(
     if hands_locked {
         sheet.items = Default::default();
     }
-    let mines =
-        library.is_some_and(|library| sim::traps::party_has_kit(&snapshot.goods, library.items()));
+    let kits = (&*snapshot.goods, snapshot.goods.pack_of(body.id.0));
+    let mines = library.is_some_and(|library| sim::traps::party_has_kit(kits, library.items()));
     let devices = library.map_or(Vec::new(), |library| {
         let rows = |row| library.item_row(row);
-        sim::inventory::devices(&snapshot.goods, library.items(), sheet.race, rows)
+        let carried = (&*snapshot.goods, body.id);
+        sim::inventory::devices(carried, library.items(), sheet.race, rows)
     });
     let device_rows: Vec<u16> = devices.iter().map(|device| device.row).collect();
     let shapes = force::Shapes::of(library);

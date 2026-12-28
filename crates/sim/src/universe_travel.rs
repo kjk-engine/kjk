@@ -439,7 +439,10 @@ impl Sky {
                 let to = self.catalog.arrival_at(to).ok_or(Refusal::NoSuchPlace)?;
                 ship.jump_time.ok_or(Refusal::NoDrive)?;
                 let rules = self.rules(spot, Some(to)).ok_or(Refusal::NoWay)?;
-                let plan = rules.plans(&self.departure(ship, spot, to))?;
+                let departure = self.departure(ship, spot, to);
+                let plan = rules.plans(&departure)?;
+                // Who flies into a gate comes out of the other one.
+                let to = departure.gate_end().unwrap_or(to);
                 Ok((Goal::Jump(to), plan))
             }
             Goal::Land(to) => {

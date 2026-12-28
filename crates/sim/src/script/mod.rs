@@ -4846,7 +4846,7 @@ impl Step<'_> {
     ) -> bool {
         let who = thing.id;
         let module = self.view.module.name.clone();
-        let holder = items::holder(self.view, &self.state.party, who);
+        let holder = items::holder(self.view, self.state, who);
         let held = self.state.items.get(&item.0).map(|held| held.holder);
         if pick {
             let Some(lying) = self.state.lying(&module, item) else {
