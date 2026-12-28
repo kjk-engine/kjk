@@ -61,16 +61,16 @@ const G: f32 = 9.81;
 const UV_PER_SCROLL: f32 = 50.0;
 
 /// One triangle of the area in Bevy's world.
-struct Tri {
-    v: [Vec3; 3],
-    uv: [Vec2; 3],
+pub(super) struct Tri {
+    pub(super) v: [Vec3; 3],
+    pub(super) uv: [Vec2; 3],
     /// The index of its texture in `Baked::textures`, or none.
-    texture: Option<usize>,
+    pub(super) texture: Option<usize>,
 }
 
 /// A water triangle with its role, its liquid's index, its texture's name in
 /// lower case, and the flow it scrolls with, if any.
-type WaterTri = (Tri, Role, Option<usize>, String, Option<Vec2>);
+pub(super) type WaterTri = (Tri, Role, Option<usize>, String, Option<Vec2>);
 
 /// What a mesh is to the field.
 #[derive(Clone, Copy, PartialEq)]
@@ -296,12 +296,13 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
             coarse.min + Vec2::splat(coarse.cell * coarse.n as f32),
         ],
     };
-    let (fine_data, swell_dir, fine_floor, fine_offset, spray) = layers.bake(&fine, swell_dir);
+    let ((fine_data, swell_dir, fine_floor, fine_offset, spray), early) = layers.stored_both(&fine, &coarse, swell_dir);
     bevy::log::debug!(
         "water field: {} stretches of the break line throw spray",
         spray.len()
     );
-    let (coarse_data, _, coarse_floor, coarse_offset, _) = layers.bake(&coarse, Some(swell_dir));
+    let (coarse_data, _, coarse_floor, coarse_offset, _) =
+        early.unwrap_or_else(|| layers.stored(&coarse, Some(swell_dir)));
     let deep_floor = coarse_floor.or(fine_floor);
 
     let mut params = WaterParams {
@@ -724,11 +725,11 @@ fn floor_colours(scene: &LoadedScene, names: &[String]) -> Vec<FloorTexture> {
 
 /// A floor texture, kept at a small size to look up its colour.
 pub(crate) struct FloorTexture {
-    side: (usize, usize),
-    rgb: Vec<Vec3>,
+    pub(super) side: (usize, usize),
+    pub(super) rgb: Vec<Vec3>,
     /// The darkest and the lightest green of the level of at most 64 texels
     /// a side, which sets the range of a painted sea's depths.
-    green: (f32, f32),
+    pub(super) green: (f32, f32),
 }
 
 impl FloorTexture {
@@ -805,10 +806,10 @@ pub(crate) fn lin(c: u8) -> f32 {
     }
 }
 
-struct Grid {
-    min: Vec2,
-    cell: f32,
-    n: usize,
+pub(super) struct Grid {
+    pub(super) min: Vec2,
+    pub(super) cell: f32,
+    pub(super) n: usize,
 }
 
 impl Grid {
@@ -851,30 +852,33 @@ fn inside(v: &[Vec3; 3], p: Vec2) -> Option<[f32; 3]> {
     (w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4).then_some([w0, w1, w2])
 }
 
-struct Layers<'a> {
-    bodies: &'a [Body],
-    water: &'a [WaterTri],
-    solids: &'a [Tri],
-    textures: &'a [FloorTexture],
+/// The layers of one grid, as `Layers::bake` gives them.
+pub(super) type Baked = (Vec<u8>, Vec2, Option<Vec3>, f32, Vec<SprayLine>);
+
+pub(super) struct Layers<'a> {
+    pub(super) bodies: &'a [Body],
+    pub(super) water: &'a [WaterTri],
+    pub(super) solids: &'a [Tri],
+    pub(super) textures: &'a [FloorTexture],
     /// The floor textures' names, for the log.
-    texture_names: &'a [String],
-    liquid_names: &'a [String],
+    pub(super) texture_names: &'a [String],
+    pub(super) liquid_names: &'a [String],
     /// The places the falls keep wet, which the wetness measure holds.
-    wet_zones: &'a [crate::fall::WetZone],
-    deep_m: f32,
-    shelf: f32,
-    swell_period: f32,
+    pub(super) wet_zones: &'a [crate::fall::WetZone],
+    pub(super) deep_m: f32,
+    pub(super) shelf: f32,
+    pub(super) swell_period: f32,
     /// The swell's height in deep water, 0 when the shore throws no spray.
-    swell_m: f32,
+    pub(super) swell_m: f32,
     /// The share of the depth at which a wave breaks.
-    break_ratio: f32,
+    pub(super) break_ratio: f32,
     /// Per floor texture, the depths a painted sea's texture gives at its
     /// darkest and lightest paint.
-    paint: &'a [Option<[f32; 2]>],
+    pub(super) paint: &'a [Option<[f32; 2]>],
     /// The darkest and the lightest paint's green, over every painted sea.
-    paint_range: (f32, f32),
+    pub(super) paint_range: (f32, f32),
     /// The corners of both grids, so their arrival times share one origin.
-    corners: [Vec2; 4],
+    pub(super) corners: [Vec2; 4],
 }
 
 impl Layers<'_> {
@@ -933,11 +937,11 @@ impl Layers<'_> {
     /// direction (`swell_dir`, or the way the sea floor rises toward the
     /// shore when it is none), and the mean colour of the textured floor
     /// under the deep water, when some lies there.
-    fn bake(
+    pub(super) fn bake(
         &self,
         grid: &Grid,
         swell_dir: Option<Vec2>,
-    ) -> (Vec<u8>, Vec2, Option<Vec3>, f32, Vec<SprayLine>) {
+    ) -> Baked {
         let n = grid.n;
         let cells = n * n;
         // The body over each cell, and its surface.

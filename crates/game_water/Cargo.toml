@@ -16,6 +16,9 @@ description = "The water of KOTOR's areas: its bodies, its measures, its liquids
 game.workspace = true
 asset_odyssey.workspace = true
 bevy.workspace = true
+blake3.workspace = true
+lz4_flex.workspace = true
+store.workspace = true
 vfs.workspace = true
 
 [features]

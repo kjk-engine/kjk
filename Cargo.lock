@@ -4266,7 +4266,10 @@ version = "0.0.0"
 dependencies = [
  "asset_odyssey",
  "bevy",
+ "blake3",
  "game",
+ "lz4_flex",
+ "store",
  "vfs",
 ]
 
