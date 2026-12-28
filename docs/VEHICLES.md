@@ -2036,7 +2036,8 @@ instead of 3, and it may be up to 62 ticks ahead. A ship is further off than a b
 after the same loss, because it is about four times as fast.
 
 The check `voyage` flies a ship to a station that turns, docks, walks through the
-airlock both ways, flies on and fires, and moves the origin of the cell twice. The
+airlock both ways, flies on and fires, and moves the origin of the cell twice. After that
+a player drives a vehicle of each other handling model for 10 seconds. The
 workflow `sim-determinism` makes this run on Linux with an x86-64 and an ARM
 processor and on macOS, and it compares the hash of every second.
 
