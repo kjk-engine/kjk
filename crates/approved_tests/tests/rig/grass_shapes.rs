@@ -102,7 +102,8 @@ fn a_plants_triangles_share_their_corners() {
 
 /// A tuft's simple form is the same tuft with fewer, wider blades. A tuft of
 /// 40 blades keeps 10 of them, and a stem with 8 seeds stays and keeps 3 of
-/// the seeds. The simple form covers as much as the full one. The full form,
+/// the seeds. The simple form covers as much as the full one, as high above
+/// the ground. The full form,
 /// changed all the way, is the simple form and nothing more, so no eye sees
 /// the change from the one to the other. Every blade still stands on the
 /// ground. A plant that is not made of blades has no simple form.
@@ -159,6 +160,13 @@ fn a_tufts_simple_form_covers_as_much_with_fewer_blades() {
         blade(from, end, 0.006, Some((from, 0.8)), 100.0);
     }
     let area = |p: [Vec3; 3]| 0.5 * (p[1] - p[0]).cross(p[2] - p[0]).length();
+    let raised = |p: [Vec3; 3]| area(p) * (p[0].z + p[1].z + p[2].z) / 3.0;
+    let full_raised: f32 = plant
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| raised(t.map(|v| v.place)))
+        .sum();
     let full: f32 = plant
         .as_chunks::<3>()
         .0
@@ -171,6 +179,15 @@ fn a_tufts_simple_form_covers_as_much_with_fewer_blades() {
         .iter()
         .map(|t| area(t.map(|c| placed(&changed[c]))))
         .sum();
+    let kept_raised: f32 = simple
+        .iter()
+        .map(|t| raised(t.map(|c| placed(&changed[c]))))
+        .sum();
+    let (high, was_high) = (kept_raised / kept, full_raised / full);
+    assert!(
+        (high / was_high - 1.0).abs() < 0.05,
+        "its cover stands {high} high, the full form's {was_high}"
+    );
     let whole: f32 = changed
         .as_chunks::<3>()
         .0

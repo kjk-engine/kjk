@@ -10,8 +10,8 @@
 //!   much as its whole group did.
 //! - A stem that carries seed heads or petals is always kept, and each
 //!   stem keeps its own share of what hangs on it.
-//! - A kept blade loses the bends that move it by less than a share of its
-//!   new width (`BEND_KEPT`).
+//! - A kept blade loses the steps that move its edges by less than a share
+//!   of its new width (`BEND_KEPT`).
 //!
 //! Each corner of the full form knows its way to its place in the simple
 //! form (`ShapeVertex::far`). A dropped blade narrows to a line, a kept one
@@ -30,9 +30,9 @@ const GROUP: usize = 4;
 /// fewest parts a stem keeps of what hangs on it.
 const FEWEST_BLADES: usize = 6;
 const FEWEST_HUNG: usize = 3;
-/// A bend stays when leaving it out would move the blade by more than this
-/// share of a widened blade's width.
-const BEND_KEPT: f32 = 0.5;
+/// A step stays when leaving it out would move the blade's edge by more than
+/// this share of a widened blade's width.
+const BEND_KEPT: f32 = 0.35;
 /// A widened part is at most this share of its length wide. A shorter part,
 /// such as a petal, grows longer as well.
 const WIDEST: f32 = 0.4;
@@ -195,28 +195,34 @@ fn grouped(members: &mut [usize], groups: usize, at: &[[f32; 5]], out: &mut Vec<
     grouped(high, groups - left, at, out);
 }
 
-/// The steps of a strip with these middles that stay: its first and last,
-/// and each bend farther than `slack` from the straight piece without it.
-fn bends_kept(middles: &[Vec3], slack: f32) -> Vec<usize> {
-    fn between(middles: &[Vec3], a: usize, b: usize, slack: f32, out: &mut Vec<usize>) {
+/// The steps of a strip with these middles and half widths that stay: its
+/// first and last, and each whose edge would move by more than `slack` on
+/// the straight piece without it.
+fn bends_kept(middles: &[Vec3], halves: &[f32], slack: f32) -> Vec<usize> {
+    fn between(
+        (middles, halves): (&[Vec3], &[f32]),
+        (a, b): (usize, usize),
+        slack: f32,
+        out: &mut Vec<usize>,
+    ) {
         let way = middles[b] - middles[a];
         let off = |k: usize| {
             let from = middles[k] - middles[a];
             let t = (from.dot(way) / way.length_squared().max(1e-12)).clamp(0.0, 1.0);
-            from.distance(way * t)
+            from.distance(way * t) + (halves[k] - halves[a].lerp(halves[b], t)).abs()
         };
         let Some(far) = (a + 1..b).max_by(|&x, &y| off(x).total_cmp(&off(y))) else {
             return;
         };
         if off(far) > slack {
-            between(middles, a, far, slack, out);
+            between((middles, halves), (a, far), slack, out);
             out.push(far);
-            between(middles, far, b, slack, out);
+            between((middles, halves), (far, b), slack, out);
         }
     }
     let last = middles.len() - 1;
     let mut kept = vec![0];
-    between(middles, 0, last, slack, &mut kept);
+    between((middles, halves), (0, last), slack, &mut kept);
     kept.push(last);
     kept
 }
@@ -304,7 +310,14 @@ pub(super) fn simplify(template: &mut [ShapeVertex], ids: &[usize]) -> Option<Si
         for middle in &mut middles {
             *middle = root + (*middle - root) * longer;
         }
-        let steps = bends_kept(&middles, slack);
+        // A blade keeps its widest place, or its cover would sink toward its
+        // dark root. What hangs on a stem is too short for that to show.
+        let about = area_of_group / (part.area() * longer).max(1e-12);
+        let widths: Vec<f32> = halves
+            .iter()
+            .map(|h| if part.hangs { 0.0 } else { h.length() * about })
+            .collect();
+        let steps = bends_kept(&middles, &widths, slack);
         let pick = |of: &[Vec3]| steps.iter().map(|&s| of[s]).collect::<Vec<_>>();
         let wider = area_of_group / area(&pick(&middles), &pick(&halves)).max(1e-12);
         // Each step's new middle and half width: its own where it stays,
