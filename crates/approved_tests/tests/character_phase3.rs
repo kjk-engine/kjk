@@ -1066,7 +1066,8 @@ fn ja_arms_follow_through_a_turned_bind_pose() {
         let bicep = rig_node("rbicep_g", [0.2, 0.0, 0.0], vec![lower]);
         let collar = rig_node("rcollar_g", [0.0, 0.0, 1.4], vec![bicep]);
         let pelvis = rig_node("pelvis_g", [0.0, 0.0, 1.0], Vec::new());
-        let mut root = rig_node("body", [0.0; 3], vec![pelvis, collar]);
+        // The rule is for the new bodies, which are known by this node.
+        let mut arm = rig_node("mhr_body_bare", [0.0; 3], Vec::new());
         // The mesh's upper arm points this far out from straight down, and
         // its bind matrix turns it back about the shoulder.
         let out = Quat::from_rotation_y(-bound_out_deg.to_radians());
@@ -1074,17 +1075,17 @@ fn ja_arms_follow_through_a_turned_bind_pose() {
         let shoulder = Vec3::new(0.2, 0.0, 1.4);
         // Nodes in file order: body, pelvis_g, rcollar_g, rbicep_g, ...
         let mut skin = Skin {
-            bone_map: vec![-1.0; 7],
-            q_bones: vec![[1.0, 0.0, 0.0, 0.0]; 7],
-            t_bones: vec![[0.0; 3]; 7],
+            bone_map: vec![-1.0; 8],
+            q_bones: vec![[1.0, 0.0, 0.0, 0.0]; 8],
+            t_bones: vec![[0.0; 3]; 8],
             weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
             bones: vec![[0.0; 4]; 3],
         };
         skin.bone_map[3] = 0.0;
         skin.q_bones[3] = [back.w, back.x, back.y, back.z];
         skin.t_bones[3] = (-(back * shoulder)).to_array();
-        root.mesh = Some(rig_mesh("arm", Some(skin)));
-        let ir = rig_model(root);
+        arm.mesh = Some(rig_mesh("arm", Some(skin)));
+        let ir = rig_model(rig_node("body", [0.0; 3], vec![pelvis, collar, arm]));
         assert!(ir.nodes[3].name.eq_ignore_ascii_case("rbicep_g"));
 
         let retargeter = Retargeter::new(&ir, &gla, &Options::default());
