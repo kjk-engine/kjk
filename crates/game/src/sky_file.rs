@@ -12,6 +12,7 @@
 use bevy::math::Vec3;
 use toml_edit::{DocumentMut, Item, Table};
 
+pub mod clouds;
 pub mod flash;
 pub mod flight;
 pub mod ship_model;
@@ -311,6 +312,8 @@ pub struct Sky {
     pub horizon_height_deg: f64,
     pub stars: Stars,
     pub night_eye: NightEye,
+    /// The clouds of a calculated sky.
+    pub clouds: Option<clouds::Clouds>,
     /// The ships that fly over the area.
     pub traffic: traffic::Traffic,
 }
@@ -338,6 +341,7 @@ impl Default for Sky {
             horizon_height_deg: 6.0,
             stars: Stars::default(),
             night_eye: NightEye::default(),
+            clouds: None,
             traffic: traffic::Traffic::default(),
         }
     }
@@ -378,6 +382,7 @@ impl Sky {
             "horizon",
             "stars",
             "night_eye",
+            "clouds",
             "ship",
             "lane",
         ];
@@ -432,6 +437,7 @@ impl Sky {
             calculated,
             replaces: names(table, "replaces")?,
             no_glow: names(table, "no_glow")?,
+            clouds: clouds::Clouds::of(table)?,
             traffic: traffic::Traffic::of(table)?,
             ..Default::default()
         };
