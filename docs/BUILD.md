@@ -198,7 +198,11 @@ at `8d512500a` after moving the commit stamp into `launcher` and splitting
 rig` build the game with the same features, so the tests reuse the game
 that `cargo kjk-probes` built. For that, the game's `probes` feature also
 turns on the probes of the layers that only the approved tests run
-(`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
+(`audio`, `bink` through `movie`, `loose`, `mod_manager` and `vfs`), and
+`combat_builtin/probes` turns on `combat_rtwp/mock-host`. When you add a
+library to `approved_tests`, turn on only the features that the test needs.
+One feature that `cargo kjk-probes` does not have makes the tests compile a
+second game. `xtask` writes the
 Windows icon file itself, so the tests' build does not turn on the `image`
 crate's `ico` and `bmp` formats. `embed-resource`, which builds that icon into
 `kjk.exe`, is a dependency on Windows only. It turns on features of `memchr` and
