@@ -43,7 +43,10 @@ fn a_preset_of_the_mod_fills_in_the_clouds() {
     let presets = "[wet.clouds]\nkind = \"blanket\"\nbase_m = 700\ncover = 0.8\n";
     let own = "like = \"wet\"\n[clouds]\ncover = 0.5\n";
     let own = Sky::parse(own, Some(presets)).unwrap().clouds.unwrap();
-    assert_eq!((own.kind, own.base_m, own.cover), (Kind::Blanket, 700.0, 0.5));
+    assert_eq!(
+        (own.kind, own.base_m, own.cover),
+        (Kind::Blanket, 700.0, 0.5)
+    );
 }
 
 #[test]
