@@ -4132,6 +4132,7 @@ dependencies = [
  "console",
  "game",
  "game_render",
+ "image",
  "mod_abi",
  "ragdoll",
  "serde_json",

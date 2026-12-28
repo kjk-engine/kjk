@@ -490,6 +490,7 @@ type Kept = Option<(SimId, u16)>;
 /// end for one that stays), a beam's source, what keeps it, and whether its
 /// glowing particles light what is near (`GLOW_*`).
 struct Asked {
+    row_id: Option<u16>,
     row: Row,
     anchor: Anchor,
     since: u64,
@@ -693,6 +694,7 @@ fn at_hook(
         Place::At(point) => point,
     };
     Some(Asked {
+        row_id: Some(hook.row),
         row: row.clone(),
         anchor: Anchor::At(point - Vec3::Z * IMPACT_M),
         since: now,
@@ -1233,6 +1235,7 @@ fn new_visuals(
                     continue;
                 }
                 asked.push(Asked {
+                    row_id: Some(number),
                     row: Row {
                         flash: None,
                         widen: false,
@@ -1271,6 +1274,7 @@ fn new_visuals(
             };
             let until = (visual.ms > 0).then(|| now + u64::from(visual.ms));
             asked.push(Asked {
+                row_id: Some(visual.row),
                 row: row.clone(),
                 anchor,
                 since: now,
@@ -1331,6 +1335,7 @@ fn new_holds(
             },
         };
         asked.push(Asked {
+            row_id: Some(number),
             row,
             anchor: Anchor::On(entity.id),
             since: now,
@@ -1368,6 +1373,7 @@ fn new_uncloaks(
             let stealth = entity.fighter.as_ref()?.covert.stealth;
             let was = seen.insert(entity.id, stealth)?;
             (was && !stealth).then(|| Asked {
+                row_id: Some(VFX_DUR_CLOAK_REMOVAL),
                 row: row.clone(),
                 anchor: Anchor::On(entity.id),
                 since: snapshot.time_ms,
@@ -1417,6 +1423,7 @@ fn new_on_objects(
         };
         let until = on.until();
         asked.push(Asked {
+            row_id: Some(on.visual.row),
             row,
             anchor: Anchor::On(on.on),
             since: on.since,
@@ -1511,6 +1518,7 @@ fn asked_by_hand(
     let source = words.get(3).map(|tag| tagged(tag)).transpose()?;
     let since = snapshot.time_ms;
     Ok(Asked {
+        row_id: Some(number),
         row: row.clone(),
         anchor: Anchor::On(on),
         since,
@@ -1547,7 +1555,12 @@ fn spawn<H: crate::model_spawn::RenderHub>(
         Query<(Entity, &SceneModel)>,
         Query<&GlobalTransform>,
     ),
-    requested_hooked: (ResMut<console::VfxRequests>, ResMut<HookVisuals>),
+    requested_hooked: (
+        ResMut<console::VfxRequests>,
+        ResMut<HookVisuals>,
+        Option<Res<crate::rolloff::LightingMode>>,
+        Option<ResMut<crate::explosion_events::ExplosionQueue>>,
+    ),
     commands: Commands,
 ) {
     let model_stores = <H::Models as crate::model_spawn::ModelsParam>::models(&mut model_stores);
@@ -1588,7 +1601,12 @@ fn spawn_with(
         Query<(Entity, &SceneModel)>,
         Query<&GlobalTransform>,
     ),
-    (mut requested, mut hooked): (ResMut<console::VfxRequests>, ResMut<HookVisuals>),
+    (mut requested, mut hooked, lighting, mut explosions): (
+        ResMut<console::VfxRequests>,
+        ResMut<HookVisuals>,
+        Option<Res<crate::rolloff::LightingMode>>,
+        Option<ResMut<crate::explosion_events::ExplosionQueue>>,
+    ),
     mut commands: Commands,
 ) {
     let view = &mut *view;
@@ -1667,6 +1685,7 @@ fn spawn_with(
     for asked in &fresh {
         if let (Some(end), Some(until)) = (asked.row.end(), asked.until) {
             view.asked.push(Asked {
+                row_id: None,
                 row: end,
                 anchor: asked.anchor,
                 since: until,
@@ -1843,6 +1862,16 @@ fn spawn_with(
                     });
                 }
             }
+        }
+        let enhanced = lighting.as_ref().is_some_and(|l| l.enhanced());
+        if enhanced
+            && let Some(kind) = asked
+                .row_id
+                .and_then(crate::explosion_events::ExplosionKind::from_vfx_row)
+            && let Some(queue) = explosions.as_deref_mut()
+        {
+            queue.push(kind, base, 1.0, asked.since);
+            continue;
         }
         let beam = asked.row.beam.as_ref().map(|name| (Node::Hand, name));
         let models = asked

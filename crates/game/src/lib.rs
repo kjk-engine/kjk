@@ -90,6 +90,7 @@ pub mod draw_anim;
 pub mod drawn_floor;
 pub mod emitter_view;
 mod executors;
+pub mod explosion_events;
 pub mod exposure;
 pub mod face;
 pub mod face_rig;

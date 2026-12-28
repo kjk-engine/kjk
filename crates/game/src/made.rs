@@ -1703,11 +1703,14 @@ pub fn exploded(
     mut exploded: ResMut<Exploded>,
     mut heard: ResMut<crate::ambience::HeardAt>,
     mut shots: Option<ResMut<crate::blaster_view::BlasterShots>>,
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    mut queue: Option<ResMut<crate::explosion_events::ExplosionQueue>>,
 ) {
     let explosions = std::mem::take(&mut exploded.0);
     let Some(module) = swap.level.module() else {
         return;
     };
+    let enhanced = lighting.is_some_and(|l| l.enhanced());
     let now = crate::sim_host::view_ms(&presented.0);
     for explosion in explosions {
         let Some(row) = module.traps.get(usize::from(explosion.row)) else {
@@ -1716,6 +1719,14 @@ pub fn exploded(
         let at = explosion.at();
         if !row.sound.is_empty() {
             heard.0.push((row.sound.clone(), at));
+        }
+        if enhanced
+            && let Some(kind) =
+                crate::explosion_events::ExplosionKind::from_trap_model(&row.model, &row.sound)
+            && let Some(queue) = queue.as_deref_mut()
+        {
+            queue.push(kind, Vec3::from_array(at), 1.0, now as u64);
+            continue;
         }
         let Some(shots) = shots.as_deref_mut().filter(|_| !row.model.is_empty()) else {
             continue;

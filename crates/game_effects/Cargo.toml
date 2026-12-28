@@ -17,6 +17,7 @@ game_render.workspace = true
 game.workspace = true
 audio.workspace = true
 bevy.workspace = true
+image.workspace = true
 vfs.workspace = true
 ui.workspace = true
 asset_odyssey.workspace = true

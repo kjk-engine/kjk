@@ -175,7 +175,8 @@ pub fn play<H: RenderHub, N, B, M, R>(
             },
         ),
     ))
-    .init_resource::<crate::bolt_hits::BoltHits>();
+    .init_resource::<crate::bolt_hits::BoltHits>()
+    .init_resource::<crate::explosion_events::ExplosionQueue>();
 }
 
 /// What the game's screens open with (`screens`).

@@ -7,6 +7,11 @@ use bevy::prelude::*;
 use crate::material::OdysseyMaterial;
 use kjk_game::made::MineDomes;
 
+/// Marks a mine's legacy 2003 dome shell mesh so it can be hidden under
+/// Enhanced lighting while keeping the physical mine hardware visible.
+#[derive(Component)]
+struct MineDomeShell;
+
 /// Draws the mines that come into play.
 pub struct MadeViewPlugin;
 
@@ -16,7 +21,8 @@ impl Plugin for MadeViewPlugin {
         // faded and a stealthed character's look is drawn (`play_view`).
         app.add_systems(
             PostUpdate,
-            light_mines
+            (light_mines, sync_mine_domes)
+                .chain()
                 .run_if(resource_exists::<kjk_game::play_view::View>)
                 .after(kjk_game::play_view::Drawn)
                 .after(kjk_game::dismemberment::Severed),
@@ -25,13 +31,15 @@ impl Plugin for MadeViewPlugin {
 }
 
 /// Makes each newly drawn mine's self-lit meshes (the two shells of its
-/// dome) lit and culled (`OdysseyMaterial::mine_dome`). A mine is kept in
-/// the list until its meshes are there.
+/// dome) lit and culled (`OdysseyMaterial::mine_dome`) and tags them so
+/// Enhanced lighting can hide the legacy domes. A mine is kept in the list
+/// until its meshes are there.
 fn light_mines(
     mut domes: ResMut<MineDomes>,
     children: Query<&Children>,
     meshes: Query<&MeshMaterial3d<OdysseyMaterial>>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut commands: Commands,
 ) {
     domes.0.retain(|&root| {
         let mut found = false;
@@ -44,8 +52,26 @@ fn light_mines(
                 && material.params.self_illum.truncate() != Vec3::ZERO
             {
                 material.mine_dome();
+                commands.entity(entity).insert(MineDomeShell);
             }
         }
         !found
     });
+}
+
+/// Hides KOTOR's legacy dome shells under Enhanced lighting so only the
+/// grounded physical mine and subtle floor indicator show, while keeping
+/// Classic lighting unchanged.
+fn sync_mine_domes(
+    lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
+    mut shells: Query<&mut Visibility, With<MineDomeShell>>,
+) {
+    let want = if lighting.is_some_and(|l| l.enhanced()) {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for mut vis in &mut shells {
+        vis.set_if_neq(want);
+    }
 }

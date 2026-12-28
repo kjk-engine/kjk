@@ -7,6 +7,8 @@
 
 pub mod body_marks;
 mod combat_fx;
+mod explosion_fx;
+mod explosion_sheets;
 /// The Classic mode's blaster exchange probes (`PARITY-FIXES.md`, R20).
 #[cfg(feature = "probes")]
 pub use combat_fx::exchange_shot_probes;
@@ -28,7 +30,13 @@ use kjk_game::systems::{ProbeGroup, SystemCrate};
 pub const SYSTEM: SystemCrate = SystemCrate {
     name: "effects",
     plugin,
-    shaders: &[crate::glow_shell::SHADER_FILE, crate::scene_fx::SHADER_FILE],
+    shaders: &[
+        crate::glow_shell::SHADER_FILE,
+        crate::scene_fx::SHADER_FILE,
+        crate::explosion_fx::VOLUME,
+        crate::explosion_fx::WAVE,
+        crate::explosion_fx::MINE,
+    ],
     area_builders: &[],
     vertex_attributes: &[],
     probes: PROBES,
@@ -47,6 +55,7 @@ fn plugin(app: &mut App) {
     {
         app.add_plugins((
             crate::combat_fx::CombatFxPlugin,
+            crate::explosion_fx::ExplosionFxPlugin,
             crate::body_marks::BodyMarksPlugin,
             crate::force_view::ForceViewPlugin,
             crate::holo_view::HoloViewPlugin,

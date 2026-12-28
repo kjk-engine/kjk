@@ -267,7 +267,7 @@ fn combat_lights_fused(
                         let spec = ggx_spec(shade_normal, view_dir, to_hl * inv_d, roughness, f0);
                         let strength = light.color_multiplier.w * fight_falloff(dist, radius);
                         if max3(spec) * strength > FAINT {
-                            spec_add = decode(light.color_multiplier.rgb) * spec * (strength * 2.2);
+                            spec_add = decode(light.color_multiplier.rgb) * spec * ((strength - FAINT / max3(spec)) * 2.2);
                             has_spec = true;
                         }
                     }
@@ -277,7 +277,8 @@ fn combat_lights_fused(
                     let shine = pow(max(dot(geom_normal, halfway), 0.0), HIGHLIGHT_POWER);
                     let strength = light.color_multiplier.w * fight_falloff(dist, radius) * shine;
                     if strength > FAINT {
-                        spec_add = decode(light.color_multiplier.rgb) * (strength * HIGHLIGHT_GAIN * legacy_shiny);
+                        // Starts from nothing, or the cut at `FAINT` draws a disc.
+                        spec_add = decode(light.color_multiplier.rgb) * ((strength - FAINT) * HIGHLIGHT_GAIN * legacy_shiny);
                         has_spec = true;
                     }
                 }
@@ -420,7 +421,7 @@ fn fight_highlights_pbr(
         let spec = ggx_spec(shade_normal, view_dir, to_light * inv_d, roughness, f0);
         let strength = light.color_multiplier.w * fight_falloff(distance, radius);
         if max3(spec) * strength > FAINT {
-            sum = sum + decode(light.color_multiplier.rgb) * spec * (strength * light_visibility(i, light, position, geom_normal, near));
+            sum = sum + decode(light.color_multiplier.rgb) * spec * ((strength - FAINT / max3(spec)) * light_visibility(i, light, position, geom_normal, near));
         }
     }
     return sum * 2.2;
@@ -447,7 +448,7 @@ fn fight_highlights_pbr(
         let spec = ggx_spec(shade_normal, view_dir, to_light * inv_d, roughness, f0);
         let strength = light.color_multiplier.w * fight_falloff(distance, radius);
         if max3(spec) * strength > FAINT {
-            sum = sum + decode(light.color_multiplier.rgb) * spec * (strength * light_visibility(i, light, position, geom_normal, near));
+            sum = sum + decode(light.color_multiplier.rgb) * spec * ((strength - FAINT / max3(spec)) * light_visibility(i, light, position, geom_normal, near));
         }
     }
     return sum * 2.2;
@@ -483,7 +484,7 @@ fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near:
         let shine = pow(max(dot(normal, halfway), 0.0), HIGHLIGHT_POWER);
         let strength = light.color_multiplier.w * fight_falloff(distance, radius) * shine;
         if strength > FAINT {
-            sum = sum + decode(light.color_multiplier.rgb) * (strength * light_visibility(i, light, position, normal, near));
+            sum = sum + decode(light.color_multiplier.rgb) * ((strength - FAINT) * light_visibility(i, light, position, normal, near));
         }
     }
     return sum * HIGHLIGHT_GAIN;
@@ -511,7 +512,7 @@ fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near:
         let shine = pow(max(dot(normal, halfway), 0.0), HIGHLIGHT_POWER);
         let strength = light.color_multiplier.w * fight_falloff(distance, radius) * shine;
         if strength > FAINT {
-            sum = sum + decode(light.color_multiplier.rgb) * (strength * light_visibility(i, light, position, normal, near));
+            sum = sum + decode(light.color_multiplier.rgb) * ((strength - FAINT) * light_visibility(i, light, position, normal, near));
         }
     }
     return sum * HIGHLIGHT_GAIN;
