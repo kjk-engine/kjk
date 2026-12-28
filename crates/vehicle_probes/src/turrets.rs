@@ -1,23 +1,33 @@
 //! Checks of the turrets of ships, of the AI gunners who fire them, and of what a ship
 //! does when its pilot is not there.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use collision::{BoxWorld, Solid};
 use record::parse_record_toml;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
-use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, buttons};
+use sim::{
+    Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, WorldConfig,
+    buttons,
+};
 use sim_core::math::{scale, sub};
-use sim_core::{InternId, SimId};
+use sim_core::{InternId, PartInstanceId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{CraftPilot, CraftShot, Presence};
 use vehicle_api::{aimed, apart};
 
+use crate::docks::{ABOARD, FLOOR_M, frame_of, level_of};
 use crate::guns::{Fight, WHOLE, put, put_as};
+use crate::parts::change_of;
 use crate::{
     BIKE, COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, ground, length, vehicles,
 };
 
 pub(crate) const FREIGHTER: &str = "kjk.vehicles:vehicle/freighter";
 const REGULAR: &str = "kjk.vehicles:pilot/regular";
+const GUNSHIP: &str = "kjk.vehicles:loadout/freighter_gunship";
 
 /// The seats of the freighter, and the places of its guns in the list of its parts.
 const PILOT: u8 = 0;
@@ -28,7 +38,7 @@ const BOTTOM_GUN: u8 = 2;
 /// The player in the seat `seat` of a freighter in open space. The freighter is turned
 /// to the left by `yaw` degrees.
 pub(crate) fn aboard(seat: u8, yaw: f32) -> Result<Fight, String> {
-    let drive = Drive::on_foot(collision::BoxWorld::new(), vehicles()?, true)?;
+    let drive = Drive::on_foot(BoxWorld::new(), vehicles()?, true)?;
     aboard_of(drive, seat, yaw)
 }
 
@@ -274,6 +284,52 @@ fn takes_over() -> Result<String, String> {
     )
 }
 
+/// The deck of the freighter.
+const DECK: [[f32; 3]; 2] = [[-16.0, -8.0, FLOOR_M - 0.5], [17.0, 8.0, FLOOR_M]];
+
+/// The only player gets up from the pilot's seat and stands in the ship. The freighter's own
+/// pilot then flies and fights, and it hands the ship back when the player sits down.
+fn flies_alone() -> Result<String, String> {
+    let mut fight = aboard(PILOT, 0.0)?;
+    let ship = fight.drive.craft;
+    let catalog = Arc::clone(fight.drive.level.vehicles());
+    let deck = BoxWorld::new().with(Solid::level(DECK[0], DECK[1]));
+    let inside = level_of("inside", deck, &catalog);
+    let (frame, config) = (frame_of(ABOARD, ship), WorldConfig::one_seat());
+    (fight.drive.universe).activate_cell(ABOARD, frame, inside, config)?;
+    let foe = enemy(&mut fight, [3_000.0, 200.0, 0.0], 180.0)?;
+    fight.drive.run(Command::default(), 0.5);
+    let before = fight.drive.state()?.pilot;
+    let start = fight.middle()?;
+    let leave = Command {
+        buttons: buttons::USE,
+        ..Command::default()
+    };
+    fight.drive.step(leave, None);
+    fight.drive.run(Command::default(), 8.0);
+    let home = fight.drive.universe.seat_cell(PLAYER);
+    let pilot = fight.drive.state()?.pilot.ok_or("nobody flies the ship")?;
+    let moved = length(sub(fight.middle()?, start));
+    fight.drive.enter(PILOT);
+    fight.drive.seated(PILOT)?;
+    fight.drive.run(Command::default(), 0.1);
+    let after = fight.drive.state()?.pilot;
+    check(
+        before.is_none()
+            && home == Some(ABOARD)
+            && pilot.stands_in
+            && pilot.party
+            && pilot.target == Some(foe)
+            && moved > 50.0
+            && after.is_none(),
+        format!(
+            "the player stood in {home:?}, and the ship flew {moved:.0} m by itself and attacked the enemy: {}. It handed the ship back: {}",
+            pilot.target == Some(foe),
+            after.is_none()
+        ),
+    )
+}
+
 /// A bike that goes away when its driver loses the connection.
 const SHORT_STAY: &str = r#"
 schema = 1
@@ -374,15 +430,10 @@ fn another_gunner() -> Result<String, String> {
     let own = parse_record_toml(SHORT_SIGHTED, "short_sighted.rec.toml")?;
     let records = vehicle_builtin::records()?.with(&[("probe.turrets".to_string(), own)])?;
     let scripts = [("changes", CHANGES), ("back", BACK)];
-    let level = crate::scripts::level(
-        collision::BoxWorld::new(),
-        checked(&records)?,
-        &scripts,
-        Vec::new(),
-    )?;
+    let level = crate::scripts::level(BoxWorld::new(), checked(&records)?, &scripts, Vec::new())?;
     let mut fight = aboard_of(Drive::in_level(level, true)?, PILOT, 0.0)?;
     fight.drive.script("changes")?;
-    let refused = fight.drive.log("gunner").len();
+    let refused = fight.drive.log("gunner refused").len();
     let gunners = |fight: &mut Fight| -> Result<Vec<Option<InternId>>, String> {
         let seats = fight.drive.state()?.seats.ok_or("no seats")?;
         Ok(seats.0.iter().map(|seat| seat.gunner).collect())
@@ -396,8 +447,9 @@ fn another_gunner() -> Result<String, String> {
         named("kjk.vehicles:gunner/veteran"),
         None,
     ];
-    let foe = enemy(&mut fight, [1_500.0, 800.0, 100.0], 210.0)?;
-    let first = defended(&mut fight, foe, 5.0, Command::default())?;
+    // The guns reach 960 m, and both turrets can point at an enemy at the height of the ship.
+    let foe = enemy(&mut fight, [700.0, 350.0, -20.0], 210.0)?;
+    let first = defended(&mut fight, foe, 3.0, Command::default())?;
     let kept = crate::goes_on_in(&mut fight.drive, Command::default())?;
     fight.drive.script("back")?;
     let left = gunners(&mut fight)?[usize::from(TOP)];
@@ -410,8 +462,92 @@ fn another_gunner() -> Result<String, String> {
             && left.is_none()
             && then.fired[0] > 0,
         format!(
-            "with a gunner who fires only at close ships the top turret fired {} shots in 5 s and the other one {}. With its own gunner the top turret fired {} shots. {refused} changes were refused, and a loaded game is {kept}",
+            "with a gunner who fires only at close ships the top turret fired {} shots in 3 s and the other one {}. With its own gunner the top turret fired {} shots. {refused} changes were refused, and a loaded game is {kept}",
             first.fired[0], first.fired[1], then.fired[0]
+        ),
+    )
+}
+
+/// A turret of a workshop has places for two guns. Each gun is a part of its own, goes around the
+/// turret when it turns, and stops with the turret. A new turret comes with its usual guns.
+fn guns_on_a_turret() -> Result<String, String> {
+    let mut fight = aboard(TOP, 0.0)?;
+    let own = fight.drive.craft;
+    let catalog = Arc::clone(fight.drive.level.vehicles());
+    let named = catalog.named(InternId::of(GUNSHIP));
+    let (vehicle, parts) = named.ok_or("no freighter with a modular turret")?;
+    let mut number = 100;
+    change_of(&mut fight, own, |systems| {
+        let numbers = || {
+            number += 1;
+            PartInstanceId(number)
+        };
+        if catalog.refit(vehicle, systems, parts, numbers).is_err() {
+            systems.parts.clear();
+        }
+    })?;
+    // Up and to the left of the ship, which points to the front of the cell.
+    let command = Command {
+        buttons: buttons::ATTACK,
+        ..looking(10.0, 90.0)
+    };
+    fight.drive.run(looking(10.0, 90.0), 3.0);
+    let volley = |fight: &mut Fight| -> Result<BTreeMap<InternId, [f32; 3]>, String> {
+        let mut muzzles = BTreeMap::new();
+        for _ in 0..TICKS_A_SECOND {
+            fight.drive.step(command, None);
+            let body = fight.drive.body()?.body;
+            for shot in fired(fight)? {
+                let from = shot.from.minus(body.pos).map(|part| part as f32);
+                muzzles.insert(shot.kind, body.rot.inverse().turn_f32(from));
+            }
+        }
+        Ok(muzzles)
+    };
+    let muzzles = volley(&mut fight)?;
+    let kinds = ["light_ion", "light_laser"].map(|name| {
+        let kind = InternId::of(&format!("kjk.vehicles:shot/{name}"));
+        muzzles.get(&kind).copied()
+    });
+    let [Some(left), Some(right)] = kinds else {
+        return Err(format!("the guns fired {muzzles:?}"));
+    };
+    // The gun on the left of the turret is behind the other one when the turret points to the
+    // left.
+    let between = sub(right, left);
+    let turns = (between[0] - 0.9).abs() < 0.05 && between[1].abs() < 0.05;
+    let systems = |fight: &mut Fight| fight.drive.state()?.systems.ok_or("no parts".to_string());
+    let top = InternId::of("turret_top");
+    let whole = systems(&mut fight)?;
+    let sold = catalog.with_part(vehicle, &whole, (top, None));
+    let sold = sold.map_err(|misfits| format!("{misfits:?}"))?;
+    let gone = sold.keys().all(|at| !at.starts_with("turret_top"));
+    let again = (top, Some(InternId::of("kjk.vehicles:part/modular_turret")));
+    let again = catalog.with_part(vehicle, &whole, again);
+    let again = again.map_err(|misfits| format!("{misfits:?}"))?;
+    let usual =
+        (again.get("turret_top/left")).is_some_and(|part| part.ends_with("light_laser_cannon"));
+    let left_gun = InternId::of("turret_top/left");
+    let place = vehicle.place_in(&whole, left_gun).ok_or("no place")?.id;
+    let swap = (
+        left_gun,
+        Some(InternId::of("kjk.vehicles:part/modular_turret")),
+    );
+    let refused = catalog.with_part(vehicle, &whole, swap).is_err();
+    let worth = [top, place].map(|at| -catalog.price(&whole, (at, None), 1.0));
+    change_of(&mut fight, own, |systems| {
+        for part in &mut systems.parts {
+            if part.hardpoint == top {
+                part.integrity = 0;
+            }
+        }
+    })?;
+    let after = volley(&mut fight)?.len();
+    check(
+        turns && gone && usual && refused && after == 0 && worth[0] > worth[1] && worth[1] > 0,
+        format!(
+            "the ion gun fires from {left:?} and the laser from {right:?}. Without the turret both guns are gone {gone}, a new turret has its usual guns {usual}, a turret on a turret is refused {refused}, the turret with its guns is worth {} credits and one gun {}, and {after} kinds of shots come from a destroyed turret",
+            worth[0], worth[1]
         ),
     )
 }
@@ -440,9 +576,14 @@ pub fn probes() -> Checks {
         ("the steps of a turret's direction", keeps_directions()),
         ("a turret follows the player's view", follows_view()),
         ("a turret stays in its arc", stays_in_arc()),
+        ("a turret has places for two guns", guns_on_a_turret()),
         ("the crew fires the turrets", crew_defends()),
         ("a player has a turret alone", player_keeps_turret()),
         ("the ship's own pilot takes over", takes_over()),
+        (
+            "the ship's own pilot flies while the player walks about",
+            flies_alone(),
+        ),
         ("a vehicle leaves without its driver", goes_away()),
         ("a saved fight with gunners goes on", goes_on()),
         ("a script chooses another gunner", another_gunner()),

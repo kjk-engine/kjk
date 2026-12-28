@@ -1331,6 +1331,9 @@ pub struct VehicleView {
     pub credits: i32,
     /// Whether the vehicle is at a workshop, which changes its parts.
     pub workshop: bool,
+    /// What the reactor cannot do with the parts that the vehicle has. It is empty when there is
+    /// enough power.
+    pub power: Vec<u8>,
 }
 
 /// A seat of a vehicle.
@@ -1409,6 +1412,9 @@ pub struct PartChoiceView {
     pub rolls: usize,
     /// Which numbers these can be and how far they go, such as `top speed 5% to 20%`.
     pub chances: Vec<u8>,
+    /// What the reactor cannot do when the vehicle has this part. It is empty when there is
+    /// enough power.
+    pub power: Vec<u8>,
 }
 
 /// The co-op lobby as the lobby screen shows it, made by the game from the

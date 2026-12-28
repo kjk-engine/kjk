@@ -80,6 +80,7 @@
       "world/mod_screens",
       "world/mod_sync",
       "world/mod_systems",
+      "world/host_orders",
       "trade_desk"
     ],
     "vehicles": [

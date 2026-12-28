@@ -231,9 +231,11 @@ pub mod stat {
     pub const THRUST: u32 = 17;
     /// All three ways to turn at once.
     pub const TURN: u32 = 18;
+    /// How far the shots of the guns stray.
+    pub const SPREAD: u32 = 19;
 
     /// The names, each at the place of its number.
-    pub const NAMES: [&str; 19] = [
+    pub const NAMES: [&str; 20] = [
         "mass",
         "accel",
         "brake",
@@ -253,6 +255,7 @@ pub mod stat {
         "jump_time",
         "thrust",
         "turn",
+        "spread",
     ];
 }
 

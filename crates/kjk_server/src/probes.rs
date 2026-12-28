@@ -605,6 +605,10 @@ listen = "127.0.0.1:7401"
     assert_eq!(settings.folder, Path::new("server").join("saves"));
     assert_eq!((settings.seats, settings.cells), (32, 16));
     assert_eq!(settings.player_kb_s, 0, "no limit without the setting");
+    assert!(
+        !settings.hide_unknown_ships,
+        "every ship without the setting"
+    );
     assert_eq!(settings.universes[0].address, settings.universes[0].listen);
     Ports::new(&settings).expect("the world of the right settings");
 

@@ -27,6 +27,8 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   which starts an epoch). Synced mod components (`Parts::mod_components`)
   travel as one delta-compressed blob after `tail_cold`; `authority_only`
   components never leave the host.
+  Crafts, shots and the end of the tail are sent only when one of the three
+  changed, so a snapshot without a change has 13 bytes.
 - `session`: `Server` (seats, input buffer, slack, snapshots, installs),
   `Client` (rebuild, clocks, commands, prediction, view).
 - `io`: `Udp` (`[::]` takes IPv4 too; 1 MiB receive buffer), `Loopback`,
@@ -605,6 +607,10 @@ needs (`Server::set_interest`).
   and also in a session with one cell. It is empty in KOTOR and TSL. The sounds
   and the explosions of hidden entities are not sent. A screen that a script opens
   for a player, and the notices of a mod, are sent as they are.
+- What the sensors do not know: with `AddedInterest::by_sensors` the table hides the ships
+  that the sensors of a player's ship have not found. It also names the ships whose goods they have
+  not scanned (`SeatInterest::sealed`), and these ships are sent without a word about goods.
+  A server has the setting `hide_unknown_ships` for it (`docs/SERVER.md`).
 - Commands: with more than 4 seats a player gets only the own command back.
 - Highest rate: `Server::set_highest_rate` limits the bytes per second for one
   player. The lowest limit is 10,000. The bytes of the UDP and IP headers are not

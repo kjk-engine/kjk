@@ -130,6 +130,22 @@ pub struct VehicleValues<'a> {
     pub special_ready: Option<bool>,
     /// The same for the key for countermeasures.
     pub countermeasures_ready: Option<bool>,
+    /// The parts of the vehicle, in the order of its hardpoints.
+    pub parts: &'a [VehiclePart],
+}
+
+/// What a player can read about one part of the vehicle ([`VehicleValues::parts`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehiclePart {
+    pub name: String,
+    /// Whether it does its work now. A part that is broken, too hot, switched off or
+    /// without power does not.
+    pub works: bool,
+    pub on: bool,
+    /// How whole it is, from 0 to 1.
+    pub hull: f32,
+    /// From 0 to 1, where a part stops.
+    pub heat: f32,
 }
 
 impl VehicleValues<'_> {
@@ -183,6 +199,12 @@ impl VehicleValues<'_> {
 
     /// The most pips that one channel of the power can have.
     const MOST_PIPS: f32 = 8.0;
+
+    /// How many parts the vehicle has. The keys of each part have its number, from 0 on,
+    /// and one of the names in [`Self::OF_PART`].
+    const PART_COUNT: &'static str = "core.vehicle.part_count";
+
+    const OF_PART: [&'static str; 6] = ["visible", "name", "works", "on", "hull", "heat"];
 }
 
 impl BusValue {
@@ -452,9 +474,12 @@ impl UiDataBus {
                 for key in VehicleValues::KEYS {
                     self.remove_internal(key);
                 }
+                self.populate_vehicle_parts(&[]);
+                self.remove_internal(VehicleValues::PART_COUNT);
             }
             return;
         };
+        self.populate_vehicle_parts(now.parts);
         self.set_core_str("core.vehicle.name", now.name);
         self.set_core_str("core.vehicle.seat", now.seat);
         self.set_core_ref("core.vehicle.steering", BusValue::Bool(now.steering));
@@ -535,6 +560,38 @@ impl UiDataBus {
             match is_ready {
                 Some(is_ready) => self.set_core_ref(key, BusValue::Bool(is_ready)),
                 None => self.remove_internal(key),
+            }
+        }
+    }
+
+    /// Writes the keys of the parts of the vehicle, and takes away those of parts that are
+    /// no longer there.
+    fn populate_vehicle_parts(&mut self, parts: &[VehiclePart]) {
+        use std::fmt::Write as _;
+
+        let before = match self.values.get(VehicleValues::PART_COUNT) {
+            Some(BusValue::Int(count)) => usize::try_from(*count).unwrap_or(0),
+            _ => 0,
+        };
+        let count = i64::try_from(parts.len()).unwrap_or(i64::MAX);
+        self.set_core_ref(VehicleValues::PART_COUNT, BusValue::Int(count));
+        let mut key = String::with_capacity(32);
+        for nth in 0..before.max(parts.len()) {
+            for suffix in VehicleValues::OF_PART {
+                key.clear();
+                let _ = write!(key, "core.vehicle.part.{nth}.{suffix}");
+                let Some(part) = parts.get(nth) else {
+                    self.remove_internal(&key);
+                    continue;
+                };
+                match suffix {
+                    "name" => self.set_core_str(&key, &part.name),
+                    "works" => self.set_core_ref(&key, BusValue::Bool(part.works)),
+                    "on" => self.set_core_ref(&key, BusValue::Bool(part.on)),
+                    "hull" => self.set_core_ref(&key, BusValue::Ratio(part.hull, 1.0)),
+                    "heat" => self.set_core_ref(&key, BusValue::Ratio(part.heat, 1.0)),
+                    _ => self.set_core_ref(&key, BusValue::Bool(true)),
+                }
             }
         }
     }

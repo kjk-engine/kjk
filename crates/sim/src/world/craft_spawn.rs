@@ -10,11 +10,11 @@ use sim_core::math::{Vec3, add, scale};
 use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
 use sim_world::Id;
 use sim_world::craft::{
-    AttachSlot, Attached, CellPhysics, CraftBody, CraftPilot, CraftSystems, RigidState, Seats,
-    SpaceObject, Wing,
+    AttachSlot, Attached, CellPhysics, CraftBody, CraftPilot, CraftState, CraftSystems, RigidState,
+    Seats, SpaceObject, Wing,
 };
 use space_api::records::LandingRecord;
-use vehicle_api::{VehicleDef, heading_of, turned};
+use vehicle_api::{VehicleCatalog, VehicleDef, heading_of, turned};
 
 use super::cheats::Outcome;
 use super::craft_around::{Hull, is_free};
@@ -144,12 +144,7 @@ pub(super) fn create(world: &mut World, new: &NewCraft) -> Result<SimId, Refusal
     if vehicle.object.is_some() || !vehicle.is_fixed() && vehicle.tuning(medium) == InternId::NONE {
         return Err(refusals::VEHICLE);
     }
-    let most = world.resource::<RuleBookRes>().0.vehicles.orders.crafts;
-    let count = (world.query::<&CraftBody>().iter(world))
-        .filter_map(|craft| catalog.vehicle(craft.class))
-        .filter(|vehicle| vehicle.object.is_none())
-        .count();
-    if usize::try_from(most).is_ok_and(|most| count >= most) {
+    if is_full(world, catalog) {
         return Err(refusals::FULL);
     }
     let is_in_space = medium == Medium::Vacuum;
@@ -174,6 +169,50 @@ pub(super) fn create(world: &mut World, new: &NewCraft) -> Result<SimId, Refusal
     craft.pilot = new.pilot.map(|(pilot, camp)| hired(pilot, camp));
     let mut em = world.spawn(Id(id));
     crafts::put(&mut em, Some(&craft));
+    Ok(id)
+}
+
+/// Whether the cell has as many vehicles as it can have at most.
+fn is_full(world: &mut World, catalog: &VehicleCatalog) -> bool {
+    let most = world.resource::<RuleBookRes>().0.vehicles.orders.crafts;
+    let count = (world.query::<&CraftBody>().iter(world))
+        .filter_map(|craft| catalog.vehicle(craft.class))
+        .filter(|vehicle| vehicle.object.is_none())
+        .count();
+    usize::try_from(most).is_ok_and(|most| count >= most)
+}
+
+/// Puts a vehicle into the world that the host had in this state, and returns its new number. It
+/// flies on with the speed that it had, or it stands on the ground when there is ground near. Its
+/// seats have to be free, and it has to be in open space or in an area by itself. So it cannot be
+/// in a port, in tow or on a journey.
+pub(super) fn restore(world: &mut World, mut state: CraftState) -> Result<SimId, Refusal> {
+    let level = world.resource::<Static>().0.clone();
+    let medium = world.resource::<CellPhysics>().medium;
+    let catalog = level.vehicles();
+    let craft = state.body.as_mut().ok_or(refusals::VEHICLE)?;
+    let vehicle = catalog.vehicle(craft.class).ok_or(refusals::NAME)?;
+    let tied = [
+        state.attached.is_some(),
+        state.missile.is_some(),
+        state.travel.is_some(),
+        state.tow.is_some(),
+        vehicle.object.is_some(),
+    ];
+    if tied.contains(&true) {
+        return Err(refusals::NOT_NOW);
+    }
+    let seats = state.seats.iter().flat_map(|seats| &seats.0);
+    if { seats }.any(|seat| seat.occupant.is_some()) {
+        return Err(refusals::SEAT);
+    }
+    if is_full(world, catalog) {
+        return Err(refusals::FULL);
+    }
+    let body = craft.body;
+    craft.body = clear(world, vehicle, body, medium).ok_or(refusals::ROOM)?;
+    let id = number(world, None)?;
+    crafts::put(&mut world.spawn(Id(id)), Some(&state));
     Ok(id)
 }
 
@@ -245,6 +284,7 @@ fn near(world: &mut World, id: SimId) -> Option<RigidState> {
     let stands = person.map(|(_, player, on)| {
         let soles = [0.0, 0.0, crate::motion::SOLE_Z];
         let at = scale(add(player.0.origin, soles), UNIT);
+        let on = on.filter(|on| !matches!(on.slot, AttachSlot::Remote(_)));
         (at, player.0.view[1], on.map(|on| on.parent))
     });
     let craft = match stands {
@@ -346,7 +386,7 @@ pub struct Refitted {
 pub(super) fn refit(world: &mut World, asked: &Refitted) {
     let level = world.resource::<Static>().0.clone();
     let catalog = level.vehicles();
-    let Some((vehicle, parts)) = catalog.named(asked.parts) else {
+    let Some((vehicle, parts)) = catalog.outfit(asked.parts) else {
         return;
     };
     let mut crafts = world.query::<(&CraftBody, &Seats, &mut CraftSystems)>();

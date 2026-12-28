@@ -90,6 +90,12 @@ impl DockPort {
     }
 }
 
+/// The mod and the name of a component such as `my_mod:hatch` (`HardpointRecord::shut_by`).
+pub fn component(name: &str) -> Option<(&str, &str)> {
+    let (owner, own) = name.split_once(':')?;
+    (!owner.is_empty() && !own.is_empty() && !own.contains(':')).then_some((owner, own))
+}
+
 /// A ramp of a vehicle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ramp {

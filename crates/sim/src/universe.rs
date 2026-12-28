@@ -43,7 +43,7 @@ use sim_world::{
     Placed, Player, PlayerSheet, RuleBookRes, SharedSections, Streams,
 };
 
-use crate::action::{Action, ActionRoute, TravelOrder};
+use crate::action::{Action, ActionRoute, HostOrder, TravelOrder};
 use crate::anchor::{self, Moving};
 use crate::campaign::CampaignState;
 use crate::campaign_merge::{self, Changes, Taken};
@@ -1614,6 +1614,13 @@ impl Universe {
         // =====================================================================
         self.merge_outside_changes();
         self.follow_charts();
+        for (_, act) in input.actions() {
+            if let Action::Host(order) = act.bare()
+                && let HostOrder::KeepActive { craft, keeps } = **order
+            {
+                self.keep_active(craft, keeps);
+            }
+        }
         let leased = self.refill_leases();
         self.update_entity_index();
         // Single-Authority Portal Band Rule (`B5` / `S4`): pull engaged melee /
@@ -1653,7 +1660,9 @@ impl Universe {
         for (seat, act) in input.actions() {
             let seat_cell = cell_of(*seat);
             let route = act.route(seat_cell, &|id| self.entity_cell(id));
-            if gone_seats.contains(seat) && !matches!(route, ActionRoute::Universe) {
+            let is_of_host = matches!(act.bare(), Action::Host(_));
+            let is_universe = matches!(route, ActionRoute::Universe);
+            if gone_seats.contains(seat) && !is_universe && !is_of_host {
                 continue;
             }
             match route {
@@ -1801,7 +1810,7 @@ impl Universe {
             physics: (self.frames.values())
                 .map(|frame| (frame.id, CellPhysics::of(frame)))
                 .collect(),
-            insides: Insides::new(self.ships_with_insides()),
+            insides: Insides::new(self.ships_with_insides(), self.ships_walked_in()),
             decks: self.decks().into_keys().collect(),
             repairs: FromInside::new(self.repairs_inside(input)),
             places: self.places_for_mods(),
@@ -2649,6 +2658,16 @@ impl Universe {
     pub(crate) fn follow_anchors(&mut self) {
         let (cells, homes) = (&mut self.cells, &self.index.entities);
         anchor::follow(&mut self.frames, &mut self.portals, cells, homes);
+    }
+
+    /// What a tick of `seconds` does with the frames of the cells, and the search for those
+    /// who go through a doorway. A measurement calls it without the rest of the tick.
+    #[cfg(feature = "probes")]
+    pub(crate) fn frame_work(&mut self, seconds: f32) {
+        let movements = anchor::movements(&self.frames, &mut self.cells);
+        self.follow_anchors();
+        anchor::note_forces(&mut self.frames, &mut self.cells, &movements, seconds);
+        self.collect_and_apply_crossings(&BTreeSet::new());
     }
 
     /// Detects Avatars, mobile NPCs (`Player`), & Bolts crossing open `PortalSpec`

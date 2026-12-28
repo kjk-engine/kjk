@@ -22,7 +22,7 @@ pub const OWNER: &str = "kjk.vehicles";
 pub const VERSION: &str = "1.0.0";
 
 /// The record files of this crate, each with its name.
-const FILES: [(&str, &str); 61] = [
+const FILES: [(&str, &str); 71] = [
     (
         "afterburner.rec.toml",
         include_str!("../records/afterburner.rec.toml"),
@@ -30,6 +30,18 @@ const FILES: [(&str, &str); 61] = [
     (
         "arrowhead.rec.toml",
         include_str!("../records/arrowhead.rec.toml"),
+    ),
+    (
+        "bike_racer.rec.toml",
+        include_str!("../records/bike_racer.rec.toml"),
+    ),
+    (
+        "black_paint.rec.toml",
+        include_str!("../records/black_paint.rec.toml"),
+    ),
+    (
+        "blue_paint.rec.toml",
+        include_str!("../records/blue_paint.rec.toml"),
     ),
     (
         "boarding_pod.rec.toml",
@@ -77,6 +89,10 @@ const FILES: [(&str, &str); 61] = [
     ),
     ("duels.rec.toml", include_str!("../records/duels.rec.toml")),
     (
+        "droid_hover.rec.toml",
+        include_str!("../records/droid_hover.rec.toml"),
+    ),
+    (
         "energy.rec.toml",
         include_str!("../records/energy.rec.toml"),
     ),
@@ -89,12 +105,20 @@ const FILES: [(&str, &str); 61] = [
         include_str!("../records/escape_pod_drift.rec.toml"),
     ),
     (
+        "evasive_pilot.rec.toml",
+        include_str!("../records/evasive_pilot.rec.toml"),
+    ),
+    (
         "freighter.rec.toml",
         include_str!("../records/freighter.rec.toml"),
     ),
     (
         "freighter_air.rec.toml",
         include_str!("../records/freighter_air.rec.toml"),
+    ),
+    (
+        "freighter_gunship.rec.toml",
+        include_str!("../records/freighter_gunship.rec.toml"),
     ),
     (
         "freighter_space.rec.toml",
@@ -111,6 +135,10 @@ const FILES: [(&str, &str); 61] = [
     (
         "furniture.rec.toml",
         include_str!("../records/furniture.rec.toml"),
+    ),
+    (
+        "gun_emplacement.rec.toml",
+        include_str!("../records/gun_emplacement.rec.toml"),
     ),
     (
         "heavy_engine.rec.toml",
@@ -174,6 +202,10 @@ const FILES: [(&str, &str); 61] = [
         include_str!("../records/missile_launcher.rec.toml"),
     ),
     (
+        "modular_turret.rec.toml",
+        include_str!("../records/modular_turret.rec.toml"),
+    ),
+    (
         "one_person_pod.rec.toml",
         include_str!("../records/one_person_pod.rec.toml"),
     ),
@@ -190,6 +222,10 @@ const FILES: [(&str, &str); 61] = [
         include_str!("../records/raider_pilot.rec.toml"),
     ),
     (
+        "red_paint.rec.toml",
+        include_str!("../records/red_paint.rec.toml"),
+    ),
+    (
         "regular_gunner.rec.toml",
         include_str!("../records/regular_gunner.rec.toml"),
     ),
@@ -200,6 +236,10 @@ const FILES: [(&str, &str); 61] = [
     (
         "riding.rec.toml",
         include_str!("../records/riding.rec.toml"),
+    ),
+    (
+        "scout_droid.rec.toml",
+        include_str!("../records/scout_droid.rec.toml"),
     ),
     (
         "seeker.rec.toml",

@@ -46,8 +46,11 @@ impl Universe {
     }
 
     /// Opens the doorway between two crafts that have docked, and takes away
-    /// those of crafts that have parted. A port of a station can lead into an area.
+    /// those of crafts that have parted and those that a mod has shut. A port of a station can
+    /// lead into an area.
     pub(crate) fn dock_doors(&mut self, joined: &[(CellId, Joined)]) {
+        let open = joined.iter().filter(|(_, pair)| !pair.is_shut);
+        let joined: &[(CellId, Joined)] = &open.copied().collect::<Vec<_>>();
         let insides = self.insides();
         let had_none = !self.portals().iter().any(is_doorway);
         let gates = self.gates(joined);
@@ -78,6 +81,14 @@ impl Universe {
     pub(crate) fn ships_with_insides(&self) -> BTreeSet<SimId> {
         let waiting = self.space.awaited.keys().copied();
         self.insides().into_keys().chain(waiting).collect()
+    }
+
+    /// The ships that a player walks about in.
+    pub(crate) fn ships_walked_in(&self) -> BTreeSet<SimId> {
+        let decks = self.decks();
+        (self.seats().values())
+            .filter_map(|home| decks.get(home).copied())
+            .collect()
     }
 
     /// The cells inside of ships, each with its ship. A ship whose inside is an area of the

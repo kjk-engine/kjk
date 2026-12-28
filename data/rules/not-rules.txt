@@ -30,6 +30,7 @@ crates/mod_abi/src/lib.rs SLOWED  # a bit flag: Slow runs on a character an enem
 crates/mod_abi/src/lib.rs SPEED  # a bit flag: Burst of Speed runs on a character an enemy tactic hook sees
 crates/mod_abi/src/lib.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
 crates/mod_abi/src/lib.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/vehicle.rs SPREAD  # the number of a craft that mods change, part of the ABI
 crates/mod_abi/src/wasm.rs COMP_FLAG_REMOVE  # row header flag bit marking a mod component row for removal
 crates/mod_abi/src/view.rs MODE_CHANGED  # a bit flag in ViewFrame::flags
 crates/mod_abi/src/wasm.rs INIT_NUMBERS_AT  # an offset in the WASM mod interface: where the first init number is
@@ -98,6 +99,8 @@ crates/sim/src/action.rs USE  # a player action's wire tag
 crates/sim/src/action.rs USE_ITEM  # a player action's wire tag
 crates/sim/src/action.rs WATCH  # a player action's wire tag
 crates/sim/src/action.rs SUB_SCREEN  # a player action's wire tag
+crates/sim/src/world/craft_docks.rs SHUT  # a value of a mod's component, documented in docs/VEHICLES.md
+crates/sim/src/world/craft_docks.rs TAKES_NOBODY  # a value of a mod's component, documented in docs/VEHICLES.md
 crates/sim/src/world/level.rs INSIDE_DIGITS  # The number of digits of the ship's record in the name of the level that is the room inside of it
 crates/sim_world/src/combat/ai.rs TASKS  # the tasks' wire order
 crates/sim_world/src/combat/bar.rs ALL  # table width: the FeatLine enum's variants
@@ -450,6 +453,7 @@ crates/sim/src/interest.rs MAX_ALWAYS  # what a co-op client is sent, not what h
 crates/sim/src/interest.rs MAX_SEEN_CELLS  # what a co-op client is sent, not what happens: the most cells for one player
 crates/sim/src/interest.rs MOST_TOUCHING  # what a co-op client is sent, not what happens: the most ships that go as they are because they are near
 crates/sim/src/interest.rs PORTAL_M  # what a co-op client is sent, not what happens: how near a portal is when the cell behind it goes to the player's client
+crates/sim/src/interest.rs SEEN_RADII  # what a co-op client is sent, not what happens: from how many of its radii away a player sees a ship without sensors
 crates/sim/src/interest.rs TOUCH_S  # what a co-op client is sent, not what happens: in how many seconds a ship that goes as it is could touch the own one
 crates/sim/src/instance.rs KEPT_TABLES  # a buffer's size: the instance tables a thread keeps
 crates/sim/src/inventory.rs BELT  # an equipment slot number
@@ -1847,6 +1851,7 @@ crates/sim/src/action.rs ORDER_WING  # a player action's wire tag
 crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
 crates/sim/src/action.rs USE_SCREEN  # a player action's wire tag
 crates/sim/src/action.rs BRING_CHARACTER  # a player action's wire tag
+crates/sim/src/action.rs HOST  # an action's tag in recordings
 crates/sim/src/brought.rs MOST_CLASSES  # a wire limit: the classes of a character that a guest brings along
 crates/sim/src/brought.rs MOST_ITEMS  # a wire limit: the items of a character that a guest brings along
 crates/sim_world/src/step.rs ALL  # what can have become of the character of a player who is away, a list
@@ -2039,6 +2044,10 @@ crates/vehicle_ai/src/captain.rs SIGHT  # model key index in KEYS table
 crates/vehicle_ai/src/captain.rs SPEED  # model key index in KEYS table
 crates/vehicle_ai/src/captain.rs TURN_SHARE  # model key index in KEYS table
 crates/vehicle_ai/src/captain.rs WAIT  # pilot mode state tag: There is no enemy. The ship stops
+crates/vehicle_ai/src/evasion.rs IN_FRONT  # The cosine of the angle in front of the pilot in which an enemy does not count as behind it
+crates/vehicle_ai/src/evasion.rs JINK  # The place of a pattern in PATTERNS
+crates/vehicle_ai/src/evasion.rs PATTERNS  # The words of a key of a pilot's record
+crates/vehicle_ai/src/evasion.rs SPIRAL  # The place of a pattern in PATTERNS
 crates/vehicle_ai/src/fighter.rs AIM_ERROR  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs ATTACK  # pilot mode state tag: The craft flies at its target and fires
 crates/vehicle_ai/src/fighter.rs AVOID  # model key index in KEYS table
@@ -2050,6 +2059,12 @@ crates/vehicle_ai/src/fighter.rs CHAFF  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs CHASE  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs COUNT  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs DROPS_CARGO  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs EVADE  # model key index in KEYS table; pilot mode state tag: The craft gets out of the line of fire of an enemy behind it
+crates/vehicle_ai/src/fighter.rs EVADE_ANGLE  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs EVADE_REACH  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs EVADE_SWING  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs EVADE_TIME  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs EVADE_TURN  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs FIRE_ANGLE  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs FIRE_RANGE  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs FLEE  # pilot mode state tag: The craft gets away from all of its enemies
@@ -2088,6 +2103,7 @@ crates/vehicle_ai/src/helm.rs REVERSE  # Most ships fly backwards at about this 
 crates/vehicle_ai/src/helm.rs SETTLE  # model key index in KEYS table
 crates/vehicle_ai/src/helm.rs STEADY  # A ship that hardly moves keeps its nose along its side to the other craft. This is the share of its top speed from which on the nose follows the way that it flies
 crates/vehicle_ai/src/helm.rs TURN_SHARE  # model key index in KEYS table
+crates/vehicle_api/src/catalog.rs EFFECTS  # The moments at which a part can have an effect
 crates/vehicle_api/src/catalog.rs LEAST_JUMP  # How much faster and how much slower than usual a jump drive can be
 crates/vehicle_api/src/catalog.rs LEAST_SCALE  # How small the model of a part can be drawn, as a share of its size. It can be as many times larger
 crates/vehicle_api/src/catalog.rs MEDIA  # The number of media, and thus of tunings that a vehicle can have
@@ -2098,6 +2114,7 @@ crates/vehicle_api/src/catalog.rs MOST_JUMP  # record validation upper bound: ma
 crates/vehicle_api/src/catalog.rs MOST_POWER  # The most power that one part can make or use
 crates/vehicle_api/src/catalog.rs MOST_ROLLS  # how many modifiers of one part are rolled at most. A part keeps only its own number, and its modifiers are worked out from that number, so another limit would change the parts that players already have
 crates/vehicle_api/src/catalog.rs MOST_SIZE  # The largest size of a part and of a hardpoint
+crates/vehicle_api/src/catalog.rs MOST_SPREAD  # record validation upper bound: how far a shot can stray
 crates/vehicle_api/src/catalog.rs SOUNDS  # The moments at which a part can make a sound
 crates/vehicle_api/src/catalog.rs STEP_OUT_M  # How far from the hull the exits of a seat are that has none in its record
 crates/vehicle_api/src/damage.rs MOST_SIDES  # The number of shields that a craft has at most
@@ -2127,12 +2144,16 @@ crates/vehicle_api/src/mount.rs FULL_ROTATE  # The largest value of [`ControlFra
 crates/vehicle_api/src/mount.rs FULL_TRANSLATE  # The largest value of [`ControlFrame::translate`]
 crates/vehicle_api/src/mount.rs HELD_BACK_M_S  # How much slower than it wants to be a creature can go before it gives up its speed, in metres per second. Something is in its way then
 crates/vehicle_api/src/mount.rs KNOWN  # The first byte of a creature that has the bytes of [`Riding`]. A creature that nobody has ridden yet has a 0 there
+crates/vehicle_api/src/mount.rs NOT_ON_CREATURES  # names of kinds
 crates/vehicle_api/src/mount.rs NEXT_GAIT_M_S  # A creature that is this much faster than a gait uses the next one, in metres per second
 crates/vehicle_api/src/mount.rs STEERED  # bit flag in CraftBody::model[0] for a steered mount
 crates/vehicle_api/src/mount.rs WINDED  # bit flag in CraftBody::model[0] for a winded mount
 crates/vehicle_api/src/object.rs BREAKS_UP_MS  # How long an object is still there after it was destroyed, in milliseconds. Every player learns of the end in this time and sees it
 crates/vehicle_api/src/object.rs MOST_STAYS_S  # The longest time that an object can stay which does not stay for good. It is a month
 crates/vehicle_api/src/object.rs MOST_USE_M  # The farthest that a ship can be from an object that it uses, in metres
+crates/vehicle_api/src/on_parts.rs MOST_BOXES  # how many numbers one byte has
+crates/vehicle_api/src/on_parts.rs MOST_PLACES  # limit for a record, which keeps the list of a vehicle short
+crates/vehicle_api/src/on_parts.rs WAYS  # names of kinds
 crates/vehicle_api/src/outside.rs FAR_M  # record validation upper bound: how far from the middle of its vehicle a shape of the outside can be
 crates/vehicle_api/src/outside.rs MOST_SHAPES  # record validation upper bound: how many shapes the outside of a vehicle can have
 crates/vehicle_api/src/outside.rs WIDEST  # record validation upper bound: how many times wider or higher than its rear the front of a shape can be
@@ -2200,6 +2221,7 @@ crates/vehicle_api/src/trial.rs STEADY_M_S  # A vehicle that gets faster or slow
 crates/vehicle_api/src/trial.rs TRIES  # How often a vehicle is stopped for the mean of its ways
 crates/vehicle_api/src/trial.rs TURNS_IN_MS  # How long a vehicle turns before the turn is measured
 crates/vehicle_api/src/turret.rs EDGE_DEG  # How far outside of its arc a turret still fires at what is there, in degrees. The steps of `SeatState::aim` are smaller than this
+crates/vehicle_api/src/turret.rs STEPS  # how many places the dice of a spread have on each axis
 crates/vehicle_api/src/turret.rs STEPS_PER_DEG  # The steps of a full turn in `SeatState::aim`
 crates/vehicle_api/src/wheels.rs IN_LINE_M  # Wheels that are closer together than this stand in one line, in metres. They cannot hold a vehicle upright
 crates/vehicle_api/src/wheels.rs MAX_WHEELS  # How many wheels a vehicle has at most

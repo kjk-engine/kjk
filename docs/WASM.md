@@ -728,7 +728,8 @@ These rules hold for `change_stat`.
 - A vehicle can have 64 changes. Each mod can have 8 of them, whatever the other mods do.
 - The changes are a part of the save. Every player's game knows them, so the vehicle moves in the
   same way for everybody.
-- The guns have no spread, so there is no number for it.
+- `SPREAD` is how far the shots of the guns stray. It changes only guns whose record has
+  `spread_deg`. The guns of kjk have none.
 
 These rules hold for `create`.
 - A mod can create 8 vehicles in a tick. A cell can have 300 vehicles before a mod is refused

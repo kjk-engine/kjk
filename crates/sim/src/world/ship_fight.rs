@@ -18,7 +18,7 @@ use vehicle_api::{EncounterDef, SeatDef, VehicleDef, turned};
 
 use super::craft_around::Hull;
 use super::scripts::Scripts;
-use super::{Level, NextId, Static, StepReason, craft_fleets, craft_spawn, crafts};
+use super::{Level, NextId, Static, StepReason, craft_docks, craft_fleets, craft_spawn, crafts};
 use crate::combat::sheet::factions;
 use crate::minigame::{Score, pending};
 
@@ -28,12 +28,15 @@ const ASIDE_M: f32 = 40.0;
 /// How often it does that at most.
 const TRIES: usize = 16;
 
-/// A character in the seat `nth` of the craft `ship`.
+/// A character in the seat `nth` of the craft `ship`, or one that has it from a distance.
 pub(super) fn seated(ship: SimId, nth: u8, seat: &SeatDef) -> Option<Attached> {
     let at = CraftPos::from_metres(seat.record.at.map(f64::from))?;
     Some(Attached {
         parent: ship,
-        slot: AttachSlot::Seat(nth),
+        slot: match seat.is_remote() {
+            true => AttachSlot::Remote(nth),
+            false => AttachSlot::Seat(nth),
+        },
         local: RigidState::at(at, turned([seat.record.facing_deg, 0.0, 0.0])),
     })
 }
@@ -186,6 +189,10 @@ pub(crate) fn bring(
         came.insert(name, bring_group(world, level, group, ship));
     }
     for (name, group) in groups {
+        let carriers = group.docked_at.as_ref().and_then(|other| came.get(other));
+        if let Some(carriers) = carriers {
+            craft_docks::berth(world, &came[name], carriers);
+        }
         let them = group.attacks.as_ref().and_then(|other| came.get(other));
         let them = them.filter(|them| !them.is_empty());
         for (nth, id) in came[name].iter().enumerate() {

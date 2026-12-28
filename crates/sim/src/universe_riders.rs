@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use sim_core::universe::{CellFrame, FrameMotion, frame_and_parents, frame_xform};
 use sim_core::{CellId, SimId};
-use sim_world::craft::{Attached, CraftBody};
+use sim_world::craft::{AttachSlot, Attached, CraftBody};
 use sim_world::{Fighting, Id};
 
 use crate::cell_world::CellWorld;
@@ -25,6 +25,8 @@ impl Riders {
         let world = cell.peek();
         let mut all = world.query::<(&Id, &Attached, Option<&Fighting>)>();
         let mut list: Vec<_> = (all.iter(world))
+            // Who has a seat from a distance stays, and then has it no more.
+            .filter(|(_, on, _)| !matches!(on.slot, AttachSlot::Remote(_)))
             .map(|(id, on, fighting)| {
                 let leader = fighting.and_then(|fighting| fighting.0.mind.leader);
                 (on.parent, (id.0, leader))

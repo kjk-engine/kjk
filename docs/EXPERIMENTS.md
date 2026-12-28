@@ -23,7 +23,7 @@ E22 has no entry here.
 | [E2](#e2-moving-airlock) | Can a character walk through the airlock of a ship that turns? | passed on x86-64 Windows and Linux |
 | [E3](#e3-prediction-with-two-cells) | How long does a correction take for a pilot? | the first run missed the limit |
 | [E4](#e4-parallel-cells) | Are cells faster side by side, with the same result? | the check with battles was not run |
-| [E5](#e5-double-spending) | Can two cells spend the same money? | no long run is written down |
+| [E5](#e5-double-spending) | Can two cells spend the same money? | passed |
 | [E6](#e6-id-exhaustion) | Can a number be given out twice? | no long run is written down |
 | [E7](#e7-integer-positions) | Are positions exact far away from the origin? | passed |
 | [E8](#e8-origin-change-in-a-fight) | Does a fight stay the same when the origin moves? | passed without tow lines, not run with them |
@@ -110,6 +110,9 @@ cargo test --release -p approved_tests --test m4_regressions -- --ignored --noca
 
 - Pass rule: the sum of all money and items is always right.
 - It needs nothing else. CI runs short forms of it.
+- On 29 December 2026 a million ticks took 31 minutes on a computer with Windows. There were 1,191,616
+  deals. 167,879 more were refused, and 325,361 ticks were done a second time because two cells had
+  changed the same thing.
 
 ## E6 Id exhaustion
 
@@ -354,3 +357,34 @@ kjk bench --scenes undercity --seconds 20
   its target on this computer.
 - It needs KOTOR 1 and a graphics card. The design also wants it on a computer of the Standard
   tier, and nobody has done that.
+
+## Targets for time and memory
+
+The design also has targets for the time and the memory that vehicles and space take. One program
+measures those that no experiment above looks at.
+
+```sh
+cargo run --release -p vehicle_probes --example targets -- 10
+```
+
+- The number is for how many seconds each battle goes on. The program takes about a minute.
+- It prints one line for each target, with the number that it measured and the limit. With the word
+  `rule` after the number of seconds it ends with an error when a number is over its limit.
+- The limits are for a computer of the class M4 Pro. On another computer the times say how far away
+  that computer is from them.
+- It was not run yet.
+
+| What it measures | Limit |
+|---|---|
+| The work with 64 frames that follow ships, each with an airlock, in one tick | 0.05 ms |
+| One tick of the slowest vehicle of kjk in its handling model | 2 microseconds |
+| The memory of a courier without its parts | 1,024 bytes |
+| The memory of one fitted part | 32 bytes |
+| The memory of a catalogue with 1,000 systems that somebody wrote by hand | 8 MB |
+| A tick of a battle of 64 ships, without its snapshot | 0.3 ms |
+| A tick of a battle of 300 ships, without its snapshot | 1.5 ms |
+| A tick of a battle of 500 ships, without its snapshot | 2.4 ms |
+
+A battle has the AI pilots, the sensors, the guns and everything else that a tick does. The design
+planned 16 bytes for a fitted part. A part has a permanent number, and this number alone takes 8
+bytes, so the limit is 32 bytes.

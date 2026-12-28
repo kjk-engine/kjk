@@ -600,12 +600,34 @@ mod deciders {
                 adrift: small("number of ships adrift", row.adrift)?,
                 faction: faction.transpose()?,
                 attacks,
+                docked_at: None,
             };
             groups.insert(group_name(nth), group);
         }
         check_groups(&groups)
             .map_err(|why| format!("`kjk_space_encounter` answered wrong groups: {why}"))?;
         Ok(groups)
+    }
+
+    /// A mod does not hear which ships are docked in the beginning. A group that it gives back at
+    /// the same place in the list and with the same ship is still docked where it was.
+    fn keep_docked(next: &mut Groups, before: Option<&Groups>) {
+        let before: Vec<(&String, &EncounterGroup)> = before.into_iter().flatten().collect();
+        for (nth, (_, own)) in before.iter().enumerate() {
+            let Some(other) = &own.docked_at else {
+                continue;
+            };
+            let at = before.iter().position(|(name, _)| *name == other);
+            let mut changed = next.clone();
+            let same = changed.get_mut(&group_name(nth));
+            let Some(group) = same.filter(|group| group.ship == own.ship) else {
+                continue;
+            };
+            group.docked_at = at.map(group_name);
+            if check_groups(&changed).is_ok() {
+                *next = changed;
+            }
+        }
     }
 
     impl EncounterChange for ModEncounters {
@@ -639,7 +661,11 @@ mod deciders {
                     })?;
                     Ok(Some(Some(fight.record.groups.clone())))
                 }
-                visited::GROUPS => Ok(Some(Some(groups_of(&rows, visit.vehicles)?))),
+                visited::GROUPS => {
+                    let mut next = groups_of(&rows, visit.vehicles)?;
+                    keep_docked(&mut next, groups.as_ref());
+                    Ok(Some(Some(next)))
+                }
                 _ => Ok(None),
             });
             if let Some(next) = next.flatten() {

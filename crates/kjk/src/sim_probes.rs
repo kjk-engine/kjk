@@ -314,6 +314,10 @@ const GROUPS: &[Group] = &[
     ("large battles", vehicle_probes::large_battles::probes),
     ("engine parts", vehicle_probes::engine_parts::probes),
     ("turrets", vehicle_probes::turrets::probes),
+    (
+        "fixed guns and droids",
+        vehicle_probes::emplacements::probes,
+    ),
     ("crews and repairs", vehicle_probes::repairs::probes),
     ("helm", vehicle_probes::helm::probes),
     ("travel", vehicle_probes::travel::probes),
@@ -328,6 +332,7 @@ const GROUPS: &[Group] = &[
     ("a raid", vehicle_probes::raid::probes),
     ("six travellers", vehicle_probes::travellers::probes),
     ("two universes", vehicle_probes::handoffs::probes),
+    ("money between universes", vehicle_probes::purses::probes),
     ("jumps between servers", vehicle_probes::journeys::probes),
     ("new players", vehicle_probes::newcomers::probes),
     ("sleeping players", vehicle_probes::guests::probes),

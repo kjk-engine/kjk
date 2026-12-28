@@ -11,7 +11,7 @@
     "vehicles -> world_kotor": 25,
     "world_kotor -> combat": 47,
     "world_kotor -> move_ja": 14,
-    "world_kotor -> vehicles": 8
+    "world_kotor -> vehicles": 9
   },
   "glob_imports": [
     "combat/force.rs",

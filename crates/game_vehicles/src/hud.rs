@@ -998,7 +998,8 @@ fn travel_line(travel: &Travel, now_ms: u64, name: impl Fn(InternId) -> String) 
 /// Shows the speed of the vehicle to the character who steers it, how much of the
 /// hull is left once it was hit, its parts, and the missiles that follow it. The
 /// rider of a creature reads how much of its stamina is left. Somebody else in the
-/// vehicle reads about the parts when the seat has something to do with them.
+/// vehicle reads about the parts when the seat has something to do with them. The layout
+/// `ui/vehicle_hud.toml` of a mod can stand in the place of these lines.
 #[allow(clippy::too_many_arguments)]
 pub fn speed(
     (used, crafts): (Option<Res<VehicleUse>>, Res<DrawnCrafts>),
@@ -1007,8 +1008,10 @@ pub fn speed(
     (prompts, book): (Prompts, Option<Res<ActiveRules>>),
     mut line: Line<SpeedLine>,
 ) {
+    // A mod can have a layout of its own for these lines.
+    let replaced = (taken.0.as_ref()).is_some_and(|ui| ui.replaces_vehicle_hud());
     let hidden = leader_busy(taken) || !photo_mode_off(photo);
-    let used = used.filter(|_| !hidden);
+    let used = used.filter(|_| !hidden && !replaced);
     let words = (used.as_ref())
         .and_then(|used| Some((used, used.seated?)))
         .and_then(|(used, seated)| {
@@ -1141,6 +1144,10 @@ pub fn values(
     let parts = (craft.systems.as_ref())
         .map(|systems| hud_parts::values(catalog, systems, &rules))
         .unwrap_or_else(Default::default);
+    let resolver = swap.resolver.as_deref();
+    let every_part = (craft.systems.as_ref())
+        .map(|systems| hud_parts::list(catalog, systems, &rules, resolver))
+        .unwrap_or_else(Vec::new);
     let target = lock.and_then(|(target, _)| {
         let (_, craft) = (snapshot.crafts.iter()).find(|(id, _)| *id == target)?;
         let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;
@@ -1173,6 +1180,7 @@ pub fn values(
         heat: parts.heat,
         special_ready: parts.ready[0],
         countermeasures_ready: parts.ready[1],
+        parts: &every_part,
     }));
 }
 

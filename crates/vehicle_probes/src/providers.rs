@@ -275,6 +275,7 @@ fn couriers(pilot: &str, count: u8) -> EncounterGroup {
         adrift: 0,
         faction: None,
         attacks: None,
+        docked_at: None,
     }
 }
 

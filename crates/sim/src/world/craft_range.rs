@@ -9,7 +9,7 @@ use bevy_ecs::prelude::{Query, Without};
 use sim_core::math::{Vec3, fclamp, fmax, fmin, mad, scale, sub};
 use sim_core::{CraftPos, SimId};
 use sim_world::craft::{
-    AttachSlot, Attached, CraftBody, CraftMissile, CraftShot, RigidState, Seats,
+    AttachSlot, Attached, CraftBody, CraftMissile, CraftShot, CraftSystems, RigidState, Seats,
 };
 use sim_world::craft_history::Moment;
 use sim_world::{Fighting, History, Id, SHOT, Targets, body, in_party, object_bulk};
@@ -25,6 +25,7 @@ pub(super) type CraftParts = (
     &'static CraftBody,
     Option<&'static Attached>,
     Option<&'static Seats>,
+    Option<&'static CraftSystems>,
 );
 
 /// The crafts of a cell without the missiles.
@@ -101,6 +102,8 @@ struct Craft<'a> {
     crew: Vec<SimId>,
     /// A shot meets the ball of the vehicle and not the hull.
     is_simple: bool,
+    /// The places on parts that the craft does not have, because it has other parts.
+    bare: Vec<usize>,
 }
 
 impl Craft<'_> {
@@ -204,7 +207,7 @@ pub(super) struct Holders(Vec<(SimId, SimId)>);
 impl Holders {
     pub fn of(crafts: &Crafts<'_, '_>) -> Self {
         let mut holders: Vec<_> = (crafts.iter())
-            .filter_map(|(id, _, on, _)| Some((id.0, on?)))
+            .filter_map(|(id, _, on, ..)| Some((id.0, on?)))
             .filter(|(_, on)| !matches!(on.slot, AttachSlot::Held(_) | AttachSlot::Deck))
             .map(|(id, on)| (id, on.parent))
             .collect();
@@ -306,7 +309,7 @@ impl<'c> Range<'c> {
             let ball = (craft.vehicle.ball.as_ref()).filter(|_| craft.is_simple);
             let struck = match ball {
                 Some(ball) => ball.struck(start, end, radius),
-                None => craft.vehicle.struck(start, end, radius, depth),
+                None => (craft.vehicle).struck_on((start, end), radius, depth, &craft.bare),
             };
             let least = first.as_ref().map(|(fraction, ..)| *fraction).or(least);
             if let Some(struck) =
@@ -377,7 +380,7 @@ fn crafts_in<'c>(
     holders: &Holders,
 ) -> Spans<Craft<'c>> {
     let mut list: Vec<Craft<'c>> = (crafts.iter())
-        .filter_map(|(id, craft, on, seats)| {
+        .filter_map(|(id, craft, on, seats, systems)| {
             let vehicle = catalog.vehicle(craft.class)?;
             Some(Craft {
                 id: id.0,
@@ -385,6 +388,7 @@ fn crafts_in<'c>(
                 is_simple: simple.has(id.0),
                 vehicle,
                 way: way_of(&craft.body, on.is_some(), msec),
+                bare: vehicle.bare(systems),
                 crew: (seats.iter())
                     .flat_map(|seats| &seats.0)
                     .filter_map(|seat| seat.occupant)
@@ -442,7 +446,9 @@ fn people_in(
                 min: stands.min,
                 max: stands.max,
                 moved: scale(player.0.velocity, seconds * collision::UNIT),
-                root: on.map(|on| holders.root(on.parent)),
+                root: on
+                    .filter(|on| !matches!(on.slot, AttachSlot::Remote(_)))
+                    .map(|on| holders.root(on.parent)),
             }
         })
         .collect();
@@ -531,6 +537,7 @@ pub mod probes {
                             vehicle: vehicles[nth as usize % vehicles.len()],
                             way: [RigidState::default(); 2],
                             crew: Vec::new(),
+                            bare: Vec::new(),
                             is_simple: false,
                         };
                         let from = place(&mut dice, spread);

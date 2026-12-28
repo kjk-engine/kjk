@@ -572,7 +572,9 @@ impl CellAction {
 fn not_for_clients(action: &Action) -> Result<(), ActionRefusal> {
     match action {
         Action::InCell { .. } => Err(ActionRefusal::Nested),
-        Action::CellReady { .. } | Action::AnswerTrade { .. } => Err(ActionRefusal::HostOnly),
+        Action::CellReady { .. } | Action::AnswerTrade { .. } | Action::Host(_) => {
+            Err(ActionRefusal::HostOnly)
+        }
         _ => Ok(()),
     }
 }

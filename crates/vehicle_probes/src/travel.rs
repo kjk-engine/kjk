@@ -18,14 +18,14 @@ use sim::{
     UniverseStep, WorldConfig,
 };
 use sim_core::universe::{CellFrame, CellKind, GravityField};
-use sim_core::{CellId, InternId, Medium, SimId};
-use sim_world::craft::CraftSystems;
+use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
+use sim_world::craft::{CraftSystems, RigidState};
 use sim_world::engine::EngineBuilder;
 use sim_world::input::VehicleAxes;
 use sim_world::notice::Notice;
 use sim_world::object::Repute;
 use sim_world::travel::{Refusal, Travel};
-use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
+use space_api::{Arrival, GeneratedGalaxies, SpacePlugins, UniverseCatalog};
 use vehicle_api::apart;
 
 use crate::boarding::stand_in;
@@ -102,19 +102,27 @@ pub(crate) fn id(name: &str) -> InternId {
 /// The vehicles and the star systems of these checks. Those of the landings are among them
 /// ([`crate::landing`]).
 fn catalogs() -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
-    let mut records: ContentRecords = vehicle_builtin::records()?;
-    records.add(space_builtin::records()?)?;
-    records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
     let own = [
         ("lane.rec.toml", PIRATES),
         ("sites.rec.toml", crate::landing::SITES),
         ("stairs.rec.toml", crate::ramps::STAIRS),
     ];
+    catalogs_with("probe.lane", &own)
+}
+
+/// The vehicles and the star systems of kjk and of KOTOR together with the files `own` of a mod.
+pub(crate) fn catalogs_with(
+    mod_id: &str,
+    own: &[(&str, &str)],
+) -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
+    let mut records: ContentRecords = vehicle_builtin::records()?;
+    records.add(space_builtin::records()?)?;
+    records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
     let mut all = Vec::new();
     for (file, text) in own {
         all.extend(parse_record_toml(text, file).map_err(|error| error.to_string())?);
     }
-    let records = records.with(&[("probe.lane".to_string(), all)])?;
+    let records = records.with(&[(mod_id.to_string(), all)])?;
     let vehicles = checked(&records)?;
     let mut engine = EngineBuilder::new();
     space_builtin::register(&mut engine).map_err(|error| error.to_string())?;
@@ -919,6 +927,81 @@ impl Trip {
     }
 }
 
+/// 300 ships are already where the jump ends. The ship waits as long as all of them are there, and
+/// it comes out when one of them is gone.
+fn waits_for_room() -> Result<String, String> {
+    const GROUP: CellId = CellId(30);
+    const LAST: CellId = CellId(31);
+    const IN_A_ROW: usize = 23;
+    let (to, to_system) = (id(TATOOINE), id(TATOO_SYSTEM));
+    let (entered, exited) = (TravelStep::Entered(to), TravelStep::Exited(to));
+    let mut trip = Trip::new(true)?;
+    trip.enters_jump()?;
+    trip.until_told(60.0, TravelStep::Interdicted(Some(id(LANE))))?;
+    trip.fly(Command::default(), 1.0)?;
+    // Nothing pulls it out of the second jump.
+    trip.goes(Goal::Jump(to))?;
+    trip.until_told(15.0, entered)?;
+    // The cells behind it are stored by then, so there is a place for two more.
+    trip.fly(Command::default(), 8.0)?;
+    let Some(Travel::Jump(jump)) = trip.travel()? else {
+        return Err(format!("the ship is not in its jump: {:?}", trip.told));
+    };
+
+    let (drive, catalog) = (&mut trip.drive, &trip.catalog);
+    let galaxy_ms = drive.universe.galaxy_ms();
+    let rules = catalog.travel_in(to_system).ok_or("no travel rules")?;
+    let way = catalog.way_out(to, galaxy_ms).ok_or("no way out")?;
+    let far_m = rules.arrives_m(&Arrival {
+        catalog,
+        ship: id(COURIER),
+        galaxy_ms,
+        at: to,
+        ships_there: 0,
+    });
+    let far_mm = catalog.radius_mm(to) as f64 + far_m * 1_000.0;
+    let planet = drive.universe.space_zone(Origin::At(to));
+    let vehicles = Arc::clone(drive.level.vehicles());
+    let def = vehicles.vehicle(id(COURIER)).ok_or("there is no courier")?;
+    // 299 ships stand in rows below the place, and the last one is far above it.
+    let rows = (0..IN_A_ROW * 13).map(|nth| {
+        let (column, row) = ((nth % IN_A_ROW) as f64, (nth / IN_A_ROW) as f64);
+        [column * 200.0 - 2_200.0, row * 200.0 - 1_200.0, -3_000.0]
+    });
+    let last = std::iter::once([0.0, 0.0, 14_000.0]);
+    for (cell, places) in [(GROUP, rows.collect::<Vec<_>>()), (LAST, last.collect())] {
+        let mut frame = CellFrame::root(cell).of_kind(CellKind::Space);
+        (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
+        frame.origin_mm =
+            std::array::from_fn(|axis| planet[axis] + (way[axis] * far_mm).round() as i64);
+        let level = level_for(cell, &drive.level);
+        (drive.universe).activate_cell(cell, frame, level, WorldConfig::one_seat())?;
+        for at in places {
+            let at = CraftPos::from_metres(at).ok_or("the place is out of reach")?;
+            let body = RigidState::at(at, DetQuat::IDENTITY);
+            let craft = vehicles.new_craft(def, body, Medium::Vacuum, PartInstanceId::default);
+            (drive.universe.spawn_craft_in_cell(cell, &craft)).ok_or("no number is left")?;
+        }
+    }
+
+    // Nobody is there, so both cells are stored soon. Their ships count all the same.
+    let now_ms = trip.drive.universe.campaign().clock.time_ms;
+    let rest_s = jump.until_ms.saturating_sub(now_ms) as f32 / 1_000.0;
+    trip.fly(Command::default(), rest_s + 12.0)?;
+    let waits = matches!(trip.travel()?, Some(Travel::Jump(_)))
+        && trip.told.last().map(|(_, what)| *what) == Some(entered);
+    trip.drive.universe.discard_stored_cell(LAST)?;
+    let from = trip.drive.tick;
+    trip.until_told(5.0, exited)?;
+    let after_s = (trip.drive.tick - from) as f32 / TICKS_A_SECOND as f32;
+    check(
+        waits && after_s < 1.5,
+        format!(
+            "whether the ship still waited 12 s after its jump was over, with 300 ships there: {waits}. It came out {after_s:.1} s after one of them was gone"
+        ),
+    )
+}
+
 /// A mod ends a charge, a fast flight and a jump. The jump ends between the stars, and the
 /// ship can go on from there.
 fn interrupted() -> Result<String, String> {
@@ -977,6 +1060,10 @@ fn interrupted() -> Result<String, String> {
 pub fn probes() -> Checks {
     vec![
         ("a ship is pulled out of its jump to Tatooine", proof()),
+        (
+            "a ship waits for room at the end of its jump",
+            waits_for_room(),
+        ),
         ("a mod ends the journey of a ship", interrupted()),
         ("a ship flies to the sun", to_the_sun()),
         ("a ship finds its way again", finds_its_way()),

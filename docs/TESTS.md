@@ -1423,3 +1423,5 @@ the same time could break.
   07a086ca → 8febc32c): the case is changed to the design's rule in the
   commit that moves it, its row here says so with the date, and the change
   is listed old → new for the owner, who may have it reverted.
+| `a_mod_replaces_the_vehicle_hud` (proposed 2026-12-29, awaiting approval) | In `crates/approved_tests/tests/suite/vehicle_hud_layout.rs`, as is the test in the next row. A mod's layout `ui/vehicle_hud.toml` is drawn in the place of the lines about the vehicle while the player sits in one, and not on foot. It has one line for each part of the vehicle. A layout with a mistake is not drawn, and the game then shows its own lines. The install is synthetic. No installs |
+| `the_values_of_parts_go_with_the_parts` (proposed 2026-12-29, awaiting approval) | The keys `core.vehicle.part.<n>.*` of the UI data bus have the name, the state, the hull and the heat of each part. The keys of a part go away with the part, and all of them go away when the player gets out. No installs |

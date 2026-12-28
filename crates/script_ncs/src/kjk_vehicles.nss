@@ -165,8 +165,8 @@ void SetVehiclePart(object oVehicle, string sHardpoint, string sPart);
 
 // Changes a number of oVehicle by nThousandths for fSeconds. sStat is one of mass, thrust,
 // accel, brake, left_accel, right_accel, up_accel, down_accel, turn, pitch, yaw, roll,
-// top_speed, boost_speed, shield, shield_recharge, sensors, signature and jump_time. 500 makes
-// it one and a half times as large, and -500 half as large. A new change of the same number with
+// top_speed, boost_speed, shield, shield_recharge, sensors, signature, jump_time and spread.
+// 500 makes it one and a half times as large, and -500 half as large. A new change of the same number with
 // the same nKey takes the place of the old one, and 0 ends it.
 void ChangeVehicleStat(object oVehicle, string sStat, int nThousandths, float fSeconds, int nKey = 0);
 

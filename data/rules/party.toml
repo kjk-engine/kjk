@@ -33,6 +33,16 @@ source = "ours"
 see = "sim::world::drivers::assign"
 applies = ["kind:companion"]
 
+[seats.own_characters]
+name = "Players with Their Own Characters"
+type = "u8"
+value = 6
+unit = "count"
+range = [1, 64]
+summary = "A project in which each guest plays a character of their own has room for {party.seats.own_characters} players when it does not name another number."
+source = "ours"
+see = "game::lobby_host::seats_of"
+
 [exits]
 title = "Leaving an Area"
 summary = """

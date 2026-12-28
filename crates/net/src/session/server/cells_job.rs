@@ -171,6 +171,8 @@ pub(super) struct Target {
     pub conn_id: u64,
     pub body: Option<SimId>,
     pub hidden: Arc<BTreeSet<SimId>>,
+    /// The crafts of whose goods the player may not know.
+    pub sealed: Arc<BTreeSet<SimId>>,
     /// The entities whose crossings the player has not confirmed.
     pub crossed: BTreeSet<SimId>,
     pub universe: UniversePart,
@@ -404,27 +406,23 @@ fn finish(
 }
 
 /// The tails for players who may not know of some entities, by the place of the
-/// cell and the set of entities. Players often have the same set.
+/// cell and the two sets of entities. Players often have the same sets.
 #[derive(Default)]
-struct Told(HashMap<(usize, *const BTreeSet<SimId>), Option<Redacted>>);
+struct Told(HashMap<(usize, [*const BTreeSet<SimId>; 2]), Option<Redacted>>);
 
 impl Told {
-    /// The tail of the cell at `at` without `hidden`. None when nothing is
+    /// The tail of the cell at `at` without what `target` may not know of. None when nothing is
     /// hidden.
-    fn of(
-        &mut self,
-        cells: &[CellNow],
-        at: usize,
-        hidden: &Arc<BTreeSet<SimId>>,
-    ) -> Option<&Redacted> {
-        if hidden.is_empty() {
+    fn of(&mut self, cells: &[CellNow], at: usize, target: &Target) -> Option<&Redacted> {
+        let sets = [&target.hidden, &target.sealed];
+        if sets.iter().all(|set| set.is_empty()) {
             return None;
         }
         let redacted = || {
-            let told = cells[at].snapshot.redacted(hidden);
+            let told = cells[at].snapshot.redacted(&target.hidden, &target.sealed);
             told.map(|told| told.sharing(&cells[at].made().state.parts))
         };
-        (self.0.entry((at, Arc::as_ptr(hidden))))
+        (self.0.entry((at, sets.map(Arc::as_ptr))))
             .or_insert_with(redacted)
             .as_ref()
     }
@@ -458,7 +456,7 @@ impl<'a> Choice<'a> {
             .map(|(at, (cell, (skips, turns)))| {
                 let now = &self.cells[cell.now].made().state;
                 let base = cell.base.as_ref().map(|base| &base.state);
-                let redacted = told.of(self.cells, cell.now, &target.hidden);
+                let redacted = told.of(self.cells, cell.now, target);
                 let shown = redacted.map_or(&now.parts.crafts, |told| &told.crafts);
                 // The kept bodies are places in the frame of the base.
                 let same_frame = base.is_some_and(|base| {
@@ -487,7 +485,7 @@ impl<'a> Choice<'a> {
         let picks = choose_rows(&mut rows, target.own_bytes, estimates);
         let views = (rows.iter().zip(sent).zip(&picks)).map(|((row, (at, crafts)), picks)| {
             let cell = &target.cells[at];
-            let redacted = told.of(self.cells, cell.now, &target.hidden);
+            let redacted = told.of(self.cells, cell.now, target);
             let known = |wish: &&Wish| **wish != Wish::Hidden;
             let new = |pick: &Pick| matches!(pick, Pick::Now(_));
             let view = SentView {

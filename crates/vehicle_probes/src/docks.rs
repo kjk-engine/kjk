@@ -5,11 +5,13 @@ use std::sync::Arc;
 
 use collision::{BoxWorld, Solid};
 use sim::action::Action;
+use sim::hooks::{Hooks, ModHooks};
 use sim::math::{atan2_deg, sub};
 use sim::motion::AnimTable;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
 use sim::{Command, Level, Universe, UniverseHead, UniverseLoadPolicy, WorldConfig, buttons};
+use sim_core::hooks::{ComponentDescriptor, ComponentSize, ComponentSync};
 use sim_core::universe::{CellFrame, CellKind, FrameMotion};
 use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, SimId};
 use sim_world::craft::{Contact, CraftBody, RigidState, vehicle_buttons};
@@ -517,6 +519,89 @@ fn from_far() -> Result<String, String> {
     )
 }
 
+/// The mod whose component shuts the airlock of the courier.
+const LOCKS: &str = "probe.locks";
+
+/// The airlock of the courier asks the component `hatch`.
+const HATCH: &str = r#"
+schema = 1
+record = "kjk.vehicles:vehicle/courier"
+[fields.hardpoints.airlock]
+shut_by = "probe.locks:hatch"
+"#;
+
+/// A mod with the component `hatch` of one byte.
+struct Locks;
+
+impl ModHooks for Locks {
+    fn hooks(&self) -> Hooks {
+        let mut hooks = Hooks::default();
+        hooks.mod_ids.insert(0, LOCKS.to_string());
+        hooks.components.push(ComponentDescriptor {
+            mod_id: LOCKS.to_string(),
+            component_id: "hatch".to_string(),
+            size: ComponentSize::Fixed(1),
+            sync: ComponentSync::AllPeers,
+            mod_index: 0,
+            local_index: 0,
+        });
+        hooks
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        [0x4C; 32]
+    }
+}
+
+/// A mod shuts the airlock of the courier with its component. While it is locked the doorway is
+/// gone and the player stays in the ship. When the mod opens it, the player walks into the station.
+/// With the value 2 the port does not take the ship at all.
+fn shut_by_a_mod() -> Result<String, String> {
+    let own = record::parse_record_toml(HATCH, "hatch.rec.toml")?;
+    let records = vehicle_builtin::records()?.with(&[(LOCKS.to_string(), own)])?;
+    let catalog = Arc::new(crate::checked(&records)?);
+    let start = || -> Result<Voyage, String> {
+        let level = level_of("void", BoxWorld::new(), &catalog).with_mods(Some(Arc::new(Locks)));
+        Voyage::from_drive(Drive::in_level(level, true)?, GAP_M, 4.0)?.with_insides()
+    };
+    let set = |voyage: &mut Voyage, state: u8| -> Result<(), String> {
+        let craft = voyage.drive.craft;
+        let cell = (voyage.drive.universe.cell_mut(SPACE)).ok_or("no cell")?;
+        let tables = cell.sim_mut().mod_components_mut();
+        tables.set(0, craft, vec![state]);
+        Ok(())
+    };
+    let mut voyage = start()?;
+    voyage.dock()?;
+    let doorways = |voyage: &Voyage| voyage.drive.universe.portals().len();
+    let open = doorways(&voyage);
+    set(&mut voyage, 1)?;
+    voyage.drive.run(Command::default(), 0.1);
+    let locked = doorways(&voyage);
+    let press = Command {
+        buttons: buttons::USE,
+        ..Command::default()
+    };
+    voyage.drive.step(press, None);
+    voyage.stands_in(ABOARD)?;
+    voyage.walk([3.0, 0.6])?;
+    set(&mut voyage, 0)?;
+    voyage.drive.run(Command::default(), 0.1);
+    let again = doorways(&voyage);
+    voyage.walk([3.0, 4.0])?;
+    voyage.stands_in(INSIDE)?;
+    // The same way with a port that takes no ship.
+    let mut refused = start()?;
+    set(&mut refused, 2)?;
+    let stays_away = refused.dock().is_err() && !refused.is_held()?;
+    check(
+        [open, locked, again] == [1, 0, 1] && stays_away,
+        format!(
+            "{open} doorway after docking, {locked} while the mod locks it and {again} afterwards. A port with the value 2 takes no ship: {stays_away}"
+        ),
+    )
+}
+
 /// The probe group `docks`.
 pub fn probes() -> Checks {
     vec![
@@ -525,5 +610,6 @@ pub fn probes() -> Checks {
         ("a ship leaves its port", leaves_the_port()),
         ("a pilot walks into the station and back", walks_aboard()),
         ("a seat inside is out of reach", from_far()),
+        ("a mod shuts an airlock", shut_by_a_mod()),
     ]
 }
