@@ -635,13 +635,6 @@ pub struct SceneSwap {
 }
 
 impl SceneSwap {
-    /// Whether the scene that is shown is that of [`Self::level`]. A game without a host begins
-    /// with the scene of its level. A joined player (`is_joined`) first gets a scene when a level
-    /// is installed.
-    pub(crate) fn shows_level(&self, is_joined: bool) -> bool {
-        self.scene || (self.generation == 0 && !is_joined)
-    }
-
     /// Seamlessly updates `level` and bumps `cell_rev` without incrementing `generation`.
     pub fn promote_primary_cell(&mut self, level: Level) {
         self.level = level;

@@ -255,6 +255,17 @@ fn clear(mut sky: ResMut<SpaceSky>, mut far: ResMut<FarCrafts>) {
     }
 }
 
+/// Whether `scene` belongs to the level of `swap`. A game begins with the scene of its first
+/// level, and `swap` does not count that one as new. Its box of the stars has the name of the
+/// level.
+pub(crate) fn shows_level(swap: &SceneSwap, scene: &LoadedScene) -> bool {
+    let is_own = |name: &str| {
+        let level = name.strip_suffix(asset_ja::sky::SUFFIX);
+        level.is_some_and(|level| level == swap.level.name())
+    };
+    swap.scene || (scene.models.iter()).any(|placed| is_own(&placed.ir.name))
+}
+
 /// Keeps the sky of the cell that is shown as it is at the place of the cell.
 fn renew(
     mut painter: ResMut<Painter>,
@@ -265,8 +276,8 @@ fn renew(
     mut images: ResMut<Assets<Image>>,
 ) {
     let level = &swap.level;
-    let shows_level = swap.shows_level(own.is_some());
-    let entry = scenes.primary_entry().filter(|_| shows_level);
+    let entry = scenes.primary_entry();
+    let entry = entry.filter(|entry| shows_level(&swap, &entry.scene));
     // The place that the scene was made for. The landing pad of the space stage keeps it, and so
     // does a stage that no host runs.
     let made_for = entry.and_then(|entry| entry.scene.sky_at.filter(|at| at.spot.is_some()));

@@ -30,6 +30,7 @@ use crate::server_ports::LAMP;
 use crate::shadows::SUN_RADIUS;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_sky::{Sky, smooth, turned};
+use crate::space_view;
 
 #[cfg(feature = "probes")]
 pub mod probes;
@@ -260,8 +261,8 @@ fn renew(
     lights: Option<ResMut<SceneLights>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let shows_level = swap.shows_level(own.is_some());
-    let entry = scenes.primary_entry().filter(|_| shows_level);
+    let entry = scenes.primary_entry();
+    let entry = entry.filter(|entry| space_view::shows_level(&swap, &entry.scene));
     let shown = entry.zip(Site::of(&swap.level));
     let Some((entry, site)) = shown else {
         if painter.cell.is_some() {
