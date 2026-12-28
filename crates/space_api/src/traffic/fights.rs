@@ -279,7 +279,7 @@ pub(super) struct Course {
 }
 
 /// The fights of the gaps that were worked out already. Never iterated.
-pub(super) type Known = crate::catalog::FastMap<Meeting, Course>;
+pub(super) type Known = super::TwoGen<Meeting, Course>;
 
 /// What the ships of a group have on board.
 fn cargo_of(def: &TrafficDef, has_cargo: bool) -> Cargo {
@@ -658,8 +658,7 @@ impl Traffic {
         let known = self.plans.fights.get(&meeting).cloned();
         let Some(mut course) = known.or_else(|| {
             let course = meeting.course(skies)?;
-            self.plans.fights.insert(meeting, course.clone());
-            Some(course)
+            Some(self.plans.fights.insert_and_get(meeting, course).clone())
         }) else {
             return;
         };
