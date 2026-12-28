@@ -338,15 +338,16 @@ impl Default for Volumes {
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub struct RoomEcho(pub f32);
 
-/// The room the camera is in, as `LoadedScene::rooms`, and the kind of room
-/// it is (`audio::room::KINDS`). Over no floor (a gap between two rooms, a
-/// camera that a wall pushed out) it stays the last room. `None` before the
-/// first one, and with no area. `[verify]` whether the executables go by the
-/// camera or by the controlled character.
+/// The room whose echo is heard, as `LoadedScene::rooms`, and the kind of room
+/// it is (`audio::room::KINDS`). As in both executables it is the controlled
+/// character's room, and the camera's in a conversation. A minigame parks the
+/// character in one room, and a viewer has none, so they go by the camera, too.
+/// Over no floor, such as a gap between two rooms, it stays the last room, as in
+/// the executables. `None` before the first one, and with no area.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HeardRoom(pub Option<(usize, u8)>);
 
-/// A room heard in place of the camera's (`HeardRoom`): Studio plays a sound
+/// A room heard in place of that one (`HeardRoom`): Studio plays a sound
 /// object as it sounds where it stands, wherever the camera is.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HeldRoom(pub Option<u8>);
@@ -407,14 +408,34 @@ fn shut_doors(current: Option<&Snapshot>) -> BTreeSet<u32> {
         .collect()
 }
 
-/// How far the camera moves before its room is looked for again (metres).
+/// How far the character or the camera moves before the room is looked for
+/// again (metres).
 const ROOM_STEP: f32 = 0.1;
 
-/// Finds the room the camera is in (`HeardRoom`).
+/// Where the heard room is looked for: at the `character`, or at the `camera`
+/// where the camera `films` (a conversation, a minigame) or there is no
+/// character.
+fn room_spot(films: bool, character: Option<Vec3>, camera: Option<Vec3>) -> Option<Vec3> {
+    character.filter(|_| !films).or(camera)
+}
+
+/// What `find_room` reads of the game, none of which a viewer has: where the
+/// controlled character is, the minigame, and what tells whether this player is
+/// in a conversation.
+type Played<'w> = (
+    Option<Res<'w, crate::scene::ControlledAt>>,
+    Option<Res<'w, crate::minigame_view::MinigameView>>,
+    Option<Res<'w, PresentedSnapshot>>,
+    Option<Res<'w, OwnSeat>>,
+    Option<Res<'w, crate::dialogue_view::Watching>>,
+);
+
+/// Finds the room whose echo is heard (`HeardRoom`).
 fn find_room(
     primary: crate::scene::PrimaryScene,
     cameras: Query<&GlobalTransform, SceneCamera>,
     origin: Option<Res<crate::scene::RenderOrigin>>,
+    (character, minigame, presented, seat, watching): Played<'_>,
     mut heard: ResMut<HeardRoom>,
     mut last: Local<Option<(u64, Vec3)>>,
 ) {
@@ -423,17 +444,25 @@ fn find_room(
         heard.set_if_neq(HeardRoom(None));
         return;
     };
-    let Some(camera) = cameras.iter().next() else {
+    let talks = presented.is_some_and(|presented| {
+        let seat = seat.map_or(Seat(0), |seat| seat.0);
+        let followed = watching.and_then(|watching| watching.0);
+        crate::dialogue_view::shown(presented.0.current(), seat, followed).is_some()
+    });
+    let films = talks || minigame.is_some_and(|view| view.is_drawn());
+    let camera = (cameras.iter().next()).map(|camera| {
+        crate::scene_camera::eye_of_with_origin(camera, origin.as_deref()).eye * UNIT
+    });
+    let Some(at) = room_spot(films, character.and_then(|at| at.0), camera) else {
         return;
     };
     let rev = primary.rev();
-    let eye = crate::scene_camera::eye_of_with_origin(camera, origin.as_deref()).eye * UNIT;
     let new = last.is_none_or(|(last, _)| last != rev);
-    if !new && last.is_some_and(|(_, at)| at.distance(eye) < ROOM_STEP) {
+    if !new && last.is_some_and(|(_, last)| last.distance(at) < ROOM_STEP) {
         return;
     }
-    *last = Some((rev, eye));
-    if let Some(room) = crate::scene::room_at_z(&scene.rooms, eye) {
+    *last = Some((rev, at));
+    if let Some(room) = crate::scene::room_at_z(&scene.rooms, at) {
         let kind = scene.acoustics.get(room).copied();
         heard.set_if_neq(HeardRoom(kind.map(|kind| (room, kind))));
     } else if new {

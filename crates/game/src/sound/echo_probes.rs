@@ -10,8 +10,8 @@ use bevy::math::Vec3;
 use bevy::prelude::*;
 use sim::probe::{Checks, check};
 
-use super::{HeardRoom, find_room};
-use crate::scene::{game_to_bevy, set_primary_scene_world};
+use super::{HeardRoom, find_room, room_spot};
+use crate::scene::{ControlledAt, game_to_bevy, set_primary_scene_world};
 use crate::viewer::{LoadedScene, RoomView};
 
 /// Rows of `soundeax.2da`.
@@ -33,7 +33,7 @@ pub fn probes() -> Checks {
         ("a reset puts the echo out", reset()),
         ("a loop goes on when the echo is turned on", loops()),
         (
-            "the heard room is the camera's, and stays over a gap",
+            "the heard room is the character's, and stays over a gap",
             heard(),
         ),
     ]
@@ -516,15 +516,28 @@ fn heard() -> Result<String, String> {
         }),
     );
     // Before the first room, in it, over the gap, in the second, in the gap
-    // again.
-    let seen: Vec<Option<(usize, u8)>> = [-5.0, 5.0, 12.0, 16.0, 12.0]
-        .into_iter()
-        .map(|x| {
-            (app.world_mut().entity_mut(camera)).insert(eye(x));
-            app.update();
-            app.world().resource::<HeardRoom>().0
-        })
-        .collect();
+    // again: the camera alone, as in a viewer. Then a character on the same
+    // way, whose camera stays in the first room.
+    let way = [-5.0, 5.0, 12.0, 16.0, 12.0];
+    let mut seen = |walks: bool| -> Vec<Option<(usize, u8)>> {
+        app.insert_resource(HeardRoom::default());
+        (way.into_iter())
+            .map(|x| {
+                let world = app.world_mut();
+                let feet = walks.then_some(Vec3::new(x, 5.0, 0.0));
+                world.insert_resource(ControlledAt(feet));
+                (world.entity_mut(camera)).insert(eye(if walks { 5.0 } else { x }));
+                app.update();
+                app.world().resource::<HeardRoom>().0
+            })
+            .collect()
+    };
+    let (alone, walking) = (seen(false), seen(true));
     let (a, b) = (Some((0, HANGAR)), Some((1, DRY)));
-    check(seen == [None, a, a, b, b], format!("{seen:?}"))
+    let (character, camera) = (Some(Vec3::X), Some(Vec3::Y));
+    let films = [false, true].map(|films| room_spot(films, character, camera));
+    check(
+        alone == [None, a, a, b, b] && walking == alone && films == [character, camera],
+        format!("camera alone {alone:?}, character {walking:?}, filmed {films:?}"),
+    )
 }
