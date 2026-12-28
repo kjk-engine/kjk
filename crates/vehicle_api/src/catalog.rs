@@ -483,6 +483,12 @@ pub struct PartDef {
 }
 
 impl PartDef {
+    /// How many numbers each part of this kind changes by chance, and which ones it can change.
+    /// Each has the smallest and the largest change in thousandths.
+    pub fn chances(&self) -> (usize, &[(Stat, [i16; 2])]) {
+        (self.rolled.len().min(MOST_ROLLS), &self.rolled)
+    }
+
     /// What the one part with the number `instance` changes, in thousandths. The number alone
     /// decides it, so the part keeps it for good and every computer finds the same. A part
     /// that has no number yet changes nothing.

@@ -45,6 +45,7 @@ fn vehicle() -> VehicleView {
         name: own(name),
         price,
         refused: own(refused),
+        ..PartChoiceView::default()
     };
     VehicleView {
         name: own("Freighter"),
@@ -72,8 +73,13 @@ fn vehicle() -> VehicleView {
                 part: own("Laser"),
                 condition: 100,
                 worth: Some(500),
+                changes: own("top speed +6%, mass -3%"),
                 choices: vec![
-                    part(ION, "Ion cannon", 1_500, ""),
+                    PartChoiceView {
+                        rolls: 2,
+                        chances: own("yaw rate 5% to 20%, mass -5% to 0%"),
+                        ..part(ION, "Ion cannon", 1_500, "")
+                    },
                     part(HEAVY, "Heavy cannon", 9_000, ""),
                     part(53, "Beam", 100, "It is too heavy."),
                 ],
@@ -84,6 +90,7 @@ fn vehicle() -> VehicleView {
                 part: own("Reactor"),
                 condition: 100,
                 worth: None,
+                changes: Vec::new(),
                 choices: Vec::new(),
             },
         ],
@@ -232,6 +239,7 @@ fn parts() -> Result<String, String> {
     }
     let mut desk = Desk::open(vehicle());
     desk.press("BTN_TAB2");
+    let about = desk.says("LB_DESC");
     let fits = desk.press("BTN_ACT0");
     let out = desk.press("BTN_ACT1");
     desk.choose(1);
@@ -249,19 +257,25 @@ fn parts() -> Result<String, String> {
         }]
     };
     let told = format!(
-        "the parts {seen:?}, fits {fits:?}, out {out:?}, a part that is needed {needed:?}, without a workshop {closed:?}"
+        "the parts {seen:?}, the text {about:?}, fits {fits:?}, out {out:?}, a part that is needed {needed:?}, without a workshop {closed:?}"
     );
     let named = |name: &str, open| (name.to_string(), open);
-    let is_right =
-        seen == [
+    let is_right = seen
+        == [
             named("Ion cannon", true),
             named("Heavy cannon", false),
             named("Beam", false),
             named("Ion cannon", true),
-        ] && fits == part(Some(ION))
-            && out == part(None)
-            && needed.1[..2] == [false; 2]
-            && closed[..2] == [false; 2];
+        ]
+        && about
+            .starts_with("Laser changes these numbers of the vehicle: top speed +6%, mass -3%. ")
+        && about.contains(
+            "Each of these parts changes 2 numbers by chance: yaw rate 5% to 20%, mass -5% to 0%.",
+        )
+        && fits == part(Some(ION))
+        && out == part(None)
+        && needed.1[..2] == [false; 2]
+        && closed[..2] == [false; 2];
     expect(&told, is_right).map(|()| told)
 }
 

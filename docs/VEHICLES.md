@@ -99,7 +99,9 @@ the squad can give these orders.
 a workshop, the player can buy another part for a place, or sell the part that is there. The
 waystation has a workshop. The workshop takes the old part for half of its price, and for less
 when the part is damaged. A part that does not fit is shown with the reason. A place that must have
-a part cannot be emptied. Every player in the vehicle can change its parts.
+a part cannot be emptied. Every player in the vehicle can change its parts. For a crafted part the page
+says which numbers of the vehicle it changes and by how much. For a crafted part in the workshop the
+page says which numbers such a part can change and how far each change can go.
 
 ### Travel to other places
 

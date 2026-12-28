@@ -94,6 +94,7 @@ pub use record_types::{CatalogError, FieldError, ShownText};
 pub use sensors::{
     PlainSensors, Reading, Senses, SensorChange, SensorLook, SensorNumbers, SensorRules,
 };
+pub use sim_core::craft::Stat;
 pub use squad::{Foe, Member, Orders, Place, Targets, share_out};
 pub use trial::{Stop, Trial, trial};
 pub use turret::{
