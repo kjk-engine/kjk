@@ -91,7 +91,7 @@ pub use handling::{
 };
 pub use hull::{Ball, Struck};
 pub use inside::{Inside, Piece, PlacedShape};
-pub use mount::{Gait, MountDef, Riding, heading_of};
+pub use mount::{Gait, Gear, MountDef, Riding, heading_of};
 pub use object::ADRIFT;
 pub use on_parts::OnPart;
 pub use path::{OnPath, PathDef};

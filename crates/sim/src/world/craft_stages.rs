@@ -225,6 +225,7 @@ type Manned = (
     Option<&'static CraftSystems>,
     Option<&'static CraftPilot>,
     Option<&'static Helm>,
+    Option<&'static CraftStats>,
 );
 
 /// Whether a player steers by hand. An order for the helm ends when the player begins
@@ -331,7 +332,7 @@ pub(super) fn vehicle_controls(
     let most = usize::try_from(rulebook.0.vehicles.detail.crafts).unwrap_or(usize::MAX);
     let is_large = !predicting && crafts.iter().count() > most;
     last.clear();
-    for (id, entity, mut craft, mut seats, systems, pilot, helm) in &mut crafts {
+    for (id, entity, mut craft, mut seats, systems, pilot, helm, stats) in &mut crafts {
         let Some(vehicle) = level.0.vehicles().vehicle(craft.class) else {
             continue;
         };
@@ -412,7 +413,8 @@ pub(super) fn vehicle_controls(
             }
         }
         if let Some(mount) = mount {
-            super::craft_mounts::ride(&mut craft, mount, steers, &rulebook.0, clock.msec);
+            let ridden = (mount, stats);
+            super::craft_mounts::ride(&mut craft, ridden, steers, &rulebook.0, clock.msec);
         }
         if predicting {
             continue;

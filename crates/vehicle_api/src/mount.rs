@@ -23,6 +23,9 @@ const NEXT_GAIT_M_S: f32 = 0.1;
 /// speed, in metres per second. Something is in its way then.
 const HELD_BACK_M_S: f32 = 1.5;
 
+/// The kinds of places that make no sense on a creature.
+const NOT_ON_CREATURES: [&str; 5] = ["dock", "breach", "ramp", "pod", "weapon"];
+
 /// The largest value of [`ControlFrame::translate`].
 const FULL_TRANSLATE: f32 = 127.0;
 /// The largest value of [`ControlFrame::rotate`].
@@ -52,6 +55,40 @@ pub struct MountDef {
     /// of this vehicle is on the ground between the creature's feet, and it has
     /// no hull.
     pub seats: VehicleDef,
+}
+
+/// How much the parts and the cargo of a creature change what it can do. 1 changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gear {
+    /// The speed of the gaits that never tire the creature.
+    pub speed: f32,
+    /// The speed of the gaits that tire it.
+    pub charge: f32,
+    pub accel: f32,
+    pub brake: f32,
+    pub turn: f32,
+}
+
+impl Default for Gear {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            charge: 1.0,
+            accel: 1.0,
+            brake: 1.0,
+            turn: 1.0,
+        }
+    }
+}
+
+impl Gear {
+    fn speed_of(&self, gait: &Gait) -> f32 {
+        gait.speed
+            * match gait.stamina_s {
+                Some(_) => self.charge,
+                None => self.speed,
+            }
+    }
 }
 
 /// What a creature that somebody rides keeps from one tick to the next. It is in
@@ -144,6 +181,7 @@ impl MountDef {
             ("accel_m_s2", record.accel_m_s2),
             ("brake_m_s2", record.brake_m_s2),
             ("rest_s", record.rest_s),
+            ("mass_kg", record.mass_kg),
         ] {
             positive(field.into(), value)?;
         }
@@ -157,8 +195,20 @@ impl MountDef {
         if record.seats.is_empty() {
             return Err(FieldError::new("seats", "nobody can ride without a seat"));
         }
+        for (name, hardpoint) in &record.hardpoints {
+            let kinds = hardpoint.kinds.iter().map(String::as_str);
+            if let Some(kind) = kinds
+                .into_iter()
+                .find(|kind| NOT_ON_CREATURES.contains(kind))
+            {
+                return Err(FieldError::new(
+                    join(&join("hardpoints", name), "kinds"),
+                    format!("a creature cannot have a place for a `{kind}`"),
+                ));
+            }
+        }
         let [long, wide, high] = record.size_m;
-        let seats = with_seats(
+        let mut seats = with_seats(
             id,
             name,
             VehicleRecord {
@@ -166,7 +216,7 @@ impl MountDef {
                 model: None,
                 model_at: [0.0; 3],
                 model_turn_deg: [0.0; 3],
-                mass_kg: 1.0,
+                mass_kg: record.mass_kg,
                 hull: Vec::new(),
                 outside: Vec::new(),
                 collision: Vec::new(),
@@ -187,9 +237,9 @@ impl MountDef {
                 repairs_docked: false,
                 workshop_m: None,
                 seats: record.seats.clone(),
-                hardpoints: Default::default(),
-                loadout: Default::default(),
-                max_mass_kg: None,
+                hardpoints: record.hardpoints.clone(),
+                loadout: record.loadout.clone(),
+                max_mass_kg: record.max_mass_kg,
                 on_disconnect: crate::records::DisconnectPolicy::Wait,
                 autopilot: None,
                 helmsman: None,
@@ -207,11 +257,43 @@ impl MountDef {
                 [long * 0.5, wide * 0.5, high],
             ),
         )?;
+        // Shots hit the creature and not what it carries.
+        seats.targets.clear();
         Ok(Self {
             record,
             gaits,
             seats,
         })
+    }
+
+    /// Whether the creature can have parts, such as a saddle.
+    pub fn has_places(&self) -> bool {
+        !self.seats.hardpoints.is_empty()
+    }
+
+    /// How much its parts and its cargo change what the creature can do. `stats` are its numbers
+    /// with them, from [`VehicleCatalog::stats`]. A creature without places for parts has none.
+    ///
+    /// [`VehicleCatalog::stats`]: crate::VehicleCatalog::stats
+    pub fn gear(&self, stats: Option<&CraftStats>) -> Gear {
+        let Some(now) = stats else {
+            return Gear::default();
+        };
+        let own = self.stats();
+        let times = |now: f32, own: f32| if own > 0.0 { now / own } else { 1.0 };
+        let crew = if now.load.crew > 0.0 {
+            now.load.crew
+        } else {
+            1.0
+        };
+        Gear {
+            speed: times(now.top_speed, own.top_speed),
+            charge: times(now.boost_speed, own.boost_speed),
+            accel: times(now.thrust[0], own.thrust[0]),
+            brake: times(now.thrust[1], own.thrust[1]),
+            // The skill of a rider does not change how a creature turns.
+            turn: times(now.turn[1], own.turn[1]) / crew,
+        }
     }
 
     /// What the creature can do, for the view and for the player's controls.
@@ -224,7 +306,7 @@ impl MountDef {
             .map_or(0.0, |gait| self.gaits[gait].speed);
         let radians = std::f32::consts::PI / 180.0;
         CraftStats {
-            mass_kg: 1.0,
+            mass_kg: self.record.mass_kg,
             thrust: [
                 self.record.accel_m_s2,
                 self.record.brake_m_s2,
@@ -246,10 +328,10 @@ impl MountDef {
         (self.gaits.iter()).rposition(|gait| tiring || gait.stamina_s.is_none())
     }
 
-    /// The gait of a creature that goes this fast.
-    fn gait_at(&self, speed: f32) -> usize {
+    /// The gait of a creature with the parts `gear` that goes this fast.
+    fn gait_at(&self, speed: f32, gear: &Gear) -> usize {
         (self.gaits.iter())
-            .position(|gait| speed.abs() <= gait.speed + NEXT_GAIT_M_S)
+            .position(|gait| speed.abs() <= gear.speed_of(gait) + NEXT_GAIT_M_S)
             .unwrap_or(self.gaits.len() - 1)
     }
 
@@ -261,13 +343,13 @@ impl MountDef {
     /// The throttle goes up to the fastest gait that does not tire the creature,
     /// the boost to the fastest one, and the brake holds it at its slowest gait.
     /// `recovered` is the share of its stamina that a creature that was out of breath
-    /// needs before it can go fast again.
+    /// needs before it can go fast again. `gear` is what its parts change.
     pub fn ride(
         &self,
         before: Riding,
         (heading, speed): (f32, f32),
         control: Option<&ControlFrame>,
-        recovered: f32,
+        (gear, recovered): (&Gear, f32),
         msec: u32,
     ) -> Riding {
         let dt = msec as f32 / 1_000.0;
@@ -284,27 +366,27 @@ impl MountDef {
             let throttle = f32::from(control.translate[0]) / FULL_TRANSLATE;
             let tiring = pressed(vehicle_buttons::BOOST) && !now.winded;
             let most = match self.fastest(tiring) {
-                _ if pressed(vehicle_buttons::BRAKE) => self.gaits[0].speed,
-                Some(gait) => self.gaits[gait].speed,
+                _ if pressed(vehicle_buttons::BRAKE) => gear.speed_of(&self.gaits[0]),
+                Some(gait) => gear.speed_of(&self.gaits[gait]),
                 None => 0.0,
             };
             let aim = if throttle >= 0.0 {
                 throttle * most
             } else {
-                throttle * self.record.reverse_m_s
+                throttle * self.record.reverse_m_s * gear.speed
             };
             let faster = aim * now.speed >= 0.0 && aim.abs() > now.speed.abs();
             let push = if faster {
-                self.record.accel_m_s2
+                self.record.accel_m_s2 * gear.accel
             } else {
-                self.record.brake_m_s2
+                self.record.brake_m_s2 * gear.brake
             };
             now.speed += fclamp(aim - now.speed, -push * dt, push * dt);
-            let turn = self.gaits[self.gait_at(now.speed)].turn;
+            let turn = self.gaits[self.gait_at(now.speed, gear)].turn * gear.turn;
             let steering = f32::from(control.rotate[1]) / FULL_ROTATE;
             now.heading = within(now.heading + steering * turn * dt);
         }
-        let gait = self.gait_at(now.speed);
+        let gait = self.gait_at(now.speed, gear);
         now.gait = u8::try_from(gait).unwrap_or(u8::MAX);
         now.stamina = match self.gaits[gait].stamina_s {
             Some(lasts) => fmax(now.stamina - dt / lasts, 0.0),

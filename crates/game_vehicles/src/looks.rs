@@ -396,9 +396,10 @@ pub fn load<H: RenderHub>(
     let mut rooms = Vec::new();
     for (id, craft) in &crafts.0 {
         // The game draws a creature that somebody rides as every creature, and somebody who drifts
-        // in space as every character.
+        // in space as every character. Here it only gets its saddle and its other parts.
         let is_drawn = |vehicle: &&VehicleDef| {
-            catalog.mount(vehicle.id).is_none() && !vehicle.is_only_people()
+            let is_bare = (catalog.mount(vehicle.id)).is_some_and(|mount| !mount.has_places());
+            !is_bare && !vehicle.is_only_people()
         };
         let Some(vehicle) = catalog.vehicle(craft.class).filter(is_drawn) else {
             continue;

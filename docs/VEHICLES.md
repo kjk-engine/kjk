@@ -1898,6 +1898,10 @@ it goes where the player wants and does nothing by itself.
 | `rest_s` | How long it takes to get its whole stamina back. |
 | `gaits` | The ways to go, each under its own name. |
 | `seats` | The seats, as in a vehicle. The places are in metres from the ground between the creature's feet. |
+| `mass_kg` | How heavy the creature is, in kilograms. The usual value is 500. |
+| `max_mass_kg` | The mass that the creature can have with its parts. Without this number there is no limit. |
+| `hardpoints` | The places for a saddle, a barding, saddlebags and other parts, each under its own name. |
+| `loadout` | The part that the creature has in each hardpoint when the game sees it for the first time. |
 
 These are the fields of a gait.
 
@@ -1911,6 +1915,46 @@ These are the fields of a gait.
 The forward key asks for the fastest gait that does not tire the creature. The boost
 key asks for the fastest gait of all, and the brake key for the slowest one. A
 creature that is out of breath can charge again when it has 30% of its stamina back.
+
+A creature has parts in the same way as a vehicle. A saddle, a barding and a saddlebag are
+records of the kind `part`, and each says in `kind` where it fits. This example gives the bantha of
+another mod a place for a saddle and a saddle that makes it 25% faster.
+
+```toml
+schema = 1
+
+[[records]]
+record = "my_mod:mount/bantha"
+[records.fields]
+loadout = { saddle = "my_mod:part/racing_saddle" }
+[records.fields.hardpoints.saddle]
+kinds = ["saddle"]
+at = [0.2, 0.0, 2.1]
+half = [0.5, 0.4, 0.1]
+
+[[records]]
+record = "my_mod:part/racing_saddle"
+[records.fields]
+name = "Racing saddle"
+kind = "saddle"
+mass_kg = 15.0
+tuning_deltas = { top_speed_mul = 1.25 }
+```
+
+- `top_speed_mul` and `top_speed_add_m_s` change the gaits that never tire the creature.
+  `boost_speed_mul` and `boost_speed_add_m_s` change the gaits that tire it. `accel_mul` and
+  `turn_mul` work as in a vehicle.
+- The mass of the parts makes the creature slower to get faster and to stop. With saddlebags that are
+  as heavy as the creature it needs twice as long.
+- A part is drawn at the place `at` of its hardpoint with its own model. A part without a model is
+  drawn as a box of the size `half`. The parts do not follow the movement of the creature's back.
+- Shots and blows hit the creature and never its parts. A barding does not change the damage in a
+  fight by itself. A mod can change the damage with its function `kjk_on_damage`.
+- A creature cannot have a place for a weapon, a dock port, a ramp or an escape pod.
+- A dead creature keeps its parts. They come along when the creature goes to another area, and they
+  are in saved games.
+- `refit <loadout>` puts the parts of a `loadout` record on the creature that the player rides. The
+  field `vehicle` of this record names the mount.
 
 An enemy does not let anybody ride it, and a creature that becomes an enemy throws its
 riders off. A creature cannot be mounted during a conversation. A member of the party

@@ -241,7 +241,9 @@ impl VehicleCatalog {
             return errors;
         }
         below.sort_by(|a, b| a.name.cmp(&b.name));
-        for vehicle in self.vehicles.values_mut() {
+        let ridden: BTreeSet<InternId> = self.mounts.keys().copied().collect();
+        let mounts = self.mounts.values_mut().map(|mount| &mut mount.seats);
+        for vehicle in self.vehicles.values_mut().chain(mounts) {
             let mut places: Vec<HardpointDef> = Vec::new();
             for hardpoint in vehicle.hardpoints.iter().filter(|own| !own.is_way()) {
                 let fitting = (below.iter()).filter(|part| fits(hardpoint, part).is_ok());
@@ -258,7 +260,8 @@ impl VehicleCatalog {
             }
             let (boxes, rest): (Vec<_>, Vec<_>) =
                 (places.into_iter()).partition(|place| place.record.half.is_some());
-            vehicle.boxes_on_parts = boxes.len();
+            let is_creature = ridden.contains(&vehicle.id);
+            vehicle.boxes_on_parts = if is_creature { 0 } else { boxes.len() };
             let count = vehicle.hardpoints.len() + boxes.len();
             if count > MOST_BOXES {
                 let says = format!(
@@ -275,8 +278,10 @@ impl VehicleCatalog {
                     continue;
                 };
                 let target = HitBox::new(place.record.at, half, place.record.turn_deg);
-                vehicle.reach = fmax(vehicle.reach, target.reach());
-                (vehicle.targets).push((vehicle.hardpoints.len(), target));
+                if !is_creature {
+                    vehicle.reach = fmax(vehicle.reach, target.reach());
+                    (vehicle.targets).push((vehicle.hardpoints.len(), target));
+                }
                 vehicle.hardpoints.push(place);
             }
             vehicle.hardpoints.extend(rest);

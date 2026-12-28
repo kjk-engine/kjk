@@ -561,6 +561,19 @@ record! {
         /// The seats, each under its own name. The places are in metres from
         /// the ground between the creature's feet.
         seats: BTreeMap<String, SeatRecord>,
+        /// How heavy the creature is, in kilograms. Its parts and its cargo make it heavier,
+        /// and then it needs longer to get faster and to stop.
+        mass_kg: f32 = 500.0,
+        /// The mass that the creature can have with its parts. Without this number there is
+        /// no limit.
+        max_mass_kg: Option<f32> = None,
+        /// The places for a saddle, a barding, saddlebags and other parts, each under its own
+        /// name. Shots hit the creature and never these parts. `half` is only the size of the
+        /// box that is drawn for a part without a model.
+        hardpoints: BTreeMap<String, HardpointRecord> = BTreeMap::new(),
+        /// The part that a creature has in each hardpoint when the game sees it for the first
+        /// time.
+        loadout: BTreeMap<String, String> = BTreeMap::new(),
     }
 }
 

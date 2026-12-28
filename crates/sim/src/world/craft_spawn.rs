@@ -347,7 +347,7 @@ pub struct Refitted {
 pub(super) fn refit(world: &mut World, asked: &Refitted) {
     let level = world.resource::<Static>().0.clone();
     let catalog = level.vehicles();
-    let Some((vehicle, parts)) = catalog.named(asked.parts) else {
+    let Some((vehicle, parts)) = catalog.outfit(asked.parts) else {
         return;
     };
     let mut crafts = world.query::<(&CraftBody, &Seats, &mut CraftSystems)>();

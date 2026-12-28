@@ -66,8 +66,14 @@ pub type PartNames = BTreeMap<String, String>;
 
 impl VehicleCatalog {
     /// The vehicle and the parts that a record stands for. A vehicle has the parts of
-    /// its own record. A `loadout` names a vehicle and other parts for it.
+    /// its own record. A `loadout` names a vehicle and other parts for it. A creature that
+    /// can be ridden is none, because it comes into the game as every other creature.
     pub fn named(&self, id: InternId) -> Option<(&VehicleDef, &PartNames)> {
+        (self.outfit(id)).filter(|(vehicle, _)| self.mount(vehicle.id).is_none())
+    }
+
+    /// The same, but also for creatures that can be ridden.
+    pub fn outfit(&self, id: InternId) -> Option<(&VehicleDef, &PartNames)> {
         if let Some(loadout) = self.loadout(id) {
             return Some((self.vehicle(loadout.vehicle)?, &loadout.record.parts));
         }

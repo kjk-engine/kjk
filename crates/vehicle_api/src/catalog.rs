@@ -742,7 +742,7 @@ pub struct VehicleCatalog {
     /// letters.
     fought: BTreeMap<String, InternId>,
     paths: BTreeMap<InternId, PathDef>,
-    mounts: BTreeMap<InternId, MountDef>,
+    pub(crate) mounts: BTreeMap<InternId, MountDef>,
     /// The mount for each creature, by the name of the creature's template in
     /// small letters.
     ridden: BTreeMap<String, InternId>,
@@ -1299,6 +1299,16 @@ impl VehicleCatalog {
                 }
             }
         }
+        for mount in self.mounts.values() {
+            for misfit in self.misfits(&mount.seats, &mount.record.loadout) {
+                if !is_faulty(&mount.record.loadout, &misfit) {
+                    errors.push(CatalogError {
+                        record: mount.seats.name.clone(),
+                        field: FieldError::new(place_of("loadout", &misfit), misfit.says),
+                    });
+                }
+            }
+        }
         for encounter in self.encounters.values() {
             let loose = encounter.loose_ends(self, |id| faulty.contains(&id));
             errors.extend(loose.into_iter().map(|field| CatalogError {
@@ -1313,7 +1323,7 @@ impl VehicleCatalog {
                     field: FieldError::new(path, says),
                 });
             };
-            let Some(vehicle) = self.vehicles.get(loadout.vehicle) else {
+            let Some(vehicle) = self.vehicle(loadout.vehicle) else {
                 if !faulty.contains(&loadout.vehicle) {
                     let name = &loadout.record.vehicle;
                     wrong(
@@ -1481,7 +1491,8 @@ impl VehicleCatalog {
     }
 
     fn gather_words(&mut self) {
-        for vehicle in self.vehicles.values() {
+        let mounts = self.mounts.values().map(|mount| &mount.seats);
+        for vehicle in self.vehicles.values().chain(mounts) {
             let hardpoints = vehicle
                 .hardpoints
                 .iter()
@@ -1720,11 +1731,13 @@ impl VehicleCatalog {
         load: Load,
         rules: &PartRules,
     ) -> Option<CraftStats> {
-        if let Some(mount) = self.mount(body.class) {
-            return Some(mount.stats());
-        }
-        let (vehicle, tuning) = (self.vehicle(body.class)?, self.tuning(body.tuning)?);
-        let stats = tuning.model.stats(&tuning.numbers, vehicle);
+        let (vehicle, stats) = match self.mount(body.class) {
+            Some(mount) => (&mount.seats, mount.stats()),
+            None => {
+                let (vehicle, tuning) = (self.vehicle(body.class)?, self.tuning(body.tuning)?);
+                (vehicle, tuning.model.stats(&tuning.numbers, vehicle))
+            }
+        };
         let stats = CraftStats { load, ..stats };
         let changes =
             |systems: &&CraftSystems| !systems.parts.is_empty() || !systems.effects.is_empty();
