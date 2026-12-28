@@ -75,7 +75,7 @@ replay_corpus = { path = "crates/replay_corpus" }
 glam = "0.33.2"
 ragdoll = { path = "crates/ragdoll" }
 loose = { path = "crates/loose" }
-loose_wear = { path = "crates/loose_wear" }
+loose_wear = { path = "crates/loose_wear", default-features = false }
 rapier3d = "0.36"
 wide = "1.7"
 # The view's mixer: a device through cpal, or captured offline; JA's sounds
@@ -89,13 +89,14 @@ kira = { version = "0.12.5", default-features = false, features = ["cpal", "cpal
 # a time as they play (`audio::Stream`) go through the same one.
 symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "mp3", "flac"] }
 miniz_oxide = "0.9.1"
-lz4_flex = "0.14.0"
+# Block compression only, without the frame format and its `twox-hash` crate.
+lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 blake3 = "=1.8.7"
 # File events for the shaders kjk reads from disk (`game::shader_checks`).
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast", "zeroize", "std"] }
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "only_i64", "f32_float", "no_time", "no_module", "no_closure", "no_custom_syntax"] }
-getrandom = "0.3"
+getrandom = "0.4"
 libc = "0.2"
 # The setup's folder picker: the platform's own dialog (Windows, macOS; the
 # XDG portal on Linux and the Steam Deck).
@@ -140,7 +141,8 @@ quote = { version = "1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
 tracing-chrome = "0.7"
 # The logs of the crates outside the game, which Bevy's own logger shows.
-tracing = "0.1.44"
+# Default features stay off so the unused `attributes` proc-macro is skipped.
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 clap = { version = "4.6.7", features = ["derive"] }
 bevy = { version = "0.20.1", default-features = false, features = [
