@@ -2513,6 +2513,7 @@ impl<'t> Spawner<'t> {
                     .vertex_light(light.is_some())
                     .room_glow(placed.room_glow)
                     .culled(culled)
+                    .of_room(is_room)
                     .ranked(match (is_room, surface) {
                         (true, Surface::OpaqueAlpha) => texture
                             .and_then(|name| self.irs.get(name))
