@@ -366,6 +366,7 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
         PauseRule::Host => PauseRule::Nobody,
         rule => rule,
     });
+    server.refuse_waits();
     Ok(server)
 }
 

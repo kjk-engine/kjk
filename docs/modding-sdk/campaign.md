@@ -264,7 +264,7 @@ quests = "world"
 | `items`, `experience` | `"group"` or `"character"` | With `"character"` each player's character keeps the items and the experience that it gets. |
 | `reputation` | `"group"`, `"character"` or `"world"` | Whose fame and infamy count for a player's character. `factions.md` describes it, together with the keys `players` and `attack_mark_s`. |
 | `quests` | `"world"` | There is no other choice yet. |
-| `seats` | 1 to 64 | The most players in one world. Without this key the game decides, which is 3 in KOTOR. |
+| `seats` | 1 to 64 | The most players in one world. Without this key it is 3, or 6 with `guests = "character"`. |
 | `guests` | `"companion"`, `"character"` or `"nobody"` | A player who joins plays one of the companions, or a character of their own. With `"nobody"` no player can join. The default is `"companion"`. See "Characters of the guests". |
 | `conversations` | `"gather"`, `"stop_place"` or `"private"` | With `"gather"` the others play on while one player talks, and some conversations gather the party, as in KOTOR. With `"stop_place"` the place stands still until the conversation ends. With `"private"` nobody is gathered. The default is `"gather"`. |
 | `pause` | `"anyone"`, `"host"` or `"nobody"` | Who can pause the game for everybody. The default is `"anyone"`. |

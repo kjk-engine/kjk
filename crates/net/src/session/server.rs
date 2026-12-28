@@ -264,6 +264,8 @@ pub const MAX_WAITING_ACTIONS: usize = 320;
 
 /// What a player reads whose pause the project does not allow.
 const NO_PAUSES: &str = "This game cannot be paused.";
+/// What a player reads who wants to rest or wait where nobody can.
+const NO_WAITS: &str = "Nobody can move the clock of this world forward.";
 /// What a guest reads when only the host can pause the game.
 const NOT_THE_HOST: &str = "Only the host can pause this game or end the pause.";
 
@@ -933,6 +935,8 @@ pub struct Server {
     host_seat: u8,
     /// Who can pause the game for everybody (`set_pause_rule`).
     pause: PauseRule,
+    /// No player can move the campaign's clock forward (`refuse_waits`).
+    no_waits: bool,
     /// Consecutive unchanged ticks with default commands and no actions.
     idle_ticks: u32,
     /// Last tick checked for per-mod component frame byte warnings.
@@ -1006,6 +1010,7 @@ impl Server {
             lobby: None,
             host_seat: 0,
             pause: PauseRule::Anyone,
+            no_waits: false,
             last_comp_warn_tick: 0,
             comp_warn_counts: std::collections::BTreeMap::new(),
             mod_traffic: ModTraffic::default(),
@@ -1058,9 +1063,18 @@ impl Server {
         self.pause = rule;
     }
 
-    /// Why the player in `seat` cannot do `action`, which begins or ends a pause. There is no
-    /// answer for every other action, and for a player who can do it.
-    fn no_pause(&self, seat: Seat, action: &Action) -> Option<&'static str> {
+    /// From now on no player can move the campaign's clock forward by resting or waiting. The
+    /// world of a server goes on for everybody, so its clock never jumps.
+    pub fn refuse_waits(&mut self) {
+        self.no_waits = true;
+    }
+
+    /// Why the player in `seat` cannot do `action`, which begins or ends a pause or moves the
+    /// clock. There is no answer for every other action, and for a player who can do it.
+    fn refusal(&self, seat: Seat, action: &Action) -> Option<&'static str> {
+        if self.no_waits && matches!(action, Action::SkipTime { .. }) {
+            return Some(NO_WAITS);
+        }
         let begins = *action == Action::Break;
         if !begins && *action != Action::Resume {
             return None;
@@ -2219,7 +2233,7 @@ impl Server {
                 let action = cells::action_without_cell(self.cells.as_deref(), switched, action)
                     .filter(|action| has_room(&self.actions, seat, action));
                 match action {
-                    Some(action) => match self.no_pause(seat, &action) {
+                    Some(action) => match self.refusal(seat, &action) {
                         Some(why) => self.notice(seat, why),
                         None => self.actions.push((seat, action)),
                     },
