@@ -13,7 +13,7 @@ use crate::craft::{CraftRequest, Crafts};
 use crate::faction::{FactionRequest, Factions, Regard};
 use crate::interact::{ActorState, Hold, InteractRequest};
 use crate::screens::ScreenRequest;
-use crate::{CellId, InternId, SimId, UniverseId};
+use crate::{CellId, InternId, SimId, TransitionRule, UniverseId};
 
 /// The most changes that one mod can ask for in one tick.
 pub const MOST_REQUESTS_OF_MOD: usize = 64;
@@ -290,6 +290,98 @@ pub enum Belonging {
     World,
 }
 
+/// What a player who joins somebody's world plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GuestPlays {
+    /// One of the companions of the party, as in KOTOR.
+    #[default]
+    Companion,
+    /// A character of its own.
+    Character,
+    /// Nobody can join.
+    Nobody,
+}
+
+/// What a conversation of one player does to the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Conversations {
+    /// As in KOTOR. The others play on, and some conversations gather the party.
+    #[default]
+    Gather,
+    /// The place stands still until the conversation ends.
+    StopPlace,
+    /// The others always play on, and nobody is gathered.
+    Private,
+}
+
+/// Who can move the campaign's clock forward by waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClockRule {
+    /// Somebody in each place with players has to want it.
+    #[default]
+    Free,
+    /// Somebody in each group of players has to want it.
+    Agreed,
+    /// Nobody, neither a player nor a mod.
+    Fixed,
+}
+
+/// Who can pause the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PauseRule {
+    #[default]
+    Anyone,
+    /// Only the player on whose computer the world runs.
+    Host,
+    Nobody,
+}
+
+/// What happens when nobody of a group of players stands any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DefeatRule {
+    /// The players choose a save, as in KOTOR.
+    #[default]
+    LoadSave,
+    /// The characters of the group wake up at their safe place. The others play on.
+    SafePlace,
+    /// A mod decides. The engine tells it about the defeat and does nothing itself.
+    Script,
+}
+
+/// What happens to the character of a player who is away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AbsentRule {
+    /// It stands where it was, as today.
+    #[default]
+    Stays,
+    /// It is gone until the player comes back.
+    Disappears,
+    /// It sleeps aboard its ship. Without a ship it is gone.
+    SleepsAboard,
+    /// It follows its group as a companion under the control of the game.
+    Companion,
+}
+
+/// What a character may bring along from another world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Newcomers {
+    pub items: bool,
+    /// The most credits that come along.
+    pub most_credits: u32,
+}
+
+/// What happens when a third character heals or helps a side of a duel or a war.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HelperRule {
+    /// Nothing. Anybody can help.
+    #[default]
+    Free,
+    /// The helper joins that side.
+    Joins,
+    /// The help is refused.
+    Refused,
+}
+
 /// What a project decides about its sessions (`[session]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionRules {
@@ -299,8 +391,7 @@ pub struct SessionRules {
     /// How long a trade of a mod waits for the answer of the project's approver. Without it the
     /// simulation carries out every trade that is possible.
     pub approval_ms: Option<u32>,
-    /// Nobody can move the campaign's clock forward, neither a player nor a mod.
-    pub fixed_clock: bool,
+    pub clock: ClockRule,
     /// Whose reputation counts for a character of the players.
     pub reputation: Belonging,
     /// How two players in different groups stand to each other when no agreement, no mark and no
@@ -309,6 +400,26 @@ pub struct SessionRules {
     /// A character who attacks somebody who is no enemy becomes an enemy of the other side for
     /// this long after the last attack. Without it nothing like that happens.
     pub attack_mark_ms: Option<u32>,
+    /// The most players. Without it the game decides, which is 3 in KOTOR.
+    pub seats: Option<u8>,
+    pub guests: GuestPlays,
+    /// Whose the items are that a character of the players picks up, buys or gets.
+    pub items: Belonging,
+    /// Who gets the experience that a character of the players earns.
+    pub experience: Belonging,
+    pub conversations: Conversations,
+    pub pause: PauseRule,
+    pub defeat: DefeatRule,
+    pub absent: AbsentRule,
+    /// Whom `StartNewModule` moves. Without it everybody moves, as in KOTOR.
+    pub new_module: TransitionRule,
+    /// How often the host saves the world by itself.
+    pub save_every_ms: Option<u32>,
+    /// A character from another world can come in, with this. Without it nobody can bring one.
+    pub newcomers: Option<Newcomers>,
+    pub helpers: HelperRule,
+    /// Two players have to accept a duel or a war between them before it starts.
+    pub needs_consent: bool,
 }
 
 impl Default for SessionRules {
@@ -316,10 +427,23 @@ impl Default for SessionRules {
         Self {
             own_credits: false,
             approval_ms: None,
-            fixed_clock: false,
+            clock: ClockRule::Free,
             reputation: Belonging::Group,
             players: Regard::Friend,
             attack_mark_ms: None,
+            seats: None,
+            guests: GuestPlays::Companion,
+            items: Belonging::Group,
+            experience: Belonging::Group,
+            conversations: Conversations::Gather,
+            pause: PauseRule::Anyone,
+            defeat: DefeatRule::LoadSave,
+            absent: AbsentRule::Stays,
+            new_module: TransitionRule::Everybody,
+            save_every_ms: None,
+            newcomers: None,
+            helpers: HelperRule::Free,
+            needs_consent: true,
         }
     }
 }

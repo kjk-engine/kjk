@@ -3,9 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use record::{BetweenGroups, ReputationOwner, SystemSection, TableKey, TableValue};
+use record::{BetweenGroups, ModuleMoves, ReputationOwner, SystemSection, TableKey, TableValue};
 use sim::hooks::ModEncounter;
-use sim_core::campaign::{Belonging, SessionRules};
+use sim_core::TransitionRule;
+use sim_core::campaign::{
+    AbsentRule, Belonging, ClockRule, Conversations, DefeatRule, GuestPlays, HelperRule, Newcomers,
+    PauseRule, SessionRules,
+};
 use sim_core::faction::Regard;
 use sim_core::tables::{KeyKind, RowSize, TableSpec, check_specs};
 
@@ -71,18 +75,63 @@ impl Campaign {
         let rules = SessionRules {
             own_credits: session.own_credits,
             approval_ms: session.trade_approval_s.map(|seconds| seconds * 1000),
-            fixed_clock: session.fixed_clock,
-            reputation: match session.reputation {
-                ReputationOwner::Group => Belonging::Group,
-                ReputationOwner::Character => Belonging::Character,
-                ReputationOwner::World => Belonging::World,
+            clock: match session.clock {
+                record::ClockRule::Free => ClockRule::Free,
+                record::ClockRule::Agreed => ClockRule::Agreed,
+                record::ClockRule::Fixed => ClockRule::Fixed,
             },
+            reputation: owner(session.reputation),
             players: match session.players {
                 BetweenGroups::Friends => Regard::Friend,
                 BetweenGroups::Neutral => Regard::Neutral,
                 BetweenGroups::Enemies => Regard::Enemy,
             },
             attack_mark_ms: session.attack_mark_s.map(|seconds| seconds * 1000),
+            seats: session.seats.and_then(|seats| u8::try_from(seats).ok()),
+            guests: match session.guests {
+                record::GuestPlays::Companion => GuestPlays::Companion,
+                record::GuestPlays::Character => GuestPlays::Character,
+                record::GuestPlays::Nobody => GuestPlays::Nobody,
+            },
+            items: owner(session.items),
+            experience: owner(session.experience),
+            conversations: match session.conversations {
+                record::Conversations::Gather => Conversations::Gather,
+                record::Conversations::StopPlace => Conversations::StopPlace,
+                record::Conversations::Private => Conversations::Private,
+            },
+            pause: match session.pause {
+                record::PauseRule::Anyone => PauseRule::Anyone,
+                record::PauseRule::Host => PauseRule::Host,
+                record::PauseRule::Nobody => PauseRule::Nobody,
+            },
+            defeat: match session.defeat {
+                record::DefeatRule::LoadSave => DefeatRule::LoadSave,
+                record::DefeatRule::SafePlace => DefeatRule::SafePlace,
+                record::DefeatRule::Script => DefeatRule::Script,
+            },
+            absent: match session.absent {
+                record::AbsentRule::Stays => AbsentRule::Stays,
+                record::AbsentRule::Disappears => AbsentRule::Disappears,
+                record::AbsentRule::SleepsAboard => AbsentRule::SleepsAboard,
+                record::AbsentRule::Companion => AbsentRule::Companion,
+            },
+            new_module: match session.new_module {
+                ModuleMoves::Everybody => TransitionRule::Everybody,
+                ModuleMoves::Place => TransitionRule::CallersCell,
+                ModuleMoves::Group => TransitionRule::CallersGroup,
+            },
+            save_every_ms: session.save_every_min.map(|minutes| minutes * 60_000),
+            newcomers: session.newcomers.map(|newcomers| Newcomers {
+                items: newcomers.items,
+                most_credits: newcomers.credits,
+            }),
+            helpers: match session.helpers {
+                record::HelperRule::Free => HelperRule::Free,
+                record::HelperRule::Joins => HelperRule::Joins,
+                record::HelperRule::Refused => HelperRule::Refused,
+            },
+            needs_consent: session.needs_consent,
         };
         self.session = Some((id.clone(), rules));
         Ok(())
@@ -139,7 +188,8 @@ impl Campaign {
         }
         if let Some((id, rules)) = &self.session {
             let approval = rules.approval_ms.map_or(0, u64::from);
-            let flags = [rules.own_credits, rules.fixed_clock].map(u8::from);
+            let fixed_clock = rules.clock == ClockRule::Fixed;
+            let flags = [rules.own_credits, fixed_clock].map(u8::from);
             line(&["session", id, &format!("{approval} {flags:?}")]);
             // The hash of a profile without these rules stays the same.
             let own = (rules.reputation, rules.players, rules.attack_mark_ms);
@@ -147,7 +197,32 @@ impl Campaign {
             if own != (none.reputation, none.players, none.attack_mark_ms) {
                 line(&["factions", &format!("{own:?}")]);
             }
+            // Whatever else a project decides, all of it at once.
+            let known = SessionRules {
+                own_credits: rules.own_credits,
+                approval_ms: rules.approval_ms,
+                reputation: rules.reputation,
+                players: rules.players,
+                attack_mark_ms: rules.attack_mark_ms,
+                clock: if fixed_clock {
+                    ClockRule::Fixed
+                } else {
+                    none.clock
+                },
+                ..none
+            };
+            if *rules != known {
+                line(&["rules", &format!("{rules:?}")]);
+            }
         }
+    }
+}
+
+fn owner(of: ReputationOwner) -> Belonging {
+    match of {
+        ReputationOwner::Group => Belonging::Group,
+        ReputationOwner::Character => Belonging::Character,
+        ReputationOwner::World => Belonging::World,
     }
 }
 

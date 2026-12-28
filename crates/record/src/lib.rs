@@ -29,8 +29,9 @@ pub mod trust;
 mod vehicle;
 
 pub use campaign::{
-    BetweenGroups, CampaignSections, EncounterSection, ReputationOwner, SessionSection,
-    SystemSection, TableKey, TableSection, TableValue,
+    AbsentRule, BetweenGroups, CampaignSections, ClockRule, Conversations, DefeatRule,
+    EncounterSection, GuestPlays, HelperRule, ModuleMoves, NewcomerSection, PauseRule,
+    ReputationOwner, SessionSection, SystemSection, TableKey, TableSection, TableValue,
 };
 pub use content::{
     ContentFiles, ContentRecord, ContentRecords, GameRecords, RECORD_SCHEMA, RecordProblem,

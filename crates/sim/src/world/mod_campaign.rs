@@ -13,8 +13,8 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::query::Allow;
 use script_ncs::vm::ObjectId;
 use sim_core::campaign::{
-    Approval, Campaign, Good, Leg, MOST_CREATURES, MOST_LEGS, ModRequest, Owner, PurseId, Request,
-    Stack, Trade, Whereabouts,
+    Approval, Campaign, ClockRule, Good, Leg, MOST_CREATURES, MOST_LEGS, ModRequest, Owner,
+    PurseId, Request, Stack, Trade, Whereabouts,
 };
 use sim_core::cold_cx::{ColdCxBackend, DeferredModEvent, KvError, KvSync, KvValue, Moment};
 use sim_core::craft::CraftRequest;
@@ -955,7 +955,7 @@ fn restock(world: &mut World, store: SimId, template: String, change: i32) -> Re
 /// Moves the campaign's clock forward. The systems of mods that asked for it hear of it, and so
 /// do the subscribers of `clock.skipped`.
 fn skip_time(world: &mut World, seconds: u32) -> Result<(), Refusal> {
-    if world.resource::<Hooks>().session.fixed_clock {
+    if world.resource::<Hooks>().session.clock == ClockRule::Fixed {
         return Err(refusals::RULES);
     }
     let most_skip = world
@@ -1001,7 +1001,8 @@ fn wait(world: &mut World, seat: Seat, seconds: u32) {
             (campaign.most_skip_s, campaign.waits_for_others_ms)
         },
     );
-    if world.resource::<Hooks>().session.fixed_clock || seconds == 0 || seconds > most_skip {
+    let clock = world.resource::<Hooks>().session.clock;
+    if clock == ClockRule::Fixed || seconds == 0 || seconds > most_skip {
         let mut notices = world.resource_mut::<crate::notice::Notices>();
         notices.0.push((seat, Notice::CannotWait));
         return;

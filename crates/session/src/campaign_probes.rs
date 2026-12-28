@@ -496,7 +496,7 @@ fn manifests(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Str
         ),
         ("[encounters.a]\ncreatures = { thug = 33 }\n", "thug"),
         ("[encounters.a]\nrange_m = 5\n", "creatures"),
-        ("[session]\nclock = \"slow\"\n", "\"free\" or \"fixed\""),
+        ("[session]\nclock = \"slow\"\n", "\"agreed\" or \"fixed\""),
         (
             "[session.belongs_to]\nquests = \"character\"\n",
             "\"world\"",

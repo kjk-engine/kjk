@@ -128,19 +128,16 @@ pub enum TransitionRule {
     Everybody = 0,
     /// Everybody in the cell of the script's caller. The others play on.
     CallersCell = 1,
+    /// The group of the script's caller. A player without a group counts as a group of one.
+    CallersGroup = 2,
 }
 
 impl TransitionRule {
-    /// Reserved for a rule that moves only the group of the script's caller,
-    /// for when a cell can have several groups of players. No universe can move
-    /// a group yet, so a save with this number is refused.
-    pub const CALLERS_GROUP: u8 = 2;
-
     pub const fn from_u8(raw: u8) -> Option<Self> {
         match raw {
             0 => Some(Self::Everybody),
             1 => Some(Self::CallersCell),
-            // `CALLERS_GROUP`, and numbers without a meaning.
+            2 => Some(Self::CallersGroup),
             _ => None,
         }
     }

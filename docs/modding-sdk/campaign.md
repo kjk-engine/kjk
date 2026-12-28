@@ -239,12 +239,31 @@ quests = "world"
 
 | Key | Values | Meaning |
 |---|---|---|
-| `clock` | `"free"` or `"fixed"` | With `"fixed"` nobody can move the clock forward. |
+| `clock` | `"free"`, `"agreed"` or `"fixed"` | With `"free"` the clock moves forward when somebody in each place with players wants to wait. With `"agreed"` somebody in each group of players has to want it. With `"fixed"` nobody can move the clock forward. |
 | `trade_approval_s` | 1 to 600 | The project approves the trades of mods itself, and a trade waits this many seconds for the answer. |
 | `credits` | `"group"` or `"character"` | With `"character"` each player has credits of their own. |
-| `items`, `experience` | `"group"` | They belong to the party. There is no other choice yet. |
+| `items`, `experience` | `"group"` or `"character"` | With `"character"` each player's character keeps the items and the experience that it gets. |
 | `reputation` | `"group"`, `"character"` or `"world"` | Whose fame and infamy count for a player's character. `factions.md` describes it, together with the keys `players` and `attack_mark_s`. |
 | `quests` | `"world"` | There is no other choice yet. |
+| `seats` | 1 to 64 | The most players in one world. Without this key the game decides, which is 3 in KOTOR. |
+| `guests` | `"companion"`, `"character"` or `"nobody"` | A player who joins plays one of the companions, or a character of their own. With `"nobody"` no player can join. The default is `"companion"`. |
+| `conversations` | `"gather"`, `"stop_place"` or `"private"` | With `"gather"` the others play on while one player talks, and some conversations gather the party, as in KOTOR. With `"stop_place"` the place stands still until the conversation ends. With `"private"` nobody is gathered. The default is `"gather"`. |
+| `pause` | `"anyone"`, `"host"` or `"nobody"` | Who can pause the game for everybody. The default is `"anyone"`. |
+| `defeat` | `"load_save"`, `"safe_place"` or `"script"` | What happens when nobody of a group of players stands any more. The players choose a save, or the characters wake up at a safe place, or a mod decides. The default is `"load_save"`. |
+| `absent` | `"stays"`, `"disappears"`, `"sleeps_aboard"` or `"companion"` | What happens to the character of a player who is away. It stands where it was, or it is gone, or it sleeps aboard its ship, or it follows its group as a companion. The default is `"stays"`. |
+| `new_module` | `"everybody"`, `"place"` or `"group"` | Whom the script function `StartNewModule` moves. The default is `"everybody"`, as in KOTOR. |
+| `save_every_min` | 1 to 1,440 | The host saves the world by itself after this many minutes. |
+| `helpers` | `"free"`, `"joins"` or `"refused"` | What happens when a third character heals or helps one side of a duel or a war. Nothing happens, or the helper joins that side, or the help is refused. The default is `"free"`. |
+| `agreements` | `"asked"` or `"free"` | With `"asked"` two players have to accept a duel or a war before it starts. The default is `"asked"`. |
+
+A character from another world can only come in when the project has this section. It says what the
+character may bring along.
+
+```toml
+[session.newcomers]
+items = false
+credits = 500
+```
 
 Without this section the party shares its credits as in KOTOR, and the game approves each trade
 that is possible. Two mods with `[session]` cannot be in one profile, and the message names both.

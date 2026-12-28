@@ -321,10 +321,9 @@ fn a_recording_needs_no_host() {
     }
 }
 
-/// A rule that moves only a group of players is reserved. No universe can carry
-/// it out, so a save with its number is refused.
+/// A save names the rule by its number. A number without a meaning is refused.
 #[test]
-fn a_rule_for_groups_is_refused() {
+fn a_rule_without_a_meaning_is_refused() {
     let bytes_with = |rule| {
         let mut universe = doorway(false, 1);
         universe.set_transition_rule(rule);
@@ -340,7 +339,8 @@ fn a_rule_for_groups_is_refused() {
     };
     for (number, is_read) in [
         (TransitionRule::CallersCell as u8, true),
-        (TransitionRule::CALLERS_GROUP, false),
+        (TransitionRule::CallersGroup as u8, true),
+        (3, false),
     ] {
         let mut bytes = everybody.clone();
         bytes[at] = number;

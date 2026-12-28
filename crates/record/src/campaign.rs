@@ -23,6 +23,12 @@ const RANGE_M: f32 = 10.0;
 const MOST_APPROVAL_S: i64 = 600;
 /// The longest time that a mark for an attack can last, in seconds.
 const MOST_MARK_S: i64 = 3600;
+/// The most players of one world, as `sim::MAX_SEATS` has it.
+const MOST_SEATS: i64 = 64;
+/// The longest time between two saves of the host, in minutes.
+const MOST_SAVE_MIN: i64 = 1440;
+/// The most credits that a character can bring along from another world.
+const MOST_BROUGHT: i64 = 1_000_000_000;
 
 /// How a module's system runs (`[wasm.system]`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -100,7 +106,7 @@ pub struct EncounterSection {
 impl Eq for EncounterSection {}
 
 /// What a project decides about its sessions (`[session]`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct SessionSection {
     /// `[session.belongs_to].credits = "character"`. The character of each player has credits
     /// of its own. Otherwise all players share the credits of the party.
@@ -108,8 +114,7 @@ pub struct SessionSection {
     /// How many seconds a trade of a mod waits for the project's own approver
     /// (`trade_approval_s`). Without it the simulation decides at once.
     pub trade_approval_s: Option<u32>,
-    /// `clock = "fixed"`. Nobody can move the campaign's clock forward.
-    pub fixed_clock: bool,
+    pub clock: ClockRule,
     /// Whose reputation counts for a character of the players (`[session.belongs_to].reputation`).
     pub reputation: ReputationOwner,
     /// How players in different groups stand to each other (`players`).
@@ -117,9 +122,51 @@ pub struct SessionSection {
     /// How many seconds a character stays an enemy of the side that it attacked without a reason
     /// (`attack_mark_s`).
     pub attack_mark_s: Option<u32>,
+    /// The most players (`seats`).
+    pub seats: Option<u32>,
+    pub guests: GuestPlays,
+    pub items: ReputationOwner,
+    pub experience: ReputationOwner,
+    pub conversations: Conversations,
+    pub pause: PauseRule,
+    pub defeat: DefeatRule,
+    pub absent: AbsentRule,
+    pub new_module: ModuleMoves,
+    /// How many minutes pass between two saves of the host (`save_every_min`).
+    pub save_every_min: Option<u32>,
+    pub newcomers: Option<NewcomerSection>,
+    pub helpers: HelperRule,
+    /// `agreements = "asked"`. Two players have to accept a duel or a war between them.
+    pub needs_consent: bool,
 }
 
-/// Whose reputation counts for a character of the players.
+impl Default for SessionSection {
+    fn default() -> Self {
+        Self {
+            own_credits: false,
+            trade_approval_s: None,
+            clock: ClockRule::Free,
+            reputation: ReputationOwner::Group,
+            players: BetweenGroups::Friends,
+            attack_mark_s: None,
+            seats: None,
+            guests: GuestPlays::Companion,
+            items: ReputationOwner::Group,
+            experience: ReputationOwner::Group,
+            conversations: Conversations::Gather,
+            pause: PauseRule::Anyone,
+            defeat: DefeatRule::LoadSave,
+            absent: AbsentRule::Stays,
+            new_module: ModuleMoves::Everybody,
+            save_every_min: None,
+            newcomers: None,
+            helpers: HelperRule::Free,
+            needs_consent: true,
+        }
+    }
+}
+
+/// Whom something of a character of the players belongs to (`[session.belongs_to]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum ReputationOwner {
     #[default]
@@ -135,6 +182,87 @@ pub enum BetweenGroups {
     Friends,
     Neutral,
     Enemies,
+}
+
+/// What a player who joins somebody's world plays (`guests`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum GuestPlays {
+    #[default]
+    Companion,
+    Character,
+    Nobody,
+}
+
+/// What a conversation of one player does to the others (`conversations`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum Conversations {
+    #[default]
+    Gather,
+    StopPlace,
+    Private,
+}
+
+/// Who can move the campaign's clock forward by waiting (`clock`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum ClockRule {
+    #[default]
+    Free,
+    Agreed,
+    Fixed,
+}
+
+/// Who can pause the game (`pause`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum PauseRule {
+    #[default]
+    Anyone,
+    Host,
+    Nobody,
+}
+
+/// What happens when nobody of a group of players stands any more (`defeat`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum DefeatRule {
+    #[default]
+    LoadSave,
+    SafePlace,
+    Script,
+}
+
+/// What happens to the character of a player who is away (`absent`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum AbsentRule {
+    #[default]
+    Stays,
+    Disappears,
+    SleepsAboard,
+    Companion,
+}
+
+/// Whom `StartNewModule` moves (`new_module`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum ModuleMoves {
+    #[default]
+    Everybody,
+    Place,
+    Group,
+}
+
+/// What a character may bring along from another world (`[session.newcomers]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct NewcomerSection {
+    pub items: bool,
+    /// The most credits that come along (`credits`).
+    pub credits: u32,
+}
+
+/// What happens when a third character helps a side of a duel or a war (`helpers`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum HelperRule {
+    #[default]
+    Free,
+    Joins,
+    Refused,
 }
 
 /// The parts of a mod that work on the campaign.
@@ -518,12 +646,31 @@ fn session_section(item: &Item) -> Result<SessionSection, String> {
         "trade_approval_s",
         "players",
         "attack_mark_s",
+        "seats",
+        "guests",
+        "conversations",
+        "pause",
+        "defeat",
+        "absent",
+        "new_module",
+        "save_every_min",
+        "helpers",
+        "agreements",
+        "newcomers",
         "belongs_to",
     ];
     known(of, "session", &keys)?;
     let players = ["friends", "neutral", "enemies"];
     let mut section = SessionSection {
-        fixed_clock: word(of, "session", "clock", &["free", "fixed"])? == Some("fixed"),
+        clock: choice(
+            of,
+            "clock",
+            &[
+                ("free", ClockRule::Free),
+                ("agreed", ClockRule::Agreed),
+                ("fixed", ClockRule::Fixed),
+            ],
+        )?,
         trade_approval_s: number(of, "session", "trade_approval_s", (1, MOST_APPROVAL_S))?,
         players: match word(of, "session", "players", &players)? {
             Some("neutral") => BetweenGroups::Neutral,
@@ -531,6 +678,74 @@ fn session_section(item: &Item) -> Result<SessionSection, String> {
             _ => BetweenGroups::Friends,
         },
         attack_mark_s: number(of, "session", "attack_mark_s", (1, MOST_MARK_S))?,
+        seats: number(of, "session", "seats", (1, MOST_SEATS))?,
+        guests: choice(
+            of,
+            "guests",
+            &[
+                ("companion", GuestPlays::Companion),
+                ("character", GuestPlays::Character),
+                ("nobody", GuestPlays::Nobody),
+            ],
+        )?,
+        conversations: choice(
+            of,
+            "conversations",
+            &[
+                ("gather", Conversations::Gather),
+                ("stop_place", Conversations::StopPlace),
+                ("private", Conversations::Private),
+            ],
+        )?,
+        pause: choice(
+            of,
+            "pause",
+            &[
+                ("anyone", PauseRule::Anyone),
+                ("host", PauseRule::Host),
+                ("nobody", PauseRule::Nobody),
+            ],
+        )?,
+        defeat: choice(
+            of,
+            "defeat",
+            &[
+                ("load_save", DefeatRule::LoadSave),
+                ("safe_place", DefeatRule::SafePlace),
+                ("script", DefeatRule::Script),
+            ],
+        )?,
+        absent: choice(
+            of,
+            "absent",
+            &[
+                ("stays", AbsentRule::Stays),
+                ("disappears", AbsentRule::Disappears),
+                ("sleeps_aboard", AbsentRule::SleepsAboard),
+                ("companion", AbsentRule::Companion),
+            ],
+        )?,
+        new_module: choice(
+            of,
+            "new_module",
+            &[
+                ("everybody", ModuleMoves::Everybody),
+                ("place", ModuleMoves::Place),
+                ("group", ModuleMoves::Group),
+            ],
+        )?,
+        save_every_min: number(of, "session", "save_every_min", (1, MOST_SAVE_MIN))?,
+        helpers: choice(
+            of,
+            "helpers",
+            &[
+                ("free", HelperRule::Free),
+                ("joins", HelperRule::Joins),
+                ("refused", HelperRule::Refused),
+            ],
+        )?,
+        needs_consent: word(of, "session", "agreements", &["asked", "free"])? != Some("free"),
+        newcomers: of.get("newcomers").map(newcomers).transpose()?,
         ..SessionSection::default()
     };
     let Some(owners) = of.get("belongs_to") else {
@@ -541,8 +756,8 @@ fn session_section(item: &Item) -> Result<SessionSection, String> {
     // What the engine can give only to one kind of owner has only that word.
     let kinds: [(&str, &[&str]); 5] = [
         ("credits", &["group", "character"]),
-        ("items", &["group"]),
-        ("experience", &["group"]),
+        ("items", &["group", "character"]),
+        ("experience", &["group", "character"]),
         ("reputation", &["group", "character", "world"]),
         ("quests", &["world"]),
     ];
@@ -550,13 +765,39 @@ fn session_section(item: &Item) -> Result<SessionSection, String> {
     for (key, words) in kinds {
         let owner = word(owners, OWNERS, key, words)?;
         section.own_credits |= key == "credits" && owner == Some("character");
-        if key == "reputation" {
-            section.reputation = match owner {
-                Some("character") => ReputationOwner::Character,
-                Some("world") => ReputationOwner::World,
-                _ => ReputationOwner::Group,
-            };
+        let owner = match owner {
+            Some("character") => ReputationOwner::Character,
+            Some("world") => ReputationOwner::World,
+            _ => ReputationOwner::Group,
+        };
+        match key {
+            "reputation" => section.reputation = owner,
+            "items" => section.items = owner,
+            "experience" => section.experience = owner,
+            _ => {}
         }
     }
     Ok(section)
+}
+
+/// The value of a key of `[session]` that is one of some words. Without the key it is the default.
+fn choice<T: Copy + Default>(
+    of: &dyn TableLike,
+    key: &str,
+    values: &[(&str, T)],
+) -> Result<T, String> {
+    let words: Vec<&str> = values.iter().map(|(word, _)| *word).collect();
+    let said = word(of, "session", key, &words)?;
+    let found = values.iter().find(|(word, _)| Some(*word) == said);
+    Ok(found.map(|(_, value)| *value).unwrap_or_default())
+}
+
+fn newcomers(item: &Item) -> Result<NewcomerSection, String> {
+    const SECTION: &str = "session.newcomers";
+    let of = table(item, SECTION)?;
+    known(of, SECTION, &["items", "credits"])?;
+    Ok(NewcomerSection {
+        items: truth(of, SECTION, "items")?,
+        credits: number(of, SECTION, "credits", (0, MOST_BROUGHT))?.unwrap_or(0),
+    })
 }

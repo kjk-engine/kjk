@@ -2251,7 +2251,7 @@ impl Universe {
             CampaignIntent::RequestStartNewModule { module, entry } => {
                 let cell = match self.transition_rule {
                     TransitionRule::Everybody => None,
-                    TransitionRule::CallersCell => Some(from),
+                    TransitionRule::CallersCell | TransitionRule::CallersGroup => Some(from),
                 };
                 // Canonical `(CellId, seq)` tie-break (`M4-14`): first intent wins!
                 if !self.transitions.iter().any(|waiting| waiting.cell == cell) {
