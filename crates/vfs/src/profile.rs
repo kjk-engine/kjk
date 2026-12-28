@@ -2246,7 +2246,7 @@ fn stamp_folders<'a>(
         hasher.update(folder.as_os_str().as_encoded_bytes());
         hasher.update(b"\n");
         let mut entries = Vec::new();
-        walk_folder(&mut entries, folder, folder, skip);
+        walk_folder(&mut entries, folder, folder, skip, hashes.is_some());
         if let Some(hashes) = hashes.as_deref_mut() {
             let files: Vec<(PathBuf, FileState)> = (entries.iter().flatten())
                 .map(|(path, meta)| (path.clone(), FileState::of(meta)))
@@ -2278,22 +2278,27 @@ fn stamp_folders<'a>(
 /// order, and `None` for a folder that cannot be read. Leaves out each file
 /// and folder whose path inside `root` `skip` refuses. A folder's path ends
 /// with `/`.
+///
+/// A folder's listing on Windows holds the size and times of its files, and
+/// asking each file again opens it, which takes minutes for a game's files
+/// that are not in memory. The listing can be out of date for a file that was
+/// written through another hard link, so with `exact` each file is asked.
 fn walk_folder(
     entries: &mut Vec<Option<(PathBuf, fs::Metadata)>>,
     root: &Path,
     dir: &Path,
     skip: fn(&str) -> bool,
+    exact: bool,
 ) {
     let Ok(found) = fs::read_dir(dir) else {
         entries.push(None);
         return;
     };
-    let mut paths: Vec<PathBuf> = found.flatten().map(|entry| entry.path()).collect();
-    paths.sort();
-    for path in paths {
-        let Ok(link) = fs::symlink_metadata(&path) else {
-            continue;
-        };
+    let mut listed: Vec<(PathBuf, fs::Metadata)> = (found.flatten())
+        .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)))
+        .collect();
+    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, link) in listed {
         let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
         let rel = match link.is_dir() {
             true => format!("{rel}/"),
@@ -2303,7 +2308,9 @@ fn walk_folder(
             continue;
         }
         if link.is_dir() {
-            walk_folder(entries, root, &path, skip);
+            walk_folder(entries, root, &path, skip, exact);
+        } else if !link.is_symlink() && !(exact && cfg!(windows)) {
+            entries.push(Some((path, link)));
         } else if let Ok(meta) = fs::metadata(&path) {
             entries.push(Some((path, meta)));
         }
