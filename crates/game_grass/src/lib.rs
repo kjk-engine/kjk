@@ -563,6 +563,11 @@ pub struct GrassBound {
     /// not read.
     #[texture(13)]
     leaf_maps: Option<Handle<Image>>,
+    /// The shade of the clouds (`kjk_game::cloud_shade`), which only the
+    /// shaders of an area with clouds read.
+    #[texture(15, visibility(fragment))]
+    #[sampler(16, visibility(fragment))]
+    cloud_shade: Handle<Image>,
 }
 
 /// The binding of the bounce light's probe volume (`grass.wesl`'s `ddgi`).
@@ -584,6 +589,7 @@ impl GrassMaterial {
             rain_map_params: game_render::rain::RAIN_MAP_PARAMS,
             relief: self.relief.clone(),
             leaf_maps: self.leaf_maps.clone(),
+            cloud_shade: kjk_game::cloud_shade::CLOUD_SHADE,
         }
     }
 }
@@ -707,6 +713,8 @@ pub struct GrassKey {
     contact: bool,
     shaped: bool,
     strand: u8,
+    /// Clouds shade the land (`CLOUD_SHADE`).
+    cloud_shade: bool,
 }
 
 impl From<&GrassMaterial> for GrassKey {
@@ -717,6 +725,7 @@ impl From<&GrassMaterial> for GrassKey {
             contact: material.contact,
             shaped: material.shaped.is_some() && material.strand == 0,
             strand: material.strand,
+            cloud_shade: kjk_game::light_mode::cloud_shade_in_shaders(),
         }
     }
 }
@@ -854,6 +863,11 @@ impl Material for GrassMaterial {
                 BASE.at_shader_location(4),
             ]
         };
+        if key.bind_group_data.cloud_shade
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push("CLOUD_SHADE".into());
+        }
         // A warm-up stand-in remembered from before the attribute has none.
         if shaped {
             descriptor.vertex.shader_defs.push("GRASS_GROUND".into());

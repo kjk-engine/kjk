@@ -72,8 +72,9 @@ pub struct BakedLight {
 }
 
 /// The shares of the light that clouds let through. 1 takes nothing away.
-/// Nothing writes them yet. A cloud's shadow on one place is not among them:
-/// it takes its share of the direct sun where the surfaces add that sun.
+/// `game_sky` writes them, slowly and in steps. A cloud's shadow on one
+/// place is not among them: it takes its share of the direct sun where the
+/// surfaces add that sun (`cloud_shade`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clouds {
     /// Of the suns' bounced light. It follows the mean shade over the area.
@@ -133,6 +134,14 @@ impl SceneSky {
     /// The stencil of the first sun.
     pub fn stencil(&self) -> Option<&crate::sky_file::Stencil> {
         self.file.as_ref()?.stencil()
+    }
+
+    /// Whether clouds of the area shade its land.
+    pub fn cloud_shade(&self) -> bool {
+        (self.file.as_ref())
+            .filter(|file| file.calculated)
+            .and_then(|file| file.clouds.as_ref())
+            .is_some_and(|clouds| clouds.shade > 0.0)
     }
 
     /// What of the sky file the shown bake was not made for.
@@ -326,6 +335,11 @@ impl SkyNow {
                 ..*soft
             };
         }
+    }
+
+    /// What clouds let through now.
+    pub fn clouds(&self) -> Clouds {
+        self.clouds
     }
 
     /// Changes what clouds let through.

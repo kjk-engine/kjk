@@ -1108,6 +1108,7 @@ pub(crate) fn start(
                     baked: scene.baked,
                     untraced: scene.bake_untraced(),
                     sun_stencil: scene.sky.stencil().is_some(),
+                    cloud_shade: scene.sky.cloud_shade(),
                 },
             );
         }
@@ -1420,7 +1421,7 @@ fn light_key(module: &str, enhanced: bool, lightmaps: bool) -> store::Key {
         kjk_game::light_mode::variable()
     );
     let module = module.to_ascii_lowercase();
-    store::Key::of("warmup-light-v3", &[module.as_bytes(), setting.as_bytes()])
+    store::Key::of("warmup-light-v4", &[module.as_bytes(), setting.as_bytes()])
 }
 
 fn remember_light((module, enhanced, lightmaps): (&str, bool, bool), light: AreaLight) {
@@ -1433,8 +1434,9 @@ fn remember_light((module, enhanced, lightmaps): (&str, bool, bool), light: Area
         baked,
         untraced,
         sun_stencil,
+        cloud_shade,
     } = light;
-    let note = [fitted, baked, untraced, sun_stencil].map(u8::from);
+    let note = [fitted, baked, untraced, sun_stencil, cloud_shade].map(u8::from);
     if store.get(PAIRS, &key).as_deref() != Some(&note[..]) {
         let _ = store.put(PAIRS, &key, &note);
     }
@@ -1455,12 +1457,14 @@ fn expected_light(module: &str, enhanced: bool) -> AreaLight {
                 baked @ (0 | 1),
                 untraced @ (0 | 1),
                 sun_stencil @ (0 | 1),
+                cloud_shade @ (0 | 1),
             ],
         ) => AreaLight {
             fitted: fitted == 1,
             baked: baked == 1,
             untraced: untraced == 1,
             sun_stencil: sun_stencil == 1,
+            cloud_shade: cloud_shade == 1,
         },
         _ => {
             let baked = light_mode::baked_area(lightmaps, lighting_bakes::may_bake(module));
@@ -1469,6 +1473,7 @@ fn expected_light(module: &str, enhanced: bool) -> AreaLight {
                 baked,
                 untraced: baked,
                 sun_stencil: false,
+                cloud_shade: false,
             }
         }
     }
