@@ -34,8 +34,8 @@ const SENDS_A_SECOND: f64 = 62.5;
 const BACK: u64 = 16;
 /// One of so many sends is lost.
 const LOST: u32 = 20;
-/// The bytes for these ships in a send over a fast link.
-const ROOM: usize = 1_100;
+/// The bytes for these ships and their shots in a send over a fast link.
+const ROOM: usize = 1_400;
 /// How long a shot flies, in ticks.
 const FLIES: u64 = 250;
 /// Damaged lists of places that a client reads.
@@ -219,11 +219,14 @@ impl Line {
             now: &now.parts.crafts,
             base,
             drawn: &drawn,
+            shots: &real.shots,
+            time_ms: real.time_ms,
             turns: &mut self.turns,
         };
         let chosen = choose(crafts, &mut left);
         let rows: Vec<Pick> = (0..now.parts.entities.len()).map(Pick::Now).collect();
-        let view = now.view_drawn(base, &rows, &chosen.picks, None);
+        let some = (&chosen.picks[..], chosen.shots.as_deref());
+        let view = now.view_drawn(base, &rows, some, None);
         let mut bytes = Vec::new();
         encode_state(&view, base, &mut RowCache::default(), &mut bytes);
         let nobody = TickInput::default();
@@ -287,6 +290,62 @@ struct Off {
     not_exact: u32,
     /// Snapshots whose part for the prediction has other ships than the client shows.
     predicts_others: u32,
+    shots: ShotsOff,
+}
+
+/// How the shots that a client shows differ from the real ones.
+#[derive(Default)]
+struct ShotsOff {
+    /// The shots of ships that the player only sees, over all snapshots, and how many of them
+    /// the client did not show although they were in the air for `LATE_MS`.
+    count: u32,
+    missing: u32,
+    /// Shots that the client still showed `LATE_MS` after their end.
+    ghosts: u32,
+    /// The most metres between a shot and the real one.
+    most_m: f64,
+}
+
+/// By then the client was sent a new shot twice, and was told several times of one that ended.
+const LATE_MS: u64 = 250;
+
+impl ShotsOff {
+    /// `is_seen` says whether the player only sees a ship. Returns how many of the other ships'
+    /// shots are not as the host has them.
+    fn look(&mut self, shown: &Snapshot, real: &Snapshot, is_seen: impl Fn(SimId) -> bool) -> u32 {
+        let name = |shot: &CraftShot| (shot.shooter, shot.gun, shot.start_ms);
+        let by_name = |world: &Snapshot| -> BTreeMap<_, CraftShot> {
+            world.shots.iter().map(|shot| (name(shot), *shot)).collect()
+        };
+        let (shown, there) = (by_name(shown), by_name(real));
+        let now = real.time_ms;
+        let mut not_exact = 0;
+        for (name, shot) in &there {
+            let found = shown.get(name);
+            if !is_seen(shot.shooter) {
+                not_exact += u32::from(found != Some(shot));
+                continue;
+            }
+            self.count += 1;
+            let Some(found) = found else {
+                self.missing += u32::from(shot.start_ms + LATE_MS < now);
+                continue;
+            };
+            if let (Some(a), Some(b)) = (found.at(now), shot.at(now)) {
+                let way = a.minus(b).map(f64::from);
+                let off = way.iter().map(|part| part * part).sum::<f64>().sqrt();
+                self.most_m = self.most_m.max(off);
+            }
+        }
+        let ended = |shot: &&CraftShot| shot.start_ms + FLIES * 8 + LATE_MS < now;
+        self.ghosts += shown.values().filter(ended).count() as u32;
+        not_exact
+    }
+
+    /// Two sends of a shot can both be lost.
+    fn is_right(&self) -> bool {
+        self.count > 0 && self.missing * 50 < self.count && self.ghosts == 0 && self.most_m < 0.5
+    }
 }
 
 impl Off {
@@ -308,6 +367,8 @@ impl Off {
                 self.most_turn = self.most_turn.max(shown.body.rot.apart(real.body.rot));
             }
         }
+        let is_seen = |id| sent.drawn.iter().any(|craft| craft.id == id);
+        self.not_exact += self.shots.look(&made.shown, &sent.real, is_seen);
         let near = made.near(None, Some([0.0; 3]), made.frame.moved_steps);
         self.predicts_others += u32::from(near.crafts != made.shown.crafts);
     }
@@ -323,13 +384,17 @@ impl Off {
 
     fn said(&self) -> String {
         format!(
-            "a ship was {:.2} m off on average, at most {:.2} m within 8 km and {:.2} m farther away, and turned by at most {:.1} degrees; exact ships that differed: {}; predictions with other ships: {}",
+            "a ship was {:.2} m off on average, at most {:.2} m within 8 km and {:.2} m farther away, and turned by at most {:.1} degrees; exact ships and shots that differed: {}; predictions with other ships: {}; of {} shots of the other ships {} were missing, {} were there after their end, and a shot was at most {:.2} m off",
             self.sum_m / f64::from(self.count.max(1)),
             self.most_m[0],
             self.most_m[1],
             self.most_turn.to_degrees(),
             self.not_exact,
-            self.predicts_others
+            self.predicts_others,
+            self.shots.count,
+            self.shots.missing,
+            self.shots.ghosts,
+            self.shots.most_m
         )
     }
 }
@@ -368,8 +433,8 @@ fn fight_of(probes: &mut Probes, ships: u32, most: f64) {
     probes.measure(&format!("far ships: {ships} ships"), rate, "KB/s");
     probes.check(
         &format!("far ships: a fight of {ships} ships"),
-        &format!("less than {most:.0} KB/s for one player with 5% loss, and no ship that the player only sees is far from its real place"),
-        wrong.is_none() && rate < most && off.is_right([4.0, 12.0]),
+        &format!("less than {most:.0} KB/s for one player with 5% loss, and no ship that the player only sees is far from its real place, and neither are its shots"),
+        wrong.is_none() && rate < most && off.is_right([4.0, 12.0]) && off.shots.is_right(),
         format!(
             "{rate:.1} KB/s, {:.1} of them for places, with {:.0} shots in a second; {}; wrong: {wrong:?}",
             a_second(places) / 1_000.0,
@@ -418,9 +483,15 @@ fn little_room(probes: &mut Probes) {
                 longest = longest.max(*waited);
             }
         }
-        // Without room at most 8 ships go in a send, and each after one second.
-        let fits = most_bytes <= room.max(8 * 13) + 1;
-        is_right &= wrong.is_none() && off.not_exact == 0 && fits && longest <= 75;
+        // Without room at most 8 ships go in a send, and each after one second. Shots get no more
+        // than half of the room.
+        let fits = most_bytes <= room.max(room / 2 + 8 * 13) + 1;
+        let shots = if room == ROOM {
+            off.shots.is_right()
+        } else {
+            off.shots.ghosts == 0
+        };
+        is_right &= wrong.is_none() && off.not_exact == 0 && fits && longest <= 75 && shots;
         said.push(format!(
             "{room} bytes: at most {most_bytes} bytes of places, a ship waited {longest} sends at most, {}, wrong: {wrong:?}",
             off.said()
@@ -455,7 +526,15 @@ fn damaged(probes: &mut Probes) {
         right.extend([7; 12]);
         right.push(2);
         right.extend([9; 12]);
-        let corpus = [right];
+        // The same with a shot of the first of these ships, and with the numbers of the shots that
+        // are still there.
+        let mut shots = right.clone();
+        shots.push(1);
+        shots.extend([5; 8]);
+        shots.extend([1, 3, 0, EXACT as u8, 1, 16]);
+        shots.extend([7; 14]);
+        shots.extend([2, 0, 6]);
+        let corpus = [right, shots];
         let mut bytes = Vec::new();
         for _ in 0..DAMAGED {
             mutate(&mut rng, &corpus, &mut bytes);

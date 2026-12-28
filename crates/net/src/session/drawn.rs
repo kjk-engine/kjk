@@ -16,6 +16,9 @@
 //!          4 bits        how far its engines are open, and whether they boost
 //! ```
 //!
+//! Behind the places come the shots of these crafts (`far_shots`). There are no bytes at all when
+//! neither a place nor a shot goes.
+//!
 //! ```text
 //! within 8 km     every 3rd send, 21 times in a second
 //! farther away    every 12th send, 5 times in a second
@@ -36,10 +39,11 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sim::craft::{CraftBody, CraftState, RigidState, vehicle_buttons};
+use sim::craft::{CraftBody, CraftShot, CraftState, RigidState, vehicle_buttons};
 use sim::interest::Drawn;
 use sim::{DetQuat, EntityPart, Kind, SimId, Snapshot};
 
+use super::far_shots::{Flying, Shots, Told};
 use crate::codec::{CellRebuilt, CellState, CraftPick};
 use crate::wire::{Reader, WireError, put_varint};
 
@@ -66,9 +70,13 @@ const REST_SENDS: u8 = 31;
 const MOST_SENDS: u8 = 62;
 const MOST_LATE: usize = 8;
 
-/// In how many sends in a row a craft that a player only sees did not go, by rising number.
+/// In how many sends in a row a craft that a player only sees did not go, by rising number, and
+/// the shots of these crafts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Turns(Vec<Turn>);
+pub struct Turns {
+    crafts: Vec<Turn>,
+    shots: Shots,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Turn {
@@ -84,6 +92,9 @@ pub struct Crafts<'a> {
     pub base: Option<&'a CellState>,
     /// The crafts that the player only sees, by rising number.
     pub drawn: &'a [Drawn],
+    /// All shots of the cell, and its time.
+    pub shots: &'a [CraftShot],
+    pub time_ms: u64,
     pub turns: &'a mut Turns,
 }
 
@@ -92,7 +103,9 @@ pub struct Crafts<'a> {
 pub struct Chosen {
     /// One for each craft, or none when all of them go as they are.
     pub picks: Vec<CraftPick>,
-    /// The places of the crafts that are only seen, as they go to the client.
+    /// The places in the list of the shots that go in the state, or None when all of them do.
+    pub shots: Option<Vec<usize>>,
+    /// The places of the crafts that are only seen, and their shots, as they go to the client.
     pub places: Vec<u8>,
 }
 
@@ -110,18 +123,32 @@ struct Candidate {
 }
 
 /// Chooses what goes of each craft. `room` are the most bytes for the crafts that the player only
-/// sees. What was used is taken from it.
+/// sees. What was used is taken from it. The shots of these crafts get at most half of it.
 pub fn choose(crafts: Crafts<'_>, room: &mut usize) -> Chosen {
     let Crafts {
         now,
         base,
         drawn,
+        shots,
+        time_ms,
         turns,
     } = crafts;
-    let earlier = std::mem::take(&mut turns.0);
-    let Some(base) = base.filter(|_| !drawn.is_empty()) else {
-        return Chosen::default();
+    let earlier = std::mem::take(&mut turns.crafts);
+    let is_idle = drawn.is_empty() && turns.shots.is_idle();
+    let Some(base) = base.filter(|_| !is_idle) else {
+        let mut told = Vec::new();
+        turns.shots.end(&mut told);
+        return Chosen {
+            places: behind(Vec::new(), &told),
+            ..Chosen::default()
+        };
     };
+    let row_of = |id: SimId| now.binary_search_by_key(&id, |row| row.id).ok();
+    let exact_shots = turns.shots.sort(shots, |id| {
+        drawn.binary_search_by_key(&id, |craft| craft.id).is_ok() && row_of(id).is_some()
+    });
+    let for_shots = turns.shots.wants().min(*room / 2);
+    *room -= for_shots;
     let mut earlier = earlier.into_iter().peekable();
     let mut drawn = drawn.iter().peekable();
     let mut picks = vec![CraftPick::Now; now.len()];
@@ -171,7 +198,7 @@ pub fn choose(crafts: Crafts<'_>, room: &mut usize) -> Chosen {
             });
         }
         picks[at] = CraftPick::Drawn { had, rest: false };
-        turns.0.push(turn);
+        turns.crafts.push(turn);
     }
     waiting.sort_unstable_by_key(|craft| (Reverse(craft.must), Reverse(craft.late), craft.at));
     let mut late = 0;
@@ -183,8 +210,8 @@ pub fn choose(crafts: Crafts<'_>, room: &mut usize) -> Chosen {
         }
         late += usize::from(craft.must);
         *room = room.saturating_sub(craft.bytes);
-        if let Ok(turn) = (turns.0).binary_search_by_key(&now[craft.at].id, |turn| turn.id) {
-            let turn = &mut turns.0[turn];
+        if let Ok(turn) = (turns.crafts).binary_search_by_key(&now[craft.at].id, |turn| turn.id) {
+            let turn = &mut turns.crafts[turn];
             if craft.place.is_some() {
                 turn.place = 0;
             }
@@ -196,10 +223,33 @@ pub fn choose(crafts: Crafts<'_>, room: &mut usize) -> Chosen {
         go.extend(craft.place.map(|place| (craft.at, place)));
     }
     go.sort_unstable_by_key(|(at, _)| *at);
+    // A shot goes from the body that its shooter has in the view.
+    let body = |id: SimId| {
+        let at = row_of(id)?;
+        let row = match picks[at] {
+            CraftPick::Drawn { had, .. } => &base.parts.crafts[had],
+            CraftPick::Now => &now[at],
+        };
+        let body = CraftState::read_moving(&row.hot).ok().flatten()?;
+        Some((at, body.body.pos))
+    };
+    let mut told = Vec::new();
+    (turns.shots).write((shots, time_ms), body, for_shots, &mut told);
+    *room += for_shots.saturating_sub(told.len());
     Chosen {
         picks,
-        places: written(&go),
+        shots: exact_shots,
+        places: behind(written(&go), &told),
     }
+}
+
+/// `places` with what goes of the shots behind them.
+fn behind(mut places: Vec<u8>, shots: &[u8]) -> Vec<u8> {
+    if places.is_empty() && !shots.is_empty() {
+        put_varint(&mut places, 0);
+    }
+    places.extend_from_slice(shots);
+    places
 }
 
 fn written(go: &[(usize, [u8; PLACE])]) -> Vec<u8> {
@@ -343,11 +393,18 @@ pub struct Place {
     boosts: bool,
 }
 
+/// What a client was sent beside the state of a cell.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Places {
+    crafts: Vec<Place>,
+    shots: Told,
+}
+
 /// Reads what `choose` wrote into `Chosen::places`.
-pub fn read(bytes: &[u8]) -> Result<Vec<Place>, WireError> {
+pub fn read(bytes: &[u8]) -> Result<Places, WireError> {
     let what = "places of crafts";
     if bytes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Places::default());
     }
     let mut input = Reader::new(bytes);
     let count = input.count(what, sim::craft::MAX_CRAFTS)?;
@@ -376,8 +433,10 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Place>, WireError> {
         });
         next = at + 1;
     }
-    input.finish()?;
-    Ok(places)
+    Ok(Places {
+        crafts: places,
+        shots: Told::read(&mut input)?,
+    })
 }
 
 /// How long a client moves a craft on when it hears nothing of it, in milliseconds.
@@ -396,6 +455,7 @@ pub struct Tracks {
     tick: u64,
     moved_steps: [i32; 3],
     known: BTreeMap<SimId, Track>,
+    shots: Flying,
 }
 
 /// Where a craft was when the client heard of its place for the last time.
@@ -479,20 +539,25 @@ impl Tracks {
             known: (snapshot.crafts.iter())
                 .filter_map(|(id, craft)| Some((*id, track(craft)?)))
                 .collect(),
+            shots: Flying::default(),
         }
     }
 
     /// Takes the snapshot `made`, which was built on `base` and came with `places`. Its crafts are
-    /// put where they are at its tick (`CellRebuilt::shown`). Returns what the client knows then.
-    /// The places have to be of crafts that the snapshot has.
+    /// put where they are at its tick, and the shots of the crafts that the player only sees are
+    /// added (`CellRebuilt::shown`). Returns what the client knows then. The places and the shots
+    /// have to be of crafts that the snapshot has.
     pub fn follow(
         &self,
         made: &mut CellRebuilt,
         base: Option<&CellRebuilt>,
-        places: &[Place],
+        Places {
+            crafts: places,
+            shots: told,
+        }: &Places,
     ) -> Result<Tracks, WireError> {
         let snapshot = made.snapshot.clone();
-        if snapshot.crafts.is_empty() && places.is_empty() {
+        if snapshot.crafts.is_empty() && places.is_empty() && told.is_empty() {
             return Ok(Tracks::default());
         }
         let time_ms = snapshot.time_ms;
@@ -546,8 +611,15 @@ impl Tracks {
         if places.next().is_some() {
             return Err(NO_CRAFT);
         }
-        if !moved.is_empty() {
-            made.shown = Arc::new(put(&snapshot, &moved));
+        // A snapshot without a base has all shots.
+        let none = Flying::default();
+        let had = if base.is_some() { &self.shots } else { &none };
+        let way = made.frame.since(self.moved_steps);
+        let shots = had.after(way, &snapshot, told).ok_or(NO_CRAFT)?;
+        if !moved.is_empty() || !shots.is_empty() {
+            let mut shown = put(&snapshot, &moved);
+            shots.add_to(&mut shown.shots);
+            made.shown = Arc::new(shown);
         }
         // What came late is older than what the client knows.
         Ok(match is_late {
@@ -556,6 +628,7 @@ impl Tracks {
                 tick: snapshot.tick,
                 moved_steps: made.frame.moved_steps,
                 known,
+                shots,
             },
         })
     }
