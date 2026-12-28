@@ -25,6 +25,9 @@ pub(crate) struct Task {
     pub(crate) meta: saves::Meta,
     /// The picture that is written beside the save.
     pub(crate) shot: Option<Arc<crate::save_shot::Picture>>,
+    /// The thread waits for this before it writes. Only a check sets it.
+    #[cfg(feature = "probes")]
+    pub(crate) gate: Option<Arc<std::sync::Mutex<()>>>,
 }
 
 /// A save that is on the disk.
@@ -53,7 +56,13 @@ impl Task {
             slot,
             meta,
             shot,
+            #[cfg(feature = "probes")]
+            gate,
         } = self;
+        #[cfg(feature = "probes")]
+        if let Some(gate) = gate {
+            drop(gate.lock());
+        }
         let (tick, hash) = (save.snapshot.tick, save.snapshot.hash());
         let world = save.encode();
         let copy = save.encode_without_authority();
