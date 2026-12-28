@@ -145,7 +145,10 @@ impl Plugin for ScenePlugin {
                 kjk_game::shadows::ShadowsPlugin,
                 crate::shadow_tiles::ShadowTilesPlugin,
             ))
-            .add_plugins(crate::shader_clock::ShaderClockPlugin)
+            .add_plugins((
+                crate::shader_clock::ShaderClockPlugin,
+                crate::split_light::SplitLightPlugin,
+            ))
             .add_plugins((
                 kjk_game::light_probes::LightProbesPlugin,
                 crate::saber_capsule::SaberCapsulePlugin,
@@ -4138,8 +4141,8 @@ pub struct BakedLightMeshes {
 
 /// Present when the meshes that carry the bake's light of a placeable keep
 /// their data in main memory, so a new bake can be put in their vertices'
-/// colours (`bake_swap`). kjk Studio asks for it. The game does not, and
-/// those meshes keep their data on the graphics card only.
+/// colours (`bake_swap`). kjk Studio asks for it. In the game only an area
+/// with a split bake keeps them (`split_light`).
 #[derive(Resource, Default)]
 pub struct KeepBakeLitMeshes;
 
@@ -4412,7 +4415,7 @@ pub(crate) fn spawn_cells(
                 root_xform,
                 enhanced,
                 bypass_pool,
-                keep_lit: keep_lit.is_some(),
+                keep_lit: keep_lit.is_some() || loaded.relight.is_some(),
             };
             let pool = streaming.pool.as_deref_mut();
             if let Some(jobs) = &mut in_parts {

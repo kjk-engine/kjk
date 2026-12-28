@@ -84,6 +84,7 @@ mod skin_once;
 mod sky_box;
 pub mod sky_haze;
 pub mod spawn;
+pub mod split_light;
 pub mod ssr;
 mod substitute;
 mod view_materials;

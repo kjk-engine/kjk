@@ -410,6 +410,7 @@ pub fn compose(
     let mut sky = Default::default();
     let (mut lightmaps, mut baked, mut dark_unlit, mut indirect_bake) = (false, false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
+    let mut relight = None;
     let mut ground = None;
     let mut creature_files = Default::default();
     let mut walls = None;
@@ -466,6 +467,7 @@ pub fn compose(
         dark_unlit = module.dark_unlit;
         indirect_bake = module.indirect_bake;
         stored_lightmaps = module.stored_lightmaps;
+        relight = module.relight;
         water_sdf = module.water_sdf;
         surroundings = module.surroundings;
         ground = module.ground;
@@ -540,6 +542,7 @@ pub fn compose(
         dark_unlit,
         indirect_bake,
         stored_lightmaps,
+        relight,
         water_sdf,
         surroundings,
         ground,

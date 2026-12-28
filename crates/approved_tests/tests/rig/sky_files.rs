@@ -196,6 +196,7 @@ fn a_sky_file_overrules_the_bakes_suns_and_an_area_without_one_keeps_them() {
         file: Some(Arc::new(Sky::default())),
         baked: baked(),
         record: None,
+        parts: None,
     };
     assert!(dark.suns().first.is_none());
 }
@@ -328,6 +329,7 @@ fn a_moved_sun_reaches_the_surfaces_in_the_same_frame() {
         file: Some(Arc::new(sky())),
         baked: baked(),
         record: None,
+        parts: None,
     };
     let mut app = app(file.clone());
     app.update();

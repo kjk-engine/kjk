@@ -206,6 +206,7 @@ fn folder_of(pngs: &[&str], stored: &[&str]) -> BakeFolder {
         indirect: false,
         stored: stored.iter().map(|name| (*name).to_string()).collect(),
         stamp: None,
+        split: None,
         source: crate::level_data::BakeSource::Dir(path),
     }
 }

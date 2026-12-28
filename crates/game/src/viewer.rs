@@ -354,6 +354,9 @@ pub struct LoadedScene {
     /// (`fitted_lights::level`), whichever lightmap the rooms show. Empty
     /// for an area that shows no bake.
     pub stored_lightmaps: BTreeMap<String, TextureIr>,
+    /// What it takes to add the area's baked light up again for another
+    /// light. None for a bake that is not split (`split_light`).
+    pub relight: Option<Arc<Relight>>,
     /// What a viewer draws over the first model to show its loose parts.
     pub loose: Option<crate::loose_view::Loose>,
     /// The area water SDF texture and params prebuilt off the main thread.
@@ -1944,7 +1947,7 @@ fn baked_numbers(source: &crate::level_data::BakeSource, file: &str) -> BTreeMap
 pub const DIR_LIGHTMAP_SUFFIX: &str = ".kjk_dir";
 
 /// One bake source (folder or packed mod archive prefix), indexed once.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct BakeFolder {
     source: crate::level_data::BakeSource,
     /// Its baked lightmaps, by lowercase stem -> file name in `source`.
@@ -1974,6 +1977,158 @@ struct BakeFolder {
     /// before the baker wrote one, which the game shows as it is. The reason
     /// for a file that does not read, and the game then shows none of it.
     stamp: Option<Result<crate::bake_fingerprint::Fingerprint, String>>,
+    /// The parts of its light, for a bake that holds them apart
+    /// (`split_light`). Its lightmaps are then the sums of its sets'.
+    split: Option<Split>,
+}
+
+/// A bake's sets and how much of each its light takes now.
+#[derive(Clone, Debug)]
+struct Split {
+    index: Arc<crate::split_light::Index>,
+    shares: Vec<crate::split_light::Share>,
+}
+
+impl Split {
+    /// The sets in `source`, for the light they were made for.
+    fn read(source: &crate::level_data::BakeSource) -> Option<Split> {
+        use crate::split_light::{FOLDER, INDEX, Index};
+        let text = source.inside(FOLDER).read_text(INDEX)?;
+        match Index::parse(&text) {
+            Ok(index) => Some(Split {
+                shares: index.shares(&index.made_for()),
+                index: Arc::new(index),
+            }),
+            Err(why) => {
+                warn!("{}/{FOLDER}/{INDEX}: {why}, so the game takes no light from its sets", source.label());
+                None
+            }
+        }
+    }
+
+    /// Where the set of `share` is.
+    fn set(
+        &self,
+        source: &crate::level_data::BakeSource,
+        share: &crate::split_light::Share,
+    ) -> crate::level_data::BakeSource {
+        source.inside(crate::split_light::FOLDER).inside(&self.index.sets[share.set].name)
+    }
+}
+
+impl BakeFolder {
+    /// This folder with its light added up for `light`. A bake that is not
+    /// split stays as it is.
+    fn lit_for(self: &Arc<Self>, light: Option<&crate::sky_now::BakedLight>) -> Arc<BakeFolder> {
+        let (Some(split), Some(light)) = (&self.split, light) else {
+            return Arc::clone(self);
+        };
+        Arc::new(BakeFolder {
+            split: Some(Split {
+                index: Arc::clone(&split.index),
+                shares: split.index.shares(light),
+            }),
+            ..BakeFolder::clone(self)
+        })
+    }
+
+    /// The linear lightmap `file` and its direction map.
+    fn klm(&self, file: &str) -> Option<(TextureIr, Option<TextureIr>)> {
+        let Some(split) = &self.split else {
+            let klm = asset_odyssey::lightmap::decode_klm(&self.source.read(file)?)?;
+            let stem = file.strip_suffix(".klm")?;
+            let ways = (self.dir_lightmaps.get(stem))
+                .and_then(|file| load_dir_lightmap(&self.source, file));
+            return Some((klm, ways));
+        };
+        let mut sum = crate::split_light::Sum::default();
+        for share in &split.shares {
+            let set = split.set(&self.source, share);
+            let added = add_lightmap(&mut sum, share, &set, file);
+            if let Err(why) = added {
+                warn!("{}/{file}: {why}", set.label());
+                return None;
+            }
+        }
+        sum.finish()
+    }
+
+    /// The hybrid light probes.
+    fn hybrid_probes(&self) -> Option<asset_odyssey::lightmap::HybridProbeSet> {
+        use asset_odyssey::lightmap::decode_hybrid_probes;
+        let file = crate::light_probes::HYBRID_BIN_FILE;
+        let Some(split) = &self.split else {
+            return decode_hybrid_probes(&self.source.read(file)?);
+        };
+        let sets = (split.shares.iter())
+            .map(|share| {
+                let bytes = split.set(&self.source, share).read(file)?;
+                Some((*share, decode_hybrid_probes(&bytes)?))
+            })
+            .collect::<Option<Vec<_>>>();
+        let sum = sets
+            .ok_or_else(|| "a set has none that read".to_string())
+            .and_then(crate::split_light::add_probes);
+        (sum.inspect_err(|why| warn!("{}: no light probes, because {why}", self.source.label()))).ok()
+    }
+
+    /// The light on the placeables' vertices (`placeable_light::read_text`).
+    fn placeables(
+        &self,
+        area: &str,
+        names: &BTreeMap<u32, &str>,
+        fill: &mut crate::placeable_light::AddFill<'_>,
+    ) -> BTreeMap<u32, crate::placeable_light::BakedPlaceable> {
+        let file = crate::placeable_light::FILE;
+        let mut read = |source: &crate::level_data::BakeSource| {
+            let text = source.read_text(file)?;
+            let label = format!("{}/{file}", source.label());
+            Some(crate::placeable_light::read_text(&text, &label, area, names, fill))
+        };
+        let Some(split) = &self.split else {
+            return read(&self.source).unwrap_or_default();
+        };
+        let sets = (split.shares.iter())
+            .filter_map(|share| Some((*share, read(&split.set(&self.source, share))?)))
+            .collect();
+        crate::split_light::add_placeables(sets)
+    }
+}
+
+/// Adds the lightmap `file` of the set in `set` to `sum`.
+fn add_lightmap(
+    sum: &mut crate::split_light::Sum,
+    share: &crate::split_light::Share,
+    set: &crate::level_data::BakeSource,
+    file: &str,
+) -> Result<(), String> {
+    use asset_odyssey::lightmap::{decode_dir_pixel, decode_klm_level0, f16_to_f32};
+    use crate::split_light::Texels;
+    let bytes = set.read(file).ok_or("it is missing")?;
+    let (width, height, texels) = decode_klm_level0(&bytes).ok_or("it does not read")?;
+    let texels = texels.as_chunks::<8>().0;
+    let light = Texels {
+        width: width as usize,
+        height: height as usize,
+        at: |i: usize| {
+            let [a, b, c, d, e, f, g, h] = texels[i];
+            [[a, b], [c, d], [e, f], [g, h]].map(|part| f16_to_f32(u16::from_le_bytes(part)))
+        },
+    };
+    let stem = file.strip_suffix(".klm").unwrap_or(file);
+    let map = load_dir_lightmap(set, &format!("{stem}.dir.png"));
+    let ways = map.as_ref().map(|map| {
+        let pixels = map.mips[0].as_chunks::<4>().0;
+        Texels {
+            width: map.width as usize,
+            height: map.height as usize,
+            at: |i: usize| {
+                let ([x, y, z], strength) = decode_dir_pixel(pixels[i]);
+                [x, y, z, strength]
+            },
+        }
+    });
+    sum.add(share, &light, ways.as_ref())
 }
 
 /// The installed download's area folder paths (`lighting_bakes::folders`), listed
@@ -2022,7 +2177,12 @@ fn read_bake_source(source: crate::level_data::BakeSource) -> Option<Arc<BakeFol
         warn!("no folder of baked lightmaps at {}", dir.display());
         return None;
     }
-    let files = source.list_files();
+    let split = Split::read(&source);
+    // Every set holds the same lightmaps.
+    let files = match split.as_ref().and_then(|split| Some((split, split.shares.first()?))) {
+        Some((split, share)) => split.set(&source, share).list_files(),
+        None => source.list_files(),
+    };
     let mut lightmaps = BTreeMap::new();
     let mut dir_lightmaps = BTreeMap::new();
     for name in files {
@@ -2055,9 +2215,11 @@ fn read_bake_source(source: crate::level_data::BakeSource) -> Option<Arc<BakeFol
         fills: baked_numbers(&source, "fill.txt"),
         floors: baked_numbers(&source, "floor.txt"),
         unlit: source.has("unlit.txt"),
-        indirect: source.has("indirect.txt"),
+        // No set holds the suns' direct light.
+        indirect: split.is_some() || source.has("indirect.txt"),
         stored,
         stamp,
+        split,
         source,
     }))
 }
@@ -2459,12 +2621,155 @@ struct LoadedBakedProbes {
     hybrid: bool,
 }
 
+/// Adds the light of the split bake that holds area `area` up for the light
+/// the area starts with, and gives the parts it holds. `None` when the bake
+/// it shows is not split.
+fn light_parts(
+    used: &mut [Used],
+    area: &str,
+    (area_data, classic): (&crate::area_data::AreaData, bool),
+) -> Option<Arc<crate::split_light::Index>> {
+    let shown = used.iter_mut().rev().find(|used| match &used.folder.stamp {
+        Some(Ok(stamp)) => stamp.area.eq_ignore_ascii_case(area),
+        _ => true,
+    })?;
+    let index = Arc::clone(&shown.folder.split.as_ref()?.index);
+    let sky = crate::sky_now::SceneSky {
+        file: area_data.sky().filter(|_| !classic),
+        parts: Some(Arc::clone(&index)),
+        ..Default::default()
+    };
+    let shown_for = crate::sky_now::SkyNow::of(&sky).baked_light();
+    shown.folder = shown.folder.lit_for(shown_for.as_ref());
+    Some(index)
+}
+
+/// What it takes to add an area's split light up for another light than the
+/// one it was loaded with, without the scene (`made`).
+pub struct Relight {
+    resolver: Resolver,
+    area: String,
+    used: Vec<Used>,
+    /// The lightmaps that a split bake gives, with the stored one each stands
+    /// for. Its pixels are kept only where the bake adds a share of them.
+    lightmaps: Vec<(String, TextureIr)>,
+    room_lightmaps: BTreeSet<String>,
+    lit: LitPlaceables,
+    rooms: std::collections::HashSet<String>,
+}
+
+/// An area's baked light, added up again.
+pub struct NewLight {
+    /// The lightmaps and their direction maps, by their names in
+    /// `LoadedScene::textures`.
+    pub lightmaps: BTreeMap<String, TextureIr>,
+    pub probes: Vec<crate::light_probes::BakedProbe>,
+    pub placeables: BTreeMap<usize, Arc<crate::placeable_light::BakedPlaceable>>,
+}
+
+impl Relight {
+    fn new(
+        (resolver, area): (&Resolver, &str),
+        used: Vec<Used>,
+        (area_data, room_lightmaps): (&crate::area_data::AreaData, &BTreeSet<String>),
+        stored: &BTreeMap<String, TextureIr>,
+        (lit, rooms): (LitPlaceables, &[RoomView]),
+    ) -> Relight {
+        let own = own_lights(area_data);
+        let lightmaps = (stored.iter())
+            .filter(|(name, _)| !holds_own(&own, room_lightmaps, name))
+            .filter_map(|(name, texture)| {
+                let (folder, _) = lightmap_source(&used, room_lightmaps, name)?;
+                folder.split.as_ref()?;
+                let filled = folder.fills.contains_key(name) || folder.floors.contains_key(name);
+                let mips = if filled { texture.mips.clone() } else { Vec::new() };
+                Some((name.clone(), TextureIr { mips, ..without_pixels(texture) }))
+            })
+            .collect();
+        Relight {
+            resolver: resolver.clone(),
+            area: area.to_string(),
+            used,
+            lightmaps,
+            room_lightmaps: room_lightmaps.clone(),
+            lit,
+            rooms: room_names(rooms),
+        }
+    }
+
+    /// The area's light for `light`. It takes long, so it runs beside the
+    /// game.
+    pub fn made(&self, light: &crate::sky_now::BakedLight) -> NewLight {
+        let used: Vec<Used> = (self.used.iter())
+            .map(|used| Used { folder: used.folder.lit_for(Some(light)), ..used.clone() })
+            .collect();
+        let made = par_map(&self.lightmaps, |(name, stored)| {
+            drawn_lightmap(&used, &self.room_lightmaps, name, stored)
+        });
+        let mut lightmaps = BTreeMap::new();
+        for ((name, _), made) in self.lightmaps.iter().zip(made) {
+            let Some((lightmap, ways, _)) = made else { continue };
+            if let Some(ways) = ways {
+                lightmaps.insert(format!("{name}{DIR_LIGHTMAP_SUFFIX}"), ways);
+            }
+            lightmaps.insert(name.clone(), lightmap);
+        }
+        let (none, no_dead) = (BTreeMap::new(), BTreeSet::new());
+        let stored = Stored {
+            resolver: &self.resolver,
+            lightmaps: &none,
+            dead_klms: &no_dead,
+        };
+        NewLight {
+            lightmaps,
+            probes: baked_probes((stored, &used), &self.rooms, true).probes.unwrap_or_default(),
+            placeables: baked_placeables((stored, &used), &self.area, &self.lit, &[], &[], true),
+        }
+    }
+}
+
+/// `texture` without its pixels.
+fn without_pixels(texture: &TextureIr) -> TextureIr {
+    TextureIr {
+        width: texture.width,
+        height: texture.height,
+        encoding: texture.encoding,
+        mips: Vec::new(),
+        cube: texture.cube,
+        frames: texture.frames,
+        facts: texture.facts.clone(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    }
+}
+
+fn room_names(rooms: &[RoomView]) -> std::collections::HashSet<String> {
+    rooms.iter().map(|room| room.name.to_ascii_lowercase()).collect()
+}
+
+/// The light pictures that the mods hold on their own for the area's rooms.
+fn own_lights(area_data: &crate::area_data::AreaData) -> Vec<Used> {
+    (area_data.room_lights().iter())
+        .filter_map(|source| read_bake_source(crate::level_data::BakeSource::room_lights(source)))
+        .map(|folder| Used { folder, using: FolderUse::Lightmaps, fit: None })
+        .collect()
+}
+
+/// Whether a picture of `own` comes before the bake's for lightmap `name`.
+fn holds_own(own: &[Used], room_lightmaps: &BTreeSet<String>, name: &str) -> bool {
+    let key = name.to_ascii_lowercase();
+    room_lightmaps.contains(&key) && own.iter().any(|own| own.folder.lightmaps.contains_key(&key))
+}
+
 /// The sky of an area with the bakes `used`, whose suns are `baked`. Says in
 /// the log when the bake was made for another sky than the area's file.
 fn scene_sky(
     area_data: &crate::area_data::AreaData,
     used: &[Used],
-    baked: crate::sky_now::Suns,
+    (baked, parts): (
+        crate::sky_now::Suns,
+        Option<Arc<crate::split_light::Index>>,
+    ),
     (area_baked, classic): (bool, bool),
 ) -> crate::sky_now::SceneSky {
     let file = area_data.sky().filter(|_| !classic);
@@ -2476,6 +2781,7 @@ fn scene_sky(
         file,
         baked,
         record,
+        parts,
     };
     if let (Some(_), Some(shown)) = (&sky.file, shown) {
         let (area, bake) = (area_data.area(), shown.folder.source.label());
@@ -2496,7 +2802,7 @@ fn scene_sky(
 
 fn baked_probes(
     (stored, used): (Stored, &[Used]),
-    rooms: &[RoomView],
+    names: &std::collections::HashSet<String>,
     area_baked: bool,
 ) -> LoadedBakedProbes {
     let empty = LoadedBakedProbes {
@@ -2507,10 +2813,6 @@ fn baked_probes(
     if !area_baked {
         return empty;
     }
-    let names: std::collections::HashSet<String> = rooms
-        .iter()
-        .map(|room| room.name.to_ascii_lowercase())
-        .collect();
     let fallen_back: std::collections::HashSet<String> = used
         .iter()
         .filter_map(|u| u.fit.as_ref())
@@ -2521,9 +2823,7 @@ fn baked_probes(
         let mut probes = Vec::new();
         let mut suns = crate::sky_now::Suns::default();
         for Used { folder, .. } in used.iter().rev() {
-            if let Some(bytes) = folder.source.read(crate::light_probes::HYBRID_BIN_FILE)
-                && let Some(bin) = asset_odyssey::lightmap::decode_hybrid_probes(&bytes)
-            {
+            if let Some(bin) = folder.hybrid_probes() {
                 if bin.format != crate::bake_fingerprint::FORMAT {
                     continue;
                 }
@@ -3005,16 +3305,7 @@ fn baked_placeables(
                 })
                 .to_array()
         };
-        let read = match folder.source.read_text(crate::placeable_light::FILE) {
-            Some(text) => crate::placeable_light::read_text(
-                &text,
-                &format!("{}/{}", folder.source.label(), crate::placeable_light::FILE),
-                area,
-                &names,
-                &mut fill,
-            ),
-            None => BTreeMap::new(),
-        };
+        let read = folder.placeables(area, &names, &mut fill);
         fills.report("placeables");
         for (baked, mut light) in read {
             let Some((object, _)) = numbers.get(&baked) else {
@@ -3222,15 +3513,9 @@ fn baked_lightmaps(
     if used.is_empty() {
         return (stored, dead_klms);
     }
-    let own: Vec<Used> = (area_data.room_lights().iter())
-        .filter_map(|source| read_bake_source(crate::level_data::BakeSource::room_lights(source)))
-        .map(|folder| Used { folder, using: FolderUse::Lightmaps, fit: None })
-        .collect();
+    let own = own_lights(area_data);
     let holder = |name: &str| {
-        let key = name.to_ascii_lowercase();
-        let own_holds =
-            room_lightmaps.contains(&key) && own.iter().any(|own| own.folder.lightmaps.contains_key(&key));
-        if own_holds { own.as_slice() } else { used }
+        if holds_own(&own, room_lightmaps, name) { own.as_slice() } else { used }
     };
     let entries: Vec<(String, TextureIr)> = textures
         .iter()
@@ -3240,12 +3525,7 @@ fn baked_lightmaps(
         .map(|(name, tex)| (name.clone(), tex.clone()))
         .collect();
     let decoded = par_map(&entries, |(name, tex)| {
-        let (baked, dir_ref, dead) = detail_baked_with_fill(holder(name), room_lightmaps, name, tex)?;
-        let baked = crate::scene::fit_to_gpu(&baked, Some(name)).unwrap_or(baked);
-        let dir = dir_ref.and_then(|(source, file)| {
-            let dir_ir = load_dir_lightmap(source, file)?;
-            Some(crate::scene::fit_to_gpu(&dir_ir, None).unwrap_or(dir_ir))
-        });
+        let (baked, dir, dead) = drawn_lightmap(holder(name), room_lightmaps, name, tex)?;
         Some((name.clone(), baked, dir, dead))
     });
     let mut dir_maps = Vec::new();
@@ -3266,6 +3546,20 @@ fn baked_lightmaps(
         textures.insert(key, dir_ir);
     }
     (stored, dead_klms)
+}
+
+/// The lightmap `name` and its direction map as the graphics card takes them,
+/// and whether the bake's was dead (`detail_baked_with_fill`).
+fn drawn_lightmap(
+    used: &[Used],
+    room_lightmaps: &BTreeSet<String>,
+    name: &str,
+    stored: &TextureIr,
+) -> Option<(TextureIr, Option<TextureIr>, bool)> {
+    let (baked, dir, dead) = detail_baked_with_fill(used, room_lightmaps, name, stored)?;
+    let baked = crate::scene::fit_to_gpu(&baked, Some(name)).unwrap_or(baked);
+    let dir = dir.map(|dir| crate::scene::fit_to_gpu(&dir, None).unwrap_or(dir));
+    Some((baked, dir, dead))
 }
 
 fn load_dir_lightmap(source: &crate::level_data::BakeSource, file: &str) -> Option<TextureIr> {
@@ -3381,44 +3675,38 @@ pub fn detail_baked_from_source(
 /// The picture keeps the stored one's facts and has one level, because a
 /// smaller level would mix the light of faces that lie side by side on the
 /// lightmap.
-type DirLightmapRef<'a> = (&'a crate::level_data::BakeSource, &'a str);
-
 #[cfg(feature = "probes")]
-fn detail_baked<'a>(
-    used: &'a [Used],
+fn detail_baked(
+    used: &[Used],
     room_lightmaps: &BTreeSet<String>,
     name: &str,
     texture: &TextureIr,
-) -> Option<(TextureIr, Option<DirLightmapRef<'a>>)> {
+) -> Option<(TextureIr, Option<TextureIr>)> {
     let (baked, dir, _) = detail_baked_with_fill(used, room_lightmaps, name, texture)?;
     Some((baked, dir))
 }
 
-fn detail_baked_with_fill<'a>(
-    used: &'a [Used],
+fn detail_baked_with_fill(
+    used: &[Used],
     room_lightmaps: &BTreeSet<String>,
     name: &str,
     texture: &TextureIr,
-) -> Option<(TextureIr, Option<DirLightmapRef<'a>>, bool)> {
+) -> Option<(TextureIr, Option<TextureIr>, bool)> {
     let key = name.to_ascii_lowercase();
     let (folder, source) = lightmap_source(used, room_lightmaps, &key)?;
     if texture.cube || texture.frames > 1 {
         return None;
     }
-    let dir_ref = folder
-        .dir_lightmaps
-        .get(&key)
-        .map(|file| (&folder.source, file.as_str()));
     if let Picture::Klm(file) = source {
-        return match folder
-            .source
-            .read(file)
-            .and_then(|bytes| asset_odyssey::lightmap::decode_klm(&bytes))
-        {
-            Some(mut klm) => {
+        return match folder.klm(file) {
+            Some((mut klm, dir)) => {
                 let fill = folder.fills.get(&key).copied();
                 let mut floor = folder.floors.get(&key).copied();
-                let dead = fill.is_none() && floor.is_none() && klm_is_dead(&klm, texture);
+                // A split bake is dark at night, and rightly so.
+                let dead = folder.split.is_none()
+                    && fill.is_none()
+                    && floor.is_none()
+                    && klm_is_dead(&klm, texture);
                 if dead {
                     floor = Some(DEAD_KLM_FLOOR);
                 }
@@ -3430,7 +3718,7 @@ fn detail_baked_with_fill<'a>(
                         facts: texture.facts.clone(),
                         ..klm
                     },
-                    if dead { None } else { dir_ref },
+                    if dead { None } else { dir },
                     dead,
                 ))
             }
@@ -3476,7 +3764,8 @@ fn detail_baked_with_fill<'a>(
     match picture {
         Ok(mut picture) => {
             let dir = if matches!(source, Picture::Png(_)) {
-                dir_ref
+                (folder.dir_lightmaps.get(&key))
+                    .and_then(|file| load_dir_lightmap(&folder.source, file))
             } else {
                 None
             };
@@ -5850,7 +6139,8 @@ pub fn module_scene_with(
         lightmaps,
         classic,
     );
-    let used = resolve_used_bakes(resolver, (area, &area_data), candidates);
+    let mut used = resolve_used_bakes(resolver, (area, &area_data), candidates);
+    let parts = light_parts(&mut used, &area.resref, (&area_data, classic));
     let has_accepted_bake = takes_bake(&used, &area.resref);
     let (lighting_mode, area_baked) = crate::light_mode::resolve_mode(
         crate::light_mode::chosen(),
@@ -6631,7 +6921,7 @@ pub fn module_scene_with(
         lightmaps: &stored_lightmaps,
         dead_klms: &dead_klms,
     };
-    let baked = baked_probes((stored, &used), &rooms, area_baked);
+    let baked = baked_probes((stored, &used), &room_names(&rooms), area_baked);
     let mut probes = crate::light_probes::bake_cached(
         game.key(),
         &area.resref,
@@ -6656,7 +6946,21 @@ pub fn module_scene_with(
         .area(module)
         .map_or_else(Vec::new, |area| area.effects.clone());
     let sun = crate::sun::of_area(&level_data, module);
-    let sky = scene_sky(&area_data, &used, baked.suns, (area_baked, classic));
+    let sky = scene_sky(
+        &area_data,
+        &used,
+        (baked.suns, parts.filter(|_| area_baked)),
+        (area_baked, classic),
+    );
+    let relight = sky.parts.is_some().then(|| {
+        Arc::new(Relight::new(
+            (resolver, &area.resref),
+            used.clone(),
+            (&area_data, &lm_names),
+            &stored_lightmaps,
+            (lit, &rooms),
+        ))
+    });
     let used_bake_sources: Vec<crate::level_data::BakeSource> = used
         .iter()
         .map(|entry| entry.folder.source.clone())
@@ -6678,6 +6982,7 @@ pub fn module_scene_with(
         dark_unlit: dark,
         indirect_bake: indirect,
         stored_lightmaps,
+        relight,
         water_sdf: None,
         surroundings: None,
         ground,

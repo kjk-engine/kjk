@@ -395,6 +395,20 @@ pub struct BakedProbe {
     pub sun2: f32,
 }
 
+impl BakedProbe {
+    /// The probe as its room holds it.
+    fn placed(&self) -> Probe {
+        Probe {
+            at: self.at,
+            light: self.light,
+            lit: true,
+            direct_scale: self.direct_scale,
+            sun: self.sun,
+            sun2: self.sun2,
+        }
+    }
+}
+
 /// One room's probes, and a grid of them across the floor to find the
 /// ones near a point.
 #[derive(Default)]
@@ -537,6 +551,37 @@ pub struct AreaProbes {
 }
 
 impl AreaProbes {
+    /// These probes with the light of `baked`, the same bake's for another
+    /// light. A room without any there keeps its own.
+    pub fn relit(
+        &self,
+        rooms: &[RoomView],
+        baked: Vec<BakedProbe>,
+        placeables: BTreeMap<usize, std::sync::Arc<crate::placeable_light::BakedPlaceable>>,
+    ) -> AreaProbes {
+        let mut found: Vec<Vec<Probe>> = vec![Vec::new(); rooms.len()];
+        for probe in baked {
+            if let Some(room) =
+                (rooms.iter()).position(|room| room.name.eq_ignore_ascii_case(&probe.room))
+            {
+                found[room].push(probe.placed());
+            }
+        }
+        let rooms = (found.into_iter().zip(&self.rooms))
+            .map(|(probes, before)| match probes.is_empty() {
+                true => RoomProbes::new(before.probes.clone())
+                    .with_hybrid(before.hybrid)
+                    .with_rescued(before.rescued),
+                false => RoomProbes::new(probes).with_hybrid(self.hybrid),
+            })
+            .collect();
+        AreaProbes {
+            rooms,
+            placeables,
+            ..*self
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rooms.iter().all(|room| room.probes.is_empty())
     }
@@ -1322,14 +1367,7 @@ pub fn bake(
                 .iter()
                 .position(|room| room.name.eq_ignore_ascii_case(&probe.room))
             {
-                probes[room].push(Probe {
-                    at: probe.at,
-                    light: probe.light,
-                    lit: true,
-                    direct_scale: probe.direct_scale,
-                    sun: probe.sun,
-                    sun2: probe.sun2,
-                });
+                probes[room].push(probe.placed());
             }
         }
         let mut result: Vec<RoomProbes> = probes

@@ -92,6 +92,17 @@ impl BakeSource {
         }
     }
 
+    /// The folder `name` inside this bake source.
+    pub fn inside(&self, name: &str) -> Self {
+        match self {
+            BakeSource::Dir(dir) => BakeSource::Dir(dir.join(name)),
+            BakeSource::Archive { archive, prefix } => BakeSource::Archive {
+                archive: Arc::clone(archive),
+                prefix: format!("{prefix}/{name}"),
+            },
+        }
+    }
+
     /// A readable description of this source for log lines.
     pub fn label(&self) -> String {
         match self {
@@ -211,9 +222,11 @@ impl BakeSource {
     }
 
     /// Whether this bake source contains at least one lightmap picture
-    /// (`.klm` or `.png` other than `.dir.png`).
+    /// (`.klm` or `.png` other than `.dir.png`), or the parts of its light
+    /// (`split_light`).
     pub fn has_lightmaps(&self) -> bool {
-        self.list_files().iter().any(|name| {
+        use crate::split_light::{FOLDER, INDEX};
+        self.inside(FOLDER).has(INDEX) || self.list_files().iter().any(|name| {
             !name.ends_with(".dir.png") && (name.ends_with(".klm") || name.ends_with(".png"))
         })
     }

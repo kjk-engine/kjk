@@ -419,6 +419,43 @@ const KLM_MAX_SIDE: u32 = 4096;
 /// be valid. The decoder rejects it before it allocates the output.
 const LZ4_MAX_RATIO: usize = 255;
 
+/// The width, the height and the whole size's `Rgba16Float` texels of a `KJK2`
+/// `.klm` file. `None` for any other file and for a malformed one.
+pub fn decode_klm_level0(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.get(..4)? != KLM_MAGIC_V2 {
+        return None;
+    }
+    let number = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    let (width, height, flags) = (number(4)?, number(8)?, number(12)?);
+    let sides = 1..=KLM_MAX_SIDE;
+    if flags != 0 || !sides.contains(&width) || !sides.contains(&height) {
+        return None;
+    }
+    let expected = width as usize * height as usize * 8;
+    let payload = bytes.get(16..).filter(|payload| !payload.is_empty())?;
+    let inflated = miniz_oxide::inflate::decompress_to_vec_with_limit(payload, expected).ok()?;
+    (inflated.len() == expected).then(|| (width, height, unshuffle_delta_8(&inflated)))
+}
+
+/// Every mip level of the `Rgba16Float` texels `level0`, the whole size first.
+pub fn with_mips_rgba16f(level0: Vec<u8>, width: u32, height: u32) -> Option<Vec<Vec<u8>>> {
+    let levels = (width.max(height).max(1).ilog2() + 1) as usize;
+    let (mut w, mut h) = (width as usize, height as usize);
+    let mut mips = Vec::with_capacity(levels);
+    mips.push(level0);
+    for _ in 1..levels {
+        let next = halve_rgba16f(mips.last()?, w, h);
+        if next.is_empty() {
+            return None;
+        }
+        (w, h) = ((w / 2).max(1), (h / 2).max(1));
+        mips.push(next);
+    }
+    Some(mips)
+}
+
 /// Decodes a `.klm` file buffer (`KJK2` mip-0 byte-shuffled deflate or legacy
 /// `KJK1` per-mip LZ4) into a `TextureIr` (`Encoding::Rgba16Float`) with a full
 /// mipmap chain. The buffer is untrusted, so every size is checked before
@@ -442,38 +479,8 @@ pub fn decode_klm(bytes: &[u8]) -> Option<TextureIr> {
     let max_mips = (width.max(height).ilog2() + 1) as usize;
 
     let mips = if magic == KLM_MAGIC_V2 {
-        let flags = read_u32(12)?;
-        if flags != 0 {
-            return None;
-        }
-        let expected_raw = (width as usize)
-            .checked_mul(height as usize)?
-            .checked_mul(8)?;
-        let payload = bytes.get(16..)?;
-        if payload.is_empty() {
-            return None;
-        }
-        let inflated =
-            miniz_oxide::inflate::decompress_to_vec_with_limit(payload, expected_raw).ok()?;
-        if inflated.len() != expected_raw {
-            return None;
-        }
-        let mip0 = unshuffle_delta_8(&inflated);
-        drop(inflated);
-        let mut mips = Vec::with_capacity(max_mips);
-        mips.push(mip0);
-        let mut mw = width as usize;
-        let mut mh = height as usize;
-        for _ in 1..max_mips {
-            let next = halve_rgba16f(mips.last()?, mw, mh);
-            if next.is_empty() {
-                return None;
-            }
-            mw = (mw / 2).max(1);
-            mh = (mh / 2).max(1);
-            mips.push(next);
-        }
-        mips
+        let (_, _, level0) = decode_klm_level0(bytes)?;
+        with_mips_rgba16f(level0, width, height)?
     } else if magic == KLM_MAGIC {
         let mip_count = read_u32(12)? as usize;
         if mip_count == 0 || mip_count > max_mips {
