@@ -42,6 +42,9 @@ use crate::codec::{CellRebuilt, ClientRing};
 /// How long the picture of an entity needs to reach a place that the client
 /// learned late.
 const SMOOTH_US: i64 = 100_000;
+/// How long a cell goes on as before while the client does not know the cell that it is
+/// measured from. It is as long as for a craft that the player only sees.
+const GOES_ON_US: i64 = 1_500_000;
 /// A smaller difference than this is not smoothed, in metres.
 const SAME_M: f64 = 0.001;
 
@@ -127,6 +130,21 @@ impl Pose {
                 true => DetQuat::IDENTITY,
                 false => back.after(self.rot),
             },
+        }
+    }
+
+    /// Where the frame is `ways` times the way from here to `to`, when it goes on as before.
+    /// `ways` is 1 or more.
+    fn beyond(self, to: Pose, ways: f64) -> Pose {
+        let turn = to.rot.after(self.rot.inverse());
+        let (mut rot, mut left) = (to.rot, ways - 1.0);
+        while to.rot != self.rot && left > 0.0 {
+            rot = rot.towards(turn.after(rot), left);
+            left -= 1.0;
+        }
+        Pose {
+            at: blend(self.at, to.at, ways),
+            rot,
         }
     }
 
@@ -234,15 +252,28 @@ impl<'a> Known<'a> {
         None
     }
 
-    /// The same at `us`, between the two nearest ticks at which it is known.
+    /// The same at `us`, between the two nearest ticks at which it is known. A ship can go into
+    /// a cell that the client does not have yet. The cell inside of it then goes on as before.
     fn origin(&self, cell: CellId, us: i64) -> Option<Pose> {
         let at = |made: &CellRebuilt| {
             let tick = made.state.tick;
             Some((time_us(self.rate, tick), self.origin_at(cell, tick)?))
         };
         let (ring, tick) = (self.ring(cell)?, tick_at(self.rate, us));
-        let before = ring.before(tick + 1).find_map(at);
+        let mut earlier = ring.before(tick + 1).filter_map(at);
+        let before = earlier.next();
         let after = ring.after(tick).find_map(at);
+        let newest = ring
+            .newest()
+            .map(|made| time_us(self.rate, made.state.tick));
+        if after.is_none()
+            && let Some(last) = before.filter(|last| newest > Some(last.0))
+            && let Some(first) = earlier.next()
+        {
+            let us = us.min(last.0 + GOES_ON_US);
+            let ways = (us - first.0) as f64 / (last.0 - first.0) as f64;
+            return Some(first.1.beyond(last.1, ways));
+        }
         let [from, to] = [before.or(after)?, after.or(before)?];
         Some(from.1.towards(to.1, alpha(us, from.0, to.0)))
     }
