@@ -411,7 +411,7 @@ fn markets(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Strin
 /// What `kjk mod check` says about a system that works well and about one that needs three of
 /// its four calls.
 fn trials(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
-    let tried = |root: PathBuf| crate::mod_campaign::tried(opened(&[root])?);
+    let tried = |root: PathBuf| crate::mod_campaign::tried(&Arc::new(opened(&[root])?));
     let good = tried(economy(scratch, modules)?)?;
     let busy = tried(broker(scratch, modules)?)?;
     let is_right = good.is_empty() && busy.len() == 1 && busy[0].contains("needs 3 calls");
@@ -648,15 +648,21 @@ pub fn cost_of_fuel(modules: &Modules) -> Result<String, String> {
     Ok(lines.join("\n  "))
 }
 
-/// What a call of the Dynamic Economy takes in two minutes in which a store is open.
-fn cost_of_markets(modules: &Modules) -> Result<String, String> {
+/// What the Dynamic Economy uses in two minutes in which a store is open.
+pub(crate) fn markets_run(modules: &Modules) -> Result<sim::events::ModCost, String> {
     let scratch = Scratch::new("markets")?;
     let mut game = game(1, &[economy(&scratch, modules)?])?;
     game.open_store(game.players[0]);
     game.steps(120 * SECOND);
-    let costs = game.world.mod_costs();
-    let own = (costs.iter().find(|cost| cost.mod_id == MARKETS)).ok_or("the mod has no costs")?;
-    Ok(crate::interop_probes::cost_of_call(own, false))
+    let mut costs = game.world.mod_costs().into_iter();
+    let own = costs.find(|cost| cost.mod_id == MARKETS);
+    own.ok_or_else(|| "the mod has no costs".to_string())
+}
+
+/// What a call of the Dynamic Economy takes.
+fn cost_of_markets(modules: &Modules) -> Result<String, String> {
+    let own = markets_run(modules)?;
+    Ok(crate::interop_probes::cost_of_call(&own, false))
 }
 
 /// The same for a script. Its units are those of the limit for the events of a tick.

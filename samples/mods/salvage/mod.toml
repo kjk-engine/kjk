@@ -29,3 +29,7 @@ all_peers_max_bytes = 0
 entry = "scripts/salvage.rhai"
 priority = 0
 topics = ["space.object.interacted", "vehicle.disabled", "vehicle.entered"]
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

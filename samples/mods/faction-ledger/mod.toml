@@ -44,3 +44,7 @@ entry = "scripts/ledger.rhai"
 "character.died" = true
 "barter.completed" = true
 "change.refused" = true
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

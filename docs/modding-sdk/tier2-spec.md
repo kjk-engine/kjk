@@ -53,7 +53,14 @@ conditions = ["has_bounty"]
 [events.subscribe]
 "bounty.*" = true
 "character.died" = { with_player = true }
+
+[streaming]
+multi_cell = true
 ```
+
+`multi_cell = true` says that the script works when several areas are active at once. A server
+refuses a script without it. `docs/MODS.md`, "Mods in a game with several active areas", says what
+to check before.
 
 `[scripts]` has these keys. Only `entry` is needed.
 

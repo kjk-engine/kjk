@@ -1212,6 +1212,12 @@ fn check_single_mod(
         };
     warnings.extend(files.ui_warnings.iter().cloned());
     warnings.extend(session::mod_hooks::component_warnings(&manifest));
+    if manifest.needs_one_area() {
+        warnings.push(format!(
+            "{}: the mod does not say that its code works when several areas are active at once, so a game or a server with several active areas refuses it. Write `multi_cell = true` under `[streaming]` when it does",
+            manifest.id
+        ));
+    }
     if let Err(err) = inputs_checked(&mods, &spell_labels, &unseen) {
         return check_error(display_path, "mod", format, &err);
     }

@@ -1928,6 +1928,10 @@ impl ModHooks for ProfileMods {
         hooks
     }
 
+    fn one_area(&self) -> &[String] {
+        &self.interop.campaign.one_area
+    }
+
     fn combat_modes(&self) -> combat_api::CombatModeRegistry {
         #[cfg(feature = "wasm-mods")]
         {

@@ -197,6 +197,133 @@ impl Hooks {
         ids
     }
 
+    /// Adds the hooks of a crate in native code. `nth` is its place among the crates with hooks.
+    pub fn add_native(&mut self, nth: u16, native: sim_world::NativeHooks) {
+        use sim_core::craft::ModHook;
+
+        let mod_index = u32::from(sim_world::native_hooks::FIRST_NATIVE + nth);
+        let sim_world::NativeHooks {
+            id: mod_id,
+            priority,
+            damage,
+            status,
+            power,
+            tactic,
+            saber_move,
+            action,
+            component_tick,
+            motion,
+            combat_tick,
+            mode_change,
+            events,
+            conditions,
+            system,
+            prices,
+            craft_damage,
+            craft_parts,
+            craft_planners,
+            actors,
+            components,
+            values,
+            tables,
+        } = native;
+        let key = |entry: u32| HookKey {
+            priority,
+            mod_index,
+            entry,
+        };
+        // The number `mod_index` belongs to this crate alone, so no key is there already.
+        macro_rules! add {
+            ($($list:ident),*) => {$(
+                for (entry, hook) in (0..).zip($list) {
+                    let added = self.$list.insert(key(entry), hook);
+                    debug_assert!(added.is_ok(), "a hook of {mod_id} has the key of another one");
+                }
+            )*};
+        }
+        add!(
+            damage,
+            status,
+            power,
+            tactic,
+            saber_move,
+            action,
+            component_tick,
+            motion,
+            combat_tick,
+            mode_change
+        );
+        fn with_mod<T: ?Sized>(
+            (mod_index, mod_id): (u32, &str),
+            hooks: Vec<std::sync::Arc<T>>,
+        ) -> impl Iterator<Item = ModHook<T>> {
+            hooks.into_iter().map(move |hook| ModHook {
+                mod_index,
+                mod_id: mod_id.to_owned(),
+                hook,
+            })
+        }
+        let of = (mod_index, mod_id.as_str());
+        self.craft_damage.extend(with_mod(of, craft_damage));
+        self.craft_parts.extend(with_mod(of, craft_parts));
+        self.craft_planners.extend(with_mod(of, craft_planners));
+        self.actors.extend(with_mod(of, actors));
+        self.prices.extend(
+            prices
+                .into_iter()
+                .map(|hook| sim_core::prices::PriceSource {
+                    mod_index,
+                    mod_id: mod_id.clone(),
+                    hook,
+                }),
+        );
+        let events = (0..).zip(events).map(|(entry, (topic_filter, hook))| {
+            sim_core::events::EventSubscription {
+                key: key(entry),
+                mod_id: mod_id.clone(),
+                topic_filter,
+                hook,
+            }
+        });
+        self.event_hooks.extend(events);
+        self.event_hooks.sort_by_key(|of| of.key);
+        for (script, hook) in conditions {
+            // The mod of a player goes before the crate.
+            let condition = self.conditions.entry(script.to_ascii_lowercase());
+            condition.or_insert_with(|| sim_core::cold_cx::Condition {
+                mod_index,
+                mod_id: mod_id.clone(),
+                hook,
+            });
+        }
+        self.systems
+            .extend(system.map(|system| sim_core::systems::System {
+                mod_index,
+                mod_id: mod_id.clone(),
+                cadence: system.cadence,
+                run_in_dialogue: system.run_in_dialogue,
+                on_time_advance: system.on_time_advance,
+                hook: system.hook,
+            }));
+        for (local_index, component) in (0..).zip(components) {
+            let at = (mod_index, local_index);
+            self.component_lifetimes.insert(at, component.lifetime);
+            self.component_places.insert(at, component.places);
+            self.component_kinds.insert(at, component.on);
+            self.components.push(ComponentDescriptor {
+                mod_id: mod_id.clone(),
+                component_id: component.id,
+                size: component.size,
+                sync: component.sync,
+                mod_index,
+                local_index,
+            });
+        }
+        self.kv_specs.extend(values);
+        self.table_specs.extend(tables);
+        self.mod_ids.insert(mod_index, mod_id);
+    }
+
     /// Whether no list has a hook.
     pub fn is_empty(&self) -> bool {
         self.damage.is_empty()
@@ -429,6 +556,12 @@ pub trait ModHooks: Send + Sync {
 
     /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
     fn mod_settings(&self) -> &[ModSettingDefault] {
+        &[]
+    }
+
+    /// The mods of the profile whose code works only while one area is active. A world with
+    /// several areas refuses a profile that has any.
+    fn one_area(&self) -> &[String] {
         &[]
     }
 

@@ -50,7 +50,14 @@ rows = ["spells.SITH_BLEED"]
 
 [wasm.hooks]
 kjk_on_damage = 0
+
+[streaming]
+multi_cell = true
 ```
+
+`multi_cell = true` says that the module works when several areas are active at once. A server
+refuses a module without it. `docs/MODS.md`, "Mods in a game with several active areas", says what
+to check before.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -244,7 +251,7 @@ on_time_advance = true
 - **Skips of time.** With `on_time_advance = true` the function `kjk_on_time_advance` runs after
   the campaign's clock went forward. It receives the seconds and can divide its work into 32
   calls.
-- **Too much work.** The systems of all mods together have 1,000,000 units of fuel in a tick.
+- **Too much work.** The systems of all mods together have 520,000 units of fuel in a tick.
   What does not fit waits for the next tick, and no call is lost. The console command
   `mods costs` shows how often a system was late, and the log names it.
 
@@ -702,7 +709,7 @@ and never time, so every computer in co-op reaches them at the same point.
 
 | What the functions do | Limit of all mods in a tick | What happens above it |
 |---|---|---|
-| Systems (`kjk_system_tick`, `kjk_on_time_advance`) | 1,000,000 units of fuel | The call waits for the next tick. |
+| Systems (`kjk_system_tick`, `kjk_on_time_advance`) | 520,000 units of fuel | The call waits for the next tick. |
 | Events (`kjk_on_event`, `on_event` of scripts) | 400,000 units of fuel, and 1,024 events. Each mod can get 256 of them. | The event waits for the next tick. At most 1,024 events can wait, and the rest are dropped and counted. |
 | Parts and plans of AI pilots (`kjk_part_tick`, `kjk_pilot_plan`) | 400,000 units of fuel. Parts come first. | The part or the pilot is left out until its next regular turn. |
 | Hits on vehicles (`kjk_on_craft_damage`) | 400,000 units of fuel, and 32 calls for each mod | The hit keeps the result that it has. |

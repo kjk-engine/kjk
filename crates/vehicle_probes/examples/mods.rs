@@ -3,7 +3,8 @@
 //! the guests `mechanic`, `spotter` and `crowd`. Words after the folder choose the checks whose
 //! names have one of them, and the word `costs` measures times too:
 //! `cargo run --release -p vehicle_probes --features mods --example mods -- FOLDER [WORD...]`
-//! With words, only the checks run whose names contain one of them.
+//! With words, only the checks run whose names contain one of them. The word `fuel` measures
+//! how long a unit of fuel takes, and runs nothing else (experiment E11).
 //!
 //! What the checks say is equal on every system. With `KJK_VEHICLE_MOD_DIGESTS` it is also
 //! written into that file, so that the workflow `wasm-determinism` can compare the systems.
@@ -30,7 +31,11 @@ fn main() -> ExitCode {
     };
     let mut passed = true;
     let mut all = String::new();
-    for (name, result) in mods::probes(&modules, &only) {
+    let checks = match only.as_slice() {
+        [word] if word == "fuel" => mods::fuel_goal(&modules),
+        only => mods::probes(&modules, only),
+    };
+    for (name, result) in checks {
         let (word, said) = match &result {
             Ok(said) => ("pass", said),
             Err(why) => ("FAIL", why),

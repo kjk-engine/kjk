@@ -1600,9 +1600,38 @@ pub fn cost_of_driving(modules: &Modules) -> Result<String, String> {
     ))
 }
 
+/// What the mod `id` used. `None` when none of its functions was called.
+fn used_by(drive: &mut Drive, id: &str) -> Option<sim::events::ModCost> {
+    let mut costs = (drive.universe.cell_mut(CELL)?.sim().mod_costs()).into_iter();
+    costs.find(|cost| cost.mod_id == id && cost.cost.calls > 0)
+}
+
 /// What a call of the functions of the mod `id` took on average. `None` when there was none.
 fn cost_of_mod(drive: &mut Drive, id: &str) -> Option<String> {
-    let costs = drive.universe.cell_mut(CELL)?.sim().mod_costs();
-    let own = (costs.iter()).find(|cost| cost.mod_id == id && cost.cost.calls > 0)?;
-    Some(session::interop_probes::cost_of_call(own, false))
+    let own = used_by(drive, id)?;
+    Some(session::interop_probes::cost_of_call(&own, false))
+}
+
+/// Experiment E11 with the samples for vehicles. `session::interop_probes` has the others.
+pub fn fuel_goal(modules: &Modules) -> Checks {
+    let raced = || -> Result<_, String> {
+        let scratch = Scratch::new("fuel-racer")?;
+        let profile = Profile::of(&[racer(&scratch, modules)?])?;
+        let mut drive = profile.riding(RACER, 1.4)?;
+        drive.run(Command::default(), 60.0);
+        used_by(&mut drive, RACER_ID).ok_or("the podracer was not driven".to_string())
+    };
+    let hidden = || -> Result<_, String> {
+        let scratch = Scratch::new("fuel-cloak")?;
+        let (mut fight, _) = shadowed(&scratch, modules)?;
+        fight.wait(60.0);
+        used_by(&mut fight.drive, "cloak").ok_or("the cloak did nothing".to_string())
+    };
+    let judged = |of: Result<sim::events::ModCost, String>| {
+        of.and_then(|of| session::interop_probes::within_goal(&of, false))
+    };
+    vec![
+        ("the fuel of the podracer", judged(raced())),
+        ("the fuel of the cloak", judged(hidden())),
+    ]
 }

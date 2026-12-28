@@ -308,6 +308,7 @@ pub use room_queries::probes as room_query_probes;
 pub mod run_files;
 mod saber_flight;
 pub mod save_shot;
+mod save_thread;
 pub mod save_view;
 pub mod scene;
 pub mod scene_camera;

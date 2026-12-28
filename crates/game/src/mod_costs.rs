@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use net::session::server::ModTraffic;
-use sim::events::ModCost;
+use sim::events::{MOST_CHANGED_BYTES_PER_SECOND, ModCost};
 
 /// How often a running game looks at the costs.
 pub(crate) const LOOKS_S: f64 = 10.0;
@@ -68,6 +68,10 @@ pub(crate) struct Line {
     /// The same for the characters that have one of its components, once for each character and
     /// tick.
     pub(crate) missed_characters: u64,
+    /// The most bytes of synced components that the mod changed in one second, and the components
+    /// that changed in every tick.
+    pub(crate) most_synced: u64,
+    pub(crate) every_tick: Vec<String>,
 }
 
 /// What the last failed call of a mod said.
@@ -135,6 +139,24 @@ impl Watch {
                      was too much to do in one tick."
                 ));
             }
+            let over = before.map_or(0, |old| old.synced.over);
+            let over = cost.synced.over.saturating_sub(over);
+            if over > 0 {
+                said.push(format!(
+                    "The mod \"{id}\" changed more than {MOST_CHANGED_BYTES_PER_SECOND} bytes of \
+                     its synced components in {over} of the last seconds. The most in one second \
+                     were {} bytes. The game sends all of them to every player.",
+                    cost.synced.most
+                ));
+            }
+            let known =
+                |name: &String| before.is_some_and(|old| old.synced.every_tick.contains(name));
+            for name in cost.synced.every_tick.iter().filter(|name| !known(name)) {
+                said.push(format!(
+                    "The synced component \"{name}\" of the mod \"{id}\" changes in every tick, so \
+                     the game sends it to every player again and again."
+                ));
+            }
         }
         self.older = std::mem::replace(&mut self.newer, now);
         said
@@ -168,6 +190,8 @@ impl Watch {
                 most_fuel: cost.system.most_fuel,
                 missed: cost.vehicles.missed,
                 missed_characters: cost.characters.missed,
+                most_synced: cost.synced.most,
+                every_tick: cost.synced.every_tick.iter().cloned().collect(),
             }
         });
         lines.collect()
@@ -214,6 +238,18 @@ pub(crate) fn told(lines: &[Line]) -> Vec<String> {
                 line.missed_characters
             ));
         }
+        if line.most_synced > MOST_CHANGED_BYTES_PER_SECOND / 2 {
+            said.push(format!(
+                "  It changed up to {} bytes of its synced components in one second. It should stay below {MOST_CHANGED_BYTES_PER_SECOND}",
+                line.most_synced
+            ));
+        }
+        if !line.every_tick.is_empty() {
+            said.push(format!(
+                "  These synced components change in every tick: {}",
+                line.every_tick.join(", ")
+            ));
+        }
         if let Some(fault) = &line.last_fault {
             said.push(format!("  The last failed call said: {fault}"));
         }
@@ -239,6 +275,8 @@ pub(crate) fn facts(lines: &[Line]) -> serde_json::Value {
             "late_periods": line.late,
             "missed": line.missed,
             "most_fuel_of_a_call": line.most_fuel,
+            "most_synced_bytes_in_a_second": line.most_synced,
+            "synced_every_tick": line.every_tick,
         })
     });
     mods.collect()

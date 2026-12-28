@@ -15,7 +15,7 @@ use crate::limits::MAX_ARRAY_SIZE;
 use crate::module::ScriptCaps;
 
 /// The names of all functions, for the error of a script that has not declared the capability.
-pub(crate) const NAMES: [&str; 21] = [
+pub(crate) const NAMES: [&str; 23] = [
     "faction_reputation",
     "faction_relation",
     "faction_rank",
@@ -25,6 +25,8 @@ pub(crate) const NAMES: [&str; 21] = [
     "read_wanted",
     "read_group",
     "add_reputation",
+    "add_fame",
+    "add_infamy",
     "pardon",
     "set_faction_relation",
     "set_faction_rank",
@@ -65,6 +67,24 @@ pub(crate) fn register(engine: &mut Engine, caps: ScriptCaps) {
             })
         },
     );
+    engine.register_fn("add_fame", |of: Dynamic, faction: &str, fame: i64| {
+        require("add_fame")?;
+        asks(FactionRequest::Reputation {
+            of: owner_of(&of)?,
+            faction: InternId::of(faction),
+            fame: change(fame)?,
+            infamy: 0,
+        })
+    });
+    engine.register_fn("add_infamy", |of: Dynamic, faction: &str, infamy: i64| {
+        require("add_infamy")?;
+        asks(FactionRequest::Reputation {
+            of: owner_of(&of)?,
+            faction: InternId::of(faction),
+            fame: 0,
+            infamy: change(infamy)?,
+        })
+    });
     engine.register_fn("pardon", |of: Dynamic, faction: &str| {
         require("pardon")?;
         asks(FactionRequest::Pardon {

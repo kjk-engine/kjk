@@ -338,9 +338,9 @@ Two things changed because of this.
 
 The goal is that one unit of fuel takes about the same time, whatever the
 mod does with it. This was measured on a Ryzen 5 3600 with Windows and a
-`release` build. The last column shows a step in which the systems use all
-of their 1,000,000 units for this kind of work. The goal of the design is at
-most 0.4 ms for all systems in a step.
+`release` build. The last column shows a step in which the systems use
+1,000,000 units for this kind of work. That was their limit when this was
+measured. The goal of the design is at most 0.4 ms for all systems in a step.
 
 | Kind of work | Time for a unit (ns) | A full step (ms) |
 |---|---|---|
@@ -388,6 +388,24 @@ mean of a call.
 
 `customs` was called only 62 times, and the first of its reads gathers all
 ships of the cell. Its number is therefore the least certain one.
+
+The limit for the systems of all mods in a step follows from this table. It is
+520,000 units (`sim_core::systems::MOST_FUEL_OF_TICK`). The slowest of the
+first five mods needs 0.693 ns for a unit, so a step in which the systems use
+everything takes 0.36 ms. `customs` does not count for this limit, because it
+has no system. Its function only runs when somebody uses the scanner.
+
+These two commands measure the five mods again and compare each one with the
+goal:
+
+```sh
+cargo run --release -p session --features probes --example interop -- FOLDER fuel
+cargo run --release -p vehicle_probes --features mods --example mods -- FOLDER fuel
+```
+
+FOLDER has the built modules. The workflow `wasm-determinism` shows how to
+build them. A command passes when a full step takes at most 0.4 ms for each
+mod. The times depend on the computer, so the workflow does not run this.
 
 The design asks for this measurement on an x86 computer, on an ARM computer
 and on a weak PC. Only the x86 computer was measured.

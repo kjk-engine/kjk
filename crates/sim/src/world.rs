@@ -174,6 +174,7 @@ mod mod_prices;
 #[cfg(feature = "probes")]
 pub mod mod_probes;
 mod mod_screens;
+mod mod_sync;
 pub(crate) mod mod_systems;
 #[cfg(feature = "probes")]
 pub mod own_item_probes;

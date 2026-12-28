@@ -131,6 +131,25 @@ pub struct ModCost {
     pub vehicles: sim_core::craft::CraftTally,
     /// The mod's hook for the characters with one of its components.
     pub characters: sim_core::craft::CraftTally,
+    /// The changes of the mod's synced components.
+    pub synced: SyncTally,
+}
+
+/// How many bytes of synced components (`sync = "all_peers"`) one mod should change in a second,
+/// for all entities together. A component with 32 bytes on 160 characters can change once a
+/// second and stay below it. A mod above it is named in the log, in the view of the mods' costs
+/// and by `kjk mod check`. Nothing is dropped, because every player has to know the same state.
+pub const MOST_CHANGED_BYTES_PER_SECOND: u64 = 8 * 1_024;
+
+/// How much a mod changes in its synced components. It is in no snapshot and in no save.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncTally {
+    /// The most bytes that changed in one second of the game.
+    pub most: u64,
+    /// The seconds in which more than [`MOST_CHANGED_BYTES_PER_SECOND`] changed.
+    pub over: u64,
+    /// The components of which one row changed in every tick of a whole second.
+    pub every_tick: std::collections::BTreeSet<String>,
 }
 
 /// Every event of the ticks since the host last took them (`SimWorld::keep_mod_events`),

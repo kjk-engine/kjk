@@ -12,10 +12,11 @@ use sim_core::campaign::{
 };
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, KvNamespaceSpec, KvSync, KvValue};
 use sim_core::events::{EventSubscription, fact, topics};
-use sim_core::hooks::HookKey;
+use sim_core::hooks::{ComponentDescriptor, ComponentSize, ComponentSync, HookKey};
 use sim_core::prices::{PriceAsk, PriceHook, PriceRow, PriceSource};
 use sim_core::systems::{
-    self, Cadence, Called, Cursor, MOST_FUEL_OF_CALL, System, SystemHook, SystemTally, Work,
+    self, Cadence, Called, Cursor, MOST_FUEL_OF_CALL, MOST_FUEL_OF_TICK, System, SystemHook,
+    SystemTally, Work,
 };
 use sim_core::tables::{KeyKind, RowSize, TableSpec, Tables};
 use sim_core::{CellId, SimId, SimRng, UniverseId};
@@ -48,6 +49,9 @@ pub fn probes() -> Checks {
         ("creatures and quests of mods", encounters()),
         ("time goes forward", skipped()),
         ("players in two areas", two_areas()),
+        ("mods for one area", one_area()),
+        ("hooks of a crate in native code", native_crate()),
+        ("changes of synced components", synced_changes()),
         ("a save with large tables", large_tables()),
     ]
 }
@@ -852,9 +856,10 @@ fn crowded() -> Result<String, String> {
         most = most.max(of_tick);
         states.len()
     };
-    // 12 calls in 5 ticks fit into 20.
+    // A tick has room for two calls, so 8 calls in 5 ticks fit.
+    let room = MOST_FUEL_OF_TICK / MOST_FUEL_OF_CALL;
     for tick in 1..=5_000 {
-        turn(tick, &systems, &mut calls);
+        turn(tick, &systems[..8], &mut calls);
     }
     let fits = calls;
     let late: u64 = tallies.iter().map(|(_, tally)| tally.late).sum();
@@ -887,9 +892,9 @@ fn crowded() -> Result<String, String> {
     let is_whole =
         counts.clone().count() == 12 && counts.into_iter().all(|(done, owed)| done + owed == 300);
     check(
-        fits.iter().all(|count| *count == 1_000)
+        fits[..8].iter().all(|count| *count == 1_000)
             && late == 0
-            && most == 3
+            && most == room
             && is_even
             && is_whole
             && tallies.iter().all(|(_, tally)| tally.late > 0),
@@ -1934,6 +1939,239 @@ fn large_tables() -> Result<String, String> {
         format!(
             "{} MiB in 8 tables. The simulation's thread needed less than 0.5 ms for a save's copy, and a tick was at most 0.5 ms slower than with empty tables. The tables came back from the save the same. The other players get not one byte of them.",
             bytes >> 20,
+        ),
+    )
+}
+
+/// A profile with a mod that does not say that it works with several areas.
+struct Bound(Vec<String>);
+
+impl ModHooks for Bound {
+    fn hooks(&self) -> Hooks {
+        Hooks::default()
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        [0x5B; 32]
+    }
+
+    fn one_area(&self) -> &[String] {
+        &self.0
+    }
+}
+
+/// A world that can have several active areas refuses a mod that works with one area only, and
+/// names it. A world with one area takes the mod.
+fn one_area() -> Result<String, String> {
+    const HERE: CellId = CellId(1);
+    let made = |most: u8, names: &[&str]| {
+        let names = names.iter().map(|name| (*name).to_string()).collect();
+        let level = shop()?.with_mods(Some(Arc::new(Bound(names))));
+        let config = WorldConfig::one_seat();
+        let made = Universe::new_multi_cell(most, HERE, CellFrame::root(HERE), config, level);
+        Ok::<_, String>(made.map(|_| ()).map_err(|why| why.to_string()))
+    };
+    let several = made(3, &["old.mod", "older.mod"])?;
+    let one = made(1, &["old.mod"])?;
+    let free = made(3, &[])?;
+    let told = several.clone().err().unwrap_or_else(String::new);
+    check(
+        told.contains("old.mod, older.mod") && one.is_ok() && free.is_ok(),
+        format!(
+            "With three areas the game says: {told:?}. With one area the result is {one:?}, and without such a mod it is {free:?}."
+        ),
+    )
+}
+
+/// The count of the changed bytes of synced components names a component whose row changes in
+/// every tick and a mod that changes too much in a second. Rows that take turns, rows that change
+/// once a second and components that only the host knows are no reason for it.
+fn synced_changes() -> Result<String, String> {
+    use crate::events::MOST_CHANGED_BYTES_PER_SECOND;
+    const SECOND: u32 = 1_000 / TICK_MS;
+    const NAMES: [(&str, u16, ComponentSync); 4] = [
+        ("counter", 4, ComponentSync::AllPeers),
+        ("turns", 4, ComponentSync::AllPeers),
+        ("large", 512, ComponentSync::AllPeers),
+        ("hidden", 4, ComponentSync::AuthorityOnly),
+    ];
+    // The bytes of the large component that change once a second, and how often it changes.
+    let run = |counts: bool, large: usize| -> Result<_, String> {
+        let mut game = Game::hooked(2, |hooks| {
+            let components = NAMES.iter().zip(0u16..);
+            hooks.components = components
+                .map(|((name, bytes, sync), local_index)| ComponentDescriptor {
+                    mod_id: MOD.to_string(),
+                    component_id: (*name).to_string(),
+                    size: ComponentSize::Fixed(*bytes),
+                    sync: *sync,
+                    mod_index: 0,
+                    local_index,
+                })
+                .collect();
+        })?;
+        let players = [game.players[0], game.players[1]];
+        for nth in 0..4 * SECOND {
+            let tables = game.world.mod_components_mut();
+            let table = |local| tables.index_of(0, local);
+            let [counter, turns, big, hidden] = [0, 1, 2, 3].map(table);
+            let all = (|| Some((counter?, turns?, big?, hidden?)))();
+            let (counter, turns, big, hidden) = all.ok_or("no table")?;
+            let now = nth.to_le_bytes().to_vec();
+            if counts {
+                tables.set(counter, players[0], now.clone());
+            }
+            tables.set(turns, players[(nth % 2) as usize], now.clone());
+            tables.set(hidden, players[0], now);
+            if (nth % SECOND) < large as u32 {
+                tables.set(big, players[0], vec![nth as u8; 512]);
+            }
+            game.step([]);
+        }
+        let costs = game.world.mod_costs();
+        let own = costs.into_iter().find(|cost| cost.mod_id == MOD);
+        Ok(own.ok_or("the mod has no costs")?.synced)
+    };
+    let quiet = run(false, 1)?;
+    let busy = run(true, 1)?;
+    let heavy = run(false, 40)?;
+    let names = |of: &crate::events::SyncTally| of.every_tick.iter().cloned().collect::<Vec<_>>();
+    check(
+        names(&quiet).is_empty()
+            && quiet.over == 0
+            && quiet.most > 0
+            && names(&busy) == ["counter"]
+            && busy.over == 0
+            && heavy.over >= 2
+            && heavy.most > MOST_CHANGED_BYTES_PER_SECOND,
+        format!(
+            "Rows that take turns: {quiet:?}. With a counter: {busy:?}. With a large component that changes 40 times a second: {heavy:?}. A mod should stay below {MOST_CHANGED_BYTES_PER_SECOND} bytes a second."
+        ),
+    )
+}
+
+/// A crate in native code with hooks. It counts the ticks in the save and tells everybody about
+/// each tenth one. It hears of what it told, writes to a component and makes goods cost twice as
+/// much.
+struct NativeCrate {
+    /// How many events it heard, and the character that it marks for each of them.
+    heard: Arc<Mutex<(u32, Option<SimId>)>>,
+}
+
+const COUNTER: &str = "probe-project.counter";
+
+struct Counting;
+
+impl SystemHook for Counting {
+    fn run(&self, _: Work, _: Cursor, _: u64, cx: &mut ColdCx<'_>) -> Called {
+        let before = match cx.kv_get(KvSync::AuthorityOnly, "ticks") {
+            Some(KvValue::Int(before)) => *before,
+            _ => 0,
+        };
+        let count = before + 1;
+        let kept = cx.kv_set(KvSync::AuthorityOnly, "ticks", KvValue::Int(count));
+        let mut done = kept.map_err(|why| format!("{why:?}"));
+        if count % 10 == 0 {
+            done = done.and_then(|()| cx.emit_event("counter.ten", count.to_string().into_bytes()));
+        }
+        Called {
+            fuel: 1_000,
+            more: done.map(|()| None),
+        }
+    }
+}
+
+impl sim_world::SimPlugin for NativeCrate {
+    fn register_systems(&self, _: &mut bevy_ecs::schedule::Schedule) {}
+
+    fn hooks(&self) -> Option<sim_world::NativeHooks> {
+        use sim_core::hooks::{ComponentLifetime, ComponentPlaces, EntityKinds};
+
+        let heard = Arc::clone(&self.heard);
+        let hears = move |_: &DeferredModEvent, _: u16, cx: &mut ColdCx<'_>| {
+            let mut heard = heard.lock().expect("no check panicked");
+            heard.0 += 1;
+            (heard.1).map_or(Ok(()), |who| cx.comp_set(0, who, vec![7]))
+        };
+        Some(sim_world::NativeHooks {
+            id: COUNTER.to_string(),
+            system: Some(sim_world::NativeSystem {
+                cadence: Cadence::EveryTick,
+                run_in_dialogue: false,
+                on_time_advance: false,
+                hook: Arc::new(Counting),
+            }),
+            events: vec![("counter.*".to_string(), Box::new(hears))],
+            prices: vec![Arc::new(Markup {
+                percent: 200,
+                fails: false,
+            })],
+            components: vec![sim_world::NativeComponent {
+                id: "mark".to_string(),
+                size: ComponentSize::Fixed(1),
+                sync: ComponentSync::AllPeers,
+                lifetime: ComponentLifetime::Entity,
+                places: ComponentPlaces::default(),
+                on: EntityKinds::ALL,
+            }],
+            values: Some(KvNamespaceSpec::default_for(COUNTER)),
+            ..sim_world::NativeHooks::default()
+        })
+    }
+}
+
+/// The hooks of a crate run beside those of a mod, and a world that is made from a snapshot has
+/// them too. What the crate keeps is in the snapshot.
+fn native_crate() -> Result<String, String> {
+    let heard = Arc::new(Mutex::new((0, None)));
+    let own = NativeCrate {
+        heard: Arc::clone(&heard),
+    };
+    let mut game = Game::asking(
+        WorldConfig::one_seat(),
+        SessionRules::default(),
+        move |level| level.with_stage_plugins(vec![Arc::new(own) as Arc<dyn sim_world::SimPlugin>]),
+    )?;
+    let ticks = |world: &SimWorld| {
+        let value = world.mod_kv().get(COUNTER, KvSync::AuthorityOnly, "ticks");
+        value.cloned()
+    };
+    heard.lock().expect("no check panicked").1 = Some(game.players[0]);
+    let store = game.store;
+    game.give(store.0, "blade", 1, false)?;
+    game.open_store(game.players[0]);
+    game.steps(30);
+    let price = game.last.goods.offer(game.players[0].0, true, "blade");
+    let told: Vec<_> = game.heard();
+    let of_mod = told.iter().filter(|(topic, _)| topic == "counter.ten");
+    let of_mod = of_mod.count();
+    let of_crate = heard.lock().expect("no check panicked").0;
+    let marks = game.world.mod_components().to_sections().0;
+    let is_marked = marks.iter().any(|of| of.mod_id == COUNTER);
+    let before = ticks(&game.world);
+    let mut again = SimWorld::from_snapshot(&game.world.snapshot(), game.level.clone())
+        .map_err(|why| why.to_string())?;
+    let mut input = TickInput::default();
+    input.insert(Seat(0), Command::default());
+    let tick = game.tick + 1;
+    again.advance_only(tick, &input, TICK_MS, StepReason::Authority);
+    game.step([]);
+    let is_same = again.snapshot().hash() == game.world.snapshot().hash();
+    let after = ticks(&again);
+    let counted = |value: &Option<KvValue>| match value {
+        Some(KvValue::Int(count)) => *count,
+        _ => 0,
+    };
+    check(
+        of_mod >= 3
+            && of_crate >= 3
+            && is_marked
+            && price == Some(2 * BLADE * 110 / 100)
+            && counted(&after) == counted(&before) + 1
+            && is_same,
+        format!(
+            "The crate counted {before:?} ticks and heard {of_crate} events. The mod heard {of_mod} of them. The component is on a character: {is_marked}. A blade with a price of {} costs {price:?}. After a snapshot the count is {after:?}, and both worlds are the same: {is_same}.",
+            BLADE * 110 / 100
         ),
     )
 }

@@ -4,7 +4,8 @@
 //! `broker`, `arbiter`, `warden`, `usher`, `throng` and `painter`:
 //! `cargo run --release -p session --features probes --example interop -- FOLDER`
 //!
-//! With the name of a group after the folder, such as `screens`, only that group runs.
+//! With the name of a group after the folder, such as `screens`, only that group runs. The group
+//! `fuel` measures times, so it runs only when it is named (experiment E11).
 //!
 //! What the checks say is equal on every system. With `KJK_INTEROP_DIGESTS` it is also written
 //! into that file, so that the workflow `wasm-determinism` can compare the systems.
@@ -39,7 +40,7 @@ fn main() -> ExitCode {
             level.with_combat_modes(combat_builtin::combat_modes())
         })
     };
-    let groups: [(&str, &dyn Fn() -> sim::probe::Checks); 10] = [
+    let groups: [(&str, &dyn Fn() -> sim::probe::Checks); 11] = [
         ("events", &|| session::interop_probes::probes(&modules)),
         ("campaigns", &|| session::campaign_probes::probes(&modules)),
         ("factions", &|| session::faction_probes::probes(&modules)),
@@ -53,9 +54,13 @@ fn main() -> ExitCode {
         ("native campaigns", &sim::mod_probes::probes),
         ("native interactions", &sim::interact_probes::probes),
         ("native screens", &sim::screen_probes::probes),
+        ("fuel", &|| session::interop_probes::fuel_goal(&modules)),
     ];
     let only = std::env::args().nth(2);
-    let is_wanted = |name: &str| only.as_deref().is_none_or(|only| only == name);
+    let is_wanted = |name: &str| match only.as_deref() {
+        Some(only) => only == name,
+        None => name != "fuel",
+    };
     let wanted = groups.iter().filter(|(name, _)| is_wanted(name));
     for (name, result) in wanted.flat_map(|(_, probes)| probes()) {
         let (word, said) = match &result {

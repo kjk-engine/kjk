@@ -2394,7 +2394,9 @@ fn exec_start_cast_power(
                 .get::<Fighting>(te)
                 .is_some_and(|tf| super::in_party(world.get::<Avatar>(te), &tf.0))
         });
-        !(caster_party && target_party)
+        let are_rivals =
+            (world.resource::<sim_world::FactionReputation>().0).parts(c.caster, target_id);
+        !(caster_party && target_party) || are_rivals
     };
     let hostile_or_in_combat = target_is_hostile || world.resource::<super::InCombat>().0;
     let mut cast_duration_ms = DEFAULT_EXCHANGE_DURATION_MS as u16;
