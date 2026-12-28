@@ -1242,6 +1242,12 @@ limits are in the chapter "Docking" of [`RULEBOOK.md`](RULEBOOK.md). A port does
 not fit a port that is smaller than itself. The other vehicle then draws the ship to
 its port. An enemy ship does not open its ports until it is out of action.
 
+The hulls of the two ships must let their ports come within 3 m of each other. A port on the side of
+a ship should therefore be one of the outermost places of that side. The wings of the courier reach
+1.6 m past its airlock. A ship whose wings reach 3 m or more past its port cannot dock at another
+ship with a flat side. The check "every ship docks at every other one" in the group `docks` flies
+every pair of kjk's ships together, and the hulls have to let the ports come within 2 m.
+
 While two ships are docked, people walk through the doorway between their insides. A mod can shut
 this doorway. Its record names one of its components in the field `shut_by` of the port.
 

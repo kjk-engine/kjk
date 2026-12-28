@@ -616,5 +616,9 @@ pub fn probes() -> Checks {
         ("a pilot walks into the station and back", walks_aboard()),
         ("a seat inside is out of reach", from_far()),
         ("a mod shuts an airlock", shut_by_a_mod()),
+        (
+            "every ship docks at every other one",
+            crate::dock_pairs::every_pair(),
+        ),
     ]
 }
