@@ -1071,7 +1071,7 @@ impl Server {
 
     /// Why the player in `seat` cannot do `action`, which begins or ends a pause or moves the
     /// clock. There is no answer for every other action, and for a player who can do it.
-    fn refusal(&self, seat: Seat, action: &Action) -> Option<&'static str> {
+    fn refused_action(&self, seat: Seat, action: &Action) -> Option<&'static str> {
         if self.no_waits && matches!(action, Action::SkipTime { .. }) {
             return Some(NO_WAITS);
         }
@@ -2233,7 +2233,7 @@ impl Server {
                 let action = cells::action_without_cell(self.cells.as_deref(), switched, action)
                     .filter(|action| has_room(&self.actions, seat, action));
                 match action {
-                    Some(action) => match self.refusal(seat, &action) {
+                    Some(action) => match self.refused_action(seat, &action) {
                         Some(why) => self.notice(seat, why),
                         None => self.actions.push((seat, action)),
                     },
