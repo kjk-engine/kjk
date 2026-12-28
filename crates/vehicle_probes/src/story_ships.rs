@@ -18,8 +18,7 @@ use crate::boarding::stand_at;
 use crate::docks::level_of;
 use crate::guns::put_as;
 use crate::ship_areas::{DECK, DECKS};
-use crate::traffic::catalogs;
-use crate::travel::{DANTOOINE, FIELD, GUEST, PILOT, Trip, id};
+use crate::travel::{DANTOOINE, FIELD, GUEST, PILOT, Trip, catalogs_with, id};
 use crate::{BIKE, CELL as MEADOW, COURIER, Drive, ground};
 
 const SITES: &str = r#"
@@ -64,7 +63,7 @@ const AT_SEATS: [[f32; 3]; 2] = [[39.4, 25.4, 0.0], [40.6, 25.4, 0.0]];
 /// other areas, as in a campaign with flights.
 fn in_meadow(has_flights: bool) -> Result<Trip, String> {
     let text = [SITES, DECKS].concat();
-    let (vehicles, universe) = catalogs(&text)?;
+    let (vehicles, universe) = catalogs_with("probe.trade", &[("story.rec.toml", &text)])?;
     let universe = Arc::new(universe);
     let level = level_of("meadow", ground(), &Arc::new(vehicles));
     let level = level.with_universe(Arc::clone(&universe));

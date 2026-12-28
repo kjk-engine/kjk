@@ -102,19 +102,27 @@ pub(crate) fn id(name: &str) -> InternId {
 /// The vehicles and the star systems of these checks. Those of the landings are among them
 /// ([`crate::landing`]).
 fn catalogs() -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
-    let mut records: ContentRecords = vehicle_builtin::records()?;
-    records.add(space_builtin::records()?)?;
-    records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
     let own = [
         ("lane.rec.toml", PIRATES),
         ("sites.rec.toml", crate::landing::SITES),
         ("stairs.rec.toml", crate::ramps::STAIRS),
     ];
+    catalogs_with("probe.lane", &own)
+}
+
+/// The vehicles and the star systems of kjk and of KOTOR together with the files `own` of a mod.
+pub(crate) fn catalogs_with(
+    mod_id: &str,
+    own: &[(&str, &str)],
+) -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
+    let mut records: ContentRecords = vehicle_builtin::records()?;
+    records.add(space_builtin::records()?)?;
+    records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
     let mut all = Vec::new();
     for (file, text) in own {
         all.extend(parse_record_toml(text, file).map_err(|error| error.to_string())?);
     }
-    let records = records.with(&[("probe.lane".to_string(), all)])?;
+    let records = records.with(&[(mod_id.to_string(), all)])?;
     let vehicles = checked(&records)?;
     let mut engine = EngineBuilder::new();
     space_builtin::register(&mut engine).map_err(|error| error.to_string())?;
