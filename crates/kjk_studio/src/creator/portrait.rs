@@ -357,7 +357,7 @@ impl Canvas {
     }
 
     fn finish(self) -> egui::ColorImage {
-        let mut out = Vec::with_capacity(SIDE * SIDE);
+        let mut out = Vec::with_capacity(SIDE * SIDE * 3);
         for y in 0..SIDE {
             for x in 0..SIDE {
                 let mut sum = Vec3::ZERO;
@@ -368,10 +368,9 @@ impl Canvas {
                     }
                 }
                 let c = (sum / (FINE * FINE) as f32).to_array();
-                let [r, g, b] = c.map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8);
-                out.push(egui::Color32::from_rgb(r, g, b));
+                out.extend(c.map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8));
             }
         }
-        egui::ColorImage::new([SIDE, SIDE], out)
+        egui::ColorImage::from_rgb([SIDE, SIDE], &out)
     }
 }

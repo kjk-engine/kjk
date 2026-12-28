@@ -99,7 +99,7 @@ fn shrunk(
         let share = from[axis] + (to[axis] - from[axis]) * at as f32 / size[axis] as f32;
         ((share * sides[axis] as f32) as usize).min(sides[axis])
     };
-    let mut out = Vec::with_capacity(size[0] * size[1]);
+    let mut out = Vec::with_capacity(size[0] * size[1] * 3);
     for y in 0..size[1] {
         let rows = edge(1, y)..edge(1, y + 1).max(edge(1, y) + 1).min(sides[1]);
         for x in 0..size[0] {
@@ -117,9 +117,8 @@ fn shrunk(
                     count += 1.0;
                 }
             }
-            let color = sum.map(|x| (x / count.max(1.0)) as u8);
-            out.push(egui::Color32::from_rgb(color[0], color[1], color[2]));
+            out.extend(sum.map(|x| (x / count.max(1.0)) as u8));
         }
     }
-    ColorImage::new(size, out)
+    ColorImage::from_rgb(size, &out)
 }

@@ -3156,7 +3156,7 @@ pub(crate) fn draw_mpfb_section(
                 );
             });
             if let Some(ref err) = cs.mpfb.last_error {
-                ui.colored_label(egui::Color32::from_rgb(255, 110, 95), err);
+                ui.colored_label(crate::theme::ERROR, err);
             }
 
             // Action bar (zero Blender-blocking buttons in native MHR live mode!)
@@ -3436,10 +3436,9 @@ pub(crate) fn draw_mpfb_section(
                     {
                         ui.horizontal_wrapped(|ui| {
                             let cur_c = cs.mpfb.active_recipe().appearance.underwear_color.clone();
-                            for &(id, label, [r, g, b]) in UNDERWEAR_COLORS {
+                            for &(id, label, color) in UNDERWEAR_COLORS {
                                 let selected = cur_c.eq_ignore_ascii_case(id);
-                                let swatch = egui::Color32::from_rgb(r, g, b);
-                                let btn = egui::Button::new(label).fill(swatch).selected(selected);
+                                let btn = crate::theme::swatch(label, color).selected(selected);
                                 if ui.add(btn).clicked() {
                                     cs.mpfb.active_recipe_mut().appearance.underwear_color =
                                         id.into();

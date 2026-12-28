@@ -183,8 +183,7 @@ pub(super) fn group(
 }
 
 pub(super) fn paint(color: [f32; 3]) -> Color32 {
-    let [r, g, b] = bytes(color);
-    Color32::from_rgb(r, g, b)
+    theme::of_thing(bytes(color))
 }
 
 fn bytes(color: [f32; 3]) -> [u8; 3] {
@@ -254,7 +253,7 @@ pub(super) fn tile(
     painter.rect_filled(face, 4.0, theme::SURFACE_RAISED);
     if let Some(picture) = picture {
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        painter.image(picture.id(), face.shrink(1.0), whole, Color32::WHITE);
+        painter.image(picture.id(), face.shrink(1.0), whole, theme::NO_TINT);
     }
     let edge = if chosen {
         Stroke::new(2.0, theme::INK_BRIGHT)

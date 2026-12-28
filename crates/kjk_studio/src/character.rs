@@ -5100,19 +5100,13 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
                     for &(_, idx) in &matches {
                         let meta = &cs.clip_catalog[idx];
                         let is_active = active_id.eq_ignore_ascii_case(&meta.id);
-                        let row_fill = if is_active {
-                            theme::SURFACE_RAISED
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        };
-                        let row_stroke = if is_active {
-                            egui::Stroke::new(1.0, theme::INK_BRIGHT)
-                        } else {
-                            egui::Stroke::NONE
-                        };
-                        let resp = egui::Frame::new()
-                            .fill(row_fill)
-                            .stroke(row_stroke)
+                        let mut row = egui::Frame::new();
+                        if is_active {
+                            row = row
+                                .fill(theme::SURFACE_RAISED)
+                                .stroke(egui::Stroke::new(1.0, theme::INK_BRIGHT));
+                        }
+                        let resp = row
                             .corner_radius(egui::CornerRadius::same(4))
                             .inner_margin(egui::Margin::symmetric(6, 4))
                             .show(ui, |ui| {
