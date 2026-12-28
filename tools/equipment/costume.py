@@ -41,7 +41,7 @@ from pathlib import Path
 
 import numpy as np
 import scipy.sparse as sp
-from scipy import ndimage
+from scipy import interpolate, ndimage
 
 import bind
 import build
@@ -220,6 +220,13 @@ class Shoe(cl.Boots):
         """How far places lie below the upper edge, in metres along the shin."""
         u, t = chart.place(x)
         return (t - cl.line(self.p["top"], u)) / 100 * chart.length
+
+    def sole(self, size: float = 0.005) -> dict:
+        """The sole of `cloth_layers.Boots`. Its arch lies 2 mm above the floor there, and our foot would come through it, so it lies lower."""
+        m = super().sole(size)
+        under = (core.normals(m["v"], m["f"])[:, 1] < -0.5) & (m["v"][:, 1] < 0.004)
+        m["v"][under, 1] = np.minimum(m["v"][under, 1], -0.0008)
+        return m
 
     def band(self, x):
         """The trim along the upper edge, cut from the leather below it."""
@@ -417,9 +424,96 @@ def with_back(m: dict, thick: float) -> dict:
     return {**{k: a for k, a in m.items() if k not in more}, **together([m, more])}
 
 
-def seated(w: Body, m: dict, into: float = 0.005, least: float = -9.0, down: tuple | None = None) -> dict:
+def clear_line(w: Body, line, inside, most: float = 0.005, step: float = 0.001, calm: float = 0.2):
+    """How far each point of a closed edge `line` moves along the skin, so that no small tip of a skin triangle sticks out beside the edge.
+
+    The triangles of our skin are up to 2 cm wide. Where an edge cuts a corner off one of them, this corner shows on some bodies and not on
+    others. So the edge runs either over the corner or clearly beside it. `inside` are places within the piece next to the points of the line.
+    The way of all points together is the best one for the whole edge. `calm` says how much each bend of the edge costs."""
+    skin = w.skin
+    foot, tri, _, _ = w.surf.closest(line)
+    count = max(int(np.linalg.norm(foot - np.roll(foot, 1, 0), axis=1).sum() / step), 8)
+    loop = np.r_[foot, foot[:1]]
+    long = np.r_[0, np.cumsum(np.linalg.norm(np.diff(loop, axis=0), axis=1))]
+    at = np.arange(count) * long[-1] / count
+    p = np.stack([np.interp(at, long, loop[:, k]) for k in range(3)], 1)
+    q = np.stack([np.interp(at, long, np.r_[a, a[:1]]) for a in w.surf.fn[tri].T], 1)
+    n = core.unit(ndimage.gaussian_filter1d(q, 4, axis=0, mode="wrap"))
+    t = core.unit(ndimage.gaussian_filter1d(np.roll(p, -1, 0) - np.roll(p, 1, 0), 3, axis=0, mode="wrap"))
+    out = core.unit(np.cross(t, n))
+    near = core.B.cKDTree(p).query(inside)[1]
+    out = out * np.sign((out[near] * (p[near] - inside)).sum())
+    # The corners of the skin beside the edge, and how high the triangles at them are.
+    e = np.unique(np.sort(np.concatenate([skin.f[:, [0, 1]], skin.f[:, [1, 2]], skin.f[:, [2, 0]]]), 1), axis=0)
+    size = np.linalg.norm(skin.v[e[:, 0]] - skin.v[e[:, 1]], axis=1)
+    high = 0.87 * np.bincount(e.ravel(), np.repeat(size, 2), len(skin.v)) / np.maximum(np.bincount(e.ravel(), minlength=len(skin.v)), 1)
+    d, k = core.B.cKDTree(p).query(skin.v, distance_upper_bound=0.012)
+    i = np.nonzero(np.isfinite(d) & (high > 0))[0]
+    k, r = k[i], skin.v[i] - p[k[i]]
+    i, k, r = (a[np.abs((r * n[k]).sum(1)) < 0.005] for a in (i, k, r))
+    side, high = (r * out[k]).sum(1), high[i]
+    ways = np.arange(-most, most + 1e-9, 0.00025)
+    cost = np.tile(4e-4 * (ways / 0.001) ** 2, (count, 1))
+    left = side[:, None] - ways                                  # how far each corner lies outside of the moved edge
+    band = 0.34 * high[:, None]                                  # From there on more than 5 % of a triangle shows, and it is no covered skin any more.
+    # A corner less than 3 mm inside of the edge shows where the piece slides a little on another body.
+    price = np.where(left > -0.0007, 0.4 + ((left + 0.0007) / (band + 0.0007)).clip(0, 1) ** 2, 0.4 * (1 + (left + 0.0007) / 0.003).clip(0, 1))
+    np.add.at(cost, k, np.where(left < band, price, 0) * (high[:, None] / 0.012) ** 2)
+    # The best way around in pieces of 8 mm, for twice the edge, so that its end fits its beginning. The price of a bend keeps the edge from waving.
+    ways, cost = ways[::2], cost[:, ::2]
+    knots = np.round(np.linspace(0, count, max(round(count * step / 0.008), 4) + 1)).astype(int)
+    n, pieces = len(ways), []
+    for a, b in zip(knots, knots[1:]):
+        t = np.arange(b - a)[:, None, None] / (b - a)
+        at_way = np.arange(n)[None, :, None] * (1 - t) + np.arange(n)[None, None, :] * t
+        low = np.floor(at_way).astype(int).clip(0, n - 2)
+        row = np.arange(a, b)[:, None, None]
+        pieces.append((cost[row, low] * (low + 1 - at_way) + cost[row, low + 1] * (at_way - low)).sum(0))
+    bend = np.arange(n)
+    bend = calm * (bend[:, None, None] - 2 * bend[None, :, None] + bend[None, None, :]) ** 2 / 4
+    best, back, m = pieces[0], [], len(pieces)
+    for a in range(1, 2 * m):
+        some = best[:, :, None] + bend
+        back.append(some.argmin(0))
+        best = some.min(0) + pieces[a % m]
+    i, j = np.unravel_index(best.argmin(), best.shape)
+    path = [j, i]
+    for b in back[::-1]:
+        i, j = b[i, j], i
+        path.append(i)
+    path = ways[np.array(path[::-1])[m // 2 : m // 2 + m]]
+    knot = np.roll(path, m // 2)
+    s = interpolate.CubicSpline(knots, np.r_[knot, knot[0]], bc_type="periodic")(np.arange(count))
+    was, now = (int(((x > 0) & (x < 0.32 * high)).sum()) for x in (side, side - s[k]))
+    say(f"    corners of the skin beside an edge of {100 * long[-1]:.0f} cm: {was} before, {now} after, the edge moves by {1000 * np.abs(s).max():.1f} mm at most")
+    a = np.interp(long[:-1], np.r_[at, long[-1]], np.r_[s, s[0]])
+    return a[:, None] * core.unit(np.stack([np.interp(long[:-1], np.r_[at, long[-1]], np.r_[o, o[0]]) for o in out.T], 1))
+
+
+def cleared(w: Body, m: dict, reach: float = 0.012, least: float = -9.0, only: str = "", trims=(), calm: float = 0.2) -> None:
+    """Moves the edges of a piece as `clear_line` says, and the `trims` on them too. The move runs out over `reach` metres. `only` "outer" leaves
+    the edges of holes alone, because another piece lies below them."""
+    f = m["f"][m["face"] == 0]
+    lines = [q for q in build.lines_of(layout.rim_of(f)) if len(q) > 20 and m["v"][q][:, 1].min() > least]
+    if only == "outer":
+        lines = [max(lines, key=lambda q: np.linalg.norm(m["v"][q] - np.roll(m["v"][q], 1, 0), axis=1).sum())]
+    mid, at, way = m["v"][f].mean(1), [], []
+    for q in lines:
+        near = np.unique(core.B.cKDTree(mid).query(m["v"][q], k=3)[1])
+        at.append(m["v"][q])
+        way.append(clear_line(w, m["v"][q], mid[near], calm=calm))
+    tree, way = core.B.cKDTree(np.concatenate(at)), np.concatenate(way)
+    for one in (m, *trims):
+        d, k = tree.query(one["v"], k=3)
+        c = 1 / (d + 3e-4) ** 2
+        move = np.einsum("pk,pki->pi", c / c.sum(1, keepdims=True), way[k]) * (1 - STEP(0.15 * reach, reach, d[:, 0]))[:, None]
+        one["v"], one["source"] = one["v"] + move, one["source"] + move
+
+
+def seated(w: Body, m: dict, into: float = 0.013, least: float = -9.0, down: tuple | None = None) -> dict:
     """The outer side of a soft piece with a wall at its edges that ends `into` metres below the skin. Nobody can look below the edge then, also
-    where the piece moves a little or loses points in the smaller models. So the piece needs no inner side.
+    where the piece moves a little or loses points in the smaller models. So the piece needs no inner side. The game moves covered skin inward by
+    8 mm below the smallest mesh, so the wall must go deeper than that.
 
     Edges below the height `least` stay open, such as the edge between a boot and its sole. `down` lays the edge itself on the skin: its height
     above the skin, and the distance from the edge over which the piece goes back to its own height."""
@@ -456,6 +550,7 @@ class Plain:
 
 
 CLOTH = "scarf", "cup", "belt", "boot"          # These move with the skin. What lies on them moves with them.
+CLEARED = {"scarf": {}, "cup_rim": {"only": "outer", "reach": 0.008}, "belt": {"calm": 0.5}, "boot": {"least": 0.1, "reach": 0.02}}          # Pieces whose edges lie on bare skin, see `cleared`.
 SEATED = {"scarf": {"down": (0.0015, 0.010)}, "cup": {}, "cup_rim": {}, "belt": {}, "boot": {"least": 0.1}}         # Pieces whose edges are closed down to the skin, see `seated`.
 
 
@@ -523,6 +618,13 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
             m = beads(w, q)
             for tag, sign in both:
                 pile.add(q["name"] + tag, q["material"], m if sign > 0 else cl.mirrored(m), **more)
+    # ---- the edges on bare skin
+    rows = {m["name"]: m for m in pile.rows}
+    for m in pile.rows:
+        kind, tag = (m["name"][:-2], m["name"][-2:]) if m["name"].endswith(("_l", "_r")) else (m["name"], "")
+        if kind in CLEARED:
+            say(f"  {m['name']}")
+            cleared(w, m, **CLEARED[kind], trims=[rows[kind + "_trim" + tag]] if kind + "_trim" + tag in rows else ())
     worth = {q["name"]: q["worth"] for q in [*o["parts"], *p.get("panels", []), {"name": "boot", **p["boots"]}] if "worth" in q}
     spans = {q["name"]: q["back"] / 1000 for q in o["parts"] if "back" in q}
     for k, m in enumerate(pile.rows):
@@ -663,6 +765,8 @@ def guide(name: str) -> list:
         ids = np.nonzero(m["point_part"] == own)[0]
         src = m["source"][ids]
         # The guide is the mean of the folds around each point.
+        # The game keeps the guide 3.5 mm away from the body, and farther by half the thickness of the cloth. "keep" in "guide" gives this second
+        # distance in millimetres. The cloth between two points of the guide then stays above a body that curves outward there.
         d, i = core.B.cKDTree(src[:, :2]).query(q.flat, k=40)
         c = 1 / (d + 0.006) ** 2
         c /= c.sum(1, keepdims=True)
@@ -674,7 +778,8 @@ def guide(name: str) -> list:
         above = (part == own) | np.array([n.startswith(("belt", "buckle", "stud", "bead")) for n in names] + [False])[part]
         share[above & (share <= 0)] = guides.ABOVE
         got = {"name": np.array(p["name"]), "kind": np.array("skirt"), "points": v.astype("f4"), "triangles": f.astype("u4"), "held": q.held, "bones": b["bones"], "weight": np.einsum("pk,pkb->pb", c, b["weight"][ids[i]]).astype("f4"),
-               "channels": b["channels"], "moves": np.einsum("pk,cpki->cpi", c, b["move"][:, ids[i]]).astype("f4"), "thickness": np.array(p["thick"] / 2000), "links": links.astype("u4"), "link_weights": much.astype("f4"), "share": share.astype("f4")}
+               "channels": b["channels"], "moves": np.einsum("pk,cpki->cpi", c, b["move"][:, ids[i]]).astype("f4"), "thickness": np.array(q.g.get("keep", p["thick"] / 2) / 1000), "links": links.astype("u4"), "link_weights": much.astype("f4"), "share": share.astype("f4")}
+        got.update(guides.wool(q.g))
         save(BUILD / name / (f"cloth_{p['name']}.npz" if k else "cloth.npz"), **got)
         e = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0)
         long = np.linalg.norm(v[e[:, 0]] - v[e[:, 1]], axis=1) * 100

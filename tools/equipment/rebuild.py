@@ -7,7 +7,7 @@
     python rebuild.py --all              runs every step again
     python rebuild.py h_m --until check  runs the steps up to `check` only, so that the tests of many garments come first
     python rebuild.py h_m --same maps.py runs nothing. It notes that the new maps.py gives the same files for this garment as the old one
-    python rebuild.py --body <work folder> [--mod <character mod>]
+    python rebuild.py --body <body folder> --mod <character mod>
                                          takes over a new body first, and then builds everything that it changes
 
 Use it after a change of the body, of a tool or of an outfit file. All steps of one garment take one place in the job queue of the
@@ -18,6 +18,7 @@ the export. A change in the man's file starts the woman's garment only when her 
 
 A change of a shared tool makes all garments due that use it, also when it only adds a field that they do not have. `--same` then saves the
 work, but only after somebody has compared the files of the old and the new tool byte for byte on garments of the same kind.
+It only takes Python programs. A new `cloth-check.exe`, a new list of clips and new game files always start the test of the cloth again.
 
 The weapons have their own scripts, which are not in the repository, because they are made from KOTOR's models. Their folder is
 WEAPONS, with one file for each design in `designs` (the hilts) and `designs/guns` (blasters and swords).
@@ -25,6 +26,12 @@ A weapon does not depend on the designs of other weapons, and of the lists that 
 The masks have their scripts in MASKS, with one file for each design in `shapes`.
 
 The command ends with an error when a step fails or when a garment or a weapon does not pass its tests.
+
+A new body comes from the folders of the body tools, which are only read. `--body` names either their work folder or the mod of one exported
+body in it, such as `motion/mod16`, with its parts beside it in `motion/mod16_tmp`. `--mod` names the character mod with the same body.
+The command then makes the files again that all garments and masks share (`new_body.py`). It stops before it changes anything when the
+sliders belong to another body, or when the character mod has files that `mod_remade` does not know. `--add` takes these files as well.
+With `--show`, the command only tells which files are new.
 """
 from __future__ import annotations
 
@@ -45,6 +52,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -63,6 +71,7 @@ STAMPS = BUILD.parent / "stamps"
 PAINT = "paint", "maps", "game"         # the steps that depend on the looks of an outfit file; the others only read its form
 QUEUE = Path.home() / "Tools/build-queue/gpuq.exe"
 MOD = BUILD.parent / "mod_remade"
+CLOTH = REPO / "target/cloth/release/cloth-check.exe"          # the test program of the moving cloth, as in cloth_check.py
 TABLE = "mpfb_gear/equipment.json"          # Every garment writes its rows into it, so a new row must not make the other garments due.
 (MOD / "override").mkdir(parents=True, exist_ok=True)          # a new trial folder has no mod yet
 WEAPONS = EQ / "weapons"
@@ -70,11 +79,12 @@ MASKS = EQ / "masks"
 LEVELS = 0, 1, 2
 ORDER = "build", "bind", "light", "folds", "guides", "check", "looks", "paint", "maps", "game", "cloth"          # the steps of a garment
 UNTIL = ORDER[-1]          # the last step that runs, from `--until`
-# What all garments are made from. These caches hold numbers that were worked out from the body, so they go when it changes.
-BODY = ("h4_body/mod2/mpfb_morphs/*.mpfbm", "h4_body/mod2_tmp/*/*/*_mhr.glb", "hero/body_ring_*.npz")
-CACHES = ("fitting/cache", "build/glove_*.npz")
-# What belongs to a body in the work folder of the body tools. `--body` copies these files.
-NEW_BODY = ("mhr_body_killtest/v2/*.npz", "h4_body/*.npz", "h4_body/mod2/**/*", "h4_body/mod2_tmp/**/*", "hero/*.npz", "hero/build/p_bastilah/packed/*", "hero/build/p_carthh/packed/*")
+# What belongs to a body in the work folder of the body tools. `--body` copies these files, and the body is a new one when one of them changes.
+MADE, PARTS = "h4_body/mod2", "h4_body/mod2_tmp"          # the exported body, and the parts that it was packed from
+NEW_BODY = ("mhr_v122/lod1.npz", "mhr_body_killtest/v2/*.npz", "mhr_body_killtest/v2/underwear/*.npz", "mannequin_build_tmp/mpfb?/*.md?", "h4_body/*.npz", f"{MADE}/**/*", f"{PARTS}/**/*", "hero/*.npz",
+            "hero/build/p_bastilah/packed/*", "hero/build/p_carthh/packed/*")
+# These files hold numbers that were worked out from one body, so they go when that body changes. The files `wrap_*.npz` beside them have a number of the body in their names, so they can stay.
+CACHES = {"female": ("fitting/cache/**/motion_female.npz", "build/glove_f_*.npz"), "male": ("fitting/cache/**/motion_male.npz", "build/glove_m_*.npz")}
 
 
 def weapons() -> dict[str, tuple[str, str]]:
@@ -168,11 +178,30 @@ def paintings(name: str) -> list[Path]:
     return sorted([*(p for n in first for p in (BUILD / n / "paint").glob("*_painted.png")), *(p for n in (name, other) for p in (BUILD / n / "paint").glob("*/*_painted.png"))])
 
 
+def wanted(name: str) -> list[Path]:
+    """The painted pictures that the step `paint` reads. The other body can also have paintings of looks that this garment does not have."""
+    try:
+        looks = {x["name"] for x in outfit_file.load(name, more=True).get("looks", []) if x.get("auto")}
+    except SystemExit:            # the looks have to be found again first
+        return paintings(name)
+    return [p for p in paintings(name) if p.parent.name == "paint" or p.parent.name in looks]
+
+
 def garments() -> list[str]:
     return sorted(p.stem for p in (HERE / "outfits").glob("*_[mf].json"))
 
 
 # ------------------------------------------------ which files a step reads
+
+
+def cloth_files(name: str) -> list[Path]:
+    """What the step `cloth` reads through `cloth-check`: this program, the list of the clips, and the files of the garment and its body in the mod.
+
+    The program opens them itself, so `Watch` does not hear of them. The clips come from the installed games, which do not count."""
+    from far_cloth import of_mod
+
+    return [p for p in (CLOTH, HERE / "cloth_clips.json", *of_mod(name, "male" if name[-1] == "m" else "female", MOD)) if p.is_file()]
+
 
 ARMS = "arms_out"                       # the turn of the upper arms, which only the steps in `POSED` read
 POSED = "check", "game", "cloth"
@@ -296,6 +325,8 @@ class Watch:
 
     def run(self, argv: list[str], stamp: Path) -> None:
         """Runs one program in this process, and writes down which of our files it read."""
+        # The test of the cloth takes many minutes. When somebody puts a new `cloth-check` there meanwhile, the number from before makes the step due again.
+        given = {place(p): number(str(p)) for p in cloth_files(stamp.parent.name)} if stamp.stem == "cloth" else {}
         self.read, self.wrote = set(), set()
         script = HERE / argv[0]
         sys.argv = [str(script), *argv[1:]]
@@ -310,14 +341,14 @@ class Watch:
         read, wrote = set(self.read), set(self.wrote)            # looking at a file below adds to the sets
         tidy = lambda x: str(x).replace(".new.", ".").removesuffix(".new")  # noqa: E731
         made = {os.path.normcase(os.path.abspath(tidy(p))) for p in wrote}
-        self.write(stamp, read, made)
+        self.write(stamp, read, made, given)
         # A module or a body that an earlier step has loaded is not read again. So the later steps count what the earlier steps have read.
         # The files of the garment itself are different, because each step reads them anew. A file that the step wrote does not count either.
         # `equipment.json` is one: every garment adds its rows to it, so it would make the next garment of this program due for ever.
         own = os.path.normcase(str(BUILD / stamp.parent.name)) + os.sep
         self.before |= {p for p in read if not (low := os.path.normcase(os.path.abspath(p))).startswith(own) and low not in made}
 
-    def write(self, stamp: Path, read: set, made: set) -> None:
+    def write(self, stamp: Path, read: set, made: set, given: dict) -> None:
         roots = tuple(os.path.normcase(str(p)) + os.sep for p in {REPO.resolve(), WORK.resolve(), EQ.resolve()})
         # The outfit files are counted by their contents below, and this program changes no result.
         skip = tuple(os.path.normcase(str(p)) + os.sep for p in (EQ / "venv", EQ / "tmp", STAMPS, EQ / "lib", HERE / "outfits")) + (os.path.normcase(str(HERE / "rebuild.py")), os.path.normcase(str(MOD / TABLE)))
@@ -343,7 +374,7 @@ class Watch:
         remember()
         stamp.parent.mkdir(parents=True, exist_ok=True)
         new = stamp.with_suffix(".new")
-        new.write_text(json.dumps({"files": files}, indent=0, sort_keys=True), encoding="utf-8")
+        new.write_text(json.dumps({"files": files | given}, indent=0, sort_keys=True), encoding="utf-8")
         new.replace(stamp)
 
 
@@ -354,18 +385,19 @@ def names_in(path: Path) -> set:
     """The names of the modules that a Python file loads, in all of its functions."""
     p, known = str(path), known_names
     if p not in known:
-        known[p] = out = set()
+        out = set()
         try:
-            tree = ast.parse(path.read_bytes())
+            tree = ast.walk(ast.parse(path.read_bytes()))
         except (OSError, SyntaxError):
-            return out
-        for n in ast.walk(tree):
+            tree = ()
+        for n in tree:
             if isinstance(n, ast.Import):
                 out |= {x for a in n.names for x in a.name.split(".")}
             elif isinstance(n, ast.ImportFrom):
                 out |= {*(n.module or "").split("."), *(a.name for a in n.names)}
             elif isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in LOADERS:
                 out |= {x.value.removesuffix(".py") for a in n.args for x in ast.walk(a) if isinstance(x, ast.Constant) and isinstance(x.value, str)}
+        known[p] = out            # only when it is full, because another garment may ask for it at the same moment
     return known[p]
 
 
@@ -412,6 +444,8 @@ def changed(stamp: Path, maybe: list, script: Path | None = None, own: Path | No
 
 def same(names: list, programs: list) -> None:
     """Notes that the new form of some programs gives the same files as the old one for these garments."""
+    if other := [p for p in programs if not p.endswith(".py")]:
+        raise SystemExit(f"--same only takes Python programs, and not {', '.join(other)}")
     for name in names:
         done = []
         for step, _, _ in steps(name):
@@ -433,45 +467,101 @@ def same(names: list, programs: list) -> None:
 # ------------------------------------------------ the work
 
 
-def swap(new: Path, old: Path) -> bool:
-    """Puts a copy of `new` in the place of `old` when their contents differ. `old` may be a link that others use, so it is never written over."""
-    if old.is_file() and old.stat().st_size == new.stat().st_size and number(str(old)) == number(str(new)):
-        return False
+def differs(new: Path, old: Path) -> bool:
+    return not (old.is_file() and old.stat().st_size == new.stat().st_size and number(str(old)) == number(str(new)))
+
+
+def swap(new: Path, old: Path) -> None:
+    """Puts a copy of `new` in the place of `old`, which may be a link that others use. So it is never written over."""
     old.parent.mkdir(parents=True, exist_ok=True)
     part = old.with_name(old.name + ".new")
     shutil.copyfile(new, part)
     os.replace(part, old)
-    return True
 
 
-def take_body(source: Path, mod: Path | None) -> None:
-    """Copies a new body from the work folder of the body tools, and its finished files from the mod of the characters."""
-    if source.resolve() == WORK.resolve() or not (source / "h4_body/mod2").is_dir():
-        raise SystemExit(f"{source} is not the work folder of another checkout with a body")
-    files = sorted({p for q in NEW_BODY for p in source.glob(q) if p.is_file()})
-    print(f"{sum(swap(p, WORK / p.relative_to(source)) for p in files)} of {len(files)} files of the body are new", flush=True)
+def body_files(source: Path) -> tuple[Path, dict[str, Path]]:
+    """The work folder that `source` belongs to, and the files of its body with their places in our own work folder."""
+    work = next((p for p in (source, *source.parents) if (p / "h4_body").is_dir() and (p / "mhr_body_killtest/v2").is_dir()), None)
+    if not work or work == WORK.resolve():
+        raise SystemExit(f"{source} is not a body in the work folder of another checkout")
+    files = {p.relative_to(work).as_posix(): p for q in NEW_BODY for p in work.glob(q) if p.is_file()}
+    if source != work:          # one exported body, which stands in for the one in `h4_body`
+        files = {r: p for r, p in files.items() if not r.startswith((f"{MADE}/", f"{PARTS}/"))}
+        for top, place in ((source, MADE), (source.with_name(source.name + "_tmp"), PARTS)):
+            files |= {f"{place}/{p.relative_to(top).as_posix()}": p for p in top.rglob("*") if p.is_file()}
+    for part in (f"{MADE}/override/p_bastilaba.mdl", f"{MADE}/override/p_carthba.mdl", f"{PARTS}/female/mpfbf/p_bastilaba_mhr.glb", f"{PARTS}/male/mpfbm/p_carthba_mhr.glb"):
+        if part not in files:
+            raise SystemExit(f"{source} has no {part.partition('/')[2]}, so it is not a whole body")
+    return work, files
+
+
+def take_body(source: Path, mod: Path | None, add: bool, show: bool) -> None:
+    """Copies a new body from the folders of the body tools, and its finished files from the mod of the characters. Nothing changes before all questions are answered."""
+    if BUILD != EQ / "build":
+        raise SystemExit("EQUIPMENT_BUILD only moves the garments. A trial with another body needs a copy of the whole work folder")
+    start = time.time()
+    work, files = body_files(source.resolve())
+    new = {r: p for r, p in files.items() if differs(p, WORK / r)}
+    print(f"{len(new)} of {len(files)} files of the body are new", flush=True)
+    if "hero/build/p_bastilah/packed/p_bastilah.glb" not in files:
+        print(f"{work} has no packed heads (hero/build), so ours stay", flush=True)
+    if any(r.startswith(f"{MADE}/override/") and r.endswith((".mdl", ".mdx")) for r in new) and not mod:
+        raise SystemExit("The models of the body are new. Name the character mod with this body as well (--mod)")
+    pairs = {WORK / r: p for r, p in new.items()}
     if mod:
-        mine = [p for p in MOD.rglob("*") if p.is_file() and p.name != "equipment.json" and (mod / p.relative_to(MOD)).is_file()]
-        print(f"{sum(swap(mod / p.relative_to(MOD), p) for p in mine)} of {len(mine)} files of the characters are new", flush=True)
+        theirs = {p.relative_to(mod).as_posix(): p for p in sorted(mod.rglob("*")) if p.is_file() and p.name not in ("mod.toml", "equipment.json")}
+        if "override/p_bastilaba.mdl" not in theirs:
+            raise SystemExit(f"{mod} is not a mod with the new characters")
+        extra = [r for r in theirs if not (MOD / r).is_file()]
+        if extra and not add:
+            groups = Counter(f"{r.partition('/')[0]}/*{Path(r).suffix}" for r in extra)
+            raise SystemExit(f"The character mod has {len(extra)} files that mod_remade does not know, so nothing was copied:\n" + "\n".join(f"  {n:4} {k}" for k, n in groups.most_common())
+                             + "\nUse --add to take them as well")
+        ours = {MOD / r: p for r, p in theirs.items() if differs(p, MOD / r)}
+        print(f"{len(ours)} of {len(theirs)} files of the characters are new", flush=True)
+        pairs |= ours
+    if show:
+        return
+    if pairs and subprocess.run([sys.executable, str(HERE / "new_body.py"), "fits"], env=os.environ | {"MPFB_WORK_DIR": str(work), "PYTHONUTF8": "1"}).returncode:
+        raise SystemExit("The sliders in this folder belong to another body, so nothing was copied")
+    for old, p in pairs.items():
+        swap(p, old)
+    if late := [p for p in pairs.values() if p.stat().st_mtime > start]:
+        raise SystemExit(f"{late[0]} changed while it was copied. Run the command again when the body is finished")
+
+
+def whose(file: str) -> set[str]:
+    """The bodies that a file belongs to. A file whose path names none of them, or both of them, counts for both."""
+    name = file.lower().removesuffix(".mpfbm").replace("female", "woman")
+    found = {g for g, words in {"female": ("woman", "mpfbf", "bastila"), "male": ("male", "mpfbm", "carth")}.items() if any(w in name for w in words)}
+    return found or set(CACHES)
 
 
 def fresh_body(show: bool) -> None:
-    """Throws the caches away when the body is a new one."""
-    files = sorted(p for q in BODY for p in WORK.glob(q))
-    now = {str(p.relative_to(WORK)): number(str(p)) for p in files}
+    """Throws the caches of a body away when it is a new one, and makes the files again that all garments and masks share."""
+    now = {p.relative_to(WORK).as_posix(): number(str(p)) for q in NEW_BODY for p in sorted(WORK.glob(q)) if p.is_file()}
     path = STAMPS / "body.json"
-    was = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-    if was == now:
-        return
-    print("The body is a new one." if was else "The body was not known yet.", flush=True)
-    if show:
-        return
-    if was:
-        for q in CACHES:
-            for p in EQ.glob(q):
-                shutil.rmtree(p) if p.is_dir() else p.unlink()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(now, indent=1), encoding="utf-8")
+    remember()
+    was = held = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    if was and (old := {k: v for k, v in was.items() if "\\" in k}):          # an older list, which held only a few of the files
+        was = now | {k.replace("\\", "/"): v for k, v in old.items()}
+    if was != now:
+        print("The body is a new one." if was else "The body was not known yet.", flush=True)
+        if show:
+            return
+        if was and BUILD == EQ / "build":
+            sides = set().union(*(whose(k) for k in was.keys() | now.keys() if was.get(k) != now.get(k)))
+            print(f"The stored poses and gloves of the {' and the '.join(sorted(sides))} body are thrown away", flush=True)
+            for p in [p for g in sides for q in CACHES[g] for p in EQ.glob(q)]:
+                p.unlink()
+            command = [sys.executable, str(HERE / "new_body.py")]
+            if "GPUQ_HELD" not in os.environ:
+                command = [str(QUEUE), "--gb", "0", "--ram", "6", "--", *command]
+            if subprocess.run(command, env=os.environ | {"PYTHONUTF8": "1"}).returncode:
+                raise SystemExit("The files that all garments share were not made. The next run makes them again")
+    if held != now and not show:
+        path.write_text(json.dumps(now, indent=1), encoding="utf-8")
 
 
 _print, _watch = threading.Lock(), None
@@ -524,8 +614,8 @@ def no_hang(name: str) -> None:
 
 
 def due(name: str, step: str) -> str:
-    # Files that somebody else puts there: the paintings, and what the tools have read from them.
-    new = {"maps": lambda: sorted((BUILD / name).glob("detail*.npz")), "game": lambda: [BUILD / name / "maps" / x["name"] / f"0_{k}.png" for x in outfit_file.ready(name)["looks"] for k in ("colour", "normal")], "paint": lambda: paintings(name)}.get(step)
+    # Files that somebody else puts there: the paintings, what the tools have read from them, and what `cloth-check` opens.
+    new = {"maps": lambda: sorted((BUILD / name).glob("detail*.npz")), "game": lambda: [BUILD / name / "maps" / x["name"] / f"0_{k}.png" for x in outfit_file.ready(name)["looks"] for k in ("colour", "normal")], "paint": lambda: wanted(name), "cloth": lambda: cloth_files(name)}.get(step)
     script = next((HERE / argv[0] for x, argv, _ in steps(name) if x == step), None)
     stamp = STAMPS / name / f"{step.replace(' ', '_')}.json"
     if step in POSED and stamp.is_file() and name in garments() and outfit_file.load(name).get(ARMS) and f"arms:{name}" not in json.loads(stamp.read_text(encoding="utf-8"))["files"]:
@@ -637,6 +727,7 @@ def main() -> int:
     p.add_argument("--same", nargs="+", metavar="PROGRAM")
     p.add_argument("--body", type=Path)
     p.add_argument("--mod", type=Path)
+    p.add_argument("--add", action="store_true")
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--until", default=UNTIL, choices=ORDER)
@@ -650,8 +741,8 @@ def main() -> int:
     if a.same:
         same([n for n in names if n not in weapons()], a.same)
         return 0
-    if a.body and not a.show:
-        take_body(a.body, a.mod)
+    if a.body:
+        take_body(a.body, a.mod, a.add, a.show)
     fresh_body(a.show)
     with ThreadPoolExecutor(a.jobs) as pool:
         wrong = [n for n, bad in zip(names, pool.map(lambda n: queued(n, a.show, a.all), names)) if bad]

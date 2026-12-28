@@ -222,16 +222,21 @@ def games(folder: Path, body: Path) -> dict:
     return {f"games/{rel}": p for rel, p in out.items()}
 
 
+def of_mod(name: str, gender: str, mod: Path) -> list[Path]:
+    """What `cloth-check` opens in the mod for this garment. `rebuild.py` also asks for this list. The models are left out while the files that name them are missing."""
+    body, outfit = (mod / "mpfb_gear" / f"{x}.kjkgear" for x in (f"body_{gender}", f"kotor_{name}"))
+    models = [about(p)["model"] for p in (body, outfit) if p.is_file()]
+    return [body, outfit, outfit.with_suffix(".mpfbm"), mod / "mpfb_morphs" / ("mpfbm.mpfbm" if gender == "male" else "mpfbf.mpfbm"),
+            *(mod / f"override/{m}.{e}" for m in models for e in ("mdl", "mdx"))]
+
+
 def files(name: str, gender: str, mod: Path, program: Path, folder: Path) -> dict:
     """What `cloth-check` opens for this garment: the name on the Colab machine and the file here."""
-    gear = {x: mod / "mpfb_gear" / x for x in (f"body_{gender}.kjkgear", f"kotor_{name}.kjkgear", f"kotor_{name}.mpfbm")}
-    bank = "mpfbm.mpfbm" if gender == "male" else "mpfbf.mpfbm"
-    out = {f"mod/mpfb_gear/{x}": p for x, p in gear.items()} | {f"mod/mpfb_morphs/{bank}": mod / "mpfb_morphs" / bank}
+    out = {f"mod/{p.relative_to(mod).as_posix()}": p for p in of_mod(name, gender, mod)}
     missing = [p for p in out.values() if not p.is_file()]
     if missing:
         raise SystemExit(f"{missing[0]} is missing.")
-    body, outfit = (about(gear[x])["model"] for x in (f"body_{gender}.kjkgear", f"kotor_{name}.kjkgear"))
-    out |= {f"mod/override/{m}.{e}": mod / f"override/{m}.{e}" for m in (body, outfit) for e in ("mdl", "mdx")}
+    body = about(mod / f"mpfb_gear/body_{gender}.kjkgear")["model"]
     return out | games(folder / "games", mod / f"override/{body}.mdl") | {program.name: program, "clips.json": HERE / "cloth_clips.json"}
 
 

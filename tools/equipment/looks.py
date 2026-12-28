@@ -13,7 +13,7 @@ The panel lines, stripes and signs of a look are not written down at all. A pain
 colour of a plate then comes from the painting. The details of the first look stay only where the original texture shows the same thing at
 this place, as on a belt that is the same in all looks. `outfit_file.py` puts all of this together.
 
-The first look can have five more fields for this tool:
+The first look can have six more fields for this tool:
 - `"colour_of": {"pocket/tab": "pocket/pocket"}` gives the material `tab` on the pocket the colour of the pocket in all other looks. It is for
   small things whose colour cannot be read, such as a tab, the slot of a buckle or a strap beside a bright plate.
 - `"by_hand": {"k1_06": {"thigh_strap/yellow": [0.25, 0.19, 0.14]}}` writes down a colour of one look that this tool reads wrongly, because
@@ -23,6 +23,10 @@ The first look can have five more fields for this tool:
   whole colour from the painting, and cloth and leather only take lines and signs from it.
 - `"layers_hang": true` is for clothes with loose layers, such as a skirt over trousers. The original only has one sheet there, and it shows the
   skirt. Places of the trousers below the skirt then do not count for the colour of the trousers.
+- `"seen_in": {"trousers": [[-0.3, 0.44, 0.02], [0.3, 0.62, 0.3]]}` names a box around the places of a part where the original shows it, as its
+  lowest and its highest corner in metres (to the left, upwards and to the front). The colour of the part is read only inside the box. The old
+  robes show their trousers only at the front of the knees. Their backs are painted almost black, and a dark round shape hangs between the
+  halves of the skirt, where our garment has trousers.
 
 A detail with the field `only` (see `maps.py`) and a `material` is a piece of another cloth, such as the sleeves of a tunic. It stays in all
 looks and gets a colour of its own, which is read at its own places.
@@ -247,10 +251,15 @@ def make(name: str) -> list:
     found: dict = {}
     details = first.get("details", [])
     at = [places(c, d) for d in details]
+    here = set(all_of)
     for d, i in zip(details, at):
         # A detail with `only` is a piece of another cloth, such as the sleeves of a tunic. The rest of the layer has its own colour.
         for key in [k for k in all_of if "only" in d and "material" in d and k.split("/")[0] == shared(d["in"])]:
             all_of[key] = np.setdiff1d(all_of[key], i)
+    for part, (low, high) in first.get("seen_in", {}).items():
+        inside = ((c.pos >= T(low)) & (c.pos <= T(high))).all(1).cpu().numpy()
+        for key in [k for k in all_of if k.split("/")[0] == part]:
+            all_of[key] = all_of[key][inside[all_of[key]]]
     # The first look can say that a material is another one in the other looks, such as quilts on the chest that are painted plates there.
     others = {k: {**m, **({"stained": 0} if m.get("stained") else {}), **first.get("others", {}).get(k, {})} for k, m in first["materials"].items()}
     others = {k: {a: b for a, b in m.items() if b is not None} for k, m in others.items()}
@@ -316,8 +325,9 @@ def make(name: str) -> list:
                 colours[key] = colours[other]
                 average.update({key: average[other]} if other in average else {})          # a detail has no average
         # What somebody has written down for one look counts more than the rule for all looks. A plate that is only drawn, such as the front of
-        # a belt, has no colour from the original, so it takes what is written down.
-        known = {*colours, *(f"{shared(part)}/{kind}" for part, kind in sewn)}
+        # a belt, has no colour from the original, so it takes what is written down. The same goes for a small clip, and for a tunic that the pieces
+        # of several looks cover completely.
+        known = {*colours, *here, *(f"{shared(part)}/{kind}" for part, kind in sewn)}
         colours.update({k: x for k, x in first.get("by_hand", {}).get(f"{game}_{number:02}", {}).items() if k in known})
         keep, seen = [], {}
         for k, (d, i) in enumerate(zip(details, at)):

@@ -20,7 +20,7 @@ import textures
 from bank_file import BankFile, carry_row, pack_row
 from outfit import Result, source_path
 from place import Skin
-from model_space import BANK, BODIES, UV, mhr, places, short, to_body, to_mesh
+from model_space import BANK, BODIES, UV, mhr, numbers, places, short, to_body, to_mesh
 from underwear import underwear
 
 FORBIDDEN = [c.WORK / "mod_mhr_character", c.WORK / "h4_body", c.WORK / "checkpoints", c.HERO / "stage", c.HERO / "cast"]
@@ -135,6 +135,8 @@ class Dressed:
         self.old, entries, report = {}, [], {}
         skin_id = None
         parts = []
+        bare = [g["meshes"][nd["mesh"]]["primitives"][0]["attributes"] for nd in nodes if "mesh" in nd and "bare" in nd["name"]]
+        bare = (to_body(acc(bare[0]["POSITION"]).astype(np.float64)), acc(bare[0]["TEXCOORD_0"]).astype(np.float64)) if bare else None
         for i, nd in enumerate(nodes):
             if "mesh" not in nd:
                 continue
@@ -149,7 +151,7 @@ class Dressed:
                 continue
             mine = to_body(v.astype(np.float64))
             bitmap = g["materials"][p["material"]]["name"]
-            drop, moved, n = self.change(nd["name"], mine, f, n)
+            drop, moved, n = self.change(nd["name"], mine, uv, bare, f, n)
             got = cut(moved, to_body(n), uv, f, j, w, drop)
             self.old[nd["name"]] = (mine, uv, got[-1])
             parts.append(Part(nd["name"], bitmap, *got))
@@ -193,16 +195,13 @@ class Dressed:
         report["pack"] = json.loads(text) if text and text.lstrip().startswith("{") else text
         return report
 
-    def change(self, name, v, f, n):
+    def change(self, name, v, uv, bare, f, n):
         """What a mesh of the body loses below the clothes, and its new form when the clothes hold the chest in another way."""
         b = c.body(self.gender)
         if "underwear" in name:
             part = underwear(self.gender).at[name]
             return np.any([np.zeros(len(f), bool)] + [o.hide_under[part] for o in self.outfits], 0), v, n
-        worn = b["v"] + b["held"]
-        d, i = c.B.cKDTree(worn).query(v)
-        if d.max() > 2e-4:
-            raise ValueError(f"{name}: the model has another body than the sliders ({1000 * d.max():.2f} mm)")
+        i = numbers(name, v, uv, b, bare)
         key = {tuple(sorted(t)): k for k, t in enumerate(b["f"].tolist())}
         # Points on the same place may have several numbers, so triangles that are not found are kept.
         tri = np.array([key.get(tuple(sorted(t)), -1) for t in i[f].tolist()])

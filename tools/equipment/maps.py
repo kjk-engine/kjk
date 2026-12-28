@@ -39,12 +39,15 @@ A layer can consist of two kinds of cloth, such as a tunic with other sleeves. `
 arm does not reach the chest: {"in": "tunic", "on": "upperarm", "only": ["upperarm", "forearm", "hand"], "do": "step", "height": 0, "material":
 "sleeve", "outline": ...}. In the other looks this material gets its own colour.
 
+With "along": "hem" the `inset` of a layer runs only beside the open edges that lie level, so a thread leaves out the edges of a slit.
+
 With "along": "panels" the `inset` of a layer runs beside the seams between its panels (`cut.py`), on both sides. A layer without panels is left out.
 
 The `inset` of a layer runs along the real edge of its cloth. This also holds for a layer that has an entry in `parts` with an `outline`, such
 as the tunic of b_m. Its outline is only a place for the tools that build it, so no hem is drawn along it.
 
-The `colour` of a stitch or a seam is the colour of the thread. "cloth" takes the colour of the cloth below it, a little closer to grey.
+The `colour` of a stitch or a seam is the colour of the thread. "cloth" takes the colour of the cloth below it, a little closer to grey. "dye" takes a
+thread in the same dye: a little paler on dark things and a little darker on pale ones. Narrow things with a strong colour keep it that way.
 """
 from __future__ import annotations
 
@@ -163,6 +166,17 @@ def level(c: Canvas, i: torch.Tensor, e: torch.Tensor, metres: float) -> torch.T
     return sure * plane + (1 - sure) * e
 
 
+def level_rim(c: Canvas, name: str) -> np.ndarray:
+    """The open edges of a layer that run level, such as the hem of a skirt, without the edges of a slit."""
+    import layout
+
+    m = c.mesh
+    e = layout.rim_of(m["f"][(m["part"] == c.names.index(name)) & (m["face"] == 0)])
+    e = e[(np.abs(m["deep"][e]) < 1e-4).all(1)]
+    way = m["v"][e[:, 1]] - m["v"][e[:, 0]]
+    return e[np.abs(way[:, 1]) < 0.7 * np.linalg.norm(way, axis=1)]
+
+
 def relief(c: Canvas, details: list) -> list:
     """Cuts the details into the height, and gives the places that need another colour later."""
     later = []
@@ -196,7 +210,9 @@ def relief(c: Canvas, details: list) -> list:
                     lines = cut.seams(c, n)
                     if not len(lines[0]):
                         continue
-                e, run = c.rim(n, i, *lines) if d.get("along") == "panels" else c.rim(n, i)
+                elif d.get("along") == "hem":
+                    lines = [level_rim(c, n)]
+                e, run = c.rim(n, i, *lines) if "along" in d else c.rim(n, i)
                 e = e - mm("inset", 0)
             elif "inset" in d:
                 part, at = c.parts[n][1], c.source[i].cpu().numpy().astype(float)
@@ -206,7 +222,8 @@ def relief(c: Canvas, details: list) -> list:
                 closed = "outline" in d
                 q = to(np.array(d.get("outline") or d["line"], float))
                 q = outlines.rounded(q, mm("corner", 2)) if closed else soft_line(q, False, d.get("round", 0))
-                box = torch.nonzero(((xy > T(q.min(0) - 0.02)) & (xy < T(q.max(0) + 0.02))).all(1))[:, 0]
+                room = max(0.02, mm("soft", 1.0) / 2)
+                box = torch.nonzero(((xy > T(q.min(0) - room)) & (xy < T(q.max(0) + room))).all(1))[:, 0]
                 i, xy = i[box], xy[box]
                 if not len(i):
                     continue
@@ -372,7 +389,8 @@ def paint(c: Canvas, look: dict) -> None:
         elif what == "paint":
             old = c.base[i].mean(1)
             flat = T(materials.lin(d["colour"]))
-            kind = colours.get(d.get("over", "plate"), {}).get("colour", (0.8, 0.8, 0.8))
+            over = d.get("over", "plate")          # The material below, or its colour on one part, such as `trousers/trousers`.
+            kind = look.get("colours", {}).get(over) or colours.get(over, {}).get("colour", (0.8, 0.8, 0.8))
             wear = (old / float(materials.lin(kind).mean())).clamp(0.15, 1.15)
             keep = m * ramp(c.noise(i, 0.012, 91, 4) + 0.35 * (c.noise(i, 0.0035, 92, 2) - 0.5), 0.10, 0.22) * (1 - c.metal[i])
             keep = m if d.get("dyed") else keep          # Dye in cloth does not chip off as lacquer does.
@@ -384,7 +402,10 @@ def paint(c: Canvas, look: dict) -> None:
 
             worn.hem_colour(c, i, m, d, look)
         elif what == "stitch":
-            thread = c.base[i] * 0.7 + 0.05 if d.get("colour") == "cloth" else materials.lin(d.get("colour", (0.35, 0.32, 0.27)))
+            if d.get("colour") == "dye":
+                thread = c.base[i] * (1.6 - 0.95 * ramp(c.base[i].mean(1, keepdim=True), 0.04, 0.12))
+            else:
+                thread = c.base[i] * 0.7 + 0.05 if d.get("colour") == "cloth" else materials.lin(d.get("colour", (0.35, 0.32, 0.27)))
             c.mix(i, m * 0.8, thread, 0.8, 0.0)
 
 

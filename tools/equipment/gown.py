@@ -17,7 +17,9 @@ The field `gown` has these keys. Heights are in centimetres above the floor, ang
     boots      the same for the boots
     skirt      top (hidden below the vest), hem, thick, pleats (their number), deep (their depth at the hem), hang (the folds of the cloth between
                them), room (the least distance to the legs), legs (how much the hem follows the thighs), below (the first name of the
-               parts that the skirt hangs from) and guide (columns, rows, first, ease, seat, slip, soft)
+               parts that the skirt hangs from), slit (a hidden opening in the fold in the middle of the back: high, the height of its upper
+               end, flap, the degrees that one panel goes on below the other, and under, how far below) and guide (columns, rows, first,
+               ease, seat, slip, soft)
     links      oval rings that hold the skirt: at (angles for the left side), size (width and height), rod (the diameter), strap (the width)
     cowl       edge (the lower edge as angle and height), top (the upper edge in the same way), hood (half of its width, its depth and the
                height of its middle), round (the form of its tip), folds in front and behind, room, thick
@@ -231,7 +233,7 @@ class Gown:
         wide = np.pad(self.radius, ((4, 4), (0, 0)), mode="wrap")
         return ndimage.map_coordinates(wide, [np.asarray(u) % 360 / 3 + 4, np.clip((np.asarray(y) - self.gy[0]) / 0.01, 0, len(self.gy) - 1.001)], order=1, mode="nearest")
 
-    def folds(self, u, y):
+    def folds(self, u, y, pleats: float = 1.0):
         """Knife pleats that all look away from the front, and softer folds of the cloth between them."""
 
         p, down = self.p, np.maximum(self.low - y, 0)
@@ -250,7 +252,7 @@ class Gown:
         q = p.get("hang", {})
         like = SimpleNamespace(p={"seed": q.get("seed", 3), "space": q.get("space", 130), "fold": 1000}, mean=0.22, hoop=SimpleNamespace(lower=lambda u: self.low))
         wave = cl.Skirt.hang(like, np.c_[np.radians(np.asarray(u) % 360) * 0.22, y])
-        return (saw * tall + wave * q.get("deep", 14) / 1000 * STEP(0.08, 0.8, down)) * STEP(0.002, 0.03, down)
+        return (saw * tall * pleats + wave * q.get("deep", 14) / 1000 * STEP(0.08, 0.8, down)) * STEP(0.002, 0.03, down)
 
     def point(self, u, y, more=0.0):
         r = self.reach(u, y) + self.folds(u, y) + more
@@ -265,9 +267,48 @@ class Gown:
         i = np.arange(n * rows).reshape(n, rows)
         a, b, c, d = i[:, :-1], np.roll(i, -1, 0)[:, :-1], i[:, 1:], np.roll(i, -1, 0)[:, 1:]
         f = np.stack([np.stack([a, c, d], -1), np.stack([a, d, b], -1)], 2).reshape(-1, 3)
+        if "slit" in self.p:
+            v, f = self.slit(v, f, i, u[:, 0], y[0])
         if ((v - self.axis) * core.normals(v, f))[:, [0, 2]].sum() < 0:
             f = f[:, ::-1]
         return v, f
+
+    def slit(self, v, f, i, u, y):
+        """Opens the sheet in the fold in the middle of the back. The panel on the character's left side goes on below the other one, so that
+        nothing shows between the two at rest. `i` has the number of each point, with one row for each angle `u` and one column for each height `y`."""
+        p = self.p["slit"]
+        high, wide, under = p["high"] / 100, p.get("flap", 8.0), p.get("under", 4.2) / 1000
+        c = int(np.abs(u - 180).argmin())
+        low = np.nonzero(y < high)[0]
+        # The panels part slowly below the upper end of the slit.
+        deep = under * STEP(0.0, 0.04, high - y)
+        part = lambda a: STEP(-2.5, -0.2, a - 180)  # noqa: E731
+        for k in np.nonzero((u > 177) & (u <= 180.01))[0]:
+            a = np.radians(u[k])
+            v[i[k]] -= np.stack([np.sin(a) * deep, 0 * deep, np.cos(a) * deep], -1) * part(u[k])
+        # The other panel gets an edge of its own.
+        mine = len(v) + np.arange(len(low))
+        own = np.full(len(y), -1)
+        own[low] = mine
+        edge = self.point(np.full(len(low), 180.4), y[low])
+        at = np.isin(f, i[c, low]) & (np.isin(f, i[c + 1]).any(1))[:, None]
+        back = {int(a): int(b) for a, b in zip(i[c, low], mine)}
+        f = f.copy()
+        f[at] = [back[int(k)] for k in f[at]]
+        v = np.r_[v, edge]
+        # The flap begins as a point at the upper end of the slit.
+        steps = max(3, int(round(np.radians(wide) * 0.23 / 0.0045)))
+        broad = wide * np.clip((high - y[low]) / 0.06, 0.15, 1)
+        t = np.arange(1, steps + 1) / steps
+        uu, yy = 180 + broad[None] * t[:, None], np.repeat(y[low][None], steps, 0)
+        r = self.reach(uu, yy) + self.folds(uu.ravel(), yy.ravel(), 0.0).reshape(uu.shape) - deep[low][None]
+        a = np.radians(uu)
+        flap = self.axis + np.stack([np.sin(a) * r, yy, np.cos(a) * r], -1)
+        ids = np.r_[i[c, low][None], len(v) + np.arange(steps * len(low)).reshape(steps, -1)]
+        a, b, d, e = ids[:-1, :-1], ids[1:, :-1], ids[:-1, 1:], ids[1:, 1:]
+        more = np.stack([np.stack([a, d, e], -1), np.stack([a, e, b], -1)], 2).reshape(-1, 3)
+        tip = np.full(steps, i[c, low[0] - 1])
+        return np.r_[v, flap.reshape(-1, 3)], np.r_[f, more, np.stack([tip, ids[:-1, 0], ids[1:, 0]], 1)]
 
 
 # ------------------------------------------------ the rings that hold the skirt
@@ -635,6 +676,50 @@ def build_all(name: str) -> dict:
 # ------------------------------------------------ the guide
 
 
+def opened(ring, high: float) -> None:
+    """Opens the guide in the middle of the back, below the row that is nearest to the height `high`. This row then lies at that height."""
+    rows = len(ring.s)
+    r = 1 + int(np.abs(ring.top - ring.s[1:-1] * (ring.top - ring.h[0]) - high).argmin())
+    ring.s[r] = (ring.top - high) / (ring.top - ring.h[0])
+    ring.flat[:, 1] = (ring.top - ring.s[None] * (ring.top - ring.h[:-1, None])).ravel()
+    new = len(ring.flat) + np.arange(rows - r - 1)
+    ring.id = ring.id.copy()
+    ring.id[-1, r + 1:] = new
+    ring.flat = np.r_[ring.flat, np.stack([np.full(len(new), 180.0), ring.flat[ring.id[0, r + 1:], 1]], 1)]
+    ring.held = np.r_[ring.held, np.zeros(len(new), ring.held.dtype)]
+    ring.f, ring.turn = coat.faces(ring.id, ring.u[:-1] + ring.u[1:] > 0), 0.0
+
+
+def panel(ring, x, f, high: float):
+    """The angle of each point on the opened skirt. The two panels lie on each other behind, so the angle around the body does not tell them
+    apart. This goes from point to point along the cloth below the slit and counts on beyond 180."""
+    from scipy.sparse.csgraph import breadth_first_order, connected_components
+
+    u = ring.polar(x)[0]
+    out = u.copy()
+    f = f[(x[f, 1] < high - 0.002).all(1)]
+    ids, g = np.unique(f, return_inverse=True)
+    g = g.reshape(-1, 3)
+    e = np.concatenate([g[:, [0, 1]], g[:, [1, 2]], g[:, [2, 0]]])
+    net = sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), (len(ids),) * 2).tocsr()
+    n, who = connected_components(net, directed=False)
+    size = np.bincount(who)
+    say(f"  below the slit the skirt has {n} pieces with {size.tolist()[:6]} points")
+    if size.max() < 0.98 * len(ids):
+        raise SystemExit("The skirt falls into several pieces below its slit.")
+    front = np.nonzero((who == size.argmax()) & (np.abs(u[ids]) < 20))[0][0]
+    order, before = breadth_first_order(net, front, directed=False)
+    a = u[ids]
+    for k in order[1:]:
+        a[k] = a[before[k]] + (a[k] - a[before[k]] + 180) % 360 - 180
+    # Each edge must agree with this. Otherwise the two panels still hang together somewhere.
+    if (np.abs(a[e[:, 0]] - a[e[:, 1]])[np.isin(who[e[:, 0]], size.argmax())] > 90).any():
+        raise SystemExit("The two panels hang together below the slit.")
+    say(f"  the open skirt goes from {a[order].min():.1f} to {a[order].max():.1f} degrees")
+    out[ids[order]] = a[order]
+    return out
+
+
 def guide(name: str) -> dict:
     """Writes cloth.npz, one simple closed sheet for the skirt."""
     o = pt.load(name)
@@ -651,6 +736,8 @@ def guide(name: str) -> dict:
     top = float(m["v"][kind(p.get("below", "hip"))[m["point_part"]], 1].min()) + 0.004
     flat_hem = [[-180, p["hem"]], [180, p["hem"]]]
     ring = coat.Loop({"guide": g, "middle": p.get("middle", -15), "radius": 220, "left": flat_hem, "right": flat_hem}, top)
+    if "slit" in p:
+        opened(ring, p["slit"]["high"] / 100)
     if len(ring.flat) > guides.MOST:
         raise SystemExit(f"The guide has {len(ring.flat)} points, and the game allows {guides.MOST}.")
     mine = kind("skirt")
@@ -666,13 +753,19 @@ def guide(name: str) -> dict:
     v = ring.axis * [1, 0, 1] + np.c_[np.sin(a) * rr, ring.flat[:, 1], np.cos(a) * rr]
     f = ring.f if ((v - ring.axis) * core.normals(v, ring.f))[:, [0, 2]].sum() > 0 else ring.f[:, ::-1]
     on = (mine | kind("link", "tab", "rivet"))[part]
-    ids_of, much = ring.links(x, np.zeros(len(x)))
+    along = None
+    if "slit" in p:
+        with np.load(BUILD / name / "light.npz") as z:
+            tri = np.concatenate([z[f"k{k}"][z[f"f{k}"]] for k in range(3)])
+        along = panel(ring, x, tri[(kind("skirt")[part])[tri].all(1)], p["slit"]["high"] / 100)
+    ids_of, much = ring.links(x, np.zeros(len(x)), along)
     share = np.where(on, STEP(0.0, g.get("soft", 30) / 1000, ring.top - x[:, 1]), 0)
     # What lies on the skirt, and the vest above it, are not below the cloth (see `guides.make`).
     above = on | kind(p.get("below", "hip"), "belt", "vest")[part] | (x[:, 1] > top) & (x[:, 1] < top + 0.15) & (np.hypot(x[:, 0], x[:, 2]) < 0.25)
     share[above & (share <= 0)] = guides.ABOVE
     got = {"name": np.array("skirt"), "kind": np.array("skirt"), "points": v.astype("f4"), "triangles": f.astype("u4"), "held": ring.held, "bones": b["bones"], "weight": np.einsum("pk,pkb->pb", w, b["weight"][ids[i]]).astype("f4"),
            "channels": b["channels"], "moves": np.einsum("pk,cpki->cpi", w, b["move"][:, ids[i]]).astype("f4"), "thickness": np.array(p["thick"] / 2000), "links": ids_of.astype("u4"), "link_weights": much.astype("f4"), "share": share.astype("f4")}
+    got.update(guides.wool(g))
     save(BUILD / name / "cloth.npz", **got)
     e = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0)
     long = np.linalg.norm(v[e[:, 0]] - v[e[:, 1]], axis=1) * 100

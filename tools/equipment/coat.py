@@ -466,7 +466,7 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
             return cl.Hoop
         import coat_extra
 
-        return {"Hoop": coat_extra.straps, "binding": coat_extra.binding}[what]
+        return {"Hoop": coat_extra.straps, "binding": coat_extra.binding, "behind": coat_extra.behind}[what]
 
     whole = once("original", (o["model"],), lambda: cl.Work(o))
     w = once("the figure below the coat", (o["model"],), lambda: inner(whole))
@@ -544,6 +544,8 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     q = layers["skirt"]
     for k, tag in enumerate(("r", "l")):
         x, f, _, _ = build.tidy(ski.v, ski.f[(ski.side[ski.f] == k).all(1)], [])
+        if "behind" in q:
+            x, f = extra("behind")(ski, q, x, f)
         m = sh.thicken(x, f, q["thick"] / 1000, q["thick"] / 2200)
         m["pair"] = m["sheet"].copy()
         m["thighs"] = cl.thigh_share(side, m["v"], q.get("legs", 0.7), q["top"] / 100, 0.75 * q["top"] / 100)
@@ -802,13 +804,16 @@ class Loop(guides.Ring):
     def __init__(self, p: dict, top: float) -> None:
         g = p.get("guide", {})
         n, rows = g.get("columns", 13), g.get("rows", 4)
+        # `at` names the angles of the columns on one side, from 0 in front to 180 behind. The other side is its mirror image.
+        at = np.array(g["at"], float) if "at" in g else None
+        n = n if at is None else len(np.unique(np.r_[-at, at])) - 1
         self.p, self.top, self.axis, self.mean = p, top, np.array([0, 0, p.get("middle", -8) / 1000]), p.get("radius", 170) / 1000
         u = np.linspace(-180, 180, 4001)
         h = np.minimum(guides.lower_edge(p, u), guides.lower_edge(p, -u))
         # The hem jumps at the sides of the front flap. The guide goes over from one height to the other within a few centimetres.
         h = ndimage.gaussian_filter1d(ndimage.minimum_filter1d(h, 41), 60, mode="wrap")
         self.slit = -9.0
-        self.u = np.linspace(-180, 180, n + 1)
+        self.u = np.linspace(-180, 180, n + 1) if at is None else np.unique(np.r_[-at, at])
         self.h = np.interp(self.u, u, h)
         gap = np.r_[g.get("first", 1), np.ones(rows - 2)]
         self.s = np.r_[0, np.cumsum(gap) / gap.sum()]
@@ -922,7 +927,8 @@ def guide(name: str) -> list:
             above |= (x[:, 1] > top) & (x[:, 1] < top + 0.15) & (np.hypot(x[:, 0], x[:, 2]) < 0.25)
         share[above & (share <= 0) & ~((sort == "cape") & kind("skirt")[part])] = guides.ABOVE
         got = {"name": np.array(file), "kind": np.array(sort), "points": v.astype("f4"), "triangles": f.astype("u4"), "held": ring.held, "bones": b["bones"], "weight": np.einsum("pk,pkb->pb", w, b["weight"][ids[i]]).astype("f4"),
-               "channels": b["channels"], "moves": np.einsum("pk,cpki->cpi", w, b["move"][:, ids[i]]).astype("f4"), "thickness": np.array(thick / 2000), "links": links.astype("u4"), "link_weights": much.astype("f4"), "share": share.astype("f4")}
+               "channels": b["channels"], "moves": np.einsum("pk,cpki->cpi", w, b["move"][:, ids[i]]).astype("f4"), "thickness": np.array(g["apart"] / 1000 if "apart" in g else thick / 2000), "links": links.astype("u4"), "link_weights": much.astype("f4"), "share": share.astype("f4")}
+        got.update(guides.wool(g))
         save(BUILD / name / ("cloth.npz" if sort == "skirt" else f"cloth_{file}.npz"), **got)
         e = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0)
         long = np.linalg.norm(v[e[:, 0]] - v[e[:, 1]], axis=1) * 100

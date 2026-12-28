@@ -45,10 +45,32 @@ class Motion:
         from posed import CLIPS, Posed
 
         p = Posed(self.gender, BODY_MOD)
+        move = np.stack(p.move)
+        if any("hlp_" in n for n in p.names):
+            move = self._bound(p, move)
         path.parent.mkdir(parents=True, exist_ok=True)
         ok, w = p.body[0], p.body[1].toarray()
-        np.savez_compressed(path, names=np.array(p.names), parent=np.array(p.par), rest=p.rest, world=np.stack(p.world), move=np.stack(p.move),
+        np.savez_compressed(path, names=np.array(p.names), parent=np.array(p.par), rest=p.rest, world=np.stack(p.world), move=move,
                             known=ok, w=np.where(ok[:, None], w, 0).astype(np.float32), poses=np.array(CLIPS[self.gender]))
+
+    def _bound(self, p, learnt: np.ndarray) -> np.ndarray:
+        """The movement of every bone from its bind matrix. `posed.py` learns it from the skin on the bone. On a body with helper bones that fails for
+        a bone with little or no skin, such as the forearm. A bone without a bind matrix keeps what was learnt."""
+        from model_space import ways
+
+        out, world = learnt.copy(), np.stack(p.world)
+        for n, way in ways(BODY_MOD.with_name(BODY_MOD.name + "_tmp") / self.gender / c.PREFIX[self.gender] / f"{c.BODY_MODEL[self.gender]}_mhr.glb").items():
+            if n in p.names:
+                i = p.names.index(n)
+                out[:, i] = (world[:, i] @ np.linalg.inv(p.rest[i]) @ way)[:, :3]
+        # Both ways must put the skin in the same place.
+        ok, w, _, v = p.body
+        some, w = np.nonzero(ok)[0][::7], np.asarray(w.todense())
+        q = np.c_[v[some], np.ones(len(some))]
+        off = max(np.linalg.norm(np.einsum("vb,bij,vj->vi", w[some], out[k] - learnt[k], q, optimize=True), axis=1).max() for k in range(0, len(out), 5))
+        if off > 0.0005:
+            raise SystemExit(f"The bind matrices of the {self.gender} body put its skin up to {1000 * off:.1f} mm away from where the game puts it")
+        return out
 
     def _turn_like_the_head(self) -> None:
         """The neck bone of the old body model stands in another place than that of the new head, and only the head shows a neck."""

@@ -35,7 +35,7 @@ import in_motion
 import rays
 import textures
 from bank_file import BankFile, pack_row
-from model_space import BANK, BODIES, UV, mhr, places, short, to_body, to_mesh
+from model_space import BANK, BODIES, UV, mhr, numbers, places, short, to_body, to_mesh
 from outfit import FOLDER, Result, load, result
 from underwear import underwear
 
@@ -204,20 +204,24 @@ def body_file(gender: str, mod: Path) -> dict:
     one = c.weld(worn)[1]
     number = {tuple(sorted(t)): k for k, t in enumerate(one[b["f"]].tolist())}
     sources, lost = {}, {}
+
+    def points(nd: dict) -> tuple[np.ndarray, np.ndarray]:
+        p = g["meshes"][nd["mesh"]]["primitives"][0]["attributes"]
+        return to_body(acc(p["POSITION"]).astype(float)), acc(p["TEXCOORD_0"]).astype(float)
+
+    bare = next((points(nd) for nd in nodes if "mesh" in nd and "bare" in nd["name"]), None)
     for nd in nodes:
         if "mesh" not in nd:
             continue
         p = g["meshes"][nd["mesh"]]["primitives"][0]
-        v, uv = to_body(acc(p["attributes"]["POSITION"]).astype(float)), acc(p["attributes"]["TEXCOORD_0"]).astype(float)
+        v, uv = points(nd)
         f = acc(p["indices"]).reshape(-1, 3).astype(int)
         if "underwear" in nd["name"]:
             part = under.at[nd["name"]]
             of, surface = np.arange(part.start, part.stop), "underwear"
         else:
-            d, i = c.B.cKDTree(worn).query(v)
             # The body without underwear has the natural chest, so its triangles are found by their numbers alone.
-            if d.max() > 2e-4 and "bare" not in nd["name"]:
-                raise SystemExit(f"{nd['name']}: the model has another body than the sliders ({1000 * d.max():.2f} mm)")
+            i = c.B.cKDTree(worn).query(v)[1] if "bare" in nd["name"] else numbers(nd["name"], v, uv, b, bare)
             of, surface = np.array([number.get(tuple(sorted(t)), -1) for t in one[i[f]].tolist()]), "skin"
         lost[nd["name"]] = int((of < 0).sum())
         sources[nd["name"]] = Source(nd["name"], v, uv, f, of, surface)

@@ -13,6 +13,8 @@ of the hollows.
 `woven`       `creases` says how high the creases are, and the usual value is 1. They are 10 to 17 mm wide. `thin` does the same for creases of
               about 5 mm, and without it there are none. A garment whose shape has folds of its own takes `thin` alone, with "creases": 0.
               `soft` says how strong the shallow unevenness between them is.
+              `belted` from 0 to 1 says how high the short creases are that a belt gathers above it. The usual value is 1. An open coat hangs over
+              the belt, so it has 0. Its other creases stay where they are.
 `worn_leather` thick leather: thin creases across a strap, scratches, dark edges, and pale places where it is rubbed. `cross` says how strong the
               creases are. The usual value is 1, and a small stiff piece has less.
 `worn_steel`  metal that is carried every day: fine scratches, small dents, a dull film and dirt in the corners. With "share": 0 it is no metal but
@@ -179,14 +181,14 @@ def plan(c, k: int, p: dict) -> list:
         rng = np.random.default_rng([base, 7, k])
         high, low = belt[:, 1].max(), belt[:, 1].min()
         mid, r = np.array([0, 0, belt[:, 2].mean()]), 0.5 * (np.ptp(belt[:, 0]) + np.ptp(belt[:, 2])) / 2
-        g, below = 0.0, name.startswith("skirt")
+        g, below, held = 0.0, name.startswith("skirt"), p.get("belted", 1.0)
         while g < 6.28:
             g += rng.exponential(0.020) / r + 0.013 / r
             d = np.array([np.cos(g) * np.ptp(belt[:, 0]) / 2, 0, np.sin(g) * np.ptp(belt[:, 2]) / 2])
             spot = mid + d + np.array([0, low - 0.006 if below else high + 0.006, 0])
             way = (-up if below else up) + rng.normal(0, 0.16 if below else 0.38) * around(up, core.unit(d))
             long = rng.uniform(0.035, 0.13) if below else rng.uniform(0.022, 0.075)
-            lines.add(spot, way, long, rng.uniform(0.0050, 0.0085), rng.uniform(0.0008, 0.0018), rng.normal(0, 3))
+            lines.add(spot, way, long, rng.uniform(0.0050, 0.0085), held * rng.uniform(0.0008, 0.0018), rng.normal(0, 3))
         if below:
             # Somebody has sat on the skirt, and it has creased across the lap.
             for _ in range(7):

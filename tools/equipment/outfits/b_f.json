@@ -3218,19 +3218,7 @@
    "seed": 20,
    "flare": 0.62,
    "room": 5,
-   "guide": {
-    "columns": 12,
-    "rows": 4,
-    "first": 1.5,
-    "ease": 14,
-    "slip": [
-     30,
-     95,
-     0.96
-    ],
-    "seat": 32,
-    "soft": 12
-   },
+   "guide": {"columns": 12, "rows": 4, "first": 1.5, "ease": 14, "slip": [30, 95, 0.96], "seat": 32, "soft": 12, "fold": 0.35, "arm": true, "crease": true},
    "shown": [
     [
      0,

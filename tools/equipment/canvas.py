@@ -278,6 +278,7 @@ class Canvas(Dots):
         away = away - (away * turn).sum(2, keepdim=True) * turn
         self.source = ((T(m["source"])[near] + away) * w).sum(1)
         self.deep, self.bend = read(m["deep"][:, None])[:, 0], read(curvature(m["v"], m["f"], n)[:, None])[:, 0]
+        self.calm(self.o.get("cut", {}).get("calm", 0) / 1000)
         self.inward = self.deep           # how far a dot lies from the edge of its part, in metres; 1 on the suit
         under = np.zeros(len(m["v"]))
         under[m["f"][m["face"] == 2].ravel()] = 1.0
@@ -298,6 +299,27 @@ class Canvas(Dots):
         self._places()
         self.first_kinds = list(self.kinds), self.kind.clone()
         self.fresh()
+
+    def calm(self, wide: float) -> None:
+        """Evens out the surface beside the seams of the layers in `sewn`, up to `wide` metres away. It takes the surface from beyond this strip.
+        The groove of such a seam is cut into the fine mesh along its triangles, so its edges look torn from near."""
+        import cut
+
+        for name in self.o["cut"].get("sewn", ()) if wide else ():
+            e, v = cut.seams(self, name) if name in self.names else ((), None)
+            if not len(e):
+                continue
+            i = torch.nonzero(self.part == self.names.index(name))[:, 0]
+            k = np.linspace(0, 1, 5)[None, :, None]
+            line = core.B.cKDTree((v[e[:, 0]][:, None] * (1 - k) + v[e[:, 1]][:, None] * k).reshape(-1, 3))
+            far = T(line.query(self.pos[i].cpu().numpy(), distance_upper_bound=2 * wide, workers=-1)[0])
+            sound, much = torch.ones(self.n, device=DEV), ramp(far, wide, 0.7 * wide)
+            sound[i] = (far > wide).float()
+            whole = self.blur(sound, wide)
+            even = torch.stack([self.blur(self.fine[:, x] * sound, wide) for x in range(3)], 1)[i]
+            much = much * (whole[i] > 1e-3)
+            self.fine[i] = unit(self.fine[i] * (1 - much[:, None]) + unit(even / whole[i].clamp_min(1e-3)[:, None]) * much[:, None])
+            self.bend[i] *= 1 - much
 
     def rise(self, i: torch.Tensor, reach: float = 0.035) -> torch.Tensor:
         """How far the dots `i` lie above the same cloth without its folds, in metres. Crests are positive and valleys negative."""
@@ -457,8 +479,8 @@ class Canvas(Dots):
     def place(self, name: str, i: torch.Tensor, on: str | None = None):
         """The places of dots on the chart of a part, in metres, and the function that turns chart places into metres."""
         if on:
-            sign = -1 if name.endswith("_r") else 1
-            ch = self.charts[on, sign]
+            # The trunk has one chart for both sides, so the right band of a collar takes it too.
+            ch = self.charts[on, -1 if name.endswith("_r") and (on, -1) in self.charts else 1]
             return T(ch.metres(*ch.place(self.source[i].cpu().numpy().astype(float)))), lambda q: ch.metres(q[:, 0], q[:, 1])
         k, p = self.parts[name]
         if drawn_flat(p):

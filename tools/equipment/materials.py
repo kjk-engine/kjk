@@ -565,18 +565,19 @@ HARD, GRAIN, FINE_CLOTH, COARSE_CLOTH = 1.0, 2 / 3, 1 / 3, 0.0
 FAMILIES = {"glove": GRAIN, "leather": GRAIN, "hide": GRAIN, "rubber": GRAIN, "ribbed": GRAIN, "suit": FINE_CLOTH, "cloth": FINE_CLOTH, "scarf": COARSE_CLOTH, "webbing": COARSE_CLOTH}
 
 
-def of_worn(name: str):
-    """A material of `worn.py`. That file needs this one, so it is loaded when somebody paints with it."""
+def of_worn(name: str, file: str = "worn"):
+    """A material of `worn.py` or `finery.py`. These files need this one, so they are loaded when somebody paints with them."""
     def lay(c, i, p):
-        import worn
+        import importlib
 
-        getattr(worn, name)(c, i, p)
+        getattr(importlib.import_module(file), name)(c, i, p)
 
     return lay
 
 
 KINDS.update({x: of_worn(x) for x in ("woven", "worn_leather", "worn_steel")})
-FAMILIES.update(woven=FINE_CLOTH, worn_leather=GRAIN)
+KINDS.update({x: of_worn(x, "finery") for x in ("clouded", "old_gold", "gem", "pearls")})
+FAMILIES.update(woven=FINE_CLOTH, worn_leather=GRAIN, clouded=FINE_CLOTH)
 
 
 def family(kind: str, p: dict) -> float:

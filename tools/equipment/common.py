@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -50,13 +51,34 @@ def write_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
-def save(path: Path, **arrays) -> None:
-    """Writes an .npz file as a whole, so that a stopped program never leaves half a file."""
+def equal(a: Path, b: Path) -> bool:
+    """Whether two .npz files hold the same arrays. Their bytes can differ all the same, because a file also notes the system that wrote it."""
+    try:
+        with zipfile.ZipFile(a) as x, zipfile.ZipFile(b) as y:
+            parts = x.infolist(), y.infolist()
+            if len({tuple((i.filename, i.file_size, i.CRC) for i in p) for p in parts}) > 1:
+                return False
+            for i, j in zip(*parts):
+                with x.open(i) as f, y.open(j) as g:
+                    while one := f.read(1 << 24):
+                        if one != g.read(1 << 24):
+                            return False
+        return True
+    except (OSError, zipfile.BadZipFile):            # there is no old file, or it is broken
+        return False
+
+
+def save(path: Path, packed: bool = False, /, **arrays) -> None:
+    """Writes an .npz file as a whole, so that a stopped program never leaves half a file. An old file with the same arrays stays as it is.
+    Otherwise `rebuild.py` would take it for a new one and run all steps again that read it. A `packed` file is smaller, but writing it takes longer."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     new = path.with_name(path.stem + ".new.npz")
-    np.savez(new, **arrays)
-    new.replace(path)
+    (np.savez_compressed if packed else np.savez)(new, **arrays)
+    if equal(new, path):
+        new.unlink()
+    else:
+        new.replace(path)
 
 
 def solver(m):

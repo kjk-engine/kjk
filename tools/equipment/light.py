@@ -305,8 +305,9 @@ def make(name: str) -> dict:
             deeper[suit] += core.smoothstep(0.01, 0.03, m["deep"][near]) * p["below"] / 1000
     far = v[of] - n[of] * deeper[of][:, None]
     bare, near = openings(name[-1], v, levels[0], np.asarray(m["hard"], bool)[point_part(m)[levels[0][0]][levels[0][1][:, 0]]] if "hard" in m else None)
-    # The robes choose with `worth` what they keep. An outfit of small pieces on bare skin asks with "edge_walls": true for its walls there.
-    edges = bare if "worth" not in m or outfit.get("edge_walls") else bare[:0]
+    edges = bare[:0] if "worth" in m else bare                 # the robes choose with `worth` what they keep
+    # An outfit of small pieces on bare skin asks with "edge_walls": true for all walls of its soft parts. They go down into the skin.
+    keep_wall = np.append(~np.asarray(m["hard"], bool) if outfit.get("edge_walls") else np.zeros(len(names), bool), False)
     # A garment with very many parts or a skirt of plates can ask for a few more triangles in its two smaller meshes, such as "middle": 9500
     # and "smallest": 2400.
     for i, count in enumerate((outfit.get("middle", LEVELS[1]), outfit.get("smallest", LEVELS[2]))):
@@ -314,7 +315,7 @@ def make(name: str) -> dict:
             # From far away nobody sees the slope at the edge of a plate, and its triangles are missing elsewhere.
             h, of = moved(v, h, of, m["flat"], uv, point_piece)
             far = v[of] - n[of] * deeper[of][:, None]
-        src = h if i == 0 else h[~is_inner(m, of, h, None if "worth" in m else pairs) & ((walls(m, of, h) == 0) | np.append(tall(m), False)[point_part(m)[of[h[:, 0]]]] | at_openings(v[of[h]].mean(1), edges))]
+        src = h if i == 0 else h[~is_inner(m, of, h, None if "worth" in m else pairs) & ((walls(m, of, h) == 0) | (np.append(tall(m), False) | keep_wall)[point_part(m)[of[h[:, 0]]]] | at_openings(v[of[h]].mean(1), edges))]
         more = {"of": of, "piece": point_piece} if "worth" in m or pairs and not i else {"lock": rim_points(v, of, src, bare).astype(np.uint8)} if i else {}
         q, err = lighter(far if i else v[of], src, n[of], count, (0.1, 0.03)[i], uv, options=8 if i else 0, bend=closed[i][of] * (1, 0.5)[i], **more)
         q = clean(q, of)
@@ -329,6 +330,8 @@ def make(name: str) -> dict:
             on, new = np.unique(b[k], return_inverse=True)
             levels[i] = a[on], new.reshape(-1, 3), c[on]
         piece = piece[good[0]]
+    # Only these points go down. The layout of the texture and the directions outward stay, so every painting still fits.
+    placed = goes_below(m, v, placed, names, outfit["goes_below"], levels) if "goes_below" in outfit else placed
     split = sides(m, v, f, levels) if "merge" in m and (m["merge"] != np.arange(len(v))).any() else None
     if split:
         levels = [q[:3] for q in split[0]] + levels[2:]
@@ -701,6 +704,85 @@ def tuck(m, v, levels, rounds: int = 8, clear: float = 0.002, least: float = 0.0
         out = np.where((long > most)[:, None], start + d * (most / np.maximum(long, 1e-9))[:, None], out)
     say(f"  inner sides above their outer sides: {first} places before, {last} after, {[int((~k).sum()) for k in good]} triangles left out")
     return out, good
+
+
+def goes_below(m, v, placed, names, wishes, levels) -> np.ndarray:
+    """The points `placed` of the light meshes, with the ridge of a layer below the upper edge of the piece that it hides behind.
+
+    A tunic hangs over its belt as a roll. Below the roll the cloth runs inward and then turns down behind the belt. In this inner corner it
+    has a small ridge that faces upward. The camera of the game looks down a little, so it sees the ridge over the belt. The light meshes
+    have few points there, and the ridge becomes a row of teeth.
+
+    The field stands in the outfit file, such as `"goes_below": {"belt_cord": {"layers": ["tunic", "lapel"]}}`. The name is the piece on top
+    of the belt, and `layers` are the layers behind it. Everything else comes from the shape itself:
+    - The upper edge and the inner edge of the piece are measured in 72 directions around it.
+    - A camera that looks down by `look` (5) degrees sees the cloth behind the piece down to a certain depth. The farther the cloth lies
+      behind the piece, the deeper it is.
+    - The ridge is all cloth behind the piece that faces upward, that this camera sees, and that lies at most `high` (10) millimetres above the
+      upper edge. Each place of it goes down to where the camera no longer sees it.
+    - The cloth around the ridge goes with it, and this runs out to zero over `run` (13) millimetres, or over twice the way down where that
+      is more. So the cloth is never pressed together by more than three quarters.
+    - Cloth that lies over the piece itself may come down onto it, and not into it."""
+    point, out = point_part(m), placed.copy()
+    n = core.normals(v, m["f"])
+    short = lambda x: x[:-2] if x[-2:] in ("_l", "_r") else x  # noqa: E731
+    used = np.unique(np.concatenate([of for of, _, _ in levels]))
+    outer = np.zeros(len(v), bool)
+    outer[m["f"][m["face"] != 2].ravel()] = True
+    for piece, p in wishes.items():
+        high, run, look = p.get("high", 10) / 1000, p.get("run", 13) / 1000, np.tan(np.radians(p.get("look", 5)))
+        c = v[np.isin(point, [k for k, x in enumerate(names) if short(x) == piece])]
+        mine = np.isin(point, [k for k, x in enumerate(names) if short(x) in p["layers"]])
+        if not len(c) or not mine.any():
+            raise SystemExit(f"goes_below: there is no {piece} or none of the layers {p['layers']}")
+        mid = (c.min(0) + c.max(0)) / 2
+
+        def around(x):
+            return ((np.degrees(np.arctan2(x[:, 0] - mid[0], x[:, 2] - mid[2])) + 180) / 5).astype(int) % 72, np.hypot(x[:, 0] - mid[0], x[:, 2] - mid[2])
+
+        side, r = around(c)
+        if len(np.unique(side)) < 72:
+            raise SystemExit(f"goes_below: {piece} does not go all the way around")
+        top, inner = np.array([c[side == k, 1].max() for k in range(72)]), np.array([r[side == k].min() for k in range(72)])
+
+        def place(x):
+            """How far points lie above the upper edge of the piece, and how far behind its inner edge."""
+            k, far = around(x)
+            return x[:, 1] - top[k], inner[k] - far
+
+        i = np.nonzero(mine & outer & (n[:, 1] > 0.3))[0]
+        tall, behind = place(v[i])
+        under = 0.0007 + look * behind
+        on = (behind > 0) & (tall > -under) & (tall < high)
+        ridge, down = v[i[on]], (tall + under)[on]
+        k = used[mine[used]]
+        tall, behind = place(placed[k])
+        near = (np.abs(tall) < 0.05) & (behind > -0.03)          # not the sleeves that hang beside the belt
+        k, tall, behind = k[near], tall[near], behind[near]
+        if not len(ridge) or not len(k):
+            say(f"  goes_below: no ridge behind {piece}")
+            continue
+        far = np.linalg.norm(placed[k][:, None] - ridge[None], axis=2)
+        wide = np.maximum(run, 2 * down)
+        way = (down * (1 - core.smoothstep(0.1, 1.0, far / wide))).max(1)
+        way *= core.smoothstep(-0.008, 0.002, behind)
+        way = np.where(behind < 0, np.minimum(way, np.maximum(tall - 0.0003, 0)), way)
+        # No triangle may turn over. Where one does, its corners go down less.
+        less, turned = np.ones(len(v)), []
+        for step in range(30):
+            out[k, 1] = placed[k, 1] - way * less[k]
+            turned = []
+            for of, f, _ in levels:
+                g = of[f]
+                g = g[np.isin(g, k).any(1)]
+                a, b = (np.cross(x[g[:, 1]] - x[g[:, 0]], x[g[:, 2]] - x[g[:, 0]]) for x in (placed, out))
+                over = (a * b).sum(1) < 0.17 * np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1)
+                turned.append(int(over.sum()))
+                less[np.unique(g[over])] *= 0.93
+            if not sum(turned):
+                break
+        say(f"  goes_below: {len(ridge)} places of the ridge behind {piece}, {int((way > 1e-5).sum())} points go down, by {1000 * np.median(down):.1f} mm at half of the ridge and {1000 * (way * less[k]).max():.1f} mm at most, {int((less[k] < 1).sum())} of them less far so that no triangle turns over (left: {turned})")
+    return out
 
 
 def point_part(m):

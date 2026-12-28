@@ -24,6 +24,20 @@ onto our mesh, and the hard plates take their whole colour from the painting. Th
 below, because both pictures have the same light. The paint is what is left when this light is taken out. Where no picture shows a plate,
 its pattern goes on from the nearest place that is painted.
 
+Some fields of the first look help with clothes:
+- `"drawn_as_now": true` says that the colours in the outfit file are still those of the pictures. The tool then only takes the change that the
+  painter made. Without the field it guesses from the light in the picture which places had another colour, and dark cloth misleads it.
+  A colour that somebody corrects later, because it was wrong in the picture too, also stays as it is written.
+- `"goes_on": "evenly"` is explained at `go_on`.
+- `"plain_cloth": ["coat", "stripe"]` names materials that have one colour and no pattern. A painter gives the folds of a dark coat bright edges.
+  Without the field they count as a pattern or as signs and come out as pale smears.
+- `"even_cloth": true` keeps the brightness and the hue that the outfit file gives to each cloth and each leather. A painter often makes a whole
+  hood lighter, and that share goes away. The folds, the seams and the dirt stay. The field also helps when a border between two kinds of cloth
+  lies at another height on the other body, because each kind had its own share and left a step there.
+- `"follows_cut": true` helps a garment that takes the paintings of the other body, when its cloth has another cut there. The step onto the other
+  body then leaves out cloth that only one of them has, such as the back of a skirt below a coat, and it bends each part until all edges meet.
+  Without the field a hem can show the last centimetre of the other hem stretched over several centimetres (`onto_parts`, `bent`).
+
 The games paint the same pattern on the man and on the woman. So one set of pictures of such a look serves both. When a garment has no
 pictures of its own for a look, `back` takes those of the other body and moves every painted dot over to this one, part by part.
 """
@@ -61,6 +75,8 @@ GO_OUT = 0.12            # So softly the painting on the suit ends where the low
 COVERED = 0.0015, 0.003  # A dot that lies this far below another part in a picture, in metres, begins to be hidden, and is hidden.
 OURS = 0.85              # How much the surroundings of our own lines decide there. A painted line is never at exactly the same dot as ours.
 GOES_ON = 0.16           # So far the pattern of a plate goes on where no picture shows it, in metres.
+EVEN = 0.05              # Changes that are wider than this count as light where a pattern goes on evenly, in metres (`go_on`).
+FACING = 0.05            # So far apart two places count there that face at right angles to each other, divided by 1.4, in metres.
 SHINE = 0.045            # The most white shine that a matt or half matt plate shows in our pictures in the middle, as a share of white paint.
 LAMPS = 0.2             # How much more shine the lamps of our pictures give in one colour than in another, at most.
 SHARP = 4                # How strongly the picture with the better view of a place wins over the others.
@@ -161,6 +177,7 @@ class Seen:
 
     def __init__(self, name: str, look: dict | None = None) -> None:
         self.side, path = name[-1], folder(name, look) / "dots.npz"
+        self.cut = bool(look and look.get("follows_cut"))
         if not path.is_file():
             raise SystemExit(f"{path} is missing. Draw the pictures with `overpaint.py views` first.")
         with np.load(path) as z:
@@ -179,7 +196,7 @@ class Seen:
         import warp
 
         to = [x.cpu().numpy() for x in (c.pos, c.nor)]
-        mark = hashlib.blake2b(" ".join([self.side, c.side, *self.names, "|", *c.names]).encode())
+        mark = hashlib.blake2b(" ".join([self.side, c.side, *self.names, "|", *c.names, *["cut"] * self.cut]).encode())
         for x in (self.pos.cpu().numpy(), self.nor.cpu().numpy(), self.part, self.skin, *to, c.part.cpu().numpy()):
             mark.update(np.ascontiguousarray(x))
         if KEPT.get("mark") == mark.digest():
@@ -197,7 +214,11 @@ class Seen:
         part = np.array([now.get(n, -9) for n in self.names] + [-1])[self.part]
         reach = 0.008
         if self.side != c.side:
-            pos, reach = onto_parts(pos, part, c.pos.cpu().numpy().astype(float), c.part.cpu().numpy()), 0.024
+            goal, reach = (c.pos.cpu().numpy().astype(float), c.part.cpu().numpy()), 0.024
+            pos = onto_parts(pos, part, *goal, self.cut)
+            if self.cut:
+                still = onto_parts(self.pos.cpu().numpy().astype(float), part, *goal, True)
+                pos = bent(closer(still, pos, part, *goal), self.nor.cpu().numpy(), part, *to, goal[1])
         key = lambda x, n, k: np.c_[x, 0.004 * n, 0.5 * k]  # noqa: E731
         tree = core.B.cKDTree(key(pos, self.nor.cpu().numpy(), part))
         far, near = tree.query(key(*to, c.part.cpu().numpy()), k=4, workers=-1, distance_upper_bound=reach)
@@ -209,11 +230,12 @@ class Seen:
         return KEPT["found"]
 
 
-def onto_parts(x: np.ndarray, part: np.ndarray, goal: np.ndarray, goal_part: np.ndarray, count: int = 4000) -> np.ndarray:
+def onto_parts(x: np.ndarray, part: np.ndarray, goal: np.ndarray, goal_part: np.ndarray, cut: bool = False, count: int = 4000) -> np.ndarray:
     """Moves, turns and stretches the dots of each part until they lie on the same part of the other garment.
 
     The plates of the man and of the woman have the same outline, but not exactly the same size and place. After this step their edges
-    lie on each other, and so do the painted lines beside them."""
+    lie on each other, and so do the painted lines beside them. With `cut` a dot that lies more than three times as far from the other
+    garment as the usual dot counts nothing, because the other garment may lack that piece of cloth (`"follows_cut"`)."""
     rng, out = np.random.default_rng(3), x.copy()
     for k in np.intersect1d(part, goal_part):
         if k < 0:                       # the suit follows the body
@@ -229,10 +251,76 @@ def onto_parts(x: np.ndarray, part: np.ndarray, goal: np.ndarray, goal_part: np.
             y = p @ m
             far1, i = there.query(y)
             far2, j = core.B.cKDTree(y).query(b)
-            use1, use2 = far1 <= np.quantile(far1, 0.95), far2 <= np.quantile(far2, 0.95)
+            use1, use2 = far1 <= min(np.quantile(far1, 0.95), 3 * np.median(far1) if cut else np.inf), far2 <= np.quantile(far2, 0.95)
             q, to = np.r_[p[use1], p[j[use2]]], np.r_[b[i[use1]], b[use2]]
             m = np.linalg.solve(q.T @ q + firm, q.T @ to + firm @ np.r_[np.eye(3), middle[None]])
         out[mine] = np.c_[x[mine] - middle, np.ones(len(mine))] @ m
+    return out
+
+
+def closer(still: np.ndarray, moved_: np.ndarray, part: np.ndarray, goal: np.ndarray, goal_part: np.ndarray) -> np.ndarray:
+    """Takes for each part the start that lies closer to the other garment: where it was, or where the skin of the other body took it.
+
+    A sleeve follows the arm. A wide skirt does not follow the knee, and its hem has the same height above the ground on both bodies."""
+    out = moved_.copy()
+    for k in np.intersect1d(part, goal_part):
+        mine, there = part == k, goal[goal_part == k]
+        if k >= 0 and mine.any():
+            few = there[:: len(there) // 20000 + 1]
+            a, b = (np.quantile(core.B.cKDTree(q[mine][:: int(mine.sum()) // 200000 + 1]).query(few, workers=-1)[0], 0.95) for q in (still, moved_))
+            if a < b:
+                out[mine] = still[mine]
+    return out
+
+
+def bent(x: np.ndarray, nor: np.ndarray, part: np.ndarray, goal: np.ndarray, goal_nor: np.ndarray, goal_part: np.ndarray) -> np.ndarray:
+    """Bends each part softly after `onto_parts`, until it reaches all edges of the same part of the other garment.
+
+    One stretch for a whole part cannot turn a straight skirt into a wide one. Then the lowest dots of the skirt lie above the other hem, and
+    everything below them shows the same dot again and again. Here 1000 knots move the cloth. The surface decides only how far a knot moves in
+    or out. It moves along the cloth only toward places that no dot reaches. The knots first move together over 20 cm, then over 10 and 5 cm,
+    and a weak spring holds each of them where it was."""
+    tree_of, out = core.B.cKDTree, x.copy()
+    facing = lambda p, n: np.c_[p, 0.02 * n]  # noqa: E731
+    for k in np.intersect1d(part, goal_part):
+        mine, there = np.nonzero(part == k)[0], np.nonzero(goal_part == k)[0]
+        if k < 0 or min(len(mine), len(there)) < 200:
+            continue
+        rng = np.random.default_rng(3)
+        a, b = (np.sort(rng.permutation(q)[:120000]) for q in (mine, there))
+        goal_tree = tree_of(facing(goal[b], goal_nor[b]))
+        if np.quantile(tree_of(facing(x[a], nor[a])).query(facing(goal[b][::10], goal_nor[b][::10]), workers=-1)[0], 0.95) < 0.01:
+            continue                    # this part already lies on the other one
+        knot = x[np.sort(rng.permutation(a)[:1000])]
+        moves, home = np.zeros((len(knot), 3)), tree_of(knot)
+
+        def held(at: np.ndarray, home=home, few=min(12, len(knot))) -> tuple[np.ndarray, np.ndarray]:
+            far, j = home.query(at, k=few, workers=-1)
+            w = np.exp(-((far / (far[:, -1:] * 0.5 + 1e-6)) ** 2))
+            return j, (w / w.sum(1, keepdims=True))[..., None]
+
+        ours, theirs = (np.sort(rng.permutation(len(q))[:5000]) for q in (a, b))
+        knots, share = held(x[a])
+        for wide in [0.2] * 6 + [0.1] * 6 + [0.05] * 6:
+            now = x[a] + (moves[knots] * share).sum(1)
+            i = goal_tree.query(facing(now[ours], nor[a][ours]), workers=-1)[1]
+            j = tree_of(facing(now, nor[a])).query(facing(goal[b][theirs], goal_nor[b][theirs]), workers=-1)[1]
+            at, n = x[a][np.r_[ours, j]], nor[a][np.r_[ours, j]].astype(float)
+            d, open_ = np.r_[goal[b][i] - now[ours], goal[b][theirs] - now[j]], np.arange(len(at)) >= len(ours)
+            far = np.linalg.norm(d, axis=1)
+            use = far < np.where(open_, 0.08, min(0.08, 3 * np.median(far[~open_])))
+            at, n, d, open_ = at[use], n[use], d[use], open_[use]
+            along = d - (d * n).sum(1, keepdims=True) * n
+            long = np.linalg.norm(along, axis=1)
+            along = along / np.maximum(long, 1e-9)[:, None] * np.sqrt(open_ * ((long - 0.004) / 0.006).clip(0, 1))[:, None]
+            say_so = n[:, :, None] * n[:, None] + along[:, :, None] * along[:, None]
+            near = np.exp(-((knot**2).sum(1)[:, None] + (at**2).sum(1) - 2 * knot @ at.T) / (2 * wide**2))
+            all_ = near.sum(1)[:, None]
+            left = (near @ say_so.reshape(-1, 9)).reshape(-1, 3, 3) + 0.02 * all_[..., None] * np.eye(3)
+            moves += 0.8 * np.linalg.solve(left, (near @ (say_so @ d[..., None])[..., 0] - 0.01 * all_ * moves)[..., None])[..., 0]
+        for i in range(0, len(mine), 200000):
+            knots, share = held(x[mine[i : i + 200000]])
+            out[mine[i : i + 200000]] += (moves[knots] * share).sum(1)
     return out
 
 
@@ -374,12 +462,19 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
     return c, total / sharp, broad, sure, done
 
 
-def go_on(c: Seen, whole: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def go_on(c: Seen, whole: torch.Tensor, sure: torch.Tensor, even: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
     """Continues the painting of each plate into the places that no picture shows, such as the inner side of a shin.
 
     The plain colour of the look would leave a hard border there. So the pattern goes on behind the last place that is known, turned
-    around like a cloth that is folded back. That keeps its lines, its dirt and its colour without a step."""
+    around like a cloth that is folded back. That keeps its lines, its dirt and its colour without a step.
+
+    The painter also paints soft shadows on wide clothes. A shadow from the middle of a sleeve would then lie at its cuff as a patch with hard
+    borders. With `"goes_on": "evenly"` in the first look of an outfit only the fine pattern goes on in this way. The broad light and dark goes
+    on from the border of the picture, without any step. Then only places that face the same way are neighbours. The inner side of a sleeve lies
+    a few millimetres behind the outer side, and in the pictures it is almost black."""
     pos, part = c.pos.cpu().numpy().astype(float), c.part
+    if even:
+        pos = np.c_[pos, FACING * c.nor.cpu().numpy()]
     whole, sure = whole.clone(), sure.clone()
     known = (sure > 0.6).cpu().numpy()
     for k in np.unique(part[part >= 0]):
@@ -392,8 +487,28 @@ def go_on(c: Seen, whole: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tenso
         border = (pos[have[i]] * w[..., None]).sum(1) / w.sum(1, keepdims=True)
         there = T(have[tree.query(2 * border - pos[open_], workers=-1)[1]], torch.long)
         i, s = T(open_, torch.long), ramp(T(far[:, 0]), GOES_ON, GOES_ON / 2)
-        mine = sure[i, None]
-        whole[i] = whole[i] * mine + whole[there] * (1 - mine)
+        mine, new = sure[i, None], whole[there]
+        if even:
+            few = have[np.random.default_rng(k).permutation(len(have))[: max(400, len(have) // 40)]]          # enough places for what is broad
+            local = core.B.cKDTree(pos[few])
+            near, j = local.query(pos[few], k=min(200, len(few)), distance_upper_bound=EVEN, workers=-1)
+            here, j = np.isfinite(near), np.minimum(j, len(few) - 1)
+            broad = (whole[T(few, torch.long), :3].cpu().numpy()[j] * here[..., None]).sum(1) / here.sum(1, keepdims=True)
+
+            def light(at: np.ndarray, count: int, soft: float) -> torch.Tensor:
+                out = []
+                for n in range(0, len(at), 200000):
+                    d, j = local.query(at[n : n + 200000], k=min(count, len(few)), workers=-1)
+                    w = 1 / (d + soft) ** 3
+                    out.append((broad[j] * w[..., None]).sum(1) / w.sum(1, keepdims=True))
+                return T(np.concatenate(out))
+
+            # Right at the border the pattern is the painting itself, so nothing changes there and no step appears. Within a few centimetres
+            # everything that is wider than the fine pattern then makes room for the even light.
+            at = pos[there.cpu().numpy()]
+            soft = light(at, 60, 0.02)
+            new[:, :3] += light(pos[open_], 60, 0.02) - soft - ramp(T(far[:, :1]), 0.0, EVEN) * (light(at, 4, 0.002) - soft)
+        whole[i] = whole[i] * mine + new * (1 - mine)
         sure[i] = torch.maximum(sure[i], s)
     return whole, sure
 
@@ -467,10 +582,7 @@ def back_whole(name: str, look: dict) -> None:
             whole, sure = (whole * sure[:, None] + a * w[:, None]) / (sure + w).clamp_min(1e-6)[:, None], torch.maximum(sure, b)
     whole, known = (maps.spread(now.image(x).cpu().numpy(), now.seen).astype(np.float16) for x in (whole, sure[:, None]))
     # Most of the sixteen numbers are the same over whole plates, so the packed file is a third as large.
-    path = detail_file(name, look)
-    new = path.with_name(path.stem + ".new.npz")
-    np.savez_compressed(new, whole=whole, sure=known)
-    new.replace(path)
+    save(detail_file(name, look), True, whole=whole, sure=known)
     say(f"{name}, {look['name']}: {100 * float((sure > 0.5).float().mean()):.0f} % of the texture take their colour from the paintings")
 
 
@@ -479,7 +591,11 @@ def laid(now: Canvas, name: str, look: dict, who: str) -> tuple[torch.Tensor, to
     c, _, broad, sure, done = gather(who, look, True)
     shown = 100 * float((sure > 0.5).float().mean())
     under, zone = plain(who, look, c)
-    older_, hue = older(zone, broad[:, 6:9], under, sure), another_hue(zone, broad[:, 9:12], under, sure)
+    if look.get("drawn_as_now"):
+        # The colours are those of the pictures, so nobody has to guess them from the light in there. The factor alone tells what is new.
+        older_, hue = torch.zeros_like(under), another_hue(zone, under * torch.exp(broad[:, :3]), under, sure)
+    else:
+        older_, hue = older(zone, broad[:, 6:9], under, sure), another_hue(zone, broad[:, 9:12], under, sure)
     for k in np.unique(c.part[c.part >= 0]):
         mine = T(c.part == k, torch.bool) & (sure > 0.5)
         much = float((older_[mine].abs().max(1).values > 0.3).float().mean()) if int(mine.sum()) > 200 else 0
@@ -487,7 +603,7 @@ def laid(now: Canvas, name: str, look: dict, who: str) -> tuple[torch.Tensor, to
             say(f"    {c.names[k]}: {100 * much:.0f} % had another colour when the pictures were drawn")
     if bool(hue.any()):
         say(f"    fields that take another hue from the painting: {', '.join(sorted({zone_names(who)[k] for k in zone[hue.abs().max(1).values > 0].unique().tolist()}))}")
-    broad, sure = go_on(c, torch.cat([broad[:, :6], older_, broad[:, 12:]], 1), sure)
+    broad, sure = go_on(c, torch.cat([broad[:, :6], older_, broad[:, 12:]], 1), sure, look.get("goes_on") == "evenly")
     broad, sure = c.carry(now, torch.cat([broad, hue, under], 1), sure)
     # On our own lines the painted change came from their surroundings (`change`), so the old colour comes from there too. Otherwise a seam
     # that was yellow in the picture stays yellow, although the painter has painted it red.
@@ -585,9 +701,14 @@ def lay_whole(c: Canvas, look: dict) -> None:
     hard = ((c.family == materials.HARD) & (c.metal < 0.5)).float()[:, None]
     # The factor and the added light belong to the colour that lay below the painting when it was made. Fields with another hue take it whole.
     solid = (c.metal < 0.5).float()[:, None]
+    soft = (hard + 1 - solid)[:, 0] < 0.5
+    if look.get("even_cloth"):
+        hue[soft] = 0
     base, turn = lent if lent.shape[1] else new, torch.exp(hue * solid)
     more = more + base * (torch.exp(old * solid) - turn)
     d = d + (old - hue) * solid
+    if look.get("even_cloth"):
+        d, more = (x - middle(c, x, base, sure, soft) if x.shape[1] else x for x in (d, more))
     new, lent, worn = new * turn, lent * turn if lent.shape[1] else lent, worn * turn
     around = torch.stack([c.blur(d[:, k], 0.05) for k in range(3)], 1)
     mark = ramp((d - around).mean(1), 0.5, 1.1)[:, None]        # A line or a sign on cloth is much lighter than a painted fold.
@@ -595,6 +716,10 @@ def lay_whole(c: Canvas, look: dict) -> None:
     if look.get("patterned"):
         # Clothes in several colours, such as a teal shirt below a light blue jacket on one part. They take the painting whole on all their cloth.
         bold = torch.where(hard > 0, bold, 1.0)
+    if look.get("plain_cloth"):
+        # Cloth in one colour, such as a coat. A painter gives its folds bright edges, and these would count as a pattern or as signs.
+        calm = torch.stack([c.kind == k for k, n in enumerate(c.kinds) if n in look["plain_cloth"]]).any(0)[:, None]
+        mark, bold = (torch.where(calm, 0.0, x) for x in (mark, bold))
     most = SOFT + (STRONG - SOFT) * bold
     d = torch.where(hard > 0, d, torch.minimum(torch.maximum(d - (0.7 - 0.6 * bold) * around, -most), most) * (0.6 + 0.4 * bold))
     mark = torch.maximum(mark, bold)
@@ -625,6 +750,28 @@ def lay_whole(c: Canvas, look: dict) -> None:
         toned(c, look["tones"][look["name"]], hard[:, 0] * sure)
     if look["name"] in look.get("lights", {}):
         light_up(c, look["lights"][look["name"]], sure)
+
+
+def middle(c: Canvas, d: torch.Tensor, base: torch.Tensor, sure: torch.Tensor, soft: torch.Tensor) -> torch.Tensor:
+    """How much the painter changed each field of one colour on cloth and leather as a whole. `d` is the painted factor or the light that was added, and
+    `base` is the colour below the painting."""
+    out, q = torch.zeros_like(d), torch.log(base + 0.006)
+    for k in c.part.unique():
+        mine = torch.nonzero((c.part == k) & soft)[:, 0]
+        known = sure[mine] > 0.6
+        if int(known.sum()) < 400:
+            continue
+        x, y = q[mine], d[mine]
+        steps_ = torch.round(torch.stack([x.mean(1) * 0.8, (x[:, 0] - x[:, 1]) * 3, (x[:, 2] - x[:, 1]) * 3], 1))
+        _, field, many = steps_[known].unique(dim=0, return_inverse=True, return_counts=True)
+        wide = [n for n, m in enumerate(many.tolist()) if m >= max(400, 0.02 * int(known.sum()))] or [int(many.argmax())]
+        # A dot on a border has a colour between two fields. It belongs to the nearer one.
+        near = torch.cdist(x, torch.stack([x[known][field == n].median(0).values for n in wide])).argmin(1)
+        for n in range(len(wide)):
+            here = near == n
+            if int((here & known).sum()) >= 200:
+                out[mine[here]] = y[here & known].median(0).values
+    return out
 
 
 def toned(c: Canvas, tones: dict, much: torch.Tensor) -> None:

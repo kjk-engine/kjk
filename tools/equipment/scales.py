@@ -26,9 +26,13 @@ is their mirror image.
     wide       the width of the staples at each gap in millimetres
     legs       how much the hem follows the thighs when no cloth is simulated, from 0 to 1
     room       the least distance to the clothes below the skirt in millimetres
-    guide      the simple sheet that the game simulates, with the keys of `guides.py`: columns, rows, first, ease, slip and soft
+    guide      the simple sheet that the game simulates, with the keys of `guides.py`: columns, rows, first, ease, slip, soft,
+               fold, arm, crease and hilt
                edge says how firmly the hips hold the two front edges, from the second row of points down, with numbers from 0 to 1.
                edge_columns is the number of columns of points at each edge that are held in this way
+               stiff says how firmly the bones hold every column, from the second row of points down. It keeps the hem of a
+               leather skirt as wide as at rest. A number below 0.5 is a weak hold that gives way in motion. The larger number
+               of edge and stiff counts.
     cloth      makes one smooth cloth in the place of the scales and the staples, as in two looks of the armor M. Its keys are
                folds, the height of the soft folds at the hem in millimetres, and patch, a flat piece of leather below the belt as
                (half its width in millimetres, height of its lower edge). patch_material is the material of this piece
@@ -538,9 +542,12 @@ def guide(name: str, o: dict) -> dict:
     for k, much in enumerate(g.get("edge", [])):
         for side in range(g.get("edge_columns", 1)):
             held[grid[[side, columns - 1 - side], k + 1]] = much
+    for k, much in enumerate(g.get("stiff", [])):
+        held[grid[:, k + 1]] = np.maximum(held[grid[:, k + 1]], much)
     move, weight = np.einsum("pk,cpki->cpi", w, b["move"][:, ids[i]]), np.einsum("pk,pkb->pb", w, b["weight"][ids[i]])
     out = {"name": np.array("skirt"), "kind": np.array("skirt"), "points": v.astype("f4"), "triangles": f.astype("u4"), "held": held, "bones": b["bones"], "weight": weight.astype("f4"), "channels": b["channels"],
            "moves": move.astype("f4"), "thickness": np.array((HIGH + INNER[0]) / 2)}
+    out.update(guides.wool(g))
     # ---- the points of the light meshes that follow the guide
     with np.load(BUILD / name / "light.npz") as z:
         x, part = z["source"].astype(float), z["point_part"]

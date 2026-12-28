@@ -1,4 +1,4 @@
-"""Things that only some of the garments of `coat.py` have: belts that cross, a binding along the edge of a skirt, and a skirt that is open in front.
+"""Things that only some of the garments of `coat.py` have: belts that cross, a binding along the edge of a skirt, a skirt without its back, and a skirt that is open in front.
 
 `coat.py` loads this file only for a garment that asks for one of them, so a change here leaves the other garments up to date.
 """
@@ -84,10 +84,25 @@ def binding(ski, p: dict, pile) -> None:
     x, f, (n, d), _ = build.tidy(x, f[(d > -0.012)[f].any(1)], [n, d])
     x, f, (n, d) = sh.finer(x, f, [n, d])
     x, f, (n,), _ = sh.cut(x, f, [n], np.clip(d, -0.05, 0.05), 0.002, 1)
+    if "behind" in p:
+        x, f = behind(ski, p, x, f)
+        n = core.normals(x, f)
     m = sh.thicken(x, f, thick, 0.0016, n=core.unit(n))
     m["pair"] = m["sheet"].copy()
     m["thighs"] = cl.thigh_share(ski.w.side, m["v"], p.get("legs", 0.7), p["top"] / 100, 0.75 * p["top"] / 100)
     pile.add("skirt_edge", "binding", m)
+
+
+def behind(ski, p: dict, x, f) -> tuple:
+    """Leaves out the back of a skirt, which the coat always hides. So it cannot come through the coat, and the game does not have to move it.
+
+    `behind` holds the angle where the skirt ends on both sides, 0 in front and 180 behind, and the length in centimetres below its upper
+    edge that stays whole all around and that the belt holds."""
+    end, high = p["behind"]
+    u = np.degrees(np.arctan2(x[:, 0], x[:, 2] - p.get("middle", -8) / 1000))
+    # The way to the cut in metres: around the body, or up to the strip at the belt.
+    way = np.minimum(np.radians(np.abs(u) - end) * p.get("radius", 170) / 1000, p["top"] / 100 - high / 100 - x[:, 1])
+    return sh.cut(x, f, [], np.clip(way, -0.05, 0.05), 0.003, -1)[:2]
 
 
 def near_rim(x, f, at, line):

@@ -8,6 +8,9 @@ turned that way. An outfit file can ask for it with the field "cut". Garments wi
 `armhole` names the layers whose sleeves are sewn in at the shoulder. Without it, the piece of a sleeve runs some centimetres onto the ribs.
 `sewn`    names the layers that show the seams between their panels, with a line of stitches on both sides. The seams run around the armholes,
           down the sides and over the shoulders. Other looks of the garment get them too.
+`thread`  gives the colour of these stitches, as `colour` does in `maps.py`. Without it they take "cloth", which looks grey on strong colours.
+`calm`    evens out the surface up to this many millimetres beside the seams of the layers in `sewn`, and draws the seam as a clean, narrow line.
+          It is for layers with panels of their own. The groove in their shape runs along the triangles of the fine mesh and looks torn from near.
 `turn`    names the parts whose threads follow the cut. They run upright on the trunk and along the limb on arms and legs, and the number turns
           them from there, in degrees. "/front", "/back", "/sleeve" and "/leg" name one panel of a layer. "suit" is the suit itself.
 `dense`   gives a part more dots of the texture. The number says how many times more along each side.
@@ -190,9 +193,9 @@ def sewn(c) -> list:
     out = []
     for name in c.o.get("cut", {}).get("sewn", ()):
         if name in c.names:
-            if not knows_panels(c, name):          # the others have the groove in their shape
+            if c.o["cut"].get("calm") or not knows_panels(c, name):          # the others have the groove in their shape
                 out.append({"in": name, "do": "groove", "along": "panels", "inset": 0, "width": 0.7, "dark": 0.5})
-            out.append({"in": name, "do": "stitch", "along": "panels", "inset": 5.5, "pitch": 3.6, "colour": "cloth"})
+            out.append({"in": name, "do": "stitch", "along": "panels", "inset": 5.5, "pitch": 3.6, "colour": c.o["cut"].get("thread", "cloth")})
     return out
 
 

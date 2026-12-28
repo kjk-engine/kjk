@@ -19,7 +19,8 @@ pictures belong to the maps in the build folder. Some originals get less light t
 
 The shine is what a black surface still sends back. Our cloth has the same shine as the original. Leather has about four times as much, and
 gloves have eight times as much, so no paint makes them as dark as a nearly black original. Their paint gets a little darker than that of the
-original for this reason (`HELP`). A colour never gets darker than `LOW` or than it already is. The table marks such a colour with "shine".
+original for this reason (`HELP`). The strongest channel of a colour never gets darker than `LOW`, the
+two others never darker than `DEEP`, and none of them gets darker than these numbers if it already is. The table marks such a colour with "shine".
 
 The colour of the first look stands in its `materials`, and those of the others go into its field `by_hand` (see `looks.py`). All parts that have the
 same material and nearly the same colour now get one colour together, unless a big part clearly has another hue in the original, such as the
@@ -55,7 +56,7 @@ FOV, PITCH = 26.0, 3.0
 SIDES = {"front": 0, "left": 90, "back": 180, "right": -90}
 CLOSE = {"chest": (1.30, 1.5, -20), "hips": (0.95, 1.5, 25), "legs": (0.42, 1.7, -25), "back": (1.22, 1.6, 160)}
 KEEP = EQ / "tmp" / "tones"
-LOW = 0.07                              # the darkest number that this tool writes down
+LOW, DEEP = 0.07, 0.02                  # the darkest numbers that this tool writes down: for the strongest channel of a colour, and for the two others
 SHINE = {"leather": 0.015, "worn_leather": 0.015, "hide": 0.015, "glove": 0.035, "rubber": 0.015}          # measured on robe I2; cloth has 0.004
 OWN = 0.45, 5000                        # a part gets a colour of its own when its hue is off by this logarithm and it shows at least so many pixels
 FEW = 2500                              # a group with fewer pixels cannot be measured. It changes as much as the big ones do
@@ -478,9 +479,14 @@ def corrected(s: "Side", o: dict, look: dict, found: list) -> list:
             new = was * np.maximum(want, 1e-4) / np.maximum(old, 1e-4)          # a painting and the weave multiply the colour
             if plate:
                 new = np.clip(new, was / 1.25, was * 1.25)
-            low = np.minimum(LOW**2.2, was)
+            # The strongest channel stays at `LOW`, so black cloth still shows its weave. The two others may go down to `DEEP`. A dark brown or
+            # a dark red gets a tinge of violet otherwise.
+            low = np.minimum(DEEP**2.2, was)
             held = new < low
             new = np.maximum(new, low)
+            top = min(LOW**2.2, was.max())
+            if new.max() < top:
+                new, held = new * top / new.max(), held | True
             new *= min(1.0, 0.72 / new.max())
             # Plates keep the small differences between them. The parts of one cloth get one colour.
             parts = {k: lin(k) * new / was if plate else new for k in names}
@@ -519,7 +525,7 @@ def corrected(s: "Side", o: dict, look: dict, found: list) -> list:
         # Only by half as much, because the average of a big thing in the original also holds the shadows that are painted on it.
         factor = np.exp(0.5 * np.average([np.log(r["factor"] @ Y) for r in big], weights=[r["pixels"] for r in big]))
         factor = float(np.clip(factor, *((0.8, 1.25) if plate else (0.55, 1.2))))
-        out.append({"parts": keys, "kind": kind, "pixels": 0, "was": now[keys[0]], "new": {k: written(np.maximum(lin(k) * factor, np.minimum(LOW**2.2, lin(k)))) for k in keys}, "factor": factor})
+        out.append({"parts": keys, "kind": kind, "pixels": 0, "was": now[keys[0]], "new": {k: written(np.maximum(lin(k) * factor, np.minimum(DEEP**2.2, lin(k)))) for k in keys}, "factor": factor})
     return out
 
 

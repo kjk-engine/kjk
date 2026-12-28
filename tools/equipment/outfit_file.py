@@ -34,9 +34,9 @@ def read(path: Path) -> dict:
 
 
 def used_less(first: dict, name: str) -> dict:
-    """The field `use_in` of the first look names looks that are worn less or more than the first one, such as {"k1_02": {"hem": 0.1}}."""
-    here = first.get("use_in", {}).get(name)
-    return {"use": {**first.get("use", {}), **here}} if here else {}
+    """The field `use_in` of the first look names looks that are worn less or more than the first one, such as {"k1_02": {"hem": 0.1}}.
+    `fine_in` does the same for the numbers of `fine`, such as {"k1_03": {"fine_coarse_mm": 3}} for a look with thicker threads."""
+    return {k: {**first.get(k, {}), **first[k + "_in"][name]} for k in ("use", "fine") if first.get(k + "_in", {}).get(name)}
 
 
 def others(path: Path, first: dict, plain: list | str = ()) -> list:

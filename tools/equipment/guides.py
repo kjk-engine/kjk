@@ -20,6 +20,13 @@ The outfit file says in `layers.skirt.guide` how the guide looks:
               tells how firmly the belt holds it there, from 0 to 1. A thigh that rises above the belt then pulls the skirt out a
               little instead of stretching it
     soft      over how many millimetres below the belt the points of the light meshes go over from the bones to the guide
+    fold      how firmly the cloth keeps itself flat, from 0 to 1. Without this key it is soft wool with 0.06. Leather that lies on
+              a raised heel crumples below about 0.35
+    arm       true when the arms are obstacles like any other for a skirt that a flip or a fall has turned over the waist. Without
+              this key they press it against the body, and they come through it then
+    crease    true when the drawn cloth comes all the way out of the crease between two parts of the body that meet, such as the
+              calf and the seat of a kneeling character
+    hilt      true when a skirt that falls down over a hilt or a blade lies on it like a tent
 """
 from __future__ import annotations
 
@@ -34,6 +41,12 @@ from common import BUILD, core, save, say
 STEP = core.smoothstep
 ABOVE = -1               # The share of a point that lies on the cloth. The bones carry it, as with the share 0.
 MOST = 250               # The game allows this many points for one outfit.
+RULES = ("arm", "crease", "hilt")  # The rules of the solver that a garment can ask for.
+
+
+def wool(g: dict) -> dict:
+    """The keys `fold`, `arm`, `crease` and `hilt` of a guide for its file. Every program that writes a guide adds them."""
+    return ({"fold": np.array(g["fold"], np.float32)} if "fold" in g else {}) | {k: np.array(True) for k in RULES if g.get(k)}
 
 
 def lower_edge(p: dict, u):
@@ -201,6 +214,7 @@ def make(name: str) -> dict | None:
     weight = np.einsum("pk,pkb->pb", w, b["weight"][ids[i]])
     out = {"name": np.array("skirt"), "kind": np.array("skirt"), "points": v.astype("f4"), "triangles": ring.f.astype("u4"), "held": ring.held, "bones": b["bones"], "weight": weight.astype("f4"),
            "channels": b["channels"], "moves": move.astype("f4"), "thickness": np.array(p["thick"] / 2000)}
+    out.update(wool(g))
     # ---- the points of the light meshes that follow the guide
     with np.load(BUILD / name / "light.npz") as z:
         x, part = z["source"].astype(float), z["point_part"]
@@ -247,7 +261,7 @@ def entry(name: str, c: dict, rows: list, joints: dict, gear) -> dict:
             meshes.append({"mesh": mesh, "points": count, "links": gear.add(c["links"][at], "<u4"), "weights": gear.add(c["link_weights"][at], "<f4"), "share": gear.add(c["share"][at], "<f4")})
     return {"name": str(c["name"]), "kind": str(c["kind"]), "points": gear.add(c["points"], "<f4"), "triangles": gear.add(c["triangles"], "<u4"), "held": gear.add(c["held"], "<f4"),
             "bones": sorted(joints, key=joints.get), "joints": gear.add(j, "<u4"), "weights": gear.add(w, "<f4"), "channels": [str(x) for x in c["channels"]],
-            "moves": gear.add(c["moves"], "<f4"), "thickness": float(c["thickness"]), "meshes": meshes}
+            "moves": gear.add(c["moves"], "<f4"), "thickness": float(c["thickness"]), **({"fold": float(c["fold"])} if "fold" in c else {}), **{k: True for k in RULES if k in c}, "meshes": meshes}
 
 
 if __name__ == "__main__":

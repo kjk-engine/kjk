@@ -679,6 +679,8 @@ class Side:
         """The files that the steps of a garment have read."""
         out = set()
         for s in stamps.glob("*.json"):
+            if s.stem in AT_HOME:          # Colab does not run this step, so it does not need the test program of the cloth
+                continue
             for key in json.loads(s.read_text(encoding="utf-8")).get("files", {}):
                 if key.partition(":")[0] not in self.r.KINDS:
                     out.add(self.r.where(key))

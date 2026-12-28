@@ -12,6 +12,9 @@ the skin below it in all test clips. A mix makes a plate a little smaller while 
 the mix is only as strong as `SQUEEZE` allows. A plate over a joint that bends far, such as a knee guard, asks for `"joint"`
 in the outfit file. It then hangs on a helper joint of its own, which never makes it smaller, see joints.py.
 
+The newer bodies have helper bones between the ordinary ones, and their skin hangs on them. There, each plate takes the bone that fits the
+skin below it best over all clips as its main bone, see `best_bone`.
+
 The suit below a plate moves exactly as the plate does, up to a few millimetres outside its edge. From there it goes over to
 the movement of the body. So no gap opens at the edge of a plate, whatever the body does.
 """
@@ -29,6 +32,7 @@ import parts as pt
 from common import BUILD, GENDER, core, save, say, solver
 
 GROWTH = 0.245          # The limit is 25 %. The rest is room for rounding.
+HELPER = "hlp_"         # The names of the helper bones of the newer bodies hold this.
 HOLD = 0.006            # The suit follows a plate up to this far outside its edge, in metres.
 FADE = 0.025            # From there the plate's hold on the suit gets weaker over about this distance.
 JOINT = 0.010           # The same distance for the bones. Two plates near a joint hang on bones that are not neighbours, such as the
@@ -216,6 +220,27 @@ def hang(side: str, bones: list, plates: list, least: float = SQUEEZE) -> tuple[
     return out, float(size(s))
 
 
+def best_bone(side: str, bones: list, plates: list) -> int:
+    """The bone that moves a plate most like the skin below it, over all clips: the bone of the outfit file or a helper bone of the body.
+
+    The skin of the newer bodies hangs on helper bones between the ordinary ones. They bend and turn only a part of the way, and the suit
+    follows them. `plates` is the same list as in `hang`. A body without helper bones keeps the bone of the outfit file.
+    """
+    import clips
+
+    main, other, move = plates[0][2], mirrored(bones), clips.moves(side, 3)
+    some = [main] + [b for b in np.nonzero(plates[0][1].mean(0) > 0.04)[0] if HELPER in bones[b] and b != main]
+    if len(some) == 1:
+        return main
+    miss = np.zeros(len(some))
+    for i, (x, w, _) in enumerate(plates):
+        q = np.c_[x, np.ones(len(x))]
+        to = np.einsum("fbij,pb,pj->fpi", move, w, q, optimize=True)
+        for k, b in enumerate(some):
+            miss[k] += ((np.einsum("fij,pj->fpi", move[:, b if i == 0 else other[b]], q) - to) ** 2).sum(2).mean()
+    return int(some[int(miss.argmin())])
+
+
 def cotan(v, f):
     """The stiffness and the area matrix of a surface."""
     n = len(v)
@@ -359,7 +384,7 @@ def make(name: str) -> dict:
 
     bones = list(mo.motion(GENDER[side]).names)          # a list of its own, because the helper joints are added to it
     weight = np.zeros((len(v), len(bones)), np.float32)
-    mix, other = {}, mirrored(bones)
+    mix, other, chosen = {}, mirrored(bones), {}          # `chosen` holds the main bone of each plate
 
     def below(root):
         own = np.nonzero(point == root)[0]
@@ -381,6 +406,9 @@ def make(name: str) -> dict:
         pair = [below(r) for r in (root, twin) if r is not None]
         if twin is not None and pair[1][2] != other[pair[0][2]]:
             raise SystemExit(f"{names[root]} and {names[twin]} hang on bones that are no pair")
+        good = best_bone(side, bones, pair)
+        pair = [(x, w, k) for (x, w, _), k in zip(pair, (good, other[good]))]
+        chosen.update({r: k for r, (_, _, k) in zip((root, twin), pair) if r is not None})
         turned = joint_of(name, names[root]) is not None
         mix[root], small = hang(side, bones, pair, 0.0 if turned else SQUEEZE)
         more = asked(name, names[root], bones, other)
@@ -539,7 +567,7 @@ def make(name: str) -> dict:
         for root in seated:
             pair = [r for r in seated if names[r][:-2] == names[root][:-2] and names[root][-2:] in ("_l", "_r") and names[r][-2:] in ("_l", "_r")] or [root]
             want = sum(seat(r) if r == root else seat(r)[other] for r in pair)
-            alone = np.eye(len(bones))[bones.index(str(m["bone"][root]))]
+            alone = np.eye(len(bones))[chosen.get(root, bones.index(str(m["bone"][root])))]
             go = lambda s: s * want / want.sum() + (1 - s) * alone  # noqa: B023, E731
             small = lambda s: np.linalg.svd(np.einsum("fbij,b->fij", turns, go(s)), compute_uv=False)[:, 2].min()  # noqa: B023, E731
             mix[root] = go(next(s for s in np.arange(1, -0.01, -0.05) if s <= 0.001 or small(s) >= SQUEEZE))

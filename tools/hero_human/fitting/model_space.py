@@ -21,6 +21,8 @@ BODIES = c.WORK / "h4_body"
 BANK = {"female": "mpfbf", "male": "mpfbm"}
 # How much a difference in the texture place counts beside a difference in the place, when points are found again.
 UV = 0.002
+# How far the exporter may move the skin that the underwear hides inward, in metres (`cloth_skin.SINK`), with a little room.
+SUNK = 0.0105
 
 
 def short(name: str, most: int = 12) -> str:
@@ -47,6 +49,42 @@ def to_mesh(d: np.ndarray) -> np.ndarray:
 def from_mesh(d: np.ndarray) -> np.ndarray:
     """From the axes of the game's meshes to those of our bodies."""
     return to_body(np.stack([d[:, 0], d[:, 2], -d[:, 1]], 1))
+
+
+def ways(glb: Path) -> dict:
+    """For each bone in the skin of a body model, the way from the pose of its mesh to the rest pose of the skeleton, 4 x 4, in the axes of the
+    game's models. `glb` is the model before it is packed. A packed model has no such matrix for a bone that carries no skin."""
+    g, _, nodes, _, world, _, acc = mhr.load_glb(glb)
+    skin = g["skins"][next(n["skin"] for n in nodes if "mesh" in n)]
+    binds = acc(skin["inverseBindMatrices"]).astype(np.float64).reshape(-1, 4, 4).transpose(0, 2, 1)
+    axes = np.array([[1.0, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
+    return {nodes[k]["name"]: axes @ world[k] @ b @ axes.T for k, b in zip(skin["joints"], binds)}
+
+
+def numbers(name: str, v: np.ndarray, uv: np.ndarray, body: dict, bare: tuple | None) -> np.ndarray:
+    """For each point of a packed skin mesh, the number of its point in our own body `body`.
+
+    The exporter moves the skin that the underwear hides inward by up to 10 mm, so that it does not come through in a deep
+    bend. Such a point is not at its place any more. `bare` has the points and the texture places of the bare body in the
+    same model, whose skin has not moved. The point is found through its texture place there.
+    """
+    worn = body["v"] + body["held"]
+    d, i = c.B.cKDTree(worn).query(v)
+    sunk = np.nonzero(d > 2e-4)[0]
+    if not len(sunk):
+        return i
+    off = d.max()
+    if bare is not None:
+        there, mine = c.B.cKDTree(body["v"]).query(bare[0])
+        far, near = c.B.cKDTree(bare[1]).query(uv[sunk], k=8)
+        away = np.linalg.norm(worn[mine[near]] - v[sunk, None], axis=2)
+        away[(far > 1e-5) | (there[near] > 2e-4)] = np.inf
+        best = away.argmin(1)
+        off = away[np.arange(len(sunk)), best].max()
+        i[sunk] = mine[near[np.arange(len(sunk)), best]]
+    if off > SUNK:
+        raise ValueError(f"{name}: the model has another body than the sliders ({1000 * off:.2f} mm)")
+    return i
 
 
 def places(glb: Path) -> dict:
