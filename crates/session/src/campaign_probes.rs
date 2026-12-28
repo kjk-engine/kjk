@@ -411,7 +411,7 @@ fn markets(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Strin
 /// What `kjk mod check` says about a system that works well and about one that needs three of
 /// its four calls.
 fn trials(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
-    let tried = |root: PathBuf| crate::mod_campaign::tried(opened(&[root])?);
+    let tried = |root: PathBuf| crate::mod_campaign::tried(&Arc::new(opened(&[root])?));
     let good = tried(economy(scratch, modules)?)?;
     let busy = tried(broker(scratch, modules)?)?;
     let is_right = good.is_empty() && busy.len() == 1 && busy[0].contains("needs 3 calls");

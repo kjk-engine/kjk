@@ -173,6 +173,9 @@ pub struct ModComponentTables {
     authority_gen: u64,
     /// Lazily populated per-table `EncodedSection` and combined `SharedSections` cache.
     cache: SectionCache,
+    /// The rows of synced tables that changed since [`Self::take_changed`], each with its table.
+    /// A row that changed twice is in it twice. `None` until somebody asks.
+    changed: Option<Vec<(usize, SimId)>>,
 }
 
 impl ModComponentTables {
@@ -192,6 +195,25 @@ impl ModComponentTables {
                 all_peers: None,
                 authority: None,
             })),
+            changed: None,
+        }
+    }
+
+    /// Fills `into` with the rows of synced tables that changed since the last call, each with
+    /// its table. The tables note them only after the first call, so a world in which nobody
+    /// asks keeps no list.
+    pub fn take_changed(&mut self, into: &mut Vec<(usize, SimId)>) {
+        into.clear();
+        std::mem::swap(self.changed.get_or_insert_with(Vec::new), into);
+    }
+
+    fn note(&mut self, table_idx: usize, entity: SimId) {
+        let Some(changed) = &mut self.changed else {
+            return;
+        };
+        let of = self.descriptors.get(table_idx);
+        if of.is_some_and(|of| of.sync == ComponentSync::AllPeers) {
+            changed.push((table_idx, entity));
         }
     }
 
@@ -440,6 +462,7 @@ impl ModComponentTables {
             }
         }
         self.descriptors = descriptors;
+        self.changed = None;
         self.lifetimes = vec![ComponentLifetime::Entity; len];
         self.kinds = vec![EntityKinds::ALL; len];
         self.tables = new_tables;
@@ -512,6 +535,7 @@ impl ModComponentTables {
             Err(pos) => table.insert(pos, (entity, bytes)),
         }
         self.bump_gen(table_idx);
+        self.note(table_idx, entity);
     }
 
     /// Overwrites an existing row in place (reusing its `Vec<u8>` buffer) or
@@ -537,6 +561,7 @@ impl ModComponentTables {
             Err(pos) => table.insert(pos, (entity, bytes.to_vec())),
         }
         self.bump_gen(table_idx);
+        self.note(table_idx, entity);
     }
 
     #[inline]
@@ -634,6 +659,8 @@ impl ModComponentTables {
     /// Merges sections into the matching tables (used when restoring a stashed
     /// module or pulling a companion out of stash).
     pub fn insert_sections(&mut self, sections: &[ComponentSection], sync: ComponentSync) {
+        // No mod changed these rows.
+        let changed = self.changed.take();
         for section in sections {
             let Some(idx) =
                 self.find_by_key(&section.mod_id, &section.component_id, section.size, sync)
@@ -644,6 +671,7 @@ impl ModComponentTables {
                 self.set_slice(idx, *id, bytes);
             }
         }
+        self.changed = changed;
     }
 
     /// Replaces every table from a snapshot's sections. Clears all existing rows
@@ -1065,6 +1093,8 @@ impl ModComponentTables {
         let size = desc.size;
         let mod_id = desc.mod_id.clone();
         let component_id = desc.component_id.clone();
+        let is_synced = desc.sync == ComponentSync::AllPeers;
+        let mut noted = self.changed.as_mut().filter(|_| is_synced);
         let table = &mut self.tables[table_idx];
         let mut changed = false;
         let mut write_idx = 0usize;
@@ -1085,6 +1115,9 @@ impl ModComponentTables {
                     changed = true;
                     table[i].1.clear();
                     table[i].1.extend_from_slice(&row.bytes);
+                    if let Some(noted) = &mut noted {
+                        noted.push((table_idx, table[i].0));
+                    }
                 }
                 if write_idx != i {
                     table.swap(write_idx, i);

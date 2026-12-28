@@ -436,6 +436,7 @@ impl SimWorld {
         world.init_resource::<super::mod_systems::SystemTallies>();
         world.init_resource::<super::craft_hooks::CraftTallies>();
         world.init_resource::<super::mod_actors::ActorTallies>();
+        world.init_resource::<super::mod_sync::SyncTallies>();
         world.init_resource::<super::mod_campaign::ModRequests>();
         world.init_resource::<super::mod_factions::Worked>();
         world.init_resource::<super::mod_screens::Sent>();
@@ -823,6 +824,7 @@ impl SimWorld {
             .resource::<super::craft_hooks::CraftTallies>()
             .0;
         let characters = &(self.world).resource::<super::mod_actors::ActorTallies>().0;
+        let synced = &(self.world).resource::<super::mod_sync::SyncTallies>().mods;
         let mods = hooks.mod_ids.iter().map(|(index, id)| {
             let own = hooks.costs.get(index);
             let of_models = models.iter().filter(|model| model.mod_index == *index);
@@ -847,6 +849,7 @@ impl SimWorld {
                     .get(index)
                     .cloned()
                     .unwrap_or_else(Default::default),
+                synced: synced.get(index).cloned().unwrap_or_else(Default::default),
             }
         });
         mods.collect()
@@ -2046,7 +2049,10 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::SimPlugin>]) -> Sched
         staged(bars::settle, Stage::StoryBars),
         staged(super::mod_systems::mod_systems, Stage::ModSystems),
         staged(mod_events, Stage::ModEvents),
-        staged(mod_mirror, Stage::ModMirror),
+        staged(
+            (mod_mirror, super::mod_sync::count).chain(),
+            Stage::ModMirror,
+        ),
     ));
 
     fn core<M>(

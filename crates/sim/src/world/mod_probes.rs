@@ -50,6 +50,7 @@ pub fn probes() -> Checks {
         ("time goes forward", skipped()),
         ("players in two areas", two_areas()),
         ("hooks of a crate in native code", native_crate()),
+        ("changes of synced components", synced_changes()),
         ("a save with large tables", large_tables()),
     ]
 }
@@ -1937,6 +1938,73 @@ fn large_tables() -> Result<String, String> {
         format!(
             "{} MiB in 8 tables. The simulation's thread needed less than 0.5 ms for a save's copy, and a tick was at most 0.5 ms slower than with empty tables. The tables came back from the save the same. The other players get not one byte of them.",
             bytes >> 20,
+        ),
+    )
+}
+
+/// The count of the changed bytes of synced components names a component whose row changes in
+/// every tick and a mod that changes too much in a second. Rows that take turns, rows that change
+/// once a second and components that only the host knows are no reason for it.
+fn synced_changes() -> Result<String, String> {
+    use crate::events::MOST_CHANGED_BYTES_PER_SECOND;
+    const SECOND: u32 = 1_000 / TICK_MS;
+    const NAMES: [(&str, u16, ComponentSync); 4] = [
+        ("counter", 4, ComponentSync::AllPeers),
+        ("turns", 4, ComponentSync::AllPeers),
+        ("large", 512, ComponentSync::AllPeers),
+        ("hidden", 4, ComponentSync::AuthorityOnly),
+    ];
+    // The bytes of the large component that change once a second, and how often it changes.
+    let run = |counts: bool, large: usize| -> Result<_, String> {
+        let mut game = Game::hooked(2, |hooks| {
+            let components = NAMES.iter().zip(0u16..);
+            hooks.components = components
+                .map(|((name, bytes, sync), local_index)| ComponentDescriptor {
+                    mod_id: MOD.to_string(),
+                    component_id: (*name).to_string(),
+                    size: ComponentSize::Fixed(*bytes),
+                    sync: *sync,
+                    mod_index: 0,
+                    local_index,
+                })
+                .collect();
+        })?;
+        let players = [game.players[0], game.players[1]];
+        for nth in 0..4 * SECOND {
+            let tables = game.world.mod_components_mut();
+            let table = |local| tables.index_of(0, local);
+            let [counter, turns, big, hidden] = [0, 1, 2, 3].map(table);
+            let all = (|| Some((counter?, turns?, big?, hidden?)))();
+            let (counter, turns, big, hidden) = all.ok_or("no table")?;
+            let now = nth.to_le_bytes().to_vec();
+            if counts {
+                tables.set(counter, players[0], now.clone());
+            }
+            tables.set(turns, players[(nth % 2) as usize], now.clone());
+            tables.set(hidden, players[0], now);
+            if (nth % SECOND) < large as u32 {
+                tables.set(big, players[0], vec![nth as u8; 512]);
+            }
+            game.step([]);
+        }
+        let costs = game.world.mod_costs();
+        let own = costs.into_iter().find(|cost| cost.mod_id == MOD);
+        Ok(own.ok_or("the mod has no costs")?.synced)
+    };
+    let quiet = run(false, 1)?;
+    let busy = run(true, 1)?;
+    let heavy = run(false, 40)?;
+    let names = |of: &crate::events::SyncTally| of.every_tick.iter().cloned().collect::<Vec<_>>();
+    check(
+        names(&quiet).is_empty()
+            && quiet.over == 0
+            && quiet.most > 0
+            && names(&busy) == ["counter"]
+            && busy.over == 0
+            && heavy.over >= 2
+            && heavy.most > MOST_CHANGED_BYTES_PER_SECOND,
+        format!(
+            "Rows that take turns: {quiet:?}. With a counter: {busy:?}. With a large component that changes 40 times a second: {heavy:?}. A mod should stay below {MOST_CHANGED_BYTES_PER_SECOND} bytes a second."
         ),
     )
 }

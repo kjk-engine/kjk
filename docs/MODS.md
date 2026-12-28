@@ -488,6 +488,19 @@ object:
   Each mod can count on 512 bytes of them. When a profile needs more than 4,096 bytes, the error
   names the mods that declare more than 512 bytes. `kjk mod check` warns about such a mod.
 
+A third limit covers changes. One mod should change at most 8,192 bytes of its `all_peers`
+components in one second, for all entities together. A component with 32 bytes on 160 characters
+can change once a second and stays below it. The game drops nothing when a mod is above the limit,
+because every player has to know the same state. It says so in these places:
+
+- The log names the mod, and it names each `all_peers` component of which one row changed in
+  every tick of a whole second.
+- The console command `mods costs` shows the most bytes that changed in one second, from half of
+  the limit on. It lists the components that change in every tick.
+- `kjk mod check` gives a character in an empty area one row of each `all_peers` component and runs
+  the mod for two seconds. It warns about a component that changes in every tick. It does not try
+  components that are only for vehicles or objects.
+
 Store **end timestamps** (`start_ms`, `end_ms`), not per-tick countdowns or
 counters, in `all_peers` components. Unchanged component bytes compress to a
 single `BLOB_SAME` flag bit on the wire. In 3-player LAN measurements
