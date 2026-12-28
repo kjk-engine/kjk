@@ -17,7 +17,11 @@ use crate::cold_cx::ColdCx;
 pub const MOST_FUEL_OF_CALL: u64 = mod_abi::campaign::SYSTEM_FUEL;
 /// The most fuel of the systems of all mods in one tick. Each call counts for
 /// `mod_abi::interop::FUEL_CALL` more than it uses.
-pub const MOST_FUEL_OF_TICK: u64 = 1_000_000;
+///
+/// Five real mods were measured (`docs/wasm-host-findings.md`, "Six real mods"). The slowest one
+/// of them needs 0.693 ns for a unit, so a tick that uses all of this takes 0.36 ms. The goal is
+/// at most 0.4 ms. Two calls with [`MOST_FUEL_OF_CALL`] fit into a tick.
+pub const MOST_FUEL_OF_TICK: u64 = 520_000;
 /// The most periods that a system which is late can catch up with in one tick.
 const MOST_PERIODS_OF_TICK: u32 = 4;
 /// The most calls into which a system can divide its work after a time skip.

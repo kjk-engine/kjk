@@ -278,13 +278,18 @@ pub fn tried(mods: crate::mod_hooks::ProfileMods) -> Result<Vec<String>, String>
                 cadence.name()
             ));
         }
-        if tally.most_fuel > MOST_FUEL_OF_CALL / 2 {
+        let (fuel, calls) = (cadence.fuel(), cadence.calls());
+        if tally.most_fuel > fuel / 2 {
+            let way = match calls {
+                1 => "Do less in one call, or choose a slower cadence",
+                _ => "Go on in the next call (`SYSTEM_MORE`)",
+            };
             warnings.push(format!(
-                "{id}: a call of the system used {} units of fuel, and one call has {MOST_FUEL_OF_CALL}. Stay below half of it, and go on in the next call (`SYSTEM_MORE`)",
-                tally.most_fuel
+                "{id}: a call of the system used {} units of fuel, and one call has {fuel} with the cadence \"{}\". Stay below half of it. {way}",
+                tally.most_fuel,
+                cadence.name()
             ));
         }
-        let calls = cadence.calls();
         if cadence != Cadence::EveryTick && tally.most_calls > calls / 2 {
             warnings.push(format!(
                 "{id}: the system needs {} calls for one period, and the cadence \"{}\" has {calls}. Stay below half of them",

@@ -15,7 +15,8 @@ use sim_core::events::{EventSubscription, fact, topics};
 use sim_core::hooks::HookKey;
 use sim_core::prices::{PriceAsk, PriceHook, PriceRow, PriceSource};
 use sim_core::systems::{
-    self, Cadence, Called, Cursor, MOST_FUEL_OF_CALL, System, SystemHook, SystemTally, Work,
+    self, Cadence, Called, Cursor, MOST_FUEL_OF_CALL, MOST_FUEL_OF_TICK, System, SystemHook,
+    SystemTally, Work,
 };
 use sim_core::tables::{KeyKind, RowSize, TableSpec, Tables};
 use sim_core::{CellId, SimId, SimRng, UniverseId};
@@ -852,9 +853,10 @@ fn crowded() -> Result<String, String> {
         most = most.max(of_tick);
         states.len()
     };
-    // 12 calls in 5 ticks fit into 20.
+    // A tick has room for two calls, so 8 calls in 5 ticks fit.
+    let room = MOST_FUEL_OF_TICK / MOST_FUEL_OF_CALL;
     for tick in 1..=5_000 {
-        turn(tick, &systems, &mut calls);
+        turn(tick, &systems[..8], &mut calls);
     }
     let fits = calls;
     let late: u64 = tallies.iter().map(|(_, tally)| tally.late).sum();
@@ -887,9 +889,9 @@ fn crowded() -> Result<String, String> {
     let is_whole =
         counts.clone().count() == 12 && counts.into_iter().all(|(done, owed)| done + owed == 300);
     check(
-        fits.iter().all(|count| *count == 1_000)
+        fits[..8].iter().all(|count| *count == 1_000)
             && late == 0
-            && most == 3
+            && most == room
             && is_even
             && is_whole
             && tallies.iter().all(|(_, tally)| tally.late > 0),
