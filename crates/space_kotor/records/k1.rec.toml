@@ -420,7 +420,7 @@ module = "manm26ad"
 transition = "masked"
 least_ms = 8_000
 landings = [
-    { at = [232, 168, 8], facing_deg = 105 },
+    { at = [232, 164, 8], facing_deg = 105 },
     { at = [391, 147, 8], facing_deg = 105 },
     { at = [437, 148, 8], facing_deg = 180 },
 ]

@@ -32,8 +32,9 @@ facing_deg = 90.0
 
 [records.fields.inside.area.doors]
 airlock = { at = [53.0, 120.9, 0.0], facing_deg = 180.0 }
-breach_left = { at = [3.1, 45.6, 0.0], facing_deg = 90.0 }
-breach_right = { at = [3.1, 45.6, 0.0], facing_deg = 90.0 }
+# People from either side come into the same corridor, because the area has no other way in.
+breach_left = { at = [3.1, 45.6, 0.0], facing_deg = 180.0 }
+breach_right = { at = [3.1, 45.6, 0.0], facing_deg = 180.0 }
 
 [records.fields.seats.captain]
 order = 0
@@ -324,7 +325,7 @@ kinds = ["pod"]
 size = 1
 at = [30.0, -13.2, 0.0]
 turn_deg = [-90.0, 0.0, 0.0]
-enter_at = [31.5, 29.5, -1.0]
+enter_at = [31.3, 29.5, -1.0]
 
 [records.fields.hardpoints.pod_3]
 name = "Escape pod 3"

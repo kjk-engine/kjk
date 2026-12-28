@@ -441,7 +441,7 @@ transition = "masked"
 least_ms = 8_000
 landings = [
     { at = [-22, 132, 25.6], facing_deg = 165 },
-    { at = [-25, 12, 25.06], facing_deg = 210 },
+    { at = [-25, 12, 25.07], facing_deg = 270 },
     { at = [-40, 71, 24.71], facing_deg = 225 },
     { at = [2, 143, 25.48], facing_deg = 285 },
 ]
@@ -510,7 +510,7 @@ landings = [
     { at = [339, 193, 7.96], facing_deg = 225 },
     { at = [312, 191, 7.96], facing_deg = 60 },
     { at = [308, 223, 8.1], facing_deg = 270 },
-    { at = [338, 166, 7.95], facing_deg = 270 },
+    { at = [338, 166, 7.95], facing_deg = 150 },
 ]
 
 [[records]]
@@ -667,9 +667,9 @@ module = "901mal"
 transition = "masked"
 least_ms = 8_000
 landings = [
-    { at = [32, -185, 40.95], facing_deg = 90 },
-    { at = [-3, -128, 35.34], facing_deg = 15 },
-    { at = [46, -150, 41.03], facing_deg = 0 },
+    { at = [32, -185, 40.95], facing_deg = 120 },
+    { at = [-3, -122, 35.3], facing_deg = 315 },
+    { at = [2, -152, 38], facing_deg = 225 },
 ]
 
 [[records]]
