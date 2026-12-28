@@ -1897,6 +1897,9 @@ pub fn companion_texture_arc(
         warn!("companion map {name} does not decode");
         return None;
     };
+    // The file's own pixels, which are hundreds of megabytes for the largest
+    // maps, are not held while the texture is fitted.
+    drop(texture);
     let mut fitted = crate::scene::fit_to_gpu(&decoded, Some(name)).unwrap_or(decoded);
     if let Some(txi) = &txi {
         fitted.facts.tuning = crate::material_maps::tuning_of(txi);
