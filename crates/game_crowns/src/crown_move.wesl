@@ -252,7 +252,7 @@ fn move_twigs(@builtin(global_invocation_id) id: vec3<u32>) {
         let leaves = 1.0 - smoothstep(stays, stays * 1.25, twig.dice);
         grown = leaves / sqrt(stays * 1.12);
     }
-    let radius = frame.sizes.y * twig.scale * max(grown, 1.0) * (1.0 + 0.45 * f32(max(form, 2u) - 2u)) + 0.25;
+    let radius = frame.sizes.y * twig.scale * max(grown, 1.0) * (1.0 + 0.45 * f32(max(form, 2u) - 2u)) + 0.45;
     if !in_view(middle, radius) {
         return;
     }
@@ -279,7 +279,7 @@ fn move_wood(@builtin(global_invocation_id) id: vec3<u32>) {
     let middle = (frame.world_from_local * vec4<f32>((wood.from_place + wood.to_place) * 0.5, 1.0)).xyz;
     let far = max(distance(middle, frame.eye.xyz), 0.05);
     let thick = max(wood.from_radius, wood.to_radius) * frame.eye.w / far;
-    let radius = 0.6 * distance(wood.from_place, wood.to_place) + wood.from_radius + 0.25;
+    let radius = 0.6 * distance(wood.from_place, wood.to_place) + wood.from_radius + 0.45;
     if thick < WOOD_LEAST_PX || !in_view(middle, radius) {
         return;
     }
