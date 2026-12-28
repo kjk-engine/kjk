@@ -677,7 +677,7 @@ impl Creator {
     /// Dresses the character by chance. The same number always gives the same
     /// clothes. The equipment stays.
     pub(super) fn random_outfit(&mut self, seed: u64) -> Result<(), String> {
-        let mut random = Random::new(seed ^ 0x636c_6f74_6865_73);
+        let mut random = Random::new(seed ^ 0x0063_6c6f_7468_6573);
         let all: Vec<OutfitInfo> = self.outfits().cloned().collect();
         let names: Vec<String> = all.iter().map(|info| info.name.clone()).collect();
         if names.is_empty() {

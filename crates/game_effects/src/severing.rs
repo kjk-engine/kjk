@@ -1081,7 +1081,9 @@ fn make_wound_noise(mut fx: ResMut<SeverFx>, mut images: ResMut<Assets<Image>>) 
     fx.wound_noise_tex = Some(images.add(build_wound_noise_image()));
 }
 
-/// A slice of a body that is cut.
+/// A slice of a body that is cut. A cut makes one for the limb and one for each
+/// mesh, so they are kept unboxed.
+#[allow(clippy::large_enum_variant)]
 enum Slice {
     /// That of the limb inside a dressed body.
     Limb(CoreSlice),
