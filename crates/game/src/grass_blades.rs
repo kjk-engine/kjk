@@ -3643,16 +3643,17 @@ fn half_to_f32(h: u16) -> f32 {
     }
 }
 
-/// `values` as ranks from 0 to 1 among themselves.
-pub fn ranked(values: &[f32]) -> Vec<f32> {
+/// `values` as ranks from 0 to 1 among themselves, and `values` from the
+/// lowest to the highest.
+pub fn ranked(values: &[f32]) -> (Vec<f32>, Vec<f32>) {
     let mut order: Vec<(f32, usize)> = values.iter().copied().zip(0..).collect();
     order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut out = vec![0.5; values.len()];
     let last = values.len().saturating_sub(1).max(1) as f32;
-    for (rank, (_, index)) in order.into_iter().enumerate() {
-        out[index] = rank as f32 / last;
+    for (rank, (_, index)) in order.iter().enumerate() {
+        out[*index] = rank as f32 / last;
     }
-    out
+    (out, order.into_iter().map(|(value, _)| value).collect())
 }
 
 #[cfg(test)]
@@ -3743,7 +3744,7 @@ mod field_tests {
     #[test]
     fn equal_values_are_ranked_in_their_order() {
         assert_eq!(
-            ranked(&[0.5, 0.1, 0.5, 0.1, 0.9]),
+            ranked(&[0.5, 0.1, 0.5, 0.1, 0.9]).0,
             [0.5, 0.0, 0.75, 0.25, 1.0]
         );
     }

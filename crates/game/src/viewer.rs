@@ -6008,6 +6008,12 @@ fn drop_twin_tufts(patches: &mut [GrassPatch]) {
     let lum = |g: [f32; 3]| 0.299 * g[0] + 0.587 * g[1] + 0.114 * g[2];
     let mut best: bevy::platform::collections::HashMap<TwinCell, (usize, usize, f32)> =
         Default::default();
+    best.reserve(
+        (patches.iter())
+            .filter_map(|patch| patch.blades.as_ref())
+            .map(|blades| blades.tufts.len())
+            .sum(),
+    );
     for (p, patch) in patches.iter().enumerate() {
         let Some(blades) = &patch.blades else {
             continue;
@@ -7054,6 +7060,18 @@ pub fn module_scene_with(
         plants = crate::grass_load::standing_plants(drawn, &ready.0);
         drawn.prepared = Some(ready);
     }
+    // Nothing below reads the grass, so an area without a ground chooses its
+    // plants while the rest is read.
+    let textures = Arc::new(textures);
+    let mut choosing = None;
+    if let Some(mut drawn) = grass.take_if(|g| g.flora.is_some() && g.prepared.is_none()) {
+        let textures = Arc::clone(&textures);
+        choosing = Some(std::thread::spawn(move || {
+            let ready = crate::grass_load::prepare(&textures, &drawn);
+            drawn.prepared = Some(crate::grass_load::Prepared(Arc::new(ready)));
+            drawn
+        }));
+    }
     let floors = ground.as_ref().map_or_else(Vec::new, |_| {
         crate::ground::floor_faces(&crate::wall_bake::room_meshes(&rooms, &models))
     });
@@ -7143,6 +7161,15 @@ pub fn module_scene_with(
             (lit, &rooms),
         ))
     });
+    if let Some(choosing) = choosing {
+        grass = Some(
+            choosing
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        );
+    }
+    let textures = Arc::unwrap_or_clone(textures);
+    laps.lap("plants chosen");
     let mut scene = LoadedScene {
         game: Some(game),
         loose: None,

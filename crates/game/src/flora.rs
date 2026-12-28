@@ -1081,59 +1081,65 @@ impl Layer {
             return NONE;
         }
         let at = Vec2::new(place.at[0], place.at[1]);
-        let (entry, slots) = self.entry(place);
-        let Some(entry) = entry else {
-            return NONE;
-        };
-        if let Some(Some(keep)) = self.keep.get(entry)
-            && keep_dice(place.at) >= keep.eval(&slots, at)
-        {
-            return NONE;
+        // An area asks this for millions of tufts on every core at once, and
+        // Windows' allocator makes such threads wait for each other.
+        thread_local! {
+            static VALUES: std::cell::RefCell<[Vec<f32>; 2]> = const {
+                std::cell::RefCell::new([Vec::new(), Vec::new()])
+            };
         }
-        self.grow[entry].0
+        VALUES.with_borrow_mut(|[slots, weights]| {
+            let Some(entry) = self.entry(place, slots, weights) else {
+                return NONE;
+            };
+            if let Some(Some(keep)) = self.keep.get(entry)
+                && keep_dice(place.at) >= keep.eval(slots, at)
+            {
+                return NONE;
+            }
+            self.grow[entry].0
+        })
     }
 
-    /// The entry of `grow` a tuft at `place` takes, if any, and the values
-    /// its rules read.
-    fn entry(&self, place: &Place) -> (Option<usize>, Vec<f32>) {
+    /// The entry of `grow` a tuft at `place` takes, if any. `slots` is given
+    /// the values its rules read, and `weights` is overwritten.
+    fn entry(&self, place: &Place, slots: &mut Vec<f32>, weights: &mut Vec<f32>) -> Option<usize> {
         let at = Vec2::new(place.at[0], place.at[1]);
-        let mut slots = vec![0.0; self.slots];
+        slots.clear();
+        slots.resize(self.slots, 0.0);
         slots[..MEASURES.len()].copy_from_slice(&place.measures);
         slots[COVERED] = place.covered;
         slots[GREEN] = place.green;
         for (slot, expr) in &self.vars {
-            slots[*slot] = expr.eval(&slots, at);
+            slots[*slot] = expr.eval(slots, at);
         }
         match &self.pick {
             Pick::First => {
                 let dice = point_dice(place.at, 1);
                 for (entry, (_, when)) in self.grow.iter().enumerate() {
-                    if dice < when.eval(&slots, at) {
-                        return (Some(entry), slots);
+                    if dice < when.eval(slots, at) {
+                        return Some(entry);
                     }
                 }
-                (None, slots)
+                None
             }
             Pick::Strongest { cover, power } => {
-                let weights: Vec<f32> = self
-                    .grow
-                    .iter()
-                    .map(|(_, when)| when.eval(&slots, at))
-                    .collect();
+                weights.clear();
+                weights.extend(self.grow.iter().map(|(_, when)| when.eval(slots, at)));
                 slots[self.strongest] = weights.iter().copied().fold(0.0, f32::max);
-                if point_dice(place.at, 2) >= cover.eval(&slots, at) {
-                    return (None, slots);
+                if point_dice(place.at, 2) >= cover.eval(slots, at) {
+                    return None;
                 }
                 let total: f32 = weights.iter().map(|w| w.powi(*power)).sum();
                 let mut pick = point_dice(place.at, 3) * total;
                 for (entry, weight) in weights.iter().enumerate() {
                     let weight = weight.powi(*power);
                     if weight > 0.0 && pick < weight {
-                        return (Some(entry), slots);
+                        return Some(entry);
                     }
                     pick -= weight;
                 }
-                (None, slots)
+                None
             }
         }
     }

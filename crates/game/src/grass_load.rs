@@ -328,17 +328,26 @@ fn under_tufts(
 }
 
 /// The plants of the layers that stand taller than one layer, for how much
-/// they hide the soil at a point (`flora::Place::covered`): each plant's point and how
-/// far about it it hides the soil (`Flora::covers`), on a grid of
-/// `COVER_CELL_M` cells.
+/// they hide the soil at a point (`flora::Place::covered`): each plant's point
+/// and how far about it it hides the soil (`Flora::covers`), laid out cell by
+/// cell on a grid.
 struct Cover {
-    cells: std::collections::HashMap<(i32, i32), Vec<(Vec2, f32)>>,
+    /// The side of a cell, in metres.
+    cell: f32,
+    /// The grid's lowest cell, and how many cells it has each way.
+    low: [i64; 2],
+    size: [i64; 2],
+    /// Where each cell's plants start in `plants`, and where the last ends.
+    starts: Vec<u32>,
+    plants: Vec<(Vec2, f32)>,
     /// The widest reach of a plant, in cells.
-    reach: i32,
+    reach: i64,
 }
 
-/// The side of `Cover`'s cells, in metres.
+/// The side of `Cover`'s cells, in metres. Plants so far apart that the grid
+/// would have more than `COVER_CELLS_MOST` cells get wider ones.
 const COVER_CELL_M: f32 = 1.0;
+const COVER_CELLS_MOST: i64 = 1 << 22;
 
 impl Cover {
     /// The plants `chosen` of the layers that stand taller than `layer`
@@ -350,11 +359,7 @@ impl Cover {
         flora: &crate::flora::Flora,
         layer: usize,
     ) -> Cover {
-        let mut cover = Cover {
-            cells: Default::default(),
-            reach: 0,
-        };
-        let mut widest = 0.0f32;
+        let mut plants = Vec::new();
         for (patch, kinds) in grass.patches.iter().zip(chosen) {
             let (Some(blades), Some(kinds)) = (&patch.blades, kinds) else {
                 continue;
@@ -366,25 +371,69 @@ impl Cover {
                 {
                     continue;
                 }
-                let reach = flora.covers(kinds[i], tuft.size);
-                widest = widest.max(reach);
                 let at = Vec2::new(tuft.position[0], tuft.position[1]);
-                cover
-                    .cells
-                    .entry(Cover::cell(at))
-                    .or_default()
-                    .push((at, reach));
+                plants.push((at, flora.covers(kinds[i], tuft.size)));
             }
         }
-        cover.reach = (widest / COVER_CELL_M).ceil() as i32;
+        Cover::on_grid(&plants)
+    }
+
+    fn on_grid(plants: &[(Vec2, f32)]) -> Cover {
+        let hides = |(at, reach): &&(Vec2, f32)| at.is_finite() && *reach > 0.0;
+        let (mut low, mut high) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+        let mut widest = 0.0f32;
+        for (at, reach) in plants.iter().filter(hides) {
+            (low, high) = (low.min(*at), high.max(*at));
+            widest = widest.max(*reach);
+        }
+        let mut cover = Cover {
+            cell: COVER_CELL_M,
+            low: [0; 2],
+            size: [0; 2],
+            starts: vec![0],
+            plants: Vec::new(),
+            reach: 0,
+        };
+        if low.x > high.x {
+            return cover;
+        }
+        loop {
+            let (first, last) = (cover.cell_of(low), cover.cell_of(high));
+            cover.low = first;
+            cover.size = [0, 1].map(|way| last[way].saturating_sub(first[way]).saturating_add(1));
+            if cover.size[0].saturating_mul(cover.size[1]) <= COVER_CELLS_MOST {
+                break;
+            }
+            cover.cell *= 2.0;
+        }
+        cover.reach = (widest / cover.cell).ceil() as i64;
+        let place = |cover: &Cover, at: Vec2| {
+            let [x, y] = cover.cell_of(at);
+            ((y - cover.low[1]) * cover.size[0] + x - cover.low[0]) as usize
+        };
+        let mut starts = vec![0u32; (cover.size[0] * cover.size[1]) as usize + 1];
+        for (at, _) in plants.iter().filter(hides) {
+            starts[place(&cover, *at) + 1] += 1;
+        }
+        for cell in 1..starts.len() {
+            starts[cell] += starts[cell - 1];
+        }
+        let mut next = starts.clone();
+        cover.plants = vec![(Vec2::ZERO, 0.0); starts[starts.len() - 1] as usize];
+        for plant in plants.iter().filter(hides) {
+            let slot = &mut next[place(&cover, plant.0)];
+            cover.plants[*slot as usize] = *plant;
+            *slot += 1;
+        }
+        cover.starts = starts;
         cover
     }
 
-    fn cell(at: Vec2) -> (i32, i32) {
-        (
-            (at.x / COVER_CELL_M).floor() as i32,
-            (at.y / COVER_CELL_M).floor() as i32,
-        )
+    fn cell_of(&self, at: Vec2) -> [i64; 2] {
+        [
+            (at.x / self.cell).floor() as i64,
+            (at.y / self.cell).floor() as i64,
+        ]
     }
 
     /// How much the plants hide the soil at `at` (game space), from 0 to 1:
@@ -392,21 +441,75 @@ impl Cover {
     /// its reach of its point, and not at all past its reach.
     fn at(&self, at: [f32; 3]) -> f32 {
         let at = Vec2::new(at[0], at[1]);
-        let (cx, cy) = Cover::cell(at);
+        let [x, y] = self.cell_of(at);
+        let [x, y] = [x.saturating_sub(self.low[0]), y.saturating_sub(self.low[1])];
+        let (from, to) = (
+            x.saturating_sub(self.reach).max(0),
+            x.saturating_add(self.reach).min(self.size[0] - 1),
+        );
+        if from > to {
+            return 0.0;
+        }
         let mut most = 0.0f32;
-        for x in cx - self.reach..=cx + self.reach {
-            for y in cy - self.reach..=cy + self.reach {
-                for (point, reach) in self.cells.get(&(x, y)).into_iter().flatten() {
-                    if *reach <= 0.0 {
-                        continue;
-                    }
-                    let d = point.distance(at);
-                    let t = ((d - 0.5 * reach) / (0.5 * reach)).clamp(0.0, 1.0);
-                    most = most.max(1.0 - t * t * (3.0 - 2.0 * t));
-                }
+        for row in
+            y.saturating_sub(self.reach).max(0)..=y.saturating_add(self.reach).min(self.size[1] - 1)
+        {
+            let row = row * self.size[0];
+            let plants = self.starts[(row + from) as usize] as usize
+                ..self.starts[(row + to) as usize + 1] as usize;
+            for (point, reach) in &self.plants[plants] {
+                most = most.max(hidden(*point, *reach, at));
             }
         }
         most
+    }
+}
+
+/// How much a plant at `point` that hides the soil `reach` metres about it
+/// hides it at `at`.
+fn hidden(point: Vec2, reach: f32, at: Vec2) -> f32 {
+    let d = point.distance(at);
+    let t = ((d - 0.5 * reach) / (0.5 * reach)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_gives_what_a_search_of_every_plant_gives() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        // Crowded plants, a few far apart, plants too far apart for cells of
+        // one metre, and none.
+        for (count, side) in [(900, 40.0), (12, 300.0), (6, 90_000.0), (0, 1.0)] {
+            let plants: Vec<(Vec2, f32)> = (0..count)
+                .map(|_| {
+                    let at = Vec2::new(next(), next()) * side - Vec2::splat(side * 0.4);
+                    let at = if next() < 0.2 { at.round() } else { at };
+                    (at, if next() < 0.1 { 0.0 } else { next() * 3.0 })
+                })
+                .collect();
+            let cover = Cover::on_grid(&plants);
+            for n in 0..20_000 {
+                let at = match plants.get(n % (2 * plants.len()).max(1)) {
+                    Some((point, _)) => *point + Vec2::new(next(), next()) * 4.0 - 2.0,
+                    None => Vec2::new(next(), next()) * (side + 20.0) - side * 0.4 - 10.0,
+                };
+                let whole = (plants.iter())
+                    .filter(|(_, reach)| *reach > 0.0)
+                    .fold(0.0f32, |most, (point, reach)| {
+                        most.max(hidden(*point, *reach, at))
+                    });
+                assert_eq!(cover.at([at.x, at.y, 0.0]).to_bits(), whole.to_bits());
+            }
+        }
     }
 }
 
@@ -469,9 +572,7 @@ fn choose_plants(
             );
         }
     }
-    let ranks = crate::grass_blades::ranked(&on_walk);
-    let mut sorted = on_walk.clone();
-    sorted.sort_unstable_by(f32::total_cmp);
+    let (ranks, sorted) = crate::grass_blades::ranked(&on_walk);
     let rank_of = |light: f32| {
         let below = sorted.partition_point(|x| *x < light);
         below as f32 / sorted.len().saturating_sub(1).max(1) as f32
@@ -486,16 +587,20 @@ fn choose_plants(
             let Some(blades) = &patch.blades else {
                 return Vec::new();
             };
-            (0..blades.tufts.len())
-                .map(|i| {
-                    if beside(blades.layer[i]) {
-                        rank_of(light[i])
-                    } else {
-                        at += 1;
-                        ranks[at - 1]
-                    }
-                })
-                .collect()
+            let mut of_patch = crate::wall_shape::on_all_cores(light.len(), TUFTS_A_TASK, |i| {
+                if beside(blades.layer[i]) {
+                    rank_of(light[i])
+                } else {
+                    0.0
+                }
+            });
+            for (rank, layer) in of_patch.iter_mut().zip(&blades.layer) {
+                if !beside(*layer) {
+                    *rank = ranks[at];
+                    at += 1;
+                }
+            }
+            of_patch
         })
         .collect();
     let choose_one = |patch: usize, i: usize, covered: f32| -> u8 {
