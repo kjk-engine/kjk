@@ -6006,7 +6006,8 @@ type TwinCell = (u8, i64, i64, i64);
 fn drop_twin_tufts(patches: &mut [GrassPatch]) {
     let cell = |c: f32| (c / TWIN_M).round() as i64;
     let lum = |g: [f32; 3]| 0.299 * g[0] + 0.587 * g[1] + 0.114 * g[2];
-    let mut best: HashMap<TwinCell, (usize, usize, f32)> = HashMap::new();
+    let mut best: bevy::platform::collections::HashMap<TwinCell, (usize, usize, f32)> =
+        Default::default();
     for (p, patch) in patches.iter().enumerate() {
         let Some(blades) = &patch.blades else {
             continue;
@@ -6021,22 +6022,25 @@ fn drop_twin_tufts(patches: &mut [GrassPatch]) {
             }
         }
     }
-    let kept: HashSet<(usize, usize)> = best.values().map(|&(p, i, _)| (p, i)).collect();
+    let mut kept: Vec<Vec<bool>> = (patches.iter())
+        .map(|patch| vec![false; patch.blades.as_ref().map_or(0, |blades| blades.tufts.len())])
+        .collect();
+    for &(p, i, _) in best.values() {
+        kept[p][i] = true;
+    }
     let placed: usize = patches
         .iter()
         .filter_map(|patch| patch.blades.as_ref())
         .map(|blades| blades.tufts.len())
         .sum();
-    if placed > kept.len() {
-        bevy::log::info!("flora: {} tufts placed twice left out", placed - kept.len());
+    if placed > best.len() {
+        bevy::log::info!("flora: {} tufts placed twice left out", placed - best.len());
     }
     for (p, patch) in patches.iter_mut().enumerate() {
         let Some(blades) = &mut patch.blades else {
             continue;
         };
-        let keep: Vec<bool> = (0..blades.tufts.len())
-            .map(|i| kept.contains(&(p, i)))
-            .collect();
+        let keep = &kept[p];
         if keep.iter().all(|k| *k) {
             continue;
         }
@@ -6049,11 +6053,11 @@ fn drop_twin_tufts(patches: &mut [GrassPatch]) {
                 });
             }
         }
-        filter(&mut blades.tufts, &keep);
-        filter(&mut blades.ground, &keep);
-        filter(&mut blades.fields, &keep);
-        filter(&mut blades.layer, &keep);
-        filter(&mut blades.floor, &keep);
+        filter(&mut blades.tufts, keep);
+        filter(&mut blades.ground, keep);
+        filter(&mut blades.fields, keep);
+        filter(&mut blades.layer, keep);
+        filter(&mut blades.floor, keep);
         if blades.tufts.is_empty() {
             patch.blades = None;
         }

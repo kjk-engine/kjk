@@ -217,19 +217,18 @@ fn lightmap_under(
             Some((Vec2::new(tuft.position[0], tuft.position[1]), (*place)?))
         })
         .collect();
-    let places = (tufts.iter().zip(places))
-        .map(|(tuft, place)| {
-            place.unwrap_or_else(|| {
-                let at = Vec2::new(tuft.position[0], tuft.position[1]);
-                (known.iter())
-                    .min_by(|x, y| {
-                        x.0.distance_squared(at)
-                            .total_cmp(&y.0.distance_squared(at))
-                    })
-                    .map_or([0.0; 2], |nearest| nearest.1)
-            })
+    let places = crate::wall_shape::on_all_cores(tufts.len(), TUFTS_A_TASK, |i| {
+        let tuft = &tufts[i];
+        places[i].unwrap_or_else(|| {
+            let at = Vec2::new(tuft.position[0], tuft.position[1]);
+            (known.iter())
+                .min_by(|x, y| {
+                    x.0.distance_squared(at)
+                        .total_cmp(&y.0.distance_squared(at))
+                })
+                .map_or([0.0; 2], |nearest| nearest.1)
         })
-        .collect();
+    });
     Some((name, places))
 }
 
@@ -295,39 +294,37 @@ fn under_tufts(
             }
         }
     }
-    tufts
-        .iter()
-        .map(|tuft| {
-            let at = Vec3::from_array(tuft.position);
-            let mut best: Option<(f32, Under)> = None;
-            for &index in grid.get(&cell(at.truncate())).into_iter().flatten() {
-                let ([a, b, c], mesh, corners) = triangles[index as usize];
-                let (v0, v1, p) = ((b - a).truncate(), (c - a).truncate(), (at - a).truncate());
-                let det = v0.x * v1.y - v1.x * v0.y;
-                if det.abs() < 1e-8 {
-                    continue;
-                }
-                let u = (p.x * v1.y - v1.x * p.y) / det;
-                let v = (v0.x * p.y - p.x * v0.y) / det;
-                if u < -1e-4 || v < -1e-4 || u + v > 1.0001 {
-                    continue;
-                }
-                let gap = (a.z + u * (b.z - a.z) + v * (c.z - a.z) - at.z).abs();
-                if gap < GROUND_REACH_M && best.as_ref().is_none_or(|(g, _)| gap < *g) {
-                    best = Some((
-                        gap,
-                        Under {
-                            mesh,
-                            corners,
-                            u,
-                            v,
-                        },
-                    ));
-                }
+    crate::wall_shape::on_all_cores(tufts.len(), TUFTS_A_TASK, |i| {
+        let tuft = &tufts[i];
+        let at = Vec3::from_array(tuft.position);
+        let mut best: Option<(f32, Under)> = None;
+        for &index in grid.get(&cell(at.truncate())).into_iter().flatten() {
+            let ([a, b, c], mesh, corners) = triangles[index as usize];
+            let (v0, v1, p) = ((b - a).truncate(), (c - a).truncate(), (at - a).truncate());
+            let det = v0.x * v1.y - v1.x * v0.y;
+            if det.abs() < 1e-8 {
+                continue;
             }
-            best.map(|(_, under)| under)
-        })
-        .collect()
+            let u = (p.x * v1.y - v1.x * p.y) / det;
+            let v = (v0.x * p.y - p.x * v0.y) / det;
+            if u < -1e-4 || v < -1e-4 || u + v > 1.0001 {
+                continue;
+            }
+            let gap = (a.z + u * (b.z - a.z) + v * (c.z - a.z) - at.z).abs();
+            if gap < GROUND_REACH_M && best.as_ref().is_none_or(|(g, _)| gap < *g) {
+                best = Some((
+                    gap,
+                    Under {
+                        mesh,
+                        corners,
+                        u,
+                        v,
+                    },
+                ));
+            }
+        }
+        best.map(|(_, under)| under)
+    })
 }
 
 /// The plants of the layers that stand taller than one layer, for how much
