@@ -15,7 +15,7 @@ use super::*;
 #[derive(Clone)]
 pub struct Level {
     pub(super) collision: Arc<dyn CollisionWorld + Send + Sync>,
-    pub(super) anims: Arc<AnimTable>,
+    pub anims: Arc<AnimTable>,
     /// The module this level is the entry area of.
     pub(super) module: Option<Arc<ModuleData>>,
     /// Its placements' facts, by number: the first instances of its area

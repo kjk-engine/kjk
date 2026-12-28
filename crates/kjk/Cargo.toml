@@ -16,6 +16,8 @@ name = "kjk"
 path = "src/lib.rs"
 
 [dependencies]
+outln.workspace = true
+headless_verbs.workspace = true
 game.workspace = true
 game_render.workspace = true
 game_action_hud = { workspace = true, optional = true }
@@ -40,6 +42,7 @@ original_hook = { workspace = true, optional = true }
 ui.workspace = true
 # The screens' checks (`kjk gui probes`).
 ui_probes = { workspace = true, optional = true }
+sim_probes = { workspace = true, optional = true }
 # The sessions with several cells (`kjk net probes`).
 universe_host = { workspace = true, optional = true }
 fmt_ja.workspace = true
@@ -76,13 +79,14 @@ wgpu = { version = "30", default-features = false, features = [
     "dx12",
     "metal",
     "vulkan",
-    "naga-ir",
     "fragile-send-sync-non-atomic-wasm",
 ] }
 # `kjk report`: a player's bug report opened.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # `kjk lighting pack`: the SHA256SUMS the launcher checks a download with.
-sha2 = { version = "0.10", optional = true }
+# `default-features = false` keeps `sha2` and `digest` on the same features as
+# `ed25519-dalek`, so `probes` reuses `record` and its callers from `kjk`.
+sha2 = { version = "0.10", default-features = false, optional = true }
 
 [features]
 default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "steam", "wasm-mods"]
@@ -110,6 +114,7 @@ probes = [
     "console/probes",
     "dep:original_hook",
     "dep:sha2",
+    "dep:sim_probes",
     "dep:ui_probes",
     "dep:universe_host",
     "universe_host/probes",

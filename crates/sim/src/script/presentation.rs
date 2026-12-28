@@ -531,7 +531,12 @@ impl Engine<'_> {
         self.out.changes.push(Change::Look { who, look });
         if let Some(thing) = self.view.thing(who) {
             let (to, yaw) = (thing.position, thing.yaw);
-            self.out.changes.push(Change::Jump { who, to, yaw });
+            self.out.changes.push(Change::Jump {
+                who,
+                to,
+                yaw,
+                queued: false,
+            });
         }
         Value::Int(0)
     }

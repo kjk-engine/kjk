@@ -1,6 +1,6 @@
 //! The probes of Force powers in Classic combat with each game's own scripts
 //! (`kjk sim probes --only "classic force scripts"`,
-//! `sim::force_probes::classic`). A game without an install is skipped.
+//! `::sim_probes::force_probes::classic`). A game without an install is skipped.
 
 use sim::probe::Checks;
 
@@ -21,7 +21,7 @@ pub fn probes() -> Checks {
                 return vec![(name, Ok("skipped: no install".into()))];
             }
             let checks = Stage::new(&discovery, key, module, &[])
-                .and_then(|stage| sim::force_probes::classic::game_probes(&stage.level));
+                .and_then(|stage| ::sim_probes::force_probes::classic::game_probes(&stage.level));
             match checks {
                 Ok(checks) => (checks.into_iter())
                     .map(|(power, found)| {

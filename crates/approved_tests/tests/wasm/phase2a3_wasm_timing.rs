@@ -3,7 +3,7 @@
 //! `wasm-determinism` runs it on Linux, Windows and macOS.
 //!
 //! All three scenes use the proving ground with 40 and with 160 characters
-//! (`sim::timing::crowd`). Every character starts with one lasting effect
+//! (`sim_probes::timing::crowd`). Every character starts with one lasting effect
 //! that changes nothing.
 //! - In the status scene the creatures are neutral. A status hook runs
 //!   once for each character in each step. It adds the step's milliseconds
@@ -45,8 +45,8 @@ use sim::hooks::{
     DamageCtx, DamageHook, DamageMod, HookKey, HookList, Hooks, LastingView, MoveActor, MoveMod,
     SaberMove, StatDelta, StatusEffect,
 };
-use sim::timing::{Case, Input, Scene, WARM_UP_SECONDS, crowd, header, rows, time};
 use sim::{SimWorld, TickRate};
+use sim_probes::timing::{Case, Input, Scene, WARM_UP_SECONDS, crowd, header, rows, time};
 use wasm_host::{
     Guest, GuestHandle, Host, WasmDamageHook, WasmSaberMove, WasmStatusEffect, validate,
 };

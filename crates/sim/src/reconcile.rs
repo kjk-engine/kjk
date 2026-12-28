@@ -655,7 +655,7 @@ fn describe(origin: &Origin) -> String {
 }
 
 /// Writes a roster, or its absence.
-pub(crate) fn encode(roster: Option<&[Origin]>, out: &mut Writer) {
+pub fn encode(roster: Option<&[Origin]>, out: &mut Writer) {
     let Some(roster) = roster else {
         out.u8(0);
         return;
@@ -670,7 +670,7 @@ pub(crate) fn encode(roster: Option<&[Origin]>, out: &mut Writer) {
 }
 
 /// Reads what `encode` wrote.
-pub(crate) fn decode(input: &mut Reader) -> Result<Option<Vec<Origin>>, DecodeError> {
+pub fn decode(input: &mut Reader) -> Result<Option<Vec<Origin>>, DecodeError> {
     let at = input.at();
     match input.u8()? {
         0 => Ok(None),

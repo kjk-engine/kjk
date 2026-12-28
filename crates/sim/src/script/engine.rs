@@ -585,7 +585,7 @@ pub(crate) fn immune_effect(c: &Character, immunity: u8, now: u64) -> bool {
 /// and item spells it knows by row, and a row its kind of power can be read
 /// for (`choose::kind_of`) that casts by its impact script alone
 /// (`force::scripted`) or that a mod gave a shape (`force::Shapes`).
-pub(crate) fn chooser_casts(library: &Library, row: u16) -> bool {
+pub fn chooser_casts(library: &Library, row: u16) -> bool {
     use crate::combat::{choose, force, items, spells};
     let shaped = library.shapes().of_row(row).is_some();
     spells::kind_of_row(row).is_some()
@@ -826,7 +826,7 @@ pub const CONVERSATION_RANGE: f32 = rules::scripts::talk::CONVERSATION_RANGE;
 /// How near `ActionMoveToLocation` comes to its place (metres): it takes
 /// no range; `ActionMoveToObject`'s default `fRange`.
 #[allow(dead_code)]
-pub(crate) const MOVE_TO_LOCATION_RANGE: f32 = rules::scripts::moves::MOVE_TO_LOCATION_RANGE;
+pub const MOVE_TO_LOCATION_RANGE: f32 = rules::scripts::moves::MOVE_TO_LOCATION_RANGE;
 /// The looping `ANIMATION_…` constants (the low range) a negative duration
 /// plays at once, outside the queue, until something else plays: each
 /// executable's own range, TSL's the longer (its chair sits, meditations
@@ -1881,10 +1881,14 @@ impl Engine<'_> {
     /// `ClearAllActions` on `who` (unless it is not commandable): its queue
     /// cleared, and what it plays stops too, even a clip that outlasts its
     /// queued time. A loop played on until stopped is kept
-    /// (`Acting::outlives_a_clear`).
+    /// (`Acting::outlives_a_clear`). A jump that a script gave it earlier in
+    /// this step is called off (`Change::Jump`).
     pub(super) fn clear_all(&mut self, who: ObjectId) {
         if !self.state.uncommandable.contains(&who.0) {
             clear_queue(self.state, self.view, who);
+            self.out.changes.retain(|change| {
+                !matches!(change, Change::Jump { who: of, queued: true, .. } if *of == who)
+            });
             self.out.changes.push(Change::Clear { who });
         }
     }
@@ -5162,6 +5166,7 @@ impl Engine<'_> {
                                 who: old,
                                 to: at,
                                 yaw,
+                                queued: false,
                             }),
                         }
                         Some(old)
@@ -5308,6 +5313,7 @@ impl Engine<'_> {
                     pending.number = handle(args, 1).0 as i32;
                     pending.ai = self.event.ai == Some(target);
                     pending.origin_cell = state.current_cell;
+                    pending.after = state.next;
                     state.pending.push_back(pending);
                 }
                 Value::Int(0)
@@ -5505,6 +5511,7 @@ impl Engine<'_> {
                         who: caller,
                         to,
                         yaw,
+                        queued: true,
                     });
                 }
                 Value::Int(0)
@@ -5538,7 +5545,8 @@ impl Engine<'_> {
             // loops on, which plays at once as a queued one would be taken
             // (`takes`). `PlayAnimation` plays at once, a negative duration
             // looping until stopped; its lengths are the queued ones'
-            // (neither surveyed for it [verify]).
+            // [verify]. With any other duration it clears its caller's
+            // queue first, as both executables do.
             ActionPlayAnimation | PlayAnimation => {
                 let tsl = crate::combat::passive::Game::named(&view.module.game)
                     == crate::combat::passive::Game::Tsl;
@@ -5559,6 +5567,9 @@ impl Engine<'_> {
                     false => animation_ms(animation, (speed, seconds), clip, tsl, self.book),
                 };
                 let action = Action::Animate { animation, ms };
+                if bound == PlayAnimation && seconds >= 0.0 {
+                    self.clear_all(caller);
+                }
                 let at_once = bound == PlayAnimation || loops_on(animation, seconds, tsl);
                 if !at_once {
                     if !self.queued_long(caller, (animation, ms)) {
@@ -6241,7 +6252,7 @@ impl Engine<'_> {
 }
 
 /// The distance between two points (metres).
-pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d: [f32; 3] = std::array::from_fn(|i| a[i] - b[i]);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
@@ -6270,7 +6281,7 @@ fn attack_feat(feat: u16, tsl: bool) -> bool {
         || (tsl && feat == feats::SHIELD_BREAKER)
 }
 
-pub(crate) fn inserted(destination: &str, string: &str, position: i32) -> String {
+pub fn inserted(destination: &str, string: &str, position: i32) -> String {
     let chars: Vec<char> = destination.chars().collect();
     match usize::try_from(position) {
         Ok(at) if at < chars.len() && !string.is_empty() => {
@@ -6291,7 +6302,7 @@ pub(crate) fn inserted(destination: &str, string: &str, position: i32) -> String
 /// and an exponent, or `inf`/`infinity`/`nan` (any case); 0 when nothing
 /// reads. [Hexadecimal floats, which `atof` reads too, read as their
 /// leading 0.]
-pub(crate) fn leading_float(text: &str) -> f32 {
+pub fn leading_float(text: &str) -> f32 {
     let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     let (negative, body) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
@@ -7382,7 +7393,12 @@ impl Engine<'_> {
                     .filter(|who| self.view.thing(*who).is_some());
                 let made = self.place(args, 1).and_then(|(at, yaw)| match here {
                     Some(who) => {
-                        self.out.changes.push(Change::Jump { who, to: at, yaw });
+                        self.out.changes.push(Change::Jump {
+                            who,
+                            to: at,
+                            yaw,
+                            queued: false,
+                        });
                         Some(who)
                     }
                     None => self.make(&puppet.template, at, yaw),

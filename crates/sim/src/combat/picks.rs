@@ -8,7 +8,7 @@ use crate::wire::{DecodeError, Reader, Writer};
 
 const NO_ITEM: u16 = u16::MAX;
 
-pub(crate) trait PicksWire: Sized {
+pub trait PicksWire: Sized {
     fn encode(&self, out: &mut Writer);
     fn encode_as(&self, out: &mut Writer, with_player: bool, with_launcher: bool);
     fn decode(

@@ -16,7 +16,7 @@ pub use sim_world::input::{Command, SEATS, Seat, buttons, holds};
 /// They take two bytes since the flags grew past eight
 /// (`bumps/held-flags-wide.toml`). Before that they took one byte, and
 /// `stored` says whether that byte is there at all.
-pub(crate) fn held_flags(input: &mut Reader, stored: bool) -> Result<u16, DecodeError> {
+pub fn held_flags(input: &mut Reader, stored: bool) -> Result<u16, DecodeError> {
     if input.since(crate::since::snapshot::HELD_FLAGS_WIDE) {
         return input.u16();
     }
@@ -103,7 +103,7 @@ impl TickInput {
 
     /// The count takes two bytes: every seat a `Seat` can name (256) has
     /// room, so encoding cannot fail.
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         out.u16(self.commands.len() as u16);
         for (seat, command) in &self.commands {
             out.u8(seat.0);
@@ -154,7 +154,7 @@ impl TickInput {
         Self::decode_with_retired(input, false)
     }
 
-    pub(crate) fn decode_with_retired(
+    pub fn decode_with_retired(
         input: &mut Reader,
         drop_retired: bool,
     ) -> Result<Self, DecodeError> {
