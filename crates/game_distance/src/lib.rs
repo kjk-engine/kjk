@@ -31,6 +31,7 @@ use kjk_game::scene::{PrimaryScene, SceneSpawn};
 use kjk_game::sky_now::{Reader, SkyNow, SkySet};
 use kjk_game::viewer::LoadedScene;
 
+mod country;
 mod land;
 
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
@@ -87,6 +88,7 @@ struct AreaLand {
     /// The plain's colour (linear), which throws light back at the rock.
     ground: Vec3,
     beds: [Vec4; distance_file::MOST_BEDS],
+    cover: Option<distance_file::Cover>,
     /// The file's haze, when the area keeps its own fog.
     haze: Option<distance_file::Haze>,
 }
@@ -96,6 +98,8 @@ struct Part {
     pieces: Vec<land::Piece>,
     /// The colours, and how the light falls or how the ground slopes.
     pictures: Option<[Image; 2]>,
+    /// The land's heights, in which its water finds what it mirrors.
+    heights: Option<Image>,
     polar: Polar,
 }
 
@@ -177,7 +181,7 @@ fn make(
         entry_bearing: 0.0,
         rooms: distance::area::rooms(&scene.rooms, &scene.models, &scene.area_data, &|_| None)?,
     };
-    let ground = Ground::of(&area)?;
+    let ground = Ground::with(&area, &file.edge.ground)?;
     let wind = (scene.area_data.ground())
         .filter(|ground| ground.dunes.is_none())
         .map(|ground| Vec2::from_array(ground.sand_wind))
@@ -196,7 +200,8 @@ fn make(
                 .map(move |corners| corners.each_ref().map(corner))
         })
         .collect();
-    let shaped = land::shape(&area, &ground, file, wind, &more).ok_or("the file has no land")?;
+    let shaped = land::shape(&area, &ground, file, wind, &more, first_sun(scene))
+        .ok_or("the file has no land")?;
     let shaper = land::Shaper::new(land, &ground, file);
     let strays = shaped.strays_px;
     let picture = shaped.picture;
@@ -214,6 +219,7 @@ fn make(
                 .map(|[from, ring, grows]| Vec4::new(from, ring, grows, 0.0)),
         },
         pictures: Some(pictures_of(&picture)),
+        heights: land.cover.map(|_| heights_of(&picture)),
     }];
     let mut marks: Vec<land::Piece> = Vec::new();
     for mark in &file.landmarks {
@@ -246,9 +252,11 @@ fn make(
         piece.haze = Some(mark.haze);
         marks.push(piece);
     }
+    marks.extend(shaper.on_cliffs());
     parts.push(Part {
         pieces: marks,
         pictures: None,
+        heights: None,
         polar: Polar::default(),
     });
     let of_land = count(&parts, ground.middle());
@@ -282,6 +290,7 @@ fn make(
         ),
         plain: land.base_m,
         streaks: land.ripples.streaks,
+        cover: land.cover,
         haze: file.haze.filter(|haze| !haze.area),
         wind: wind.length(),
         ground: Vec3::from_array(land.colour).powf(kjk_game::stored_fill::GAMMA),
@@ -294,26 +303,42 @@ fn make(
     })
 }
 
+/// The way toward the area's first sun (game space).
+fn first_sun(scene: &LoadedScene) -> Option<Vec3> {
+    let way = scene.sky.suns().first?.way;
+    Some(Vec3::new(way.x, -way.z, way.y))
+}
+
+/// A picture of the land with one texel for each place of its rings.
+fn ring_image(picture: &land::Picture, data: Vec<u8>, format: TextureFormat) -> Image {
+    let size = Extent3d {
+        width: picture.wide,
+        height: picture.high,
+        depth_or_array_layers: 1,
+    };
+    let usage = RenderAssetUsages::RENDER_WORLD;
+    let mut image = Image::new(size, TextureDimension::D2, data, format, usage);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
+}
+
+fn heights_of(picture: &land::Picture) -> Image {
+    let data = (picture.heights.iter())
+        .flat_map(|z| half::f16::from_f32(*z).to_le_bytes())
+        .collect();
+    ring_image(picture, data, TextureFormat::R16Float)
+}
+
 /// The land's two pictures for the shader.
 fn pictures_of(picture: &land::Picture) -> [Image; 2] {
-    let make = |data: Vec<u8>, format: TextureFormat| {
-        let size = Extent3d {
-            width: picture.wide,
-            height: picture.high,
-            depth_or_array_layers: 1,
-        };
-        let usage = RenderAssetUsages::RENDER_WORLD;
-        let mut image = Image::new(size, TextureDimension::D2, data, format, usage);
-        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::ClampToEdge,
-            ..ImageSamplerDescriptor::linear()
-        });
-        image
-    };
+    let make = |data: Vec<u8>, format: TextureFormat| ring_image(picture, data, format);
     let half = |v: f32| half::f16::from_f32(v).to_le_bytes();
-    let slopes = (picture.normals.iter())
-        .flat_map(|n| [n.x, n.y, n.z, 0.0])
+    let slopes = (picture.normals.iter().zip(&picture.off).zip(&picture.sun))
+        .flat_map(|((n, off), sun)| [n.x, n.y, *off, *sun])
         .flat_map(half)
         .collect();
     [
@@ -391,6 +416,7 @@ fn built(folder: &std::path::Path, file: &Distance) -> Result<Vec<(bool, Part)>,
             Part {
                 pieces,
                 pictures: Some([picture, light]),
+                heights: None,
                 polar: Polar::default(),
             },
         ));
@@ -416,6 +442,13 @@ struct LandParams {
     air: Vec4,
     more_air: Vec4,
     beds: [Vec4; distance_file::MOST_BEDS],
+    cover: Vec4,
+    glow: Vec4,
+    water: Vec4,
+    mist: Vec4,
+    dapple: Vec4,
+    rows: Vec4,
+    clouded: Vec4,
     polar: Polar,
 }
 
@@ -431,6 +464,11 @@ struct LandMaterial {
     picture: Option<Handle<Image>>,
     #[texture(5)]
     light: Option<Handle<Image>>,
+    /// The shade of the clouds on the land.
+    #[texture(6)]
+    clouds: Handle<Image>,
+    #[texture(7)]
+    heights: Option<Handle<Image>>,
 }
 
 /// What the warm-up calls the far land's meshes.
@@ -444,6 +482,8 @@ fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
             sky: SKY_TABLE,
             picture: None,
             light: None,
+            clouds: kjk_game::cloud_shade::CLOUD_SHADE,
+            heights: None,
         });
     world.entity_mut(entity).insert(MeshMaterial3d(material));
 }
@@ -465,6 +505,18 @@ impl Material for LandMaterial {
 
     fn enable_shadows() -> bool {
         false
+    }
+
+    /// Both sides are drawn. When the mesh loses triangles, a few behind a
+    /// crest turn over, and one that is not drawn leaves a hole to the sky.
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
     }
 }
 
@@ -535,11 +587,17 @@ fn spawn(
             sky: SKY_TABLE,
             picture,
             light,
+            clouds: kjk_game::cloud_shade::CLOUD_SHADE,
+            heights: part.heights.clone().map(|heights| images.add(heights)),
         });
         for piece in &part.pieces {
             let drawn = commands
                 .spawn((
                     FarLand,
+                    // The land belongs to no room. Without this mark, a piece
+                    // of it that touches only hidden rooms is left out
+                    // (`entity_cull`), and the sky shows through the hills.
+                    kjk_game::scene::RoomPart(usize::MAX),
                     game_render::warmup::WarmupMesh(&[WARMUP_KIND]),
                     Mesh3d(meshes.add(mesh_of(piece))),
                     MeshMaterial3d(material.clone()),
@@ -623,7 +681,7 @@ fn follow(
         }),
         more: Vec4::new(
             if now.calculated().is_some() { 1.0 } else { 0.0 },
-            0.0,
+            if scene.sky.cloud_shade() { 1.0 } else { 0.0 },
             0.0,
             0.0,
         ),
@@ -650,6 +708,48 @@ fn follow(
             Vec4::new(shimmer.mirage.clamp(0.0, 1.0), drift.speed, 0.0, 0.0)
         }),
         beds: land.beds,
+        cover: (land.cover).map_or(Vec4::ZERO, |cover| {
+            Vec4::new(
+                1.0,
+                cover.waves.clamp(0.0, 1.0),
+                cover.drift_m.max(1.0),
+                land.wind,
+            )
+        }),
+        glow: (land.cover).map_or(Vec4::ZERO, |cover| {
+            let colour = Vec3::from_array(cover.glow_colour);
+            colour.powf(kjk_game::stored_fill::GAMMA).extend(cover.glow)
+        }),
+        water: (land.cover).map_or(Vec4::ZERO, |cover| {
+            Vec3::from_array(cover.water)
+                .powf(kjk_game::stored_fill::GAMMA)
+                .extend(0.0)
+        }),
+        dapple: (land.cover).map_or(Vec4::ZERO, |cover| {
+            Vec4::new(
+                cover.dapple.clamp(0.0, 1.0),
+                cover.dapple_m.max(10.0),
+                cover.dapple_speed,
+                0.0,
+            )
+        }),
+        rows: (fog.and_then(|fog| fog.haze)).map_or(Vec4::ZERO, |haze| {
+            let air = haze.air;
+            Vec4::new(
+                air.most.clamp(0.0, 1.0),
+                air.from_m,
+                air.half_m.max(1.0),
+                0.0,
+            )
+        }),
+        clouded: (fog.and_then(|fog| fog.haze)).map_or(Vec4::ONE, |haze| {
+            Vec3::from_array(haze.air.clouds).extend(0.0)
+        }),
+        mist: (fog.and_then(|fog| fog.haze)).map_or(Vec4::ZERO, |haze| {
+            let [from, to] = haze.mist.from_m;
+            let most = haze.mist.most.clamp(0.0, 1.0);
+            Vec4::new(most, haze.mist.wide_m.max(1.0), from, to.max(from + 1.0))
+        }),
         polar: Polar::default(),
     };
     for (material, mut visibility) in &mut lands {

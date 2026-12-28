@@ -298,7 +298,7 @@ fn read_foot(
 pub fn read_all(mods: &[ModSource]) -> BTreeMap<String, Arc<CreatureFile>> {
     let mut latest = BTreeMap::new();
     for source in mods {
-        for path in source.list_subdir("creatures", "toml").unwrap_or_default() {
+        for path in source.list_subdir("creatures", "toml").unwrap_or(Vec::new()) {
             let name = path.rsplit('/').next().unwrap_or(&path);
             let name = name.to_ascii_lowercase();
             let model = name.trim_end_matches(".toml").to_owned();

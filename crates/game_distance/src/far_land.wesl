@@ -32,7 +32,7 @@ struct Land {
     // As the area's surfaces have them (`OdysseyParams`).
     fog_color: vec4<f32>,
     fog_range: vec4<f32>,
-    // x 1 when there is a calculated sky.
+    // x 1 when there is a calculated sky, y 1 when its clouds shade the land.
     more: vec4<f32>,
     // xy the length of the small and the large ripples, z how steep they are,
     // w the wind's turn from east (game space).
@@ -56,6 +56,25 @@ struct Land {
     // rgb the beds of rock from the lowest up (stored levels), w the height
     // of each one's upper end over the plain.
     beds: array<vec4<f32>, 6>,
+    // What grows on the land (`distance_file::Cover`). x 1 when something
+    // does, y how clearly the gusts show, z how wide the drifts are, w how
+    // fast the wind goes in metres a second.
+    cover: vec4<f32>,
+    // rgb the light that comes through the grass (linear), w how much.
+    glow: vec4<f32>,
+    // rgb the water's own colour (linear).
+    water: vec4<f32>,
+    // The mist over the rivers (`distance_file::Mist`). x how much it covers,
+    // y how far it reaches from the water, zw where it comes in.
+    mist: vec4<f32>,
+    // The patches of shade that go over the land. x how much of the first sun
+    // they take, y how wide they are, z how fast they go.
+    dapple: vec4<f32>,
+    // The air between the rows of hills (`distance_file::Air`). x how much it
+    // covers at most, y where it begins, z the metres to half of that.
+    rows: vec4<f32>,
+    // rgb what the clouds add to the sky's colour in the haze, as a factor.
+    clouded: vec4<f32>,
     // Where the land's pictures have a place (`Polar` in `lib.rs`).
     polar: Polar,
 }
@@ -161,6 +180,182 @@ fn vertex(packed: Vertex) -> VertexOutput {
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var picture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var picture_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var light_picture: texture_2d<f32>;
+// What the clouds let through of each sun (`kjk_game::cloud_shade`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var clouds: texture_2d<f32>;
+
+// The land's heights (game space's z), for what its water mirrors.
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var heights: texture_2d<f32>;
+
+// How wide that map is, in metres (`cloud_shade::LAND_M`).
+const CLOUD_LAND_M: f32 = 4096.0;
+
+// What the clouds let through of the sun toward `way` at `at`. The map is
+// mirrored beyond its ends, so that no edge shows.
+fn under_clouds(at: vec3<f32>, way: vec3<f32>) -> vec2<f32> {
+    let uv = (at.xz - way.xz * (at.y / max(way.y, 0.05))) / CLOUD_LAND_M + 0.5;
+    let folded = 1.0 - abs(1.0 - (uv - 2.0 * floor(uv * 0.5)));
+    return textureSampleLevel(clouds, picture_sampler, clamp(folded, vec2<f32>(0.003), vec2<f32>(0.997)), 0.0).xy;
+}
+
+// A pattern `across` metres wide, from -0.5 to 0.5. It fades before a pixel is
+// as large as it is.
+fn grain(at: vec2<f32>, across: f32, pixel: f32) -> f32 {
+    return (noise(at / across) - 0.5) * smoothstep(0.75, 0.25, pixel / across);
+}
+
+// How a soft bumpy field `across` metres wide leans (Bevy space: x and z).
+fn bumps(at: vec2<f32>, across: f32, pixel: f32) -> vec2<f32> {
+    let shown = smoothstep(0.75, 0.25, pixel / across);
+    if shown <= 0.0 {
+        return vec2<f32>(0.0);
+    }
+    let q = at / across;
+    let here = noise(q);
+    return vec2<f32>(noise(q + vec2<f32>(0.2, 0.0)) - here, noise(q + vec2<f32>(0.0, 0.2)) - here) * 5.0 * shown;
+}
+
+// The metres that the grass and the bushes stand over the ground: x the height,
+// y how much of it is a bush. `moist` is how many bushes there are.
+const TALLEST_M: f32 = 2.6;
+fn stands(at: vec2<f32>, moist: f32, pixel: f32) -> vec2<f32> {
+    let tufts = 0.5 + grain(at, 1.7, pixel);
+    let clumps = 0.5 + grain(at.yx + 23.0, 6.3, pixel);
+    let groups = 0.5 + grain(at + 51.0, 41.0, pixel);
+    let bush = smoothstep(0.50, 0.86, 0.45 * (0.5 + grain(at + 90.0, 4.6, pixel)) + 0.55 * groups + 0.22 * (moist - 0.5));
+    return vec2<f32>(1.25 * (0.30 + 0.70 * tufts) * (0.35 + 0.85 * clumps) + 1.1 * bush, bush);
+}
+
+// Where a view along `toward` meets the plants that stand on the ground at
+// `at`: xy the place, z how far up the plant it is from 0 to 1, w how much of
+// it is a bush. Seen along the ground, the plants in front hide the feet of
+// those behind, which a flat pattern cannot show.
+fn meets(at: vec3<f32>, toward: vec3<f32>, normal: vec3<f32>, moist: f32, pixel: f32, spread: f32) -> vec4<f32> {
+    const STEPS: u32 = 8u;
+    let falls = max(dot(-toward, normal), 0.045);
+    let back = toward.xz * (TALLEST_M / falls);
+    var last = vec4<f32>(at.xz, 0.0, 0.0);
+    for (var n = 0u; n < STEPS; n++) {
+        let left = 1.0 - (f32(n) + spread) / f32(STEPS);
+        let place = at.xz - back * left;
+        let plant = stands(place, moist, pixel);
+        let high = TALLEST_M * left;
+        if plant.x > high {
+            return vec4<f32>(place, high / plant.x, plant.y);
+        }
+        last = vec4<f32>(place, 0.0, plant.y);
+    }
+    return last;
+}
+
+// How strong the wind is at a place now, from 0 to 1. Gusts are patches with a
+// long front, which go with the wind and change on the way.
+fn gust(run: f32, across: f32) -> f32 {
+    let gone = globals.time * land.cover.w * 1.3;
+    let broad = noises(vec3<f32>((run - gone) / 210.0, across / 340.0, globals.time * 0.020)).x;
+    let fronts = noises(vec3<f32>((run - 1.25 * gone) / 46.0, across / 150.0, globals.time * 0.035)).x;
+    return smoothstep(0.30, 0.72, 0.5 * broad + 0.5 * fronts);
+}
+
+// The sky over the horizon with its clouds, from the colour of the calculated
+// sky there (stored levels). A bright sky beside the sun gains less.
+fn clouded_sky(sky: vec3<f32>) -> vec3<f32> {
+    return sky * mix(land.clouded.rgb, vec3<f32>(1.0), smoothstep(0.42, 0.85, sky.r) * 0.7);
+}
+
+// The light of the sky from the way `way` (linear).
+fn sky_from(way: vec3<f32>) -> vec3<f32> {
+    if land.more.x > 0.5 {
+        let up = normalize(vec3<f32>(way.x, max(way.y, 0.012), way.z));
+        let clear = textureSampleLevel(sky_tex, sky_sampler, view_uv(up), 0.0).rgb;
+        // Its clouds make it brighter, as in the haze.
+        let more = pow(dot(land.clouded.rgb, vec3<f32>(0.4, 0.4, 0.2)), 2.2);
+        return clear * mix(more, 1.0, smoothstep(0.15, 0.70, clear.r) * 0.7);
+    }
+    return decode_22(land.fog_color.rgb);
+}
+
+// What a ray from the water at `at` toward `way` finds of the land: its colour
+// (linear), and 1 when there is land.
+fn mirrored_land(at: vec3<f32>, way: vec3<f32>) -> vec4<f32> {
+    var gone = 14.0;
+    for (var n = 0u; n < 11u; n++) {
+        let there = at + way * gone;
+        let uv = on_land(there);
+        let over = textureSampleLevel(heights, picture_sampler, uv, 0.0).x - there.y;
+        if over > 0.0 {
+            let own = decode_22(textureSampleLevel(picture, picture_sampler, uv, 0.0).rgb);
+            let lies = textureSampleLevel(light_picture, picture_sampler, uv, 0.0);
+            let lit = own * (land.soft.rgb * 0.8 + land.sun1.rgb * lies.w * max(0.35 + 0.65 * dot(vec3<f32>(lies.x, 0.8, -lies.y), land.way1.xyz), 0.0));
+            // Far land in the mirror lies in the same haze.
+            let hazy = fog_share(land.fog_range, land.fog_color.w, gone);
+            return vec4<f32>(mix(lit, sky_from(vec3<f32>(way.x, 0.02, way.z)), hazy), smoothstep(0.0, 2.0 + 0.02 * gone, over));
+        }
+        gone *= 1.55;
+    }
+    return vec4<f32>(0.0);
+}
+
+// The sparks of the sun on far water, from 0 to 1. Seen at a flat angle, waves
+// join into short bright lines across the view. The lines keep about the same
+// size on the screen, in steps of two that run into each other.
+fn glitter(at: vec3<f32>, toward: vec3<f32>, level: vec2<f32>) -> f32 {
+    let across = dot(at.xz, vec2<f32>(-level.y, level.x));
+    let along = dot(at.xz, level);
+    let wide = max(length(at - view.world_position) * 0.0011, 0.05);
+    let deep = wide / clamp(-toward.y, 0.02, 1.0);
+    let steps = log2(max(wide, 0.05));
+    let first = floor(steps);
+    var light = 0.0;
+    for (var n = 0; n < 2; n++) {
+        let size = exp2(first + f32(n));
+        let stretch = max(exp2(floor(log2(deep / wide) + 0.5)), 1.0);
+        let q = vec2<f32>(across / (size * 2.3), along / (size * stretch * 1.15));
+        let turns = globals.time * 0.9;
+        let one = noises(vec3<f32>(q, turns + f32(n) * 7.0)).x;
+        let two = noises(vec3<f32>(q * vec2<f32>(0.23, 0.31) + 5.0, turns * 0.35)).y;
+        let share = select(steps - first, 1.0 - (steps - first), n == 0);
+        light += share * smoothstep(0.56, 0.92, one * 0.62 + two * 0.46);
+    }
+    return light;
+}
+
+// Water seen along `toward`. `off` is below 0 by the metres to its edge.
+fn water_light(at: vec3<f32>, toward: vec3<f32>, off: f32, pixel: f32, sun: vec3<f32>, bank: vec3<f32>) -> vec3<f32> {
+    let time = globals.time;
+    // Ripples lean the mirror. Far away only their mean stays, which draws
+    // out what is mirrored.
+    let near = smoothstep(0.8, 0.15, pixel);
+    let one = noises(vec3<f32>(at.x / 1.1, at.z / 1.7, time * 0.7)) - 0.5;
+    let two = noises(vec3<f32>(at.x / 7.1 + 9.0, at.z / 7.1, time * 0.27)) - 0.5;
+    let leans = (one * 0.022 + two * 0.012) * near;
+    // Broad smooth and rough lanes, as wind and current draw them.
+    let lanes = 0.6 * noises(vec3<f32>(at.x / 74.0, at.z / 30.0, time * 0.03)).x + 0.4 * noises(vec3<f32>(at.x / 23.0, at.z / 11.0, time * 0.05)).x;
+    let rough = smoothstep(0.38, 0.66, lanes);
+    let normal = normalize(vec3<f32>(leans.x, 1.0, leans.y));
+    var back = reflect(toward, normal);
+    back.y = max(abs(back.y), 0.004);
+    let facing = max(dot(-toward, normal), 0.0);
+    let mirror = (0.02 + 0.98 * pow(1.0 - facing, 5.0)) * mix(1.0, 0.80, rough);
+    // Rough water mirrors a part of the sky that stands higher.
+    let sky = sky_from(normalize(vec3<f32>(back.x, back.y + mix(0.07, 0.24, rough), back.z)));
+    let found = mirrored_land(at, normalize(vec3<f32>(back.x, back.y + mix(0.035, 0.13, rough), back.z)));
+    let sun_level = normalize(vec2<f32>(land.way1.x, land.way1.z) + 1e-5);
+    let level = normalize(vec2<f32>(toward.x, toward.z));
+    let beside = 1.0 - max(dot(level, sun_level), 0.0);
+    // Toward the sun, waves hide a part of the bright sky, so that the sun's
+    // path stands out on darker water.
+    let open_sky = sky * mix(0.50, 0.80, smoothstep(0.15, 1.0, beside)) * mix(0.86, 1.12, rough);
+    var mirrored = mix(open_sky, found.rgb * 0.75, found.a * mix(0.90, 0.60, rough));
+    // The sun's path: a narrow broken band, and a faint shine beside it.
+    let glints = mix(0.55, 0.45 + 0.4 * smoothstep(0.30, 0.95, one.x + 0.5), near) * mix(0.35, 1.5, rough);
+    let path = exp(-beside * 210.0) * 1.15 + exp(-beside * 22.0) * 0.20;
+    mirrored += sun * path * glints * 0.5;
+    mirrored += sun * vec3<f32>(1.0, 0.72, 0.36) * (glitter(at, toward, level) * (exp(-beside * 70.0) * 2.6 + exp(-beside * 11.0) * 0.38 + 0.02) + exp(-beside * 60.0) * 0.22);
+    // The bed shows through the shallow water beside the bank.
+    let shallow = smoothstep(-2.5, 0.0, off);
+    let body = mix(land.water.rgb, bank, 0.65 * shallow) * (land.soft.rgb + sun * 0.25);
+    return mix(body, mirrored, clamp(mirror * mix(1.0, 0.60, shallow), 0.0, 1.0));
+}
 
 // Where the land's pictures have the place `at` (Bevy space).
 fn on_land(at: vec3<f32>) -> vec2<f32> {
@@ -239,11 +434,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let distance = length(from_eye);
     var normal = normalize(in.world_normal);
     var painted = in.color;
+    var off_water = 1000.0;
+    var sunlit = 1.0;
     if land.polar.middle.w > 0.5 {
         let uv = on_land(at);
         painted = textureSampleLevel(picture, picture_sampler, uv, 0.0);
-        let slope = textureSampleLevel(light_picture, picture_sampler, uv, 0.0).xyz;
-        normal = normalize(vec3<f32>(slope.x, slope.z, -slope.y));
+        // The slope, the metres to the nearest water, and the share of the
+        // first sun that gets past the hills.
+        let lies = textureSampleLevel(light_picture, picture_sampler, uv, 0.0);
+        normal = normalize(vec3<f32>(lies.x, sqrt(max(1.0 - dot(lies.xy, lies.xy), 0.0025)), -lies.y));
+        off_water = lies.z;
+        sunlit = lies.w;
     }
     // The size of a pixel on the ground, longer where the view grazes it.
     let grazing = max(dot(normal, -from_eye / distance), 0.25);
@@ -265,7 +466,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     stone = 0.0;
     built = 1.0;
 }
-    let sand = (1.0 - stone) * (1.0 - built);
+    // Falling water: x how far down a place is, y how far across.
+    let falling = stone > 1.5;
+    let fallen = painted.xy;
+    if falling {
+        stone = 0.0;
+        painted = vec4<f32>(0.5, 0.5, 0.5, 0.0);
+        let run_down = fallen.x * 9.0 - 2.4 * sqrt(max(fallen.x, 0.0)) - globals.time * 0.55;
+        let threads = noise(vec2<f32>(fallen.y * 9.0, run_down)) * 0.6 + noise(vec2<f32>(fallen.y * 23.0, run_down * 2.3)) * 0.4;
+        let spray = smoothstep(0.62, 1.0, fallen.x);
+        painted = vec4<f32>(mix(vec3<f32>(0.62, 0.62, 0.60) * (0.62 + 0.75 * threads), vec3<f32>(0.86, 0.83, 0.78), spray), 0.0);
+        normal = vec3<f32>(0.0, 1.0, 0.0);
+    }
+    let grass = select(land.cover.x * (1.0 - built), 0.0, falling);
+    let sand = select((1.0 - stone) * (1.0 - built) * (1.0 - grass), 0.0, falling);
     // Along the wind and across it, on the ground (Bevy space: z is -north).
     let blows = vec2<f32>(cos(land.sand.w), -sin(land.sand.w));
     let run = dot(at.xz, blows);
@@ -283,7 +497,24 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let streaks = 1.0 + land.plain.w * sand * (1.2 * fine + 1.8 * wide);
     var own = painted.rgb;
     var shade = 1.0;
-    if stone > 0.01 {
+    if grass > 0.5 && stone > 0.01 {
+        // Bare earth: upright folds that rain has washed out, darker under
+        // the turf.
+        let dot_m = distance * 0.0012;
+        let wander = 5.0 * vec2<f32>(noise(vec2<f32>(at.x + at.z, at.y) / 19.0), noise(vec2<f32>(at.x - at.z, at.y + 90.0) / 23.0));
+        let broad = ribs(at.xz + wander, 21.0, dot_m);
+        let narrow = ribs(at.xz + wander * 0.6, 8.0, dot_m);
+        // Large walls far away have folds that are as large.
+        let great = ribs(at.xz + wander * 2.0, 70.0, dot_m);
+        let far_off = smoothstep(900.0, 2200.0, distance);
+        let lean_xz = (0.60 * broad.xy + 0.40 * narrow.xy) * stone;
+        normal = normalize(normal - vec3<f32>(lean_xz.x, 0.0, lean_xz.y));
+        shade = mix(1.0, (0.62 + 0.55 * broad.z) * (0.80 + 0.36 * narrow.z) * mix(1.0, 0.22 + 1.15 * great.z, far_off), stone);
+        // Its folds turn one side toward the brighter part of the sky, and it
+        // is dark under the turf on its top.
+        let side = normalize(vec2<f32>(land.way1.z, -land.way1.x) + 1e-5);
+        shade *= 1.0 + (0.75 * clamp(dot(great.xy, side), -0.8, 0.8) - 1.9 * stone * (1.0 - stone)) * far_off;
+    } else if stone > 0.01 {
         let dot_m = distance * 0.0012;
         // Beds of rock, each at one height everywhere: a few broad ones, and
         // thin ones between them. Each fades before a pixel is as large.
@@ -316,16 +547,95 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let patchy = noises(at / 7.0).y - 0.5;
         shade = 1.0 + (0.34 * ran + 0.30 * patchy) * (1.0 - 0.6 * normal.y);
     }
-    let albedo = decode_22(own) * streaks * shade;
-    let suns = mix(max(vec2<f32>(dot(normal, land.way1.xyz), dot(normal, land.way2.xyz)), vec2<f32>(0.0)), falls.xy, built);
-    var light = land.sun1.rgb * suns.x + land.sun2.rgb * suns.y;
+    let toward = from_eye / distance;
+    // The width of a pixel on the ground. Grass keeps its detail along a slope
+    // that the view grazes, and the smoothing over frames holds it still.
+    let width = distance * 0.00085;
+    if grass > 0.5 {
+        // Small rises and dips of the ground, which a low sun shows.
+        let lean = (0.075 * bumps(at.xz, 58.0, width) + 0.10 * bumps(at.xz + 7.0, 21.0, width) + 0.12 * bumps(at.zx, 7.3, width) + 0.10 * bumps(at.xz + 3.0, 2.6, width)) * (1.0 - stone);
+        normal = normalize(normal - vec3<f32>(lean.x, 0.0, lean.y));
+    }
+    var let_through = vec2<f32>(1.0);
+    var patch_lit = 0.62;
+    if land.more.y > 0.5 {
+        let_through = vec2<f32>(under_clouds(at, land.way1.xyz).x, under_clouds(at, land.way2.xyz).y);
+    }
+    if land.dapple.x > 0.0 {
+        let gone = globals.time * land.cover.w * land.dapple.z;
+        let q = vec2<f32>(run - gone, across) / land.dapple.y;
+        let turns = globals.time * 0.012;
+        let field = 0.70 * noises(vec3<f32>(q, turns)).x + 0.30 * noises(vec3<f32>(q * 2.4 + 11.0, turns * 1.7)).x;
+        let out = length(vec2<f32>(at.x - land.polar.middle.x, -at.z - land.polar.middle.y));
+        patch_lit = mix(0.62, smoothstep(0.40, 0.60, field), smoothstep(330.0, 800.0, out));
+        let_through.x *= 1.0 - land.dapple.x * (1.0 - min(patch_lit * 1.6, 1.0));
+    }
+    let sun1 = land.sun1.rgb * let_through.x * sunlit;
+    let sun2 = land.sun2.rgb * let_through.y;
+    var albedo = decode_22(own) * streaks * shade;
+    var suns = mix(max(vec2<f32>(dot(normal, land.way1.xyz), dot(normal, land.way2.xyz)), vec2<f32>(0.0)), falls.xy, built);
+    var through = vec3<f32>(0.0);
+    let green = grass * (1.0 - stone);
+    if green > 0.0 {
+        let moist = clamp((own.g - own.r) * 6.0 + 0.72, 0.10, 0.85);
+        let spread = fract(52.9829189 * fract(dot(in.position.xy + 5.588238 * f32(globals.frame_count % 64u), vec2<f32>(0.06711056, 0.00583715))));
+        let plant = meets(at, toward, normal, moist, width, spread);
+        // Tufts, clumps and drifts. Each size fades into the next larger one.
+        let tufts = 0.80 * grain(plant.xy, 0.9, width) + 0.75 * grain(plant.yx + 31.0, 2.7, width);
+        let clumps = 0.55 * grain(plant.yx + 11.0, 7.9, width) + 0.50 * grain(plant.xy + 11.0, 19.0, width) + 0.45 * grain(vec2<f32>(run / 2.2, across), 47.0, width);
+        // Tips catch the light, and the feet of the plants are dark.
+        let tips = mix(0.55, plant.z, smoothstep(3.2, 0.8, width));
+        var bright = mix(0.52, 1.34, tips) * (1.0 + 0.80 * tufts + 0.95 * clumps);
+        let scrub = plant.w * 0.85;
+        albedo = mix(albedo, albedo * vec3<f32>(0.50, 0.60, 0.48), scrub * green);
+        // The wind lays the blades over, and their pale sides show.
+        let wind = gust(run, across) - 0.35;
+        bright *= 1.0 + 0.42 * land.cover.y * wind;
+        // Each clump is a little greener or riper than the next.
+        let hue = 1.5 * grain(plant.xy + 71.0, 11.0, width) + 1.2 * grain(plant.yx + 5.0, 3.6, width) + 0.9 * grain(at.xz, 33.0, width) + 0.7 * (tips - 0.5);
+        albedo = mix(albedo, albedo * bright * (1.0 + hue * vec3<f32>(0.20, 0.0, -0.10)), green);
+        // Upright blades take a low sun even where the ground lies flat.
+        let upright = 0.60 * sqrt(max(1.0 - land.way1.y * land.way1.y, 0.0)) + 0.40 * dot(normal, land.way1.xyz);
+        suns.x = mix(suns.x, mix(suns.x, max(upright, 0.0), 0.62), green);
+        // With the sun behind them they shine, most at the tips.
+        let behind = pow(max(dot(toward, land.way1.xyz), 0.0), 5.0);
+        through = green * (1.0 - 0.65 * scrub) * land.glow.w * behind * mix(0.45, 1.0, tips) * land.glow.rgb
+            * (1.0 + 0.8 * land.cover.y * wind + 0.9 * tufts + 0.6 * clumps);
+    }
+    var light = sun1 * suns.x + sun2 * suns.y;
     // The soft light of the sky from above, and the sand's own light from
     // below on a steep face.
     let up = mix(0.5 + 0.5 * normal.y, falls.z, built);
-    let flat_light = land.sun1.rgb * max(land.way1.y, 0.0) + land.sun2.rgb * max(land.way2.y, 0.0);
+    let flat_light = sun1 * max(land.way1.y, 0.0) + sun2 * max(land.way2.y, 0.0);
     light += (land.soft.rgb * up + flat_light * land.ground.rgb * (1.0 - up)) * open;
-    let colour = albedo * light;
+    // The light that comes through dry blades is paler than the blades.
+    let shines = mix(decode_22(own), vec3<f32>(dot(decode_22(own), vec3<f32>(0.4, 0.5, 0.1))), 0.55);
+    var colour = albedo * light + shines * sun1 * through;
+    if grass > 0.5 && off_water < 90.0 {
+        // The bank: an uneven edge, wet and pale sand, and a belt of deep green
+        // reeds behind it. Large rivers far away have broader belts.
+        let broad = mix(1.0, 2.4, smoothstep(300.0, 1800.0, distance));
+        let off = off_water + (4.5 * (noise(at.xz / 13.0) - 0.5) + 1.8 * (noise(at.zx / 4.1) - 0.5)) * broad;
+        let soft = max(pixel * 0.4, 0.35);
+        let own_light = sun1 * max(suns.x, 0.25) + land.soft.rgb * up;
+        let sand_m = broad * (0.6 + 4.5 * smoothstep(0.45, 0.75, noise(at.xz / 62.0 + 4.0)));
+        let bank = vec3<f32>(0.20, 0.145, 0.088) * (1.0 + 0.5 * grain(at.xz, 2.3, width));
+        let reeds_m = broad * (5.0 + 16.0 * noise(at.zx / 47.0));
+        let reeds = smoothstep(sand_m + reeds_m, sand_m + reeds_m * 0.45, off) * (1.0 - stone);
+        let blades = 1.0 + 1.3 * grain(vec2<f32>(at.x + at.z, at.x - at.z), 2.1, width) + 0.9 * grain(at.xz, 6.7, width);
+        colour = mix(colour, vec3<f32>(0.040, 0.050, 0.017) * blades * own_light * 1.5 + shines * sun1 * through * 0.8, reeds * 0.80);
+        let sandy = smoothstep(sand_m + 0.8 * broad, sand_m * 0.6, off);
+        let wet = mix(0.45, 1.0, smoothstep(0.3, 2.6 * broad, off));
+        colour = mix(colour, bank * wet * own_light, sandy * (1.0 - 0.5 * stone));
+        let in_water = smoothstep(soft, -soft, off);
+        if in_water > 0.0 {
+            colour = mix(colour, water_light(at, toward, min(off, 0.0), pixel, sun1, bank), in_water);
+        }
+    }
 
+    // Toward the sun a slope shows little of the direct light, so a patch of
+    // shade dims all of its light, and a patch of sun lifts it.
+    colour *= mix(1.0, mix(0.58, 1.26, patch_lit), land.dapple.x);
     let over_plain = max(at.y - land.plain.x, 0.0);
     var dust_high = max(land.horizon.w, 1.0);
     var dust = 0.0;
@@ -337,8 +647,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let low = exp(-over_plain / dust_high);
     let far = smoothstep(land.horizon.y, land.horizon.z, distance);
     let on_horizon = land.horizon.x * far * low;
-    let share = fog_share(land.fog_range, land.fog_color.w, distance) * mix(mix(1.0, land.ground.w, max(stone, smoothstep(12.0, 50.0, at.y - land.plain.x))), 1.0, built) * takes;
-    let amount = 1.0 - (1.0 - min(share, mix(1.0, 0.96, built))) * (1.0 - on_horizon) * (1.0 - dust);
+    let share = fog_share(land.fog_range, land.fog_color.w, distance) * mix(mix(1.0, land.ground.w, max(stone, smoothstep(12.0, 50.0, at.y - land.plain.x)) * (1.0 - grass)), 1.0, built) * takes;
+    var mist = 0.0;
+    if land.mist.x > 0.0 && off_water < 900.0 {
+        let thick = 0.35 + 0.65 * veils(run, across, at.y);
+        mist = land.mist.x * thick * exp(-max(off_water, 0.0) / land.mist.y) * smoothstep(land.mist.z, land.mist.w, distance);
+    }
+    // Each row of hills lies in more of the sky's colour than the one before it.
+    let row_air = land.rows.x * (1.0 - exp2(-max(distance - land.rows.y, 0.0) / max(land.rows.z, 1.0))) * takes * (1.0 - 0.22 * stone * land.cover.x);
+    let amount = 1.0 - (1.0 - min(share, mix(1.0, 0.96, built))) * (1.0 - on_horizon) * (1.0 - dust) * (1.0 - mist) * (1.0 - row_air);
     // The haze has the area's own colour close by, and that of the sky just
     // over the horizon far away.
     var haze = land.fog_color.rgb;
@@ -346,8 +663,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let high = clamp(from_eye.y / distance, 0.008, 0.022);
         let way = normalize(vec3<f32>(from_eye.x, high * distance, from_eye.z));
         let sky = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
-        haze = mix(haze, encode_22(clamp(sky, vec3<f32>(0.0), vec3<f32>(1.0))), smoothstep(land.plain.y, land.plain.z, distance));
+        haze = mix(haze, clouded_sky(encode_22(clamp(sky, vec3<f32>(0.0), vec3<f32>(1.0)))), smoothstep(land.plain.y, land.plain.z, distance));
     }
+    // The air over sunlit land is brighter than the air in a patch of shade.
+    // Far away the patches are seen edge-on, and would stand as stripes.
+    haze *= mix(1.0, mix(0.87, 1.07, patch_lit), land.dapple.x * step(0.001, land.rows.x) * smoothstep(3200.0, 1200.0, distance));
     var seen = mix(encode_22(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0))), haze, amount);
     if land.more_air.x > 0.0 && land.air.z > 0.0 {
         // Now and then the hot air mirrors the sky under far things.

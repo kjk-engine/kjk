@@ -51,6 +51,25 @@ The original is drawn with Classic lighting and the profile's side with Enhanced
 
 Check does not measure the cost of the far view yet. Measure it with the perf server, with the far view on and off.
 
+## Green country
+
+A far view can be hills with grass and rivers. All parts are off without their lines.
+
+- `kind = "hills"` in `[[land.shapes]]` makes soft, rounded hills with folds between them. `length_m` is their width and `height_m` their height. `wind` is the way across them, because they are longer than they are wide. `gaps` leaves the view open in some directions.
+- `rise` in `[land]` lifts the plain, as pairs of the metres from the area's edge and the height there. A player's eye is only about 3 m above the ground, so water on flat land cannot be seen from far away. On land that rises faster and faster, each bend of a river lies higher in the picture than the one before it.
+- `furrows` in `[land]` is how deep rain has furrowed the slopes. 1 is usual, and 0 leaves them smooth.
+- `[[land.river]]` cuts a river and its valley. `line` has places in the area's own metres: x, y, half the width of the water and the height of the water. `valley_m` is how far the hills stand back. `bluff_m` is the height of the walls of earth where a bend cuts into a hill. The water needs no mesh of its own. It mirrors the calculated sky, and the sun makes a path on it.
+- `open` in a `[[land.river]]` keeps its bends in view. `eye` is a place in the area's own metres (x, y, z), and `to_m` is how far from there the bends stay open. The land between the eye and the water is lowered where it would hide the water.
+- `[[land.mound]]` puts one soft hill at `at`. `height_m` is its height over the plain, `size_m` its length and width, `turn` the way its length lies, and `folds` how deep the folds on its flanks are. `ripe` makes its grass riper (up to 1) or greener (down to -1) than the rest.
+- `[[land.cliff]]` puts a long wall of folded earth at `at`, which faces the area. `height_m`, `wide_m` and `deep_m` are its size, and `colour` is its earth. `turn` turns it away from the area. `stones` is the number of old standing stones on its top, and `stone_m` is their height. `fall_m` is the width of a waterfall that drops from its top, and 0 leaves it out. `fall_at` moves the waterfall along the wall, from -1 at the left end to 1 at the right end.
+- `[land.cover]` lets grass grow on all of the land. `low`, `slope` and `high` are its colours in hollows and by the water, on slopes, and on crests. `near` is the colour of the area's own ground, from which the cover starts. `glow` is how much brighter the grass is with the sun behind it. `waves` is how clearly the gusts of the wind show. `tufts` lets blades of grass stand on the nearest crests, about 2,000 triangles in all, for the views from four places in the area. `dapple` sends patches of shade over the land, as from broken clouds, and `dapple_m` is their width. `dapple_speed` is their speed as a multiple of the wind. The wind is that of the look file's `[weather]` table, or else `wind` in `[land.ripples]`. `ripe` moves the whole land toward copper (up to 1) or toward green (down to -1). They begin some way beyond the area.
+- `[haze.mist]` lays thin mist over the rivers.
+- `[haze.air]` is the air between the rows of hills. It begins `from_m` from the eye, reaches half of `most` after `half_m` more, and has the colour of the sky in that direction. The calculated sky has no clouds in it, so `clouds` says how much brighter the drawn sky over the horizon is (red, green and blue). Compare a far hill with the sky behind it to find the numbers.
+- `ground` in `[edge]` names textures that are the area's ground too, although nobody walks on them. The land joins them. Use it for the turf of hills and for the water of a river that goes on into the land.
+- `seen_from_m` in `[land]` also makes the land that an eye so high over the area sees.
+
+With a cover, hills throw their shadows on the land, and the shade of the clouds moves over it. The hills' shadows are worked out while the area loads, so they do not follow a sun that moves later.
+
 ## Moving air
 
 Two parts of the far view's file (`distance/<area>.toml`) move the air over the far land. Both are off without their numbers.
