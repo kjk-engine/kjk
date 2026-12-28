@@ -463,7 +463,7 @@ pub fn fire(
             fighter.combat_until = clock.time_ms + rulebook.combat.timing.combat_ms;
             fighter.covert.attacked(clock.time_ms);
             fighter.force.tricked = 0;
-            if !std::mem::replace(&mut torso_started, true) {
+            if !std::mem::replace(&mut torso_started, true) && (!pair || hand == 0) {
                 let anim = motion::gun_shot(weapon.one_handed());
                 let shown = sent.0.get(&id.0).copied().unwrap_or(player.0.torso.anim);
                 motion::begin_torso(&mut player.0, &level.anims, anim, shown);

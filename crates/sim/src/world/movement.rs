@@ -1917,7 +1917,9 @@ pub(super) fn move_actors(
                     .find(|body| body.entity == *entity)
                     .map(|body| origin_of(body, rulebook))
                     .is_some_and(|at| {
-                        (at[0] - before[0]) * moved[0] + (at[1] - before[1]) * moved[1] >= 0.0
+                        // On the player's very place no way leads toward it.
+                        let way = [at[0] - before[0], at[1] - before[1]];
+                        way != [0.0; 2] && way[0] * moved[0] + way[1] * moved[1] >= 0.0
                     })
             };
             let pressed = touches
@@ -1972,8 +1974,7 @@ pub(super) fn move_actors(
         // replaces what a script or a line played on it, as reone's creature
         // takes its move clip and plays no other while it moves. A death's
         // clip and a scene's blow play on.
-        if routed
-            && fighting.0.alive()
+        if fighting.0.alive()
             && math::flat_distance(before, player.0.origin) > WALKED
             && fighting.0.acting.is_some_and(|acting| {
                 acting.playing(clock.time_ms)

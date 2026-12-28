@@ -422,6 +422,11 @@ File0=m01aa.mod
         .expect("read virtual utc");
     let utc = Gff::parse(&utc_bytes).expect("parse utc");
     assert_eq!(utc.root.bytes("Tag"), Some(b"PATCHED_AREA_NPC".as_slice()));
+    // Scripts may create what the module of a mod has, as with a file in the
+    // game's own folder. The list of a game's scripts has those of the mod too.
+    let listed = |names: Vec<String>, name: &str| names.iter().any(|own| own == name);
+    assert!(listed(mod_res.module_names(ResType::UTC), "base_area"));
+    assert!(listed(mod_res.override_names(ResType::NCS), "mod_wave"));
 
     // 4. Materialized overlay changes co-op content_digest and leaves base install untouched.
     let digest = mount

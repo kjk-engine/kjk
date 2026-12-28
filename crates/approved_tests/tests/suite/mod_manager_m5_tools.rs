@@ -594,6 +594,7 @@ fn the_launcher_lists_my_mods() {
             "version": "0.1.0",
             "template": "rules",
             "studio": false,
+            "starts": ["new-game", "test-area"],
             "used_by": ["default-tsl"],
             "picture": cover,
             "untrusted_metadata": {
@@ -607,6 +608,7 @@ fn the_launcher_lists_my_mods() {
     let small = image::open(&cover).expect("the small picture");
     assert_eq!((small.width(), small.height()), (480, 240));
     assert_eq!(alpha["studio"], true);
+    assert_eq!(broken["starts"], json!([]));
     assert_eq!(alpha["used_by"], json!([]));
     assert_eq!(alpha["picture"], Value::Null);
     assert_eq!(alpha["untrusted_metadata"]["authors"], json!([]));

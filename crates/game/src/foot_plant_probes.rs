@@ -191,7 +191,7 @@ impl Stand {
             .with_rotation(Quat::from_rotation_z(YAW_DEG.to_radians()));
         let mut state: SystemState<Query<&mut Transform>> = SystemState::new(&mut self.world);
         let mut transforms = state.get_mut(&mut self.world).expect("transforms");
-        cast::at_rest((&self.nodes, &self.rest, &[]), &mut transforms);
+        cast::at_rest((&self.nodes, &self.rest, &[]), None, &mut transforms);
         if let Some(clip) = &self.clip {
             let at = ((ms / 1000.0) as f32).rem_euclid(clip.length().max(1e-3));
             clip.pose_over(at, 1.0, &mut transforms);

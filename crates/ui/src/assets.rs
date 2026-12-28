@@ -419,6 +419,9 @@ pub struct GuiAssets {
     /// What fills an item's name and description in (`fill_items`), and
     /// the key it was set with.
     item_words: Option<(String, ItemWords)>,
+    /// A number no other assets of this process have had, given anew when
+    /// what an item reads as may have changed (`item_stamp`).
+    item_stamp: u64,
     /// The module whose own archives hold each item template the shared
     /// data lacks (`Resolver::module_owners`), listed at the first ask.
     item_owners: Option<BTreeMap<String, String>>,
@@ -593,6 +596,13 @@ fn font_alias(name: &str) -> &str {
     }
 }
 
+/// The next `GuiAssets::item_stamp`. Each is given once in a process, so
+/// new assets put in the place of others never have a number of theirs.
+fn next_item_stamp() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl GuiAssets {
     pub fn open(discovery: &Discovery, game: Game) -> Result<GuiAssets, String> {
         let install = discovery.get(game).ok_or(format!(
@@ -620,6 +630,7 @@ impl GuiAssets {
             next: BTreeMap::new(),
             items: BTreeMap::new(),
             item_words: None,
+            item_stamp: next_item_stamp(),
             item_owners: None,
             creature_owners: None,
             template_names: BTreeMap::new(),
@@ -967,6 +978,7 @@ impl GuiAssets {
         }
         self.module = None;
         self.items.clear();
+        self.item_stamp = next_item_stamp();
         self.item_owners = None;
         self.creature_owners = None;
         self.template_names.clear();
@@ -1014,6 +1026,7 @@ impl GuiAssets {
         self.next.clear();
         self.module = None;
         self.items.clear();
+        self.item_stamp = next_item_stamp();
         self.item_owners = None;
         self.creature_owners = None;
         self.template_names.clear();
@@ -1652,6 +1665,7 @@ impl GuiAssets {
             Ok(resolver) => {
                 self.resolver = resolver;
                 self.module = Some(module.to_string());
+                self.item_stamp = next_item_stamp();
                 self.template_names.clear();
                 self.searched.clear();
                 self.portraits.clear();
@@ -1684,6 +1698,7 @@ impl GuiAssets {
         self.resolver = self.base.clone();
         self.module = None;
         self.items.clear();
+        self.item_stamp = next_item_stamp();
         self.item_owners = None;
         self.creature_owners = None;
         self.template_names.clear();
@@ -1898,7 +1913,18 @@ impl GuiAssets {
         }
         self.item_words = Some((key, words));
         self.items.clear();
+        self.item_stamp = next_item_stamp();
         true
+    }
+
+    /// A number that changes when an item's name, description, icon or
+    /// requirements may read differently: the player's name, gender or the
+    /// custom tokens changed (`fill_items`), a module was entered or left,
+    /// or the campaign or the profile changed. Two reads of the same number
+    /// are of the same items, so a list made from them still holds. Other
+    /// assets have other numbers.
+    pub fn item_stamp(&self) -> u64 {
+        self.item_stamp
     }
 
     /// The same, borrowed.

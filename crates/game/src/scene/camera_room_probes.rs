@@ -28,6 +28,7 @@ pub fn probes() -> Checks {
             "fog_reaches_what_a_mod_draws",
             fog_reaches_what_a_mod_draws(),
         ),
+        ("every_room_in_a_minigame", every_room_in_a_minigame()),
     ]
 }
 
@@ -214,6 +215,31 @@ fn fog_reaches_what_a_mod_draws() -> Result<String, String> {
             "c shows {before} before and {after} after, at a's far wall in {here:?}; \
              wanted false, true and [0]"
         ),
+    )
+}
+
+/// A minigame's camera is over room a's floor, and the controlled character
+/// is parked in room a. Rooms a, b and the sky d show without the minigame.
+/// All four show while it plays, and the first three again after it.
+fn every_room_in_a_minigame() -> Result<String, String> {
+    let (rooms, mut culling) = rooms();
+    culling.see_controlled(Some(0), rooms.len());
+    let eye = Vec3::new(5.0, 5.0, 1.6);
+    let mut seen = Vec::new();
+    for playing in [false, true, true, false] {
+        let changed = culling.show_every_room(playing);
+        seen.push((changed, shown(&rooms, &culling, eye)));
+    }
+    let (picked, all) = (vec![0, 1, 3], vec![0, 1, 2, 3]);
+    let want = [
+        (false, picked.clone()),
+        (true, all.clone()),
+        (false, all),
+        (true, picked),
+    ];
+    check(
+        seen == want,
+        format!("whether it changed and the rooms shown: {seen:?}; wanted {want:?}"),
     )
 }
 

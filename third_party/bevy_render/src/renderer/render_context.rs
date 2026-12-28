@@ -193,6 +193,14 @@ fn finish_parallel(
 #[cfg(not(target_arch = "wasm32"))]
 const FINISH_EARLY_DRAWS: u32 = 32;
 
+/// kjk: whether large encoders are finished early. `KJK_FINISH_EARLY=0` turns it off, so that a
+/// player whose driver loses the device can test whether these threads are the cause.
+#[cfg(not(target_arch = "wasm32"))]
+fn finishes_early() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KJK_FINISH_EARLY").map_or(true, |value| value.trim() != "0"))
+}
+
 /// kjk: the threads that finish large encoders. They are not threads of the [`ComputeTaskPool`],
 /// because the main thread's systems wait for those. There are two, so that the lists of the depth
 /// pass and of the main pass do not wait for each other.
@@ -238,7 +246,7 @@ impl RenderContextStateInner {
     /// while the next systems record theirs. The command buffer keeps its place in the order.
     #[cfg(not(target_arch = "wasm32"))]
     fn finish_large_encoder(&mut self, _system: &SystemName) {
-        if self.draws < FINISH_EARLY_DRAWS || std::thread::panicking() {
+        if self.draws < FINISH_EARLY_DRAWS || !finishes_early() || std::thread::panicking() {
             return;
         }
         self.draws = 0;

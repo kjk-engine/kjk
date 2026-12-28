@@ -27,7 +27,7 @@
 //! A mesh with a look of its own keeps it (`takes_light`): one that glows
 //! in a colour or brightly, a lamp the fitted lights switch on, and one
 //! whose vertex colours fade it. A mesh that takes the light loses its dim
-//! grey glow, which would only add to the floor's light.
+//! glow, which would only add to the floor's light.
 
 use std::collections::BTreeMap;
 
@@ -66,23 +66,13 @@ pub fn is_room_flat(ir: &ModelIr, part: &MeshIr) -> bool {
     part.lightmap.is_none() && !part.referenced && !ir.in_room_object(part)
 }
 
-/// The brightest self-illumination a mesh may have and still take the
-/// bake's light. `nar_tr03`'s 0.3 is a dim fill. A brighter glow is a lamp
-/// or a screen, which shows its own light.
-const DIM_GLOW: f32 = 0.5;
-/// The most a grey self-illumination's channels differ. A glow in a colour
-/// (Peragus' pink kolto tank plates) is the mesh's own look.
-const GREY_SPREAD: f32 = 0.02;
-
 /// Whether a room's mesh that `light` found the bake's light for shows it.
 /// A mesh keeps its own look when it glows in a colour or brightly
 /// (`glow`), when it is a lamp that the fitted lights switch on
 /// (`switched`), or when its vertex colours fade it (`vertex_alpha`, a
 /// `BlendVertex` or `Lighten` surface), since the light would replace them.
 pub fn takes_light(glow: [f32; 3], switched: bool, vertex_alpha: bool) -> bool {
-    let most = glow[0].max(glow[1]).max(glow[2]);
-    let least = glow[0].min(glow[1]).min(glow[2]);
-    !switched && !vertex_alpha && most <= DIM_GLOW && most - least <= GREY_SPREAD
+    asset_odyssey::unlit_lightmap::takes_light_glow(glow, switched, vertex_alpha)
 }
 
 /// The light of each vertex of each mesh of `draw` that is drawn as

@@ -328,12 +328,7 @@ fn spawn(
         nodes.push(its);
     }
     drop(spawner);
-    for (name, texture) in &textures {
-        scene
-            .textures
-            .entry(name.clone())
-            .or_insert_with(|| texture.clone());
-    }
+    scene.retain_runtime_textures_ref(&textures);
     // As a scene composes a seat: the weapons in the new body's hands,
     // where its own models put them.
     let weapons = crate::play::hang(&mut models, &setup.weapons, None);

@@ -1691,7 +1691,7 @@ const OWN: Arg = need(
 
 const IN_PROFILE: Arg = flag(
     "in_profile",
-    "Use the other mods of the active profile too. A mod that needs other mods needs this.",
+    "Use the other mods of the active profile too. Without it, the game has only the mod and the mods that it needs, which come from the active profile.",
 );
 
 /// The topics of `guide`, by their names in `kjk mod guide`.
@@ -1859,7 +1859,7 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::Try,
         "try",
-        "Tries the mod in the game itself, without a window, and answers with pictures, the lines of a conversation, what check found, and the warnings and errors of the game. ok is false when the mod has an error or the trial failed, and failure then says why. It takes about half a minute and ends by itself. Without an option it tries the first thing that the mod adds. An item goes into the hand or onto the body of a character in a test area, who then fights. The player's saves and settings stay as they are.",
+        "Tries the mod in the game itself, without a window, and answers with pictures, the lines of a conversation, what check found, and the warnings and errors of the game. ok is false when the mod has an error or the trial failed, and failure then says why. It takes about half a minute and ends by itself. Without an option it tries the first thing that the mod adds, or starts a new game when it cannot tell what to show. An item goes into the hand or onto the body of a character in a test area, who then fights. The player's saves and settings stay as they are.",
         &[
             OWN,
             list(
@@ -1899,6 +1899,11 @@ static MAKING_TOOLS: [Tool; 9] = [
             flag(
                 "menus",
                 "Show the main menu, the screen while the player plays, and the equipment, inventory, character, journal and options screens. It takes no other option of what to try.",
+            ),
+            maybe_pick(
+                "start",
+                "Where the game starts. new-game starts a new game with the mod's scripts, and the pictures show the first minute of it. test-area starts in a small area with an enemy, where the character has the first item or Force power of the mod. With window, new-game opens the main menu, where the player chooses New Game. new-game takes no other option of what to try.",
+                &projects::STARTS,
             ),
             IN_PROFILE,
             flag(

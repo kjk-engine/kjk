@@ -204,8 +204,9 @@ pub enum ModCommand {
     /// Tries a mod in the game without a window, and takes pictures. It puts an
     /// item of the mod into the hand of a character in a test area, casts a
     /// Force power, plays a conversation, runs a script, or shows an area or
-    /// the menus. Without an option it tries the first thing that the mod adds.
-    /// The game has only this mod, and it ends by itself.
+    /// the menus. Without an option it tries the first thing that the mod adds,
+    /// or starts a new game when it cannot tell what to show. The game has only
+    /// this mod and the mods that it needs, and it ends by itself.
     Try {
         /// The mod: a folder, or the name or ID of a mod in My mods or in the
         /// library.
@@ -247,8 +248,12 @@ pub enum ModCommand {
         /// equipment, inventory, character, journal and options screens.
         #[arg(long, conflicts_with_all = ["give", "power", "talk", "script", "module"])]
         menus: bool,
-        /// Use the other mods of the active profile too. A mod that needs
-        /// other mods needs this.
+        /// Where the game starts. With --window, a new game starts at the main
+        /// menu.
+        #[arg(long, value_enum, conflicts_with_all = ["talk", "script", "module", "menus"])]
+        start: Option<crate::mod_trial::Start>,
+        /// Use the other mods of the active profile too. Without it, the game
+        /// has only this mod and the mods that it needs.
         #[arg(long)]
         in_profile: bool,
         /// Open the game in a window, for a person who wants to play. An AI
@@ -525,6 +530,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             on,
             module,
             menus,
+            start,
             in_profile,
             window,
             out,
@@ -543,6 +549,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                     on,
                     module,
                     menus,
+                    start,
                 },
                 in_profile,
                 window: match window {

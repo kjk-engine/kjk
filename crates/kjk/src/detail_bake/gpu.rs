@@ -1657,7 +1657,11 @@ fn make_scene(
         .collect();
     // Each place's lightmap, for its room's scale and how far it is under a
     // roof: six to a probe, then one to a vertex.
-    let map_of_room = |room: &str| maps.iter().position(|map| room_name(map).eq_ignore_ascii_case(room));
+    let map_of_room = |room: &str| {
+        maps.iter()
+            .position(|map| !map.has_no_stored() && room_name(map).eq_ignore_ascii_case(room))
+            .or_else(|| maps.iter().position(|map| room_name(map).eq_ignore_ascii_case(room)))
+    };
     let floor_map = |at: Vec3| {
         level
             .first_hit(at, -Vec3::Z, 3.0)
@@ -3053,9 +3057,10 @@ pub(super) fn bake_lights(
     let of_unshadowed = unshadowed;
     let unshadowed: &[Vec3] = &of_unshadowed;
     let shown_live: Vec<Vec3> = super::parallel(count, |i| stored_level(base[i] + unshadowed[i]));
-    // A prop's texels take their room's level and do not count toward it.
+    // A prop's or synthesized unlit room map's texels take their room's level
+    // and do not count toward it.
     let counted: Vec<usize> = (0..count)
-        .filter(|&i| points[i].inside && counts[i] && maps[points[i].map()].prop.is_none())
+        .filter(|&i| points[i].inside && counts[i] && !maps[points[i].map()].has_no_stored())
         .collect();
     let mean = |values: &dyn Fn(usize) -> Vec3| {
         counted.iter().map(|&i| luma(values(i))).sum::<f32>() / counted.len().max(1) as f32
@@ -3133,7 +3138,7 @@ pub(super) fn bake_lights(
             // `tools/light-kinds/rebake.sh`.
             let first_counted: Vec<usize> = match &first_run_counts {
                 Some(first) => (0..count)
-                    .filter(|&i| points[i].inside && first[i] && maps[points[i].map()].prop.is_none())
+                    .filter(|&i| points[i].inside && first[i] && !maps[points[i].map()].has_no_stored())
                     .collect(),
                 None => counted.clone(),
             };
@@ -3296,8 +3301,17 @@ pub(super) fn bake_lights(
         // more of its stored light, until it shows the room's share or the
         // most fill. The share is at most 1, so that no lightmap is lifted
         // past the stored light of the game's own.
-        let mut fill_of_map: Vec<f32> =
-            even.iter().map(|even| even.map_or(0.0, |(fill, _)| fill)).collect();
+        let mut fill_of_map: Vec<f32> = maps
+            .iter()
+            .zip(&even)
+            .map(|(map, even)| {
+                if map.unlit_room.is_some() {
+                    0.0
+                } else {
+                    even.map_or(0.0, |(fill, _)| fill)
+                }
+            })
+            .collect();
         if options.fill_stored && !options.no_even {
             for room in &rooms.rooms {
                 if !pattern_mean.contains_key(&room.name) {
@@ -3366,10 +3380,10 @@ pub(super) fn bake_lights(
             .collect());
         let mut fills: std::collections::BTreeMap<String, f32> = Default::default();
         for (map, name) in maps.iter().map(|map| &map.name).enumerate() {
-            // A prop's lightmap gets no stored light when the game loads
-            // it: the game's files hold no lightmap of its name. It has no
-            // line in `fill.txt`.
-            if maps[map].prop.is_some() {
+            // A prop's or synthesized unlit room lightmap gets no stored light
+            // when the game loads it, because the game's files hold no stored
+            // lightmap of its name. It has no line in `fill.txt`.
+            if maps[map].has_no_stored() {
                 continue;
             }
             if even[map].is_none() && fill_of_map[map] <= 0.0 {
@@ -3399,7 +3413,7 @@ pub(super) fn bake_lights(
                 let nearest = Rc::new(nearest_texels(
                     maps,
                     points,
-                    |i| points[i].inside && counts[i] && maps[points[i].map()].prop.is_none(),
+                    |i| points[i].inside && counts[i] && !maps[points[i].map()].has_no_stored(),
                     probe_at,
                     probe_maps,
                 ));
@@ -3678,6 +3692,20 @@ pub(super) fn bake_lights(
         );
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
     }
+    // Synthesized unlit room lightmaps, listed in `unlit_maps.txt` so the
+    // runtime verifies each room's digest before applying its layout.
+    for set in if options.b_only { &["b"][..] } else { &["a", "b"][..] } {
+        let path = folder.join(set).join(asset_odyssey::unlit_lightmap::MANIFEST_FILE);
+        let entries: Vec<asset_odyssey::unlit_lightmap::ManifestEntry> = (maps.iter())
+            .filter_map(|map| map.unlit_room.as_ref().map(|unlit| unlit.entry.clone()))
+            .collect();
+        if entries.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let text = asset_odyssey::unlit_lightmap::write_manifest(&entries);
+        std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
     // A set baked earlier into the same folder may hold a `fill.txt` or a
     // `floor.txt` that this bake does not ask for.
     for name in [
@@ -3726,15 +3754,18 @@ pub(super) fn bake_lights(
         let path = folder.join("b").join("fill.txt");
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
     }
-    // The floor (`GpuOptions::floor`): one share for every lightmap of set
-    // `b`, which the game holds each texel to.
-    if let Some(floor) = options.floor {
+    // The floor (`GpuOptions::floor`): one share for every stored-backed
+    // lightmap of set `b`, which the game holds each texel to. Synthesized
+    // unlit room maps and mod prop maps have no vanilla stored lightmap, so
+    // they are left out of `floor.txt`.
+    if let Some(floor) = options.floor
+        && maps.iter().any(|map| !map.has_no_stored())
+    {
         let mut text = String::from(
-            "# The least share of its stored linear light each texel of a lightmap shows when the game loads it:
-             # the lightmap's name and the share.
-",
+            "# The least share of its stored linear light each texel of a lightmap shows when the game loads it:\n\
+             # the lightmap's name and the share.\n",
         );
-        for map in maps.iter() {
+        for map in maps.iter().filter(|map| !map.has_no_stored()) {
             let _ = writeln!(text, "{} {floor:.3}", map.name);
         }
         let path = folder.join("b").join("floor.txt");

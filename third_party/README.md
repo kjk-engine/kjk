@@ -144,6 +144,11 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      commands, before and after it presents the primary window, and before
      and after it configures the primary window's surface. kjk uses these
      calls to time each frame and to send NVIDIA's latency markers.
+     `prepare_windows` also calls the last two when it configures an outdated
+     surface again. Without them the latency code kept the destroyed
+     swapchain and passed it to the driver, which crashed the game
+     (issue 1373). If the surface is still outdated after that, the next
+     frame asks the surface again what it can do.
 4. `bevy_render/src/renderer/mod.rs`: the raw Vulkan instance is made only
    when the allowed backends include Vulkan, so `WGPU_BACKEND=dx12` still
    picks DX12. When a Vulkan driver loads but offers no usable adapter, the
@@ -411,6 +416,8 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     and smaller encoders are finished as before. A pending buffer that is
     dropped, as after a panic, waits for its thread first. A panic while
     finishing is raised again on the render thread.
+    `KJK_FINISH_EARLY=0` turns this off, to test whether these threads cause a
+    lost device.
 
 15. `bevy_render/src/render_resource/pipeline_cache.rs`:
     `PipelineCache::read_render_pipeline_descriptor` reads the descriptor of
@@ -552,6 +559,11 @@ sections are removed from `Cargo.toml`, because the examples are not copied.
      `Surface::unconfigure_native(&Device)` tears down wgpu's native swapchain
      when kjk's dedicated present queue takes direct ownership of the surface's
      swapchain for Frame Generation.
+2. `src/vulkan/mod.rs`: `get_unexpected_err` logs the name of the Vulkan error,
+   and for the first error the calls that led to it. Upstream drops both and
+   returns `DeviceError::Unexpected`. A lost device becomes
+   `DeviceError::Lost` from every call. Upstream does this only for the calls
+   whose documentation lists the error.
 
 2. `src/tally.rs`, `src/lib.rs` and `src/metal/device.rs`: a tally of the
    graphics card's memory by label. When the environment variable

@@ -527,14 +527,32 @@ pub(in crate::world) fn apply(
                     fighting.0.end_gesture(false);
                 }
             }
-            Change::ResetDialogPose { who } => {
+            Change::ResetDialogPose { who, keep_posture } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
-                    && !fighting.0.debilitated(clock.time_ms)
-                    && !(fighting.0.acting)
-                        .is_some_and(|acting| crate::combat::gesture::lying(acting.animation))
                 {
-                    fighting.0.acting = None;
-                    fighting.0.gesture = None;
+                    if !fighting.0.debilitated(clock.time_ms) {
+                        if keep_posture {
+                            let clear_finite = fighting.0.gesture.is_none()
+                                && fighting.0.acting.is_some_and(|acting| {
+                                    acting.ms != u32::MAX
+                                        && !crate::combat::gesture::posture(acting.animation)
+                                });
+                            if clear_finite {
+                                fighting.0.acting = None;
+                            }
+                        } else if !fighting
+                            .0
+                            .acting
+                            .is_some_and(|acting| crate::combat::gesture::lying(acting.animation))
+                        {
+                            fighting.0.acting = None;
+                            fighting.0.gesture = None;
+                        }
+                    }
+                    fighting.0.force.channel = None;
+                    fighting.0.saber.thrown = None;
+                    fighting.0.saber.lock = None;
+                    fighting.0.saber.lock_until = 0;
                 }
             }
             // A creature keeps the flag on its fighter, a door or a
@@ -1040,6 +1058,13 @@ pub(in crate::world) fn apply(
                 {
                     fighting.0.saber.on = on;
                     fighting.0.sheath = if held { Sheath::Lit } else { Sheath::Fight };
+                }
+            }
+            Change::HoldWeapon { who } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && fighting.0.alive()
+                {
+                    fighting.0.sheath = Sheath::Lit;
                 }
             }
             Change::Destroy { who, ms, going } => {

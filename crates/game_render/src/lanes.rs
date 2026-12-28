@@ -303,6 +303,7 @@ fn stuck_probe() -> Result<String, String> {
     world.insert_resource(BackgroundStandIns([stand_in].into_iter().collect()));
     world.init_resource::<Ahead>();
     world.insert_resource(cache);
+    world.init_resource::<Ahead>();
 
     let started = Instant::now();
     loop {

@@ -46,8 +46,9 @@ use kjk_game::scene::{
     SceneLights, SceneModel, SceneRoot, SceneSpawn, SharedImages, TEXTURE_SIDE, TeardownPolicy,
     VariantImages, add_cut_culling, animate, animation_seconds, animator, blade_mesh,
     cell_root_xform, cull_rooms, fill_variant, find_controlled, first_pose, flipbook_images, fly,
-    game_to_bevy, join, local_bounds, local_triangles, material_image, mesh_bounds, minimized_frame, odyssey_mesh,
-    placement, primary_scene_changed, reserve_variant, room_at, to_game_world, to_mat4, within,
+    game_to_bevy, join, local_bounds, local_triangles, material_image, material_image_named,
+    mesh_bounds, minimized_frame, odyssey_mesh, placement, primary_scene_changed, reserve_variant,
+    room_at, to_game_world, to_mat4, within,
 };
 use kjk_game::surface::Surface;
 use kjk_game::viewer::{LoadedScene, Placed};
@@ -1310,6 +1311,11 @@ pub(crate) struct Spawner<'t> {
     /// The stored lightmaps that baked ones replace in `irs`
     /// (`LoadedScene::stored_lightmaps`). Empty but for an area's scene.
     stored: &'t BTreeMap<String, TextureIr>,
+    /// Synthesized unlit room lightmap names loaded from `unlit_maps.txt`.
+    unlit_lightmaps: &'t BTreeSet<String>,
+    /// Room meshes with synthesized unlit lightmap coordinates applied, keyed
+    /// by model index in `LoadedScene::models`.
+    unlit_room_meshes: &'t BTreeMap<usize, Arc<Vec<asset_odyssey::model::MeshIr>>>,
     /// One image per frame for each flip-book diffuse, and its rate.
     frames: BTreeMap<&'t str, (Vec<Handle<Image>>, f32)>,
     area: AreaLight,
@@ -1480,26 +1486,18 @@ fn build_cutouts(scenes: Option<Res<ActiveScenes>>, mut images: ResMut<Assets<Im
         // The thread that makes a cell's entities builds these images too
         // (`parted_spawn`).
         if !matches!(entry.state, CellRenderState::PendingSpawn { .. }) {
-            fill_cutouts(&entry.scene.images, &mut *images);
+            entry.scene.images.fill_cutouts(&mut *images);
         }
-    }
-}
-
-/// Builds the cut-out images that wait in `shared`.
-pub(crate) fn fill_cutouts(shared: &SharedImages, images: &mut dyn Shelf<Image>) {
-    let jobs = std::mem::take(
-        &mut *shared
-            .cutout_jobs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
-    for (texture, handles) in jobs {
-        fill_variant(&texture, true, &handles, images);
     }
 }
 
 /// No stored lightmap, for a scene that shows no bake.
 static NO_STORED: BTreeMap<String, TextureIr> = BTreeMap::new();
+/// No synthesized unlit room lightmap names.
+static NO_UNLIT_LIGHTMAPS: BTreeSet<String> = BTreeSet::new();
+/// No synthesized unlit room mesh overrides.
+static NO_UNLIT_ROOM_MESHES: BTreeMap<usize, Arc<Vec<asset_odyssey::model::MeshIr>>> =
+    BTreeMap::new();
 
 /// The cut-out textures of one spawn whose mips are rescaled for Enhanced
 /// lighting (`rescaled_cutout_ir`). They are found only under Enhanced
@@ -1631,13 +1629,18 @@ impl<'t> Spawner<'t> {
     ) -> Spawner<'t> {
         let handles = textures
             .iter()
-            .map(|(name, texture)| (name.as_str(), images.add(material_image(texture))))
+            .map(|(name, texture)| {
+                (
+                    name.as_str(),
+                    images.add(material_image_named(name, texture)),
+                )
+            })
             .collect();
         Self::with_images(textures, handles, area, images, None)
     }
 
-    /// `new`, taking each texture's image from the area's `shared` images
-    /// when one of that name is still loaded.
+    /// `new`, taking each texture's image (and flip-book frames) from the
+    /// area's `shared` images when still loaded.
     pub fn sharing(
         textures: &'t BTreeMap<String, TextureIr>,
         area: AreaLight,
@@ -1648,7 +1651,17 @@ impl<'t> Spawner<'t> {
             .iter()
             .map(|(name, texture)| (name.as_str(), shared.image(name, texture, images)))
             .collect();
-        let mut spawner = Self::with_images(textures, handles, area, images, Some(shared));
+        let frames = textures
+            .iter()
+            .filter_map(|(name, texture)| {
+                Some((
+                    name.as_str(),
+                    shared.flipbook_images(name, texture, images)?,
+                ))
+            })
+            .collect();
+        let mut spawner =
+            Self::with_images_and_frames(textures, handles, frames, area, images, Some(shared));
         spawner.maps = shared
             .maps
             .lock()
@@ -1770,6 +1783,8 @@ impl<'t> Spawner<'t> {
             small_tex: BTreeMap::new(),
             light_tex: BTreeMap::new(),
             stored: &NO_STORED,
+            unlit_lightmaps: &NO_UNLIT_LIGHTMAPS,
+            unlit_room_meshes: &NO_UNLIT_ROOM_MESHES,
             frames,
             area,
             cache: BTreeMap::new(),
@@ -1849,10 +1864,13 @@ impl<'t> Spawner<'t> {
                 == asset_odyssey::texture::Blending::PunchThrough
                 || (kjk_game::render_options::binary_cutout_enabled()
                     && texture.facts.binary_alpha);
-            if !candidate
-                || !texture.can_rescale_alpha_mips()
-                || self.cutouts.images.contains_key(name.as_str())
-            {
+            if !candidate || self.cutouts.images.contains_key(name.as_str()) {
+                continue;
+            }
+            let already_loaded = self
+                .shared
+                .is_some_and(|shared| shared.has_loaded_variant(name, 1, texture, images));
+            if !already_loaded && !texture.can_rescale_alpha_mips() {
                 continue;
             }
             let (handles, pending) = reserve_variant(self.shared, (name, texture), 1, images);
@@ -2155,27 +2173,39 @@ impl<'t> Spawner<'t> {
         let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
         // A mod's replacement of the room or the model (`replacement`), drawn
-        // only. A room whose replacement gives its meshes new lightmaps is
-        // drawn replaced only under a bake, the one thing that can light
-        // them. A room's parts apply only under a bake.
-        let replaced = (self.area_data.as_deref())
-            .filter(|area_data| area_data.has_replacements())
-            .and_then(|area_data| {
-            let drawn = if self.area.baked {
-                kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)
-            } else {
-                kjk_game::replacement::unbaked_meshes(area_data, &placed.ir, is_room)
-            }?;
-            (!is_room
-                || self.area.baked
-                || kjk_game::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
-            .then_some(drawn)
+        // only. When an accepted bake supplies synthesized lightmaps for unlit
+        // room meshes (`unlit_maps.txt`), those patched meshes already sit on
+        // top of any room replacement. A room whose replacement gives its
+        // meshes new lightmaps is drawn replaced only under a bake, the one
+        // thing that can light them. A room's parts apply only under a bake.
+        let unlit = (is_room && self.area.baked)
+            .then(|| self.unlit_room_meshes.get(&index).cloned())
+            .flatten();
+        let has_unlit = unlit.is_some();
+        let replaced = unlit.or_else(|| {
+            (self.area_data.as_deref())
+                .filter(|area_data| area_data.has_replacements())
+                .and_then(|area_data| {
+                    let drawn = if self.area.baked {
+                        kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)
+                    } else {
+                        kjk_game::replacement::unbaked_meshes(area_data, &placed.ir, is_room)
+                    }?;
+                    (!is_room
+                        || self.area.baked
+                        || kjk_game::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
+                    .then_some(drawn)
+                })
         });
         // The lighter versions of its meshes, for a camera far away
-        // (`room_lods`).
+        // (`room_lods`). They have no synthesized lightmaps, so a room that
+        // shows those has no lighter version.
         let lighter = (self.area_data.as_deref())
             .filter(|_| {
-                is_room && replaced.is_some() && kjk_game::render_options::room_lods_enabled()
+                is_room
+                    && replaced.is_some()
+                    && !has_unlit
+                    && kjk_game::render_options::room_lods_enabled()
             })
             .and_then(|area_data| {
                 kjk_game::replacement::lighter_meshes(area_data, &placed.ir, true, self.area.baked)
@@ -2346,6 +2376,8 @@ impl<'t> Spawner<'t> {
             self.wind_part = (winds.as_ref())
                 .filter(|_| blown > 0.0)
                 .and_then(|winds| winds.get(part_index)?.clone())
+                // A synthesized lightmap splits its mesh's vertices, which the wind does not know.
+                .filter(|wind| wind.reach.len() == part.positions.len())
                 .map(|wind| (wind, blown));
             self.move_part = (moving.as_ref())
                 .and_then(|moving| moving.get(part_index)?.clone())
@@ -2799,7 +2831,7 @@ impl<'t> Spawner<'t> {
                     let envmap = diffuse.and_then(|facts| facts.envmap.as_deref());
                     envmap
                         .and_then(|name| self.irs.get(name))
-                        .is_some_and(|texture| texture.faces.len() == 6)
+                        .is_some_and(TextureIr::is_cube)
                 })
                 .map(|(alpha, bump)| {
                     let bump = textures.get_key_value(bump).map(|(name, _)| *name);
@@ -2845,9 +2877,13 @@ impl<'t> Spawner<'t> {
         let culled = fall_body || !facts.iter().all(|facts| facts.decal || facts.two_sided);
         // Under the fitted lights' trial a room's lamp that the files do
         // not set to glow glows by how lit its stored lightmap shows it.
+        // Synthesized unlit room lightmaps have no vanilla stored lightmap.
         let switched = if is_room {
             crate::fitted_lights::switched_on(part, self.area.fitted, || {
                 let name = part.lightmap.as_deref()?;
+                if self.unlit_lightmaps.contains(&name.to_ascii_lowercase()) {
+                    return None;
+                }
                 kjk_game::viewer::stored_or_drawn(self.stored, self.irs, name).cloned()
             })
         } else {
@@ -2955,7 +2991,7 @@ impl<'t> Spawner<'t> {
                 }
             });
         let envmap = envmap_name.and_then(|name| self.irs.get_key_value(name));
-        let sphere = envmap.is_some_and(|(_, texture)| texture.faces.len() != 6);
+        let sphere = envmap.is_some_and(|(_, texture)| !texture.is_cube());
         let envmap = envmap.map(|(name, _)| name.as_str());
         let kind = match (envmap_name, sphere) {
             (None, _) => None,
@@ -4065,6 +4101,7 @@ impl<'t> Spawner<'t> {
                             .spawn((
                                 Mesh3d(mesh.clone()),
                                 MeshMaterial3d(material.clone()),
+                                crate::saber_capsule::guard_tag(spec.guard),
                                 Transform::IDENTITY,
                                 Visibility::Hidden,
                                 UNIT_BOX,
@@ -4759,6 +4796,8 @@ pub(crate) fn build_cell(
     spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(site.enhanced, images);
     spawner.stored = &loaded.stored_lightmaps;
+    spawner.unlit_lightmaps = &loaded.unlit_lightmaps;
+    spawner.unlit_room_meshes = &loaded.unlit_room_meshes;
     spawner.render_cell = cell;
     spawner.dormant = hidden;
     spawner.ray_slot = Some(slot);
@@ -4972,7 +5011,10 @@ pub(crate) fn build_cell(
             spawner.sky_room && spawner.look.as_deref().is_some_and(|look| look.sky_unlit);
         spawner.solid = false;
         spawner.bakes = !is_room && !placeables.contains(&index) && !doors.contains(&index);
-        spawner.merge_prop = !is_room && placeables.contains(&index) && !doors.contains(&index);
+        spawner.merge_prop = !is_room
+            && placeables.contains(&index)
+            && !doors.contains(&index)
+            && !loaded.stunt_placeables.contains(&index);
         spawner.room_referenced = referenced_models.contains(&index);
         spawner.vertex_light = loaded.probes.placeables.get(&index).cloned();
         spawner.light_model = index;
@@ -6477,9 +6519,7 @@ fn sync_lighting_mode_materials(
             if let Some((ref name, ref fallback)) = entry.rescaled_diffuse {
                 let stock = cell_scene
                     .and_then(|s| s.textures.get(name))
-                    .filter(|t| {
-                        !t.mips.is_empty() || !t.faces.is_empty() || !t.frame_mips.is_empty()
-                    })
+                    .filter(|t| t.has_pixels())
                     .or(fallback.as_deref());
                 if let Some(stock) = stock {
                     let (handles, _) =
@@ -9477,4 +9517,242 @@ pub fn verify_pruning_invariants() -> Result<String, String> {
         return Err("KeepSceneTexturePixels failed to preserve Studio pixels".into());
     }
     Ok("rooms pruned, grass/lightmaps/own_fx emitters retained, 1x1 fallback valid, Studio opt-out preserved".into())
+}
+
+/// End-to-end Bevy verification that a standalone view (`gui_scene`-style
+/// `view_shared` with `RenderCell::NONE`) spawning a model from a scene whose
+/// CPU pixels were stripped by `forget_scene_textures` reuses live GPU images
+/// with `upload_fallback_count == 0`, preserves cubemap envmap & tangent normal
+/// classification, and tags no `CellMember`.
+#[cfg(feature = "probes")]
+pub fn verify_post_strip_sharing_invariants() -> Result<String, String> {
+    use asset_odyssey::model::{MeshIr, ModelIr, NodeIr};
+    use asset_odyssey::texture::TextureFacts;
+    use bevy::ecs::system::SystemState;
+
+    fn solid_tex(side: u32, px: [u8; 4]) -> TextureIr {
+        let mut data = Vec::with_capacity((side * side * 4) as usize);
+        for _ in 0..(side * side) {
+            data.extend_from_slice(&px);
+        }
+        TextureIr {
+            width: side,
+            height: side,
+            encoding: Encoding::Rgba8,
+            mips: vec![data],
+            cube: false,
+            frames: 1,
+            facts: TextureFacts::default(),
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+        }
+    }
+
+    let mut diffuse = solid_tex(4, [210, 180, 140, 255]);
+    diffuse.facts.envmap = Some("cm_hero".into());
+    diffuse.facts.bumpmap = Some("hero_n".into());
+    let mut bump = solid_tex(4, [128, 128, 255, 255]);
+    bump.cache_tangent_normal();
+    let face = vec![vec![190u8; 4 * 4 * 4]];
+    let env_cube = TextureIr {
+        width: 4,
+        height: 4,
+        encoding: Encoding::Rgba8,
+        mips: face.clone(),
+        cube: true,
+        frames: 1,
+        facts: TextureFacts::default(),
+        faces: vec![face; 6],
+        frame_mips: Vec::new(),
+    };
+
+    let model_ir = ModelIr {
+        id: 0,
+        name: "hero".into(),
+        supermodel: None,
+        affected_by_fog: true,
+        animation_scale: 1.0,
+        nodes: vec![NodeIr {
+            name: "root".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world: asset_odyssey::model::IDENTITY,
+            animated: false,
+        }],
+        meshes: vec![MeshIr {
+            node: 0,
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uv1: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            uv2: Vec::new(),
+            indices: vec![0, 1, 2],
+            texture: Some("hero_d".into()),
+            lightmap: None,
+            diffuse: [1.0; 3],
+            ambient: [1.0; 3],
+            self_illum: [0.0; 3],
+            alpha: 1.0,
+            transparency_hint: 0,
+            skinned: false,
+            uv_scroll: None,
+            skin: None,
+            dangly: None,
+            shadow: true,
+            referenced: false,
+        }],
+        folded: Vec::new(),
+        lights: Vec::new(),
+        emitters: Vec::new(),
+        animations: Vec::new(),
+        refusals: Vec::new(),
+    };
+    let placed = Placed::at(model_ir, [0.0; 3]);
+
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<OdysseyMaterial>>();
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    world.init_resource::<Assets<ShaderBuffer>>();
+    world.init_resource::<kjk_game::dangly::SwaySlots>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+    world.init_resource::<crate::saber_capsule::Looks>();
+
+    let mut scene_textures = BTreeMap::new();
+    scene_textures.insert("hero_d".into(), diffuse);
+    scene_textures.insert("hero_n".into(), bump);
+    scene_textures.insert("cm_hero".into(), env_cube);
+    let scene_shared = SharedImages::default();
+    let world_parent = world.spawn_empty().id();
+    let ui_parent = world.spawn_empty().id();
+    let cell = RenderCell(kjk_game::vram_pool::StreamSlot(1));
+
+    let mut state: SystemState<(Commands, ModelAssets)> = SystemState::new(&mut world);
+    kjk_game::scene::reset_upload_fallback_count();
+    {
+        let (mut commands, mut assets) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        let (images, mut stores) = assets.split();
+        let mut spawner = Spawner::sharing(
+            &scene_textures,
+            AreaLight::ambient([0.5; 3]),
+            images,
+            &scene_shared,
+        );
+        spawner.render_cell = cell;
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&placed, 0, true),
+            (world_parent, Transform::IDENTITY),
+        );
+    }
+    state.apply(&mut world);
+
+    // Strip every texture in `scene_textures` as `forget_scene_textures` does.
+    for tex in scene_textures.values_mut() {
+        kjk_game::viewer::strip_texture_pixels(tex);
+    }
+
+    // Spawn a standalone GUI-style copy using snapshotted live handles + stripped metadata.
+    let wanted: BTreeSet<String> = ["hero_d", "hero_n", "cm_hero"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let known = scene_shared.snapshot_ids(&wanted);
+    let view_shared = SharedImages::default();
+    {
+        let (mut commands, mut assets) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        let (images, mut stores) = assets.split();
+        for ((name, variant, frame), id) in known {
+            if images.contains(id) {
+                view_shared.seed_handle(&name, variant, frame, id);
+            }
+        }
+        let mut spawner = Spawner::sharing(
+            &scene_textures,
+            AreaLight::ambient([1.0; 3]),
+            images,
+            &view_shared,
+        );
+        // Standalone GUI view: `RenderCell::NONE`.
+        spawner.render_cell = RenderCell::NONE;
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&placed, usize::MAX, false),
+            (ui_parent, Transform::IDENTITY),
+        );
+    }
+    state.apply(&mut world);
+
+    if kjk_game::scene::upload_fallback_count() != 0 {
+        return Err(format!(
+            "post-strip standalone spawn hit {} black fallback uploads",
+            kjk_game::scene::upload_fallback_count()
+        ));
+    }
+
+    let mut q = world.query::<(
+        Entity,
+        &MeshMaterial3d<OdysseyMaterial>,
+        Option<&CellMember>,
+    )>();
+    let spawned: Vec<(Entity, AssetId<OdysseyMaterial>, bool)> = q
+        .iter(&world)
+        .map(|(entity, mat, member)| (entity, mat.0.id(), member.is_some()))
+        .collect();
+    let mut world_mat = None;
+    let mut ui_mat = None;
+    let mut ui_has_cell_member = false;
+    let materials = world.resource::<Assets<OdysseyMaterial>>();
+    let root_of = |mut e: Entity| {
+        while let Some(parent) = world.get::<ChildOf>(e) {
+            e = parent.parent();
+        }
+        e
+    };
+    for (entity, mat_id, has_member) in spawned {
+        let root = root_of(entity);
+        let Some(m) = materials.get(mat_id) else {
+            continue;
+        };
+        if root == world_parent {
+            world_mat = Some(m.clone());
+        } else if root == ui_parent {
+            ui_mat = Some(m.clone());
+            if has_member {
+                ui_has_cell_member = true;
+            }
+        }
+    }
+    let world_mat = world_mat.ok_or("world material missing")?;
+    let ui_mat = ui_mat.ok_or("standalone UI material missing")?;
+    if ui_has_cell_member {
+        return Err("standalone GUI mesh was tagged with CellMember".into());
+    }
+    if ui_mat.base != world_mat.base {
+        return Err("standalone UI material did not reuse world base Handle<Image>".into());
+    }
+    if ui_mat.envmap != world_mat.envmap
+        || ui_mat.envmap.is_none()
+        || ui_mat.sphere_envmap.is_some()
+    {
+        return Err("post-strip cubemap envmap was lost or misclassified as sphere envmap".into());
+    }
+    if ui_mat.bump_normal != world_mat.bump_normal || ui_mat.bump_normal.is_none() {
+        return Err("post-strip bump/normal map handle was not reused".into());
+    }
+    if (ui_mat.params.flags & material::HAS_NORMAL_MAP) == 0
+        || (world_mat.params.flags & material::HAS_NORMAL_MAP) == 0
+    {
+        return Err(
+            "post-strip tangent normal map flag was not preserved on OdysseyMaterial".into(),
+        );
+    }
+    Ok("standalone post-strip spawn reused base/cubemap/normal GPU handles with 0 fallbacks and no CellMember".into())
 }

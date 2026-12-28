@@ -89,10 +89,12 @@ pub struct Hosted {
     items_combat_switchable: Vec<u16>,
     /// True if a non-switchable mod replaces `items.combat`.
     items_combat_always: bool,
-    /// Cached value from the latest `Break` so `resume_waiting` can wake the
-    /// paused sim when an inventory `Action::UseItem` arrives while `items.combat`
-    /// is replaced.
-    items_combat_active: bool,
+    /// The latest `Break`, so `resume_waiting` can tell which waiting action
+    /// wakes the paused sim.
+    latest_break: Break,
+    /// The items of the level in play, which say whose use a mode that
+    /// replaces `items.combat` takes during a break.
+    library: Option<Arc<sim::script::Library>>,
 }
 
 /// The break as the last snapshot has it, for the host's commands
@@ -101,6 +103,8 @@ pub struct Hosted {
 pub struct Break {
     pub paused_by: Option<Seat>,
     pub active_modes: Vec<u16>,
+    /// The party's items, while a break is active.
+    pub goods: Option<Arc<sim::inventory::Goods>>,
 }
 
 impl Break {
@@ -108,6 +112,7 @@ impl Break {
         Self {
             paused_by: snapshot.paused_by,
             active_modes: snapshot.active_sim_modes.clone(),
+            goods: snapshot.paused_by.map(|_| snapshot.goods.clone()),
         }
     }
 
@@ -118,25 +123,30 @@ impl Break {
 }
 
 impl Hosted {
-    fn items_combat_active(&self, break_: &Break) -> bool {
-        self.items_combat_always
-            || self
-                .items_combat_switchable
-                .iter()
-                .any(|&idx| break_.is_mode_active(idx))
+    /// Whether a combat mode queues the use of `item` during the latest break.
+    /// The engine takes any other item's use only in a running step, so that
+    /// use waits for the break to end.
+    fn queues_in_break(&self, item: u32) -> bool {
+        let replaced = self.items_combat_always
+            || (self.items_combat_switchable.iter())
+                .any(|&idx| self.latest_break.is_mode_active(idx));
+        let used_by_mode = || {
+            let goods = self.latest_break.goods.as_ref()?;
+            let (_, held) = goods.items.iter().find(|(id, _)| *id == item)?;
+            let facts = goods.facts(self.library.as_ref()?.items(), &held.template)?;
+            Some(facts.used_by_combat_mode())
+        };
+        replaced && used_by_mode().unwrap_or(false)
     }
 
     fn passes_break(&self, seat: Seat, action: &Action) -> bool {
-        self.passes_break_with(seat, action, self.items_combat_active)
-    }
-
-    fn passes_break_with(&self, seat: Seat, action: &Action, items_combat: bool) -> bool {
         match action {
             Action::Mod { mod_index, tag, .. } => self.pause_actions.contains(&(*mod_index, *tag)),
-            Action::UseItem { .. } => items_combat,
+            Action::UseItem { item, .. } => self.queues_in_break(*item),
             _ => sim::party::passes_break(seat, action),
         }
     }
+
     /// Moves what the server has to send; whether it had any.
     fn route(&mut self, now: NetTime) -> bool {
         let mut moved = false;
@@ -172,8 +182,7 @@ impl Hosted {
     }
 
     pub(crate) fn commands_for(&mut self, tick: u64, break_: &Break) -> TickInput {
-        let items_combat = self.items_combat_active(break_);
-        self.items_combat_active = items_combat;
+        self.latest_break = break_.clone();
         let mut input = self.server.commands_for(tick);
         let mut actions = std::mem::take(&mut self.after_break);
         actions.extend(self.server.actions());
@@ -182,10 +191,7 @@ impl Hosted {
         let ends = break_.paused_by.is_none()
             || sim::party::take_calls(break_.paused_by, &actions).is_none();
         for (seat, action) in actions {
-            if ends
-                || action == Action::Resume
-                || self.passes_break_with(seat, &action, items_combat)
-            {
+            if ends || action == Action::Resume || self.passes_break(seat, &action) {
                 input.act(seat, action);
             } else {
                 self.after_break.push((seat, action));
@@ -346,7 +352,8 @@ impl OpenNet {
             pause_actions: Vec::new(),
             items_combat_switchable: Vec::new(),
             items_combat_always: false,
-            items_combat_active: false,
+            latest_break: Break::default(),
+            library: None,
         }));
         let net = NetThread::spawn(socket, hosted.clone(), clock())
             .map_err(|error| format!("the net thread: {error}"))?;
@@ -611,10 +618,7 @@ impl Solo {
         items_combat_switchable.sort_unstable();
         items_combat_switchable.dedup();
         let initial_break = Break::of(start);
-        let initial_items_combat = items_combat_always
-            || items_combat_switchable
-                .iter()
-                .any(|&idx| initial_break.is_mode_active(idx));
+        let library = level.scripts().cloned();
         let ja_assets = !level.odyssey_only();
         let (hosted, client_end, net, address, recv_buffer) = match socket {
             // The lobby's players are kept: each is welcomed into its seat
@@ -626,7 +630,8 @@ impl Solo {
                     locked.pause_actions = pause_actions;
                     locked.items_combat_switchable = items_combat_switchable;
                     locked.items_combat_always = items_combat_always;
-                    locked.items_combat_active = initial_items_combat;
+                    locked.latest_break = initial_break;
+                    locked.library = library;
                     locked.server.set_allow_client_mods(allow_client_mods);
                     locked.server.set_ja_assets(ja_assets);
                     locked.server.begin(now(), config, request, &open.seats);
@@ -665,7 +670,8 @@ impl Solo {
                     pause_actions,
                     items_combat_switchable,
                     items_combat_always,
-                    items_combat_active: initial_items_combat,
+                    latest_break: initial_break,
+                    library,
                 }));
                 let net = socket
                     .map(|socket| NetThread::spawn(socket, hosted.clone(), clock()))
@@ -1276,7 +1282,9 @@ impl Solo {
         let now = self.now();
         self.level = level.clone();
         {
-            let server = &mut lock(&self.hosted).server;
+            let mut hosted = lock(&self.hosted);
+            hosted.library = level.scripts().cloned();
+            let server = &mut hosted.server;
             if reload {
                 server.reloaded(now, announcement, after);
             } else {
@@ -1497,6 +1505,7 @@ pub fn reload_probes() -> sim::probe::Checks {
         ("reload_message_late", reload_message_late()),
         ("installs_resume_at_once", installs_resume_at_once()),
         ("break_limits_actions", break_limits_actions()),
+        ("break_keeps_device_uses", break_keeps_device_uses()),
     ]
 }
 
@@ -1625,6 +1634,81 @@ fn break_limits_actions() -> Result<String, String> {
             kept.first(),
             kept.last()
         ),
+    )
+}
+
+/// A combat mode that replaces `items.combat` queues a medpac during a break.
+/// It has no use for a plot device such as the Sonic Emitter, so the host keeps
+/// that use for the tick that ends the break. A medpac waits too when no mode
+/// replaces `items.combat`.
+#[cfg(feature = "probes")]
+fn break_keeps_device_uses() -> Result<String, String> {
+    use sim::inventory::{Catalog, Goods, Item, ItemFacts, ItemSpell, PARTY};
+    /// The Sonic Emitter's `spells.2da` row, which no item kind takes.
+    const SONIC: u16 = 68;
+    let facts = |template: &str, row, plot| {
+        let mut facts = ItemFacts::plain(template);
+        facts.spell = Some(ItemSpell { row, cost: 1 });
+        facts.plot = plot;
+        facts
+    };
+    let medpac = sim::combat::spells::ITEM_ABILITY_MED_PACK;
+    let catalog = [facts("medpac", medpac, false), facts("sonic", SONIC, true)];
+    let items = ["medpac", "sonic"].map(|template| Item {
+        template: template.into(),
+        holder: PARTY,
+        slot: None,
+        stack: 1,
+        charges: 0,
+        droppable: true,
+        plot: false,
+        identified: true,
+        infinite: false,
+        non_equippable: false,
+        upgrades: 0,
+        fitted: Vec::new(),
+    });
+    let library = sim::script::Library::new(
+        script_ncs::catalog::Catalog::default(),
+        BTreeMap::new(),
+        sim::script::Talents::default(),
+    )
+    .with_items(Catalog::new(catalog));
+    let held = Break {
+        paused_by: Some(Seat(0)),
+        goods: Some(Arc::new(Goods {
+            items: (0u32..).zip(items).collect(),
+            ..Goods::default()
+        })),
+        ..Break::default()
+    };
+    let mut alone = Alone::new()?;
+    lock(&alone.solo.hosted).library = Some(Arc::new(library));
+    let tick = alone.world.snapshot().tick + 1;
+    let used = |input: &TickInput| -> Vec<u32> {
+        (input.actions().iter())
+            .filter_map(|(_, action)| match action {
+                Action::UseItem { item, .. } => Some(*item),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut seen = Vec::new();
+    for replaced in [false, true] {
+        lock(&alone.solo.hosted).items_combat_always = replaced;
+        for item in [0, 1] {
+            let (who, target) = (1, 1);
+            alone.solo.act(Action::UseItem { who, item, target });
+        }
+        std::thread::sleep(2 * Alone::FRAME);
+        alone.solo.pump();
+        let during = used(&alone.solo.commands_for(tick, &held));
+        let after = used(&alone.solo.commands_for(tick, &Break::default()));
+        seen.push((during, after));
+    }
+    sim::probe::check(
+        seen == [(vec![], vec![0, 1]), (vec![0], vec![1])],
+        format!("items used during the break and after it, without and with the mode: {seen:?}"),
     )
 }
 

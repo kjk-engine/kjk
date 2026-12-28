@@ -1462,7 +1462,7 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
 }
 
 /// Resets session-scoped resources across gameplay UI plugins.
-fn uninstall_ui_plugins(world: &mut World) {
+pub(crate) fn uninstall_ui_plugins(world: &mut World) {
     crate::loot::uninstall(world);
     if let Some(mut view_rt) = world.get_resource_mut::<crate::view_mods::ViewModRuntime>() {
         view_rt.unmount();
@@ -1524,6 +1524,9 @@ fn uninstall_ui_plugins(world: &mut World) {
     crate::pazaak_view::uninstall(world);
     if let Some(mut r) = world.get_resource_mut::<crate::character::Made>() {
         r.0 = None;
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::character::KeptItems>() {
+        *r = Default::default();
     }
     if let Some(mut r) = world.get_resource_mut::<crate::workbench_view::OpenBench>() {
         r.0 = None;

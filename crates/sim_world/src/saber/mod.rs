@@ -385,7 +385,7 @@ impl SaberState {
             return;
         }
         self.hand = Hand::Knockdown;
-        self.hand_until = now + ms;
+        self.hand_until = now.saturating_add(ms);
         self.getup = Getup::Down;
     }
 

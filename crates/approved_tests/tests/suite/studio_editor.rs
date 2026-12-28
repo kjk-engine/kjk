@@ -3051,6 +3051,7 @@ fn studio_keeps_a_whole_bake() {
         "props.txt",
         "stored.txt",
         "unlit.txt",
+        "unlit_maps.txt",
     ];
     let whole = bake(
         "whole",
