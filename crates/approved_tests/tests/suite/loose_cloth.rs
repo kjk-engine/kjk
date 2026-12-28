@@ -877,3 +877,181 @@ fn cloth_respects_standing_and_lying_floor_within_pelvis_slack() {
         "lying robe fell through floor despite pelvis within slack: min_z={min_lying_z:.4}"
     );
 }
+
+/// The strand solver moves Mission's lekku, which hang on a skinned mesh of
+/// the head model. Of a new head's hair it moves the ponytails and the strands
+/// that hang free, and leaves the hair that lies on the head alone.
+#[test]
+fn only_the_free_hair_of_a_new_head_is_a_strand() {
+    approved_tests::init_stage_plugins();
+    let head = |hair: &str| {
+        let (mut model, _) = base_humanoid();
+        let at = |model: &ModelIr, name: &str| model.node_index(name).expect("the node is there");
+        let (neck, skull) = (at(&model, "neck_g"), at(&model, "head_g"));
+        let node = add_node(&mut model, hair, Some(skull), [0.0, -0.02, 1.62]);
+        let mesh = skinned_mesh(
+            &model,
+            node,
+            vec![skull, neck],
+            vec![[0.0, -0.1, 1.6], [0.02, -0.1, 1.6], [0.0, -0.1, 1.4]],
+            vec![0, 1, 2],
+            vec![[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0]],
+            vec![[1.0, 0.0, 0.0, 0.0]; 3],
+        );
+        model.meshes.push(mesh);
+        model
+    };
+    let (body, _) = base_humanoid();
+    let moved = |hair: &str| loose_wear::hair::has_locks(&body, Some(&head(hair)));
+    assert!(moved("MissionHair"), "the solver no longer moves lekku");
+    assert!(!moved("hd_hair"), "the solver moves the hair of a new head");
+    assert!(!moved("hd_hair_p1"), "the solver moves a part of that hair");
+    assert!(
+        moved("hd_tress"),
+        "the solver leaves a new head's ponytails alone"
+    );
+}
+
+/// The cards of a braid move as one strand, also a card that nothing holds
+/// to the head. A second braid beside it is a strand of its own.
+#[test]
+fn the_cards_of_a_braid_are_one_strand() {
+    // A card 4 mm wide that hangs from `top` to `end` at `x`, both in metres.
+    let mut lock = loose::Lock {
+        node: 0,
+        positions: Vec::new(),
+        normals: Vec::new(),
+        triangles: Vec::new(),
+        freedom: Vec::new(),
+        solid: true,
+        bundle: 0.008,
+    };
+    let mut card = |x: f32, top: f32, end: f32| {
+        let steps = 10;
+        for k in 0..=steps {
+            let z = top + (end - top) * k as f32 / steps as f32;
+            for side in [0.0, 0.004] {
+                lock.positions.push(glam::Vec3::new(x + side, 0.0, z));
+                lock.normals.push(glam::Vec3::Y);
+                lock.freedom.push(if z > -0.001 { 0.0 } else { 1.0 });
+            }
+            if k > 0 {
+                let v = lock.positions.len() as u32;
+                lock.triangles.push([v - 4, v - 3, v - 2]);
+                lock.triangles.push([v - 3, v - 1, v - 2]);
+            }
+        }
+    };
+    for x in [0.0, 0.06] {
+        card(x, 0.0, -0.15);
+        card(x + 0.006, 0.0, -0.15);
+        card(x + 0.003, -0.08, -0.18);
+    }
+    let skeleton = loose::Skeleton {
+        parents: vec![None],
+        rest: vec![loose::Frame::IDENTITY],
+        anchor: 0,
+    };
+    let strands = |bundle: f32| {
+        let lock = loose::Lock {
+            bundle,
+            ..lock.clone()
+        };
+        let hair = loose::Hair::default();
+        loose::Tresses::new(&[lock], &skeleton, None, hair, loose::Settings::default())
+            .expect("the lock is well made")
+            .expect("it swings")
+            .strands()
+    };
+    assert_eq!(
+        strands(0.0),
+        4,
+        "each held card is a strand without a bundle"
+    );
+    assert_eq!(strands(0.008), 2, "each braid is one strand");
+}
+
+/// The metal band around a ponytail is a mesh of its own that nothing holds.
+/// It rides on the ponytail as one stiff piece, and only part of the way.
+#[test]
+fn a_band_rides_on_its_ponytail_in_one_piece() {
+    // A flat tail 15 cm long, and a ring 12 mm wide around it below its root.
+    let mut tail = loose::Lock {
+        node: 0,
+        positions: Vec::new(),
+        normals: Vec::new(),
+        triangles: Vec::new(),
+        freedom: Vec::new(),
+        solid: true,
+        bundle: 0.008,
+    };
+    for k in 0..=15u32 {
+        for side in [-0.003, 0.003] {
+            (tail.positions).push(glam::Vec3::new(side, 0.0, -0.01 * k as f32));
+            tail.normals.push(glam::Vec3::Y);
+            tail.freedom.push(if k == 0 { 0.0 } else { 1.0 });
+        }
+        if k > 0 {
+            let v = 2 * k;
+            tail.triangles.push([v - 2, v - 1, v]);
+            tail.triangles.push([v - 1, v + 1, v]);
+        }
+    }
+    let mut band = loose::Lock {
+        positions: Vec::new(),
+        normals: Vec::new(),
+        triangles: Vec::new(),
+        freedom: Vec::new(),
+        ..tail.clone()
+    };
+    for k in 0..8u32 {
+        let (y, x) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        for z in [-0.05, -0.07] {
+            band.positions
+                .push(glam::Vec3::new(0.012 * x, 0.012 * y, z));
+            band.normals.push(glam::Vec3::new(x, y, 0.0));
+            band.freedom.push(0.4);
+        }
+        let (a, b) = (2 * k, 2 * ((k + 1) % 8));
+        band.triangles.push([a, a + 1, b]);
+        band.triangles.push([b, a + 1, b + 1]);
+    }
+    let skeleton = loose::Skeleton {
+        parents: vec![None],
+        rest: vec![loose::Frame::IDENTITY],
+        anchor: 0,
+    };
+    let tresses = loose::Tresses::new(
+        &[tail, band.clone()],
+        &skeleton,
+        None,
+        loose::Hair::default(),
+        loose::Settings::default(),
+    )
+    .expect("the locks are well made")
+    .expect("the tail swings");
+    assert_eq!(tresses.strands(), 1, "the band is no strand of its own");
+    let carried = tresses.carried(1, 0).expect("the tail carries the band");
+    let share: f32 = carried.iter().map(|&(_, share)| share).sum();
+    assert!((share - 0.4).abs() < 1e-4);
+    for vertex in 1..band.positions.len() {
+        assert_eq!(tresses.carried(1, vertex), Some(carried), "the band bends");
+    }
+    let mut tress = loose::Tress::new(std::sync::Arc::new(tresses));
+    tress.set_wind(glam::Vec3::new(8.0, 0.0, 0.0));
+    let rest = loose::Frame::IDENTITY;
+    for _ in 0..120 {
+        tress.step(1.0 / 60.0, rest, &[rest], None);
+    }
+    let drawn = tress.drawn();
+    let tip = drawn[0].last().expect("the tail has a tip").0.x;
+    let middle = |points: &[(glam::Vec3, glam::Vec3)]| {
+        points.iter().map(|&(at, _)| at.x).sum::<f32>() / points.len() as f32
+    };
+    let moved = middle(&drawn[1]);
+    assert!(tip > 0.03, "the wind hardly lifts the tail: {tip}");
+    assert!(
+        moved > 0.001 && moved < 0.5 * tip,
+        "the band moves {moved} and the tip {tip}"
+    );
+}

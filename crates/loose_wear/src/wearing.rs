@@ -38,7 +38,15 @@ impl Wearing {
             solver: model.solver.clone(),
             cloth: (model.sheet.as_ref())
                 .map(|sheet| Cloth::new(sheet.pattern.clone(), sheet.fabric, Settings::default())),
-            tress: (model.hair.as_ref()).map(|hair| Tress::new(hair.tresses.clone())),
+            tress: (model.hair.as_ref()).map(|hair| {
+                let mut tress = Tress::new(hair.tresses.clone());
+                for (k, lock) in hair.locks.iter().enumerate() {
+                    if matches!(lock.drawn, crate::hair::Drawn::Skinned(_)) {
+                        tress.leave_to_skin(k);
+                    }
+                }
+                tress
+            }),
             drape: (model.garments.as_ref())
                 .map(|garments| Drape::new(garments.pattern.clone(), garments.wool)),
             nodes: model.nodes,

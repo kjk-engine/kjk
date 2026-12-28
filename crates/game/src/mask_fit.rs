@@ -38,7 +38,7 @@ use crate::scene::to_mat4;
 /// What the names of the nodes of a hero head start with, for the skin and for
 /// the parts of the hair.
 const SKIN: &str = "hd_face";
-const HAIR: [&str; 4] = ["hd_hair", "hd_loose", "hd_gold", "hd_beard"];
+const HAIR: [&str; 5] = ["hd_hair", "hd_tress", "hd_loose", "hd_gold", "hd_beard"];
 
 /// The front of the face is measured on squares of this size, in metres, up to
 /// this far to each side of the hook, below it and above it.
