@@ -1308,10 +1308,12 @@ impl PipelineCache {
                 // kjk: a pipeline created again after a reload keeps drawing
                 // its last one meanwhile, so it may be created off the
                 // render thread (`compile_reloads_off_thread`). A background
-                // pipeline draws nothing on screen yet.
+                // pipeline draws nothing on screen yet, and neither does any
+                // pipeline of a warm-up (`compile_new_off_thread`).
                 let reloads =
                     cached_pipeline.kept.is_some() && OFF_THREAD.load(Ordering::Relaxed);
                 let off_thread = reloads
+                    || NEW_OFF_THREAD.load(Ordering::Relaxed)
                     || (!self.synchronous_pipeline_compilation && self.background.contains(&id));
                 cached_pipeline.state = match &cached_pipeline.descriptor {
                     PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
@@ -1570,6 +1572,18 @@ static OFF_THREAD: AtomicBool = AtomicBool::new(false);
 /// before.
 pub fn compile_reloads_off_thread(on: bool) {
     OFF_THREAD.store(on, Ordering::Relaxed);
+}
+
+/// kjk: whether every pipeline is created off the render thread on macOS
+/// (`compile_new_off_thread`).
+static NEW_OFF_THREAD: AtomicBool = AtomicBool::new(false);
+
+/// kjk: makes every pipeline be created on a worker thread on macOS, as on
+/// other systems. Several are then compiled at once. A mesh or a pass whose
+/// pipeline is not ready draws nothing meanwhile, so kjk turns this on only
+/// while a warm-up runs, which waits for its pipelines.
+pub fn compile_new_off_thread(on: bool) {
+    NEW_OFF_THREAD.store(on, Ordering::Relaxed);
 }
 
 #[cfg(all(

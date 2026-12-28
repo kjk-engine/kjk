@@ -2803,14 +2803,11 @@ fn made_shape(
     Some((meshes.add(mesh), skin))
 }
 
-/// How many pairs `prewarm` draws for the first time in one frame. On macOS
-/// the render thread compiles every new pipeline of a frame before that
-/// frame ends, and the main thread waits for it. With all the pairs in one
-/// frame, that frame lasted about 200 ms, and the main thread could not
-/// install the loaded session or spawn its scene in the meantime. On platforms
-/// with async pipeline compilation, submit the whole batch at once so all
-/// worker threads stay saturated from frame 1.
-const PREWARM_BATCH: usize = if cfg!(target_os = "macos") { 4 } else { 64 };
+/// How many pairs `prewarm` draws for the first time in one frame. The
+/// worker threads compile their pipelines, on macOS too while a warm-up runs
+/// (`Compiled::note_warming`), so the whole batch goes at once and keeps all
+/// of them busy from the first frame.
+const PREWARM_BATCH: usize = 64;
 
 /// The pairs `prewarm` has not drawn yet. `prewarm_more` draws the next
 /// `PREWARM_BATCH` of them each frame.

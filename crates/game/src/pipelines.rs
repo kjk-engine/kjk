@@ -65,8 +65,8 @@ struct Counts {
 impl Compiled {
     /// Whether every pipeline the passes draw with is compiled or has
     /// failed: in the last two render frames no pass found one still
-    /// compiling. On macOS a pipeline is compiled the frame it is asked
-    /// for, so this is true at once there.
+    /// compiling. On macOS a pipeline that no warm-up covers is compiled
+    /// the frame it is asked for, so this is true at once there.
     pub(crate) fn passes_ready(&self) -> bool {
         self.0.passes_ready.load(Ordering::Relaxed) >= 2
     }
@@ -180,12 +180,14 @@ impl Compiled {
 
     /// Notes that a warm-up is under way.
     pub fn note_warming(&self) {
+        bevy::render::render_resource::compile_new_off_thread(true);
         self.0.stage.store(WARMING, Ordering::Relaxed);
     }
 
     /// Notes that a warm-up ended: the scene's own leaves the pipelines
     /// warm, a pre-warm leaves them as if none had run.
     pub fn note_warmed(&self, scene: bool) {
+        bevy::render::render_resource::compile_new_off_thread(false);
         self.0
             .stage
             .store(if scene { WARM } else { 0 }, Ordering::Relaxed);
