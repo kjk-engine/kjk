@@ -79,6 +79,10 @@ pub struct Land {
     pub rise: Vec<[f32; 2]>,
     #[serde(default, rename = "river")]
     pub rivers: Vec<River>,
+    /// How deep rain has furrowed the slopes, as a multiple of what is usual. 0
+    /// leaves them smooth.
+    #[serde(default)]
+    pub furrows: f32,
     /// What grows on the land. Without it the land is sand.
     pub cover: Option<Cover>,
     /// The land that an eye this high over the area sees is made too. Without
@@ -127,6 +131,9 @@ pub struct Cover {
     pub glow: f32,
     #[serde(default = "glow_colour")]
     pub glow_colour: [f32; 3],
+    /// Whether blades of grass stand on the nearest crests.
+    #[serde(default)]
+    pub tufts: bool,
     /// How clearly the gusts of the wind show, from 0 to 1.
     #[serde(default)]
     pub waves: f32,

@@ -98,6 +98,8 @@ struct Part {
     pieces: Vec<land::Piece>,
     /// The colours, and how the light falls or how the ground slopes.
     pictures: Option<[Image; 2]>,
+    /// The land's heights, in which its water finds what it mirrors.
+    heights: Option<Image>,
     polar: Polar,
 }
 
@@ -217,6 +219,7 @@ fn make(
                 .map(|[from, ring, grows]| Vec4::new(from, ring, grows, 0.0)),
         },
         pictures: Some(pictures_of(&picture)),
+        heights: land.cover.map(|_| heights_of(&picture)),
     }];
     let mut marks: Vec<land::Piece> = Vec::new();
     for mark in &file.landmarks {
@@ -252,6 +255,7 @@ fn make(
     parts.push(Part {
         pieces: marks,
         pictures: None,
+        heights: None,
         polar: Polar::default(),
     });
     let of_land = count(&parts, ground.middle());
@@ -304,23 +308,33 @@ fn first_sun(scene: &LoadedScene) -> Option<Vec3> {
     Some(Vec3::new(way.x, -way.z, way.y))
 }
 
+/// A picture of the land with one texel for each place of its rings.
+fn ring_image(picture: &land::Picture, data: Vec<u8>, format: TextureFormat) -> Image {
+    let size = Extent3d {
+        width: picture.wide,
+        height: picture.high,
+        depth_or_array_layers: 1,
+    };
+    let usage = RenderAssetUsages::RENDER_WORLD;
+    let mut image = Image::new(size, TextureDimension::D2, data, format, usage);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
+}
+
+fn heights_of(picture: &land::Picture) -> Image {
+    let data = (picture.heights.iter())
+        .flat_map(|z| half::f16::from_f32(*z).to_le_bytes())
+        .collect();
+    ring_image(picture, data, TextureFormat::R16Float)
+}
+
 /// The land's two pictures for the shader.
 fn pictures_of(picture: &land::Picture) -> [Image; 2] {
-    let make = |data: Vec<u8>, format: TextureFormat| {
-        let size = Extent3d {
-            width: picture.wide,
-            height: picture.high,
-            depth_or_array_layers: 1,
-        };
-        let usage = RenderAssetUsages::RENDER_WORLD;
-        let mut image = Image::new(size, TextureDimension::D2, data, format, usage);
-        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::ClampToEdge,
-            ..ImageSamplerDescriptor::linear()
-        });
-        image
-    };
+    let make = |data: Vec<u8>, format: TextureFormat| ring_image(picture, data, format);
     let half = |v: f32| half::f16::from_f32(v).to_le_bytes();
     let slopes = (picture.normals.iter().zip(&picture.off).zip(&picture.sun))
         .flat_map(|((n, off), sun)| [n.x, n.y, *off, *sun])
@@ -401,6 +415,7 @@ fn built(folder: &std::path::Path, file: &Distance) -> Result<Vec<(bool, Part)>,
             Part {
                 pieces,
                 pictures: Some([picture, light]),
+                heights: None,
                 polar: Polar::default(),
             },
         ));
@@ -449,6 +464,8 @@ struct LandMaterial {
     /// The shade of the clouds on the land.
     #[texture(6)]
     clouds: Handle<Image>,
+    #[texture(7)]
+    heights: Option<Handle<Image>>,
 }
 
 /// What the warm-up calls the far land's meshes.
@@ -463,6 +480,7 @@ fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
             picture: None,
             light: None,
             clouds: kjk_game::cloud_shade::CLOUD_SHADE,
+            heights: None,
         });
     world.entity_mut(entity).insert(MeshMaterial3d(material));
 }
@@ -484,6 +502,18 @@ impl Material for LandMaterial {
 
     fn enable_shadows() -> bool {
         false
+    }
+
+    /// Both sides are drawn. When the mesh loses triangles, a few behind a
+    /// crest turn over, and one that is not drawn leaves a hole to the sky.
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
     }
 }
 
@@ -555,6 +585,7 @@ fn spawn(
             picture,
             light,
             clouds: kjk_game::cloud_shade::CLOUD_SHADE,
+            heights: part.heights.clone().map(|heights| images.add(heights)),
         });
         for piece in &part.pieces {
             let drawn = commands

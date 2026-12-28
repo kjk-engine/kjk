@@ -13,7 +13,7 @@
 
 use bevy::math::{Vec2, Vec3};
 use distance::area::Area;
-use distance::ground::{Grid, Ground, JUMP_EYE_M, Kind};
+use distance::ground::{EYE_M, Grid, Ground, JUMP_EYE_M, Kind};
 use kjk_game::distance_file::{Distance, Land, Shape, ShapeKind, Shared};
 
 use crate::country::{self, Lie, River};
@@ -70,6 +70,7 @@ pub struct Picture {
     pub off: Vec<f32>,
     /// How much of the first sun gets past the hills, from 0 to 1.
     pub sun: Vec<f32>,
+    pub heights: Vec<f32>,
     pub middle: Vec2,
     /// Where the rings start to grow at another rate: the radius, the ring,
     /// and the logarithm of the rate.
@@ -155,7 +156,10 @@ pub fn shape(
         }
         one(&shaper, &under, &anchors, file, p)
     };
-    let rings = Rings::new(&radii, middle, &place);
+    let mut rings = Rings::new(&radii, middle, &place);
+    if land.furrows > 0.0 {
+        rings.furrow(land.furrows, land.seed.wrapping_add(900));
+    }
     let eyes = eyes(ground);
     let mut all_eyes = eyes.clone();
     if land.seen_from_m > 0.0 {
@@ -168,7 +172,15 @@ pub fn shape(
         .map(|eye| eye.truncate().distance(middle))
         .fold(0.0, f32::max);
     let high = eyes.iter().map(|eye| eye.z).sum::<f32>() / eyes.len().max(1) as f32;
-    let (pieces, strays) = rings.outlined(&seen, (near, high), land.triangles);
+    let tufts = if land.cover.is_some_and(|cover| cover.tufts) {
+        // A standing character's eyes, spread over the area.
+        let stand = Vec3::Z * (JUMP_EYE_M + 1.0 - EYE_M);
+        let eyes: Vec<Vec3> = eyes.iter().take(4).map(|eye| *eye - stand).collect();
+        rings.tufts(&eyes, &drawn, land.seed.wrapping_add(700))
+    } else {
+        Vec::new()
+    };
+    let (pieces, strays) = rings.outlined(&seen, (near, high), land.triangles, &tufts);
     Some(Shaped {
         pieces,
         picture: rings.picture([bands[0], bands[1], bands[2], bands[3]], land, sun),
@@ -236,7 +248,7 @@ impl Place {
 /// The camera's places at the top of the highest Force Jump, spread over the
 /// area.
 fn eyes(ground: &Ground) -> Vec<Vec3> {
-    const MOST: usize = 40;
+    const MOST: usize = 72;
     let all = &ground.stands;
     let mut eyes: Vec<Vec3> = Vec::new();
     let mut gaps = vec![f32::MAX; all.len()];
@@ -322,6 +334,75 @@ impl Rings<'_> {
         1.0 - (above / away.max(1.0) * 1.6).clamp(-0.06, 0.34)
     }
 
+    /// Lets the rain run down the slopes.
+    fn furrow(&mut self, deep: f32, seed: u32) {
+        // The metres between two furrows, and from where to where each size
+        // is seen.
+        const SIZES: [(f32, [f32; 2]); 3] = [
+            (62.0, [0.0, 2600.0]),
+            (150.0, [0.0, 6000.0]),
+            (430.0, [1500.0, f32::MAX]),
+        ];
+        let one = |i: usize| {
+            let place = &self.places[i];
+            let (ring, column) = (i / COLUMNS, i % COLUMNS);
+            if !place.there || place.near <= 40.0 {
+                return 0.0;
+            }
+            let normal = self.normal(ring, column);
+            let lean = normal.truncate() / normal.z.max(0.2);
+            let free = smooth((place.near - 40.0) / 120.0)
+                * smooth((place.off - 12.0) / 90.0)
+                * (1.0 - place.colour[3].clamp(0.0, 1.0));
+            let steep = smooth((lean.length() - 0.02) / 0.22);
+            let radius = self.radii[ring];
+            let mut down = 0.0;
+            for (n, (wide, [from, to])) in SIZES.iter().enumerate() {
+                let shown = smooth((radius - from) / 500.0 + if *from <= 0.0 { 1.0 } else { 0.0 })
+                    * smooth((to - radius) / 800.0);
+                if shown > 0.0 {
+                    let furrow =
+                        country::furrows(place.at.truncate(), lean, *wide, seed + 5 * n as u32);
+                    down += shown * wide * 0.038 * (furrow - 0.5);
+                }
+            }
+            down * free * steep * deep
+        };
+        let mut moves = vec![0.0_f32; self.places.len()];
+        let next = std::sync::Mutex::new(moves.chunks_mut(COLUMNS * 4).enumerate());
+        std::thread::scope(|scope| {
+            for _ in 0..threads() {
+                scope.spawn(|| {
+                    while let Some((n, part)) = next.lock().ok().and_then(|mut next| next.next()) {
+                        for (i, by) in part.iter_mut().enumerate() {
+                            *by = one(n * COLUMNS * 4 + i);
+                        }
+                    }
+                });
+            }
+        });
+        drop(next);
+        for (place, by) in self.places.iter_mut().zip(moves) {
+            place.at.z += by;
+        }
+    }
+
+    /// The land's height at a place between the grid's own.
+    fn height(&self, from_middle: Vec2) -> f32 {
+        let radius = from_middle.length();
+        let out = self.ring_of(radius).max(1);
+        let (low, high) = (self.radii[out - 1], self.radii[out]);
+        let t = ((radius - low) / (high - low)).clamp(0.0, 1.0);
+        let turn = from_middle.to_angle().rem_euclid(std::f32::consts::TAU);
+        let column = turn / std::f32::consts::TAU * COLUMNS as f32;
+        let (first, s) = (column as usize, column.fract());
+        let along = |ring: usize| {
+            let (a, b) = (self.get(ring, first).at.z, self.get(ring, first + 1).at.z);
+            a + (b - a) * s
+        };
+        along(out - 1) + (along(out) - along(out - 1)) * t
+    }
+
     /// How far a place lies over what is round it at `reach` metres, as a
     /// slope. Over 0 on a crest.
     fn over(&self, ring: usize, column: usize, reach: f32) -> f32 {
@@ -373,9 +454,7 @@ impl Rings<'_> {
                     break;
                 }
                 if radius > self.radii[0] {
-                    let turn = way.to_angle().rem_euclid(std::f32::consts::TAU);
-                    let column = (turn / std::f32::consts::TAU * COLUMNS as f32) as usize;
-                    let z = self.get(self.ring_of(radius), column).at.z;
+                    let z = self.height(way);
                     open = open.min(smooth((ray - z) / (1.0 + away * 0.022) * 0.5 + 0.5));
                 }
                 away *= 1.05;
@@ -436,6 +515,7 @@ impl Rings<'_> {
             colours,
             normals,
             off: self.places.iter().map(|place| place.off).collect(),
+            heights: self.places.iter().map(|place| place.at.z).collect(),
             sun: match sun.filter(|sun| land.cover.is_some() && sun.z > 0.01) {
                 Some(sun) => self.sunlit(sun),
                 None => vec![1.0; self.places.len()],
@@ -480,13 +560,29 @@ impl Rings<'_> {
         let seen: Vec<bool> = (0..rings * COLUMNS)
             .map(|i| any(i / COLUMNS, i % COLUMNS))
             .collect();
+        // The eyes are samples. Between two of them a gap in the near cliffs
+        // can show a little more, so a wide margin stays round what they see.
+        const ASIDE: usize = 44;
+        const DEEP: usize = 9;
+        let mut wide = vec![false; rings * COLUMNS];
+        for ring in 0..rings {
+            let row = &seen[ring * COLUMNS..(ring + 1) * COLUMNS];
+            let mut last = usize::MAX;
+            for step in 0..2 * COLUMNS + ASIDE {
+                if row[step % COLUMNS] {
+                    last = step;
+                }
+                // The middle of a window that ends at `step`.
+                if last != usize::MAX && step >= COLUMNS && step - last <= 2 * ASIDE {
+                    wide[ring * COLUMNS + (step - ASIDE) % COLUMNS] = true;
+                }
+            }
+        }
         (0..rings * COLUMNS)
             .map(|i| {
                 let (ring, column) = (i / COLUMNS, i % COLUMNS);
-                (ring.saturating_sub(2)..(ring + 3).min(rings)).any(|ring| {
-                    (COLUMNS - 3..COLUMNS + 4)
-                        .any(|beside| seen[ring * COLUMNS + (column + beside) % COLUMNS])
-                })
+                (ring.saturating_sub(DEEP)..(ring + DEEP + 1).min(rings))
+                    .any(|ring| wide[ring * COLUMNS + column])
             })
             .collect()
     }
@@ -526,10 +622,86 @@ impl Rings<'_> {
         }
     }
 
+    /// Blades of grass that stand on the crests which an eye sees against what
+    /// lies behind them. Each is one triangle that faces the eye.
+    fn tufts(&self, eyes: &[Vec3], drawn: &Grid, seed: u32) -> Vec<[Vec3; 3]> {
+        // The pixels between two blades, and from where to where they stand.
+        const APART_PX: f32 = 1.7;
+        const FROM_M: f32 = 90.0;
+        const TO_M: f32 = 1300.0;
+        let mut tufts = Vec::new();
+        for (n, eye) in eyes.iter().enumerate() {
+            let ways = (std::f32::consts::TAU / (APART_PX * PIXEL)) as usize;
+            for way in 0..ways {
+                let any = |k: u32| {
+                    noise(
+                        Vec2::new(way as f32 + 0.001, n as f32 * 17.0 + 0.001),
+                        seed.wrapping_add(k),
+                    )
+                };
+                let turn = (way as f32 + any(1)) * APART_PX * PIXEL;
+                let along = Vec2::from_angle(turn);
+                let (mut away, mut top) = (4.0_f32, f32::MIN);
+                let mut crest: Option<(f32, f32)> = None;
+                while away < TO_M {
+                    let at = eye.truncate() + along * away;
+                    let from_middle = at - self.middle;
+                    let own = drawn.at(at);
+                    let height = own
+                        .or((from_middle.length() > self.radii[0])
+                            .then(|| self.height(from_middle)));
+                    if let Some(height) = height {
+                        let slope = (height - eye.z) / away;
+                        if slope >= top {
+                            top = slope;
+                            crest = own.is_none().then_some((away, height));
+                        } else if slope < top - 1.5 * PIXEL
+                            && let Some((far, z)) = crest.take()
+                            && far > FROM_M
+                        {
+                            let foot = eye.truncate() + along * far;
+                            let off = self.get(
+                                self.ring_of((foot - self.middle).length()),
+                                ((foot - self.middle)
+                                    .to_angle()
+                                    .rem_euclid(std::f32::consts::TAU)
+                                    / std::f32::consts::TAU
+                                    * COLUMNS as f32) as usize,
+                            );
+                            // Grass stands in clumps, with gaps between them.
+                            let clump = noise(foot / 7.0, seed + 9);
+                            if off.off > 2.0 && off.colour[3] < 0.3 && clump > 0.22 {
+                                let pixel = far * PIXEL;
+                                let high = (0.55 + 0.9 * clump) * (0.45 + 0.9 * any(2));
+                                let high = high.max(pixel * (0.6 + 2.0 * any(3) * clump));
+                                let half = along.perp() * (0.10 + 0.10 * any(4)).max(0.75 * pixel);
+                                let leans = along.perp() * (any(5) - 0.35) * high * 0.7;
+                                let z = z - 0.25 * high;
+                                tufts.push([
+                                    (foot + half).extend(z),
+                                    (foot + leans).extend(z + 1.25 * high),
+                                    (foot - half).extend(z),
+                                ]);
+                            }
+                        }
+                    }
+                    away += (away * 0.008).max(1.5);
+                }
+            }
+        }
+        tufts
+    }
+
     /// The land as few triangles that keep its outline from where a player can
     /// be: `near` is how far the eyes stand from the middle, and how high.
     /// Also how far the outline strays, in radians.
-    fn outlined(&self, seen: &[bool], (near, high): (f32, f32), most: usize) -> (Vec<Piece>, f32) {
+    fn outlined(
+        &self,
+        seen: &[bool],
+        (near, high): (f32, f32),
+        most: usize,
+        tufts: &[[Vec3; 3]],
+    ) -> (Vec<Piece>, f32) {
         let rings = self.radii.len();
         let wide = COLUMNS + LAPPED + 1;
         // The strip as an eye in the middle sees it: how far round, how far
@@ -600,6 +772,17 @@ impl Rings<'_> {
                     piece.positions.len() as u32 - 1
                 });
                 piece.indices.push(i);
+            }
+        }
+        for tuft in tufts {
+            let way = tuft[0].truncate() - self.middle;
+            let turn = way.to_angle().rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+            let piece = &mut pieces[((turn * PIECES as f32) as usize).min(PIECES - 1)];
+            for corner in tuft {
+                piece.indices.push(piece.positions.len() as u32);
+                piece.positions.push(*corner);
+                piece.normals.push(Vec3::Z);
+                piece.colours.push([0.0; 4]);
             }
         }
         pieces.retain(|piece| !piece.indices.is_empty());
@@ -826,7 +1009,7 @@ impl<'a> Shaper<'a> {
                     })
                 })
                 .collect(),
-            rivers: River::all(land),
+            rivers: River::all(land, middle),
         }
     }
 

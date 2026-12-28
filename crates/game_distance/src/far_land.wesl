@@ -178,6 +178,9 @@ fn vertex(packed: Vertex) -> VertexOutput {
 // What the clouds let through of each sun (`kjk_game::cloud_shade`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var clouds: texture_2d<f32>;
 
+// The land's heights (game space's z), for what its water mirrors.
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var heights: texture_2d<f32>;
+
 // How wide that map is, in metres (`cloud_shade::LAND_M`).
 const CLOUD_LAND_M: f32 = 4096.0;
 
@@ -206,26 +209,37 @@ fn bumps(at: vec2<f32>, across: f32, pixel: f32) -> vec2<f32> {
     return vec2<f32>(noise(q + vec2<f32>(0.2, 0.0)) - here, noise(q + vec2<f32>(0.0, 0.2)) - here) * 5.0 * shown;
 }
 
-// Low bushes in cells `across` metres wide: x how much one covers the pixel, y
-// how far up its round side the pixel lies toward the sun. `share` is how many
-// of the cells have one.
-fn bushes(at: vec2<f32>, across: f32, share: f32, pixel: f32) -> vec2<f32> {
-    let q = at / across;
-    let cell = floor(q);
-    let has = hash(cell + 17.0);
-    let shown = smoothstep(0.55, 0.20, pixel / across);
-    // Where they are too small to see, the ground is a little darker for them.
-    let mean = share * 0.30;
-    if has > share || shown <= 0.0 {
-        return vec2<f32>(mean * (1.0 - shown), 0.0);
+// The metres that the grass and the bushes stand over the ground: x the height,
+// y how much of it is a bush. `moist` is how many bushes there are.
+const TALLEST_M: f32 = 2.6;
+fn stands(at: vec2<f32>, moist: f32, pixel: f32) -> vec2<f32> {
+    let tufts = 0.5 + grain(at, 1.7, pixel);
+    let clumps = 0.5 + grain(at.yx + 23.0, 6.3, pixel);
+    let groups = 0.5 + grain(at + 51.0, 41.0, pixel);
+    let bush = smoothstep(0.50, 0.86, 0.45 * (0.5 + grain(at + 90.0, 4.6, pixel)) + 0.55 * groups + 0.22 * (moist - 0.5));
+    return vec2<f32>(1.25 * (0.30 + 0.70 * tufts) * (0.35 + 0.85 * clumps) + 1.1 * bush, bush);
+}
+
+// Where a view along `toward` meets the plants that stand on the ground at
+// `at`: xy the place, z how far up the plant it is from 0 to 1, w how much of
+// it is a bush. Seen along the ground, the plants in front hide the feet of
+// those behind, which a flat pattern cannot show.
+fn meets(at: vec3<f32>, toward: vec3<f32>, normal: vec3<f32>, moist: f32, pixel: f32, spread: f32) -> vec4<f32> {
+    const STEPS: u32 = 8u;
+    let falls = max(dot(-toward, normal), 0.045);
+    let back = toward.xz * (TALLEST_M / falls);
+    var last = vec4<f32>(at.xz, 0.0, 0.0);
+    for (var n = 0u; n < STEPS; n++) {
+        let left = 1.0 - (f32(n) + spread) / f32(STEPS);
+        let place = at.xz - back * left;
+        let plant = stands(place, moist, pixel);
+        let high = TALLEST_M * left;
+        if plant.x > high {
+            return vec4<f32>(place, high / plant.x, plant.y);
+        }
+        last = vec4<f32>(place, 0.0, plant.y);
     }
-    let size = 0.20 + 0.24 * hash(cell + 41.0);
-    let middle = cell + 0.5 + (vec2<f32>(hash(cell + 5.0), hash(cell + 9.0)) - 0.5) * (1.0 - 2.0 * size);
-    let apart = (q - middle) / size;
-    let ragged = 0.75 + 0.5 * noise(q * 7.0);
-    let covers = smoothstep(1.0, 0.65, length(apart) / ragged);
-    let sunward = dot(apart, normalize(land.way1.xz + vec2<f32>(1e-5)));
-    return vec2<f32>(mix(mean, covers, shown), sunward * shown);
+    return last;
 }
 
 // How strong the wind is at a place now, from 0 to 1. Gusts are patches with a
@@ -246,32 +260,59 @@ fn sky_from(way: vec3<f32>) -> vec3<f32> {
     return decode_22(land.fog_color.rgb);
 }
 
-// Water seen along `toward`, `off` metres outside its edge (below 0 in it).
-fn water_light(at: vec3<f32>, toward: vec3<f32>, distance: f32, pixel: f32, sun: vec3<f32>) -> vec3<f32> {
+// What a ray from the water at `at` toward `way` finds of the land: its colour
+// (linear), and 1 when there is land.
+fn mirrored_land(at: vec3<f32>, way: vec3<f32>) -> vec4<f32> {
+    var gone = 14.0;
+    for (var n = 0u; n < 11u; n++) {
+        let there = at + way * gone;
+        let uv = on_land(there);
+        let over = textureSampleLevel(heights, picture_sampler, uv, 0.0).x - there.y;
+        if over > 0.0 {
+            let own = decode_22(textureSampleLevel(picture, picture_sampler, uv, 0.0).rgb);
+            let lies = textureSampleLevel(light_picture, picture_sampler, uv, 0.0);
+            let lit = own * (land.soft.rgb * 0.8 + land.sun1.rgb * lies.w * max(0.35 + 0.65 * dot(vec3<f32>(lies.x, 0.8, -lies.y), land.way1.xyz), 0.0));
+            // Far land in the mirror lies in the same haze.
+            let hazy = fog_share(land.fog_range, land.fog_color.w, gone);
+            return vec4<f32>(mix(lit, sky_from(vec3<f32>(way.x, 0.02, way.z)), hazy), smoothstep(0.0, 2.0 + 0.02 * gone, over));
+        }
+        gone *= 1.55;
+    }
+    return vec4<f32>(0.0);
+}
+
+// Water seen along `toward`. `off` is below 0 by the metres to its edge.
+fn water_light(at: vec3<f32>, toward: vec3<f32>, off: f32, pixel: f32, sun: vec3<f32>, bank: vec3<f32>) -> vec3<f32> {
     let time = globals.time;
-    // Ripples lean the mirror. Far away only their mean stays, which makes
-    // the sun's path long.
+    // Ripples lean the mirror. Far away only their mean stays, which draws
+    // out what is mirrored.
     let near = smoothstep(1.6, 0.3, pixel);
     let one = noises(vec3<f32>(at.x / 1.1, at.z / 1.7, time * 0.7)) - 0.5;
     let two = noises(vec3<f32>(at.x / 7.1 + 9.0, at.z / 7.1, time * 0.27)) - 0.5;
     let leans = (one * 0.045 + two * 0.022) * near;
     // Broad smooth and rough lanes, as wind and current draw them.
-    let lanes = noises(vec3<f32>(at.x / 60.0, at.z / 34.0, time * 0.03)).x;
+    let lanes = 0.6 * noises(vec3<f32>(at.x / 74.0, at.z / 30.0, time * 0.03)).x + 0.4 * noises(vec3<f32>(at.x / 23.0, at.z / 11.0, time * 0.05)).x;
+    let rough = smoothstep(0.38, 0.66, lanes);
     let normal = normalize(vec3<f32>(leans.x, 1.0, leans.y));
     var back = reflect(toward, normal);
-    back.y = abs(back.y);
+    back.y = max(abs(back.y), 0.004);
     let facing = max(dot(-toward, normal), 0.0);
-    let mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-    // Rough water far away mirrors a part of the sky higher than the flat one.
-    let lifted = normalize(vec3<f32>(back.x, back.y + mix(0.05, 0.13, lanes), back.z));
-    var mirrored = sky_from(lifted);
+    let mirror = (0.02 + 0.98 * pow(1.0 - facing, 5.0)) * mix(1.0, 0.80, rough);
+    // Rough water mirrors a part of the sky that stands higher.
+    let sky = sky_from(normalize(vec3<f32>(back.x, back.y + mix(0.07, 0.24, rough), back.z)));
+    let found = mirrored_land(at, normalize(vec3<f32>(back.x, back.y + mix(0.035, 0.13, rough), back.z)));
+    var mirrored = mix(sky * 0.95, found.rgb, found.a * mix(0.85, 0.40, rough));
+    // The sun's path: a narrow broken band, and a faint shine beside it.
     let level = normalize(vec2<f32>(toward.x, toward.z));
     let sun_level = normalize(vec2<f32>(land.way1.x, land.way1.z) + 1e-5);
     let beside = 1.0 - max(dot(level, sun_level), 0.0);
-    let path = exp(-beside * 70.0) * 0.85 + exp(-beside * 9.0) * 0.22;
-    let sparkle = mix(1.0, 0.85 + 0.4 * smoothstep(0.35, 0.90, one.x + 0.5), near);
-    mirrored += sun * path * sparkle * mix(0.75, 1.25, lanes);
-    return mix(land.water.rgb * (land.soft.rgb + sun * 0.25), mirrored, clamp(mirror, 0.0, 1.0));
+    let glints = mix(0.55, 0.25 + 1.9 * smoothstep(0.55, 0.85, one.x + 0.5), near) * mix(0.35, 1.5, rough);
+    let path = exp(-beside * 150.0) * 1.25 + exp(-beside * 16.0) * 0.34;
+    mirrored += sun * path * glints;
+    // The bed shows through the shallow water beside the bank.
+    let shallow = smoothstep(-5.0, 0.0, off);
+    let body = mix(land.water.rgb, bank, 0.65 * shallow) * (land.soft.rgb + sun * 0.25);
+    return mix(body, mirrored, clamp(mirror * mix(1.0, 0.60, shallow), 0.0, 1.0));
 }
 
 // Where the land's pictures have the place `at` (Bevy space).
@@ -473,25 +514,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var through = vec3<f32>(0.0);
     let green = grass * (1.0 - stone);
     if green > 0.0 {
+        let moist = clamp((own.g - own.r) * 6.0 + 0.72, 0.10, 0.85);
+        let spread = fract(52.9829189 * fract(dot(in.position.xy + 5.588238 * f32(globals.frame_count % 64u), vec2<f32>(0.06711056, 0.00583715))));
+        let plant = meets(at, toward, normal, moist, width, spread);
         // Tufts, clumps and drifts. Each size fades into the next larger one.
-        let tufts = 0.80 * grain(at.xz, 0.9, width) + 0.75 * grain(at.zx + 31.0, 2.7, width);
-        let clumps = 0.55 * grain(at.zx + 11.0, 7.9, width) + 0.50 * grain(at.xz + 11.0, 19.0, width) + 0.45 * grain(vec2<f32>(run / 2.2, across), 47.0, width);
-        // From above one sees between the blades, down to where they are dark.
-        // Along the ground one sees only their tips.
-        let tips = 1.0 - clamp(dot(normal, -toward), 0.0, 1.0);
-        var bright = mix(0.70, 1.10, tips) * (1.0 + 0.85 * tufts + 0.95 * clumps);
-        // Bushes stand where the ground is moist, and few on the crests.
-        let moist = clamp((own.g - own.r) * 7.0 + 0.62, 0.04, 0.75);
-        // They stand together in groups.
-        let group = smoothstep(0.50, 0.72, noise(at.xz / 64.0 + 3.0) * 0.6 + noise(at.zx / 21.0) * 0.4);
-        let bush = bushes(at.xz + 13.0 * vec2<f32>(bend, patchy), 7.0, moist * group, width);
-        let bush_small = bushes(at.zx + 90.0, 3.4, moist * (0.12 + 0.88 * group), width);
-        let scrub = max(bush.x, bush_small.x * 0.8);
-        albedo = mix(albedo, albedo * vec3<f32>(0.46, 0.56, 0.46) * (1.0 + 0.7 * mix(bush_small.y, bush.y, step(bush_small.x * 0.8, bush.x))), scrub * green);
+        let tufts = 0.80 * grain(plant.xy, 0.9, width) + 0.75 * grain(plant.yx + 31.0, 2.7, width);
+        let clumps = 0.55 * grain(plant.yx + 11.0, 7.9, width) + 0.50 * grain(plant.xy + 11.0, 19.0, width) + 0.45 * grain(vec2<f32>(run / 2.2, across), 47.0, width);
+        // Tips catch the light, and the feet of the plants are dark.
+        let tips = mix(0.55, plant.z, smoothstep(3.2, 0.8, width));
+        var bright = mix(0.52, 1.34, tips) * (1.0 + 0.80 * tufts + 0.95 * clumps);
+        let scrub = plant.w * 0.85;
+        albedo = mix(albedo, albedo * vec3<f32>(0.50, 0.60, 0.48), scrub * green);
         // The wind lays the blades over, and their pale sides show.
         let wind = gust(run, across) - 0.35;
         bright *= 1.0 + 0.42 * land.cover.y * wind;
-        albedo = mix(albedo, albedo * bright, green);
+        // Each clump is a little greener or riper than the next.
+        let hue = 1.5 * grain(plant.xy + 71.0, 11.0, width) + 1.2 * grain(plant.yx + 5.0, 3.6, width) + 0.9 * grain(at.xz, 33.0, width) + 0.7 * (tips - 0.5);
+        albedo = mix(albedo, albedo * bright * (1.0 + hue * vec3<f32>(0.20, 0.0, -0.10)), green);
         // Upright blades take a low sun even where the ground lies flat.
         let upright = 0.60 * sqrt(max(1.0 - land.way1.y * land.way1.y, 0.0)) + 0.40 * dot(normal, land.way1.xyz);
         suns.x = mix(suns.x, mix(suns.x, max(upright, 0.0), 0.62), green);
@@ -509,15 +548,25 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // The light that comes through dry blades is paler than the blades.
     let shines = mix(decode_22(own), vec3<f32>(dot(decode_22(own), vec3<f32>(0.4, 0.5, 0.1))), 0.55);
     var colour = albedo * light + shines * sun1 * through;
-    if grass > 0.5 && off_water < 40.0 {
-        // The water's edge, softened over the pixel it falls in. The bank next
-        // to it is wet and dark.
-        let soft = max(pixel * 0.5, 0.35);
-        let wet = smoothstep(7.0, 0.5, off_water);
-        colour *= mix(1.0, 0.62, wet);
-        let in_water = smoothstep(soft, -soft, off_water);
+    if grass > 0.5 && off_water < 90.0 {
+        // The bank: an uneven edge, wet and pale sand, and a belt of deep green
+        // reeds behind it. Large rivers far away have broader belts.
+        let broad = mix(1.0, 2.4, smoothstep(300.0, 1800.0, distance));
+        let off = off_water + (4.5 * (noise(at.xz / 13.0) - 0.5) + 1.8 * (noise(at.zx / 4.1) - 0.5)) * broad;
+        let soft = max(pixel * 0.4, 0.35);
+        let own_light = sun1 * max(suns.x, 0.25) + land.soft.rgb * up;
+        let sand_m = broad * (0.6 + 4.5 * smoothstep(0.45, 0.75, noise(at.xz / 62.0 + 4.0)));
+        let bank = vec3<f32>(0.20, 0.145, 0.088) * (1.0 + 0.5 * grain(at.xz, 2.3, width));
+        let reeds_m = broad * (5.0 + 16.0 * noise(at.zx / 47.0));
+        let reeds = smoothstep(sand_m + reeds_m, sand_m + reeds_m * 0.45, off) * (1.0 - stone);
+        let blades = 1.0 + 1.3 * grain(vec2<f32>(at.x + at.z, at.x - at.z), 2.1, width) + 0.9 * grain(at.xz, 6.7, width);
+        colour = mix(colour, vec3<f32>(0.040, 0.050, 0.017) * blades * own_light * 1.5 + shines * sun1 * through * 0.8, reeds * 0.80);
+        let sandy = smoothstep(sand_m + 0.8 * broad, sand_m * 0.6, off);
+        let wet = mix(0.45, 1.0, smoothstep(0.3, 2.6 * broad, off));
+        colour = mix(colour, bank * wet * own_light, sandy * (1.0 - 0.5 * stone));
+        let in_water = smoothstep(soft, -soft, off);
         if in_water > 0.0 {
-            colour = mix(colour, water_light(at, toward, distance, pixel, sun1), in_water);
+            colour = mix(colour, water_light(at, toward, min(off, 0.0), pixel, sun1, bank), in_water);
         }
     }
 

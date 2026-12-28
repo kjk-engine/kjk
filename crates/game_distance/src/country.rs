@@ -91,6 +91,8 @@ pub struct River {
     valley_m: f32,
     bluff_m: f32,
     seed: u32,
+    /// The middle of the area that sees it.
+    middle: Vec2,
 }
 
 const RUN: usize = 16;
@@ -109,7 +111,8 @@ pub struct Cut {
 }
 
 impl River {
-    pub fn all(land: &Land) -> Vec<River> {
+    /// The rivers of `land` around an area with its middle at `middle`.
+    pub fn all(land: &Land, middle: Vec2) -> Vec<River> {
         (land.rivers.iter().enumerate())
             .map(|(n, river)| {
                 let line = &river.line;
@@ -118,7 +121,7 @@ impl River {
                 for i in 0..line.len() as isize - 1 {
                     let [a, b, c, d] = [get(i - 1), get(i), get(i + 1), get(i + 2)];
                     let long = Vec2::new(c[0] - b[0], c[1] - b[1]).length();
-                    let count = (long / b[2].clamp(4.0, 30.0)).ceil().max(1.0) as usize;
+                    let count = (long / b[2].clamp(4.0, 10.0)).ceil().max(1.0) as usize;
                     for k in 0..count {
                         let t = k as f32 / count as f32;
                         let smoothed = |m: usize| {
@@ -139,7 +142,7 @@ impl River {
                 }
                 let count = steps.len();
                 for i in 0..count {
-                    let (a, c) = (i.saturating_sub(3), (i + 3).min(count - 1));
+                    let (a, c) = (i.saturating_sub(6), (i + 6).min(count - 1));
                     let (into, out) = (steps[i].at - steps[a].at, steps[c].at - steps[i].at);
                     steps[i].way = (into + out).normalize_or(Vec2::X);
                     steps[i].bends = into
@@ -149,7 +152,7 @@ impl River {
                 // A bend starts and ends slowly, so its walls do not step.
                 let bends: Vec<f32> = (0..count)
                     .map(|i| {
-                        let beside = i.saturating_sub(7)..(i + 8).min(count);
+                        let beside = i.saturating_sub(12)..(i + 13).min(count);
                         let wide = beside.len() as f32;
                         steps[beside].iter().map(|s| s.bends).sum::<f32>() / wide
                     })
@@ -172,6 +175,7 @@ impl River {
                     valley_m: river.valley_m,
                     bluff_m: river.bluff_m,
                     seed: land.seed.wrapping_add(300 + 20 * n as u32),
+                    middle,
                 }
             })
             .collect()
@@ -184,12 +188,13 @@ impl River {
 
     /// The land's height at `p`, which is `z` without the river.
     pub fn cut(&self, p: Vec2, z: f32) -> Option<Cut> {
-        // The nearest place on the line, and the water's height there. Where two
-        // bends lie close to each other, the land between them goes over from
-        // the height of one to that of the other.
+        // The nearest place on the line, and the height of all the water round
+        // it. Where two bends lie close to each other, the land between them
+        // goes over from the height of one to that of the other, and so does
+        // the water in a bend that is narrower than the river is wide.
         let mut near = f32::MAX;
         let mut here = (0, 0.0);
-        let (mut heights, mut weights) = (0.0, 0.0);
+        let (mut heights, mut outer, mut behind, mut weights) = (0.0, 0.0, 0.0, 0.0);
         for (n, (middle, reach)) in self.runs.iter().enumerate() {
             if middle.distance(p) - reach > self.reach() {
                 continue;
@@ -204,6 +209,13 @@ impl River {
                 }
                 let weight = along.length() / (off.max(0.0) + 4.0).powi(4);
                 heights += weight * (a.z + (b.z - a.z) * t);
+                // The outer side of a bend lies against the hill, and the
+                // inner side has flat meadows.
+                let across = a.way.perp_dot(p - a.at);
+                let bends = a.bends + (b.bends - a.bends) * t;
+                outer += weight * smooth((-across.signum() * bends) * 2.2 + 0.10);
+                let out = (a.at - self.middle).normalize_or(Vec2::X);
+                behind += weight * (p - a.at).normalize_or(out).dot(out);
                 weights += weight;
             }
         }
@@ -212,9 +224,11 @@ impl River {
         }
         let (step, next, t) = (self.steps[here.0], self.steps[here.0 + 1], here.1);
         let half = step.half + (next.half - step.half) * t;
-        let own = step.z + (next.z - step.z) * t;
-        let water = own + (heights / weights - own) * smooth(near / 40.0);
-        let across = step.way.perp_dot(p - step.at);
+        let water = heights / weights;
+        let outer = outer / weights;
+        // Walls stand on the far bank, where they face the area. On the near
+        // one they would hide the water.
+        let behind = smooth((behind / weights + 0.05) / 0.45);
         let off = near;
         let off = off + (noise(p / (half * 2.4), self.seed) - 0.5) * half * 0.45;
         if off <= 0.0 {
@@ -227,20 +241,20 @@ impl River {
         if off > self.reach() {
             return Some(Cut { z, earth: 0.0, off });
         }
-        // The outer side of a bend lies against the hill, and the inner side
-        // has flat meadows.
-        let bends = step.bends + (next.bends - step.bends) * t;
-        let outer = smooth((-across.signum() * bends) * 3.6 + 0.15);
-        let broken = smooth((noise(p / 210.0, self.seed + 1) - 0.36) / 0.16);
+        let broken = smooth((noise(p / 260.0, self.seed + 1) - 0.40) / 0.16);
         let ragged = 0.75 + 0.5 * noise(p / 95.0, self.seed + 2);
         let valley = self.valley_m * ragged * (1.45 - 1.0 * outer);
         let floor = water + 0.35 * smooth(off / 5.0) + 0.012 * off;
+        // Where a bend has cut into the land, its bank is a high shoulder.
+        let shoulder = floor + self.bluff_m * (0.75 + 0.7 * noise(p / 160.0, self.seed + 5));
+        let raised = behind * outer * broken * smooth(1.0 - (off - 60.0) / 260.0);
+        let z = z + (z.max(shoulder) - z) * raised;
         // A high hill needs a long slope down to the river. Land that lies
         // lower than the water falls away from it more gently still.
         let side = ((z - floor) * 2.6).max((floor - z) * 11.0);
         let wide_m = valley + side.min(MOST_SIDE_M);
         let slope = floor + (z - floor) * smooth(off / wide_m);
-        let steep = outer * broken * smooth((z - floor) / 12.0);
+        let steep = behind * outer * broken * smooth((z - floor) / 12.0);
         if self.bluff_m <= 0.0 || steep <= 0.0 {
             return Some(Cut {
                 z: slope,
@@ -250,10 +264,10 @@ impl River {
         }
         let foot = 5.0 + 9.0 * noise(p / 31.0, self.seed + 3);
         // Wider rivers lie farther out, where the land's grid is coarser.
-        let wide = 7.0 + 5.0 * noise(p / 17.0, self.seed + 4) + 0.5 * half;
+        let wide = 6.0 + 5.0 * noise(p / 17.0, self.seed + 4) + 0.25 * half;
         let up = (off - foot) / wide;
         let high =
-            ((z - floor) * 0.62).min(self.bluff_m * (0.6 + 0.6 * noise(p / 160.0, self.seed + 5)));
+            ((z - floor) * 0.80).min(self.bluff_m * (0.6 + 0.6 * noise(p / 160.0, self.seed + 5)));
         let wall = floor + high * smooth(up);
         let wall = wall + (z - wall).max(0.0) * smooth((off - foot - wide) / valley.max(40.0));
         let earth = steep * smooth((up + 0.25) / 0.3) * smooth((1.08 - up) / 0.2);
@@ -263,6 +277,26 @@ impl River {
             off,
         })
     }
+}
+
+/// How rain has furrowed a slope that leans toward `lean`, from -1 in a furrow
+/// to 1 on the rib beside it. The furrows are about `wide` metres apart and run
+/// down the slope.
+pub fn furrows(p: Vec2, lean: Vec2, wide: f32, seed: u32) -> f32 {
+    let across = lean.normalize_or(Vec2::X).perp();
+    let q = p / wide;
+    let cell = q.floor();
+    let (mut sum, mut weights) = (0.0, 0.0);
+    for i in 0..16 {
+        let corner = cell + Vec2::new((i % 4) as f32 - 1.0, (i / 4) as f32 - 1.0);
+        let place = corner + 0.2 + 0.6 * Vec2::new(noise(corner, seed), noise(corner, seed + 1));
+        let from = q - place;
+        let weight = (-2.4 * from.length_squared()).exp();
+        let phase = from.dot(across) * std::f32::consts::TAU + 6.0 * noise(corner, seed + 2);
+        sum += weight * phase.cos();
+        weights += weight;
+    }
+    sum / weights.max(1e-4)
 }
 
 /// What the shape of the ground says about the grass on it.
@@ -288,9 +322,9 @@ pub fn grass(cover: &Cover, p: Vec2, lie: &Lie, seed: u32) -> [f32; 3] {
     let patch = 0.6 * noise(q, seed + 72) + 0.4 * noise(q * 2.7 + 5.0, seed + 73);
     let wet = (1.0 - lie.off / (drift * 0.9)).clamp(0.0, 1.0);
     // 0 is a hollow and 1 is a crest.
-    let ripe = 0.42 + 2.0 * lie.over + 2.0 * lie.over_wide + 1.55 * (patch - 0.5) - 0.42 * wet;
+    let ripe = 0.42 + 2.6 * lie.over + 2.0 * lie.over_wide + 1.55 * (patch - 0.5) - 0.42 * wet;
     // A flank that faces north stays green longer.
-    let ripe = (ripe - 0.35 * lie.normal.y.clamp(-0.4, 0.6)).clamp(0.0, 1.0);
+    let ripe = (ripe - 0.12 * lie.normal.y.clamp(-0.4, 0.6)).clamp(0.0, 1.0);
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
         std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
     };
@@ -319,15 +353,27 @@ mod tests {
              line = [[0, 0, 10, 0], [300, 0, 10, 6], [600, 200, 10, 12]]",
         )
         .expect("the file reads");
-        River::all(file.land.as_ref().expect("it has land")).remove(0)
+        River::all(
+            file.land.as_ref().expect("it has land"),
+            Vec2::new(0.0, 500.0),
+        )
+        .remove(0)
     }
 
     #[test]
     fn a_river_lies_at_its_height_and_leaves_far_hills_alone() {
         let river = river();
-        let water = river.cut(Vec2::new(150.0, 0.0), 40.0).expect("near");
-        assert!(water.off < 0.0, "off {}", water.off);
-        assert!((water.z - 3.0).abs() < 0.6, "z {}", water.z);
+        // The line curves between its points, so the middle comes from the river.
+        for step in &river.steps {
+            let water = river.cut(step.at, 40.0).expect("near");
+            assert!(water.off < 0.0, "off {} at {}", water.off, step.at);
+            assert!(
+                (water.z - step.z).abs() < 0.6,
+                "z {} at {}",
+                water.z,
+                step.at
+            );
+        }
         let hill = river.cut(Vec2::new(150.0, -900.0), 40.0);
         assert!(hill.is_none_or(|cut| (cut.z - 40.0).abs() < 1e-3));
     }
