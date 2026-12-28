@@ -7046,11 +7046,12 @@ fn dialogue_coop() {
 /// script of that conversation hands the lead back from the companion who
 /// started it, and that the screen the script blacked out clears again
 /// (`lead_handed_back_in_talk`, Canderous in the Taris cantina, issue
-/// 1210), awaits approval.
+/// 1210), awaits approval. So does the check that a body that slides without
+/// walking plays a script's animation on (`loop_survives_a_slide`).
 #[test]
 fn scene_mode() {
     approved_tests::init_stage_plugins();
-    probed("scene", &sim_probes::scene_probes::all(), 167);
+    probed("scene", &sim_probes::scene_probes::all(), 168);
 }
 
 /// The party's calls (I31): `sim_probes::party::probes`, among them in combat,

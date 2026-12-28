@@ -3417,3 +3417,37 @@ A still pose is loaded and drawn as any other animation. `Animator::looped`
 answers where in its animation a character is, and a still pose is always at
 its start. The check is `still poses of length 0 are drawn`, a part of the test
 `transition_blends`.
+
+### B2. A beaten enemy stands up instead of lying on the ground
+
+#### 1. Reported problem
+
+Marl does not fall down when he gives up his duel on Taris. He stands through
+the announcer's words.
+
+#### 2. What we think the problem is
+
+The script plays the animation about three seconds before the conversation
+begins. kjk stopped every script's animation on a character with a weapon in
+the hand, because it read the weapon as a fight. A stopped animation did not
+come back, so the character stood for the whole conversation.
+
+There was a second cause. A character that was running when it surrendered
+slides for a moment before it stops. kjk read the slide as a walk, and a walk
+also stops a script's animation.
+
+#### 3. How the original game does it
+
+A script's animation is refused for a character that is dead or cannot act.
+The weapon in the hand does not matter. A beaten duelist lies on the ground
+with the sword still in the hand.
+
+#### 4. How kjk does it now
+
+A script's animation stops when the character walks, dies, or fights. A
+character fights for eight seconds after its last attack or the last hit on it.
+A surrender ends the fight at once. The rule is `acting::undisturbed`, and the
+tests are `weapon_in_hand_keeps_scripted_pose` and
+`fight_or_walk_breaks_scripted_pose`. A character that slides or is pushed does
+not walk, so its animation goes on (`loop_survives_a_slide`, a check of the
+test `scene_mode`).

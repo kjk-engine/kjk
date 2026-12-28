@@ -44,6 +44,7 @@ use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
 use bevy::prelude::*;
+use sim::combat::Fighter;
 use sim::combat::death::DIE;
 use sim::combat::fighter::Fists;
 use sim::combat::idle::{Acting, FIRE_AND_FORGET};
@@ -2297,6 +2298,21 @@ fn carries_on(was: &Acting, now: &Acting) -> bool {
 fn rising(clip: &Animator, acting: &Acting, shown_since: Option<f64>, ms: f64) -> bool {
     let from = shown_since.unwrap_or(acting.since as f64);
     ((ms - from) / 1000.0) < f64::from(clip.transition())
+}
+
+/// Whether a body stands, alive and out of a fight, so that the script's
+/// animation it plays (`acting`) goes on (`kept_on`). A weapon in its hand
+/// does not matter, as in the original game: a duelist who gives up falls to
+/// the ground with the sword still in the hand. An item's use
+/// (`sim::combat::items::clips`), such as a shield's, goes on in a fight
+/// too, and so does an animation that hides the equipped items
+/// (`hides_items`), such as Security.
+pub fn undisturbed(fighter: &Fighter, acting: Option<&Acting>, moving: bool, ms: f64) -> bool {
+    !moving
+        && fighter.alive()
+        && (!fighter.fighting(ms as u64)
+            || fighter.pack.using.is_some()
+            || acting.is_some_and(|acting| hides_items(acting, ms)))
 }
 
 /// Whether `acting`, playing on a body at `ms`, goes on being drawn
