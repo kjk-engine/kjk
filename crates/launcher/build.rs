@@ -27,6 +27,38 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_STEAM").is_some() {
         steam_beside_binary();
     }
+    println!("cargo:rerun-if-env-changed={DEV_BUILD}");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var_os(DEV_BUILD).is_none()
+    {
+        name_the_program();
+    }
+}
+
+/// Set while `crates/dev_build` builds `kjk`. It gives the program an
+/// Info.plist itself, and a program can hold only one.
+const DEV_BUILD: &str = "KJK_DEV_BUILD_WRAPPER";
+
+/// Gives the program an Info.plist with a bundle identifier. macOS keeps the
+/// compiled shaders of each identifier in a folder of its own. All programs
+/// without one share a folder, where the shaders of `kjk` were often missing,
+/// and one area then took from 3 to 37 seconds to prepare its shaders. The
+/// packaged app has its own Info.plist, which counts before this one.
+fn name_the_program() {
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let file = out.join("Info.plist");
+    let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>io.github.kjk.bare</string>
+<key>CFBundleName</key><string>kjk</string>
+</dict></plist>
+"#;
+    std::fs::write(&file, text).expect("the build folder can be written");
+    println!(
+        "cargo:rustc-link-arg-bin=kjk=-Wl,-sectcreate,__TEXT,__info_plist,{}",
+        file.display()
+    );
 }
 
 /// Steam's library (Steamworks' redistributable, from `steamworks-sys`)
