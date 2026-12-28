@@ -3294,6 +3294,41 @@ A player sent both reports from kjk v0.26.0. The original was checked in the
 KOTOR 2 Mac program and, for the parts that K1 has too, in the K1
 decompilation.
 
+### T1. Saedhe is missing from the crash site
+
+#### 1. Reported problem
+
+Saedhe is not at the crash site on Dantooine (601DAN), so the player cannot get
+the quest for the Atmospheric Sensor. Saedhe stands by the garage door of
+Khoonda instead.
+
+#### 2. What we think the problem is
+
+The area's `OnEnter` script assigns Saedhe a jump to the place by the garage on
+the first visit. In kjk nothing cleared that jump.
+
+#### 3. How the original game does it
+
+- On the first visit the area's `OnEnter` runs for each placed creature.
+- A creature runs its spawn script and its first heartbeat together, before the
+  first event that waits for it.
+- Assigned code and signalled events share one queue. The one that was added
+  first runs first.
+- `PlayAnimation` with a duration of 0 or more clears the actions of its
+  caller.
+- `JumpToObject` puts the jump at the front of the caller's actions.
+- All due events run before a creature works through its actions.
+
+Saedhe's first heartbeat signals user event 1001, whose script calls
+`PlayAnimation`. This clears the jump. 57 saves from the original game have
+Saedhe at the crash site after the first visit.
+
+#### 4. How kjk does it now
+
+kjk follows the six rules above. It raises the `OnEnter` events for placed
+creatures in KOTOR 2 only (QUIRKS.md Q-0790). `docs/EVENTS.md` describes the
+order. The probe is `first_heartbeat_clears_a_jump`.
+
 ### T2. Kreia, Bao-Dur and the Handmaiden do not turn to the player
 
 #### 1. Reported problem

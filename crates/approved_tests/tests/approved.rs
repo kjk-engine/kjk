@@ -6992,7 +6992,9 @@ fn dialogue_coop() {
 /// (`orient_flag_gates_the_click`), and that a creature that cannot walk, one
 /// that lies down (issue 1003, the Exile's body on the Ebon Hawk's medbay
 /// bed) and the speakers on a computer's screen do not turn
-/// (`still_bodies_no_turn`), await approval.
+/// (`still_bodies_no_turn`), await approval. The check that a creature's
+/// first heartbeat can clear a jump which the area's `OnEnter` assigned to it
+/// (`first_heartbeat_clears_a_jump`, Saedhe on Dantooine) awaits approval.
 /// The check
 /// that a walk which reaches its corner during a sidestep walks straight on
 /// (`sidestep_ends_at_the_corner`, a walk west of the elevator in the Sith
@@ -7008,7 +7010,7 @@ fn dialogue_coop() {
 #[test]
 fn scene_mode() {
     approved_tests::init_stage_plugins();
-    probed("scene", &sim::scene_probes::all(), 166);
+    probed("scene", &sim::scene_probes::all(), 167);
 }
 
 /// The party's calls (I31): `sim::party::probes`, among them in combat,

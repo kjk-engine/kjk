@@ -87,6 +87,11 @@ pub struct Pending {
     pub params: Option<Arc<fmt_odyssey::dlg::Call>>,
     /// The cell whose script library owns this pending script run (`PR 4.0b` / `M1`).
     pub origin_cell: crate::CellId,
+    /// A signalled event (`SignalEvent`) waits behind the code deferred
+    /// before it: its `State::next` when it was signalled. Code with a lower
+    /// `Delayed::order` that is due runs first, as KOTOR keeps both in one
+    /// queue. 0 for an event that waits for none.
+    pub after: u64,
 }
 
 impl Pending {
@@ -103,6 +108,7 @@ impl Pending {
             script_var: 0,
             params: None,
             origin_cell: crate::CellId::ROOT,
+            after: 0,
         }
     }
 }
@@ -1288,14 +1294,20 @@ impl State {
 
     /// The deferred code due at `now_ms` that was deferred first.
     pub(super) fn next_due(&mut self, now_ms: u64) -> Option<Delayed> {
-        let at = self
-            .delayed
+        let at = self.due_at(now_ms, |_| true)?;
+        Some(self.delayed.remove(at))
+    }
+
+    /// Where in `delayed` the code stands that is due at `now_ms` and was
+    /// deferred first, among the code that `wanted` picks.
+    pub(super) fn due_at(&self, now_ms: u64, wanted: impl Fn(&Delayed) -> bool) -> Option<usize> {
+        self.delayed
             .iter()
             .enumerate()
             .filter(|(_, d)| d.due_ms <= now_ms && !(d.bench && self.bench_up.is_some()))
+            .filter(|(_, d)| wanted(d))
             .min_by_key(|(_, d)| (d.due_ms, d.order))
-            .map(|(at, _)| at)?;
-        Some(self.delayed.remove(at))
+            .map(|(at, _)| at)
     }
 
     /// The upgrade bench a script showed closed at `now_ms`: the code it
@@ -2956,6 +2968,7 @@ fn encode_pendings(out: &mut Writer, pendings: &VecDeque<Pending>) {
             }
         }
         out.u32(pending.origin_cell.0);
+        out.u64(pending.after);
     }
 }
 
@@ -3018,12 +3031,16 @@ fn decode_pendings(input: &mut Reader) -> Result<VecDeque<Pending>, DecodeError>
                 },
                 params: None,
                 origin_cell: crate::CellId::ROOT,
+                after: 0,
             };
             if input.since(crate::since::save::CONSOLE_MOD_COMMANDS) {
                 pending.params = decode_params(input, &pending.script)?;
             }
             if input.since(crate::since::save::M4_WORLD_STREAMING) {
                 pending.origin_cell = crate::CellId(input.u32()?);
+            }
+            if input.since(crate::since::save::FIX_MISSING_SAEDHE_AND_CONVERSATION_FACING) {
+                pending.after = input.u64()?;
             }
             Ok(pending)
         })

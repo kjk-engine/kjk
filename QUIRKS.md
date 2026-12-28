@@ -3141,6 +3141,25 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   Players of the original game report the same block on the Obsidian
   forums and on Steam.
 
+### Q-0790 — K1 areas do not hear their own creatures enter
+
+- Reference:  K1 and TSL (executables). On the first visit to an area, both
+  games raise the area's `OnEnter` for every creature that the module places
+  in it, with that creature as the one entering.
+- Behaviour:  Scripts that do not ask who enters run once for each creature
+  before the player's own entry. TSL's `k_enter_dan` needs this. It assigns
+  Saedhe a jump, and Saedhe's first heartbeat clears that jump again.
+- Expected:   the same in both games.
+- Status:     divergence, proposed 2026-12-28, waiting on the owner's
+  approval. kjk raises these events in TSL only. Many K1 `OnEnter` scripts do
+  not ask who enters, and no K1 scene is known that needs the events. Each K1
+  script would have to be read before kjk raises them there. Creatures that a
+  script makes later in the visit raise no `OnEnter` in either game in kjk.
+- Ours:       `sim::world::scripts` (`enter_module`)
+- Evidence:   `kjk sim probes --only scene`, `first_heartbeat_clears_a_jump`.
+  Discord report 1587073297277784206 (28 December 2026), where Saedhe was not
+  at the crash site.
+
 ### Q-0791 — a creature that lies down does not turn in a conversation
 
 - Reference:  K1 and TSL (executables). At the start of a line the speaker and

@@ -139,6 +139,10 @@ const PROBES: &[Probe] = &[
     ("orient_flag_turns_at_lines", orient_flag_turns_at_lines),
     ("orient_flag_gates_the_click", orient_flag_gates_the_click),
     ("still_bodies_no_turn", still_bodies_no_turn),
+    (
+        "first_heartbeat_clears_a_jump",
+        first_heartbeat_clears_a_jump,
+    ),
     ("animated_cut_no_turn", animated_cut_no_turn),
     ("listener_tag", listener_tag),
     ("listener_tag_missing", listener_tag_missing),
@@ -463,6 +467,14 @@ int SetPartyLeader(int nNPC);
 void ActionDoCommand(action aActionToDo);
 // 51
 talent TalentSpell(int nSpell);
+// 52
+int PlayAnimation(int nAnimation, float fSpeed=1.0, float fSeconds=0.0);
+// 53
+void SignalEvent(object oObject, event evToRun);
+// 54
+event EventUserDefined(int nUserDefinedEventNumber);
+// 55
+int GetGlobalBoolean(string sIdentifier);
 "#;
 
 /// K1's `feat.2da` row of Flurry, a feat line the engine's chooser picks
@@ -774,6 +786,19 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         .op(call(27, 2))
         .op(Op::Retn);
     let made_converse = asm.build();
+    // `JumpToLocation` to `JUMP_MARK`.
+    let jump_mark = {
+        let [x, y, z] = floor_at(JUMP_MARK);
+        [
+            Op::Const(Const::Float(0.0)),
+            Op::Const(Const::Float(z)),
+            Op::Const(Const::Float(y)),
+            Op::Const(Const::Float(x)),
+            call(18, 3),
+            call(19, 2),
+            call(40, 1),
+        ]
+    };
     // `AssignCommand(GetObjectByTag("talker"), <action>)`.
     let assign_talker = |action: &[Op]| {
         let mut asm = script_ncs::probes::Asm::default();
@@ -1079,18 +1104,47 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                 "probe_sleep_twice",
                 program(&[sleep.clone(), sleep].concat()),
             ),
-            ("probe_jump_mark", {
-                let [x, y, z] = floor_at(JUMP_MARK);
+            ("probe_jump_mark", program(&jump_mark)),
+            ("probe_arrange", {
+                // For the first who enters only, whoever it is, as
+                // `k_enter_dan` keeps in a global that it has run.
+                let name = || Op::Const(Const::String(b"probe_arranged".to_vec()));
+                let mut asm = script_ncs::probes::Asm::default();
+                asm.op(name())
+                    .op(call(55, 1))
+                    .to(Op::Jnz, "done")
+                    .op(Op::Const(Const::Int(1)))
+                    .op(name())
+                    .op(call(23, 2))
+                    .op(Op::StoreState { bp: 0, sp: 0 })
+                    .to(Op::Jmp, "assign")
+                    .op(call(21, 0));
+                for op in jump_mark {
+                    asm.op(op);
+                }
+                asm.op(Op::Retn).label("assign");
+                for op in tagged("talker") {
+                    asm.op(op);
+                }
+                asm.op(call(27, 2)).label("done").op(Op::Retn);
+                asm.build()
+            }),
+            ("probe_signal", {
+                let mut ops = vec![Op::Const(Const::Int(1001)), call(54, 1)];
+                ops.extend(tagged("talker"));
+                ops.push(call(53, 2));
+                program(&ops)
+            }),
+            (
+                "probe_bow_now",
                 program(&[
                     Op::Const(Const::Float(0.0)),
-                    Op::Const(Const::Float(z)),
-                    Op::Const(Const::Float(y)),
-                    Op::Const(Const::Float(x)),
-                    call(18, 3),
-                    call(19, 2),
-                    call(40, 1),
-                ])
-            }),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(i32::from(BOW))),
+                    call(52, 3),
+                    Op::MovSp(-4),
+                ]),
+            ),
         ],
     )
     .with_dialogues(dialogues, voices)
@@ -1169,6 +1223,10 @@ struct Stage {
     not_reorienting: bool,
     /// Whether the talker's file does not let it walk.
     immobile: bool,
+    /// Whether the area's `OnEnter` moves the talker (`probe_arrange`),
+    /// whose heartbeat signals an event to itself (`probe_signal`), which
+    /// has it bow (`probe_bow_now`).
+    arranged: bool,
     pc_arc: f32,
     /// The host's persona's appearance's `driveanimwalk` (m/s, row 0 of
     /// the library's `drive_walks`; none where 0).
@@ -1244,6 +1302,7 @@ impl Default for Stage {
             arc: 0.0,
             not_reorienting: false,
             immobile: false,
+            arranged: false,
             pc_arc: 0.0,
             pc_walk: 0.0,
             voices: BTreeMap::new(),
@@ -1422,6 +1481,17 @@ impl Ground {
             ]
             .map(|(hook, script)| (hook.to_string(), script.to_string()))
             .to_vec();
+        }
+        if stage.arranged {
+            data.area_scripts = vec![("OnEnter".into(), "probe_arrange".into())];
+            if let Some(Placement::Own(talker)) = data.placements.get_mut(TALKER as usize) {
+                talker.scripts = [
+                    ("ScriptHeartbeat", "probe_signal"),
+                    ("ScriptUserDefine", "probe_bow_now"),
+                ]
+                .map(|(hook, script)| (hook.to_string(), script.to_string()))
+                .to_vec();
+            }
         }
         if stage.way_out
             && let Some(Placement::Own(gate)) = data.placements.get_mut(GATE as usize)
@@ -5236,6 +5306,41 @@ fn still_bodies_no_turn() -> Found {
     check(
         found.iter().all(|(.., right)| *right),
         format!("(who, the talker turned, the host off it, as wanted): {found:?}"),
+    )
+}
+
+/// Saedhe on Dantooine (`k_enter_dan`): the OnEnter of a KOTOR 2 area
+/// assigns a creature a jump to where it stands later in the story. On the
+/// first visit the creature's first heartbeat signals it an event, whose
+/// script calls `PlayAnimation`. That clears the jump before the creature
+/// makes it, so the creature stays where the module places it. A jump
+/// later in the visit moves the creature.
+fn first_heartbeat_clears_a_jump() -> Found {
+    let stage = Stage {
+        tsl: true,
+        arranged: true,
+        ..Stage::default()
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    let talker = ground.object(TALKER)?;
+    let off = |ground: &Ground, at: [f32; 2]| {
+        let [x, y, _] = floor_at(at);
+        ground
+            .entity(talker)
+            .map(|e| (e.position[0] - x).hypot(e.position[1] - y))
+    };
+    ground.idle(500);
+    let placed = off(&ground, WAITING[0]);
+    ground.run_script("probe_jump_mark", TALKER)?;
+    ground.idle(100);
+    let moved = off(&ground, JUMP_MARK);
+    let near = |off: Option<f32>| off.is_some_and(|off| off < 0.5);
+    check(
+        near(placed) && near(moved),
+        format!(
+            "{placed:?} m from its place after the arrival, {moved:?} m from the mark after \
+             a jump"
+        ),
     )
 }
 

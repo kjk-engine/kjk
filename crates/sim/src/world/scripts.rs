@@ -2172,12 +2172,7 @@ pub(super) fn scripts(
     // engine laid); their spawn scripts run once they stand in the world.
     *next_id = out.ids;
     for made in &out.made {
-        if let Some(script) = Hook::Spawn.of(&made.facts) {
-            scripts
-                .state
-                .pending
-                .push_back(Pending::new(script, made.id));
-        }
+        first_scripts(&mut scripts.state, made.id, &made.facts);
     }
     scripts.made = out.made;
     // What players see of the items: gathered again when the scripts or a
@@ -2869,9 +2864,10 @@ impl SimWorld {
 
     /// An install's scripts: those carried over, without what the module
     /// left behind still waiting (its events, deferred code and queues),
-    /// then the module's entry events: on its first install each
-    /// creature's spawn script in the module's order, `Mod_OnModLoad`, then
-    /// for each seat's PC (its own player, or the creature the first seat
+    /// then the module's entry events: on its first install the area's
+    /// `OnEnter` for each creature placed in it (KOTOR 2), each creature's
+    /// spawn script and first heartbeat in the module's order,
+    /// `Mod_OnModLoad`, then for each seat's PC (its own player, or the creature the first seat
     /// is switched to; not a companion a guest drives: it came with the
     /// party) `Mod_OnClientEntr` and the area's `OnEnter`.
     pub(crate) fn enter_module(&mut self, carried: Scripts) {
@@ -2944,6 +2940,27 @@ impl SimWorld {
                     .placements()
                     .filter_map(|(number, facts)| Some((*ids.get(&number)?, facts)))
                     .collect();
+                // In KOTOR 2 the area's OnEnter hears each creature placed
+                // in it, before the creatures' own first scripts. The
+                // executables raise it for every creature added to a new
+                // area, and none for an area that a save brings back.
+                // `k_enter_dan` puts Saedhe in place on any arrival, so it
+                // must run before Saedhe's first heartbeat. K1 raises the
+                // events too, but many of its OnEnter scripts do not ask
+                // who enters, and none is known to need them (Q-0790).
+                if crate::combat::passive::Game::named(&module.game)
+                    == crate::combat::passive::Game::Tsl
+                    && let Some(script) =
+                        Hook::Enter.in_scripts(script::Holder::Area, &module.area_scripts)
+                {
+                    for (id, facts) in &placed {
+                        if facts.kind == crate::module::ObjectKind::Creature {
+                            let mut pending = Pending::new(script, AREA);
+                            pending.entering = Some(ObjectId(*id));
+                            state.pending.push_back(pending);
+                        }
+                    }
+                }
                 let book = self.world.resource::<super::RuleBookRes>().0.clone();
                 let balanced = come_alive(state, library, &placed, &book, true);
                 self.balance(balanced);
@@ -3136,9 +3153,23 @@ fn placed_of(
         .collect()
 }
 
+/// The first scripts of `id`, which was just made: its spawn script, and for
+/// a creature its first heartbeat right behind it. In both games a creature
+/// runs the two together, before any event that waits for it. Its next
+/// heartbeats come in their own time (`heartbeats`).
+fn first_scripts(state: &mut State, id: ObjectId, facts: &crate::module::ObjectData) {
+    let creature = facts.kind == crate::module::ObjectKind::Creature;
+    let hooks = [Hook::Spawn, Hook::Heartbeat];
+    for hook in &hooks[..if creature { 2 } else { 1 }] {
+        if let Some(script) = hook.of(facts) {
+            state.pending.push_back(Pending::new(script, id));
+        }
+    }
+}
+
 /// Placements come alive (each its entity's id and facts): every one's
-/// starting items (I19), then, with `spawns`, the creatures' spawn
-/// scripts. What it gives back is each creature KOTOR II's enemy scaling
+/// starting items (I19), then, with `spawns`, the creatures' first scripts
+/// (`first_scripts`). What it gives back is each creature KOTOR II's enemy scaling
 /// grows, with its sheet so scaled (`combat::balance`), for the caller to
 /// put on it before those scripts run (`SimWorld::balance`).
 fn come_alive(
@@ -3153,9 +3184,7 @@ fn come_alive(
         state.stock(library, *id, &facts.inventory, creature);
     }
     for (id, facts) in placed.iter().filter(|_| spawns) {
-        if let Some(script) = Hook::Spawn.of(facts) {
-            state.pending.push_back(Pending::new(script, ObjectId(*id)));
-        }
+        first_scripts(state, ObjectId(*id), facts);
     }
     let pc_level = state.pc_level();
     let stored_pc_level = pc_level.clamp(0, i32::from(u8::MAX)) as u8;
