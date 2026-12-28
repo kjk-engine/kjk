@@ -9,7 +9,7 @@ use sim::interest::{AddedInterest, Doors, SeatInterest};
 use sim::notice::Notice;
 use sim::{
     CellFrame, CellId, CellKind, CellWorld, Checkpoint, DeferredModEvent, FrameMotion, InGalaxy,
-    InternId, Portal, Seat, SimId, Snapshot, Universe,
+    InternId, Portal, Seat, SimId, Snapshot, Universe, frame_and_parents,
 };
 
 /// Whom a host asks about.
@@ -102,10 +102,14 @@ fn places(
         .filter_map(|seat| universe.seat_cell(*seat))
         .collect();
     // The room inside of a ship turns with it. The game knows how, so it is told the place of
-    // the cell in which the ship flies.
-    let outside = |cell: CellId| match universe.frames().get(&cell).map(|frame| frame.motion) {
-        Some(FrameMotion::Anchored { cell, .. }) => cell,
-        _ => cell,
+    // the cell in which the ship flies. A ship can be inside of another one.
+    let outside = |cell: CellId| {
+        let mut above = frame_and_parents(universe.frames(), cell);
+        let ship = above.find_map(|frame| match frame.motion {
+            FrameMotion::Anchored { cell, .. } => Some(cell),
+            FrameMotion::Fixed => None,
+        });
+        ship.unwrap_or(cell)
     };
     (cells.into_iter())
         .filter_map(|cell| Some((cell, universe.in_galaxy(outside(cell))?)))

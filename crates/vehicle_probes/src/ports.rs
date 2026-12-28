@@ -20,9 +20,9 @@ use crate::traffic::{catalogs, id};
 use crate::travel::{PILOT, Trip, level_for};
 use crate::{COURIER, holding};
 
-const STATION: &str = "kjk.space:station/halvane_waystation";
+pub(crate) const STATION: &str = "kjk.space:station/halvane_waystation";
 
-const TEXT: &str = r#"
+pub(crate) const TEXT: &str = r#"
 schema = 1
 
 [[records]]
@@ -44,7 +44,7 @@ site = "probe.trade:site/hall"
 door = "wp_airlock"
 "#;
 
-const SITE: &str = "probe.trade:site/hall";
+pub(crate) const SITE: &str = "probe.trade:site/hall";
 
 /// The cell of the hall.
 pub(crate) const HALL: CellId = CellId(21);
@@ -61,15 +61,21 @@ const GAP_M: f64 = 1.5;
 
 /// The level of the hall, with the vehicles and the star systems of `space`.
 pub(crate) fn hall(space: &Level) -> Level {
-    let level = level_of("hall", BoxWorld::floor(1_000.0, 0.0, 1.0), space.vehicles())
+    area(space, "hall", ("wp_airlock", AIRLOCK_AT, 90.0))
+}
+
+/// An area with a flat floor and one waypoint. The waypoint has a tag, a place and the direction
+/// in which people come in there.
+pub(crate) fn area(space: &Level, name: &str, (tag, at, facing): (&str, [f32; 2], f32)) -> Level {
+    let level = level_of(name, BoxWorld::floor(1_000.0, 0.0, 1.0), space.vehicles())
         .with_universe(Arc::clone(space.universe()));
     let Ok(mut module) = crate::empty_module() else {
         return level;
     };
-    let [x, y] = AIRLOCK_AT;
+    let [x, y] = at;
     module.placements.push(Placement::Own(ObjectData {
         kind: ObjectKind::Waypoint,
-        ..ObjectData::unknown("wp_airlock", [x, y, 0.0], 90.0)
+        ..ObjectData::unknown(tag, [x, y, 0.0], facing)
     }));
     let library = sim::probe::library_of([], sim::inventory::Catalog::default());
     level.with_module(module).with_scripts(library)
@@ -80,6 +86,12 @@ impl Trip {
     fn at_station() -> Result<(Self, SimId), String> {
         let mut trip = Self::in_traffic(catalogs(TEXT)?, STATION, [400.0, 0.0, 0.0])?;
         trip.stood = None;
+        trip.beside_station()
+    }
+
+    /// The same for a courier that is near the station.
+    pub(crate) fn beside_station(self) -> Result<(Self, SimId), String> {
+        let mut trip = self;
         let vehicles = Arc::clone(trip.drive.level.vehicles());
         let ship = trip.ship;
         let universe = &mut trip.drive.universe;
@@ -117,7 +129,7 @@ impl Trip {
 
     /// The pilot docks. The station pulls the ship into its place, and then the host is asked for
     /// the hall.
-    fn docks(&mut self, station: SimId) -> Result<(), String> {
+    pub(crate) fn docks(&mut self, station: SimId) -> Result<(), String> {
         self.presses_dock()?;
         let craft = self.drive.universe.craft(self.ship);
         let contact = craft.and_then(|craft| craft.body).map(|body| body.contact);
@@ -131,12 +143,16 @@ impl Trip {
 
     /// The host loads the hall.
     fn opens_hall(&mut self) -> Result<(), String> {
-        let frame = CellFrame::root(HALL);
-        let level = level_for(HALL, &self.drive.level);
+        self.opens(HALL)
+    }
+
+    /// The host loads the area with the number `cell`.
+    pub(crate) fn opens(&mut self, cell: CellId) -> Result<(), String> {
+        let frame = CellFrame::root(cell);
+        let level = level_for(cell, &self.drive.level);
         let digest = level.id().digest;
         let config = WorldConfig::one_seat();
-        (self.drive.universe).activate_cell(HALL, frame, level, config)?;
-        let cell = HALL;
+        (self.drive.universe).activate_cell(cell, frame, level, config)?;
         self.lifecycle.push(RecordedCellLifecycle::ActivateCell {
             cell,
             frame,
@@ -145,7 +161,7 @@ impl Trip {
         self.fly(Command::default(), 0.2)
     }
 
-    fn doors(&self) -> usize {
+    pub(crate) fn doors(&self) -> usize {
         self.drive.universe.portals().len()
     }
 
@@ -183,12 +199,13 @@ fn there_and_back() -> Result<String, String> {
     let closed = trip.doors();
     trip.walks(AT_DOOR)?;
     trip.opens_hall()?;
+    // The host stores an area that nobody asks for, so the ship asks for one that runs too.
     let (open, wanted) = (trip.doors(), trip.drive.universe.wanted_sites().len());
     let found = trip.visits(|_| Ok(()))?;
     trip.is_steered()?;
     let right = (found.iter().zip(COMES_OUT)).all(|(found, wanted)| is_at(*found, wanted));
     check(
-        before == 0 && waits == ABOARD && [closed, open] == [0, 1] && wanted == 0 && right,
+        before == 0 && waits == ABOARD && [closed, open] == [0, 1] && wanted == 1 && right,
         format!(
             "the ship asks for {before} areas before it docks and for {wanted} when the hall runs. There were {closed} ways out before and {open} after that. The second player came out at {}",
             found

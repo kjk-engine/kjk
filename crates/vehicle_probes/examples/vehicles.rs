@@ -56,6 +56,7 @@ fn main() -> ExitCode {
         ("landing", vehicle_probes::landing::probes),
         ("ramps", vehicle_probes::ramps::probes),
         ("ports into areas", vehicle_probes::ports::probes),
+        ("areas inside of ships", vehicle_probes::decks::probes),
         ("forced docks", vehicle_probes::forced::probes),
         ("escape pods", vehicle_probes::pods::probes),
         ("a raid", vehicle_probes::raid::probes),

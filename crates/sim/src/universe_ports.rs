@@ -1,4 +1,4 @@
-//! The dock ports of stations that lead into an area.
+//! The ways between ships and areas of the game.
 //!
 //! A record of the kind `port` names a dock port of a station and one of the station's areas.
 //! Whoever leaves a ship through this port comes into that area, and not into the inside of the
@@ -7,31 +7,36 @@
 //! come out at the door or the waypoint that the record names, and nobody looks or shoots
 //! through. The way back to the ship begins behind that place.
 //!
-//! The portal is there as long as a ship is at the port and the area runs. The host loads the
+//! The inside of a ship can be an area of the game too (`InsideArea`). Its record says at which
+//! door of the area people come in who come through a port or over a ramp of the ship.
+//!
+//! The portal of a station is there as long as a ship is at the port and the area runs. The host loads the
 //! area when a ship with a player aboard is at the port ([`Universe::wanted_sites`]). Like the
 //! doorway between two ships, the portal follows from the crafts alone.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use collision::UNIT;
 use sim_core::math::{Vec3, fmin};
 use sim_core::universe::{CrossingEntry, Portal, PortalSpec};
 use sim_core::{CellId, CraftPos, InternId, SimId};
 use sim_world::craft::RigidState;
+use vehicle_api::records::AreaDoor;
 use vehicle_api::{DockPort, turned};
 
 use crate::universe::Universe;
 use crate::universe_boarding::BEHIND_M;
-use crate::universe_docks::{BOX_M, DOORWAY, is_doorway, way_in};
+use crate::universe_docks::{BAND_M, BOX_M, DOORWAY, is_doorway, way_in};
 use crate::world::craft_docks::Joined;
 use crate::world::craft_seats;
 
 /// How far behind the place where people come out the way back begins and ends, in metres.
 /// Whoever comes out is in front of it, so nobody goes back in the next tick.
-const BACK_M: [f32; 2] = [0.6, 1.6];
+pub(crate) const BACK_M: [f32; 2] = [0.1, 1.6];
 
 /// How far the way back reaches below and above the floor of the area, in metres.
-const HIGH_M: [f32; 2] = [0.5, 2.5];
+pub(crate) const HIGH_M: [f32; 2] = [0.5, 2.5];
 
 /// A port of a station with an area behind it, and the ship that is there.
 pub(crate) struct Gate {
@@ -51,46 +56,73 @@ pub(crate) struct Gate {
     door: Option<String>,
 }
 
-impl Gate {
-    /// The port as whoever comes into the area sees it. It looks out of the area, and the floor
-    /// is at its foot.
-    fn in_area(&self, universe: &Universe, area: CellId) -> Option<DockPort> {
-        let level = universe.cell(area)?.sim().level();
-        let (place, _) = level.module()?.entry_for(self.door.as_deref());
-        let at = CraftPos::from_metres(place.position.map(f64::from))?;
-        let [depth, side, _] = self.of_station.half;
-        Some(DockPort {
-            at: RigidState::at(at, turned([place.yaw + 180.0, 0.0, 0.0])),
-            half: [depth, side, 0.0],
-            ..self.of_station
-        })
+/// One end of the way through a port.
+#[derive(Clone, Copy)]
+pub(crate) struct End {
+    /// The cell that people come into here.
+    pub cell: CellId,
+    /// The port as somebody in the cell sees it. In an area it is at the door or the waypoint
+    /// where people come in, at the height of the floor, and it looks out of the area.
+    pub port: DockPort,
+    is_area: bool,
+}
+
+impl End {
+    /// The end of the way through `port` at `place` in the area `area`.
+    fn in_area(area: CellId, place: RigidState, port: &DockPort) -> Self {
+        Self {
+            cell: area,
+            port: DockPort { at: place, ..*port },
+            is_area: true,
+        }
     }
 
-    /// The portal between the cell `inside` of the ship and the cell `area`.
-    fn portal(&self, inside: CellId, (area, door): (CellId, &DockPort)) -> Option<Portal> {
+    /// The height of the floor, seen from the port, in metres.
+    pub fn floor(&self) -> f32 {
+        match self.is_area {
+            true => 0.0,
+            false => -self.port.half[2],
+        }
+    }
+
+    /// The corners of the box that leads to the other end, in units and along the axes of the
+    /// port. The doorway has half the width `side` and half the height `up`.
+    fn way_out(&self, side: f32, up: f32) -> [Vec3; 2] {
         let units = |metres: f32| metres / UNIT;
-        let [near, far] = BOX_M.map(units);
-        // The narrower of the two doors is the one that everybody has to fit through.
-        let least = |axis: usize| units(fmin(self.port.half[axis], self.of_station.half[axis]));
-        let (side, up) = (least(1), least(2));
-        let ([begins, ends], [low, high]) = (BACK_M.map(units), HIGH_M.map(units));
-        let mut portal = Portal::new(PortalSpec {
-            id: DOORWAY | self.held.0,
-            cell_a: inside,
-            cell_b: area,
-            a_to_b_min_units: [near, -side, -up],
-            a_to_b_max_units: [far, side, up],
-            b_to_a_min_units: [begins, -side, -low],
-            b_to_a_max_units: [ends, side, high],
-            band_half_depth_units: 0.0,
-            open: true,
-        });
-        portal.rest = [way_in(inside, &self.port.at)?, way_in(area, &door.at)?];
-        Some(portal)
+        let ([near, far], [low, high]) = match self.is_area {
+            true => (BACK_M.map(units), HIGH_M.map(units)),
+            false => (BOX_M.map(units), [up; 2]),
+        };
+        [[near, -side, -low], [far, side, high]]
     }
 }
 
-/// Whether `portal` leads through the port of a station into an area.
+/// The way between `ends`. `held` is the craft that the other one holds. The rooms of two ships
+/// meet at their ports, and an area is at another place.
+pub(crate) fn way_between(held: SimId, ends: [End; 2]) -> Option<Portal> {
+    // The narrower of the two doors is the one that everybody has to fit through.
+    let least = |axis: usize| fmin(ends[0].port.half[axis], ends[1].port.half[axis]) / UNIT;
+    let [[a_min, a_max], [b_min, b_max]] = ends.map(|end| end.way_out(least(1), least(2)));
+    let mut portal = Portal::new(PortalSpec {
+        id: DOORWAY | held.0,
+        cell_a: ends[0].cell,
+        cell_b: ends[1].cell,
+        a_to_b_min_units: a_min,
+        a_to_b_max_units: a_max,
+        b_to_a_min_units: b_min,
+        b_to_a_max_units: b_max,
+        band_half_depth_units: match ends.iter().any(|end| end.is_area) {
+            true => 0.0,
+            false => BAND_M / UNIT,
+        },
+        open: true,
+    });
+    let [a, b] = ends;
+    portal.rest = [way_in(a.cell, &a.port.at)?, way_in(b.cell, &b.port.at)?];
+    Some(portal)
+}
+
+/// Whether `portal` leads through a port into an area or out of one.
 pub(crate) fn is_gate(portal: &Portal) -> bool {
     is_doorway(portal) && !portal.is_seamless()
 }
@@ -140,10 +172,54 @@ impl Universe {
         .collect()
     }
 
-    /// The area behind `gate`, when it runs, and the port as it is there.
-    pub(crate) fn behind_gate(&self, gate: &Gate) -> Option<(CellId, DockPort)> {
+    /// The end of the way through `gate` in the area behind it, when the area runs.
+    pub(crate) fn behind_gate(&self, gate: &Gate) -> Option<End> {
         let area = self.area_of(&gate.area)?;
-        Some((area, gate.in_area(self, area)?))
+        let place = self.door_of_area(area, gate.door.as_deref())?;
+        Some(End::in_area(area, place, &gate.of_station))
+    }
+
+    /// Where people come into the area `area` at `door`, which belongs to the record of a ship,
+    /// or else where the area begins. The place is on the floor and looks out of the area.
+    pub(crate) fn door_of_ship(&self, area: CellId, door: Option<&AreaDoor>) -> Option<RigidState> {
+        let own = door.and_then(AreaDoor::place);
+        own.or_else(|| self.door_of_area(area, door.and_then(|door| door.tag.as_deref())))
+    }
+
+    /// The same at the door or the waypoint with the tag `tag`.
+    fn door_of_area(&self, area: CellId, tag: Option<&str>) -> Option<RigidState> {
+        let level = self.cell(area)?.sim().level();
+        let (place, _) = level.module()?.entry_for(tag);
+        let at = CraftPos::from_metres(place.position.map(f64::from))?;
+        Some(RigidState::at(at, turned([place.yaw + 180.0, 0.0, 0.0])))
+    }
+
+    /// The end of the way through `port` in the cell `inside` of `craft`, which is in the cell
+    /// `home`.
+    pub(crate) fn end_inside(
+        &mut self,
+        (home, craft): (CellId, SimId),
+        inside: CellId,
+        port: &DockPort,
+    ) -> Option<End> {
+        let class = self.cell_mut(home)?.craft_body(craft)?.class;
+        let catalog = Arc::clone(self.cell(home)?.sim().level().vehicles());
+        let vehicle = catalog.vehicle(class)?;
+        if vehicle.inside_area().is_none() {
+            return Some(End {
+                cell: inside,
+                port: *port,
+                is_area: false,
+            });
+        }
+        let name = &vehicle.hardpoints.get(usize::from(port.number))?.name;
+        let door = vehicle.door_inside(name);
+        let deck = match door.and_then(|door| door.module.as_deref()) {
+            Some(module) => self.area_of(module)?,
+            None => inside,
+        };
+        let place = self.door_of_ship(deck, door)?;
+        Some(End::in_area(deck, place, port))
     }
 
     /// The area into which people come who leave the ship `ship` through the port that it is at.
@@ -161,12 +237,14 @@ impl Universe {
         let mut at_ports = BTreeMap::new();
         let mut doors = Vec::new();
         for gate in gates {
-            let Some((area, door)) = self.behind_gate(gate) else {
+            let Some(end) = self.behind_gate(gate) else {
                 continue;
             };
-            at_ports.insert(gate.ship, area);
+            at_ports.insert(gate.ship, end.cell);
             let inside = insides.get(&gate.ship);
-            doors.extend(inside.and_then(|inside| gate.portal(*inside, (area, &door))));
+            let own = inside
+                .and_then(|inside| self.end_inside((gate.home, gate.ship), *inside, &gate.port));
+            doors.extend(own.and_then(|own| way_between(gate.held, [own, end])));
         }
         self.space.at_ports = at_ports;
         doors
@@ -177,8 +255,8 @@ impl Universe {
         (self.portals().iter()).any(|portal| portal.spec.id == id && is_gate(portal))
     }
 
-    /// Lets somebody go through the port of a station into the area behind it or back, together
-    /// with all who are attached to them. The result is who went. Nobody does when there is no
+    /// Lets somebody go through a port into the area behind it or back, together with all who are
+    /// attached to them. The result is who went. Nobody does when there is no
     /// room on the other side.
     pub(crate) fn go_through_gate(&mut self, over: &CrossingEntry) -> Vec<SimId> {
         let (from, to) = (over.source_cell, over.target_cell);
@@ -186,11 +264,16 @@ impl Universe {
         let Some(portal) = portal else {
             return Vec::new();
         };
-        let into_area = to == portal.spec.cell_b;
-        let [ship, area] = portal.rest;
-        let (way, floor) = match into_area {
-            true => (area, 0.0),
-            false => (ship, portal.spec.a_to_b_min_units[2] * UNIT),
+        let [a, b] = portal.rest;
+        let (way, low) = match to == portal.spec.cell_b {
+            true => (b, portal.spec.b_to_a_min_units[2]),
+            false => (a, portal.spec.a_to_b_min_units[2]),
+        };
+        // The box reaches down to the floor of a room, and below that of an area.
+        let is_area = (self.cell(to)).is_some_and(|cell| cell.sim().level().module().is_some());
+        let floor = match is_area {
+            true => 0.0,
+            false => low * UNIT,
         };
         let places: Vec<Vec3> = (BEHIND_M.iter())
             .map(|&[back, side]| way.apply_metres([-back, side, floor]))

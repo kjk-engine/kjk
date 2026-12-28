@@ -102,6 +102,8 @@ pub struct Doors<'a> {
     portals: BTreeMap<CellId, Vec<&'a Portal>>,
     /// The inside of each craft that has one.
     insides: BTreeMap<SimId, CellId>,
+    /// The cells inside of crafts, each with its craft.
+    decks: BTreeMap<CellId, SimId>,
 }
 
 impl<'a> Doors<'a> {
@@ -116,16 +118,15 @@ impl<'a> Doors<'a> {
             universe,
             portals,
             insides: universe.insides(),
+            decks: universe.decks(),
         }
     }
 
     /// The craft that carries the character `body` of the cell `home`: the one in
     /// whose seat it sits, or the one whose inside the cell is.
     fn carrier(&self, body: SimId, home: CellId, snapshots: &Snapshots) -> Option<SimId> {
-        self.sits_in(body, home, snapshots).or_else(|| {
-            let mut insides = self.insides.iter();
-            insides.find_map(|(craft, inside)| (*inside == home).then_some(*craft))
-        })
+        let sits_in = self.sits_in(body, home, snapshots);
+        sits_in.or_else(|| self.decks.get(&home).copied())
     }
 
     /// The craft of the cell `home` in whose seat the character `body` sits.

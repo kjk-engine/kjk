@@ -160,8 +160,8 @@ pub use sim_core::{
     FramePos, GravityField, ID_BLOCK, IdKind, IdShare, IdSpan, IdsExhausted, InternId, ItemIds,
     LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, Medium, ModuleTransition, OutOfLimits,
     PartInstanceId, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng, SnapshotHash, Tier,
-    TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams, frame_xform,
-    id_space, within, world_origin_mm,
+    TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams, frame_and_parents,
+    frame_xform, id_space, within, world_origin_mm,
 };
 pub use sim_world::contacts;
 pub use sim_world::craft;
@@ -236,6 +236,8 @@ pub use world::craft_facts::{InGalaxy, ShipAt};
 pub use world::craft_fittings::probes as craft_fitting_probes;
 #[cfg(feature = "probes")]
 pub use world::craft_hulls::probes as craft_hull_probes;
+#[cfg(feature = "probes")]
+pub use world::craft_seats::standing_room;
 pub use world::craft_sky::side_attacks;
 #[cfg(feature = "probes")]
 pub use world::craft_spawn::{LandingRoom, landing_room};

@@ -190,6 +190,12 @@ With it the game keeps running while it loads another area. These are the differ
   players in the same area as the caller, or only the group of the caller. The caller is the
   player who went through the door, or the player for whom the script ran.
 
+The Ebon Hawk, the Leviathan, the Harbinger and the Ravager are ships in such a campaign, and their
+insides are the areas of the games. While somebody is aboard, the area flies with the ship. The
+people in it walk about, talk and trade as always. [`VEHICLES.md`](VEHICLES.md) describes this in
+"An area as the inside of a ship". The games themselves put none of these ships anywhere. A mod or
+the console command `vehicle` does.
+
 The game saves such a campaign like any other. The save has the area of the player's character
 in the same form as every other save. The file `universe.kjku` beside it has all other areas,
 the ships and open space. If the game cannot use this file, it goes on from the one area and
@@ -632,7 +638,7 @@ module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 | `space_api` | The typed records (`records`), the checked catalogue (`UniverseCatalog`), the places and speeds of orbits (`Orbit`, `Spin`), the trait and the registry of generators, those of travel rules (`TravelRules`) and of economies (`EconomyModel`), the ships that fly on their own (`Traffic`) and the trait `EncounterProvider`. |
 | `space_core` | The usual travel rules (`Hyperdrive`) and the usual economy. |
 | `space_builtin` | The records of Halvane, of the usual travel rules and of the usual economy, the generator `kjk.space:frontier`, and the registration with `EngineBuilder`. |
-| `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL, and their registration with `EngineBuilder`. Each game gets its own ones. |
+| `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL, and of the Ebon Hawk and three large ships. It also has their registration with `EngineBuilder`. Each game gets its own ones. |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of star systems that is made from them. |
 
 None of the four depends on `sim`. `Level::with_universe` gives a level its catalogue.
@@ -641,9 +647,9 @@ the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
 `crates/game/src/space_sky.rs` paints the sky. In open space `crates/game/src/space_bodies.rs`
 moves the suns, planets and moons over it.
 
-The checks are the groups `star systems`, `mods and space` and `planets of the games` of `kjk sim
-probes`. The last one needs the installed games, because it compares the records with
-`planetary.2da` and with the areas. The galaxy map has the check `galaxy_map_site_of_a_mod` in `kjk gui probes`.
+The checks are the groups `star systems`, `mods and space`, `planets of the games`, `landing places
+of the games` and `ships of the games` of `kjk sim probes`. The last three need the installed games,
+because they compare the records with `planetary.2da` and with the areas. The galaxy map has the check `galaxy_map_site_of_a_mod` in `kjk gui probes`.
 
 ### Numbers
 
@@ -761,7 +767,6 @@ works, because the records of kjk alone change nothing. Two places cannot have t
 ## What is not built yet
 
 - Fights at a point of interest that go on while no player is there.
-- Records of the Ebon Hawk and of the large ships of the two games.
 - The transition `seamless`. kjk refuses a record with it.
 - Traffic, markets and places to land in the star systems that a generator made.
 - Belts and rings in the sky.

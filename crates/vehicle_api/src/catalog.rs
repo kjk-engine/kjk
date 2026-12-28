@@ -9,7 +9,7 @@ use collision::box_tree::EXTENSION;
 use record_types::{CatalogError, FieldError, FromRecord, Value, join, listed};
 use sim_core::craft::SEAT_CHANNELS;
 use sim_core::math::{fmax, fmin};
-use sim_core::{DetQuat, InternId, Medium, PartInstanceId};
+use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId};
 use sim_world::craft::{
     CraftBody, CraftState, CraftStats, CraftSystems, MAX_PARTS, MAX_SEATS, RigidState, SeatState,
     Seats, SpaceObject,
@@ -32,10 +32,10 @@ use crate::path::PathDef;
 use crate::pilot::PilotModel;
 use crate::power::{ActiveDef, BALANCED, Channel, DELTAS, Effect, PartRules};
 use crate::records::{
-    DAMAGE_TYPE, DUEL, DamageTypeRecord, DisabledBy, DisconnectPolicy, DuelRecord, ENCOUNTER,
-    FORMATION, FormationRecord, GUIDANCE, GUNNER, GuidanceRecord, HANDLING, HardpointRecord,
-    LOADOUT, MOUNT, ModelRecord, OBJECT, ObjectRecord, PART, PATH, PILOT, PartRecord, SHOT,
-    SeatKind, SeatRecord, ShotRecord, TURRET, VEHICLE, VehicleRecord,
+    AreaDoor, DAMAGE_TYPE, DUEL, DamageTypeRecord, DisabledBy, DisconnectPolicy, DuelRecord,
+    ENCOUNTER, FORMATION, FormationRecord, GUIDANCE, GUNNER, GuidanceRecord, HANDLING,
+    HardpointRecord, InsideArea, LOADOUT, MOUNT, ModelRecord, OBJECT, ObjectRecord, PART, PATH,
+    PILOT, PartRecord, SHOT, SeatKind, SeatRecord, ShotRecord, TURRET, VEHICLE, VehicleRecord,
 };
 use crate::scripts;
 use crate::sensors::{PlainSensors, SensorChange, SensorRules};
@@ -306,6 +306,9 @@ pub struct VehicleDef {
     pub ball: Option<Ball>,
     /// What only a thing in space has that nobody flies.
     pub object: Option<ObjectRecord>,
+    /// For a ship whose inside is an area of the game: the ship as somebody in the area sees
+    /// it, and the origin of the area as the ship sees it.
+    pub(crate) area: Option<[RigidState; 2]>,
 }
 
 /// A sphere of a hull, in metres and along the axes of the vehicle.
@@ -316,6 +319,29 @@ pub struct Bumper {
 }
 
 impl VehicleDef {
+    /// The area of the game that is the inside of this ship, if it is one.
+    pub fn inside_area(&self) -> Option<&InsideArea> {
+        self.record.inside.as_ref()?.area.as_ref()
+    }
+
+    /// The ship as somebody inside of it sees it. The middle of a room is the middle of its
+    /// ship. An area of the game has its own origin.
+    pub fn seen_inside(&self) -> RigidState {
+        self.area.map_or_else(RigidState::default, |[ship, _]| ship)
+    }
+
+    /// The body that the cell inside of the ship moves with, when the ship has the body
+    /// `body`. Its middle is the origin of the cell, and its axes are those of the cell.
+    pub fn body_of_inside(&self, body: &RigidState) -> RigidState {
+        let there = self.area.and_then(|[_, origin]| body.carry(&origin));
+        there.unwrap_or(*body)
+    }
+
+    /// Where people come into the area inside of the ship who come through the hardpoint `name`.
+    pub fn door_inside(&self, name: &str) -> Option<&AreaDoor> {
+        self.inside_area()?.doors.get(name)
+    }
+
     /// The handling record for `medium`. A vehicle that cannot move in it has
     /// none.
     pub fn tuning(&self, medium: Medium) -> InternId {
@@ -349,7 +375,8 @@ impl VehicleDef {
 
     /// Where a character can stand after it left the seat `nth`, in metres from
     /// the middle of the vehicle. After the exits of the record come the left
-    /// side of the hull, the right side, the rear and the top.
+    /// side of the hull, the right side, the rear and the top. The exits in the
+    /// record of a ship whose inside is an area are places in this area.
     pub fn exits(&self, nth: usize) -> Vec<[f32; 3]> {
         let Some(seat) = self.seats.get(nth) else {
             return Vec::new();
@@ -363,7 +390,11 @@ impl VehicleDef {
             [low[0] - STEP_OUT_M, y, ground],
             [x, y, high[2]],
         ];
-        [seat.record.exits.as_slice(), &around].concat()
+        let own = match self.inside_area() {
+            Some(_) => &[],
+            None => seat.record.exits.as_slice(),
+        };
+        [own, &around].concat()
     }
 
     /// Where a character can stand inside of the vehicle after it left the seat
@@ -1648,6 +1679,28 @@ pub(crate) fn with_seats(
             ));
         }
     }
+    let inside = (record.inside.as_ref()).and_then(|inside| inside.area.as_ref());
+    for (name, door) in inside.iter().flat_map(|area| &area.doors) {
+        let path = join("inside.area.doors", name);
+        let mut ways = hardpoints.iter().filter(|h| h.is_port() || h.is_ramp());
+        let Some(way) = ways.find(|hardpoint| hardpoint.name == *name) else {
+            return Err(FieldError::new(
+                path,
+                "the vehicle has no hardpoint of the kind `dock`, `breach` or `ramp` with this name",
+            ));
+        };
+        if way.is_ramp() && door.module.is_some() {
+            return Err(FieldError::new(
+                join(&path, "module"),
+                "a ramp leads into the area `module` of the inside",
+            ));
+        }
+    }
+    let area = (inside.and_then(InsideArea::ship)).and_then(|ship| {
+        let origin = ship.rot.inverse().turn(ship.pos.metres()).map(|part| -part);
+        let origin = CraftPos::from_metres(origin)?;
+        Some([ship, RigidState::at(origin, ship.rot.inverse())])
+    });
     let ramps = hardpoints.iter().filter(|h| h.is_ramp()).count();
     if ramps > MOST_RAMPS {
         return Err(FieldError::new(
@@ -1764,6 +1817,7 @@ pub(crate) fn with_seats(
         reach,
         ball,
         object: None,
+        area,
         record,
     })
 }

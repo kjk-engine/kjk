@@ -182,6 +182,13 @@ The frigate also has a tractor beam. The key for the special part switches it on
 It pulls a ship that is up to 400 m away from the airlock on the left side. The key that
 docks lets the ship go again.
 
+Four ships of the games are vehicles too. `vehicle ebon_hawk` calls the Ebon Hawk in both games.
+In KOTOR, `vehicle leviathan` calls the Leviathan, which is 600 m long. In KOTOR 2,
+`vehicle harbinger` calls the Harbinger with 300 m, and `vehicle ravager` calls the Ravager with
+1,200 m. The games have a model of the Ebon Hawk alone, so the other three are drawn as the boxes
+of their hulls. The insides of these ships are the areas of the games. A campaign with flights
+opens them, and in the space stage nobody can stand up in these ships.
+
 The command `vehicle boarding_pod` calls a pod with room for six. It breaks into the
 courier, the freighter and the frigate at the places that these ships have for that.
 
@@ -304,7 +311,7 @@ forward, the second is to the left and the third is up.
 | `loadout` | The part that a new vehicle has in each hardpoint. |
 | `autopilot`, `on_disconnect` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
-| `inside` | The room inside of a ship, with its walls and windows. See "The room inside of a ship". |
+| `inside` | The inside of a ship. It is a room with walls and windows, or an area of the game. See "The room inside of a ship" and "An area as the inside of a ship". |
 | `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
 | `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
 | `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
@@ -389,6 +396,60 @@ the ship has landed. All of these rooms together can use half of the cells that 
 at once. The rule `space.insides.most_share` sets this share. A room that nobody is in gives up
 its place when an area or a group of ships in space needs it, and it comes back later. A player
 whose ship has no room at the moment stays in the seat.
+
+### An area as the inside of a ship
+
+The inside of a ship can also be an area of the game. The Ebon Hawk of KOTOR has the area
+`ebo_m12aa`, for example.
+
+```toml
+[fields.inside.area]
+module = "ebo_m12aa"
+at = [52.5, 65.3, 2.8]
+facing_deg = 90.0
+
+[fields.inside.area.doors]
+ramp = { at = [67.0, 47.9, 1.95], facing_deg = -90.0 }
+```
+
+| Field | Meaning |
+|---|---|
+| `module` | The area. |
+| `more` | The other areas of the same ship. The doors of the game lead there. |
+| `at` | Where the middle of the ship is in the area `module`, in metres. |
+| `facing_deg` | Where the front of the ship points in the area. 0 is along the X axis of the area, and 90 is along its Y axis. |
+| `doors` | Where people come in, for each hardpoint of the kinds `dock`, `breach` and `ramp`. The name of an entry is the name of the hardpoint. |
+
+A door has these fields. It needs either `tag` or `at`. A hardpoint without an entry leads to the
+place where the area `module` begins.
+
+| Field | Meaning |
+|---|---|
+| `tag` | The tag of a door or a waypoint in the area. People come in where they do in the game. |
+| `at`, `facing_deg` | A place on the floor in metres of the area, and the direction in which people come in there. |
+| `module` | The area with the door, when it is one of those in `more`. A ramp cannot lead there. |
+
+The way back begins behind the place of the door and is 1.5 m deep. The floor has to go on there.
+
+The places of the record count from the middle of the ship as always, and `at` and `facing_deg`
+say where this is in the area. The areas of the games are often larger than the hull of the ship.
+The Ebon Hawk's area is almost twice as large, for example. So only one spot can be at the same
+place in both, and the cockpit is a good choice. The fields `exits`, `repair_at` and `enter_at`
+then have the places that the area has, even if they are outside of the hull. A character who
+leaves the ship on the ground without going through the area comes out beside the hull.
+
+These rules apply to such a ship.
+
+- The area opens only in a campaign with flights ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md), "Flights in
+  a campaign"). Everywhere else the players stay in their seats.
+- The game loads the area when a player is aboard. On the ground a player beside the ship is
+  enough. Until the area runs, nobody can stand up.
+- A game has each area only once, so only one ship at a time has it. A second ship with the same
+  area has no inside until the first ship is gone.
+- The doors, the people and the scripts of the area work as they do in the game. A script or a
+  door that leads out of the area still leads to the place that the game wrote there.
+- The game draws the ships and the shots outside of the windows only while the ship is in open
+  space. The area keeps its own sky otherwise.
 
 ### Fields of a seat
 
@@ -845,6 +906,9 @@ half = [0.5, 0.8, 1.25]
 door_at = [3.0, 3.0, 0.25]
 ```
 
+When the inside is an area of the game, the record names the door in `inside.area.doors`, and
+`door_at` is not used.
+
 When something stands at the foot of the ramp, a character comes out beside it. A character
 for whom there is no room stays where it is.
 
@@ -1259,8 +1323,8 @@ and the orders for a ship (`world/craft_pilots.rs`), the repairs
 squads (`world/craft_squads.rs`), the functions of mods for parts and AI pilots
 (`world/craft_hooks.rs`, `world/craft_parts.rs`, `world/craft_plans.rs`), the escape pods and wrecks (`world/craft_pods.rs`), the objects in space (`world/craft_objects.rs`), the ship fights that take the place of turret fights
 (`world/ship_fight.rs`), the mounts (`world/craft_mounts.rs`) and what a vehicle can
-run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`), the crews that board each other's ships (`universe_boarding.rs`), the ramps of ships that have landed (`universe_ramps.rs`) the seats inside a ship
-(`universe_aboard.rs`) and the rooms that ships get by themselves (`universe_insides.rs`). `docs/SIM.md` describes these two.
+run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`), the crews that board each other's ships (`universe_boarding.rs`), the ramps of ships that have landed (`universe_ramps.rs`), the seats inside a ship
+(`universe_aboard.rs`) and the rooms and areas that ships get by themselves (`universe_insides.rs`). `docs/SIM.md` describes these two.
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
 `crates/game/src/ship_inside.rs` draws the room inside of a ship and what is outside of its
 windows. `crates/game/src/vehicle_use.rs` has the keys, the camera and the poses, and
@@ -1337,6 +1401,13 @@ windows of the record (`ship_inside.rs` in `game`). It also has the snapshots of
 which the ship flies. From these it draws the other ships and their shots, and it turns the
 sky and the light of the star in each frame as the ship turns. The people who sit in the seats
 of the own ship are in the other cell, and a player in the room does not see them yet.
+
+When the inside is an area of the game, the universe asks the host for it
+(`Universe::wanted_modules`), as it does for players who go to another area. Then it attaches
+the cell of the area to the ship. The cells of the other areas of the ship are attached to
+the first one. The origin of an area is not the middle of the ship. `VehicleDef::seen_inside` says
+where the ship is for somebody in the area, and `VehicleDef::body_of_inside` says where the area is
+for everybody outside. The checks are the group `areas inside of ships` of `kjk sim probes`.
 
 The computer of the player who steers predicts the vehicle, so the controls
 answer at once. The host sends the exact state, and the prediction starts again
@@ -1442,6 +1513,7 @@ records whose IDs give the same number are refused when the game loads.
   leave an object behind in its place.
 - A room inside of the freighter, the frigate and the other ships of kjk. Only the courier has one,
   and its walls are plain boxes without furniture.
+- Models of the Leviathan, the Harbinger and the Ravager from outside. The games have none.
 - The people in the seats of a ship, as somebody who walks about in the same ship sees them.
 - A cockpit around the view from a seat, and cameras on rails.
 - Hands and feet that hold on to the vehicle (`ik`), and the animations of

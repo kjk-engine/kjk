@@ -32,7 +32,7 @@ impl Universe {
             }
         }
         // Who stands in a room of a ship looks at the same stars as the pilot.
-        for (ship, inside) in self.insides() {
+        for (inside, ship) in self.decks() {
             let around = self.entity_cell(ship).and_then(|cell| self.cell(cell));
             let Some(stars) = around.map(|cell| Arc::clone(cell.sim().level().universe())) else {
                 continue;

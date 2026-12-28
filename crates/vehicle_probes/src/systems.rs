@@ -246,6 +246,13 @@ pub fn probes() -> Checks {
     ]
 }
 
+/// The star systems of KOTOR beside those of kjk.
+pub fn kotor() -> Result<UniverseCatalog, String> {
+    let mut records = space_builtin::records()?;
+    records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
+    catalog(&records)
+}
+
 fn catalog(records: &ContentRecords) -> Result<UniverseCatalog, String> {
     grown(records, &plugins()?, &GeneratedGalaxies::default())
 }

@@ -116,7 +116,9 @@ impl Universe {
     }
 
     /// The modules that players wait for and that no active cell has, by name. The host loads
-    /// them, or it says no ([`Self::refuse_module`]).
+    /// them, or it says no ([`Self::refuse_module`]). The areas inside of ships are among them
+    /// while somebody is aboard, also when they run, so that the host does not store them
+    /// (`crate::universe_insides`).
     pub fn wanted_modules(&self) -> Vec<String> {
         if !self.moves_players {
             return Vec::new();
@@ -124,15 +126,24 @@ impl Universe {
         let wanted: BTreeSet<String> = (self.module_transitions().iter())
             .filter(|waiting| self.area_of(&waiting.module).is_none())
             .map(|waiting| waiting.module.to_ascii_lowercase())
+            .chain(self.space.areas.iter().cloned())
             .collect();
         wanted.into_iter().collect()
     }
 
     /// Lets nobody go to `module`, because the host cannot load it. Those who waited for it play
-    /// on. Returns whether there was somebody. A recording has it as
-    /// `RecordedCellLifecycle::RefuseNamedModule`.
+    /// on. A ship whose inside the module is has no inside then. Returns whether there was
+    /// somebody. A recording has it as `RecordedCellLifecycle::RefuseNamedModule`.
     pub fn refuse_module(&mut self, module: &str) -> bool {
-        self.drop_transitions(|asked| asked.module.eq_ignore_ascii_case(module))
+        let is_it = |own: &str| own.eq_ignore_ascii_case(module);
+        let had = self.space.areas.len();
+        self.space.areas.retain(|own| !is_it(own));
+        let is_inside = self.space.areas.len() < had;
+        if is_inside {
+            self.space.awaited.retain(|_, own| !is_it(own));
+            self.space.missing.insert(module.to_ascii_lowercase());
+        }
+        self.drop_transitions(|asked| is_it(&asked.module)) || is_inside
     }
 
     /// The cell of the module that the player in `seat` waits for.

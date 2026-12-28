@@ -107,6 +107,119 @@ fn uneven_places(
     Ok(wrong)
 }
 
+/// Loads the areas inside of the ships, from the games that this machine has.
+pub fn insides() -> Checks {
+    let games = [
+        ("the ships of KOTOR", Game::Kotor1),
+        ("the ships of KOTOR 2", Game::Kotor2),
+    ];
+    (games.into_iter())
+        .map(|(name, game)| (name, room_in_ships(game)))
+        .collect()
+}
+
+/// A place in an area where a character has to have room.
+struct Spot {
+    module: String,
+    what: String,
+    /// The place of the soles, in metres.
+    at: [f32; 3],
+}
+
+/// How far the floor can be above or below such a place, in metres.
+const OFF_FLOOR_M: f32 = 0.25;
+
+/// Every place in the areas of the ships has room for a character: the exits of the seats, the
+/// repair spots, the places for the escape pods, and the doors with the way back behind them.
+fn room_in_ships(game: Game) -> Result<String, String> {
+    let discovery = kjk_game::discover();
+    let Ok(install) = kjk_game::installs::open(&discovery, game) else {
+        return Ok("the game is not installed: skipped".into());
+    };
+    let installer = crate::scenes::installer(&discovery, game.key())?;
+    let vehicles = install.vehicles();
+    let (mut spots, mut ships): (Vec<Spot>, usize) = (Vec::new(), 0);
+    let mut tags: Vec<(String, String)> = Vec::new();
+    for ship in vehicles.vehicles() {
+        let Some(area) = ship.inside_area() else {
+            continue;
+        };
+        ships += 1;
+        let there = ship.seen_inside();
+        let mut add = |module: &str, what: String, at: [f64; 3]| {
+            spots.push(Spot {
+                module: module.to_ascii_lowercase(),
+                what: format!("{} {what}", ship.name),
+                at: at.map(|metres| metres as f32),
+            });
+        };
+        for (nth, seat) in ship.seats.iter().enumerate() {
+            for exit in &seat.record.exits {
+                let what = format!("exit of seat {nth}");
+                add(&area.module, what, there.point(*exit));
+            }
+        }
+        for hardpoint in &ship.hardpoints {
+            let record = &hardpoint.record;
+            for place in [record.repair_at, record.enter_at].into_iter().flatten() {
+                add(&area.module, hardpoint.name.clone(), there.point(place));
+            }
+        }
+        for (name, door) in &area.doors {
+            let module = door.module.as_ref().unwrap_or(&area.module);
+            if let Some(tag) = &door.tag {
+                tags.push((module.to_ascii_lowercase(), tag.clone()));
+            }
+            let Some(place) = door.place() else { continue };
+            // The door looks out of the area. The way back begins behind it.
+            for out in [-1.0, 0.0, 0.6] {
+                add(
+                    module,
+                    format!("{name} {out}"),
+                    place.point([out, 0.0, 0.0]),
+                );
+            }
+        }
+    }
+    let modules: std::collections::BTreeSet<&str> = (spots.iter().map(|spot| &*spot.module))
+        .chain(tags.iter().map(|(module, _)| &**module))
+        .collect();
+    let mut wrong = Vec::new();
+    for module in &modules {
+        let request = installer.request(module, None, 1);
+        let plan = installer.plan_without_encounters(&request);
+        let level = plan.map_err(|why| format!("{module}: {why}"))?.level;
+        for spot in spots.iter().filter(|spot| spot.module == **module) {
+            let stands = sim::standing_room(&level, spot.at);
+            if !stands.is_some_and(|at| (at[2] - spot.at[2]).abs() < OFF_FLOOR_M) {
+                wrong.push(format!(
+                    "{module} {} {:.2?}: {stands:.2?}",
+                    spot.what, spot.at
+                ));
+            }
+        }
+        for (_, tag) in tags.iter().filter(|(own, _)| own == module) {
+            let known = level
+                .module()
+                .is_some_and(|own| own.entry_for(Some(tag)).1.is_some());
+            if !known {
+                wrong.push(format!("{module} has no {tag}"));
+            }
+        }
+    }
+    check(
+        wrong.is_empty() && ships > 0,
+        match wrong.is_empty() {
+            true => format!(
+                "a character has room in all {} places of {ships} ships in {} areas",
+                spots.len(),
+                modules.len()
+            ),
+            false => wrong.join("; "),
+        },
+    )
+}
+
 fn planets(game: Game) -> Result<String, String> {
     let Ok(install) = kjk_game::installs::open(&kjk_game::discover(), game) else {
         return Ok("the game is not installed: skipped".into());

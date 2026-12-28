@@ -14,6 +14,7 @@ pub mod crew_orders;
 mod crowd;
 #[cfg(feature = "mods")]
 mod customs;
+pub mod decks;
 pub mod detail;
 #[cfg(feature = "mods")]
 mod display;

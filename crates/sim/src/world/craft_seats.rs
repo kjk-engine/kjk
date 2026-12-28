@@ -803,6 +803,15 @@ fn stand(world: &dyn CollisionWorld, from: Option<Vec3>, soles: Vec3) -> Option<
     })
 }
 
+/// Where the soles of a character are that is put at `soles` in the empty `level`, in metres.
+/// There is no place when something solid is around it, or when there is no ground under it.
+#[cfg(feature = "probes")]
+pub fn standing_room(level: &crate::world::Level, soles: Vec3) -> Option<Vec3> {
+    let found = level.with(None, |collision| stand(collision, None, soles));
+    let ([x, y, z], _) = found.filter(|(_, on_ground)| *on_ground)?;
+    Some([x, y, z + motion::SOLE_Z * UNIT])
+}
+
 /// The crafts in whose seats the characters of players sit.
 pub(crate) fn with_players(world: &mut World) -> BTreeSet<SimId> {
     let mut all = world.query_filtered::<&Attached, With<Avatar>>();
@@ -824,8 +833,11 @@ pub(crate) fn sits_down(
     (craft, nth): (SimId, u8),
 ) -> Result<Vec3, Notice> {
     let vehicles = vehicles(world);
-    // The middle of the inside is the middle of the craft.
-    let inside = RigidState::default();
+    let level = world.resource::<Static>().0.clone();
+    let vehicle = vehicles.iter().find(|vehicle| vehicle.id == craft);
+    let def = vehicle.and_then(|vehicle| level.vehicles().vehicle(vehicle.craft.class));
+    // The place of the seat is measured from the craft as somebody in the inside sees it.
+    let inside = def.map_or_else(RigidState::default, |def| def.seen_inside());
     let (which, on) = seat_for(world, person, &vehicles, (craft, nth), Some(&inside))?;
     let at = point(&vehicles[which].craft.body, on.local.pos.metres_f32());
     Ok(scale(at, 1.0 / UNIT))
@@ -982,10 +994,13 @@ pub(crate) fn rising(
 }
 
 /// Where the character `one` stands inside of its craft, a `def`, after it stood
-/// up, as its origin in units. `world` is the cell inside of the craft.
+/// up, as its origin in units. `world` is the cell inside of the craft. An area of the game is
+/// larger than its ship, so its walls can stand between a seat and its exits.
 pub(crate) fn way_inside(world: &mut World, def: &VehicleDef, one: &Rising) -> Option<Vec3> {
     let (people, vehicles) = (people(world), vehicles(world));
-    let place = (Some(one.at.pos.metres_f32()), &RigidState::default());
+    let ship = def.seen_inside();
+    let seat = point(&ship, one.at.pos.metres_f32());
+    let place = (def.inside_area().is_none().then_some(seat), &ship);
     let exits = def.exits_inside(usize::from(one.nth));
     Some(way_out(world, &people, one.id, &vehicles, place, &exits)?.0)
 }

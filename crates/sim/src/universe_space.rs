@@ -86,6 +86,13 @@ pub struct SpaceLife {
     /// The insides of ships that the universe made, each with the record of its ship
     /// (`crate::universe_insides`).
     pub(crate) rooms: BTreeMap<CellId, InternId>,
+    /// The ships whose inside is an area of the game that does not run yet, each with the name
+    /// of the module. Nobody can stand up from a seat of such a ship.
+    pub(crate) awaited: BTreeMap<SimId, String>,
+    /// The modules that ships need now, because they are the insides of the ships.
+    pub(crate) areas: BTreeSet<String>,
+    /// The modules inside of ships that the host could not load.
+    pub(crate) missing: BTreeSet<String>,
     /// The ships at a port of a station that leads into an area, each with the cell of the area.
     /// It follows from the crafts, so it is not saved.
     pub(crate) at_ports: BTreeMap<SimId, CellId>,
@@ -180,6 +187,17 @@ impl SpaceLife {
             out.u32(cell.0);
             ship.encode(out);
         }
+        out.u32(self.awaited.len() as u32);
+        for (ship, module) in &self.awaited {
+            out.u32(ship.0);
+            out.string(module);
+        }
+        for modules in [&self.areas, &self.missing] {
+            out.u32(modules.len() as u32);
+            for module in modules {
+                out.string(module);
+            }
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -228,6 +246,15 @@ impl SpaceLife {
             handoffs: HandoffMarks::decode(input)?,
             rooms: (0..input.u32()?)
                 .map(|_| Ok((CellId(input.u32()?), InternId::decode(input)?)))
+                .collect::<Result<_, DecodeError>>()?,
+            awaited: (0..input.u32()?)
+                .map(|_| Ok((SimId(input.u32()?), input.string()?)))
+                .collect::<Result<_, DecodeError>>()?,
+            areas: (0..input.u32()?)
+                .map(|_| input.string())
+                .collect::<Result<_, DecodeError>>()?,
+            missing: (0..input.u32()?)
+                .map(|_| input.string())
                 .collect::<Result<_, DecodeError>>()?,
             skyways: Skyways::decode(input)?,
             scenes: Scenes::decode(input)?,
@@ -920,7 +947,7 @@ impl Universe {
         floating: &[(SimId, usize)],
     ) -> Vec<BTreeSet<Seat>> {
         let homes = self.seat_cells();
-        let inside: BTreeMap<SimId, CellId> = self.insides();
+        let decks = self.decks();
         let Some(here) = self.cell_mut(cell) else {
             return vec![BTreeSet::new(); ships.len()];
         };
@@ -935,16 +962,14 @@ impl Universe {
                 let with: Vec<SimId> = std::iter::once(*ship)
                     .chain(riders.with(*ship).into_iter().map(|(id, _)| id))
                     .collect();
-                let aboard: Vec<CellId> = with
-                    .iter()
-                    .filter_map(|id| inside.get(id).copied())
-                    .collect();
+                let is_aboard =
+                    |home: &CellId| decks.get(home).is_some_and(|ship| with.contains(ship));
                 let beside = floating.iter().filter(|(_, near)| *near == nth);
                 (with.iter().chain(beside.map(|(id, _)| id)))
                     .filter_map(|id| people.get(id).copied())
                     .chain(
                         (homes.iter())
-                            .filter(|(_, home)| aboard.contains(home))
+                            .filter(|(_, home)| is_aboard(home))
                             .map(|(seat, _)| *seat),
                     )
                     .collect()

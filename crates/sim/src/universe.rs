@@ -1772,7 +1772,7 @@ impl Universe {
                     (frame.id, physics)
                 })
                 .collect(),
-            insides: Insides::new(self.insides().into_keys().collect()),
+            insides: Insides::new(self.ships_with_insides()),
             repairs: FromInside::new(self.repairs_inside(input)),
             places: self.places_for_mods(),
             own_ships: self.ships_for_scripts(),
