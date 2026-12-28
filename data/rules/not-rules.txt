@@ -2294,3 +2294,6 @@ crates/vehicle_handling/src/wheeled.rs TURN_GRIP  # How much of the grip a turn 
 crates/vehicle_handling/src/wheeled.rs TURN_RADIUS  # model key index in KEYS table
 crates/vehicle_handling/src/wheeled.rs TURN_RESPONSE  # model key index in KEYS table
 crates/vehicle_handling/src/wheeled.rs WALL  # A surface that is steeper than this is a wall for a wheel. It is the cosine of the angle to the vehicle's top
+crates/sim/src/events.rs MOST_CHANGED_BYTES_PER_SECOND  # a limit for mods, above which a mod is named and nothing changes in the game
+crates/sim/src/world/mod_sync.rs EVERY_TICK_MS  # how long a row of a mod has to change before the mod is named for it
+crates/sim_world/src/native_hooks.rs FIRST_NATIVE  # the first number of the hooks of native crates
