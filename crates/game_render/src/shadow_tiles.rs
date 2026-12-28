@@ -850,7 +850,7 @@ fn atlas_for(cfg: ShadowAtlasConfig) -> Image {
 /// more (`OdysseyMaterial::alpha_is_coverage`). Hair on cards
 /// (`OdysseyMaterial::is_cut_hair`) casts strand by strand that way.
 pub(crate) fn casts(material: &OdysseyMaterial) -> Option<Option<AssetId<Image>>> {
-    let solid = (material.is_cut_hair()
+    let solid = ((material.is_cut_hair() && !crate::hair_show::never())
         || matches!(
             material.surface,
             Surface::Opaque | Surface::OpaqueAlpha | Surface::OpaqueEnvMasked
