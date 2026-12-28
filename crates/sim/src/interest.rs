@@ -371,6 +371,7 @@ impl<'a> Doors<'a> {
         let mut exact: BTreeSet<SimId> = has.always.iter().copied().chain(own).collect();
         if let Some(ship) = ship {
             exact.extend(ship.attached.map(|on| on.parent));
+            exact.extend(ship.tow.map(|tow| tow.craft));
             exact.extend(body.and_then(|body| body.contact.craft()));
             exact.extend(ship.pilot.and_then(|pilot| pilot.target));
             let seats = ship.seats.iter().flat_map(|seats| &seats.0);
@@ -385,6 +386,7 @@ impl<'a> Doors<'a> {
         for (id, craft) in &there.crafts {
             let Some(other) = &craft.body else { continue };
             let is_joined = craft.attached.is_some_and(|on| Some(on.parent) == own)
+                || craft.tow.is_some_and(|tow| Some(tow.craft) == own)
                 || own.is_some() && other.contact.craft() == own
                 || (craft.missile.as_ref()).is_some_and(|missile| {
                     own.is_some() && (missile.target == own || Some(missile.shooter) == own)

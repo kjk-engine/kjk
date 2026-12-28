@@ -12,11 +12,11 @@ use net::probes::Probes;
 use net::session::cells_msg::CellPlace;
 use net::session::probes::conditions;
 use net::session::server::CellAbout;
-use sim::interest::AddedInterest;
+use sim::interest::{AddedInterest, Doors};
 use sim::probe::{Checks, check};
-use sim::{CraftPos, Seat, Snapshot};
+use sim::{CraftPos, Seat, Snapshot, Universe};
 use sim_core::{CellId, InternId, SimId};
-use sim_world::craft::{CraftState, CraftSystems};
+use sim_world::craft::{CraftState, CraftSystems, Tow};
 use universe_host::host::{CellChange, Cells, Used};
 use universe_host::probes::rig::{Begun, Rig};
 
@@ -292,6 +292,50 @@ fn highest_rate() -> Result<String, String> {
     large.end(is_right, &said)
 }
 
+/// The ships near `own` of which the first player gets only rounded places.
+fn only_seen(universe: &mut Universe, own: SimId) -> Result<Vec<SimId>, String> {
+    let home = universe.entity_cell(own).ok_or("the ship is nowhere")?;
+    let cells = universe.active_cell_ids().into_iter();
+    let snapshots: BTreeMap<CellId, Arc<Snapshot>> = cells
+        .filter_map(|id| Some((id, Arc::new(universe.cell_mut(id)?.snapshot()))))
+        .collect();
+    let doors = Doors::of(universe);
+    let seen = doors.interest(Seat(0), &snapshots, &AddedInterest::default());
+    let space = seen.cells.iter().find(|cell| cell.cell == home);
+    let space = space.ok_or("the player does not see the fight")?;
+    Ok(space.drawn.iter().map(|craft| craft.id).collect())
+}
+
+/// Two crafts with a tow line between them pull at each other, so the player's computer needs
+/// both as they are.
+fn on_a_line() -> Result<String, String> {
+    let mut large = Large::gather(64)?;
+    let own = large.own[0];
+    let found = large.rig.change(|universe| -> Result<_, String> {
+        let before = only_seen(universe, own)?;
+        let [one, two] = *before.first_chunk().ok_or("every ship is close")?;
+        let mut holds = |from: SimId, to: SimId| -> Result<(), String> {
+            let cell = universe.entity_cell(from).ok_or("a ship is nowhere")?;
+            let cell = universe.cell_mut(cell).ok_or("its cell does not run")?;
+            (cell.sim_mut()).change_craft(from, |craft| craft.tow = Some(Tow { craft: to }));
+            Ok(())
+        };
+        holds(own, one)?;
+        holds(two, own)?;
+        let after = only_seen(universe, own)?;
+        Ok((
+            before.len(),
+            [one, two].map(|craft| !after.contains(&craft)),
+        ))
+    });
+    let (count, exact) = found?;
+    let said = format!(
+        "{count} ships were only seen at first. The one that the player's ship tows is sent as it is: {}. So is the one that tows the player's ship: {}",
+        exact[0], exact[1]
+    );
+    large.end(exact == [true, true], &said)
+}
+
 /// The probe group `far ships`.
 pub fn probes() -> Checks {
     vec![
@@ -301,5 +345,6 @@ pub fn probes() -> Checks {
             "a player with a highest rate loses the far ships first",
             highest_rate(),
         ),
+        ("both ends of a tow line", on_a_line()),
     ]
 }

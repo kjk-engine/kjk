@@ -430,8 +430,8 @@ with one module has the same bytes as before.
   is hidden.
 - Ships that a player only sees (`session::drawn`): the exact ships of a large fight would
   need more than 1 MB/s for each player. In open space a player therefore gets only some
-  ships as they are. These are the player's own ship, the ships that are docked to it, the
-  target of its crew, the missiles that follow it or that it fired, and up to 8 ships that
+  ships as they are. These are the player's own ship, the ships that are docked to it or on
+  a tow line with it, the target of its crew, the missiles that follow it or that it fired, and up to 8 ships that
   could touch it within half a second (`CellInterest::drawn` names all the others). Of the
   others the player gets a rounded place with 13 bytes. It has the position in steps of
   1/64 m, the rotation, and how far the engines are open. Within 8 km a ship gets a place in
