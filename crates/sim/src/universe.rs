@@ -49,7 +49,7 @@ use crate::campaign::CampaignState;
 use crate::campaign_merge::{self, Changes, Taken};
 use crate::cell_index::{self, CellIndex};
 use crate::cell_pool::CellPool;
-use crate::cell_world::CellWorld;
+use crate::cell_world::{CellWorld, FORGETS_EVERY};
 use crate::combat::damage::{Assessed, Blow, Member, PreResolved, Relation, Source, apply};
 use crate::combat::effects::sheet_now_with_rules;
 use crate::combat::fighter::Outcome;
@@ -371,6 +371,9 @@ fn collect_everybody_in(
 /// cell it was queued in.
 fn step_cell(cell: &mut CellWorld, tick: u64, input: &TickInput, msec: u32, reason: StepReason) {
     cell.free_the_gone();
+    if tick.is_multiple_of(FORGETS_EVERY) {
+        cell.forget_the_past();
+    }
     let id = cell.cell_id();
     let unnamed =
         |pending: &&mut Pending| pending.origin_cell == CellId::ROOT && id != CellId::ROOT;

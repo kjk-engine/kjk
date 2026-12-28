@@ -16,6 +16,7 @@ mod ids;
 mod interest;
 mod large_battles;
 mod loading;
+mod long_runs;
 mod missing_vehicle_pieces;
 mod mod_animations;
 mod mod_factions;

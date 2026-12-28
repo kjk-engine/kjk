@@ -150,6 +150,26 @@ fn carry(from: &mut State, to: &mut State, id: u32) {
     carry_effects(from, to, id);
 }
 
+/// Forgets the dead whose bodies are gone from the cell, with what they still held. `here` has the
+/// numbers of everybody in the cell. Somebody whose remains are still to come, or whose scripts
+/// still have something to do, is forgotten later.
+pub(crate) fn forget_the_dead(state: &mut State, here: &BTreeSet<u32>) {
+    let is_over = |id: &u32| {
+        !here.contains(id)
+            && !state.corpses.contains_key(id)
+            && !state.delayed.iter().any(|run| run.caller.0 == *id)
+            && !state.pending.iter().any(|run| run.caller.0 == *id)
+    };
+    let dead = state.watch.seen.iter().filter(|(_, last)| last.dead);
+    let gone: Vec<u32> = dead.map(|(id, _)| *id).filter(is_over).collect();
+    for id in gone {
+        carry(state, &mut State::default(), id);
+        for item in state.items.ids_held_by(id) {
+            state.items.remove(&item);
+        }
+    }
+}
+
 /// Takes the entries that are `mine` out of `list`, in their order.
 fn drawn<T, L>(list: &mut L, mine: impl Fn(&T) -> bool) -> L
 where
