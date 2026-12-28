@@ -6985,12 +6985,17 @@ fn dialogue_coop() {
 /// (`load_fades_in`), both issue 645, await approval. The check that a
 /// looping animation played until stopped outlives a `ClearAllActions` on
 /// its body (`loop_outlives_a_clear`, the broken droid 3CFD on Peragus)
-/// awaits approval. The checks that a creature whose file says
-/// `NotReorienting` does not turn at a line's start until a script calls
-/// `SetOrientOnClick` with TRUE on it, and that `SetOrientOnClick` with
-/// FALSE stops any creature from turning (`not_reorienting_no_turn`,
-/// `orient_on_click_over_file`, `orient_off_without_file`, issue 1003, the
-/// Exile's body on the Ebon Hawk's medbay bed), await approval. The check
+/// awaits approval. The checks that `NotReorienting` in a creature's file
+/// and `SetOrientOnClick` with FALSE leave its turns at the starts of lines
+/// alone (`orient_flag_turns_at_lines`, Kreia, Bao-Dur and the Handmaiden on
+/// the Ebon Hawk), that they stop its full turn to a player who clicks it
+/// (`orient_flag_gates_the_click`), and that a creature that cannot walk, one
+/// that lies down (issue 1003, the Exile's body on the Ebon Hawk's medbay
+/// bed) and the speakers on a computer's screen do not turn
+/// (`still_bodies_no_turn`), await approval. The check that a creature's
+/// first heartbeat can clear a jump which the area's `OnEnter` assigned to it
+/// (`first_heartbeat_clears_a_jump`, Saedhe on Dantooine) awaits approval.
+/// The check
 /// that a walk which reaches its corner during a sidestep walks straight on
 /// (`sidestep_ends_at_the_corner`, a walk west of the elevator in the Sith
 /// base on Taris) awaits approval. The check that a non-player's lines naming
@@ -7005,7 +7010,7 @@ fn dialogue_coop() {
 #[test]
 fn scene_mode() {
     approved_tests::init_stage_plugins();
-    probed("scene", &sim::scene_probes::all(), 166);
+    probed("scene", &sim::scene_probes::all(), 167);
 }
 
 /// The party's calls (I31): `sim::party::probes`, among them in combat,

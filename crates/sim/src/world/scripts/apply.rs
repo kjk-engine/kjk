@@ -355,7 +355,7 @@ pub(in crate::world) fn apply(
                     }
                 }
             }
-            Change::Jump { who, to, yaw } => {
+            Change::Jump { who, to, yaw, .. } => {
                 // KOTOR's jump, held world or not (`install::jump_place`):
                 // the mark on its walkmesh when it is free, else the first
                 // free place of the rings about it within `install::JUMP` (the party

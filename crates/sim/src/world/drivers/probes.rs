@@ -454,6 +454,9 @@ fn party_on(
     let mut world = SimWorld::new(config, level.clone()).map_err(|error| error.to_string())?;
     let mut start = world.snapshot();
     let mut state = world.script_state().clone();
+    // The companions came alive before the party made them its own, so the
+    // first heartbeat that waits for the first one is long over.
+    state.pending.retain(|event| event.script != AI_SIGNAL);
     let mut ids = [SimId(0); 2];
     for (npc, (number, template)) in (0u8..).zip(numbers.into_iter().zip(COMPANIONS)) {
         let entity = start

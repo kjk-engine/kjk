@@ -1510,7 +1510,7 @@ const GLOW_ROW: u16 = 2040;
 
 /// A creature's spawn script puts a visual on itself for a minute, its
 /// heartbeat clears its effects: the visuals' rows running after the spawn
-/// and after the first heartbeat (`Effects::visuals`).
+/// and after the first heartbeat of the regular period (`Effects::visuals`).
 fn kept_visual_scenario() -> Result<(Vec<u16>, Vec<u16>), String> {
     use crate::module::{ObjectData, Placement};
     use crate::{StepReason, TickInput, WorldConfig};
@@ -1556,6 +1556,11 @@ fn kept_visual_scenario() -> Result<(Vec<u16>, Vec<u16>), String> {
     let level = ground.with_module(data).with_scripts(library);
     let mut world = super::super::SimWorld::new(WorldConfig::one_seat(), level)
         .map_err(|error| error.to_string())?;
+    // The heartbeat that runs right behind the spawn script would clear the
+    // visual before it is seen. This is about a later one.
+    let mut state = world.script_state().clone();
+    state.pending.retain(|event| event.script != "probe_clear");
+    world.set_script_state(state);
     let input = TickInput::default();
     let mut rows = |steps: std::ops::Range<u64>| -> Result<Vec<u16>, String> {
         let mut last = None;
