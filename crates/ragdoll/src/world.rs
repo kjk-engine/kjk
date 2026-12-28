@@ -242,6 +242,8 @@ struct Ragdoll {
     spawned: Vec3,
     launched: bool,
     muscles: Muscles,
+    /// Where each body was when the ragdoll was put to sleep (`sleep`).
+    laid: Vec<Frame>,
     /// Since when it has lain still: how long (s), and where it was then.
     still: Option<(f32, Vec<Frame>)>,
     /// How long it has been all but down (s).
@@ -524,6 +526,7 @@ impl World {
             part_bodies,
             rider_bodies,
             muscles: Muscles::LIMP,
+            laid: Vec::new(),
             still: None,
             slow_for: 0.0,
             limp_for: 0.0,
@@ -593,18 +596,57 @@ impl World {
             .zip(places)
             .map(|(part, place)| place.point(part.solid.centre()).z)
             .fold(from.z, f32::max);
-        let floor = self
-            .crossings(from, from.with_z(top))
-            .filter(|(_, corners)| faces_up(corners))
-            .map(|(share, _)| from.z + (top - from.z) * share)
-            .max_by(f32::total_cmp);
-        if let Some(floor) = floor {
+        if let Some(floor) = self.floor_between(from, top) {
             let lift = Vec3::Z * (floor - lowest(&root.solid, *root_place));
             for place in &mut lifted {
                 place.translation += lift;
             }
         }
         lifted
+    }
+
+    /// The height of the highest floor between `from` and the point at
+    /// height `top` straight above it.
+    fn floor_between(&self, from: Vec3, top: f32) -> Option<f32> {
+        self.crossings(from, from.with_z(top))
+            .filter(|(_, corners)| faces_up(corners))
+            .map(|(share, _)| from.z + (top - from.z) * share)
+            .max_by(f32::total_cmp)
+    }
+
+    /// Raises each cut-off piece in `islands` (body indices of ragdoll
+    /// `slot`) until none of its bodies dips under the floor. The solid of
+    /// a foot cut near the ground is thinner than the foot was, so its
+    /// middle can start under the floor, and it then fell out of the level.
+    /// `places` is where each part was before the cut. A part whose middle
+    /// was already under the floor is left where it is.
+    fn clear_floor(&mut self, slot: usize, islands: &[Vec<usize>], places: &[Frame]) {
+        for island in islands {
+            let Some(ragdoll) = self.ragdolls.get(slot).and_then(Option::as_ref) else {
+                return;
+            };
+            let lift = island
+                .iter()
+                .filter_map(|&b| {
+                    let meta = &ragdoll.body_meta[b];
+                    let place = frame(self.physics.bodies.get(ragdoll.bodies[b])?.position());
+                    let whole = &ragdoll.template.parts[meta.orig_part].solid;
+                    let top = places[meta.orig_part].point(whole.centre()).z;
+                    let low = lowest(&meta.solid, place);
+                    let from = place.point(meta.solid.centre()).with_z(low);
+                    Some(self.floor_between(from, top.max(low))? - low)
+                })
+                .fold(0.0, f32::max);
+            if lift <= 0.0 {
+                continue;
+            }
+            for &b in island {
+                if let Some(rigid) = self.physics.bodies.get_mut(ragdoll.bodies[b]) {
+                    let to = rigid.translation() + vector(Vec3::Z * lift);
+                    rigid.set_translation(to, true);
+                }
+            }
+        }
     }
 
     /// Whether a part at `place` (world) dips under the floor beneath it.
@@ -1379,6 +1421,8 @@ impl World {
         ragdoll.part_bodies = part_bodies.clone();
         ragdoll.rider_bodies = rider_bodies.clone();
         ragdoll.sliced = true;
+        self.clear_floor(slot, &pos_islands, &places);
+        self.clear_floor(slot, &detached_neg_islands, &places);
 
         Some(SliceResult {
             part_split,
@@ -1669,9 +1713,11 @@ impl World {
             self.physics.step_with_events(&hooks, &());
             let mut slept: Vec<usize> = Vec::new();
             for (slot, ragdoll) in self.ragdolls.iter_mut().enumerate() {
-                if let Some(ragdoll) = ragdoll
-                    && settle(&mut self.physics.bodies, ragdoll)
-                {
+                let Some(ragdoll) = ragdoll else {
+                    continue;
+                };
+                lie_still(&mut self.physics.bodies, ragdoll);
+                if settle(&mut self.physics.bodies, ragdoll) {
                     slept.push(slot);
                 }
             }
@@ -1694,6 +1740,17 @@ impl World {
                 }
             }
         }
+    }
+
+    /// The greatest speed (m/s) of a body that is marked as asleep.
+    #[cfg(feature = "probes")]
+    pub fn asleep_speed(&self) -> f32 {
+        let handles = self.ragdolls.iter().flatten().flat_map(|r| &r.bodies);
+        handles
+            .filter_map(|&handle| self.physics.bodies.get(handle))
+            .filter(|body| body.is_sleeping())
+            .map(|body| body.linvel().length())
+            .fold(0.0, f32::max)
     }
 
     /// The other ragdolls in contact with ragdoll `slot`, by slot.
@@ -1809,14 +1866,34 @@ fn slow(bodies: &RigidBodySet, ragdoll: &Ragdoll) -> bool {
 }
 
 fn sleep(bodies: &mut RigidBodySet, ragdoll: &mut Ragdoll) {
+    ragdoll.laid.clear();
     for &handle in &ragdoll.bodies {
-        if let Some(body) = bodies.get_mut(handle) {
+        let laid = bodies.get_mut(handle).map(|body| {
             body.sleep();
-        }
+            frame(body.position())
+        });
+        ragdoll.laid.push(laid.unwrap_or(Frame::IDENTITY));
     }
     ragdoll.still = None;
     ragdoll.slow_for = 0.0;
     ragdoll.limp_for = 0.0;
+}
+
+/// Puts each sleeping body that moved in the last step back where `sleep`
+/// left it. Rapier puts bodies to sleep only together with all the bodies
+/// they touch. Until then it still moves a body that `sleep` marked, but
+/// without its contact with the floor. The body then fell, and once it was
+/// fast enough Rapier never put it to sleep and it left the level.
+fn lie_still(bodies: &mut RigidBodySet, ragdoll: &Ragdoll) {
+    for (&handle, laid) in ragdoll.bodies.iter().zip(&ragdoll.laid) {
+        let moved = bodies.get(handle).is_some_and(|body| {
+            body.is_dynamic() && body.is_sleeping() && body.linvel() != Vector::ZERO
+        });
+        if moved && let Some(body) = bodies.get_mut(handle) {
+            body.set_position(pose(*laid), false);
+            body.sleep();
+        }
+    }
 }
 
 /// Whether every body of the ragdoll sleeps. A body held in the ground

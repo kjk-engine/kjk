@@ -396,7 +396,8 @@ pub fn compose(
         Vec::new(),
         body.notes.clone(),
     );
-    let (mut fog, mut cameras, mut cutscene_models) = (None, Vec::new(), BTreeMap::new());
+    let (mut fog, mut cameras, mut cutscene_models, mut stunt_placeables) =
+        (None, Vec::new(), BTreeMap::new(), Default::default());
     let mut instance_models = BTreeMap::new();
     let mut lamps = Vec::new();
     let mut sun = None;
@@ -414,6 +415,8 @@ pub fn compose(
     let mut probes = Default::default();
     let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
+    let mut unlit_lightmaps = std::collections::BTreeSet::new();
+    let mut unlit_room_meshes = BTreeMap::new();
     let (mut water_sdf, mut surroundings, mut look) = (None, None, None);
     let mut builds = crate::area_builds::AreaBuilds::default();
     let mut name = body.label.clone();
@@ -429,6 +432,7 @@ pub fn compose(
         fog = module.fog;
         cameras = module.cameras;
         cutscene_models = module.cutscene_models;
+        stunt_placeables = module.stunt_placeables;
         lit = module.lit;
         rooms = module.rooms;
         own_fx = module.own_fx;
@@ -462,6 +466,8 @@ pub fn compose(
         baked = module.baked;
         dark_unlit = module.dark_unlit;
         stored_lightmaps = module.stored_lightmaps;
+        unlit_lightmaps = module.unlit_lightmaps;
+        unlit_room_meshes = module.unlit_room_meshes;
         water_sdf = module.water_sdf;
         surroundings = module.surroundings;
         look = module.look;
@@ -527,6 +533,8 @@ pub fn compose(
         area_data,
         dark_unlit,
         stored_lightmaps,
+        unlit_lightmaps,
+        unlit_room_meshes,
         water_sdf,
         surroundings,
         look,
@@ -547,6 +555,7 @@ pub fn compose(
         pull_backs,
         map,
         cutscene_models,
+        stunt_placeables,
         lit,
         blades,
         shown: Vec::new(),

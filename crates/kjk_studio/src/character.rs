@@ -1139,6 +1139,8 @@ pub(crate) fn build_character_scene(
             area_data: Default::default(),
             dark_unlit: false,
             stored_lightmaps: BTreeMap::new(),
+            unlit_lightmaps: Default::default(),
+            unlit_room_meshes: BTreeMap::new(),
             water_sdf: None,
             surroundings: None,
             look: None,
@@ -1163,6 +1165,7 @@ pub(crate) fn build_character_scene(
             pull_backs: Vec::new(),
             map: None,
             cutscene_models: BTreeMap::new(),
+            stunt_placeables: Default::default(),
             lit: true,
             blades: Vec::new(),
             shown: Vec::new(),
@@ -1568,7 +1571,7 @@ fn run_tier2_character_respawn(
             Batch {
                 bakes: true,
                 unowned: false,
-                arrived: false,
+                ..Batch::default()
             },
         );
         let (_, _) = spawner.model(
@@ -1757,7 +1760,7 @@ fn run_tier2_character_respawn(
         Batch {
             bakes: true,
             unowned: false,
-            arrived: false,
+            ..Batch::default()
         },
     );
     let mut spawned_nodes: Vec<Vec<Entity>> = Vec::with_capacity(scene.models.len() - stage_base);

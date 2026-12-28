@@ -116,7 +116,30 @@ pub fn swap_baked_light(
 fn is_lightmap(scene: &LoadedScene, name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let base = lower.strip_suffix(DIR_LIGHTMAP_SUFFIX).unwrap_or(&lower);
-    scene.stored_lightmaps.contains_key(base)
+    scene.stored_lightmaps.contains_key(base) || scene.unlit_lightmaps.contains(base)
+}
+
+/// Whether the synthesized unlit room mesh overrides in `shown` and `new` have
+/// identical mesh topology and lightmap assignments, allowing an in-place
+/// texture swap without rebuilding GPU vertex buffers.
+fn same_unlit_meshes(shown: &LoadedScene, new: &LoadedScene) -> bool {
+    if shown.unlit_lightmaps != new.unlit_lightmaps
+        || shown.unlit_room_meshes.len() != new.unlit_room_meshes.len()
+    {
+        return false;
+    }
+    shown.unlit_room_meshes.iter().all(|(model, before)| {
+        let Some(after) = new.unlit_room_meshes.get(model) else {
+            return false;
+        };
+        before.len() == after.len()
+            && before.iter().zip(after.iter()).all(|(a, b)| {
+                a.lightmap == b.lightmap
+                    && a.positions == b.positions
+                    && a.uv2 == b.uv2
+                    && a.indices == b.indices
+            })
+    })
 }
 
 /// What a texture must have in common with the one whose place it takes: its
@@ -192,6 +215,12 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
     if shown.dark_unlit != new.dark_unlit {
         return Err(
             "the new bake treats the surfaces with no lightmap otherwise (unlit.txt)".into(),
+        );
+    }
+    if !same_unlit_meshes(shown, new) {
+        return Err(
+            "the new bake changes the set or layout of synthesized unlit room lightmaps (unlit_maps.txt)"
+                .into(),
         );
     }
     let model =

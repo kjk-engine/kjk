@@ -14,8 +14,8 @@
 //! Only a character that wears a remade body goes this way (`needed`). Any
 //! other one is spawned in the frame after it was read, as before.
 
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
-use std::collections::btree_map::{BTreeMap, Entry};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::{Arc, PoisonError};
 
@@ -156,52 +156,6 @@ pub(crate) fn let_go(what: impl Send + 'static) {
         Some(pool) => pool.spawn(async move { drop(what) }).detach(),
         None => drop(what),
     }
-}
-
-/// Adds the textures `new` to `kept`. A texture that `kept` has already stays,
-/// and the second copy is let go.
-pub(crate) fn keep(kept: &mut BTreeMap<String, TextureIr>, new: BTreeMap<String, TextureIr>) {
-    let mut spare = Vec::new();
-    for (name, texture) in new {
-        match kept.entry(name) {
-            Entry::Vacant(place) => {
-                place.insert(texture);
-            }
-            Entry::Occupied(_) => spare.push(texture),
-        }
-    }
-    let_go(spare);
-}
-
-/// Adds the textures `new` of models that `scene` spawned in play to its
-/// textures, without their pixels, which the graphics card has. An emitter or
-/// another effect of a model still reads the pixels, so the textures of those
-/// keep them. A texture that `scene` kept without pixels gets them back when
-/// such an effect needs them now. What is left over is let go.
-pub(crate) fn keep_drawn(scene: &mut crate::viewer::LoadedScene, new: BTreeMap<String, TextureIr>) {
-    let effects: std::collections::HashSet<String> = (scene.own_fx.iter())
-        .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
-        .cloned()
-        .collect();
-    let (mut pixels, mut spare) = (Vec::new(), Vec::new());
-    for (name, mut texture) in new {
-        let needed = effects.contains(name.as_str());
-        if !needed {
-            pixels.push(crate::viewer::take_texture_pixels(&mut texture));
-        }
-        match scene.textures.entry(name) {
-            Entry::Vacant(place) => {
-                place.insert(texture);
-            }
-            Entry::Occupied(mut place)
-                if needed && place.get().mips.is_empty() && place.get().faces.is_empty() =>
-            {
-                spare.push(place.insert(texture));
-            }
-            Entry::Occupied(_) => spare.push(texture),
-        }
-    }
-    let_go((pixels, spare));
 }
 
 /// A character on its way into the scene. It is read on another thread first,

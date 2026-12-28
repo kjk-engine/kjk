@@ -150,10 +150,13 @@ pub(crate) fn resource_file(name: &str) -> bool {
             .is_some_and(|restype| restype != ResType::TXT)
 }
 
-/// A layer's name without its Workshop item's label: `modules/m01.mod` for
-/// `workshop/485537937/modules/m01.mod`.
+/// A layer's name without the label of its Workshop item or its mod
+/// (`ModLayer::label`): `modules/m01.mod` for
+/// `workshop/485537937/modules/m01.mod` and for `mod/k1cp/modules/m01.mod`.
 pub fn in_folder(name: &str) -> &str {
-    name.strip_prefix("workshop/")
+    ["workshop/", "mod/"]
+        .iter()
+        .find_map(|label| name.strip_prefix(label))
         .and_then(|rest| rest.split_once('/'))
         .map_or(name, |(_, rest)| rest)
 }

@@ -1634,3 +1634,61 @@ fn pack_lods_refuses_long_stem_and_writes_model_toml_for_explicit_names() {
     assert!(toml_text.contains("lod2 = \"twelve_l2\""));
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+fn patch_u32(buf: &mut [u8], at: usize, value: u32) {
+    buf[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn read_u32(buf: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(buf[at..at + 4].try_into().expect("4 bytes"))
+}
+
+#[test]
+fn anim_root_and_mdx_fallback_handle_modded_models() {
+    let model = synthetic_character();
+    let opts = WriteOptions::for_game(GameTarget::Kotor1);
+    let (mut mdl, mdx) = write_model(&model, &opts).expect("write synthetic model");
+
+    // Offset 12 starts the geometry header; model header is at +80, anim_root at +88.
+    let anim_root_field = 12 + 80 + 88;
+    patch_u32(&mut mdl, anim_root_field, 0);
+    let zero_anim = Model::parse(&mdl, &mdx).expect("parse with anim_root == 0");
+    fn all_animated(node: &Node) -> bool {
+        node.animated && node.children.iter().all(all_animated)
+    }
+    assert!(
+        all_animated(&zero_anim.root),
+        "anim_root == 0 must mark every node animated"
+    );
+
+    // Non-matching non-zero anim_root also falls back to marking the tree animated.
+    patch_u32(&mut mdl, anim_root_field, 0xDEAD_BEE0);
+    let bad_anim = Model::parse(&mdl, &mdx).expect("parse with unmatched anim_root");
+    assert!(
+        all_animated(&bad_anim.root),
+        "unmatched anim_root must mark every node animated"
+    );
+
+    // A valid sub-root offset (e.g. `torso_g`) preserves `animated == false` on ancestors.
+    let root_off = read_u32(&mdl, 12 + 40) as usize;
+    let children_off = read_u32(&mdl, 12 + root_off + 44) as usize;
+    let torso_off = read_u32(&mdl, 12 + children_off);
+    patch_u32(&mut mdl, anim_root_field, torso_off);
+    let sub_anim = Model::parse(&mdl, &mdx).expect("parse with valid sub-root anim_root");
+    assert!(!sub_anim.root.animated, "root above anim_root stays static");
+    let torso = sub_anim
+        .root
+        .children
+        .iter()
+        .find(|n| n.name == "torso_g")
+        .expect("torso_g child");
+    assert!(torso.animated, "anim_root node is animated");
+    assert!(
+        torso.children.iter().all(all_animated),
+        "descendants of anim_root are animated"
+    );
+
+    // Empty MDX or zeroed mdx_data_bitmap must not fail trying to read MDX strides.
+    let empty_mdx = Model::parse(&mdl, &[]).expect("parse with empty mdx falls back cleanly");
+    assert!(!empty_mdx.root.children.is_empty());
+}

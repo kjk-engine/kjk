@@ -38,9 +38,7 @@ use kjk_game::vram_pool::{AssetTexturePool, image_vram_bytes, mesh_vram_bytes};
 use crate::cell_streamer::AdoptedStage;
 use crate::material::OdysseyMaterial;
 use crate::saber_capsule::{CapsuleMaterial, Looks};
-use crate::spawn::{
-    BuiltCell, CellSite, LateSway, ModelAssets, Out, Stores, Sway, build_cell, fill_cutouts,
-};
+use crate::spawn::{BuiltCell, CellSite, LateSway, ModelAssets, Out, Stores, Sway, build_cell};
 
 /// The most frames in a row for which a hidden cell waits for video memory.
 /// `vram_pressure::enforce_vram_pressure` frees memory every eighth frame, and the
@@ -380,7 +378,7 @@ fn make(
         (&mut images, Some(&mut pool)),
         &mut Out::Parts(&mut list),
     );
-    fill_cutouts(&scene.images, &mut images);
+    scene.images.fill_cutouts(&mut images);
     drop(scene);
     let (steps, loan) = list.into_steps()?;
     let images = VecDeque::from(images.into_assets());

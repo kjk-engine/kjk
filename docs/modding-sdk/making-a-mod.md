@@ -207,7 +207,7 @@ kjk mod preview kylo-saber w_lghtsbr_001
 | `--turn 8` | Takes 8 pictures of each thing, from as many sides. The number can be from 1 to 16, and it is 4 without this option. |
 | `--out <folder>` | Writes the pictures to this folder. Without this option they go to a folder of the mod manager. kjk keeps them there for 7 days, up to 1 GB, and removes older ones by itself. It always keeps the pictures of the newest run of each mod. |
 | `--stock <texture>` | Writes one of the game's own textures as a flat picture, as it is without the mod. Use it as the base of a new texture. The answer also has the settings from the texture's `.txi` file. KOTOR's menus show the pictures of KOTOR II, so this option finds those too for a KOTOR mod. It needs KOTOR II on the computer for them, and the answer says so when KOTOR II is not there. |
-| `--in-profile` | Uses the other mods of the active profile too. A mod that needs other mods needs this option. |
+| `--in-profile` | Uses the other mods of the active profile too. Without this option the game has only the mod and the mods that it needs. Those come from the active profile, also when they are off there. |
 | `--json` | Prints the answer as one JSON object. |
 
 The pictures are made in a second process with its own settings and saves. A file that crashes the game ends as an error message, and the player's settings and saves stay as they are.
@@ -218,7 +218,7 @@ The pictures are made in a second process with its own settings and saves. A fil
 kjk mod try kylo-saber
 ```
 
-`kjk mod try` starts the game with only this mod, plays for a few seconds and takes pictures. It opens no window and makes no sound. The game uses its own settings and saves for this, so the player's saves stay as they are. The game ends by itself. When it hangs, kjk stops it after three minutes.
+`kjk mod try` starts the game with only this mod and the mods that it needs, plays for a few seconds and takes pictures. It opens no window and makes no sound. The game uses its own settings and saves for this, so the player's saves stay as they are. The game ends by itself. When it hangs, kjk stops it after three minutes.
 
 Without an option kjk tries the first of these things that the mod adds:
 
@@ -228,7 +228,11 @@ Without an option kjk tries the first of these things that the mod adds:
 4. A change to an area. The pictures show the place where the player comes into the area, and each new thing from three sides.
 5. Files for the menus or the music. The pictures show the main menu and five other screens.
 
-Any other mod is tried in a fight in the test area. When the mod has more to try, the answer lists the options for it.
+A mod that has none of these, and that changes only rules, tables, pictures, models or code, is tried in a fight in the test area.
+
+For any other mod, such as one with only scripts, kjk cannot tell where in the game its changes show. It starts a new game with the mod and says so in `notes`. The scripts of the mod run there. The pictures show the new game after 2, 8, 20 and 40 seconds.
+
+When the mod has more to try, the answer lists the options for it.
 
 | Option | What it does |
 | --- | --- |
@@ -239,8 +243,10 @@ Any other mod is tried in a fight in the test area. When the mod has more to try
 | `--quest <tag>=<entry>` | Starts with the quest at this journal entry. `--quest my_quest=20` starts with entry 20 of the quest `my_quest`. |
 | `--script <script>` | Runs this script and prints each function that it calls. `--on <tag>` runs it for that object. Without `--on` it runs for the player. |
 | `--module <module>` | Uses this module of the game for the conversation, the script or the pictures of an area. |
+| `--start new-game` | Starts a new game with the scripts of the mod, and takes the four pictures of it. With `--window` the game opens at its main menu, and the player chooses New Game there. No other option of what to try goes with it. |
+| `--start test-area` | Starts in the test area with an enemy. The character has the first item or Force power of the mod. For a mod without one, the character fights the enemy. |
 | `--menus` | Shows the main menu, the screen while the player plays, and the equipment, inventory, character, journal and options screens. Use it for a mod that changes the menus and something else. |
-| `--in-profile` | Uses the other mods of the active profile too. A mod that needs other mods needs this option. |
+| `--in-profile` | Uses the other mods of the active profile too. Without this option the game has only the mod and the mods that it needs. Those come from the active profile, also when they are off there. |
 | `--out <folder>` | Writes the pictures to this folder. Without this option they go to a folder of the mod manager, which keeps them as long as the pictures of `kjk mod preview`. |
 | `--window` | Opens the game in a window, so that a person can play. The command ends when the game is closed. |
 | `--json` | Prints the answer as one JSON object. |
@@ -270,7 +276,7 @@ The first command runs the conversation twice. The first time it prints each lin
 
 ## Opening the mod in kjk Studio
 
-kjk Studio shows levels, conversations, items and quests. `kjk-studio <folder>` opens the mod in that folder, also when Studio did not make it. When kjk Studio is open already, or still starts, that Studio opens the mod and the second start ends. The templates `area`, `conversation`, `quest`, `item`, `saber` and `armor` have something that Studio shows. The answer of the tool `my_mods` has `studio` for each mod. It is `true` when Studio can show something of the mod.
+kjk Studio shows levels, conversations, items and quests. `kjk-studio <folder>` opens the mod in that folder, also when Studio did not make it. When kjk Studio is open already, or still starts, that Studio opens the mod and the second start ends. The templates `area`, `conversation`, `quest`, `item`, `saber` and `armor` have something that Studio shows. The answer of the tool `my_mods` has `studio` for each mod. It is `true` when Studio can show something of the mod. It also has `starts`, which lists where `kjk mod try --start` can start with the mod, the best place first.
 
 Studio keeps the comments and fields that it does not know. [The guide of kjk Studio](studio/GUIDE.md) describes this under "Opening a Mod That Was Made Elsewhere".
 
@@ -386,7 +392,7 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 | `my_mods` | none | The mods in My mods, with the folder, the game, the template and the profiles of each one. `studio` says whether kjk Studio can show something of the mod. |
 | `check` | `mod` | `ok`, `sim_impact`, the counts of each kind of file, the errors and warnings, and the `notes` for a mod that the player wants to publish. |
 | `preview` | `mod`, `name`, `turn`, `stock`, `in_profile` | The pictures, and the size, the place of the hand, the blades, the end of the barrel and the textures of each thing. |
-| `try` | `mod`, `give`, `power`, `talk`, `picks`, `quests`, `script`, `on`, `module`, `menus`, `in_profile`, `window` | The pictures, and the parts that "Trying the mod in the game" lists. |
+| `try` | `mod`, `give`, `power`, `talk`, `picks`, `quests`, `script`, `on`, `module`, `menus`, `start`, `in_profile`, `window` | The pictures, and the parts that "Trying the mod in the game" lists. |
 | `build` | `mod` | The files that kjk converted and the modules that it built. |
 | `pack` | `mod`, `out` | The file in `output`, and the converted and left out files. The mod needs no package, so an AI uses this tool only when the player asks for such a file. |
 

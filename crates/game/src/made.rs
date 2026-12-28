@@ -856,7 +856,7 @@ impl Made {
         }
         spawner.animate();
         drop(spawner);
-        crate::arrival::keep_drawn(scene, prop.textures);
+        scene.retain_runtime_textures(prop.textures);
         (roots[0], first..scene.models.len())
     }
 
@@ -1295,7 +1295,7 @@ fn spawned(
     spawner.animate();
     drop(spawner);
     cargo.repack(&scene.images);
-    crate::arrival::keep_drawn(scene, textures);
+    scene.retain_runtime_textures(textures);
     crate::arrival::let_go(cargo);
     (view, arms, body, first..scene.models.len())
 }

@@ -55,6 +55,7 @@ const GROUPS: &[Group] = &[
     ("video memory", kjk_game::video_memory::probes),
     ("video memory authority", video_memory_authority_probes),
     ("background pipelines", kjk_game::pipelines::background_probes),
+    ("fsr context", kjk_game::fsr_release_probes),
     ("klm lightmap", klm_lightmap_probes),
     ("fitted lights", game_render::fitted_lights::probes),
     ("light probes", kjk_game::light_probes::probes::probes),
@@ -249,6 +250,10 @@ const GROUPS: &[Group] = &[
         game_action_hud::block_reticle_view::probes,
     ),
     ("equip numbers", kjk_game::character::probes),
+    (
+        "kept item lists",
+        kjk_game::character::kept_item_probes::probes,
+    ),
     (
         "target block point",
         kjk_game::target_view::menu_node_probes,
@@ -601,6 +606,10 @@ fn world_streaming_m1_probes() -> sim::probe::Checks {
     checks.push((
         "spike 15: Bevy forget_scene_textures pruning, own_fx emitter retention & Studio opt-out (B3)",
         game_render::spawn::verify_pruning_invariants(),
+    ));
+    checks.push((
+        "spike 16: post-strip standalone Spawner::sharing GPU reuse, cubemap/normal metadata & CellMember isolation",
+        game_render::spawn::verify_post_strip_sharing_invariants(),
     ));
     checks
 }

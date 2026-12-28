@@ -1173,6 +1173,140 @@ mod hud_model_tests {
         );
     }
 
+    /// K1's Sonic Emitter as a test item: a plot item the party carries,
+    /// worn in no slot, that casts `spells.2da` row 68 on its user with no
+    /// end of uses (`ItemSpell` cost 13).
+    const SONIC_ROW: u16 = 68;
+
+    /// A `spells.2da` row that no item kind takes, like the Sonic Emitter's,
+    /// but whose impact script the level does not have.
+    const UNSCRIPTED_ROW: u16 = 80;
+
+    /// A library with the Sonic Emitter and its impact script, and two items
+    /// that are not devices. A droid's item casts the same row but only a
+    /// droid may use it. A second plot item casts `UNSCRIPTED_ROW`, whose
+    /// impact script the library does not have.
+    fn device_library() -> Arc<Library> {
+        let device = |template: &str, row: u16, droids: Option<bool>| {
+            let mut facts = ItemFacts::plain(template);
+            facts.spell = Some(ItemSpell { row, cost: 13 });
+            facts.droids = droids;
+            facts
+        };
+        let mut impacts = vec![String::new(); usize::from(UNSCRIPTED_ROW) + 1];
+        impacts[usize::from(SONIC_ROW)] = "k_pman_sonic".into();
+        impacts[usize::from(UNSCRIPTED_ROW)] = "no_such_script".into();
+        let mut script = script_ncs::asm::Asm::default();
+        script.op(fmt_odyssey::ncs::Op::Retn);
+        let scripts = BTreeMap::from([("k_pman_sonic".to_string(), script.build())]);
+        let talents = Talents {
+            impacts,
+            ..Talents::default()
+        };
+        let items = Catalog::new([
+            device("man28_sonic", SONIC_ROW, None),
+            device("droid_sonic", SONIC_ROW, Some(true)),
+            device("no_script", UNSCRIPTED_ROW, None),
+        ]);
+        Arc::new(Library::new(ScriptCatalog::default(), scripts, talents).with_items(items))
+    }
+
+    /// The original games list an item the party carries and uses on its
+    /// user, such as K1's Sonic Emitter, in the personal action menu's slot
+    /// for other items. Classic mode lists it in K1's stims and shields slot
+    /// and in TSL's shields slot, with no count. Clicking the slot, or
+    /// confirming it on the gamepad, sends the inventory's own use of the
+    /// item (`Action::UseItem`) by the character on itself, and no Classic
+    /// action. An item only a droid may use is not listed for a human, and
+    /// neither is an item whose row has no impact script.
+    #[test]
+    fn carried_device_listed_and_used_in_classic_item_menu() {
+        use game_rtwp_hud::kotor_hud_model::HudBarAction;
+        approved_tests::init_stage_plugins();
+        for row in [SONIC_ROW, UNSCRIPTED_ROW] {
+            let kind = sim::combat::items::use_of(row);
+            assert_eq!(kind, None, "row {row} must be one no item kind takes");
+        }
+        let lib = device_library();
+        let mut snapshot = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena())
+            .expect("arena world")
+            .snapshot();
+        let goods = Arc::make_mut(&mut snapshot.goods);
+        for (id, template) in [
+            (611, "man28_sonic"),
+            (612, "droid_sonic"),
+            (613, "no_script"),
+        ] {
+            let mut item = make_item(template, PARTY, None, 1);
+            item.plot = true;
+            goods.items.push((id, item));
+        }
+        let sheet = Sheet::commoner();
+        let fighter = Fighter::of(&sheet);
+        let own = 1;
+        let layouts = [
+            ("K1", record::HudSlotKind::K1_DEFAULT, 2),
+            ("TSL", record::HudSlotKind::TSL_DEFAULT, 3),
+        ];
+        for (game, layout, slot) in layouts {
+            let mut model = KotorHudModel::default();
+            model.rebuild_bar(
+                None,
+                &snapshot,
+                (SimId(own), &sheet, &fighter),
+                Some(&lib),
+                layout,
+            );
+            let listed: Vec<(usize, HudBarAction)> = (model.bar_slots.iter().enumerate())
+                .flat_map(|(at, entries)| entries.iter().map(move |entry| (at, entry.action)))
+                .collect();
+            let sonic = HudBarAction::Device {
+                item_id: 611,
+                spell_row: SONIC_ROW,
+            };
+            assert_eq!(listed, [(slot, sonic)], "{game}: the menu lists {listed:?}");
+            assert_eq!(model.bar_slots[slot][0].count, None, "{game}: no count");
+            assert_eq!(
+                model.confirm_bar_slot(slot, own),
+                None,
+                "{game}: no Classic action"
+            );
+
+            let used = Action::UseItem {
+                who: own,
+                item: 611,
+                target: own,
+            };
+            let mut clicked: (Vec<String>, Vec<Action>) = Default::default();
+            assert!(model.handle_ui_event(
+                UiEventKind::Click,
+                "rtwp_action_slot",
+                slot as i32,
+                own,
+                |name, _| clicked.0.push(name.into()),
+                |action| clicked.1.push(action),
+            ));
+            let mut pressed: (Vec<String>, Vec<Action>) = Default::default();
+            model.selected_bar_slot = slot;
+            model.handle_bar_gamepad_nav(
+                false,
+                false,
+                false,
+                false,
+                true,
+                own,
+                |name, _| pressed.0.push(name.into()),
+                |action| pressed.1.push(action),
+            );
+            let want = (Vec::<String>::new(), vec![used]);
+            assert_eq!(clicked, want, "{game}: a click sends the inventory's use");
+            assert_eq!(
+                pressed, want,
+                "{game}: the gamepad sends the inventory's use"
+            );
+        }
+    }
+
     #[test]
     fn mouse_and_gamepad_reach_identical_target_entries_and_payloads() {
         approved_tests::init_stage_plugins();
@@ -1230,6 +1364,7 @@ mod hud_model_tests {
             0,
             1,
             |k, p| mouse_sent.push((k.into(), p)),
+            |_| {},
         ));
         assert!(mouse_model.handle_ui_event(
             UiEventKind::Click,
@@ -1237,6 +1372,7 @@ mod hud_model_tests {
             0,
             1,
             |k, p| mouse_sent.push((k.into(), p)),
+            |_| {},
         ));
 
         let mut pad_sent: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1257,12 +1393,26 @@ mod hud_model_tests {
 
         mouse_sent.clear();
         pad_sent.clear();
-        mouse_model.handle_ui_event(UiEventKind::WheelDown, "rtwp_target_slot", 1, 1, |k, p| {
-            mouse_sent.push((k.into(), p));
-        });
-        mouse_model.handle_ui_event(UiEventKind::Click, "rtwp_target_slot", 1, 1, |k, p| {
-            mouse_sent.push((k.into(), p));
-        });
+        mouse_model.handle_ui_event(
+            UiEventKind::WheelDown,
+            "rtwp_target_slot",
+            1,
+            1,
+            |k, p| {
+                mouse_sent.push((k.into(), p));
+            },
+            |_| {},
+        );
+        mouse_model.handle_ui_event(
+            UiEventKind::Click,
+            "rtwp_target_slot",
+            1,
+            1,
+            |k, p| {
+                mouse_sent.push((k.into(), p));
+            },
+            |_| {},
+        );
         pad_model.handle_gamepad_nav(false, true, false, true, true, |k, p| {
             pad_sent.push((k.into(), p));
         });
@@ -1276,9 +1426,16 @@ mod hud_model_tests {
 
         mouse_sent.clear();
         pad_sent.clear();
-        mouse_model.handle_ui_event(UiEventKind::Click, "rtwp_target_slot", 2, 1, |k, p| {
-            mouse_sent.push((k.into(), p));
-        });
+        mouse_model.handle_ui_event(
+            UiEventKind::Click,
+            "rtwp_target_slot",
+            2,
+            1,
+            |k, p| {
+                mouse_sent.push((k.into(), p));
+            },
+            |_| {},
+        );
         pad_model.handle_gamepad_nav(false, true, false, false, true, |k, p| {
             pad_sent.push((k.into(), p));
         });
@@ -1520,9 +1677,18 @@ mod hud_model_tests {
         };
         let mut sent = Vec::new();
         // Cycle slot 0 down to Advanced Medpac and confirm.
-        bar_model.handle_bar_gamepad_nav(false, false, false, true, true, 1, |k, p| {
-            sent.push((k.to_string(), p));
-        });
+        bar_model.handle_bar_gamepad_nav(
+            false,
+            false,
+            false,
+            true,
+            true,
+            1,
+            |k, p| {
+                sent.push((k.to_string(), p));
+            },
+            |_| {},
+        );
         assert_eq!(bar_model.selected_bar_slot, 0);
         assert_eq!(bar_model.bar_indices[0], 1);
         assert_eq!(sent.len(), 2);
@@ -1540,9 +1706,18 @@ mod hud_model_tests {
 
         // Step right to slot 1 (Force Heal) and confirm.
         sent.clear();
-        bar_model.handle_bar_gamepad_nav(false, true, false, false, true, 1, |k, p| {
-            sent.push((k.to_string(), p));
-        });
+        bar_model.handle_bar_gamepad_nav(
+            false,
+            true,
+            false,
+            false,
+            true,
+            1,
+            |k, p| {
+                sent.push((k.to_string(), p));
+            },
+            |_| {},
+        );
         assert_eq!(bar_model.selected_bar_slot, 1);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "use_power");

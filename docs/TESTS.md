@@ -271,6 +271,19 @@ have the tools for makers of mods. The two tests of `mod_assets_memory`,
 proposed and approved on the same days, count the memory that the conversion of models and
 pictures reserves. The tests that open the game or its data need
 `--features rig`, and CI does not run those.
+Six of these tests changed on 2026-12-27 and wait for approval.
+`a_trial_shows_what_the_mod_adds` has the two places where a trial can start.
+A mod with only scripts, or with nothing that kjk knows, now starts a new game
+and no fight. `a_trial_says_what_it_does_not_find` has two more refusals. The
+test of `trial_profile` in `mod_manager_m5_preview` expects that a mod gets the
+mods that it needs from the active profile, where kjk refused the trial before.
+The test of `my_mods` in `mod_manager_m5_tools` has the field `starts`.
+`the_card_shows_the_close_up_of_an_item` has a new game, whose last picture is
+the one for the card. `a_trial_says_how_fast_the_player_runs` now also passes
+when it runs alone.
+`phase1_profile_tslpatch` has two more checks, proposed on the same day. The
+creatures in a whole module of a profile's mod, and the scripts in the mod's
+`override/` folder, are among the names that scripts may use.
 The 116 tests of kjk Studio in the mod manager were proposed on 2026-12-23 and
 approved on 2026-12-24. 114 of them are in the 13 files `mod_manager_m6_*.rs` in
 `crates/approved_tests/tests/suite`, and each file says at its top what its

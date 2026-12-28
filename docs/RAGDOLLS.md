@@ -168,6 +168,15 @@ deterministic and costs the sim nothing. Rapier, 120 steps a second.
   let go, with no hold and no tone. It is all but down. It has been all
   but down for at least 0.5 s (`world::SLOW_FOR_TOGETHER`). The bodies
   touching those go to sleep too, and so on.
+- Rapier puts bodies to sleep only together with every body they touch.
+  A body that `sleep` marked before that was still moved each step, but
+  without its contact with the floor, so it sank into the floor or fell out
+  of the level. `lie_still` now puts such a body back where it was laid
+  until Rapier puts it to sleep (the `still_asleep` probe).
+- The death clips of some droids and turrets hide a part by throwing its
+  node 30 m to 10 km away (`AnimationIr::thrown`: a node keyed more than
+  20 m from its rest place). The ragdoll takes such a node at its rest
+  place, so the body falls where the droid stood.
 - A body that is still dying can stand still for a moment while its
   muscles hold it up. A sleeping body is no longer driven, and only a
   driven body with some hold wakes. Put to sleep beside a corpse, a dying
@@ -197,6 +206,10 @@ deterministic and costs the sim nothing. Rapier, 120 steps a second.
   limb hides behind its own body until it clears it), the way the blade went
   through it, tumbling about the blade's line; a piece over 5 kg as much
   slower as it is heavier (a head flies, half a body slumps off).
+- A piece cut off near the floor is raised until none of it is under the
+  floor (`clear_floor`). The solid of such a thin piece started with its
+  middle under the floor, and the piece fell out of the level (the
+  `low_cut` probe).
 - Where and when the blade went through: the striker's blade in the
   snapshots of the 250 ms up to the hit, nearest the joint. The sim pays a
   saber's hit when the blade has left the body, up to 80 ms later; the limb

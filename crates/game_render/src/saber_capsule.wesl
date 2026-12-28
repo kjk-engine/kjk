@@ -47,6 +47,9 @@ const CORE_BASE_V: f32 = 0.85;
 // Within how many glow radii behind the emitter the glow fades out. The
 // short fade keeps the glow's edge soft, inside the emitter's metal.
 const GLOW_BEHIND: f32 = 0.15;
+// Metres in one step of the mesh's tag, the length of the hilt's guard
+// (`saber_capsule::guard_tag`).
+const GUARD_STEP: f32 = 0.0001;
 // How much nearer than where the ray enters the tube the pixel's depth is
 // written (metres), so that a surface at that same depth does not hide it.
 const ENTRY_BIAS: f32 = 0.002;
@@ -56,7 +59,8 @@ struct Varyings {
     @location(0) world_position: vec3<f32>,
     // The emitter, and the tube's radius.
     @location(1) @interpolate(flat) emitter: vec4<f32>,
-    @location(2) @interpolate(flat) tip: vec3<f32>,
+    // The tip, and how far past the emitter the hilt's guard reaches.
+    @location(2) @interpolate(flat) tip: vec4<f32>,
 }
 
 // The stretch of the ray (metres from the eye) inside the tube `radius`
@@ -141,12 +145,16 @@ fn shade(in: Varyings) -> Shaded {
     let ray = normalize(in.world_position - eye);
     let a = in.emitter.xyz;
     let radius = in.emitter.w;
-    let axis = in.tip - a;
+    let axis = in.tip.xyz - a;
     let len = max(length(axis), 1.0e-5);
     let along = axis / len;
     let core = capsule.part == PART_CORE;
     let top = select(len, max(len - radius, 0.0), core);
-    let back = -select(GLOW_BEHIND, CORE_BEHIND, core) * radius;
+    // The glow and the core's coloured edge are wider than the hilt's guard,
+    // so they start where the guard ends. The white inner core fits inside
+    // the guard and runs from the emitter.
+    let guard = min(in.tip.w, top);
+    let back = select(guard - GLOW_BEHIND * radius, -CORE_BEHIND * radius, core);
 
     let span = tube(eye, ray, a, along, top, radius, back, scene_distance(in.position, eye));
     if span.y <= span.x {
@@ -187,8 +195,8 @@ fn shade(in: Varyings) -> Shaded {
             // slightly into the emitter bore for oblique views, while fading
             // the wider colored fringe right at the mouth.
             let inner = 1.0 - smoothstep(0.30, 0.55, off);
-            let fade_end = -0.25 * radius * inner;
-            let fade_start = mix(-CORE_FRINGE_BEHIND * radius, back, inner);
+            let fade_end = mix(guard, -0.25 * radius, inner);
+            let fade_start = mix(guard - CORE_FRINGE_BEHIND * radius, back, inner);
             let fade = smoothstep(fade_start, fade_end, along_x);
             colour = coloured(texel) * fade * capsule.brightness;
         }
@@ -201,11 +209,11 @@ fn shade(in: Varyings) -> Shaded {
             let along_x = dot(x - a, along);
             // Keep the glow rounded at the base so its haze stays soft at the
             // emitter mouth.
-            let clamped = clamp(along_x, 0.0, top);
+            let clamped = clamp(along_x, guard, top);
             let off = length(x - (a + along * clamped)) / radius;
             if off < 1.0 {
                 let texel = textureSampleLevel(glow_texture, glow_sampler, vec2<f32>(0.5 + 0.5 * off, 0.5), 0.0);
-                let fade = smoothstep(back, 0.0, along_x);
+                let fade = smoothstep(back, guard, along_x);
                 sum += coloured(texel) * fade;
             }
         }
@@ -261,6 +269,7 @@ fn vertex(vertex: Vertex) -> Varyings {
     let half = max(length(reach), 1.0e-6);
     let line = reach * (max(half - radius, 0.0) / half);
     out.emitter = vec4<f32>(world_from_local[3].xyz - line, radius);
-    out.tip = world_from_local[3].xyz + line;
+    let guard = f32(mesh_functions::get_tag(vertex.instance_index)) * GUARD_STEP;
+    out.tip = vec4<f32>(world_from_local[3].xyz + line, guard);
     return out;
 }

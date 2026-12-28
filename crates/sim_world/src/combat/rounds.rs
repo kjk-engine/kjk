@@ -159,41 +159,65 @@ pub fn swing_name(class: u8, round: Round, variant: u8) -> String {
     format!("{set}{class}a{variant}")
 }
 
-/// A feat attack's clip name for an attacker of `class` (K1's executable,
-/// no choice): Critical Strike's line, Flurry's, Power Attack's, Force Jump's,
-/// and ranged Rapid Shot / Power Blast / Sniper Shot; none for another feat or
-/// class.
-pub fn feat_swing(feat: u16, class: u8) -> Option<String> {
+/// Ordered clip-name candidates for a feat attack by an attacker of `class`,
+/// from highest feat tier (`c` -> `b` -> base) down to K1-compatible fallback.
+pub fn feat_swing_candidates(feat: u16, class: u8) -> Vec<String> {
     use crate::combat::sheet::feats;
     if feats::RAPID_SHOT.contains(&feat) {
         return match class {
-            0 | 5..=9 => Some(format!("b{class}a2")),
-            _ => None,
+            0 | 5..=9 => vec![format!("b{class}a2")],
+            _ => Vec::new(),
         };
     }
     if feats::POWER_BLAST.contains(&feat) || feats::SNIPER_SHOT.contains(&feat) {
         return match class {
-            0 | 5..=9 => Some(format!("b{class}a1")),
-            _ => None,
+            0 | 5..=9 => vec![format!("b{class}a1")],
+            _ => Vec::new(),
         };
     }
-    let n = if feats::CRITICAL_STRIKE.contains(&feat) {
-        1
-    } else if feats::FLURRY_RANKS.contains(&feat) {
-        2
-    } else if feats::POWER_ATTACK.contains(&feat) {
-        3
+    let tier_of = |ranks: &[u16; 3]| ranks.iter().position(|&id| id == feat);
+    let (n, tier) = if let Some(t) = tier_of(&feats::CRITICAL_STRIKE) {
+        (1, t)
+    } else if let Some(t) = tier_of(&feats::FLURRY_RANKS) {
+        (2, t)
+    } else if let Some(t) = tier_of(&feats::POWER_ATTACK) {
+        (3, t)
     } else if feats::FORCE_JUMP.contains(&feat) {
-        4
+        (4, 0)
     } else {
-        return None;
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let push_tiers = |out: &mut Vec<String>, prefix: &str| {
+        if n != 4 {
+            if tier >= 2 {
+                out.push(format!("{prefix}{n}c"));
+            }
+            if tier >= 1 {
+                out.push(format!("{prefix}{n}b"));
+            }
+        }
+        out.push(format!("{prefix}{n}"));
     };
     match class {
-        1 if n == 2 => Some("g1a2".into()),
-        1 if n != 4 => Some("g1a1".into()),
-        2..=4 => Some(format!("f{class}a{n}")),
-        _ => None,
+        1 if n == 2 => out.push("g1a2".into()),
+        1 if n != 4 => out.push("g1a1".into()),
+        2..=4 => push_tiers(&mut out, &format!("f{class}a")),
+        UNARMED if n != 4 => {
+            push_tiers(&mut out, "f10a");
+            out.push(format!("g10a{n}"));
+            out.push(format!("g8a{n}"));
+            out.push("g8a1".into());
+        }
+        _ => {}
     }
+    out
+}
+
+/// A feat attack's preferred clip name for an attacker of `class`
+/// (`feat_swing_candidates`).
+pub fn feat_swing(feat: u16, class: u8) -> Option<String> {
+    feat_swing_candidates(feat, class).into_iter().next()
 }
 
 impl Table {
@@ -204,10 +228,11 @@ impl Table {
     }
 
     /// The row `by` swings or fires at `target`: its feat's clip where it uses
-    /// one that has one, else for ranged weapons `b{class}a{variant}` (falling
-    /// back to `b{class}a1`, e.g. `b0a1` for blaster-armed battle droids so
-    /// they never play melee `g0a1`/`g0a2`), else its melee round set at the
-    /// `variant` drawn by `die` (1 to the set's size).
+    /// one that has one (trying TSL tier-specific clips before lower tiers),
+    /// else for ranged weapons `b{class}a{variant}` (falling back to `b{class}a1`,
+    /// e.g. `b0a1` for blaster-armed battle droids so they never play melee
+    /// `g0a1`/`g0a2`), else its melee round set at the `variant` drawn by `die`
+    /// (1 to the set's size).
     pub fn swing(
         &self,
         (by, target): (Side, Side),
@@ -215,10 +240,11 @@ impl Table {
         die: impl FnOnce(u8) -> u8,
     ) -> Option<u16> {
         let class = by.class();
-        if let Some(row) = feat
-            .and_then(|feat| feat_swing(feat, class))
-            .and_then(|name| self.row(&name))
-        {
+        if let Some(row) = feat.and_then(|feat| {
+            feat_swing_candidates(feat, class)
+                .into_iter()
+                .find_map(|name| self.row(&name))
+        }) {
             return Some(row);
         }
         if by.ranged() {

@@ -50,6 +50,10 @@ pub struct Batch {
     /// A character that came in portions (`crate::arrival`). All its skinned
     /// meshes are among the shared ones (`SharedImages::body_meshes`).
     pub arrived: bool,
+    /// Standalone overlay view (`gui_scene`), outside any streamed world cell:
+    /// entities receive no `CellMember`, so world cell hiding and teardown
+    /// never touch them.
+    pub standalone: bool,
 }
 
 /// Spawns models: their meshes, materials and images made, their entities

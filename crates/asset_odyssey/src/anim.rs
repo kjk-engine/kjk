@@ -20,6 +20,12 @@ use crate::model::{Matrix, ModelIr};
 
 use mdl::{CONTROLLER_ORIENTATION as ORIENTATION, CONTROLLER_POSITION as POSITION};
 
+/// How far from its rest place (metres) a clip keys a node it throws out of
+/// sight (`AnimationIr::thrown`). In both games' death clips, the longest
+/// real movement of a node is 11.3 m, by the krayt dragon, and the shortest
+/// throw is 30 m, by the defense turrets.
+const THROWN_M: f32 = 20.0;
+
 #[derive(Debug, Clone)]
 pub struct NodeTrack {
     pub node: String,
@@ -221,6 +227,27 @@ impl AnimationIr {
             }
         }
         bound
+    }
+
+    /// Which of `model`'s nodes the clip throws out of sight: those it
+    /// keys further than `THROWN_M` from their rest place, with its
+    /// position keys times `scale`. KOTOR's droids and turrets hide a part
+    /// this way when their death blows it up. One clip throws a battle
+    /// droid's upper body 100 m away, and another throws an assassin
+    /// droid's body 10 km away.
+    pub fn thrown(&self, model: &ModelIr, scale: f32) -> Vec<bool> {
+        let far = |key: &[f32; 3]| {
+            let [x, y, z] = key.map(|v| v * scale);
+            x * x + y * y + z * z > THROWN_M * THROWN_M
+        };
+        self.bind(model)
+            .into_iter()
+            .map(|track| {
+                track
+                    .and_then(|track| self.tracks.get(track))
+                    .is_some_and(|track| track.positions.iter().any(|(_, key)| far(key)))
+            })
+            .collect()
     }
 
     /// A node's place and turn relative to its parent `at` seconds in,

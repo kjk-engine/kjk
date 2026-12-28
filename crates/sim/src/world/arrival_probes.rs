@@ -588,6 +588,21 @@ pub fn probes() -> Checks {
                 format!("seat {seat:?}, companions {mates:?}; {said}"),
             )
         });
+    let stacked =
+        super::drivers::probes::party_world(Guests::Avatars, 1).and_then(|(world, _, ids)| {
+            let (after, said) = install(world, &ledge)?;
+            let seat = after.body(crate::input::Seat(0)).ok_or("no seat")?.id;
+            let passing: Vec<[u32; 2]> = ids
+                .iter()
+                .filter_map(|id| after.entities.iter().find(|entity| entity.id == *id))
+                .filter_map(|entity| entity.player.map(|player| player.jam.passing))
+                .collect();
+            let through = |mate: &[u32; 2]| mate.contains(&(seat.0 | super::BODY));
+            told(
+                passing.len() == ids.len() && passing.iter().all(through),
+                format!("seat {seat:?}, the companions walk through {passing:x?}; {said}"),
+            )
+        });
     let bare = entry_in_void(proving_ground());
     let entry = ground_point(VOID.0, VOID.1, 0.0);
     let at_the_entry = arrive(&bare, 2).and_then(|(after, said)| {
@@ -612,6 +627,10 @@ pub fn probes() -> Checks {
         (
             "companions gather round the party's moved arrival, apart",
             companions,
+        ),
+        (
+            "companions with no room round the arrival walk through the player",
+            stacked,
         ),
         (
             "an entry with no walkmesh anywhere stands its seats at the entry",

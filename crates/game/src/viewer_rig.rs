@@ -805,6 +805,7 @@ fn load_with(
         cameras: Vec::new(),
         map: None,
         cutscene_models: BTreeMap::new(),
+        stunt_placeables: Default::default(),
         lit: false,
         blades,
         shown,

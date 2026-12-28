@@ -196,7 +196,7 @@ fn ragdoll_physics() {
             probe.measured
         );
     }
-    assert_eq!(probes.len(), 13);
+    assert_eq!(probes.len(), 15);
     assert!(
         probes.iter().all(|probe| probe.pass),
         "ragdoll probes failed"
@@ -468,7 +468,7 @@ fn view_stand_ins() {
     #[cfg(not(feature = "rig"))]
     println!("view_stand_ins skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("view stand-ins", &kjk_game::gui_scene::probes(), 6);
+    probed("view stand-ins", &kjk_game::gui_scene::probes(), 7);
 }
 
 /// Where a disruptor's beam aims from (`kjk_game::shot_fx::probes`). A
@@ -1264,16 +1264,17 @@ fn fight_light_rooms() {
 /// the camera is in that floor's room. Against a wall, over no floor, it
 /// is in every room with a floor whose bounds hold it, so a camera in the
 /// wall between two rooms shows what both rooms see. A sky's bounds do not
-/// count. Outside every room it is in none, and every room shows. Needs
-/// `--features rig`; no installs. (proposed 2026-11-15, #464; a fifth check
-/// proposed 2026-11-23, #638)
+/// count. Outside every room it is in none, and every room shows. In a
+/// minigame every room shows too. Needs `--features rig`; no installs.
+/// (proposed 2026-11-15, #464; a fifth check proposed 2026-11-23, #638; a
+/// sixth check proposed 2026-12-27, #1147)
 #[test]
 fn camera_rooms() {
     approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("camera_rooms skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("camera rooms", &kjk::probes::camera_rooms(), 5);
+    probed("camera rooms", &kjk::probes::camera_rooms(), 6);
 }
 
 /// What the capsule shadows send the shader (`kjk::probes::capsule_shadows`),
@@ -1376,8 +1377,10 @@ fn lighting_fingerprints_by_lightmap() {
 /// 513 of a map 512 texels wide is the middle of the second texel of the
 /// second row. The lightmaps `stored.txt` names read back in lower case.
 /// The backdrop made from a stored lightmap is each colour at half, with
-/// an alpha of 255. A room with no fill and no floor keeps its level.
-/// Needs `--features rig`; no installs (approved 2026-11-23).
+/// an alpha of 255. A room with no fill and no floor keeps its level. A
+/// floor tile on a lightmap four times as large as the stored one takes no
+/// light from the stored texels around it. Needs `--features rig`; no
+/// installs (approved 2026-11-23; the fourth check proposed 2026-12-27, #1214).
 #[test]
 fn stored_light_fill() {
     approved_tests::init_stage_plugins();
@@ -1387,7 +1390,7 @@ fn stored_light_fill() {
     probed(
         "stored light fill",
         &kjk_game::stored_fill::probes::probes(),
-        3,
+        4,
     );
 }
 
@@ -5648,7 +5651,10 @@ fn feat_picks() {
 /// client leaves it to the host. The power wheel lists offensive powers
 /// first. It leaves out what the player hid, lower tiers, and what is on
 /// the bar, except an item kind of which the character carries two or more
-/// different items. Mines are listed only with a rank in Demolitions. Choosing a feat
+/// different items. Mines are listed only with a rank in Demolitions. A
+/// device the party carries, such as the Sonic Emitter, is listed whenever
+/// it is not on the bar: when the bar was full as the device came, and after
+/// the player took it off the bar. Choosing a feat
 /// attack sets it for the weapon in hand. For two blades, a double-bladed
 /// weapon and empty hands, choosing it again turns it off. A single blade
 /// keeps no feat choice. A gun always uses a line the character
@@ -5661,7 +5667,7 @@ fn feat_picks() {
 #[test]
 fn action_bar_state() {
     approved_tests::init_stage_plugins();
-    probed("action bar", &sim::combat::bar_probes::probes(), 24);
+    probed("action bar", &sim::combat::bar_probes::probes(), 28);
 }
 
 /// The Force powers and feat attacks that the action bar and the power

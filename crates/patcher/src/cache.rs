@@ -23,8 +23,9 @@ pub const VPATCH_KEY_FORMAT: &str = "kjk-vpatch-v2";
 
 const OVERLAY_SUBDIR: &str = "files";
 const META_FILE: &str = "meta.json";
-// v3 records `PatchReport::whole_files`. An entry of v2 is patched again.
-const META_FORMAT: &str = "kjk-vpatch-meta-v3";
+// v4 rebuilds patches after fixing nested GFF lists, TypeId=ListIndex, and
+// unprefixed directive keys.
+const META_FORMAT: &str = "kjk-vpatch-meta-v4";
 const STREAM_HASH_ALL_THRESHOLD: usize = 64;
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);

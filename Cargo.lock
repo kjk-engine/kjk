@@ -479,6 +479,7 @@ dependencies = [
 name = "asset_odyssey"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "fmt_odyssey",
  "lz4_flex",
  "miniz_oxide 0.9.1",

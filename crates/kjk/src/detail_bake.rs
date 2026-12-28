@@ -15,7 +15,7 @@
 //! the sets. A bake on the CPU alone and a detail bake without lights were
 //! dropped on 24 November 2026 (`docs/LIGHTING-LOG.md`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -841,6 +841,24 @@ struct Stored {
     /// lightmap of the game files, whose room its name gives
     /// (`room_of_name`).
     room: Option<String>,
+    /// The manifest entry for a synthesized unlit room lightmap
+    /// (`asset_odyssey::unlit_lightmap`). `None` for vanilla, replacement, and
+    /// prop lightmaps.
+    unlit_room: Option<UnlitMap>,
+}
+
+/// What the bake knows of a synthesized unlit room lightmap (`Stored::unlit_room`).
+#[derive(Clone)]
+struct UnlitMap {
+    entry: asset_odyssey::unlit_lightmap::ManifestEntry,
+}
+
+impl Stored {
+    /// Whether this lightmap has no vanilla stored lightmap in the game's
+    /// files: a mod prop's lightmap or a synthesized unlit room lightmap.
+    fn has_no_stored(&self) -> bool {
+        self.prop.is_some() || self.unlit_room.is_some()
+    }
 }
 
 /// What the bake knows of a prop's lightmap (`Stored::prop`).
@@ -919,6 +937,7 @@ fn read_stored(resolver: &Resolver, name: &str) -> Option<Stored> {
         scale: SCALE,
         prop: None,
         room: None,
+        unlit_room: None,
     })
 }
 
@@ -1042,6 +1061,7 @@ fn new_lightmaps(
                 scale: SCALE,
                 prop: None,
                 room: Some(room.clone()),
+                unlit_room: None,
             });
         }
     }
@@ -1076,13 +1096,18 @@ fn alpha_covers(facts: &TextureFacts) -> bool {
 /// passes (`passes_light`) and for a decal, the mean alpha where the alpha
 /// says how much the texture covers (`alpha_covers`), and 1 otherwise.
 fn effective_coverage(facts: &TextureFacts, mean_alpha: f32) -> f32 {
-    if passes_light(facts) || facts.decal {
-        0.0
-    } else if alpha_covers(facts) {
-        mean_alpha
-    } else {
-        1.0
-    }
+    asset_odyssey::unlit_lightmap::effective_coverage(facts, mean_alpha)
+}
+
+/// Reads diffuse texture facts and effective opacity coverage with loose TXI
+/// resolution, matching the runtime viewer.
+fn diffuse_info_of(resolver: &Resolver, name: &str) -> Option<(TextureFacts, f32)> {
+    let parsed = resolver.texture(name)?;
+    let txi =
+        fmt_odyssey::texture::texture_txi(Some(&parsed), |restype| resolver.read(name, restype));
+    let texture = TextureIr::from_texture(&parsed, txi.as_ref())?;
+    let coverage = asset_odyssey::unlit_lightmap::effective_coverage_of(&texture);
+    Some((texture.facts, coverage))
 }
 
 /// Whether a pixel of alpha `alpha` stops light on a mesh with no lightmap
@@ -1542,6 +1567,19 @@ fn texels(
         })
         .collect();
     let new_maps = new_lightmaps(resolver, objects, &drawn, &trunks);
+    let mut used_lm_names: BTreeSet<String> = new_maps.keys().cloned().collect();
+    for (number, object) in objects.iter().enumerate() {
+        if matches!(object.owner, Owner::Room(_)) {
+            used_lm_names.extend(
+                meshes_of(number)
+                    .iter()
+                    .filter_map(|mesh| mesh.lightmap.as_deref())
+                    .map(str::to_ascii_lowercase),
+            );
+        }
+    }
+    let mut diffuse_infos: HashMap<String, Option<(TextureFacts, f32)>> = HashMap::new();
+    let mut seen_unlit_rooms: BTreeSet<String> = BTreeSet::new();
     let walkable_boxes: Vec<(Vec3, Vec3)> = objects
         .iter()
         .enumerate()
@@ -1607,7 +1645,93 @@ fn texels(
             continue;
         }
         let ir = &object.model.ir;
+        let mut unlit_parts: HashMap<usize, MeshIr> = HashMap::new();
+        if walkable[room] {
+            let room_lower = area.rooms[room].model.to_ascii_lowercase();
+            if seen_unlit_rooms.insert(room_lower.clone()) {
+                let room_meshes = meshes_of(number);
+                let switched_guard = SWITCHED
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let switched_map = switched_guard.as_ref();
+                let mut eligible_parts = Vec::new();
+                for (index, mesh) in room_meshes.iter().enumerate() {
+                    let switched = switched_map
+                        .and_then(|s| s.get(&(ir.name.to_ascii_lowercase(), index)).copied())
+                        .is_some_and(|share| share > 0.0);
+                    let diffuse_entry = mesh.texture.as_deref().and_then(|name| {
+                        diffuse_infos
+                            .entry(name.to_ascii_lowercase())
+                            .or_insert_with(|| diffuse_info_of(resolver, name))
+                            .as_ref()
+                    });
+                    let diffuse = match diffuse_entry {
+                        Some((facts, coverage)) => asset_odyssey::unlit_lightmap::DiffuseInfo {
+                            facts: Some(facts),
+                            coverage: Some(*coverage),
+                        },
+                        None => asset_odyssey::unlit_lightmap::DiffuseInfo::default(),
+                    };
+                    if asset_odyssey::unlit_lightmap::eligible_mesh(ir, mesh, diffuse, switched) {
+                        eligible_parts.push(index);
+                    }
+                }
+                drop(switched_guard);
+                if !eligible_parts.is_empty()
+                    && let Some(layout) = asset_odyssey::unlit_lightmap::lay_out_room(
+                        &room_lower,
+                        ir,
+                        room_meshes,
+                        &eligible_parts,
+                        &used_lm_names,
+                    )
+                {
+                    let room_level_name = room_meshes
+                        .iter()
+                        .filter(|mesh| mesh.skin.is_none() && mesh.uv2.len() == mesh.positions.len())
+                        .find_map(|mesh| mesh.lightmap.as_deref())
+                        .map_or_else(
+                            || room_lower.clone(),
+                            |name| room_of_name(&name.to_ascii_lowercase()),
+                        );
+                    if room_names[room].is_none() {
+                        room_names[room] = Some(room_level_name.clone());
+                    }
+                    let lm_name = layout.manifest.lightmap.clone();
+                    used_lm_names.insert(lm_name.clone());
+                    let (w, h) = (
+                        layout.manifest.width as usize,
+                        layout.manifest.height as usize,
+                    );
+                    let idx = maps.len();
+                    maps.push(Stored {
+                        name: lm_name.clone(),
+                        width: w,
+                        height: h,
+                        texels: vec![[0.0; 4]; w * h],
+                        clamp: true,
+                        scale: 1,
+                        prop: None,
+                        room: Some(room_level_name),
+                        unlit_room: Some(UnlitMap {
+                            entry: layout.manifest.clone(),
+                        }),
+                    });
+                    claims.push(Vec::new());
+                    densities.push((0.0, 0.0));
+                    map_of.insert(lm_name, Some(idx));
+                    for part in &layout.parts {
+                        unlit_parts.insert(
+                            part.part_index,
+                            layout.build_mesh(part, &room_meshes[part.part_index]),
+                        );
+                    }
+                }
+            }
+        }
         for (index, mesh) in meshes_of(number).iter().enumerate() {
+            let synth_mesh = unlit_parts.get(&index);
+            let mesh = synth_mesh.unwrap_or(mesh);
             if mesh.skin.is_some() {
                 continue;
             }
@@ -1799,10 +1923,11 @@ fn texels(
         &mut pending,
     );
     // Each lightmap's scale, from how many metres its stored texel covers
-    // (`scale_for`), and then its triangles' texels. Prop lightmaps already
-    // pack 2x2 texel blocks at `scale = 1` and must not be upscaled (finding 51).
+    // (`scale_for`), and then its triangles' texels. Prop and synthesized
+    // unlit room lightmaps already pack texels at `scale = 1` and must not be
+    // upscaled (finding 51).
     for (map, stored) in maps.iter_mut().enumerate() {
-        if stored.prop.is_some() {
+        if stored.has_no_stored() {
             stored.scale = 1;
             continue;
         }
@@ -1958,6 +2083,7 @@ fn prop_texels(
                 line: project_props::baked_line(prop, &name),
             }),
             room: None,
+            unlit_room: None,
         });
         claims.push(Vec::new());
         densities.push((0.0, 0.0));
@@ -2964,6 +3090,7 @@ pub fn probes() -> sim::probe::Checks {
                 scale,
                 prop: None,
                 room: None,
+                unlit_room: None,
             })
             .collect();
         fit_field("probe", &mut maps, middles, most);

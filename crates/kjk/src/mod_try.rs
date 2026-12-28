@@ -292,11 +292,18 @@ pub fn try_mod(
 }
 
 /// The one of the `pictures` of a trial for the mod's card in the launcher:
-/// the close-up of the item in the hand, or else the first one.
+/// the close-up of the item in the hand, or else the first one. A new game can
+/// begin with a black screen, so its last picture is the one for the card.
 pub fn for_card(pictures: &[String]) -> Option<&String> {
     let close_up =
         |file: &&String| Path::new(file).file_stem() == Some(mod_trial::CLOSE_UP.as_ref());
-    pictures.iter().find(close_up).or(pictures.first())
+    let new_game = |file: &&String| {
+        let name = Path::new(file).file_stem().and_then(|name| name.to_str());
+        name.is_some_and(|name| name.starts_with(mod_trial::NEW_GAME_SHOT))
+    };
+    (pictures.iter().find(close_up))
+        .or(pictures.iter().rfind(new_game))
+        .or(pictures.first())
 }
 
 /// The log file in the folder of a run.

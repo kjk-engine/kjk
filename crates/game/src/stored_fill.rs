@@ -30,7 +30,7 @@
 //! so that it never passes `KNEE + OVER` (`eased_level`).
 
 use asset_odyssey::texture::{Encoding, TextureIr};
-use bevy::math::Vec3;
+use bevy::math::{Vec2, Vec3};
 
 pub const GAIN: f32 = 2.0;
 pub const GAMMA: f32 = 2.2;
@@ -151,6 +151,42 @@ impl StoredMap {
     }
 }
 
+/// The corners of a mesh's triangle on its lightmap, from 0 to 1.
+pub type LightmapFace = [Vec2; 3];
+
+/// How far outside a triangle, in stored texels, a texel of a larger
+/// lightmap still takes the stored light of that triangle's edge
+/// (`StoredTexels::levels`). The sampler and the first two smaller levels of
+/// a lightmap four times as large read no further than this.
+const FACE_REACH: f32 = 2.0;
+
+/// The place in the triangle `face` that is nearest to `at`.
+fn nearest_in(face: LightmapFace, at: Vec2) -> Vec2 {
+    let edges = [0, 1, 2].map(|k| (face[k], face[(k + 1) % 3]));
+    let sides = edges.map(|(from, to)| (to - from).perp_dot(at - from));
+    let flat = (face[1] - face[0]).perp_dot(face[2] - face[0]) == 0.0;
+    if !flat && (sides.iter().all(|side| *side >= 0.0) || sides.iter().all(|side| *side <= 0.0)) {
+        return at;
+    }
+    edges
+        .map(|(from, to)| {
+            let along = to - from;
+            let part = (at - from).dot(along) / along.length_squared().max(f32::MIN_POSITIVE);
+            from + along * part.clamp(0.0, 1.0)
+        })
+        .into_iter()
+        .min_by(|a, b| a.distance_squared(at).total_cmp(&b.distance_squared(at)))
+        .unwrap_or(at)
+}
+
+/// The texels of a row or column of `count` whose middles lie from `low` to
+/// `high`.
+fn middles_between(low: f32, high: f32, count: usize) -> std::ops::Range<usize> {
+    let first = (low - 0.5).ceil().max(0.0) as usize;
+    let end = ((high - 0.5).floor() + 1.0).max(0.0) as usize;
+    first..end.min(count)
+}
+
 /// A stored lightmap's texels, read between texels as the bake reads them
 /// (`Stored::sample` in `crates/kjk/src/detail_bake.rs`).
 pub struct StoredTexels {
@@ -222,6 +258,53 @@ impl StoredTexels {
         let top = texel(x0, y0).lerp(texel(x0 + 1, y0), fx);
         let bottom = texel(x0, y0 + 1).lerp(texel(x0 + 1, y0 + 1), fx);
         top.lerp(bottom, fy)
+    }
+
+    /// The stored level for each texel of a lightmap of `width` by `height`
+    /// texels that takes this one's place, a row at a time.
+    ///
+    /// Each texel reads the stored light at the nearest place of the
+    /// triangles `faces` that the meshes draw with this lightmap. The
+    /// original game reads the stored lightmap only inside those triangles.
+    /// A larger lightmap also has texels whose middles lie outside them. The
+    /// stored texels there belong to another surface or to none, and their
+    /// light would show as a line along the triangle's edge (#1214). A texel
+    /// further than `FACE_REACH` from every triangle reads its own place,
+    /// because grass can take its light from there.
+    pub fn levels(&self, faces: &[LightmapFace], (width, height): (usize, usize)) -> Vec<Vec3> {
+        let size = Vec2::new(width as f32, height as f32);
+        let larger = size / Vec2::new(self.width as f32, self.height as f32);
+        let reach = FACE_REACH * larger.max_element();
+        let middle = |x: usize, y: usize| Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+        // How far each texel's middle is from the place it reads, squared,
+        // and that place.
+        let mut reads: Vec<(f32, Vec2)> = (0..width * height)
+            .map(|texel| (reach * reach, middle(texel % width, texel / width)))
+            .collect();
+        for face in faces {
+            let face = face.map(|corner| corner * size);
+            if !face.iter().all(|corner| corner.is_finite()) {
+                continue;
+            }
+            let low = face[0].min(face[1]).min(face[2]) - reach;
+            let high = face[0].max(face[1]).max(face[2]) + reach;
+            for y in middles_between(low.y, high.y, height) {
+                for x in middles_between(low.x, high.x, width) {
+                    let read = &mut reads[y * width + x];
+                    if read.0 == 0.0 {
+                        continue;
+                    }
+                    let place = nearest_in(face, middle(x, y));
+                    let far = place.distance_squared(middle(x, y));
+                    if far < read.0 {
+                        *read = (far, place);
+                    }
+                }
+            }
+        }
+        (reads.into_iter())
+            .map(|(_, place)| self.at(place.x / size.x, place.y / size.y))
+            .collect()
     }
 }
 

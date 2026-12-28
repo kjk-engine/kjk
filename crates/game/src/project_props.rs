@@ -501,6 +501,52 @@ fn baked_props(bakes: &[BakeSource]) -> Vec<BakedProps> {
         .collect()
 }
 
+/// Decodes one baked lightmap named `name` (`.klm` preferred, else `.png`)
+/// from `source`. When `keep_mips` is false, a decoded `.klm` keeps only its
+/// first mip level so tightly packed per-triangle blocks do not bleed.
+pub(crate) fn decode_baked_lightmap(
+    source: &BakeSource,
+    name: &str,
+    keep_mips: bool,
+) -> Option<TextureIr> {
+    let klm_file = format!("{name}.klm");
+    if let Some(bytes) = source.read(&klm_file) {
+        match asset_odyssey::lightmap::decode_klm(&bytes) {
+            Some(mut lightmap) => {
+                if !keep_mips {
+                    lightmap.mips.truncate(1);
+                }
+                return Some(lightmap);
+            }
+            None => {
+                bevy::log::warn!(
+                    "baked lightmap {klm_file} in {} does not read",
+                    source.label()
+                );
+            }
+        }
+    }
+    let png_file = format!("{name}.png");
+    if let Some(bytes) = source.read(&png_file) {
+        match image::load_from_memory(&bytes) {
+            Ok(picture) => {
+                let picture = picture.into_rgba8();
+                let mut lightmap =
+                    lightmap_of(picture.width(), picture.height(), picture.into_raw());
+                lightmap.facts.clamp = true;
+                return Some(lightmap);
+            }
+            Err(error) => {
+                bevy::log::warn!(
+                    "baked lightmap {png_file} in {} does not read: {error}",
+                    source.label()
+                );
+            }
+        }
+    }
+    None
+}
+
 /// The lightmap a bake gives `prop`, read exclusively through [`BakeSource`].
 fn baked_lightmap(prop: SceneProp<'_>, bakes: &[BakedProps]) -> Option<TextureIr> {
     let name = baked_name(prop);
@@ -509,39 +555,8 @@ fn baked_lightmap(prop: SceneProp<'_>, bakes: &[BakedProps]) -> Option<TextureIr
         if !lines.contains(&line) {
             continue;
         }
-        let klm_file = format!("{name}.klm");
-        if let Some(bytes) = source.read(&klm_file) {
-            match asset_odyssey::lightmap::decode_klm(&bytes) {
-                Some(mut lightmap) => {
-                    lightmap.mips.truncate(1);
-                    return Some(lightmap);
-                }
-                None => {
-                    bevy::log::warn!(
-                        "baked lightmap {klm_file} in {} does not read",
-                        source.label()
-                    );
-                }
-            }
-        }
-        let png_file = format!("{name}.png");
-        if let Some(bytes) = source.read(&png_file) {
-            match image::load_from_memory(&bytes) {
-                Ok(picture) => {
-                    let picture = picture.into_rgba8();
-                    return Some(lightmap_of(
-                        picture.width(),
-                        picture.height(),
-                        picture.into_raw(),
-                    ));
-                }
-                Err(error) => {
-                    bevy::log::warn!(
-                        "baked lightmap {png_file} in {} does not read: {error}",
-                        source.label()
-                    );
-                }
-            }
+        if let Some(lightmap) = decode_baked_lightmap(source, &name, false) {
+            return Some(lightmap);
         }
     }
     None

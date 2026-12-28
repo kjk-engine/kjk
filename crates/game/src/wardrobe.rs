@@ -21,7 +21,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use asset_odyssey::model::ModelIr;
-use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
@@ -167,7 +166,6 @@ impl Wardrobe {
                     &dressed.head_rigid,
                 ),
                 models: dressed.models.clone(),
-                textures: dressed.textures.clone(),
                 dressed,
             })
         }))
@@ -263,7 +261,7 @@ fn dress_with(
         for (&seat, (_, coming)) in &mut wardrobe.loading {
             let read = coming.poll(|ready| {
                 let stores = models.stores();
-                (ready.cargo).hand(&ready.textures, &scene.images, stores, &mut room)
+                (ready.cargo).hand(&ready.dressed.textures, &scene.images, stores, &mut room)
             });
             if let Some(read) = read {
                 finished.push((seat, read));
@@ -306,9 +304,8 @@ fn dress_with(
 /// A body that was read off the frame, with what the frame that shows it needs.
 struct Ready {
     dressed: Dressed,
-    /// The models and textures of `dressed` once more, for the scene.
+    /// The models of `dressed` once more, for the scene.
     models: Vec<Placed>,
-    textures: BTreeMap<String, TextureIr>,
     /// What goes to the graphics card before the frame that shows it.
     cargo: Cargo,
     matched: Option<Arc<crate::clips_ahead::Matched>>,
@@ -358,7 +355,7 @@ fn spawn(
     }
     drop(spawner);
     cargo.repack(&scene.images);
-    crate::arrival::keep(&mut scene.textures, read.textures);
+    scene.retain_runtime_textures_ref(&textures);
     crate::arrival::let_go(cargo);
     // As a scene composes a seat: the weapons in the new body's hands,
     // where its own models put them.

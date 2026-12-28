@@ -20,4 +20,5 @@ pub mod msvc_rand;
 pub mod sound;
 pub mod tables;
 pub mod texture;
+pub mod unlit_lightmap;
 pub mod weather;

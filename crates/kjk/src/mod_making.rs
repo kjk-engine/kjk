@@ -2,6 +2,7 @@
 //! `new`, `check`, `preview`, `try`, `build` and `pack`. The command line and
 //! the MCP server of `kjk mod mcp` use the same functions.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use mod_manager::access::{self, Access, Mode, PERSON};
@@ -14,10 +15,10 @@ use mod_manager::{
     Caller, Error, ErrorCode, ModCommand, Reply, Request, Result, Service, Target, Words, library,
     own, store,
 };
-use record::ModManifest;
+use record::{ModManifest, ModSource};
 use serde::Serialize;
 use serde_json::{Value, json};
-use vfs::profile::{LayerKind, Profile};
+use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
 use crate::cli_mod::{Among, OutputFormat};
 use crate::mod_templates::{self, ModTemplate, NewMod, NewlyMade, TemplateKind};
@@ -427,8 +428,9 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     std::fs::write(path, bytes).map_err(|error| Error::io(path.display(), error))
 }
 
-/// Writes the profile of a test game to `folder`: the game with only the mod
-/// `found`, or with the active profile and the mod when `in_profile` is set.
+/// Writes the profile of a test game to `folder`: the game with the mod `found`
+/// and the mods that it needs, or with the active profile and the mod when
+/// `in_profile` is set. The other mods come from the active profile.
 pub fn trial_profile(
     service: &Service,
     found: &Found,
@@ -440,8 +442,9 @@ pub fn trial_profile(
         let there = path.as_ref().map(|path| base.join(path));
         there.and_then(|path| std::fs::canonicalize(path).ok()) == std::fs::canonicalize(dir).ok()
     };
-    let alone = crate::cli_mod::clean_profile(manifest.game, &manifest.id, &[(&manifest.id, dir)]);
-    let profile = if in_profile {
+    let mut alone =
+        crate::cli_mod::clean_profile(manifest.game, &manifest.id, &[(&manifest.id, dir)]);
+    let active = || -> Result<Profile> {
         let slug = service.resolve(&Target {
             game: Some(manifest.game.key().to_string()),
             profile: None,
@@ -460,23 +463,63 @@ pub fn trial_profile(
         {
             *path = base.join(&path);
         }
+        Ok(profile)
+    };
+    let itself = alone.layers.len() - 1;
+    let profile = if in_profile {
+        let mut profile = active()?;
+        profile.layers.extend(alone.layers.drain(itself..));
         profile
-            .layers
-            .extend((alone.layers.into_iter()).filter(|layer| layer.kind == LayerKind::ModFolder));
-        profile
-    } else if !manifest.requires_mods.is_empty() {
-        return Err(
-            Error::bad("The mod needs other mods, and this trial has only the mod itself.").hints(
-                "add the other mods and this mod to the profile, and use --in-profile",
-                "add the other mods and this mod to the profile, and call this tool again with \"in_profile\": true",
-            ),
-        );
     } else {
+        if !manifest.requires_mods.is_empty() {
+            let needed = needed_layers(active()?.layers, &manifest.requires_mods)?;
+            alone.layers.splice(itself..itself, needed);
+        }
         alone
     };
     let file = folder.join("profile.toml");
     std::fs::write(&file, profile.to_toml()).map_err(|error| Error::io(file.display(), error))?;
     Ok(file)
+}
+
+/// The ones of `layers` with the mods `wanted` and the mods that those need,
+/// turned on and in the order of `layers`.
+fn needed_layers(layers: Vec<ProfileLayer>, wanted: &[String]) -> Result<Vec<ProfileLayer>> {
+    let mods: Vec<(String, Vec<String>)> = (layers.iter())
+        .map(|layer| {
+            let source = layer.path.as_deref().map(ModSource::open);
+            match source.and_then(|source| source.ok()?.manifest().ok()) {
+                Some(manifest) => (manifest.id, manifest.requires_mods),
+                None => (layer.name.clone(), Vec::new()),
+            }
+        })
+        .collect();
+    let mut wanted = wanted.to_vec();
+    let mut needed = BTreeSet::new();
+    while let Some(id) = wanted.pop() {
+        let same = |at: &usize| mods[*at].0.eq_ignore_ascii_case(&id);
+        let Some(at) = (0..mods.len())
+            .filter(same)
+            .max_by_key(|at| layers[*at].enabled)
+        else {
+            return Err(Error::bad(
+                "The mod needs another mod, and the active profile does not have it.",
+            )
+            .quoting(id)
+            .hint("add the mod that is missing to the active profile, and try again"));
+        };
+        if needed.insert(at) {
+            wanted.extend(mods[at].1.iter().cloned());
+        }
+    }
+    let layers = layers.into_iter().enumerate();
+    Ok(layers
+        .filter(|(at, _)| needed.contains(at))
+        .map(|(_, layer)| ProfileLayer {
+            enabled: true,
+            ..layer
+        })
+        .collect())
 }
 
 /// Adds the new mod in `dir` to the end of a profile, turned on.
