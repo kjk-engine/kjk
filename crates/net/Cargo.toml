@@ -35,6 +35,7 @@ libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
+    "Win32_Media",
     "Win32_Networking_WinSock",
     "Win32_System_IO",
 ] }

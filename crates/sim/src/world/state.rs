@@ -512,6 +512,7 @@ impl SimWorld {
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
         let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
         let craft_rows = world.query_filtered::<crafts::CraftRow, crafts::HasCraft>();
+        let chart_rows = world.query();
         let mut world = SimWorld {
             cell_id: crate::CellId::ROOT,
             world,
@@ -519,6 +520,7 @@ impl SimWorld {
             rows,
             restore_rows,
             craft_rows,
+            chart_rows,
             live_ids_scratch: Vec::new(),
             needs_full_prune,
         };

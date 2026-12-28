@@ -999,6 +999,7 @@ pub struct SimWorld {
     rows: QueryState<EntityRow, bevy_ecs::query::Allow<Away>>,
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
     craft_rows: crafts::CraftRows,
+    chart_rows: QueryState<&'static sim_world::travel::Charts>,
     live_ids_scratch: Vec<SimId>,
     needs_full_prune: bool,
 }
