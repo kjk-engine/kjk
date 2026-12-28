@@ -130,6 +130,25 @@ A character of the party stands for the right purse. The credits belong to the p
 character of each player when the project says so (see "The rules of a project"). A mod that
 names the character of the buyer works in both kinds of games.
 
+### Who can take money
+
+A mod's trade can usually take money from every purse, and the mod decides for whom it does that.
+A project can set a rule for all mods with the key `purse_rank` in `[session]`.
+
+```toml
+[session]
+purse_rank = 3
+```
+
+With this line, the game looks at the character who makes the trade (`actor`). A trade that takes
+money from the purse of a faction needs a character who is a member of that faction and has at
+least rank 3. A trade that takes money from the purse of a group needs a character who belongs to
+that group. The game refuses every other trade of this kind, and the mod hears the reason
+`rules`. Everybody can still put money into these purses.
+
+The rule does not look at the purse of a ship's crew. A mod that gives a crew such a purse has to
+check by itself who belongs to the crew.
+
 ### Permanent numbers
 
 The number of a character counts in one running world. `permanent_id(who)` gives a second number,
@@ -254,6 +273,7 @@ quests = "world"
 | `new_module` | `"everybody"`, `"place"` or `"group"` | Whom the script function `StartNewModule` moves. The default is `"everybody"`, as in KOTOR. |
 | `save_every_min` | 1 to 1,440 | The host saves the world by itself after this many minutes. |
 | `helpers` | `"free"`, `"joins"` or `"refused"` | What happens when a third character heals or helps one side of a duel or a war. Nothing happens, or the helper joins that side, or the help is refused. The default is `"free"`. `factions.md` explains it under "Helpers". |
+| `purse_rank` | 0 to 32,767 | Only a member of a faction who has this rank or a higher one can take money from the faction's purse. "Who can take money" explains it. |
 | `agreements` | `"asked"` or `"free"` | With `"asked"` the players of both sides have to accept a duel or a war before it starts. The default is `"asked"`. |
 
 A character from another world can only come in when the project has this section. It says what the

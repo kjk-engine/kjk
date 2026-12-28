@@ -173,6 +173,26 @@ impl<'a> Reader<'a> {
         }
         Ok(trade)
     }
+
+    /// Whether the character who makes a trade may take the money of one part from its purse.
+    /// `rank` is the lowest one that a faction's member needs for it.
+    fn may_take(&self, trade: &Trade, leg: &Leg, rank: i16) -> bool {
+        if !matches!(leg.good, Good::Money { .. }) {
+            return true;
+        }
+        let factions = &self.state().mods.factions;
+        match leg.from {
+            Some(Owner::Faction(faction)) => {
+                let own = factions.rank(trade.actor, faction);
+                own.is_some_and(|own| own >= rank)
+            }
+            Some(Owner::Group(group)) => {
+                self.purse_of(trade.actor) == Owner::Group(group)
+                    || factions.group(trade.actor.0) == group
+            }
+            _ => true,
+        }
+    }
 }
 
 fn rows_of(world: &World, nth: usize) -> Vec<Row> {
@@ -838,7 +858,16 @@ fn begin_trade(
     let (trade, purse) = {
         let reader = Reader::new(vec![&*world]);
         let purse = PurseId::credits_of(reader.purse_of(trade.actor));
-        (reader.resolved(&trade)?, purse)
+        let trade = reader.resolved(&trade)?;
+        if let Some(rank) = world.resource::<Hooks>().session.purse_rank
+            && !trade
+                .legs
+                .iter()
+                .all(|leg| reader.may_take(&trade, leg, rank))
+        {
+            return Err(refusals::RULES);
+        }
+        (trade, purse)
     };
     let now = world.resource::<Clock>().time_ms;
     let reserved = reserve(world, &trade.legs)?;
