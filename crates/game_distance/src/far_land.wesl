@@ -525,7 +525,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         normal = normalize(normal - vec3<f32>(lean.x, 0.0, lean.y));
     }
     var let_through = vec2<f32>(1.0);
-    var patch_lit = 1.0;
+    var patch_lit = 0.62;
     if land.more.y > 0.5 {
         let_through = vec2<f32>(under_clouds(at, land.way1.xyz).x, under_clouds(at, land.way2.xyz).y);
     }
@@ -535,8 +535,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let turns = globals.time * 0.012;
         let field = 0.70 * noises(vec3<f32>(q, turns)).x + 0.30 * noises(vec3<f32>(q * 2.4 + 11.0, turns * 1.7)).x;
         let out = length(vec2<f32>(at.x - land.polar.middle.x, -at.z - land.polar.middle.y));
-        patch_lit = mix(1.0, smoothstep(0.40, 0.60, field), smoothstep(330.0, 800.0, out));
-        let_through.x *= 1.0 - land.dapple.x * (1.0 - patch_lit);
+        patch_lit = mix(0.62, smoothstep(0.40, 0.60, field), smoothstep(330.0, 800.0, out));
+        let_through.x *= 1.0 - land.dapple.x * (1.0 - min(patch_lit * 1.6, 1.0));
     }
     let sun1 = land.sun1.rgb * let_through.x * sunlit;
     let sun2 = land.sun2.rgb * let_through.y;
@@ -601,6 +601,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
+    // Toward the sun a slope shows little of the direct light, so a patch of
+    // shade dims all of its light, and a patch of sun lifts it.
+    colour *= mix(1.0, mix(0.58, 1.26, patch_lit), land.dapple.x);
     let over_plain = max(at.y - land.plain.x, 0.0);
     var dust_high = max(land.horizon.w, 1.0);
     var dust = 0.0;
@@ -632,7 +635,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     // The air over sunlit land is brighter than the air in a patch of shade.
     // Far away the patches are seen edge-on, and would stand as stripes.
-    haze *= mix(1.0, mix(0.90, 1.05, patch_lit), land.dapple.x * step(0.001, land.rows.x) * smoothstep(3200.0, 1200.0, distance));
+    haze *= mix(1.0, mix(0.87, 1.07, patch_lit), land.dapple.x * step(0.001, land.rows.x) * smoothstep(3200.0, 1200.0, distance));
     var seen = mix(encode_22(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0))), haze, amount);
     if land.more_air.x > 0.0 && land.air.z > 0.0 {
         // Now and then the hot air mirrors the sky under far things.
