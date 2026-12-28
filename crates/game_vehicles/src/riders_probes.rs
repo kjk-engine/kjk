@@ -218,10 +218,36 @@ fn holds_on() -> Result<String, String> {
     )
 }
 
+/// Somebody who walks about in a ship that leans to its left side by 90 degrees and looks up. The
+/// body stands on the floor of the ship, looks where it looks in the room and is as large as before.
+fn walks() -> Result<String, String> {
+    // KOTOR's characters look along their Y axis, so this one looks along the nose of the ship.
+    let upright = Transform::from_translation(Vec3::new(900.0, 40.0, 7.0))
+        .with_rotation(Quat::from_rotation_z(-FRAC_PI_2))
+        .with_scale(Vec3::splat(1.1));
+    let rot = Quat::from_rotation_y(-FRAC_PI_2) * Quat::from_rotation_x(-FRAC_PI_2);
+    let ship = Vec3::new(100.0, 200.0, 300.0);
+    let place = Vec3::new(4.0, 1.0, SOLES_M);
+    let body = walk(upright, place, (ship, rot));
+    let soles = body.translation - ship;
+    let (ahead, up) = (body.rotation * Vec3::Y, body.rotation * Vec3::Z);
+    let off = [
+        soles.distance(rot * Vec3::new(4.0, 1.0, 0.0)),
+        ahead.distance(Vec3::Z),
+        up.distance(rot * Vec3::Z),
+        body.scale.distance(upright.scale),
+    ];
+    check(
+        off.iter().all(|off| *off < 0.001),
+        format!("the place, the look, the head and the size are off by {off:.4?}"),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("the way onto a bike", gets_on()),
         ("the way off a bike", gets_off()),
         ("a passenger holds on", holds_on()),
+        ("somebody walks about in a ship that leans", walks()),
     ]
 }

@@ -731,7 +731,10 @@ place that an arm or a leg cannot reach is as far away as it goes.
   has `chase`.
 - A vehicle whose record has a room (`inside`) shows this room around the camera `cockpit`. Its hull
   and its parts are hidden for this player while the camera is there. Other vehicles show their
-  model. The head of the player's own character is hidden.
+  model. The head of the player's own character is hidden. The people who walk about in the room are
+  drawn too. They can only be looked at, and what they say is not heard.
+- A ship whose inside is an area of a game shows no area around the camera `cockpit`. It shows its own
+  model there, and the people in the area are not drawn.
 - A player who uses first person gets the camera `cockpit` in every seat except one with the camera
   `orbit` or `rail`.
 - With `orbit` and `rail` the view does not steer. The keys for left and right turn a vehicle on
@@ -744,6 +747,13 @@ player's character into the seat with the name `pilot`, and `seat 2` into the se
 `seat camera cockpit` gives the player this camera in every seat, and `seat camera off` ends that.
 Three numbers can follow `orbit`. With `seat camera orbit 90 10 1` the camera is 90 degrees to the
 left of the nose and 10 degrees above the vehicle, at the usual distance.
+
+This command puts a soldier into the cabin of the courier and saves a picture of the soldier from the
+seat of the pilot.
+
+```
+kjk play --stage space --headless --cmds "seat pilot; wait 1s; seat leave; wait 3s; spawn g_sithtroop01; wait 1s; seat pilot; wait 2s; seat camera cockpit; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
+```
 
 ### Fields of a wheel
 
@@ -1966,7 +1976,8 @@ room (`universe_insides.rs`). The game of a player in this room draws the walls 
 windows of the record (`ship_inside.rs` in `game`). It also has the snapshots of the cell in
 which the ship flies. From these it draws the other ships and their shots, and it turns the
 sky and the light of the star in each frame as the ship turns. The people who sit in the seats
-of the own ship are in the other cell, and the game shows them in the room too
+of the own ship are in the other cell, and the game shows them in the room too. Whoever looks
+through the camera `cockpit` sees the people in the room in the same way
 (`crates/game/src/ship_inside.rs`).
 
 The frame of the cell says how strong the gravity is and whether people feel the flight
@@ -2140,8 +2151,3 @@ beside its way when its cell changes.
 
 A record is saved and sent as a 64 bit number that is made from its ID. Two
 records whose IDs give the same number are refused when the game loads.
-
-## What is not built yet
-
-- The people who walk about in the room of a ship, as somebody with the camera `cockpit` in the same
-  ship sees them.
