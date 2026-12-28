@@ -48,8 +48,8 @@ fn loses_cargo(ship) {
     });
 }
 
-// The space stage of the game has no star systems, so it has no wreck field. The mod puts some
-// objects in front of the first ship that a player enters there.
+// Open space without star systems has no wreck field. The mod puts some objects in front of the
+// first ship that a player enters there.
 fn fills_space(ship) {
     let own = read_craft(ship);
     if !own.in_space || !own.is_party { return; }

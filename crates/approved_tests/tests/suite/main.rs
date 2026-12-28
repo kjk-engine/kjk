@@ -127,6 +127,7 @@ mod planar_dismemberment;
 mod planar_dismemberment_pieces;
 mod prepass_material_reads;
 mod replay_corpus;
+mod sample_trials;
 mod shader_lookdev_rewrite;
 mod sim_inputs_boundary;
 mod sim_inputs_golden;
