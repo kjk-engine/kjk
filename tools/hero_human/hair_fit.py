@@ -16,6 +16,7 @@ import common as c
 # The hair file's groups of triangles: the hair itself, thin loose strands with soft edges, and metal fittings.
 PARTS = ("hair", "loose", "gold")
 CONTROLS = 160
+TEMPLE = 0.18  # how much of its swing a free lock in front of the ears keeps
 NEAR, FAR = 0.002, 0.014  # metres from the skin: all of the skin's own move, and none of it
 REACH = 0.030  # Hair farther out than this moves like the hair that is this far out.
 
@@ -100,14 +101,16 @@ class HairFit:
 def bone_shares(fit: HairFit) -> np.ndarray:
     """The shares of the lower neck, neck and head bones for each hair point.
 
-    A tail at the back follows the neck, so it stays on the back when the head turns. Everything else follows the head.
+    A tail at the back follows the neck, so it stays on the back when the head turns. Of the locks that hang free at the temples, the neck
+    takes a small share. The game reads the share outside the head as how free a lock is (`loose_wear::hair`). Everything else follows the head.
     """
     g = c.gnm()
     eyes = fit.rest[g.group("left_eye") | g.group("right_eye")]
     eyes = eyes[np.abs(eyes).sum(1) > 0]
     front = np.percentile(fit.rest[fit.controls][:, 2], 95) if not len(eyes) else eyes[:, 2].mean()
     behind = c.smoothstep(0.075, 0.115, front - fit.v[:, 2])
-    loose = fit.d["swing"] * behind
+    front = TEMPLE * (fit.d["tress"] > 0) if "tress" in fit.d else 0.0
+    loose = fit.d["swing"] * (behind + front * (1 - behind))
     low = c.smoothstep(0.35, 1.0, loose)
     share = np.stack([low, (1 - low) * c.smoothstep(0.0, 0.5, loose), np.zeros(len(loose))], 1)
     share[:, 2] = 1 - share.sum(1)

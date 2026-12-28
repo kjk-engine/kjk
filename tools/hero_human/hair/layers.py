@@ -66,6 +66,12 @@ class Sheet:
         new = Sheet(self.at(a, t), self.first, lambda g: self.normal(a, t), self.step)
         return new
 
+    def part(self, lo: float, hi: float) -> "Sheet":
+        """The rows from `lo` to `hi` as a sheet of their own."""
+        i, j = round((lo - self.first) / self.step), round((hi - self.first) / self.step) + 1
+        n = self.n[i:j]
+        return Sheet(self.p[i:j], lo, lambda g: n, self.step)
+
     def spacing(self, a, t) -> float:
         """The distance between two rows in millimetres."""
         return float(np.maximum(self._read(self.wide, a, t), 0.5).mean())

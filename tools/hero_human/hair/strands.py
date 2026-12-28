@@ -100,14 +100,16 @@ def hairs(r: Rand, rows: int, width: float, o: dict) -> dict:
     lx = (torch.arange(locks, device=DEVICE) + 0.5 + 0.55 * (r.flat(locks) - 0.5)) * pitch
     lw = pitch * (0.50 + 0.42 * r.flat(locks)) * (1.12 if solid else 0.86)
     lz = 1.5 * r.flat(locks)
-    ltone, lend = 0.03 * r.bell(locks), r.flat(locks)
+    streak = o.get("streak", 0.0)
+    ltone, lend = (0.03 + 0.12 * streak) * r.bell(locks), r.flat(locks)
     lwander = r.wander(locks, 6, rows)
     subs = 5
     ns = locks * subs
     sl = torch.arange(locks, device=DEVICE).repeat_interleave(subs)
     so = ((torch.arange(ns, device=DEVICE) % subs + 0.5) / subs * 2 - 1) * 0.86 + 0.30 * (r.flat(ns) - 0.5)
     sw = lw[sl] / subs * (0.9 + 1.1 * r.flat(ns))
-    swander, sz, stone = r.wander(ns, 7, rows), r.flat(ns), 0.025 * r.bell(ns)
+    swander, sz, sbell = r.wander(ns, 7, rows), r.flat(ns), r.bell(ns).clamp(-1.8, 1.8)
+    stone = (0.025 + 0.16 * streak) * sbell
     each = max(int(o.get("share", 1.0) * width / ns / 0.15 * 3.1), 2)
     n = ns * each
     hs = torch.arange(ns, device=DEVICE).repeat_interleave(each)
@@ -131,12 +133,14 @@ def hairs(r: Rand, rows: int, width: float, o: dict) -> dict:
     wisp = torch.argsort(torch.argsort(ho + 10.0 * hs)) // 3
     wtone = r.bell(int(wisp.max()) + 1)
     tone = 1 + ltone[hl] + stone[hs] + 0.085 * wtone[wisp] + 0.08 * r.bell(n)
+    if streak:  # Each small lock is also lighter in some places along its way and darker in others.
+        tone = (tone + 0.11 * streak * r.wander(ns, 6, rows)[:, hs]).clamp(min=0.36)
     away = r.flat(n) < o.get("loose", 0.035)
     # A few hairs leave their lock and cross over the others.
     x = x + away * (0.55 * pitch * r.wander(n, 5, rows)) * ramp(0.05, 0.35, v)
     z = z + away * 1.3
     if solid:
-        s0, s1 = 0 * tone, 0 * tone + 1
+        s0, s1 = torch.zeros(n, device=DEVICE), torch.ones(n, device=DEVICE)
     else:
         s0 = start * r.flat(n)
         s1 = 1 - end * (0.42 * lend[hl] + 0.58 * r.flat(n) ** 1.6)
@@ -144,7 +148,7 @@ def hairs(r: Rand, rows: int, width: float, o: dict) -> dict:
     if not solid:
         inside = (x > 0.5) & (x < width - 0.5)
         size = size * inside
-    number = 0.5 + 0.12 * wtone[wisp] + 0.10 * r.bell(n) + 0.03 * (ltone / 0.03)[hl]
+    number = 0.5 + 0.12 * wtone[wisp] + 0.10 * r.bell(n) + 0.03 * (ltone / (0.03 + 0.12 * streak))[hl] + 0.16 * streak * sbell[hs]
     return dict(x=x, z=z, s0=s0, s1=s1, size=size, tone=tone, warm=r.bell(n), number=number, v=v, tip=0.45)
 
 
@@ -195,7 +199,7 @@ def draw(card: tuple) -> np.ndarray:
     opened = torch.exp(-((top - zz).clamp(min=0) - 0.25).clamp(min=0) / 1.40).view(-1)
     if single:
         opened = torch.ones_like(opened)
-    tone = h["tone"][hair] * (1 + 0.05 * torch.sin(9 * take(s) + h["warm"][hair] * 3)) * (1 - 0.30 * across**2)
+    tone = (h["tone"][hair] if h["tone"].dim() == 1 else take(h["tone"].contiguous())) * (1 + 0.05 * torch.sin(9 * take(s) + h["warm"][hair] * 3)) * (1 - 0.30 * across**2)
     warm = h["warm"][hair]
     colour = torch.stack([tone, tone * (0.805 - 0.010 * warm), tone * (0.670 - 0.014 * warm)], 1) * 109
     number = (h["number"][hair] if "number" in h else 0.5 + 0.25 * torch.sin(hair * 12.9898)).clamp(0, 1) * 255
@@ -226,16 +230,17 @@ def draw(card: tuple) -> np.ndarray:
     return out
 
 
-def make(folder: Path, tint=(1.0, 1.0, 1.0), cards=None, size=SIZE) -> None:
+def make(folder: Path, tint=(1.0, 1.0, 1.0), cards=None, size=SIZE, streak=0.0) -> None:
     """Writes `hair.png`, `hair_rm.png` and `hair_n.png`. `tint` changes the colour of the hair, which is a neutral brown without it.
 
-    `cards` is another list like `CARDS`, and `size` is the width of the finished pictures."""
+    `cards` is another list like `CARDS`, and `size` is the width of the finished pictures. With `streak` 1 the small locks, which are
+    about 2 millimetres wide, clearly differ in brightness and shine. Without it the hair has one even colour."""
     cards = CARDS if cards is None else cards
     sheet = np.zeros((SIZE, SIZE, 10), np.float32)
     sheet[..., :3], sheet[..., 4:] = (70, 56, 46), (128, 128, 200, 128, 127.5, 0)
     for card in cards.values():
         row, a, b = card[:3]
-        sheet[row * ROW : (row + 1) * ROW, a:b] = draw(card)
+        sheet[row * ROW : (row + 1) * ROW, a:b] = draw((*card[:5], dict(card[5], streak=streak)))
     sheet[..., :3] *= tint
     # The rows meet in the middle. A clear seam keeps the tips of one row out of the roots of the other.
     for name, (row, a, b, *_) in cards.items():

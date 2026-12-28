@@ -71,7 +71,7 @@ def paint(hair):
 def grow(hair, lines, sheet, rng, count=9000, dense=(2.5, 12.0), short=(4.0, 9.0), before=2.5, strength=(0.25, 0.75), size=4096, lowest=None, curl=0., partings=(), fine=()):
     """Paints the skin under the hair: single short hairs along the hairline that grow the way the hair does, and dark skin behind them.
 
-    `lines` are the `layers.Hairline`s of the style, and `sheet` is the hair's surface. The hairs stand thinly in front of a line and close together behind it.
+    `lines` are the `layers.Hairline`s of the style, and `sheet` is the hair's surface, or a list of surfaces. The hairs stand thinly in front of a line and close together behind it.
     `lowest` gives the lowest height at which hair grows, for places from the back of the head to the front. It is for long hair that hangs over the face and the neck.
     `partings` are the lines among `lines` that are partings. The roots on both sides darken the skin between them.
     `fine` adds the finest hairs in front of a line, as tuples of the line, the greatest distance in millimetres, the number of hairs, their strength, and how far
@@ -93,14 +93,23 @@ def grow(hair, lines, sheet, rng, count=9000, dense=(2.5, 12.0), short=(4.0, 9.0
     inside = np.full((half, half), -99., np.float32)
     dist, _ = cKDTree(spots).query(pos[known], workers=4)
     # A place lies under the hair when the nearest place of the hair's surface is not on its edge.
-    rows, places_ = sheet.p.shape[:2]
-    a, t = np.meshgrid(np.linspace(0, rows-1, 180), np.linspace(0, 1, 180), indexing='ij')
-    under = hair.closest(sheet.at(a*sheet.step+sheet.first, t))[1].reshape(-1, 3)
-    # Two edges that meet at the nape are no edges.
-    closed = np.linalg.norm(sheet.p[0]-sheet.p[-1], axis=1).max() < 3
-    edge = (t < .002) | ((t > .998) & (not closed)) | (((a < .01) | (a > rows-1.01)) & (not closed))
-    # Only the edges on the given lines are hairlines. The crown and the tips are not.
-    edge = edge.ravel() & (cKDTree(spots).query(under, workers=4)[0] < 5) if lowest else edge.ravel()
+    sheets = sheet if isinstance(sheet, list) else [sheet]
+    under, edge = [], []
+    for s in sheets:
+        rows = len(s.p)
+        a, t = np.meshgrid(np.linspace(0, rows-1, 180), np.linspace(0, 1, 180), indexing='ij')
+        _, at, _ = hair.closest(s.at(a*s.step+s.first, t))
+        # Two edges that meet at the nape are no edges.
+        closed = np.linalg.norm(s.p[0]-s.p[-1], axis=1).max() < 3
+        out = (t < .002) | ((t > .998) & (not closed)) | (((a < .01) | (a > rows-1.01)) & (not closed))
+        # Hair that hangs free behind the neck does not grow there.
+        near = at[..., 1] > (spots[:, 1].min()-2 if len(sheets) > 1 else -np.inf)
+        under.append(at[near])
+        edge.append(out[near])
+    under, edge = np.concatenate(under), np.concatenate(edge)
+    # Only the edges on the given lines are hairlines. The crown and the tips are not, nor is an edge where two surfaces meet.
+    if lowest or len(sheets) > 1:
+        edge &= cKDTree(spots).query(under, workers=4)[0] < 5
     away, near = cKDTree(under).query(pos[known], workers=4)
     # The dark skin ends a few millimetres outside the hair, also where no hairline is near, such as under a hair tie.
     inside[known] = np.minimum(np.where(edge[near], -1, 1)*np.minimum(dist, 25), (6-away)*3)

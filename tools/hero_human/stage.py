@@ -205,6 +205,8 @@ def hair_textures(style: Path, name: str, out: Path, given: dict | None = None) 
     """The jobs that compile the pictures of a hair style: `<name>`, `<name>_n` and `<name>_rm`, the same for its loose strands, and the metal."""
     txi = keys(hair_keys(style, given)).lstrip("; ")
     metal = Image.new("RGBA", (16, 16), (82, 255, 255, 255))
+    # A style with metal of two colours has a picture of its own for it. Otherwise all its metal is gold.
+    gold = Image.open(style / "metal.png") if (style / "metal.png").is_file() else Image.new("RGB", (16, 16), (214, 160, 84))
     color, normal, rm = Image.open(style / "hair.png"), strand_ways(style / "hair_n.png"), Image.open(style / "hair_rm.png")
     # The strands' numbers lie close to the middle. Spread over the whole range, they break up the highlights.
     strand = np.asarray(rm.getchannel("G")).astype(np.float32) / 255
@@ -218,7 +220,7 @@ def hair_textures(style: Path, name: str, out: Path, given: dict | None = None) 
         ((normal, out / f"{name}_n.tpc", "rgba8"), {"normal": True}),
         ((rm, out / f"{name}_rm.tpc", "rgba8", txi), {}),
         # The metal's map holds its roughness, full metal, full light, and no skin.
-        ((Image.new("RGB", (16, 16), (214, 160, 84)), out / f"{name}g.tpc", "rgb8"), {}),
+        ((gold, out / f"{name}g.tpc", "rgb8"), {}),
         ((metal, out / f"{name}g_rm.tpc", "rgba8"), {}),
     ]
     box = (round(LOOSE_FROM * color.width), 0, color.width, color.height)

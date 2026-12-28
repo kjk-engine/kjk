@@ -171,11 +171,16 @@ class Surface(c.Surface):
         self.tree = Tree
 
 
+# Hair that the game moves. It makes one strand of all the cards of a ponytail, and a strand of its own of each lock that hangs in front of it.
+TAIL, LOCK = 1, 2
+
+
 class Hair:
     def __init__(self, name, gender, base, origin):
         self.name, self.gender = name, gender
         self.origin = np.array(origin, float)
         self.items = []
+        self.tress = 0  # What the added cards belong to: 0 for hair on the head, `TAIL` or `LOCK`.
         self.face = dict(np.load(base/'hd_face.npz'))
         self.face['v'] = self.face['v']*1000-self.origin
         self.skin = Surface(self.face['v'], self.face['f'])
@@ -206,6 +211,7 @@ class Hair:
         vals = dict(v=v, uv=uv.reshape(-1, 2), n=n, part=np.full(len(f), part, np.uint8), f=f)
         for name, value in [('depth', depth), ('strand', strand), ('swing', swing)]:
             vals[name] = sat(np.broadcast_to(np.asarray(value).ravel(), len(v)))
+        vals['tress'] = np.full(len(v), self.tress, np.uint8)
         self.items.append(vals)
 
     def combine(self):
@@ -298,7 +304,7 @@ class Hair:
         self.clear(mesh)
         mesh['v'] = (mesh['v']+self.origin)*.001
         for key in mesh:
-            if key != 'part':
+            if key not in ('part', 'tress'):
                 mesh[key] = mesh[key].astype(np.int32 if key == 'f' else np.float32)
             assert np.isfinite(mesh[key]).all()
         assert len(mesh['f']) <= 45000 and np.sum(mesh['part'] == 1) <= 12000, (len(mesh['f']), np.sum(mesh['part'] == 1))
