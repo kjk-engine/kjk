@@ -399,6 +399,22 @@ impl Level {
         self.odyssey_only
     }
 
+    /// The same area under another name.
+    #[must_use]
+    pub fn renamed(self, name: &str) -> Level {
+        let module = self.module.map(|module| {
+            let mut module = Arc::unwrap_or_clone(module);
+            module.name = name.to_string();
+            Arc::new(module)
+        });
+        Level {
+            name: name.to_string(),
+            module,
+            digests: Arc::new(OnceLock::new()),
+            ..self
+        }
+    }
+
     /// Attaches explicit stage plugins to this level, overriding the process
     /// default plugins. Passing an empty slice disables all stage plugins.
     pub fn with_stage_plugins(

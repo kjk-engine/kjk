@@ -40,15 +40,24 @@ fn name(cell: CellId) -> String {
     format!("m_{}", cell.0)
 }
 
-/// A script in the cell `from` calls `StartNewModule`.
-fn asks(universe: &mut Universe, from: CellId, rule: TransitionRule, module: &str) {
-    universe.set_transition_rule(rule);
+/// A script in the cell `from` calls `StartNewModule`. It is a fault when the cell does not run.
+fn asks(rig: &mut Rig, from: CellId, rule: TransitionRule, module: &str) {
     let request = CampaignIntent::RequestStartNewModule {
         module: module.into(),
         entry: None,
     };
-    assert!(universe.queue_cell_intent(from, request));
-    universe.flush_pending_intents();
+    let asked = rig.change(|universe| {
+        universe.set_transition_rule(rule);
+        let asked = universe.queue_cell_intent(from, request);
+        universe.flush_pending_intents();
+        asked
+    });
+    if !asked {
+        let active = rig.host.active().clone();
+        rig.fault(format!(
+            "no script of {from:?} can ask for {module}, because only {active:?} run"
+        ));
+    }
 }
 
 fn begun(seats: u8) -> Rig {
@@ -63,14 +72,30 @@ fn homes(rig: &Rig) -> Vec<Option<CellId>> {
         .collect()
 }
 
-/// Sends the players in `movers` to `to` and gives how many ticks the universe took and how many
-/// seconds passed until they were there.
+/// Waits until the players in `movers` are in `to`, and gives how many ticks the universe took and
+/// how many seconds passed until then. When they do not come, the session says why they wait.
 fn go(rig: &mut Rig, movers: &[u8], to: CellId) -> (u64, f64) {
     let from = rig.host.tick();
-    let took = rig.wait_for("they are in the other module", |rig| {
-        movers.iter().all(|seat| rig.home(*seat) == Some(to))
-    });
-    (rig.host.tick() - from, took)
+    let are_there = |rig: &Rig| movers.iter().all(|seat| rig.home(*seat) == Some(to));
+    let took = rig.wait_for("they are in the other module", are_there);
+    let ticks = rig.host.tick() - from;
+    if !are_there(rig) {
+        let (wait, wanted) = rig.change(|universe| {
+            let wait: Vec<String> = (universe.module_transitions().iter())
+                .map(|waiting| format!("{waiting:?} of {:?}", universe.movers(waiting)))
+                .collect();
+            (wait, universe.wanted_modules())
+        });
+        let active = rig.host.active().clone();
+        let have: Vec<u8> = (movers.iter().copied())
+            .filter(|seat| rig.is_live(*seat, to))
+            .collect();
+        let homes = homes(rig);
+        rig.fault(format!(
+            "the players {movers:?} should be in {to:?} and are in {homes:?}. {active:?} run. They wait for {wait:?}, the universe wants {wanted:?}, and the clients of {have:?} have the cell"
+        ));
+    }
+    (ticks, took)
 }
 
 /// Whether the host was told of no module that it has to install, and of none that is missing.
@@ -80,14 +105,14 @@ fn is_quiet(rig: &Rig) -> bool {
 
 fn everybody(probes: &mut Probes) {
     let mut rig = begun(3);
-    rig.change(|universe| asks(universe, A, TransitionRule::Everybody, "m_1"));
+    asks(&mut rig, A, TransitionRule::Everybody, "m_1");
     let (ticks, there) = go(&mut rig, &[0, 1, 2], B);
     rig.run(2.0);
     // They come back into the module that was stored meanwhile.
     let stored = rig.wait_for("the first module is stored", |rig| {
         !rig.host.active().contains(&A)
     });
-    rig.change(|universe| asks(universe, B, TransitionRule::Everybody, "M_0"));
+    asks(&mut rig, B, TransitionRule::Everybody, "M_0");
     let (_, back) = go(&mut rig, &[0, 1, 2], A);
     rig.run(2.0);
     let quiet = is_quiet(&rig);
@@ -105,17 +130,15 @@ fn everybody(probes: &mut Probes) {
 
 fn one_cell(probes: &mut Probes) {
     let mut rig = begun(3);
-    rig.change(|universe| asks(universe, A, TransitionRule::Everybody, "m_1"));
+    asks(&mut rig, A, TransitionRule::Everybody, "m_1");
     go(&mut rig, &[0, 1, 2], B);
     // The first group goes on to the third module. Then the cells ask at the same time.
-    rig.change(|universe| {
-        group(universe, B, &[1, 2]);
-        asks(universe, B, TransitionRule::CallersGroup, "m_2");
-    });
+    group(&mut rig, B, &[1, 2]);
+    asks(&mut rig, B, TransitionRule::CallersGroup, "m_2");
     rig.run(6.0);
     let apart = homes(&rig);
     let first = rig.home(0).unwrap_or(B);
-    rig.change(|universe| asks(universe, first, TransitionRule::CallersCell, "m_0"));
+    asks(&mut rig, first, TransitionRule::CallersCell, "m_0");
     let gone: Vec<u8> = (0..3)
         .filter(|seat| apart[usize::from(*seat)] == Some(first))
         .collect();
@@ -137,30 +160,46 @@ fn one_cell(probes: &mut Probes) {
     );
 }
 
-/// The players in `seats`, who are in `cell`, are one group.
-fn group(universe: &mut Universe, cell: CellId, seats: &[u8]) {
-    let world = universe.cell_mut(cell).expect("it is active").snapshot();
+/// The players in `seats`, who are in `cell`, are one group. It is a fault when one of them is
+/// not there.
+fn group(rig: &mut Rig, cell: CellId, seats: &[u8]) {
+    let grouped = rig.change(|universe| join_in_group(universe, cell, seats));
+    if let Err(why) = grouped {
+        let homes = homes(rig);
+        rig.fault(format!(
+            "{seats:?} cannot be a group in {cell:?}: {why}. The players are in {homes:?}"
+        ));
+    }
+}
+
+fn join_in_group(universe: &mut Universe, cell: CellId, seats: &[u8]) -> Result<(), String> {
+    let world = universe.cell_mut(cell).ok_or("the cell does not run")?;
+    let world = world.snapshot();
     let bodies: Vec<u32> = (seats.iter())
-        .map(|seat| world.body(Seat(*seat)).expect("it is there").id.0)
-        .collect();
+        .map(|seat| {
+            let body = world.body(Seat(*seat)).map(|body| body.id.0);
+            body.ok_or_else(|| format!("the player {seat} has no body there"))
+        })
+        .collect::<Result<_, _>>()?;
     universe.with_cell_script_state_mut(cell, |state| {
         let groups = &mut Arc::make_mut(&mut state.mods.factions).groups;
         groups.extend(bodies.into_iter().map(|body| (body, 7)));
     });
+    Ok(())
 }
 
 fn one_group(probes: &mut Probes) {
     let mut rig = begun(4);
     // The characters stand beside each other along x. A script that belongs to nobody is about
     // the player who is closest to it, and otherwise about the first one.
-    rig.change(|universe| group(universe, A, &[0, 2]));
+    group(&mut rig, A, &[0, 2]);
     rig.run(0.5);
-    rig.change(|universe| asks(universe, A, TransitionRule::CallersGroup, "m_1"));
+    asks(&mut rig, A, TransitionRule::CallersGroup, "m_1");
     let (ticks, took) = go(&mut rig, &[0, 2], B);
     rig.run(2.0);
     let apart = homes(&rig);
     // Those who stayed have no group, so one of them goes alone.
-    rig.change(|universe| asks(universe, A, TransitionRule::CallersGroup, "m_2"));
+    asks(&mut rig, A, TransitionRule::CallersGroup, "m_2");
     go(&mut rig, &[1], C);
     rig.run(2.0);
     let alone = homes(&rig);
@@ -179,7 +218,7 @@ fn one_group(probes: &mut Probes) {
 fn no_module(probes: &mut Probes) {
     let mut rig = begun(2);
     let from = rig.host.tick();
-    rig.change(|universe| asks(universe, A, TransitionRule::Everybody, "m_missing"));
+    asks(&mut rig, A, TransitionRule::Everybody, "m_missing");
     rig.run(2.0);
     let went_on = rig.host.tick() - from;
     let told = |event: &HostEvent| matches!(event, HostEvent::NoModule { module } if module == "m_missing");
@@ -190,7 +229,7 @@ fn no_module(probes: &mut Probes) {
     rig.guests[0].goal = Some(before + 60.0);
     rig.run(2.0);
     let walked = rig.guests[0].along().unwrap_or(0.0) - before;
-    rig.change(|universe| asks(universe, A, TransitionRule::Everybody, "m_1"));
+    asks(&mut rig, A, TransitionRule::Everybody, "m_1");
     go(&mut rig, &[0, 1], B);
     let only = rig.host_events.len() == 1;
     rig.end(
