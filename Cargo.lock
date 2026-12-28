@@ -4186,6 +4186,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_space"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "bevy",
+ "game",
+ "game_render",
+ "sim",
+]
+
+[[package]]
 name = "game_vehicles"
 version = "0.0.0"
 dependencies = [
@@ -5222,6 +5233,7 @@ dependencies = [
  "embed-resource",
  "game_effects",
  "game_grass",
+ "game_space",
  "kjk",
 ]
 
@@ -8172,6 +8184,7 @@ version = "0.0.0"
 dependencies = [
  "game_effects",
  "game_grass",
+ "game_space",
  "kjk_studio",
 ]
 

@@ -22,7 +22,7 @@ pub const OWNER: &str = "kjk.vehicles";
 pub const VERSION: &str = "1.0.0";
 
 /// The record files of this crate, each with its name.
-const FILES: [(&str, &str); 55] = [
+const FILES: [(&str, &str); 56] = [
     (
         "afterburner.rec.toml",
         include_str!("../records/afterburner.rec.toml"),
@@ -103,6 +103,10 @@ const FILES: [(&str, &str); 55] = [
     (
         "frigate_space.rec.toml",
         include_str!("../records/frigate_space.rec.toml"),
+    ),
+    (
+        "furniture.rec.toml",
+        include_str!("../records/furniture.rec.toml"),
     ),
     (
         "heavy_engine.rec.toml",

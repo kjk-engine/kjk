@@ -136,7 +136,7 @@ While nothing is chosen, this key still switches the leader.
   the 20 nearest star systems.
 - Every planet, moon and station without a ship's hull has a landing port in this game. A port
   is a flat field with 16 landing places. The ports are those of `kjk-server`
-  (`docs/SERVER.md`).
+  (`docs/SERVER.md`). A port on a planet or a moon has day and night.
 - A ship can also land in the areas of the game whose records have landing places
   (`docs/STAR-SYSTEMS.md`, "Landing and taking off"). The area loads while the ship flies down. The player can
   get out and walk around. Doors and scripts that lead to another area do nothing in this game,
@@ -154,7 +154,8 @@ With `kjk net host-space --no-traffic` no other ships fly through the star syste
 `--record` that host keeps recordings of the last hour in its run folder. Travel was tried out
 only in checks without a picture so far.
 
-The courier has a room inside. While it flies in open space, everybody on board can leave the
+The courier, the freighter and the frigate have rooms inside. While such a ship flies in open space,
+everybody on board can leave the
 seat with the use key and walk about in the ship. The windows show space, the star and the other
 ships. A ship that nobody steers comes to a stop. If it should fly on, give it an order before
 you get up, for example with the key "Power Wheel". A journey to another place also goes on
@@ -318,8 +319,9 @@ forward, the second is to the left and the third is up.
 | `loadout` | The part that a new vehicle has in each hardpoint. |
 | `autopilot`, `on_disconnect` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
-| `inside` | The inside of a ship. It is a room with walls and windows, or an area of the game. See "The room inside of a ship" and "An area as the inside of a ship". |
+| `inside` | The inside of a ship. It has rooms with windows and furniture, or it is an area of the game. See "The room inside of a ship" and "An area as the inside of a ship". |
 | `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
+| `engine_sound` | The sound of the engine. It is the name of a sound file of the game, or `ion`, `repulsor` or `motor`. See "The sounds of vehicles". |
 | `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
 | `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
 | `breaks_up_empty` | Whether the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. |
@@ -369,46 +371,110 @@ A player can stand up from a seat while the ship flies, when the record describe
 inside of the ship. The game then makes this room by itself. Without the field `inside`
 nobody can stand up in open space, unless the server has made an inside for the ship.
 
-The room is made of boxes. Their sides are parallel to the sides of the ship, and their
-places count from the middle of the ship like all other places of the record. So the exits of
-the seats, the doorways and the spots for repairs have to be inside of the room and on its
-floor.
+The places in the room count from the middle of the ship like all other places of the record. The
+exits of the seats, the doorways of the dock ports and the spots for repairs therefore have to be
+inside of the room and on its floor. All walls are parallel to the sides of the ship.
 
 ```toml
+[fields.inside.rooms.cockpit]
+from = [4.0, -2.0, -1.0]
+to = [8.0, 2.0, 1.4]
+walls = [0.55, 0.6, 0.66]
+[fields.inside.rooms.hold]
+from = [-6.0, -3.0, -1.0]
+to = [3.7, 3.0, 1.6]
+floor = [0.3, 0.3, 0.32]
+
 [fields.inside]
-walls = [
-    # The floor, and a wall in green.
-    { from = [-9.0, -3.0, -1.5], to = [9.0, 3.0, -1.0] },
-    { from = [-9.0, 2.6, -1.0], to = [7.0, 3.0, 1.5], color = [0.2, 0.5, 0.3] },
-]
-windows = [
-    { from = [7.0, 2.75, -1.0], to = [9.0, 2.85, 1.5] },
+# The doorway from the hold to the cockpit goes through the walls of both.
+doorways = [{ from = [3.6, -0.7, -1.0], to = [4.1, 0.7, 1.1] }]
+windows = [{ from = [8.05, -1.6, -0.1], to = [8.1, 1.6, 1.0] }]
+furniture = [
+    { kind = "kjk.vehicles:furniture/chair", at = [6.0, 0.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/console", at = [7.2, 0.0, -1.0], facing_deg = 180.0 },
+    { kind = "kjk.vehicles:furniture/lamp", at = [0.0, 0.0, 1.6] },
 ]
 ```
 
 | Field | Meaning |
 |---|---|
-| `walls` | The floor, the ceiling, the walls and everything that stands in the room. There has to be at least one box. |
+| `rooms` | The rooms, each with a name. The game puts a floor, a ceiling and four walls around each room. |
+| `rooms.<name>.from`, `to` | The corner of the room with the smallest numbers, and the corner with the largest numbers. |
+| `rooms.<name>.wall_m` | How thick the walls, the floor and the ceiling are. It is 0.15 m without this field. |
+| `rooms.<name>.walls`, `floor`, `ceiling` | The colours: how much red, green and blue light they reflect, each from 0 to 1. |
+| `doorways` | Boxes that are cut out of the walls, the floors and the ceilings. Each doorway gets a frame. |
+| `stairs` | Stairs in the box from `from` to `to`. `up_deg` is the direction in which they go up: 0 to the front of the ship, 90 to its left side, 180 to its rear and 270 to its right side. The last step is as high as the box. |
 | `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. |
-| `from`, `to` | The corner of a box with the smallest numbers, and the corner with the largest numbers. |
-| `color` | How much red, green and blue light the box reflects, each from 0 to 1. |
+| `walls` | More boxes, such as a wall inside of a room. A box can have a `color`. A record without `rooms` can also make its whole room from such boxes. |
+| `furniture` | What stands in the rooms. `kind` is the record of the piece and `at` is the middle of its foot. `facing_deg` is 0, 90, 180 or 270. `size` and `color` change the piece. |
 | `gravity` | How strong the gravity inside is, from 0.1 to 3. 1 is the gravity of the KOTOR games, and the field has this value when it is missing. |
 | `wheel_m` | The room is a wheel that turns about the X axis of the ship. `gravity` is the strength at this distance from the axis, in metres. It can be from 1 to 500. |
 | `feels_flight` | With `true` the people inside feel how the ship flies. The field is `false` when it is missing. |
 
-The walls and the windows can have 512 boxes together. Let the floor go on for about 1.3 m
-behind a dock port and behind the door to a ramp, and put a wall there. A character then has
-room to walk through the doorway while the ship is docked, and it cannot fall out of the ship
-at other times.
+The rooms, the stairs and the furniture can have 2,048 boxes together. A ship can have 128 rooms, and
+512 doorways and windows together. Let the floor go on for about 1.3 m behind a dock port and behind
+the door to a ramp, and put a wall there. A character then has room to walk through the doorway while
+the ship is docked, and it cannot fall out of the ship at other times.
+
+The courier, the freighter, the frigate and the station of kjk have rooms with furniture. The courier
+has a cabin with an airlock. The freighter has a cockpit, a hold, quarters for the crew, a sick bay,
+engineering, an engine room and an airlock. The frigate has three floors. They have a bridge, cabins,
+a mess, a sick bay, an armoury, a training room, gun rooms, a cargo room, engineering, a drive room
+and an engine hall. The station has a hall, a workshop, a cantina, a store, a control room and two
+airlocks. The escape pods and the boarding pod have no rooms, because nobody can stand in them.
+
+`kjk play --stage rooms:freighter` shows the rooms of a ship without a flight. The name behind the
+colon is the name of a ship of kjk or the ID of a record. `rooms:freighter@90` turns the ship by 90
+degrees to its left, so that the star shines through other windows.
+
+#### Sunlight in the rooms
+
+The star shines through the windows into the rooms of a ship. The patches of sunlight move over the
+floor, the walls and the furniture when the ship turns. They have soft edges, which become wider with
+the distance from the window. The walls and the solid boxes of the furniture throw shadows. The star
+gives no light while the shutters of the windows are closed, as in a jump. A player sees this light in
+the room that the character walks through and in the rooms around the camera `cockpit`.
+
+Some things are simpler than in reality.
+
+- The sunlight is not thrown back from the floor and the walls.
+- Only the brightest star of a system shines into the rooms.
+- A piece of furniture throws the shadow of its solid boxes, not that of its shapes.
+- The people in the seats are lit without a test for the windows when the player looks through the
+  camera `cockpit`.
+- At most 16 windows let in light at once. When more windows face the star, the game takes those that
+  let in the most.
+
+#### Furniture
+
+A piece of furniture is a record of the kind `furniture`. X is where the piece looks, Y is its left
+side and Z is up. The middle of its foot is at `[0, 0, 0]`. A piece for a wall has the wall behind it
+at x = 0.
+
+| Field | Meaning |
+|---|---|
+| `size` | How long, wide and high the piece is, in metres. |
+| `color` | The main colour of the piece. |
+| `light` | How bright the glowing shapes of the piece light the room. A lamp under a ceiling has 1. |
+| `solids` | The boxes that nobody gets through. Without them the piece stops nobody. |
+| `shapes` | What is drawn. Each shape has a box from `from` to `to`. `kind` is `box`, `cylinder` or `ring`, and `along` is the direction of a cylinder. `pitch_deg` leans the shape to the front. `color` gives it an own colour, and with `glows = true` it glows. |
+
+kjk has these pieces, all under `kjk.vehicles:furniture/`: `chair`, `console`, `screen`, `bunk`,
+`holotable`, `table`, `bench`, `locker`, `crate`, `barrel`, `shelf`, `column`, `pipes`, `machine`,
+`reactor`, `engine`, `lamp`, `medical_bed`, `pod_hatch`, `airlock_hatch` and `ladder`.
+
+The game works out the light of the lamps once when it loads the room. The light of the lamps falls
+on the walls and the furniture, and they throw shadows.
 
 Whoever walks about in the room sees the people who sit in the seats of the ship, with the
 animations of their seats. These people can only be looked at. They cannot be spoken to or
 attacked until they stand up. The people in the seats do not see who walks about in the room.
 
 `kjk mod check` and the vehicle editor of kjk Studio warn about a place that is not in the
-room. They look at the exits of each seat, at the doorways of dock ports, ramps and places for
+rooms. They look at the exits of each seat, at the doorways of dock ports, ramps and places for
 boarders, and at the places for repairs and for getting into an escape pod. A character needs
-a floor there, 50 cm of free width and a height of 1.7 m. A seat needs one good exit. The
+a floor there, 50 cm of free width and a height of 1.7 m. Walls, windows and furniture can be in
+the way. A seat needs one good exit. The
 template `ship` of `kjk mod new` has a shuttle with a small room to start from.
 
 The room exists while a player is aboard and the ship is in open space, and it stays after
@@ -489,6 +555,10 @@ leaves the ship on the ground without going through the area comes out beside th
 
 These rules apply to such a ship.
 
+- The area has its own walls, windows and furniture. So `inside` cannot have the fields `rooms`,
+  `doorways`, `stairs`, `walls`, `windows` and `furniture` beside `area`. A mod that gives an area
+  to a ship with rooms takes the rooms away with `rooms = { clear = true }`, and each of the other
+  fields with an empty list.
 - The area opens only in a campaign with flights ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md), "Flights in
   a campaign"). Everywhere else the players stay in their seats.
 - The game loads the area when a player is aboard. On the ground a player beside the ship is
@@ -519,11 +589,46 @@ These rules apply to such a ship.
 | `camera_at` | Where the camera `cockpit` is, in metres from the middle of the vehicle. Without this field it is 0.25 m in front of `at` and 0.75 m above it, where the eyes of a sitting character are. |
 | `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. |
 | `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
-| `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. A mod can put any character into the seat with the function `board`. |
-| `locked`, `check` | Limits on who can enter. For now a seat with one of them is shut for everybody. |
+| `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. A mod or a script can put any character into the seat (`seat_character`, `EnterVehicleSeat`). |
+| `locked` | With `true`, nobody can enter the seat until a mod or a script unlocks it. See "Locked seats and checks". |
+| `check` | The name of a script that decides whether a character can enter the seat. See "Locked seats and checks". |
 
 The first seat in the order that has `flight` and somebody in it steers the
 vehicle. A copilot with `flight` thus takes over when the pilot leaves.
+
+### Locked seats and checks
+
+Nobody can enter a locked seat. A script locks and unlocks a seat of one vehicle with
+`SetVehicleSeatLocked`, and a mod does it with `lock_craft_seat` or `lock_seat`. A saved game keeps
+that. Whoever sits in the seat when it is locked stays there, and can leave. The vehicle screen
+marks a locked seat.
+
+A `check` is a script of the game. It runs when a character wants to sit down in the seat.
+`OBJECT_SELF` is the vehicle and `GetEnteringObject()` is the character. The script has the form
+`int StartingConditional()`. The character sits down in the same tick when the result is not 0.
+Otherwise the character does not sit down, and the player reads that this is not possible. When the
+area does not have the script, nobody gets in.
+
+```c
+int StartingConditional()
+{
+    // Only somebody with the keycard can fly the shuttle.
+    return GetIsObjectValid(GetItemPossessedBy(GetEnteringObject(), "shuttle_key"));
+}
+```
+
+These are the rules for a check.
+
+- The script is asked for every character who sits down. This is also so for one who changes from
+  another seat of the vehicle, and for a companion whom the player sends to the seat.
+- The script is asked for a character with the action `ActionEnterSeat` when the character arrives
+  at the seat.
+- The script runs in the area where the character is. For somebody in the rooms of a ship this is
+  the inside of the ship.
+- Creatures who look for a free seat on their own leave out a seat with a check. So do the crews of
+  encounters, and everybody who asks for the first free seat.
+- `EnterVehicleSeat`, `seat_character` and `seat` put a character into the seat without asking the
+  script. They cannot put anybody into a locked seat.
 
 ### Entering and leaving
 
@@ -699,6 +804,7 @@ A part is a record of the kind `part`. Every part has these fields.
 | `hook` | The function of a mod that does the work of the part, such as `cloak:stealth`. See "Events, damage and orders for mods". |
 | `jump_drive` | A ship with this part can jump to other star systems. The number says how many times as long as usual its jumps take ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md)). |
 | `pod` | The vehicle that an escape pod becomes when it leaves the ship. Every part of the kind `pod` needs this field. |
+| `audio` | The sounds of the part, each under the moment at which it plays. See "The sounds of vehicles". |
 | `model`, `fallback_model` | The model of the part. The second one is drawn when the game does not have the first one. |
 | `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. |
 
@@ -1414,6 +1520,66 @@ takes it along (`AttachSlot::Deck`). The ship leaves the deck when its pilot goe
 up, and it starts with the speed of the deck. A craft never runs into the ships that it takes
 along, neither on its deck nor at its dock ports.
 
+### The sounds of vehicles
+
+Engines, guns, hits, parts and ships that break up make sounds. The view works them out from what
+the players see, so the simulation does not know them. The code is in
+`crates/game/src/ship_sounds.rs`.
+
+**Engines.** An engine is heard while somebody sits in the vehicle or flies it. The engines of a
+ship with rooms also run while its crew walks about in space. An engine is louder and higher when
+the pilot asks for more thrust, and boost makes it 18% higher. The engines of large ships sound
+lower than those of small ones. A vehicle whose engines are all broken is silent, and so is a ship
+that is docked. The player hears the 8 loudest engines at the same time.
+
+The field `engine_sound` of the vehicle names the sound. It can be a sound file of the game or one
+of the three engines that kjk makes itself.
+
+| Name | Sound | Used without the field by |
+|---|---|---|
+| `ion` | A deep rumble with a hiss. | the handling models `space` and `atmosphere` |
+| `repulsor` | A hum. | the handling models `hover` and `rail` |
+| `motor` | A motor that knocks. | all other handling models |
+
+**Parts.** The field `audio` of a part has a sound for each of these moments. `engine` replaces the
+sound of the vehicle's engine. `active` plays when the effect of the part begins. `breaks` plays
+when the part breaks.
+
+```toml
+[fields.audio]
+engine = "ion"
+breaks = "my_mod_bang"
+```
+
+**Distance.** In space sounds go 10 km far. In air they go 1.2 km far. Each sound is as loud as it
+can be within a certain distance and becomes softer behind it. In space this distance is 120 m for
+guns and hits, 40 m for parts and 400 m for a ship that breaks up. In air it is 40 m for guns, 30 m
+for hits, 10 m for parts and 120 m for a ship that breaks up. For engines it is twice the size of
+the vehicle, but at least 25 m in space and 4 m in air.
+
+**Speed.** A vehicle that comes closer sounds higher, and one that goes away sounds lower. In air
+kjk uses the real speed of sound, which is 343 m/s. In space it uses 1,200 m/s, because ships are
+so fast that they would all sound as high as possible with the real number. A sound becomes at most
+twice as high and at least half as high.
+
+**Inside of a ship.** The hull takes the high notes away from a sound that goes through it. Somebody
+in a room or with the camera `cockpit` hears the own ship with 70% of its loudness and without the
+notes above 1,400 Hz. Sounds from outside of the ship have 50% of their loudness, and the notes above
+700 Hz are gone.
+
+**Sound in space.** The sound page of the options has the button "Sound in Space" with three
+choices. The setting is `sound.space`. It changes only what is heard of ships in space.
+
+| Choice | Value | What the player hears |
+|---|---|---|
+| Cinematic | `cinematic` | The engines and guns of all ships. This is the default. |
+| Cockpit | `cockpit` | The own ship and what hits it, both as heard through the hull. |
+| Vacuum | `vacuum` | Nothing with a camera outside of the ship. Inside of a ship it is the same as Cockpit. |
+
+`dump` lists the engines that are heard under `sound.ships`, with the style and with what the hull
+leaves. The group `ship sounds` of `kjk sim probes` checks the styles, the hull, the distance, the
+speed and the engines that kjk makes.
+
 ### Mounts
 
 A record of the kind `mount` lets characters ride a creature. The creature stays an
@@ -1554,7 +1720,7 @@ The game writes these values for layouts and view mods. On foot only
 | `server_port` | The ports of a server without game files and of the space stage, and which of them run. The server and the game make the same port from its name (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on
@@ -1570,6 +1736,11 @@ squads (`world/craft_squads.rs`), the functions of mods for parts and AI pilots
 run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`), the crews that board each other's ships (`universe_boarding.rs`), the ramps of ships that have landed (`universe_ramps.rs`), the seats inside a ship
 (`universe_aboard.rs`) and the rooms and areas that ships get by themselves (`universe_insides.rs`). `docs/SIM.md` describes these two.
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
+`crates/vehicle_api/src/inside.rs` makes the boxes of the rooms from the record.
+`crates/game/src/ship_rooms.rs` makes the model of the rooms and works out the light of the lamps.
+`crates/game/src/exterior_sun.rs` tells the main shader the windows, the walls and the furniture that
+the light of the star meets, and `odyssey_exterior_sun.wesl` works out the light of each point from
+them. The groups `light in rooms` and `sunlight in rooms` of `kjk sim probes` check both.
 `crates/game/src/ship_inside.rs` draws the room inside of a ship, the people in its seats and what is
 outside of its windows. Those people are in the cell of the ship. `Snapshot::with_guests` puts them
 into the snapshots of the room for the view. `crates/game/src/vehicle_use.rs` has the keys, the camera and the poses, and
@@ -1726,6 +1897,21 @@ than 4 km away from it. The places of ships, and of the camera behind them, are
 subtracted from it with all their digits. The check `a ship far away does not
 tremble` of the group `vehicle keys` measures this.
 
+### Ships that are far away
+
+The camera sees about 20 km far, and a cell of open space can be larger than that. The game therefore
+draws a far ship in one of three ways (`crates/game/src/space_bodies.rs`).
+
+- Up to 18 km from the camera the model of the ship is at its real place.
+- Behind that, the model comes closer to the camera and shrinks by the same factor. The ship looks as
+  large as at its real distance. Its engine trails are not drawn any more.
+- A ship that is less than about 6 pixels long on a screen with 1,080 lines has no model. It is a box with
+  the size of the ship and with the light of the star on it, and when it is even smaller it is a point of
+  light. The crate `game_space` draws both in the same way as the planets.
+
+A station that is in another part of the star system is a point of light too. It becomes a model when it is
+in the same cell as the camera.
+
 ### Many ships in one battle
 
 A battle can have more ships than the simulation can work out in full. In a cell with
@@ -1798,8 +1984,6 @@ records whose IDs give the same number are refused when the game loads.
 - A workshop for vehicles on the ground. The console command `refit` changes their parts.
 - Pieces of a ship that breaks up, and bodies that drift in space. The ship is only gone. A mod can
   leave an object behind in its place.
-- A room inside of the freighter, the frigate and the other ships of kjk. Only the courier has one,
-  and its walls are plain boxes without furniture.
 - The people who walk about in the room of a ship, as somebody with the camera `cockpit` in the same
   ship sees them.
 - Models of the Leviathan, the Harbinger and the Ravager from outside. The games have none.

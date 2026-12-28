@@ -253,7 +253,7 @@ vehicle is that number. The names of vehicles, parts, seats and hardpoints are t
 | `read_craft(craft)` | A map with what is known of the vehicle, or `()`. |
 | `read_craft_cargo(craft)` | The mass of the cargo in kilograms, or `()` when there is no such vehicle. |
 | `read_craft_parts(craft)` | One map for each part, with `part`, `hardpoint`, `integrity`, `heat`, `wait_ms`, `works`, `is_active`, `is_on` and `is_too_hot`. |
-| `read_craft_seats(craft)` | One map for each seat, with `seat`, `occupant`, `steers`, `is_player` and `has_crew`. |
+| `read_craft_seats(craft)` | One map for each seat, with `seat`, `occupant`, `steers`, `is_player`, `has_crew`, `crew_skill` and `is_locked`. |
 | `read_craft_contacts(craft)` | One map for each vehicle that the sensors have found, with `craft`, `vehicle`, `level`, `age_ms`, `is_enemy`, the place `x`, `y`, `z` and the speed `vel_x`, `vel_y`, `vel_z`. `level` is `detected`, `identified` or `scanned`. `hull` is the share of the hull that is left, and `strength` says how strong the vehicle is compared with others. Both are 0 until the vehicle is identified. |
 | `read_ship(craft)` | A map that says where in the galaxy the ship is, or `()` when the game has no star systems. |
 
@@ -294,9 +294,10 @@ The next functions ask for a change. When the change is not possible, the mod re
 | `create_craft(map)` | A new vehicle appears. |
 | `create_object(map)` | A new object appears in space. |
 | `remove_craft(craft)` | A vehicle or an object that this mod created disappears. |
-| `seat_character(who, craft, seat)` | A character takes a seat. With `""` it takes the first free one. |
+| `seat_character(who, craft, seat)` | A character takes a seat. With `""` it takes the first free one. A locked seat stays empty. The check of a seat is not asked. |
 | `unseat_character(who)` | A character gets up from its seat. |
 | `set_crew_skill(craft, seat, skill)` | The crew member without a body in the seat has this skill, from 0 to 255. -1 stands for what the record of the seat says. |
+| `lock_craft_seat(craft, seat, is_locked)` | A seat is locked or unlocked. Nobody can enter a locked seat. Whoever sits there stays. |
 | `set_craft_cargo(craft, kg)` | The cargo of the craft has this mass from now on, in kilograms, from 0 to 16,000,000. A heavier craft speeds up and brakes more slowly. |
 | `dock_craft(craft)`, `undock_craft(craft)` | A ship docks at the port within its reach, or leaves its port. |
 | `start_travel(craft, how)`, `start_travel(craft, how, place)` | A ship goes on a journey. |
@@ -324,7 +325,7 @@ who fires guns counts like points of Dexterity modifier and Awareness of a compa
 one who repairs counts like ranks in Repair. A seat without such a crew member gets one from
 `set_crew_skill`, when it has guns that the pilot does not fire or the channel `repair`. In
 `read_craft_seats`, `has_crew` tells whether a seat has such a crew member, and `crew_skill` is
-the skill.
+the skill. `is_locked` tells whether nobody can enter the seat.
 
 The mod hears `vehicle.arrived` when the vehicle is within 100 m of the place.
 

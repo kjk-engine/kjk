@@ -339,6 +339,12 @@ pub enum CraftRequest {
         seat: InternId,
         skill: Option<u8>,
     },
+    /// Locks a seat, or unlocks it, whatever its record says.
+    SeatLock {
+        craft: SimId,
+        seat: InternId,
+        shut: bool,
+    },
     /// The cargo of the craft has this mass from now on, in kilograms.
     Cargo { craft: SimId, kg: u32 },
     /// Asks for a dock port, as the pilot's key does.
@@ -563,6 +569,7 @@ impl CraftRequest {
             | Self::Remove { craft }
             | Self::Seat { craft, .. }
             | Self::CrewSkill { craft, .. }
+            | Self::SeatLock { craft, .. }
             | Self::Cargo { craft, .. }
             | Self::Dock { craft }
             | Self::Undock { craft }
@@ -599,6 +606,7 @@ impl CraftRequest {
             Self::Seat { .. } => "seat",
             Self::Unseat { .. } => "unseat",
             Self::CrewSkill { .. } => "crew_skill",
+            Self::SeatLock { .. } => "lock",
             Self::Cargo { .. } => "cargo",
             Self::Dock { .. } => "dock",
             Self::Undock { .. } => "undock",

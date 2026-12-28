@@ -814,7 +814,7 @@ pub fn saddle(level: &Level, snapshot: &Snapshot, id: SimId) -> Option<u8> {
     let (body, seats) = craft_of(snapshot, id)?;
     let mount = level.vehicles().mount(body.class)?;
     let mut both = mount.seats.seats.iter().zip(&seats.0);
-    let free = both.position(|(seat, taken)| taken.occupant.is_none() && !seat.is_shut())?;
+    let free = both.position(|(seat, taken)| taken.occupant.is_none() && !seat.is_locked(taken))?;
     u8::try_from(free).ok()
 }
 

@@ -26,6 +26,7 @@ use crate::fitting::{LoadoutDef, Misfit, PartNames, fitted};
 use crate::guidance::MissileGuide;
 use crate::handling::{HandlingModel, HookDef, ModelCost, ModelKey, Moving, VehicleModels};
 use crate::hull::{Ball, HitBox};
+use crate::inside::Inside;
 use crate::mount::MountDef;
 use crate::object::object;
 use crate::path::PathDef;
@@ -33,9 +34,10 @@ use crate::pilot::PilotModel;
 use crate::power::{ActiveDef, BALANCED, Channel, DELTAS, Effect, PartRules};
 use crate::records::{
     AreaDoor, DAMAGE_TYPE, DUEL, DamageTypeRecord, DisabledBy, DisconnectPolicy, DuelRecord,
-    ENCOUNTER, FORMATION, FormationRecord, GUIDANCE, GUNNER, GuidanceRecord, HANDLING,
-    HardpointRecord, InsideArea, LOADOUT, MOUNT, ModelRecord, OBJECT, ObjectRecord, PART, PATH,
-    PILOT, PartRecord, SHOT, SeatKind, SeatRecord, ShotRecord, TURRET, VEHICLE, VehicleRecord,
+    ENCOUNTER, FORMATION, FURNITURE, FormationRecord, FurnitureRecord, GUIDANCE, GUNNER,
+    GuidanceRecord, HANDLING, HardpointRecord, InsideArea, LOADOUT, MOUNT, ModelRecord, OBJECT,
+    ObjectRecord, PART, PATH, PILOT, PartRecord, SHOT, SeatKind, SeatRecord, ShotRecord, TURRET,
+    VEHICLE, VehicleRecord,
 };
 use crate::scripts;
 use crate::sensors::{PlainSensors, SensorChange, SensorRules};
@@ -53,6 +55,9 @@ const REPAIR: &str = "repair";
 
 /// The channel that fires the guns of a craft. Its number is the group of guns.
 const WEAPON: &str = "weapon";
+
+/// The moments at which a part can make a sound (`PartRecord::audio`).
+const SOUNDS: [&str; 3] = ["engine", "active", "breaks"];
 
 /// The kind of a hardpoint for a gun, and of a part that fires.
 pub const GUN: &str = "weapon";
@@ -211,9 +216,20 @@ impl SeatDef {
         own.or_else(|| self.record.crew.is_some().then_some(0))
     }
 
-    /// Whether nobody can enter the seat. No script is asked yet, so a seat with a check
-    /// is shut like a locked one.
-    pub fn is_shut(&self) -> bool {
+    /// Whether nobody can enter the seat now. `state` is the same seat of a vehicle in the
+    /// game. A mod or a script can lock and unlock it.
+    pub fn is_locked(&self, state: &SeatState) -> bool {
+        state.shut.unwrap_or(self.record.locked)
+    }
+
+    /// The script that decides whether a character can enter the seat.
+    pub fn entry_check(&self) -> Option<&str> {
+        self.record.check.as_deref()
+    }
+
+    /// Whether not everybody can take the seat when a new vehicle appears, because it is locked
+    /// or because a script has to be asked first.
+    pub fn is_guarded(&self) -> bool {
         self.record.locked || self.record.check.is_some()
     }
 
@@ -338,6 +354,9 @@ pub struct VehicleDef {
     pub ball: Option<Ball>,
     /// What only a thing in space has that nobody flies.
     pub object: Option<ObjectRecord>,
+    /// The rooms that characters walk about in, as boxes. A ship whose inside is an area of the
+    /// game has none.
+    pub inside: Option<Arc<Inside>>,
     /// For a ship whose inside is an area of the game: the ship as somebody in the area sees
     /// it, and the origin of the area as the ship sees it.
     pub(crate) area: Option<[RigidState; 2]>,
@@ -653,6 +672,7 @@ pub struct VehicleCatalog {
     gunners: BTreeMap<InternId, GunnerDef>,
     /// Each with the id of the record as a text.
     formations: BTreeMap<InternId, (String, FormationRecord)>,
+    furniture: BTreeMap<InternId, FurnitureRecord>,
     encounters: BTreeMap<InternId, EncounterDef>,
     /// How well the ships hit each other: by the vehicle and the pilot that attack, by the
     /// vehicle that is attacked, and by its pilot, which is [`InternId::NONE`] when the record
@@ -815,6 +835,11 @@ impl VehicleCatalog {
                 FORMATION => FormationRecord::checked(value).map(|formation| {
                     catalog.formations.insert(id, (name.to_string(), formation));
                 }),
+                FURNITURE => FurnitureRecord::read(value, "").and_then(|piece| {
+                    piece.check()?;
+                    catalog.furniture.insert(id, piece);
+                    Ok(())
+                }),
                 ENCOUNTER => EncounterDef::read(id, name, value).map(|encounter| {
                     catalog.encounters.insert(id, encounter);
                 }),
@@ -878,6 +903,7 @@ impl VehicleCatalog {
         }
         errors.extend(catalog.name_the_ridden());
         errors.extend(catalog.name_the_fought());
+        errors.extend(catalog.furnish(&wrong));
         errors.extend(catalog.loose_ends(&wrong));
         if errors.is_empty() {
             catalog.find_rest_heights();
@@ -983,6 +1009,26 @@ impl VehicleCatalog {
                 tuning.and_then(|tuning| tuning.model.rest_height(&tuning.numbers, vehicle));
             vehicle.rest_height = height.unwrap_or(0.0);
         }
+    }
+
+    /// Makes the rooms inside of the ships. The records in `faulty` are left out, because each
+    /// of them has a message of its own already.
+    fn furnish(&mut self, faulty: &BTreeSet<InternId>) -> Vec<CatalogError> {
+        let mut errors = Vec::new();
+        for vehicle in self.vehicles.values_mut() {
+            let room = vehicle.record.inside.as_ref();
+            let Some(record) = room.filter(|inside| inside.area.is_none()) else {
+                continue;
+            };
+            match record.build(&self.furniture, |id| faulty.contains(&id)) {
+                Ok(inside) => vehicle.inside = Some(Arc::new(inside)),
+                Err(field) => errors.push(CatalogError {
+                    record: vehicle.name.clone(),
+                    field,
+                }),
+            }
+        }
+        errors
     }
 
     /// Finds the mount of each creature. A creature can have only one.
@@ -1905,6 +1951,7 @@ pub(crate) fn with_seats(
         reach,
         ball,
         object: None,
+        inside: None,
         area,
         record,
     })
@@ -2066,6 +2113,12 @@ fn part(
         return Err(FieldError::new(
             join("tuning_deltas", name),
             format!("there is no such number. The names are {}", listed(&DELTAS)),
+        ));
+    }
+    if let Some(name) = (record.audio.keys()).find(|name| !SOUNDS.contains(&name.as_str())) {
+        return Err(FieldError::new(
+            join("audio", name),
+            format!("there is no such moment. The names are {}", listed(&SOUNDS)),
         ));
     }
     let rolled = rolled(&record)?;

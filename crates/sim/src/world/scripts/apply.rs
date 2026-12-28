@@ -41,6 +41,9 @@ pub(in crate::world) fn apply(
         ResMut<crate::world::shut_in::DoorShut>,
     ),
 ) {
+    if !scripts.seat_asks.is_empty() {
+        commands.queue(crate::world::craft_seats::let_in);
+    }
     // The doors as they stand, for a jump's place.
     let states = level.0.states(
         objects

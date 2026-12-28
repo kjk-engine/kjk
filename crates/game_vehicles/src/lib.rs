@@ -30,8 +30,10 @@ mod shots;
 pub use riders::probes as rider_probes;
 
 use bevy::prelude::*;
+use kjk_game::exterior_sun::{SunShines, SunlitRooms};
 use kjk_game::hud_api::{OwnView, PlayViewDrawn, PresentedSnapshot};
 use kjk_game::model_spawn::RenderHub;
+use kjk_game::space_bodies::{FarCrafts, ShipsPlaced, SpaceSky};
 use kjk_game::teardown;
 
 /// The views of vehicles and ships, drawn by the rendering hub `H`.
@@ -50,11 +52,14 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
         app.init_resource::<looks::Looks>()
             .init_resource::<shots::Shots>()
             .init_resource::<jumps::Streaks>()
+            .init_resource::<SunlitRooms>()
+            .init_resource::<SpaceSky>()
+            .init_resource::<FarCrafts>()
             .add_systems(
                 PostUpdate,
                 (
                     looks::load::<H>,
-                    looks::place,
+                    looks::place.in_set(ShipsPlaced),
                     riders::sit,
                     shots::draw::<H>,
                     jumps::draw::<H>.run_if(resource_exists::<OwnView>),
@@ -62,6 +67,7 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
                     .chain()
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .after(PlayViewDrawn)
+                    .before(SunShines)
                     .before(TransformSystems::Propagate),
             )
             .add_systems(

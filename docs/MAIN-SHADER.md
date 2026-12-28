@@ -11,6 +11,7 @@ The main surface shader draws every Odyssey mesh: rooms, characters, placeables,
 | `odyssey_casters.wesl` | the lists of characters' capsules, placeables' boxes and shadow tiles, their lengths and lookups, and the casters near a pixel (`Near`) |
 | `odyssey_shadows.wesl` | the shadows of capsules, boxes and tiles, and a light's visibility |
 | `odyssey_room_shadow.wesl` | a room's baked light, kept off by characters and placeables |
+| `odyssey_exterior_sun.wesl` | the light of a star that comes through the windows of a ship into its rooms |
 | `odyssey_ray_shadows.wesl`, `odyssey_ray_gi.wesl` | shadows traced with ray queries, and the DDGI probe grid with the ray-traced direct light |
 | `odyssey_light_list.wesl`, `odyssey_fight_lights.wesl`, `odyssey_fitted_lights.wesl`, `odyssey_probes.wesl` | the light list and mesh tags, the fight's lights, the fitted lights, and the light probes |
 | `odyssey_ambient.wesl`, `odyssey_lightmap.wesl`, `odyssey_contact_shadow.wesl`, `odyssey_brdf.wesl` | ambient occlusion, the lightmap's bicubic sampling, the screen-space contact shadow, and the specular light |
@@ -33,6 +34,19 @@ A module of the main shader lives in the hub. A rendering system in a crate of i
 5. If it reads a prepass texture, it adds its file to `PREPASS_READERS` in `crates/approved_tests/tests/approved.rs`.
 
 `KJK_SHADER_DIR=crates/game_render/src` reads the main shader and its modules from disk, and an edit to a module recompiles the shader at once (`docs/RUN.md`). A development build with the `disk-shaders` feature reads them from that folder without the setting. `KJK_SHADER_DIR=src` names the game crate's folder, which no longer holds them, and kjk then warns that it reads none of the hub's shaders from there.
+
+## The sunlight in the rooms of ships
+
+A material in the rooms of a ship has the switch `EXTERIOR_SUN` and the storage buffer `exterior_sun` at
+binding 44. No other material has them, so a scene without a ship costs the same as before. The switch
+comes from `AreaLight::windowed`, and it is a part of the material's key. It is not a soft switch,
+because it guards a binding.
+
+The buffer has at most 16 windows that face the star and at most 256 boxes. Each window has a list of the
+boxes that its beam of light meets. The function `sun_through_windows` follows the ray from a point to
+the star. The point is lit when the ray goes through the glass of a window and meets no box in the list
+of this window. Then the shader multiplies the light of the scene's sun by the result.
+`crates/game/src/exterior_sun.rs` fills the buffer again when the ship has turned.
 
 ## In a look-dev build
 

@@ -26,8 +26,10 @@ const DECKS: &str = r#"
 [[records]]
 record = "kjk.vehicles:vehicle/courier"
 [records.fields.inside]
-walls = []
+rooms = { clear = true }
+doorways = []
 windows = []
+furniture = []
 
 [records.fields.inside.area]
 module = "Deck"
@@ -393,8 +395,9 @@ fn of_the_games() -> Result<String, String> {
 
 /// Each change to the record of the courier is wrong, and the engine says where.
 fn wrong_records() -> Result<String, String> {
-    const WRONG: [(&str, &str, &str); 9] = [
-        ("walls = []\n", "", "inside.area"),
+    const WRONG: [(&str, &str, &str); 10] = [
+        ("rooms = { clear = true }\n", "", "inside.area"),
+        ("furniture = []\n", "", "inside.area"),
         ("\"Deck\"", "\"deck.mod\"", "inside.area.module"),
         ("[\"hold\"]", "[\"DECK\"]", "inside.area.more[0]"),
         ("[40.0, 20.0, 1.0]", "[900.0, 0.0, 0.0]", "inside.area.at"),

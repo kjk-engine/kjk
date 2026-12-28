@@ -210,7 +210,7 @@ impl EncounterDef {
             }
         };
         let mut berths: Vec<usize> = (0..vehicle.seats.len())
-            .filter(|nth| !vehicle.seats[*nth].is_shut())
+            .filter(|nth| !vehicle.seats[*nth].is_guarded())
             .collect();
         berths.sort_by_key(|nth| (rank(*nth), *nth));
         berths
@@ -262,7 +262,7 @@ impl EncounterDef {
                             None => format!("nobody can steer `{}` from a seat", own.ship),
                         },
                     ),
-                    Some(nth) if vehicle.seats[nth].is_shut() => wrong(
+                    Some(nth) if vehicle.seats[nth].is_guarded() => wrong(
                         "ship.seat".into(),
                         format!("nobody can sit in `{}`", vehicle.seats[nth].name),
                     ),

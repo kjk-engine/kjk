@@ -193,6 +193,7 @@ impl MountDef {
                 helmsman: None,
                 despawn_after_s: 0,
                 breaks_up_ms: None,
+                engine_sound: None,
                 breaks_up_sound: None,
                 breaks_up_empty: false,
                 spared: false,

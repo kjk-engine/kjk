@@ -283,7 +283,7 @@ fn free_seat<'c>(
         let free = (vehicle.seats.iter().zip(&seats.0))
             .enumerate()
             .find(|(nth, (seat, taken))| {
-                taken.occupant.is_none() && !seat.is_shut() && reaches(*nth)
+                taken.occupant.is_none() && !seat.is_locked(taken) && reaches(*nth)
             });
         let Some((seat, _)) = free else { continue };
         let middle = Vec3::from_array(craft.body.pos.metres_f32());

@@ -76,7 +76,8 @@ fn above_moon() -> Result<Drive, String> {
 /// down when the pilot lets it sink, and it stays there without the gear.
 fn moon() -> Result<String, String> {
     let mut drive = above_moon()?;
-    drive.run(gear(1), 1.0);
+    // Higher than 11 m the ship would not find the ground below it.
+    drive.run(gear(1), 0.4);
     drive.run(gear(0), 8.0);
     let floats = drive.body()?;
     let height = floats.body.pos.metres_f32()[2];

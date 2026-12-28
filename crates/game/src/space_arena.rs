@@ -16,15 +16,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use asset_odyssey::texture::TextureIr;
-use bevy::math::Quat;
+use bevy::math::{DMat3, DQuat, DVec3};
 use collision::nav::NavMesh;
 use collision::{Brush, BrushWorld, Ground, Surface};
 use sim::{InternId, LevelCraft};
 use space_api::UniverseCatalog;
 
 use crate::installs::Install;
-use crate::space_sky::Sky;
-use crate::space_view::{FAR, SHADE, SKY_HALF};
+use crate::space_sky::{Body, Look};
+use crate::space_view::{self, FAR, SHADE, SKY_HALF};
 use crate::viewer::LoadedScene;
 
 /// The stage's level name.
@@ -209,10 +209,13 @@ pub fn frame(cell: sim::CellId) -> sim::CellFrame {
 /// galaxy's time. `None` for every other level.
 #[cfg(feature = "wasm-mods")]
 pub fn in_galaxy(level: &sim::Level) -> Option<sim::InGalaxy> {
-    if level.name() != NAME {
-        return None;
-    }
-    let (stars, beside) = (level.universe(), InternId::of(BESIDE));
+    in_the_sky(level.universe()).filter(|_| level.name() == NAME)
+}
+
+/// The place of the stage among the stars. There is none when a mod took the station out of the
+/// records.
+pub fn in_the_sky(stars: &UniverseCatalog) -> Option<sim::InGalaxy> {
+    let beside = InternId::of(BESIDE);
     Some(sim::InGalaxy {
         spot: Some(space_api::Spot::In {
             system: stars.place(beside)?.system,
@@ -223,17 +226,68 @@ pub fn in_galaxy(level: &sim::Level) -> Option<sim::InGalaxy> {
     })
 }
 
+/// How high the body of [`near_body`] is over the horizon of the pad, in degrees.
+const AHEAD_DEG: f64 = 15.0;
+
+/// How far the viewer of [`near_body`] is above the plane of the planets, as a share of the way to
+/// the body. A ring is seen from above then.
+const ABOVE: f64 = 0.3;
+
+/// A place that is `radii` radii of the body `body` away from its middle. The body is over the
+/// horizon in the direction of the Y axis there. Seen from the body, the star and the viewer are
+/// `turned_deg` degrees apart, so 0 shows the day side and 180 shows the night side.
+pub fn near_body(
+    stars: &UniverseCatalog,
+    body: InternId,
+    radii: f64,
+    turned_deg: f64,
+) -> Option<sim::InGalaxy> {
+    let system = stars.place(body)?.system;
+    let radius_mm = stars.body(body)?.record.radius_km * 1e6;
+    let middle = stars.place_mm(body, 0)?;
+    // From inside of the body, its star is seen in the direction from which the light comes.
+    let bodies = Body::all(stars, system, middle, 0)?;
+    let star = bodies.iter().find_map(|body| match &body.look {
+        Look::Sun(sun) => Some(sun.way.as_dvec3()),
+        _ => None,
+    });
+    let star = star.unwrap_or(DVec3::X);
+    let aside = DVec3::Z.cross(star).normalize_or(DVec3::Y);
+    let (sin, cos) = turned_deg.to_radians().sin_cos();
+    let to_viewer = (star * cos + aside * sin + DVec3::Z * ABOVE).normalize();
+    let at = to_viewer * radii * radius_mm;
+    let at_mm = std::array::from_fn(|axis| middle[axis] + at[axis] as i64);
+
+    let ahead = -to_viewer;
+    let right = ahead.cross(DVec3::Z).normalize_or(DVec3::X);
+    let axes = DMat3::from_cols(right, ahead, right.cross(ahead));
+    let turn = DQuat::from_mat3(&axes) * DQuat::from_rotation_x(-AHEAD_DEG.to_radians());
+    Some(sim::InGalaxy {
+        spot: Some(space_api::Spot::In { system, at_mm }),
+        rot: sim::DetQuat::nearest(turn.to_array()),
+        galaxy_ms: 0,
+    })
+}
+
 /// The stage as a scene: the pad, the sky at the start of the galaxy's time, and
 /// the light of the star in it.
 /// A mod can take the station out of the records. The sky is then missing.
 pub fn scene(world: &BrushWorld, universe: &UniverseCatalog) -> LoadedScene {
+    scene_at(world, universe, in_the_sky(universe))
+}
+
+/// The pad with the sky that is seen from `at`.
+pub fn scene_at(
+    world: &BrushWorld,
+    universe: &UniverseCatalog,
+    at: Option<sim::InGalaxy>,
+) -> LoadedScene {
     let (pad, textures) = crate::course::model(world);
     let mut textures: BTreeMap<String, TextureIr> = textures.into_iter().collect();
-    let mut sun = None;
-    let sky = Sky::seen_from(universe, InternId::of(BESIDE), 0).map(|sky| {
-        let sky = sky.leaning(Quat::from_rotation_x(LEAN_DEG.to_radians()));
-        sun = sky.sun();
-        let (sky, pictures) = sky.model(NAME, SKY_HALF);
+    let sun = at.and_then(|at| space_view::sky(universe, Some(&at)).sun());
+    // The planets are drawn over the box of the stars (`space_bodies`).
+    let sky = at.map(|at| {
+        let (sky, pictures) = space_view::stars(universe, Some(&at)).model(NAME, SKY_HALF);
         textures.extend(pictures);
         sky
     });
@@ -255,6 +309,7 @@ pub fn scene(world: &BrushWorld, universe: &UniverseCatalog) -> LoadedScene {
     if sun.is_some() {
         (scene.lit, scene.sun, scene.ambient) = (true, sun, SHADE);
     }
+    scene.sky_at = at;
     let look = format!("view_far = {FAR:.1}\n");
     scene.look = crate::look_file::Look::parse(&look).ok().map(Into::into);
     scene

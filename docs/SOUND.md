@@ -61,6 +61,12 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   music, stingers and the menu's and credits' music are Music; a voice
   slot's sound (lines, barks, cries) Voice; a movie's sound Movie; the
   rest (the ambience, loops, every other cue) Effects.
+- **Ways through a hull** (`audio::Way`). A sound can come directly, from the player's own ship or
+  from outside of this ship. The mixer has a track with a low-pass filter for each of the last two.
+  `Mixer::set_passage` says how loud a way is and which notes are left (`Passage`), and a change takes
+  250 ms. Only the sounds of vehicles use these two ways (`game::ship_sounds`). All others come
+  directly. The setting `sound.space` and the place of the camera choose the passages. `VEHICLES.md`
+  describes this under "The sounds of vehicles".
 - **Keyframed** (`animevents.cfg`, `asset_ja::events`). Each 60 Hz view
   step, a figure's legs (`model_root`) and torso (`lower_lumbar`) whole
   frames are compared with the last step's: a keyframe plays if landed on,

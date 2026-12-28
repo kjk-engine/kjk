@@ -21,8 +21,8 @@ use sim_core::{InternId, Medium, PartInstanceId};
 use sim_world::craft::RigidState;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 use vehicle_api::records::{
-    DAMAGE_TYPE, DUEL, ENCOUNTER, FORMATION, GUIDANCE, GUNNER, HANDLING, LOADOUT, PART, PATH,
-    PILOT, SHOT, VEHICLE, schemas,
+    DAMAGE_TYPE, DUEL, ENCOUNTER, FORMATION, FURNITURE, GUIDANCE, GUNNER, HANDLING, LOADOUT, PART,
+    PATH, PILOT, SHOT, VEHICLE, schemas,
 };
 use vehicle_api::{PartRules, VehicleCatalog, VehicleModels};
 use vfs::Game;
@@ -720,6 +720,7 @@ impl ContentMod {
             (DUEL, ["ship" | "target"]) => ids(VEHICLE),
             (DUEL, ["pilot"]) => ids(PILOT),
             (ENCOUNTER, ["groups", _, "formation"]) => ids(FORMATION),
+            (VEHICLE, ["inside", "furniture", _, "kind"]) => ids(FURNITURE),
             (LOADOUT, ["vehicle"]) => ids(VEHICLE),
             (LOADOUT, ["parts", hardpoint]) => {
                 let vehicle = self.get(entry, "vehicle").and_then(Json::as_str);

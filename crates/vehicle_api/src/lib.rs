@@ -3,8 +3,8 @@
 //!
 //! - [`records`] has the typed form of the records `vehicle`, `handling`, `part`,
 //!   `loadout`, `pilot`, `gunner`, `formation`, `encounter`, `shot`, `damage_type`,
-//!   `guidance`, `path`, `mount` and `object`. `kjk mod check` and editors read their schemas
-//!   from it.
+//!   `guidance`, `path`, `mount`, `object` and `furniture`. `kjk mod check` and editors read
+//!   their schemas from it.
 //! - [`HandlingModel`] is what a crate implements to move a craft, and
 //!   [`PilotModel`] what it implements to fly one without a player. A [`Situation`] is
 //!   what a pilot knows who decides whether to fight on. A [`ChoiceModel`] is another way to
@@ -18,6 +18,8 @@
 //! - [`MountDef`] is a creature that characters ride, with its seats and gaits.
 //! - [`records::ObjectRecord`] is a thing in space that nobody flies. It is a [`VehicleDef`]
 //!   without seats.
+//! - [`Inside`] has the rooms of a ship with their furniture, as the boxes that nobody gets
+//!   through and the shapes that are drawn.
 //! - [`DockPort`] says where a dock port holds a ship.
 //! - [`Struck`] says where a shot hits a vehicle. [`VehicleCatalog::strike`] says
 //!   what the hit does by the [`DamageRules`] of the engine, and [`Shield`] is what the
@@ -84,6 +86,7 @@ pub use handling::{
     Surroundings, Touch, VehicleEngine, VehicleModels,
 };
 pub use hull::{Ball, Struck};
+pub use inside::{Inside, Piece, PlacedShape};
 pub use mount::{Gait, MountDef, Riding, heading_of};
 pub use path::{OnPath, PathDef};
 pub use pilot::{

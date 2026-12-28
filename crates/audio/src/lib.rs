@@ -19,6 +19,6 @@ mod stream;
 pub mod wav;
 
 pub use clip::Clip;
-pub use mixer::{Bed, Bus, CAPTURE_RATE, Channel, Mixer, Output, Sound};
+pub use mixer::{Bed, Bus, CAPTURE_RATE, Channel, Mixer, Output, Passage, Sound, Way};
 pub use spatial::{Emitter, Falloff, Listener};
 pub use stream::Stream;

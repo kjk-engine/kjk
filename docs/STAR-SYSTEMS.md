@@ -24,7 +24,9 @@ crates" on, is for people who work on kjk.
 - The galaxy map of the games shows the name, the picture and the model that a mod gives to
   one of the games' own planets.
 - In open space the suns, planets and moons move smoothly over the sky, and they grow while
-  a ship flies to them.
+  a ship flies to them. Planets have a day side and a night side, air with a blue or a coloured edge,
+  clouds that move, and rings. A star system can have belts of rocks.
+- The landing ports on planets and moons have day and night (`docs/SERVER.md`, "The world").
 - A generator makes up star systems around Halvane. A ship can jump to them as to any
   other star system.
 - `kjk mod check` checks every record and names each mistake.
@@ -85,7 +87,7 @@ text editor show the fields of every kind.
 |---|---|
 | `galaxy` | A galaxy. It can name a generator that fills it with systems. |
 | `system` | A star system. It lists its stars and its place in the galaxy. |
-| `body` | A star, a planet, a moon, a belt or a ring. Belts and rings are only drawn. |
+| `body` | A star, a planet, a moon, a belt or a ring. Belts and rings are only drawn ("Belts and rings"). |
 | `station` | A space station. It can name the vehicle that it is in space. |
 | `site` | An area where the party can arrive. |
 | `lane` | A way between two systems. |
@@ -108,6 +110,56 @@ text editor show the fields of every kind.
 - `space_radius_km` says how close a ship has to be to move along with the place.
 - A place in a galaxy (`galaxy_km`) is in kilometres too. One light year is
   9,460,730,472,581 km.
+
+### Belts and rings
+
+A belt is a body with the kind `belt`, and its parent is a star. A ring is a body with the kind `ring`,
+and its parent is a planet or a moon. kjk draws one ring for each of them. Ships fly through belts and
+rings without a hit, because kjk only draws them.
+
+- `radius_km` is the distance from the middle of the parent to the middle of the rocks.
+- `width_km` is how wide the belt or the ring is, from its inner edge to its outer one. Without this
+  field it is 40% of the radius.
+- `spin` turns the rocks, and its `tilt_deg` tilts them. A ring without a `spin` lies over the equator of
+  its planet.
+- `color` of the look is the colour of the rocks.
+
+This gives the planet Orsk of kjk a ring.
+
+```toml
+schema = 1
+
+[[records]]
+record = "my.mod:look/orsk_ring"
+[records.fields]
+color = [0.62, 0.60, 0.66]
+
+[[records]]
+record = "my.mod:body/orsk_ring"
+[records.fields]
+name = "Ring of Orsk"
+kind = "ring"
+parent = "kjk.space:body/orsk"
+radius_km = 7_000
+width_km = 2_500
+look = "my.mod:look/orsk_ring"
+```
+
+### How a body looks from space
+
+`kjk play --stage sky:grand_ammar` shows a body without a flight. The name behind the colon is the ID of
+the record of the body, or the last part of it. The body is over the horizon, and a free camera that looks
+at it is `camera 11 11 6 90 15 60`.
+
+- `sky:grand_ammar@6` shows it from a distance of 6 radii from its middle. Without the number it is 4.
+- `sky:grand_ammar@6@120` moves the viewer 120 degrees around the body, away from the middle of its day
+  side. With 0 the whole day side is seen, and with 180 the whole night side. Without the number it is 55.
+
+This command saves a picture and ends.
+
+```
+kjk play --stage sky:grand_ammar@5 --headless --cmds "wait 5s; camera 11 11 6 90 15 60; screenshot ring; quit"
+```
 
 ### Changing a record of someone else
 
@@ -697,8 +749,10 @@ module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 None of the four depends on `sim`. `Level::with_universe` gives a level its catalogue.
 `crates/sim/src/script/sites.rs` decides which sites the galaxy map offers and takes
 the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
-`crates/game/src/space_sky.rs` paints the sky. In open space `crates/game/src/space_bodies.rs`
-moves the suns, planets and moons over it.
+`crates/game/src/space_sky.rs` paints the stars, and the whole sky of a port. In open space
+`crates/game/src/space_bodies.rs` moves the suns, planets, moons, rings and belts over the stars, and
+the crate `game_space` draws them. `crates/game/src/port_sky.rs` works out the sky and the light over a
+port on a planet.
 
 The checks are the groups `star systems`, `mods and space`, `planets of the games`, `landing places
 of the games` and `ships of the games` of `kjk sim probes`. The last three need the installed games,
@@ -713,6 +767,36 @@ because they compare the records with `planetary.2da` and with the areas. The ga
   the same place after a million rounds.
 - A record's ID gets a number (`InternId`). The catalogue refuses two IDs with the
   same number.
+
+### How the sky of open space is drawn
+
+The stars of the galaxy are six painted pictures around the camera. They change only when the ship comes
+into another star system.
+
+The other bodies have no painted pictures. Each one is a flat square that faces the camera
+(`crates/game_space`). The shader `sky_bodies.wesl` works out for each pixel of the square where the line
+of sight meets the ring, the air, the clouds and the ground of the body. A planet therefore has a sharp
+edge at every distance. When a planet fills most of the view, a cube around the camera takes the place of
+the square.
+
+- **Distance.** All bodies are drawn 30 km away from the camera, in the right direction and with the
+  right width. They are thus behind every ship and in front of the stars. The farthest body is drawn
+  first.
+- **Ground and clouds.** They are a cube texture that threads paint beside the game. A planet begins with
+  one colour, and it gets a larger texture while it is seen larger. A side of the largest one has 1,024
+  texels. The shader adds small shapes when the camera is near.
+- **Air.** The shader adds up the light that the air scatters at 10 points along the line of sight. For
+  each point it works out how much air is between that point and the star with Chapman's approximation,
+  which is a short formula. Other games store these numbers in a texture for each kind of air. kjk
+  does not, because every planet has air of its own colour and height, and a mod can change both while the
+  game runs.
+- **Belts.** A belt is one mesh with 3,600 rocks. No rock is smaller on the screen than about one pixel.
+  Rocks that are very close to the camera fade away.
+- **Cost.** A scene without space has none of these meshes. At most 96 bodies and far ships are drawn at
+  once, and the nearest ones come first.
+
+The group `planets in the sky` of `kjk sim probes` checks the textures, the order and the squares. The
+group `space stage` compares the places of the bodies with a sky that is painted as a whole.
 
 ### Travelling ships in the simulation
 
@@ -832,4 +916,3 @@ works, because the records of kjk alone change nothing. Two places cannot have t
 ## What is not built yet
 
 - The transition `seamless`. kjk refuses a record with it.
-- Belts and rings in the sky.

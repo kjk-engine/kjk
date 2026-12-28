@@ -31,6 +31,15 @@ pub const JA_BODY: &str = "models/players/kyle/model.glm";
 /// (`Stage::module_arena`) has fallen when it dies (metres).
 const ARENA_PIT_BELOW: f32 = 100.0;
 
+/// `--stage rooms:<ship>` shows the rooms inside of a ship (`Stage::rooms`).
+pub const ROOMS: &str = "rooms:";
+
+/// `--stage port:<planet>` shows the port on a planet (`Stage::port`).
+pub const PORT: &str = "port:";
+
+/// `--stage sky:<body>` shows a planet, a moon, a star or a belt from space (`Stage::sky`).
+pub const SKY: &str = "sky:";
+
 /// A level to move in.
 pub struct Stage {
     pub name: String,
@@ -82,7 +91,7 @@ pub fn is_area(name: &str) -> bool {
         crate::space_arena::NAME,
         crate::arena::SANDBOX,
     ];
-    let of_others = ["ja:", "arena:", "arena@"];
+    let of_others = ["ja:", "arena:", "arena@", ROOMS, SKY];
     !built.contains(&name)
         && !server_port::is_port(name)
         && !of_others.iter().any(|start| name.starts_with(start))
@@ -429,6 +438,121 @@ impl Stage {
         })
     }
 
+    /// The rooms inside of a ship without the ship around them, to look at them. `ship` is the id
+    /// of the record of the ship, or the name of one of kjk's ships, such as `freighter`. The
+    /// player stands where somebody gets up from the first seat. The windows show the sky of the
+    /// space stage. With `@` and a number behind the name, the ship is turned to its left by so
+    /// many degrees, and the star shines through other windows.
+    fn rooms(
+        discovery: &Discovery,
+        ship: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        use crate::{arena, ship_inside, space_arena};
+        let stage = Self::space(discovery, anims, seats, profile, combat_modes)?;
+        let (ship, turned) = match ship.split_once('@') {
+            Some((ship, degrees)) => {
+                let degrees: f32 = (degrees.parse())
+                    .map_err(|_| format!("`{degrees}` is no number of degrees"))?;
+                (ship, degrees)
+            }
+            None => (ship, 0.0),
+        };
+        let id = match ship.contains(':') {
+            true => ship.to_string(),
+            false => format!("kjk.vehicles:vehicle/{ship}"),
+        };
+        let vehicle = (stage.level.vehicles().vehicle(sim::InternId::of(&id)))
+            .ok_or_else(|| format!("there is no vehicle `{id}`"))?;
+        let rooms = (stage.level.inside_of(vehicle.id))
+            .ok_or_else(|| format!("the vehicle `{id}` has no rooms"))?;
+        // A station has no seats, and people come into it through its dock ports.
+        let spawn = (vehicle.seats.iter())
+            .find_map(|seat| seat.record.exits.first().copied())
+            .or_else(|| {
+                let doors = vehicle.hardpoints.iter().map(|hardpoint| &hardpoint.record);
+                let [x, y, z] = doors.map(|door| door.at).next()?;
+                let from_middle = |at: f32| at - at.clamp(-2.0, 2.0);
+                Some([from_middle(x), from_middle(y), z - 1.25])
+            })
+            .ok_or_else(|| format!("nobody can stand in the vehicle `{id}`"))?;
+        let mut module = (stage
+            .level
+            .module()
+            .ok_or("the stage has no module")?
+            .as_ref())
+        .clone();
+        module.entry = sim::module::Spot {
+            position: spawn,
+            yaw: 0.0,
+        };
+        let name = rooms.name().to_string();
+        let (sin, cos) = (turned.to_radians() / 2.0).sin_cos();
+        let turn = sim::DetQuat::about([0.0, 0.0, 1.0], sin.into(), cos.into());
+        let at = space_arena::in_the_sky(rooms.universe()).map(|at| sim::InGalaxy {
+            rot: at.rot.after(turn),
+            ..at
+        });
+        let mut scene = ship_inside::scene(&name, &rooms, vehicle.id, at.as_ref());
+        // The ship is in open space, so its windows are open.
+        (scene.models).retain(|model| model.ir.name != crate::ship_rooms::SHUTTERS);
+        let level = rooms.with_module(module).with_arena(sim::arena::Rules {
+            respawn: spawn,
+            yaw: 0.0,
+            ..arena::rules()
+        });
+        Ok(Stage {
+            name,
+            level,
+            spawn,
+            yaw: 0.0,
+            scene: Some(Box::new(scene)),
+            ..stage
+        })
+    }
+
+    /// The pad of the space stage near a body of a star system, to look at that body. `view` is the
+    /// id of the record of the body or the last part of it, such as `grand_ammar`. The number
+    /// behind an `@` is the distance from the middle of the body in its radii, which is 4 without
+    /// it. The number behind a second `@` is how far the viewer has gone around the body from its
+    /// day side, in degrees.
+    fn sky(
+        discovery: &Discovery,
+        view: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        use crate::space_arena;
+        let mut words = view.split('@');
+        let body = words.next().unwrap_or_default();
+        let mut number = |usual: f64| match words.next() {
+            Some(word) => (word.parse::<f64>()).map_err(|_| format!("`{word}` is no number")),
+            None => Ok(usual),
+        };
+        let (radii, turned_deg) = (number(4.0)?, number(55.0)?);
+        let stage = Self::space(discovery, anims, seats, profile, combat_modes)?;
+        let stars = stage.level.universe();
+        let is_meant = |name: &str| name == body || name.rsplit('/').next() == Some(body);
+        let at = (stars.places())
+            .find(|place| {
+                stars
+                    .body(place.id)
+                    .is_some_and(|body| is_meant(&body.name))
+            })
+            .and_then(|place| space_arena::near_body(stars, place.id, radii, turned_deg))
+            .ok_or_else(|| format!("there is no body `{body}`"))?;
+        let scene = space_arena::scene_at(&space_arena::collision(), stars, Some(at));
+        Ok(Stage {
+            scene: Some(Box::new(scene)),
+            ..stage
+        })
+    }
+
     /// The port `name` of a server without game files (`crate::server_ports`). The characters
     /// come from KOTOR 1, whose star systems the server has too.
     fn server_port(
@@ -444,20 +568,61 @@ impl Stage {
             Installer::open_with_profile(discovery, vfs::Game::Kotor1, anims, true, profile)?
                 .with_combat_modes(combat_modes.clone()),
         );
-        Ok(Stage {
-            name: name.into(),
-            level: server_ports::level(&installer, name)?,
+        let level = server_ports::level(&installer, name)?;
+        Ok(Self::in_port(level, 0, installer, seats))
+    }
+
+    /// The port on a planet of the space stage, to look at it. `place` is the id of the record of
+    /// the planet or the last part of it, such as `dantooine`. With `@` and a number behind it, it is
+    /// that hour of the day there at the start. The star is highest at 12.
+    fn port(
+        discovery: &Discovery,
+        place: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        use crate::{port_sky, server_ports};
+        let (planet, hour) = match place.split_once('@') {
+            Some((planet, hour)) => {
+                let hour: f64 =
+                    (hour.parse()).map_err(|_| format!("`{hour}` is no hour of a day"))?;
+                (planet, Some(hour))
+            }
+            None => (place, None),
+        };
+        let installer = Arc::new(
+            Installer::open_with_profile(discovery, vfs::Game::Kotor1, anims, true, profile)?
+                .with_combat_modes(combat_modes.clone()),
+        );
+        let level = server_ports::on(&installer, planet)?;
+        let galaxy_ms = match hour {
+            Some(hour) => port_sky::Site::of(&level)
+                .and_then(|site| site.at_hour(hour))
+                .ok_or_else(|| format!("there is no day and no night at the port of `{planet}`"))?,
+            None => 0,
+        };
+        Ok(Self::in_port(level, galaxy_ms, installer, seats))
+    }
+
+    /// The port `level` at `galaxy_ms` of the galaxy's time.
+    fn in_port(level: sim::Level, galaxy_ms: u64, installer: Arc<Installer>, seats: u8) -> Stage {
+        use crate::server_ports;
+        Stage {
+            name: level.name().to_string(),
             spawn: [0.0; 3],
             yaw: server_ports::YAW,
             model: None,
-            scene: Some(Box::new(server_ports::scene(name))),
+            scene: Some(Box::new(server_ports::scene(&level, galaxy_ms))),
+            level,
             plan: None,
             installer: Some(installer),
             seats,
             sheet: sim::combat::Sheet::dev_soldier(),
             guests: sim::Guests::Avatars,
             face_off: None,
-        })
+        }
     }
 
     /// The arena's rules and Jedi on a real area (`arena@MODULE`, and the
@@ -626,6 +791,15 @@ impl Stage {
             }
             crate::space_arena::NAME => {
                 Stage::space(discovery, anims, seats, profile, combat_modes)
+            }
+            _ if let Some(ship) = name.strip_prefix(ROOMS) => {
+                Stage::rooms(discovery, ship, anims, seats, profile, combat_modes)
+            }
+            _ if let Some(place) = name.strip_prefix(PORT) => {
+                Stage::port(discovery, place, anims, seats, profile, combat_modes)
+            }
+            _ if let Some(view) = name.strip_prefix(SKY) => {
+                Stage::sky(discovery, view, anims, seats, profile, combat_modes)
             }
             _ if server_port::is_port(name) => {
                 Stage::server_port(discovery, name, anims, seats, profile, combat_modes)

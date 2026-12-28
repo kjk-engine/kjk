@@ -140,7 +140,7 @@ fn seats(around: &Around<'_>, vehicle: &VehicleDef, craft: &CraftState) -> Vec<V
                 taken_by: who.as_deref().map_or_else(Vec::new, words),
                 crew: seat.crew(state).is_some(),
                 pilot: vehicle.pilot_seat() == Some(nth),
-                locked: seat.is_shut(),
+                locked: seat.is_locked(state),
             }
         })
         .collect()

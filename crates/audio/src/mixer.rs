@@ -8,6 +8,7 @@ use std::time::Duration;
 use kira::backend::cpal::cpal;
 use kira::backend::{Backend, Renderer};
 use kira::effect::compressor::CompressorBuilder;
+use kira::effect::filter::{FilterBuilder, FilterHandle};
 use kira::effect::volume_control::VolumeControlBuilder;
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::StaticSoundHandle;
@@ -97,9 +98,51 @@ impl Channel {
     }
 }
 
+/// How an effect comes to the listener. The sounds of vehicles and ships can come through the hull
+/// of the ship that the listener is in (`Mixer::set_passage`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Way {
+    /// Through the air around the listener, as the sounds of every area.
+    #[default]
+    Direct,
+    /// From the listener's own ship.
+    Own,
+    /// From outside of the listener's own ship.
+    Outside,
+}
+
+/// What is left of the sounds that come a way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Passage {
+    /// How loud they are, where 1 is as made and 0 is silent.
+    pub gain: f32,
+    /// Higher notes than this are softer, in hertz.
+    pub cutoff_hz: f64,
+}
+
+impl Passage {
+    /// Nothing is in the way.
+    pub const OPEN: Self = Self {
+        gain: 1.0,
+        cutoff_hz: 20_000.0,
+    };
+}
+
+/// How long a way takes to become louder or duller, in milliseconds. A listener who comes into a
+/// ship hears the change and no click.
+const PASSAGE_MS: f64 = 250.0;
+
+/// The track of a way, below that of the effects.
+struct WayTrack {
+    track: TrackHandle,
+    filter: FilterHandle,
+    passage: Passage,
+}
+
 /// One sound to play: the clip, from where, in which slot, whether it
 /// follows its character (`Mixer::place`) or stays where it began, at what
-/// gain (1 as made) and speed (1 as made; faster is higher).
+/// gain (1 as made) and speed (1 as made; faster is higher), and which way it
+/// comes.
 #[derive(Clone)]
 pub struct Sound {
     pub clip: Clip,
@@ -108,6 +151,7 @@ pub struct Sound {
     pub follows: bool,
     pub gain: f32,
     pub rate: f64,
+    pub way: Way,
 }
 
 /// How a bed (`Mixer::bed`) plays: its part of the mix, its gain, whether
@@ -251,9 +295,9 @@ pub struct Mixer {
     unheard: u64,
     /// The loops held since the last `advance`, by name: the clip, and
     /// each holder's.
-    held: BTreeMap<String, (Clip, Vec<Holder>)>,
-    /// The loops playing, by name.
-    loops: BTreeMap<String, StaticSoundHandle>,
+    held: BTreeMap<(String, Way), (Clip, Vec<Holder>)>,
+    /// The loops playing, by name and way.
+    loops: BTreeMap<(String, Way), StaticSoundHandle>,
     /// The beds held since the last `advance`, and those playing, by name.
     held_beds: BTreeMap<String, (Stream, Bed)>,
     beds: BTreeMap<String, Playing>,
@@ -262,6 +306,8 @@ pub struct Mixer {
     hushed: Option<f64>,
     /// Each part's track and its volume (1 as mixed).
     buses: BTreeMap<Bus, (TrackHandle, f32)>,
+    /// The tracks of the ways through a hull.
+    ways: BTreeMap<Way, WayTrack>,
 }
 
 impl Mixer {
@@ -294,13 +340,30 @@ impl Mixer {
             _ => None,
         };
         let device_read = device.as_ref().map_or(0, |device| device.changes());
-        let buses = Bus::ALL
+        let mut buses = Bus::ALL
             .into_iter()
             .map(|bus| {
                 let track = manager
                     .add_sub_track(TrackBuilder::new())
                     .map_err(|error| error.to_string())?;
                 Ok((bus, (track, 1.0)))
+            })
+            .collect::<Result<BTreeMap<Bus, (TrackHandle, f32)>, String>>()?;
+        let (effects, _) = buses.get_mut(&Bus::Effects).expect("every bus has a track");
+        let ways = [Way::Own, Way::Outside]
+            .into_iter()
+            .map(|way| {
+                let mut track = TrackBuilder::new();
+                let filter = track.add_effect(FilterBuilder::new().cutoff(Passage::OPEN.cutoff_hz));
+                let track = effects
+                    .add_sub_track(track)
+                    .map_err(|error| error.to_string())?;
+                let way_track = WayTrack {
+                    track,
+                    filter,
+                    passage: Passage::OPEN,
+                };
+                Ok((way, way_track))
             })
             .collect::<Result<_, String>>()?;
         Ok(Mixer {
@@ -320,6 +383,7 @@ impl Mixer {
             beds: BTreeMap::new(),
             hushed: None,
             buses,
+            ways,
         })
     }
 
@@ -332,8 +396,35 @@ impl Mixer {
         }
     }
 
+    /// What is left of the sounds that come `way` from now on. The sounds that play already change
+    /// with it. Nothing changes the sounds that come directly.
+    pub fn set_passage(&mut self, way: Way, passage: Passage) {
+        let Some(track) = self.ways.get_mut(&way) else {
+            return;
+        };
+        if track.passage != passage {
+            track.passage = passage;
+            track
+                .track
+                .set_volume(decibels(passage.gain), fade(PASSAGE_MS));
+            track.filter.set_cutoff(passage.cutoff_hz, fade(PASSAGE_MS));
+        }
+    }
+
     fn track(&mut self, bus: Bus) -> &mut TrackHandle {
         &mut self.buses.get_mut(&bus).expect("every bus has a track").0
+    }
+
+    /// The track of the effects that come `way`.
+    fn effects(&mut self, way: Way) -> &mut TrackHandle {
+        match self.ways.get_mut(&way) {
+            Some(way) => &mut way.track,
+            None => {
+                &mut (self.buses.get_mut(&Bus::Effects))
+                    .expect("every bus has a track")
+                    .0
+            }
+        }
     }
 
     pub fn output(&self) -> Output {
@@ -418,8 +509,13 @@ impl Mixer {
     /// step with the clock wherever it starts. A loop is never its holder's
     /// own, so never unplaced.
     pub fn hold(&mut self, name: &str, clip: &Clip, at: Holder) {
+        self.hold_way(name, clip, at, Way::Direct);
+    }
+
+    /// Keeps a loop playing as `hold` does, which comes `way`.
+    pub fn hold_way(&mut self, name: &str, clip: &Clip, at: Holder, way: Way) {
         self.held
-            .entry(name.to_string())
+            .entry((name.to_string(), way))
             .or_insert_with(|| (clip.clone(), Vec::new()))
             .1
             .push(at);
@@ -602,7 +698,7 @@ impl Mixer {
                 .volume(volume)
                 .panning(panning)
                 .playback_rate(PlaybackRate(rate));
-            if let Ok(handle) = self.track(Bus::Effects).play(data) {
+            if let Ok(handle) = self.effects(name.1).play(data) {
                 self.loops.insert(name, handle);
             }
         }
@@ -708,12 +804,12 @@ impl Mixer {
             .volume(volume)
             .panning(panning)
             .playback_rate(PlaybackRate(sound.rate));
-        let bus = if sound.channel.is_voice() {
-            Bus::Voice
+        let track = if sound.channel.is_voice() {
+            self.track(Bus::Voice)
         } else {
-            Bus::Effects
+            self.effects(sound.way)
         };
-        let Ok(handle) = self.track(bus).play(data) else {
+        let Ok(handle) = track.play(data) else {
             return;
         };
         self.started += 1;

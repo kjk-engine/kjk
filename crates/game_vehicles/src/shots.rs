@@ -16,7 +16,6 @@ use asset_odyssey::texture::{Blending, TextureFacts, TextureIr};
 use bevy::ecs::system::StaticSystemParam;
 use bevy::math::DVec3;
 use bevy::prelude::*;
-use kjk_game::ambience::HeardAt;
 use kjk_game::fx_model::{Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::hud_api::{
@@ -25,6 +24,7 @@ use kjk_game::hud_api::{
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, SceneEntity, game_to_bevy, to_bevy_exact};
+use kjk_game::ship_sounds::{ShipSound, ShipSounds, Source};
 use sim::craft::{CraftState, FittedPart};
 use sim::{InternId, SimId, Snapshot};
 use vehicle_api::VehicleCatalog;
@@ -97,6 +97,8 @@ pub struct Shots {
 struct Wreck {
     class: InternId,
     exact: DVec3,
+    /// Metres per second.
+    vel: Vec3,
 }
 
 /// How the shots of one record look.
@@ -313,8 +315,12 @@ fn wrecks(
                 Ok(nth) => vehicle.is_disabled(snapshot.crafts[nth].1.systems.as_ref()),
                 Err(_) => old.contains_key(id),
             };
-            let (class, exact) = (craft.class, craft.exact);
-            is_out.then_some((*id, Wreck { class, exact }))
+            let wreck = Wreck {
+                class: craft.class,
+                exact: craft.exact,
+                vel: craft.vel,
+            };
+            is_out.then_some((*id, wreck))
         })
         .collect()
 }
@@ -373,7 +379,7 @@ pub fn draw<H: RenderHub>(
         Query<&GlobalTransform, SceneCamera>,
         Option<Res<RenderOrigin>>,
     ),
-    mut heard: Option<ResMut<HeardAt>>,
+    mut heard: ResMut<ShipSounds>,
     mut transforms: Query<(&mut Transform, &mut Visibility)>,
     mut models: StaticSystemParam<H::Models>,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
@@ -411,10 +417,18 @@ pub fn draw<H: RenderHub>(
             }
         }
     }
-    let mut hear = |sound: Option<&String>, at: Vec3| {
-        if let (Some(heard), Some(sound)) = (heard.as_mut(), sound) {
-            heard.0.push((sound.clone(), at.to_array()));
-        }
+    let vel_of = |craft: Option<SimId>| {
+        let craft = craft.and_then(|craft| crafts.0.get(&craft));
+        craft.map_or(Vec3::ZERO, |craft| craft.vel)
+    };
+    let mut hear = |file: Option<&String>, source, (at, vel): (Vec3, Vec3), craft| {
+        heard.0.extend(file.map(|file| ShipSound {
+            file: file.clone(),
+            source,
+            at,
+            vel,
+            craft,
+        }));
     };
 
     shots.wrecks = wrecks;
@@ -433,18 +447,25 @@ pub fn draw<H: RenderHub>(
             continue;
         }
         let flash = hit((*key, shot), &crafts, snapshot, catalog);
-        hear(record.hit_sound.as_ref(), flash.exact(&crafts).as_vec3());
+        hear(
+            record.hit_sound.as_ref(),
+            Source::Hit,
+            (flash.exact(&crafts).as_vec3(), vel_of(flash.on)),
+            flash.on,
+        );
         let generator = catalog.part(flash.kind);
         if let Some(shield) = generator.and_then(|part| part.record.shield.as_ref()) {
             (shots.looks.entry(flash.kind)).or_insert_with(|| Look::of_shield(shield));
         }
         shots.flashes.push(flash);
     }
-    for wreck in gone.values() {
+    for (id, wreck) in &gone {
         let vehicle = catalog.vehicle(wreck.class).map(|vehicle| &vehicle.record);
         hear(
             vehicle.and_then(|vehicle| vehicle.breaks_up_sound.as_ref()),
-            wreck.exact.as_vec3(),
+            Source::BreakUp,
+            (wreck.exact.as_vec3(), wreck.vel),
+            Some(*id),
         );
         (shots.looks.entry(InternId::NONE)).or_insert_with(Look::of_break_up);
         shots.flashes.push(wreck.flash(catalog));
@@ -459,7 +480,12 @@ pub fn draw<H: RenderHub>(
         }
         last = Some(salvo);
         let record = catalog.shot(shot.kind).map(|shot| &shot.record);
-        hear(record.and_then(|record| record.sound.as_ref()), shot.at);
+        hear(
+            record.and_then(|record| record.sound.as_ref()),
+            Source::Gun,
+            (shot.at, vel_of(Some(key.0))),
+            Some(key.0),
+        );
     }
 
     let eye = cameras.iter().next().map(GlobalTransform::translation);

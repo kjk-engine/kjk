@@ -143,6 +143,29 @@ walk, board a ship, fly into space, jump to another star system and land in any 
 stand in the port where new players begin. The other ports only run while somebody is there or
 flies down to them.
 
+A port on a planet or a moon has day and night. The field `at_deg` in the record of a site is the
+latitude and the longitude of the site. The ports have none in their records, so they are all on the
+equator of their planet, at the longitude 0. The star comes up in the east, which is the X axis of the
+port. It is highest at noon and goes down in the west. One day takes about as long as the planet needs
+to turn around itself (`spin` in its record), and that is 24 hours on Taris. A planet without a `spin`
+turns only against its star, once in each round.
+
+- By day the air has the colour `air_color` of the planet, and it hides the stars. In the morning and
+  in the evening the sky is red near the star. A planet without air has a black sky with stars by day
+  too.
+- The light of the star falls on the port by day. At night the lamp of the port gives about half as
+  much light as the star does by day.
+- The other planets and the moons of the system are in the sky where they are at that time.
+
+The game of each player works this out from the time of the galaxy, which the server tells. A server
+does not send any light. The port of a station has the same lamp and the same stars at any time. The
+areas of KOTOR keep the light that is baked into them.
+
+`kjk play --stage port:dantooine@18` shows the port on Dantooine at 18 o'clock there, when the star goes down.
+The name behind the colon is the last part of the ID of the planet or the whole ID. The star is highest
+at 12 o'clock. The code is in `crates/game/src/port_sky.rs`, and the group `day and night at ports` of
+`kjk sim probes` checks it.
+
 The space stage of the game has the same ports (`docs/VEHICLES.md`, "Travel to other places").
 Only the waystation of Halvane has none there, because the stage is an area of this station. The
 names of these ports begin with `land` instead of `port`. A ship can also land in areas of the

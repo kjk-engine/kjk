@@ -38,6 +38,7 @@ pub mod journeys;
 mod keys;
 pub mod landing;
 pub mod large_battles;
+pub mod locks;
 pub mod matchups;
 pub mod members;
 pub mod missiles;

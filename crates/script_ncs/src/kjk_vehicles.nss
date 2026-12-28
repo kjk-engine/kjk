@@ -256,3 +256,10 @@ void SetVehicleCargo(object oVehicle, int nKilograms);
 
 // The mass of the cargo of oVehicle in kilograms. It is 0 for something that is no vehicle.
 int GetVehicleCargo(object oVehicle = OBJECT_SELF);
+
+// Locks a seat of oVehicle, or unlocks it when bLocked is FALSE. Nobody can enter a locked seat.
+// Whoever sits there stays.
+void SetVehicleSeatLocked(object oVehicle, string sSeat, int bLocked);
+
+// Whether a seat of oVehicle is locked.
+int GetIsVehicleSeatLocked(object oVehicle, string sSeat);
