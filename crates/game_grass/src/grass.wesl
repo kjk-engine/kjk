@@ -1195,7 +1195,8 @@ fn swayed(world_from_local: mat4x4<f32>, vertex: Vertex, base: vec3<f32>, eye: v
         world_from_local,
         vec4<f32>(position, 1.0)
     ).xyz;
-    if sways {
+    // A plant that turns by its fronds is not pushed as well.
+    if sways && vertex.lean > 0.0 {
         let push = pushed(base, eye, vertex.sway, seconds) * vertex.lean;
         world.x += push.x;
         world.z += push.y;
