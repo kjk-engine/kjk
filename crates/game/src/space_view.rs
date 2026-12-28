@@ -265,7 +265,8 @@ fn renew(
     mut images: ResMut<Assets<Image>>,
 ) {
     let level = &swap.level;
-    let entry = scenes.primary_entry().filter(|_| swap.scene);
+    let shows_level = swap.shows_level(own.is_some());
+    let entry = scenes.primary_entry().filter(|_| shows_level);
     // The place that the scene was made for. The landing pad of the space stage keeps it, and so
     // does a stage that no host runs.
     let made_for = entry.and_then(|entry| entry.scene.sky_at.filter(|at| at.spot.is_some()));

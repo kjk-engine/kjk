@@ -260,7 +260,8 @@ fn renew(
     lights: Option<ResMut<SceneLights>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let entry = scenes.primary_entry().filter(|_| swap.scene);
+    let shows_level = swap.shows_level(own.is_some());
+    let entry = scenes.primary_entry().filter(|_| shows_level);
     let shown = entry.zip(Site::of(&swap.level));
     let Some((entry, site)) = shown else {
         if painter.cell.is_some() {
