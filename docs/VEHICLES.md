@@ -2036,7 +2036,7 @@ after the same loss, because it is about four times as fast.
 The check `voyage` flies a ship to a station that turns, docks, walks through the
 airlock both ways, flies on and fires, and moves the origin of the cell twice. The
 workflow `sim-determinism` makes this run on Linux with an x86-64 and an ARM
-processor and on macOS, and it compares the hash of every second.
+processor, on macOS and on Windows, and it compares the hash of every second.
 
 The check `vehicle crew` is a whole session with a host and two players. Their
 packets take 250 ms there and back, and 8% of them are lost. One player flies the

@@ -68,8 +68,7 @@ cargo run --release -p space_lab
 - Pass rule: the character is never moved by more than 1 mm, and the last line with the digest is
   the same on every platform.
 - It needs a computer for each platform. The workflow `sim-determinism` runs `space_lab` on Linux
-  with x86-64, on Linux with ARM and on macOS, and compares the digests. Somebody has to compare
-  the digest of Windows by hand.
+  with x86-64, on Linux with ARM, on macOS and on Windows, and compares the digests.
 
 ## E3 Prediction with two cells
 
