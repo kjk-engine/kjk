@@ -997,9 +997,11 @@ impl UniverseHost {
             };
             // Otherwise the players of the cell would be moved later, when
             // nobody expects it. A request for everybody waits for the players
-            // who have no character yet.
-            if let Some(cell) = left.cell {
-                self.stepper.queue_refuse_module(cell);
+            // who have no character yet, but not when nobody ever goes.
+            match left.cell {
+                Some(cell) => self.stepper.queue_refuse_module(cell),
+                None if self.stays => self.stepper.queue_refuse_named_module(module.clone()),
+                None => {}
             }
             let refused = (module, why);
             if !before.contains(&refused) {
