@@ -1294,9 +1294,12 @@ pub struct SharedImages {
     provenance: std::sync::Mutex<BTreeMap<String, crate::vram_pool::TextureProvenance>>,
 }
 
+/// The meshes of a `MeshShelf` by the hash of what they hold.
+type Shelved<T> = BTreeMap<[u8; 32], (AssetId<Mesh>, T)>;
+
 /// Meshes by a hash of what they hold, each with a fact about it. An entry
 /// keeps no mesh alive.
-pub struct MeshShelf<T>(std::sync::Mutex<BTreeMap<[u8; 32], (AssetId<Mesh>, T)>>);
+pub struct MeshShelf<T>(std::sync::Mutex<Shelved<T>>);
 
 impl<T> Default for MeshShelf<T> {
     fn default() -> Self {
@@ -1323,7 +1326,7 @@ impl<T: Clone> MeshShelf<T> {
         entries.insert(key, (mesh, fact));
     }
 
-    fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<[u8; 32], (AssetId<Mesh>, T)>> {
+    fn entries(&self) -> std::sync::MutexGuard<'_, Shelved<T>> {
         (self.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }

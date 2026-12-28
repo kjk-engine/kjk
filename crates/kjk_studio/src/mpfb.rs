@@ -3010,7 +3010,7 @@ pub(crate) fn tick_mpfb_worker(mut state: ResMut<EditorState>, mut cs: ResMut<Ch
                 mpfb.last_error = None;
                 if !mod_dir.as_os_str().is_empty() {
                     let canon = std::fs::canonicalize(&mod_dir).unwrap_or_else(|_| mod_dir.clone());
-                    if !cs.mounted_mods.iter().any(|p| p == &canon) {
+                    if !cs.mounted_mods.contains(&canon) {
                         cs.mounted_mods.push(canon);
                         if let Ok((new_install, _)) = crate::character::open_character_install(
                             cs.game,
@@ -4247,15 +4247,12 @@ pub mod live_probes {
     use super::*;
 
     fn find_mhr_mod_dir() -> Option<PathBuf> {
-        for cand in [
+        [
             PathBuf::from("tools/mpfb_mannequin/work_mpfb/mod_mhr_character"),
             PathBuf::from("../../tools/mpfb_mannequin/work_mpfb/mod_mhr_character"),
-        ] {
-            if cand.join("mhr_manifest.json").is_file() {
-                return Some(cand);
-            }
-        }
-        None
+        ]
+        .into_iter()
+        .find(|cand| cand.join("mhr_manifest.json").is_file())
     }
 
     pub fn exhaustive_mpfb_buttons_sliders_swatches_chest_fit_and_zero_blender() {

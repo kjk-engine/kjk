@@ -109,7 +109,7 @@ pub(crate) fn read(name: &str) -> Result<Job, String> {
     let path = link_file(name).ok_or("a job is a file of the link's folder")?;
     let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let mut job: Job = serde_json::from_str(&text).map_err(|error| error.to_string())?;
-    if job.fps == 0 || job.draws == 0 || !(job.seconds > 0.0) {
+    if job.fps == 0 || job.draws == 0 || job.seconds.is_nan() || job.seconds <= 0.0 {
         return Err("fps, draws and seconds have to be above 0".into());
     }
     let inside = |path: &PathBuf| link_file(path.to_str()?);

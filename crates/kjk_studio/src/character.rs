@@ -4052,7 +4052,7 @@ pub(crate) fn run_builder_command(
 
             // Remount the exported mod directory into Studio's live VFS so the preview updates immediately.
             let canon_out = std::fs::canonicalize(&out_dir).unwrap_or_else(|_| out_dir.clone());
-            if !cs.mounted_mods.iter().any(|p| p == &canon_out) {
+            if !cs.mounted_mods.contains(&canon_out) {
                 cs.mounted_mods.push(canon_out);
             }
             let (new_install, _) = open_character_install(cs.game, &cs.mounted_mods, None)?;

@@ -164,7 +164,7 @@ pub fn probes() -> sim::probe::Checks {
         let mesh = |texture: &str| fmt_odyssey::mdl::Mesh {
             normals: vec![[0.0, 1.0, 0.0]; 3],
             uv1: vec![[0.0; 2]; 3],
-            faces: vec![face.clone()],
+            faces: vec![face],
             indices: vec![0, 1, 2],
             positions: positions.clone(),
             ..crate::weapons::probe_mesh(texture, false)

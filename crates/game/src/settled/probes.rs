@@ -189,7 +189,7 @@ fn bodies_made() -> (ModelIr, Dressed, [usize; 3]) {
             bones.mesh(coat, &wider(&limbs, 0.01)),
         ]),
         level: 0,
-        outfits: vec![1..3],
+        outfits: std::iter::once(1..3).collect(),
         kept: Vec::new(),
         core: vec![bones.mesh(bare, &whole)],
         swing: None,

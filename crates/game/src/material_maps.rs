@@ -483,6 +483,10 @@ fn is_kind_key(key: &str) -> bool {
         && KEYS.contains(&key)
 }
 
+/// Finds the brightness of the part of a texture with this number. The second
+/// parameter counts it when nobody did before.
+type Known<'a> = dyn Fn(u32, &dyn Fn() -> Option<f32>) -> Option<f32> + 'a;
+
 /// Numbers that tune how one texture is drawn, as key (one of `KEYS`) and
 /// value: what a companion map's TXI sets (`TextureFacts::tuning`), or a
 /// `[texture.<name>]` table of the area's look file. A later key wins.
@@ -685,12 +689,7 @@ impl MaterialLook {
     /// takes the texture's place is weighed against.
     /// `known` finds the brightness of a part of that texture, and counts it
     /// when nobody did before.
-    fn set_kind(
-        &self,
-        params: &mut MapParams,
-        diffuse: Option<&TextureIr>,
-        known: &dyn Fn(u32, &dyn Fn() -> Option<f32>) -> Option<f32>,
-    ) {
+    fn set_kind(&self, params: &mut MapParams, diffuse: Option<&TextureIr>, known: &Known) {
         let tint = |tint: [f32; 3], colour: [f32; 3], bright: &dyn Fn() -> Option<f32>| {
             if colour[0] < 0.0 {
                 return Vec3::from_array(tint).extend(0.0);

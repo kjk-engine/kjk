@@ -665,8 +665,10 @@ pub mod probes {
     use vfs::Game;
 
     pub fn repro_snapshot_is_compact_and_round_trips_all_fields() {
-        let mut spec = CharacterPreviewSpec::default();
-        spec.appearance = Some(4);
+        let spec = CharacterPreviewSpec {
+            appearance: Some(4),
+            ..CharacterPreviewSpec::default()
+        };
         let mut cs = CharacterState::new(Game::Kotor1, spec, "neutral".into(), [0.0; 3], 0.0);
         cs.stats.body_model = "mpfbf".into();
         cs.active_clip = Some("BOTH_A2_T__B_".into());
@@ -748,8 +750,10 @@ pub mod probes {
     }
 
     pub fn default_character_repro_omits_default_macro_and_morph_blocks() {
-        let mut spec = CharacterPreviewSpec::default();
-        spec.appearance = Some(4);
+        let spec = CharacterPreviewSpec {
+            appearance: Some(4),
+            ..CharacterPreviewSpec::default()
+        };
         let mut cs = CharacterState::new(Game::Kotor1, spec, "neutral".into(), [0.0; 3], 0.0);
         cs.stats.body_model = "mpfbf".into();
         cs.active_clip = Some("g2w1".into());
