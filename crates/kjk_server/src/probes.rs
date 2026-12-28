@@ -582,6 +582,7 @@ listen = "127.0.0.1:7401"
     let settings = read(right).expect("the right settings");
     assert_eq!(settings.folder, Path::new("server").join("saves"));
     assert_eq!((settings.seats, settings.cells), (32, 16));
+    assert_eq!(settings.player_kb_s, 0, "no limit without the setting");
     assert_eq!(settings.universes[0].address, settings.universes[0].listen);
     Ports::new(&settings).expect("the world of the right settings");
 
@@ -591,6 +592,7 @@ listen = "127.0.0.1:7401"
         (right.replace("folder", "folders"), "folder"),
         (format!("seats = 65\n{right}"), "`seats`"),
         (format!("cells = 17\n{right}"), "`cells`"),
+        (format!("player_kb_s = -1\n{right}"), "`player_kb_s`"),
         (format!("seat = 5\n{right}"), "`seat`"),
         (format!("{right}{second}"), "two universes"),
         (right.replace("127.0.0.1:7401", "0.0.0.0:7401"), "`address`"),

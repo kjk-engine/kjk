@@ -396,9 +396,9 @@ impl Painted {
 fn paint(made: &CellRebuilt, spot: Spot, put: &[Put<'_>], gone: &[SimId]) -> Arc<Snapshot> {
     let way = spot.since(made.frame.moved_steps);
     if way == RigidXform::IDENTITY && put.is_empty() && gone.is_empty() {
-        return made.snapshot.clone();
+        return made.shown.clone();
     }
-    let mut snapshot = (*made.snapshot).clone();
+    let mut snapshot = (*made.shown).clone();
     if way != RigidXform::IDENTITY {
         snapshot.rebase(way);
     }

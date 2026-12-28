@@ -520,6 +520,9 @@ fn made_up(records: &[(u32, usize)], seed: u64) -> Parts {
             })
             .collect(),
         tail: bytes(40),
+        crafts: Vec::new(),
+        shots: vec![0; 2],
+        tail_end: bytes(3),
         tail_cold: Default::default(),
         mod_components: sim::components::empty_sections_bytes(),
         mod_kv: sim::kv::empty_kv_bytes(),

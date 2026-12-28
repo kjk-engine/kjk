@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use script_ncs::vm::ObjectId;
 
-use super::{Departing, Kind, Parts, Progress, Snapshot, Transition};
+use super::{Departing, EntityPart, Kind, Parts, Progress, Snapshot, Transition};
 use crate::inventory::Goods;
 use crate::minigame::Course;
 use crate::pazaak::Match;
@@ -305,7 +305,10 @@ impl Hidden<'_> {
 /// (`Snapshot::redacted`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Redacted {
+    /// `Parts::tail`, `Parts::crafts` and `Parts::shots`.
     pub tail: Vec<u8>,
+    pub crafts: Vec<EntityPart>,
+    pub shots: Vec<u8>,
     /// The goods and the progress (`Parts::tail_cold`), where they named one
     /// of the entities. None when they are the snapshot's own.
     goods: Option<Arc<[u8]>>,
@@ -313,6 +316,13 @@ pub struct Redacted {
 }
 
 impl Redacted {
+    /// The same, where each craft that `whole` has with the same bytes is in the memory of
+    /// `whole`.
+    pub fn sharing(mut self, whole: &Parts) -> Redacted {
+        super::share_rows(&mut self.crafts, &whole.crafts);
+        self
+    }
+
     /// `Parts::tail_cold` for the player, with the parts of `whole` that named
     /// none of the entities.
     pub fn tail_cold(&self, whole: &Parts) -> [Arc<[u8]>; 7] {
@@ -344,7 +354,9 @@ impl Snapshot {
         let goods = hidden.goods(&self.goods);
         let progress = hidden.progress(&self.progress);
         Some(Redacted {
-            tail: bytes(&|out| self.encode_tail_hot_inner(&named, &digest, false, out)),
+            tail: bytes(&|out| self.encode_tail_start(&named, &digest, false, out)),
+            crafts: super::craft_rows(&named.crafts),
+            shots: bytes(&|out| CraftShot::encode_list(&named.shots, out)),
             goods: goods.map(|goods| bytes(&|out| goods.encode(out)).into()),
             progress: progress.map(|progress| bytes(&|out| progress.encode(out)).into()),
         })

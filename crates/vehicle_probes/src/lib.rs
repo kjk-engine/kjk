@@ -24,6 +24,7 @@ pub mod editor;
 pub mod encounters;
 pub mod engine_parts;
 pub mod fair;
+pub mod far_ships;
 pub mod forced;
 mod forces;
 mod getting_in;

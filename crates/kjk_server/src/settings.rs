@@ -42,6 +42,9 @@ pub struct Settings {
     pub ships: u8,
     /// Players have to know it.
     pub password: Option<String>,
+    /// The most that each player is sent, in thousands of bytes per second. With 0 there is no
+    /// limit.
+    pub player_kb_s: u32,
     /// Players have to have the same build. Without the setting it is that of the program.
     pub build: String,
     /// Record files that change the star systems and the vehicles.
@@ -82,6 +85,7 @@ impl Settings {
                 true => Some(all.text("password")?),
                 false => None,
             },
+            player_kb_s: all.number("player_kb_s", 0, 0..=100_000)?,
             build: all.text_or("build", env!("KJK_GIT_SHA"))?,
             records: all.texts("records")?.into_iter().map(path).collect(),
             save_every_s: all.number("save_every_s", 30, 1..=3_600)?,

@@ -425,6 +425,28 @@ with one module has the same bytes as before.
   stores can still name it. The names of the templates of all objects that were
   made in play are sent too (`Snapshot::spawned`), without saying which of them
   is hidden.
+- Ships that a player only sees (`session::drawn`): the exact ships of a large fight would
+  need more than 1 MB/s for each player. In open space a player therefore gets only some
+  ships as they are. These are the player's own ship, the ships that are docked to it, the
+  target of its crew, the missiles that follow it or that it fired, and up to 8 ships that
+  could touch it within half a second (`CellInterest::drawn` names all the others). Of the
+  others the player gets a rounded place with 13 bytes. It has the position in steps of
+  1/64 m, the rotation, and how far the engines are open. Within 8 km a ship gets a place in
+  every 3rd send, and farther away in every 12th. The shields, the hull and the other
+  components of such a ship go when they changed, at most twice in a second. In the view of
+  the player the ship keeps the body that the confirmed snapshot has, so the check still
+  covers everything that the client has. The places go behind the rows that wait
+  (`Payload::read_all`), and the check does not cover them. The client works out from them
+  where each ship is in every snapshot (`Tracks`, `CellRebuilt::shown`), and it starts its
+  prediction from the same places. The host decides every hit with the real ones.
+- Room for these ships: they get at most 1,100 bytes in a send, and 300 bytes on a slow link.
+  They get what everything else leaves of 2,200 bytes in a send. Under a highest rate they
+  get what everything else leaves of that rate, so they lose detail before anything else
+  does. When the room is short, the ships that have waited longest go first. After about one
+  second a ship goes even without room.
+- Shots of ships: a snapshot has the shots in the order in which they were fired. The host
+  says how many of the confirmed shots in a row are still there and how many are gone, and
+  then sends the new ones (`codec`).
 - Crossings (`crossings`): the datagrams of two cells can be lost one without the
   other. The host lists each entity that went from one cell to another until the
   client confirms it. The client draws the entity in the first cell until it has
@@ -531,7 +553,8 @@ needs (`Server::set_interest`).
   4 m.
 - Bolts: a bolt goes through a portal when it flies towards the other cell. It
   stays while somebody who stays in the doorway is in front of it.
-- Which form: a session starts in the classic form. After the first step with two
+- Which form: a session starts in the classic form. A session in open space changes to
+  the cell form after its first step. In every other session, after the first step with two
   active cells the host tells every loaded player that its module is now a cell.
   The host sends a player the classic form until the first `CELL_COMMANDS` of
   that player arrives, and it takes both kinds of commands until then. A player
@@ -575,7 +598,7 @@ needs (`Server::set_interest`).
 - Commands: with more than 4 seats a player gets only the own command back.
 - Highest rate: `Server::set_highest_rate` limits the bytes per second for one
   player. The lowest limit is 10,000. The bytes of the UDP and IP headers are not
-  counted.
+  counted. A server has the setting `player_kb_s` for it (`docs/SERVER.md`).
 - What a client can do: every cell and every epoch that a client names is looked
   up in its own set of at most 4 cells. The host drops and counts an action for
   another cell. A client can make at most 320 actions wait at the server, and at

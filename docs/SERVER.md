@@ -56,6 +56,7 @@ universe is saved before its process ends.
 | `ship` | `kjk.vehicles:vehicle/courier` | The record of the ships that stand in the port where new players begin. |
 | `ships` | 4 | How many of them stand there, from 0 to 64. |
 | `password` | none | Players have to know it. Without this setting they need no password. |
+| `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. The lowest limit is 10. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
 | `build` | the commit | Players have to have a game with this build name. Without the setting it is the commit from which `kjk-server` was built. A game that was built from the same commit can join. |
 | `records` | none | A list of record files that change the star systems, the vehicles, the factions and the animations. |
 | `save_every_s` | 30 | A universe is saved at least once in so many seconds, from 1 to 3,600. |

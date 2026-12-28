@@ -2,7 +2,9 @@
 //! `cells_msg`).
 //!
 //! **Which form.** A session starts in the classic form. The first step after
-//! which two cells are active changes it (`Server::stepped_universe`). Every
+//! which two cells are active changes it, and so does a step with a cell of open
+//! space, because only the cell form knows crafts that a player only sees
+//! (`Server::stepped_universe`). Every
 //! player who is loaded is told that the module it plays in is now a cell
 //! (`CellActivate::adopt`), and keeps its snapshots. The host sends a player
 //! the classic form until the first `CELL_COMMANDS` of that player comes, and
@@ -41,7 +43,8 @@ use std::sync::Arc;
 use sim::action::Action;
 use sim::interest::{CellInterest, SeatInterest, Why};
 use sim::{
-    Announcement, CellFrame, CellId, CrossingEntry, Portal, Seat, SimId, Snapshot, TickInput,
+    Announcement, CellFrame, CellId, CellKind, CrossingEntry, Portal, Seat, SimId, Snapshot,
+    TickInput,
 };
 
 use super::super::cells_msg::{
@@ -50,7 +53,9 @@ use super::super::cells_msg::{
     admit_without_cell, of_universe,
 };
 use super::super::cells_rows::{OWN_BYTES, OwnLimit, Skips, TooLarge, fits};
+use super::super::clock::time_us;
 use super::super::crossings::CrossingList;
+use super::super::drawn::Turns;
 use super::super::msg::{ClockReport, Message, can_be_of_a_cell, cells_hold};
 use super::super::parts::{HalfRate, Kind, Large, PART, Sender};
 use super::cells_job::{
@@ -187,6 +192,8 @@ pub(super) struct SeatCells {
     gate_sends: u8,
     half: HalfRate,
     own_limit: OwnLimit,
+    /// How many bytes a send has without the crafts that the player only sees, on average.
+    other_bytes: usize,
     /// A send waits to go.
     due: bool,
     /// The job that runs for this player.
@@ -225,6 +232,8 @@ struct Stay {
     views: ServerRing<SentView>,
     confirmed: Confirmed,
     confirmed_mask: u8,
+    /// How long the crafts that the player only sees have waited.
+    turns: Turns,
     /// The newest keyframe, or the snapshot in the classic form with which the
     /// client began. It is kept until the client confirms a later snapshot.
     pinned: Option<SentView>,
@@ -252,6 +261,7 @@ impl Stay {
             loaded: adopted.is_some(),
             adopted,
             skips: Skips::default(),
+            turns: Turns::default(),
             large: Large::default(),
             keyframe_owed: false,
             keyframe_at: None,
@@ -600,6 +610,7 @@ impl World<'_> {
                 why: Why::Body,
                 eye: sim::FramePos::new(&now.frame, [0.0; 3]),
                 always: Vec::new(),
+                drawn: Vec::new(),
                 waited_for: false,
             })
         };
@@ -821,9 +832,14 @@ impl Server {
 
     /// The host's universe took a step with `input`. This is `stepped` for a
     /// host that can have several active cells. As long as only one is active,
-    /// it does the same as `stepped_shared`.
+    /// and it is no open space, it does the same as `stepped_shared`.
     pub fn stepped_universe(&mut self, now: NetTime, input: &TickInput, step: CellsStep<'_>) {
-        if self.cells.is_none() && step.snapshots.len() < 2 {
+        let is_space = |cell| {
+            let frame: Option<&CellFrame> = step.frames.get(cell);
+            frame.is_some_and(|frame| matches!(frame.kind, CellKind::Space))
+        };
+        let has_one = step.snapshots.len() < 2 && !step.snapshots.keys().any(is_space);
+        if self.cells.is_none() && has_one {
             if let Some(snapshot) = step.snapshots.get(&step.primary) {
                 self.stepped_shared(now, input, snapshot.clone());
             }
@@ -1135,6 +1151,7 @@ impl Server {
             Phase::Installing { .. } | Phase::Waiting { .. } => return None,
         };
         let stepped = self.last.map_or(now, |(_, at)| at);
+        let tick_us = time_us(self.config.rate, 1) as u64;
         let mut job = CellsJob {
             id: self.next_encode_id + 1,
             encode_gen: self.encode_gen,
@@ -1161,6 +1178,7 @@ impl Server {
                     now,
                     running,
                     since_us: now.since(stepped),
+                    tick_us,
                     many_seats: job.many_seats,
                 };
                 match cells.target(conn, host, &moment, &mut job.cells) {
@@ -1259,11 +1277,34 @@ impl Server {
     }
 }
 
+/// The most bytes of a send for the crafts that a player only sees, on a slow link and on a fast
+/// one. With 1,100 bytes in each send, 300 ships within 8 km need 69 KB/s.
+const DRAWN_BYTES: [usize; 3] = [300, 700, 1_100];
+/// These crafts get only what everything else leaves of so many bytes in a send, but always the
+/// first number of `DRAWN_BYTES`. With 62.5 sends in a second that is 138 KB/s.
+const SEND_BYTES: usize = 2_200;
+
+/// The bytes for the crafts that the player of `conn` only sees. `own_bytes` is what the link
+/// lets through of the other rows (`OWN_BYTES`). These crafts get what `others`, the bytes of
+/// everything else, leave of a send, and of the player's highest rate if there is one. So they
+/// lose detail first.
+fn drawn_bytes(own_bytes: usize, conn: &Connection, tick_us: u64, others: usize) -> usize {
+    let step = OWN_BYTES.iter().position(|bytes| *bytes == own_bytes);
+    let most = DRAWN_BYTES[step.unwrap_or(0)];
+    let every_us = tick_us * u64::from(conn.every.max(1));
+    let free = SEND_BYTES.saturating_sub(others).max(DRAWN_BYTES[0]);
+    let limit = conn.throttle.per_send(every_us);
+    let left = limit.map_or(free, |limit| limit.saturating_sub(others).min(free));
+    left.min(most)
+}
+
 /// The time of a send.
 struct Moment {
     now: NetTime,
     running: bool,
     since_us: u64,
+    /// How long a tick is.
+    tick_us: u64,
     /// The session has more than 4 seats.
     many_seats: bool,
 }
@@ -1374,13 +1415,16 @@ impl SeatCells {
                 own: at == 0,
                 eye: cell.interest.eye,
                 always: cell.interest.always.clone(),
+                drawn: cell.interest.drawn.clone(),
                 skips: std::mem::take(&mut stay.skips),
+                turns: std::mem::take(&mut stay.turns),
             });
         }
         if cells.is_empty() {
             return None;
         }
         self.sends += 1;
+        let own_bytes = self.own_limit.at(moment.now, &conn.link.stats());
         let new_gates = self.gate_sends > 0;
         self.gate_sends = self.gate_sends.saturating_sub(1);
         let crossed = self.crossings.listed(host.tick);
@@ -1401,8 +1445,9 @@ impl SeatCells {
             with_idle: new_gates || self.sends.is_multiple_of(IDLE_SENDS),
             own_bytes: match moment.many_seats {
                 true => OWN_BYTES[0],
-                false => self.own_limit.at(moment.now, &conn.link.stats()),
+                false => own_bytes,
             },
+            drawn_bytes: drawn_bytes(own_bytes, conn, moment.tick_us, self.other_bytes),
             cells,
         })
     }
@@ -1418,6 +1463,7 @@ impl SeatCells {
                 continue;
             };
             stay.skips = done.skips;
+            stay.turns = done.turns;
             if let Some((kind, bytes)) = done.reliable {
                 match kind {
                     Kind::Difference => conn.stats.reliable_deltas += 1,
@@ -1441,6 +1487,9 @@ impl SeatCells {
             stay.views.push(done.view);
         }
         if !target.payloads.is_empty() {
+            let bytes: usize = target.payloads.iter().map(Vec::len).sum();
+            let others = bytes.saturating_sub(target.drawn_bytes);
+            self.other_bytes = (7 * self.other_bytes + others) / 8;
             conn.stats.snapshots += 1;
             conn.stats.fragments += target.payloads.len() as u64 - 1;
         }

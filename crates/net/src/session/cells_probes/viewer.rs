@@ -5,6 +5,7 @@
 //! itself is found too.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use sim::components::ComponentSection;
 use sim::{SimId, Snapshot, TickInput};
@@ -77,8 +78,23 @@ impl Past {
             (made.snapshot.mod_components.iter())
                 .any(|section| !sections.iter().any(|here| same_name(here, section))),
         );
+        let host = self.0.get(&made.state.tick);
         for (at, row) in made.state.parts.entities.iter().enumerate() {
             fault("a hidden entity", hidden(row.id));
+            if let Some((state, world)) = host
+                && keeps_body(&made.state, state, row.id)
+            {
+                // A craft that the player only sees has a rounded place.
+                let is_followed = !Arc::ptr_eq(&made.shown, &made.snapshot);
+                let off = craft_at(&made.shown, row.id)
+                    .zip(craft_at(world, row.id))
+                    .map(|(shown, real)| shown.minus(real).map(f32::abs));
+                fault(
+                    "a craft far from the host's",
+                    is_followed && !off.is_some_and(|off| off.iter().all(|way| *way < 5.0)),
+                );
+                continue;
+            }
             let since = made.state.since(at);
             if since < from {
                 continue;
@@ -118,6 +134,21 @@ impl Past {
     }
 }
 
+/// Whether the client's state of the craft `id` has an older body than the host's `state`.
+fn keeps_body(made: &CellState, state: &CellState, id: SimId) -> bool {
+    let [made, state] = [made, state].map(|state| {
+        let crafts = &state.parts.crafts;
+        let at = crafts.binary_search_by_key(&id, |craft| craft.id).ok()?;
+        Some(&crafts[at].hot)
+    });
+    made.zip(state).is_some_and(|(made, state)| made != state)
+}
+
+fn craft_at(snapshot: &Snapshot, id: SimId) -> Option<sim::CraftPos> {
+    let at = (snapshot.crafts).binary_search_by_key(&id, |(id, _)| *id);
+    Some(snapshot.crafts[at.ok()?].1.body.as_ref()?.body.pos)
+}
+
 fn same_name(a: &ComponentSection, b: &ComponentSection) -> bool {
     (&a.mod_id, &a.component_id) == (&b.mod_id, &b.component_id)
 }
@@ -140,7 +171,7 @@ pub fn bytes_of<'a>(
     let mut bytes = Vec::new();
     encode_state(view, base, cache, &mut bytes);
     let nobody = TickInput::default();
-    put_cell_seats(&mut bytes, &nobody, &nobody, None, view.waiting());
+    put_cell_seats(&mut bytes, &nobody, &nobody, None, view.waiting(), &[]);
     bytes
 }
 

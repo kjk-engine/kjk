@@ -1,0 +1,305 @@
+//! Large fights between ships in a session (experiment E1 of the design, with real ships). Two
+//! players fly in the middle of the fight. Their computers get the few ships that can touch
+//! their own one as they are, and of the others only rounded places. The checks look at how many
+//! bytes a player is sent, at how far the ships on the screen are from the real ones, and at
+//! what a player with a highest rate loses.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use collision::BoxWorld;
+use net::probes::Probes;
+use net::session::cells_msg::CellPlace;
+use net::session::probes::conditions;
+use net::session::server::CellAbout;
+use sim::interest::AddedInterest;
+use sim::probe::{Checks, check};
+use sim::{CraftPos, Seat, Snapshot};
+use sim_core::{CellId, InternId, SimId};
+use sim_world::craft::{CraftState, CraftSystems};
+use universe_host::host::{CellChange, Cells, Used};
+use universe_host::probes::rig::{Begun, Rig};
+
+use crate::battle::line_up;
+use crate::docks::level_of;
+use crate::guns::Fight;
+use crate::squadron::board;
+use crate::{CELL as SPACE, COURIER, Drive, vehicles};
+
+const PLAYERS: u8 = 2;
+/// The most cells that the host steps: the fight, the rooms of the players' ships, and parts of
+/// the fight that go apart.
+const MOST_CELLS: u8 = 6;
+/// The two sides meet in this time.
+const START_S: u32 = 12;
+/// How long the bytes are counted.
+const SECONDS: u32 = 8;
+/// So often in a second the ships on the screens are compared with the real ones.
+const LOOKS: u32 = 10;
+
+/// The host's own cells. There is only open space, which the universe parts by itself.
+struct OneSystem;
+
+impl Cells for OneSystem {
+    fn about(&mut self, cell: CellId) -> Option<CellAbout> {
+        (cell == SPACE).then_some(CellAbout {
+            place: CellPlace::Space { like: None },
+            level: None,
+        })
+    }
+
+    fn choose(
+        &mut self,
+        _: u64,
+        _: &BTreeMap<CellId, Used>,
+        _: &BTreeSet<CellId>,
+    ) -> Vec<CellChange> {
+        Vec::new()
+    }
+
+    fn failed(&mut self, _: CellId, _: &str) {}
+}
+
+/// What the players' screens showed.
+#[derive(Debug, Default, Clone, Copy)]
+struct Seen {
+    /// How far the ships that a player only sees were from the real ones, in metres.
+    most_m: f64,
+    sum_m: f64,
+    count: u32,
+    /// All ships that were compared.
+    ships: u32,
+    /// Looks at which the player's own ship was not the host's own.
+    own_differs: u32,
+    /// The shots in the air, over all looks.
+    shots: usize,
+    looks: u32,
+}
+
+impl Seen {
+    fn mean_m(&self) -> f64 {
+        self.sum_m / f64::from(self.count.max(1))
+    }
+}
+
+/// What a player got in a second.
+#[derive(Debug, Clone, Copy)]
+struct Rate {
+    kb: f64,
+    snapshots: f64,
+}
+
+struct Large {
+    rig: Rig,
+    /// The ships of the players.
+    own: [SimId; PLAYERS as usize],
+    /// The others, each with its systems before the fight.
+    others: Vec<(SimId, CraftSystems)>,
+}
+
+impl Large {
+    /// `ships` couriers, two of them with players.
+    fn gather(ships: usize) -> Result<Self, String> {
+        let catalog = Arc::new(vehicles()?);
+        let space = level_of("void", BoxWorld::new(), &catalog);
+        let mut drive = Drive::with_seats(space.clone(), true, PLAYERS)?;
+        let mode = sim::UniverseMode::MultiCell {
+            max_active_cells: MOST_CELLS,
+        };
+        (drive.universe.set_mode(mode)).map_err(|error| error.to_string())?;
+        drive.universe.set_space_lives(true);
+        // The recording has to begin with it.
+        drive.universe.set_portals_wait(true);
+        let own = [
+            board(&mut drive, Seat(0), 0.0)?,
+            board(&mut drive, Seat(1), 180.0)?,
+        ];
+        let mut fight = Fight { drive };
+        let others = line_up(&mut fight, ships - own.len(), 0.0)?;
+        let mut rig = Rig::begin(Begun {
+            seats: PLAYERS,
+            link: conditions(40, 5, 1, 1),
+            universe: fight.drive.universe,
+            levels: [(SPACE, space)].into(),
+            cells: Box::new(OneSystem),
+            added: AddedInterest::default(),
+        });
+        rig.gather(usize::from(PLAYERS));
+        let mut large = Self { rig, own, others };
+        for _ in 0..START_S {
+            large.second(&mut [Seen::default(); PLAYERS as usize])?;
+        }
+        Ok(large)
+    }
+
+    /// One second of the fight. A ship that is out of action then gets all its points back, so
+    /// the fight stays as large as it is.
+    fn second(&mut self, seen: &mut [Seen; PLAYERS as usize]) -> Result<(), String> {
+        for _ in 0..LOOKS {
+            self.rig.run(1.0 / f64::from(LOOKS));
+            for (player, seen) in seen.iter_mut().enumerate() {
+                self.look(player, seen);
+            }
+        }
+        let catalog = vehicles()?;
+        let courier = catalog.vehicle(InternId::of(COURIER));
+        let courier = courier.ok_or("there is no courier")?;
+        let others = &self.others;
+        self.rig.change(|universe| {
+            for (id, whole) in others {
+                let craft = universe.craft(*id);
+                let systems = craft.as_ref().and_then(|craft| craft.systems.as_ref());
+                if systems.is_none_or(|systems| !courier.is_disabled(Some(systems))) {
+                    continue;
+                }
+                let cell = universe.entity_cell(*id);
+                if let Some(cell) = cell.and_then(|cell| universe.cell_mut(cell)) {
+                    let mend = |craft: &mut CraftState| craft.systems = Some(whole.clone());
+                    (cell.sim_mut()).change_craft(*id, mend);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Compares the newest snapshots on a player's computer with the host's world.
+    fn look(&self, player: usize, seen: &mut Seen) {
+        let place = |world: &Snapshot, at: usize| -> Option<CraftPos> {
+            Some(world.crafts[at].1.body.as_ref()?.body.pos)
+        };
+        seen.looks += 1;
+        let cells = &self.rig.guests[player].client.cells.cells;
+        for (cell, had) in cells {
+            let Some(made) = had.ring.newest() else {
+                continue;
+            };
+            let Some(real) = self.rig.world_at(*cell, made.state.tick) else {
+                continue;
+            };
+            seen.shots += real.shots.len();
+            for (at, (id, shown)) in made.shown.crafts.iter().enumerate() {
+                let Ok(there) = real.crafts.binary_search_by_key(id, |(id, _)| *id) else {
+                    continue;
+                };
+                seen.ships += 1;
+                if *id == self.own[player] {
+                    seen.own_differs += u32::from(*shown != real.crafts[there].1);
+                    continue;
+                }
+                let both = place(&made.shown, at).zip(place(real, there));
+                let Some((a, b)) = both.filter(|(a, b)| a != b) else {
+                    continue;
+                };
+                let way = a.minus(b).map(f64::from);
+                let off = way.iter().map(|part| part * part).sum::<f64>().sqrt();
+                seen.most_m = seen.most_m.max(off);
+                seen.sum_m += off;
+                seen.count += 1;
+            }
+        }
+    }
+
+    /// The fight goes on for `SECONDS`.
+    fn measure(&mut self) -> Result<[(Rate, Seen); PLAYERS as usize], String> {
+        let counts = |rig: &Rig| {
+            [0, 1].map(|seat| {
+                let view = rig.connection(seat);
+                view.map_or([0, 0], |view| [view.link.bytes_sent, view.stats.snapshots])
+            })
+        };
+        let mut seen = [Seen::default(); PLAYERS as usize];
+        let before = counts(&self.rig);
+        for _ in 0..SECONDS {
+            self.second(&mut seen)?;
+        }
+        let after = counts(&self.rig);
+        Ok([0, 1].map(|player| {
+            let a_second = |what: usize| {
+                (after[player][what] - before[player][what]) as f64 / f64::from(SECONDS)
+            };
+            let rate = Rate {
+                kb: a_second(0) / 1_000.0,
+                snapshots: a_second(1),
+            };
+            (rate, seen[player])
+        }))
+    }
+
+    /// Checks the session as every session of cells, and ends it.
+    fn end(mut self, is_right: bool, said: &str) -> Result<String, String> {
+        // The host sends differences to a keyframe before the player's computer has it.
+        for guest in &mut self.rig.guests {
+            guest.client.cells.errors.remove("no baseline");
+        }
+        let said = format!("{said}. {}", self.rig.times());
+        let mut probes = Probes::default();
+        (self.rig).end(&mut probes, "a large fight", "", is_right, &said);
+        let probe = probes.list.pop().ok_or("the session was not checked")?;
+        check(probe.pass, probe.detail)
+    }
+}
+
+fn say(rate: &Rate, seen: &Seen) -> String {
+    format!(
+        "{:.1} KB/s in {:.1} snapshots, {} of {} ships only seen and {:.2} m off on average, {:.2} m at most, with {} shots in the air",
+        rate.kb,
+        rate.snapshots,
+        seen.count / seen.looks.max(1),
+        seen.ships / seen.looks.max(1),
+        seen.mean_m(),
+        seen.most_m,
+        seen.shots / seen.looks.max(1) as usize,
+    )
+}
+
+/// `ships` ships fight, and no player is sent more than `most` KB/s.
+fn fight_of(ships: usize, most: f64) -> Result<String, String> {
+    let mut large = Large::gather(ships)?;
+    let found = large.measure()?;
+    let is_right = found.iter().all(|(rate, seen)| {
+        rate.kb < most
+            && rate.snapshots > 55.0
+            && seen.count * 2 > seen.ships
+            && seen.own_differs == 0
+            && seen.most_m < 5.0
+    });
+    let said = found.each_ref().map(|(rate, seen)| say(rate, seen));
+    large.end(is_right, &format!("Each second: {}", said.join(". Then: ")))
+}
+
+/// A player has a highest rate that is lower than what the fight needs.
+fn highest_rate() -> Result<String, String> {
+    let mut large = Large::gather(64)?;
+    let free = large.measure()?;
+    // Less than everything, but enough for what is exact.
+    let most = free[0].0.kb * 0.85;
+    (large.rig.server).set_highest_rate(Seat(0), Some((most * 1_000.0) as u64));
+    large.second(&mut [Seen::default(); PLAYERS as usize])?;
+    let limited = large.measure()?;
+    let [(rate, seen), (other, _)] = &limited;
+    let is_right = rate.kb <= most * 1.02
+        && rate.snapshots > free[0].0.snapshots * 0.9
+        && seen.own_differs == 0
+        && seen.mean_m() > free[0].1.mean_m()
+        && other.kb > free[1].0.kb * 0.7;
+    let said = format!(
+        "Without a limit: {}. With {most:.1} KB/s: {}. The other player got {:.1} KB/s before and {:.1} KB/s then",
+        say(&free[0].0, &free[0].1),
+        say(rate, seen),
+        free[1].0.kb,
+        other.kb
+    );
+    large.end(is_right, &said)
+}
+
+/// The probe group `far ships`.
+pub fn probes() -> Checks {
+    vec![
+        ("64 ships need less than 100 KB/s", fight_of(64, 100.0)),
+        ("300 ships need less than 150 KB/s", fight_of(300, 150.0)),
+        (
+            "a player with a highest rate loses the far ships first",
+            highest_rate(),
+        ),
+    ]
+}

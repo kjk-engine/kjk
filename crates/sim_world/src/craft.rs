@@ -1536,9 +1536,40 @@ impl CraftState {
         let count = list.len().min(MAX_CRAFTS);
         out.u16(count as u16);
         for (id, state) in &list[..count] {
-            out.u32(id.0);
-            state.encode(out);
+            state.encode_moving(*id, out);
+            state.encode_rest(out);
         }
+    }
+
+    /// The first part of an entry of [`Self::encode_list`]: the entity's number, which
+    /// components it has, and its body. In a craft that flies all of it changes in every tick.
+    pub fn encode_moving(&self, id: SimId, out: &mut Writer) {
+        out.u32(id.0);
+        let has = [
+            self.body.is_some(),
+            self.seats.is_some(),
+            self.systems.is_some(),
+            self.stats.is_some(),
+            self.attached.is_some(),
+            self.pilot.is_some(),
+            self.missile.is_some(),
+            self.helm.is_some(),
+            self.travel.is_some(),
+            self.object.is_some(),
+            self.charts.is_some(),
+        ];
+        out.u16((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u16::from(*has) << bit));
+        if let Some(body) = &self.body {
+            body.encode(out);
+        }
+    }
+
+    /// The body in what [`Self::encode_moving`] wrote, if the entity has one.
+    pub fn read_moving(bytes: &[u8]) -> Result<Option<CraftBody>, DecodeError> {
+        let mut input = ByteReader::new("body of a craft", bytes);
+        input.u32()?;
+        let has_body = input.u16()? & 1 != 0;
+        has_body.then(|| CraftBody::decode(&mut input)).transpose()
     }
 
     pub fn decode_list(input: &mut ByteReader<'_>) -> Result<Vec<(SimId, Self)>, DecodeError> {
@@ -1559,24 +1590,8 @@ impl CraftState {
         Ok(list)
     }
 
-    fn encode(&self, out: &mut Writer) {
-        let has = [
-            self.body.is_some(),
-            self.seats.is_some(),
-            self.systems.is_some(),
-            self.stats.is_some(),
-            self.attached.is_some(),
-            self.pilot.is_some(),
-            self.missile.is_some(),
-            self.helm.is_some(),
-            self.travel.is_some(),
-            self.object.is_some(),
-            self.charts.is_some(),
-        ];
-        out.u16((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u16::from(*has) << bit));
-        if let Some(body) = &self.body {
-            body.encode(out);
-        }
+    /// The second part of an entry of [`Self::encode_list`]: every component but the body.
+    pub fn encode_rest(&self, out: &mut Writer) {
         if let Some(seats) = &self.seats {
             seats.encode(out);
         }
@@ -1670,6 +1685,9 @@ pub struct CraftShot {
 }
 
 impl CraftShot {
+    /// How many bytes [`Self::encode_list`] writes for each shot.
+    pub const BYTES: usize = 55;
+
     /// The time from which on the shot flies.
     pub fn from_ms(&self) -> u64 {
         self.start_ms.saturating_sub(u64::from(self.lag_ms))

@@ -46,6 +46,7 @@ use super::super::cells_msg::{
 };
 use super::super::crossings::ClientCrossings;
 use super::super::doorways::{Doorways, REST, Room};
+use super::super::drawn::{self, Tracks};
 use super::super::msg::{CommandRun, Commands, Message, Payload};
 use super::super::parts::{Assembly, CellPart, MAX_PARTS, PART};
 use super::super::spots::{Framed, FramesAhead, Spot, moved};
@@ -139,9 +140,11 @@ struct Work {
     base: Option<CellRebuilt>,
     /// The seat commands of the base.
     commands: TickInput,
+    /// The crafts of the cell as the client knows them until then.
+    tracks: Arc<Tracks>,
 }
 
-type Made = Result<(CellRebuilt, TickInput), CodecError>;
+type Made = Result<(CellRebuilt, TickInput, Tracks), CodecError>;
 
 /// A snapshot that nobody can rebuild.
 const WRONG: CodecError = CodecError::Invalid {
@@ -154,10 +157,13 @@ impl Work {
         let header = &self.whole.header;
         let payload =
             Payload::read_cell(header.epoch, header.tick, &self.whole.bytes).map_err(|_| WRONG)?;
-        let (commands, waiting) = payload.read_behind(&self.commands).map_err(|_| WRONG)?;
+        let behind = payload.read_all(&self.commands).map_err(|_| WRONG)?;
+        let (commands, waiting, places) = behind;
+        let places = drawn::read(places).map_err(|_| WRONG)?;
         let base = self.base.as_ref();
-        let rebuilt = rebuild_state(self.cell.0, header, payload.packed, base, &waiting)?;
-        Ok((rebuilt, commands))
+        let mut rebuilt = rebuild_state(self.cell.0, header, payload.packed, base, &waiting)?;
+        let tracks = (self.tracks.follow(&mut rebuilt, base, &places)).map_err(|_| WRONG)?;
+        Ok((rebuilt, commands, tracks))
     }
 }
 
@@ -181,6 +187,7 @@ pub(super) struct Stay {
     pub(super) ring: ClientRing<CellRebuilt>,
     /// The seat commands of the snapshots in `ring`.
     pub(super) commands: VecDeque<(u64, TickInput)>,
+    tracks: Arc<Tracks>,
     join: CellJoin,
     parts: Assembly<u64>,
     /// The classic snapshots of the cell still count (`Session::adopt`).
@@ -208,6 +215,7 @@ impl Stay {
             announced: told.level.map(Box::new).filter(|_| !told.adopt),
             ring: ClientRing::new(told.epoch, CELL_RING),
             commands: VecDeque::new(),
+            tracks: Arc::default(),
             join: CellJoin::new(told.epoch),
             parts: Assembly::default(),
             adopting: told.adopt,
@@ -273,6 +281,7 @@ impl Stay {
             whole: whole.clone(),
             base,
             commands,
+            tracks: self.tracks.clone(),
         }))
     }
 
@@ -318,9 +327,10 @@ impl Stay {
     /// needs a keyframe. Returns the snapshot's check.
     fn keep(&mut self, whole: &Whole, made: Made, stats: &mut ClientStats) -> Option<Check> {
         let header = &whole.header;
-        let kept = made.and_then(|(rebuilt, commands)| {
+        let kept = made.and_then(|(rebuilt, commands, tracks)| {
             let check = self.ring.keep_cell(rebuilt)?.state.check;
             keep_commands(&mut self.commands, header.tick, commands);
+            self.tracks = Arc::new(tracks);
             Ok(check)
         });
         match kept {
@@ -702,7 +712,7 @@ impl Session {
     /// classic form there is only that cell.
     pub(super) fn authority(&self) -> Option<&Arc<Snapshot>> {
         match self.cells() {
-            Some(set) => set.home.as_ref().map(|home| &home.made.snapshot),
+            Some(set) => set.home.as_ref().map(|home| &home.made.shown),
             None => self.bases.ring.newest().map(|newest| &newest.snapshot),
         }
     }
@@ -1008,6 +1018,8 @@ impl Session {
             if let Some(commands) = commands
                 && stay.ring.keep(adopted).is_ok()
             {
+                let steps = stay.frame.moved_steps;
+                stay.tracks = Arc::new(Tracks::of(&made.snapshot, steps));
                 keep_commands(&mut stay.commands, made.tick, commands.clone());
                 set.news += 1;
                 set.newest = set.newest.max(made.tick);
@@ -1201,7 +1213,7 @@ impl Session {
         }
         set.advance(drawn);
         let is_new = set.find_home(seat);
-        let home = (set.home.as_ref()).map(|home| (home.cell, home.made.snapshot.clone()));
+        let home = (set.home.as_ref()).map(|home| (home.cell, home.made.shown.clone()));
         let held = set
             .hold
             .take_if(|tick| (home.as_ref()).is_some_and(|(_, home)| home.tick == *tick));

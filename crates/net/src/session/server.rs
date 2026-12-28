@@ -608,9 +608,16 @@ impl ClassicJob {
         let mut out = Vec::new();
         let unpacked = encode_cell(self.newest.tick, now, base, &mut out);
         let base = self.base_commands();
-        // A classic client is not told which rows wait.
+        // A classic client is not told which rows wait, and it gets every craft exactly.
         let waiting = std::iter::empty();
-        put_cell_seats(&mut out, &self.applied_now, &base, self.only_seat, waiting);
+        put_cell_seats(
+            &mut out,
+            &self.applied_now,
+            &base,
+            self.only_seat,
+            waiting,
+            &[],
+        );
         if out.len() > MAX_PARTS * PART || unpacked > MAX_DELTA {
             return Encoded::TooLarge(out.len().max(unpacked));
         }
@@ -3802,6 +3809,9 @@ fn effective_every(every: u8, in_proc: bool, idle_ticks: u32) -> u8 {
 
 fn world_content_eq(a: &sim::Parts, b: &sim::Parts) -> bool {
     a.tail == b.tail
+        && a.crafts == b.crafts
+        && a.shots == b.shots
+        && a.tail_end == b.tail_end
         && a.entities.len() == b.entities.len()
         && a.tail_cold
             .iter()

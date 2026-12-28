@@ -643,7 +643,9 @@ impl Rig {
         let stage = LevelRequest::Stage(levels[&universe.primary_cell()].id());
         let mut server = Server::new(config_of(seats), stage.clone());
         let now = NetTime(1_000_000);
-        let mirror = (levels.len() == 1).then(|| {
+        // Open space is never in the classic form.
+        let is_classic = !levels[&universe.primary_cell()].is_open_space();
+        let mirror = (levels.len() == 1 && is_classic).then(|| {
             let mut server = Server::new(config_of(seats), stage);
             let first = universe.cell_mut(universe.primary_cell());
             let first = first.expect("it is active").shared_snapshot();
