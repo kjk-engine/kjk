@@ -123,6 +123,7 @@ pub fn shape(
     let middle = ground.middle();
     let anchors = anchors(area, ground, &drawn, file);
     let under = lowest(&drawn, UNDER_M);
+    let outside = drawn.outside();
     let overlap = file.edge.overlap_m;
     let first = (anchors.iter())
         .map(|anchor| anchor.at.distance(middle))
@@ -147,7 +148,9 @@ pub fn shape(
         })
     };
     let place = |p: Vec2| {
-        if hidden(p) {
+        // A hole in the area's ground belongs to the area.
+        let in_hole = (drawn.index(p)).is_some_and(|i| drawn.values[i].is_nan() && !outside[i]);
+        if hidden(p) || in_hole {
             return Place::none(p.extend(land.base_m));
         }
         one(&shaper, &under, &anchors, file, p)
@@ -213,6 +216,8 @@ struct Place {
     off: f32,
     /// The metres to the area's own ground.
     near: f32,
+    /// How much of the place has the colour of its shape, and not the cover's.
+    own: f32,
 }
 
 impl Place {
@@ -223,6 +228,7 @@ impl Place {
             there: false,
             off: NO_WATER_M,
             near: 0.0,
+            own: 0.0,
         }
     }
 }
@@ -410,8 +416,10 @@ impl Rings<'_> {
                         near_m: place.near,
                     };
                     let grown = country::grass(cover, place.at.truncate(), &lie, land.seed);
+                    let of_shape = [r, g, b];
                     [r, g, b] = std::array::from_fn(|i| {
-                        grown[i] + (cover.earth[i] - grown[i]) * rock.clamp(0.0, 1.0)
+                        let grown = grown[i] + (of_shape[i] - grown[i]) * place.own;
+                        grown + (cover.earth[i] - grown) * rock.clamp(0.0, 1.0)
                     });
                 }
                 let open = self.open(ring, column);
@@ -622,13 +630,7 @@ pub fn lighter(positions: &[Vec3], indices: &[u32], away: f32) -> Vec<[Vec3; 3]>
         .collect()
 }
 
-fn one(
-    shaper: &Shaper,
-    under: &Grid,
-    anchors: &[Anchor],
-    file: &Distance,
-    p: Vec2,
-) -> Place {
+fn one(shaper: &Shaper, under: &Grid, anchors: &[Anchor], file: &Distance, p: Vec2) -> Place {
     let mut near = f32::MAX;
     let (mut sum, mut weights) = (0.0, 0.0);
     for anchor in anchors {
@@ -650,6 +652,7 @@ fn one(
             there: near < file.edge.overlap_m,
             off: shaper.shape(p).off,
             near: 0.0,
+            own: 0.0,
         };
     }
     let made = shaper.shape(p);
@@ -660,6 +663,7 @@ fn one(
         there: true,
         off: made.off,
         near,
+        own: made.own,
     }
 }
 
@@ -859,6 +863,7 @@ impl<'a> Shaper<'a> {
         let base = self.land.base_m + country::rise(&self.land.rise, from_edge);
         let mut z = base + 6.0 * (noise(p / 900.0, seed) - 0.5);
         let mut colour = self.land.colour;
+        let mut own = 0.0;
         let (mut stone_here, mut rock) = (0.0_f32, 0.0_f32);
         for (n, shape) in self.land.shapes.iter().enumerate() {
             let [from, to] = shape.from_m;
@@ -909,6 +914,11 @@ impl<'a> Shaper<'a> {
                     free *= 1.0 - smooth(into_arc(*gap, bearing) / 9.0);
                 }
                 z += country::hills(shape, p, seed) * here * there * free;
+                if let Some(tint) = shape.colour {
+                    let share = here * there * free;
+                    own += (1.0 - own) * share;
+                    colour = std::array::from_fn(|i| colour[i] + (tint[i] - colour[i]) * share);
+                }
                 continue;
             }
             let share = if shape.kind == ShapeKind::Dunes {
@@ -921,8 +931,8 @@ impl<'a> Shaper<'a> {
                 z += (base - z) * flat * 0.9;
                 flat
             };
-            if let Some(own) = shape.colour {
-                colour = std::array::from_fn(|i| colour[i] + (own[i] - colour[i]) * share);
+            if let Some(tint) = shape.colour {
+                colour = std::array::from_fn(|i| colour[i] + (tint[i] - colour[i]) * share);
             }
         }
         z += rock;
@@ -939,7 +949,11 @@ impl<'a> Shaper<'a> {
             if let Some(cut) = river.cut(p, z) {
                 z = cut.z;
                 off = off.min(cut.off);
-                stone_here = if cut.off <= 0.0 { 0.0 } else { stone_here.max(cut.earth) };
+                stone_here = if cut.off <= 0.0 {
+                    0.0
+                } else {
+                    stone_here.max(cut.earth)
+                };
             }
         }
         let [r, g, b] = colour;
@@ -947,6 +961,7 @@ impl<'a> Shaper<'a> {
             z,
             colour: [r, g, b, stone_here],
             off,
+            own,
         }
     }
 }
@@ -957,6 +972,8 @@ struct Made {
     colour: [f32; 4],
     /// The metres to the nearest water, below 0 in it.
     off: f32,
+    /// How much of it has the colour of its shape under a cover.
+    own: f32,
 }
 
 /// The degrees from `bearing` to the nearer end of an arc, below 0 outside it.

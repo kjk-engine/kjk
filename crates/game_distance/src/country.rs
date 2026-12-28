@@ -51,7 +51,8 @@ pub fn hills(shape: &Shape, p: Vec2, seed: u32) -> f32 {
     let flank = main * (1.35 - main).max(0.0) * 1.6;
     let shape_of = main * 0.95 + flank * 0.30 * (spurs - 0.25);
     let tall = noise(p / (wide * 2.2), seed + 6);
-    let tall = shape.height_m[0] + (shape.height_m[1] - shape.height_m[0]) * smooth(tall * 1.5 - 0.25);
+    let tall =
+        shape.height_m[0] + (shape.height_m[1] - shape.height_m[0]) * smooth(tall * 1.5 - 0.25);
     shape_of.max(0.0) * tall
 }
 
@@ -93,6 +94,10 @@ pub struct River {
 }
 
 const RUN: usize = 16;
+
+/// How far a river's valley reaches into high or low land at most, beyond
+/// `valley_m`.
+const MOST_SIDE_M: f32 = 520.0;
 
 /// What a river does to a place.
 pub struct Cut {
@@ -174,7 +179,7 @@ impl River {
 
     /// How far out a river still changes the land.
     fn reach(&self) -> f32 {
-        self.valley_m * 2.2
+        self.valley_m * 1.9 + MOST_SIDE_M
     }
 
     /// The land's height at `p`, which is `z` without the river.
@@ -186,7 +191,7 @@ impl River {
         let mut here = (0, 0.0);
         let (mut heights, mut weights) = (0.0, 0.0);
         for (n, (middle, reach)) in self.runs.iter().enumerate() {
-            if middle.distance(p) - reach > self.reach().max(400.0) {
+            if middle.distance(p) - reach > self.reach() {
                 continue;
             }
             for i in n * RUN..((n + 1) * RUN).min(self.steps.len() - 1) {
@@ -230,7 +235,11 @@ impl River {
         let ragged = 0.75 + 0.5 * noise(p / 95.0, self.seed + 2);
         let valley = self.valley_m * ragged * (1.45 - 1.0 * outer);
         let floor = water + 0.35 * smooth(off / 5.0) + 0.012 * off;
-        let slope = floor + (z - floor) * smooth(off / valley);
+        // A high hill needs a long slope down to the river. Land that lies
+        // lower than the water falls away from it more gently still.
+        let side = ((z - floor) * 2.6).max((floor - z) * 11.0);
+        let wide_m = valley + side.min(MOST_SIDE_M);
+        let slope = floor + (z - floor) * smooth(off / wide_m);
         let steep = outer * broken * smooth((z - floor) / 12.0);
         if self.bluff_m <= 0.0 || steep <= 0.0 {
             return Some(Cut {
@@ -240,9 +249,11 @@ impl River {
             });
         }
         let foot = 5.0 + 9.0 * noise(p / 31.0, self.seed + 3);
-        let wide = 7.0 + 5.0 * noise(p / 17.0, self.seed + 4);
+        // Wider rivers lie farther out, where the land's grid is coarser.
+        let wide = 7.0 + 5.0 * noise(p / 17.0, self.seed + 4) + 0.5 * half;
         let up = (off - foot) / wide;
-        let high = ((z - floor) * 0.62).min(self.bluff_m * (0.6 + 0.6 * noise(p / 160.0, self.seed + 5)));
+        let high =
+            ((z - floor) * 0.62).min(self.bluff_m * (0.6 + 0.6 * noise(p / 160.0, self.seed + 5)));
         let wall = floor + high * smooth(up);
         let wall = wall + (z - wall).max(0.0) * smooth((off - foot - wide) / valley.max(40.0));
         let earth = steep * smooth((up + 0.25) / 0.3) * smooth((1.08 - up) / 0.2);
@@ -277,7 +288,7 @@ pub fn grass(cover: &Cover, p: Vec2, lie: &Lie, seed: u32) -> [f32; 3] {
     let patch = 0.6 * noise(q, seed + 72) + 0.4 * noise(q * 2.7 + 5.0, seed + 73);
     let wet = (1.0 - lie.off / (drift * 0.9)).clamp(0.0, 1.0);
     // 0 is a hollow and 1 is a crest.
-    let ripe = 0.50 + 2.1 * lie.over + 2.4 * lie.over_wide + 1.05 * (patch - 0.5) - 0.42 * wet;
+    let ripe = 0.42 + 2.0 * lie.over + 2.0 * lie.over_wide + 1.55 * (patch - 0.5) - 0.42 * wet;
     // A flank that faces north stays green longer.
     let ripe = (ripe - 0.35 * lie.normal.y.clamp(-0.4, 0.6)).clamp(0.0, 1.0);
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
@@ -289,5 +300,59 @@ pub fn grass(cover: &Cover, p: Vec2, lie: &Lie, seed: u32) -> [f32; 3] {
         mix(cover.slope, cover.high, smooth(ripe * 2.0 - 1.0))
     };
     let ragged = 0.7 + 0.6 * noise(p / 70.0, seed + 74);
-    mix(cover.near, own, smooth(lie.near_m / (cover.near_m * ragged).max(1.0)))
+    mix(
+        cover.near,
+        own,
+        smooth(lie.near_m / (cover.near_m * ragged).max(1.0)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kjk_game::distance_file::Distance;
+
+    fn river() -> River {
+        let file = Distance::parse(
+            "[land]\nreach_m = 1000\nbase_m = 0\ncolour = [0.5, 0.5, 0.5]\n\
+             [[land.river]]\nvalley_m = 60\nbluff_m = 12\n\
+             line = [[0, 0, 10, 0], [300, 0, 10, 6], [600, 200, 10, 12]]",
+        )
+        .expect("the file reads");
+        River::all(file.land.as_ref().expect("it has land")).remove(0)
+    }
+
+    #[test]
+    fn a_river_lies_at_its_height_and_leaves_far_hills_alone() {
+        let river = river();
+        let water = river.cut(Vec2::new(150.0, 0.0), 40.0).expect("near");
+        assert!(water.off < 0.0, "off {}", water.off);
+        assert!((water.z - 3.0).abs() < 0.6, "z {}", water.z);
+        let hill = river.cut(Vec2::new(150.0, -900.0), 40.0);
+        assert!(hill.is_none_or(|cut| (cut.z - 40.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn the_land_beside_a_river_has_no_steps() {
+        let river = river();
+        let mut last = None;
+        for i in 0..2400 {
+            let at = Vec2::new(420.0, -400.0 + i as f32 * 0.5);
+            let z = river.cut(at, 30.0).map_or(30.0, |cut| cut.z);
+            if let Some(last) = last {
+                let step: f32 = z - last;
+                assert!(step.abs() < 1.6, "a step of {step} m at {at}");
+            }
+            last = Some(z);
+        }
+    }
+
+    #[test]
+    fn the_plain_rises_along_its_curve() {
+        let curve = [[0.0, 0.0], [100.0, 10.0], [300.0, 50.0]];
+        assert_eq!(rise(&curve, -5.0), 0.0);
+        assert_eq!(rise(&curve, 200.0), 30.0);
+        assert_eq!(rise(&curve, 900.0), 50.0);
+        assert_eq!(rise(&[], 900.0), 0.0);
+    }
 }

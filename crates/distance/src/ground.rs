@@ -97,8 +97,9 @@ impl Grid {
         }
     }
 
-    /// The cells without a number that join the grid's border.
-    fn outside(&self) -> Vec<bool> {
+    /// The cells without a number that join the grid's border. The others lie
+    /// in holes, such as a pool or the floor of a building.
+    pub fn outside(&self) -> Vec<bool> {
         let mut outside = vec![false; self.values.len()];
         let mut stack: Vec<usize> = (0..self.values.len())
             .filter(|i| {

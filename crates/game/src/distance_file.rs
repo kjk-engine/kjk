@@ -130,6 +130,13 @@ pub struct Cover {
     /// How clearly the gusts of the wind show, from 0 to 1.
     #[serde(default)]
     pub waves: f32,
+    /// Patches of shade that go over the land with the wind, as from broken
+    /// clouds: how much of the first sun they take, from 0 to 1, and how wide
+    /// they are. They begin some way beyond the area.
+    #[serde(default)]
+    pub dapple: f32,
+    #[serde(default = "dapple_m")]
+    pub dapple_m: f32,
     /// The water's own colour, without what it mirrors.
     #[serde(default = "water")]
     pub water: [f32; 3],
@@ -141,6 +148,10 @@ fn near_m() -> f32 {
 
 fn drift_m() -> f32 {
     120.0
+}
+
+fn dapple_m() -> f32 {
+    700.0
 }
 
 fn glow_colour() -> [f32; 3] {

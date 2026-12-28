@@ -67,6 +67,9 @@ struct Land {
     // The mist over the rivers (`distance_file::Mist`). x how much it covers,
     // y how far it reaches from the water, zw where it comes in.
     mist: vec4<f32>,
+    // The patches of shade that go over the land. x how much of the first sun
+    // they take, y how wide they are.
+    dapple: vec4<f32>,
     // Where the land's pictures have a place (`Polar` in `lib.rs`).
     polar: Polar,
 }
@@ -266,7 +269,7 @@ fn water_light(at: vec3<f32>, toward: vec3<f32>, distance: f32, pixel: f32, sun:
     let sun_level = normalize(vec2<f32>(land.way1.x, land.way1.z) + 1e-5);
     let beside = 1.0 - max(dot(level, sun_level), 0.0);
     let path = exp(-beside * 70.0) * 0.85 + exp(-beside * 9.0) * 0.22;
-    let sparkle = mix(1.0, 0.70 + 0.9 * smoothstep(0.45, 0.85, one.x + 0.5), near);
+    let sparkle = mix(1.0, 0.85 + 0.4 * smoothstep(0.35, 0.90, one.x + 0.5), near);
     mirrored += sun * path * sparkle * mix(0.75, 1.25, lanes);
     return mix(land.water.rgb * (land.soft.rgb + sun * 0.25), mirrored, clamp(mirror, 0.0, 1.0));
 }
@@ -454,6 +457,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var let_through = vec2<f32>(1.0);
     if land.more.y > 0.5 {
         let_through = vec2<f32>(under_clouds(at, land.way1.xyz).x, under_clouds(at, land.way2.xyz).y);
+    }
+    if land.dapple.x > 0.0 {
+        let gone = globals.time * land.cover.w * 2.2;
+        let q = vec2<f32>(run - gone, across) / land.dapple.y;
+        let turns = globals.time * 0.012;
+        let field = 0.66 * noises(vec3<f32>(q, turns)).x + 0.34 * noises(vec3<f32>(q * 2.4 + 11.0, turns * 1.7)).x;
+        let out = length(vec2<f32>(at.x - land.polar.middle.x, -at.z - land.polar.middle.y));
+        let_through.x *= 1.0 - land.dapple.x * (1.0 - smoothstep(0.38, 0.56, field)) * smoothstep(330.0, 800.0, out);
     }
     let sun1 = land.sun1.rgb * let_through.x * sunlit;
     let sun2 = land.sun2.rgb * let_through.y;

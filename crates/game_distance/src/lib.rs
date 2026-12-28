@@ -430,6 +430,7 @@ struct LandParams {
     glow: Vec4,
     water: Vec4,
     mist: Vec4,
+    dapple: Vec4,
     polar: Polar,
 }
 
@@ -670,7 +671,12 @@ fn follow(
         }),
         beds: land.beds,
         cover: (land.cover).map_or(Vec4::ZERO, |cover| {
-            Vec4::new(1.0, cover.waves.clamp(0.0, 1.0), cover.drift_m.max(1.0), land.wind)
+            Vec4::new(
+                1.0,
+                cover.waves.clamp(0.0, 1.0),
+                cover.drift_m.max(1.0),
+                land.wind,
+            )
         }),
         glow: (land.cover).map_or(Vec4::ZERO, |cover| {
             let colour = Vec3::from_array(cover.glow_colour);
@@ -680,6 +686,14 @@ fn follow(
             Vec3::from_array(cover.water)
                 .powf(kjk_game::stored_fill::GAMMA)
                 .extend(0.0)
+        }),
+        dapple: (land.cover).map_or(Vec4::ZERO, |cover| {
+            Vec4::new(
+                cover.dapple.clamp(0.0, 1.0),
+                cover.dapple_m.max(10.0),
+                0.0,
+                0.0,
+            )
         }),
         mist: (fog.and_then(|fog| fog.haze)).map_or(Vec4::ZERO, |haze| {
             let [from, to] = haze.mist.from_m;
