@@ -236,6 +236,8 @@ struct Place {
     own: f32,
     /// The colour of its bare earth.
     earth: [f32; 3],
+    /// How much riper its grass is than the rest.
+    ripe: f32,
 }
 
 impl Place {
@@ -248,6 +250,7 @@ impl Place {
             near: 0.0,
             own: 0.0,
             earth: [0.0; 3],
+            ripe: 0.0,
         }
     }
 }
@@ -518,6 +521,7 @@ impl Rings<'_> {
                         }),
                         off: place.off,
                         near_m: place.near,
+                        ripe: place.ripe,
                     };
                     let grown = country::grass(cover, place.at.truncate(), &lie, land.seed);
                     let of_shape = [r, g, b];
@@ -862,6 +866,7 @@ fn one(shaper: &Shaper, under: &Grid, anchors: &[Anchor], file: &Distance, p: Ve
             near: 0.0,
             own: 0.0,
             earth: [r, g, b],
+            ripe: 0.0,
         };
     }
     let made = shaper.shape(p);
@@ -874,6 +879,7 @@ fn one(shaper: &Shaper, under: &Grid, anchors: &[Anchor], file: &Distance, p: Ve
         near,
         own: made.own,
         earth: made.earth,
+        ripe: made.ripe,
     }
 }
 
@@ -1126,7 +1132,7 @@ impl<'a> Shaper<'a> {
     fn fall(&self, wall: &Wall) -> Piece {
         const ROWS: usize = 12;
         let along = wall.fall_along();
-        let top = self.shape(wall.place(along, 40.0)).z;
+        let top = self.shape(wall.place(along, 34.0)).z;
         let foot = self.shape(wall.place(along, -60.0)).z;
         let mut piece = Piece {
             haze: Some(1.0),
@@ -1135,10 +1141,10 @@ impl<'a> Shaper<'a> {
         for row in 0..=ROWS {
             let down = row as f32 / ROWS as f32;
             // It leaves the edge in a curve, and gets wider as it falls.
-            let out = 16.0 - 34.0 * down.sqrt();
-            let half = wall.cliff.fall_m * (0.34 + 0.22 * down);
+            let out = 22.0 - 34.0 * down.sqrt();
+            let half = wall.cliff.fall_m * (0.46 + 0.10 * down);
             for side in [-1.0, 1.0] {
-                let ragged = 0.8 + 0.4 * noise(Vec2::new(down * 5.0, side + 1.5), 77);
+                let ragged = 0.9 + 0.2 * noise(Vec2::new(down * 5.0, side + 1.5), 77);
                 let at = wall.place(along, out) + wall.right * side * half * ragged;
                 (piece.positions).push(at.extend(top + 1.0 + (foot - top - 1.0) * down));
                 piece.normals.push(Vec3::Z);
@@ -1241,6 +1247,7 @@ impl<'a> Shaper<'a> {
                 colour = std::array::from_fn(|i| colour[i] + (tint[i] - colour[i]) * share);
             }
         }
+        let mut ripe = 0.0;
         for (n, mound) in self.land.mounds.iter().enumerate() {
             let high = country::mound(mound, p, seed.wrapping_add(600 + 10 * n as u32));
             if high > 0.0 {
@@ -1250,6 +1257,7 @@ impl<'a> Shaper<'a> {
                 let over = ((own_z - z) / soft).clamp(-1.0, 1.0);
                 let joined = z.max(own_z) + soft * 0.25 * (1.0 - over.abs()).powi(2);
                 z = z + (joined - z) * smooth(high / (0.15 * mound.height_m));
+                ripe += (mound.ripe - ripe) * smooth(high / (0.35 * mound.height_m));
             }
         }
         z += rock;
@@ -1288,6 +1296,7 @@ impl<'a> Shaper<'a> {
         let [r, g, b] = colour;
         Made {
             earth,
+            ripe,
             z,
             colour: [r, g, b, stone_here],
             off,
@@ -1306,6 +1315,8 @@ struct Made {
     own: f32,
     /// The colour of its bare earth.
     earth: [f32; 3],
+    /// How much riper its grass is than the rest.
+    ripe: f32,
 }
 
 /// The degrees from `bearing` to the nearer end of an arc, below 0 outside it.

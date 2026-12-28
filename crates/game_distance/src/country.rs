@@ -117,11 +117,11 @@ impl Wall<'_> {
         let bow = along / (self.cliff.wide_m * 0.5).max(1.0);
         let notch = if self.cliff.fall_m > 0.0 {
             let off = along - self.fall_along();
-            38.0 * (-(off / (self.cliff.fall_m * 0.9)).powi(2)).exp()
+            16.0 * (-(off / self.cliff.fall_m).powi(2)).exp()
         } else {
             0.0
         };
-        130.0 * (one(210.0, 1) - 0.5) + 62.0 * (one(74.0, 2) - 0.5) + 150.0 * bow * bow + notch
+        150.0 * (one(260.0, 1) - 0.5) + 66.0 * (one(74.0, 2) - 0.5) + 170.0 * bow * bow + notch
     }
 
     pub fn fall_along(&self) -> f32 {
@@ -138,12 +138,10 @@ impl Wall<'_> {
         if along.abs() > half * 1.05 || behind < -520.0 || behind > deep + 520.0 {
             return (0.0, 0.0);
         }
-        // The wall sinks into the land at both ends, one sooner than the other.
-        let ends = smooth((1.0 - along.abs() / half) / 0.42);
-        // Its top rises and falls, with a few worn gaps.
+        // Its top is almost level, and its ends sink into the land.
+        let ends = smooth((1.0 - along.abs() / half) / 0.16);
         let one = |across: f32, k: u32| noise(Vec2::new(along / across, 3.5), self.seed + k);
-        let gaps = smooth((one(150.0, 5) - 0.62) / 0.16);
-        let uneven = 0.70 + 0.50 * one(290.0, 3) + 0.12 * (one(61.0, 4) - 0.5) - 0.20 * gaps;
+        let uneven = 0.93 + 0.10 * one(420.0, 3) + 0.04 * (one(70.0, 4) - 0.5);
         let high = self.cliff.height_m * ends * uneven;
         let back = behind - self.line(along);
         const THICK_M: f32 = 26.0;
@@ -201,7 +199,8 @@ impl Sight {
         let way = ((turn * SIGHT_WAYS as f32) as usize).min(SIGHT_WAYS - 1);
         (self.ways[way].iter())
             .filter(|(water, _)| *water > away + 12.0)
-            .map(|(_, slope)| self.eye.z + slope * away - 0.7)
+            // The mesh strays from the land by up to 2 pixels.
+            .map(|(_, slope)| self.eye.z + slope * away - 0.7 - 0.0024 * away)
             .min_by(f32::total_cmp)
     }
 }
@@ -468,6 +467,8 @@ pub struct Lie {
     pub off: f32,
     /// How far it is from the area's own ground.
     pub near_m: f32,
+    /// How much riper it is than the rest (`Mound::ripe`).
+    pub ripe: f32,
 }
 
 /// The colour of the grass at `p` (stored levels).
@@ -479,8 +480,9 @@ pub fn grass(cover: &Cover, p: Vec2, lie: &Lie, seed: u32) -> [f32; 3] {
     let patch = 0.6 * noise(q, seed + 72) + 0.4 * noise(q * 2.7 + 5.0, seed + 73);
     let wet = (1.0 - lie.off / (drift * 0.9)).clamp(0.0, 1.0);
     // 0 is a hollow and 1 is a crest. Dry crests and slopes that face the sun ripen, and folds stay green.
-    let ripe = 0.42 + cover.ripe + 0.9 * lie.over + 4.2 * lie.over_wide + 1.35 * (patch - 0.5)
-        - 0.42 * wet;
+    let ripe =
+        0.42 + cover.ripe + lie.ripe + 0.9 * lie.over + 4.2 * lie.over_wide + 1.35 * (patch - 0.5)
+            - 0.42 * wet;
     let ripe = (ripe + 0.45 * lie.sunny).clamp(0.0, 1.0);
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
         std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)

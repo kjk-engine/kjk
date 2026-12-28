@@ -139,6 +139,10 @@ pub struct Mound {
     /// How deep its folds are, as a multiple of what is usual.
     #[serde(default = "whole")]
     pub folds: f32,
+    /// How much riper (up to 1) or greener (down to -1) its grass is than the
+    /// cover's `ripe` makes it.
+    #[serde(default)]
+    pub ripe: f32,
 }
 
 /// A long wall of folded earth with grass on its top, which faces the area.

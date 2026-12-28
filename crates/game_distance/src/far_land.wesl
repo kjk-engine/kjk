@@ -295,6 +295,30 @@ fn mirrored_land(at: vec3<f32>, way: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
 
+// The sparks of the sun on far water, from 0 to 1. Seen at a flat angle, waves
+// join into short bright lines across the view. The lines keep about the same
+// size on the screen, in steps of two that run into each other.
+fn glitter(at: vec3<f32>, toward: vec3<f32>, level: vec2<f32>) -> f32 {
+    let across = dot(at.xz, vec2<f32>(-level.y, level.x));
+    let along = dot(at.xz, level);
+    let wide = max(length(at - view.world_position) * 0.0011, 0.05);
+    let deep = wide / clamp(-toward.y, 0.02, 1.0);
+    let steps = log2(max(wide, 0.05));
+    let first = floor(steps);
+    var light = 0.0;
+    for (var n = 0; n < 2; n++) {
+        let size = exp2(first + f32(n));
+        let stretch = max(exp2(floor(log2(deep / wide) + 0.5)), 1.0);
+        let q = vec2<f32>(across / (size * 2.3), along / (size * stretch * 1.15));
+        let turns = globals.time * 0.9;
+        let one = noises(vec3<f32>(q, turns + f32(n) * 7.0)).x;
+        let two = noises(vec3<f32>(q * vec2<f32>(0.23, 0.31) + 5.0, turns * 0.35)).y;
+        let share = select(steps - first, 1.0 - (steps - first), n == 0);
+        light += share * smoothstep(0.56, 0.92, one * 0.62 + two * 0.46);
+    }
+    return light;
+}
+
 // Water seen along `toward`. `off` is below 0 by the metres to its edge.
 fn water_light(at: vec3<f32>, toward: vec3<f32>, off: f32, pixel: f32, sun: vec3<f32>, bank: vec3<f32>) -> vec3<f32> {
     let time = globals.time;
@@ -315,16 +339,20 @@ fn water_light(at: vec3<f32>, toward: vec3<f32>, off: f32, pixel: f32, sun: vec3
     // Rough water mirrors a part of the sky that stands higher.
     let sky = sky_from(normalize(vec3<f32>(back.x, back.y + mix(0.07, 0.24, rough), back.z)));
     let found = mirrored_land(at, normalize(vec3<f32>(back.x, back.y + mix(0.035, 0.13, rough), back.z)));
-    var mirrored = mix(sky * 0.80, found.rgb, found.a * mix(0.85, 0.40, rough));
-    // The sun's path: a narrow broken band, and a faint shine beside it.
-    let level = normalize(vec2<f32>(toward.x, toward.z));
     let sun_level = normalize(vec2<f32>(land.way1.x, land.way1.z) + 1e-5);
+    let level = normalize(vec2<f32>(toward.x, toward.z));
     let beside = 1.0 - max(dot(level, sun_level), 0.0);
+    // Toward the sun, waves hide a part of the bright sky, so that the sun's
+    // path stands out on darker water.
+    let open_sky = sky * mix(0.50, 0.80, smoothstep(0.15, 1.0, beside)) * mix(0.86, 1.12, rough);
+    var mirrored = mix(open_sky, found.rgb * 0.75, found.a * mix(0.90, 0.60, rough));
+    // The sun's path: a narrow broken band, and a faint shine beside it.
     let glints = mix(0.55, 0.45 + 0.4 * smoothstep(0.30, 0.95, one.x + 0.5), near) * mix(0.35, 1.5, rough);
     let path = exp(-beside * 210.0) * 1.15 + exp(-beside * 22.0) * 0.20;
-    mirrored += sun * path * glints;
+    mirrored += sun * path * glints * 0.5;
+    mirrored += sun * vec3<f32>(1.0, 0.72, 0.36) * (glitter(at, toward, level) * (exp(-beside * 70.0) * 2.6 + exp(-beside * 11.0) * 0.38 + 0.02) + exp(-beside * 60.0) * 0.22);
     // The bed shows through the shallow water beside the bank.
-    let shallow = smoothstep(-5.0, 0.0, off);
+    let shallow = smoothstep(-2.5, 0.0, off);
     let body = mix(land.water.rgb, bank, 0.65 * shallow) * (land.soft.rgb + sun * 0.25);
     return mix(body, mirrored, clamp(mirror * mix(1.0, 0.60, shallow), 0.0, 1.0));
 }
@@ -481,7 +509,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let far_off = smoothstep(900.0, 2200.0, distance);
         let lean_xz = (0.60 * broad.xy + 0.40 * narrow.xy) * stone;
         normal = normalize(normal - vec3<f32>(lean_xz.x, 0.0, lean_xz.y));
-        shade = mix(1.0, (0.62 + 0.55 * broad.z) * (0.80 + 0.36 * narrow.z) * mix(1.0, 0.18 + 1.20 * great.z, far_off), stone);
+        shade = mix(1.0, (0.62 + 0.55 * broad.z) * (0.80 + 0.36 * narrow.z) * mix(1.0, 0.22 + 1.15 * great.z, far_off), stone);
+        // Its folds turn one side toward the brighter part of the sky, and it
+        // is dark under the turf on its top.
+        let side = normalize(vec2<f32>(land.way1.z, -land.way1.x) + 1e-5);
+        shade *= 1.0 + (0.75 * clamp(dot(great.xy, side), -0.8, 0.8) - 1.9 * stone * (1.0 - stone)) * far_off;
     } else if stone > 0.01 {
         let dot_m = distance * 0.0012;
         // Beds of rock, each at one height everywhere: a few broad ones, and
@@ -622,7 +654,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         mist = land.mist.x * thick * exp(-max(off_water, 0.0) / land.mist.y) * smoothstep(land.mist.z, land.mist.w, distance);
     }
     // Each row of hills lies in more of the sky's colour than the one before it.
-    let row_air = land.rows.x * (1.0 - exp2(-max(distance - land.rows.y, 0.0) / max(land.rows.z, 1.0))) * takes;
+    let row_air = land.rows.x * (1.0 - exp2(-max(distance - land.rows.y, 0.0) / max(land.rows.z, 1.0))) * takes * (1.0 - 0.22 * stone * land.cover.x);
     let amount = 1.0 - (1.0 - min(share, mix(1.0, 0.96, built))) * (1.0 - on_horizon) * (1.0 - dust) * (1.0 - mist) * (1.0 - row_air);
     // The haze has the area's own colour close by, and that of the sky just
     // over the horizon far away.

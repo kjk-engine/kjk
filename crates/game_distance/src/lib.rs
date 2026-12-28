@@ -13,7 +13,6 @@
 use std::sync::Arc;
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
-use bevy::camera::primitives::Aabb;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -524,16 +523,6 @@ impl Material for LandMaterial {
 #[derive(Component)]
 struct FarLand;
 
-/// The box round a piece, for the camera's culling. It is larger than the
-/// piece. With an exact box, a piece that just reached into the picture's edge
-/// was left out, and the sky showed through the hills there.
-fn bounds(piece: &land::Piece) -> Option<Aabb> {
-    let low = piece.positions.iter().copied().reduce(Vec3::min)?;
-    let high = piece.positions.iter().copied().reduce(Vec3::max)?;
-    let more = (high - low) * 0.1 + 50.0;
-    Some(Aabb::from_min_max(low - more, high + more))
-}
-
 fn mesh_of(piece: &land::Piece) -> Mesh {
     let mut mesh = plain_mesh_of(piece);
     if let Some(haze) = piece.haze {
@@ -605,6 +594,10 @@ fn spawn(
             let drawn = commands
                 .spawn((
                     FarLand,
+                    // The land belongs to no room. Without this mark, a piece
+                    // of it that touches only hidden rooms is left out
+                    // (`entity_cull`), and the sky shows through the hills.
+                    kjk_game::scene::RoomPart(usize::MAX),
                     game_render::warmup::WarmupMesh(&[WARMUP_KIND]),
                     Mesh3d(meshes.add(mesh_of(piece))),
                     MeshMaterial3d(material.clone()),
@@ -615,9 +608,6 @@ fn spawn(
                     Name::new("far land"),
                 ))
                 .id();
-            if let Some(bounds) = bounds(piece) {
-                commands.entity(drawn).insert(bounds);
-            }
             commands.entity(root).add_child(drawn);
         }
     }
