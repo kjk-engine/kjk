@@ -758,13 +758,20 @@ fn gates() -> Result<String, String> {
     )
 }
 
-/// The factories work for two days, because traders bring what they need.
+/// The factories work for two days, because traders bring what they need. The two days pass hour
+/// by hour, and once more in one step as after a break of the game. The step tells nothing of the
+/// trades that are more than an hour ago, so only the hours count what the traders bring.
 fn factories() -> Result<String, String> {
+    const HOURS: u64 = 48;
     let project = Project::of(&["gatelanes"])?;
     let vehicles = Arc::clone(project.level.vehicles());
     let mut galaxy = Galaxy::over(vehicles, Arc::clone(&project.stars));
     galaxy.touch("gatelanes:system/ore_belt", 0);
-    galaxy.to(48 * HOUR_MS);
+    let mut after_break = galaxy.clone();
+    for hour in 1..=HOURS {
+        galaxy.to(hour * HOUR_MS);
+    }
+    after_break.to(HOURS * HOUR_MS);
     let mut empty = Vec::new();
     let mut needs = Vec::new();
     for market in project.stars.markets() {
@@ -775,9 +782,9 @@ fn factories() -> Result<String, String> {
                 continue;
             }
             needs.push((market.at, shelf.good));
-            let stock = galaxy.stock_of(market.at, shelf.good);
-            if stock < 1.0 {
-                empty.push(good.to_string());
+            let stocks = [&galaxy, &after_break].map(|own| own.stock_of(market.at, shelf.good));
+            if stocks.iter().any(|stock| *stock < 1.0) {
+                empty.push(format!("{good}: {stocks:?}"));
             }
         }
     }
@@ -798,7 +805,7 @@ fn factories() -> Result<String, String> {
     check(
         needs.len() == 9 && empty.is_empty() && brought.iter().all(|units| *units > 0),
         format!(
-            "in 48 hours traders brought {brought:?} units for the {} needs of the four factories. These shelves are empty: {empty:?}",
+            "in {HOURS} hours traders brought {brought:?} units for the {} needs of the four factories. These shelves are empty, hour by hour or after a break: {empty:?}",
             needs.len()
         ),
     )

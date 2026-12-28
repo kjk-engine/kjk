@@ -32,6 +32,7 @@ The simulation of the trade is a part of kjk. Only the fighters need a script
 
 A ship at the mine wants to jump, and the jump is refused because no gate is near. The ship flies to
 the gate, jumps, and comes out at the gate of Foundry. In the second part 48 hours pass without a
-player, and traders have brought something for each of the nine needs of the factories. In the third
-part a player shoots at a carrier. It launches four fighters once, and all of them attack that
-player.
+player. Traders have then brought something for each of the nine needs of the factories, and no
+factory has run out of what it needs. The 48 hours pass once more in one step, as after a break of
+the game, and again no factory has run out. In the third part a player shoots at a carrier. It
+launches four fighters once, and all of them attack that player.
