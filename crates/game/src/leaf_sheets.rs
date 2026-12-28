@@ -14,6 +14,7 @@
 //! `simple`).
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bevy::prelude::*;
 
@@ -52,6 +53,7 @@ pub struct Triangles<'a> {
 
 /// The simple form of a mesh, also of one made of strips
 /// (`grass_blades::strips`).
+#[derive(Clone)]
 pub struct SimpleLeaves {
     /// Its corners: the mesh's own corner that each comes from, and its new
     /// place. Empty when the mesh keeps its full form.
@@ -91,29 +93,75 @@ struct Part {
     strips: Vec<(Vec<[usize; 2]>, f32)>,
 }
 
-/// The simple form of `shape`, whose places are `metres` metres each on the
-/// plants as they stand.
-pub fn simplify(shape: Triangles, metres: f32) -> SimpleLeaves {
-    let whole: Vec<Vec3> = shape.places.iter().map(|&p| Vec3::from_array(p)).collect();
-    let parts: Vec<Part> = connected(shape)
-        .iter()
-        .map(|triangles| Part::of(shape, &whole, triangles))
-        .collect();
-    let Some((steps, lost)) = chosen(&parts, whole.len() / 3, metres) else {
-        return SimpleLeaves::NONE;
-    };
+/// The meshes simplified so far. Plants of several kinds and sizes share a mesh,
+/// so its parts are measured once, and each choice of steps is built once. Several
+/// threads may ask at the same time.
+#[derive(Default)]
+pub struct Meshes(Mutex<HashMap<Vec<u32>, Arc<OnceLock<Mesh>>>>);
+
+/// A mesh's places and connected parts, and the simple forms made of them, by
+/// each part's steps.
+struct Mesh {
+    whole: Vec<Vec3>,
+    parts: Vec<Part>,
+    forms: Mutex<HashMap<Vec<usize>, SimpleLeaves>>,
+}
+
+impl Meshes {
+    /// The simple form of `shape`, whose places are `metres` metres each on the
+    /// plants as they stand.
+    pub fn simplify(&self, shape: Triangles, metres: f32) -> SimpleLeaves {
+        let places = shape.places.iter().flatten();
+        let bits = places.chain(shape.uvs.iter().flatten());
+        let key: Vec<u32> = bits.map(|number| number.to_bits()).collect();
+        let mesh = {
+            let mut meshes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            meshes.entry(key).or_default().clone()
+        };
+        mesh.get_or_init(|| Mesh::of(shape)).simplify(metres)
+    }
+}
+
+impl Mesh {
+    fn of(shape: Triangles) -> Mesh {
+        let whole: Vec<Vec3> = shape.places.iter().map(|&p| Vec3::from_array(p)).collect();
+        let parts = connected(shape)
+            .iter()
+            .map(|triangles| Part::of(shape, &whole, triangles))
+            .collect();
+        Mesh {
+            whole,
+            parts,
+            forms: Mutex::default(),
+        }
+    }
+
+    fn simplify(&self, metres: f32) -> SimpleLeaves {
+        let Some((steps, lost)) = chosen(&self.parts, self.whole.len() / 3, metres) else {
+            return SimpleLeaves::NONE;
+        };
+        let mut forms = self.forms.lock().unwrap_or_else(PoisonError::into_inner);
+        forms
+            .entry(steps)
+            .or_insert_with_key(|steps| form_of(&self.whole, &self.parts, steps, lost))
+            .clone()
+    }
+}
+
+/// The simple form in which each of `parts` takes its number of `steps`, and
+/// `lost` is lost in all.
+fn form_of(whole: &[Vec3], parts: &[Part], steps: &[usize], lost: f32) -> SimpleLeaves {
     let kept: Vec<(&Part, &[[usize; 2]])> = parts
         .iter()
-        .zip(&steps)
+        .zip(steps)
         .filter(|(_, steps)| **steps > 0)
         .map(|(part, &steps)| (part, part.strips[steps].0.as_slice()))
         .collect();
-    let places = whole.as_slice();
     let grown = |by: f32| -> Vec<(u32, Vec3)> {
         kept.iter()
             .flat_map(|(part, strip)| {
                 strip.iter().flatten().map(move |&corner| {
-                    let from = places[corner] - part.middle;
+                    let from = whole[corner] - part.middle;
                     (corner as u32, part.middle + from * by)
                 })
             })
@@ -129,7 +177,7 @@ pub fn simplify(shape: Triangles, metres: f32) -> SimpleLeaves {
         first += 2 * strip.len() as u32;
     }
     let size = GROWS * whole.iter().map(|p| p.length()).fold(1e-6, f32::max);
-    let before = hidden(&whole, size);
+    let before = hidden(whole, size);
     let mut by = 1.0;
     for _ in 0..ROUNDS {
         let corners = grown(by);
@@ -140,15 +188,15 @@ pub fn simplify(shape: Triangles, metres: f32) -> SimpleLeaves {
     if by >= GROWS {
         return SimpleLeaves::NONE;
     }
-    let mut moved = whole.clone();
-    for (part, &steps) in parts.iter().zip(&steps) {
+    let mut moved = whole.to_vec();
+    for (part, &steps) in parts.iter().zip(steps) {
         let strip = &part.strips[steps].0;
         for &corner in &part.corners {
             let from = whole[corner];
             moved[corner] = if steps == 0 {
                 part.middle + part.along * (from - part.middle).dot(part.along)
             } else {
-                part.middle + (nearest(from, strip, &whole) - part.middle) * by
+                part.middle + (nearest(from, strip, whole) - part.middle) * by
             };
         }
     }
@@ -226,6 +274,20 @@ impl Part {
         };
         let end = farthest(middle);
         let length = farthest(end) - end;
+        // Its triangles share their corners' places, so each place is measured
+        // once.
+        let mut own: HashMap<[u32; 3], usize> = HashMap::new();
+        let mut points = Vec::new();
+        let point_of: Vec<usize> = corners
+            .iter()
+            .map(|&c| {
+                *own.entry(whole[c].to_array().map(f32::to_bits))
+                    .or_insert_with(|| {
+                        points.push(whole[c]);
+                        points.len() - 1
+                    })
+            })
+            .collect();
         // Left out, a part loses its width.
         let mut strips = vec![(Vec::new(), area / length.length().max(1e-9))];
         if let Some(flat) = flattened(shape, whole, &corners) {
@@ -244,10 +306,11 @@ impl Part {
                         pair.swap(0, 1);
                     }
                 }
-                let lost = corners
+                let far: Vec<f32> = points
                     .iter()
-                    .map(|&c| whole[c].distance_squared(nearest(whole[c], &strip, whole)))
-                    .sum::<f32>();
+                    .map(|&point| point.distance_squared(nearest(point, &strip, whole)))
+                    .collect();
+                let lost = point_of.iter().map(|&point| far[point]).sum::<f32>();
                 strips.push((strip, (lost / corners.len() as f32).sqrt()));
             }
         }

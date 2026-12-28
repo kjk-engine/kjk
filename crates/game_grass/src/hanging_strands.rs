@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use bevy::asset::RenderAssetUsages;
@@ -31,6 +31,7 @@ use kjk_game::leaf_sheets;
 use kjk_game::scene::{self, Culling, PrimaryScene};
 use kjk_game::shading_file::HangLook;
 use kjk_game::viewer::LoadedScene;
+use kjk_game::wall_shape::on_all_cores;
 
 use crate::flora_cull::{
     CullBlock, FloraCull, FloraCullGeneration, HANGING, LEAF_SWING_MOST, Leaf, LeafShape, List,
@@ -289,8 +290,9 @@ struct LeafForms {
 }
 
 impl LeafForms {
-    /// The plants stand about `scale` times as large as the variants.
-    fn of(variants: &[ObjVariant], scale: f32) -> LeafForms {
+    /// The plants stand about `scale` times as large as the variants. `simplified`
+    /// holds the meshes done for other kinds.
+    fn of(variants: &[ObjVariant], scale: f32, simplified: &leaf_sheets::Meshes) -> LeafForms {
         let max_corners = variants
             .iter()
             .map(|v| v.positions.len())
@@ -323,7 +325,7 @@ impl LeafForms {
                 places: &variant.positions,
                 uvs: &variant.uvs,
             };
-            let mut form = leaf_sheets::simplify(mesh, scale);
+            let mut form = simplified.simplify(mesh, scale);
             let strips = form
                 .triangles
                 .is_empty()
@@ -772,13 +774,38 @@ fn spawn_strands_and_leaves(
         }
     };
 
-    // Preload per-kind stem textures and leaf OBJ + textures once.
+    // Every kind's leaves and their simple forms, each mesh read once.
+    let mut files: HashMap<&str, OnceLock<Option<Arc<Vec<ObjVariant>>>>> = HashMap::new();
+    let mesh_of = |kind: &HangingKind| -> Option<&str> {
+        let leafy = kind.leaf_spacing_m > 0.005 || kind.shape != hanging::KindShape::Strand;
+        kind.mesh.as_deref().filter(|_| leafy)
+    };
+    for mesh in rules.kinds.iter().filter_map(mesh_of) {
+        files.entry(mesh).or_default();
+    }
+    let simplified = leaf_sheets::Meshes::default();
+    let mut leaves = on_all_cores(rules.kinds.len(), 1, |number| {
+        let kind = &rules.kinds[number];
+        let (mesh, folder) = (mesh_of(kind)?, mod_root?);
+        let variants = files[mesh]
+            .get_or_init(|| hanging::load_obj_variants(&folder.join(mesh)).map(Arc::new))
+            .clone()?;
+        let [least, most] = if kind.leaf_spacing_m > 0.005 {
+            kind.leaf_scale
+        } else {
+            kind.scale
+        };
+        let forms = LeafForms::of(&variants, 0.5 * (least + most), &simplified);
+        Some((variants, forms))
+    });
+
+    // Preload per-kind stem textures and leaf textures once.
     let mut tex_cache: HashMap<(String, bool, bool), Handle<Image>> = HashMap::new();
     let mut stem_tex_by_kind: Vec<StemTextures> = Vec::with_capacity(rules.kinds.len());
     let mut leaf_assets_by_kind: Vec<Option<KindLeafAssets>> =
         Vec::with_capacity(rules.kinds.len());
 
-    for kind in &rules.kinds {
+    for (kind, leaves) in rules.kinds.iter().zip(&mut leaves) {
         let stem_tex = if let Some(mroot) = mod_root {
             StemTextures {
                 art: load_tex_handle(
@@ -818,18 +845,9 @@ fn spawn_strands_and_leaves(
         };
         stem_tex_by_kind.push(stem_tex);
 
-        let leaf_assets = if (kind.leaf_spacing_m > 0.005
-            || kind.shape != hanging::KindShape::Strand)
-            && let Some(mroot) = mod_root
-            && let Some(mesh_rel) = kind.mesh.as_deref()
-            && let Some(variants) = hanging::load_obj_variants(&mroot.join(mesh_rel))
+        let leaf_assets = if let Some(mroot) = mod_root
+            && let Some((variants, forms)) = leaves.take()
         {
-            let [least, most] = if kind.leaf_spacing_m > 0.005 {
-                kind.leaf_scale
-            } else {
-                kind.scale
-            };
-            let forms = LeafForms::of(&variants, 0.5 * (least + most));
             let (shape_buf, max_corners) =
                 build_leaf_shape_buffer(&variants, &forms.simple, buffers);
             let LeafForms {
