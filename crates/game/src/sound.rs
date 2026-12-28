@@ -194,6 +194,8 @@ pub struct Cue {
     pub falloff: Falloff,
     pub gain: f32,
     pub rate: f64,
+    /// A sound object's, which may stand inside a wall (`walls::open_side`).
+    pub object: bool,
 }
 
 impl Cue {
@@ -209,6 +211,7 @@ impl Cue {
             falloff: Falloff::Normal,
             gain: 1.0,
             rate: 1.0,
+            object: false,
         }
     }
 }
@@ -232,6 +235,8 @@ pub struct Hold {
     pub gain: f32,
     /// How fast it plays (1 as recorded).
     pub rate: f64,
+    /// A sound object's, which may stand inside a wall (`walls::open_side`).
+    pub object: bool,
 }
 
 impl Hold {
@@ -244,6 +249,7 @@ impl Hold {
             falloff: Falloff::Normal,
             gain: 1.0,
             rate: 1.0,
+            object: false,
         }
     }
 }
@@ -419,23 +425,48 @@ fn room_spot(films: bool, character: Option<Vec3>, camera: Option<Vec3>) -> Opti
     character.filter(|_| !films).or(camera)
 }
 
-/// What `find_room` reads of the game, none of which a viewer has: where the
-/// controlled character is, the minigame, and what tells whether this player is
-/// in a conversation.
-type Played<'w> = (
-    Option<Res<'w, crate::scene::ControlledAt>>,
-    Option<Res<'w, crate::minigame_view::MinigameView>>,
-    Option<Res<'w, PresentedSnapshot>>,
-    Option<Res<'w, OwnSeat>>,
-    Option<Res<'w, crate::dialogue_view::Watching>>,
-);
+/// Who the world is heard by: the controlled character, or the camera where it
+/// films a conversation or a minigame, and in a viewer. The room's echo
+/// (`HeardRoom`) and the walls before a sound (`walls`) go by it. How far off a
+/// sound is and from which side it comes always goes by the camera.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct HeardBy {
+    /// The camera films a conversation or a minigame.
+    films: bool,
+    /// The character's ear (metres), where it is the one who hears.
+    pub ear: Option<Vec3>,
+}
+
+/// Finds who hears (`HeardBy`).
+fn find_ear(
+    character: Option<Res<crate::scene::ControlledAt>>,
+    minigame: Option<Res<crate::minigame_view::MinigameView>>,
+    presented: Option<Res<PresentedSnapshot>>,
+    seat: Option<Res<OwnSeat>>,
+    watching: Option<Res<crate::dialogue_view::Watching>>,
+    mut heard: ResMut<HeardBy>,
+) {
+    let seat = seat.map_or(Seat(0), |seat| seat.0);
+    let current = presented.as_ref().map(|presented| presented.0.current());
+    let followed = watching.and_then(|watching| watching.0);
+    let talks = current
+        .is_some_and(|current| crate::dialogue_view::shown(current, seat, followed).is_some());
+    let films = talks || minigame.is_some_and(|view| view.is_drawn());
+    // With no body to stand in, `ControlledAt` is the floor under the camera.
+    let stands = !crate::walk::on() && current.is_some_and(|current| current.body(seat).is_some());
+    let ear = (character.filter(|_| stands && !films))
+        .and_then(|at| at.0)
+        .map(|feet| feet + Vec3::Z * walls::EAR_M);
+    heard.set_if_neq(HeardBy { films, ear });
+}
 
 /// Finds the room whose echo is heard (`HeardRoom`).
 fn find_room(
     primary: crate::scene::PrimaryScene,
     cameras: Query<&GlobalTransform, SceneCamera>,
     origin: Option<Res<crate::scene::RenderOrigin>>,
-    (character, minigame, presented, seat, watching): Played<'_>,
+    character: Option<Res<crate::scene::ControlledAt>>,
+    by: Res<HeardBy>,
     mut heard: ResMut<HeardRoom>,
     mut last: Local<Option<(u64, Vec3)>>,
 ) {
@@ -444,16 +475,10 @@ fn find_room(
         heard.set_if_neq(HeardRoom(None));
         return;
     };
-    let talks = presented.is_some_and(|presented| {
-        let seat = seat.map_or(Seat(0), |seat| seat.0);
-        let followed = watching.and_then(|watching| watching.0);
-        crate::dialogue_view::shown(presented.0.current(), seat, followed).is_some()
-    });
-    let films = talks || minigame.is_some_and(|view| view.is_drawn());
     let camera = (cameras.iter().next()).map(|camera| {
         crate::scene_camera::eye_of_with_origin(camera, origin.as_deref()).eye * UNIT
     });
-    let Some(at) = room_spot(films, character.and_then(|at| at.0), camera) else {
+    let Some(at) = room_spot(by.films, character.and_then(|at| at.0), camera) else {
         return;
     };
     let rev = primary.rev();
@@ -824,12 +849,13 @@ impl Plugin for SoundPlugin {
             .init_resource::<Now>()
             .init_resource::<Volumes>()
             .init_resource::<RoomEcho>()
+            .init_resource::<HeardBy>()
             .init_resource::<HeardRoom>()
             .init_resource::<HeldRoom>()
             .init_resource::<Headphones>()
             .init_resource::<HeldListener>()
             // After the views have asked, in `PostUpdate`.
-            .add_systems(Last, (clock, find_room, mix).chain().run_if(resource_exists::<Mixing>));
+            .add_systems(Last, (clock, find_ear, find_room, mix).chain().run_if(resource_exists::<Mixing>));
         install_menu(app.world_mut());
     }
 }
@@ -870,10 +896,11 @@ fn mix(
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     (waited, showing): (Option<Res<Waited>>, Option<Res<crate::movie_view::Showing>>),
     frozen: Option<Res<crate::sim_host::Frozen>>,
-    (volumes, echo, headphones, room, held_room, stands, mut marks): (
+    (volumes, echo, headphones, by, room, held_room, stands, mut marks): (
         Res<Volumes>,
         Res<RoomEcho>,
         Res<Headphones>,
+        Res<HeardBy>,
         Res<HeardRoom>,
         Res<HeldRoom>,
         Res<HeldListener>,
@@ -1003,13 +1030,25 @@ fn mix(
         (None, None) => None,
     };
     let hearing = (before.zip(eye)).map(|((level, doors, floor), eye)| {
-        let ear = (eye.eye * UNIT).to_array();
+        let eye = (eye.eye * UNIT).to_array();
+        let ear = by.ear.filter(|_| stands.is_none());
+        let ear = ear.map_or(eye, |ear| ear.to_array());
         Hearing {
             level,
             doors,
             rounds: floor.map(|floor| round::Rounds::new(floor, ear)),
             ear,
+            eye,
         }
+    });
+    mixing.walls.enter(match (stands, &swap) {
+        (Some(stands), _) => (stands.standing.as_ref())
+            .map(|standing| walls::Within::Standing(std::sync::Arc::downgrade(standing))),
+        (None, Some(swap)) => {
+            let counts = [u64::from(swap.generation), swap.cell_rev];
+            Some(walls::Within::Playing(counts))
+        }
+        (None, None) => None,
     });
     for entity in current.iter().flat_map(|current| &current.entities) {
         mixer.place(entity.id.0, Vec3::from_array(entity.position) / UNIT);
@@ -1045,19 +1084,21 @@ fn mix(
                 continue;
             }
         }
-        let core = (cue.entity.and_then(|who| chest(current, who)))
-            .unwrap_or_else(|| (cue.at * UNIT).to_array());
-        let place = Place {
-            at: (cue.at * UNIT).to_array(),
-            core,
-            falloff: cue.falloff,
+        let at = (cue.at * UNIT).to_array();
+        let heard = (hearing.as_ref()).filter(|_| {
+            audio::spatial::placed(mixer.listener(), &emitter)
+                && audio::spatial::volume(mixer.listener(), &emitter) > 0.0
+        });
+        // Looked for out of earshot too: the listener may come nearer while it
+        // plays.
+        let core = match (&hearing, cue.entity.and_then(|who| chest(current, who))) {
+            (_, Some(chest)) => chest,
+            (Some(hearing), None) if cue.object => mixing.walls.side(hearing, at, cue.falloff),
+            _ => at,
         };
-        let reach = (hearing.as_ref())
-            .filter(|_| {
-                audio::spatial::placed(mixer.listener(), &emitter)
-                    && audio::spatial::volume(mixer.listener(), &emitter) > 0.0
-            })
-            .map_or(Reach::default(), |hearing| hearing.begins(place));
+        let falloff = cue.falloff;
+        let place = Place { at, core, falloff };
+        let reach = heard.map_or(Reach::default(), |hearing| hearing.begins(place));
         let sound = Sound {
             clip: clip.clone(),
             emitter,
@@ -1125,16 +1166,24 @@ fn mix(
                 entity: None,
                 falloff: hold.falloff,
             };
+            let heard = audio::spatial::placed(mixer.listener(), &emitter)
+                && audio::spatial::volume(mixer.listener(), &emitter) > 0.0;
+            let at = (hold.at * UNIT).to_array();
+            let core = match &hearing {
+                Some(hearing) if hold.object && heard => {
+                    mixing.walls.side(hearing, at, hold.falloff)
+                }
+                _ => (hold.core.unwrap_or(hold.at) * UNIT).to_array(),
+            };
             walls::Held {
                 name: &hold.name,
                 who: hold.who,
                 place: Place {
-                    at: (hold.at * UNIT).to_array(),
-                    core: (hold.core.unwrap_or(hold.at) * UNIT).to_array(),
+                    at,
+                    core,
                     falloff: hold.falloff,
                 },
-                heard: audio::spatial::placed(mixer.listener(), &emitter)
-                    && audio::spatial::volume(mixer.listener(), &emitter) > 0.0,
+                heard,
             }
         })
         .collect();
@@ -1203,6 +1252,7 @@ fn mix(
             "started": mixer.counts().0,
             "unheard": mixer.counts().1,
             "listener": mixer.listener().origin.to_array(),
+            "ear": by.ear.map(|ear| ear.to_array()),
             "room": room.0.map(|(at, kind)| {
                 serde_json::json!({
                     "index": at,

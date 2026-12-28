@@ -188,17 +188,30 @@ conversation voices, non-positional sounds, the interface, music and ambience
 are not affected. All values are kjk's own. `[verify]` whether the original
 games had any occlusion.
 
-- **Occlusion** (`game::sound::walls`): five rays go from the camera to each
+- **Listener** (`game::sound::HeardBy`): the rays and the route start 1.7 m above
+  the feet of the controlled character. During a conversation, in a minigame and
+  in a viewer they start at the camera, like the room of the reverb. A sound is
+  therefore clear as soon as the character has passed a corner, even if the camera
+  is still behind it. The volume and the direction of a sound always use the
+  camera.
+- **Occlusion** (`game::sound::walls`): five rays go from the listener to each
   sound, one to its center and four to points 1 m around it. The occlusion is the
   share of blocked rays. The four outer points are rotated by 27 degrees, so the
   rays are blocked one after another at a corner. If an outer point would be
   behind a wall next to the sound, it is moved to that wall. Hits within 20 cm of
   the sound are ignored. For a character's sounds, the rays go to the chest.
+- **Sound objects inside walls** (`walls::open_side`): many sound objects are
+  inside a wall or above a ceiling, such as vents and computer panels. 799 of the
+  2665 checked in both games can't be seen from any floor near them. For these the
+  rays and the route go to the nearest point on the wall in front of them, so they
+  are clear in their own room and muffled in others. That point is searched from
+  the 40 nearest navmesh faces within 12 m and within the range of the sound. This
+  happens once per sound object, and takes about 0.05 ms.
 - **What blocks a ray**: everything that stops a shot (`Contents::SOLID`), with
   doors in their current state. Transparent room parts (windows, grates, light
   beams) and placeables don't block. The thickness of a wall makes no difference.
 - **Updates**: the rays are traced before a sound starts, and again when the
-  sound or the camera has moved 15 cm or a door has changed. At most 8 playing
+  sound or the listener has moved 15 cm or a door has changed. At most 8 playing
   sounds are updated per frame, those waiting longest first. The occlusion
   changes over 300 ms. Loops keep their identity between frames ("Loops"), so
   moving hums change smoothly too. For a saber's hum the rays go to the bearer's
@@ -243,9 +256,10 @@ and it is less muffled than the first. All values are kjk's own.
   the best floor point within 10 m of the sound from which it is visible. The 24
   points with the shortest routes are tried. Without a route, the sound only
   plays through the wall.
-- **Direction**: the next corner of the route that is more than 0.5 m away. The
-  direction moves back toward the sound's real position with partial occlusion,
-  and if more of the treble comes through the wall than through the doorway.
+- **Direction**: from the camera to the next corner of the route that is more than
+  0.5 m away. The direction moves back toward the sound's real position with
+  partial occlusion, and if more of the treble comes through the wall than through
+  the doorway.
 - **Muffling**: a straight route has 25% of the wall's effect, and a route that
   turns by 270 degrees has 100%. A route through one doorway between two rooms
   turns by about 100 degrees, which gives a little over half.

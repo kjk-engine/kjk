@@ -91,6 +91,11 @@ impl<'a> Rounds<'a> {
         }
     }
 
+    /// The floor they are looked for on.
+    pub fn mesh(&self) -> &NavMesh {
+        self.floor.mesh
+    }
+
     /// The doors that are shut.
     pub fn shut(&self) -> &BTreeSet<u32> {
         self.floor.shut

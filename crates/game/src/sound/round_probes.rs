@@ -15,7 +15,7 @@ use sim::probe::{Checks, check};
 use super::echo_probes::{clip, jump};
 use super::round::{Floor, Rounds};
 use super::wall_probes::{FRAME_MS, doors, near, placed};
-use super::walls::{Before, Hearing, Place, Playing, Reach, Walls};
+use super::walls::{Before, Hearing, Place, Playing, Reach, Walls, Within};
 
 pub fn probes() -> Checks {
     vec![
@@ -31,6 +31,8 @@ pub fn probes() -> Checks {
             walking_past(),
         ),
         ("a door that opens lets a sound out", door_opens()),
+        ("a sound inside a wall is heard in its room", in_the_wall()),
+        ("the character hears, the camera turns", two_ears()),
     ]
 }
 
@@ -93,6 +95,7 @@ impl Ground {
             doors: Some(states),
             rounds: Some(Rounds::new(floor, ear)),
             ear,
+            eye: ear,
         }
     }
 }
@@ -347,6 +350,78 @@ fn door_opens() -> Result<String, String> {
         format!(
             "out {out:.0} ms after the door opened, {louder:.1} dB louder, steps {steps:.2} \
              times the tone's own"
+        ),
+    )
+}
+
+/// A sound object 0.8 m behind a wall of the second half of the room, as vents
+/// and computer panels stand: every line to it is blocked. It is open where the
+/// wall is, so it is clear in its half, comes round through the open door from
+/// the other half, and is behind a wall there when the door is shut. One that
+/// stands free is open where it stands.
+fn in_the_wall() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let falloff = Falloff::Range {
+        near: 1.0 / UNIT,
+        far: 20.0 / UNIT,
+        placed: true,
+    };
+    let at = ground_point(4.0, 6.8, 1.0);
+    let free = ground_point(4.0, 4.0, 1.0);
+    let within = ground_point(4.0, 2.0, 1.7);
+    let across = ground_point(-3.0, -4.0, 1.7);
+    let mut walls = Walls::default();
+    walls.enter(Some(Within::Playing([0, 0])));
+    let mut heard = |open: bool, ear: [f32; 3], at: [f32; 3]| {
+        let hearing = ground.hearing(open, ear);
+        let core = walls.side(&hearing, at, falloff);
+        let place = Place { at, core, falloff };
+        (hearing.hides(at), core, hearing.begins(place))
+    };
+    let (buried, core, inside) = heard(false, within, at);
+    let (_, stands, clear) = heard(false, within, free);
+    let (_, _, shut) = heard(false, across, at);
+    let (_, _, round) = heard(true, across, at);
+    let gap = way(at, core).length();
+    check(
+        buried == 1.0
+            && (0.75..1.2).contains(&gap)
+            && inside == Reach::default()
+            && stands == free
+            && clear == Reach::default()
+            && shut.wall == 1.0
+            && shut.heard_at.is_none()
+            && round.wall < 1.0
+            && round.heard_at.is_some(),
+        format!(
+            "{buried} of it is hidden where it stands; open {gap:.2} m from there, it is heard \
+             {inside:?} in its half, {shut:?} from the other, {round:?} with the door open"
+        ),
+    )
+}
+
+/// The character is on one side of the wall and its camera on the other: the
+/// walls go by the character, and the side a sound comes from by the camera.
+fn two_ears() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let hearing = |open: bool, ear: [f32; 3], eye: [f32; 3]| Hearing {
+        eye,
+        ..ground.hearing(open, ear)
+    };
+    let beside = ground_point(1.5, -4.0, 1.7);
+    let clear = hearing(false, beside, ear()).begins(near(behind()));
+    let hidden = hearing(false, ear(), beside).begins(near(behind()));
+    // Both on the far side, the camera 3 m behind the character.
+    let camera = ground_point(-6.0, -4.0, 1.5);
+    let round = hearing(true, ear(), camera).begins(near(behind()));
+    let from = round.heard_at.ok_or("it does not come round")? - Vec3::from_array(camera);
+    let corner = way(camera, ground_point(0.0, -1.0, 1.5));
+    let off = from.angle_between(corner).to_degrees();
+    check(
+        clear == Reach::default() && hidden.wall == 1.0 && off < 3.0,
+        format!(
+            "the character beside the sound hears {clear:?}, behind the wall {hidden:?}; its \
+             camera {off:.1}° from the doorway's corner"
         ),
     )
 }

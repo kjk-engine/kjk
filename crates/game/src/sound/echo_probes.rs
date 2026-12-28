@@ -8,10 +8,14 @@ use audio::{
 };
 use bevy::math::Vec3;
 use bevy::prelude::*;
+use script_ncs::vm::ObjectId;
+use sim::Seat;
 use sim::probe::{Checks, check};
+use sim::script::dialogue::Conversation;
 
-use super::{HeardRoom, find_room, room_spot};
+use super::{HeardBy, HeardRoom, find_ear, find_room, room_spot};
 use crate::scene::{ControlledAt, game_to_bevy, set_primary_scene_world};
+use crate::sim_host::PresentedSnapshot;
 use crate::viewer::{LoadedScene, RoomView};
 
 /// Rows of `soundeax.2da`.
@@ -40,6 +44,7 @@ pub fn probes() -> Checks {
             "the heard room is the character's, and stays over a gap",
             heard(),
         ),
+        ("the character hears, but for a conversation", hears()),
     ]
 }
 
@@ -553,6 +558,7 @@ fn heard() -> Result<String, String> {
     let eye = |x: f32| Transform::from_translation(game_to_bevy() * Vec3::new(x, 5.0, 1.6));
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin))
+        .init_resource::<HeardBy>()
         .init_resource::<HeardRoom>()
         .add_systems(Last, find_room);
     let camera = (app.world_mut())
@@ -590,5 +596,59 @@ fn heard() -> Result<String, String> {
     check(
         alone == [None, a, a, b, b] && walking == alone && films == [character, camera],
         format!("camera alone {alone:?}, character {walking:?}, filmed {films:?}"),
+    )
+}
+
+/// Whose ear the walls are looked for from: the character's in play, the
+/// camera's in a conversation that holds it and in one that holds everybody,
+/// the character's again in one between two others.
+fn hears() -> Result<String, String> {
+    let mut world = sim::SimWorld::new(
+        sim::WorldConfig::one_seat(),
+        sim::determinism::proving_ground(),
+    )
+    .map_err(|error| error.to_string())?;
+    let snapshot = world.snapshot();
+    let body = snapshot.body(Seat(0)).ok_or("no character")?.id;
+    let feet = Vec3::new(3.0, 4.0, 1.0);
+    let mut app = App::new();
+    app.init_resource::<HeardBy>()
+        .insert_resource(ControlledAt(Some(feet)))
+        .add_systems(Update, find_ear);
+    // A viewer, which has no game.
+    app.update();
+    let viewer = *app.world().resource::<HeardBy>();
+    let mut heard = |listener: Option<u32>, party: bool| {
+        let mut snapshot = snapshot.clone();
+        if let Some(listener) = listener {
+            snapshot.talk.conversations.push(Conversation {
+                listener: ObjectId(listener),
+                party,
+                ..Conversation::default()
+            });
+        }
+        let presented = sim::Presented::shared(std::sync::Arc::new(snapshot));
+        app.insert_resource(PresentedSnapshot(presented, Vec::new()));
+        app.update();
+        *app.world().resource::<HeardBy>()
+    };
+    let ear = HeardBy {
+        films: false,
+        ear: Some(feet + Vec3::Z * super::walls::EAR_M),
+    };
+    let camera = HeardBy {
+        films: true,
+        ear: None,
+    };
+    let other = body.0.wrapping_add(1);
+    let seen = [
+        heard(None, false),
+        heard(Some(body.0), false),
+        heard(Some(other), true),
+        heard(Some(other), false),
+    ];
+    check(
+        viewer == HeardBy::default() && seen == [ear, camera, camera, ear],
+        format!("in a viewer {viewer:?}, then {seen:?}"),
     )
 }

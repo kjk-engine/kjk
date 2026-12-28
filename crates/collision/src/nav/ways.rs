@@ -104,6 +104,15 @@ impl NavMesh {
             .collect()
     }
 
+    /// The middles of the faces within `reach` metres of `at`, seen from above.
+    pub fn middles_near(&self, at: Vec3, reach: f32) -> Vec<Vec3> {
+        let near: BTreeSet<u32> = self.grid.in_span(Span::round(at, at, reach)).collect();
+        (near.into_iter())
+            .filter_map(|face| Some(self.faces.get(face as usize)?.centre))
+            .filter(|middle| flat_length(*middle, at) <= reach)
+            .collect()
+    }
+
     /// How long the way to the middle of `face` is, about (metres).
     pub fn way_length(&self, ways: &Ways, face: usize) -> Option<f32> {
         let (far, _) = *ways.faces.get(face)?;

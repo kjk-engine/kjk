@@ -15,7 +15,7 @@ use kjk_game::ambience::ObjectSounds;
 use kjk_game::scene::{FlyCamera, game_to_bevy};
 use kjk_game::scene_camera::Eye;
 use kjk_game::sound::round::Rounds;
-use kjk_game::sound::walls::{self, Heard};
+use kjk_game::sound::walls::{self, EAR_M, Heard};
 use kjk_game::sound::{
     Added, Channel, Cues, Falloff, Forget, Headphones, HeldListener, HushAll, Loops, MixClock,
     Stands, Way,
@@ -25,8 +25,6 @@ use studio_core::{Kind, Target};
 use crate::state::EditorState;
 use crate::theme;
 
-/// How high over the floor the listener's ear is (metres).
-const EAR_M: f32 = 1.7;
 /// How long the arrow of the way they face is (metres).
 const ARROW_M: f32 = 1.2;
 /// The straight pieces a ring is drawn in.
@@ -63,11 +61,18 @@ pub(crate) struct Hearing {
     /// area's list, and what that was worked out for.
     heard: Vec<(usize, Heard)>,
     heard_for: Option<HeardFor>,
+    /// Where each of the area's sound objects is open (`walls::open_side`), in
+    /// the order of `sounds`, and the walls and changes that is for.
+    sides: Option<(SidesFor, Vec<[f32; 3]>)>,
     /// How many squares of the floor each step of the last map has (`carries`).
     pub(crate) carried: [usize; CARRY_STEPS.len()],
 }
 
 type HeardFor = ([f32; 3], bool, u64, Option<u64>);
+
+/// Whether the doors are open, the count of changes the walls were built at, and
+/// the one the sound objects were read at.
+type SidesFor = (bool, u64, u64);
 
 /// Where the listener is, the way they face, and the walls round them: whether
 /// the doors are open, and the count of changes the walls were built at.
@@ -151,25 +156,36 @@ pub(crate) fn hear(mut state: ResMut<EditorState>) {
     if last == Some(wanted) {
         return;
     }
-    let all = |world: &dyn CollisionWorld, rounds: Option<Rounds>| -> Vec<(usize, Heard)> {
-        (sounds.iter())
-            .map(|sound| {
-                let place = (sound.at, sound.falloff);
+    let all = |world: &dyn CollisionWorld, sides: &[[f32; 3]], rounds: Option<Rounds>| {
+        (sounds.iter().zip(sides))
+            .map(|(sound, side)| {
+                let place = (sound.at, *side, sound.falloff);
                 let heard = walls::heard(world, ear, place, rounds.as_ref());
                 (sound.index, heard)
             })
             .filter(|(_, heard)| heard.way.volume > 0.0)
-            .collect()
+            .collect::<Vec<(usize, Heard)>>()
     };
+    let stand: Vec<[f32; 3]> = sounds.iter().map(|sound| sound.at).collect();
     state.hearing.heard = match &standing {
-        Some((standing, _)) => {
+        Some((standing, built)) => {
             let world = standing.walls.with_states(&standing.doors).unremembered();
+            let of = (doors_open, *built, changes);
+            let known = state.hearing.sides.take().filter(|(known, _)| *known == of);
+            let (_, sides) = state.hearing.sides.insert(known.unwrap_or_else(|| {
+                let side = |sound: &SoundAt| {
+                    standing.floor().map_or(sound.at, |floor| {
+                        walls::open_side(&world, floor.mesh, (sound.at, sound.falloff))
+                    })
+                };
+                (of, sounds.iter().map(side).collect())
+            }));
             let rounds = standing.floor().map(|floor| Rounds::new(floor, ear));
-            all(&world, rounds)
+            all(&world, sides, rounds)
         }
         // The walls are not built, or do not build. The game's mixer, too,
         // then goes by the distance alone.
-        None => all(&BoxWorld::new(), None),
+        None => all(&BoxWorld::new(), &stand, None),
     };
     state.hearing.heard_for = Some(wanted);
 }
@@ -305,6 +321,7 @@ pub(crate) fn carries(state: &mut EditorState) -> Vec<[(Vec3, f32); 3]> {
         .clamp(CARRY_SQUARES[0], CARRY_SQUARES[1])
         .max(sound.far / CARRY_MOST);
     let world = standing.walls.with_states(&standing.doors).unremembered();
+    let open = walls::open_side(&world, floor.mesh, (sound.at, sound.falloff));
     // Squares side by side share their corners.
     let mut heard = std::collections::HashMap::new();
     let mut hears = |corner: Vec3| {
@@ -312,7 +329,7 @@ pub(crate) fn carries(state: &mut EditorState) -> Vec<[(Vec3, f32); 3]> {
         *heard.entry(place).or_insert_with(|| {
             let ear = (corner + Vec3::Z * EAR_M).to_array();
             let rounds = Rounds::new(floor, ear);
-            let heard = walls::heard(&world, ear, (sound.at, sound.falloff), Some(&rounds));
+            let heard = walls::heard(&world, ear, (sound.at, open, sound.falloff), Some(&rounds));
             carry_place(heard.way.loud())
         })
     };
@@ -721,7 +738,8 @@ pub(crate) fn facts(state: &EditorState) -> serde_json::Value {
         .map(|(index, heard)| {
             serde_json::json!({
                 "sound": index,
-                "at": heard.lines[0].to,
+                "at": hearing.sound(*index).map(|sound| sound.at),
+                "open_at": heard.lines[0].to,
                 "distance": heard.distance,
                 "volume": heard.way.volume,
                 "wall": heard.way.wall,

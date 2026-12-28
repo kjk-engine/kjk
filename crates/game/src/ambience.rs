@@ -1749,6 +1749,7 @@ fn emit(
                 falloff,
                 gain: gain(volume),
                 rate: fixed.unwrap_or(1.0).max(0.1),
+                object: true,
                 ..Hold::at(named(file), at)
             });
         }
@@ -1799,6 +1800,7 @@ fn emit(
         ),
         rate: fixed
             .unwrap_or_else(|| f64::from(varied(1.0, emitter.pitch_variation, rng).max(0.1))),
+        object: true,
         ..Cue::at(named(file), at, now as f32)
     });
     turn.next =

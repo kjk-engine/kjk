@@ -46,6 +46,7 @@ pub(super) fn walls_and_doors() -> Result<String, String> {
             doors: Some(doors),
             rounds: None,
             ear: left,
+            eye: left,
         };
         hearing.hides(at)
     };
@@ -82,6 +83,7 @@ fn corner() -> Result<String, String> {
                 doors: Some(&open),
                 rounds: None,
                 ear: ground_point(-3.0, 1.0 + step as f32 * 0.02, 1.0),
+                eye: ground_point(-3.0, 1.0 + step as f32 * 0.02, 1.0),
             };
             hearing.hides(ground_point(3.0, -1.5, 1.0))
         })
@@ -132,6 +134,7 @@ fn moving_loop() -> Result<String, String> {
             doors: Some(&open),
             rounds: None,
             ear: ground_point(-3.0, 0.0, 1.0),
+            eye: ground_point(-3.0, 0.0, 1.0),
         };
         let now = f64::from(frame) * FRAME_MS;
         let (id, reach) = walls.step(Some(&hearing), (now, false), &[], &[held]).1[0];
@@ -165,6 +168,7 @@ fn door_shuts() -> Result<String, String> {
             doors: Some(if frame < 10 { &open } else { &shut }),
             rounds: None,
             ear: ground_point(-3.0, 0.0, 1.0),
+            eye: ground_point(-3.0, 0.0, 1.0),
         };
         let playing = Playing {
             id: 7,
@@ -222,6 +226,7 @@ fn turns() -> Result<String, String> {
             rounds: None,
             // Running to and fro at 9 m a second: due again every frame.
             ear: ground_point(-1.5, ((frame % 40) as f32 - 20.0) * 0.15, 1.0),
+            eye: ground_point(-1.5, ((frame % 40) as f32 - 20.0) * 0.15, 1.0),
         };
         walls.step(
             Some(&hearing),
