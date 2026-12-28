@@ -1,6 +1,7 @@
 //! Library entry point for `xtask` helpers tested by `crates/approved_tests`.
 
 pub mod dist;
+#[cfg(feature = "icon")]
 pub mod icon;
 pub mod publish_lights;
 

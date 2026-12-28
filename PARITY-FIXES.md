@@ -33,7 +33,7 @@ this file the same way.
   - A path that starts with `src/` is the playable reconstruction. It is
     not proven byte for byte.
   - This file gives no memory addresses of the original, as the rule in
-    `AGENT.md` asks. A function is found by its name and its path. An
+    `AGENTS.md` asks. A function is found by its name and its path. An
     unnamed field is named by its offset in its object, because the
     decompilation gives it no other name.
 - **kjk's code.** kjk paths are relative to this repository's root. The line
@@ -81,7 +81,7 @@ confirmed and partly right correction. These are the main ones.
 - **R21.** The reset at a mode switch belongs in the function that runs on
   every locomotion switch, which can reach the legs and torso.
 - **Tests.** Every proposed test is now an approved test in
-  `crates/approved_tests`, as `AGENT.md` requires.
+  `crates/approved_tests`, as `AGENTS.md` requires.
 
 ## Implementation status on 10 December 2026
 
@@ -2706,7 +2706,7 @@ chooser still does not run for the creature. This fix does not change that,
 because it is not the cause of this stall.
 
 **The tests.** The probe group "enemy talents" (`kjk sim probes --only
-"enemy talents"`, `crates/sim/src/world/companion_talent_probes.rs`) has a
+"enemy talents"`, `crates/sim_probes/src/world/companion_talent_probes.rs`) has a
 new case, `generic_medpac_used_without_a_target`. A hurt enemy with no fight
 target runs a generic combat script that uses a medpac on the enemy itself.
 The enemy carries 3 medpacs of its own and ends the case with 2. The case

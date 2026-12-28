@@ -46,7 +46,7 @@ pub const HEIGHT_REACH_M: f32 = rules::interaction::using::HEIGHT_REACH_M;
 /// What a Use is aimed at: its object, where it stands (metres) and the
 /// point a line to it ends at; a door's action point on the user's side
 /// (`target::action_point`), if it has them.
-pub(super) struct Target {
+pub struct Target {
     pub index: u32,
     pub at: [f32; 3],
     pub middle: [f32; 3],
@@ -227,7 +227,7 @@ pub fn closable(facts: &ObjectData, state: &crate::snapshot::ObjectState) -> boo
 /// [verify in the exe]: Dantooine's Administrator across a desk taller than
 /// the player's eye, Dxun's Kumus on his ridge 6 m above the path.
 #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-pub(super) fn may_use(
+pub fn may_use(
     level: &super::Level,
     states: Option<&[u8]>,
     player: &MotionState,
@@ -419,16 +419,3 @@ pub(super) fn use_object(
         _ => Outcome::Done,
     }
 }
-
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub(crate) mod probes;
-#[cfg(feature = "probes")]
-pub use probes::{
-    Choosing, Walked, action_point_sight_probes, companion_door_walk_during_held_probes,
-    door_opening_blocks_probes, key_required_unlock_action_probes, paralyzed_talker_probes, probes,
-    script_probes, security_walk_probes, walk_and_choose_from, walk_probes,
-};

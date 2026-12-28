@@ -80,5 +80,5 @@ Living maps outside `docs/`:
 | [`../ROADMAP.md`](../ROADMAP.md) | goals, principles, decisions, where it stands and what is next |
 | [`../QUIRKS.md`](../QUIRKS.md) | reference bugs we reproduce on purpose |
 | [`../CONTEXT.md`](../CONTEXT.md) | the maintainer's workflow: journal, slices, reports |
-| [`../AGENT.md`](../AGENT.md) | rules for agents working in the repo |
+| [`../AGENTS.md`](../AGENTS.md) | the rules for every agent that works in the repo; `CLAUDE.md` imports it for Claude Code |
 | [`../skills/kjk-studio/SKILL.md`](../skills/kjk-studio/SKILL.md) | instruction file for AI agents driving kjk Studio (the MCP tools of Studio, `--headless`, `kjk mod`, `--profile`) |

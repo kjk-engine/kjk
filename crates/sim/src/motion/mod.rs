@@ -15,15 +15,9 @@
 //! [`Move`].
 
 use crate::math::DetFloat as _;
-pub(crate) mod anim;
-#[cfg(feature = "probes")]
-pub mod body_probes;
+pub mod anim;
 mod force_jump;
-#[cfg(feature = "probes")]
-pub mod prop_step_probes;
 mod slide;
-#[cfg(feature = "probes")]
-pub mod unbury_probes;
 
 use collision::{CollisionWorld, Contents, Extents, Shape};
 
@@ -37,8 +31,6 @@ pub use anim::{
 };
 use anim::{Animator, Parts, play_flags};
 pub(crate) use anim::{is_knockdown, roll_playing};
-#[cfg(feature = "probes")]
-pub(crate) use sim_world::motion::move_speed;
 pub use sim_world::motion::{Arms, Other, gun_ready, gun_shot, shrugs_off_pain, tumbles};
 
 pub use collision::UNIT;
@@ -313,7 +305,7 @@ pub fn carry_with_rules(
 /// shapes, so it walks out on the floor rather than being lifted onto the
 /// top. Any other body meets the shapes.
 #[cfg(feature = "probes")]
-pub(crate) fn walker_world<'a>(
+pub fn walker_world<'a>(
     world: &'a dyn CollisionWorld,
     routed: bool,
     at: Vec3,

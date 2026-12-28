@@ -1183,7 +1183,7 @@ pub(in crate::world) fn apply(
 
 /// A companion follows the first seat in the player's faction; one that
 /// leaves is on its own again.
-pub(in crate::world) fn join(fighter: &mut crate::combat::Fighter, joins: bool) {
+pub fn join(fighter: &mut crate::combat::Fighter, joins: bool) {
     fighter.mind.leader = joins.then_some(crate::world::LEADER_SEAT);
     fighter.faction = script::joined(fighter.faction, joins);
 }

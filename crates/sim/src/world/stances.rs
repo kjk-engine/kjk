@@ -103,7 +103,7 @@ fn restance(f: &mut Fighter, sets: Option<(&StanceSets, Named)>, lent: i32) {
 /// fighter held of a set, in the area, departing and in the modules left
 /// (`SimWorld::restance`). A save's load fits the same three places
 /// (`Snapshot::fit_stances`).
-pub(crate) fn restance_snapshot(snapshot: &mut Snapshot, level: &Level) {
+pub fn restance_snapshot(snapshot: &mut Snapshot, level: &Level) {
     if !snapshot.saber_rules.stance_sets() {
         return;
     }

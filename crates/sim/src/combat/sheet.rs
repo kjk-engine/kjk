@@ -7,7 +7,7 @@ use crate::combat::gear::{Extra, Gear, GearWire, OnHit, Roll};
 use crate::combat::items::{Carried, KINDS};
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
-pub(crate) trait SheetSimExt: Sized {
+pub trait SheetSimExt: Sized {
     fn force_levels_of(classes: &[(u8, u8)], table: Option<&crate::levels::Classes>) -> [u8; 4];
     fn encode(&self, out: &mut Writer);
     fn encode_as(&self, out: &mut Writer, versions: crate::wire::Versions);

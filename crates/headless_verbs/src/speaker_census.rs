@@ -15,7 +15,13 @@ use sim::script::{Library, key};
 const EXAMPLES: usize = 8;
 
 /// What answers to a `Speaker` in a module, by class name.
-fn class(tag: &str, owners: &BTreeSet<String>, placed: &BTreeMap<String, usize>, party: &BTreeSet<String>, made: &BTreeSet<String>) -> &'static str {
+fn class(
+    tag: &str,
+    owners: &BTreeSet<String>,
+    placed: &BTreeMap<String, usize>,
+    party: &BTreeSet<String>,
+    made: &BTreeSet<String>,
+) -> &'static str {
     let in_party = party.contains(tag);
     match placed.get(tag).copied().unwrap_or(0) {
         _ if owners.contains(tag) => "the owner's own tag",
@@ -81,7 +87,9 @@ pub fn summary(reports: &[Value]) -> String {
         for (class, count) in census["counts"].as_object().into_iter().flatten() {
             *counts.entry(class.clone()).or_default() += count.as_u64().unwrap_or(0);
             if let Some(first) = census["examples"][class][0].as_str() {
-                example.entry(class.clone()).or_insert_with(|| first.to_string());
+                example
+                    .entry(class.clone())
+                    .or_insert_with(|| first.to_string());
             }
         }
     }

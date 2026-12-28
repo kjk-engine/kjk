@@ -1,6 +1,6 @@
 //! Rows by label (`rules::rows`, `vfs::rows`, `kjk sim probes --only "rows
 //! by label"`): the sim's checks with made-up tables
-//! (`sim::rows_by_label_probes`), then checks on both games' data where
+//! (`::sim_probes::rows_by_label_probes`), then checks on both games' data where
 //! this machine has them.
 //!
 //! The made-up mod on KOTOR 1's data appends rows to `spells.2da` the way
@@ -38,7 +38,7 @@ const CASES: [(&str, Case); 10] = [
 ];
 
 pub fn probes() -> Checks {
-    let mut checks = sim::rows_by_label_probes::probes();
+    let mut checks = ::sim_probes::rows_by_label_probes::probes();
     checks.extend(run(&CASES));
     checks
 }
@@ -519,7 +519,7 @@ fn lent_scripts(data: &Data) -> Result<String, String> {
 /// level-up, it is shown with its name and icon, and an item's Bonus Feat
 /// property and Use Limitation Feat property that name its install row give
 /// and need it by its canonical number. A sheet that knows it survives a
-/// snapshot, and GetHasFeat answers it (`sim::rows_by_label_probes`).
+/// snapshot, and GetHasFeat answers it (`::sim_probes::rows_by_label_probes`).
 fn own_feat(data: &Data) -> Result<String, String> {
     use sim::inventory::properties::{Limit, Property};
     let modded = modded(data)?;

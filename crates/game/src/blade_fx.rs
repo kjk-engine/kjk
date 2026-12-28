@@ -1071,7 +1071,7 @@ fn first_block(snapshots: &[Snapshot], seat: Seat) -> Option<Felt> {
 #[cfg(feature = "probes")]
 fn block_feedback() -> Result<String, String> {
     use sim::combat::saber::SaberRules;
-    use sim::trace::duelling_probes::targeted::{Stage, staged};
+    use sim::trace::stages::{Stage, staged};
     let perfect = staged(Stage::TurnedLeft)?;
     let ordinary = staged(Stage::Unturned)?;
     let spin = staged(Stage::Spin)?;
@@ -1324,7 +1324,7 @@ fn flare_sizes() -> Result<String, String> {
 /// in each channel: 0.8 for an ordinary block and 0.9 for a perfect one.
 #[cfg(feature = "probes")]
 fn flare_colours() -> Result<String, String> {
-    use sim::trace::duelling_probes::targeted::{Stage, staged};
+    use sim::trace::stages::{Stage, staged};
     let snapshot = staged(Stage::Unturned)?
         .into_iter()
         .next()

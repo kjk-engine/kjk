@@ -738,7 +738,7 @@ impl LobbyHost {
 /// it, queued for its scripts to make as it loads, each seat's companion
 /// seeded, and its module planned for the players present (the player of
 /// the story's character and each player who plays a companion drive a
-/// body, and `sim::scaling` counts those; a player who flies a droid drives
+/// body, and `sim_probes::scaling` counts those; a player who flies a droid drives
 /// none, the host too). A lobby whose story's character nobody plays gives
 /// it to the host first, so the game never starts without it.
 pub fn started(save: &sim::Save, lobby: &Lobby) -> Result<sim::Save, String> {

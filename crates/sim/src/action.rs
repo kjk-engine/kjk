@@ -901,7 +901,7 @@ fn flag(input: &mut Reader) -> Result<bool, DecodeError> {
 }
 
 impl Action {
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         match self {
             Action::Open(container) => {
                 out.u8(OPEN);
@@ -1283,7 +1283,7 @@ impl Action {
         }
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Action, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<Action, DecodeError> {
         let at = input.at();
         let tag = input.u8()?;
         Self::decode_tag(input, tag, at)

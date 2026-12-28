@@ -41,7 +41,7 @@ pub(crate) type DestinationChecks<'a> = (
 /// where it stands. A range of 0 or less (the executable
 /// divides by it) is where it stands.
 #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-pub(crate) fn random_destination(
+pub fn random_destination(
     from: [f32; 3],
     range: i32,
     below: &mut dyn FnMut(u32) -> u32,
