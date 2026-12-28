@@ -57,6 +57,9 @@ pub struct GeneratorSection {
 /// The decisions about space that a mod takes part in.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SpaceSections {
+    /// Ships fly between the areas of the campaign (`flight = true`). The game then runs the
+    /// areas and the open space between them side by side.
+    pub flight: bool,
     pub sensors: Option<ProviderSection>,
     pub detail: Option<ProviderSection>,
     pub travel: Option<ProviderSection>,
@@ -88,6 +91,7 @@ impl SpaceSections {
         if let Some(item) = doc.get("space") {
             let of = table(item, "space")?;
             let keys = [
+                "flight",
                 "sensors",
                 "detail",
                 "travel",
@@ -98,7 +102,12 @@ impl SpaceSections {
             known(of, "space", &keys)?;
             let [sensors, detail, travel, economy, encounters] =
                 CLAIMED.map(|(name, kinds)| provider(of, name, kinds));
+            let flight = of.get("flight").map_or(Ok(false), |item| {
+                item.as_bool()
+                    .ok_or("mod.toml `[space].flight` must be `true` or `false`")
+            })?;
             sections = Self {
+                flight,
                 sensors: sensors?,
                 detail: detail?,
                 travel: travel?,

@@ -170,6 +170,11 @@ pub enum UniverseStepCmd {
         generation: u64,
         cell_id: CellId,
     },
+    /// The host cannot load a module that players wait for (`Universe::refuse_module`).
+    RefuseNamedModule {
+        generation: u64,
+        module: String,
+    },
     /// A new player gets a character (`Universe::add_character`).
     AddCharacter {
         generation: u64,
@@ -248,7 +253,7 @@ enum UniverseWorkerEvent {
 /// Halts ONLY on universe-level tactical pause or a `StartNewModule` universe
 /// transition barrier — NEVER on seamless portal crossings, cell activations,
 /// or cell demotions! When only the players of one cell leave, the others play
-/// on.
+/// on. A universe that brings its players to another module itself never stops for that.
 pub fn universe_ends(universe: &Universe, step: &UniverseStep) -> bool {
     let paused = universe.campaign().paused_by.is_some();
     let leaving = !universe.module_transitions().is_empty()
@@ -256,7 +261,9 @@ pub fn universe_ends(universe: &Universe, step: &UniverseStep) -> bool {
             .snapshots
             .get(&step.primary_cell)
             .is_some_and(|s| s.transition.is_some());
-    paused || leaving && universe.transition_rule() == TransitionRule::Everybody
+    let stops =
+        !universe.moves_players() && universe.transition_rule() == TransitionRule::Everybody;
+    paused || leaving && stops
 }
 
 /// Persistent background worker thread stepping a multi-cell [`Universe`] with
@@ -386,6 +393,17 @@ impl UniverseStepper {
             let _ = tx.send(UniverseStepCmd::RefuseModule {
                 generation: self.generation,
                 cell_id,
+            });
+        }
+    }
+
+    /// Queues that nobody goes to `module`, because it cannot be loaded
+    /// (`Universe::refuse_module`). The recording gets it with the next tick.
+    pub fn queue_refuse_named_module(&mut self, module: String) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(UniverseStepCmd::RefuseNamedModule {
+                generation: self.generation,
+                module,
             });
         }
     }
@@ -797,6 +815,19 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 });
                 if done == Some(true) {
                     pending_lifecycle.push(RecordedCellLifecycle::RefuseModule { cell: cell_id });
+                }
+            }
+            UniverseStepCmd::RefuseNamedModule { generation, module } => {
+                let cell = (generation, CellId::ROOT, Tried::RefuseModule);
+                let done =
+                    change_cell(
+                        &mut current,
+                        &evt_tx,
+                        cell,
+                        |u| Ok(u.refuse_module(&module)),
+                    );
+                if done == Some(true) {
+                    pending_lifecycle.push(RecordedCellLifecycle::RefuseNamedModule { module });
                 }
             }
             UniverseStepCmd::AddCharacter {

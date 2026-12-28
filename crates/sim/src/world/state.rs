@@ -159,6 +159,15 @@ impl SimWorld {
             None => (SimRng::new(config.seed, 0), SimRng::new(config.seed, 1)),
         };
         let campaign = underway.as_ref().map(|underway| underway.campaign);
+        // The party may have left the module in a game that had one world.
+        let is_this = |left: &&crate::snapshot::Stashed| {
+            let name = level.module().map(|module| module.name.as_str());
+            name.is_some_and(|name| left.place.module.eq_ignore_ascii_case(name))
+        };
+        let left: Vec<_> = campaign.map_or_else(Vec::new, |campaign| {
+            campaign.stash.iter().filter(is_this).cloned().collect()
+        });
+        let returns = !left.is_empty();
         let clock = campaign.map(|campaign| campaign.clock);
         let mut entities = Vec::new();
         let mut ids = NextId {
@@ -209,7 +218,10 @@ impl SimWorld {
             place: None,
             entities,
             transition: None,
-            stash: Stash::default(),
+            stash: match returns {
+                true => Stash::new(left),
+                false => Stash::default(),
+            },
             talk: Told::default(),
             goods: Arc::default(),
             area_sound: crate::snapshot::AreaSound::default(),
@@ -269,8 +281,9 @@ impl SimWorld {
             mod_data: Default::default(),
             seats_held: config.seats,
         };
+        let mut reconciled = None;
         let start = if level.module.is_some() {
-            crate::install::assemble(
+            let made = crate::install::assemble(
                 &start,
                 &level,
                 None,
@@ -279,8 +292,9 @@ impl SimWorld {
                 &Default::default(),
                 None,
                 &Default::default(),
-            )?
-            .0
+            )?;
+            reconciled = made.1;
+            made.0
         } else {
             start
         };
@@ -291,6 +305,9 @@ impl SimWorld {
             state.next_effect = underway.ids.effect;
             state.next = underway.first_order;
             underway.campaign.apply_to_world(&mut world.world);
+            if returns {
+                world.takes_back_module();
+            }
             // Those wait in the cells they happened in.
             world
                 .world
@@ -300,6 +317,9 @@ impl SimWorld {
         }
         let carried = world.take_scripts();
         world.enter_module(carried);
+        if let Some(report) = reconciled {
+            world.reconciled_with(report);
+        }
         if world.level().module.is_none() {
             world.spawn_level_crafts();
         }
@@ -313,6 +333,25 @@ impl SimWorld {
             state.party.restrict = party.restrict;
         }
         Ok(world)
+    }
+
+    /// This world has the objects of its module from the modules left, so the campaign lets go
+    /// of them. The scripts that wait there and that the game no longer has are dropped.
+    fn takes_back_module(&mut self) {
+        let level = self.level().clone();
+        let Some(module) = level.module() else {
+            return;
+        };
+        let mut left = self.world.resource_mut::<Module>();
+        let others = (left.stash.iter())
+            .filter(|left| !left.place.module.eq_ignore_ascii_case(&module.name))
+            .cloned()
+            .collect();
+        left.stash = Stash::new(others);
+        if let Some(library) = level.scripts() {
+            let state = &mut self.world.resource_mut::<scripts::Scripts>().state;
+            crate::reconcile::drop_stale_left_code(library, state, &module.name);
+        }
     }
 
     /// The counters of what this world makes.

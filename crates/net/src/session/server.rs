@@ -1722,6 +1722,43 @@ impl Server {
         is_open
     }
 
+    /// The player who hosts will not play in this process, but joins like the others. Keeps a
+    /// seat until `until` for that player, whose token has the key `key`. It is the first
+    /// seat when nobody has it, and else the one that a co-op lobby gave to the host. The answer
+    /// is the seat, or none when both have a player.
+    pub fn reserve_for_host(&mut self, key: SeatKey, until: NetTime) -> Option<Seat> {
+        self.in_process.clear();
+        let own = [Seat(0), Seat(self.host_seat)];
+        own.into_iter().find(|seat| self.reserve(*seat, key, until))
+    }
+
+    /// Where the player who hosts is connected, whose token has the key `key`
+    /// ([`Self::reserve_for_host`]). The first seat plays the character of the story. So when its
+    /// player has left for good, the player who hosts takes that seat. For that this player joins
+    /// this server at `here` once more, and is not connected until then.
+    pub fn host_goes_first(
+        &mut self,
+        now: NetTime,
+        key: SeatKey,
+        here: SocketAddr,
+    ) -> Option<Peer> {
+        let (peer, seat) = self.player_of(key)?;
+        let first = Seat(0);
+        if seat == first || !self.open_seats().contains(&first) {
+            return Some(peer);
+        }
+        self.send_player_away(now, key, here);
+        self.reserve(first, key, now.plus(SENT_AWAY_US));
+        None
+    }
+
+    /// Where the player whose token has the key `key` is connected, and in which seat.
+    pub fn player_of(&self, key: SeatKey) -> Option<(Peer, Seat)> {
+        let mut open = self.connections.iter().flatten();
+        open.find(|slot| SeatKey::of(slot.conn.token) == Some(key))
+            .map(|slot| (slot.peer, slot.conn.seat))
+    }
+
     /// Keeps no seat any longer for the player whose token has the key `key`.
     pub fn end_reserve(&mut self, key: SeatKey) {
         self.reserved.retain(|reserved| reserved.key != key);

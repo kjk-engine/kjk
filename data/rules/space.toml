@@ -60,6 +60,16 @@ summary = "When the goal of a jump is on another server, the ship stays in hyper
 source = "ours"
 see = "sim::universe_travel"
 
+[cells.area_wait_ms]
+name = "Longest Wait for an Area"
+type = "u64"
+value = 30_000
+unit = "ms"
+range = [0, 300000]
+summary = "Players who go to another area wait until all of their computers have loaded it, but at most {space.cells.area_wait_ms:s}."
+source = "ours"
+see = "sim::universe_modules"
+
 [cells.split_m]
 name = "Distance to Part"
 value = 20_000.0

@@ -1153,6 +1153,11 @@ impl SimWorld {
         scripts.state.talk.hide_replies = !on;
     }
 
+    /// Whether the players see the replies that somebody chooses ([`Self::set_show_replies`]).
+    pub fn shows_replies(&self) -> bool {
+        !self.script_state().talk.hide_replies
+    }
+
     /// Whether targeted blocks apply. They apply only under the Advanced
     /// rules when the session chose them, and never under Jedi Academy's.
     pub fn targeted(&self) -> bool {

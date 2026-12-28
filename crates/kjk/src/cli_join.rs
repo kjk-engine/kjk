@@ -134,6 +134,7 @@ pub(crate) fn run(
         trace: args.trace.as_deref(),
         made: (args.made.as_ref())
             .map(|(class, portrait, name)| (*class, portrait.as_str(), name.as_str())),
+        token: None,
         remember: player.0,
         // The log has it; stdout says only the end (`hashed … files`).
         status: &|_| {},

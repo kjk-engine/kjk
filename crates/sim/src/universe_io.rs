@@ -24,6 +24,7 @@ use crate::install::InstallError;
 use crate::script::{CampaignScriptState, State as ScriptState};
 use crate::snapshot::{Kind, Stash};
 use crate::universe::Universe;
+use crate::universe_modules::Leavers;
 use crate::universe_newcomer::NewCharacter;
 use crate::universe_space::{FIRST_OWN_CELL, SpaceLife};
 use crate::universe_stash::{
@@ -210,6 +211,10 @@ pub struct UniverseHead {
     pub transition_rule: TransitionRule,
     /// The modules that scripts sent players to, who have not left yet.
     pub transitions: Vec<ModuleTransition>,
+    /// What the universe knows of the players of each of `transitions`.
+    pub leavers: Vec<Leavers>,
+    /// `Universe::moves_players`.
+    pub moves_players: bool,
     pub frames: BTreeMap<CellId, CellFrame>,
     pub portals: Vec<Portal>,
     /// Whether portals wait for the players' clients, and what the clients have.
@@ -296,7 +301,12 @@ impl UniverseHead {
             out.u32(id.0);
             out.u64(*until);
         }
-        encode_transitions(self.transition_rule, &self.transitions, out);
+        encode_transitions(
+            (self.transition_rule, self.moves_players),
+            &self.transitions,
+            &self.leavers,
+            out,
+        );
 
         out.u32(self.frames.len() as u32);
         for frame in self.frames.values() {
@@ -395,7 +405,12 @@ impl UniverseHead {
         for _ in 0..r.u32()? {
             crossing_cooldown.insert(SimId(r.u32()?), r.u64()?);
         }
-        let (transition_rule, transitions) = decode_transitions(r)?;
+        let Transitions {
+            rule: transition_rule,
+            moves_players,
+            waiting: transitions,
+            leavers,
+        } = decode_transitions(r)?;
 
         let frame_count = r.u32()? as usize;
         let mut frames = BTreeMap::new();
@@ -443,6 +458,8 @@ impl UniverseHead {
             crossing_cooldown,
             transition_rule,
             transitions,
+            leavers,
+            moves_players,
             frames,
             portals,
             waits,
@@ -539,6 +556,10 @@ pub enum RecordedCellLifecycle {
     RefuseModule {
         cell: CellId,
     },
+    /// The host cannot load a module that players wait for (`Universe::refuse_module`).
+    RefuseNamedModule {
+        module: String,
+    },
     /// A ship or a character left for another universe (`Universe::hand_off`).
     HandOff {
         lead: SimId,
@@ -616,6 +637,12 @@ pub(crate) fn carry_out(
             match universe.refuse_module_transition(*cell) {
                 true => Ok(()),
                 false => Err(format!("no script of cell {} asks for a module", cell.0)),
+            }
+        }
+        RecordedCellLifecycle::RefuseNamedModule { module } => {
+            match universe.refuse_module(module) {
+                true => Ok(()),
+                false => Err(format!("nobody waits for the module {module}")),
             }
         }
         RecordedCellLifecycle::HandOff { lead, to } => (universe.hand_off(*lead, *to))
@@ -768,6 +795,10 @@ impl UniverseRecording {
                         out.u8(5);
                         out.u32(cell.0);
                     }
+                    RecordedCellLifecycle::RefuseNamedModule { module } => {
+                        out.u8(11);
+                        out.string(module);
+                    }
                     RecordedCellLifecycle::HandOff { lead, to } => {
                         out.u8(6);
                         out.u32(lead.0);
@@ -852,6 +883,9 @@ impl UniverseRecording {
                     }),
                     5 => lifecycle.push(RecordedCellLifecycle::RefuseModule {
                         cell: CellId(r.u32()?),
+                    }),
+                    11 => lifecycle.push(RecordedCellLifecycle::RefuseNamedModule {
+                        module: r.string()?,
                     }),
                     6 => lifecycle.push(RecordedCellLifecycle::HandOff {
                         lead: SimId(r.u32()?),
@@ -1078,6 +1112,8 @@ impl Universe {
             crossing_cooldown: self.crossing_cooldown().clone(),
             transition_rule: self.transition_rule(),
             transitions: self.module_transitions().to_vec(),
+            leavers: self.leavers.clone(),
+            moves_players: self.moves_players(),
             frames: self.frames().clone(),
             portals: self.portals().to_vec(),
             waits: self.waits.clone(),
@@ -1252,38 +1288,85 @@ impl Universe {
     }
 }
 
+/// This bit of the byte with the transition rule says that the universe moves its players
+/// itself (`Universe::moves_players`).
+const MOVES_PLAYERS: u8 = 0x80;
+/// The bits of the byte in front of a transition. It is of one cell, it is of a group in there,
+/// and its module runs already.
+const ONE_CELL: u8 = 1;
+const ONE_GROUP: u8 = 2;
+const IS_OPEN: u8 = 4;
+
 /// Whom `StartNewModule` moves, and the modules that players wait for.
 pub(crate) fn encode_transitions(
-    rule: TransitionRule,
+    (rule, moves_players): (TransitionRule, bool),
     waiting: &[ModuleTransition],
+    leavers: &[Leavers],
     out: &mut Writer,
 ) {
-    out.u8(rule as u8);
+    let moves = if moves_players { MOVES_PLAYERS } else { 0 };
+    out.u8(rule as u8 | moves);
     out.u32(waiting.len() as u32);
-    for transition in waiting {
-        out.u8(u8::from(transition.cell.is_some()));
+    for (transition, own) in waiting.iter().zip(leavers) {
+        let bit = |is_set: bool, bit: u8| if is_set { bit } else { 0 };
+        out.u8(bit(transition.cell.is_some(), ONE_CELL)
+            | bit(own.seats.is_some(), ONE_GROUP)
+            | bit(own.open_ms.is_some(), IS_OPEN));
         out.u32(transition.cell.unwrap_or(CellId::ROOT).0);
         out.string(&transition.module);
         out.string(&transition.waypoint);
+        if let Some(seats) = &own.seats {
+            out.u8(seats.len() as u8);
+            for seat in seats {
+                out.u8(seat.0);
+            }
+        }
+        if let Some(open_ms) = own.open_ms {
+            out.u64(open_ms);
+        }
     }
 }
 
-fn decode_transitions(
-    r: &mut Reader<'_>,
-) -> Result<(TransitionRule, Vec<ModuleTransition>), DecodeError> {
+/// What [`encode_transitions`] wrote.
+struct Transitions {
+    rule: TransitionRule,
+    moves_players: bool,
+    waiting: Vec<ModuleTransition>,
+    leavers: Vec<Leavers>,
+}
+
+fn decode_transitions(r: &mut Reader<'_>) -> Result<Transitions, DecodeError> {
     let at = r.at();
-    let rule = TransitionRule::from_u8(r.u8()?).ok_or(r.invalid("transition rule", at))?;
-    let mut waiting = Vec::new();
+    let first = r.u8()?;
+    let rule = TransitionRule::from_u8(first & !MOVES_PLAYERS);
+    let mut read = Transitions {
+        rule: rule.ok_or(r.invalid("transition rule", at))?,
+        moves_players: first & MOVES_PLAYERS != 0,
+        waiting: Vec::new(),
+        leavers: Vec::new(),
+    };
     for _ in 0..r.u32()? {
-        let one_cell = r.u8()? != 0;
+        let has = r.u8()?;
         let cell = CellId(r.u32()?);
-        waiting.push(ModuleTransition {
-            cell: one_cell.then_some(cell),
+        read.waiting.push(ModuleTransition {
+            cell: (has & ONE_CELL != 0).then_some(cell),
             module: r.string()?,
             waypoint: r.string()?,
         });
+        let mut own = Leavers::default();
+        if has & ONE_GROUP != 0 {
+            let mut seats = BTreeSet::new();
+            for _ in 0..r.u8()? {
+                seats.insert(Seat(r.u8()?));
+            }
+            own.seats = Some(seats);
+        }
+        if has & IS_OPEN != 0 {
+            own.open_ms = Some(r.u64()?);
+        }
+        read.leavers.push(own);
     }
-    Ok((rule, waiting))
+    Ok(read)
 }
 
 /// Where the boxes of `portal` are now is left out, because it follows from the

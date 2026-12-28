@@ -19,7 +19,10 @@ crates" on, is for people who work on kjk.
 - Ships fly fast from one planet to another, and they jump to other star systems. This
   works only in a session whose host turned on cells in open space
   (`Universe::set_space_lives`). The space stage has such a host (`docs/VEHICLES.md`,
-  "Travel to other places"). A campaign does not have it yet.
+  "Travel to other places"). A campaign has one when a mod turns flights on. The section
+  "Flights in a campaign" describes this.
+- The galaxy map of the games shows the name, the picture and the model that a mod gives to
+  one of the games' own planets.
 - In open space the suns, planets and moons move smoothly over the sky, and they grow while
   a ship flies to them.
 - A generator makes up star systems around Halvane. A ship can jump to them as to any
@@ -158,6 +161,43 @@ The seats with the channel `flight` or `helm` give these orders. The console has
 command `voyage`. `voyage cruise dantooine` flies to Dantooine, `voyage jump tatooine`
 jumps to Tatooine, and `voyage stop` ends a fast flight or a charge. Nobody can stop a
 jump.
+
+### Flights in a campaign
+
+KOTOR and KOTOR 2 have one area at a time. When the party goes to another area, the game
+stops, loads that area and goes on there. A campaign in which ships fly needs more than one
+area at a time. A mod turns this on in its `mod.toml`.
+
+```toml
+[space]
+flight = true
+```
+
+Without this line in any mod, both games play as they always did.
+
+With it the game keeps running while it loads another area. These are the differences.
+
+- A ship can leave its area, fly to another planet and land there. The story goes on in the
+  area where it landed.
+- An area runs as long as a player is in it, or a ship on its way down needs it. When nobody
+  needs it any more, the game stores it as it is. When somebody comes back, everything is as
+  it was left.
+- When players go to another area through a door or because a script says so, they stand still
+  until all of their computers have loaded it. They wait for at most 30 seconds. This number
+  is `area_wait_ms` in the section `cells` of `data/rules/space.toml`. The time stands still
+  in an area whose players all wait. The game goes on in all other areas.
+- The session rule `new_module` says who goes to the other area. It can be all players, the
+  players in the same area as the caller, or only the group of the caller. The caller is the
+  player who went through the door, or the player for whom the script ran.
+
+The game saves such a campaign like any other. The save has the area of the player's character
+in the same form as every other save. The file `universe.kjku` beside it has all other areas,
+the ships and open space. If the game cannot use this file, it goes on from the one area and
+says so. This happens when the file is damaged, or when the save was made with other records.
+
+Several players can play such a campaign together. The host starts it in the co-op lobby or with
+`kjk host`, as any other game. When the player on the first seat leaves for good, the player who
+hosts takes that seat, because the first seat plays the main character.
 
 ### Landing and taking off
 
@@ -366,8 +406,8 @@ charge its drive again and jump on.
 ## Trade and traffic
 
 Ships can fly between the places of a galaxy on their own. They do this while no player is
-near, too. A host has to turn it on (`Universe::set_space_traffic`). The game itself does not
-do that yet.
+near, too. A host has to turn it on (`Universe::set_space_traffic`). The space stage and a
+campaign with flights do this.
 
 This mod has ore for sale at kjk's waystation, a second market, 20 traders and 2 groups of
 raiders.
@@ -719,14 +759,8 @@ works, because the records of kjk alone change nothing. Two places cannot have t
 
 ## What is not built yet
 
-- Fast flights and jumps in a campaign. Only the space stage has them (`docs/VEHICLES.md`,
-  "Travel to other places"). A ship from there can land in an area of a game, but the story does
-  not go on from it.
-- Landing places in most areas of the games.
-- `port` is read and checked, but nothing uses it in play.
-- Ships that fly on their own and trade in a campaign. The space stage has the traffic.
 - Fights at a point of interest that go on while no player is there.
 - Records of the Ebon Hawk and of the large ships of the two games.
-- The transition `masked`. It is loaded like `loading`. `seamless` is refused.
+- The transition `seamless`. kjk refuses a record with it.
 - Traffic, markets and places to land in the star systems that a generator made.
 - Belts and rings in the sky.

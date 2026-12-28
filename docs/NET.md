@@ -582,8 +582,16 @@ needs (`Server::set_interest`).
   most 320 more at the host's loop while a conversation or a menu stops the world.
   When the player leaves in that time, all of them are dropped except one that
   ends the break. The next player in the seat did not ask for them.
-- New modules: a script that starts a new module moves everybody. A universe
-  whose rule moves only the players in the script's cell is told that this is not
+- New modules, when the universe brings the players there itself
+  (`Universe::set_moves_players`): the host asks the game for the cell of the
+  module (`Cells::modules_wanted`). The players who go stand still until that cell
+  runs and until their clients have loaded it, or until `cells.area_wait_ms` has
+  passed. Then they change into it. The session rule `new_module` says who goes.
+  When the game cannot load the module, the host drops the request and tells the
+  players (`HostEvent::NoModule`). A campaign with flights does this
+  (`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
+- New modules in any other universe: a script that starts a new module moves
+  everybody. A universe whose rule moves only some players is told that this is not
   possible while another player is elsewhere (`HostEvent::Refused`), and everybody
   plays on. The host then takes the request out of the universe before the next
   tick, and the recording has that (`RecordedCellLifecycle::RefuseModule`). So the

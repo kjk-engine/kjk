@@ -460,7 +460,7 @@ impl Universe {
     }
 
     /// The cells that the character of `seat` will be in soon, or the ship that
-    /// carries it.
+    /// carries it. One of them can be the area that the player goes to.
     pub fn coming_cells(&self, seat: Seat) -> impl Iterator<Item = CellId> {
         let coming = self.space.coming.iter();
         let berths = self.space.journeys.berths();
@@ -469,6 +469,7 @@ impl Universe {
             .chain(berths)
             .filter(move |(_, seats)| seats.contains(&seat))
             .map(|(to, _)| to)
+            .chain(self.goes_to(seat))
     }
 
     /// Whether the cell takes part when cells meet and part.

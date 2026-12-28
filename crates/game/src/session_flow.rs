@@ -636,13 +636,16 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             ..solo_options(stage, game, &context)?
                         };
                         let saved = save.is_some();
-                        play::load(&discovery, &options).map_err(|why| {
-                            if saved {
-                                mod_gone_for(why, true, &save_mods, options.profile.as_deref())
-                            } else {
-                                why
-                            }
-                        })
+                        let profile = options.profile.clone();
+                        let of = Some(id.as_str()).filter(|_| saved);
+                        crate::campaign_host::play_alone(&discovery, options, of, player, &status)
+                            .map_err(|why| {
+                                if saved {
+                                    mod_gone_for(why, true, &save_mods, profile.as_deref())
+                                } else {
+                                    why
+                                }
+                            })
                     })
             }
             SessionIntent::Restore { save: id } => {
@@ -652,7 +655,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                         story: Some(&story),
                         ..solo_options(new_game(None), game, &context)?
                     };
-                    play::load(&discovery, &options)
+                    crate::campaign_host::play_alone(&discovery, options, None, player, &status)
                 })
             }
             // The menu's host opens the co-op lobby (`lobby_host`); the
@@ -716,6 +719,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             plan_delay: std::time::Duration::ZERO,
                             trace: None,
                             made: None,
+                            token: None,
                             remember: player,
                             status: &status,
                             profiles: context.profiles(),
@@ -746,7 +750,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                         arrive: arrival.as_deref(),
                         ..options
                     };
-                    play::load(&discovery, &options)
+                    crate::campaign_host::play_alone(&discovery, options, None, player, &status)
                 })
             }
             SessionIntent::ToMenu => Err("not a session".into()),
@@ -776,6 +780,8 @@ fn space(
             address: (std::net::Ipv6Addr::UNSPECIFIED, ui::intent::DEFAULT_PORT).into(),
             password: None,
             steam: true,
+            relay: false,
+            relay_url: None,
             allow_client_mods: None,
         },
     };
@@ -799,9 +805,10 @@ fn space(
 
 /// The host's lobby started: the world of `save` (none: a new game of
 /// `game`, made as `character`) loads with the lobby's three seats on a
-/// thread of its own, its players kept on `net`.
+/// thread of its own, its players kept on `net`. `save` comes with its id in
+/// the folder of the saves.
 pub(crate) fn host_from_lobby(
-    save: Option<sim::Save>,
+    (save, save_id): (Option<sim::Save>, Option<String>),
     character: Option<ui::intent::CharacterDesc>,
     game: vfs::Game,
     port: u16,
@@ -839,6 +846,8 @@ pub(crate) fn host_from_lobby(
                     aim: None,
                     sim_blades: false,
                     save: save.as_ref(),
+                    save_id: save_id.as_deref(),
+                    has_settings: true,
                     party: crate::ByHandParty {
                         globals: &globals,
                         ..crate::ByHandParty::default()

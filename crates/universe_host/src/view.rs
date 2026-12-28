@@ -55,6 +55,8 @@ pub struct UniverseView {
     pub rooms: BTreeMap<CellId, InternId>,
     /// The areas that ships fly down to and that do not run (`Universe::wanted_sites`).
     pub wanted_sites: Vec<InternId>,
+    /// The modules that players wait for and that do not run (`Universe::wanted_modules`).
+    pub wanted_modules: Vec<String>,
     /// The ships that are on their way to a place of another universe of the server, each
     /// with the number of that universe (`Universe::bound_elsewhere`).
     pub departing: Vec<(SimId, u16)>,
@@ -73,6 +75,8 @@ pub struct UniverseView {
     pub without: Vec<Seat>,
     /// Who holds the game, if anybody does.
     pub paused_by: Option<Seat>,
+    /// The players whom the host has to bring to another module. There are none when the
+    /// universe does that itself (`Universe::moves_players`).
     pub leaving: Vec<Leaving>,
     /// What the players of each cell are told of the tick.
     pub notices: Vec<(CellId, Seat, Notice)>,
@@ -132,6 +136,7 @@ impl Viewer {
             notices.extend(told.map(|(seat, notice)| (*cell, seat, notice)));
         }
         let wanted_sites = universe.wanted_sites();
+        let wanted_modules = universe.wanted_modules();
         let departing = universe.bound_elsewhere();
         let interest = asks.interest || crossed;
         let inhabited = match interest {
@@ -161,6 +166,7 @@ impl Viewer {
             rooms: universe.rooms(),
             living,
             wanted_sites,
+            wanted_modules,
             departing,
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, doors.gates(*seat, snapshots)))
@@ -173,6 +179,7 @@ impl Viewer {
                 .collect(),
             paused_by: universe.campaign().paused_by,
             leaving: (universe.module_transitions().iter())
+                .filter(|_| !universe.moves_players())
                 .map(|transition| Leaving {
                     cell: transition.cell,
                     module: transition.module.clone(),

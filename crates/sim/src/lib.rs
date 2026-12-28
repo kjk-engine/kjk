@@ -109,6 +109,7 @@ mod universe_handoff;
 mod universe_insides;
 pub mod universe_io;
 mod universe_landing;
+mod universe_modules;
 mod universe_near;
 mod universe_newcomer;
 mod universe_news;

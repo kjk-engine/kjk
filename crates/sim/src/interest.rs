@@ -59,8 +59,8 @@ pub struct CellInterest {
     /// The player's own body and craft are the first of them.
     pub always: Vec<SimId>,
     /// The character stands in a doorway to the cell, or has walked on behind
-    /// it. Until the player's client has the cell, it cannot go through, so this
-    /// cell is sent before others.
+    /// it, or the player waits to change into it. Until the player's client has the
+    /// cell, it cannot go there, so this cell is sent before others.
     pub waited_for: bool,
 }
 
@@ -289,7 +289,8 @@ impl<'a> Doors<'a> {
         }
         add_near(&mut set, &others);
         for has in &mut set.0 {
-            has.waited_for = waits.iter().any(|(_, other)| *other == has.cell);
+            has.waited_for = waits.iter().any(|(_, other)| *other == has.cell)
+                || self.universe.goes_to(seat) == Some(has.cell);
         }
 
         let own = body.map(|body| body.id);

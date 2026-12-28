@@ -8,11 +8,15 @@
 //! the conversation's bars (a faded cutscene still shows its lines), so it
 //! shows in headless captures too. The camera comes with the first fade and
 //! draws into what the scene's camera draws into.
+//!
+//! The air around a ship that flies down to an area is drawn in the same way
+//! (`landing_view`), as long as no fade of a script covers more.
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
 use bevy::prelude::*;
 
+use crate::landing_view::Air;
 use crate::lifecycle_view::{OverlayCamera, SceneCamera};
 use crate::sim_host::{PresentedSnapshot, view_ms};
 use crate::view_material::ViewMaterial;
@@ -54,6 +58,9 @@ struct FadeLayer(Option<Layer>);
 
 /// Despawns the fade camera and quad on return to the main menu.
 pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut air) = world.get_resource_mut::<Air>() {
+        *air = Air::default();
+    }
     let layer = world
         .get_resource_mut::<FadeLayer>()
         .and_then(|mut res| res.0.take());
@@ -100,6 +107,7 @@ fn fade<M: ViewMaterial>(
     mut cameras: Query<&mut Camera>,
     mut facts: ResMut<console::DumpFacts>,
     mut layer_res: ResMut<FadeLayer>,
+    air: Option<Res<Air>>,
 ) {
     let layer = &mut layer_res.0;
     let fade = presented.0.current().fade;
@@ -120,7 +128,12 @@ fn fade<M: ViewMaterial>(
             }))),
         );
     }
-    let Some(fade) = fade else {
+    let air = air.map_or(Air::default(), |air| *air);
+    let shown_fade = match fade {
+        Some(fade) if alpha >= air.alpha => Some((fade.colour, alpha)),
+        _ => (air.alpha > 0.0).then_some((air.color, air.alpha)),
+    };
+    let Some((colour, alpha)) = shown_fade else {
         if let Some(layer) = layer.as_ref() {
             if let Ok(mut visibility) = shown.get_mut(layer.quad) {
                 *visibility = Visibility::Hidden;
@@ -176,7 +189,7 @@ fn fade<M: ViewMaterial>(
         }
     }
     // Changed only when it changes: a material touched is prepared again.
-    let [r, g, b] = fade.colour;
+    let [r, g, b] = colour;
     let tint = Vec4::new(r, g, b, alpha);
     let material = layer.material.id().typed::<M>();
     if materials

@@ -1517,6 +1517,7 @@ impl Plugin for SimHostPlugin {
                         (
                             crate::net_join::advance,
                             crate::net_cells::follow,
+                            crate::campaign_view::systems(),
                             crate::net_join::leave_ended,
                         )
                             .chain()
@@ -2959,19 +2960,19 @@ impl Authority {
 /// What a save records beside the world. That is the time played and the
 /// layers of the profile that the session loaded (`saves::Meta::profile_layers`).
 #[derive(bevy::ecs::system::SystemParam)]
-struct SaveRecord<'w> {
+pub(crate) struct SaveRecord<'w> {
     played: Option<Res<'w, crate::save_view::Played>>,
     layers: Option<Res<'w, crate::profile::SavedLayers>>,
 }
 
 impl SaveRecord<'_> {
     /// The time played now, in whole seconds. None when it is unknown.
-    fn played(&self) -> Option<u64> {
+    pub(crate) fn played(&self) -> Option<u64> {
         self.played.as_ref().and_then(|played| played.now())
     }
 
     /// The profile's layers. A session without a profile records none.
-    fn layers(&self) -> Vec<saves::ProfileLayerMeta> {
+    pub(crate) fn layers(&self) -> Vec<saves::ProfileLayerMeta> {
         self.layers
             .as_ref()
             .map(|layers| layers.0.clone())
@@ -3052,7 +3053,7 @@ pub(crate) fn current_save(world: &mut World) -> Option<Vec<u8>> {
 }
 
 /// Where a save goes: a slot (a new number without one), or the autosaves.
-enum Slot {
+pub(crate) enum Slot {
     Named(Option<String>),
     Auto,
 }
@@ -3060,15 +3061,25 @@ enum Slot {
 /// What a save records of the player's game beside the world: the
 /// character made in character creation, and the portraits of the party
 /// members, the leader's first (`saves::Meta::party`).
-struct Recorded {
-    character: Option<ui::intent::CharacterDesc>,
-    party: Vec<String>,
+pub(crate) struct Recorded {
+    pub character: Option<ui::intent::CharacterDesc>,
+    pub party: Vec<String>,
     /// The time played, in seconds (`saves::Meta::played`).
-    played: Option<u64>,
+    pub played: Option<u64>,
     /// The screenshot written beside the save (`save_shot`).
-    shot: Option<std::sync::Arc<crate::save_shot::Picture>>,
+    pub shot: Option<std::sync::Arc<crate::save_shot::Picture>>,
     /// The profile's layers that were on (`saves::Meta::profile_layers`).
-    layers: Vec<saves::ProfileLayerMeta>,
+    pub layers: Vec<saves::ProfileLayerMeta>,
+}
+
+/// A save that was written.
+pub(crate) struct Written {
+    pub id: String,
+    pub meta: saves::Meta,
+    /// The save's bytes for the other players (`send_copies`).
+    pub copy: Vec<u8>,
+    /// The hash of the save's own bytes.
+    pub hash: blake3::Hash,
 }
 
 /// The world saved into `slot`, named `name`, in the area called `area`,
@@ -3096,13 +3107,25 @@ fn store(
     if let Some(why) = refused {
         return Err(why);
     }
+    let save = authority.save_of(snapshot);
+    let written = write_save(&save, authority.world.level(), slot, (name, area), made)?;
+    Ok((written.id, written.meta, written.copy))
+}
+
+/// Writes `save`, whose level is `level`, into `slot`, with its name and the area it shows.
+pub(crate) fn write_save(
+    save: &Save,
+    level: &Level,
+    slot: Slot,
+    (name, area): (String, String),
+    made: Recorded,
+) -> Result<Written, String> {
+    let snapshot = &save.snapshot;
     let hash = snapshot.hash();
+    let place = snapshot.place.as_ref();
     let meta = saves::Meta {
         name,
-        module: snapshot.place.as_ref().map_or_else(
-            || authority.world.level().id().name,
-            |place| place.module.clone(),
-        ),
+        module: place.map_or_else(|| level.id().name, |place| place.module.clone()),
         area,
         saved: saves::now(),
         seats: snapshot.seats(),
@@ -3111,9 +3134,7 @@ fn store(
         played: made.played,
         build: Some(crate::build_stamp().git_sha.into()),
         version: Some(crate::build_stamp().version.into()),
-        game: snapshot
-            .place
-            .as_ref()
+        game: place
             .map(|place| place.game.clone())
             .filter(|game| !game.is_empty()),
         formats: Some(saves::Formats {
@@ -3122,20 +3143,15 @@ fn store(
             story: saves::STORY_SCHEMA,
         }),
         cheats: snapshot.cheats.used,
-        mods: authority
-            .world
-            .saved_mods()
-            .iter()
+        mods: (save.mods.iter())
             .map(saves::SavedModMeta::from_record)
             .collect(),
         profile_layers: made.layers,
         ..saves::Meta::default()
     };
-    let tick = snapshot.tick;
-    let save = authority.save_of(snapshot);
     let world = save.encode();
-    let copy_world = save.encode_without_authority();
-    let story = saves::Story::of(&save, authority.world.level());
+    let copy = save.encode_without_authority();
+    let story = saves::Story::of(save, level);
     let root = crate::save_view::folder().ok_or("no folder for saves here")?;
     let id = match slot {
         Slot::Named(slot) => {
@@ -3154,8 +3170,13 @@ fn store(
     // The whole save's hash (the VM's state too): a load of it says the
     // same (`play::load`).
     let bytes = blake3::hash(&world);
-    info!(target: "saves", id, tick, %hash, save = %bytes, "saved");
-    Ok((id, meta, copy_world))
+    info!(target: "saves", id, tick = snapshot.tick, %hash, save = %bytes, "saved");
+    Ok(Written {
+        id,
+        meta,
+        copy,
+        hash: bytes,
+    })
 }
 
 /// A session started from a save, or from a save's story
@@ -3172,10 +3193,10 @@ pub struct FromSave;
 /// or a save loaded in place (issue 643). The autosave is tried each second
 /// until nothing refuses it.
 #[derive(Resource, Default)]
-struct AutosaveDue {
+pub(crate) struct AutosaveDue {
     installs: Option<usize>,
-    owed: bool,
-    tried: Option<Instant>,
+    pub owed: bool,
+    pub tried: Option<Instant>,
 }
 
 impl AutosaveDue {
@@ -3183,7 +3204,13 @@ impl AutosaveDue {
     /// game started or loaded; `loaded` when the newest module came from a
     /// save); whether an autosave became owed, which only a player's game
     /// with `eligible` (live, Autosave on) owes.
-    fn observe(&mut self, installs: usize, fresh: bool, eligible: bool, loaded: bool) -> bool {
+    pub(crate) fn observe(
+        &mut self,
+        installs: usize,
+        fresh: bool,
+        eligible: bool,
+        loaded: bool,
+    ) -> bool {
         if fresh {
             *self = AutosaveDue::default();
         }
@@ -3690,16 +3717,7 @@ fn tell_mod_costs(
 /// else the host's); a game played alone has none to send it to. A player
 /// with too many copies still waiting is left out, and logged.
 fn send_copies(solo: &mut Solo, host: String, id: &str, meta: &saves::Meta, world: &[u8]) {
-    let character = meta.character.as_ref().map(|made| made.name.trim_ascii());
-    let received = saves::copies::Received {
-        host,
-        from: character
-            .filter(|name| !name.is_empty())
-            .map_or_else(|| solo.name(), str::to_string),
-        slot: id.to_string(),
-        build: crate::build_stamp().git_sha.to_string(),
-    };
-    let copy = saves::copies::pack(meta, world, &received);
+    let copy = copy_of((meta, world), id, host, || solo.name());
     match solo.save_copy(&copy) {
         Ok(sent) => {
             if !sent.to.is_empty() {
@@ -3711,6 +3729,26 @@ fn send_copies(solo: &mut Solo, host: String, id: &str, meta: &saves::Meta, worl
         }
         Err(why) => warn!(target: "saves", id, "no copy for the players: {why}"),
     }
+}
+
+/// The copy of a save for the other players. `host` is the id of this install, and `name` is the
+/// host's name, for a game whose character has none.
+pub(crate) fn copy_of(
+    (meta, world): (&saves::Meta, &[u8]),
+    id: &str,
+    host: String,
+    name: impl FnOnce() -> String,
+) -> Vec<u8> {
+    let character = meta.character.as_ref().map(|made| made.name.trim_ascii());
+    let received = saves::copies::Received {
+        host,
+        from: character
+            .filter(|name| !name.is_empty())
+            .map_or_else(name, str::to_string),
+        slot: id.to_string(),
+        build: crate::build_stamp().git_sha.to_string(),
+    };
+    saves::copies::pack(meta, world, &received)
 }
 
 /// Screens that allow stepping to continue while open (`loading` is not a menu).

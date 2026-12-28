@@ -62,6 +62,7 @@ use crate::script::{self, CampaignScriptState, CellScriptState, Pending};
 use crate::snapshot::{ModPause, Snapshot, Spawned, Stash};
 use crate::universe_band::{Band, Body, Candidate, Combatant};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
+use crate::universe_modules::{Leavers, standing_still};
 use crate::universe_ramps::{is_ramp, lets_over};
 use crate::universe_riders::{Riders, is_measured_from};
 use crate::universe_space::SpaceLife;
@@ -195,6 +196,11 @@ pub struct Universe {
     /// The modules that scripts sent players to, until the host moves them
     /// (`M4-14`).
     transitions: Vec<ModuleTransition>,
+    /// What the universe knows of the players of each of `transitions`, in the same order.
+    pub(crate) leavers: Vec<Leavers>,
+    /// The universe itself brings players to another module, and no host has to stop it for
+    /// that ([`Self::set_moves_players`]).
+    pub(crate) moves_players: bool,
     /// The campaign as every cell last got it: what a cell changed is told from
     /// it. A universe of one cell has none, since its cell keeps the campaign.
     applied: Option<Arc<CampaignState>>,
@@ -231,6 +237,8 @@ struct TickPlan {
     lost: Option<u64>,
     /// The cells that do not stop for their conversations.
     never_stop: BTreeSet<CellId>,
+    /// The cells whose players all wait for another area. Their time stands still.
+    held: BTreeSet<CellId>,
     party: Arc<PartyFacts>,
     neighbors: BTreeMap<CellId, PortalNeighborView>,
     inputs: BTreeMap<CellId, TickInput>,
@@ -299,7 +307,11 @@ impl TickPlan {
         // through are carried out.
         let none = TickInput::default();
         let input = self.inputs.get(&id).unwrap_or(&none);
-        step_cell(cell, self.tick, input, self.msec, self.reason);
+        let msec = match self.held.contains(&id) {
+            true => 0,
+            false => self.msec,
+        };
+        step_cell(cell, self.tick, input, msec, self.reason);
 
         let world = &mut cell.sim_mut().world;
         // Enforce canonical universe `time_ms` (never multiplied by N cells!).
@@ -493,6 +505,8 @@ impl Universe {
             pool: CellPool::default(),
             transition_rule: TransitionRule::default(),
             transitions: Vec::new(),
+            leavers: Vec::new(),
+            moves_players: false,
             applied: None,
             crossing_cooldown: BTreeMap::new(),
             redone_ticks: 0,
@@ -700,6 +714,8 @@ impl Universe {
         self.crossing_cooldown = head.crossing_cooldown.clone();
         self.transition_rule = head.transition_rule;
         self.transitions = head.transitions.clone();
+        self.leavers = head.leavers.clone();
+        self.moves_players = head.moves_players;
         self.frames = head.frames.clone();
         self.portals = head.portals.clone();
         self.space = head.space.clone();
@@ -741,6 +757,29 @@ impl Universe {
         self.update_entity_index();
     }
 
+    /// Puts `world` in the place of the one in the active cell `cell_id`. It is the same world out
+    /// of a save, after somebody changed who plays and who is in the party. The story, the party
+    /// and the time of all cells are those of `world` from now on.
+    pub fn put_world(&mut self, cell_id: CellId, world: SimWorld) -> Result<(), String> {
+        let had = self.cells.get(&cell_id).map(|cell| cell.sim().cell_ids());
+        let had = had.ok_or_else(|| format!("cell {} does not run", cell_id.0))?;
+        let ids = had.counted_on(&world.cell_ids());
+        let ids = ids.ok_or("the world of the save has numbers that other areas can have")?;
+        let mut cell = CellWorld::from_sim(cell_id, world);
+        cell.sim_mut().set_cell_ids(ids);
+        self.campaign = cell.extract_campaign();
+        self.primary_cell = cell_id;
+        self.cells.insert(cell_id, cell);
+        for (id, other) in &mut self.cells {
+            if *id != cell_id {
+                campaign_merge::publish(&self.campaign, &mut other.sim_mut().world);
+            }
+        }
+        self.refill_leases();
+        self.rebuild_entity_index();
+        Ok(())
+    }
+
     /// The ids that `cell_id` still has to give out. `None` when this universe
     /// has no such cell.
     pub(crate) fn cell_ids(&self, cell_id: CellId) -> Option<CellIds> {
@@ -770,6 +809,10 @@ impl Universe {
             .retain(|portal| ![portal.spec.cell_a, portal.spec.cell_b].contains(&cell_id));
         self.tell_leased_end();
         Ok(())
+    }
+
+    pub(crate) fn seats(&self) -> &BTreeMap<Seat, CellId> {
+        &self.index.seats
     }
 
     pub fn seat_cell(&self, seat: Seat) -> Option<CellId> {
@@ -817,10 +860,25 @@ impl Universe {
     }
 
     /// The seats that `transition` moves, by rising number. They are the ones
-    /// in its cell, or all when it moves everybody.
+    /// in its cell, or all when it moves everybody. With
+    /// [`TransitionRule::CallersGroup`] they are those of the caller's group in its cell.
     pub fn movers(&self, transition: &ModuleTransition) -> Vec<Seat> {
+        let mut movers: Vec<Seat> = (self.transitions.iter().enumerate())
+            .filter(|(_, waiting)| *waiting == transition)
+            .flat_map(|(nth, _)| self.movers_of(nth))
+            .collect();
+        movers.sort_unstable();
+        movers.dedup();
+        movers
+    }
+
+    /// The seats that the transition with the number `nth` moves, by rising number.
+    pub(crate) fn movers_of(&self, nth: usize) -> Vec<Seat> {
+        let cell = self.transitions[nth].cell;
+        let group = self.leavers[nth].seats.as_ref();
         (self.index.seats.iter())
-            .filter(|(_, home)| transition.cell.is_none_or(|cell| cell == **home))
+            .filter(|(_, home)| cell.is_none_or(|cell| cell == **home))
+            .filter(|(seat, _)| group.is_none_or(|group| group.contains(seat)))
             .map(|(seat, _)| *seat)
             .collect()
     }
@@ -828,7 +886,32 @@ impl Universe {
     /// Takes the first of [`Self::module_transitions`], once the host moves
     /// those players.
     pub fn take_module_transition(&mut self) -> Option<ModuleTransition> {
-        (!self.transitions.is_empty()).then(|| self.transitions.remove(0))
+        (!self.transitions.is_empty()).then(|| self.end_transition(0))
+    }
+
+    /// Nobody waits any longer for the transition with the number `nth`.
+    pub(crate) fn end_transition(&mut self, nth: usize) -> ModuleTransition {
+        self.leavers.remove(nth);
+        self.transitions.remove(nth)
+    }
+
+    pub(crate) fn add_transition(&mut self, transition: ModuleTransition, leavers: Leavers) {
+        self.transitions.push(transition);
+        self.leavers.push(leavers);
+    }
+
+    /// Drops the transitions that `is_dropped` picks. Returns whether there was one.
+    pub(crate) fn drop_transitions(
+        &mut self,
+        is_dropped: impl Fn(&ModuleTransition) -> bool,
+    ) -> bool {
+        let waiting = self.transitions.len();
+        for nth in (0..waiting).rev() {
+            if is_dropped(&self.transitions[nth]) {
+                self.end_transition(nth);
+            }
+        }
+        self.transitions.len() < waiting
     }
 
     /// Drops what a script of `cell` asked for with `StartNewModule`, because
@@ -836,9 +919,7 @@ impl Universe {
     /// ask again. Returns whether there was a request of `cell` alone. A
     /// recording has it as `RecordedCellLifecycle::RefuseModule`.
     pub fn refuse_module_transition(&mut self, cell: CellId) -> bool {
-        let waiting = self.transitions.len();
-        self.transitions.retain(|asked| asked.cell != Some(cell));
-        self.transitions.len() < waiting
+        self.drop_transitions(|asked| asked.cell == Some(cell))
     }
 
     /// The character `id` in a cell next to `cell`, as the mods of `cell` read it,
@@ -1194,6 +1275,7 @@ impl Universe {
             .map_err(|e| e.to_string())?;
             self.insert_restored_cell(cell_id, frame, cell);
             self.refill_leases();
+            self.take_choices(cell_id);
             return Ok(());
         }
 
@@ -1222,6 +1304,12 @@ impl Universe {
         }
         (id_allocator.settle(&mut ids)).map_err(|exhausted| none_left(&exhausted))?;
         sim.set_cell_ids(ids);
+        let name = sim.level().name();
+        if self.moves_players
+            && (self.transitions.iter()).any(|asked| asked.module.eq_ignore_ascii_case(name))
+        {
+            sim.begins_later();
+        }
         self.id_allocator = id_allocator;
         self.frames.insert(cell_id, frame);
         self.settle_portals(cell_id);
@@ -1232,7 +1320,26 @@ impl Universe {
         self.merge_cells();
         self.update_entity_index();
         self.follow_anchors();
+        self.take_choices(cell_id);
         Ok(())
+    }
+
+    /// The cell gets the choices of the host's player that are no part of the campaign, as the
+    /// other cells have them. They are the settings of the mods, and whether the players see the
+    /// replies that somebody chooses.
+    fn take_choices(&mut self, cell_id: CellId) {
+        let other = (self.cells.iter()).find(|(other, _)| **other != cell_id);
+        let Some((settings, shows)) = other.map(|(_, cell)| {
+            let sim = cell.sim();
+            (sim.mod_settings().clone(), sim.shows_replies())
+        }) else {
+            return;
+        };
+        if let Some(cell) = self.cells.get_mut(&cell_id) {
+            let sim = cell.sim_mut();
+            *sim.mod_settings_mut() = settings;
+            sim.set_show_replies(shows);
+        }
     }
 
     /// The active cells with the character of a seat. The seat can be one whose
@@ -1497,10 +1604,17 @@ impl Universe {
             .map(|&cid| (cid, TickInput::default()))
             .collect();
 
-        let cell_of = |seat: Seat| self.seat_cell(seat).unwrap_or(self.primary_cell);
+        let (homes, primary) = (self.seats().clone(), self.primary_cell);
+        let cell_of = |seat: Seat| homes.get(&seat).copied().unwrap_or(primary);
+        // Who waits for another area stands still and does nothing.
+        let (gone_seats, held) = self.seats_on_their_way();
         for (seat, cmd) in input.iter() {
             if let Some(ci) = cell_inputs.get_mut(&cell_of(seat)) {
-                ci.insert(seat, *cmd);
+                let cmd = match gone_seats.contains(&seat) {
+                    true => standing_still(cmd),
+                    false => *cmd,
+                };
+                ci.insert(seat, cmd);
             }
         }
         for (seat, lag) in input.views() {
@@ -1512,7 +1626,11 @@ impl Universe {
         let mut universe_actions: Vec<(Seat, Action)> = Vec::new();
         for (seat, act) in input.actions() {
             let seat_cell = cell_of(*seat);
-            match act.route(seat_cell, &|id| self.entity_cell(id)) {
+            let route = act.route(seat_cell, &|id| self.entity_cell(id));
+            if gone_seats.contains(seat) && !matches!(route, ActionRoute::Universe) {
+                continue;
+            }
+            match route {
                 ActionRoute::Universe => universe_actions.push((*seat, act.clone())),
                 ActionRoute::TargetCell(target_cell) => {
                     if let Some(ci) = cell_inputs.get_mut(&target_cell) {
@@ -1550,8 +1668,14 @@ impl Universe {
                     orders.push((*seat, order.clone()));
                 }
                 _ => {
-                    // Forward remaining universe actions to primary cell's Step 2.
-                    if let Some(ci) = cell_inputs.get_mut(&self.primary_cell) {
+                    // Forward remaining universe actions to primary cell's Step 2. A
+                    // universe that brings players to other areas has them everywhere, so the
+                    // cell of the player who acts gets it.
+                    let to = match self.moves_players {
+                        true => cell_of(*seat),
+                        false => self.primary_cell,
+                    };
+                    if let Some(ci) = cell_inputs.get_mut(&to) {
                         ci.act(*seat, act.clone());
                     }
                 }
@@ -1578,6 +1702,7 @@ impl Universe {
             seat_cells: self.index.seats.clone(),
             commands: input.iter().map(|(seat, _)| seat).collect(),
             any_in_combat,
+            goes_with: self.groups_of(&entities),
             entities,
             ..Default::default()
         };
@@ -1634,6 +1759,7 @@ impl Universe {
             solo: self.campaign.scripts.party.solo,
             lost: self.campaign.lost,
             never_stop,
+            held,
             party: Arc::new(party),
             neighbors,
             inputs: cell_inputs,
@@ -1701,6 +1827,7 @@ impl Universe {
         let mut crossings = band_crossings;
         if !universe_paused {
             crossings.extend(self.collect_and_apply_crossings(&band_pinned));
+            crossings.extend(self.change_modules());
         }
         crossings.extend(self.travel(&journeys));
         self.fly_traffic();
@@ -2195,7 +2322,11 @@ impl Universe {
     /// party. The other cells play on.
     fn end_what_leavers_do(&mut self) {
         let transitions = &self.transitions;
-        let leaves = |cell: CellId| (transitions.iter()).any(|t| t.cell.is_none_or(|c| c == cell));
+        let whole = || {
+            let all = transitions.iter().zip(&self.leavers);
+            all.filter(|(_, own)| own.seats.is_none()).map(|(t, _)| t)
+        };
+        let leaves = |cell: CellId| whole().any(|t| t.cell.is_none_or(|c| c == cell));
         let mut anybody = false;
         for (_, cell) in self.cells.iter_mut().filter(|(cell, _)| leaves(**cell)) {
             anybody = true;
@@ -2210,6 +2341,7 @@ impl Universe {
             let mut hold = world.resource_mut::<sim_world::ConversationHold>();
             hold.speakers.clear();
         }
+        anybody |= self.end_what_groups_do();
         if anybody {
             self.merge_outside_changes();
         }
@@ -2249,18 +2381,8 @@ impl Universe {
                 self.write_component(from, &(mod_id, component_id), entity, bytes.as_deref());
             }
             CampaignIntent::RequestStartNewModule { module, entry } => {
-                let cell = match self.transition_rule {
-                    TransitionRule::Everybody => None,
-                    TransitionRule::CallersCell | TransitionRule::CallersGroup => Some(from),
-                };
-                // Canonical `(CellId, seq)` tie-break (`M4-14`): first intent wins!
-                if !self.transitions.iter().any(|waiting| waiting.cell == cell) {
-                    self.transitions.push(ModuleTransition {
-                        cell,
-                        module,
-                        waypoint: entry.unwrap_or(String::new()),
-                    });
-                }
+                let caller = self.script_caller(from);
+                self.ask_for_module(from, caller, module, entry.unwrap_or(String::new()));
             }
             other => debug_assert!(false, "{other:?} concerns the campaign"),
         }
@@ -2676,7 +2798,12 @@ impl Universe {
         for portal in &self.portals {
             encode_portal(portal, &mut facts);
         }
-        encode_transitions(self.transition_rule, &self.transitions, &mut facts);
+        encode_transitions(
+            (self.transition_rule, self.moves_players),
+            &self.transitions,
+            &self.leavers,
+            &mut facts,
+        );
         // A universe whose portals do not wait has the hash from before they
         // could.
         if self.waits.on {

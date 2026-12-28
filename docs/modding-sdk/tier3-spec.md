@@ -579,6 +579,10 @@ in six of these decisions. All of these functions run only on the host, and they
 | `[space.encounters]` | `kjk_space_encounter` | Which ships are at a point of interest. | `poi`, `system`, `encounter` |
 | `[space.generators.<name>]` | `kjk_space_generate` | Which star systems a galaxy has. | |
 
+The section `[space]` itself has one key, and it needs no function and no interface. With
+`flight = true` ships can fly from planet to planet in a campaign with this mod
+(`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
+
 Several mods can want the same decision. Each section except the last one therefore has the key
 `way`, which says how the mod takes part.
 

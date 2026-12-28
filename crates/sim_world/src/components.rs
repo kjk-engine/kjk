@@ -7,7 +7,7 @@
 //! `ComponentSection`s, each carrying its own 8-byte BLAKE3 digest over its row
 //! payload so desync reports can name the exact mod and component.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy_ecs::prelude::Resource;
@@ -311,6 +311,17 @@ impl ModComponentTables {
             if self.lifetime(idx) == ComponentLifetime::Area && !self.tables[idx].is_empty() {
                 self.tables[idx].clear();
                 self.bump_gen(idx);
+            }
+        }
+    }
+
+    /// Drops the rows of `who` that [`Self::drop_area_rows`] would drop.
+    pub fn drop_area_rows_of(&mut self, who: &BTreeSet<SimId>) {
+        for idx in 0..self.tables.len() {
+            if self.lifetime(idx) == ComponentLifetime::Area {
+                for entity in who {
+                    self.remove(idx, *entity);
+                }
             }
         }
     }

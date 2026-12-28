@@ -4061,6 +4061,7 @@ dependencies = [
  "server_port",
  "session",
  "sim",
+ "sim_core",
  "sp-fidelity",
  "sp-fidelity-wgpu",
  "space_api",
