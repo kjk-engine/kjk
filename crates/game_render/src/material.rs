@@ -553,6 +553,15 @@ impl Plugin for OdysseyMaterialPlugin {
                 &crate::rain::RAIN_MAP_PARAMS,
                 kjk_game::shader_data::buffer_of(&crate::rain::RainMapParams::unweathered()),
             );
+        // The sun outside of a ship, which a material in its rooms binds
+        // (`WindowsBound`). It has no window until such rooms are drawn.
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &kjk_game::exterior_sun::EXTERIOR_SUN,
+                kjk_game::shader_data::buffer_of(&kjk_game::exterior_sun::ExteriorSun::default()),
+            );
         kjk_game::dangly::init_sway(app);
         app.init_resource::<AreaLights>()
             .init_resource::<Animated>()
@@ -748,6 +757,9 @@ pub struct OdysseyMaterial {
     /// sets the area's fog or rain. None in every other area. Boxed, as the
     /// maps are.
     pub weather: Option<Box<WeatherParams>>,
+    /// It is in the rooms of a ship, so the area's sun reaches it through
+    /// the windows alone (`WindowsBound`, `AreaLight::windowed`).
+    pub windowed: bool,
     /// Its tint's colour is multiplied by the colour of its `ANIMATED` slot
     /// (`Animated::tint`), such as a look file's steam puff lit by the fog
     /// grid's lamps (`SLOT_TINT`).
@@ -957,29 +969,66 @@ impl WeatherParams {
     }
 }
 
-/// The layout of a material with maps, with weather, or with both:
-/// `material`'s, the material layout every other material has, with
-/// `MapsBound`'s and `WeatherBound`'s bindings added.
-fn extended(
-    material: &BindGroupLayoutDescriptor,
+/// What a material in the rooms of a ship binds besides `OdysseyBound`
+/// (`OdysseyMaterial::windowed`). Its binding is in the layout of such a
+/// material alone (`extended`).
+#[derive(AsBindGroup)]
+pub struct WindowsBound {
+    #[storage(44, read_only)]
+    exterior_sun: Handle<ShaderBuffer>,
+}
+
+/// What a material binds besides `OdysseyBound`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Extras {
+    /// `MapsBound`.
     maps: bool,
+    /// `WeatherBound`.
     weather: bool,
-) -> BindGroupLayoutDescriptor {
-    let mut entries = material.entries.clone();
-    if maps {
-        entries.extend(maps_entries());
+    /// `WindowsBound`.
+    windowed: bool,
+}
+
+impl Extras {
+    fn any(self) -> bool {
+        self.maps || self.weather || self.windowed
     }
-    if weather {
+}
+
+/// The layout of a material with extras: `material`'s, the material layout
+/// every other material has, with the extras' bindings added.
+fn extended(material: &BindGroupLayoutDescriptor, extras: Extras) -> BindGroupLayoutDescriptor {
+    let mut entries = material.entries.clone();
+    let mut label = String::from("OdysseyMaterial");
+    if extras.maps {
+        entries.extend(maps_entries());
+        label.push_str(" maps");
+    }
+    if extras.weather {
         entries.extend(weather_entries());
+        label.push_str(" weather");
+    }
+    if extras.windowed {
+        entries.push(windows_entry());
+        label.push_str(" windows");
     }
     BindGroupLayoutDescriptor {
-        label: match (maps, weather) {
-            (true, true) => "OdysseyMaterial maps weather",
-            (true, false) => "OdysseyMaterial maps",
-            _ => "OdysseyMaterial weather",
-        }
-        .into(),
+        label: label.into(),
         entries,
+    }
+}
+
+/// `WindowsBound`'s binding, read by the fragment stage alone.
+fn windows_entry() -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding: 44,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
     }
 }
 
@@ -1210,6 +1259,20 @@ impl OdysseyMaterial {
             puddle_map: crate::rain::PUDDLE_MAP,
         })
     }
+
+    fn windows_bound(&self) -> Option<WindowsBound> {
+        self.windowed.then_some(WindowsBound {
+            exterior_sun: kjk_game::exterior_sun::EXTERIOR_SUN,
+        })
+    }
+
+    fn extras(&self) -> Extras {
+        Extras {
+            maps: self.maps.is_some(),
+            weather: self.weather.is_some(),
+            windowed: self.windowed,
+        }
+    }
 }
 
 /// The bindings a `BindGroupBuilder` collected, as a `PreparedBindGroup`
@@ -1293,7 +1356,7 @@ impl AsBindGroup for OdysseyMaterial {
         force_no_bindless: bool,
         output: &mut BindGroupBuilder,
     ) -> Result<(), AsBindGroupError> {
-        if kjk_game::render_options::available() || self.maps.is_some() || self.weather.is_some() {
+        if kjk_game::render_options::available() || self.extras().any() {
             return Err(AsBindGroupError::CreateBindGroupDirectly);
         }
         self.bound()
@@ -1311,12 +1374,8 @@ impl AsBindGroup for OdysseyMaterial {
     ) -> Result<PreparedBindGroup, AsBindGroupError> {
         let maps = self.maps_bound();
         let weather = self.weather_bound();
-        let layout = if maps.is_some() || weather.is_some() {
-            cache.get_bind_group_layout(&extended(
-                layout_descriptor,
-                maps.is_some(),
-                weather.is_some(),
-            ))
+        let layout = if self.extras().any() {
+            cache.get_bind_group_layout(&extended(layout_descriptor, self.extras()))
         } else {
             cache.get_bind_group_layout(layout_descriptor)
         };
@@ -1338,6 +1397,9 @@ impl AsBindGroup for OdysseyMaterial {
                     rain_map_sampler(device),
                 ),
             ));
+        }
+        if let Some(windows) = self.windows_bound() {
+            windows.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
         }
         // Bevy 0.20 binds a stand-in for a shader buffer that is not on the
         // card yet, and makes the bind group anew once it is. This bind
@@ -1737,6 +1799,7 @@ impl OdysseyMaterial {
             dir_lightmap: None,
             maps: None,
             weather: None,
+            windowed: area.windowed,
             slot_tint: false,
             surface,
             culled: false,
@@ -1956,6 +2019,7 @@ impl OdysseyMaterial {
         self.dir_lightmap = None;
         self.maps = None;
         self.weather = None;
+        self.windowed = false;
         self.motion_only = true;
         self
     }
@@ -2050,6 +2114,7 @@ impl OdysseyMaterial {
             slot_tint: self.slot_tint,
             room: !particles && flag(ROOM),
             unlit: !particles && flag(UNLIT),
+            windowed: self.windowed,
         }
     }
 
@@ -2168,6 +2233,7 @@ impl OdysseyMaterial {
             }));
         }
         mat.slot_tint = spec.slot_tint;
+        mat.windowed = spec.windowed;
         mat
     }
 
@@ -3648,6 +3714,9 @@ pub(crate) struct WarmupSpec {
     /// The material is unlit (`UNLIT`). It is always off for particles,
     /// because their pipelines read the flag only through `plain_unlit`.
     pub unlit: bool,
+    /// The sun reaches the material through the windows of a ship
+    /// (`EXTERIOR_SUN`).
+    pub windowed: bool,
 }
 
 /// The flags a substitute may change (`OdysseyMaterial::substituted`): the
@@ -3697,6 +3766,7 @@ impl WarmupSpec {
             paint_coat: false,
             weather: false,
             wet: false,
+            windowed: false,
             ..self
         }
     }
@@ -3789,6 +3859,9 @@ pub struct OdysseyKey {
     /// Its tint is multiplied by its `ANIMATED` slot's colour
     /// (`OdysseyMaterial::slot_tint`, `SLOT_TINT`).
     slot_tint: bool,
+    /// Binds `WindowsBound` (`OdysseyMaterial::windowed`), and takes the
+    /// sun's light through the windows of a ship (`EXTERIOR_SUN`).
+    windowed: bool,
 }
 
 impl OdysseyKey {
@@ -3903,6 +3976,7 @@ impl OdysseyKey {
             weather: material.weather.is_some(),
             wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
             slot_tint: material.slot_tint,
+            windowed: material.windowed,
         }
     }
 
@@ -4275,11 +4349,16 @@ impl Material for OdysseyMaterial {
         // A material with maps binds the layout with maps, so its pipelines
         // must take it where they take the material's layout. A depth-only
         // prepass that reads no material takes an empty layout instead.
-        if (key.maps || key.weather)
+        let extras = Extras {
+            maps: key.maps,
+            weather: key.weather,
+            windowed: key.windowed,
+        };
+        if extras.any()
             && let Some(material) = descriptor.layout.get_mut(3)
             && material.label == <OdysseyMaterial as AsBindGroup>::label()
         {
-            *material = extended(material, key.maps, key.weather);
+            *material = extended(material, extras);
         }
         let defs = &descriptor.vertex.shader_defs;
         let prepass = defs.contains(&"PREPASS_PIPELINE".into());
@@ -4483,6 +4562,9 @@ impl Material for OdysseyMaterial {
             }
             if key.weather {
                 fragment.shader_defs.push("MATERIAL_WEATHER".into());
+            }
+            if key.windowed {
+                fragment.shader_defs.push("EXTERIOR_SUN".into());
             }
             if tiled_lights_enabled() && !key.particles {
                 fragment.shader_defs.push("TILED_LIGHTS".into());

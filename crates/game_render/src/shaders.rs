@@ -37,6 +37,8 @@ const MAIN_CLAMPED: &[&str] = &[
     "ddgi.dyn_irrad[",
     "rt_direct.texels[",
     "shadow_rays_out.pixels[",
+    "exterior_sun.windows[",
+    "exterior_sun.boxes[",
 ];
 
 /// The main surface shader, `kjk::odyssey`.

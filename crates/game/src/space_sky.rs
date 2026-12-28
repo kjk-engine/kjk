@@ -9,6 +9,9 @@
 //! The picture is that of one moment. In open space the suns, the planets and the
 //! moons are models of their own (`space_bodies`), and [`Sky::stars_of`] paints the
 //! rest.
+//!
+//! Somebody who stands on a planet has the ground and the air around ([`Around`]). The air is
+//! bright by day, so the stars are not seen then, and it is red where the star rises and sets.
 
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
@@ -55,6 +58,16 @@ const WIDEST: f32 = 2.5;
 
 /// The smallest and the largest side of the picture of one body, in texels.
 const BODY_SIDES: [u32; 2] = [16, 1_024];
+
+/// The colour of the air and of the star's light when the star is at the horizon.
+const DUSK: Vec3 = Vec3::new(1.0, 0.52, 0.26);
+
+/// How dark the ground is at night, as a share of its colour by day.
+const NIGHT_GROUND: f32 = 0.04;
+
+/// The sky goes over into the ground between these heights above and below the horizon. The
+/// number is the sine of the angle.
+const HORIZON: f32 = 0.003;
 
 /// Something bright that lights the bodies.
 #[derive(Clone)]
@@ -110,6 +123,16 @@ enum Look {
     Point(Point),
 }
 
+/// The ground and the air around somebody who stands on a planet or a moon. Up is the Z axis.
+#[derive(Clone, Copy)]
+pub struct Around {
+    /// The direction to the star that lights the planet most.
+    pub sun: Vec3,
+    /// The colour of the air. Without air the sky is black by day too.
+    pub air: Option<Vec3>,
+    ground: Vec3,
+}
+
 /// What a place in a star system has around it.
 pub struct Sky {
     suns: Vec<Sun>,
@@ -118,6 +141,7 @@ pub struct Sky {
     points: Vec<Point>,
     haze: Vec3,
     seed: u32,
+    around: Option<Around>,
 }
 
 impl Sky {
@@ -138,11 +162,32 @@ impl Sky {
         self
     }
 
+    /// The same sky for somebody who stands on a planet or a moon that looks like `look`. The Z
+    /// axis is up for a viewer who leans as this one does. There is no day without a star.
+    pub fn standing_on(mut self, look: &LookRecord) -> Self {
+        let [one, other] = [look.color, look.second_color].map(Vec3::from_array);
+        self.around = self.brightest().map(|sun| Around {
+            sun: sun.way,
+            air: (look.air_km > 0.0).then(|| Vec3::from_array(look.air_color)),
+            ground: one.midpoint(other) * 0.6,
+        });
+        self
+    }
+
+    /// What is around somebody who stands on a planet. There is none in space.
+    pub fn around(&self) -> Option<&Around> {
+        self.around.as_ref()
+    }
+
+    fn brightest(&self) -> Option<&Sun> {
+        let bright = |sun: &Sun| sun.light * sun.wide * sun.wide;
+        (self.suns.iter()).max_by(|a, b| bright(a).total_cmp(&bright(b)))
+    }
+
     /// The star that lights this place most, as the sun of a scene. It is far
     /// outside of any area, so its light comes from the same side everywhere.
     pub fn sun(&self) -> Option<level_data::area::Sun> {
-        let bright = |sun: &Sun| sun.light * sun.wide * sun.wide;
-        let sun = (self.suns.iter()).max_by(|a, b| bright(a).total_cmp(&bright(b)))?;
+        let sun = self.brightest()?;
         Some(level_data::area::Sun {
             at: (sun.way * SUN_AWAY).to_array(),
             colour: Vec3::ONE.lerp(sun.color, SUN_TINT).to_array(),
@@ -166,6 +211,7 @@ impl Sky {
             points: galaxy(look.stars, 0),
             haze: Vec3::ZERO,
             seed: 0,
+            around: None,
         }
     }
 
@@ -207,6 +253,7 @@ impl Sky {
             points: galaxy(look.stars, seed),
             haze: Vec3::from_array(look.haze_color),
             seed,
+            around: None,
         })
     }
 
@@ -250,6 +297,21 @@ impl Sky {
         )
     }
 
+    /// What is seen in the direction `way`. The stars of the galaxy and the clouds of gas have the
+    /// light `far` there.
+    pub fn seen(&self, way: Vec3, far: Vec3) -> Vec3 {
+        if let Some(around) = &self.around
+            && way.z < -HORIZON
+        {
+            return around.land();
+        }
+        let (own, seen) = self.light(way);
+        match &self.around {
+            Some(around) => around.shown(way, own, far * seen),
+            None => own + far * seen,
+        }
+    }
+
     /// One side of the sky. `facing` is the middle of the side, and `right` and
     /// `top` are the directions along it.
     fn picture(&self, [facing, right, top]: [Vec3; 3]) -> TextureIr {
@@ -272,9 +334,9 @@ impl Sky {
         let mut texels = Vec::with_capacity(side * side * 4);
         for y in 0..side {
             for x in 0..side {
-                let (own, seen) = self.light(way(share(x, side), share(y, side)));
                 let gas = self.haze * between(&haze, x, y, side);
-                let all = own + (stars[y * side + x] + gas) * seen;
+                let far = stars[y * side + x] + gas;
+                let all = self.seen(way(share(x, side), share(y, side)), far);
                 // A little noise hides the steps between two dark colours.
                 let noise = lattice([x as i32, y as i32, 0], self.seed) - 0.5;
                 texels.extend(
@@ -285,6 +347,62 @@ impl Sky {
             }
         }
         texture(SKY_SIDE, texels)
+    }
+}
+
+impl Around {
+    /// How much of the day's light there is, from 0 at night to 1. The air is bright for a while
+    /// before the star rises and after it sets.
+    pub fn day(&self) -> f32 {
+        match self.air {
+            Some(_) => smooth(-0.12, 0.20, self.sun.z),
+            None => self.direct(),
+        }
+    }
+
+    /// How much of the light of the star itself reaches the ground, from 0 to 1.
+    pub fn direct(&self) -> f32 {
+        let [low, high] = match self.air {
+            Some(_) => [-0.02, 0.12],
+            None => [-0.005, 0.005],
+        };
+        smooth(low, high, self.sun.z)
+    }
+
+    /// How much of the colour of [`Self::low_light`] the air gives the light, from 0 to 1. It is
+    /// most when the star is at the horizon.
+    pub fn dusk(&self) -> f32 {
+        self.air
+            .map_or(0.0, |_| (-(self.sun.z / 0.14).powi(2)).exp())
+    }
+
+    /// The colour that is left of white light when it comes from the star to the ground.
+    pub fn low_light(&self) -> Vec3 {
+        Vec3::ONE.lerp(DUSK, self.dusk())
+    }
+
+    fn land(&self) -> Vec3 {
+        self.ground * (NIGHT_GROUND + (1.0 - NIGHT_GROUND) * self.day())
+    }
+
+    /// The light from the direction `way`. The suns, the planets and the moons have the light
+    /// `own` there without the air, and what is behind them has `far`.
+    fn shown(&self, way: Vec3, own: Vec3, far: Vec3) -> Vec3 {
+        let sky = match self.air {
+            None => own + far,
+            Some(color) => {
+                let (day, dusk) = (self.day(), self.dusk());
+                // There is more air in the line of sight near the horizon.
+                let low = (1.0 - way.z.clamp(0.0, 1.0)).powi(5);
+                let sunward = Vec3::new(self.sun.x, self.sun.y, 0.0).normalize_or_zero();
+                let toward = (0.5 + 0.5 * way.dot(sunward)).powi(2);
+                let air = color.lerp(Vec3::ONE, 0.5 * low) * (0.7 + 0.3 * low) * day;
+                let air = air.lerp(DUSK, dusk * low * toward * 0.9);
+                // The bright air hides the stars, and only the bodies are seen through it.
+                air + own * Vec3::ONE.lerp(DUSK, dusk * low) + far * (1.0 - day).powi(3)
+            }
+        };
+        sky.lerp(self.land(), smooth(-HORIZON, HORIZON, -way.z))
     }
 }
 
@@ -528,7 +646,8 @@ fn away(from: [i64; 3], to: [i64; 3]) -> DVec3 {
     DVec3::from_array(std::array::from_fn(|axis| (to[axis] - from[axis]) as f64))
 }
 
-fn turned(rotation: sim::DetQuat) -> DQuat {
+/// The rotation `rotation` of a body.
+pub fn turned(rotation: sim::DetQuat) -> DQuat {
     let [x, y, z, w] = rotation.unit();
     DQuat::from_xyzw(x, y, z, w)
 }
@@ -713,7 +832,7 @@ fn layered(at: Vec3, seed: u32, layers: u32) -> f32 {
 }
 
 /// 0 below `low`, 1 above `high`, and a smooth step between them.
-fn smooth(low: f32, high: f32, at: f32) -> f32 {
+pub fn smooth(low: f32, high: f32, at: f32) -> f32 {
     let share = ((at - low) / (high - low)).clamp(0.0, 1.0);
     share * share * (3.0 - 2.0 * share)
 }

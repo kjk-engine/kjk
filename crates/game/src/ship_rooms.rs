@@ -144,7 +144,8 @@ pub fn model(name: &str, inside: &Inside) -> (ModelIr, BTreeMap<String, TextureI
             let mut mesh = MeshIr {
                 lightmap: Some(light.clone()),
                 ambient: [0.0; 3],
-                diffuse: [0.0; 3],
+                // The star shines in through the windows (`exterior_sun`).
+                diffuse: [1.0; 3],
                 shadow: true,
                 ..course::mesh(texture)
             };

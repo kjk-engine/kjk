@@ -123,7 +123,10 @@ pub(crate) struct Start {
     /// `sandbox`, the same in the Star Forge's partly lit hall (the main
     /// menu options' Debug), with a terminal that edits the character, or
     /// `ja:LEVEL`, a Jedi Academy level such as `ja:t1_sour`, to walk in, or
-    /// `rooms:SHIP`, the rooms inside of a ship such as `rooms:freighter`.
+    /// `rooms:SHIP`, the rooms inside of a ship such as `rooms:freighter`. `rooms:freighter@90`
+    /// turns the ship by 90 degrees, so that the star shines through other windows. Or it is
+    /// `port:PLANET`, the port on a planet such as `port:dantooine`. `port:dantooine@18` shows it at 18
+    /// o'clock there, when the star goes down.
     /// `kjk play`'s is `course` when it is left out
     #[arg(long)]
     pub(crate) stage: Option<String>,

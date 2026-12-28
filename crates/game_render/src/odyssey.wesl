@@ -75,6 +75,8 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
     parallax_uv, parallax_wall, parallax_wall_colour, parallax_wall_level
 };
 import kjk::odyssey_contact_shadow::{screen_contact_shadow};
+@if(EXTERIOR_SUN) import kjk::odyssey_exterior_sun::{sun_through_windows};
+@if(EXTERIOR_SUN) import kjk::odyssey_shadows::{SUN_RADIUS};
 import kjk::odyssey_water::{water_shine};
 @if(WATER_SURFACE) import kjk::odyssey_water::{
     sample_cellular_foam, sample_water_sdf, shore_coast_warp_m, water_caustics, water_modern,
@@ -1392,6 +1394,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
                     }
 }
+@if(EXTERIOR_SUN) {
+                    if facing > 0.0 && radius >= SUN_RADIUS {
+                        kept = kept * sun_through_windows(position, direction);
+                    }
+}
                     diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
                 }
             }
@@ -1447,6 +1454,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 } @else {
                     kept = light_visibility(i, light, position, surface_normal, near);
 }
+                }
+}
+@if(EXTERIOR_SUN) {
+                if facing > 0.0 && radius >= SUN_RADIUS {
+                    kept = kept * sun_through_windows(position, direction);
                 }
 }
                 diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;

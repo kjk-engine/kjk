@@ -22,9 +22,11 @@ use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use kjk_game::exterior_sun::{Rooms, SunlitRooms};
 use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneSwap};
+use kjk_game::lights::AreaLight;
 use kjk_game::model_fx::ModelFx;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact};
@@ -288,13 +290,18 @@ pub fn load<H: RenderHub>(
         commands.spawn((axes, Visibility::default())).id()
     });
     let catalog = swap.level.vehicles();
-    let mut spawn = |ready: &Ready| {
+    // The star shines into the rooms of a ship through the windows alone. A ship is in the light
+    // of the star itself, also when somebody sees it from the room of another one.
+    let mut spawn = |ready: &Ready, windowed: bool| {
         looks.seed = looks.seed.wrapping_add(1);
         let models = <H::Models as ModelsParam>::models(&mut models);
         let mut spawning = Spawning {
             spawner: models.spawner(
                 (&ready.textures, None),
-                scene.area_light(),
+                AreaLight {
+                    windowed,
+                    ..scene.area_light()
+                },
                 Batch::default(),
             ),
             hazes: &mut hazes,
@@ -319,7 +326,7 @@ pub fn load<H: RenderHub>(
             let Some(ready) = model_of(&mut looks.classes, vehicle, &swap) else {
                 continue;
             };
-            let spawned = spawn(ready);
+            let spawned = spawn(ready, false);
             let shown = Shown {
                 class: craft.class,
                 parts: Parts::of(vehicle, &spawned, ready.place.rotation),
@@ -337,7 +344,8 @@ pub fn load<H: RenderHub>(
         let inside = (vehicle.inside.as_ref()).filter(|_| cockpit.0 == Some(*id));
         match (inside, shown.room.is_some()) {
             (Some(inside), false) => {
-                shown.room = rooms_of(&mut looks.classes, vehicle, inside).map(&mut spawn);
+                let ready = rooms_of(&mut looks.classes, vehicle, inside);
+                shown.room = ready.map(|ready| spawn(ready, true));
             }
             (None, true) => rooms.extend(shown.room.take()),
             _ => {}
@@ -372,7 +380,7 @@ pub fn load<H: RenderHub>(
                 socket: socket(hardpoint, &shown.spawned.model.placed.ir, shown.place),
                 own: ready.place,
                 turret: gunner.map(|seat| (hardpoint.clone(), seat)),
-                spawned: spawn(ready),
+                spawned: spawn(ready, false),
             };
             shown.fitted.insert(hardpoint.id, fitted);
         }
@@ -476,10 +484,12 @@ fn model_in<'l>(
 
 /// Puts every model where its craft is, and moves its wheels or its legs. The
 /// places count from the render origin, which is near the camera, so that a ship
-/// far from the middle of its area does not tremble.
+/// far from the middle of its area does not tremble. The sunlight in the rooms around the
+/// camera moves with them.
 pub fn place(
     mut looks: ResMut<Looks>,
-    crafts: Res<DrawnCrafts>,
+    (crafts, swap): (Res<DrawnCrafts>, Res<SceneSwap>),
+    mut sunlit: ResMut<SunlitRooms>,
     origin: Option<Res<RenderOrigin>>,
     time: Res<Time>,
     (mut transforms, mut seen): (Query<&mut Transform>, Query<&mut Visibility>),
@@ -511,6 +521,14 @@ pub fn place(
             && let Ok(mut transform) = transforms.get_mut(room.root)
         {
             *transform = place;
+            let inside = (swap.level.vehicles().vehicle(shown.class))
+                .and_then(|vehicle| vehicle.inside.clone());
+            let axes = Transform::from_rotation(game_to_bevy());
+            sunlit.0 = inside.map(|inside| Rooms {
+                ship: shown.class,
+                inside,
+                from_world: (axes * place).compute_affine().inverse(),
+            });
         }
         (shown.parts).animate(&mut shown.spawned, craft, clock, &mut transforms);
     }

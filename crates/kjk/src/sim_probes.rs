@@ -326,6 +326,8 @@ const GROUPS: &[Group] = &[
     ("hands and feet", kjk_game::limbs::probes::probes),
     ("riders", game_vehicles::rider_probes::probes),
     ("light in rooms", kjk_game::ship_rooms::probes),
+    ("sunlight in rooms", kjk_game::exterior_sun::probes::probes),
+    ("day and night at ports", day_and_night),
     ("vehicles in KOTOR's mode", kjk_game::combat_modes::seat_probes),
     ("joystick", kjk_game::joystick::probes),
     ("vehicle network", vehicle_probes::network::probes),
@@ -444,6 +446,12 @@ const GROUPS: &[Group] = &[
     ("power registry", crate::power_registry_probes::probes),
     ("saber styles", crate::saber_styles_probes::probes),
 ];
+
+/// The sky and the light of the ports on planets, whose records need no files of a game.
+fn day_and_night() -> sim::probe::Checks {
+    let ports = kjk_game::installs::stage_ports_of(crate::engine());
+    kjk_game::port_sky::probes::probes(ports)
+}
 
 /// The scripts' and conversations' clips (`session::clip_probes`), on K1's
 /// and TSL's data where this machine has the installs.

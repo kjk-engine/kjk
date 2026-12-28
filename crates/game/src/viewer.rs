@@ -302,6 +302,11 @@ pub struct LoadedScene {
     /// The area's sun as a mod sets it (`sun`), in place of the game's; `None`
     /// keeps the game's.
     pub sun: Option<level_data::area::Sun>,
+    /// It is the room inside of a ship, so its sun shines into it through
+    /// its windows alone (`exterior_sun`).
+    pub windowed: bool,
+    /// It is a port, and its sky was painted for this moment of the galaxy's time (`port_sky`).
+    pub sky_ms: Option<u64>,
     /// A module's creatures, to move and animate as the sim has them.
     pub creature_views: Vec<CreatureView>,
     /// In a play scene, every character's weapon models (`weapons::arm`).
@@ -519,6 +524,7 @@ impl LoadedScene {
             dark_unlit: self.baked && self.dark_unlit,
             baked: self.baked,
             fitted: crate::light_mode::wanted_in_mode(self.lighting_mode),
+            windowed: self.windowed,
         }
     }
 }
@@ -5387,6 +5393,8 @@ pub fn module_scene_with(
         instance_models,
         lamps,
         sun,
+        windowed: false,
+        sky_ms: None,
         creature_views,
         arms: BTreeMap::new(),
         sound: None,

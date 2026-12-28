@@ -22,6 +22,7 @@ crates" on, is for people who work on kjk.
   "Travel to other places"). A campaign does not have it yet.
 - In open space the suns, planets and moons move smoothly over the sky, and they grow while
   a ship flies to them.
+- The landing ports on planets and moons have day and night (`docs/SERVER.md`, "The world").
 - A generator makes up star systems around Halvane. A ship can jump to them as to any
   other star system.
 - `kjk mod check` checks every record and names each mistake.
@@ -530,7 +531,8 @@ None of the four depends on `sim`. `Level::with_universe` gives a level its cata
 `crates/sim/src/script/sites.rs` decides which sites the galaxy map offers and takes
 the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
 `crates/game/src/space_sky.rs` paints the sky. In open space `crates/game/src/space_bodies.rs`
-moves the suns, planets and moons over it.
+moves the suns, planets and moons over it. `crates/game/src/port_sky.rs` works out the sky and the
+light over a port on a planet.
 
 The checks are the groups `star systems`, `mods and space` and `planets of the games` of `kjk sim
 probes`. The last one needs the installed games, because it compares the records with

@@ -30,6 +30,7 @@ mod shots;
 pub use riders::probes as rider_probes;
 
 use bevy::prelude::*;
+use kjk_game::exterior_sun::{SunShines, SunlitRooms};
 use kjk_game::hud_api::{OwnView, PlayViewDrawn, PresentedSnapshot};
 use kjk_game::model_spawn::RenderHub;
 use kjk_game::teardown;
@@ -50,6 +51,7 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
         app.init_resource::<looks::Looks>()
             .init_resource::<shots::Shots>()
             .init_resource::<jumps::Streaks>()
+            .init_resource::<SunlitRooms>()
             .add_systems(
                 PostUpdate,
                 (
@@ -62,6 +64,7 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
                     .chain()
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .after(PlayViewDrawn)
+                    .before(SunShines)
                     .before(TransformSystems::Propagate),
             )
             .add_systems(

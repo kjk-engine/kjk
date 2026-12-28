@@ -136,7 +136,7 @@ While nothing is chosen, this key still switches the leader.
   the 20 nearest star systems.
 - Every planet, moon and station without a ship's hull has a landing port in this game. A port
   is a flat field with 16 landing places. The ports are those of `kjk-server`
-  (`docs/SERVER.md`).
+  (`docs/SERVER.md`). A port on a planet or a moon has day and night.
 - A ship can also land in the areas of the game whose records have landing places. So far this is
   the courtyard on Dantooine in KOTOR. The area loads while the ship flies down. The player can
   get out and walk around. Doors and scripts that lead to another area do nothing in this game,
@@ -413,7 +413,26 @@ and an engine hall. The station has a hall, a workshop, a cantina, a store, a co
 airlocks. The escape pods and the boarding pod have no rooms, because nobody can stand in them.
 
 `kjk play --stage rooms:freighter` shows the rooms of a ship without a flight. The name behind the
-colon is the name of a ship of kjk or the ID of a record.
+colon is the name of a ship of kjk or the ID of a record. `rooms:freighter@90` turns the ship by 90
+degrees to its left, so that the star shines through other windows.
+
+#### Sunlight in the rooms
+
+The star shines through the windows into the rooms of a ship. The patches of sunlight move over the
+floor, the walls and the furniture when the ship turns. They have soft edges, which become wider with
+the distance from the window. The walls and the solid boxes of the furniture throw shadows. The star
+gives no light while the shutters of the windows are closed, as in a jump. A player sees this light in
+the room that the character walks through and in the rooms around the camera `cockpit`.
+
+Some things are simpler than in reality.
+
+- The sunlight is not thrown back from the floor and the walls.
+- Only the brightest star of a system shines into the rooms.
+- A piece of furniture throws the shadow of its solid boxes, not that of its shapes.
+- The people in the seats are lit without a test for the windows when the player looks through the
+  camera `cockpit`.
+- At most 16 windows let in light at once. When more windows face the star, the game takes those that
+  let in the most.
 
 #### Furniture
 
@@ -1538,6 +1557,9 @@ run into (`world/craft_around.rs`). It also has the doorways between docked ship
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
 `crates/vehicle_api/src/inside.rs` makes the boxes of the rooms from the record.
 `crates/game/src/ship_rooms.rs` makes the model of the rooms and works out the light of the lamps.
+`crates/game/src/exterior_sun.rs` tells the main shader the windows, the walls and the furniture that
+the light of the star meets, and `odyssey_exterior_sun.wesl` works out the light of each point from
+them. The groups `light in rooms` and `sunlight in rooms` of `kjk sim probes` check both.
 `crates/game/src/ship_inside.rs` draws the room inside of a ship, the people in its seats and what is
 outside of its windows. Those people are in the cell of the ship. `Snapshot::with_guests` puts them
 into the snapshots of the room for the view. `crates/game/src/vehicle_use.rs` has the keys, the camera and the poses, and

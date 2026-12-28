@@ -494,6 +494,8 @@ pub(crate) fn build_character_scene(
             instance_models: BTreeMap::new(),
             lamps: Vec::new(),
             sun: None,
+            windowed: false,
+            sky_ms: None,
             creature_views: Vec::new(),
             arms: BTreeMap::new(),
             sound: None,

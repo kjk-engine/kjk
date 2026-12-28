@@ -6,7 +6,8 @@
 //! and the way from there to the room at the moment that is drawn (`CellPicture`).
 //!
 //! In each frame the sky and the light of the star are turned as the ship turns
-//! (`space_view`). The other ships, their missiles and their shots are drawn where they are
+//! (`space_view`). The star shines through the windows, and the patches of its light move over
+//! the floor and the walls (`exterior_sun`). The other ships, their missiles and their shots are drawn where they are
 //! seen from the room ([`look_out`]). The own ship is left out, because the room is drawn in
 //! its place.
 //!
@@ -25,7 +26,7 @@ use std::sync::Arc;
 
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::TextureIr;
-use bevy::math::DVec3;
+use bevy::math::{Affine3A, DVec3};
 use bevy::prelude::*;
 use net::session::client::CellPicture;
 use sim::craft::CraftState;
@@ -35,7 +36,9 @@ use sim::{
 };
 use vehicle_api::{Inside, VehicleCatalog};
 
+use crate::exterior_sun::{Rooms, SunShines, SunlitRooms};
 use crate::net_join::Joined;
+use crate::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
 use crate::ship_rooms;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_view;
@@ -69,6 +72,7 @@ pub fn scene(name: &str, level: &Level, ship: InternId, at: Option<&InGalaxy>) -
         scene.textures.extend(pictures);
     }
     scene.ambient = LAMPS;
+    scene.windowed = true;
     scene
 }
 
@@ -335,6 +339,32 @@ fn close_windows(
     }
 }
 
+/// Lets the star shine into the room that is drawn, unless its shutters are closed.
+fn let_in(
+    (swap, origin): (Res<SceneSwap>, Option<Res<RenderOrigin>>),
+    models: Query<(&Name, &Visibility), Without<Camera>>,
+    mut sunlit: ResMut<SunlitRooms>,
+) {
+    let level = &swap.level;
+    let Some(ship) = level.ship_around() else {
+        return;
+    };
+    let is_shutter = |name: &Name| name.as_str() == ship_rooms::SHUTTERS;
+    let is_dark = (models.iter())
+        .any(|(name, visibility)| is_shutter(name) && *visibility != Visibility::Hidden);
+    let vehicle = level.vehicles().vehicle(ship).filter(|_| !is_dark);
+    let Some(inside) = vehicle.and_then(|vehicle| vehicle.inside.clone()) else {
+        return;
+    };
+    let middle = to_bevy_exact(DVec3::ZERO, origin.as_deref());
+    let room = Affine3A::from_rotation_translation(game_to_bevy(), middle);
+    sunlit.0 = Some(Rooms {
+        ship,
+        inside,
+        from_world: room.inverse(),
+    });
+}
+
 pub struct ShipInsidePlugin;
 
 impl Plugin for ShipInsidePlugin {
@@ -349,6 +379,14 @@ impl Plugin for ShipInsidePlugin {
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
             )
                 .run_if(resource_exists::<OwnView>)
+                .run_if(resource_exists::<SceneSwap>),
+        )
+        .init_resource::<SunlitRooms>()
+        .add_systems(
+            PostUpdate,
+            let_in
+                .after(close_windows)
+                .before(SunShines)
                 .run_if(resource_exists::<SceneSwap>),
         );
     }
