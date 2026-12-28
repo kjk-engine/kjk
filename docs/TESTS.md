@@ -1,6 +1,6 @@
 # The approved tests (`crates/approved_tests`)
 
-The only permanent tests (AGENT.md), each a scenario the owner approved by
+The only permanent tests (AGENTS.md), each a scenario the owner approved by
 name (2026-09-30; `script_vm`, `weapon_holdings`, `gui_layouts` and
 `ui_loot` 2026-10-01; the three `dialogue_…` and `ragdoll_physics`
 2026-10-02; `blank_cells_name_nothing` proposed 2026-10-02; `use_actions`

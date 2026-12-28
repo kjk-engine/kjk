@@ -14,6 +14,7 @@ use mod_manager::access::{self, Access, Caller, Change, Mode};
 use mod_manager::checker::SharedChecks;
 use mod_manager::issues::{self, InstallCheck, Issue, Replaced};
 use mod_manager::live::{self, ClientFlag};
+#[cfg(feature = "rig")]
 use mod_manager::making::Maker;
 use mod_manager::pending::{self, Reason, Status};
 use mod_manager::scan::Checks;
@@ -966,6 +967,7 @@ impl<'a> Mcp<'a> {
     }
 
     /// The server with the tools that make mods, which `maker` does.
+    #[cfg(feature = "rig")]
     pub(crate) fn with_maker(self, maker: &'a dyn Maker) -> Mcp<'a> {
         Mcp {
             server: self.server.with_maker(Some(maker)),

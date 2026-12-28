@@ -33,7 +33,7 @@ this file the same way.
   - A path that starts with `src/` is the playable reconstruction. It is
     not proven byte for byte.
   - This file gives no memory addresses of the original, as the rule in
-    `AGENT.md` asks. A function is found by its name and its path. An
+    `AGENTS.md` asks. A function is found by its name and its path. An
     unnamed field is named by its offset in its object, because the
     decompilation gives it no other name.
 - **kjk's code.** kjk paths are relative to this repository's root. The line
@@ -81,7 +81,7 @@ confirmed and partly right correction. These are the main ones.
 - **R21.** The reset at a mode switch belongs in the function that runs on
   every locomotion switch, which can reach the legs and torso.
 - **Tests.** Every proposed test is now an approved test in
-  `crates/approved_tests`, as `AGENT.md` requires.
+  `crates/approved_tests`, as `AGENTS.md` requires.
 
 ## Implementation status on 10 December 2026
 
