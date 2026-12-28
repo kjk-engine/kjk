@@ -434,6 +434,12 @@ fn rolls() -> Result<String, String> {
 /// Dexterity modifier and Awareness turns the ship 8% faster, and there is a limit.
 fn crew_and_cargo() -> Result<String, String> {
     let mut fight = flight()?;
+    // The player begins with skills. At first the pilot has none.
+    crate::repairs::train(&mut fight.drive, |sheet| {
+        sheet.abilities[Ability::Dexterity as usize] = 10;
+        sheet.skills[skills::AWARENESS] = 0;
+    })?;
+    fight.wait(0.1);
     let plain = stats(&mut fight)?;
     let own = fight.drive.craft;
     let loaded = |fight: &mut Fight, kg: f32| -> Result<CraftStats, String> {
