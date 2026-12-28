@@ -964,8 +964,8 @@ fn art_at(uv: vec2<f32>) -> vec4<f32> {
 
 // The prepass and the main pass must place every texel at the same depth:
 // the main pass draws only where its depth is at least the prepass's, and
-// the flora's main pass on the Ultra path only where it is equal
-// (`GRASS_DEPTH_EQUAL`). Without `@invariant` the two pipelines may compute the position with
+// the main pass of the flora and of the hanging plants on the Ultra path
+// only where it is equal (`GRASS_DEPTH_EQUAL`). Without `@invariant` the two pipelines may compute the position with
 // different rounding, and whole tufts then went missing from the main pass,
 // showing the clear colour.
 @if(!GRASS_STRAND && !GRASS_HANG_LEAF) {
@@ -1332,6 +1332,13 @@ fn change_in(in: Varyings) -> f32 {
 }
 }
 
+@if(GRASS_STRAND || GRASS_HANG_LEAF) {
+/// How much of a hanging plant `dist` metres from the eye is left.
+fn hang_fade(dist: f32) -> f32 {
+    return 1.0 - smoothstep(sqrt(grass.shape.z), sqrt(grass.shape.y), dist);
+}
+}
+
 @if(GRASS_STRAND) {
 @group(constants::MATERIAL_BIND_GROUP) @binding(12) var relief_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(13) var leaf_maps_texture: texture_2d<f32>;
@@ -1416,7 +1423,7 @@ fn strand_ribbon(world_from_local: mat4x4<f32>, a: Attributes, eye: vec3<f32>, s
     let half_w = max(abs(a.rock_radius.w) * taper, min_px);
     let edge_sign = select(-1.0, 1.0, a.rock_radius.w >= 0.0);
     let world = center + side * (edge_sign * half_w);
-    let fade = 1.0 - smoothstep(38.0, 52.0, dist);
+    let fade = hang_fade(dist);
     return StrandRibbon(world, side, front, fade);
 }
 }
@@ -1474,6 +1481,8 @@ struct Varyings {
 }
 
 struct HangLeafPos {
+    // In the scene root's space.
+    local: vec3<f32>,
     world: vec3<f32>,
     normal: vec3<f32>,
     uv: vec2<f32>,
@@ -1494,15 +1503,14 @@ fn leaf_corner_of(a: Attributes) -> u32 {
     return a.vertex_index - mesh_bindings::mesh[a.instance_index].first_vertex_index;
 }
 
-fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32, eye: vec3<f32>, seconds: f32) -> HangLeafPos {
-    let _unused_t = seconds;
+fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32) -> HangLeafPos {
     let max_c = max(hang_leaf_shapes.counts.x, 1u);
     let inst_idx = vertex_index / max_c;
     let corner = vertex_index - inst_idx * max_c;
     // The piece's mesh is drawn for its size class, so corners past its own
     // clusters collapse to degenerate zero triangles (`leaf_size_class`).
     if inst_idx >= arrayLength(&hang_leaves) {
-        return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0));
+        return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0));
     }
     let inst = hang_leaves[inst_idx];
     let variant = min(u32(floor(inst.pack.w)), max(hang_leaf_shapes.counts.y, 1u) - 1u);
@@ -1510,7 +1518,7 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32, eye: vec3<f3
 
     // Trailing padded corners of shorter variants collapse to degenerate zero triangles.
     if dot(v.norm_shade.xyz, v.norm_shade.xyz) < 1e-6 {
-        return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0));
+        return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0));
     }
 
     let y_dir = normalize(inst.y_along.xyz);
@@ -1526,10 +1534,11 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32, eye: vec3<f3
         vec4<f32>(local_pos, 1.0),
     ).xyz;
     let world_n = normalize((world_from_local * vec4<f32>(local_n, 0.0)).xyz);
-    let dist = length(eye - world);
-    let fade = 1.0 - smoothstep(38.0, 52.0, dist);
+    let dist = length(view.world_position - world);
+    let fade = hang_fade(dist);
     let sky = fract(inst.pack.w);
     return HangLeafPos(
+        local_pos,
         world,
         world_n,
         v.uv_pad.xy,
@@ -1698,8 +1707,7 @@ fn fragment(in: Varyings) {
 fn vertex(attributes: Attributes) -> Varyings {
     let v_idx = leaf_corner_of(attributes);
     let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
-    let eye = select(view.world_position, clock_list.eye.xyz, clock_list.eye.w > 0.5);
-    let h = hang_leaf_eval(world_from_local, v_idx, eye, clock_list.now.x);
+    let h = hang_leaf_eval(world_from_local, v_idx);
     var out: Varyings;
     if h.fade <= 0.0 {
         out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -1711,11 +1719,11 @@ fn vertex(attributes: Attributes) -> Varyings {
 @if(MOTION_VECTOR_PREPASS) {
     out.world_position = h.world;
     let previous_from_local = mesh_functions::get_previous_world_from_local(attributes.instance_index);
-    let last_view = previous_view_uniforms.view_from_world;
-    let turn = mat3x3<f32>(last_view[0].xyz, last_view[1].xyz, last_view[2].xyz);
-    let last_eye = -(transpose(turn) * last_view[3].xyz);
-    let prev = hang_leaf_eval(previous_from_local, v_idx, last_eye, clock_list.now.y);
-    out.previous_world_position = prev.world;
+    // The leaf holds still, but the scene's root may move.
+    out.previous_world_position = mesh_functions::mesh_position_local_to_world(
+        previous_from_local,
+        vec4<f32>(h.local, 1.0),
+    ).xyz;
 }
     return out;
 }
@@ -2522,9 +2530,11 @@ fn hidden(attributes: Attributes) -> Varyings {
 
 @fragment
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
+@if(!GRASS_DEPTH_EQUAL) {
     if !kept(1.0, in.fade, -1.0, in.position.xy) {
         discard;
     }
+}
     let flags = u32(grass.shape.w);
     let has_lightmap = (flags & LIGHTMAPPED) != 0u;
     let is_linear_lightmap = has_lightmap && (flags & LINEAR_LIGHTMAP) != 0u;
@@ -2662,8 +2672,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 fn vertex(attributes: Attributes) -> Varyings {
     let v_idx = leaf_corner_of(attributes);
     let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
-    let eye = select(view.world_position, clock_list.eye.xyz, clock_list.eye.w > 0.5);
-    let h = hang_leaf_eval(world_from_local, v_idx, eye, clock_list.now.x);
+    let h = hang_leaf_eval(world_from_local, v_idx);
     var out: Varyings;
     if h.fade <= 0.0 {
         out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -2702,9 +2711,11 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
         textureSampleBias(art_texture, art_sampler, in.uv, view.mip_bias),
         has_art,
     );
+@if(!GRASS_DEPTH_EQUAL) {
     if !kept(tex.a, in.fade, -1.0, in.position.xy) {
         discard;
     }
+}
 
     let has_lightmap = (flags & LIGHTMAPPED) != 0u;
     let is_linear_lightmap = has_lightmap && (flags & LINEAR_LIGHTMAP) != 0u;

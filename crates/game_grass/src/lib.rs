@@ -925,15 +925,15 @@ impl Material for GrassMaterial {
             let entry = if hidden { "hidden" } else { "vertex" };
             descriptor.vertex.entry_point = Some(entry.into());
         }
-        // On the Ultra path the flora's prepass has already chosen every
-        // plant pixel: the alpha test and the fade's dither, and its depth.
-        // So a view with a depth prepass draws the flora's main pass on that
-        // depth (`Equal`), with no alpha test and no discard
+        // On the Ultra path the prepass of the flora and of the hanging
+        // plants has already chosen every plant pixel: the alpha test and
+        // the fade's dither, and its depth. So a view with a depth prepass
+        // draws their main pass on that depth (`Equal`), with no alpha test and no discard
         // (`GRASS_DEPTH_EQUAL`). The GPU then shades only the pixels the
         // prepass kept, and Apple's hidden-surface removal works in that
         // pass. Both passes work out the position with the same math, and
         // it is `@invariant`, so the two depths are the same to the bit.
-        let depth_equal = shaped
+        let depth_equal = (shaped || strand != 0)
             && !prepass
             && !hidden
             && key.bind_group_data.contact
@@ -1321,11 +1321,11 @@ fn square_of(tuft: &Tuft, side: f32) -> (i32, i32) {
 }
 
 /// How far a camera can be from the middle of a chunk's box before none of
-/// its tufts is within `FAR_M`, where the shader has faded them out. A
+/// its plants is within `far`, where the shader has faded them out. A
 /// chunk farther away than that is not drawn (`VisibilityRange`), which
 /// leaves the picture as it was.
-fn chunk_range(bounds: &Aabb) -> VisibilityRange {
-    let end = FAR_M + Vec3::from(bounds.half_extents).length();
+fn chunk_range(bounds: &Aabb, far: f32) -> VisibilityRange {
+    let end = far + Vec3::from(bounds.half_extents).length();
     VisibilityRange {
         start_margin: 0.0..0.0,
         end_margin: end..end,
@@ -1726,7 +1726,7 @@ fn spawn(
                     initial_visibility,
                     (&mut meshes, &material),
                 );
-                let range = chunk_range(&bundle.3);
+                let range = chunk_range(&bundle.3, FAR_M);
                 let entity = commands.spawn((bundle, range, CellMember(cell))).id();
                 if !is_active {
                     commands.entity(entity).insert(DormantCell);
@@ -2273,6 +2273,10 @@ pub fn culling_probes() -> Checks {
         ),
         ("grass_no_auto_aabb_keeps_sway_margin", kept_bounds_probe()),
         ("grass_distance_cull_respects_far_m", far_range_probe()),
+        (
+            "hanging_boxes_hold_every_corner",
+            hanging_strands::boxes_probe(),
+        ),
         ("grass_mips_use_040_cutoff_and_restore_classic", art_probe()),
         ("flora_cull_lists_hold_every_plant", cull_lists_probe()),
         (
@@ -2454,7 +2458,7 @@ fn kept_bounds_probe() -> Result<String, String> {
         )
     });
     let wanted = bundle.3;
-    let range = chunk_range(&wanted);
+    let range = chunk_range(&wanted, FAR_M);
     let chunk = world.spawn((bundle, range.clone())).id();
     app.update();
     app.update();
@@ -2498,7 +2502,7 @@ fn far_range_probe() -> Result<String, String> {
     for square in chunks(&tufts, CHUNK_M) {
         let mine: Vec<Tuft> = square.iter().map(|&index| tufts[index]).collect();
         let bounds = bounds(&mine, 1.0, 1.5);
-        let range = chunk_range(&bounds);
+        let range = chunk_range(&bounds, FAR_M);
         ends.push(range.end_margin.end);
         let middle = Vec3::from(bounds.center);
         for tuft in &mine {
