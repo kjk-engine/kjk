@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `373b11bb67166d33`.
+Edition `9c4d6190827c1e76`.
 
 ## Contents
 
@@ -324,6 +324,7 @@ Edition `373b11bb67166d33`.
   - [Seats](#vehicles-seats)
   - [Touching Down](#vehicles-landing)
   - [Docking](#vehicles-dock)
+  - [Tow Lines](#vehicles-tow)
   - [Escape Pods](#vehicles-pods)
   - [Guns and Damage](#vehicles-guns)
   - [Sensors](#vehicles-sensors)
@@ -13885,6 +13886,50 @@ A ship lets down its ramp when it stands on the ground and is not faster than 0.
 
 <sub>Source: ours. Code: `sim::world::craft_docks::ramps_down`.</sub>
 
+### <a id="vehicles-tow"></a>Tow Lines
+
+A ship with a tow line can take a ship that is out of action, a ship with nobody in it or an
+object in tow. The pilot presses the key for the special part. The line takes hold of the target
+that the missiles are being locked on, or else of the nearest one that it reaches. It does not
+take hold of anything that is faster than 40 m/s relative to the ship. The next press of the key
+lets it go.
+
+The line keeps the same room between the two. It pulls when they are farther apart and pushes
+when they are closer. How far it reaches, how much room it leaves and how strong it is are in the
+record of the part. A heavy wreck makes the ship slow. The line tears when the two are more than
+1.25 times as far apart as it reaches. It also lets go when one of the two docks, lands or
+sets out on a way, and when somebody flies the other ship again.
+
+<a id="vehicles-tow-speed-m-s"></a>**Relative Speed for a Tow Line** = **40 m/s** · `vehicles.tow.speed_m_s`
+
+A tow line takes hold only of something that is not faster than 40 m/s relative to the ship.
+
+<sub>Source: ours. Code: `sim::world::craft_tows::nearest`.</sub>
+
+<a id="vehicles-tow-follow-share-s"></a>**Correction of the Distance on a Tow Line** = **0.8** · `vehicles.tow.follow_share_s`
+
+A tow line makes up 0.8 times the difference to its length in each second, but it never pulls faster than its record says.
+
+<sub>Source: ours. Code: `sim::world::craft_tows::pulled`.</sub>
+
+<a id="vehicles-tow-calm-share-s"></a>**Calming on a Tow Line** = **0.6** · `vehicles.tow.calm_share_s`
+
+What a ship tows loses 0.6 times its sideways speed and its spin in each second, as seen from the ship.
+
+<sub>Source: ours. Code: `sim::world::craft_tows::pulled`.</sub>
+
+<a id="vehicles-tow-turn-deg-s"></a>**Turning on a Tow Line** = **15 deg/s** · `vehicles.tow.turn_deg_s`
+
+What a ship tows turns its nose to the ship with 15 deg/s.
+
+<sub>Source: ours. Code: `sim::world::craft_tows::faces`.</sub>
+
+<a id="vehicles-tow-tears-share"></a>**Distance at Which a Tow Line Tears** = **1.25** · `vehicles.tow.tears_share`
+
+A tow line tears when the two are more than 1.25 times as far apart as it reaches.
+
+<sub>Source: ours. Code: `sim::world::craft_tows::over`.</sub>
+
 ### <a id="vehicles-pods"></a>Escape Pods
 
 A character leaves a ship in space with one of its escape pods. Somebody in a seat
@@ -13894,8 +13939,13 @@ one character. It can dock at a station or at another ship, where the character 
 out. Only a station with a workshop gives the ship a new pod.
 
 Some ships break up a while after they were put out of action in space. Everybody in
-their seats leaves in a pod before that. A wreck with somebody aboard and without a
-pod for them stays as it is.
+their seats leaves in a pod before that.
+
+Somebody without a pod drifts in space. That happens to everybody who is still in a seat when
+the ship breaks up. A player in a seat of a ship that is out of action can also leave it like this
+with the same key. The character moves away from the ship with 1.5 m/s. The pilot
+of another ship can take the character on board when the ship is close and has a free seat.
+Nobody who drifts in space is hurt or attacked.
 
 The crew of a ship leaves it when the ship is out of action and no player is aboard. One
 of them leaves every 1.5 seconds for as long as the ship has pods. Their pods
@@ -13907,6 +13957,12 @@ the game is gone after 60 seconds, because somebody picked it up.
 An escape pod leaves its ship with 20 m/s on top of the speed of the ship.
 
 <sub>Source: ours. Code: `sim::world::craft_pods::launch`.</sub>
+
+<a id="vehicles-pods-adrift-m-s"></a>**Speed of a Person Adrift** = **1.5 m/s** · `vehicles.pods.adrift_m_s`
+
+Somebody who leaves a ship in space without a pod moves away from it with 1.5 m/s, on top of the speed of the ship.
+
+<sub>Source: ours. Code: `sim::world::craft_pods::set_adrift`.</sub>
 
 <a id="vehicles-pods-crew-every-ms"></a>**Time between Pods of a Crew** = **1.5 seconds** (`1500 ms`) · `vehicles.pods.crew_every_ms`
 
@@ -14235,7 +14291,8 @@ engineer's seat repairs the part that is damaged the most and needs no key. Ever
 has 1000‰ of its strength when it is whole. A character gives back
 10 ‰ in a second, and 2 ‰ more for each
 point of Repair. In flight a part can be repaired up to 750 ‰.
-A station with a workshop repairs a docked ship completely, its hull too.
+A station with a workshop repairs a docked ship completely, its hull too. A workshop on the
+ground does the same for a vehicle that stands beside it.
 
 <a id="vehicles-repair-reach-m"></a>**Repair Reach** = **1.5 m** · `vehicles.repair.reach_m`
 
@@ -14261,17 +14318,24 @@ A crew can repair a part up to 750 ‰ of its strength. The rest needs a station
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
 
-<a id="vehicles-repair-station-per-s"></a>**Repair Speed of a Station** = **2.5%** (`25 ‰`) · `vehicles.repair.station_per_s`
+<a id="vehicles-repair-station-per-s"></a>**Repair Speed of a Workshop** = **2.5%** (`25 ‰`) · `vehicles.repair.station_per_s`
 
-A station gives the hull and each part of a docked ship 25 ‰ of their strength back in a second.
+A workshop gives the hull and each part of a vehicle 25 ‰ of their strength back in a second.
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
 
 ### <a id="vehicles-workshop"></a>Workshops
 
-A player can change the parts of a vehicle that is docked at a station with a workshop. The
-player pays the price of the new part. The workshop takes the old part for
-×0.5 of its price. It pays less when the part is damaged.
+A player can change the parts of a vehicle that is docked at a station with a workshop, or that
+stands beside a workshop on the ground. There the vehicle has to be slower than
+0.5 m/s. The player pays the price of the new part. The workshop takes the
+old part for ×0.5 of its price. It pays less when the part is damaged.
+
+<a id="vehicles-workshop-stands-m-s"></a>**Speed at a Workshop** = **0.5 m/s** · `vehicles.workshop.stands_m_s`
+
+A workshop on the ground works on vehicles that are not faster than 0.5 m/s.
+
+<sub>Source: ours. Code: `vehicle_api::VehicleCatalog::workshop`.</sub>
 
 <a id="vehicles-workshop-trade-in"></a>**Value of Old Parts** = **×0.5** · `vehicles.workshop.trade_in`
 
@@ -14574,9 +14638,15 @@ In a session, the clients of the players get the other cell when two groups are 
 
 <a id="space-cells-client-wait-ms"></a>**Longest Wait for a Client** = **4 seconds** (`4000 ms`) · `space.cells.client_wait_ms`
 
-Ships that change to another cell wait for the clients of their players for at most 4 seconds.
+Two groups of ships that meet or part change to another cell. They wait for the clients of their players for at most 4 seconds.
 
 <sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-journey-wait-ms"></a>**Longest Wait at a Journey** = **30 seconds** (`30000 ms`) · `space.cells.journey_wait_ms`
+
+A ship that sets out, comes out of a jump, lands or takes off waits until the computers of all players on board have loaded the place. It waits at most 30 seconds.
+
+<sub>Source: ours. Code: `sim::universe_travel`.</sub>
 
 <a id="space-cells-handoff-wait-ms"></a>**Longest Wait After a Change of Server** = **30 seconds** (`30000 ms`) · `space.cells.handoff_wait_ms`
 
@@ -14638,6 +14708,18 @@ A cell that no player needs is stored after 10 seconds.
 
 <sub>Source: ours. Code: `sim::universe_space`.</sub>
 
+<a id="space-cells-most-lively"></a>**Characters That Act All the Time** = **48** · `space.cells.most_lively`
+
+In open space and inside of a ship, only 48 characters act all the time. These are the characters of the players and those nearest to them. An area has no such limit.
+
+<sub>Source: ours. Code: `sim::world::paces`.</sub>
+
+<a id="space-cells-slow-every"></a>**Slow Characters** = **5** · `space.cells.slow_every`
+
+All others there act in one of 5 steps of the game, and then they do as much as in all of these steps.
+
+<sub>Source: ours. Code: `sim::world::paces`.</sub>
+
 ### <a id="space-insides"></a>Rooms Inside of Ships
 
 The record of a ship can describe the room inside of it. While a player is aboard of such a
@@ -14665,18 +14747,21 @@ Traders and other ships fly through a galaxy on their own, whether a player is n
 They appear when they come within 9000 m of the ship of a player, at most
 24 of them in one cell. They go on without being seen when they are more
 than 12000 m away from every player, and when their way close to a place ends.
+When the sensors of the player find such a ship from farther away, it appears at the range of
+the sensors. It disappears so much farther away as the second distance is longer than the
+first one, but never farther away than 20000 m.
 A ship that is out of action does not come back. A new group takes the place of a lost one
 after the time that its record names.
 
 <a id="space-traffic-near-m"></a>**Distance to Appear** = **9000 m** · `space.traffic.near_m`
 
-A ship that flies on its own appears within 9000 m of the ship of a player.
+A ship that flies on its own appears within 9000 m of the ship of a player, or farther away when the player's sensors find it from there.
 
 <sub>Source: ours. Code: `sim::universe_traffic`.</sub>
 
 <a id="space-traffic-far-m"></a>**Distance to Disappear** = **12000 m** · `space.traffic.far_m`
 
-A ship that flies on its own disappears when it is more than 12000 m away from the ships of all players.
+A ship that flies on its own disappears when it is more than 12000 m away from the ships of all players. This distance grows by as much as the distance to appear does.
 
 <sub>Source: ours. Code: `sim::universe_traffic`.</sub>
 

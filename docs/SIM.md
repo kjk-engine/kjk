@@ -609,11 +609,11 @@ ends with `/` names a module and every module under it. Any other entry
 names one module. `lib` is the crate root.
 
 ## Cross-platform check
-The workflow `sim-determinism` compares the results of Linux on x86-64, Linux on
-ARM and macOS on ARM. It makes the same run as below, and also the run of a ship
-(`cargo run -p vehicle_probes --example voyage`). The ship's run ends with a drive of
-10 seconds for each of the other handling models. These are `hover`, `atmosphere`,
-`wheeled`, `walker` and `rail`.
+The workflow `sim-determinism` compares the results of Linux and Windows on x86-64
+with those of Linux and macOS on ARM. It makes the same run as below, and also the run
+of a ship (`cargo run -p vehicle_probes --example voyage`). The ship's run ends with a
+drive of 10 seconds for each of the other handling models. These are `hover`,
+`atmosphere`, `wheeled`, `walker` and `rail`.
 
 The approved test `sim_determinism` (docs/TESTS.md) runs the same run as
 `kjk sim determinism` and requires its final hash to be the one pinned in
