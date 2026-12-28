@@ -11,7 +11,9 @@ use collision::UNIT;
 use sim_core::math::{dot, fmax, sub};
 use sim_core::universe::{CellFrame, CellKind, FramePos, Portal};
 use sim_core::{CellId, SimId};
-use sim_world::craft::CraftBody;
+use sim_world::contacts::{ContactLevel, MAX_CONTACTS};
+use sim_world::craft::{CraftBody, CraftState};
+use vehicle_api::VehicleCatalog;
 
 use crate::Instances;
 use crate::anchor;
@@ -39,6 +41,8 @@ const TOUCH_S: f32 = 0.5;
 /// From this distance on, in metres, the place of a craft that a player only sees is sent less
 /// often.
 const FAR_M: f32 = 8_000.0;
+/// A player sees a craft without any sensors from so many of its radii away.
+const SEEN_RADII: f32 = 200.0;
 
 /// Why a player is sent a cell. A cell with an earlier reason goes first. Only
 /// a cell for which the character waits goes before the windows, because the
@@ -95,6 +99,8 @@ pub struct SeatInterest {
     pub cells: Vec<CellInterest>,
     /// What the player may not know of, in every cell.
     pub hidden: Arc<BTreeSet<SimId>>,
+    /// The crafts that carry goods of which the player may not know.
+    pub sealed: Arc<BTreeSet<SimId>>,
 }
 
 /// What a host adds to the interest of its players. It is empty in KOTOR and
@@ -112,6 +118,20 @@ pub struct AddedInterest {
     /// The entities that a player may not know of. A player's own body cannot
     /// be hidden from that player.
     pub hidden: BTreeMap<Seat, Arc<BTreeSet<SimId>>>,
+    /// In space, a player is sent only what the sensors of the own craft know. A craft that they
+    /// have not found is hidden from the player, with everybody in its seats, and the goods of a
+    /// craft are hidden until they have scanned it.
+    pub by_sensors: bool,
+}
+
+/// The crafts of one cell that are not joined to the player's own one and that nobody named.
+struct Others<'a> {
+    /// How far each of them is from touching the own craft within `TOUCH_S`, and how far away it
+    /// is. The first ones can touch it first.
+    list: Vec<(f32, SimId, f32)>,
+    /// How many of them can touch it, at most `MOST_TOUCHING`.
+    touching: usize,
+    there: &'a Snapshot,
 }
 
 type Snapshots = BTreeMap<CellId, Arc<Snapshot>>;
@@ -332,12 +352,96 @@ impl<'a> Doors<'a> {
         if own.is_some_and(|own| hidden.contains(&own)) {
             Arc::make_mut(&mut hidden).retain(|id| Some(*id) != own);
         }
+        let mut sealed = BTreeSet::new();
+        if let Some(craft) = craft.filter(|_| added.by_sensors) {
+            let home = self.universe.entity_cell(craft);
+            for has in set.0.iter_mut().filter(|has| Some(has.cell) == home) {
+                let (unknown, goods) = self.not_known(has, own, craft, snapshots);
+                has.drawn.retain(|other| !unknown.contains(&other.id));
+                if !unknown.is_empty() {
+                    Arc::make_mut(&mut hidden).extend(unknown);
+                }
+                sealed = goods;
+            }
+        }
         SeatInterest {
             seat,
             body: own,
             cells: set.0,
             hidden,
+            sealed: Arc::new(sealed),
         }
+    }
+
+    /// What the sensors of the craft `own` do not know of the cell `has`: the crafts that they
+    /// have not found, with everybody in their seats, and the crafts whose goods they have not
+    /// scanned. The player sees a craft close by without sensors, and always knows a missile, a
+    /// craft that is about to touch the own one, and a craft with somebody of the group of the
+    /// character `who`.
+    ///
+    /// The list of the sensors has room for `MAX_CONTACTS` crafts, the nearest ones. When it is
+    /// full, nobody knows whether they have found a craft behind the farthest one in the list, and
+    /// the player is sent it.
+    fn not_known(
+        &self,
+        has: &CellInterest,
+        who: Option<SimId>,
+        own: SimId,
+        snapshots: &Snapshots,
+    ) -> (BTreeSet<SimId>, BTreeSet<SimId>) {
+        let (mut unknown, mut goods) = (BTreeSet::new(), BTreeSet::new());
+        let (Some(others), Some(world)) = (
+            self.others(has, Some(own), snapshots),
+            self.universe.cell(has.cell),
+        ) else {
+            return (unknown, goods);
+        };
+        let vehicles = world.sim().level().vehicles();
+        let there = others.there;
+        let factions = &self.universe.campaign().scripts.mods.factions;
+        let group = who.map_or(0, |who| factions.group(who.0));
+        // A character in a seat is in the list of the crafts too, but it has no body there.
+        let mut aboard: BTreeMap<SimId, Vec<SimId>> = BTreeMap::new();
+        for (id, one) in there.crafts.iter().filter(|(_, one)| one.body.is_none()) {
+            if let Some(on) = one.attached {
+                aboard.entry(on.parent).or_default().push(*id);
+            }
+        }
+        let found = there.contacts.of(own);
+        let is_found = |id: SimId| found.iter().any(|contact| contact.craft == id);
+        let farthest = match found.len() < MAX_CONTACTS {
+            true => f32::INFINITY,
+            false => (others.list.iter())
+                .filter(|(_, id, _)| is_found(*id))
+                .map(|(.., apart)| *apart)
+                .fold(0.0, fmax),
+        };
+        for (at, (_, id, apart)) in others.list.iter().enumerate() {
+            let Some(craft) = craft_of(there, *id) else {
+                continue;
+            };
+            let crew = aboard.get(id).map_or(&[][..], Vec::as_slice);
+            let is_friend = group != 0 && crew.iter().any(|id| factions.group(id.0) == group);
+            if craft.missile.is_some() || is_friend {
+                continue;
+            }
+            let level = there
+                .contacts
+                .between(own, *id)
+                .map(|contact| contact.level);
+            let radius = (craft.body.as_ref())
+                .and_then(|body| radius_of(vehicles, body))
+                .unwrap_or(0.0);
+            let is_seen =
+                at < others.touching || *apart <= radius * SEEN_RADII || *apart > farthest;
+            if level.is_none() && !is_seen {
+                unknown.insert(*id);
+                unknown.extend(crew);
+            } else if level != Some(ContactLevel::Scanned) && craft.has_goods() {
+                goods.insert(*id);
+            }
+        }
+        (unknown, goods)
     }
 
     /// The crafts of a cell in space that a player only sees, whose own craft is `own`. The own
@@ -349,25 +453,40 @@ impl<'a> Doors<'a> {
         own: Option<SimId>,
         snapshots: &Snapshots,
     ) -> Vec<Drawn> {
-        let (Some(there), Some(world)) = (snapshots.get(&has.cell), self.universe.cell(has.cell))
-        else {
-            return Vec::new();
-        };
-        let level = world.sim().level();
-        if there.crafts.len() <= MOST_TOUCHING || !matches!(level.kind(), CellKind::Space) {
+        let few = |there: &Arc<Snapshot>| there.crafts.len() <= MOST_TOUCHING;
+        if snapshots.get(&has.cell).is_none_or(few) {
             return Vec::new();
         }
-        let craft = |id: SimId| {
-            let at = there.crafts.binary_search_by_key(&id, |(id, _)| *id).ok()?;
-            Some(&there.crafts[at].1)
+        let Some(others) = self.others(has, own, snapshots) else {
+            return Vec::new();
         };
-        let ship = own.and_then(craft);
+        let mut drawn: Vec<Drawn> = (others.list[others.touching..].iter())
+            .map(|(_, id, apart)| Drawn {
+                id: *id,
+                is_far: *apart > FAR_M,
+            })
+            .collect();
+        drawn.sort_unstable_by_key(|craft| craft.id);
+        drawn
+    }
+
+    /// The crafts of a cell in space, whose own craft is `own`. The own craft is none of them, nor
+    /// what it is joined to, what its crew aims at, or what `always` names. There are none for a
+    /// cell of another kind.
+    fn others<'s>(
+        &self,
+        has: &CellInterest,
+        own: Option<SimId>,
+        snapshots: &'s Snapshots,
+    ) -> Option<Others<'s>> {
+        let there = snapshots.get(&has.cell)?;
+        let level = self.universe.cell(has.cell)?.sim().level();
+        if !matches!(level.kind(), CellKind::Space) {
+            return None;
+        }
+        let ship = own.and_then(|own| craft_of(there, own));
         let body = ship.and_then(|ship| ship.body);
-        let radius = |of: &CraftBody| {
-            let (low, high) = level.vehicles().vehicle(of.class)?.bounds;
-            let far = [0, 1, 2].map(|axis| fmax(-low[axis], high[axis]));
-            Some(dot(far, far).sqrt())
-        };
+        let radius = |of: &CraftBody| radius_of(level.vehicles(), of);
         let mut exact: BTreeSet<SimId> = has.always.iter().copied().chain(own).collect();
         if let Some(ship) = ship {
             exact.extend(ship.attached.map(|on| on.parent));
@@ -381,7 +500,6 @@ impl<'a> Doors<'a> {
             (body.body.pos.metres_f32(), body.body.vel)
         });
         let own_radius = body.as_ref().and_then(radius).unwrap_or(0.0);
-        // How far each craft is from touching the own one within `TOUCH_S`, and how far away it is.
         let mut others: Vec<(f32, SimId, f32)> = Vec::new();
         for (id, craft) in &there.crafts {
             let Some(other) = &craft.body else { continue };
@@ -405,14 +523,11 @@ impl<'a> Doors<'a> {
         let touching = (others.iter().take(MOST_TOUCHING))
             .take_while(|(gap, ..)| body.is_some() && *gap <= 0.0)
             .count();
-        let mut drawn: Vec<Drawn> = (others[touching..].iter())
-            .map(|(_, id, apart)| Drawn {
-                id: *id,
-                is_far: *apart > FAR_M,
-            })
-            .collect();
-        drawn.sort_unstable_by_key(|craft| craft.id);
-        drawn
+        Some(Others {
+            list: others,
+            touching,
+            there,
+        })
     }
 
     /// The open portals of `cell` within `PORTAL_M` metres of `at`, the nearest
@@ -432,6 +547,18 @@ impl<'a> Doors<'a> {
             .map(|(_, portal, other)| (portal, other))
             .collect()
     }
+}
+
+fn craft_of(there: &Snapshot, id: SimId) -> Option<&CraftState> {
+    let at = there.crafts.binary_search_by_key(&id, |(id, _)| *id).ok()?;
+    Some(&there.crafts[at].1)
+}
+
+/// How far the farthest part of a craft is from its middle, in metres.
+fn radius_of(vehicles: &VehicleCatalog, of: &CraftBody) -> Option<f32> {
+    let (low, high) = vehicles.vehicle(of.class)?.bounds;
+    let far = [0, 1, 2].map(|axis| fmax(-low[axis], high[axis]));
+    Some(dot(far, far).sqrt())
 }
 
 /// The cells of one player while they are put together.

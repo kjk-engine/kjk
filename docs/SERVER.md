@@ -57,6 +57,7 @@ universe is saved before its process ends.
 | `ships` | 4 | How many of them stand there, from 0 to 64. |
 | `password` | none | Players have to know it. Without this setting they need no password. |
 | `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. The lowest limit is 10. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
+| `hide_unknown_ships` | false | With `true` a player in space is sent only the ships that the sensors of the player's ship have found, so a changed game cannot show the others. See "Ships that the sensors have not found" below. |
 | `build` | the commit | Players have to have a game with this build name. Without the setting it is the commit from which `kjk-server` was built. A game that was built from the same commit can join. |
 | `kotor1`, `kotor2` | none | The folders of KOTOR 1 and KOTOR 2. With them ships can land in areas of KOTOR 1. A server needs both folders or none. The section about the world says more. |
 | `records` | none | A list of record files that change the star systems, the vehicles, the factions and the animations. |
@@ -73,6 +74,29 @@ Each `[[universes]]` table has these settings. The first one is the universe 0.
 | `address` | The address where players find the process from outside. Without it that is `listen`. |
 
 A setting with a wrong name is an error.
+
+### Ships that the sensors have not found
+
+A player can change the own game so that it shows more than it should. With `hide_unknown_ships`
+the server therefore does not send these things to a player who is in a ship in space:
+
+- a ship that the sensors of the player's ship have not found, and the people in its seats
+- the goods of a ship that the sensors have not scanned
+
+Some ships are sent all the same. These are ships so close that the player sees them without
+sensors, which is 200 times their radius. A courier is seen from about 2 km away. The others are
+missiles, ships that are about to touch the player's ship, and ships with somebody of the player's
+group. The sensors keep a list of 64 ships at most. When this list is full, ships behind the
+farthest one in the list are sent too, because the server does not know whether the sensors have
+found them.
+
+A ship that is not sent is not on the screen either. A ship with a cloak disappears from the
+screen, and a player without sensors sees only what is close. A ship with heavy goods still speeds
+up more slowly, and everybody can see that.
+
+The switch costs time for each player who may not see something, because that player needs a list
+of the ships of its own. The check is `ships and goods that the sensors do not know` of the group
+`far ships` of `kjk sim probes`.
 
 ## Joining with the game
 

@@ -1039,7 +1039,9 @@ change what the sensors find, for all vehicles or only for some
 (`docs/modding-sdk/tier3-spec.md`, section "Decisions about space").
 
 The list exists only on the host. The host sends each player who joined the list of that player's
-own ship, up to five times a second.
+own ship, up to five times a second. The ships that are not in the list are sent too, because the
+game draws them. A server can hold them back (the setting `hide_unknown_ships` in
+[`SERVER.md`](SERVER.md)).
 
 ### Guided missiles
 

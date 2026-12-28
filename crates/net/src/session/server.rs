@@ -2422,7 +2422,7 @@ impl Server {
     pub fn stepped_shared(&mut self, now: NetTime, input: &TickInput, snapshot: Arc<Snapshot>) {
         let hides = |slot: &Slot| {
             let view = slot.conn.view.as_ref();
-            view.is_some_and(|view| !view.hidden.is_empty())
+            view.is_some_and(|view| view.hides())
         };
         let kept = self.connections.iter().flatten().any(hides);
         self.newest_whole = kept.then(|| snapshot.clone());
@@ -2867,7 +2867,7 @@ impl Server {
             let own = in_process.contains(&slot.peer);
             // A client that computed the result would know what is hidden from
             // its player.
-            let hides = (connection.view.as_ref()).is_some_and(|view| !view.hidden.is_empty());
+            let hides = (connection.view.as_ref()).is_some_and(|view| view.hides());
             let whole = hides
                 || (!own && (reload || connection.stash_unknown || connection.bases.keyframe_owed));
             let filter_view = filter_view || connection.view.is_some();

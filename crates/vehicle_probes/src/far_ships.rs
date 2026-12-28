@@ -14,7 +14,7 @@ use net::session::probes::conditions;
 use net::session::server::CellAbout;
 use sim::interest::{AddedInterest, Doors};
 use sim::probe::{Checks, check};
-use sim::{CraftPos, Seat, Snapshot, Universe};
+use sim::{CraftPos, Seat, Snapshot, TickInput, Universe};
 use sim_core::{CellId, InternId, SimId};
 use sim_world::craft::{CraftState, CraftSystems, Tow};
 use universe_host::host::{CellChange, Cells, Used};
@@ -22,9 +22,9 @@ use universe_host::probes::rig::{Begun, Rig};
 
 use crate::battle::line_up;
 use crate::docks::level_of;
-use crate::guns::Fight;
+use crate::guns::{Fight, put_as};
 use crate::squadron::board;
-use crate::{CELL as SPACE, COURIER, Drive, vehicles};
+use crate::{CELL as SPACE, COURIER, Drive, TICKS_A_SECOND, vehicles};
 
 const PLAYERS: u8 = 2;
 /// The most cells that the host steps: the fight, the rooms of the players' ships, and parts of
@@ -292,13 +292,17 @@ fn highest_rate() -> Result<String, String> {
     large.end(is_right, &said)
 }
 
+fn snapshots(universe: &mut Universe) -> BTreeMap<CellId, Arc<Snapshot>> {
+    let cells = universe.active_cell_ids().into_iter();
+    cells
+        .filter_map(|id| Some((id, Arc::new(universe.cell_mut(id)?.snapshot()))))
+        .collect()
+}
+
 /// The ships near `own` of which the first player gets only rounded places.
 fn only_seen(universe: &mut Universe, own: SimId) -> Result<Vec<SimId>, String> {
     let home = universe.entity_cell(own).ok_or("the ship is nowhere")?;
-    let cells = universe.active_cell_ids().into_iter();
-    let snapshots: BTreeMap<CellId, Arc<Snapshot>> = cells
-        .filter_map(|id| Some((id, Arc::new(universe.cell_mut(id)?.snapshot()))))
-        .collect();
+    let snapshots = snapshots(universe);
     let doors = Doors::of(universe);
     let seen = doors.interest(Seat(0), &snapshots, &AddedInterest::default());
     let space = seen.cells.iter().find(|cell| cell.cell == home);
@@ -336,6 +340,92 @@ fn on_a_line() -> Result<String, String> {
     large.end(exact == [true, true], &said)
 }
 
+/// The host sends only what the sensors know. One ship is too far away for them. Two others carry
+/// goods, and only the closer one of them has been scanned.
+fn by_sensors() -> Result<String, String> {
+    const GOODS_KG: f32 = 900.0;
+    let catalog = Arc::new(vehicles()?);
+    let space = level_of("void", BoxWorld::new(), &catalog);
+    let mut drive = Drive::with_seats(space.clone(), true, PLAYERS)?;
+    drive.universe.set_portals_wait(true);
+    let own = board(&mut drive, Seat(0), 0.0)?;
+    board(&mut drive, Seat(1), 180.0)?;
+    let body = drive.universe.craft(own).and_then(|craft| craft.body);
+    let middle = body.ok_or("the ship is gone")?.body.pos.metres_f32();
+    let mut trader = |beside_m: f32| {
+        let at = [middle[0], middle[1] + beside_m, middle[2]];
+        put_as(&mut drive, COURIER, at, (0.0, [0.0; 3]), |craft| {
+            if let Some(stats) = &mut craft.stats {
+                stats.load.cargo_kg = GOODS_KG;
+            }
+        })
+    };
+    let [close, near, far] = [trader(-900.0)?, trader(3_000.0)?, trader(12_000.0)?];
+    // The sensors need 5 seconds for a scan.
+    for _ in 0..7 * TICKS_A_SECOND {
+        drive.tick(&TickInput::default());
+    }
+
+    // What the table of the first player says.
+    let added = |by_sensors| AddedInterest {
+        by_sensors,
+        ..AddedInterest::default()
+    };
+    let mut now = snapshots(&mut drive.universe);
+    let doors = Doors::of(&drive.universe);
+    let table = |now: &BTreeMap<CellId, Arc<Snapshot>>, by_sensors| {
+        let of = doors.interest(Seat(0), now, &added(by_sensors));
+        [of.hidden, of.sealed].map(|set| set.iter().copied().collect::<Vec<_>>())
+    };
+    let found = [table(&now, false), table(&now, true)];
+    let there = now.get_mut(&SPACE).ok_or("the cell is not active")?;
+    Arc::make_mut(there).contacts.clear();
+    let [blind, _] = table(&now, true);
+    let is_table = found == [[vec![], vec![]], [vec![far], vec![near]]]
+        && [near, far].iter().all(|ship| blind.contains(ship))
+        && !blind.contains(&close);
+
+    // What gets to the computers of the players.
+    let mut rig = Rig::begin(Begun {
+        seats: PLAYERS,
+        link: conditions(40, 5, 1, 1),
+        universe: drive.universe,
+        levels: [(SPACE, space)].into(),
+        cells: Box::new(OneSystem),
+        added: added(true),
+    });
+    // The rig looks for the number of the hidden ship in everything that a player has.
+    for _ in 0..PLAYERS {
+        let guest = rig.join();
+        rig.guests[guest].seen.hidden = [far].into();
+    }
+    rig.gather(0);
+    rig.run(3.0);
+    let goods = |world: &Snapshot| {
+        [close, near, far].map(|ship| {
+            let at = world
+                .crafts
+                .binary_search_by_key(&ship, |(id, _)| *id)
+                .ok()?;
+            Some(world.crafts[at].1.stats?.load.cargo_kg)
+        })
+    };
+    let newest = (rig.guests[0].client.cells.cells.get(&SPACE)).and_then(|had| had.ring.newest());
+    let newest = newest.ok_or("the player has no snapshot")?;
+    let (shown, tick) = (goods(&newest.shown), newest.state.tick);
+    let real = rig.world_at(SPACE, tick).map(goods);
+    let all = Some(GOODS_KG);
+    let is_right = is_table && shown == [all, Some(0.0), None] && real == Some([all; 3]);
+    let said = format!(
+        "Without the switch the hidden ships and those with unknown goods were {:?}, and with it {:?}. Without a contact {blind:?} were hidden. The goods of the scanned, the found and the unknown ship on the player's computer: {shown:?}, and on the host: {real:?}",
+        found[0], found[1]
+    );
+    let mut probes = Probes::default();
+    rig.end(&mut probes, "what the sensors know", "", is_right, &said);
+    let probe = probes.list.pop().ok_or("the session was not checked")?;
+    check(probe.pass, probe.detail)
+}
+
 /// The probe group `far ships`.
 pub fn probes() -> Checks {
     vec![
@@ -346,5 +436,6 @@ pub fn probes() -> Checks {
             highest_rate(),
         ),
         ("both ends of a tow line", on_a_line()),
+        ("ships and goods that the sensors do not know", by_sensors()),
     ]
 }

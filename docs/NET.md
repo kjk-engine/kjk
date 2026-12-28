@@ -605,6 +605,10 @@ needs (`Server::set_interest`).
   and also in a session with one cell. It is empty in KOTOR and TSL. The sounds
   and the explosions of hidden entities are not sent. A screen that a script opens
   for a player, and the notices of a mod, are sent as they are.
+- What the sensors do not know: with `AddedInterest::by_sensors` the table hides the ships
+  that the sensors of a player's ship have not found. It also names the ships whose goods they have
+  not scanned (`SeatInterest::sealed`), and these ships are sent without a word about goods.
+  A server has the setting `hide_unknown_ships` for it (`docs/SERVER.md`).
 - Commands: with more than 4 seats a player gets only the own command back.
 - Highest rate: `Server::set_highest_rate` limits the bytes per second for one
   player. The lowest limit is 10,000. The bytes of the UDP and IP headers are not

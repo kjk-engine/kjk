@@ -28,9 +28,16 @@ pub(super) struct SeatView {
     /// The entities whose changes are always sent.
     pub always: Vec<SimId>,
     pub hidden: Hidden,
+    /// The crafts of whose goods the player may not know.
+    pub sealed: Hidden,
 }
 
 impl SeatView {
+    /// Whether there is something that the player may not know of.
+    pub fn hides(&self) -> bool {
+        !self.hidden.is_empty() || !self.sealed.is_empty()
+    }
+
     /// `parts`, which are of the snapshot `newest`, without what the player may
     /// not know of. None when nothing is hidden. `snapshot` is `newest` before
     /// it was split, if the host still has it.
@@ -40,15 +47,15 @@ impl SeatView {
         snapshot: Option<&Snapshot>,
         parts: &Parts,
     ) -> Option<Parts> {
-        if self.hidden.is_empty() {
+        if !self.hides() {
             return None;
         }
         let snapshot = snapshot.filter(|snapshot| snapshot.tick == newest.tick);
         let redacted = match snapshot {
-            Some(snapshot) => snapshot.redacted(&self.hidden),
+            Some(snapshot) => snapshot.redacted(&self.hidden, &self.sealed),
             None => Snapshot::join(newest.parts())
                 .expect("the parts of a snapshot join")
-                .redacted(&self.hidden),
+                .redacted(&self.hidden, &self.sealed),
         };
         let known = |row: &&EntityPart| !self.hidden.contains(&row.id);
         let rows = parts.entities.iter().filter(known).cloned().collect();
@@ -90,6 +97,7 @@ impl Server {
             eye: own.map_or([0.0; 3], |own| own.position),
             always: own.map(|own| own.id).into_iter().collect(),
             hidden,
+            sealed: Hidden::default(),
         })
     }
 }
@@ -114,13 +122,15 @@ impl Connection {
             return;
         };
         let more = cell.always.iter().any(|id| Some(*id) != wanted.body);
-        if self.view.is_none() && wanted.hidden.is_empty() && !more {
+        let hides = !wanted.hidden.is_empty() || !wanted.sealed.is_empty();
+        if self.view.is_none() && !hides && !more {
             return;
         }
         self.view = Some(Arc::new(SeatView {
             eye: cell.eye.at,
             always: cell.always.clone(),
             hidden: wanted.hidden.clone(),
+            sealed: wanted.sealed.clone(),
         }));
     }
 }
