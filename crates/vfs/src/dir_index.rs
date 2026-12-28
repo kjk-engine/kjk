@@ -29,7 +29,8 @@ struct IndexedFile {
     size: u64,
     /// Modification time as nanoseconds since `UNIX_EPOCH`, captured during
     /// `DirIndex::build` from the same `DirEntry::metadata` / symlink target
-    /// metadata read used for `size`.
+    /// metadata read used for `size`. A file of the store has
+    /// `store::content_number` in its place.
     modified: Option<u128>,
 }
 
@@ -194,7 +195,7 @@ impl DirIndex {
                 free.insert(IndexedFile {
                     path: path.to_path_buf(),
                     size: meta.len(),
-                    modified: modified_nanos(&meta),
+                    modified: store::content_number(path).or_else(|| modified_nanos(&meta)),
                 });
             }
         }

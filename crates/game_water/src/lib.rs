@@ -36,6 +36,7 @@ use kjk_game::water_field::{
 use kjk_game::water_files::Role;
 
 pub mod bake;
+mod bake_store;
 pub mod colour;
 pub mod fall;
 mod fumes;

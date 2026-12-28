@@ -777,19 +777,29 @@ impl SmallTex {
         })
     }
 
-    fn sample_srgb(&self, uv: [f32; 2]) -> [f32; 3] {
-        let u = uv[0].rem_euclid(1.0);
-        let v = uv[1].rem_euclid(1.0);
-        let x = ((u * self.width as f32).floor() as usize).min(self.width - 1);
-        let y = ((v * self.height as f32).floor() as usize).min(self.height - 1);
+    /// The colour levels at `uv`, from 0 to 255.
+    fn sample(&self, uv: [f32; 2]) -> [u8; 3] {
+        let u = wrapped(uv[0]);
+        let v = wrapped(uv[1]);
+        let x = ((u * self.width as f32) as usize).min(self.width - 1);
+        let y = ((v * self.height as f32) as usize).min(self.height - 1);
         let o = (y * self.width + x) * 4;
-        [
-            f32::from(self.rgba[o]) / 255.0,
-            f32::from(self.rgba[o + 1]) / 255.0,
-            f32::from(self.rgba[o + 2]) / 255.0,
-        ]
+        [self.rgba[o], self.rgba[o + 1], self.rgba[o + 2]]
     }
 }
+
+/// `x.rem_euclid(1.0)`. The remainder is a call into the C library, which is
+/// slow on Windows, and a scene's rooms ask for tens of millions.
+fn wrapped(x: f32) -> f32 {
+    // Past 2^23 a number has no fraction, and a cast is no call either.
+    let whole = if x.abs() < 8_388_608.0 { x as i32 as f32 } else { x };
+    let r = x - whole;
+    if r < 0.0 { r + 1.0 } else { r }
+}
+
+/// The linear light of each colour level from 0 to 255.
+static LINEAR_OF_LEVEL: std::sync::LazyLock<[f32; 256]> =
+    std::sync::LazyLock::new(|| std::array::from_fn(|level| (level as f32 / 255.0).powf(2.2)));
 
 /// A lightmap at a small mip (`<= 256 px`) in linear light, for the light at
 /// the corners of a room's triangles (`RayTriLocal::corner_light`).
@@ -844,9 +854,11 @@ impl LightTex {
 
     /// The light at `uv`, filtered between the four nearest texels.
     fn sample(&self, uv: [f32; 2]) -> [f32; 3] {
-        let x = uv[0].rem_euclid(1.0) * self.width as f32 - 0.5;
-        let y = uv[1].rem_euclid(1.0) * self.height as f32 - 0.5;
-        let (x0, y0) = (x.floor(), y.floor());
+        let x = wrapped(uv[0]) * self.width as f32 - 0.5;
+        let y = wrapped(uv[1]) * self.height as f32 - 0.5;
+        // Neither is under -0.5.
+        let floor = |v: f32| if v < 0.0 { -1.0 } else { v as i32 as f32 };
+        let (x0, y0) = (floor(x), floor(y));
         let (fx, fy) = (x - x0, y - y0);
         let at = |dx: f32, dy: f32| {
             let px = ((x0 + dx).max(0.0) as usize).min(self.width - 1);
@@ -862,7 +874,7 @@ impl LightTex {
 
 /// Fewest triangles of a slice that `build_ray_tris` gives a thread. A mesh
 /// of fewer than twice as many stays on the calling thread.
-const RAY_TRIS_SLICE: usize = 4096;
+const RAY_TRIS_SLICE: usize = 1024;
 
 /// Builds per-triangle local-space surface metadata (`RayTriLocal`) for a
 /// room mesh part. Each triangle's record depends on that triangle alone, so
@@ -933,6 +945,7 @@ fn ray_tris_of(
         self_illum[2].max(0.0).powf(2.2),
     ];
     let has_glow = glow_lin[0].max(glow_lin[1]).max(glow_lin[2]) > 0.005;
+    let linear = &*LINEAR_OF_LEVEL;
     let mut out = Vec::with_capacity(triangles.len());
     for &[a, b, c] in triangles {
         let (Some(pa), Some(pb), Some(pc)) = (
@@ -972,17 +985,17 @@ fn ray_tris_of(
                 ],
             ];
             let mut sum_lin = [0.0f32; 3];
-            let mut max_s = 0.0f32;
+            let mut brightest = 0;
             for uv in taps {
-                let s = tex.sample_srgb(uv);
-                max_s = max_s.max(s[0].max(s[1]).max(s[2]));
-                sum_lin[0] += s[0].powf(2.2);
-                sum_lin[1] += s[1].powf(2.2);
-                sum_lin[2] += s[2].powf(2.2);
+                let levels = tex.sample(uv);
+                for (sum, level) in sum_lin.iter_mut().zip(levels) {
+                    brightest = brightest.max(level);
+                    *sum += linear[usize::from(level)];
+                }
             }
             (
                 [sum_lin[0] * 0.25, sum_lin[1] * 0.25, sum_lin[2] * 0.25],
-                max_s,
+                f32::from(brightest) / 255.0,
             )
         } else {
             let d = [
@@ -9755,4 +9768,22 @@ pub fn verify_post_strip_sharing_invariants() -> Result<String, String> {
         );
     }
     Ok("standalone post-strip spawn reused base/cubemap/normal GPU handles with 0 fallbacks and no CellMember".into())
+}
+
+#[cfg(test)]
+mod wrapped_tests {
+    #[test]
+    fn wrapped_is_the_remainder_the_standard_library_gives() {
+        let mut state = 0x2545_f491_u32;
+        for _ in 0..2_000_000 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            // Every kind of number, and the range texture coordinates have.
+            for x in [f32::from_bits(state), state as i32 as f32 / 1.0e8] {
+                let (ours, theirs) = (super::wrapped(x), x.rem_euclid(1.0));
+                assert!(ours == theirs || ours.is_nan() && theirs.is_nan(), "{x}");
+            }
+        }
+    }
 }

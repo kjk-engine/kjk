@@ -747,6 +747,7 @@ fn no_shade(queue: &RenderQueue, image: &GpuImage) {
 #[allow(clippy::too_many_arguments)]
 fn make(
     wanted: Option<Res<Wanted>>,
+    (sky_wanted, sky_made): (Res<crate::tables::Wanted>, Res<crate::tables::Made>),
     mut made: ResMut<Made>,
     images: Res<RenderAssets<GpuImage>>,
     compiled: Res<Compiled>,
@@ -1024,7 +1025,10 @@ fn make(
             }
         }
     }
-    if !held.ready {
+    // The light is measured against the sky, so a sky that is not drawn yet
+    // would give a wrong first answer, which the area's light then follows.
+    let sky_drawn = sky_made.holds(&sky_wanted, sky);
+    if !held.ready || !sky_drawn {
         compiled.wait();
     }
 
@@ -1119,7 +1123,7 @@ fn make(
         UVec3::ONE,
     );
     // The answers come back a few times a second.
-    let read = (held.ready && made.frame.is_multiple_of(16)).then(|| {
+    let read = (held.ready && sky_drawn && made.frame.is_multiple_of(16)).then(|| {
         let buffer = device.create_buffer(&BufferDescriptor {
             label: Some("cloud_shares_read"),
             size: 32,

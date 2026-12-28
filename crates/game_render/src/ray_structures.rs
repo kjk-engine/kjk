@@ -429,14 +429,53 @@ pub struct RayTriSurface(pub Arc<Vec<RayTriLocal>>);
 
 /// Packs linear RGB albedo (`[0..1]`) as sRGB8 in the low 24 bits and `has_emissive` in bit 24.
 pub fn pack_albedo_flags(linear_rgb: [f32; 3], has_emissive: bool) -> u32 {
-    let ch = |v: f32| -> u32 {
-        let s = v.clamp(0.0, 1.0).powf(1.0 / 2.2);
-        (s * 255.0).round().clamp(0.0, 255.0) as u32
-    };
-    ch(linear_rgb[0])
-        | (ch(linear_rgb[1]) << 8)
-        | (ch(linear_rgb[2]) << 16)
+    colour_level(linear_rgb[0])
+        | (colour_level(linear_rgb[1]) << 8)
+        | (colour_level(linear_rgb[2]) << 16)
         | (u32::from(has_emissive) << 24)
+}
+
+/// The 8-bit level of linear light `v`. `LEVELS` holds the answer for most
+/// steps of the light, and only a step where the level changes works it out.
+fn colour_level(v: f32) -> u32 {
+    const STEPS: usize = 4096;
+    const MIXED: u16 = u16::MAX;
+    static LEVELS: std::sync::LazyLock<Vec<u16>> = std::sync::LazyLock::new(|| {
+        // The level of light a little under and over the step, so that the
+        // rounding of a power at its ends cannot matter.
+        (0..=STEPS)
+            .map(|step| {
+                let level = |at: f32| worked_out_level(at / STEPS as f32);
+                let (low, high) = (level(step as f32 - 0.01), level(step as f32 + 1.01));
+                if low == high { low as u16 } else { MIXED }
+            })
+            .collect()
+    });
+    let step = (v.clamp(0.0, 1.0) * STEPS as f32) as usize;
+    match LEVELS[step] {
+        MIXED => worked_out_level(v),
+        level => u32::from(level),
+    }
+}
+
+fn worked_out_level(v: f32) -> u32 {
+    let s = v.clamp(0.0, 1.0).powf(1.0 / 2.2);
+    (s * 255.0).round().clamp(0.0, 255.0) as u32
+}
+
+/// `x.log2().floor()` of a normal positive number.
+fn floor_log2(x: f32) -> i32 {
+    // Just under a power of two the logarithm rounds up to it.
+    if x.to_bits() & 0x7f_ffff > 0x7f_ff00 {
+        return x.log2().floor() as i32;
+    }
+    (x.to_bits() >> 23) as i32 - 127
+}
+
+/// `x.round() as u32` of a number from 0 to 2^24.
+fn rounded(x: f32) -> u32 {
+    let whole = x as u32;
+    whole + u32::from(x - whole as f32 >= 0.5)
 }
 
 /// Packs non-negative HDR linear RGB radiance into standard shared-exponent RGB9E5.
@@ -460,15 +499,15 @@ pub fn pack_rgb9e5(rgb: [f32; 3]) -> u32 {
     if max_c < 1e-7 {
         return 0;
     }
-    let mut exp_shared = (max_c.log2().floor() as i32 + 16).clamp(0, 31) as u32;
-    let mut denom = 2.0f32.powi(exp_shared as i32 - 24);
-    if (max_c / denom).round() as u32 >= 512 && exp_shared < 31 {
+    let mut exp_shared = (floor_log2(max_c) + 16).clamp(0, 31) as u32;
+    let mut denom = f32::from_bits((exp_shared + 127 - 24) << 23);
+    if rounded(max_c / denom) >= 512 && exp_shared < 31 {
         exp_shared += 1;
         denom *= 2.0;
     }
-    let rm = (r / denom).round().clamp(0.0, 511.0) as u32;
-    let gm = (g / denom).round().clamp(0.0, 511.0) as u32;
-    let bm = (b / denom).round().clamp(0.0, 511.0) as u32;
+    let rm = rounded(r / denom).min(511);
+    let gm = rounded(g / denom).min(511);
+    let bm = rounded(b / denom).min(511);
     rm | (gm << 9) | (bm << 18) | (exp_shared << 27)
 }
 
@@ -3393,4 +3432,48 @@ pub fn probe_gather_rooms_slot_isolation() -> Result<String, String> {
         "slot 1 gen stayed {} across slot 2 load/unload; spatial sort & RT-off verified",
         slot1_gen_initial.0
     ))
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+
+    /// Numbers of every size from the smallest light to past the greatest.
+    fn lights() -> impl Iterator<Item = f32> {
+        let mut state = 0x2545_f491_u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        (0..3_000_000).map(move |n| match n % 3 {
+            0 => next() as f32 / u32::MAX as f32,
+            1 => f32::from_bits(0x3300_0000 + next() % 0x1500_0000),
+            // Close under and over a power of two.
+            _ => f32::from_bits(((103 + next() % 42) << 23).wrapping_add(next() % 1024) - 512),
+        })
+    }
+
+    #[test]
+    fn colour_levels_are_those_worked_out() {
+        for v in lights().chain([0.0, 1.0, -1.0, f32::INFINITY]) {
+            assert_eq!(colour_level(v), worked_out_level(v), "{v}");
+        }
+        assert_eq!(colour_level(f32::NAN), worked_out_level(f32::NAN));
+    }
+
+    #[test]
+    fn shared_exponents_are_those_worked_out() {
+        for x in lights().filter(|x| (1e-7..=65408.0).contains(x)) {
+            assert_eq!(floor_log2(x), x.log2().floor() as i32, "{x}");
+        }
+        for x in lights().filter(|x| *x <= 65408.0).chain([0.499_999_97, 0.5, 1.5, 2.5]) {
+            assert_eq!(rounded(x), x.round() as u32, "{x}");
+        }
+        for exponent in 0..32 {
+            let denom = f32::from_bits((exponent + 127 - 24) << 23);
+            assert_eq!(denom, 2.0f32.powi(exponent as i32 - 24));
+        }
+    }
 }

@@ -2735,9 +2735,6 @@ impl PointGrid {
             self.add(a.lerp(b, i as f32 / steps as f32));
         }
     }
-    fn nearest(&self, p: Vec2) -> f32 {
-        self.nearest_within(p, FIELD_REACH_M)
-    }
     /// The distance to the nearest point, at most `most`.
     fn nearest_within(&self, p: Vec2, most: f32) -> f32 {
         let (cx, cy) = Self::cell(p);
@@ -2747,6 +2744,137 @@ impl PointGrid {
             for dy in -reach..=reach {
                 for q in self.0.get(&(cx + dx, cy + dy)).into_iter().flatten() {
                     best = best.min(q.distance_squared(p));
+                }
+            }
+        }
+        best.sqrt()
+    }
+}
+
+/// How many cells `FIELD_REACH_M` spans.
+const FIELD_REACH_CELLS: i32 = (FIELD_REACH_M / FIELD_CELL_M) as i32;
+
+/// The most cells that `NearPoints` lays out, 64 square kilometres.
+const MOST_NEAR_CELLS: i64 = 1 << 24;
+
+/// The points of a `PointGrid` laid out cell after cell, for the millions of
+/// tufts that ask for the nearest one within `FIELD_REACH_M`.
+struct NearPoints {
+    low: (i32, i32),
+    size: (i32, i32),
+    /// Where each cell's points start in `points`, and the end of the last.
+    starts: Vec<u32>,
+    points: Vec<Vec2>,
+    /// How many cells away the nearest cell with a point is, diagonals
+    /// counting as one, or `FIELD_REACH_CELLS + 1` when it is farther.
+    away: Vec<u8>,
+    /// The grid itself when it spans too much ground to lay out.
+    spread: Option<PointGrid>,
+}
+
+impl NearPoints {
+    fn new(grid: PointGrid) -> NearPoints {
+        let mut out = NearPoints {
+            low: (0, 0),
+            size: (0, 0),
+            starts: vec![0],
+            points: Vec::new(),
+            away: Vec::new(),
+            spread: None,
+        };
+        let ends = |axis: fn(&(i32, i32)) -> i32| {
+            let cells = grid.0.keys().map(axis);
+            Some((i64::from(cells.clone().min()?), i64::from(cells.max()?)))
+        };
+        let (Some((lx, hx)), Some((ly, hy))) = (ends(|c| c.0), ends(|c| c.1)) else {
+            return out;
+        };
+        let reach = i64::from(FIELD_REACH_CELLS);
+        let (wide, high) = (hx - lx + 1 + 2 * reach, hy - ly + 1 + 2 * reach);
+        if wide.saturating_mul(high) > MOST_NEAR_CELLS {
+            out.spread = Some(grid);
+            return out;
+        }
+        out.low = ((lx - reach) as i32, (ly - reach) as i32);
+        out.size = (wide as i32, high as i32);
+        out.away = vec![FIELD_REACH_CELLS as u8 + 1; (wide * high) as usize];
+        for y in 0..out.size.1 {
+            for x in 0..out.size.0 {
+                let cell = (out.low.0 + x, out.low.1 + y);
+                if let Some(points) = grid.0.get(&cell) {
+                    out.points.extend(points);
+                    out.away[(y * out.size.0 + x) as usize] = 0;
+                }
+                out.starts.push(out.points.len() as u32);
+            }
+        }
+        // Down and back up, each cell takes one more than its neighbours that
+        // were settled before it.
+        let (w, h) = (out.size.0 as usize, out.size.1 as usize);
+        for forward in [true, false] {
+            for step in 0..w * h {
+                let at = if forward { step } else { w * h - 1 - step };
+                let (x, y) = (at % w, at / w);
+                let (left, right) = (x > 0, x + 1 < w);
+                let near = if forward {
+                    [
+                        left.then(|| at - 1),
+                        (y > 0).then(|| at - w),
+                        (y > 0 && left).then(|| at - w - 1),
+                        (y > 0 && right).then(|| at - w + 1),
+                    ]
+                } else {
+                    [
+                        right.then(|| at + 1),
+                        (y + 1 < h).then(|| at + w),
+                        (y + 1 < h && right).then(|| at + w + 1),
+                        (y + 1 < h && left).then(|| at + w - 1),
+                    ]
+                };
+                for other in near.into_iter().flatten() {
+                    out.away[at] = out.away[at].min(out.away[other] + 1);
+                }
+            }
+        }
+        out
+    }
+
+    /// The distance to the nearest point, at most `FIELD_REACH_M`. It looks
+    /// at the rings of cells around `p` from the nearest one that can hold a
+    /// point, until the rest cannot be closer.
+    fn nearest(&self, p: Vec2) -> f32 {
+        if let Some(grid) = &self.spread {
+            return grid.nearest_within(p, FIELD_REACH_M);
+        }
+        let cell = PointGrid::cell(p);
+        let (x, y) = (
+            i64::from(cell.0) - i64::from(self.low.0),
+            i64::from(cell.1) - i64::from(self.low.1),
+        );
+        let (w, h) = (i64::from(self.size.0), i64::from(self.size.1));
+        if !(0..w).contains(&x) || !(0..h).contains(&y) {
+            return FIELD_REACH_M;
+        }
+        let mut best = FIELD_REACH_M * FIELD_REACH_M;
+        for ring in i64::from(self.away[(y * w + x) as usize])..=i64::from(FIELD_REACH_CELLS) {
+            // A ring's cells lie at least one cell less than its number away.
+            let closest = (ring - 1).max(0) as f32 * FIELD_CELL_M;
+            if closest * closest >= best {
+                break;
+            }
+            for row in (y - ring).max(0)..=(y + ring).min(h - 1) {
+                let edge = (row - y).abs() == ring;
+                let step = if edge { 1 } else { (2 * ring).max(1) };
+                let mut column = x - ring;
+                while column <= x + ring {
+                    if (0..w).contains(&column) {
+                        let at = (row * w + column) as usize;
+                        let points = self.starts[at] as usize..self.starts[at + 1] as usize;
+                        for q in &self.points[points] {
+                            best = best.min(q.distance_squared(p));
+                        }
+                    }
+                    column += step;
                 }
             }
         }
@@ -2818,8 +2946,52 @@ impl FaceGrid {
     }
 }
 
-/// The point stands inside a water triangle seen from above and below its
-/// surface (with 5 cm to spare).
+/// Drawn water triangles (game space), by the cells of a grid they reach.
+#[derive(Default)]
+struct Pools {
+    cells: std::collections::HashMap<(i32, i32), Vec<[[f32; 3]; 3]>>,
+    /// The triangles that reach too many cells.
+    wide: Vec<[[f32; 3]; 3]>,
+}
+
+impl Pools {
+    const CELL_M: f32 = 2.0;
+
+    fn cell(x: f32, y: f32) -> (i32, i32) {
+        (
+            (x / Self::CELL_M).floor() as i32,
+            (y / Self::CELL_M).floor() as i32,
+        )
+    }
+
+    fn add(&mut self, t: [[f32; 3]; 3]) {
+        let ends = |axis: usize| {
+            let [a, b, c] = t.map(|corner| corner[axis]);
+            (a.min(b).min(c), a.max(b).max(c))
+        };
+        let ((lx, hx), (ly, hy)) = (ends(0), ends(1));
+        let (low, high) = (Self::cell(lx, ly), Self::cell(hx, hy));
+        let side = |low: i32, high: i32| i64::from(high) - i64::from(low) + 1;
+        if side(low.0, high.0).saturating_mul(side(low.1, high.1)) > 4096 {
+            self.wide.push(t);
+            return;
+        }
+        for x in low.0..=high.0 {
+            for y in low.1..=high.1 {
+                self.cells.entry((x, y)).or_default().push(t);
+            }
+        }
+    }
+
+    /// The point stands inside a water triangle seen from above and below its
+    /// surface (with 5 cm to spare).
+    fn cover(&self, p: [f32; 3]) -> bool {
+        let here = self.cells.get(&Self::cell(p[0], p[1]));
+        under_water(here.map_or(&[], Vec::as_slice), p) || under_water(&self.wide, p)
+    }
+}
+
+/// The point stands under one of the water triangles `pools` (`Pools::cover`).
 fn under_water(pools: &[[[f32; 3]; 3]], p: [f32; 3]) -> bool {
     pools.iter().any(|[a, b, c]| {
         let (lo_x, hi_x) = (a[0].min(b[0]).min(c[0]), a[0].max(b[0]).max(c[0]));
@@ -2843,13 +3015,13 @@ fn under_water(pools: &[[[f32; 3]; 3]], p: [f32; 3]) -> bool {
 /// asked at any point (`FieldMap::fields_at`). The flora asks them at each
 /// tuft (`place_fields`), the ground on a regular grid (`ground`).
 pub struct FieldMap {
-    water: PointGrid,
-    obstacle: PointGrid,
-    path: PointGrid,
-    walkable: PointGrid,
-    gate: PointGrid,
+    water: NearPoints,
+    obstacle: NearPoints,
+    path: NearPoints,
+    walkable: NearPoints,
+    gate: NearPoints,
     zones: Vec<Vec<Vec2>>,
-    pools: Vec<[[f32; 3]; 3]>,
+    pools: Pools,
     walkmesh: FaceGrid,
     edges_of: SegmentGrid,
     bare_faces: SegmentGrid,
@@ -2857,7 +3029,7 @@ pub struct FieldMap {
     walk_edges: SegmentGrid,
     walk_faces: SegmentGrid,
     /// The feet of the trunks a generator made (`Fields::trunk`).
-    trunk: PointGrid,
+    trunk: NearPoints,
 }
 
 /// How high over the ground a generated trunk's corner may stand and still
@@ -2868,9 +3040,11 @@ impl FieldMap {
     /// These fields with the feet of the trunks a generator made, seen from
     /// above in game space (`Fields::trunk`).
     pub fn with_trunk_feet(mut self, feet: &[Vec2]) -> FieldMap {
+        let mut trunk = PointGrid(Default::default());
         for &p in feet {
-            self.trunk.add(p);
+            trunk.add(p);
         }
+        self.trunk = NearPoints::new(trunk);
         self
     }
 
@@ -3001,17 +3175,18 @@ impl FieldMap {
                 }
             }
         }
-        let pools: Vec<[[f32; 3]; 3]> = faces
-            .iter()
-            .filter(|(material, _)| *material == DRAWN_WATER)
-            .map(|(_, corners)| *corners)
-            .collect();
+        let mut pools = Pools::default();
+        for (material, corners) in faces {
+            if *material == DRAWN_WATER {
+                pools.add(*corners);
+            }
+        }
         FieldMap {
-            water,
-            obstacle,
-            path,
-            walkable,
-            gate,
+            water: NearPoints::new(water),
+            obstacle: NearPoints::new(obstacle),
+            path: NearPoints::new(path),
+            walkable: NearPoints::new(walkable),
+            gate: NearPoints::new(gate),
             zones,
             pools,
             walkmesh,
@@ -3019,7 +3194,7 @@ impl FieldMap {
             bare_faces,
             walk_edges,
             walk_faces,
-            trunk: PointGrid(Default::default()),
+            trunk: NearPoints::new(PointGrid(Default::default())),
         }
     }
 
@@ -3052,7 +3227,7 @@ impl FieldMap {
             } else {
                 self.gate.nearest(flat)
             },
-            submerged: under_water(&self.pools, at),
+            submerged: self.pools.cover(at),
             over_walk: self.walkmesh.covers(at),
         }
     }
@@ -3079,6 +3254,7 @@ pub fn place_fields(
     gates: &[Gate],
     trunk_feet: &[Vec2],
 ) {
+    let clock = std::time::Instant::now();
     let map = FieldMap::new(faces, surfaces, gates).with_trunk_feet(trunk_feet);
     let all: Vec<Vec2> = patches
         .iter()
@@ -3120,6 +3296,11 @@ pub fn place_fields(
             map.fields_at(tufts[i].position, tufts[i].up, &track)
         });
     }
+    bevy::log::info!(
+        "flora timing: fields of {} tufts {} ms",
+        all.len(),
+        clock.elapsed().as_millis()
+    );
     let submerged: usize = patches
         .iter()
         .filter_map(|patch| patch.blades.as_ref())
@@ -3281,17 +3462,19 @@ fn peak_field(
     local: bool,
 ) -> std::collections::HashMap<(i32, i32), (f32, f32)> {
     let reach = (TRACK_REACH_M / TRACK_CELL_M).ceil() as i32;
-    let mut wanted: std::collections::HashSet<(i32, i32)> = Default::default();
+    use bevy::platform::collections::{HashMap, HashSet};
+    let mut wanted: HashSet<(i32, i32)> = Default::default();
     for p in points {
         wanted.insert(TrackField::cell(*p));
     }
-    let mut around: std::collections::HashSet<(i32, i32)> = Default::default();
+    // The square around each wanted cell, one axis after the other.
+    let mut columns: HashSet<(i32, i32)> = Default::default();
     for &(x, y) in &wanted {
-        for dx in -reach..=reach {
-            for dy in -reach..=reach {
-                around.insert((x + dx, y + dy));
-            }
-        }
+        columns.extend((-reach..=reach).map(|dy| (x, y + dy)));
+    }
+    let mut around: HashSet<(i32, i32)> = Default::default();
+    for &(x, y) in &columns {
+        around.extend((-reach..=reach).map(|dx| (x + dx, y)));
     }
     let middle = |c: (i32, i32)| {
         Vec2::new(
@@ -3302,7 +3485,7 @@ fn peak_field(
     // Each cell's value depends on that cell alone, so the cells are worked
     // on every core.
     let around: Vec<(i32, i32)> = around.into_iter().collect();
-    let edge: std::collections::HashMap<(i32, i32), f32> =
+    let edge: HashMap<(i32, i32), f32> =
         crate::wall_shape::on_all_cores(around.len(), FIELDS_A_TASK, |i| {
             let c = around[i];
             let p = middle(c);
@@ -3568,29 +3751,47 @@ impl FloorColours {
     }
 }
 
-/// The light a lightmap holds at `uv` (its first level, the nearest texel),
-/// as a brightness.
-pub fn light_at(map: &TextureIr, uv: [f32; 2]) -> Option<f32> {
-    let (w, h) = (map.width as usize, map.height as usize);
-    let x = ((uv[0].fract() + 1.0).fract() * w as f32) as usize % w.max(1);
-    let y = ((uv[1].fract() + 1.0).fract() * h as f32) as usize % h.max(1);
-    let i = y * w + x;
-    let rgb = match map.encoding {
-        Encoding::Rgba16Float => {
-            let level = map.mips.first()?;
-            let half = |k: usize| {
-                let b = level.get(i * 8 + k * 2..i * 8 + k * 2 + 2)?;
-                Some(half_to_f32(u16::from_le_bytes([b[0], b[1]])))
-            };
-            Vec3::new(half(0)?, half(1)?, half(2)?)
+/// A lightmap whose light is read at many points (`LightMap::at`).
+pub struct LightMap<'a> {
+    map: &'a TextureIr,
+    /// Its first level as RGBA8, unless it holds half floats.
+    rgba: Option<Vec<u8>>,
+}
+
+impl<'a> LightMap<'a> {
+    pub fn new(map: &'a TextureIr) -> LightMap<'a> {
+        let half = map.encoding == Encoding::Rgba16Float;
+        LightMap {
+            map,
+            rgba: if half { None } else { rgba_of(map) },
         }
-        _ => {
-            let rgba = rgba_of(map)?;
-            let p = rgba.get(i * 4..i * 4 + 3)?;
-            Vec3::new(f32::from(p[0]), f32::from(p[1]), f32::from(p[2])) / 255.0
-        }
-    };
-    Some(rgb.dot(Vec3::new(0.299, 0.587, 0.114)))
+    }
+
+    /// The light a lightmap holds at `uv` (its first level, the nearest texel),
+    /// as a brightness.
+    pub fn at(&self, uv: [f32; 2]) -> Option<f32> {
+        let map = self.map;
+        let (w, h) = (map.width as usize, map.height as usize);
+        let x = ((uv[0].fract() + 1.0).fract() * w as f32) as usize % w.max(1);
+        let y = ((uv[1].fract() + 1.0).fract() * h as f32) as usize % h.max(1);
+        let i = y * w + x;
+        let rgb = match map.encoding {
+            Encoding::Rgba16Float => {
+                let level = map.mips.first()?;
+                let half = |k: usize| {
+                    let b = level.get(i * 8 + k * 2..i * 8 + k * 2 + 2)?;
+                    Some(half_to_f32(u16::from_le_bytes([b[0], b[1]])))
+                };
+                Vec3::new(half(0)?, half(1)?, half(2)?)
+            }
+            _ => {
+                let rgba = self.rgba.as_ref()?;
+                let p = rgba.get(i * 4..i * 4 + 3)?;
+                Vec3::new(f32::from(p[0]), f32::from(p[1]), f32::from(p[2])) / 255.0
+            }
+        };
+        Some(rgb.dot(Vec3::new(0.299, 0.587, 0.114)))
+    }
 }
 
 fn half_to_f32(h: u16) -> f32 {
@@ -3604,14 +3805,109 @@ fn half_to_f32(h: u16) -> f32 {
     }
 }
 
-/// `values` as ranks from 0 to 1 among themselves.
-pub fn ranked(values: &[f32]) -> Vec<f32> {
-    let mut order: Vec<usize> = (0..values.len()).collect();
-    order.sort_by(|a, b| values[*a].total_cmp(&values[*b]));
+/// `values` as ranks from 0 to 1 among themselves, and `values` from the
+/// lowest to the highest.
+pub fn ranked(values: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let mut order: Vec<(f32, usize)> = values.iter().copied().zip(0..).collect();
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut out = vec![0.5; values.len()];
     let last = values.len().saturating_sub(1).max(1) as f32;
-    for (rank, index) in order.into_iter().enumerate() {
-        out[index] = rank as f32 / last;
+    for (rank, (_, index)) in order.iter().enumerate() {
+        out[*index] = rank as f32 / last;
     }
-    out
+    (out, order.into_iter().map(|(value, _)| value).collect())
+}
+
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+
+    /// Numbers from 0 to 1, the same on each run.
+    fn numbers() -> impl FnMut() -> f32 {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        }
+    }
+
+    #[test]
+    fn near_points_give_the_distances_of_the_whole_search() {
+        let mut next = numbers();
+        // From crowded to nearly empty ground, and with nothing on it.
+        for (count, side) in [(3000, 60.0), (40, 90.0), (3, 200.0), (1, 5.0), (0, 1.0)] {
+            let mut grid = PointGrid(Default::default());
+            for _ in 0..count {
+                let at = Vec2::new(next(), next()) * side - Vec2::splat(side * 0.4);
+                // Some stand exactly on the edge of a cell.
+                grid.add(if next() < 0.2 { at.round() } else { at });
+            }
+            let whole = PointGrid(grid.0.clone());
+            let near = NearPoints::new(grid);
+            assert!(near.spread.is_none());
+            for _ in 0..20_000 {
+                let at = Vec2::new(next(), next()) * (side + 60.0) - Vec2::splat(side * 0.4 + 30.0);
+                let at = if next() < 0.2 { at.round() } else { at };
+                assert_eq!(
+                    near.nearest(at).to_bits(),
+                    whole.nearest_within(at, FIELD_REACH_M).to_bits(),
+                    "{count} points, at {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn points_too_far_apart_to_lay_out_are_still_found() {
+        let mut grid = PointGrid(Default::default());
+        grid.add(Vec2::new(-1.0e6, 0.0));
+        grid.add(Vec2::new(1.0e6, 1.0e6));
+        let near = NearPoints::new(grid);
+        assert!(near.spread.is_some());
+        assert_eq!(near.nearest(Vec2::new(-1.0e6, 3.0)), 3.0);
+        assert_eq!(near.nearest(Vec2::ZERO), FIELD_REACH_M);
+    }
+
+    #[test]
+    fn pools_cover_what_the_list_of_their_triangles_covers() {
+        let mut next = numbers();
+        let mut triangles = Vec::new();
+        for at in 0..200 {
+            let size = if at < 3 { 400.0 } else { 9.0 };
+            let middle = [next() * 80.0 - 40.0, next() * 80.0 - 40.0];
+            triangles.push([(); 3].map(|()| {
+                [
+                    middle[0] + (next() - 0.5) * size,
+                    middle[1] + (next() - 0.5) * size,
+                    next() * 2.0,
+                ]
+            }));
+        }
+        let mut pools = Pools::default();
+        for t in &triangles {
+            pools.add(*t);
+        }
+        assert!(!pools.wide.is_empty() && !pools.cells.is_empty());
+        let mut under = 0;
+        for _ in 0..20_000 {
+            let p = [
+                next() * 100.0 - 50.0,
+                next() * 100.0 - 50.0,
+                next() * 4.0 - 1.0,
+            ];
+            assert_eq!(pools.cover(p), under_water(&triangles, p), "at {p:?}");
+            under += usize::from(pools.cover(p));
+        }
+        assert!((1000..19_000).contains(&under));
+    }
+
+    #[test]
+    fn equal_values_are_ranked_in_their_order() {
+        assert_eq!(
+            ranked(&[0.5, 0.1, 0.5, 0.1, 0.9]).0,
+            [0.5, 0.0, 0.75, 0.25, 1.0]
+        );
+    }
 }

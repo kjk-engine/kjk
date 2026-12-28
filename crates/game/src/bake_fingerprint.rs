@@ -799,6 +799,7 @@ fn path_stamp<'a>(
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos());
+            let mtime = store::content_number(path).unwrap_or(mtime);
             (true, meta.len(), mtime)
         }
         Err(_) => (false, 0, 0),
@@ -1067,6 +1068,13 @@ pub fn verdict(stamp: &Fingerprint, current: &Fingerprint) -> Verdict {
     } else {
         Verdict::Whole
     }
+}
+
+/// Why the game refuses a bake stamped `stamp` for its format alone. It is
+/// known without reading the player's files, which takes seconds in an area
+/// with replaced rooms.
+pub fn other_format(stamp: &Fingerprint) -> Option<String> {
+    (stamp.format != FORMAT).then(|| format_differs(stamp.format, FORMAT))
 }
 
 /// Why a bake of format `stamped` is refused by a game that reads `reads`.

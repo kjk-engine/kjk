@@ -2820,6 +2820,12 @@ impl OdysseyMaterial {
             rock_wall: ground && self.wall,
             own_surface: ground && self.wall && self.own_surface,
             bark: ground && self.wall && self.bark,
+            fall: self.fall,
+            fall_feet: self.fall_feet,
+            water_wet: !particles && self.water_wet,
+            liquid_surface: !particles && self.liquid_surface,
+            liquid_solid: !particles && self.liquid_solid,
+            river_surface: !particles && self.river_surface,
         }
     }
 
@@ -2950,6 +2956,12 @@ impl OdysseyMaterial {
         mat.wall = spec.rock_wall;
         mat.own_surface = spec.own_surface;
         mat.bark = spec.bark;
+        mat.fall = spec.fall;
+        mat.fall_feet = spec.fall_feet;
+        mat.water_wet = spec.water_wet;
+        mat.liquid_surface = spec.liquid_surface;
+        mat.liquid_solid = spec.liquid_solid;
+        mat.river_surface = spec.river_surface;
         mat
     }
 
@@ -3565,6 +3577,30 @@ fn stand_in_keys() -> Result<String, String> {
         (
             "an added glow with an env map",
             made(Surface::Additive, &creature, false, true),
+        ),
+        (
+            "rock that the water wets",
+            made(Surface::Opaque, &lighting(true, false), true, false).water_wet(true),
+        ),
+        (
+            "a river",
+            made(Surface::Blend, &lighting(true, false), true, false).river_surface(true),
+        ),
+        (
+            "the last layer of a fall",
+            made(Surface::Blend, &lighting(true, false), false, false).fall_layer(Some(14)),
+        ),
+        (
+            "water with a fall's foot",
+            made(Surface::Blend, &lighting(true, false), false, false).fall_feet(true),
+        ),
+        (
+            "a liquid",
+            made(Surface::Blend, &lighting(true, false), false, false).liquid_surface(true),
+        ),
+        (
+            "a solid liquid",
+            made(Surface::Opaque, &lighting(true, false), false, false).liquid_solid(true),
         ),
     ];
     let wrong: Vec<&str> = cases
@@ -4449,6 +4485,13 @@ pub(crate) struct WarmupSpec {
     pub own_surface: bool,
     /// The material's rock is the area's bark (`OdysseyMaterial::bark`).
     pub bark: bool,
+    /// `OdysseyMaterial::fall`, at most 15.
+    pub fall: u8,
+    pub fall_feet: bool,
+    pub water_wet: bool,
+    pub liquid_surface: bool,
+    pub liquid_solid: bool,
+    pub river_surface: bool,
 }
 
 /// `params.diffuse.w` of a creature's hide, whose skin map holds its
@@ -4513,6 +4556,12 @@ impl WarmupSpec {
             weather: false,
             wet: false,
             built: false,
+            fall: 0,
+            fall_feet: false,
+            water_wet: false,
+            liquid_surface: false,
+            liquid_solid: false,
+            river_surface: false,
             ..self
         }
     }

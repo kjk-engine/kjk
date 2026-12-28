@@ -14,6 +14,7 @@ lz4_flex.workspace = true
 miniz_oxide.workspace = true
 rules.workspace = true
 script_ncs.workspace = true
+store.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 
 [features]

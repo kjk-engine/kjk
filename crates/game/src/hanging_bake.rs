@@ -618,7 +618,7 @@ pub fn bake_field(
         let lm_luma = (sample.lightmap != u16::MAX)
             .then(|| lm_textures.get(usize::from(sample.lightmap)).copied().flatten())
             .flatten()
-            .and_then(|tex| crate::grass_blades::light_at(tex, sample.uv2));
+            .and_then(|tex| crate::grass_blades::LightMap::new(tex).at(sample.uv2));
 
         // 5. Distance to walkable ground (2D XY) and water (3D).
         let walk_d = walk_grid2d.nearest_2d(p.truncate(), MAX_DIST_M);

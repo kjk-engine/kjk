@@ -246,8 +246,10 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    - On macOS, Bevy creates every pipeline on the render thread, inside
      one frame. A pipeline that keeps its last one is now created on a
      worker thread when `compile_reloads_off_thread` is on, which kjk does
-     when it reads its shaders from disk. New pipelines are created as
-     before, so the start and kjk's warm-up do not change.
+     when it reads its shaders from disk. While `compile_new_off_thread` is
+     on, every pipeline is created on the worker threads. kjk turns that on
+     while a warm-up runs, whose pipelines the loading screen waits for. Any
+     other new pipeline is created as before.
 9. `bevy_shader/src/shader_cache.rs` and `bevy_shader/src/declarations.rs`
    (new): a shader edit queues again only the pipelines whose variant used
    a declaration that changed. Each linked WESL variant keeps the names of

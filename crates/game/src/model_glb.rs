@@ -298,9 +298,8 @@ pub fn asset_extras(bytes: &[u8]) -> Option<Value> {
 /// Where a node puts the quantized positions of its mesh: its scale and its
 /// translation (`KHR_mesh_quantization`).
 fn dequantize(node: &Value) -> ([f64; 3], [f64; 3]) {
-    let part = |key: &str, missing: f64| {
-        [0, 1, 2].map(|axis| node[key][axis].as_f64().unwrap_or(missing))
-    };
+    let part =
+        |key: &str, missing: f64| [0, 1, 2].map(|axis| node[key][axis].as_f64().unwrap_or(missing));
     (part("scale", 1.0), part("translation", 0.0))
 }
 
@@ -317,10 +316,16 @@ fn take_corners(meshes: &mut [GlbMesh], of: Vec<(usize, Vec<usize>)>) -> Result<
             .ok_or_else(|| format!("glb: {name} names corners of no mesh"))?;
         let full = &meshes[full];
         if corners.iter().any(|&corner| corner >= full.positions.len()) {
-            return Err(format!("glb: {name} names a corner that {} lacks", full.name));
+            return Err(format!(
+                "glb: {name} names a corner that {} lacks",
+                full.name
+            ));
         }
         fn pick<T: Copy>(values: &[T], corners: &[usize]) -> Vec<T> {
-            corners.iter().filter_map(|&corner| values.get(corner).copied()).collect()
+            corners
+                .iter()
+                .filter_map(|&corner| values.get(corner).copied())
+                .collect()
         }
         let positions = pick(&full.positions, &corners);
         let (uv1, uv2) = (pick(&full.uv1, &corners), pick(&full.uv2, &corners));
@@ -332,154 +337,181 @@ fn take_corners(meshes: &mut [GlbMesh], of: Vec<(usize, Vec<usize>)>) -> Result<
     Ok(())
 }
 
+/// A `.glb` with its JSON description read.
+pub(crate) struct GlbFile<'a> {
+    doc: Value,
+    bin: &'a [u8],
+}
+
+impl GlbFile<'_> {
+    pub(crate) fn open(bytes: &[u8]) -> Result<GlbFile<'_>, String> {
+        if u32_at(bytes, 0)? != GLB_MAGIC {
+            return Err("the file is not a binary glTF file (.glb)".into());
+        }
+        let json_len = u32_at(bytes, 12)? as usize;
+        if u32_at(bytes, 16)? != CHUNK_JSON {
+            return Err("the first chunk of the file is not its JSON description".into());
+        }
+        let text = bytes
+            .get(20..20 + json_len)
+            .ok_or("the file ends inside its JSON description")?;
+        let doc: Value = serde_json::from_slice(text)
+            .map_err(|e| format!("the JSON description of the file does not read: {e}"))?;
+        let bin_at = 20 + json_len;
+        let bin: &[u8] = if bytes.len() >= bin_at + 8 && u32_at(bytes, bin_at + 4)? == CHUNK_BIN {
+            let len = u32_at(bytes, bin_at)? as usize;
+            bytes
+                .get(bin_at + 8..bin_at + 8 + len)
+                .ok_or("the file ends inside its binary chunk")?
+        } else {
+            &[]
+        };
+        Ok(GlbFile { doc, bin })
+    }
+}
+
 /// Reads every mesh primitive of a `.glb`. Node transforms are ignored,
 /// except where they place quantized positions.
 pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
-    if u32_at(bytes, 0)? != GLB_MAGIC {
-        return Err("the file is not a binary glTF file (.glb)".into());
-    }
-    let json_len = u32_at(bytes, 12)? as usize;
-    if u32_at(bytes, 16)? != CHUNK_JSON {
-        return Err("the first chunk of the file is not its JSON description".into());
-    }
-    let text = bytes
-        .get(20..20 + json_len)
-        .ok_or("the file ends inside its JSON description")?;
-    let doc: Value = serde_json::from_slice(text)
-        .map_err(|e| format!("the JSON description of the file does not read: {e}"))?;
-    let bin_at = 20 + json_len;
-    let bin: &[u8] = if bytes.len() >= bin_at + 8 && u32_at(bytes, bin_at + 4)? == CHUNK_BIN {
-        let len = u32_at(bytes, bin_at)? as usize;
-        bytes
-            .get(bin_at + 8..bin_at + 8 + len)
-            .ok_or("the file ends inside its binary chunk")?
-    } else {
-        &[]
-    };
-    // Extras may sit on the node rather than the mesh (stock exporters).
-    let mut node_extras = std::collections::HashMap::new();
-    let mut node_places = std::collections::HashMap::new();
-    for node in doc["nodes"].as_array().into_iter().flatten() {
-        if let Some(m) = node["mesh"].as_u64() {
-            node_extras.insert(m as usize, (node["extras"].clone(), node["name"].clone()));
-            node_places.insert(m as usize, dequantize(node));
-        }
-    }
-    let mut out = Vec::new();
-    let mut named_corners = Vec::new();
-    for (mi, mesh) in doc["meshes"].as_array().into_iter().flatten().enumerate() {
-        let mut extras = mesh["extras"].clone();
-        if !extras.is_object()
-            && let Some((e, _)) = node_extras.get(&mi)
-        {
-            extras = e.clone();
-        }
-        let name = mesh["name"]
-            .as_str()
-            .map(str::to_string)
-            .or_else(|| {
-                node_extras
-                    .get(&mi)
-                    .and_then(|(_, n)| n.as_str().map(str::to_string))
-            })
-            .unwrap_or_else(String::new);
-        for prim in mesh["primitives"].as_array().into_iter().flatten() {
-            if prim["mode"].as_u64().unwrap_or(4) != 4 {
-                return Err(format!("the mesh {name} is not a list of triangles"));
-            }
-            let attrs = &prim["attributes"];
-            // A lighter version may name its corners among its full mesh's
-            // (`take_corners`), and then has no positions of its own.
-            let corners = attrs["_KJK_OF"].as_u64().map(|i| read_accessor(&doc, bin, i as usize, 1));
-            let mut pos = match (attrs["POSITION"].as_u64(), &corners) {
-                (Some(i), _) => read_accessor(&doc, bin, i as usize, 3)?,
-                (None, Some(_)) => Vec::new(),
-                (None, None) => return Err("a mesh of the file has no corner positions (POSITION)".into()),
-            };
-            if let Some(i) = attrs["POSITION"].as_u64()
-                && doc["accessors"][i as usize]["normalized"].as_bool() == Some(true)
-                && let Some((scale, translation)) = node_places.get(&mi)
-            {
-                for (at, value) in pos.iter_mut().enumerate() {
-                    *value = *value * scale[at % 3] + translation[at % 3];
-                }
-            }
-            if let Some(corners) = corners {
-                let corners = corners?.into_iter().map(|corner| corner as usize).collect();
-                named_corners.push((out.len(), corners));
-            }
-            let n = pos.len() / 3;
-            let vec3 = |v: Vec<f64>| -> Vec<[f32; 3]> {
-                v.as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
-                    .collect()
-            };
-            let vec2 = |v: Vec<f64>| -> Vec<[f32; 2]> {
-                v.as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| [c[0] as f32, c[1] as f32])
-                    .collect()
-            };
-            let opt = |key: &str, width: usize| -> Result<Vec<f64>, String> {
-                match attrs[key].as_u64() {
-                    Some(i) => read_accessor(&doc, bin, i as usize, width),
-                    None => Ok(Vec::new()),
-                }
-            };
-            let indices: Vec<u32> = match prim["indices"].as_u64() {
-                Some(i) => read_accessor(&doc, bin, i as usize, 1)?
-                    .into_iter()
-                    .map(|v| v as u32)
-                    .collect(),
-                None => (0..n as u32).collect(),
-            };
-            let material = prim["material"]
-                .as_u64()
-                .and_then(|m| doc["materials"][m as usize]["name"].as_str())
-                .unwrap_or("")
-                .to_string();
-            out.push(GlbMesh {
-                name: name.clone(),
-                material,
-                extras: extras.clone(),
-                positions: vec3(pos),
-                normals: vec3(opt("NORMAL", 3)?),
-                uv1: vec2(opt("TEXCOORD_0", 2)?),
-                uv2: vec2(opt("TEXCOORD_1", 2)?),
-                indices,
-                rise_m: opt("_KJK_RISE_M", 1)?
-                    .into_iter()
-                    .map(|v| v as f32)
-                    .collect(),
-            });
-        }
-    }
-    take_corners(&mut out, named_corners)?;
-    Ok(out)
+    GlbFile::open(bytes)?.meshes()
 }
 
-/// The attribute `key` of every mesh primitive of a `.glb`, in the order of
-/// `read_glb`, for an attribute of four numbers for each corner. Empty for a
-/// primitive without it.
-pub fn read_fours(bytes: &[u8], key: &str) -> Result<Vec<Vec<[f32; 4]>>, String> {
-    let json_len = u32_at(bytes, 12)? as usize;
-    let text = bytes.get(20..20 + json_len).ok_or("glb: truncated JSON")?;
-    let doc: Value = serde_json::from_slice(text).map_err(|e| format!("glb: {e}"))?;
-    let bin = bytes.get(20 + json_len + 8..).unwrap_or(&[]);
-    let mut out = Vec::new();
-    for mesh in doc["meshes"].as_array().into_iter().flatten() {
-        for prim in mesh["primitives"].as_array().into_iter().flatten() {
-            let numbers = match prim["attributes"][key].as_u64() {
-                Some(index) => read_accessor(&doc, bin, index as usize, 4)?,
-                None => Vec::new(),
-            };
-            out.push(numbers.as_chunks::<4>().0.iter().map(|c| c.map(|v| v as f32)).collect());
+impl GlbFile<'_> {
+    /// The file's mesh primitives, as `read_glb` gives them.
+    pub(crate) fn meshes(&self) -> Result<Vec<GlbMesh>, String> {
+        let GlbFile { doc, bin } = self;
+        // Extras may sit on the node rather than the mesh (stock exporters).
+        let mut node_extras = std::collections::HashMap::new();
+        let mut node_places = std::collections::HashMap::new();
+        for node in doc["nodes"].as_array().into_iter().flatten() {
+            if let Some(m) = node["mesh"].as_u64() {
+                node_extras.insert(m as usize, (node["extras"].clone(), node["name"].clone()));
+                node_places.insert(m as usize, dequantize(node));
+            }
         }
+        let mut out = Vec::new();
+        let mut named_corners = Vec::new();
+        for (mi, mesh) in doc["meshes"].as_array().into_iter().flatten().enumerate() {
+            let mut extras = mesh["extras"].clone();
+            if !extras.is_object()
+                && let Some((e, _)) = node_extras.get(&mi)
+            {
+                extras = e.clone();
+            }
+            let name = mesh["name"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| {
+                    node_extras
+                        .get(&mi)
+                        .and_then(|(_, n)| n.as_str().map(str::to_string))
+                })
+                .unwrap_or_else(String::new);
+            for prim in mesh["primitives"].as_array().into_iter().flatten() {
+                if prim["mode"].as_u64().unwrap_or(4) != 4 {
+                    return Err(format!("the mesh {name} is not a list of triangles"));
+                }
+                let attrs = &prim["attributes"];
+                // A lighter version may name its corners among its full mesh's
+                // (`take_corners`), and then has no positions of its own.
+                let corners = attrs["_KJK_OF"]
+                    .as_u64()
+                    .map(|i| read_accessor(doc, bin, i as usize, 1));
+                let mut pos = match (attrs["POSITION"].as_u64(), &corners) {
+                    (Some(i), _) => read_accessor(doc, bin, i as usize, 3)?,
+                    (None, Some(_)) => Vec::new(),
+                    (None, None) => {
+                        return Err("a mesh of the file has no corner positions (POSITION)".into());
+                    }
+                };
+                if let Some(i) = attrs["POSITION"].as_u64()
+                    && doc["accessors"][i as usize]["normalized"].as_bool() == Some(true)
+                    && let Some((scale, translation)) = node_places.get(&mi)
+                {
+                    for (at, value) in pos.iter_mut().enumerate() {
+                        *value = *value * scale[at % 3] + translation[at % 3];
+                    }
+                }
+                if let Some(corners) = corners {
+                    let corners = corners?.into_iter().map(|corner| corner as usize).collect();
+                    named_corners.push((out.len(), corners));
+                }
+                let n = pos.len() / 3;
+                let vec3 = |v: Vec<f64>| -> Vec<[f32; 3]> {
+                    v.as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
+                        .collect()
+                };
+                let vec2 = |v: Vec<f64>| -> Vec<[f32; 2]> {
+                    v.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| [c[0] as f32, c[1] as f32])
+                        .collect()
+                };
+                let opt = |key: &str, width: usize| -> Result<Vec<f64>, String> {
+                    match attrs[key].as_u64() {
+                        Some(i) => read_accessor(doc, bin, i as usize, width),
+                        None => Ok(Vec::new()),
+                    }
+                };
+                let indices: Vec<u32> = match prim["indices"].as_u64() {
+                    Some(i) => read_accessor(doc, bin, i as usize, 1)?
+                        .into_iter()
+                        .map(|v| v as u32)
+                        .collect(),
+                    None => (0..n as u32).collect(),
+                };
+                let material = prim["material"]
+                    .as_u64()
+                    .and_then(|m| doc["materials"][m as usize]["name"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                out.push(GlbMesh {
+                    name: name.clone(),
+                    material,
+                    extras: extras.clone(),
+                    positions: vec3(pos),
+                    normals: vec3(opt("NORMAL", 3)?),
+                    uv1: vec2(opt("TEXCOORD_0", 2)?),
+                    uv2: vec2(opt("TEXCOORD_1", 2)?),
+                    indices,
+                    rise_m: opt("_KJK_RISE_M", 1)?
+                        .into_iter()
+                        .map(|v| v as f32)
+                        .collect(),
+                });
+            }
+        }
+        take_corners(&mut out, named_corners)?;
+        Ok(out)
     }
-    Ok(out)
+
+    /// The attribute `key` of every mesh primitive, in the order of `meshes`,
+    /// for an attribute of four numbers for each corner. Empty for a primitive
+    /// without it.
+    pub(crate) fn fours(&self, key: &str) -> Result<Vec<Vec<[f32; 4]>>, String> {
+        let mut out = Vec::new();
+        for mesh in self.doc["meshes"].as_array().into_iter().flatten() {
+            for prim in mesh["primitives"].as_array().into_iter().flatten() {
+                let numbers = match prim["attributes"][key].as_u64() {
+                    Some(index) => read_accessor(&self.doc, self.bin, index as usize, 4)?,
+                    None => Vec::new(),
+                };
+                out.push(
+                    numbers
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| c.map(|v| v as f32))
+                        .collect(),
+                );
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// Applies a row-major matrix to a point.

@@ -133,10 +133,10 @@ pub(crate) type FileMesh = (crate::model_glb::GlbMesh, (Vec<[f32; 4]>, Vec<[f32;
 
 /// The meshes of the `.glb` file `bytes`, without its walkmesh.
 pub(crate) fn read_meshes(bytes: &[u8]) -> Result<Vec<FileMesh>, String> {
-    use crate::model_glb::{read_fours, read_glb};
-    let fours = |key| read_fours(bytes, key).map(Vec::into_iter);
+    let file = crate::model_glb::GlbFile::open(bytes)?;
+    let fours = |key| file.fours(key).map(Vec::into_iter);
     let blown = fours(crate::cloth_wind::REACH)?.zip(fours(crate::cloth_wind::TILT)?);
-    let mut glb: Vec<FileMesh> = read_glb(bytes)?.into_iter().zip(blown).collect();
+    let mut glb: Vec<FileMesh> = file.meshes()?.into_iter().zip(blown).collect();
     glb.retain(|(g, _)| g.extras["kjk_walkmesh"].as_bool() != Some(true) && g.name != "WALKMESH");
     Ok(glb)
 }
@@ -411,6 +411,44 @@ fn unlight(ir: &ModelIr, added: &mut [MeshIr]) {
     }
 }
 
+/// What a replacement file holds for the drawing that asks.
+enum Found {
+    /// A model of its own.
+    WholeModel,
+    /// Meshes for another drawing, with a bake or without one.
+    LeftOut,
+    Meshes { groups: Vec<Group>, solid: bool },
+}
+
+/// Reads one file of `built`. `own` tells the file of the whole room from its
+/// parts.
+fn read_file(
+    area_data: &AreaData,
+    file: &crate::level_data::ModFileRef,
+    is_room: bool,
+    with_parts: bool,
+    own: bool,
+) -> Result<Found, String> {
+    let bytes = file.read_up_to(MOST_BYTES)?;
+    // A `.glb` that names no mesh of the game's model is a model of its
+    // own. The game already has it as a `.mdl` (`mod_assets`).
+    if !is_room && mod_assets::is_whole_model(&bytes) {
+        return Ok(Found::WholeModel);
+    }
+    let placements = is_placements(file).then(|| crate::shared_model::Placements::parse(&bytes)).transpose()?;
+    let unbaked = placements.as_ref().map_or_else(|| has_mark(&bytes, "kjk_unbaked"), |p| p.unbaked);
+    let solid = unbaked || placements.as_ref().map_or_else(|| has_mark(&bytes, "kjk_solid"), |p| p.solid);
+    let wanted = if with_parts { !unbaked } else { own || solid };
+    if !wanted {
+        return Ok(Found::LeftOut);
+    }
+    let groups = match &placements {
+        Some(placements) => placements.meshes(area_data)?,
+        None => vec![(None, read_meshes(&bytes)?)],
+    };
+    Ok(Found::Meshes { groups, solid })
+}
+
 /// The meshes of room or model `ir` from its files, with all of the room's
 /// parts when `with_parts`, else only with those marked `kjk_solid` or `kjk_unbaked` and
 /// without a room file that only a bake can light.
@@ -452,36 +490,29 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
         return hit.clone();
     }
     let kind = if is_room { "room" } else { "model" };
+    let found = crate::wall_shape::on_all_cores(files.len(), 1, |at| {
+        read_file(area_data, files[at], is_room, with_parts, at < own_files)
+    });
     let mut fit = Fit::new(ir);
     let mut fitted = Vec::new();
     let mut tried = false;
     let mut whole_model = false;
-    for (at, (file, label)) in files.iter().zip(&labels).enumerate() {
-        let read = file.read_up_to(MOST_BYTES).and_then(|bytes| {
-            // A `.glb` that names no mesh of the game's model is a model of its
-            // own. The game already has it as a `.mdl` (`mod_assets`).
-            if !is_room && mod_assets::is_whole_model(&bytes) {
-                whole_model = true;
-                return Ok(false);
-            }
-            let placements =
-                is_placements(file).then(|| crate::shared_model::Placements::parse(&bytes)).transpose()?;
-            let unbaked = placements.as_ref().map_or_else(|| has_mark(&bytes, "kjk_unbaked"), |p| p.unbaked);
-            let apply = |fit: &mut Fit| match &placements {
-                Some(placements) => fit.take(placements.meshes(area_data)?, label),
-                None => fit.take(vec![(None, read_meshes(&bytes)?)], label),
+    for (read, label) in found.into_iter().zip(&labels) {
+        let read = read.and_then(|found| {
+            let (groups, solid) = match found {
+                Found::WholeModel => {
+                    whole_model = true;
+                    return Ok(false);
+                }
+                Found::LeftOut => return Ok(false),
+                Found::Meshes { groups, solid } => (groups, solid),
             };
             if with_parts {
-                return if unbaked { Ok(false) } else { apply(&mut fit).map(|()| true) };
-            }
-            let solid =
-                unbaked || placements.as_ref().map_or_else(|| has_mark(&bytes, "kjk_solid"), |p| p.solid);
-            if at >= own_files && !solid {
-                return Ok(false);
+                return fit.take(groups, label).map(|()| true);
             }
             let first = fit.added.len();
             let before = (is_room && !solid).then(|| fit.clone());
-            apply(&mut fit)?;
+            fit.take(groups, label)?;
             if let Some(before) = before
                 && !new_lightmaps(ir, &fit.drawn()).is_empty()
             {
@@ -808,23 +839,20 @@ impl<'a> Fit<'a> {
                 "the file holds {triangles} triangles, and a replacement file may hold at most {MOST_TRIANGLES}"
             ));
         }
-        let mut own = self.own.clone();
-        let mut added = self.added.clone();
-        let mut trunks = self.trunks.clone();
-        let mut lighter = self.lighter.clone();
-        let mut winds = self.winds.clone();
-        let mut moves = self.moves.clone();
-        let mut slots = Vec::new();
+        let mut file = Fitted::default();
         for (stand, group) in groups {
-            let into = (own.as_mut_slice(), &mut added, &mut lighter);
-            slots.extend(fit_meshes(self.ir, group, stand.as_ref(), into, &mut trunks, &mut winds, &mut moves)?);
-            debug_assert_eq!(moves.len(), added.len());
+            fit_meshes(self.ir, group, stand.as_ref(), &mut file)?;
+            debug_assert_eq!(file.moves.len(), file.added.len());
         }
         // A file that gives a mesh back unchanged, as a whole room written
         // by `kjk export-room` does, does not claim it. A later file that
         // gives a changed mesh back as it was is not reported either.
-        let changed = |slot: &usize| !same_shape(&own[*slot], &self.ir.meshes[*slot]);
-        for slot in slots.into_iter().filter(changed) {
+        let changed = |slot: &usize| {
+            let last = file.own.iter().rfind(|(at, ..)| at == slot);
+            last.is_some_and(|(_, mesh, _)| !same_shape(mesh, &self.ir.meshes[*slot]))
+        };
+        let slots: Vec<usize> = file.own.iter().map(|(slot, ..)| *slot).filter(changed).collect();
+        for slot in slots {
             let Some(before) = self.by.insert(slot, label.to_string()) else {
                 continue;
             };
@@ -836,12 +864,15 @@ impl<'a> Fit<'a> {
                 );
             }
         }
-        self.own = own;
-        self.added = added;
-        self.lighter = lighter;
-        self.trunks = trunks;
-        self.winds = winds;
-        self.moves = moves;
+        for (slot, mesh, trunk) in file.own {
+            self.own[slot] = mesh;
+            self.trunks.0[slot] = trunk;
+        }
+        self.added.extend(file.added);
+        self.lighter.extend(file.lighter);
+        self.trunks.1.extend(file.trunks);
+        self.winds.extend(file.winds);
+        self.moves.extend(file.moves);
         self.fitted += 1;
         Ok(())
     }
@@ -891,24 +922,35 @@ fn check_added(g: &crate::model_glb::GlbMesh, texture: &str, lightmap: &str) -> 
     Ok(())
 }
 
+/// What one file gives a model.
+#[derive(Default)]
+struct Fitted {
+    /// The meshes that take the place of the model's own, by their index,
+    /// each with its facts as a generated trunk.
+    own: Vec<(usize, MeshIr, Option<Trunk>)>,
+    /// The meshes it adds, and by the same index their lighter versions,
+    /// their facts as generated trunks, how the wind moves them and how they
+    /// move by themselves.
+    added: Vec<MeshIr>,
+    lighter: Vec<Vec<LighterMesh>>,
+    trunks: Vec<Option<Trunk>>,
+    winds: Vec<Option<ClothWind>>,
+    moves: Vec<Option<Arc<Moves>>>,
+}
+
 /// Fits the meshes `glb` of a file to the model `ir`: each mesh with
-/// `kjk_index` takes the place of its mesh in `own`, and each with
-/// `kjk_add` goes on the end of `added`, with its lighter versions
-/// (`kjk_lod`) at the same place in `lighter`. Gives the indices of the meshes
-/// of `own` it replaced or hid. A generated trunk's facts go in `trunks`,
-/// by the same index as its mesh. How the wind moves each mesh of `added`
-/// goes on the end of `winds`, and how it moves by itself on the end of
-/// `moves`. The meshes of a shared model stand at `stand`,
-/// under the model's first node, and take no settings from a mesh of its own.
+/// `kjk_index` takes the place of its mesh or hides it, and each with
+/// `kjk_add` is added, with its lighter versions (`kjk_lod`). The meshes of a
+/// shared model stand at `stand`, under the model's first node, and take no
+/// settings from a mesh of its own.
 fn fit_meshes(
     ir: &ModelIr,
     glb: Vec<FileMesh>,
     stand: Option<&Stand>,
-    (own, added, lighter): (&mut [MeshIr], &mut Vec<MeshIr>, &mut Vec<Vec<LighterMesh>>),
-    trunks: &mut (Vec<Option<Trunk>>, Vec<Option<Trunk>>),
-    winds: &mut Vec<Option<ClothWind>>,
-    moves: &mut Vec<Option<Arc<Moves>>>,
-) -> Result<Vec<usize>, String> {
+    file: &mut Fitted,
+) -> Result<(), String> {
+    let first = file.added.len();
+    let Fitted { own, added, lighter, trunks, winds, moves } = file;
     use crate::model_glb::{transform_dir, transform_point};
     let neutral = placed_mesh();
     // Where a point and a direction of the file lie in the mesh's own space.
@@ -931,7 +973,6 @@ fn fit_meshes(
     let turned = |inv: &asset_odyssey::model::Matrix, v: [f32; 3]| {
         [0, 1, 2].map(|r| (0..3).map(|c| inv[r][c] * v[c]).sum())
     };
-    let mut slots = Vec::new();
     let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
     for (g, blown) in glb {
         let g = &g;
@@ -1036,14 +1077,12 @@ fn fit_meshes(
             named.insert(g.name.clone(), added.len());
             added.push(mesh);
             lighter.push(Vec::new());
-            trunks.1.push(Trunk::of(g, &whole_way(&inv))?);
+            trunks.push(Trunk::of(g, &whole_way(&inv))?);
             winds.push(ClothWind::read(&g.name, n, blown, |v| turned(&whole_way(&inv), v))?);
             let own = stand.and_then(|stand| stand.moves_of(&g.name));
             moves.push(own.map(|own| Arc::new(own.in_space(&whole_way(&inv)))));
         } else {
-            own[slot] = mesh;
-            trunks.0[slot] = Trunk::of(g, &whole_way(&inv))?;
-            slots.push(slot);
+            own.push((slot, mesh, Trunk::of(g, &whole_way(&inv))?));
         }
     }
     for ((g, blown), of, error_m) in levels {
@@ -1074,10 +1113,10 @@ fn fit_meshes(
         let error_m = error_m * stand.map_or(1.0, |stand| stand.size as f32);
         lighter[index].push(LighterMesh { mesh, error_m, wind });
     }
-    for levels in lighter.iter_mut() {
+    for levels in &mut lighter[first..] {
         levels.sort_by(|a, b| a.error_m.total_cmp(&b.error_m));
     }
-    Ok(slots)
+    Ok(())
 }
 
 /// The settings of a shared model's mesh, before its points.

@@ -118,13 +118,13 @@ pub fn light(
             });
         }
     }
-    let mut lit = Vec::new();
-    for part in draw {
+    let lit_of = |part: &MeshIr| {
+        let mut lit = Vec::new();
         let Some(Some(map)) = part.lightmap.as_deref().and_then(|name| maps.get(name)) else {
-            continue;
+            return lit;
         };
         if part.uv2.len() != part.positions.len() {
-            continue;
+            return lit;
         }
         let m = world(part);
         let points: Vec<Vec3> = (part.positions.iter())
@@ -147,14 +147,20 @@ pub fn light(
                 map,
             });
         }
-    }
+        lit
+    };
+    let parts: Vec<&MeshIr> = draw.iter().collect();
+    let lit: Vec<Lit> = (session::par_map(&parts, |part| lit_of(part)).into_iter())
+        .flatten()
+        .collect();
     if lit.is_empty() {
         return found;
     }
-    for (index, part) in draw.iter().enumerate() {
-        if !is_room_flat(ir, part) || part.positions.is_empty() {
-            continue;
-        }
+    let flat: Vec<usize> = (0..draw.len())
+        .filter(|&index| is_room_flat(ir, &draw[index]) && !draw[index].positions.is_empty())
+        .collect();
+    let read = session::par_map(&flat, |&index| {
+        let part = &draw[index];
         let m = world(part);
         let points: Vec<Vec3> = (part.positions.iter())
             .map(|p| Vec3::from_array(transform_point(&m, *p)))
@@ -185,13 +191,16 @@ pub fn light(
         }
         let hits: Vec<[f32; 3]> = light.iter().flatten().copied().collect();
         if (hits.len() as f32) < FOUND_SHARE * light.len() as f32 {
-            continue;
+            return None;
         }
         let mean = hits
             .iter()
             .fold([0.0; 3], |sum, c| [0, 1, 2].map(|i| sum[i] + c[i]))
             .map(|c| c / hits.len() as f32);
-        found[index] = Some(light.into_iter().map(|c| c.unwrap_or(mean)).collect());
+        Some(light.into_iter().map(|c| c.unwrap_or(mean)).collect())
+    });
+    for (index, light) in flat.into_iter().zip(read) {
+        found[index] = light;
     }
     found
 }

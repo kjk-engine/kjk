@@ -2,7 +2,7 @@
 //! or every room of a module at its layout position (`kjk module`), with the
 //! textures their meshes name.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -566,6 +566,17 @@ impl SceneGrass {
             missing_texture: !found,
             flora: None,
             prepared: None,
+        }
+    }
+
+    /// The same grass with no tufts.
+    fn without_patches(&self) -> SceneGrass {
+        SceneGrass {
+            texture: self.texture.clone(),
+            patches: Vec::new(),
+            flora: self.flora.clone(),
+            prepared: None,
+            ..*self
         }
     }
 
@@ -2492,28 +2503,39 @@ fn resolve_used_bakes(
     let mut decisions: BTreeMap<usize, (FolderUse, Option<Arc<crate::bake_fingerprint::Fit>>)> =
         BTreeMap::new();
     if !stamped.is_empty() {
-        let started = std::time::Instant::now();
-        let current = crate::bake_fingerprint::current_drawn(resolver, area, area_data);
-        let name = current.print.area.as_str();
-        bevy::log::info!(
-            "{name}: the game's files have the fingerprint rooms {} placeables {} (computed in {:.0} ms)",
-            current.print.rooms,
-            current.print.placeables,
-            started.elapsed().as_secs_f64() * 1000.0
-        );
+        let name = area.resref.to_ascii_lowercase();
+        let name = name.as_str();
+        let drawn = std::cell::LazyCell::new(|| {
+            let started = std::time::Instant::now();
+            let current = crate::bake_fingerprint::current_drawn(resolver, area, area_data);
+            bevy::log::info!(
+                "{name}: the game's files have the fingerprint rooms {} placeables {} (computed in {:.0} ms)",
+                current.print.rooms,
+                current.print.placeables,
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            current
+        });
         // The game's files without the mods' rooms, for the bakes stamped
         // before kjk listed the replaced rooms.
         let plain = std::cell::OnceCell::new();
         let judged: Vec<(usize, Arc<BakeFolder>, Judged)> = (stamped.iter())
             .map(|(index, folder, stamp)| {
-                let current = if made_before_replaced_rooms(folder, stamp, &current) {
+                if let Some(why) = crate::bake_fingerprint::other_format(stamp) {
+                    let refused = Judged {
+                        verdict: Verdict::Refused(why),
+                        fit: None,
+                    };
+                    return (*index, Arc::clone(folder), refused);
+                }
+                let current = if made_before_replaced_rooms(folder, stamp, &drawn) {
                     bevy::log::info!(
                         "{name}: the bake in {} does not say which rooms the mods replaced in it, so the game takes it as made with the mods' rooms",
                         folder.source.label()
                     );
                     plain.get_or_init(|| crate::bake_fingerprint::current(resolver, area))
                 } else {
-                    &current
+                    &*drawn
                 };
                 (*index, Arc::clone(folder), judge(stamp, current))
             })
@@ -5664,10 +5686,15 @@ fn room_grass(
             .map_or(ir.meshes.as_slice(), |meshes| meshes.as_slice())
     });
     let under = drawn.unwrap_or(ir.meshes.as_slice());
-    let ground = crate::grass_load::ground_light(ir, under, room.position, &tufts);
-    let on_ground = |tufts: &mut [asset_odyssey::grass::Tuft]| {
+    let under_of = |tufts: &[asset_odyssey::grass::Tuft]| {
+        crate::grass_load::under_tufts(ir, under, room.position, tufts)
+    };
+    let under_own = under_of(&tufts);
+    let ground = crate::grass_load::ground_light(under, &tufts, &under_own);
+    let on_ground = |tufts: &mut [asset_odyssey::grass::Tuft],
+                     under: &[Option<crate::grass_load::Under>]| {
         drawn
-            .and_then(|drawn| crate::grass_load::ground_lightmap(ir, drawn, room.position, tufts))
+            .and_then(|drawn| crate::grass_load::ground_lightmap(ir, drawn, room.position, tufts, under))
             .map(|(name, places)| {
                 for (tuft, place) in tufts.iter_mut().zip(places) {
                     tuft.lightmap_uv = place;
@@ -5675,24 +5702,31 @@ fn room_grass(
                 name
             })
     };
-    let ground_lightmap = on_ground(&mut tufts);
+    let ground_lightmap = on_ground(&mut tufts, &under_own);
     let floor_wanted = setup
         .flora
         .as_ref()
         .is_some_and(|flora| flora.kinds.iter().any(|k| k.floor > 0.0));
     let blades = blades.map(|(mut blades, layer)| {
-        on_ground(&mut blades);
+        let under_blades = under_of(&blades);
+        on_ground(&mut blades, &under_blades);
         let floor = if floor_wanted {
             let replaced = crate::replacement::draw_meshes(area_data, ir, true);
-            let under = replaced
+            let floor = replaced
                 .as_deref()
                 .map_or(ir.meshes.as_slice(), |meshes| meshes.as_slice());
-            crate::grass_load::ground_texture(ir, under, room.position, &blades)
+            if std::ptr::eq(floor, under) {
+                crate::grass_load::ground_texture(floor, &under_blades)
+            } else {
+                let on_floor =
+                    crate::grass_load::under_tufts(ir, floor, room.position, &blades);
+                crate::grass_load::ground_texture(floor, &on_floor)
+            }
         } else {
             Vec::new()
         };
         BladeTufts {
-            ground: crate::grass_load::ground_light(ir, under, room.position, &blades),
+            ground: crate::grass_load::ground_light(under, &blades, &under_blades),
             tufts: blades,
             fields: Vec::new(),
             layer,
@@ -5995,7 +6029,14 @@ type TwinCell = (u8, i64, i64, i64);
 fn drop_twin_tufts(patches: &mut [GrassPatch]) {
     let cell = |c: f32| (c / TWIN_M).round() as i64;
     let lum = |g: [f32; 3]| 0.299 * g[0] + 0.587 * g[1] + 0.114 * g[2];
-    let mut best: HashMap<TwinCell, (usize, usize, f32)> = HashMap::new();
+    let mut best: bevy::platform::collections::HashMap<TwinCell, (usize, usize, f32)> =
+        Default::default();
+    best.reserve(
+        (patches.iter())
+            .filter_map(|patch| patch.blades.as_ref())
+            .map(|blades| blades.tufts.len())
+            .sum(),
+    );
     for (p, patch) in patches.iter().enumerate() {
         let Some(blades) = &patch.blades else {
             continue;
@@ -6010,22 +6051,25 @@ fn drop_twin_tufts(patches: &mut [GrassPatch]) {
             }
         }
     }
-    let kept: HashSet<(usize, usize)> = best.values().map(|&(p, i, _)| (p, i)).collect();
+    let mut kept: Vec<Vec<bool>> = (patches.iter())
+        .map(|patch| vec![false; patch.blades.as_ref().map_or(0, |blades| blades.tufts.len())])
+        .collect();
+    for &(p, i, _) in best.values() {
+        kept[p][i] = true;
+    }
     let placed: usize = patches
         .iter()
         .filter_map(|patch| patch.blades.as_ref())
         .map(|blades| blades.tufts.len())
         .sum();
-    if placed > kept.len() {
-        bevy::log::info!("flora: {} tufts placed twice left out", placed - kept.len());
+    if placed > best.len() {
+        bevy::log::info!("flora: {} tufts placed twice left out", placed - best.len());
     }
     for (p, patch) in patches.iter_mut().enumerate() {
         let Some(blades) = &mut patch.blades else {
             continue;
         };
-        let keep: Vec<bool> = (0..blades.tufts.len())
-            .map(|i| kept.contains(&(p, i)))
-            .collect();
+        let keep = &kept[p];
         if keep.iter().all(|k| *k) {
             continue;
         }
@@ -6038,11 +6082,11 @@ fn drop_twin_tufts(patches: &mut [GrassPatch]) {
                 });
             }
         }
-        filter(&mut blades.tufts, &keep);
-        filter(&mut blades.ground, &keep);
-        filter(&mut blades.fields, &keep);
-        filter(&mut blades.layer, &keep);
-        filter(&mut blades.floor, &keep);
+        filter(&mut blades.tufts, keep);
+        filter(&mut blades.ground, keep);
+        filter(&mut blades.fields, keep);
+        filter(&mut blades.layer, keep);
+        filter(&mut blades.floor, keep);
         if blades.tufts.is_empty() {
             patch.blades = None;
         }
@@ -7039,6 +7083,18 @@ pub fn module_scene_with(
         plants = crate::grass_load::standing_plants(drawn, &ready.0);
         drawn.prepared = Some(ready);
     }
+    // Nothing below reads the tufts, so an area without a ground chooses its
+    // plants while the rest is read.
+    let mut choosing = None;
+    if let Some(mut drawn) = grass.take_if(|g| g.flora.is_some() && g.prepared.is_none()) {
+        grass = Some(drawn.without_patches());
+        let unprepared = crate::grass_load::Unprepared::of(&textures, &drawn);
+        choosing = Some(std::thread::spawn(move || {
+            let ready = unprepared.prepare(&drawn);
+            drawn.prepared = Some(crate::grass_load::Prepared(Arc::new(ready)));
+            drawn
+        }));
+    }
     let floors = ground.as_ref().map_or_else(Vec::new, |_| {
         crate::ground::floor_faces(&crate::wall_bake::room_meshes(&rooms, &models))
     });
@@ -7261,6 +7317,14 @@ pub fn module_scene_with(
         Err(why) => bevy::log::warn!("built: {why}, so no built material is drawn"),
     }
     crate::area_builds::run(&mut scene, game, &mut laps);
+    if let Some(choosing) = choosing {
+        scene.grass = Some(
+            choosing
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        );
+    }
+    laps.lap("plants chosen");
     Ok(scene)
 }
 

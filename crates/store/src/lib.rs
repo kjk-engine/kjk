@@ -46,6 +46,20 @@ pub const KEPT: &[&str] = &[LIGHTING, SYNCED_MODS];
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key(String);
 
+/// A number that stands for the content of the store's file `path`, from its
+/// key. `None` for a path that no key names. The modified time of a stored
+/// file changes each time it is read (`mark_used`), so a cache that tells
+/// changed files by their times takes this number for a stored one.
+/// Otherwise it would miss at every start.
+pub fn content_number(path: &Path) -> Option<u128> {
+    let key = path.file_name()?.to_str()?;
+    let folder = path.parent()?.file_name()?.to_str()?;
+    let keyed = key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit());
+    (keyed && folder == key.get(..2)?)
+        .then(|| u128::from_str_radix(key.get(..32)?, 16).ok())
+        .flatten()
+}
+
 impl Key {
     /// The key of the file `format` (the maker's name and version, bumped
     /// when its output changes) makes from `inputs`.
@@ -625,5 +639,28 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
 fn mark_used(path: &Path) {
     if let Ok(file) = fs::File::options().append(true).open(path) {
         let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_file_keeps_its_number_when_it_is_read() {
+        let root = std::env::temp_dir().join(format!("kjk-content-number-{}", std::process::id()));
+        let store = Store::at(&root);
+        let (one, two) = (Key::of("test-v1", &[b"one"]), Key::of("test-v1", &[b"two"]));
+        let path = store.put("test-v1", &one, b"bytes").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(60);
+        let file = fs::File::options().append(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        let number = content_number(&path).expect("a stored file has a number");
+        store.get("test-v1", &one).unwrap();
+        assert_ne!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+        assert_eq!(content_number(&path), Some(number));
+        assert_ne!(content_number(&store.path("test-v1", &two)), Some(number));
+        assert_eq!(content_number(&root.join("mod/rooms/m14aa_01f.glb")), None);
+        let _ = fs::remove_dir_all(&root);
     }
 }
