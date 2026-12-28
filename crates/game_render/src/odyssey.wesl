@@ -25,7 +25,7 @@ import kjk::odyssey_bindings::{
     HAS_NORMAL_MAP, HAS_PBR_RM, INDIRECT_BAKE_BIT, LAMP_TEXELS, LIGHT_COMBAT, LIGHT_DYNAMIC_TYPE_ALL, LINEAR_LIGHTMAP,
     LINEAR_MAIN_BIT, LUMA, MODERN_WATER_BIT, ON_TOP, OPAQUE_ALPHA, OPAQUE_SURFACE, OPAQUE_TEXTURE,
     OPAQUE_WATER, PBR_BIT, PI, PROBED, PROBE_FLOOR, PROBE_SLOTS, PUNCH_THROUGH, PUNCH_THROUGH_CUT,
-    RECOLOUR, ROOM, ROOM_GLOW, ROOM_LIGHTMAP, RT_DIRECT_BIT, RT_GI_BIT, SHADOWED, SHORE_WATER,
+    RECOLOUR, ROOM, ROOM_GLOW, ROOM_LIGHTMAP, RT_DIRECT_BIT, RT_GI_BIT, SHADOWED, SHORE_WATER, SPLIT_LIGHT_BIT,
     SOFT_PARTICLES_BIT, SPHERE_ENVMAP, SSR_BIT, STATIC, TERM_ABOVE, TERM_FITTED, TERM_FLOOR,
     TERM_GLOW, TERM_LAMPS, TERM_MASK, TERM_PROBES, TERM_SIDES, TERM_WHOLE, UNLIT, VERTEX_ALPHA,
     VERTEX_LIGHT, VERTEX_LIGHT_ALONE, VIS_ROOMS, WATER, animated, base_sampler, base_texture,
@@ -2523,6 +2523,31 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // "the swoop vehicle in the racing minigames is very dark".
                     lighting = min(vec3<f32>(1.0), kept + lamps);
                 }
+@if(VERTEX_COLORS) {
+                // The light stored on a placeable's corners is a bake's too.
+                // A split bake leaves the suns' direct light out, so the
+                // placeable takes it here, as a room does. Without ray
+                // tracing the probes say how much of a sun reaches it.
+                if vertex_lit && has_normal && (lights.enhanced & SPLIT_LIGHT_BIT) != 0u {
+                    var reach = probe_hybrid_meta(owner).yz;
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
+                    if (lights.enhanced & RT_DIRECT_BIT) != 0u && (rt_direct.header.dims_flags.z & 1u) != 0u {
+                        let traced = rt_direct_sample(in.position.xy, view_distance(in.position.z), geom_normal, true);
+                        reach = select(reach, vec2<f32>(traced.sun1_vis, traced.sun2_vis), traced.weight >= 0.05);
+                    }
+}
+@if(SUN_STENCIL) {
+                    reach.x *= sun_stencil(position);
+}
+                    let first = probe_list.sun_colour.rgb
+                        * (max(0.0, dot(normal, probe_list.sun_way.xyz)) * reach.x * step(0.5, probe_list.sun_way.w));
+                    let second = probe_list.sun2_colour.rgb
+                        * (max(0.0, dot(normal, probe_list.sun2_way.xyz)) * reach.y * step(0.5, probe_list.sun2_way.w));
+                    let lit = decode_22(lighting) + first + second;
+                    lighting = encode_22(min(lit, vec3<f32>(1.0)));
+                    hybrid_over = max(lit - vec3<f32>(1.0), vec3<f32>(0.0));
+                }
+}
             }
         }
         if enhanced {

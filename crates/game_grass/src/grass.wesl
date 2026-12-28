@@ -181,10 +181,10 @@ struct TracedSuns {
 @group(constants::MATERIAL_BIND_GROUP) @binding(14) var<storage, read> traced: TracedSuns;
 }
 
-// `render_options.rs`: the ray-traced direct light is on, and the area's bake
-// leaves the suns' direct light out.
+// `render_options.rs`: the ray-traced direct light is on, and the area has a
+// split bake, which leaves the suns' direct light out.
 const RT_DIRECT_BIT: u32 = 128u;
-const INDIRECT_BAKE_BIT: u32 = 1024u;
+const SPLIT_LIGHT_BIT: u32 = 2048u;
 
 /// The share of each sun that reaches the plant at `pixel`: traced, or where
 /// nothing is, `baked`, the share that the lightmap holds of both.
@@ -212,7 +212,7 @@ fn ground_light(mapped: vec4<f32>, up: vec3<f32>, pixel: vec2<f32>) -> vec3<f32>
     let reach = suns_reach(pixel, mapped.a);
     let first = probes.sun_colour.rgb * (max(dot(up, probes.sun_way.xyz), 0.0) * reach.x * step(0.5, probes.sun_way.w));
     let second = probes.sun2_colour.rgb * (max(dot(up, probes.sun2_way.xyz), 0.0) * reach.y * step(0.5, probes.sun2_way.w));
-    let live = select(0.0, 1.0, (lights.enhanced & INDIRECT_BAKE_BIT) != 0u);
+    let live = select(0.0, 1.0, (lights.enhanced & SPLIT_LIGHT_BIT) != 0u);
     return mapped.rgb + (first + second) * live;
 }
 

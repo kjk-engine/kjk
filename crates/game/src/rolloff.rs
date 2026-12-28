@@ -53,7 +53,7 @@ use crate::pipelines::Compiled;
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use crate::render_options::{
     CONTACT_SHADOWS_BIT, ENHANCED_BIT, LINEAR_MAIN_BIT, MODERN_WATER_BIT, PBR_BIT, RT_DIRECT_BIT,
-    INDIRECT_BAKE_BIT, RT_GI_BIT, RT_REFLECTIONS_BIT, SOFT_PARTICLES_BIT, SSR_BIT,
+    INDIRECT_BAKE_BIT, RT_GI_BIT, RT_REFLECTIONS_BIT, SOFT_PARTICLES_BIT, SPLIT_LIGHT_BIT, SSR_BIT,
 };
 use crate::scene::AreaFogColor;
 use crate::ui_composite::{
@@ -528,7 +528,10 @@ fn tell_shader(
             0
         };
         let indirect = if primary.get().is_some_and(|s| s.baked && s.indirect_bake) {
-            INDIRECT_BAKE_BIT
+            match primary.get().is_some_and(|s| s.relight.is_some()) {
+                true => INDIRECT_BAKE_BIT | SPLIT_LIGHT_BIT,
+                false => INDIRECT_BAKE_BIT,
+            }
         } else {
             0
         };

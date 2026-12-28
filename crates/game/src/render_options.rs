@@ -42,6 +42,10 @@ pub const RT_REFLECTIONS_BIT: u32 = 512;
 /// The area's bake leaves the suns' direct light out of its lightmaps
 /// (`LoadedScene::indirect_bake`), so the shader draws the suns over it.
 pub const INDIRECT_BAKE_BIT: u32 = 1024;
+/// The area shown has a split bake (`split_light`), so plants and placeables
+/// with stored light add the live suns too. Older bakes without the suns'
+/// direct light keep the look they were approved with.
+pub const SPLIT_LIGHT_BIT: u32 = 2048;
 
 /// Whether Phase 4 PBR material response, normal mapping, and directional GI
 /// shading are enabled under Enhanced mode (`KJK_PBR=off` disables for A/B).

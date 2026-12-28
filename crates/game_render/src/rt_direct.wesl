@@ -242,11 +242,36 @@ fn eval_fitted_entry(base_word: u32, pos: vec3<f32>, surf_n: vec3<f32>, len_word
 // The deepest print under the floor's mesh, in metres.
 const DEEP_PRINT_M: f32 = 0.45;
 
+// Whether the area has a split bake. Its suns are traced more closely, and
+// older bakes keep the look that they were approved with.
+fn is_split() -> bool {
+    return (di_params.header.dims_flags.z & 128u) != 0u;
+}
+
 // Whether a pixel is a plant's (`grass.wesl`). Its normal is that of what lies
 // behind it, so a plant is taken to face up, and the suns' rays leave it
 // wherever they stand.
 fn is_plant(tap: vec2<i32>) -> bool {
-    return textureLoad(normal_tex, tap, 0i).a < 0.1;
+    return is_split() && textureLoad(normal_tex, tap, 0i).a < 0.1;
+}
+
+// How far from its surface a sun's ray starts, and from where on it meets
+// things. A start of 4 cm jumps over the edge of a groove.
+fn sun_start(lin_depth: f32, ndotl: f32) -> vec2<f32> {
+    let far = vec2<f32>(0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05, max(0.04, lin_depth * 0.0015));
+    let near = vec2<f32>(0.006 + lin_depth * 0.0006 + (1.0 - ndotl) * 0.006, max(0.004, lin_depth * 0.0003));
+    return select(far, near, is_split());
+}
+
+// How much of the sun that a traced pixel facing `tap_n` found counts for a
+// pixel facing `n` beside it. A joint between two stones is thinner than the
+// traced pixels, and its side would take the whole sun that only grazes the
+// stones. So a pixel takes no more light than a neighbour that faces another
+// way.
+fn sun_share(tap_n: vec3<f32>, n: vec3<f32>, toward: vec3<f32>) -> f32 {
+    let alike = smoothstep(0.6, 0.9, dot(tap_n, n));
+    let least = clamp(max(dot(tap_n, toward), 0.0) / max(dot(n, toward), 1e-3), 0.0, 1.0);
+    return select(1.0, mix(least, 1.0, alike), is_split());
 }
 
 fn trace_vis_jittered(
@@ -602,9 +627,9 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let s1_dir = di_params.header.sun1_dir_on.xyz;
         let ndotl = select(max(dot(surf_n, s1_dir), 0.0), 1.0, plant);
         if ndotl > 1e-3 {
-            let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
-            let sun_origin = world_pos + surf_n * sun_bias;
-            let sun_tmin = max(max(0.04, lin_depth * 0.0015), sunk / max(s1_dir.y, 0.05));
+            let start = sun_start(lin_depth, ndotl);
+            let sun_origin = world_pos + surf_n * start.x;
+            let sun_tmin = max(start.y, sunk / max(s1_dir.y, 0.05));
             let s1_u1 = pcg_next(&rng);
             let s1_u2 = pcg_next(&rng);
             let s1_v0 = trace_vis_jittered(sun_origin, s1_dir, SUN_REACH, sun_tmin, 0.0, 0.008, s1_u1, s1_u2);
@@ -622,9 +647,9 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let s2_dir = di_params.sun2_dir_on.xyz;
         let ndotl = select(max(dot(surf_n, s2_dir), 0.0), 1.0, plant);
         if ndotl > 1e-3 {
-            let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
-            let sun_origin = world_pos + surf_n * sun_bias;
-            let sun_tmin = max(max(0.04, lin_depth * 0.0015), sunk / max(s2_dir.y, 0.05));
+            let start = sun_start(lin_depth, ndotl);
+            let sun_origin = world_pos + surf_n * start.x;
+            let sun_tmin = max(start.y, sunk / max(s2_dir.y, 0.05));
             let s2_u1 = pcg_next(&rng);
             let s2_u2 = pcg_next(&rng);
             let s2_v0 = trace_vis_jittered(sun_origin, s2_dir, SUN_REACH, sun_tmin, 0.0, 0.008, s2_u1, s2_u2);
@@ -877,17 +902,19 @@ fn upsample_full(
             let nd2 = nd * nd;
             let nw = select(1.0, nd2 * nd2 + 0.02, has_n);
             let w = exp(-dot(off, off) * 1.15 - abs(tap_depth - view_dist) * inv_d_scale) * nw;
+            let s1 = dom_s1.w * sun_share(n_s2.xyz, geom_n, di_params.header.sun1_dir_on.xyz);
+            let s2 = n_s2.w * sun_share(n_s2.xyz, geom_n, di_params.sun2_dir_on.xyz);
             if w > best_w {
                 best_w = w;
                 best_irr = irr_d.xyz;
                 best_dom = dom_s1.xyz;
-                best_s1 = dom_s1.w;
-                best_s2 = n_s2.w;
+                best_s1 = s1;
+                best_s2 = s2;
             }
             acc_irr = acc_irr + irr_d.xyz * w;
             acc_dom = acc_dom + dom_s1.xyz * w;
-            acc_sun1 = acc_sun1 + dom_s1.w * w;
-            acc_sun2 = acc_sun2 + n_s2.w * w;
+            acc_sun1 = acc_sun1 + s1 * w;
+            acc_sun2 = acc_sun2 + s2 * w;
             acc_w = acc_w + w;
         }
     }
