@@ -3,7 +3,7 @@
 use record::{ContentRecords, list_problems, parse_record_toml};
 use sim::probe::{Checks, check};
 use sim_core::InternId;
-use sim_world::engine::{Engine, EngineBuilder};
+use sim_world::engine::{Engine, EngineBuilder, NativePlugin};
 use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
 use vehicle_api::{VehicleCatalog, VehicleModels};
 use vfs::Game;
@@ -124,11 +124,41 @@ fn planets() -> Result<String, String> {
     )
 }
 
+/// The version of a crate of another project goes into recordings and into what two players compare
+/// before they play together. The version of kjk covers the crates of kjk. A crate that works in one
+/// area only is named when a world with several areas begins.
+fn versions() -> Result<String, String> {
+    let dunes = NativePlugin {
+        id: "probe.dunes",
+        version: "7",
+        several_cells: false,
+    };
+    let mut engine = EngineBuilder::new();
+    vehicle_builtin::register(&mut engine)
+        .and_then(|()| engine.plugin(dunes.clone()))
+        .map_err(|error| error.to_string())?;
+    let twice = engine.plugin(dunes).err().map(|error| error.to_string());
+    let engine = engine.build();
+    let versions = engine.combat_modes().mode_versions();
+    let refused = engine.check_several_cells().err();
+    let names =
+        |text: &Option<String>| (text.as_ref()).is_some_and(|text| text.contains("probe.dunes"));
+    check(
+        versions == [("probe.dunes".to_string(), "7".to_string())]
+            && names(&twice)
+            && names(&refused),
+        format!(
+            "the versions are {versions:?}. A second one with the same id: {twice:?}. Several areas: {refused:?}"
+        ),
+    )
+}
+
 /// The probe group `engine parts`.
 pub fn probes() -> Checks {
     vec![
         ("a program without vehicles and star systems", nothing()),
         ("a program with vehicles only", only_vehicles()),
         ("the planets of each game", planets()),
+        ("the version of a crate of another project", versions()),
     ]
 }
