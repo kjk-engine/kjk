@@ -79,6 +79,11 @@ pub struct Land {
     pub rise: Vec<[f32; 2]>,
     #[serde(default, rename = "river")]
     pub rivers: Vec<River>,
+    /// Single hills with a place of their own.
+    #[serde(default, rename = "mound")]
+    pub mounds: Vec<Mound>,
+    #[serde(default, rename = "cliff")]
+    pub cliffs: Vec<Cliff>,
     /// How deep rain has furrowed the slopes, as a multiple of what is usual. 0
     /// leaves them smooth.
     #[serde(default)]
@@ -104,6 +109,67 @@ pub struct River {
     /// 0 makes none.
     #[serde(default)]
     pub bluff_m: f32,
+    /// Where its bends show from.
+    pub open: Option<Open>,
+}
+
+/// Land in front of a river's bends that is kept so low that they show.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Open {
+    /// The eye that sees them, in the area's own metres.
+    pub eye: [f32; 3],
+    /// Bends farther from the eye than this may be hidden.
+    pub to_m: f32,
+}
+
+/// One soft hill with folds on its flanks.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mound {
+    /// Its middle in the area's own metres.
+    pub at: [f32; 2],
+    /// How high it stands over the plain there.
+    pub height_m: f32,
+    /// How long and how wide it is.
+    pub size_m: [f32; 2],
+    /// The way its length lies, in degrees counterclockwise from east.
+    #[serde(default)]
+    pub turn: f32,
+    /// How deep its folds are, as a multiple of what is usual.
+    #[serde(default = "whole")]
+    pub folds: f32,
+}
+
+/// A long wall of folded earth with grass on its top, which faces the area.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cliff {
+    /// The middle of its foot in the area's own metres.
+    pub at: [f32; 2],
+    pub height_m: f32,
+    pub wide_m: f32,
+    /// How far back its top goes before it has sunk to the land behind it.
+    pub deep_m: f32,
+    /// How far it is turned from facing the area, in degrees counterclockwise.
+    #[serde(default)]
+    pub turn: f32,
+    pub colour: [f32; 3],
+    /// How many old standing stones are on its top, and how high they are.
+    #[serde(default)]
+    pub stones: usize,
+    #[serde(default = "stone_m")]
+    pub stone_m: f32,
+    /// How wide a waterfall is that drops from its top. 0 has none.
+    #[serde(default)]
+    pub fall_m: f32,
+    /// Where the waterfall is, from -1 at the left end to 1 at the right end.
+    #[serde(default)]
+    pub fall_at: f32,
+}
+
+fn stone_m() -> f32 {
+    20.0
 }
 
 /// Grass over the whole land. Its colours follow the shape of the ground.
@@ -144,6 +210,12 @@ pub struct Cover {
     pub dapple: f32,
     #[serde(default = "dapple_m")]
     pub dapple_m: f32,
+    /// How fast the patches go, as a multiple of the wind.
+    #[serde(default = "dapple_speed")]
+    pub dapple_speed: f32,
+    /// How much of the grass is ripe, from -1 to 1. 0 is an even mix.
+    #[serde(default)]
+    pub ripe: f32,
     /// The water's own colour, without what it mirrors.
     #[serde(default = "water")]
     pub water: [f32; 3],
@@ -159,6 +231,10 @@ fn drift_m() -> f32 {
 
 fn dapple_m() -> f32 {
     700.0
+}
+
+fn dapple_speed() -> f32 {
+    2.2
 }
 
 fn glow_colour() -> [f32; 3] {
@@ -394,6 +470,36 @@ pub struct Haze {
     pub shimmer: Shimmer,
     #[serde(default)]
     pub mist: Mist,
+    #[serde(default)]
+    pub air: Air,
+}
+
+/// The air between the rows of hills. It has the colour of the sky behind them
+/// in every direction, and grows with distance.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Air {
+    /// How much it covers at most, from 0 to 1.
+    pub most: f32,
+    /// Where it begins, in metres from the eye.
+    pub from_m: f32,
+    /// The metres beyond that over which it reaches half of `most`.
+    pub half_m: f32,
+    /// How much brighter the sky over the horizon is with its clouds than the
+    /// calculated sky alone (red, green and blue). The haze takes the colour
+    /// of the calculated sky times this.
+    pub clouds: [f32; 3],
+}
+
+impl Default for Air {
+    fn default() -> Air {
+        Air {
+            most: 0.0,
+            from_m: 0.0,
+            half_m: 1500.0,
+            clouds: [1.0; 3],
+        }
+    }
 }
 
 /// Thin mist over the rivers of the land.

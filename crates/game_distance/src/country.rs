@@ -3,7 +3,7 @@
 //! `River`, `Cover`).
 
 use bevy::math::{Vec2, Vec3};
-use kjk_game::distance_file::{Cover, Land, Shape};
+use kjk_game::distance_file::{Cliff, Cover, Land, Mound, Open, Shape};
 
 use crate::land::{noise, smooth};
 
@@ -56,6 +56,156 @@ pub fn hills(shape: &Shape, p: Vec2, seed: u32) -> f32 {
     shape_of.max(0.0) * tall
 }
 
+/// How high `mound` stands over the plain at `p`.
+pub fn mound(mound: &Mound, p: Vec2, seed: u32) -> f32 {
+    let [long, wide] = mound.size_m.map(|m| m.max(20.0) * 0.5);
+    let from = p - Vec2::from_array(mound.at);
+    if from.length() > long.max(wide) * 1.5 {
+        return 0.0;
+    }
+    let bend = Vec2::new(
+        noise(p / (wide * 1.3), seed + 1) - 0.5,
+        noise(p / (wide * 1.3), seed + 2) - 0.5,
+    );
+    let q = Vec2::from_angle(-mound.turn.to_radians()).rotate(from + bend * wide * 0.7);
+    let out = (q / Vec2::new(long, wide)).length();
+    let dome = smooth(1.0 - out);
+    let main = dome * (1.0 + 0.25 * (1.0 - dome));
+    // The folds run down from the crest.
+    let spurs = back(q / (wide * 0.62) + bend, seed + 3, 0.24);
+    let flank = dome * (1.0 - dome) * 4.0;
+    // The crest rises and falls along its length.
+    let crest = 0.90 + 0.20 * noise(Vec2::new(q.x / (wide * 1.4), 0.5), seed + 4);
+    (main * crest + flank * 0.20 * mound.folds * (spurs - 0.45)).max(0.0) * mound.height_m
+}
+
+/// A cliff with the way it faces.
+pub struct Wall<'a> {
+    pub cliff: &'a Cliff,
+    /// To the right along its foot, and back from it.
+    pub right: Vec2,
+    back: Vec2,
+    seed: u32,
+}
+
+impl Wall<'_> {
+    pub fn all(land: &Land, middle: Vec2) -> Vec<Wall<'_>> {
+        (land.cliffs.iter().enumerate())
+            .map(|(n, cliff)| {
+                let back = (Vec2::from_array(cliff.at) - middle).normalize_or(Vec2::X);
+                let back = Vec2::from_angle(cliff.turn.to_radians()).rotate(back);
+                Wall {
+                    cliff,
+                    right: -back.perp(),
+                    back,
+                    seed: land.seed.wrapping_add(500 + 20 * n as u32),
+                }
+            })
+            .collect()
+    }
+
+    /// The place `along` metres to the right of the middle of the foot, and
+    /// `back` metres behind the wall there.
+    pub fn place(&self, along: f32, back: f32) -> Vec2 {
+        Vec2::from_array(self.cliff.at) + self.right * along + self.back * (self.line(along) + back)
+    }
+
+    /// How far back the wall stands at `along`: its folds, and the notch of a
+    /// waterfall.
+    fn line(&self, along: f32) -> f32 {
+        let one = |across: f32, k: u32| noise(Vec2::new(along / across, 0.5), self.seed + k);
+        let bow = along / (self.cliff.wide_m * 0.5).max(1.0);
+        let notch = if self.cliff.fall_m > 0.0 {
+            let off = along - self.fall_along();
+            38.0 * (-(off / (self.cliff.fall_m * 0.9)).powi(2)).exp()
+        } else {
+            0.0
+        };
+        130.0 * (one(210.0, 1) - 0.5) + 62.0 * (one(74.0, 2) - 0.5) + 150.0 * bow * bow + notch
+    }
+
+    pub fn fall_along(&self) -> f32 {
+        self.cliff.fall_at.clamp(-0.8, 0.8) * self.cliff.wide_m * 0.5
+    }
+
+    /// The height over the plain at `p`, and how much of the place is bare
+    /// wall.
+    pub fn at(&self, p: Vec2) -> (f32, f32) {
+        let from = p - Vec2::from_array(self.cliff.at);
+        let (along, behind) = (from.dot(self.right), from.dot(self.back));
+        let half = self.cliff.wide_m * 0.5;
+        let deep = self.cliff.deep_m.max(50.0);
+        if along.abs() > half * 1.05 || behind < -520.0 || behind > deep + 520.0 {
+            return (0.0, 0.0);
+        }
+        // The wall sinks into the land at both ends, one sooner than the other.
+        let ends = smooth((1.0 - along.abs() / half) / 0.42);
+        // Its top rises and falls, with a few worn gaps.
+        let one = |across: f32, k: u32| noise(Vec2::new(along / across, 3.5), self.seed + k);
+        let gaps = smooth((one(150.0, 5) - 0.62) / 0.16);
+        let uneven = 0.70 + 0.50 * one(290.0, 3) + 0.12 * (one(61.0, 4) - 0.5) - 0.20 * gaps;
+        let high = self.cliff.height_m * ends * uneven;
+        let back = behind - self.line(along);
+        const THICK_M: f32 = 26.0;
+        let up = back / THICK_M;
+        // A slope of fallen earth and grass leads up to the foot.
+        let foot = 0.20 * smooth(1.0 + back / 130.0);
+        let wall = foot + (1.0 - foot) * smooth(up);
+        let sinks = 1.0 - smooth((back - THICK_M) / deep);
+        let bare = smooth((up + 0.20) / 0.25) * smooth((1.10 - up) / 0.22);
+        (high * wall * sinks, bare * smooth((high - 8.0) / 16.0))
+    }
+}
+
+/// How high the land may stand so that a river's bends show (`Open`).
+pub struct Sight {
+    eye: Vec3,
+    /// For each way round, the distance of the water seen there and its rise
+    /// over run. Beside a bend that rise grows, so the land climbs again.
+    ways: Vec<Vec<(f32, f32)>>,
+}
+
+const SIGHT_WAYS: usize = 1440;
+
+impl Sight {
+    fn new(river: &River, open: &Open) -> Sight {
+        let eye = Vec3::from_array(open.eye);
+        let mut ways = vec![Vec::new(); SIGHT_WAYS];
+        // Beside a bend the land may rise again, so far each way.
+        const ASIDE: i32 = 24;
+        const RISES: f32 = 0.0011;
+        for step in &river.steps {
+            for side in [-0.7, 0.0, 0.7] {
+                let at = step.at + step.way.perp() * step.half * side - eye.truncate();
+                let away = at.length();
+                if !(60.0..open.to_m).contains(&away) {
+                    continue;
+                }
+                let turn = at.to_angle().rem_euclid(std::f32::consts::TAU);
+                let way = (turn / std::f32::consts::TAU * SIGHT_WAYS as f32) as i32;
+                for aside in -ASIDE..=ASIDE {
+                    let to = (way + aside).rem_euclid(SIGHT_WAYS as i32) as usize;
+                    let slope = (step.z - eye.z) / away + RISES * aside.abs() as f32;
+                    ways[to].push((away, slope));
+                }
+            }
+        }
+        Sight { eye, ways }
+    }
+
+    /// The highest that the land may stand at `p`.
+    pub fn most(&self, p: Vec2) -> Option<f32> {
+        let from = p - self.eye.truncate();
+        let away = from.length();
+        let turn = from.to_angle().rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+        let way = ((turn * SIGHT_WAYS as f32) as usize).min(SIGHT_WAYS - 1);
+        (self.ways[way].iter())
+            .filter(|(water, _)| *water > away + 12.0)
+            .map(|(_, slope)| self.eye.z + slope * away - 0.7)
+            .min_by(f32::total_cmp)
+    }
+}
+
 /// How much higher than the base the plain lies `from_edge` metres out.
 pub fn rise(curve: &[[f32; 2]], from_edge: f32) -> f32 {
     let Some(first) = curve.first() else {
@@ -93,6 +243,7 @@ pub struct River {
     seed: u32,
     /// The middle of the area that sees it.
     middle: Vec2,
+    open: Option<Open>,
 }
 
 const RUN: usize = 16;
@@ -176,9 +327,14 @@ impl River {
                     bluff_m: river.bluff_m,
                     seed: land.seed.wrapping_add(300 + 20 * n as u32),
                     middle,
+                    open: river.open,
                 }
             })
             .collect()
+    }
+
+    pub fn sight(&self) -> Option<Sight> {
+        self.open.as_ref().map(|open| Sight::new(self, open))
     }
 
     /// How far out a river still changes the land.
@@ -306,7 +462,8 @@ pub struct Lie {
     pub over: f32,
     /// The same for a wider round.
     pub over_wide: f32,
-    pub normal: Vec3,
+    /// How much more than level ground it faces the sun's side.
+    pub sunny: f32,
     /// The metres to the nearest water.
     pub off: f32,
     /// How far it is from the area's own ground.
@@ -321,10 +478,10 @@ pub fn grass(cover: &Cover, p: Vec2, lie: &Lie, seed: u32) -> [f32; 3] {
     let q = Vec2::new(p.x * 0.5 + p.y * 0.2, p.y - p.x * 0.35) / drift + bend * 1.3;
     let patch = 0.6 * noise(q, seed + 72) + 0.4 * noise(q * 2.7 + 5.0, seed + 73);
     let wet = (1.0 - lie.off / (drift * 0.9)).clamp(0.0, 1.0);
-    // 0 is a hollow and 1 is a crest.
-    let ripe = 0.42 + 2.6 * lie.over + 2.0 * lie.over_wide + 1.55 * (patch - 0.5) - 0.42 * wet;
-    // A flank that faces north stays green longer.
-    let ripe = (ripe - 0.12 * lie.normal.y.clamp(-0.4, 0.6)).clamp(0.0, 1.0);
+    // 0 is a hollow and 1 is a crest. Dry crests and slopes that face the sun ripen, and folds stay green.
+    let ripe = 0.42 + cover.ripe + 0.9 * lie.over + 4.2 * lie.over_wide + 1.35 * (patch - 0.5)
+        - 0.42 * wet;
+    let ripe = (ripe + 0.45 * lie.sunny).clamp(0.0, 1.0);
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
         std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
     };
@@ -391,6 +548,45 @@ mod tests {
             }
             last = Some(z);
         }
+    }
+
+    #[test]
+    fn land_before_a_bend_stays_under_the_line_of_sight() {
+        let mut river = river();
+        assert!(river.sight().is_none());
+        let eye = Vec3::new(300.0, -600.0, 3.0);
+        river.open = Some(Open {
+            eye: eye.to_array(),
+            to_m: 900.0,
+        });
+        let sight = river.sight().expect("it has an eye");
+        let bend = river.steps[river.steps.len() / 2];
+        let half_way = eye.truncate().lerp(bend.at, 0.5);
+        let most = sight.most(half_way).expect("water lies behind it");
+        assert!(most < eye.z + (bend.z - eye.z) * 0.5 + 0.1, "most {most}");
+        // Nothing holds the land behind the river, or behind the eye.
+        assert!(sight.most(bend.at + Vec2::new(0.0, 200.0)).is_none());
+        assert!(sight.most(Vec2::new(300.0, -900.0)).is_none());
+    }
+
+    #[test]
+    fn a_mound_stands_at_its_place_and_a_cliff_faces_the_area() {
+        let file = Distance::parse(
+            "[land]\nreach_m = 5000\nbase_m = 0\ncolour = [0.5, 0.5, 0.5]\n\
+             [[land.mound]]\nat = [900, 0]\nheight_m = 60\nsize_m = [500, 300]\n\
+             [[land.cliff]]\nat = [0, 3000]\nheight_m = 100\nwide_m = 900\ndeep_m = 600\n\
+             colour = [0.8, 0.7, 0.6]",
+        )
+        .expect("the file reads");
+        let land = file.land.as_ref().expect("it has land");
+        let top = mound(&land.mounds[0], Vec2::new(900.0, 0.0), 1);
+        assert!((25.0..95.0).contains(&top), "top {top}");
+        assert_eq!(mound(&land.mounds[0], Vec2::new(0.0, 0.0), 1), 0.0);
+        let walls = Wall::all(land, Vec2::ZERO);
+        let before = walls[0].at(walls[0].place(0.0, -200.0));
+        let behind = walls[0].at(walls[0].place(0.0, 60.0));
+        assert_eq!(before.0, 0.0);
+        assert!(behind.0 > 40.0, "behind {}", behind.0);
     }
 
     #[test]

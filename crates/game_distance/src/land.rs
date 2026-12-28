@@ -16,7 +16,7 @@ use distance::area::Area;
 use distance::ground::{EYE_M, Grid, Ground, JUMP_EYE_M, Kind};
 use kjk_game::distance_file::{Distance, Land, Shape, ShapeKind, Shared};
 
-use crate::country::{self, Lie, River};
+use crate::country::{self, Lie, River, Sight, Wall};
 
 /// The columns of the grid all the way round, and the pieces its triangles
 /// are cut into, so that those behind the camera are not drawn.
@@ -98,6 +98,7 @@ pub struct Shaper<'a> {
     shared: Option<Shared>,
     hills: Vec<Hill>,
     rivers: Vec<River>,
+    walls: Vec<Wall<'a>>,
 }
 
 /// A flat hill of rock under a landmark.
@@ -159,6 +160,9 @@ pub fn shape(
     let mut rings = Rings::new(&radii, middle, &place);
     if land.furrows > 0.0 {
         rings.furrow(land.furrows, land.seed.wrapping_add(900));
+    }
+    for sight in shaper.rivers.iter().filter_map(River::sight) {
+        rings.lower(&sight);
     }
     let eyes = eyes(ground);
     let mut all_eyes = eyes.clone();
@@ -230,6 +234,8 @@ struct Place {
     near: f32,
     /// How much of the place has the colour of its shape, and not the cover's.
     own: f32,
+    /// The colour of its bare earth.
+    earth: [f32; 3],
 }
 
 impl Place {
@@ -241,6 +247,7 @@ impl Place {
             off: NO_WATER_M,
             near: 0.0,
             own: 0.0,
+            earth: [0.0; 3],
         }
     }
 }
@@ -387,6 +394,20 @@ impl Rings<'_> {
         }
     }
 
+    /// Lowers what hides a river's bends.
+    fn lower(&mut self, sight: &Sight) {
+        for place in &mut self.places {
+            if !place.there || place.off <= 0.0 || place.near <= 0.0 {
+                continue;
+            }
+            if let Some(most) = sight.most(place.at.truncate()) {
+                // The level's own ground keeps its edge.
+                let share = smooth(place.near / 60.0);
+                place.at.z += (place.at.z.min(most) - place.at.z) * share;
+            }
+        }
+    }
+
     /// The land's height at a place between the grid's own.
     fn height(&self, from_middle: Vec2) -> f32 {
         let radius = from_middle.length();
@@ -489,8 +510,12 @@ impl Rings<'_> {
                 if let Some(cover) = &land.cover {
                     let lie = Lie {
                         over: self.over(ring, column, 28.0),
-                        over_wide: self.over(ring, column, 110.0),
-                        normal,
+                        over_wide: 0.5
+                            * (self.over(ring, column, 90.0) + self.over(ring, column, 190.0)),
+                        sunny: sun.map_or(0.0, |sun| {
+                            let way = sun.truncate().normalize_or_zero();
+                            normal.truncate().dot(way).clamp(-0.5, 0.5)
+                        }),
                         off: place.off,
                         near_m: place.near,
                     };
@@ -498,7 +523,7 @@ impl Rings<'_> {
                     let of_shape = [r, g, b];
                     [r, g, b] = std::array::from_fn(|i| {
                         let grown = grown[i] + (of_shape[i] - grown[i]) * place.own;
-                        grown + (cover.earth[i] - grown) * rock.clamp(0.0, 1.0)
+                        grown + (place.earth[i] - grown) * rock.clamp(0.0, 1.0)
                     });
                 }
                 let open = self.open(ring, column);
@@ -836,6 +861,7 @@ fn one(shaper: &Shaper, under: &Grid, anchors: &[Anchor], file: &Distance, p: Ve
             off: shaper.shape(p).off,
             near: 0.0,
             own: 0.0,
+            earth: [r, g, b],
         };
     }
     let made = shaper.shape(p);
@@ -847,6 +873,7 @@ fn one(shaper: &Shaper, under: &Grid, anchors: &[Anchor], file: &Distance, p: Ve
         off: made.off,
         near,
         own: made.own,
+        earth: made.earth,
     }
 }
 
@@ -1010,6 +1037,7 @@ impl<'a> Shaper<'a> {
                 })
                 .collect(),
             rivers: River::all(land, middle),
+            walls: Wall::all(land, middle),
         }
     }
 
@@ -1027,6 +1055,101 @@ impl<'a> Shaper<'a> {
     pub fn at(&self, p: Vec2) -> (f32, [f32; 4]) {
         let made = self.shape(p);
         (made.z, made.colour)
+    }
+
+    /// The standing stones on the cliffs, and their waterfalls.
+    pub fn on_cliffs(&self) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        for (n, wall) in self.walls.iter().enumerate() {
+            let cliff = wall.cliff;
+            let any = |i: usize, k: u32| {
+                let at = Vec2::new(i as f32 * 3.7 + 0.5, k as f32 + 0.5);
+                noise(at, self.land.seed.wrapping_add(800 + n as u32))
+            };
+            let mut stones = Piece::default();
+            for i in 0..cliff.stones {
+                // They stand in a loose group near the edge.
+                let from_middle = i as f32 - (cliff.stones as f32 - 1.0) * 0.5;
+                let along = (from_middle * 1.7 + 1.6 * (any(i, 0) - 0.5)) * cliff.stone_m;
+                let foot = wall.place(
+                    along - 0.16 * cliff.wide_m,
+                    cliff.stone_m * (1.9 + 1.4 * any(i, 1)),
+                );
+                let high = cliff.stone_m * (0.62 + 0.75 * any(i, 2));
+                let z = self.shape(foot).z - 0.12 * high;
+                let half = high * (0.15 + 0.08 * any(i, 3));
+                let turn = Vec2::from_angle(6.0 * any(i, 4));
+                let leans = turn * high * 0.10 * (any(i, 5) - 0.3);
+                // Five corners below, narrower ones above, and a slanted top.
+                const CORNERS: usize = 5;
+                let ring = |up: f32, wide: f32| -> [Vec3; CORNERS] {
+                    std::array::from_fn(|k| {
+                        let way = Vec2::from_angle(k as f32 / CORNERS as f32 * 6.283);
+                        let slant = if up > 0.9 { 0.10 * way.x } else { 0.0 };
+                        let at = turn.rotate(way * Vec2::new(1.0, 0.6)) * half * wide + leans * up;
+                        (foot + at).extend(z + high * (up + slant))
+                    })
+                };
+                let rings = [ring(0.0, 1.0), ring(0.55, 0.95), ring(1.0, 0.55)];
+                let mut lay = |a: Vec3, b: Vec3, c: Vec3| {
+                    let first = stones.positions.len() as u32;
+                    let face = (b - a).cross(c - a).normalize_or(Vec3::Z);
+                    stones.positions.extend([a, b, c]);
+                    stones.normals.extend([face; 3]);
+                    stones.colours.extend([[0.34, 0.33, 0.29, 0.02]; 3]);
+                    stones.indices.extend([first, first + 1, first + 2]);
+                };
+                for pair in rings.windows(2) {
+                    for k in 0..CORNERS {
+                        let next = (k + 1) % CORNERS;
+                        lay(pair[0][k], pair[0][next], pair[1][next]);
+                        lay(pair[0][k], pair[1][next], pair[1][k]);
+                    }
+                }
+                for k in 1..CORNERS - 1 {
+                    lay(rings[2][0], rings[2][k], rings[2][k + 1]);
+                }
+            }
+            if !stones.indices.is_empty() {
+                stones.haze = Some(1.0);
+                pieces.push(stones);
+            }
+            if cliff.fall_m > 0.0 {
+                pieces.push(self.fall(wall));
+            }
+        }
+        pieces
+    }
+
+    /// The water that falls from the top of `wall` to its foot. The alpha of
+    /// its colour is over 1, and the red is how far down a place is.
+    fn fall(&self, wall: &Wall) -> Piece {
+        const ROWS: usize = 12;
+        let along = wall.fall_along();
+        let top = self.shape(wall.place(along, 40.0)).z;
+        let foot = self.shape(wall.place(along, -60.0)).z;
+        let mut piece = Piece {
+            haze: Some(1.0),
+            ..Default::default()
+        };
+        for row in 0..=ROWS {
+            let down = row as f32 / ROWS as f32;
+            // It leaves the edge in a curve, and gets wider as it falls.
+            let out = 16.0 - 34.0 * down.sqrt();
+            let half = wall.cliff.fall_m * (0.34 + 0.22 * down);
+            for side in [-1.0, 1.0] {
+                let ragged = 0.8 + 0.4 * noise(Vec2::new(down * 5.0, side + 1.5), 77);
+                let at = wall.place(along, out) + wall.right * side * half * ragged;
+                (piece.positions).push(at.extend(top + 1.0 + (foot - top - 1.0) * down));
+                piece.normals.push(Vec3::Z);
+                piece.colours.push([down, side * 0.5 + 0.5, 0.0, 2.0]);
+            }
+            if row > 0 {
+                let i = 2 * row as u32;
+                piece.indices.extend([i - 2, i - 1, i, i - 1, i + 1, i]);
+            }
+        }
+        piece
     }
 
     fn shape(&self, p: Vec2) -> Made {
@@ -1118,6 +1241,17 @@ impl<'a> Shaper<'a> {
                 colour = std::array::from_fn(|i| colour[i] + (tint[i] - colour[i]) * share);
             }
         }
+        for (n, mound) in self.land.mounds.iter().enumerate() {
+            let high = country::mound(mound, p, seed.wrapping_add(600 + 10 * n as u32));
+            if high > 0.0 {
+                // It joins what is there without a crease.
+                let own_z = base + high;
+                let soft = 0.12 * mound.height_m;
+                let over = ((own_z - z) / soft).clamp(-1.0, 1.0);
+                let joined = z.max(own_z) + soft * 0.25 * (1.0 - over.abs()).powi(2);
+                z = z + (joined - z) * smooth(high / (0.15 * mound.height_m));
+            }
+        }
         z += rock;
         for hill in &self.hills {
             let ragged = 0.8 + 0.4 * noise(p / (hill.half_m * 0.3), seed + 91);
@@ -1139,8 +1273,21 @@ impl<'a> Shaper<'a> {
                 };
             }
         }
+        let mut earth = self.land.cover.map_or(colour, |cover| cover.earth);
+        for wall in &self.walls {
+            let (high, bare) = wall.at(p);
+            if high > 0.0 && off > 0.0 {
+                let own_z = base + high * smooth(off / 40.0);
+                if own_z > z {
+                    stone_here = bare * smooth((own_z - z) / 6.0);
+                    earth = wall.cliff.colour;
+                    z = own_z;
+                }
+            }
+        }
         let [r, g, b] = colour;
         Made {
+            earth,
             z,
             colour: [r, g, b, stone_here],
             off,
@@ -1157,6 +1304,8 @@ struct Made {
     off: f32,
     /// How much of it has the colour of its shape under a cover.
     own: f32,
+    /// The colour of its bare earth.
+    earth: [f32; 3],
 }
 
 /// The degrees from `bearing` to the nearer end of an arc, below 0 outside it.

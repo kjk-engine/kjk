@@ -13,6 +13,7 @@
 use std::sync::Arc;
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::camera::primitives::Aabb;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -252,6 +253,7 @@ fn make(
         piece.haze = Some(mark.haze);
         marks.push(piece);
     }
+    marks.extend(shaper.on_cliffs());
     parts.push(Part {
         pieces: marks,
         pictures: None,
@@ -446,6 +448,8 @@ struct LandParams {
     water: Vec4,
     mist: Vec4,
     dapple: Vec4,
+    rows: Vec4,
+    clouded: Vec4,
     polar: Polar,
 }
 
@@ -519,6 +523,16 @@ impl Material for LandMaterial {
 
 #[derive(Component)]
 struct FarLand;
+
+/// The box round a piece, for the camera's culling. It is larger than the
+/// piece. With an exact box, a piece that just reached into the picture's edge
+/// was left out, and the sky showed through the hills there.
+fn bounds(piece: &land::Piece) -> Option<Aabb> {
+    let low = piece.positions.iter().copied().reduce(Vec3::min)?;
+    let high = piece.positions.iter().copied().reduce(Vec3::max)?;
+    let more = (high - low) * 0.1 + 50.0;
+    Some(Aabb::from_min_max(low - more, high + more))
+}
 
 fn mesh_of(piece: &land::Piece) -> Mesh {
     let mut mesh = plain_mesh_of(piece);
@@ -601,6 +615,9 @@ fn spawn(
                     Name::new("far land"),
                 ))
                 .id();
+            if let Some(bounds) = bounds(piece) {
+                commands.entity(drawn).insert(bounds);
+            }
             commands.entity(root).add_child(drawn);
         }
     }
@@ -722,9 +739,21 @@ fn follow(
             Vec4::new(
                 cover.dapple.clamp(0.0, 1.0),
                 cover.dapple_m.max(10.0),
-                0.0,
+                cover.dapple_speed,
                 0.0,
             )
+        }),
+        rows: (fog.and_then(|fog| fog.haze)).map_or(Vec4::ZERO, |haze| {
+            let air = haze.air;
+            Vec4::new(
+                air.most.clamp(0.0, 1.0),
+                air.from_m,
+                air.half_m.max(1.0),
+                0.0,
+            )
+        }),
+        clouded: (fog.and_then(|fog| fog.haze)).map_or(Vec4::ONE, |haze| {
+            Vec3::from_array(haze.air.clouds).extend(0.0)
         }),
         mist: (fog.and_then(|fog| fog.haze)).map_or(Vec4::ZERO, |haze| {
             let [from, to] = haze.mist.from_m;
