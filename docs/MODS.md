@@ -157,8 +157,8 @@ missiles do. The sample mods
 `samples/mods/podracer`, `samples/mods/cloak` and `samples/mods/customs` show this. For
 characters, `samples/mods/stealth-takedown` lets a player in stealth surprise an enemy.
 `docs/modding-sdk/factions.md` and `docs/modding-sdk/interactions.md` are the guides for them.
-A mod can also have screens of its own, such as the market of `samples/mods/dynamic-economy`
-(`docs/modding-sdk/screens.md`).
+A mod can also have screens of its own, such as the market of `samples/mods/dynamic-economy` and
+the garage of `samples/mods/garage` (`docs/modding-sdk/screens.md`).
 `docs/WASM.md` describes what a module may do, and `docs/modding-sdk/tier3-spec.md` describes
 how a mod declares it.
 

@@ -1,0 +1,49 @@
+[mod]
+id = "garage"
+name = "Garage (Vehicle Parts Sample)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "tsl"
+tier = 2
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "A garage sells parts for speeders and ships. A player sits in a vehicle that stands still, opens the garage with a key and buys a better engine, shield, gun or booster. The game puts the new part into the vehicle at once."
+
+# The parts of the engine that the script uses.
+[requires]
+interfaces = ["kjk.store@1", "kjk.economy@1", "kjk.vehicle@1", "kjk.view_tables@1"]
+
+[capabilities]
+kv = true
+scripts = true
+records = true
+inputs = true
+ui = true
+
+# The script keeps each order until the part is paid for and fitted.
+[kv]
+max_bytes = 2048
+max_keys = 32
+all_peers_max_bytes = 0
+
+# The key that opens the screen `ui/screens/garage.toml`. The player can choose another key in the
+# options.
+[inputs.garage]
+name = "Garage"
+default_key = "Shift+KeyK"
+kind = "action"
+tag = 1
+
+[scripts]
+entry = "scripts/garage.rhai"
+
+[events.subscribe]
+"screen.*" = true
+"trade.accepted" = true
+"trade.refused" = true
+"change.refused" = true
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true
