@@ -48,16 +48,6 @@ mod key {
 /// The words of the field `assist`.
 const ASSISTS: [&str; 5] = ["velocity", "cruise", "rate", "off", "hover"];
 
-/// How quickly a ship that hovers gets back to its height, as a share of the way in a
-/// second.
-const RISES_HZ: f32 = 1.5;
-
-/// How quickly it becomes as level as the ground, as a share of the way in a second.
-const LEVELS_HZ: f32 = 2.0;
-
-/// How fast it comes down to land, in metres per second.
-const LANDS_M_S: f32 = 2.0;
-
 /// How far around the hull there has to be nothing before a ship that does not hover
 /// leaves out the search for the ground, in metres.
 const NEAR_GROUND_M: f32 = 1.0;
@@ -244,6 +234,7 @@ impl HandlingModel for Space {
 
     fn step(&self, craft: &mut CraftBody, step: &HandlingStep<'_>) {
         let (n, stats, dt) = (step.numbers, step.stats, step.seconds());
+        let landing = &step.book.vehicles.landing;
         let control = craft.control;
         let pressed = |button: u16| control.buttons & button != 0;
         let assist = Assist::of(
@@ -295,7 +286,11 @@ impl HandlingModel for Space {
         });
         body.rot = body.rot.turned(body.spin.map(f64::from), f64::from(dt));
         if let Some(ground) = &ground {
-            body.rot = lean(body.rot, ground.normal, fmin(LEVELS_HZ * dt, 1.0));
+            body.rot = lean(
+                body.rot,
+                ground.normal,
+                fmin(landing.level_share_s * dt, 1.0),
+            );
         }
 
         // The thrust, along the ship's own axes.
@@ -337,10 +332,10 @@ impl HandlingModel for Space {
                         let rise = match up {
                             _ if lands => 0.0,
                             up if up > 0.0 => up * side,
-                            up if up < 0.0 => up * fmin(side, LANDS_M_S),
+                            up if up < 0.0 => up * fmin(side, landing.down_m_s),
                             _ => {
                                 let missing = n[key::HOVER_HEIGHT] - ground.height;
-                                fclamp(missing * RISES_HZ, -side, side)
+                                fclamp(missing * landing.rise_share_s, -side, side)
                             }
                         };
                         let over = add(over, scale(ground.normal, rise));

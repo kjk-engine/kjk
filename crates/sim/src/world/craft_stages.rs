@@ -548,6 +548,7 @@ pub(super) fn vehicles(
                 medium: physics.medium,
                 gravity: physics.gravity.pull(craft.body.pos.metres(), full),
                 around: &Around::new(world, (&all_hulls, &carried), &hull, flies, clock.msec),
+                book: &rulebook.0,
             };
             match travel.filter(|travel| travel.is_on_way()) {
                 Some(travel) => {

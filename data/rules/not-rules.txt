@@ -1491,7 +1491,6 @@ crates/sim_core/src/id_counter.rs ID_BLOCK # how many ids a cell leases at once
 crates/sim_core/src/id_counter.rs OF_ENTITIES  # the first permanent number that follows from the number of a character or a thing
 crates/sim_core/src/id_counter.rs ORDER_RANGE  # how many numbers for deferred commands each cell has for itself
 crates/sim_core/src/id_counter.rs SPANS  # how many runs of ids a counter has at most
-crates/sim_core/src/universe.rs CALLERS_GROUP  # saved number, reserved for a rule that no universe has yet
 crates/sim_core/src/universe.rs DEFAULT_ACTIVE_CELLS  # how many cells a new universe steps at once
 crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origin moves, exactly 40,000 sim units
 crates/sim_core/src/universe.rs LEAST_APART  # a guard against a portal without a direction
@@ -1880,6 +1879,7 @@ crates/sim/src/world/ship_fight.rs TRIES  # how often it does that at most
 crates/sim_core/src/campaign.rs MOST_MONEY  # the most money of one purse
 crates/sim_core/src/campaign.rs MOST_REQUESTS_OF_MOD  # the most changes that one mod can ask for in one tick
 crates/sim_core/src/craft.rs ALL  # a table with one entry for each kind
+crates/sim_core/src/craft.rs MOST_CARGO_KG  # a check of what a script asks for, the largest mass of a cargo that the game takes
 crates/sim_core/src/craft.rs MOST_DAMAGE_CALLS  # for how many hits in a tick the host asks the damage hook of one mod
 crates/sim_core/src/craft.rs MOST_FUEL_OF_CRAFTS  # the most fuel that the part hooks and the planners of all mods use in a tick
 crates/sim_core/src/craft.rs MOST_FUEL_OF_HITS  # the most fuel that the damage hooks of all mods use in a tick
@@ -2057,6 +2057,7 @@ crates/vehicle_api/src/catalog.rs MOST_DAMAGE_TYPES  # The most damage types tha
 crates/vehicle_api/src/catalog.rs MOST_HEAT_PER_S  # The most heat that one part can make in a second, in percent of what it can take
 crates/vehicle_api/src/catalog.rs MOST_JUMP  # record validation upper bound: maximum jump-drive speed factor
 crates/vehicle_api/src/catalog.rs MOST_POWER  # The most power that one part can make or use
+crates/vehicle_api/src/catalog.rs MOST_ROLLS  # how many modifiers of one part are rolled at most. A part keeps only its own number, and its modifiers are worked out from that number, so another limit would change the parts that players already have
 crates/vehicle_api/src/catalog.rs MOST_SIZE  # The largest size of a part and of a hardpoint
 crates/vehicle_api/src/catalog.rs STEP_OUT_M  # How far from the hull the exits of a seat are that has none in its record
 crates/vehicle_api/src/damage.rs MOST_SIDES  # The number of shields that a craft has at most
@@ -2166,7 +2167,6 @@ crates/vehicle_handling/src/atmosphere.rs SCRAPES_M_S2  # How much slower a ship
 crates/vehicle_handling/src/atmosphere.rs SIDE_LIFT  # How much of the lift the hull and the fins have to the sides
 crates/vehicle_handling/src/atmosphere.rs SPEED  # model key range pair referencing rules::vehicles::limits::AIR_M_S
 crates/vehicle_handling/src/atmosphere.rs STALL_SPEED  # model key index in KEYS table
-crates/vehicle_handling/src/atmosphere.rs STANDS_M  # How close to the ground the belly of a ship is when it stands there, in metres. A ship that lands or that somebody calls is put 0.15 m above the ground
 crates/vehicle_handling/src/atmosphere.rs STRAFE_ACCEL  # model key index in KEYS table
 crates/vehicle_handling/src/atmosphere.rs STRAFE_SPEED  # model key index in KEYS table
 crates/vehicle_handling/src/atmosphere.rs TIPS_HZ  # How quickly a ship that nothing holds up tips over onto its belly when it touches the ground, as a share of the way in a second
@@ -2233,7 +2233,9 @@ crates/vehicle_handling/src/space.rs BOOST_ACCEL  # model key index in KEYS tabl
 crates/vehicle_handling/src/space.rs BOOST_SPEED  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs BRAKE  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs COUNT  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs HOVER_HEIGHT  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs KEYS  # model key schema table
+crates/vehicle_handling/src/space.rs NEAR_GROUND_M  # when the search for the ground is left out to save time. It is farther than the height at which a ship touches down, so it changes no result
 crates/vehicle_handling/src/space.rs PITCH  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs REVERSE_SPEED  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs ROLL  # model key index in KEYS table
