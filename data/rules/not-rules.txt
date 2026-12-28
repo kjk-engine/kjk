@@ -1461,6 +1461,10 @@ crates/sim/src/universe_docks.rs BOX_M  # how far behind a doorway a character i
 crates/sim/src/universe_docks.rs DOORWAY  # a bit flag in the number of a portal
 crates/sim/src/universe_band.rs LETS_GO  # in which of two cells a fight at a portal is, not what happens in it: how much farther an enemy is when it no longer keeps a character
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
+crates/sim/src/universe_io.rs IS_OPEN  # a bit flag of a stored move to another module: when its cell opened is stored too
+crates/sim/src/universe_io.rs MOVES_PLAYERS  # a bit flag beside the stored rule about whom a script moves to another module
+crates/sim/src/universe_io.rs ONE_CELL  # a bit flag of a stored move to another module: only one cell moves
+crates/sim/src/universe_io.rs ONE_GROUP  # a bit flag of a stored move to another module: only some players move
 crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
 crates/sim/src/universe_io.rs UNIVERSE_REC_FORMAT  # format version for KJRU multi-cell universe recordings
 crates/sim/src/universe_near.rs AHEAD_S  # what a client restores to predict its own character: for how many seconds of flight it looks ahead of a craft that the player steers
@@ -1850,6 +1854,8 @@ crates/sim/src/script/vehicles.rs NOBODY  # what `GetVehicleFaction` gives when 
 crates/sim/src/script/vehicles.rs PARTY  # the number of the party among the factions (`VEHICLE_FACTION_PARTY`)
 crates/sim/src/snapshot.rs HAS_BOARDINGS  # set in the number of standings when the boardings follow them
 crates/sim/src/universe_boarding.rs BEHIND_M  # where somebody comes out behind a port: how far behind it and how far to the side, in metres
+crates/sim/src/universe_ports.rs BACK_M  # how far behind the place where people come out of a port into an area the way back begins and ends, in metres
+crates/sim/src/universe_ports.rs HIGH_M  # how far the way back to a port reaches below and above the floor of the area, in metres
 crates/sim/src/universe_ramps.rs ASIDE_M  # how far beside the ramp somebody is put when another one stands in front of it: along the way out and to the left, in metres
 crates/sim/src/universe_ramps.rs LIFTS_M  # how much higher somebody is put when the ground is in the way, in metres
 crates/sim/src/universe_ramps.rs RAMP  # the bit that the number of every ramp has
@@ -1989,6 +1995,12 @@ crates/space_core/src/hyperdrive.rs MOST_STAGES  # The most parts that a jump ca
 crates/space_core/src/market.rs KEYS  # model key schema table for the built-in market price model
 crates/space_kotor/src/lib.rs KOTOR  # embedded built-in K1 space record file entry
 crates/space_kotor/src/lib.rs TSL  # embedded built-in TSL space record file entry
+crates/space_kotor/src/lib.rs EBON_HAWK  # embedded built-in record file entry of the Ebon Hawk
+crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the names of the module and of the line of text that the Ebon Hawk has in TSL
+crates/space_kotor/src/lib.rs CAPITAL_SPACE  # embedded built-in record file entry of how a capital ship handles in space
+crates/space_kotor/src/lib.rs LEVIATHAN  # embedded built-in K1 record file entry of the Leviathan
+crates/space_kotor/src/lib.rs HARBINGER  # embedded built-in TSL record file entry of the Harbinger
+crates/space_kotor/src/lib.rs RAVAGER  # embedded built-in TSL record file entry of the Ravager
 crates/vehicle_ai/src/captain.rs AVOID  # model key index in KEYS table
 crates/vehicle_ai/src/captain.rs BOW_DEG  # The guns in the bow fire when the target is this many degrees away from its direction at most
 crates/vehicle_ai/src/captain.rs CHAFF  # model key index in KEYS table
