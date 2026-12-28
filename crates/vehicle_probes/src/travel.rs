@@ -418,9 +418,13 @@ impl Trip {
         Err(format!("nothing happened in {seconds} s: {:?}", self.told))
     }
 
+    /// Flies until the newest news of the ship are `wanted`. More than one thing can happen in
+    /// the same tick.
     pub fn until_told(&mut self, seconds: f32, wanted: TravelStep) -> Result<(), String> {
         self.until(Command::default(), seconds, |trip| {
-            Ok((trip.told.last()).is_some_and(|(_, what)| *what == wanted))
+            let newest = trip.told.last().map(|(at, _)| *at);
+            let mut of_tick = (trip.told.iter().rev()).take_while(|(at, _)| Some(*at) == newest);
+            Ok(of_tick.any(|(_, what)| *what == wanted))
         })
     }
 
