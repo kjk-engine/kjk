@@ -413,6 +413,9 @@ impl Cover {
     }
 }
 
+/// How many tufts one task of `on_all_cores` works on at a time.
+const TUFTS_A_TASK: usize = 1024;
+
 /// The plant (an index of the flora's kinds, or `flora::NONE`) of each
 /// shaped tuft of each patch, by its layer's rules
 /// (`flora::Layer::choose`). A tuft's light is the light under it, ranked
@@ -443,19 +446,17 @@ fn choose_plants(
                 .as_ref()
                 .or(patch.ground_lightmap.as_ref())
                 .and_then(|name| textures.get(name));
-            blades
-                .tufts
-                .iter()
-                .enumerate()
-                .map(|(i, tuft)| {
-                    map.filter(|_| !is_ground_unlit(tuft.lightmap_uv))
-                        .and_then(|map| crate::grass_blades::light_at(map, tuft.lightmap_uv))
-                        .unwrap_or_else(|| {
-                            let g = blades.ground.get(i).copied().unwrap_or([1.0; 3]);
-                            0.299 * g[0] + 0.587 * g[1] + 0.114 * g[2]
-                        })
-                })
-                .collect()
+            let map = map.map(crate::grass_blades::LightMap::new);
+            crate::wall_shape::on_all_cores(blades.tufts.len(), TUFTS_A_TASK, |i| {
+                let uv = blades.tufts[i].lightmap_uv;
+                (map.as_ref())
+                    .filter(|_| !is_ground_unlit(uv))
+                    .and_then(|map| map.at(uv))
+                    .unwrap_or_else(|| {
+                        let g = blades.ground.get(i).copied().unwrap_or([1.0; 3]);
+                        0.299 * g[0] + 0.587 * g[1] + 0.114 * g[2]
+                    })
+            })
         })
         .collect();
     // The ranks among the tufts on the walkmesh, in the patches' order.
@@ -473,7 +474,7 @@ fn choose_plants(
     }
     let ranks = crate::grass_blades::ranked(&on_walk);
     let mut sorted = on_walk.clone();
-    sorted.sort_by(f32::total_cmp);
+    sorted.sort_unstable_by(f32::total_cmp);
     let rank_of = |light: f32| {
         let below = sorted.partition_point(|x| *x < light);
         below as f32 / sorted.len().saturating_sub(1).max(1) as f32
@@ -545,11 +546,11 @@ fn choose_plants(
         .enumerate()
         .map(|(patch, p)| {
             let blades = p.blades.as_ref()?;
-            Some(
-                (0..blades.tufts.len())
-                    .map(|i| choose_one(patch, i, 0.0))
-                    .collect(),
-            )
+            Some(crate::wall_shape::on_all_cores(
+                blades.tufts.len(),
+                TUFTS_A_TASK,
+                |i| choose_one(patch, i, 0.0),
+            ))
         })
         .collect();
     // A layer whose rules read `covered` is chosen again once the plants of
@@ -562,13 +563,15 @@ fn choose_plants(
         let cover = Cover::of(grass, &chosen, flora, layer);
         for (patch, p) in grass.patches.iter().enumerate() {
             let Some(blades) = &p.blades else { continue };
-            for i in 0..blades.tufts.len() {
-                if usize::from(blades.layer[i]) != layer {
-                    continue;
-                }
-                let covered = cover.at(blades.tufts[i].position);
-                let kind = choose_one(patch, i, covered);
-                if let Some(Some(kinds)) = chosen.get_mut(patch) {
+            let of_layer: Vec<usize> = (0..blades.tufts.len())
+                .filter(|&i| usize::from(blades.layer[i]) == layer)
+                .collect();
+            let again = crate::wall_shape::on_all_cores(of_layer.len(), TUFTS_A_TASK, |n| {
+                let i = of_layer[n];
+                choose_one(patch, i, cover.at(blades.tufts[i].position))
+            });
+            if let Some(Some(kinds)) = chosen.get_mut(patch) {
+                for (i, kind) in of_layer.into_iter().zip(again) {
                     kinds[i] = kind;
                 }
             }
