@@ -296,30 +296,9 @@ struct ProbeHead {
     sun2_way: vec4<f32>,
     sun2_colour: vec4<f32>,
 }
-// The head of `odyssey.wesl`'s `LightList` and its lights.
-struct GpuLight {
-    position_radius: vec4<f32>,
-    color_multiplier: vec4<f32>,
-    kind: vec4<u32>,
-    way: vec4<f32>,
-    unseen: vec4<u32>,
-    aim: vec4<f32>,
-}
-struct LightList {
-    flash_at: vec4<f32>,
-    flash_colour: vec4<f32>,
-    sun_pos_valid: vec4<f32>,
-    sun_color: vec4<f32>,
-    count: u32,
-    enhanced: u32,
-    combat_count: u32,
-    visual_scales: u32,
-    lights: array<GpuLight, 32>,
-}
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<storage, read> around: array<vec4<f32>>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<storage, read> probes: ProbeHead;
-@group(constants::MATERIAL_BIND_GROUP) @binding(7) var<storage, read> lights: LightList;
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage, read> rain_map_params: rain_map::RainMapParams;
 
 @if(CLOUD_SHADE) {
