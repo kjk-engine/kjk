@@ -129,7 +129,8 @@ pub(super) fn seat_actions(
             Action::AnswerTrade { .. }
             | Action::SkipTime { .. }
             | Action::AnswerAgreement { .. }
-            | Action::GiveUp => continue,
+            | Action::GiveUp
+            | Action::Host(_) => continue,
             // The stage of the mods' events takes this one (`world::mod_screens`).
             Action::UseScreen(_) => continue,
             // The universe carries this one out. It gets here only in a game that has one

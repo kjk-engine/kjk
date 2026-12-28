@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 
 use crate::mod_manager_m1::{Kjk, kjk};
 use crate::mod_manager_m2::set_access;
-use crate::mod_manager_m6_pipe::{App, CLAUDE, link_of, shell_program, soon, within};
+#[cfg(unix)]
+use crate::mod_manager_m6_pipe::shell_program;
+use crate::mod_manager_m6_pipe::{App, CLAUDE, link_of, soon, within};
 use crate::studio_editor::studio_bin;
 
 /// A kjk Studio without a window.

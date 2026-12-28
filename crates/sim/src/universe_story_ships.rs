@@ -35,8 +35,8 @@ pub(crate) struct StoryShip {
     pub site: InternId,
 }
 
-/// Where a ship of the story is now.
-enum Found {
+/// Where a ship is now.
+pub(crate) enum Found {
     In(CellId),
     /// In a stored cell that has to run first.
     Stored,
@@ -46,7 +46,8 @@ enum Found {
 
 impl Universe {
     /// The sites where the story has its ships now, each under the record of the ship. When the
-    /// variables name several sites, it is the first one by number.
+    /// variables name several sites, it is the first one by number. A ship without a record is
+    /// left out.
     fn story_sites(&self) -> BTreeMap<InternId, InternId> {
         let mut found = BTreeMap::new();
         let cell = (self.active_cell_ids().first()).and_then(|cell| self.cell(*cell));
@@ -54,11 +55,14 @@ impl Universe {
             return found;
         };
         let numbers = &self.campaign().scripts.numbers;
-        let sites = cell.sim().level().universe().sites();
+        let level = cell.sim().level();
+        let sites = level.universe().sites();
         for site in sites.filter(|site| site.of.is_some()) {
             for story in &site.record.story_ships {
-                if global(numbers, &story.global) == Some(&story.is) {
-                    found.entry(InternId::of(&story.ship)).or_insert(site.id);
+                let ship = InternId::of(&story.ship);
+                let is_here = global(numbers, &story.global) == Some(&story.is);
+                if is_here && level.vehicles().vehicle(ship).is_some() {
+                    found.entry(ship).or_insert(site.id);
                 }
             }
         }
@@ -95,7 +99,7 @@ impl Universe {
 
     /// Looks for the ship `id`. A stored cell that has it is brought back, or its area is asked
     /// for.
-    fn find_ship(&mut self, id: SimId) -> Found {
+    pub(crate) fn find_ship(&mut self, id: SimId) -> Found {
         if let Some(cell) = self.entity_cell(id) {
             return Found::In(cell);
         }

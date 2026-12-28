@@ -23,7 +23,7 @@
 //! record is new):
 //!
 //! ```text
-//! delta    = blob(head) entities blob(tail) crafts shots blob(tail end)
+//! delta    = blob(head) entities blob(tail) space?
 //!            blob for each other shared part, stash
 //! blob     = 0                     the baseline's, unchanged
 //!          | 1 masked              the same length, XORed (below)
@@ -48,6 +48,9 @@
 //!   6 mod xor    the next `count` baseline records, changed in their mod
 //!                components: blob(hot) blob(cold) blob(mods) each
 //!   7 new mod    4, with varint(len) mods after the cold part
+//! space    = crafts shots blob(tail end)
+//!                                  only when one of the three changed. The
+//!                                  first byte of blob(tail) then has 8 added
 //! crafts   = entities              the vehicles and ships (`Parts::crafts`)
 //! shots    = 0                     the baseline's, unchanged
 //!          | 5 varint(runs) (varint(keep) varint(drop))* varint(new) shot*
@@ -168,6 +171,8 @@ const BLOB_WHOLE: u8 = 2;
 const BLOB_SPLICED: u8 = 3;
 const BLOB_DIGEST: u8 = 4;
 const SHOTS: u8 = 5;
+/// Added to the first byte of the tail when crafts, shots or the tail's end follow it.
+const HAS_SPACE: u8 = 8;
 
 const OP_KEEP: u64 = 0;
 const OP_DROP: u64 = 1;
@@ -309,7 +314,9 @@ fn encode_with<'a>(
     };
     encode_blob(base.map(|base| base.head.as_slice()), &now.head, out);
     rows(base.map(|base| &base.entities), &now.entities, out);
+    let tail_at = out.len();
     encode_blob(base.map(|base| base.tail.as_slice()), &now.tail, out);
+    let space_at = out.len();
     rows(base.map(|base| &base.crafts), &now.crafts, out);
     encode_shots(base.map_or(&[], |base| &base.shots), &now.shots, out);
     encode_blob(
@@ -317,6 +324,13 @@ fn encode_with<'a>(
         &now.tail_end,
         out,
     );
+    // One zero for each of the three parts means that none of them changed. Most snapshots
+    // have no ships, so they do not send these zeros.
+    if out[space_at..] == [0; 3] {
+        out.truncate(space_at);
+    } else {
+        out[tail_at] |= HAS_SPACE;
+    }
     for i in 0..now.tail_cold.len() {
         match base {
             Some(base) if Arc::ptr_eq(&base.tail_cold[i], &now.tail_cold[i]) => {
@@ -644,14 +658,37 @@ pub fn decode(base: Option<&Parts>, delta: &[u8]) -> Result<Parts, CodecError> {
     let head = decode_blob(&mut input, base.map(|base| base.head.as_slice()), "head")?;
     let records: &[EntityPart] = base.map_or(&[], |base| &base.entities);
     let entities = decode_entities(&mut input, records)?;
-    let tail = decode_blob(&mut input, base.map(|base| base.tail.as_slice()), "tail")?;
-    let crafts = decode_entities(&mut input, base.map_or(&[], |base| &base.crafts))?;
-    let shots = decode_shots(&mut input, base.map(|base| base.shots.as_slice()))?;
-    let tail_end = decode_blob(
+    let at = input.at;
+    let tag = input.u8("tail")?;
+    let tail = decode_blob_tag(
+        tag & !HAS_SPACE,
+        at,
         &mut input,
-        base.map(|base| base.tail_end.as_slice()),
-        "tail end",
+        base.map(|base| base.tail.as_slice()),
+        "tail",
     )?;
+    let (crafts, shots, tail_end) = match base {
+        Some(base) if tag & HAS_SPACE == 0 => (
+            base.crafts.clone(),
+            base.shots.clone(),
+            base.tail_end.clone(),
+        ),
+        None if tag & HAS_SPACE == 0 => {
+            return Err(CodecError::Invalid {
+                what: "tail end",
+                at,
+            });
+        }
+        _ => (
+            decode_entities(&mut input, base.map_or(&[], |base| &base.crafts))?,
+            decode_shots(&mut input, base.map(|base| base.shots.as_slice()))?,
+            decode_blob(
+                &mut input,
+                base.map(|base| base.tail_end.as_slice()),
+                "tail end",
+            )?,
+        ),
+    };
     let mut tail_cold: [Arc<[u8]>; 7] = std::array::from_fn(|_| Arc::from(&[][..]));
     for (i, slot) in tail_cold.iter_mut().enumerate() {
         *slot = decode_arc_blob(&mut input, base.map(|base| &base.tail_cold[i]), "tail cold")?;

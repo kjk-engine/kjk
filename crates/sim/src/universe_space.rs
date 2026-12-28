@@ -3,7 +3,8 @@
 //! A cell in open space is a bubble around a group of ships, and not a fixed box.
 //! Two groups that meet come into one cell. A group that flies away from another
 //! gets a cell of its own. A cell that no player needs is stored, and it comes
-//! back when a ship comes close to where its ships are. The numbers are in
+//! back when a ship comes close to where its ships are. The host can keep the cell of a ship
+//! active ([`crate::action::HostOrder::KeepActive`]). The numbers are in
 //! `data/rules/space.toml`.
 //!
 //! All of it happens at the end of a tick, once a second, and it follows from the
@@ -73,6 +74,8 @@ pub struct SpaceLife {
     pub(crate) unused: BTreeMap<CellId, u64>,
     /// The cells that the universe stored.
     asleep: BTreeMap<CellId, Asleep>,
+    /// The ships whose cells the host keeps active.
+    kept: BTreeSet<SimId>,
     /// The ships that will go from the first cell into the second.
     coming: BTreeMap<(CellId, CellId), Coming>,
     /// The ships that travel, and where in the galaxy the cells are.
@@ -173,6 +176,10 @@ impl SpaceLife {
                 out.u32(ship.0);
             }
         }
+        out.u32(self.kept.len() as u32);
+        for ship in &self.kept {
+            out.u32(ship.0);
+        }
         out.u32(self.coming.len() as u32);
         for ((from, to), coming) in &self.coming {
             out.u32(from.0);
@@ -238,6 +245,9 @@ impl SpaceLife {
             }
             asleep.insert(cell, one);
         }
+        let kept = (0..input.u32()?)
+            .map(|_| Ok(SimId(input.u32()?)))
+            .collect::<Result<_, DecodeError>>()?;
         let mut coming = BTreeMap::new();
         for _ in 0..input.u32()? {
             let way = (CellId(input.u32()?), CellId(input.u32()?));
@@ -253,6 +263,7 @@ impl SpaceLife {
             apart,
             unused,
             asleep,
+            kept,
             coming,
             journeys: Journeys::decode(input)?,
             elsewhere: (0..input.u32()?)
@@ -1069,13 +1080,26 @@ impl Universe {
         Some(self.cell(cell)?.sim().level().as_open_space())
     }
 
-    /// Stores every cell in open space that no player needs. A player needs the
-    /// cell that the player is in, and the one that carries the ship around it. A
-    /// cell with nothing in it ends for good.
+    /// The cell of open space with the ship `craft` stays active without players from now on, or
+    /// not any longer. A stored one comes back at once, unless no more cells can be active.
+    pub(crate) fn keep_active(&mut self, craft: SimId, keeps: bool) {
+        if !keeps {
+            self.space.kept.remove(&craft);
+        } else if self.space.kept.insert(craft) {
+            self.find_ship(craft);
+        }
+    }
+
+    /// Stores every cell in open space that nobody needs. A player needs the
+    /// cell that the player is in, and the one that carries the ship around it. The host needs
+    /// the cells of the ships that it keeps active. A cell with nothing in it ends for good.
     fn store_unused(&mut self, now: u64) {
         let after = self.rules().space.cells.empty_after_ms;
         let mut needed: BTreeSet<CellId> = BTreeSet::new();
-        for home in self.seat_cells().values() {
+        let kept: Vec<CellId> = (self.space.kept.iter())
+            .filter_map(|ship| self.entity_cell(*ship))
+            .collect();
+        for home in self.seat_cells().values().chain(&kept) {
             let above = sim_core::universe::frame_and_parents(self.frames(), *home);
             needed.extend(above.map(|frame| frame.id));
         }

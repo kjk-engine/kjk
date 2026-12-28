@@ -2767,9 +2767,10 @@ pub struct View<'a> {
     /// Whether a body standing at the first place (soles, metres) walks
     /// straight to the second (`walk::straight`; TSL's `TestDirectLine`).
     pub walks: &'a dyn Fn([f32; 3], [f32; 3]) -> bool,
-    /// What a mod answers to a condition of a conversation (its script's name) whose owner is
-    /// the second argument. `None` when no mod answers it, so that the game's script does.
-    pub asks: &'a dyn Fn(&str, ObjectId) -> Option<bool>,
+    /// What a mod answers to a condition of a conversation (its script's name). The second
+    /// argument is the owner of the conversation and the character who talks with it. `None` when
+    /// no mod answers it, so that the game's script does.
+    pub asks: &'a dyn Fn(&str, [ObjectId; 2]) -> Option<bool>,
     /// The minigame in play and its rules, in a minigame's module.
     pub minigame: Option<(&'a crate::minigame::Course, &'a crate::minigame::Rules)>,
     /// Whether a conversation holds the world this step (S1,

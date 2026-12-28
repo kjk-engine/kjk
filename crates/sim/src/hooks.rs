@@ -158,14 +158,14 @@ pub struct ModEncounter {
     pub range_m: f32,
 }
 
-/// What a mod answers to the condition `script` of a conversation whose owner is `speaker`.
-/// `None` when no mod answers it. A call that fails counts as "no", like a script that the
-/// game does not have.
+/// What a mod answers to the condition `script` of a conversation. `people` are its owner and the
+/// character who talks with it. `None` when no mod answers it. A call that fails counts as "no",
+/// like a script that the game does not have.
 pub(crate) fn condition(
     hooks: &Hooks,
     script: &str,
-    speaker: SimId,
-    kv: &crate::kv::ModKvStore,
+    people: [SimId; 2],
+    (kv, factions): (&crate::kv::ModKvStore, &dyn sim_core::faction::Factions),
     moment: sim_core::cold_cx::Moment,
 ) -> Option<bool> {
     if hooks.conditions.is_empty() {
@@ -173,11 +173,11 @@ pub(crate) fn condition(
     }
     let name = script.to_ascii_lowercase();
     let of = hooks.conditions.get(&name)?;
-    let mut reader = crate::kv::KvReader(kv);
+    let mut reader = crate::kv::KvReader { kv, factions };
     let mut cx =
         sim_core::cold_cx::ColdCx::new(of.mod_id.as_str(), of.mod_index, 0, true, &mut reader)
             .at(moment);
-    Some(of.hook.holds(&name, speaker, &mut cx).unwrap_or(false))
+    Some(of.hook.holds(&name, people, &mut cx).unwrap_or(false))
 }
 
 /// The record of a crate in native code that a save keeps. The program itself is its version.

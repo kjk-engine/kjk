@@ -64,7 +64,7 @@ fn boarded(vehicle: &str, at: [f64; 3]) -> Result<Drive, String> {
 }
 
 /// The courier with the player in it. It hovers just over the ground.
-fn courier() -> Result<Drive, String> {
+pub(crate) fn courier() -> Result<Drive, String> {
     boarded(COURIER, [-6.5, -9.0, 2.1])
 }
 

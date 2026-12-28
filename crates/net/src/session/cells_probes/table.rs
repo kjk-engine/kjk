@@ -404,7 +404,11 @@ impl Table {
             }];
             let picks =
                 choose_rows(&mut rows, OWN_BYTES[0], &mut Estimates::default()).swap_remove(0);
-            let view = now.view(None, &picks, world.redacted(&secret).as_ref());
+            let view = now.view(
+                None,
+                &picks,
+                world.redacted(&secret, &BTreeSet::new()).as_ref(),
+            );
             cell.large.start(Sender {
                 cell: cell.running.id.0,
                 epoch: cell.epoch,

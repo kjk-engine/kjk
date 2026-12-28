@@ -12,7 +12,7 @@ use kjk_game::cell_loader::{
 };
 use kjk_game::lifecycle::LoadingScreen;
 use kjk_game::net_cells::{
-    CANNOT_LOAD, DOUBLED, Entered, NetCells, PATIENCE, PAUSE, Screen, TRIES, Told,
+    Awaited, CANNOT_LOAD, DOUBLED, Entered, NetCells, PATIENCE, PAUSE, Screen, TRIES, Told,
 };
 use kjk_game::stream_loader::StreamPriority;
 use net::session::cells_msg::CellPlace;
@@ -280,7 +280,7 @@ impl Game {
 
     fn screen(&mut self, now: Instant) -> Screen {
         let views: Vec<CellView> = self.views.values().copied().collect();
-        self.cells.screen(&views, self.home, now)
+        self.cells.screen(&views, self.home, None, now)
     }
 }
 
@@ -502,10 +502,10 @@ fn a_cell_that_is_late_gets_a_loading_screen() {
         if crosses {
             game.home = Some(B);
             assert!(game.frame().1.is_none());
-            assert_eq!(game.screen(begun), Screen::Up(B));
+            assert_eq!(game.screen(begun), Screen::Up(Awaited::Cell(B)));
         } else {
             assert_eq!(game.screen(begun + PATIENCE - moment), Screen::Same);
-            assert_eq!(game.screen(begun + PATIENCE), Screen::Up(B));
+            assert_eq!(game.screen(begun + PATIENCE), Screen::Up(Awaited::Cell(B)));
         }
         assert!(game.cells.waits());
         let later = begun + 2 * PATIENCE;
@@ -714,7 +714,7 @@ fn the_first_cell_is_the_one_that_the_run_shows() {
         if other_module {
             assert!(told.is_empty(), "{told:?}");
             assert!(game.loads().runs.keys().eq([&A]));
-            assert_eq!(game.screen(Instant::now()), Screen::Up(A));
+            assert_eq!(game.screen(Instant::now()), Screen::Up(Awaited::Cell(A)));
         } else {
             assert_eq!(told, ["level 0", "scene 0"]);
             assert!(game.loads().runs.is_empty());

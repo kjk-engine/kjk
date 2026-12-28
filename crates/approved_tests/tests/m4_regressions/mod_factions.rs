@@ -222,8 +222,9 @@ impl City {
                 rank: 0,
             });
         }
-        // A test hears only what comes after this.
-        city.game.steps(1);
+        // A test hears only what comes after this. The mod asks in the first tick and hears of it
+        // in the second one.
+        city.game.steps(3);
         city.game.heard();
         city
     }

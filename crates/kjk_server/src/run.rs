@@ -139,7 +139,10 @@ pub fn universe(
         }
     }
     let ferry = Ferry::start(handoffs, &universe).map_err(text)?;
-    let added = AddedInterest::default();
+    let added = AddedInterest {
+        by_sensors: settings.hide_unknown_ships,
+        ..AddedInterest::default()
+    };
     let mut host = UniverseHost::start(now(), &mut server, universe, world.cells(nth), added);
     let writer = Writer::new(Box::new(database), nth, &claim, written);
     let pace = Pace {
@@ -366,6 +369,7 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
         PauseRule::Host => PauseRule::Nobody,
         rule => rule,
     });
+    server.refuse_waits();
     Ok(server)
 }
 

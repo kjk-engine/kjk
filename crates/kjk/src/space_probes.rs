@@ -460,22 +460,43 @@ fn closest_landings(level: &Level, site: &SiteRecord) -> Result<Vec<String>, Str
     Ok(lines)
 }
 
-fn other_spots(game: Game) -> Result<String, String> {
+/// The places in the ships of a game, each with the level of its area.
+fn ship_spots(game: Game) -> Result<Option<Vec<(Spot, Level)>>, String> {
     let discovery = kjk_game::discover();
     let Ok(install) = kjk_game::installs::open(&discovery, game) else {
-        return Ok("the game is not installed: skipped".into());
+        return Ok(None);
     };
     let installer = crate::scenes::installer(&discovery, game.key())?;
     let areas = ShipAreas::of(&install.vehicles());
-    let mut lines = Vec::new();
+    let mut levels = std::collections::BTreeMap::new();
     for module in areas.modules() {
         let request = installer.request(module, None, 1);
         let plan = installer.plan_without_encounters(&request);
         let level = plan.map_err(|why| format!("{module}: {why}"))?.level;
-        for spot in areas.spots.iter().filter(|spot| spot.module == module) {
-            if !no_room(&level, spot.at, spot.frame.facing_deg()).is_empty() {
-                closest_spots(&level, spot, &mut lines);
-            }
+        levels.insert(module.to_string(), level);
+    }
+    let with_level = |spot: Spot| {
+        let level = levels[&spot.module].clone();
+        (spot, level)
+    };
+    Ok(Some(areas.spots.into_iter().map(with_level).collect()))
+}
+
+/// A ship of both games has one record, so its places have to be free in the areas of both.
+fn other_spots(game: Game) -> Result<String, String> {
+    let Some(spots) = ship_spots(game)? else {
+        return Ok("the game is not installed: skipped".into());
+    };
+    let other = match game {
+        Game::Kotor1 => Game::Kotor2,
+        _ => Game::Kotor1,
+    };
+    let others = ship_spots(other)?.unwrap_or_default();
+    let mut lines = Vec::new();
+    for (spot, level) in &spots {
+        if !no_room(level, spot.at, spot.frame.facing_deg()).is_empty() {
+            let same = others.iter().find(|(other, _)| other.what == spot.what);
+            closest_spots(level, spot, same, &mut lines);
         }
     }
     Ok(match lines.is_empty() {
@@ -485,8 +506,23 @@ fn other_spots(game: Game) -> Result<String, String> {
 }
 
 /// Adds the closest places with room for a character to `lines`. A door can also look into another
-/// direction there.
-fn closest_spots(level: &Level, spot: &Spot, lines: &mut Vec<String>) {
+/// direction there. `other` is the same place of the ship in the other game, where it has to be
+/// free too.
+fn closest_spots(
+    level: &Level,
+    spot: &Spot,
+    other: Option<&(Spot, Level)>,
+    lines: &mut Vec<String>,
+) {
+    let is_free_there = |at: [f32; 3]| match (spot.frame, other) {
+        (Seen::Ship(ship), Some((Spot { frame, .. }, level))) => match frame {
+            Seen::Ship(there) => {
+                no_room(level, area_point(*there, ship_point(ship, at)), None).is_empty()
+            }
+            Seen::Door(_) => true,
+        },
+        _ => true,
+    };
     lines.push(format!("{} {} at {:.2?}", spot.module, spot.what, spot.at));
     let entry = level
         .module()
@@ -509,7 +545,7 @@ fn closest_spots(level: &Level, spot: &Spot, lines: &mut Vec<String>) {
             let there = [at[0], at[1], (floor * 100.0).round() / 100.0];
             (turns.iter())
                 .map(|turn| (spot.frame.facing_deg()).map(|facing| facing + turn))
-                .find(|facing| no_room(level, there, *facing).is_empty())
+                .find(|facing| no_room(level, there, *facing).is_empty() && is_free_there(there))
                 .map(|facing| (there, facing))
         });
         let Some((there, facing)) = free else {
@@ -541,6 +577,15 @@ fn ship_point([middle, ahead, left, above]: [[f64; 3]; 4], at: [f32; 3]) -> [f64
         (0..3)
             .map(|axis| (point[axis] - middle[axis]) * (f64::from(at[axis]) - middle[axis]))
             .sum()
+    })
+}
+
+/// The way back: the point of the area for the point `at` of the ship.
+fn area_point([middle, ahead, left, above]: [[f64; 3]; 4], at: [f64; 3]) -> [f32; 3] {
+    std::array::from_fn(|axis| {
+        let ways = [ahead, left, above].map(|point| point[axis] - middle[axis]);
+        let way: f64 = ways.iter().zip(at).map(|(way, far)| way * far).sum();
+        (middle[axis] + way) as f32
     })
 }
 

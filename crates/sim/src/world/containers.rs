@@ -381,6 +381,7 @@ pub(super) fn containers(
             | Action::SkipTime { .. }
             | Action::AnswerAgreement { .. }
             | Action::GiveUp
+            | Action::Host(_)
             | Action::UseScreen(_) => continue,
         };
         if count == Some(0) {

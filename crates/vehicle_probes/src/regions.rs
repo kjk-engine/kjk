@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use collision::BoxWorld;
+use sim::action::{Action, HostOrder};
 use sim::probe::{Checks, check};
 use sim::{
     Command, FIRST_OWN_CELL, Seat, StepReason, THROUGH_SPACE, TickInput, Universe, UniverseHead,
@@ -123,7 +124,7 @@ impl Pair {
         let mut input = TickInput::default();
         input.act(
             seat,
-            sim::action::Action::EnterSeat {
+            Action::EnterSeat {
                 vehicle: ship,
                 seat: 0,
             },
@@ -205,6 +206,14 @@ impl Pair {
             hash = self.tick(&input)?.universe_hash();
         }
         Ok(hash)
+    }
+
+    /// The host keeps the cell of `craft` active from now on, or not any longer.
+    fn order(&mut self, craft: SimId, keeps: bool) -> Result<(), String> {
+        let mut input = TickInput::default();
+        let order = HostOrder::KeepActive { craft, keeps };
+        input.act(FIRST, Action::Host(Box::new(order)));
+        self.tick(&input).map(drop)
     }
 
     fn apart(&mut self) -> Result<f64, String> {
@@ -419,6 +428,70 @@ fn sleeps_and_wakes() -> Result<String, String> {
     )
 }
 
+/// The players leave two stations behind, and the host keeps the cell of one of them active. Then
+/// the host lets it go, and later it wants it back. A replay does the same without the host.
+fn host_keeps() -> Result<String, String> {
+    let mut pair = Pair::new(true)?;
+    let from = place(&mut pair.drive.universe, pair.ships[0])?.map(|metres| metres as f32);
+    let mut station = |ahead_m: f32| {
+        let at = [from[0] + ahead_m, from[1], from[2]];
+        put(
+            &mut pair.drive,
+            STATION,
+            at,
+            (30.0, [0.0; 3]),
+            (WHOLE, None),
+        )
+    };
+    let (kept, other) = (station(-200.0)?, station(-BIG_PARTS_M as f32 - 2_000.0)?);
+    pair.recording = Some(UniverseRecording::start(&mut pair.drive.universe));
+    let half_turn = turning(Command::default(), [0.0, 1.0, 0.0]);
+    pair.fly([Command::default(), half_turn], 4.0)?;
+    pair.order(kept, true)?;
+    let put_down = place(&mut pair.drive.universe, kept)?;
+    loop {
+        let at = place(&mut pair.drive.universe, pair.ships[0])?;
+        if far(at, put_down) > BIG_PARTS_M + 500.0 {
+            break;
+        }
+        pair.fly([away(); 2], 1.0)?;
+    }
+    let mut seen = Vec::new();
+    let mut note = |pair: &mut Pair| {
+        let universe = &pair.drive.universe;
+        seen.push([kept, other].map(|ship| universe.entity_cell(ship).is_some()));
+    };
+    // The cells part after 10 seconds, and 10 seconds later the unused ones are stored.
+    pair.fly([away(); 2], 24.0)?;
+    note(&mut pair);
+    let own = pair.drive.universe.entity_cell(kept);
+    pair.reload()?;
+    pair.fly([away(); 2], 12.0)?;
+    note(&mut pair);
+    pair.order(kept, false)?;
+    pair.fly([away(); 2], 12.0)?;
+    note(&mut pair);
+    pair.order(kept, true)?;
+    note(&mut pair);
+    pair.fly([away(); 2], 12.0)?;
+    note(&mut pair);
+    let off = far(put_down, place(&mut pair.drive.universe, kept)?);
+    let recording = pair.recording.take().ok_or("there is no recording")?;
+    let level = pair.drive.level.clone();
+    let replayed = UniverseRecording::decode(&recording.encode())
+        .map_err(|error| error.to_string())?
+        .replay(|_| level.clone());
+    let wanted = [true, true, false, true, true].map(|is_there| [is_there, false]);
+    check(
+        own.is_some_and(|cell| cell != SPACE) && seen == wanted && off < 0.001 && replayed.is_ok(),
+        format!(
+            "the kept station has the cell {own:?} for itself. Whether the cells of the two stations are active with the order, after a load, without it, right after a new one, and 12 seconds later: {seen:?}. The kept one is {:.3} mm from where it was, and a replay {:?}",
+            off * 1_000.0,
+            replayed.map(drop)
+        ),
+    )
+}
+
 /// A ship that is far from the origin gets it near.
 fn moves_the_origin() -> Result<String, String> {
     let mut pair = Pair::new(true)?;
@@ -537,6 +610,7 @@ pub fn probes() -> Checks {
         ("two ships part, meet and part again", parts_and_meets()),
         ("saves, recordings and the order of cells", repeats()),
         ("a cell without players sleeps", sleeps_and_wakes()),
+        ("the host keeps a cell without players", host_keeps()),
         ("the origin follows the ships", moves_the_origin()),
         ("the inside of a ship goes along", takes_the_inside()),
         ("a game that did not ask for it", stays_off()),

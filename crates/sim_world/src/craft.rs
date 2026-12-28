@@ -1593,6 +1593,25 @@ impl CraftState {
         *self == Self::default()
     }
 
+    /// Whether something in it tells that it carries goods.
+    pub fn has_goods(&self) -> bool {
+        (self.pilot).is_some_and(|pilot| matches!(pilot.cargo, Cargo::Own | Cargo::Loot))
+            || (self.stats).is_some_and(|stats| stats.load.cargo_kg > 0.0)
+    }
+
+    /// Takes out what tells that it carries goods. A heavy craft still speeds up more slowly.
+    pub fn hide_goods(&mut self) {
+        if let Some(pilot) = &mut self.pilot
+            && matches!(pilot.cargo, Cargo::Own | Cargo::Loot)
+        {
+            pilot.cargo = Cargo::None;
+        }
+        if let Some(stats) = &mut self.stats {
+            stats.mass_kg -= stats.load.cargo_kg;
+            stats.load.cargo_kg = 0.0;
+        }
+    }
+
     /// A list by rising entity number. It is left out of a snapshot that has no
     /// crafts, but for its count.
     pub fn encode_list(list: &[(SimId, Self)], out: &mut Writer) {
@@ -1754,7 +1773,7 @@ pub struct CraftShot {
 
 impl CraftShot {
     /// How many bytes [`Self::encode_list`] writes for each shot.
-    pub const BYTES: usize = 55;
+    pub const BYTES: usize = 56;
 
     /// The time from which on the shot flies.
     pub fn from_ms(&self) -> u64 {

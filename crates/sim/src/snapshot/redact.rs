@@ -338,9 +338,10 @@ impl Redacted {
 
 impl Snapshot {
     /// The tail and the shared parts for a player who may not know of the
-    /// entities in `hidden`, or None when there are none.
-    pub fn redacted(&self, hidden: &BTreeSet<SimId>) -> Option<Redacted> {
-        if hidden.is_empty() {
+    /// entities in `hidden` and of the goods of the crafts in `sealed`, or None when there are
+    /// none.
+    pub fn redacted(&self, hidden: &BTreeSet<SimId>, sealed: &BTreeSet<SimId>) -> Option<Redacted> {
+        if hidden.is_empty() && sealed.is_empty() {
             return None;
         }
         let hidden = Hidden(hidden);
@@ -349,7 +350,13 @@ impl Snapshot {
             write(&mut out);
             out.0
         };
-        let named = Named::without(self, &hidden);
+        let mut named = Named::without(self, &hidden);
+        if !sealed.is_empty() {
+            let crafts = named.crafts.to_mut().iter_mut();
+            for (_, craft) in crafts.filter(|(id, _)| sealed.contains(id)) {
+                craft.hide_goods();
+            }
+        }
         let digest = self.stash.digest();
         let goods = hidden.goods(&self.goods);
         let progress = hidden.progress(&self.progress);

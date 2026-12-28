@@ -41,6 +41,7 @@ fn main() -> ExitCode {
         ("mods and AI pilots", vehicle_probes::plans::probes),
         ("mods and space", vehicle_probes::providers::probes),
         ("sensors", vehicle_probes::sensors::probes),
+        ("locked seats", vehicle_probes::locks::probes),
         ("missiles", vehicle_probes::missiles::probes),
         ("parts and power", vehicle_probes::parts::probes),
         ("vehicle editor", vehicle_probes::editor::probes),
@@ -72,6 +73,7 @@ fn main() -> ExitCode {
         ("money between universes", vehicle_probes::purses::probes),
         ("jumps between servers", vehicle_probes::journeys::probes),
         ("new players", vehicle_probes::newcomers::probes),
+        ("sleeping players", vehicle_probes::guests::probes),
         ("saved universes", vehicle_probes::storage::probes),
         ("traffic", vehicle_probes::traffic::probes),
         (
@@ -89,6 +91,7 @@ fn main() -> ExitCode {
         ("a crew in a fight", vehicle_probes::hawk::probes),
         ("docking as a group", vehicle_probes::boarding::probes),
         ("six pilots", vehicle_probes::squadron::probes),
+        ("far ships", vehicle_probes::far_ships::probes),
         ("rooms in ships", vehicle_probes::rooms::probes),
         ("star systems", vehicle_probes::systems::probes),
         ("generated systems", vehicle_probes::charts::probes),

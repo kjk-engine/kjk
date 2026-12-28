@@ -672,11 +672,12 @@ impl ScriptModule {
     }
 
     /// Read-only dialog condition hook. Enforces `cx.is_read_only()` so
-    /// condition evaluation can never mutate KV, RNG, or emit events.
+    /// condition evaluation can never mutate KV, RNG, or emit events. `people`
+    /// are the owner of the conversation and the character who talks with it.
     pub fn on_dialog_cond(
         &self,
         cond_tag: &str,
-        speaker_id: u32,
+        people: [u32; 2],
         cx: &mut ColdCx<'_>,
         rpc: Option<&dyn ScriptRpcBridge>,
     ) -> Result<bool, ScriptError> {
@@ -692,7 +693,9 @@ impl ScriptModule {
         }
         let mut ctx = Map::new();
         ctx.insert("tag".into(), Dynamic::from(cond_tag.to_string()));
-        ctx.insert("speaker".into(), Dynamic::from(i64::from(speaker_id)));
+        for (name, id) in ["speaker", "listener"].into_iter().zip(people) {
+            ctx.insert(name.into(), Dynamic::from(i64::from(id)));
+        }
         let val = self.call_hook("on_dialog_cond", (ctx,), cx, rpc)?;
         val.as_bool().map_err(|_| ScriptError::InvalidReturn {
             mod_id: self.mod_id.clone(),
