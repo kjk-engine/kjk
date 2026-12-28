@@ -514,6 +514,10 @@ kjk has these pieces, all under `kjk.vehicles:furniture/`: `chair`, `console`, `
 `holotable`, `table`, `bench`, `locker`, `crate`, `barrel`, `shelf`, `column`, `pipes`, `machine`,
 `reactor`, `engine`, `lamp`, `medical_bed`, `pod_hatch`, `airlock_hatch` and `ladder`.
 
+Leave at least 1.2 m between two pieces of furniture, or between a piece and a wall, where people
+walk through. A character is 0.76 m wide. In a narrower gap near a doorway, a character that walks
+fast can get stuck at the edge of the doorway.
+
 The game works out the light of the lamps once when it loads the room. The light of the lamps falls
 on the walls and the furniture, and they throw shadows.
 

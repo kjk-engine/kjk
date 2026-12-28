@@ -6,8 +6,8 @@
 //! record of the courier describes, see the other ship, and sit down again. The game is saved
 //! and loaded while they stand in the room.
 //!
-//! A character also walks through the rooms of the freighter and of the frigate, and every place
-//! that matters in the rooms of kjk's ships can be reached.
+//! A character also walks through every doorway of kjk's ships and to every place that matters in
+//! their rooms.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -17,9 +17,8 @@ use net::session::cells_msg::CellPlace;
 use net::session::server::CellAbout;
 use sim::action::{Action, HelmOrder};
 use sim::interest::AddedInterest;
-use sim::math::atan2_deg;
-use sim::moves::view_angles;
 use sim::probe::{Checks, check};
+use sim::walk::WalkerExt as _;
 use sim::{
     Command, Level, ObjectState, PortalWaits, Seat, StepReason, TickInput, Universe, UniverseHead,
     UniverseLoadPolicy, is_inside,
@@ -505,96 +504,160 @@ fn leads_everywhere() -> Result<String, String> {
     )
 }
 
+/// How far from the middle of a doorway its two sides are, in metres.
+const BESIDE_DOORWAY_M: f32 = 0.7;
+
+/// How far over or under a place somebody can stand who has arrived there, in metres. Somebody
+/// arrives 0.6 m from the place, and that can be on the stairs beside it.
+const ARRIVED_M: f32 = 0.7;
+
+/// Both sides of each doorway of `vehicle`, each with its name.
+fn doorways(vehicle: &VehicleDef) -> Vec<(String, [f32; 3])> {
+    let inside = vehicle.record.inside.iter();
+    let doorways = inside.flat_map(|inside| inside.doorways.iter().enumerate());
+    // Nobody walks through an opening in a ceiling.
+    let doorways = doorways.filter(|(_, one)| one.to[2] - one.from[2] > 1.0);
+    let sides = doorways.flat_map(|(nth, one)| {
+        let middle = [0, 1].map(|axis| f32::midpoint(one.from[axis], one.to[axis]));
+        // The way through a doorway is along its shorter side.
+        let is_along_x = one.to[0] - one.from[0] < one.to[1] - one.from[1];
+        let way = if is_along_x { [1.0, 0.0] } else { [0.0, 1.0] };
+        [-BESIDE_DOORWAY_M, BESIDE_DOORWAY_M].map(|off| {
+            let [x, y] = [0, 1].map(|axis| middle[axis] + way[axis] * off);
+            (format!("the doorway {nth}"), [x, y, one.from[2]])
+        })
+    });
+    sides.collect()
+}
+
+/// Lets the player of `drive` walk to `goal` as a character of the game does
+/// (`sim::walk::Walker`). The way in metres and the time in ticks.
+fn walk_to(drive: &mut Drive, level: &Level, goal: [f32; 3]) -> Result<(f32, u64), String> {
+    let state = drive.character()?;
+    let from = soles(&state);
+    let end = sim::walk::floor_to_origin(goal);
+    let no_state = |_: u32| ObjectState::default();
+    let corners = sim::walk::route(level, state.origin, end, &no_state)
+        .ok_or(format!("no way leads there from {from:.1?}"))?;
+    let (mut metres, mut last) = (0.0, state.origin);
+    for corner in &corners {
+        metres += length(std::array::from_fn(|axis| corner[axis] - last[axis])) * collision::UNIT;
+        last = *corner;
+    }
+    // Everybody walks faster than 1 m/s, and 5 s are for turns and small stops.
+    let most = (metres as u64 + 5) * TICKS_A_SECOND;
+    let mut walker = sim::walk::Walker::new(end);
+    // Where the character is and where it wants to go, four times in a second.
+    let mut steps = Vec::new();
+    for ticks in 0..most {
+        let state = drive.character()?;
+        let at = soles(&state);
+        if walker.arrived_with_rules(level, &state, &rules::DEFAULTS) {
+            return if (at[2] - goal[2]).abs() < ARRIVED_M {
+                Ok((metres, ticks))
+            } else {
+                Err(format!("the character is on another floor, at {at:.2?}"))
+            };
+        }
+        let now_ms = drive.tick * u64::from(TICK_MS);
+        let command = walker.command(level, &state, now_ms, &no_state);
+        if ticks % (TICKS_A_SECOND / 4) == 0 {
+            let to = walker.waypoint.map(soles_of);
+            steps.push(format!("{:.2?} to {to:.2?}", [at[0], at[1]]));
+        }
+        drive.step(command, None);
+    }
+    let at = soles(&drive.character()?);
+    let shown = steps.len().min(16);
+    Err(format!(
+        "the character comes from {from:.2?} and stops at {at:.2?}. The way is {:.2?}. The first steps are {:?}",
+        corners.into_iter().map(soles_of).collect::<Vec<_>>(),
+        &steps[..shown]
+    ))
+}
+
 /// The place under the soles of a character that stands with its origin at `origin` (units), in
 /// metres.
 fn soles_of([x, y, z]: [f32; 3]) -> [f32; 3] {
     [x, y, z + collision::player::SOLE_Z].map(|units| units * collision::UNIT)
 }
 
-/// A player walks through a ship along the way that a character of the game would take
-/// (`sim::walk::route`). In the frigate the way leads up two stairs to the bridge and down again.
-fn walks_through() -> Result<String, String> {
-    let ways: [(&str, &[[f32; 3]]); 2] = [
-        (
-            FREIGHTER,
-            &[
-                [13.0, 0.8, -1.0],
-                [5.0, 18.8, -1.0],
-                [-15.9, 0.0, -1.0],
-                [0.0, -7.0, -1.0],
-            ],
-        ),
-        (
-            FRIGATE,
-            &[
-                [-34.0, 1.2, 14.0],
-                [-22.0, 0.0, 6.0],
-                [-86.0, 9.0, -1.0],
-                [40.0, 13.0, -1.0],
-            ],
-        ),
-    ];
+/// Puts the player of `drive` at `place`, in metres.
+fn put_player(drive: &mut Drive, place: [f32; 3]) -> Result<(), String> {
+    let who = drive.player();
+    let cell = drive.universe.cell_mut(SPACE).ok_or("no cell")?;
+    let is_there = (cell.sim_mut()).put_character(who, sim::walk::floor_to_origin(place));
+    drive.run(Command::default(), 0.2);
+    is_there.then_some(()).ok_or("the player is gone".into())
+}
+
+/// The order in which a character walks to the places of a ship.
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    /// Always to the nearest place that is left.
+    Nearest,
+    /// As the record of the ship has them. This leads from one end of the ship to the other
+    /// again and again, so the character comes to each doorway from other places.
+    Record,
+}
+
+/// A character walks through the ships of kjk that have rooms, through every doorway and to every
+/// place that matters. The check names every place where it does not arrive, and goes on from
+/// there.
+fn walks_through(order: Order) -> Result<String, String> {
     let space = empty_space()?;
-    let mut done = Vec::new();
-    for (name, goals) in ways {
-        let level = space.inside_of(InternId::of(name));
-        let level = level.ok_or("the ship has no rooms")?;
+    let (mut wrong, mut done) = (Vec::new(), Vec::new());
+    for name in WITH_ROOMS {
+        let id = InternId::of(name);
+        let vehicle = space.vehicles().vehicle(id).ok_or("a ship is gone")?;
+        let level = space.inside_of(id).ok_or(format!("{name} has no rooms"))?;
+        let mut left = places(vehicle);
+        left.extend(doorways(vehicle));
+        let count = left.len();
         let mut drive = Drive::in_frame(level.clone(), CellFrame::root(SPACE), 1)?;
-        drive.run(Command::default(), 1.0);
-        let (mut ticks, mut metres) = (0_u64, 0.0);
-        for goal in goals {
-            let from = soles(&drive.character()?);
-            let [start, end] = [from, *goal].map(sim::walk::floor_to_origin);
-            let way = sim::walk::route(&level, start, end, &|_| ObjectState::default());
-            let way = way.ok_or(format!("{name}: no way from {from:.1?} to {goal:?}"))?;
-            let way: Vec<[f32; 3]> = way.into_iter().map(soles_of).collect();
-            let mut last = from;
-            for corner in &way {
-                metres += length(std::array::from_fn(|axis| corner[axis] - last[axis]));
-                last = *corner;
-                let start = ticks;
-                loop {
-                    let state = drive.character()?;
-                    let at = soles(&state);
-                    let off = [corner[0] - at[0], corner[1] - at[1]];
-                    if off[0].hypot(off[1]) < 0.25 {
-                        break;
-                    }
-                    if ticks - start > 60 * TICKS_A_SECOND {
-                        return Err(format!(
-                            "{name}: the player stops at {at:.2?} on the way to {goal:?}"
-                        ));
-                    }
-                    let mut angles = view_angles(0.0, atan2_deg(off[1], off[0]));
-                    angles[1] = angles[1].wrapping_sub(state.view_offset[1]);
-                    let walk = Command {
-                        angles,
-                        forward: 64,
-                        ..Command::default()
-                    };
-                    drive.step(walk, None);
-                    ticks += 1;
+        put_player(&mut drive, left.first().ok_or("no places")?.1)?;
+        let (mut metres, mut ticks) = (0.0, 0);
+        while !left.is_empty() {
+            let at = soles(&drive.character()?);
+            // A way to another floor is much longer than it looks.
+            let way = |to: [f32; 3]| length([to[0] - at[0], to[1] - at[1], 10.0 * (to[2] - at[2])]);
+            let nearest = (0..left.len())
+                .min_by(|a, b| way(left[*a].1).total_cmp(&way(left[*b].1)))
+                .filter(|_| order == Order::Nearest);
+            let (what, goal) = left.remove(nearest.unwrap_or(0));
+            match walk_to(&mut drive, &level, goal) {
+                Ok((way, time)) => {
+                    metres += way;
+                    ticks += time;
+                }
+                Err(why) => {
+                    wrong.push(format!("{name}: {what} at {goal:.1?}: {why}"));
+                    put_player(&mut drive, goal)?;
                 }
             }
-            let at = soles(&drive.character()?);
-            if (at[2] - goal[2]).abs() > 0.1 {
-                return Err(format!(
-                    "{name}: the player is at {at:.2?} and not at {goal:?}"
-                ));
-            }
         }
-        done.push(format!("{metres:.0} m in {} s", ticks / TICKS_A_SECOND));
+        done.push(format!(
+            "{name} has {count} places on a way of {metres:.0} m, which took {} s",
+            ticks / TICKS_A_SECOND
+        ));
     }
-    Ok(format!(
-        "A player walked {} through the freighter and {} through the frigate",
-        done[0], done[1]
-    ))
+    check(
+        wrong.is_empty(),
+        format!("{}. Wrong: {wrong:#?}", done.join(". ")),
+    )
 }
 
 pub fn probes() -> Checks {
     let mut checks: Checks = vec![
         ("every place in a ship can be reached", leads_everywhere()),
-        ("a player walks through the large ships", walks_through()),
+        (
+            "a character walks through every doorway",
+            walks_through(Order::Nearest),
+        ),
+        (
+            "a character comes to every doorway from far away",
+            walks_through(Order::Record),
+        ),
         ("two players walk about in a ship that flies", plays()),
         ("the rooms of ships share the cells", shares_the_cells()),
     ];

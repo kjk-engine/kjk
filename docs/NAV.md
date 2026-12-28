@@ -307,7 +307,8 @@ phase timeouts (`align_timeout_ms`, `jump_timeout_ms`, `drop_timeout_ms`).
 Leaving `Approach` resets walker escalation so a prior stuck stage never
 deadlocks a crossing. When a mesh has links, arrival and corner checks also
 verify vertical storey (`on_floor_of`) so stacked floors never satisfy a goal
-on another storey. In combat (`minds::fight`), an active crossing forces
+on another storey. The same holds in the rooms of a ship, where the bridge can
+be over a corridor. In combat (`minds::fight`), an active crossing forces
 `hunting = true` so rolls, evades, and sidesteps never bypass ledge or ring
 guards.
 
