@@ -850,6 +850,7 @@ impl Level {
     /// There is none when the record describes no room, or when the inside is an area of the
     /// game.
     pub fn inside_of(&self, ship: InternId) -> Option<Level> {
+        use collision::player::{HALF_WIDTH, SOLE_Z, STAND_HEIGHT, STEP_HEIGHT};
         let inside = self.vehicles.vehicle(ship)?.inside.as_ref()?;
         let solids = inside
             .solids()
@@ -857,12 +858,16 @@ impl Level {
         let boxes = collision::BoxWorld {
             solids: solids.collect(),
         };
+        let body = collision::Walks {
+            half_width: HALF_WIDTH * collision::UNIT,
+            height: (STAND_HEIGHT - SOLE_Z) * collision::UNIT,
+            step: STEP_HEIGHT * collision::UNIT,
+        };
         // Nobody walks on the furniture, which comes last.
-        let floors = boxes.floors(
-            inside.walls.len() + inside.windows.len(),
-            (collision::player::STAND_HEIGHT - collision::player::SOLE_Z) * collision::UNIT,
-        );
-        let nav = NavMesh::build(&floors, crate::walk::CLEARANCE * collision::UNIT);
+        let floors = boxes.floors(inside.walls.len() + inside.windows.len(), body);
+        // The floors already end where the side of a body meets a wall.
+        let off = (crate::walk::CLEARANCE - HALF_WIDTH) * collision::UNIT;
+        let nav = NavMesh::build_with_walk_radius(&floors, off, off);
         Some(Level {
             name: inside_name(ship),
             collision: Arc::new(boxes),

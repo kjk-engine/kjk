@@ -345,9 +345,12 @@ to = [45.0, 12.1, 1.8]
 floor = [0.36, 0.38, 0.41]
 walls = [0.6, 0.63, 0.68]
 
+# The walls of the airlock and of the two hatches are so thick that they meet the walls of the
+# rooms beside them. There would be a gap in the floor of the doorway otherwise.
 [fields.inside.rooms.airlock]
 from = [39.2, 12.5, -1.0]
 to = [40.8, 13.8, 1.8]
+wall_m = 0.25
 floor = [0.26, 0.27, 0.3]
 
 [fields.inside.rooms.cargo]
@@ -383,11 +386,13 @@ walls = [0.6, 0.63, 0.68]
 [fields.inside.rooms.left_hatch]
 from = [9.2, 12.2, -1.0]
 to = [10.8, 13.5, 1.8]
+wall_m = 0.25
 floor = [0.26, 0.27, 0.3]
 
 [fields.inside.rooms.right_hatch]
 from = [9.2, -13.5, -1.0]
 to = [10.8, -12.2, 1.8]
+wall_m = 0.25
 floor = [0.26, 0.27, 0.3]
 
 [fields.inside.rooms.lower_stairs]
