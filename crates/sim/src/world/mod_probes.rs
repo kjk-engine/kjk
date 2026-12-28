@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use sim_core::campaign::{
-    Approval, Good, Leg, Owner, PurseId, Request, SessionRules, Trade, TradeApprover, Whereabouts,
-    credits,
+    Approval, ClockRule, Good, Leg, Owner, PurseId, Request, SessionRules, Trade, TradeApprover,
+    Whereabouts, credits,
 };
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, KvNamespaceSpec, KvSync, KvValue};
 use sim_core::events::{EventSubscription, fact, topics};
@@ -1659,7 +1659,7 @@ fn skipped() -> Result<String, String> {
     let refused = game.told.contains(&(Seat(0), Notice::CannotWait));
     // A project whose clock nobody moves.
     let session = SessionRules {
-        fixed_clock: true,
+        clock: ClockRule::Fixed,
         ..SessionRules::default()
     };
     let mut fixed = Game::new(1, session)?;
