@@ -64,6 +64,12 @@ pub(crate) struct GuideHead {
     thickness: f32,
     #[serde(default)]
     fold: Option<f32>,
+    #[serde(default)]
+    arm: bool,
+    #[serde(default)]
+    crease: bool,
+    #[serde(default)]
+    hilt: bool,
     meshes: Vec<FollowHead>,
 }
 
@@ -109,6 +115,10 @@ pub struct Guide {
     pub thickness: f32,
     /// How firmly the cloth keeps itself flat, from 0 to 1. `None` stands for soft wool.
     pub fold: Option<f32>,
+    /// The rules of the solver that the garment asks for, see `loose::drape::Rules`.
+    pub arm: bool,
+    pub crease: bool,
+    pub hilt: bool,
     pub meshes: Vec<Follower>,
 }
 
@@ -239,6 +249,9 @@ impl Guide {
             moves,
             thickness: head.thickness,
             fold: head.fold,
+            arm: head.arm,
+            crease: head.crease,
+            hilt: head.hilt,
             meshes,
         })
     }

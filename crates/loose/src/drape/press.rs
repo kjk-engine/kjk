@@ -53,6 +53,8 @@ pub(super) struct Rod {
     radius: f32,
     /// The arm that it belongs to, and 0 for a weapon.
     limb: usize,
+    /// The number of the weapon.
+    prop: usize,
 }
 
 /// The plane that touches the body below a sample.
@@ -94,6 +96,7 @@ impl Rod {
             along: (ends[1] - ends[0]).normalize_or_zero(),
             radius,
             limb,
+            prop: 0,
         }
     }
 
@@ -208,9 +211,11 @@ impl Drape {
                 hand.ends[1] = hand.ends[0] + hand.along * far;
             }
         }
-        rods.extend((self.props.iter().zip(&self.now.hung)).map(|(hung, own)| {
+        let props = self.props.iter().zip(&self.now.hung).enumerate();
+        rods.extend(props.map(|(prop, (hung, own))| {
             let frame = world[usize::from(hung.above)].then(*own);
-            Rod::new(ends(frame, hung.prop.ends), hung.prop.radius, 0)
+            let rod = Rod::new(ends(frame, hung.prop.ends), hung.prop.radius, 0);
+            Rod { prop, ..rod }
         }));
         rods
     }
@@ -396,6 +401,75 @@ impl Drape {
         [0, 3, 4].map(deep).into_iter().fold(0.0, f32::max)
     }
 
+    /// How much of the cloth around a drawn point lies over a weapon.
+    fn lies_over(&self, pattern: &Pattern, guide: usize, at: usize, rod: &Rod) -> f32 {
+        if !self.is_under(guide, rod) {
+            return 0.0;
+        }
+        let (samples, weights) = &pattern.cut.blend[at];
+        let (mut over, mut all) = (0.0, 0.0);
+        for (&s, &w) in samples.iter().zip(weights).filter(|(s, _)| **s != NONE) {
+            let side = self.over[usize::from(s) * self.props.len() + rod.prop];
+            over += if side > 0 { w } else { 0.0 };
+            all += if side != 0 { w } else { 0.0 };
+        }
+        over / f32::max(all, 1e-6)
+    }
+
+    /// Whether any cloth of a skirt lies over a weapon.
+    fn is_under(&self, guide: usize, rod: &Rod) -> bool {
+        let slot = guide * self.props.len() + rod.prop;
+        rod.limb == 0 && self.under.get(slot).is_some_and(|under| *under)
+    }
+
+    /// Lays the drawn cloth of a skirt over the weapons below it, like a tent. `normals` are those
+    /// of the guide points.
+    pub(super) fn tent(
+        &self,
+        pattern: &Pattern,
+        (rods, normals): (&[Rod], &[Vec3A]),
+        prime: &mut [Placed],
+    ) {
+        if !self.under.contains(&true) {
+            return;
+        }
+        let cut = &pattern.cut;
+        let outer = |s: u16| {
+            let sample = &cut.samples[usize::from(s)];
+            normals[usize::from(sample.main)] * cut.outward[usize::from(sample.guide)]
+        };
+        for (s, &(start, end)) in cut.leads.iter().enumerate() {
+            let guide = usize::from(cut.samples[s].guide);
+            if start == end || !cut.skirt[guide] {
+                continue;
+            }
+            let clear = CLEAR + cut.below(guide, SHEET);
+            let middle = prime[cut.samples[s].prime as usize].place;
+            for rod in rods.iter().filter(|rod| self.is_under(guide, rod)) {
+                let radius = rod.radius + clear;
+                let far = pattern.flock_size[s] + radius + WIDE;
+                if on_line(middle, rod.ends).distance_squared(middle) >= far * far {
+                    continue;
+                }
+                for at in start as usize..end as usize {
+                    let (samples, weights) = &cut.blend[at];
+                    let up = (samples.iter().zip(weights).filter(|(s, _)| **s != NONE))
+                        .map(|(&s, &w)| outer(s) * w)
+                        .sum::<Vec3A>()
+                        .normalize_or(outer(s as u16));
+                    let seat = rod.sees(prime[at].place, -up);
+                    let over = seat.over(radius) + LAYER;
+                    if over > 0.0 && seat.beside < radius + WIDE {
+                        let lift = over * over / (over + 0.5 * LAYER);
+                        let counts =
+                            rod.counts(&seat, up, radius) * self.lies_over(pattern, guide, at, rod);
+                        prime[at].place += up * (lift * counts * pattern.prime[at].share);
+                    }
+                }
+            }
+        }
+    }
+
     /// Puts the drawn cloth of a skirt below the arms and the weapons.
     pub(super) fn press(
         &self,
@@ -431,7 +505,8 @@ impl Drape {
             close.clear();
             close.extend(rods.iter().filter(|rod| {
                 let far = size + rod.radius + WIDE;
-                on_line(middle, rod.ends).distance_squared(middle) < far * far
+                (rod.limb == 0 || self.presses(pattern, guide, rod.limb))
+                    && on_line(middle, rod.ends).distance_squared(middle) < far * far
             }));
             if close.is_empty() {
                 continue;
@@ -553,7 +628,8 @@ impl Drape {
                         radius = (seat.far.sqrt() - far).clamp(0.01, THICKEST);
                     }
                     let over = seat.over(radius + clear);
-                    let counts = rod.counts(seat, up, radius + clear);
+                    let tent = self.lies_over(pattern, guide, at, rod);
+                    let counts = rod.counts(seat, up, radius + clear) * (1.0 - tent);
                     drop = drop.max(into(over + LAYER, 0.5 * LAYER).min(most) * counts);
                 }
                 placed.place -= up * (drop * rest.share);
