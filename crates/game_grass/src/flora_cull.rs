@@ -398,7 +398,8 @@ impl CullBlock {
             capacity[shape] += 1;
             let blade = if simple.is_some() {
                 let own = 1.0 + FORM_SPREAD * (2.0 * dice(tuft.position) - 1.0);
-                quad * tuft.size * cull.blade * own
+                let blade = shapes.blades().get(shape).copied().unwrap_or(0.0);
+                quad * tuft.size * cull.width * blade * own
             } else {
                 0.0
             };

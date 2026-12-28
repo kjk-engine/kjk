@@ -523,6 +523,12 @@ pub(super) fn shared_steps(forms: &[SimpleForm]) -> Vec<(usize, bool)> {
 }
 
 impl SimpleForm {
+    /// That of a plant that keeps its full form.
+    pub(super) const NONE: SimpleForm = SimpleForm {
+        strips: Vec::new(),
+        blade: 0.0,
+    };
+
     /// How many steps its strips have.
     pub(super) fn steps(&self) -> Vec<usize> {
         let of = |s: &Strip| s.pairs.len() - 1 + usize::from(s.tip.is_some());

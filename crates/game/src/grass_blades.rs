@@ -246,9 +246,9 @@ struct SimpleIndex {
     /// number.
     first: u32,
     drawn: u32,
-    /// The mean width of the full forms' blades, in the units of
-    /// `ShapeVertex::place`.
-    blade: f32,
+    /// The mean width of each full form's blades, in the units of
+    /// `ShapeVertex::place`, and 0 for a shape without a simple form.
+    blades: Vec<f32>,
 }
 
 /// The simple forms of a plant's shapes as the flora's cull draws them.
@@ -349,7 +349,7 @@ impl ShapeIndex {
                 records,
                 first: indices.len() as u32,
                 drawn: triangles.len() as u32,
-                blade: simple.iter().map(|f| f.blade).sum::<f32>() / simple.len() as f32,
+                blades: simple.iter().map(|form| form.blade).collect(),
             });
             indices.extend(triangles.iter().map(|c| c + base as u32));
         }
@@ -525,9 +525,6 @@ pub struct KindCull {
     /// How strongly the far plants lean with the gusts against the near
     /// ones (`flora::Wind::far_lean`).
     pub far_lean: f32,
-    /// The mean width of its blades against a quad, as `width`, for a kind
-    /// with a simple form (`simple`). 0 for the rest.
-    pub blade: f32,
 }
 
 /// The shapes of a kind of plant that is not drawn from the sheet's cards:
@@ -1057,8 +1054,8 @@ fn top_card(angle: f32, out: &mut Vec<ShapeVertex>) {
 /// Across and up are shares of `height` (the tallest variant's), and the plants
 /// stand `scale` times as large. A piece
 /// that does not `lie` moves with the wind by its height. The second list
-/// holds each variant's simple form (`simple`), or nothing when one of them
-/// cannot take one.
+/// holds each variant's simple form (`simple`), which is empty for a variant
+/// that keeps its full form, or nothing when all of them do.
 fn mesh_variants(
     path: &std::path::Path,
     height: f32,
@@ -1146,24 +1143,22 @@ fn mesh_variants(
     }
     objects.retain(|(o, _)| !o.is_empty());
     let mut forms = Vec::new();
-    let mut objects: Vec<Vec<ShapeVertex>> = objects
+    let objects: Vec<Vec<ShapeVertex>> = objects
         .into_iter()
         .map(|(mut object, ids)| {
             if !lie {
                 find_fronds(&mut object, &ids);
-                forms.extend(
+                forms.push(
                     simple::simplify(&mut object, &ids)
-                        .or_else(|| simple::simplify_leaves(&mut object, height * scale)),
+                        .or_else(|| simple::simplify_leaves(&mut object, height * scale))
+                        .unwrap_or(SimpleForm::NONE),
                 );
             }
             object
         })
         .collect();
-    if forms.len() < objects.len() {
+    if forms.iter().all(|form| form.strips.is_empty()) {
         forms.clear();
-        for v in objects.iter_mut().flatten() {
-            v.far = Vec3::ZERO;
-        }
     }
     info!(
         "flora forms: {} at scale {scale}: triangles {:?}, steps of the simple strips {:?}, blade {:?} m",
@@ -2328,6 +2323,12 @@ impl Shapes {
         })
     }
 
+    /// How wide each shape's blades are (`SimpleIndex::blades`), as shares of its
+    /// kind's width. Nothing when no shape has a simple form.
+    pub fn blades(&self) -> &[f32] {
+        self.index.simple.as_ref().map_or(&[], |s| &s.blades)
+    }
+
     /// Whether the index gives back every shape's triangle list
     /// (`index_holds`, the probes' `flora_cull_lists_hold_every_plant`).
     #[doc(hidden)]
@@ -2404,7 +2405,6 @@ impl Shapes {
                 0.0
             },
             far_lean: self.wind.far_lean,
-            blade: self.index.simple.as_ref().map_or(0.0, |s| s.blade) * k.width,
             flutter: if fronds { sway.flutter.abs() } else { 0.0 },
         }
     }
