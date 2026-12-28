@@ -13,7 +13,7 @@ use glam::{Affine3A, Quat, Vec3};
 use crate::arms::move_wrist;
 use crate::figure::Side;
 use crate::finger::Angles;
-use crate::grip::{Fist, Grasp, Kind, away, close, rests, touch};
+use crate::grip::{Fist, Grasp, Kind, Lying, away, close, rests, touch};
 use crate::near::Field;
 use crate::physique::{Arm, Physique};
 use crate::pose::{Joint, Pose, eased, smooth};
@@ -115,19 +115,20 @@ pub(crate) fn in_wrist(physique: &Physique, side: Side, pose: &Pose, turned: Qua
 
 /// A wrist that a clip bends further than this turns back with its weapon
 /// (radians), and the most that it turns.
-const RELIEF: (f32, f32) = (1.25, 0.8);
+pub(crate) const RELIEF: (f32, f32) = (1.25, 0.8);
 
 /// Turns a hand and its weapon back towards the forearm when the wrist is bent
-/// further than a real one. The weapon keeps its place. `share` is how much the
-/// weapon may turn (0 to 1).
-pub(crate) fn relieve(arm: &Arm, pose: &mut Pose, share: f32) {
-    let mut left = RELIEF.1 * share;
+/// further than a real one. The weapon keeps its place. `from` is how far the
+/// wrist may bend, and `most` how far the hand may turn (radians). Returns
+/// whether the hand has turned.
+pub(crate) fn relieve(arm: &Arm, pose: &mut Pose, (from, most): (f32, f32)) -> bool {
+    let mut left = most;
     for _ in 0..4 {
         let hand = pose.global[arm.hand];
         let fore = (hand.at - pose.at(arm.fore)).normalize_or(Vec3::Z);
         let ahead = (hand.turn * arm.ahead).normalize_or(Vec3::Z);
         let bent = ahead.angle_between(fore);
-        let over = (bent - RELIEF.0).min(left);
+        let over = (bent - from).min(left);
         if over < 5e-3 {
             break;
         }
@@ -140,6 +141,7 @@ pub(crate) fn relieve(arm: &Arm, pose: &mut Pose, share: f32) {
         let wrist = hand.at + weapon - pose.at(arm.weapon);
         move_wrist(arm, pose, wrist, None);
     }
+    left < most
 }
 
 /// How far the fingers of a hand that takes a weapon are bent.
@@ -258,8 +260,8 @@ pub struct Hold {
     crease: f32,
     /// The same for how the arm bends the wrist after that.
     spare: f32,
-    /// Where the weapon was when the fingers came to rest on it.
-    rest: Option<Joint>,
+    /// How the fingers lie on it.
+    lying: Lying,
     /// How far the wrist turns towards the weapon.
     taken: Option<Quat>,
     /// The weapon's turn under the hand in the last pose, and how much the
@@ -453,12 +455,12 @@ impl Hold {
         // other fingers.
         let spun = turn.angle_between(well.turn);
         let off = if spun > SPUN { off.max(spun) } else { off };
-        let place = grasp.hang.at + turn * Vec3::Z * slid;
+        let place = grasp.hang.at + turn * Vec3::Z * slid + grasp.keeps(turn);
         if share <= 0.0 {
             // It closes anew on a weapon that comes back.
             self.turned = None;
             self.give = 0.0;
-            self.rest = None;
+            self.lying = Lying::default();
         }
         let (shift, angles) = if share > 0.0 {
             self.fingers(physique, (weapon, grasp, well), (turn, off, place), step)
@@ -628,6 +630,7 @@ impl Hold {
             guard: grasp.guard.as_ref(),
             kind: if grasp.gun { Kind::Gun } else { Kind::Hilt },
             well: well.angles,
+            over: None,
         };
         // A hand that starts here has had the time to close.
         let (times, most) = if begun {
@@ -637,15 +640,17 @@ impl Hold {
         };
         let mut moved = same;
         for _ in 0..if same { 0 } else { times } {
-            moved |= fist(*shift).track(&mut nodes, angles, most, &mut self.rest);
+            moved |= fist(*shift).track(&mut nodes, angles, most, &mut self.lying);
         }
         if self.lets > 0.05 && begun {
             fist(*shift).opens(&mut nodes, angles, self.lets);
             moved = true;
-            self.rest = None;
+            self.lying.wakes();
         }
-        if same || !begun {
-            self.rest = None;
+        if same {
+            self.lying = Lying::default();
+        } else if !begun {
+            self.lying.wakes();
         }
         // The palm gives way where the fingers cannot.
         for _ in 0..if moved { 2 } else { 0 } {
@@ -661,8 +666,8 @@ impl Hold {
             if self.give - was < 5e-4 {
                 break;
             }
-            self.rest = None;
-            fist(*shift).follow(&mut nodes, angles, most);
+            self.lying.wakes();
+            fist(*shift).follow_on(&mut nodes, angles, most, Some(&mut self.lying));
         }
         let found = (*shift, angles.clone());
         if back {

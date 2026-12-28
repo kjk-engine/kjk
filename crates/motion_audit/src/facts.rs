@@ -73,7 +73,7 @@ const PIVOT: f32 = 10.0;
 /// (metres).
 const TAKES: f32 = 0.06;
 
-/// An arm or a blade that is in the body for less than this (seconds) while the clip
+/// An arm or a weapon that is in the body for less than this (seconds) while the clip
 /// turns it by more than this in a sixtieth of a second (degrees) swings past
 /// the body. The way round it would turn its joints faster than their limit.
 const PASSES: (f32, f32) = (0.1, 5.0);
@@ -315,12 +315,12 @@ impl Facts {
             .fold(0.0, f32::max)
     }
 
-    /// Why a blade may touch the body for `lasts` seconds.
-    pub fn blade_passes(&self, at: usize, lasts: f32) -> Option<String> {
+    /// Why a blade, a hilt or a gun may touch the body for `lasts` seconds.
+    pub fn weapon_passes(&self, what: &str, at: usize, lasts: f32) -> Option<String> {
         let fast = self.swings(3..9, at);
         (lasts < PASSES.0 && fast > PASSES.1).then(|| {
             format!(
-                "the clip swings the blade past the body, turning the arm by {fast:.0}° in \
+                "the clip swings the {what} past the body, turning the arm by {fast:.0}° in \
                  1/60 s, and it touches the body for {:.0} ms",
                 lasts * 1000.0
             )

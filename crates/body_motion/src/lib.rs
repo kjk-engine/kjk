@@ -17,7 +17,8 @@
 //! - **Fingers** (`beside`, `astray`): the fingers of a hand that holds nothing
 //!   bend out of the other hand's weapon and out of the body.
 //! - **Both hands** (`apart`): the left hand goes round the right one and not
-//!   through it.
+//!   through it. A right hand that lies on the left upper arm stays out of it
+//!   (`folded`).
 //! - **Upper arms** (`roll`): roll so that the elbows bend forward.
 //! - **Extra bones** (`drive`): bones that no clip moves keep the limbs in
 //!   shape.
@@ -39,6 +40,7 @@ pub mod drive;
 pub mod feet;
 pub mod figure;
 pub mod finger;
+mod folded;
 pub mod grip;
 pub mod guard;
 pub mod hold;
@@ -50,6 +52,7 @@ pub mod near;
 pub mod original;
 pub mod physique;
 pub mod pose;
+mod quiet;
 pub mod roll;
 pub mod second;
 pub mod settle;

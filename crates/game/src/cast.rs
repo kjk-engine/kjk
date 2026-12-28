@@ -322,6 +322,26 @@ const LOCK_REACH: f32 = 0.6;
 /// hits. These bodies are taller than JA's, and in a return or a run their
 /// hands would hold the hilt 10 to 13 cm too high.
 const BLADE_LEASH: f32 = 0.045;
+/// How far below where its box stands a new body with a lit blade is drawn at
+/// most (metres). An arm brings the blade back up to the sim's by at most
+/// `asset_ja::rig::REACH`, 0.3 m. On a slope of 33 degrees the body is drawn
+/// up to 0.4 m lower, and the hilt would stay 0.1 m under the sim's.
+const BLADE_UNDER: f32 = 0.27;
+
+/// How much higher (metres) a new body is drawn on a slope than the floor
+/// under its middle and the planting of its feet put it, when they put it
+/// `lower` metres below its box. The feet are planted on the floor either way.
+///
+/// JA's slope stance lowers the hips by `crouch` itself, so a body that is
+/// lowered for the slope as well squats down to the ground
+/// (`Figure::slope_crouch`). The raise takes the smaller of both back. On a
+/// level floor, such as the head of an enemy, that is nothing. With a lit
+/// blade (`blade`) the body stays near enough for the arm to hold it where the
+/// sim's is.
+fn slope_raise(lower: f32, crouch: f32, blade: bool) -> f32 {
+    let near = if blade { lower - BLADE_UNDER } else { 0.0 };
+    crouch.min(lower).max(near).max(0.0)
+}
 /// Seconds a gripping hand takes to settle into a held stance's reach:
 /// longer, the stance's pose coming in after a return (at `REACH_EASE_S`
 /// the hand snapped up to `asset_ja::rig::REACH` across the chest).
@@ -1435,6 +1455,9 @@ pub struct Figure {
     /// How far below where its box stands it was last drawn (metres,
     /// `Cast::drawn_under`).
     under: f32,
+    /// How much of its way down on a slope a new body does not take
+    /// (`slope_raise`).
+    raise: foot_plant::Raise,
     /// Whether each part (legs, torso) last played another sequence than
     /// its animation's own (`Shown::plays`): a stance set's or JA's parry.
     duel_shown: [bool; 2],
@@ -1479,6 +1502,9 @@ pub struct Figure {
     /// How much its gripping hands turn the drawn blades the sim's way
     /// under the duel rules (`turn_share`), as of when (sim ms).
     turn: (f32, Option<f64>),
+    /// How much it stands firm against bolts, and when that was last eased
+    /// (view ms, `steady_share`).
+    steady: (f32, Option<f64>),
     /// How far its blade is brought into view before its eyes while it
     /// stands in its stance, blocks or parries (`into_view`), as of when.
     held: f32,
@@ -1917,6 +1943,7 @@ impl Figure {
             aim_ms: None,
             holding: false,
             under: 0.0,
+            raise: foot_plant::Raise::default(),
             duel_shown: [false; 2],
             duel_from: (0.0, 0.0, 0.0),
             shown: None,
@@ -1929,6 +1956,7 @@ impl Figure {
             eased: Eased::default(),
             reach: (1.0, None),
             turn: (1.0, None),
+            steady: (0.0, None),
             held: 0.0,
             held_ms: None,
             casting: 0.0,
@@ -2868,16 +2896,7 @@ impl Figure {
     /// over `REACH_EASE_S` and the drawn pose keeps its own turn.
     fn turn_share(&mut self, (contact, lead_ms): (bool, Option<f32>), ms: f64) -> f32 {
         if let Some(left) = lead_ms {
-            let (turn, was) = self.turn;
-            let seconds = was.map_or(1.0, |was| ((ms - was) / 1000.0).max(0.0) as f32);
-            let left = left / 1000.0;
-            let turn = if left <= seconds {
-                1.0
-            } else {
-                turn + (1.0 - turn) * (seconds / left)
-            };
-            self.turn = (turn, Some(ms));
-            return turn;
+            return led_in(&mut self.turn, left, ms);
         }
         let (target, ease) = if contact {
             (1.0, CONTACT_EASE_S)
@@ -2887,6 +2906,23 @@ impl Figure {
             (0.0, REACH_EASE_S)
         };
         eased(&mut self.turn, (target, ease), ms)
+    }
+
+    /// How much a new body stands firm against the bolts that hit it (0 to 1)
+    /// at `ms`. A bolt turns the chest and the arms, and the blade with them.
+    /// While the blade can touch something (`contact`), it stays where the
+    /// sim's is, so the body stands firm. An attack's lead-in, of which
+    /// `lead_ms` are left, gives it the time for that.
+    fn steady_share(&mut self, (contact, lead_ms): (bool, Option<f32>), ms: f64) -> f32 {
+        if let Some(left) = lead_ms {
+            return led_in(&mut self.steady, left, ms);
+        }
+        let to = if contact {
+            (1.0, CONTACT_EASE_S)
+        } else {
+            (0.0, REACH_EASE_S)
+        };
+        eased(&mut self.steady, to, ms)
     }
 
     /// Its hand grips a blade as last posed.
@@ -3507,6 +3543,16 @@ impl Member {
             Look::Retargeted { rig, .. } => Some(rig.retargeter.scale()),
             _ => None,
         }
+    }
+
+    /// Whether it is one of the new bodies, near enough to the camera for
+    /// its feet and hands to be fitted (`settled`).
+    fn fitted(&self) -> bool {
+        let fit = match &self.body.look {
+            Look::Retargeted { rig, .. } => rig.fit.as_ref(),
+            _ => None,
+        };
+        self.figure.settled.near() && fit.is_some()
     }
 
     /// Where its body's nodes a grabber's hand may touch are drawn (world,
@@ -6333,7 +6379,11 @@ impl Cast {
         let mut moving: Vec<&mut Placing> = (placing.iter_mut())
             .filter(|p| !p.still && !p.grabs())
             .collect();
-        let parallel = moving.iter().filter(|p| p.full).count() >= PARALLEL_FROM;
+        let full = moving.iter().filter(|p| p.full);
+        let (full, fitted) = full.fold((0, 0), |(full, fitted), p| {
+            (full + 1, fitted + usize::from(p.member.fitted()))
+        });
+        let parallel = full >= PARALLEL_FROM || fitted >= PARALLEL_FROM_FITTED;
         match ComputeTaskPool::try_get().filter(|_| parallel) {
             Some(pool) => {
                 let world = &*transforms;
@@ -6590,6 +6640,10 @@ impl Cast {
 /// With fewer, waking the threads and copying each character's transforms
 /// costs about as much time as it saves.
 pub(crate) const PARALLEL_FROM: usize = 8;
+
+/// As `PARALLEL_FROM`, counting only the characters whose feet and hands are
+/// fitted (`Member::fitted`). That takes about a millisecond for each.
+const PARALLEL_FROM_FITTED: usize = 2;
 
 /// Posing one character never reads what posing another writes, so the
 /// characters can be posed in any order, or in parallel (`Cast::draw`).
@@ -7002,6 +7056,13 @@ impl Placing<'_> {
         if member.body.legs.is_none() && !member.figure.feet.settled() {
             member.figure.feet = foot_plant::Feet::default();
         }
+        let own = Some(id) == stage.me;
+        let eye = stage.eye.filter(|_| own);
+        let raised = if self.full {
+            member.figure.raise.step(self.ms, eye.is_none())
+        } else {
+            member.figure.raise.now()
+        };
         let grounding = (member.body.legs.is_some() && foot_plant::enabled()).then(|| {
             let drop = if self.full {
                 member.figure.feet.lowered(self.ms)
@@ -7015,12 +7076,11 @@ impl Placing<'_> {
                 ground: stands.z,
                 near,
                 drop,
+                raised,
             }
         });
-        let stands = stands - Vec3::Z * grounding.as_ref().map_or(0.0, |g| g.drop);
+        let stands = stands + Vec3::Z * grounding.as_ref().map_or(0.0, |g| g.raised - g.drop);
         member.figure.under = soles.z - stands.z;
-        let own = Some(id) == stage.me;
-        let eye = stage.eye.filter(|_| own);
         if own {
             member.figure.eye_view = stage.eye_view;
             member.figure.eye_turn = stage.eye_turn;
@@ -8337,6 +8397,17 @@ fn gun_aim(
                         (length, mirrored),
                         [at.view[0] * follows, at.view[1]],
                     );
+                    // The hands of a body that holds a gun stay before its
+                    // belly, however far down the gun points.
+                    let grip = [shape.barrel, shape.up].map(|way| -shape.muzzle.dot(way));
+                    let out = crate::fp_hands::before_belly(
+                        (muzzle, aim),
+                        grip,
+                        at.view[1],
+                        stance.grip_ahead(follows),
+                        body_reach,
+                    );
+                    let (muzzle, aim) = (muzzle + out, aim + out);
                     let aim = match pair_way {
                         Some(way) => {
                             let own = (aim - muzzle).normalize_or(way);
@@ -8844,12 +8915,12 @@ const UPPER_TORSO: &str = "torsoupr_g";
 /// by its share of a bolt's turn. A hit on the trunk turns the upper torso
 /// (`upper`) too, when that is another node. The turns of one node add up,
 /// to at most `bolt_hits::FLINCH_MOST_DEG`, or more for a blow that turns
-/// further than a bolt (`bolt_hits::most_deg`). `to_model` turns game space
-/// into the model's.
+/// further than a bolt (`bolt_hits::most_deg`). They turn by `share` of that
+/// (`Figure::steady_share`). `to_model` turns game space into the model's.
 fn bolt_flinch(
     (nodes, rest): (&[Entity], &Rest),
     (spots, upper): ([Option<usize>; LOCATIONS], Option<usize>),
-    flinches: &[(Location, Vec3, f32)],
+    (flinches, share): (&[(Location, Vec3, f32)], f32),
     (ms, to_model): (f32, Quat),
     transforms: &mut impl Transforms,
 ) {
@@ -8862,7 +8933,7 @@ fn bolt_flinch(
         let Some(node) = spots[location as usize] else {
             continue;
         };
-        let axis = crate::bolt_hits::flinch_axis(&[(to_model * way, hit_ms)], ms);
+        let axis = crate::bolt_hits::flinch_axis(&[(to_model * way, hit_ms)], ms) * share;
         add(node, axis);
         let trunk = matches!(
             location,
@@ -9857,6 +9928,22 @@ fn eased(share: &mut (f32, Option<f64>), (target, ease): (f32, f32), ms: f64) ->
     value
 }
 
+/// A share that is whole when an attack's lead-in ends, `left_ms` after `ms`.
+/// The rest of it is spread evenly over the rest of the lead-in, from its
+/// value as of when (`share`, view ms).
+fn led_in(share: &mut (f32, Option<f64>), left_ms: f32, ms: f64) -> f32 {
+    let (value, was) = *share;
+    let seconds = was.map_or(1.0, |was| ((ms - was) / 1000.0).max(0.0) as f32);
+    let left = left_ms / 1000.0;
+    let value = if left <= seconds {
+        1.0
+    } else {
+        value + (1.0 - value) * (seconds / left)
+    };
+    *share = (value, Some(ms));
+    value
+}
+
 /// The saber move cuts: an attack, a special or a parry, not a start, a
 /// return, a transition or none.
 pub fn cutting(saber: &SaberState) -> bool {
@@ -9880,7 +9967,8 @@ pub fn in_contact(cuts: bool, saber: &SaberState, now: u64) -> bool {
 /// doors' states to find the floor in, the rooms' drawn floors, the ground the body stands on before
 /// it is lowered (game space, metres), how much of the planting its
 /// distance from the camera leaves (`foot_plant::near_share`), and how far
-/// it is lowered this frame (`foot_plant::Feet::lowered`).
+/// it is lowered this frame (`foot_plant::Feet::lowered`) and raised again
+/// (`slope_raise`).
 struct Grounding<'a> {
     level: &'a sim::Level,
     states: Option<&'a [u8]>,
@@ -9888,6 +9976,7 @@ struct Grounding<'a> {
     ground: f32,
     near: f32,
     drop: f32,
+    raised: f32,
 }
 
 /// Whether the body at `at` stands on its feet as their planting takes it
@@ -9951,7 +10040,7 @@ fn plant<T: Transforms>(
     feet.plant(
         legs,
         nodes,
-        (drawn, grounding.ground),
+        (drawn, grounding.ground, grounding.raised),
         (share, most, slope),
         &mut floor,
         ms,
@@ -10438,19 +10527,22 @@ fn place<T: Transforms>(
             // The lead-in and the contact are both read from the snapshot
             // `at` is (`Blended::taken_ms`), so the turn never sees the end
             // of a lead-in before its cut.
+            let saber = at.fighter.as_ref().map(|f| &f.saber);
+            let contact =
+                saber.is_some_and(|saber| in_contact(cutting(saber), saber, ms.max(0.0) as u64));
+            // An attack's lead-in lasts as long as the torso's timer
+            // holds its move, from when the snapshot was taken.
+            let lead = saber
+                .filter(|saber| saber.current_move.start() || saber.current_move.transition())
+                .map(|_| (at.state.torso.timer.max(0) as f64 + at.taken_ms - ms).max(0.0) as f32);
+            let steady = if fit.is_some() && gripping.is_some() {
+                figure.steady_share((contact, lead), ms)
+            } else {
+                0.0
+            };
             let turn = if audit_off("turn") {
                 0.0
             } else if rules.duel_attacks() {
-                let saber = at.fighter.as_ref().map(|f| &f.saber);
-                let contact = saber
-                    .is_some_and(|saber| in_contact(cutting(saber), saber, ms.max(0.0) as u64));
-                // An attack's lead-in lasts as long as the torso's timer
-                // holds its move, from when the snapshot was taken.
-                let lead = saber
-                    .filter(|saber| saber.current_move.start() || saber.current_move.transition())
-                    .map(|_| {
-                        (at.state.torso.timer.max(0) as f64 + at.taken_ms - ms).max(0.0) as f32
-                    });
                 figure.turn_share((contact, lead), ms)
             } else {
                 // Kept whole, so a change to the duel rules starts from it.
@@ -10704,6 +10796,17 @@ fn place<T: Transforms>(
             if eye.is_some() && slope > 0.0 && !audit_off("slope_crouch") {
                 figure.under += figure.slope_crouch(&ja, ms) * slope * rig.animation_scale;
             }
+            // A new body on a slope, for the next frame.
+            if let Some(grounding) = grounding.filter(|_| fit.is_some() && eye.is_none()) {
+                let crouch = if slope > 0.0 {
+                    figure.slope_crouch(&ja, ms) * slope * rig.animation_scale
+                } else {
+                    0.0
+                };
+                let lower = figure.under + grounding.raised;
+                let raise = slope_raise(lower, crouch, !reached.is_empty() && at.alive);
+                (figure.raise).wants(if on_feet { raise * grounding.near } else { 0.0 });
+            }
             // Under JA's rules the hand always turns with the hilt.
             let in_fist = if rules.stance_sets() && !audit_off("fist") {
                 figure.duel_share(ms)
@@ -10892,9 +10995,16 @@ fn place<T: Transforms>(
                 }
             }
             if let Some(fit) = fit {
+                // JA's slope stance holds one foot under the floor of the
+                // model, by as much as it lowers the hips. `plant` puts that
+                // foot on the real floor. `settled` would raise the whole
+                // body instead, and the blade with it. How far the body is
+                // raised is found by `slope_raise`.
+                let flat = slope < 0.5;
                 let stands = crate::settled::Moment {
                     own: under,
                     soles: posed.ja_soles,
+                    grounded: stands.grounded.map(|on_ground| on_ground && flat),
                     ..stands
                 };
                 (figure.settled).stand(fit, (body.root, &body.nodes), stands, transforms);
@@ -10929,7 +11039,7 @@ fn place<T: Transforms>(
                 bolt_flinch(
                     (&body.nodes, &rig.rest),
                     body.flinch_nodes,
-                    flinches,
+                    (flinches, 1.0 - steady),
                     (ms as f32, to_model),
                     transforms,
                 );
@@ -11042,7 +11152,7 @@ fn place<T: Transforms>(
                     bolt_flinch(
                         (&body.nodes, &clips.rest),
                         body.flinch_nodes,
-                        flinches,
+                        (flinches, 1.0),
                         (ms as f32, to_model),
                         transforms,
                     );

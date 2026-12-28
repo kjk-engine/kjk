@@ -144,12 +144,15 @@ const HAND: usize = 330;
 
 /// A hand round its weapon from the back of the hand, the thumb's side, the
 /// palm and the fingertips, into the column of `sheet` that starts at `left`.
+/// A fifth picture looks straight at `spot`, a point and the way out of the
+/// skin there, from close by and without the weapon.
 fn hand_views(
     sheet: &mut Canvas,
     left: usize,
     side: Side,
     (figure, nodes): (&Figure, &[Affine3A]),
     weapon: Option<&Weapon>,
+    spot: Option<(Vec3, Vec3)>,
 ) {
     let node = |name: &str| {
         let name = format!("{}{name}", side.letter());
@@ -191,6 +194,16 @@ fn hand_views(
             picture.solid(view, &camera, hangs, &weapon.triangles, METAL);
         }
         sheet.paste(&picture, (left, row * HAND));
+    }
+    if let Some((at, from)) = spot {
+        let mut picture = Canvas::new(HAND, HAND);
+        let camera = Camera {
+            at,
+            from,
+            tall: 0.08,
+        };
+        picture.parts((0, HAND), &camera, (figure, nodes), wanted);
+        sheet.paste(&picture, (left, 4 * HAND));
     }
 }
 
@@ -277,6 +290,7 @@ pub fn grips(
                         *side,
                         (&tested.subject.figure, &nodes),
                         Some(weapon),
+                        None,
                     );
                     let own = &tested.original.figure;
                     let bones = body_motion::pose::Skeleton::of(&own.ir);
@@ -304,6 +318,7 @@ pub fn grips(
                         *side,
                         (own, &nodes),
                         Some(weapon),
+                        None,
                     );
                     *column += 2;
                 }
@@ -340,6 +355,7 @@ pub fn grips(
                 side.index() * HAND,
                 side,
                 (&tested.subject.figure, &nodes),
+                None,
                 None,
             );
             let bends: Vec<_> = (arm.fingers.iter().zip(&arm.fist))
@@ -399,14 +415,31 @@ pub fn armoury(
     }
     wanted.retain(|name, _| order.only.is_empty() || order.only.iter().any(|w| name.contains(w)));
     let mut lines = Vec::new();
+    let left = std::env::var("KJK_SIDE").is_ok_and(|side| side == "left");
+    let side = if left { Side::Left } else { Side::Right };
+    if left {
+        // The left hand holds the second weapon of a pair.
+        for wield in wanted.values_mut() {
+            *wield = match *wield {
+                w if w == Held::Pistol.wield() => Held::Pistols.wield(),
+                w if w == Held::Single.wield() => Held::Dual.wield(),
+                w => w,
+            };
+        }
+    }
     for body in &order.bodies {
         let ir = install.need(&body.model)?;
         let clips = install.clips(&ir)?;
         let tested = Tested::new(install, body, &clips)?;
         let kit = kit(&ir, &clips).ok_or("not one of the new bodies")?;
         let physique = &kit.physique;
-        let mut sheet = (Canvas::new(HAND * COLUMNS, HAND * 4), 0, 0);
+        let mut sheet = (Canvas::new(HAND * COLUMNS, HAND * 5), 0, 0);
         let mut posed = Vec::new();
+        let figure = &tested.subject.figure;
+        figure.skin(&figure.rest_nodes(), &mut posed);
+        let skin = crate::corners::Skin::new(figure, &posed);
+        // Many weapons differ only in their picture.
+        let mut shapes: BTreeMap<(u8, Vec<[i32; 3]>), &str> = BTreeMap::new();
         for (name, &wield) in &wanted {
             let ir = match install.need(name) {
                 Ok(ir) => ir,
@@ -421,12 +454,20 @@ pub fn armoury(
                 lines.push(format!("{} {name}: it has no shape", body.name));
                 continue;
             }
+            let tenth_mm = |p: &Vec3| (*p * 1e4).round().as_ivec3().to_array();
+            let shape = weapon.triangles.iter().flatten().map(tenth_mm).collect();
+            if let Some(same) = shapes.insert((wield, shape), name) {
+                lines.push(format!("{} {name:20} has the shape of {same}", body.name));
+                tell(&lines[lines.len() - 1]);
+                continue;
+            }
             let from = std::time::Instant::now();
-            let fitted = kit.grips(wield, [None, Some(weapon.shape.clone())]);
-            let Some(grasp) = &fitted.hands[Side::Right.index()] else {
+            let weapons = Side::BOTH.map(|s| (s == side).then(|| weapon.shape.clone()));
+            let fitted = kit.grips(wield, weapons);
+            let Some(grasp) = &fitted.hands[side.index()] else {
                 continue;
             };
-            let mut pose = Pose::new(&physique.skeleton, physique.skeleton.rest.clone());
+            let mut pose = Pose::new(&physique.skeleton, kit.stance(wield).to_vec());
             let holding = Holding {
                 weapon: &weapon.shape.field,
                 grasp,
@@ -438,12 +479,35 @@ pub fn armoury(
             let nodes: Vec<Affine3A> = pose.global.iter().map(|j| j.affine()).collect();
             let hold = tested
                 .subject
-                .moment(&nodes, [None, Some(&weapon)], &[], &mut posed)
-                .holds[Side::Right.index()]
+                .moment(
+                    &nodes,
+                    Side::BOTH.map(|s| (s == side).then_some(&weapon)),
+                    &[],
+                    &mut posed,
+                )
+                .holds[side.index()]
             .unwrap_or(crate::subject::Hold::default());
             let deepest = hold.fingers.into_iter().fold(f32::MAX, f32::min);
             let nearest = hold.fingers[1..].iter().copied().fold(f32::MIN, f32::max);
+            let thumb = if gun {
+                grasp.thumb_round(physique)
+            } else {
+                grasp.thumb_over(physique, &weapon.shape.field)
+            };
+            let bones = grasp.bones_out(physique, &weapon.shape.field);
+            let curls = grasp.curls_beside(physique, &weapon.shape.field);
+            figure.skin(&nodes, &mut posed);
+            let (at, corner) = (skin.corners(&posed).into_iter().enumerate())
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .unwrap_or((0, 0.0));
+            let bone = (figure.carriers(skin.first[at] as usize))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or("", |(node, ..)| &figure.ir.nodes[node].name);
             let past = [
+                (gun && thumb < 0.0, "thumb beside the fingers"),
+                (!gun && thumb < 50.0, "thumb behind the hilt"),
+                (bones < 0.0, "finger through it"),
+                (gun && curls > 0.6, "fingers beside the grip"),
                 (hold.palm > 0.01, "palm off"),
                 (hold.palm < -0.003, "palm in"),
                 (deepest < -0.003, "finger in"),
@@ -451,9 +515,12 @@ pub fn armoury(
             ];
             let past: Vec<&str> = past.iter().filter(|p| p.0).map(|p| p.1).collect();
             lines.push(format!(
-                "{} {name:20} stance {wield}  palm {:5.1}  fingers {}  second {}  {} ms  {}",
+                "{} {name:20} stance {wield}  palm {:5.1}  thumb {:5.1}  bones {:5.1}  beside {curls:4.1}  corner {:4.1} at {bone:10}  fingers {}  second {}  {} ms  {}",
                 body.name,
                 hold.palm * 1000.0,
+                if gun { thumb * 1000.0 } else { thumb },
+                bones * 1000.0,
+                corner * 1000.0,
                 hold.fingers
                     .map(|d| format!("{:5.1}", d * 1000.0))
                     .join(" "),
@@ -469,21 +536,25 @@ pub fn armoury(
             ));
             tell(&lines[lines.len() - 1]);
             if let Some(folder) = folder {
-                let figure = &tested.subject.figure;
                 hand_views(
                     &mut sheet.0,
                     sheet.1 * HAND,
-                    Side::Right,
+                    side,
                     (figure, &nodes),
                     Some(&weapon),
+                    Some((posed[skin.first[at] as usize], skin.way_out(&posed, at))),
                 );
                 sheet.1 += 1;
-                if sheet.1 == COLUMNS || Some(name) == wanted.keys().last() {
+                if sheet.1 == COLUMNS {
                     let file = format!("armoury_{}_{}.png", body.name, sheet.2);
                     sheet.0.save(&folder.join(file))?;
-                    sheet = (Canvas::new(HAND * COLUMNS, HAND * 4), 0, sheet.2 + 1);
+                    sheet = (Canvas::new(HAND * COLUMNS, HAND * 5), 0, sheet.2 + 1);
                 }
             }
+        }
+        if let Some(folder) = folder.filter(|_| sheet.1 > 0) {
+            let file = format!("armoury_{}_{}.png", body.name, sheet.2);
+            sheet.0.save(&folder.join(file))?;
         }
     }
     Ok(lines)
@@ -1351,6 +1422,79 @@ pub fn holes(
         Some((hole.area, text))
     };
     let mut rows = each(&stage, order.jobs, tell, &one);
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(rows.into_iter().map(|(_, row)| row).collect())
+}
+
+/// The points of the skin that stand out of it as corners while the body
+/// moves, the worst first: how far in the clip that is worst for each, where
+/// it lies, and the bones it follows. Each clip is looked at in `count`
+/// moments.
+pub fn corners(
+    discovery: &Discovery,
+    order: &Order,
+    count: usize,
+    tell: &(dyn Fn(&str) + Sync),
+) -> Result<Vec<String>, String> {
+    let stage = stage(discovery, order, tell)?;
+    let skins: Vec<crate::corners::Skin> = (stage.tested.iter())
+        .map(|body| {
+            let figure = &body.subject.figure;
+            let mut rest = Vec::new();
+            figure.skin(&figure.rest_nodes(), &mut rest);
+            crate::corners::Skin::new(figure, &rest)
+        })
+        .collect();
+    let one = |task: &Task, posed: &mut Vec<Vec3>| {
+        let figure = &stage.tested[task.body].subject.figure;
+        let skin = &skins[task.body];
+        let played = played(&stage, task, posed)?;
+        let last = played.now.len() - 1;
+        let mut most = vec![(0.0f32, 0.0f32); skin.first.len()];
+        for look in 0..count {
+            let at = last * look / (count - 1).max(1);
+            figure.skin(&played.now[at], posed);
+            for (most, corner) in most.iter_mut().zip(skin.corners(posed)) {
+                if corner.abs() > most.0.abs() {
+                    *most = (corner, at as f32 * played.step);
+                }
+            }
+        }
+        Some((task.body, format!("{} {}", task.from(), task.name), most))
+    };
+    let clips = each(&stage, order.jobs, tell, &one);
+    let mut rows = Vec::new();
+    for (number, (body, skin)) in stage.tested.iter().zip(&skins).enumerate() {
+        let subject = &body.subject;
+        let clips: Vec<_> = clips.iter().filter(|c| c.0 == number).collect();
+        for (i, &point) in skin.first.iter().enumerate() {
+            let Some(clip) =
+                (clips.iter()).max_by(|a, b| a.2[i].0.abs().total_cmp(&b.2[i].0.abs()))
+            else {
+                continue;
+            };
+            let (corner, at) = clip.2[i];
+            let often = (clips.iter()).filter(|c| c.2[i].0.abs() > 0.003).count();
+            if corner.abs() < 0.002 {
+                continue;
+            }
+            let bones: Vec<String> = (subject.figure.carriers(point as usize))
+                .map(|(node, weight, _)| {
+                    format!("{} {weight:.2}", subject.figure.ir.nodes[node].name)
+                })
+                .collect();
+            let text = format!(
+                "{:6.1} mm {} {} at {at:.3} s, over 3 mm in {often} of {} clips, {}: {}",
+                corner * 1000.0,
+                body.body.name,
+                clip.1,
+                clips.len(),
+                subject.part_name(point as usize),
+                bones.join(", ")
+            );
+            rows.push((corner.abs(), text));
+        }
+    }
     rows.sort_by(|a, b| b.0.total_cmp(&a.0));
     Ok(rows.into_iter().map(|(_, row)| row).collect())
 }

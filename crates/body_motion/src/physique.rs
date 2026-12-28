@@ -90,6 +90,8 @@ pub struct Arm {
     pub heel: Vec<usize>,
     /// All of its inner side, for a grip that is fitted once.
     pub heel_all: Vec<usize>,
+    /// All of the skin of the hand and of the wrist, without the fingers.
+    pub back_all: Vec<usize>,
     /// The skin that a bent wrist brings to a hilt: some of the inner side of
     /// the heel and of the wrist.
     pub crease: Vec<usize>,
@@ -503,6 +505,7 @@ impl Physique {
                 .into_iter()
                 .filter(|&i| rest[i].distance(wrist) < WRIST)
                 .collect();
+            let back_all = [&outer[..], &wrist_skin[..]].concat();
             let wrist_skin = some(&wrist_skin, HEEL.1);
             let crease = (heel.iter().chain(&wrist_skin).copied())
                 .filter(|&i| normals[i].dot(faces) > HEEL.0)
@@ -533,6 +536,7 @@ impl Physique {
                 heel_at,
                 heel,
                 heel_all: inner,
+                back_all,
                 crease,
                 ahead: back.turn * (place(knuckle) - place(hand)).normalize_or(Vec3::Y),
                 open: (fingers.iter().enumerate())

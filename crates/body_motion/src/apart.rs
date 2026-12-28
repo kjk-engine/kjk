@@ -16,6 +16,7 @@ use crate::finger::Finger;
 use crate::near::Field;
 use crate::physique::{Arm, Physique, Spot};
 use crate::pose::{Joint, Pose, Skeleton, eased, smooth};
+use crate::quiet::Speed;
 use crate::solid::Trunk;
 
 /// How deep one hand may lie in the other: skin gives way (metres).
@@ -44,9 +45,14 @@ const FORE: usize = CUFF.len() - 1;
 /// The skin beside the middle line of a bone of the palm (metres).
 const BESIDE: f32 = 0.008;
 /// How much a way that leads away from the last one costs against its length.
-const TURNS: f32 = 0.7;
+/// While the clip is quiet it costs the second value.
+const TURNS: (f32, f32) = (0.7, 3.0);
 /// How much worse it is for the hand to be in the body than to go farther.
 const INTO: f32 = 3.0;
+/// How much worse it is for the hand to stay in the other one than to go
+/// farther, and how deep it may stay at most (metres). Without it a hand that is
+/// a hair too far out of its way changes over to the other side of the arm.
+const STAYS: (f32, f32) = (10.0, 0.012);
 /// What it costs when the other hand lies between it and where the hand goes
 /// (metres), and how deep it goes through the other hand there at least.
 const BLOCKED: (f32, f32) = (0.10, 0.02);
@@ -84,13 +90,14 @@ impl Apart {
     /// that is `firm` on the other one's weapon has its place there, and only
     /// what is left of an earlier way ends. `ahead` is what is left
     /// of the way that it is on. A hand that goes where the clip takes it has
-    /// none, and so it can be told where it will be.
+    /// none, and so it can be told where it will be. `speed` is how fast the
+    /// clip moves the arms.
     pub(crate) fn settle(
         &mut self,
         physique: &Physique,
         pose: &mut Pose,
         (weapons, firm, ahead): (Weapons, bool, Option<Vec3>),
-        step: f32,
+        (step, speed): (f32, Speed),
     ) {
         let most = if weapons[0].is_some() { MOST.1 } else { MOST.0 };
         let soon = self.ahead.of(pose, step);
@@ -99,7 +106,8 @@ impl Apart {
             .then(|| Between::new(physique, pose, weapons))
             .flatten();
         if !firm {
-            let goes = (self.pushed, ahead.unwrap_or(Vec3::ZERO));
+            let turns = TURNS.0 + (TURNS.1 - TURNS.0) * speed.quiet();
+            let goes = (self.pushed, ahead.unwrap_or(Vec3::ZERO), turns);
             now = way_out(&between, goes, most);
             wanted = now;
             // A hand that sets out when it is in the other one is late.
@@ -115,11 +123,18 @@ impl Apart {
         } else {
             EASE_S.1
         };
-        let share = if self.begun { eased(step, ease_s) } else { 1.0 };
+        let (share, most) = if self.begun && !firm {
+            (eased(step, ease_s), speed.most(step))
+        } else if self.begun {
+            (eased(step, ease_s), f32::INFINITY)
+        } else {
+            (1.0, f32::INFINITY)
+        };
         self.begun = true;
         // What is left of an earlier way may lead back into the other hand.
         let eased = self.pushed + (wanted - self.pushed) * share;
-        self.pushed = between.map_or(eased, |b| b.free([eased, now]));
+        let goes = between.map_or(eased, |b| b.free([eased, now]));
+        self.pushed += (goes - self.pushed).clamp_length_max(most);
         if self.pushed.length() > 1e-3 {
             let arm = &physique.arms[Side::Left.index()];
             let wrist = pose.at(arm.hand) + self.pushed;
@@ -138,8 +153,9 @@ struct Between<'a> {
     stays: Vec<Posed>,
     /// From the model to each weapon.
     weapons: [Option<(&'a Field, Joint)>; 2],
-    /// Ways that a hand may leave the other one on.
-    ways: [Vec3; 3],
+    /// Ways that a hand may leave the other one on. Folded arms are also free
+    /// in front of the chest.
+    ways: [Vec3; 4],
     /// How deep a bone's skin may be in a weapon (metres).
     brush: f32,
 }
@@ -154,6 +170,9 @@ impl<'a> Between<'a> {
         let (palm, faces) = right.palm_middle;
         let apart = pose.global[left.hand].point(left.palm_middle.0) - hand.point(palm);
         let faces = hand.turn * faces;
+        let front = pose.global[left.chest].turn
+            * physique.skeleton.rest_global[left.chest].turn.inverse()
+            * Vec3::Y;
         let mut between = Between {
             body: physique.solid.posed(pose),
             moves: posed(left, pose),
@@ -161,7 +180,7 @@ impl<'a> Between<'a> {
             weapons: [0, 1].map(|i| {
                 weapons[i].map(|field| (field, pose.global[physique.arms[i].weapon].inverse()))
             }),
-            ways: [apart, faces, -faces],
+            ways: [apart, faces, -faces, front],
             brush: BRUSH,
         };
         // The rods are thicker than the hollow of a hand. `out_of` knows its
@@ -263,20 +282,22 @@ impl<'a> Between<'a> {
 }
 
 /// How far the left hand has to go so that it is out of the right one. `last`
-/// is where it went before, and `ahead` where it is going.
-fn way_out(between: &Option<Between>, (last, ahead): (Vec3, Vec3), most: f32) -> Vec3 {
+/// is where it went before, and `ahead` where it is going. A way that leads away
+/// from the last one costs `turns` times that more.
+fn way_out(between: &Option<Between>, (last, ahead, turns): (Vec3, Vec3, f32), most: f32) -> Vec3 {
     let Some(between) = between.as_ref().filter(|b| b.deepest(Vec3::ZERO).0 > 0.0) else {
         return Vec3::ZERO;
     };
     // The nearest way, from where the hand went before and from the clip.
     let mut best: Option<(f32, Vec3)> = None;
-    let mut offer = |by: Vec3| {
+    let mut offer = |by: Vec3, deep: f32| {
         let way = if ahead == Vec3::ZERO {
             0.0
         } else {
-            TURNS * by.distance(ahead) + BLOCKED.0 * between.blocked(by, ahead)
+            TURNS.0 * by.distance(ahead) + BLOCKED.0 * between.blocked(by, ahead)
         };
-        let cost = by.length() + TURNS * by.distance(last) + way + INTO * between.in_body(by);
+        let into = INTO * between.in_body(by) + STAYS.0 * deep;
+        let cost = by.length() + turns * by.distance(last) + way + into;
         if best.is_none_or(|b| cost < b.0) {
             best = Some((cost, by));
         }
@@ -284,13 +305,21 @@ fn way_out(between: &Option<Between>, (last, ahead): (Vec3, Vec3), most: f32) ->
     let mut nudged = Vec3::ZERO;
     for from in [last, Vec3::ZERO] {
         let mut by = from;
+        let mut deep = f32::MAX;
         for _ in 0..TIMES.0 {
             let (depth, out) = between.deepest(by);
+            deep = depth;
             if depth <= 0.0 {
-                offer(between.settled(by));
+                offer(between.settled(by), 0.0);
                 break;
             }
             by = (by + out * (depth + 0.0005)).clamp_length_max(most);
+        }
+        if deep > 0.0 {
+            deep = between.deepest(by).0.max(0.0);
+            if deep < STAYS.1 {
+                offer(by, deep);
+            }
         }
         nudged = by;
         if last == Vec3::ZERO {
@@ -299,8 +328,8 @@ fn way_out(between: &Option<Between>, (last, ahead): (Vec3, Vec3), most: f32) ->
     }
     // Fingers on both sides of the other hand hold it there. The whole hand
     // goes one way until it is out.
-    let [apart, faces, behind] = between.ways;
-    for way in [last, nudged, ahead, apart, faces, behind] {
+    let [apart, faces, behind, front] = between.ways;
+    for way in [last, nudged, ahead, apart, faces, behind, front] {
         let way = way.normalize_or_zero();
         if way == Vec3::ZERO {
             continue;
@@ -309,7 +338,7 @@ fn way_out(between: &Option<Between>, (last, ahead): (Vec3, Vec3), most: f32) ->
         for _ in 0..TIMES.1 {
             let depth = between.deepest(way * far).0;
             if depth <= 0.0 {
-                offer(way * far);
+                offer(way * far, 0.0);
                 break;
             }
             far += depth.max(0.004);
@@ -325,6 +354,13 @@ fn way_out(between: &Option<Between>, (last, ahead): (Vec3, Vec3), most: f32) ->
 pub(crate) fn forearms(physique: &Physique, pose: &Pose) -> f32 {
     let [moves, stays] = [0, 1].map(|i| posed(&physique.arms[i], pose));
     in_rods(&moves[..FORE], &stays, Vec3::ZERO).0
+}
+
+/// How deep both hands and forearms are in each other when the left hand and the
+/// right one go by `by`.
+pub(crate) fn together(physique: &Physique, pose: &Pose, by: [Vec3; 2]) -> f32 {
+    let [moves, stays] = [0, 1].map(|i| posed(&physique.arms[i], pose));
+    in_rods(&moves, &stays, by[0] - by[1]).0.max(0.0)
 }
 
 /// How far the left hand has to slide `way` until it is out of the right one:

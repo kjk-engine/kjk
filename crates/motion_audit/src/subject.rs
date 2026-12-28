@@ -35,7 +35,8 @@ pub const JOINTS: [(&str, &str); 16] = [
 const CROSS: f32 = 0.45;
 const CROSS_CUFF: f32 = 0.20;
 
-/// The left and the right hand in `JOINTS`.
+/// The chest in `JOINTS`, and the left and the right hand.
+pub const CHEST: usize = 1;
 pub const HANDS: [usize; 2] = [5, 8];
 
 /// A ring of points round a limb: eight pairs that lie across from each

@@ -50,9 +50,16 @@ impl body_fit::Body for Body {
         feet::runs_under(&self.0.physique, poses, step)
     }
 
-    fn grips(&self, wield: u8, weapons: [Option<Weapon>; 2]) -> body_fit::Grips {
+    fn grips(
+        &self,
+        wield: u8,
+        weapons: [Option<Weapon>; 2],
+        soon: &dyn Fn(body_fit::Grips),
+    ) -> body_fit::Grips {
         let weapons = weapons.map(|w| w.map(|w| Arc::new(kit::Weapon::new(&w.triangles, w.gun))));
-        Arc::new(self.0.grips(wield, weapons))
+        let own = self.0.own(wield, weapons);
+        soon(Arc::new(own.clone()));
+        Arc::new(self.0.second(wield, own))
     }
 
     fn starts(self: Arc<Self>) -> Box<dyn body_fit::Fitting> {

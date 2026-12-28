@@ -181,8 +181,10 @@ pub trait Body: Send + Sync {
     fn runs_under(&self, poses: &[Vec<Joint>], step: f32) -> Vec3;
 
     /// Closes the hands round `weapons` (left and right), which KOTOR holds
-    /// in the ready stance `wield`. This takes up to a second.
-    fn grips(&self, wield: u8, weapons: [Option<Weapon>; 2]) -> Grips;
+    /// in the ready stance `wield`. This takes up to a second, and most of it
+    /// is the search for the left hand's place on the right hand's weapon.
+    /// `soon` gets each hand round its own weapon before that search begins.
+    fn grips(&self, wield: u8, weapons: [Option<Weapon>; 2], soon: &dyn Fn(Grips)) -> Grips;
 
     /// One character with this body, before its first pose.
     fn starts(self: Arc<Self>) -> Box<dyn Fitting>;

@@ -11,16 +11,21 @@ use crate::clear::{Clear, HITS};
 use crate::clench::{Fingers, bare};
 use crate::feet::{Feet, Ground};
 use crate::figure::Side;
-use crate::hold::{Hold, Holding, relieve};
+use crate::folded::Folded;
+use crate::hold::{Hold, Holding, RELIEF, relieve};
 use crate::lay::Lay;
 use crate::original::Near;
 use crate::physique::Physique;
 use crate::pose::{Joint, Pose, eased};
+use crate::quiet::Quiet;
 use crate::roll::Roll;
-use crate::second::{MOVES, Second, Takes, out_of};
+use crate::second::{Past, Second, Takes};
 
 /// How fast a weapon goes to where it hits (seconds, `Hands::hits`).
 const HITS_S: f32 = 0.05;
+/// The same as `RELIEF` for a left hand that holds the right one's weapon. The
+/// weapon stays where it is.
+const SECOND: (f32, f32) = (1.29, 0.48);
 /// How often the first pose is settled before it is shown, and how far apart
 /// (seconds).
 const RESTS: (usize, f32) = (4, 1.0 / 30.0);
@@ -91,8 +96,10 @@ impl Step {
 /// another place or another clip without a blend starts with a new one.
 #[derive(Debug, Clone, Default)]
 pub struct Settle {
-    /// Whether it has seen a pose.
+    /// Whether it has seen a pose, and whether that was the first one, which is
+    /// settled several times.
     begun: bool,
+    rests: bool,
     /// How much the body is on the floor that `stand` knows (0 to 1).
     bears: f32,
     /// Where each hand had its weapon before `stand`, and how much that place
@@ -105,12 +112,18 @@ pub struct Settle {
     feet: Feet,
     holds: [Hold; 2],
     arms: Arms,
+    /// The left arm on its way off the right hand's weapon.
+    leaves: Arms,
     clear: [Clear; 2],
     apart: Apart,
     beside: Beside,
     astray: [Astray; 2],
+    folded: Folded,
     second: Second,
+    /// How far the free left hand is moved out of the right hand's weapon.
+    past: Past,
     follow: Follow,
+    quiet: Quiet,
     elbows: Elbows,
     rolls: [Roll; 2],
     /// The twist of the arms of the last pose.
@@ -191,6 +204,7 @@ impl Settle {
         if !self.begun {
             // Nothing came before this pose, so everything comes to rest in it.
             let (start, before) = (pose.clone(), self.before);
+            self.rests = true;
             for _ in 0..RESTS.0 {
                 self.take_hold(physique, pose, RESTS.1, hands);
                 pose.clone_from(&start);
@@ -199,6 +213,7 @@ impl Settle {
             }
         }
         self.take_hold(physique, pose, step, hands);
+        self.rests = false;
     }
 
     fn take_hold(&mut self, physique: &Physique, pose: &mut Pose, step: f32, hands: Hands) {
@@ -208,6 +223,7 @@ impl Settle {
             ..physique.near(pose, hands.own)
         };
         self.follow.clip(physique, pose);
+        self.quiet.clip(physique, pose, (step, self.rests));
         let holds = self.does(Step::Hold);
         for (i, holding) in [hands.left, hands.right].into_iter().enumerate() {
             if holds && holding.is_none() {
@@ -247,12 +263,6 @@ impl Settle {
         self.aside(physique, pose, grips, (step, hands.eyes));
         self.relieve(physique, pose, (Side::Right, hands.right), hands.eyes);
         (self.follow).hold(physique, pose, (Side::Right, false), step);
-        self.lies(
-            physique,
-            pose,
-            (Side::Right, hands.right.is_none()),
-            (step, hands.eyes),
-        );
         self.follow.drawn(physique, pose, Side::Right);
         self.tether(physique, pose, (Side::Right, hands.right), step);
         let held = (Side::Left, self.second.holding());
@@ -268,6 +278,15 @@ impl Settle {
             }
             _ => self.second.let_go(),
         }
+        // A hand that has let go of the weapon goes round the body.
+        let leaves = !self.second.holding() && self.second.ahead().is_some();
+        if leaves && !hands.eyes && self.does(Step::Arms) {
+            let how = (Side::Left, false, 0.0);
+            let step = (step, self.quiet.arm(Side::Left));
+            self.leaves.settle(physique, pose, step, how);
+        } else {
+            self.leaves = Arms::begun();
+        }
         self.clear(physique, pose, (Side::Left, hands.left), (step, hands.eyes));
         // A hand that has hold of the other one's weapon has its place there.
         if hands.eyes || !self.does(Step::Arms) {
@@ -275,30 +294,49 @@ impl Settle {
         } else {
             let weapons = [hands.left, hands.right].map(|h| h.map(|h| h.weapon));
             let (firm, ahead) = (self.second.firm(), self.second.ahead());
-            (self.apart).settle(physique, pose, (weapons, firm, ahead), step);
+            let pace = (step, self.quiet.both());
+            (self.apart).settle(physique, pose, (weapons, firm, ahead), pace);
         }
         let grips = hands.left.is_some() || self.second.holding();
         self.aside(physique, pose, (Side::Left, grips), (step, hands.eyes));
         self.relieve(physique, pose, (Side::Left, hands.left), hands.eyes);
+        let eased = self.second.holding()
+            && !hands.eyes
+            && self.does(Step::Elbows)
+            && relieve(&physique.arms[Side::Left.index()], pose, SECOND);
         let left = (Side::Left, self.second.holding());
         let late = self.follow.hold(physique, pose, left, step);
         self.tether(physique, pose, (Side::Left, hands.left), step);
         // A free hand beside the other hand's weapon stays out of it too.
         if let (Some(right), None) = (hands.right, hands.left)
             && self.does(Step::Second)
-            && (late || self.apart.out() > 1e-3 || !self.second.holding())
+            && (late || eased || self.apart.out() > 1e-3 || !self.second.holding())
         {
+            // The weapon pushes a hand away faster than that moves by itself.
+            let mut pushed = false;
             match hands.second {
                 Some(Takes::Cup(cup)) if !self.second.holding() => {
                     cup.pass(physique, pose, right.weapon, near)
                 }
-                Some(Takes::Cup(cup)) => out_of(physique, pose, &cup.field, MOVES),
-                Some(takes) if self.second.firm() => {
-                    self.second.behind(physique, pose, (takes, right.weapon))
+                Some(takes @ Takes::Cup(cup)) if eased && self.second.firm() => {
+                    self.second.behind(physique, pose, (takes, &cup.field))
                 }
-                _ => out_of(physique, pose, right.weapon, MOVES),
+                Some(Takes::Cup(cup)) => self.past.settle(physique, pose, (&cup.field, true)),
+                Some(takes) if self.second.firm() => {
+                    self.second.behind(physique, pose, (takes, right.weapon));
+                    pushed = true;
+                }
+                _ => {
+                    let held = (right.weapon, right.grasp.gun);
+                    self.past.settle(physique, pose, held);
+                    pushed = true;
+                }
             }
-            self.follow.hold(physique, pose, left, step);
+            if pushed {
+                self.follow.pushed(physique, pose, step);
+            } else {
+                self.follow.hold(physique, pose, left, step);
+            }
         }
         // Nor does one of its fingers go through that on the way.
         let passes = (hands.right)
@@ -307,6 +345,17 @@ impl Settle {
         let free = hands.left.is_none() && self.second.ahead().is_none();
         self.lies(physique, pose, (Side::Left, free), (step, hands.eyes));
         self.follow.drawn(physique, pose, Side::Left);
+        // The left upper arm may have come nearer to a hand that lies on it.
+        let empty = hands.left.is_none() && hands.right.is_none();
+        let empty = empty && !hands.eyes && self.does(Step::Arms);
+        let pace = (step, self.quiet.both());
+        self.folded.settle(physique, pose, empty, pace);
+        if empty {
+            let speeds = [Side::Left, Side::Right].map(|side| self.quiet.arm(side));
+            self.follow.rest(physique, pose, (step, speeds));
+        }
+        let free = (Side::Right, hands.right.is_none());
+        self.lies(physique, pose, free, (step, hands.eyes));
     }
 
     /// The arm and the hand out of the body. A hand that is `held` stays.
@@ -321,6 +370,7 @@ impl Settle {
             self.arms = Arms::default();
         } else {
             let how = (side, held, self.bears);
+            let step = (step, self.quiet.arm(side));
             self.arms.settle(physique, pose, step, how);
         }
     }
@@ -348,7 +398,7 @@ impl Settle {
         let i = side.index();
         match holding.filter(|_| !eyes && self.does(Step::Arms)) {
             Some(holding) => {
-                let held = (&physique.arms[i], holding.weapon);
+                let held = (&physique.arms[i], holding.weapon, holding.grasp.gun);
                 self.clear[i].settle(physique, pose, held, step);
             }
             None => self.clear[i] = Clear::default(),
@@ -368,7 +418,9 @@ impl Settle {
             self.elbows = Elbows::default();
         } else {
             let went = self.follow.went()[side.index()];
-            (self.elbows).settle(physique, pose, (side, grips), (step, went, self.bears));
+            let quiet = self.quiet.arm(side).quiet();
+            let how = (step, went, quiet, self.bears);
+            (self.elbows).settle(physique, pose, (side, grips), how);
         }
         if self.does(Step::Rolls)
             && let Some(elbow) = physique.elbows.get(side.index())
@@ -387,7 +439,8 @@ impl Settle {
         eyes: bool,
     ) {
         if holding.is_some() && !eyes && self.does(Step::Elbows) {
-            relieve(&physique.arms[side.index()], pose, 1.0 - self.hits);
+            let most = RELIEF.1 * (1.0 - self.hits);
+            relieve(&physique.arms[side.index()], pose, (RELIEF.0, most));
         }
     }
 

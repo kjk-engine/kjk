@@ -140,8 +140,8 @@ pub fn checks(records: &[Record]) -> String {
     text
 }
 
-/// Every value past its limit that has a cause in the clip: the clip, the
-/// value, and the reason.
+/// Every value past its limit that has a cause in the clip: the model and the
+/// clip, the value, and the reason. Clips of several scenes share a name.
 pub fn exceptions(records: &[Record]) -> String {
     let mut text = String::from(
         "| Game | Clip | Body | Check | Value | Reason |\n|---|---|---|---|---|---|\n",
@@ -150,8 +150,9 @@ pub fn exceptions(records: &[Record]) -> String {
         for found in record.found.iter().filter(|f| f.listed()) {
             let _ = writeln!(
                 text,
-                "| {} | {} | {} | {} | {} | {} |",
+                "| {} | {}/{} | {} | {} | {} | {} |",
                 game(&record.game),
+                record.source,
                 record.clip,
                 record.body,
                 found.check.title(),
@@ -216,7 +217,7 @@ pub fn plan(before: &[Record], now: &[Record]) -> String {
             .collect();
         parts.join(", ")
     };
-    let columns: [(&str, &[Check]); 13] = [
+    let columns: [(&str, &[Check]); 14] = [
         ("Foot slides", &[Check::FootSlide]),
         (
             "Sole over, under the floor",
@@ -243,6 +244,7 @@ pub fn plan(before: &[Record], now: &[Record]) -> String {
         ("Hands in each other", &[Check::Crossed]),
         ("Wrist bent", &[Check::Bent]),
         ("Joint jumps, loop jumps", &[Check::Jump, Check::Seam]),
+        ("Arm twitches", &[Check::Twitch]),
         ("Limb collapses", &[Check::Collapse]),
         (
             "Skin through clothes, clothes off the skin",

@@ -159,7 +159,16 @@ struct Fitted {
     /// Kept, so that no other shape gets the place in memory that `Alike`
     /// names.
     _held: InHands,
+    /// Each hand round its own weapon, before the left hand has its place on
+    /// the right hand's weapon.
+    soon: OnceLock<Grips>,
     grips: OnceLock<Grips>,
+}
+
+impl Fitted {
+    fn grips(&self) -> Option<&Grips> {
+        self.grips.get().or_else(|| self.soon.get())
+    }
 }
 
 /// How a body holds weapons: the ready stance's number, and both weapons.
@@ -230,6 +239,7 @@ impl Fit {
         let fitted = found.unwrap_or_else(|| {
             let fitted = Arc::new(Fitted {
                 _held: held.clone(),
+                soon: OnceLock::new(),
                 grips: OnceLock::new(),
             });
             grips.insert(holds, fitted.clone());
@@ -239,14 +249,19 @@ impl Fit {
                     let began = std::time::Instant::now();
                     let names = held.each_ref().map(|h| h.as_ref().map(|h| h.shape.name.clone()));
                     let weapons = held.map(|h| h.map(|h| h.weapon()));
-                    to.grips.get_or_init(|| body.grips(wield, weapons));
-                    let ms = began.elapsed().as_millis();
-                    info!(target: "settled", "hands closed round {names:?} in stance {wield} in {ms} ms");
+                    let first = std::cell::Cell::new(0);
+                    let soon = |grips| {
+                        to.soon.get_or_init(|| grips);
+                        first.set(began.elapsed().as_millis());
+                    };
+                    to.grips.get_or_init(|| body.grips(wield, weapons, &soon));
+                    let (first, ms) = (first.get(), began.elapsed().as_millis());
+                    info!(target: "settled", "hands closed round {names:?} in stance {wield} in {ms} ms, each round its own weapon after {first} ms");
                 }
             });
             fitted
         });
-        fitted.grips.get().is_some().then_some(fitted)
+        fitted.grips().is_some().then_some(fitted)
     }
 }
 
@@ -315,6 +330,11 @@ impl Settled {
     pub fn seen(&mut self, far: f32, staged: bool) {
         self.near = far < FAR_M;
         self.staged = staged;
+    }
+
+    /// Whether it was near enough to the camera when it was last posed.
+    pub fn near(&self) -> bool {
+        self.near
     }
 
     /// Gives every node back to the clips. A clip does not move every node,
@@ -464,7 +484,7 @@ impl Settled {
         let fitted = armed
             .then(|| fit.fitted(holding.wield, holding.held))
             .flatten();
-        let grips = fitted.as_ref().and_then(|f| f.grips.get());
+        let grips = fitted.as_ref().and_then(|f| f.grips());
         let was = Settled::read(body.rest(), nodes, transforms);
         let mut now = was.clone();
         let step = self.step;

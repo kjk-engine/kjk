@@ -76,6 +76,7 @@ The code is on the branch `feat/character-system-slice1-2`. The data is not in t
 | `agent_kit` | Scripts that build a test mod and take pictures. |
 | `hero/outfits`, `hero/h12` | Fitted test clothes and the newest clothes files. |
 | `equipment_study` | The study for the equipment of KOTOR. |
+| `motion/view19`, `motion/mod18` | The newest export of both bodies, with the skin that was fitted to the extra bones on 27 December 2026. It lies in the worktree of the work on motion, not in the main checkout. `view19` is for Studio, `mod18` is for the measuring tool, and `motion/play19.toml` is the profile for the game. The relief of the skin was lit from the wrong side in `view18` and in every export before it. `view19` has it the right way round. |
 | `head_sources/venv` | The Python for all tools. |
 | `hero`, `hero_eval` | The work of the face agent. |
 
@@ -148,8 +149,8 @@ Several agents share the computer.
 
 - **Shape.** The owner approved the shape of both bodies on 21 December 2026. The lower back of the woman is the version of `sculpt_female_low_back.py`, which the owner picked from two.
 - **Arms and hands.** The arm bones rest in the same directions as on the original bodies. The fingers have bones of their own, so the hands close around a weapon. Both were faults in 10 repro lines of the owner, and all 10 were repaired and checked.
-- **Motion.** The crate `body_motion` corrects every pose of the new bodies, in Studio and in the game: feet, grips, arms, the second hand, empty hands and hands on the floor. `docs/BODY-MOTION-PLAN.md` holds the limits, the measurements, the exceptions and how each correction works. `cargo run --release -p motion_audit` prints how to measure a clip and how to take pictures of one moment.
-- **Extra bones.** Bones named `lhlp_…` and `rhlp_…` keep the shoulders, upper arms, elbows, forearms, wrists, fingers, hips, thighs, knees and shins in shape. No clip knows them. `crates/body_motion/src/drive.rs` places them in every frame, and `joint_skin.py` fits the skin to them, so both files must work the same way. A program that poses a new body without moving them breaks its skin. The two older elbow bones and the older knee bones are gone.
+- **Motion.** The crate `body_motion` corrects every pose of the new bodies, in Studio and in the game: feet, grips, arms, the second hand, empty hands and hands on the floor. `docs/BODY-MOTION-PLAN.md` holds the limits, the measurements, the exceptions and how each correction works. `cargo run --release -p motion_audit` prints how to measure a clip and how to take pictures of one moment. `motion_audit armoury` draws the hands of both bodies round every weapon model of a game. Run it again when a weapon model changes.
+- **Extra bones.** Bones named `lhlp_…` and `rhlp_…` keep the shoulders, upper arms, elbows, forearms, wrists, fingers, hips, thighs, knees and shins in shape. No clip knows them. `crates/body_motion/src/drive.rs` places them in every frame, and `joint_skin.py` fits the skin to them, so both files must work the same way. The fit has two stages. The first one fits every point of the skin on its own. The second one also compares each point with its neighbours, so that no single point stands out of the moved skin. `motion_audit corners` finds such points. A program that poses a new body without moving them breaks its skin. The two older elbow bones and the older knee bones are gone.
 - **Weights of the clothes.** `cloth_skin.py` fits the underwear to the skin in some hundred poses of real clips. The skin that nobody sees lies up to 10 mm deeper, and the straps of the bra lie 3 mm higher on top of the shoulders.
 - **Kneecaps.** `knee_cap.py` gives the woman a kneecap, in the shape and in the normal map. It runs inside `sculpt_female_low_back.py`, just before the briefs. The man already had a kneecap in his shape.
 - **Briefs of the woman.** `female_briefs.py` makes them on the finished body, as the last part of `sculpt_female_low_back.py`. They are ordinary full briefs without a leg part. The numbers at the top of the file set the height of the waistband and of the leg openings. The bra is still the old one. `male_shorts.py` pulls the shorts of the man closer to the body. The skin is left out from 5 mm inside the edges, and the cloth is stiff only over the wide back piece. The fitted test outfits name the hidden triangles of the old shorts, so they must be fitted again on the new body.
@@ -167,7 +168,7 @@ The most important things come first.
 1. **Judge the bodies again.** Take pictures of both bodies from all sides, at rest and in about 20 clips, and compare them with real anatomy. Look at the shoulders with raised arms, the armpits, the knees, the groin, the hips in a deep crouch, the wrists, the hands and the feet. There is no record of a close look at the hands, the feet and the nails after the finger bones were added.
 2. **Faults in motion.** `docs/BODY-MOTION-PLAN.md` lists every clip that passes a limit, with its value and the reason. Most of them are moments in which a clip turns a hilt through the hand, or in which the left hand arrives at a hilt faster than an arm can follow. Another collaborator remasters the swings of the clips, so measure those clips again when the new ones arrive. The engine has no morphs while the game runs, so a correction of the skin must be a bone.
 3. **Skin of the body.** The pictures come from `textures/body_skin.py`. The skin of the face has much finer detail now, so the body looks plainer beside it. The body needs pores, fine lines, knuckles, nails, veins and believable colour differences at the same quality. `textures/skin_structure.py` shows how the face does it. It works on the graphics card and needs about 15 seconds.
-4. **Bodies of the extreme sliders in motion.** The height slider of Studio's character creator only makes the head larger or smaller. `body_shape/sliders.py` describes height as a uniform scale of the whole character, and only the older code in `crates/kjk_studio/src/mpfb.rs` applies that scale. The fist of the heaviest man sinks up to 40 mm into the belly in the run. Hands, arms and thighs of wide bodies need room.
+4. **Bodies of the extreme sliders in motion.** The height slider of Studio's character creator only makes the head larger or smaller. `body_shape/sliders.py` describes height as a uniform scale of the whole character, and only the older code in `crates/kjk_studio/src/mpfb.rs` applies that scale. The shortest, tallest, thinnest and heaviest bodies were measured in 135 clips each. `docs/BODY-MOTION-PLAN.md` lists what is past a limit. The underwear is fitted to the skin of the normal body, so the belly of the heaviest man lies up to 9 mm over the waistband.
 5. **Neck bones.** The exporter still needs a repair of the female neck bone. The male body model has no neck bone, so the collars of men stay with the chest when the neck turns. Agree on this with the face agent.
 6. **Smaller models.** The bra shows gaps in the medium model. The underwear in the low model was not checked. In both, the bare skin must stay hidden when the character wears underwear.
 7. **Clothes in fast poses.** Up to 0.45% of the covered skin and up to 1.64% of the underwear still come through in fast poses. Add a run with the left leg in front and a high kick to the poses of the fitter.
@@ -189,27 +190,33 @@ The unticked entries of the checklist belong to this list as well. Many of them 
 - Tests that are added or changed in `crates/approved_tests` need the approval of the owner.
 - Commit and push only when the owner asks for it.
 
-## Where the work on motion stopped
+## State of the work on motion
 
-The owner paused this work on 26 December 2026. The code is in the shared branch, but these steps of the goal are not done.
+The work on motion is almost finished. `docs/BODY-MOTION-PLAN.md` holds the results. At noon on 28 December 2026 all 7,826 pairs of a clip and a body were measured. 6,137 passed every limit, 1,689 were listed with a reason, and none was open. The code changed again in the afternoon to repair visible faults. That code was measured only with the clips of Jedi Academy and with the modern clips, and 38 pairs of Jedi Academy are open now. The section "What is still open" of the plan names them and the next steps. The exceptions with a reason written by hand stand in `crates/motion_audit/src/looked.tsv`.
 
-- The three movement tests pass with the present code (`firing_motion` 40 checks, `foot_planting` 14, `saber_styles` 13). The other approved tests were not run after the merge with `main`.
-- The whole measurement of all 7,836 pairs of a clip and a body is out of date. The modern clips and Jedi Academy were measured on 25 December 2026 with a state that is only a few changes older. Of the 104 pairs with modern clips, 89 passed, 10 were listed with a cause and 5 were open. Of the 2,814 pairs of Jedi Academy, 2,048 passed, 634 were listed and 132 were open. KOTOR 1 and KOTOR 2 have to be measured again.
-- `docs/BODY-MOTION-PLAN.md` still holds the older numbers.
-- The last changes were measured but not filmed: the left arm leaves the body after the right arm has its place, the hilt gives way to the heel of the hand once more at the end, and a planted foot may stay up to 15 cm from its place in the clip instead of 12 cm.
-- The left hand of the man still goes 4.0 cm into his right shoulder for a moment in `BOTH_FORCE_ABSORB` of Jedi Academy, and 3.6 cm in `BOTH_SLEEP6STOP`.
-- In about 28 pairs a hilt that the clip turns passes through the left hand for one to four frames.
-- `crates/motion_audit/src/looked.tsv`, the list of exceptions with a reason, is still empty.
-- The fights in the game, the pictures of the hands and the thinnest and heaviest bodies have to be looked at again with the final code.
+These small faults remain:
+
+- In some pairs a hilt that the clip turns passes through the left hand for one to four frames.
+- In a few clips of Malak and Nihilus the left hand arrives at the hilt two or three frames late.
+- In the cutscene clip `m45ad_c01_char02/cut005w` of KOTOR 1 the woman's arm goes 3.4 cm into the body, which is 0.4 cm past the limit.
+- When the man holds his hands behind his back, his upper arm lies up to 6.7 cm deeper in the wide muscle of the back than in the clip. It looks like an ordinary fold of skin.
+- On the heaviest woman the edge of the briefs looks ragged in the fold of the hip for a moment. That happens in `BOTH_WALL_RUN_RIGHT` and in the converted clip `ue_roll`.
 
 ## State of the tests
 
-The last full run of `approved` had 270 passing and 10 failing tests. It was before the work on motion. The failing ones were `foot_planting`, `mod_precedence`, `kotor2_feats_in_kotor1`, `kotor2_powers_in_kotor1`, `firing_motion`, `saber_styles`, `sith_bleed`, `weather_in_scenes`, `script_room_clips` and `duel_rules`.
+The last full run of `approved` with the feature `rig` and the installed games was on 28 December 2026 with the repaired code, before it was put on the newest shared branch. 289 tests passed and 8 failed. The five heavy tests of the network and the simulation were left out (`dialogue_coop`, `duel_rules`, `net_core`, `net_codec` and `session_64p_battle`). GitHub never runs the tests that need the installed games.
 
-Three of them concern movement: `foot_planting`, `firing_motion` and `saber_styles`. All three pass since 25 December 2026 with an installed KOTOR 1 that has no mods in its `Override` folder. Several checks were changed for that.
+- Six of the eight failed before the work on motion too: `mod_precedence`, `kotor2_feats_in_kotor1`, `kotor2_powers_in_kotor1`, `sith_bleed`, `weather_in_scenes` and `script_room_clips`.
+- `sound_device_switches` waited longer than its 3 seconds for a sound device while other programs used the whole processor.
+- `background_shaders_after_stuck` stopped because the renderer's resource `Ahead` did not exist. Nobody has checked yet whether the newest shared branch repairs that.
+
+Before the work on motion, 270 tests passed and 10 failed. The failing ones were `foot_planting`, `mod_precedence`, `kotor2_feats_in_kotor1`, `kotor2_powers_in_kotor1`, `firing_motion`, `saber_styles`, `sith_bleed`, `weather_in_scenes`, `script_room_clips` and `duel_rules`.
+
+Three of them concern movement: `foot_planting`, `firing_motion` and `saber_styles`. All three pass since 25 December 2026 with an installed KOTOR 1 that has no mods in its `Override` folder. They passed again in the run of 28 December 2026. Several checks were changed for that.
 
 - In `saber_styles` the check of the stance set now switches the Advanced rules on first, because the stances of a style play only under those rules.
 - In `firing_motion` the checks `each_gun_raised_on_carth` and `each_gun_raised_on_a_woman` now skip a gun whose model the installed game does not have.
+- In `foot_planting` the check of the cost now takes the middle one of 200 measured frames instead of their mean. The limit of 0.1 ms for twenty bodies is the same. The mean also counted the moments in which another program had the processor. On a full PC it read between 0.009 and 0.67 ms for the same code. The middle frame reads 0.070 ms.
 - Five limits of `firing_motion` are wider. All of them concern the old bodies of KOTOR, and `main` misses them by the same values. The cheek may be 31 mm from a rifle instead of 30 mm. The eye may be 45 mm beside the sights instead of 40 mm. The head may be 9 mm from a gun instead of 10 mm. The forearm that carries a gun may lie 50 mm in the body instead of 45 mm. The forearm at the trigger follows the same limit as in the checks of single guns, which is 50 mm.
 
 The result of `firing_motion` depends on the gun models of the installed game. With mods that replace them, one more check fails.

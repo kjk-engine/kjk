@@ -12,8 +12,11 @@ use crate::physique::{Arm, Physique};
 use crate::pose::{Pose, eased, smooth};
 use crate::solid::Trunk;
 
-/// How deep a weapon may lie in the body: skin gives way (metres).
+/// How deep a hilt may lie in the body, because skin gives way, and how deep a
+/// gun may (metres). The rods of a stock are only 1.5 cm thick, so a part of
+/// one is gone from sight as soon as it lies any deeper.
 const TOUCH: f32 = 0.008;
+const STOCK: f32 = 0.0;
 /// How far a hand goes at most (metres).
 const MOST: f32 = 0.10;
 /// How far a weapon that hits may be from where it does for that (metres).
@@ -45,13 +48,15 @@ impl Clear {
         &mut self,
         physique: &Physique,
         pose: &mut Pose,
-        (arm, weapon): (&Arm, &Field),
+        (arm, weapon, gun): (&Arm, &Field, bool),
         step: f32,
     ) {
-        let mut wanted = way_out(&physique.solid.posed(pose), arm, pose, weapon);
+        let touch = if gun { STOCK } else { TOUCH };
+        let held = (arm, weapon, touch);
+        let mut wanted = way_out(&physique.solid.posed(pose), held, pose);
         // A hand that sets out when the weapon is in the body is late.
         if let Some(soon) = self.ahead.of(pose, step) {
-            let then = way_out(&physique.solid.posed(&soon), arm, &soon, weapon);
+            let then = way_out(&physique.solid.posed(&soon), held, &soon);
             if then.length() > wanted.length() {
                 wanted = then;
             }
@@ -71,8 +76,9 @@ impl Clear {
     }
 }
 
-/// How far a hand has to go so that its weapon is out of the body.
-fn way_out(trunk: &Trunk, arm: &Arm, pose: &Pose, weapon: &Field) -> Vec3 {
+/// How far a hand has to go so that its weapon is at most `touch` deep in the
+/// body (metres).
+fn way_out(trunk: &Trunk, (arm, weapon, touch): (&Arm, &Field, f32), pose: &Pose) -> Vec3 {
     let hangs = pose.global[arm.weapon];
     let points: Vec<Vec3> = weapon.points.iter().map(|&p| hangs.point(p)).collect();
     let mut by = Vec3::ZERO;
@@ -85,7 +91,7 @@ fn way_out(trunk: &Trunk, arm: &Arm, pose: &Pose, weapon: &Field) -> Vec3 {
                     .map(|(depth, out)| (depth, out, p + by))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0));
-        let Some((depth, mut out, p)) = deepest.filter(|d| d.0 > TOUCH) else {
+        let Some((depth, mut out, p)) = deepest.filter(|d| d.0 > touch) else {
             return by;
         };
         if depth < best.0 {
@@ -99,7 +105,7 @@ fn way_out(trunk: &Trunk, arm: &Arm, pose: &Pose, weapon: &Field) -> Vec3 {
             let to_hand = (hangs.at + by - p).normalize_or(out);
             out = out.lerp(to_hand, astray).normalize_or(to_hand);
         }
-        by = (by + out * (depth - TOUCH + 0.002)).clamp_length_max(MOST);
+        by = (by + out * (depth - touch + 0.002)).clamp_length_max(MOST);
     }
     best.1
 }

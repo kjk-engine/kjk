@@ -122,7 +122,7 @@ impl Kit {
         Some(Kit { physique, stances })
     }
 
-    fn stance(&self, wield: u8) -> &[Joint] {
+    pub fn stance(&self, wield: u8) -> &[Joint] {
         (self
             .stances
             .get(usize::from(wield))
@@ -133,24 +133,41 @@ impl Kit {
     /// Fits the hands round `weapons` (left and right), which KOTOR holds in
     /// the ready stance `wield`. This takes up to a second.
     pub fn grips(&self, wield: u8, weapons: [Option<Arc<Weapon>>; 2]) -> Grips {
+        self.second(wield, self.own(wield, weapons))
+    }
+
+    /// Fits each hand round its own weapon.
+    pub(crate) fn own(&self, wield: u8, weapons: [Option<Arc<Weapon>>; 2]) -> Grips {
         let physique = &self.physique;
         let stance = self.stance(wield);
-        let turn = |stance: &[Joint], side: Side| stance[physique.arms[side.index()].weapon].turn;
         let hands = [Side::Left, Side::Right].map(|side| {
             let weapon = weapons[side.index()].as_ref()?;
             let grip = Grip {
                 weapon: &weapon.field,
                 gun: weapon.gun,
-                turn: turn(stance, side),
+                turn: stance[physique.arms[side.index()].weapon].turn,
             };
             Some(physique.grasp(side, grip))
         });
-        let second = match &weapons {
+        Grips {
+            weapons,
+            hands,
+            second: None,
+        }
+    }
+
+    /// Fits the left hand to the right hand's weapon in `grips` too, where it
+    /// takes hold of that.
+    pub(crate) fn second(&self, wield: u8, mut grips: Grips) -> Grips {
+        let physique = &self.physique;
+        let stance = self.stance(wield);
+        grips.second = match &grips.weapons {
             // The barrel of a pistol can be long enough to fool the search
             // for a rifle's fore-end. Its stance leaves that hand free.
-            [None, Some(weapon)] if wield == PISTOL && weapon.gun => hands[Side::Right.index()]
-                .as_ref()
-                .map(|grasp| Taken::Cup(physique.cup(&weapon.field, grasp))),
+            [None, Some(weapon)] if wield == PISTOL && weapon.gun => grips.hands
+                [Side::Right.index()]
+            .as_ref()
+            .map(|grasp| Taken::Cup(physique.cup(&weapon.field, grasp))),
             [None, Some(weapon)] if !PAIRS.contains(&wield) && weapon.gun => {
                 let pose = Pose::new(&physique.skeleton, stance.to_vec());
                 let near = physique.near(&pose, 0.0);
@@ -162,7 +179,7 @@ impl Kit {
             }
             [None, Some(weapon)] if !PAIRS.contains(&wield) => {
                 // The left hand holds the hilt as it holds its own.
-                let turn = turn(self.stance(DUAL), Side::Left);
+                let turn = self.stance(DUAL)[physique.arms[Side::Left.index()].weapon].turn;
                 let grip = Grip {
                     weapon: &weapon.field,
                     gun: false,
@@ -172,10 +189,6 @@ impl Kit {
             }
             _ => None,
         };
-        Grips {
-            weapons,
-            hands,
-            second,
-        }
+        grips
     }
 }

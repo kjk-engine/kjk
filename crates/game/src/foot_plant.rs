@@ -336,6 +336,47 @@ fn ease(value: f32, target: f32, seconds: f32) -> f32 {
     value + (target - value) * (1.0 - (-seconds / EASE_S).exp())
 }
 
+/// How far (metres) a body on a slope is raised again after `Feet::lowered`,
+/// eased toward what its last pose wanted.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Raise {
+    now: f32,
+    wanted: f32,
+    ms: Option<f64>,
+}
+
+impl Raise {
+    /// The raise at `ms`, none unless `allowed`. Read before the body is
+    /// posed. What does not ask again for it (`wants`) in this frame's pose
+    /// lets it go.
+    pub fn step(&mut self, ms: f64, allowed: bool) -> f32 {
+        let seconds = self
+            .ms
+            .map_or(0.0, |was| ((ms - was) / 1000.0).clamp(0.0, 0.25)) as f32;
+        self.ms = Some(ms);
+        let wanted = std::mem::take(&mut self.wanted);
+        self.now = if allowed {
+            ease(self.now, wanted, seconds)
+        } else {
+            0.0
+        };
+        if wanted == 0.0 && self.now < SETTLED {
+            self.now = 0.0;
+        }
+        self.now
+    }
+
+    /// The raise that the body was last posed with.
+    pub fn now(&self) -> f32 {
+        self.now
+    }
+
+    /// What the pose of this frame wants, for the next one.
+    pub fn wants(&mut self, raise: f32) {
+        self.wanted = raise;
+    }
+}
+
 /// One foot's planting as last eased, and the floor last found under it.
 #[derive(Debug, Clone, Copy)]
 struct Foot {
@@ -463,8 +504,9 @@ impl Feet {
     }
 
     /// Plants the feet of the body `legs` (its nodes `nodes`) at `ms`, its
-    /// root drawn at `root` (game space, lowered by `Feet::lowered`) over
-    /// the ground at height `ground` (game space, before the drop): `share`
+    /// root drawn at `root` (game space, lowered by `Feet::lowered` and
+    /// raised again by `raised`, `Raise`) over the ground at height `ground`
+    /// (game space, before both): `share`
     /// of the way (0 to 1: whether it stands on its feet, how near the
     /// camera), lowering it `most_drop` metres at most. `floor` finds the
     /// walkable floor straight down from a point (game space) to a height,
@@ -478,7 +520,7 @@ impl Feet {
         &mut self,
         legs: &Legs,
         nodes: &[Entity],
-        (root, ground): (Transform, f32),
+        (root, ground, raised): (Transform, f32, f32),
         (share, most_drop, slope): (f32, f32, f32),
         floor: &mut dyn FnMut(Vec3, f32) -> Option<Floor>,
         ms: f64,
@@ -612,7 +654,7 @@ impl Feet {
             let short = up.angle_between(floor_up);
             let tilt_lift = leg.sole * (1.0 / up.z.max(0.5) - 1.0)
                 + FOOT_HALF_M * short.sin() * stance_share(lift);
-            let rise = offset + self.drop + tilt_lift - lifted;
+            let rise = offset + self.drop - raised + tilt_lift - lifted;
             let tilt = Quat::from_rotation_arc(model_up, (to_model * up).normalize_or(model_up));
             planted.offsets[side] = offset;
             planted.tilts[side] = up.angle_between(Vec3::Z).to_degrees();

@@ -236,6 +236,7 @@ impl Physique {
             guard: grasp.guard.as_ref(),
             kind: Kind::Cup,
             well: &[],
+            over: None,
         };
         let land = |turn: Quat, aim: Vec3| {
             let mut at = aim - turn * index;

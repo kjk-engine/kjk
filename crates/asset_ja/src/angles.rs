@@ -4,9 +4,10 @@
 //!
 //! - **Legs.** The legs chase the view's yaw, turned toward the travel when
 //!   running on the ground (up to 60° off the view, the other way when
-//!   backing up diagonally). With `quirks` they are kept within 90° of the
-//!   target and the backward diagonal is judged from the keys alone
-//!   (QUIRKS.md Q-0012, Q-0013).
+//!   backing up diagonally). They stay within 75° of the view, so a view
+//!   that is whipped around does not twist the waist. With `quirks` they are
+//!   kept within 90° of the target instead, and the backward diagonal is
+//!   judged from the keys alone (QUIRKS.md Q-0012, Q-0013).
 //! - **Torso.** Its pitch chases three quarters of the view's, resting
 //!   within a tolerance while the player stands ready; its yaw is the
 //!   view's.
@@ -145,6 +146,9 @@ pub fn player_angles(state: &mut State, moment: &Moment, time_ms: f32, frame_ms:
         ..LEGS_YAW
     };
     state.legs_yaw.chase(legs_target, frame_ms, legs_swing);
+    if !moment.quirks {
+        state.legs_yaw.stay_within(WAIST, head_yaw);
+    }
     let legs_yaw = state.legs_yaw.angle;
 
     let mut spine = [view[PITCH] * 0.5, wrap_180(view[YAW] - legs_yaw), 0.0];
@@ -283,6 +287,14 @@ const LEGS_YAW: Chase = Chase {
     leash: None,
 };
 
+/// The furthest (degrees) the legs may face away from the view. The legs turn
+/// at 1.3 degrees a millisecond. When a player whips the view around, the
+/// chest follows at once, and the waist would twist by as much as half a turn
+/// until the legs have come round. Travel turns the legs by at most 60
+/// degrees, so this limit does nothing while a player runs or changes
+/// direction.
+const WAIST: f32 = 75.0;
+
 /// An angle on the 16-bit circle chasing a target, and whether it is.
 #[derive(Debug, Clone, Copy, Default)]
 struct Swing {
@@ -320,6 +332,15 @@ impl Swing {
             if behind.abs() > leash {
                 self.angle = wrap_360(target - (leash - 1.0).copysign(behind));
             }
+        }
+    }
+
+    /// Brings the angle along so that it is at most `most` degrees from
+    /// `middle`.
+    fn stay_within(&mut self, most: f32, middle: f32) {
+        let behind = diff(middle, self.angle);
+        if behind.abs() > most {
+            self.angle = wrap_360(middle - most.copysign(behind));
         }
     }
 }

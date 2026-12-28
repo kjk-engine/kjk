@@ -61,17 +61,18 @@ impl Beside {
             let was = self.by[number];
             let mut now = [0.0; 3];
             if let Some(weapon) = weapon {
-                let mut deep = |by: Angles| {
+                // A finger that is deeper than `most` is not felt to the end.
+                let mut deep = |by: Angles, most: f32| {
                     let place = finger.place(&physique.skeleton, hand, finger.moved(turns, by));
                     finger.write(&mut nodes, place);
-                    (finger.feel(&nodes, (back, weapon), (false, f32::MAX)))
-                        .map_or(0.0, |feel| feel.deep)
+                    (finger.feel(&nodes, (back, weapon), (false, most)))
+                        .map_or(f32::MAX, |feel| feel.deep)
                 };
                 let bends = finger.angles(&physique.skeleton, turns);
                 now = way_out(&mut deep, limits(finger, number, bends), was);
                 let slow = [0, 1, 2].map(|i| was[i] + (now[i] - was[i]).clamp(-most, most));
                 // The weapon pushes a finger as fast as it comes.
-                if deep(slow) < LOST.max(deep(now)) {
+                if deep(slow, f32::MAX) < LOST.max(deep(now, f32::MAX)) {
                     now = slow;
                 }
             } else {
@@ -103,24 +104,32 @@ fn limits(finger: &Finger, number: usize, bends: Angles) -> [(f32, f32); 3] {
 }
 
 /// The smallest turns with which a finger is out of the weapon. `deep` tells how
-/// deep it is in it, and `was` is where it was.
-fn way_out(deep: &mut dyn FnMut(Angles) -> f32, limits: [(f32, f32); 3], was: Angles) -> Angles {
-    if deep([0.0; 3]) <= PRESS {
+/// deep it is in it, as far as that is not more than the depth that it is asked
+/// for, and `was` is where it was.
+fn way_out(
+    deep: &mut dyn FnMut(Angles, f32) -> f32,
+    limits: [(f32, f32); 3],
+    was: Angles,
+) -> Angles {
+    if deep([0.0; 3], PRESS) <= PRESS {
         return [0.0; 3];
     }
     let held = |a: Angles| [0, 1, 2].map(|i| a[i].clamp(limits[i].0, limits[i].1));
     let square = |a: Angles| a.iter().map(|x| x * x).sum::<f32>();
-    let mut cost = |a: Angles| {
-        let into = (deep(a) - PRESS).max(0.0) / 1e-3;
-        COSTS[0] * into * into
-            + COSTS[1] * square(a)
-            + COSTS[2] * square([0, 1, 2].map(|i| a[i] - was[i]))
+    let mut cost = |a: Angles, least: f32| {
+        let way = COSTS[1] * square(a) + COSTS[2] * square([0, 1, 2].map(|i| a[i] - was[i]));
+        let left = (least - way) / COSTS[0];
+        if left <= 0.0 {
+            return f32::MAX;
+        }
+        let into = (deep(a, PRESS + 1e-3 * left.sqrt()) - PRESS).max(0.0) / 1e-3;
+        COSTS[0] * into * into + way
     };
     let from = held(was);
-    let mut best = (cost(from), from);
+    let mut best = (cost(from, f32::MAX), from);
     let mut look = |a: Angles, best: &mut (f32, Angles)| {
         let a = held(a);
-        let now = cost(a);
+        let now = cost(a, best.0);
         if now < best.0 {
             *best = (now, a);
         }

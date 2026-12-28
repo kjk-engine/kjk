@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clips::Kind;
 use crate::facts::{self, Facts, knee};
-use crate::subject::{Hold, JOINTS, Moment};
+use crate::subject::{CHEST, HANDS, Hold, JOINTS, Moment};
 
 /// What the audit measures. Lengths are in metres.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -55,6 +55,9 @@ pub enum Check {
     Jump,
     /// The same from the last frame of a loop to its first.
     Seam,
+    /// How much farther a hand or an elbow moves in a tenth of a second than the
+    /// clip moves it.
+    Twitch,
     /// How much of its width a limb loses at its narrowest place (share).
     Collapse,
     /// How far skin comes out of the clothes.
@@ -64,7 +67,7 @@ pub enum Check {
 }
 
 impl Check {
-    pub const ALL: [Check; 22] = [
+    pub const ALL: [Check; 23] = [
         Check::FootSlide,
         Check::FootHigh,
         Check::FootLow,
@@ -84,6 +87,7 @@ impl Check {
         Check::Bent,
         Check::Jump,
         Check::Seam,
+        Check::Twitch,
         Check::Collapse,
         Check::Bare,
         Check::Loose,
@@ -105,6 +109,7 @@ impl Check {
             Check::ArmIn | Check::BladeIn | Check::WeaponIn => 0.03,
             Check::Bent => 75.0,
             Check::Jump | Check::Seam => 15.0,
+            Check::Twitch => 0.05,
             Check::Collapse => 0.25,
             Check::Bare => 0.002,
             Check::Loose => 0.015,
@@ -132,6 +137,7 @@ impl Check {
             Check::Bent => "wrist bent",
             Check::Jump => "joint jumps",
             Check::Seam => "loop jumps",
+            Check::Twitch => "arm twitches",
             Check::Collapse => "limb collapses",
             Check::Bare => "skin through clothes",
             Check::Loose => "clothes off the skin",
@@ -196,6 +202,12 @@ const CROSSED_MORE: f32 = 0.02;
 /// A sole of the original this near to its floor and this slow (metres each
 /// second over the ground) is planted.
 const PLANTED: (f32, f32) = (0.015, 0.30);
+/// An arm twitches when its hand or its elbow moves far within this time
+/// (seconds) while the clip moves no hand and no elbow far, then and just before
+/// it. That much more than the clip counts for nothing (share): an arm that goes
+/// round the body or the other hand has a longer way.
+const TWITCH_S: f32 = 0.1;
+const TWITCH_MORE: f32 = 2.0;
 /// The original holds its weapon with both hands while its second palm is
 /// this near to it.
 const HELD: f32 = 0.03;
@@ -604,6 +616,8 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
     let past = |s: usize, i: &usize| deeper(s, *i) > Check::ArmIn.limit();
     let blade = |i: usize| body[i].blade_in - original[i].blade_in;
     let cut = |i: &usize| blade(*i) > Check::BladeIn.limit();
+    let hilt = |i: usize| body[i].weapon_in - original[i].weapon_in;
+    let in_it = |i: &usize| hilt(*i) > Check::WeaponIn.limit();
     for i in 0..count {
         for (s, side) in SIDES.iter().enumerate() {
             let was = original[i].arm_in[s];
@@ -624,13 +638,18 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
             let cause = || {
                 let before = (0..i).rev().take_while(cut).count();
                 let after = (i..count).take_while(cut).count();
-                (pair.facts).blade_passes(i, (before + after) as f32 * step)
+                (pair.facts).weapon_passes("blade", i, (before + after) as f32 * step)
             };
             let found = (blade(i), Some(was), time(i));
             worst.weigh(Check::BladeIn, found, String::new, cause);
         }
-        let [now, was] = [&body[i], &original[i]].map(|moment| moment.weapon_in);
-        worst.see(Check::WeaponIn, now - was, Some(was), time(i), String::new);
+        let cause = || {
+            let before = (0..i).rev().take_while(in_it).count();
+            let after = (i..count).take_while(in_it).count();
+            (pair.facts).weapon_passes("weapon", i, (before + after) as f32 * step)
+        };
+        let found = (hilt(i), Some(original[i].weapon_in), time(i));
+        worst.weigh(Check::WeaponIn, found, String::new, cause);
         for (s, side) in SIDES.iter().enumerate() {
             let second = s == 0 && both(i) && pair.kind.held.two_handed();
             if body[i].holds[s].is_some() || second {
@@ -681,6 +700,29 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
                 || joint.0.into(),
                 cause,
             );
+        }
+    }
+    let back = (TWITCH_S / step).round().max(1.0) as usize;
+    // How far a hand or an elbow moves against the chest until moment `i`.
+    let moves = |moments: &[Moment], joint: usize, i: usize| {
+        let [a, b] = [i.saturating_sub(back), i].map(|i| {
+            let (chest, turn) = moments[i].joints[CHEST];
+            turn.inverse() * (moments[i].joints[joint].0 - chest)
+        });
+        a.distance(b)
+    };
+    let arms = [0, 1].map(|s| [(HANDS[s], "hand"), (HANDS[s] - 1, "elbow")]);
+    for i in back..count {
+        let was = (arms.iter().flatten())
+            .flat_map(|(joint, _)| [i, i - back].map(|i| moves(original, *joint, i)))
+            .fold(0.0, f32::max);
+        for (side, joints) in SIDES.iter().zip(arms) {
+            for (joint, name) in joints {
+                let value = moves(body, joint, i) - TWITCH_MORE * was;
+                worst.see(Check::Twitch, value, Some(was), time(i), || {
+                    format!("{side} {name}")
+                });
+            }
         }
     }
     if pair.kind.looped && count > 2 {

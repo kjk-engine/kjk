@@ -10,6 +10,7 @@ pub use body_motion::{figure, near};
 
 pub mod checks;
 pub mod clips;
+pub mod corners;
 pub mod facts;
 pub mod holes;
 pub mod looked;

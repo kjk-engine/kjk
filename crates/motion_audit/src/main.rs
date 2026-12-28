@@ -25,6 +25,7 @@ Pictures:
   armoury <game> [out=<folder>] <as run>  both hands round every weapon of a game
   grips [out=<folder>] <as run>       both hands round the test weapons
   holes <moments> <as run>            places where a camera sees through the skin
+  corners <moments> <as run>          points that stand out of the moved skin
 
 Looking into models:
   nodes|clips <game> <model> [mod...], sources <game>
@@ -48,7 +49,10 @@ Environment, for `film`:
   KJK_AT=<seconds>       the moment to draw
   KJK_MOMENTS=<file>     only these moments, one on each line:
                          game:source:clip:body:seconds
-  KJK_SIDES=x,y,z;x,y,z;x,y,z   from where the three pictures look";
+  KJK_SIDES=x,y,z;x,y,z;x,y,z   from where the three pictures look
+
+Environment, for `armoury`:
+  KJK_SIDE=left          the left hand instead of the right one";
 
 fn main() {
     if let Err(error) = start() {
@@ -181,6 +185,13 @@ fn start() -> Result<(), String> {
             let (order, _) = order(words)?;
             let count = count.parse().map_err(|_| "how many moments?")?;
             for line in run::holes(&discovery, &order, count, &|line| eprintln!("{line}"))? {
+                println!("{line}");
+            }
+        }
+        ["corners", count, words @ ..] => {
+            let (order, _) = order(words)?;
+            let count = count.parse().map_err(|_| "how many moments?")?;
+            for line in run::corners(&discovery, &order, count, &|line| eprintln!("{line}"))? {
                 println!("{line}");
             }
         }

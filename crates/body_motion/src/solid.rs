@@ -329,6 +329,12 @@ impl Trunk<'_> {
         far(other.and_then(|upper| upper.depth_in(p))) > far(self.depth_in(p))
     }
 
+    /// How deep `p` is in the upper arm of `side` (metres).
+    pub fn depth_in_upper(&self, side: Side, p: Vec3) -> Option<f32> {
+        let upper = self.uppers.get(side.index())?;
+        upper.depth_in(p).map(|found| found.0)
+    }
+
     fn depth_in(&self, p: Vec3) -> Option<(f32, Vec3)> {
         let mut deepest: Option<(f32, Vec3)> = None;
         let mut look = |there: Vec3A| {
