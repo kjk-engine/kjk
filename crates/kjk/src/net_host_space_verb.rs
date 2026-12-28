@@ -141,6 +141,7 @@ fn play(
         spec.seats
     );
 
+    let _timer = net::io::FineTimer::start();
     let until = solo::now().plus(spec.seconds * 1_000_000);
     let mut had_players = false;
     let ended = loop {
