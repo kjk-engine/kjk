@@ -205,7 +205,8 @@ pub fn pictures(images: &mut Assets<Image>, on: bool) {
 /// The seconds that the clouds have drifted: the shared time of the game, so
 /// that every player of a session sees the same sky. `anim SECONDS` of the
 /// console and `KJK_CLOUD_SECONDS` hold it, for pictures that are compared.
-/// `KJK_CLOUD_SPEED` makes it run faster, for a look at how they move.
+/// `KJK_CLOUD_SPEED` makes it run faster and `KJK_CLOUD_START` begins later, for
+/// a look at how they move.
 fn seconds(
     time: &Time,
     held: &console::AnimationTime,
@@ -219,7 +220,8 @@ fn seconds(
         || time.elapsed_secs_f64(),
         |presented| view_ms(&presented.0) / 1000.0,
     );
-    seconds * pace()
+    static START: live_env::Cached<f64> = live_env::Cached::new();
+    START.get(|| read("KJK_CLOUD_START").unwrap_or(0.0)) + seconds * pace()
 }
 
 fn read(key: &str) -> Option<f64> {
@@ -298,6 +300,22 @@ impl Follow<'_, '_> {
     }
 }
 
+/// What the clouds make of the sky's light on the land. `seen` is the light of
+/// the sky with its clouds against the clear sky's brightness, `cover` the
+/// share of the sky they take, and `soft` the light that the file gives the
+/// clear sky on the land. It gets brighter or darker as the sky does. Its hue
+/// goes to the cloudy sky's as far as clouds cover the sky. The ratio of the
+/// two skies in each colour would not do: a deep blue sky has hardly any red,
+/// and one white cloud would make the land's light red.
+fn sky_share(seen: Vec3, cover: f32, soft: Option<Vec3>) -> Vec3 {
+    let luma = |colour: Vec3| colour.dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(1e-6);
+    let bright = luma(seen);
+    let hue = soft.map_or(Vec3::ONE, |soft| {
+        (seen / bright) / (soft / luma(soft)).max(Vec3::splat(1e-3))
+    });
+    Vec3::ONE.lerp(hue, cover.clamp(0.0, 1.0)) * bright
+}
+
 /// Hands what the clouds let through to the owner of the light, slowly and in
 /// steps. The first answer of an area is taken at once.
 fn let_through(
@@ -316,9 +334,14 @@ fn let_through(
     let Some((_, now)) = latest.filter(|(number, _)| *number == shown.number) else {
         return;
     };
-    let wanted = [now[0], now[1], now[2], now[4], now[5], now[6], now[3]].map(|share| {
+    let soft = shown.sky.soft_light.map(|soft| {
+        Vec3::from_array(soft.map(|part| part as f32)).powf(kjk_game::stored_fill::GAMMA)
+    });
+    let [high, low] =
+        [&now[..3], &now[4..7]].map(|seen| sky_share(Vec3::from_slice(seen), now[7], soft));
+    let wanted = [high.x, high.y, high.z, low.x, low.y, low.z, now[3]].map(|share| {
         if share.is_finite() {
-            share.clamp(0.0, 3.0)
+            share.clamp(0.0, 2.0)
         } else {
             1.0
         }
@@ -349,6 +372,7 @@ fn let_through(
         given.bounced,
     ];
     if first || (shown.iter().zip(&next)).any(|(a, b)| (a - b).abs() >= STEP) {
+        debug!("the clouds let through {next:.2?} of the light, on the way to {wanted:.2?}");
         sky.set_clouds(shares(next));
     }
 }
@@ -1129,6 +1153,19 @@ const _: () = assert!(LAND_M == 4096.0);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_white_cloud_in_a_deep_blue_sky_leaves_no_red_light() {
+        let soft = Vec3::new(0.18, 0.33, 0.55);
+        // Nothing covers the sky.
+        let clear = sky_share(Vec3::new(0.2, 1.0, 3.35), 0.0, Some(soft));
+        assert!((clear - Vec3::ONE).abs().max_element() < 0.02, "{clear}");
+        // Grey clouds over all of it: the light on the land is grey.
+        let grey = sky_share(Vec3::splat(1.5), 1.0, Some(soft)) * soft;
+        assert!((grey.x - grey.z).abs() < 1e-3 && (grey.x - grey.y).abs() < 1e-3);
+        let without = sky_share(Vec3::splat(1.5), 1.0, None);
+        assert!((without - Vec3::splat(1.5)).abs().max_element() < 1e-3);
+    }
 
     /// Every pixel of a square is reached once.
     #[test]

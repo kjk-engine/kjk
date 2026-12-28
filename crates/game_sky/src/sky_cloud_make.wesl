@@ -625,9 +625,10 @@ fn some_way(index: u32, count: u32) -> vec3<f32> {
     return vec3<f32>(side * cos(turn), side * sin(turn), up);
 }
 
-/// Gathers the sky's mean light, writes what the sky's shader reads, and works
-/// out what the clouds let through of the sky's light and, over the area, of
-/// the first sun's.
+/// Gathers the sky's mean light and writes what the sky's shader reads. It
+/// also works out the light of the sky's high and low part with its clouds,
+/// against the brightness of the clear sky, how much of the sky the clouds
+/// cover, and how much of the first sun reaches the area.
 @compute @workgroup_size(1)
 fn gather() {
     var now = given;
@@ -656,6 +657,7 @@ fn gather() {
     var clear_low = vec3<f32>(0.0);
     var seen_high = vec3<f32>(0.0);
     var seen_low = vec3<f32>(0.0);
+    var open = 0.0;
     for (var i = 0u; i < 192u; i++) {
         let way = some_way(i, 192u);
         let clear = sky_at(way);
@@ -666,12 +668,13 @@ fn gather() {
         clear_low += clear * (1.0 - way.z);
         seen_high += seen * way.z;
         seen_low += seen * (1.0 - way.z);
+        open += veil.a * thick.light.w / 192.0;
     }
     var reached = 0.0;
     for (var i = 0u; i < 64u; i++) {
         let at = (vec2<f32>(f32(i % 8u), f32(i / 8u)) + 0.5) / 8.0 - 0.5;
         reached += textureSampleLevel(shade_tex, clamping, 0.5 + at * 0.25, 0.0).x / 64.0;
     }
-    out_shares[0] = vec4<f32>(seen_high / max(clear_high, vec3<f32>(1e-6)), reached);
-    out_shares[1] = vec4<f32>(seen_low / max(clear_low, vec3<f32>(1e-6)), 1.0);
+    out_shares[0] = vec4<f32>(seen_high / max(dot(clear_high, weigh), 1e-6), reached);
+    out_shares[1] = vec4<f32>(seen_low / max(dot(clear_low, weigh), 1e-6), 1.0 - open);
 }

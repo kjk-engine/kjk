@@ -209,7 +209,7 @@ These keys shape all the clouds of an area. The numbers are those of `heaps`.
 | `haze_m` | 46000 | How far away the air hides most of a cloud. |
 | `repeat_m` | 72000 | How far away the same clouds come again. |
 
-**Time.** Where the clouds stand follows from the file and the game's shared time alone, so all players of a session see the same sky. The console's `anim SECONDS` holds the clouds, and so does the variable `KJK_CLOUD_SECONDS`. Use one of them for pictures that are compared. `KJK_CLOUD_SPEED=20` makes the clouds drift 20 times as fast.
+**Time.** Where the clouds stand follows from the file and the game's shared time alone, so all players of a session see the same sky. The console's `anim SECONDS` holds the clouds, and so does the variable `KJK_CLOUD_SECONDS`. Use one of them for pictures that are compared. `KJK_CLOUD_SPEED=20` makes the clouds drift 20 times as fast, and `KJK_CLOUD_START=600` starts them 600 seconds later.
 
 **How they are drawn.** The game follows rays through the thick clouds into a round picture of the whole sky, 2048 pixels wide. It makes 1 of 64 pixels in each frame. It keeps three pictures: two are shown, one going over into the other, while the third is made. The sky's shader moves the shown pictures by the wind and by the way the player went since they were made. The pictures hold how strongly a cloud answers each sun, the sky and the land, and no colours. The colours are multiplied in when the sky is drawn. The thin layer is worked out for each pixel of sky. All of it takes about 180 MB on the graphics card.
 
