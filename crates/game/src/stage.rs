@@ -490,7 +490,7 @@ impl Stage {
             yaw: 0.0,
         };
         let name = rooms.name().to_string();
-        let (sin, cos) = (turned.to_radians() / 2.0).sin_cos();
+        let (sin, cos) = sim::math::sin_cos_deg(turned / 2.0);
         let turn = sim::DetQuat::about([0.0, 0.0, 1.0], sin.into(), cos.into());
         let at = space_arena::in_the_sky(rooms.universe()).map(|at| sim::InGalaxy {
             rot: at.rot.after(turn),
