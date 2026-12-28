@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use bevy_ecs::prelude::{Res, ResMut, Resource};
+use bevy_ecs::prelude::Resource;
 use sim_core::SimId;
 
 use super::Clock;
@@ -52,16 +52,12 @@ impl SyncTallies {
     }
 }
 
-/// Counts the rows that changed in this tick. It runs last, and only on the authority.
-pub(super) fn count(
-    clock: Res<Clock>,
-    mut tables: ResMut<ModComponentTables>,
-    mut tallies: ResMut<SyncTallies>,
-) {
+/// Counts the rows that changed in this tick. The last stage of a tick calls it
+/// (`Stage::ModMirror`), and only on the authority.
+pub(super) fn count(clock: &Clock, tables: &mut ModComponentTables, tallies: &mut SyncTallies) {
     if tables.descriptors().is_empty() {
         return;
     }
-    let tallies = &mut *tallies;
     tables.take_changed(&mut tallies.changed);
     if clock.msec == 0 {
         return;
