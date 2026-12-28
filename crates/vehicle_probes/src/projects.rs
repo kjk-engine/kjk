@@ -233,15 +233,26 @@ impl Play {
 
     /// Everything that helps to understand why a check failed.
     fn failed(&self, why: &str) -> String {
-        let said: Vec<String> = (self.heard.iter().filter(|event| self.is_own(event)))
-            .map(|event| {
+        const MOST: usize = 24;
+        let (own, engine): (Vec<_>, Vec<_>) =
+            self.heard.iter().partition(|event| self.is_own(event));
+        let said = |events: &[&DeferredModEvent]| -> Vec<String> {
+            let last = events.iter().skip(events.len().saturating_sub(MOST));
+            last.map(|event| {
                 let facts = String::from_utf8_lossy(&event.payload);
-                format!("{} {}", event.topic, facts.trim().replace('\n', " "))
+                let facts = facts.trim().replace('\n', " ");
+                format!("{}: {} {facts}", event.tick, event.topic)
             })
-            .collect();
+            .collect()
+        };
         format!(
-            "{why}. The flights: {:?}. The orders that were refused: {:?}. The mods said {said:?}. The first fault: {:?}",
-            self.flights, self.refused, self.fault
+            "{why}. It is tick {}. The flights: {:?}. The orders that were refused: {:?}. The mods said {:?}. The engine said {:?}. The first fault: {:?}",
+            self.drive.tick,
+            self.flights,
+            self.refused,
+            said(&own),
+            said(&engine),
+            self.fault
         )
     }
 
@@ -597,13 +608,13 @@ fn wayfarers(rules: &str, host: Host) -> Result<(Play, Vec<SimId>), String> {
 /// One player goes from place to place. The credits belong to the group.
 fn wayfarers_alone() -> Result<String, String> {
     let (mut play, ships) = wayfarers("alone", Host::Game(1))?;
-    for (place, _) in FINDS {
+    let [freighter, camp, cargo] = FINDS.map(|(place, _)| place);
+    // A place counts only once. The freighter comes a second time before the cargo, which is the
+    // farthest of the three.
+    for place in [freighter, camp, freighter, cargo] {
         play.cruises(0, ships[0], place)?;
         play.wait(1.0);
     }
-    // A place counts only once.
-    play.cruises(0, ships[0], FINDS[0].0)?;
-    play.wait(1.0);
     let (group, own) = play.credits()?;
     if group != 1_000 || own != [0] {
         return Err(play.failed(&format!(
@@ -671,13 +682,17 @@ fn wayfarers_wreck() -> Result<String, String> {
     let project = Project::of(&["wayfarers", "wayfarers/rules/alone"])?;
     let mut play = Play::begin(&project, LANTERN_HOUSE, Host::Game(1))?;
     let catalog = Arc::clone(play.drive.level.vehicles());
-    // The airlock is on the left side, so the two ships fly in opposite directions.
+    // The airlock of the courier is on the left side, and that of the wreck is at the nose.
     let ship = play.put(COURIER, ([20.0, 0.0, 0.0], 90.0), |_, _| {})?;
-    let wreck = play.put(COURIER, ([-20.0, 0.0, 0.0], -90.0), |_, craft| {
-        if let Some(systems) = &mut craft.systems {
-            systems.hull = 0;
-        }
-    })?;
+    let wreck = play.put(
+        "wayfarers:vehicle/barge",
+        ([-20.0, 0.0, 0.0], 0.0),
+        |_, craft| {
+            if let Some(systems) = &mut craft.systems {
+                systems.hull = 0;
+            }
+        },
+    )?;
     play.boards(0, ship)?;
     let body = |play: &mut Play, id| {
         play.craft(id)?
