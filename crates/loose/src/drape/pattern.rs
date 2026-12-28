@@ -343,6 +343,7 @@ impl Pattern {
         let on_top = (0..dress.guides.len())
             .map(|guide| on_top(cut, dress, guide, &skin))
             .collect::<Vec<_>>();
+        cover_boots(cut, dress, &mut skin);
         let axes = std::array::from_fn(|limb| {
             (cut.axes[limb].iter())
                 .map(|joints| {
@@ -1215,6 +1216,30 @@ fn cover(cut: &Cut, dress: &Dress, field: &mut Field, counts: impl Fn(usize) -> 
         }
         for ((p, n), up) in field.place.iter_mut().zip(&field.normal).zip(&raise) {
             *p += *n * *up;
+        }
+    }
+}
+
+/// Raises the points that stand for the legs until they cover the boots. A sole is wider than the
+/// bare foot and has sharp edges, and `cover` leaves out an edge that lies far beside each point. It
+/// stuck out by one or two centimetres, and it came through the cloth.
+fn cover_boots(cut: &Cut, dress: &Dress, field: &mut Field) {
+    /// Each pass raises only the point next to an edge, and its neighbours hold it back.
+    const PASSES: usize = 6;
+    /// An edge that sticks out less than this does not matter, in metres.
+    const LEAST: f32 = 0.001;
+    let skin = &cut.skin;
+    let homes = &skin.home[dress.skin.points.len()..];
+    let on_leg = |home: u16| home != NONE && usize::from(skin.limb[usize::from(home)]) >= 3;
+    for _ in 0..PASSES {
+        for (p, &home) in (dress.worn.points.iter().zip(homes)).filter(|(_, home)| on_leg(**home)) {
+            let p = Vec3A::from(*p);
+            let k = usize::from(skin.nearest(&field.place, home, p));
+            let (far, _) = measure(field, &skin.patch[k], skin.reach[k], p);
+            if far > LEAST && far < WORN {
+                let up = field.normal[k] * far;
+                field.place[k] += up;
+            }
         }
     }
 }
