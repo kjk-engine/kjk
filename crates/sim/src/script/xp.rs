@@ -411,7 +411,7 @@ impl State {
 
     /// `holder` gains `amount` (loses, if negative; never below 0); what
     /// it gained.
-    pub(crate) fn give_xp(&mut self, holder: u32, amount: i32) -> i32 {
+    pub fn give_xp(&mut self, holder: u32, amount: i32) -> i32 {
         let was = self.xp(holder);
         let now = was.saturating_add(amount).max(0);
         self.xp.insert(holder, now);

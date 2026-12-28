@@ -373,6 +373,7 @@ dependencies = [
  "shader_lookdev",
  "sim",
  "sim_core",
+ "sim_probes",
  "skrifa",
  "store",
  "studio_core",
@@ -2494,8 +2495,6 @@ version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
- "serde",
- "termcolor",
  "unicode-width",
 ]
 
@@ -4111,6 +4110,7 @@ dependencies = [
  "movie",
  "net",
  "notify",
+ "outln",
  "patcher",
  "perf_job",
  "ragdoll",
@@ -4154,6 +4154,7 @@ dependencies = [
  "serde_json",
  "session",
  "sim",
+ "sim_probes",
  "ui",
  "vfs",
 ]
@@ -4616,6 +4617,25 @@ dependencies = [
  "foldhash 0.2.0",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "headless_verbs"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "fmt_ja",
+ "fmt_odyssey",
+ "image",
+ "map_build",
+ "mod_abi",
+ "mod_manager",
+ "outln",
+ "record",
+ "rules",
+ "serde_json",
+ "sim",
+ "vfs",
 ]
 
 [[package]]
@@ -5099,6 +5119,7 @@ dependencies = [
  "game_render",
  "game_rtwp_hud",
  "golden",
+ "headless_verbs",
  "image",
  "level_data",
  "loose_wear",
@@ -5111,6 +5132,7 @@ dependencies = [
  "net",
  "odyssey_mdl",
  "original_hook",
+ "outln",
  "patcher",
  "record",
  "reflink-copy",
@@ -5122,6 +5144,7 @@ dependencies = [
  "session",
  "sha2",
  "sim",
+ "sim_probes",
  "store",
  "studio_core",
  "ui",
@@ -5483,9 +5506,6 @@ name = "lz4_flex"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
-dependencies = [
- "twox-hash",
-]
 
 [[package]]
 name = "lzma-rust2"
@@ -5812,7 +5832,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "libc",
  "lz4_flex",
  "record",
@@ -6532,6 +6552,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "outln"
+version = "0.0.0"
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7094,7 +7118,7 @@ dependencies = [
  "blake3",
  "ed25519-dalek",
  "fmt_odyssey",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "level_data",
  "mod_abi",
  "mod_assets",
@@ -7710,7 +7734,6 @@ dependencies = [
  "lz4_flex",
  "record",
  "rules",
- "script_host",
  "script_ncs",
  "sim",
  "store",
@@ -7816,6 +7839,19 @@ version = "0.0.0"
 dependencies = [
  "combat_builtin",
  "sim",
+]
+
+[[package]]
+name = "sim_probes"
+version = "0.0.0"
+dependencies = [
+ "bevy_ecs",
+ "collision",
+ "fmt_odyssey",
+ "rules",
+ "script_ncs",
+ "sim",
+ "sim_world",
 ]
 
 [[package]]
@@ -9644,7 +9680,6 @@ dependencies = [
  "hashbrown 0.17.1",
  "js-sys",
  "log",
- "naga",
  "portable-atomic",
  "profiling",
  "raw-window-handle",

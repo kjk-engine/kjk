@@ -38,8 +38,10 @@ bevy.workspace = true
 embed-resource = "3.0.12"
 
 [features]
-default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "steam", "wasm-mods"]
-checks = ["kjk/checks"]
+# `kjk/default` is the same list. The approved tests build kjk with it, and
+# they can only reuse `cargo kjk-probes`'s kjk when both name it.
+default = ["kjk/default", "checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "steam", "wasm-mods"]
+checks =["kjk/checks"]
 combat-action = ["kjk/combat-action"]
 combat-rtwp = ["kjk/combat-rtwp"]
 probes = ["kjk/probes", "game_grass/probes", "game_effects/probes"]

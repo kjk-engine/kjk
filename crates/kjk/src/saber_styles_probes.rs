@@ -6,7 +6,7 @@
 //! points on each block.
 //!
 //! The group runs the sim's checks of mod styles first
-//! (`sim::trace::style_probes`). Those duels need no game data. The checks
+//! (`::sim_probes::trace::style_probes`). Those duels need no game data. The checks
 //! that follow load the mod as a `mod_folder` layer over the clean KOTOR 2
 //! install, with the install's `override` folder and the Workshop left
 //! out, at a guard in Telos station's residential module (`202tel`). They
@@ -58,7 +58,7 @@ const CASES: [(&str, Case); 5] = [
 ];
 
 pub fn probes() -> Checks {
-    let mut checks = sim::trace::style_probes::probes();
+    let mut checks = ::sim_probes::trace::style_probes::probes();
     let data = open();
     checks.extend(CASES.iter().map(|&(name, case)| {
         let result = match &data {

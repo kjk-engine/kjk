@@ -40,7 +40,7 @@ pub fn expected_failure(missing: &str, ran: Ran) -> Result<String, String> {
 /// A script library for a probe: `catalog`'s routines (as `nwscript.nss`
 /// declares them, each after its `// N`) and `scripts` by name, with no
 /// talents.
-pub(crate) fn library<N: Into<String>>(
+pub fn library<N: Into<String>>(
     catalog: &str,
     scripts: impl IntoIterator<Item = (N, fmt_odyssey::ncs::Ncs)>,
 ) -> crate::script::Library {
@@ -63,7 +63,7 @@ pub fn library_of(
 }
 
 /// `library`, with `talents`.
-pub(crate) fn library_with<N: Into<String>>(
+pub fn library_with<N: Into<String>>(
     catalog: &str,
     scripts: impl IntoIterator<Item = (N, fmt_odyssey::ncs::Ncs)>,
     talents: crate::script::Talents,
@@ -76,4 +76,55 @@ pub(crate) fn library_with<N: Into<String>>(
             .collect(),
         talents,
     )
+}
+
+/// A conversation with every field set (a party one, locked, its listener
+/// `ObjectId(2)`, filmed from a default angle with locks on its turns).
+pub fn conversation() -> crate::script::dialogue::Conversation {
+    use script_ncs::vm::ObjectId;
+    use std::collections::BTreeMap;
+    crate::script::dialogue::Conversation {
+        id: 3,
+        dialog: "end_trask01".into(),
+        owner: ObjectId(7),
+        pc: ObjectId(1),
+        asker: ObjectId(2),
+        partner: ObjectId(8),
+        entry: 55,
+        speaker: ObjectId(7),
+        replies: vec![74, 72],
+        shown_ms: 1310,
+        until_ms: u64::MAX,
+        auto: false,
+        paused: true,
+        marks: BTreeMap::from([(1, 1), (2, 0)]),
+        camera: 17,
+        listener: ObjectId(2),
+        joined: vec![ObjectId(4), ObjectId(5)],
+        party: true,
+        locked: true,
+        runs_on: false,
+        asking: ObjectId(4),
+        waits_for: ObjectId(6),
+        dealt: ObjectId(5),
+        angle: 2,
+        cursor: 5,
+        step: 3,
+        forward: true,
+        defaults_seen: true,
+        angles: vec![(55, 2), (0x8000 | 74, 1)],
+        voice_cursor: 11,
+        voices: vec![(55, 3)],
+        listener_now: ObjectId(2),
+        pair: (ObjectId(7), ObjectId(4)),
+        lock_turn: vec![ObjectId(7)],
+        lock_head: vec![ObjectId(2), ObjectId(4)],
+        clip_from_ms: 1250,
+        chosen: Some(crate::script::dialogue::Chosen {
+            nth: 1,
+            by: ObjectId(4),
+            from_ms: 1400,
+            until_ms: 2900,
+        }),
+    }
 }

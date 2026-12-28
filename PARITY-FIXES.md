@@ -33,7 +33,7 @@ this file the same way.
   - A path that starts with `src/` is the playable reconstruction. It is
     not proven byte for byte.
   - This file gives no memory addresses of the original, as the rule in
-    `AGENT.md` asks. A function is found by its name and its path. An
+    `AGENTS.md` asks. A function is found by its name and its path. An
     unnamed field is named by its offset in its object, because the
     decompilation gives it no other name.
 - **kjk's code.** kjk paths are relative to this repository's root. The line
@@ -81,7 +81,7 @@ confirmed and partly right correction. These are the main ones.
 - **R21.** The reset at a mode switch belongs in the function that runs on
   every locomotion switch, which can reach the legs and torso.
 - **Tests.** Every proposed test is now an approved test in
-  `crates/approved_tests`, as `AGENT.md` requires.
+  `crates/approved_tests`, as `AGENTS.md` requires.
 
 ## Implementation status on 10 December 2026
 
@@ -2706,7 +2706,7 @@ chooser still does not run for the creature. This fix does not change that,
 because it is not the cause of this stall.
 
 **The tests.** The probe group "enemy talents" (`kjk sim probes --only
-"enemy talents"`, `crates/sim/src/world/companion_talent_probes.rs`) has a
+"enemy talents"`, `crates/sim_probes/src/world/companion_talent_probes.rs`) has a
 new case, `generic_medpac_used_without_a_target`. A hurt enemy with no fight
 target runs a generic combat script that uses a medpac on the enemy itself.
 The enemy carries 3 medpacs of its own and ends the case with 2. The case
@@ -3287,3 +3287,71 @@ names.
   check it. The second group casts each game's own scripts. The probe
   `script_push_slides_in_classic` checks a push outside a cast. The approved
   tests are `classic_force_powers` and `classic_knockdown_clips`.
+
+## Two TSL reports from Dantooine and the Ebon Hawk (28 December 2026)
+
+A player sent both reports from kjk v0.26.0. The original was checked in the
+KOTOR 2 Mac program and, for the parts that K1 has too, in the K1
+decompilation.
+
+### T1. Saedhe is missing from the crash site
+
+#### 1. Reported problem
+
+Saedhe is not at the crash site on Dantooine (601DAN), so the player cannot get
+the quest for the Atmospheric Sensor. Saedhe stands by the garage door of
+Khoonda instead.
+
+#### 2. What we think the problem is
+
+The area's `OnEnter` script assigns Saedhe a jump to the place by the garage on
+the first visit. In kjk nothing cleared that jump.
+
+#### 3. How the original game does it
+
+- On the first visit the area's `OnEnter` runs for each placed creature.
+- A creature runs its spawn script and its first heartbeat together, before the
+  first event that waits for it.
+- Assigned code and signalled events share one queue. The one that was added
+  first runs first.
+- `PlayAnimation` with a duration of 0 or more clears the actions of its
+  caller.
+- `JumpToObject` puts the jump at the front of the caller's actions.
+- All due events run before a creature works through its actions.
+
+Saedhe's first heartbeat signals user event 1001, whose script calls
+`PlayAnimation`. This clears the jump. 57 saves from the original game have
+Saedhe at the crash site after the first visit.
+
+#### 4. How kjk does it now
+
+kjk follows the six rules above. It raises the `OnEnter` events for placed
+creatures in KOTOR 2 only (QUIRKS.md Q-0790). `docs/EVENTS.md` describes the
+order. The probe is `first_heartbeat_clears_a_jump`.
+
+### T2. Kreia, Bao-Dur and the Handmaiden do not turn to the player
+
+#### 1. Reported problem
+
+On the Ebon Hawk these three companions keep their backs to the player in a
+conversation. Atton, T3-M4 and Visas turn.
+
+#### 2. What we think the problem is
+
+A script of TSLRCM calls `SetOrientOnClick` with FALSE for companions when
+Visas comes aboard. kjk took that flag, and the `NotReorienting` field of a
+creature file, as a stop for every turn in a conversation.
+
+#### 3. How the original game does it
+
+The flag is read in one place, when a player clicks a creature. If it allows
+the turn, the creature turns fully to the player. At the start of each line the
+speaker and the listener turn to each other whatever the flag says, if they can
+walk and are not on the lock-orientation list. A computer's screen turns nobody.
+
+#### 4. How kjk does it now
+
+kjk follows these rules, and it also keeps a creature still that lies down
+(QUIRKS.md Q-0791). `docs/DIALOGUE.md` describes the turns. The probes are
+`orient_flag_turns_at_lines`, `orient_flag_gates_the_click` and
+`still_bodies_no_turn`.
