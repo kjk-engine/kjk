@@ -402,7 +402,7 @@ pub struct WeatherModel {
 /// and the models are read from the player's own KOTOR 2. A KOTOR 1 area
 /// a project gives a chance of rain, snow or lightning then has it.
 fn lent_weather() -> Option<Arc<crate::installs::Install>> {
-    crate::installs::open(&crate::discover(), Game::Kotor2)
+    crate::installs::open_played(&crate::discover(), Game::Kotor2)
         .inspect_err(|why| warn!("KOTOR 2's weather is not lent to KOTOR 1: {why}"))
         .ok()
 }
