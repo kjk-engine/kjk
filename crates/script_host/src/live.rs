@@ -149,9 +149,9 @@ impl EventHook for ScriptEvents {
 }
 
 impl ConditionHook for LiveScript {
-    fn holds(&self, name: &str, speaker: SimId, cx: &mut ColdCx<'_>) -> Result<bool, String> {
+    fn holds(&self, name: &str, people: [SimId; 2], cx: &mut ColdCx<'_>) -> Result<bool, String> {
         self.run(cx, |script, cx, services| {
-            script.on_dialog_cond(name, speaker.0, cx, services)
+            script.on_dialog_cond(name, people.map(|id| id.0), cx, services)
         })
         .map_err(|error| error.to_string())
     }

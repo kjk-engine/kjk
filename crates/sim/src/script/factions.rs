@@ -601,6 +601,58 @@ impl<'a> FactionBook<'a> {
         }
     }
 
+    /// Whose reputation counts for `owner`. `is_party` says whether a character belongs to the
+    /// players.
+    pub fn reputation_owner(&self, owner: Owner, is_party: impl Fn(SimId) -> bool) -> Owner {
+        let who = match owner {
+            Owner::Holder(who) => Some(who),
+            Owner::Character(who) => who.entity(),
+            _ => None,
+        };
+        who.map_or(owner, |who| {
+            self.reputation_of(Side {
+                id: who.0,
+                faction: 0,
+                party: is_party(who),
+            })
+        })
+    }
+
+    /// The id of a faction. It is a number when nobody knows the faction.
+    pub fn name(&self, faction: InternId) -> String {
+        let made = self.ledger.made.get(&faction).map(|made| &made.name);
+        let known = || self.catalog.get(faction).map(|def| &def.name);
+        made.or_else(known)
+            .map_or_else(|| faction.0.to_string(), Clone::clone)
+    }
+
+    /// The agreements in which `of` is a side, each with the mod that made it.
+    pub fn agreements(&self, of: Owner) -> Vec<(String, Agreement)> {
+        let of = match of {
+            Owner::Character(who) => who.entity().map_or(of, Owner::Holder),
+            of => of,
+        };
+        let all = self.ledger.agreements.values();
+        all.filter(|own| own.agreement.sides.contains(&of))
+            .map(|own| (own.mod_id.clone(), own.agreement))
+            .collect()
+    }
+
+    /// The bounty, when the faction looks for `of`.
+    pub fn wanted(&self, of: Owner, faction: InternId) -> Option<u32> {
+        let of = match of {
+            Owner::Character(who) => Owner::Holder(who.entity()?),
+            of => of,
+        };
+        self.ledger.wanted.get(&(of, faction)).copied()
+    }
+
+    /// The factions that a character is a member of.
+    pub fn memberships(&self, who: SimId) -> Vec<Membership> {
+        let members = self.ledger.members.get(&who.0);
+        members.map_or_else(Vec::new, Clone::clone)
+    }
+
     pub fn reputation(&self, of: Owner, faction: InternId) -> Reputation {
         let known = self.ledger.reputations.get(&(of, faction));
         known.copied().unwrap_or(Reputation::default())

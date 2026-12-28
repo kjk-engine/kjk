@@ -1457,8 +1457,24 @@ pub(super) fn scripts(
         tick: clock.tick,
         cell: cell_id,
     };
-    let asks = |script: &str, owner: ObjectId| {
-        crate::hooks::condition(&hooks, script, SimId(owner.0), &mod_kv, asked_at)
+    let side_of = |who: SimId| {
+        let thing = list.iter().find(|thing| thing.id.0 == who.0)?;
+        thing.character.map(|character| Side {
+            id: who.0,
+            faction: character.faction,
+            party: character.party,
+        })
+    };
+    let factions = super::mod_factions::Here {
+        level,
+        ledger: std::sync::Arc::clone(&scripts.state.mods.factions),
+        changed: std::sync::Arc::clone(&scripts.state.reputation),
+        session: hooks.session,
+        side: &side_of,
+    };
+    let asks = |script: &str, people: [ObjectId; 2]| {
+        let people = people.map(|id| SimId(id.0));
+        crate::hooks::condition(&hooks, script, people, (&mod_kv, &factions), asked_at)
     };
     let vehicles = crafts.seen((level, book), (cell_id, now), &list);
     let view = View {
@@ -1951,7 +1967,16 @@ pub(super) fn scripts(
         if !once.insert((object.0, player.0)) {
             continue;
         }
-        if view.thing(object).and_then(|thing| thing.kind) == Some(ObjectKind::Door) {
+        let thing = view.thing(object);
+        let is_door = thing.and_then(|thing| thing.kind) == Some(ObjectKind::Door);
+        if !is_door {
+            out.told.push(crate::events::Told::new(
+                topics::OBJECT_USED,
+                [Some(player.0), Some(object.0)],
+                &[("tag", thing.map_or("", Thing::tag))],
+            ));
+        }
+        if is_door {
             doors.push((object, player));
         } else if attacking(&view, state, player, book) {
             // A use while a script has the user attacking waits behind the

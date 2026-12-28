@@ -972,7 +972,7 @@ fn conditions(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), St
         let (index, id) = (condition.mod_index, condition.mod_id.clone());
         let speaker = run.player;
         let said = run.world.run_cold_tx(&id, index, 0, true, |cx| {
-            condition.hook.holds("has_bounty", speaker, cx)
+            condition.hook.holds("has_bounty", [speaker; 2], cx)
         });
         said.map(|(said, _)| said)
     };

@@ -9,8 +9,8 @@ use sim_core::campaign::{Owner, Request};
 use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest, Factions, Regard};
 use sim_core::{InternId, SimId};
 
-use crate::bridge::{charge, require_cap, rhai_err, u32_arg};
-use crate::campaign::{Answer, ask, campaign, maybe, owner_of, paid, row, whole};
+use crate::bridge::{charge, require_cap, rhai_err, u32_arg, with_cx_ref};
+use crate::campaign::{Answer, ask, maybe, owner_of, paid, row, whole};
 use crate::limits::MAX_ARRAY_SIZE;
 use crate::module::ScriptCaps;
 
@@ -297,8 +297,7 @@ fn register_reads(engine: &mut Engine) {
 
 /// What `read` finds about the factions.
 fn factions<R>(read: impl FnOnce(&dyn Factions) -> R) -> Answer<R> {
-    let found = campaign(|campaign| campaign.factions().map(read))?;
-    found.ok_or_else(|| rhai_err("this function of the script cannot see the factions"))
+    with_cx_ref(|cx| cx.factions().map(read))?.map_err(rhai_err)
 }
 
 fn asks(request: FactionRequest) -> Answer<()> {

@@ -134,6 +134,21 @@ tick goes on when the game goes on.
 A name such as `market` is a screen of the mod itself. `other-mod:market` is a screen of another
 mod. A player has at most one screen of a mod open. When a second one opens, the first one closes.
 
+A placeable or a character can open a screen as well. The game sends the event `object.used` when a
+player uses a placeable or speaks to a character. Its `tag` says which one it was. This script opens
+the screen `market` at every placeable with the tag `market_terminal`.
+
+```rhai
+fn on_event(ctx) {
+    if ctx.topic == "object.used" && ctx.data.tag == "market_terminal" {
+        open_screen(ctx.actors[0], "market", ctx.actors[1]);
+    }
+}
+```
+
+`mod.toml` names the event with `"object.used" = true` under `[events.subscribe]`. Doors do not send
+this event. A container sends it only when it has a script for its use.
+
 A script of KOTOR 2 can open a screen too, for example from a conversation or a computer. The
 functions are `OpenModScreen` and `CloseModScreen` (`vehicle-scripts.md`).
 

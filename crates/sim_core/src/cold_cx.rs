@@ -8,6 +8,7 @@
 use crate::SimId;
 use crate::campaign::{Campaign, MOST_REQUESTS_OF_MOD, ModRequest, Request};
 use crate::craft::{CraftRequest, MOST_NEW_CRAFTS, MOST_NEW_OBJECTS};
+use crate::faction::Factions;
 use crate::hooks::PendingModNotice;
 use crate::tables::{Table, TableError, Tables};
 
@@ -305,6 +306,12 @@ pub trait ColdCxBackend {
     /// What the running game says about its campaign, where the context has it.
     fn campaign(&self) -> Option<&dyn Campaign> {
         None
+    }
+
+    /// The factions, where the context has them. A condition of a conversation sees them and
+    /// nothing else of the campaign.
+    fn factions(&self) -> Option<&dyn Factions> {
+        self.campaign()?.factions()
     }
 
     /// Keeps a request until the hooks of the tick are done.
@@ -721,6 +728,12 @@ impl<'a> ColdCx<'a> {
         campaign.ok_or_else(|| "this hook cannot read the campaign".to_string())
     }
 
+    /// The factions, who is in them, and who fights whom.
+    pub fn factions(&self) -> Result<&dyn Factions, String> {
+        let factions = self.backend.factions();
+        factions.ok_or_else(|| "this hook cannot read the factions".to_string())
+    }
+
     /// Asks the host for a change of the campaign. The host carries it out after the hooks of
     /// the tick, or refuses it. A call that fails asks for nothing.
     pub fn request(&mut self, request: Request) -> Result<(), String> {
@@ -843,9 +856,9 @@ impl Drop for ColdCx<'_> {
 /// Answers conditions of conversations in the place of the scripts that the conversations
 /// name. It can only read.
 pub trait ConditionHook: Send + Sync {
-    /// Whether the condition `name` holds. `name` has lower case letters. `speaker` is the
-    /// owner of the conversation.
-    fn holds(&self, name: &str, speaker: SimId, cx: &mut ColdCx<'_>) -> Result<bool, String>;
+    /// Whether the condition `name` holds. `name` has lower case letters. The first of `people`
+    /// is the owner of the conversation, and the second is the character who talks with it.
+    fn holds(&self, name: &str, people: [SimId; 2], cx: &mut ColdCx<'_>) -> Result<bool, String>;
 }
 
 /// The mod that answers a condition of a conversation.
