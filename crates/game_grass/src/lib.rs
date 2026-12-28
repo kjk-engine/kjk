@@ -567,6 +567,8 @@ pub struct GrassBound {
 
 /// The binding of the bounce light's probe volume (`grass.wesl`'s `ddgi`).
 const DDGI_BINDING: u32 = 8;
+/// The binding of the suns' traced reach (`grass.wesl`'s `traced`).
+const TRACED_BINDING: u32 = 14;
 
 impl GrassMaterial {
     fn bound(&self) -> GrassBound {
@@ -591,6 +593,7 @@ impl AsBindGroup for GrassMaterial {
     type Param = (
         <GrassBound as AsBindGroup>::Param,
         Option<SRes<game_render::rt_gi::RtGiResources>>,
+        Option<SRes<game_render::rt_direct::RtDirectResources>>,
     );
 
     fn label() -> &'static str {
@@ -645,12 +648,16 @@ impl AsBindGroup for GrassMaterial {
             })
             .collect();
         if kjk_game::render_options::available() {
-            let Some(rt_gi) = param.1.as_ref() else {
+            let (Some(rt_gi), Some(rt_direct)) = (param.1.as_ref(), param.2.as_ref()) else {
                 return Err(AsBindGroupError::RetryNextUpdate);
             };
             entries.push(BindGroupEntry {
                 binding: DDGI_BINDING,
                 resource: rt_gi.volume().as_entire_binding(),
+            });
+            entries.push(BindGroupEntry {
+                binding: TRACED_BINDING,
+                resource: rt_direct.output().as_entire_binding(),
             });
         }
         let bind_group = device.create_bind_group(Self::label(), &layout, &entries);
@@ -667,8 +674,8 @@ impl AsBindGroup for GrassMaterial {
     ) -> Vec<BindGroupLayoutEntry> {
         let mut entries = GrassBound::bind_group_layout_entries(device, force_no_bindless);
         if kjk_game::render_options::available() {
-            entries.push(BindGroupLayoutEntry {
-                binding: DDGI_BINDING,
+            entries.extend([DDGI_BINDING, TRACED_BINDING].map(|binding| BindGroupLayoutEntry {
+                binding,
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Storage { read_only: true },
@@ -676,7 +683,7 @@ impl AsBindGroup for GrassMaterial {
                     min_binding_size: None,
                 },
                 count: None,
-            });
+            }));
         }
         entries
     }
@@ -963,13 +970,15 @@ impl Material for GrassMaterial {
         }
         // The grass writes no normal into a normal prepass (ambient
         // occlusion's): the blades there keep the normal of what is behind
-        // them.
+        // them. Beside the motion it marks its pixels in the alpha
+        // (`is_plant` in `rt_direct.wesl`).
         if let Some(fragment) = descriptor.fragment.as_mut()
             && prepass
             && fragment.shader_defs.contains(&"NORMAL_PREPASS".into())
             && let Some(Some(normal)) = fragment.targets.first_mut()
         {
-            normal.write_mask = ColorWrites::empty();
+            let marks = (fragment.shader_defs).contains(&"MOTION_VECTOR_PREPASS".into());
+            normal.write_mask = if marks { ColorWrites::ALPHA } else { ColorWrites::empty() };
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(if prepass {

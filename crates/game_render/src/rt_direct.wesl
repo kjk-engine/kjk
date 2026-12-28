@@ -242,6 +242,13 @@ fn eval_fitted_entry(base_word: u32, pos: vec3<f32>, surf_n: vec3<f32>, len_word
 // The deepest print under the floor's mesh, in metres.
 const DEEP_PRINT_M: f32 = 0.45;
 
+// Whether a pixel is a plant's (`grass.wesl`). Its normal is that of what lies
+// behind it, so a plant is taken to face up, and the suns' rays leave it
+// wherever they stand.
+fn is_plant(tap: vec2<i32>) -> bool {
+    return textureLoad(normal_tex, tap, 0i).a < 0.1;
+}
+
 fn trace_vis_jittered(
     origin: vec3<f32>,
     dir: vec3<f32>,
@@ -498,8 +505,9 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     let lin_depth = view_distance(depth_val);
     let world_pos = world_from_screen(tap_uv, depth_val);
     let raw_n = textureLoad(normal_tex, tap, 0i).rgb * 2.0 - vec3<f32>(1.0);
-    let has_n = dot(raw_n, raw_n) > 1e-6;
-    let surf_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
+    let plant = is_plant(tap);
+    let has_n = dot(raw_n, raw_n) > 1e-6 || plant;
+    let surf_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n && !plant);
 
     var rng = (gid.x * 3181u + gid.y * 7919u + di_params.header.dims_flags.w * 48611u) | 1u;
     let len_words = arrayLength(&fitted);
@@ -592,7 +600,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sun1_vis = 1.0;
     if di_params.header.sun1_dir_on.w > 0.5 && has_n {
         let s1_dir = di_params.header.sun1_dir_on.xyz;
-        let ndotl = max(dot(surf_n, s1_dir), 0.0);
+        let ndotl = select(max(dot(surf_n, s1_dir), 0.0), 1.0, plant);
         if ndotl > 1e-3 {
             let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
             let sun_origin = world_pos + surf_n * sun_bias;
@@ -612,7 +620,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sun2_vis = 1.0;
     if di_params.sun2_dir_on.w > 0.5 && has_n {
         let s2_dir = di_params.sun2_dir_on.xyz;
-        let ndotl = max(dot(surf_n, s2_dir), 0.0);
+        let ndotl = select(max(dot(surf_n, s2_dir), 0.0), 1.0, plant);
         if ndotl > 1e-3 {
             let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
             let sun_origin = world_pos + surf_n * sun_bias;
@@ -832,8 +840,9 @@ fn upsample_full(
     }
     let view_dist = view_distance(depth_val);
     let raw_n = textureLoad(normal_tex, tap, 0i).rgb * 2.0 - vec3<f32>(1.0);
-    let has_n = dot(raw_n, raw_n) > 1e-6;
-    let geom_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
+    let plant = is_plant(tap);
+    let has_n = dot(raw_n, raw_n) > 1e-6 || plant;
+    let geom_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n && !plant);
 
     let uv = clamp((vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vp_size, vec2<f32>(0.0), vec2<f32>(0.9999));
     let coord = uv * vec2<f32>(half_dims) - vec2<f32>(0.5);

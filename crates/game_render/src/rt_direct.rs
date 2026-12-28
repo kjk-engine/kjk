@@ -156,7 +156,7 @@ pub struct RtDirectResources {
 }
 
 impl RtDirectResources {
-    pub(crate) fn output(&self) -> &Buffer {
+    pub fn output(&self) -> &Buffer {
         &self.output
     }
 }
