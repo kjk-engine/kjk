@@ -1,9 +1,9 @@
 name: sim-determinism
 
-# Cross-architecture determinism check between x86_64 (Linux) and arm64 (Linux
-# and Apple Silicon macOS). Runs the synthetic sim-input golden tests, the
+# Cross-architecture determinism check between x86_64 (Linux and Windows) and
+# arm64 (Linux and Apple Silicon macOS). Runs the synthetic sim-input golden tests, the
 # pinned simulation determinism suite, the voyage of a ship
-# (`vehicle_probes::voyage`) and `space_lab` on all three and diffs every
+# (`vehicle_probes::voyage`) and `space_lab` on all four and diffs every
 # digest line by line so float, SIMD, or libm drift across architectures fails
 # before merge. A host without a window can run on arm64 Linux, so that one is
 # checked too.
@@ -108,7 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -130,6 +130,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: tests-macos
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+
+      - name: Cache Windows build
+        if: runner.os == 'Windows'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tests-windows
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 
       - name: Linux packages
@@ -166,10 +173,10 @@ jobs:
         with:
           path: digests
 
-      - name: Compare x86_64 Linux with arm64 Linux and arm64 macOS
+      - name: Compare x86_64 Linux with x86_64 Windows, arm64 Linux and arm64 macOS
         run: |
           first=digests/sim-digests-ubuntu-latest
-          others="digests/sim-digests-ubuntu-24.04-arm digests/sim-digests-macos-15"
+          others="digests/sim-digests-ubuntu-24.04-arm digests/sim-digests-macos-15 digests/sim-digests-windows-latest"
           for side in "$first" $others; do
             if [ ! -d "$side" ]; then
               echo "::error::$side is missing because an earlier job failed before writing digests"
