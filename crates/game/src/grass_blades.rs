@@ -20,9 +20,10 @@ use asset_odyssey::texture::{Encoding, TextureIr};
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{MeshVertexAttribute, PrimitiveTopology, VertexFormat};
 use bevy::prelude::*;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 mod simple;
 use simple::SimpleForm;
@@ -1049,19 +1050,10 @@ fn top_card(angle: f32, out: &mut Vec<ShapeVertex>) {
     ]);
 }
 
-/// The variants of a real mesh: each object (`o`) of an OBJ file, Z up, in
-/// metres, standing on its origin, as triangles with their own normals.
-/// Across and up are shares of `height` (the tallest variant's), and the plants
-/// stand `scale` times as large. A piece
-/// that does not `lie` moves with the wind by its height. The second list
-/// holds each variant's simple form (`simple`), which is empty for a variant
-/// that keeps its full form, or nothing when all of them do.
-fn mesh_variants(
-    path: &std::path::Path,
-    height: f32,
-    scale: f32,
-    lie: bool,
-) -> Option<(Vec<Vec<ShapeVertex>>, Vec<SimpleForm>)> {
+/// The objects of the mesh file `path`: each one's triangles, and each corner's
+/// point in the file. Across and up are shares of `height`. Those of a piece that
+/// does not `lie` have their fronds (`find_fronds`).
+fn mesh_objects(path: &std::path::Path, height: f32, lie: bool) -> Option<MeshObjects> {
     let clock = std::time::Instant::now();
     let text = std::fs::read_to_string(path)
         .inspect_err(|why| warn!("flora mesh {}: {why}", path.display()))
@@ -1142,15 +1134,64 @@ fn mesh_variants(
         }
     }
     objects.retain(|(o, _)| !o.is_empty());
+    if !lie {
+        for (object, ids) in &mut objects {
+            find_fronds(object, ids);
+        }
+    }
+    info!(
+        "flora timing: mesh {}: read {} ms, parse {} ms",
+        path.display(),
+        read.as_millis(),
+        (clock.elapsed() - read).as_millis()
+    );
+    (!objects.is_empty()).then_some(objects)
+}
+
+/// The meshes read and simplified so far. Kinds share a mesh, each in its own
+/// size.
+#[derive(Default)]
+struct MeshFiles {
+    read: Mutex<HashMap<(std::path::PathBuf, u32, bool), Arc<OnceLock<Option<MeshObjects>>>>>,
+    simplified: crate::leaf_sheets::Meshes,
+}
+
+type MeshObjects = Vec<(Vec<ShapeVertex>, Vec<usize>)>;
+
+/// The variants of a real mesh: each object (`o`) of an OBJ file, Z up, in
+/// metres, standing on its origin, as triangles with their own normals.
+/// Across and up are shares of `height` (the tallest variant's), and the plants
+/// stand `scale` times as large. A piece
+/// that does not `lie` moves with the wind by its height. The second list
+/// holds each variant's simple form (`simple`), which is empty for a variant
+/// that keeps its full form, or nothing when all of them do.
+fn mesh_variants(
+    files: &MeshFiles,
+    path: &std::path::Path,
+    height: f32,
+    scale: f32,
+    lie: bool,
+) -> Option<(Vec<Vec<ShapeVertex>>, Vec<SimpleForm>)> {
+    let file = {
+        let mut read = files.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (path.to_path_buf(), height.to_bits(), lie);
+        read.entry(key).or_default().clone()
+    };
+    let objects = file
+        .get_or_init(|| mesh_objects(path, height, lie))
+        .as_ref()?;
+    let height = height.max(0.01);
     let mut forms = Vec::new();
     let objects: Vec<Vec<ShapeVertex>> = objects
-        .into_iter()
-        .map(|(mut object, ids)| {
+        .iter()
+        .map(|(object, ids)| {
+            let mut object = object.clone();
             if !lie {
-                find_fronds(&mut object, &ids);
                 forms.push(
-                    simple::simplify(&mut object, &ids)
-                        .or_else(|| simple::simplify_leaves(&mut object, height * scale))
+                    simple::simplify(&mut object, ids)
+                        .or_else(|| {
+                            simple::simplify_leaves(&mut object, height * scale, &files.simplified)
+                        })
                         .unwrap_or(SimpleForm::NONE),
                 );
             }
@@ -1170,13 +1211,7 @@ fn mesh_variants(
             .map(|form| form.blade * height * scale)
             .collect::<Vec<_>>()
     );
-    info!(
-        "flora timing: mesh {}: read {} ms, parse {} ms",
-        path.display(),
-        read.as_millis(),
-        (clock.elapsed() - read).as_millis()
-    );
-    (!objects.is_empty()).then_some((objects, forms))
+    Some((objects, forms))
 }
 
 /// A piece that lies on the ground changes to its far card over this many
@@ -1946,6 +1981,50 @@ fn octahedron_bits(n: Vec3) -> u32 {
     half(folded.x) | (half(folded.y) << 16)
 }
 
+/// A kind of the flora that is a real mesh, ready to be drawn.
+struct ShapedMesh {
+    group: Group,
+    /// The mean colour of its picture.
+    mean: Vec3,
+}
+
+impl ShapedMesh {
+    /// `None` for a kind of another shape, and when a file does not read.
+    fn of(kind: &crate::flora::Kind, files: &MeshFiles) -> Option<ShapedMesh> {
+        let crate::flora::KindShape::Mesh {
+            obj,
+            picture: file,
+            height_m,
+            lie,
+            maps,
+        } = &kind.shape
+        else {
+            return None;
+        };
+        let (templates, simple) = mesh_variants(files, obj, *height_m, kind.scale, *lie)?;
+        let art = picture(file)?;
+        // A piece that lies on the ground has a far card, its top view, drawn in
+        // its place from its layer's `flat_from_m` on.
+        let (templates, art, carded) = match (*lie).then(|| top_views(&templates, &art)) {
+            Some(Some((templates, art))) => (templates, art, true),
+            _ => (templates, art, false),
+        };
+        Some(ShapedMesh {
+            mean: art_mean(&art),
+            group: Group {
+                templates,
+                simple,
+                // A piece is not shaded, so it reads no relief.
+                relief: if carded { None } else { relief(&art) },
+                maps: leaf_maps(maps, &art),
+                art: Some(art),
+                normals: true,
+                carded,
+            },
+        })
+    }
+}
+
 impl Shapes {
     /// The shapes of an area's flora (`flora::Flora`): curved cards cut
     /// from the file's sheet, for an area whose own grass texture is `area`
@@ -1978,6 +2057,10 @@ impl Shapes {
                 tint
             }
         };
+        let files = MeshFiles::default();
+        let mut meshes = crate::wall_shape::on_all_cores(flora.kinds.len(), 1, |i| {
+            ShapedMesh::of(&flora.kinds[i], &files)
+        });
         let mut kinds = vec![KindGpu::default(); KINDS];
         let mut others = Vec::new();
         let mut group_of = vec![0u8; flora.kinds.len()];
@@ -2003,33 +2086,16 @@ impl Shapes {
             }
             match &kind.shape {
                 KindShape::Cards => {}
-                KindShape::Mesh {
-                    obj,
-                    picture: file,
-                    height_m,
-                    lie,
-                    maps,
-                } => {
-                    let Some((templates, simple)) = mesh_variants(obj, *height_m, kind.scale, *lie) else {
+                KindShape::Mesh { height_m, lie, .. } => {
+                    let Some(shaped) = meshes[i].take() else {
                         continue;
                     };
-                    let Some(own_art) = picture(file) else {
-                        continue;
-                    };
-                    // A piece that lies on the ground has a far card, its
-                    // top view, drawn in its place from its layer's
-                    // `flat_from_m` on.
-                    let (templates, own_art, carded) =
-                        match (*lie).then(|| top_views(&templates, &own_art)) {
-                            Some(Some((templates, art))) => (templates, art, true),
-                            _ => (templates, own_art, false),
-                        };
                     // A piece that lies on the ground keeps its own colour
                     // and takes the floor's (`floor`), not the grass's.
                     let colour = if *lie {
                         Vec3::ONE
                     } else {
-                        tint_of(art_mean(&own_art), kind.pastel)
+                        tint_of(shaped.mean, kind.pastel)
                     };
                     // Across and up are shares of the mesh's height, which
                     // grows with the tuft's size.
@@ -2044,16 +2110,7 @@ impl Shapes {
                         gpu.flags &= !KIND_SHADED;
                     }
                     gpu.flags &= !(KIND_CARPET | KIND_TOP);
-                    others.push(Group {
-                        templates,
-                        simple,
-                        // A piece is not shaded, so it reads no relief.
-                        relief: if carded { None } else { relief(&own_art) },
-                        maps: leaf_maps(maps, &own_art),
-                        art: Some(own_art),
-                        normals: true,
-                        carded,
-                    });
+                    others.push(shaped.group);
                     group_of[i] = others.len() as u8;
                 }
                 KindShape::Blades { count, width } => {

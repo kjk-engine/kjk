@@ -24,7 +24,7 @@
 //! form's few triangles in place of all of them).
 
 use super::ShapeVertex;
-use crate::leaf_sheets::{SimpleLeaves, Triangles};
+use crate::leaf_sheets::{Meshes, SimpleLeaves, Triangles};
 use bevy::prelude::*;
 use std::collections::HashMap;
 
@@ -593,7 +593,11 @@ fn leafy_plants() -> bool {
 /// The simple form of the plant `template` when it is made of leaves
 /// (`leaf_sheets`), with each corner's way to it (`ShapeVertex::far`). `None`,
 /// with nothing changed, when it is not. Its places are `metres` metres each.
-pub(super) fn simplify_leaves(template: &mut [ShapeVertex], metres: f32) -> Option<SimpleForm> {
+pub(super) fn simplify_leaves(
+    template: &mut [ShapeVertex],
+    metres: f32,
+    simplified: &Meshes,
+) -> Option<SimpleForm> {
     if !leafy_plants() {
         return None;
     }
@@ -603,7 +607,7 @@ pub(super) fn simplify_leaves(template: &mut [ShapeVertex], metres: f32) -> Opti
         places: &places,
         uvs: &uvs,
     };
-    let form = crate::leaf_sheets::simplify(mesh, metres);
+    let form = simplified.simplify(mesh, metres);
     if form.triangles.is_empty() {
         return None;
     }
