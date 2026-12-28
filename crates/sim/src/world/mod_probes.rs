@@ -2290,8 +2290,39 @@ fn native_services() -> Result<String, String> {
     )
 }
 
-/// The hooks of a crate run beside those of a mod, and a world that is made from a snapshot has
-/// them too. What the crate keeps is in the snapshot.
+/// What is not the same in two worlds, for the text of a check.
+fn differences(a: &crate::Snapshot, b: &crate::Snapshot) -> Vec<&'static str> {
+    let parts = [
+        ("entities", a.entities == b.entities),
+        ("goods", a.goods == b.goods),
+        ("spawned things", a.spawned == b.spawned),
+        (
+            "random numbers",
+            (&a.shared, &a.authority) == (&b.shared, &b.authority),
+        ),
+        (
+            "components of mods",
+            (&a.mod_components, &a.authority_components)
+                == (&b.mod_components, &b.authority_components),
+        ),
+        (
+            "values of mods",
+            (&a.mod_kv, &a.authority_kv) == (&b.mod_kv, &b.authority_kv),
+        ),
+        (
+            "events of mods",
+            a.deferred_mod_events == b.deferred_mod_events,
+        ),
+        ("tables of mods", a.mod_data == b.mod_data),
+    ];
+    let other = parts.into_iter().filter(|(_, is_same)| !is_same);
+    other.map(|(name, _)| name).collect()
+}
+
+/// The hooks of a crate run beside those of a mod. A loaded game goes on like the one that was
+/// saved. A world that is made from a snapshot has the hooks too, and what the crate and the mods
+/// keep is in the snapshot. The purses and the open store of this game are not in a snapshot,
+/// because they belong to the state of the scripts, and only a save has that.
 fn native_crate() -> Result<String, String> {
     let heard = Arc::new(Mutex::new((0, None)));
     let own = NativeCrate {
@@ -2319,15 +2350,31 @@ fn native_crate() -> Result<String, String> {
     let marks = game.world.mod_components().to_sections().0;
     let is_marked = marks.iter().any(|of| of.mod_id == COUNTER);
     let before = ticks(&game.world);
-    let mut again = SimWorld::from_snapshot(&game.world.snapshot(), game.level.clone())
+    let mut bare = SimWorld::from_snapshot(&game.world.snapshot(), game.level.clone())
         .map_err(|why| why.to_string())?;
+    let mut loaded =
+        (game.saved()?.world_as_saved(game.level.clone())).map_err(|why| why.to_string())?;
     let mut input = TickInput::default();
     input.insert(Seat(0), Command::default());
-    let tick = game.tick + 1;
-    again.advance_only(tick, &input, TICK_MS, StepReason::Authority);
-    game.step([]);
-    let is_same = again.snapshot().hash() == game.world.snapshot().hash();
-    let after = ticks(&again);
+    bare.advance_only(game.tick + 1, &input, TICK_MS, StepReason::Authority);
+    let after = ticks(&bare);
+    let of_mods = ["components of mods", "values of mods", "events of mods"];
+    let mut lost = Vec::new();
+    let mut parted = None;
+    for nth in 0..30 {
+        let tick = game.tick + 1;
+        loaded.advance_only(tick, &input, TICK_MS, StepReason::Authority);
+        game.step([]);
+        let (own, other) = (game.world.snapshot(), loaded.snapshot());
+        if nth == 0 {
+            lost = differences(&own, &bare.snapshot());
+            lost.retain(|part| of_mods.contains(part));
+        }
+        let is_same = own.hash() == other.hash() && own.authority_hash() == other.authority_hash();
+        if parted.is_none() && !is_same {
+            parted = Some((nth + 1, differences(&own, &other)));
+        }
+    }
     let counted = |value: &Option<KvValue>| match value {
         Some(KvValue::Int(count)) => *count,
         _ => 0,
@@ -2338,9 +2385,10 @@ fn native_crate() -> Result<String, String> {
             && is_marked
             && price == Some(2 * BLADE * 110 / 100)
             && counted(&after) == counted(&before) + 1
-            && is_same,
+            && lost.is_empty()
+            && parted.is_none(),
         format!(
-            "The crate counted {before:?} ticks and heard {of_crate} events. The mod heard {of_mod} of them. The component is on a character: {is_marked}. A blade with a price of {} costs {price:?}. After a snapshot the count is {after:?}, and both worlds are the same: {is_same}.",
+            "The crate counted {before:?} ticks and heard {of_crate} events. The mod heard {of_mod} of them. The component is on a character: {is_marked}. A blade with a price of {} costs {price:?}. After a snapshot the count is {after:?}, and these things of mods were lost: {lost:?}. The first of 30 ticks in which a loaded game was not the same, and what was different: {parted:?}.",
             BLADE * 110 / 100
         ),
     )
