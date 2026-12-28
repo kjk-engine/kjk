@@ -175,6 +175,9 @@ impl Default for WoodLook {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Wind {
+    /// The turn of the tree's own arms at their tips, in degrees. They move
+    /// much more slowly than the branches.
+    pub arm_deg: f32,
     /// The turn of a branch that is 1 m long and as thick as it should be for
     /// that, in degrees. A longer branch turns more.
     pub branch_deg: f32,
@@ -185,6 +188,7 @@ pub struct Wind {
 impl Default for Wind {
     fn default() -> Wind {
         Wind {
+            arm_deg: 1.0,
             branch_deg: 1.6,
             twig_deg: 7.0,
             leaf_deg: 16.0,

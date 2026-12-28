@@ -1408,6 +1408,8 @@ pub(crate) struct Spawner<'t> {
     /// The number of the part being spawned when it moves by itself, and how
     /// it moves (`moving_parts`).
     move_part: Option<(Arc<kjk_game::moving_parts::Number>, Arc<kjk_game::moving_parts::Moves>)>,
+    /// How the arms of a tree move the part being spawned (`limb_sway`).
+    limb_part: Option<kjk_game::limb_sway::LimbPart>,
     /// Whether the part being spawned has lighter versions (`room_lods`).
     /// Each version is then kept packed (`packed`).
     pack_part: bool,
@@ -1452,7 +1454,9 @@ pub(crate) struct Spawner<'t> {
     pub(crate) strips: Vec<String>,
     /// The rooms' meshes that the area's crowns take the place of. Such a mesh
     /// is drawn alone, marked `scene::CrownReplaced`, and no ray meets it.
-    pub(crate) crowned: Vec<kjk_game::crowns::Replaced>,
+    pub(crate) crowned: Vec<kjk_game::crowns::Named>,
+    /// The trees whose arms sway (`limb_sway`).
+    pub(crate) limbs: Option<Arc<kjk_game::limb_sway::AreaLimbs>>,
     /// The textures of the falls' layers (`water_falls`), with each one's
     /// rank among its fall's layers. Empty in an area with no falls.
     /// The area's bark (`kjk_game::surface_bark`), which takes over the
@@ -1828,6 +1832,7 @@ impl<'t> Spawner<'t> {
             keep_part: false,
             wind_part: None,
             move_part: None,
+            limb_part: None,
             pack_part: false,
             lit_part: None,
             merge_prop: false,
@@ -1844,6 +1849,7 @@ impl<'t> Spawner<'t> {
             walls_except: Vec::new(),
             strips: Vec::new(),
             crowned: Vec::new(),
+            limbs: None,
             falls: Vec::new(),
             fall_feet: Vec::new(),
             fall_bodies: Vec::new(),
@@ -2403,6 +2409,22 @@ impl<'t> Spawner<'t> {
             if moved.is_some() {
                 self.wind_part = None;
             }
+            // A tree's bark whose arms sway.
+            let swaying = (self.limbs.clone())
+                .filter(|_| is_room && moved.is_none())
+                .and_then(|area| {
+                    let texture = part.texture.as_deref();
+                    let is = |mesh: &kjk_game::crowns::Named| mesh.is(&placed.ir.name, node_name(placed, part), texture);
+                    let tree = area.trees.iter().position(|tree| tree.bark.iter().any(is))?;
+                    let nodes = kjk_game::scene::node_rest_transforms(&placed.ir.nodes);
+                    let room_from_mesh = nodes.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+                    Some(kjk_game::limb_sway::LimbMesh { area, tree, room_from_mesh })
+                });
+            let limb_part = |positions: &[[f32; 3]]| {
+                let own = swaying.as_ref()?;
+                Some(own.area.trees[own.tree].part(positions, own.room_from_mesh))
+            };
+            self.limb_part = limb_part(&part.positions);
             let modded = replaced.is_some()
                 || shaped.is_some()
                 || floor.is_some()
@@ -2427,7 +2449,7 @@ impl<'t> Spawner<'t> {
             let levels = (lighter.as_deref())
                 .and_then(|lighter| lighter.get(part_index))
                 .map_or(&[][..], Vec::as_slice);
-            let whole = air.is_none() && self.wind_part.is_none() && moved.is_none() && levels.is_empty();
+            let whole = air.is_none() && self.wind_part.is_none() && moved.is_none() && levels.is_empty() && swaying.is_none();
             let merge = ((room_merge || prop_merge) && whole).then(|| StaticMerge {
                 part_index,
                 lit,
@@ -2454,6 +2476,7 @@ impl<'t> Spawner<'t> {
                         .filter(|_| blown > 0.0 && winds.is_some() && moved.is_none())
                         .map(|wind| (wind, blown));
                     self.move_part.clone_from(&moved);
+                    self.limb_part = limb_part(&level.mesh.positions);
                     let made = self.mesh(
                         commands,
                         stores,
@@ -2468,6 +2491,10 @@ impl<'t> Spawner<'t> {
             }
             self.pack_part = false;
             self.move_part = None;
+            self.limb_part = None;
+            if let (Some(limbs), Some((full, ..))) = (swaying, spawned.first()) {
+                commands.entity(*full).insert(limbs);
+            }
             if let (Some((number, moves)), Some((full, ..))) = (moved, spawned.first()) {
                 commands.entity(*full).insert(kjk_game::moving_parts::MovingPart { number, moves });
             }
@@ -3721,6 +3748,16 @@ impl<'t> Spawner<'t> {
             number.insert(&mut base_mesh);
             swept = moves.bounds(&part.positions);
         }
+        let mut bent = None;
+        let mut inner = None;
+        if let Some(limbs) = self.limb_part.take()
+            && skinned.is_none()
+            && part.dangly.is_none()
+            && limbs.insert(&mut base_mesh)
+        {
+            bent = limbs.bounds(&part.positions);
+            inner = Some(limbs.inner);
+        }
         let mut whole_skin = false;
         if let Some(skin) = skinned {
             // The shader measures how far the pose squeezes the skin from
@@ -3838,12 +3875,27 @@ impl<'t> Spawner<'t> {
                     && part.dangly.is_none()
                     && swept.is_none()
                 {
+                    // The rays meet the arms of a tree a little thinner, and
+                    // standing still (`limb_sway`).
+                    let met = match inner.take() {
+                        None => child,
+                        Some(inner) => {
+                            let copy = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+                                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, inner)
+                                .with_inserted_indices(Indices::U32(part.indices.clone()));
+                            let copy = commands
+                                .spawn((Mesh3d(stores.meshes.add(copy)), Transform::IDENTITY, Name::new("arms for the rays")))
+                                .id();
+                            commands.entity(child).add_child(copy);
+                            copy
+                        }
+                    };
                     commands
-                        .entity(child)
+                        .entity(met)
                         .insert(crate::ray_structures::RayRoom(room));
                     if let Some(slot) = self.ray_slot {
                         commands
-                            .entity(child)
+                            .entity(met)
                             .insert(crate::ray_structures::RaySlot(slot));
                     }
                     let small = texture.and_then(|name| {
@@ -3871,7 +3923,7 @@ impl<'t> Spawner<'t> {
                     );
                     if !tris.is_empty() {
                         commands
-                            .entity(child)
+                            .entity(met)
                             .insert(crate::ray_structures::RayTriSurface(Arc::new(tris)));
                     }
                 }
@@ -3882,7 +3934,7 @@ impl<'t> Spawner<'t> {
                     .entity(child)
                     .insert(kjk_game::light_probes::Unowned);
             }
-            if let Some(bounds) = swept {
+            if let Some(bounds) = swept.or(bent) {
                 commands
                     .entity(child)
                     .insert((bounds, bevy::camera::visibility::NoAutoAabb));
@@ -4805,6 +4857,7 @@ pub(crate) fn build_cell(
     if site.enhanced {
         spawner.strips = kjk_game::impostor_band::strip_patterns(&loaded.area_data);
         spawner.crowned = kjk_game::crowns::replaced(&loaded.area_data);
+        spawner.limbs = loaded.builds.shared::<kjk_game::limb_sway::AreaLimbs>();
         spawner.floor_shapes = loaded.floor_shapes.clone();
         spawner.dunes = loaded.ground.clone().filter(|g| g.ground.sand_wind != [0.0; 2]);
     }

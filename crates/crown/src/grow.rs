@@ -8,7 +8,8 @@
 
 use glam::{Quat, Vec3};
 
-use crate::{Branch, Crown, Dice, Kind, NO_BRANCH, Twig, Wood};
+use crate::arms::{arms_of, held};
+use crate::{Branch, Crown, Dice, Kind, NO_ARM, NO_BRANCH, Twig, Wood};
 
 /// A point of the middle line of the trunk or of an arm.
 #[derive(Clone, Copy, Debug)]
@@ -84,7 +85,13 @@ pub fn grow(limbs: &[Limb], ties: &[Vec3], shape: &Shape, kind: &Kind, seed: u64
         return Crown::default();
     }
     let twigs = colonize(&mut nodes, &places, own, &mut dice);
-    shaped(nodes, twigs, kind, &mut dice)
+    let mut crown = shaped(nodes, twigs, kind, &mut dice);
+    (crown.limbs, crown.arms) = arms_of(limbs, &mut dice);
+    for branch in crown.branches.iter_mut().filter(|branch| branch.parent == NO_BRANCH) {
+        let on = held(&crown.limbs, branch.foot);
+        (branch.arm, branch.on_parent) = (on.arm, on.bend);
+    }
+    crown
 }
 
 /// Points on the middle lines of the arms that branches may leave from, no
@@ -415,6 +422,7 @@ fn shaped(mut nodes: Vec<Node>, mut reached: Vec<(usize, Vec3)>, kind: &Kind, di
                 NO_BRANCH => 0.0,
                 parent => (on_parent / lengths[parent as usize]).min(1.0),
             },
+            arm: NO_ARM,
             foot,
             reach: nodes[line[line.len() - 1]].at - foot,
             gives: kind.wind.branch_deg.to_radians() * (0.4 + length).min(3.0),
@@ -572,6 +580,7 @@ mod tests {
         for twig in &crown.twigs {
             assert!(on(twig.branch, twig.at), "{twig:?}");
         }
+        assert!(crown.branches.iter().all(|b| b.parent == NO_BRANCH || b.arm == NO_ARM));
         for branch in crown.branches.iter().filter(|b| b.parent != NO_BRANCH) {
             assert!(on(branch.parent, branch.foot), "{branch:?}");
         }

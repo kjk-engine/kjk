@@ -411,16 +411,16 @@ fn noise(p: vec2<f32>) -> f32 {
 }
 
 // How deep the cracks of the bark are, in metres.
-const BARK_DEEP_M: f32 = 0.0035;
+const BARK_DEEP_M: f32 = 0.007;
 
 // The height of the bark, from 0 in a crack to 1 on a ridge, at `at.x` metres
 // round the wood and `at.y` metres along it. Long ridges that run into each
 // other, with fine fibres on them.
 fn bark(at: vec2<f32>) -> f32 {
-    let bent = at.x + 0.012 * (noise(at * vec2<f32>(25.0, 9.0)) - 0.5);
-    let ridges = noise(vec2<f32>(bent * 85.0, at.y * 9.0));
-    let fibres = noise(vec2<f32>(bent * 260.0, at.y * 30.0 + 11.0));
-    return 0.72 * smoothstep(0.12, 0.62, ridges) + 0.28 * fibres;
+    let bent = at.x + 0.030 * (noise(at * vec2<f32>(14.0, 6.0)) - 0.5);
+    let ridges = noise(vec2<f32>(bent * 46.0, at.y * 7.0));
+    let fibres = noise(vec2<f32>(bent * 130.0, at.y * 17.0 + 11.0));
+    return 0.62 * smoothstep(0.15, 0.70, ridges) + 0.38 * fibres;
 }
 
 // A leaf's side veins: how far a pixel is from the nearest one, from 0 on it to
@@ -482,14 +482,14 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
         let round = atan2(dot(upper, cross(way, across)), dot(upper, across)) * max(in.on.x, 0.004);
         let size = length(fwidth(in.world_position));
         let at = vec2<f32>(round, in.on.y + 7.0 * dice);
-        let near = saturate(1.0 - 110.0 * size);
+        let near = saturate(1.25 - 45.0 * size);
         let patches = noise(vec2<f32>(at.x * 30.0, at.y * 5.0 + 3.0)) - 0.5;
         albedo *= 1.0 + 0.5 * patches * saturate(1.0 - 30.0 * size);
         if near > 0.0 {
             let high = bark(at);
             // Dark in the cracks and pale on the ridges.
-            albedo *= 1.0 + near * (1.35 * high - 0.80);
-            let step_m = 0.002;
+            albedo *= 1.0 + near * (1.30 * high - 0.72);
+            let step_m = 0.003;
             let slope = vec2<f32>(bark(at + vec2<f32>(step_m, 0.0)), bark(at + vec2<f32>(0.0, step_m))) - high;
             let side = cross(way, upper);
             normal = normalize(normal - (side * slope.x + way * slope.y) * (near * BARK_DEEP_M / step_m));

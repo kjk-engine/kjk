@@ -72,6 +72,8 @@ fn run() -> Result<(), String> {
     let (low, high) = (crown.twigs.iter()).fold((Vec3::MAX, Vec3::MIN), |(low, high), t| (low.min(t.at), high.max(t.at)));
     let thick = crown.wood.iter().map(|w| w.from_radius).fold(0.0, f32::max);
     println!("{out}: {} branches ({own} from arms), {} pieces of wood, {} twigs", crown.branches.len(), crown.wood.len(), crown.twigs.len());
+    let arms: Vec<String> = crown.arms.iter().map(|arm| format!("{:.1}", arm.long)).collect();
+    println!("  {} arms of {} m that give way", arms.len(), arms.join(", "));
     println!("  {leaves} leaves of {area:.0} m2, crown {:.1} by {:.1} by {:.1} m, thickest wood {:.0} mm", high.x - low.x, high.y - low.y, high.z - low.z, 2000.0 * thick);
     let all: Vec<String> = (FORMS.iter().zip(&shapes.lists)).map(|(form, list)| format!("{}:{}", form.leaves, list[1] / 3)).collect();
     println!("  leaves and triangles of a twig from near to far: {}", all.join(" "));

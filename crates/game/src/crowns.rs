@@ -7,12 +7,16 @@
 //! kind = "oak"                    # crowns/kinds/oak.toml
 //! room = "m01aa_01a"              # the room whose space the crown is in
 //! replaces = ["leaves01", "leaves02", "trunk01 thin_twigs"]
+//! bark = ["trunk01 oak_bark"]
 //! ```
 //!
 //! `replaces` names the room's meshes that the crown takes the place of, each
 //! by its node, and by its texture too where a node has several meshes. They
 //! are not drawn while the crown is, and no ray meets them. Under Classic
 //! lighting KOTOR's own tree is drawn.
+//!
+//! `bark` names the meshes of the tree's own wood in the same way. Their arms
+//! sway with the crown (`limb_sway`).
 //!
 //! `KJK_CROWNS=off` leaves the area as it is without the file,
 //! `KJK_CROWNS=bare` draws neither the crowns nor what they take the place of,
@@ -34,6 +38,8 @@ pub struct Entry {
     pub room: String,
     #[serde(default)]
     pub replaces: Vec<String>,
+    #[serde(default)]
+    pub bark: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -82,15 +88,24 @@ pub fn find<'a>(
     None
 }
 
-/// A mesh of a room that a crown takes the place of.
+/// A mesh of a room, named by its node, and by its texture where a node has
+/// several meshes.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Replaced {
+pub struct Named {
     room: String,
     node: String,
     texture: Option<String>,
 }
 
-impl Replaced {
+impl Named {
+    pub fn read(room: &str, name: &str) -> Named {
+        let (node, texture) = match name.split_once(' ') {
+            Some((node, texture)) => (node, Some(texture.trim().to_string())),
+            None => (name, None),
+        };
+        Named { room: room.to_string(), node: node.to_string(), texture }
+    }
+
     pub fn is(&self, room: &str, node: &str, texture: Option<&str>) -> bool {
         self.room.eq_ignore_ascii_case(room)
             && self.node.eq_ignore_ascii_case(node)
@@ -101,7 +116,7 @@ impl Replaced {
 
 /// The meshes that the area's crowns take the place of. None when its file
 /// does not read, which the crowns report.
-pub fn replaced(area_data: &crate::area_data::AreaData) -> Vec<Replaced> {
+pub fn replaced(area_data: &crate::area_data::AreaData) -> Vec<Named> {
     if mode() == Mode::Off {
         return Vec::new();
     }
@@ -109,21 +124,10 @@ pub fn replaced(area_data: &crate::area_data::AreaData) -> Vec<Replaced> {
     let Some(Ok((_, entries))) = find(mods.into_iter(), area_data.area()) else {
         return Vec::new();
     };
-    let mut all = Vec::new();
-    for entry in entries {
-        for mesh in &entry.replaces {
-            let (node, texture) = match mesh.split_once(' ') {
-                Some((node, texture)) => (node, Some(texture.trim().to_string())),
-                None => (mesh.as_str(), None),
-            };
-            all.push(Replaced {
-                room: entry.room.clone(),
-                node: node.to_string(),
-                texture,
-            });
-        }
-    }
-    all
+    let named = |entry: &Entry| -> Vec<Named> {
+        entry.replaces.iter().map(|mesh| Named::read(&entry.room, mesh)).collect()
+    };
+    entries.iter().flat_map(named).collect()
 }
 
 #[cfg(test)]
@@ -132,10 +136,10 @@ mod tests {
 
     #[test]
     fn a_mesh_is_named_by_its_node_and_texture() {
-        let whole = Replaced { room: "a".into(), node: "leaf1".into(), texture: None };
+        let whole = Named { room: "a".into(), node: "leaf1".into(), texture: None };
         assert!(whole.is("A", "Leaf1", None));
         assert!(!whole.is("b", "leaf1", None));
-        let thin = Replaced { texture: Some("twig".into()), ..whole };
+        let thin = Named { texture: Some("twig".into()), ..whole };
         assert!(thin.is("a", "leaf1", Some("TWIG")));
         assert!(!thin.is("a", "leaf1", Some("bark")));
         assert!(!thin.is("a", "leaf1", None));

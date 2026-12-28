@@ -51,6 +51,8 @@ pub const MOVED_VECS: usize = 6;
 const FRAME_BYTES: usize = 64 + 6 * 16 + 5 * 16 + LISTS_MOST * 16;
 /// The most lists: `crown::shapes::FORMS` and `TUBES`, with room for more.
 const LISTS_MOST: usize = 16;
+/// The numbers of one arm's turn (`crown_move.wesl`'s `Arm`).
+const ARM_VECS: usize = 3;
 /// The bytes of one indexed indirect draw.
 const ARGS_BYTES: usize = 20;
 /// The wind, in metres a second, that moves a crown as far as its kind says.
@@ -72,11 +74,13 @@ pub struct Plan {
 }
 
 /// This frame's clock and place.
-#[derive(Resource, Clone, Copy, Default)]
+#[derive(Resource, Clone, Default)]
 pub struct CrownFrame {
     pub world_from_local: Mat4,
     pub seconds: f32,
     pub last_seconds: f32,
+    /// The turns of the trees' arms, in the order of the area's crowns.
+    pub turns: Vec<kjk_game::limb_sway::LimbTurn>,
 }
 
 pub struct DrawPlugin;
@@ -154,6 +158,7 @@ struct Gpu {
 struct Buffers {
     frame: Buffer,
     branches: Buffer,
+    arms: Buffer,
     indices: Buffer,
     template: Buffer,
     args: Buffer,
@@ -183,6 +188,7 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>) {
                 storage_buffer_sized(false, None),
                 storage_buffer_sized(false, None),
                 storage_buffer_sized(false, None),
+                read(),
             ),
         ),
     );
@@ -207,7 +213,7 @@ fn extract(
     let own = crowns.iter().next();
     cpu.shown = own.is_some_and(|(_, _, shown)| shown.get());
     cpu.crowns = own.map(|(entity, crowns, _)| (MainEntity::from(entity), crowns.0.clone()));
-    cpu.frame = **frame;
+    cpu.frame.clone_from(&frame);
     cpu.camera = (cameras.iter())
         .filter(|(_, camera)| camera.is_active)
         .max_by_key(|(_, camera)| camera.order)
@@ -320,11 +326,20 @@ fn prepare(
             moved.buffer.as_entire_binding(),
             own.args.as_entire_binding(),
             own.lists.as_entire_binding(),
+            own.arms.as_entire_binding(),
         ));
         gpu.bind_group = Some((device.create_bind_group("crown_move", &layout, &entries), ids));
     }
     let bytes = frame_bytes(plan, own, &cpu.frame, view, frustum);
     queue.write_buffer(&own.frame, 0, &bytes);
+    // The first arm is the one of wood that grows on none.
+    let mut arms = vec![[0.0; 4]; plan.area.arm_count * ARM_VECS];
+    for (to, turn) in arms.chunks_exact_mut(ARM_VECS).skip(1).zip(&cpu.frame.turns) {
+        for (to, v) in to.iter_mut().zip([turn.pivot, turn.now, turn.was]) {
+            *to = v.extend(0.0).to_array();
+        }
+    }
+    queue.write_buffer(&own.arms, 0, &crate::bytes_of(&arms));
     gpu.drawn = Some((*entity, camera));
 }
 
@@ -397,6 +412,11 @@ impl Buffers {
         Buffers {
             frame: empty("crown_frame", FRAME_BYTES, BufferUsages::STORAGE | BufferUsages::COPY_DST),
             branches: filled("crown_branches", &branches, BufferUsages::STORAGE),
+            arms: empty(
+                "crown_arms",
+                area.arm_count * ARM_VECS * 16,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            ),
             indices: filled("crown_indices", &indices, BufferUsages::INDEX),
             args: empty(
                 "crown_args",

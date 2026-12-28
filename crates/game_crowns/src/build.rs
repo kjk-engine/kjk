@@ -9,12 +9,13 @@ use bevy::prelude::*;
 use crown::shapes::{FORMS, Four, LEAF_CORNERS, LEAVES, Shapes};
 use crown::{Crown, Kind};
 use kjk_game::crowns;
+use kjk_game::limb_sway::{self, AreaLimbs, TreeLimbs};
 use kjk_game::viewer::LoadedScene;
 
 use crate::light::Shade;
 
 /// Which form of the twigs the rays meet.
-const RAY_FORM: usize = 4;
+const RAY_FORM: usize = 6;
 /// The numbers of one kind (`crown.wesl`'s `Kind`).
 pub const KIND_VECS: usize = 10;
 /// The numbers of one twig, one piece of wood and one branch in the buffers
@@ -37,6 +38,8 @@ pub struct AreaCrowns {
     pub lists: Vec<[u32; 2]>,
     pub twig_count: usize,
     pub wood_count: usize,
+    /// The arms of all trees, with one more for wood on none.
+    pub arm_count: usize,
     /// The box round all of it, in game space.
     pub low: Vec3,
     pub high: Vec3,
@@ -59,21 +62,39 @@ impl AreaCrowns {
     }
 }
 
-pub fn build_area(scene: &LoadedScene, _game: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>> {
+/// A crown as its files give it, with its room and that room's place.
+struct Read {
+    kind: String,
+    entry: crowns::Entry,
+    room: usize,
+    place: Mat4,
+    crown: Crown,
+}
+
+type Kinds = BTreeMap<String, (Kind, Shapes)>;
+
+/// The crowns of an area, in the order of its file. What does not read is
+/// left out, for the crowns and for the arms (`limbs_of_area`) alike.
+fn read_area(scene: &LoadedScene, says: bool) -> Option<(Kinds, Vec<Read>)> {
     if crowns::mode() == crowns::Mode::Off {
         return None;
     }
+    let warns = |what: String| {
+        if says {
+            warn!("crowns: {what}");
+        }
+    };
     let area_data = &scene.area_data;
     let area = area_data.area();
     let mods: Vec<&Path> = area_data.mod_dirs().collect();
     let (folder, entries) = match crowns::find(mods.into_iter(), area)? {
         Ok(found) => found,
         Err(why) => {
-            warn!("crowns: {why}, so the trees keep KOTOR's leaves");
+            warns(format!("{why}, so the trees keep KOTOR's leaves"));
             return None;
         }
     };
-    let mut kinds: BTreeMap<String, (Kind, Shapes)> = BTreeMap::new();
+    let mut kinds: Kinds = BTreeMap::new();
     let mut trees = Vec::new();
     for entry in entries {
         if !kinds.contains_key(&entry.kind) {
@@ -85,7 +106,7 @@ pub fn build_area(scene: &LoadedScene, _game: vfs::Game) -> Option<Arc<dyn Any +
                     kinds.insert(entry.kind.clone(), (kind, shapes));
                 }
                 Err(why) => {
-                    warn!("crowns: {area}: {}: {why}", path.display());
+                    warns(format!("{area}: {}: {why}", path.display()));
                     continue;
                 }
             }
@@ -95,23 +116,44 @@ pub fn build_area(scene: &LoadedScene, _game: vfs::Game) -> Option<Arc<dyn Any +
         let crown = match read.and_then(|bytes| Crown::read(&bytes)) {
             Ok(crown) => crown,
             Err(why) => {
-                warn!("crowns: {area}: {}: {why}", path.display());
+                warns(format!("{area}: {}: {why}", path.display()));
                 continue;
             }
         };
         let Some((room, place)) = crate::room_of(scene, &entry.room) else {
-            warn!("crowns: {area}: {}: the area has no room {}", entry.file, entry.room);
+            warns(format!("{area}: {}: the area has no room {}", entry.file, entry.room));
             continue;
         };
-        trees.push((entry.kind, room, place, crown));
+        trees.push(Read { kind: entry.kind.clone(), entry, room, place, crown });
     }
-    let made = pack(&kinds, &trees)?;
-    Some(Arc::new(made))
+    Some((kinds, trees))
+}
+
+pub fn build_area(scene: &LoadedScene, _game: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>> {
+    let (kinds, trees) = read_area(scene, true)?;
+    Some(Arc::new(pack(&kinds, &trees)?))
+}
+
+/// The arms of the area's trees, which move the bark in the rooms' meshes.
+pub fn limbs_of_area(scene: &LoadedScene, _game: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>> {
+    if !limb_sway::enabled() {
+        return None;
+    }
+    let (kinds, trees) = read_area(scene, false)?;
+    let wind = kjk_game::area_wind::AreaWind::of(scene);
+    let trees = trees
+        .iter()
+        .map(|tree| {
+            let bark = (tree.entry.bark.iter()).map(|mesh| crowns::Named::read(&tree.entry.room, mesh)).collect();
+            TreeLimbs::new(bark, tree.place, &tree.crown, kinds[&tree.kind].0.wind.arm_deg, &wind)
+        })
+        .collect();
+    Some(Arc::new(AreaLimbs { trees }))
 }
 
 fn pack(
-    kinds: &BTreeMap<String, (Kind, Shapes)>,
-    trees: &[(String, usize, Mat4, Crown)],
+    kinds: &Kinds,
+    trees: &[Read],
 ) -> Option<AreaCrowns> {
     let (_, first) = kinds.values().next()?;
     let mut out = AreaCrowns {
@@ -126,6 +168,7 @@ fn pack(
         lists: first.lists.clone(),
         twig_count: 0,
         wood_count: 0,
+        arm_count: 1 + trees.iter().map(|tree| tree.crown.arms.len()).sum::<usize>(),
         low: Vec3::MAX,
         high: Vec3::MIN,
     };
@@ -158,17 +201,20 @@ fn pack(
         ];
         out.kinds.extend(own);
     }
-    for (tree, (kind, room, place, crown)) in trees.iter().enumerate() {
+    // The first turn of `crown_move.wesl` belongs to wood on no arm.
+    let mut first_arm = 1;
+    for (tree, Read { kind, room, place, crown, .. }) in trees.iter().enumerate() {
         let number = kinds.keys().position(|name| name == kind)?;
         let (kind, shapes) = &kinds[kind];
-        add_tree(&mut out, (tree, number), (kind, shapes), (*room, *place), crown);
+        add_tree(&mut out, (tree, number, first_arm), (kind, shapes), (*room, *place), crown);
+        first_arm += crown.arms.len() as u32;
     }
     (!out.trees.is_empty()).then_some(out)
 }
 
 fn add_tree(
     out: &mut AreaCrowns,
-    (tree, number): (usize, usize),
+    (tree, number, first_arm): (usize, usize, u32),
     (kind, shapes): (&Kind, &Shapes),
     (room, place): (usize, Mat4),
     crown: &Crown,
@@ -183,10 +229,11 @@ fn add_tree(
             crown::NO_BRANCH => crown::NO_BRANCH,
             own => first_branch + own,
         };
+        let arm = if b.arm == crown::NO_ARM { 0 } else { first_arm + b.arm };
         out.branches.extend([
             [foot.x, foot.y, foot.z, b.gives],
             [reach.x, reach.y, reach.z, b.on_parent],
-            [bits(parent), b.dice, 0.0, 0.0],
+            [bits(parent), b.dice, bits(arm), 0.0],
         ]);
     }
     let leaf_area = shapes.leaf_m2 * LEAVES as f32;

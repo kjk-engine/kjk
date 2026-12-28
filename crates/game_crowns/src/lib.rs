@@ -58,6 +58,10 @@ pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrat
         name: "crowns",
         after: &[],
         build: build::build_area,
+    }, AreaBuilder {
+        name: "swaying arms",
+        after: &[],
+        build: build::limbs_of_area,
     }],
     vertex_attributes: &[],
     probes: &[],
@@ -77,7 +81,7 @@ impl Plugin for CrownPlugin {
                     spawn
                         .after(scene::SceneSpawn)
                         .before(kjk_game::pipelines::WarmupStart),
-                    (relight, tick, hide_replaced).after(spawn),
+                    (relight, tick.after(kjk_game::limb_sway::sway), hide_replaced).after(spawn),
                 ),
             );
     }
@@ -291,7 +295,7 @@ fn tick(
     (time, held): (Res<Time>, Res<AnimationTime>),
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
     cameras: Query<&Msaa, kjk_game::scene_view::SceneCamera>,
-    mut frame: ResMut<draw::CrownFrame>,
+    (turns, mut frame): (Res<kjk_game::limb_sway::LimbTurns>, ResMut<draw::CrownFrame>),
     mut written: Local<[Vec4; material::CLOCK_VECS]>,
 ) {
     let Some(now) = &drawn.crowns else { return };
@@ -311,6 +315,7 @@ fn tick(
         world_from_local: root,
         seconds,
         last_seconds: written[0].x,
+        turns: turns.0.clone(),
     };
     if clock != *written
         && let Some(mut buffer) = buffers.get_mut(&now.clock)

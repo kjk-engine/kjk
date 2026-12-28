@@ -186,6 +186,7 @@ pub mod leader_view;
 pub mod left_scenes;
 pub mod level_data;
 pub mod lifecycle;
+pub mod limb_sway;
 pub mod lifecycle_view;
 pub mod surface_bark;
 pub mod surface_built;

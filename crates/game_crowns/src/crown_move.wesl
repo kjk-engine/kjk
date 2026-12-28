@@ -11,6 +11,7 @@
 // frame before, which the motion vectors need.
 
 import kjk::gusts::gust_at;
+import kjk::sway::{small_turn, turned};
 
 struct Frame {
     // The scene root's, from game space to Bevy's.
@@ -40,7 +41,19 @@ struct Branch {
     on_parent: f32,
     parent: u32,
     dice: f32,
-    unused: vec2<f32>,
+    // The arm it grows out of, for a branch without a parent. `on_parent` is
+    // then the share of the arm's turn that it takes.
+    arm: u32,
+    unused: f32,
+}
+
+// The turn of a tree's arm (`kjk_game::limb_sway`): about `pivot`, by the
+// length of `now` round its direction, and the same in the frame before. The
+// first one stands still.
+struct Arm {
+    pivot: vec4<f32>,
+    now: vec4<f32>,
+    was: vec4<f32>,
 }
 
 struct Twig {
@@ -104,6 +117,7 @@ struct DrawArgs {
 @group(0) @binding(4) var<storage, read_write> moved: array<Moved>;
 @group(0) @binding(5) var<storage, read_write> args: array<DrawArgs>;
 @group(0) @binding(6) var<storage, read_write> lists: array<u32>;
+@group(0) @binding(7) var<storage, read> arms: array<Arm>;
 
 const NO_BRANCH: u32 = 0xffffffffu;
 // The most branches between a twig and its arm that are followed.
@@ -131,18 +145,8 @@ fn as_float(whole: u32) -> f32 {
     return bitcast<f32>(whole | 0x40000000u);
 }
 
-fn turned(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
-    let t = 2.0 * cross(q.xyz, v);
-    return v + q.w * t + cross(q.xyz, t);
-}
-
 fn times(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz));
-}
-
-// The turn about `axis` by its length, for small angles.
-fn small_turn(axis: vec3<f32>) -> vec4<f32> {
-    return normalize(vec4<f32>(axis * 0.5, 1.0));
 }
 
 fn gust(at: vec3<f32>, seconds: f32) -> f32 {
@@ -173,8 +177,8 @@ struct Placed {
 }
 
 // A point of the branch `first` at `along` of its length, moved with it and
-// with all that carries it.
-fn carried(first: u32, first_along: f32, rest: vec3<f32>, seconds: f32) -> Placed {
+// with all that carries it. `before` asks for the frame before.
+fn carried(first: u32, first_along: f32, rest: vec3<f32>, seconds: f32, before: bool) -> Placed {
     var out = Placed(rest, vec4<f32>(0.0, 0.0, 0.0, 1.0));
     var number = first;
     var along = first_along;
@@ -192,6 +196,13 @@ fn carried(first: u32, first_along: f32, rest: vec3<f32>, seconds: f32) -> Place
         out.turn = times(q, out.turn);
         along = branch.on_parent;
         number = branch.parent;
+        if number == NO_BRANCH {
+            // As `moving_part.wesl` turns the arm's bark there.
+            let arm = arms[min(branch.arm, arrayLength(&arms) - 1u)];
+            let over = small_turn(select(arm.now.xyz, arm.was.xyz, before) * along);
+            out.at = arm.pivot.xyz + turned(over, out.at - arm.pivot.xyz);
+            out.turn = times(over, out.turn);
+        }
     }
     return out;
 }
@@ -211,8 +222,8 @@ fn put(list: u32, part: u32) {
     lists[frame.starts[list].x + place] = part | (list << 24u);
 }
 
-fn placed_twig(twig: Twig, seconds: f32) -> Placed {
-    let on = carried(twig.branch, twig.along, twig.at, seconds);
+fn placed_twig(twig: Twig, seconds: f32, before: bool) -> Placed {
+    let on = carried(twig.branch, twig.along, twig.at, seconds, before);
     let rest = times(on.turn, twig.turn);
     let along = turned(rest, vec3<f32>(0.0, 1.0, 0.0));
     let own = sway(twig.at, along, twig.light.w, twig.dice, 5.2 + 2.6 * twig.dice, 0.25 + 0.2 * twig.dice, seconds);
@@ -256,8 +267,8 @@ fn move_twigs(@builtin(global_invocation_id) id: vec3<u32>) {
     if !in_view(middle, radius) {
         return;
     }
-    let now = placed_twig(twig, frame.time.x);
-    let last = placed_twig(twig, frame.time.y);
+    let now = placed_twig(twig, frame.time.x, false);
+    let last = placed_twig(twig, frame.time.y, true);
     moved[k] = Moved(
         vec4<f32>(now.at, twig.scale * grown),
         now.turn,
@@ -283,10 +294,10 @@ fn move_wood(@builtin(global_invocation_id) id: vec3<u32>) {
     if thick < WOOD_LEAST_PX || !in_view(middle, radius) {
         return;
     }
-    let a = carried(wood.branch, wood.from_along, wood.from_place, frame.time.x);
-    let b = carried(wood.branch, wood.to_along, wood.to_place, frame.time.x);
-    let last_a = carried(wood.branch, wood.from_along, wood.from_place, frame.time.y);
-    let last_b = carried(wood.branch, wood.to_along, wood.to_place, frame.time.y);
+    let a = carried(wood.branch, wood.from_along, wood.from_place, frame.time.x, false);
+    let b = carried(wood.branch, wood.to_along, wood.to_place, frame.time.x, false);
+    let last_a = carried(wood.branch, wood.from_along, wood.from_place, frame.time.y, true);
+    let last_b = carried(wood.branch, wood.to_along, wood.to_place, frame.time.y, true);
     let part = frame.counts.x + k;
     moved[part] = Moved(
         vec4<f32>(a.at, wood.from_radius),

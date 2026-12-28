@@ -8,16 +8,19 @@
 //!
 //! Everything is in the space of the tree's room: metres, with Z up.
 
+pub mod arms;
 pub mod grow;
 pub mod kind;
 pub mod shapes;
 
 use glam::{Quat, Vec3};
 
+pub use arms::{Arm, Limb, NO_ARM};
+
 pub use kind::Kind;
 
 /// The first bytes of a crown's file. The last one is the format's version.
-const MAGIC: [u8; 8] = *b"KJKCRWN1";
+const MAGIC: [u8; 8] = *b"KJKCRWN2";
 
 /// The number of a branch that has no parent.
 pub const NO_BRANCH: u32 = u32::MAX;
@@ -27,8 +30,11 @@ pub const NO_BRANCH: u32 = u32::MAX;
 pub struct Branch {
     /// The branch it grows out of, or `NO_BRANCH` when that is an arm.
     pub parent: u32,
-    /// Where on its parent it grows, from 0 at the foot to 1 at the tip.
+    /// Where on its parent it grows, from 0 at the foot to 1 at the tip. For
+    /// a branch on an arm, the share of the arm's turn there (`Limb::bend`).
     pub on_parent: f32,
+    /// The arm that it grows out of, or `NO_ARM`.
+    pub arm: u32,
     pub foot: Vec3,
     /// From its foot to its tip.
     pub reach: Vec3,
@@ -89,12 +95,16 @@ pub struct Crown {
     pub branches: Vec<Branch>,
     pub wood: Vec<Wood>,
     pub twigs: Vec<Twig>,
+    /// The tree's own wood, which the crown does not draw.
+    pub limbs: Vec<Limb>,
+    pub arms: Vec<Arm>,
 }
 
 impl Crown {
     pub fn write(&self) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
-        for count in [self.branches.len(), self.wood.len(), self.twigs.len()] {
+        let counts = [self.branches.len(), self.wood.len(), self.twigs.len(), self.limbs.len(), self.arms.len()];
+        for count in counts {
             out.extend((count as u32).to_le_bytes());
         }
         let mut words = |all: &[f32]| out.extend(all.iter().flat_map(|v| v.to_le_bytes()));
@@ -102,7 +112,7 @@ impl Crown {
             words(&[f32::from_bits(b.parent), b.on_parent]);
             words(&b.foot.to_array());
             words(&b.reach.to_array());
-            words(&[b.gives, b.dice]);
+            words(&[b.gives, b.dice, f32::from_bits(b.arm)]);
         }
         for w in &self.wood {
             for v in [w.from, w.to, w.from_way, w.to_way] {
@@ -117,6 +127,15 @@ impl Crown {
             words(&[t.scale, f32::from_bits(t.branch), t.along]);
             words(&[f32::from_bits(t.model), t.dice]);
         }
+        for l in &self.limbs {
+            words(&l.at.to_array());
+            words(&[l.radius, f32::from_bits(l.parent), f32::from_bits(l.arm), l.bend]);
+        }
+        for a in &self.arms {
+            words(&a.pivot.to_array());
+            words(&a.reach.to_array());
+            words(&[a.long, a.dice]);
+        }
         out
     }
 
@@ -126,8 +145,11 @@ impl Crown {
         if words.take::<8>()? != MAGIC {
             return Err("this is no crown file of this version".to_string());
         }
-        let counts = [words.number()?, words.number()?, words.number()?].map(|n| n as usize);
-        let need = counts[0] * 40 + counts[1] * 72 + counts[2] * 48;
+        let mut counts = [0; 5];
+        for count in &mut counts {
+            *count = words.number()? as usize;
+        }
+        let need = counts[0] * 44 + counts[1] * 72 + counts[2] * 48 + counts[3] * 28 + counts[4] * 32;
         if words.left.len() != need {
             return Err(format!("it should hold {need} more bytes and holds {}", words.left.len()));
         }
@@ -140,6 +162,7 @@ impl Crown {
                 reach: words.vec3()?,
                 gives: words.real()?,
                 dice: words.real()?,
+                arm: words.number()?,
             };
             // The movement follows a branch's parents, so they come first.
             if branch.parent != NO_BRANCH && branch.parent >= own {
@@ -171,6 +194,28 @@ impl Crown {
                 model: words.number()?,
                 dice: words.real()?,
             });
+        }
+        for _ in 0..counts[3] {
+            crown.limbs.push(Limb {
+                at: words.vec3()?,
+                radius: words.real()?,
+                parent: words.number()?,
+                arm: words.number()?,
+                bend: words.real()?,
+            });
+        }
+        for _ in 0..counts[4] {
+            crown.arms.push(Arm {
+                pivot: words.vec3()?,
+                reach: words.vec3()?,
+                long: words.real()?,
+                dice: words.real()?,
+            });
+        }
+        let arms = crown.arms.len() as u32;
+        let mut held = (crown.branches.iter().map(|b| b.arm)).chain(crown.limbs.iter().map(|l| l.arm));
+        if held.any(|arm| arm != NO_ARM && arm >= arms) {
+            return Err("a part names an arm that the file does not have".to_string());
         }
         let branches = crown.branches.len() as u32;
         let named = (crown.wood.iter().map(|w| w.branch)).chain(crown.twigs.iter().map(|t| t.branch));
@@ -246,6 +291,7 @@ mod tests {
         let branch = Branch {
             parent: NO_BRANCH,
             on_parent: 0.5,
+            arm: 0,
             foot: Vec3::X,
             reach: Vec3::Y,
             gives: 0.1,
@@ -274,6 +320,8 @@ mod tests {
                 model: 2,
                 dice: 0.7,
             }],
+            limbs: vec![Limb { at: Vec3::Z, radius: 0.4, parent: NO_BRANCH, arm: 0, bend: 0.2 }],
+            arms: vec![Arm { pivot: Vec3::Z, reach: Vec3::X, long: 1.2, dice: 0.6 }],
         };
         let bytes = crown.write();
         assert_eq!(Crown::read(&bytes), Ok(crown));
