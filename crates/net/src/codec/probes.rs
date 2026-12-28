@@ -590,6 +590,16 @@ pub fn synthetic() -> Probes {
         same && delta.len() == 7 + 12,
     );
 
+    let mut now = base.clone();
+    now.tail_end[1] ^= 1;
+    let (delta, same) = round_trip(Some(&base), &now);
+    probes.check(
+        "end of the tail",
+        "a byte of it changed: its masks and the byte (4), a byte each for the crafts and the shots before it, plus the 13 of an unchanged snapshot",
+        format!("{} bytes, rebuilt {same}", delta.len()),
+        same && delta.len() == 13 + 2 + 4,
+    );
+
     let edits: [(&str, &[(u32, usize)]); 7] = [
         (
             "new between",
@@ -930,6 +940,13 @@ fn decoder_errors(probes: &mut Probes, base: &Parts) {
             "keep without baseline",
             "a keep in a keyframe: Invalid",
             vec![2, 0, ((1 << 3) | OP_KEEP) as u8, 0, 2, 0],
+            false,
+            "invalid",
+        ),
+        refused(
+            "keyframe without its end",
+            "a keyframe whose tail does not say that crafts, shots and the tail's end follow: Invalid",
+            [2, 0, 0, 2, 0].into_iter().chain([0; 10]).collect(),
             false,
             "invalid",
         ),

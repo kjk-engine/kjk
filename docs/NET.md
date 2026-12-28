@@ -27,6 +27,8 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   which starts an epoch). Synced mod components (`Parts::mod_components`)
   travel as one delta-compressed blob after `tail_cold`; `authority_only`
   components never leave the host.
+  Crafts, shots and the end of the tail are sent only when one of the three
+  changed, so a snapshot without a change has 13 bytes.
 - `session`: `Server` (seats, input buffer, slack, snapshots, installs),
   `Client` (rebuild, clocks, commands, prediction, view).
 - `io`: `Udp` (`[::]` takes IPv4 too; 1 MiB receive buffer), `Loopback`,
