@@ -221,8 +221,8 @@ fn culled() -> bool {
 struct LeafForms {
     indices: Vec<u32>,
     lists: Vec<List>,
-    /// The width of each variant's leaves (metres).
-    wide: Vec<f32>,
+    /// The width of each variant's leaves (metres), and whether they are strips.
+    wide: Vec<(f32, bool)>,
     /// The simple forms' corners (`build_leaf_shape_buffer`).
     simple: Vec<(usize, usize, Vec3)>,
 }
@@ -257,11 +257,21 @@ impl LeafForms {
                 first,
                 corners: own.len() as u32,
             });
-            let form = leaf_sheets::simplify(leaf_sheets::Triangles {
+            let mesh = leaf_sheets::Triangles {
                 places: &variant.positions,
                 uvs: &variant.uvs,
-            });
-            wide.push(form.wide);
+            };
+            let mut form = leaf_sheets::simplify(mesh);
+            let strips = form
+                .triangles
+                .is_empty()
+                .then(|| kjk_game::grass_blades::strips(mesh, &variant.points))
+                .flatten();
+            wide.push((
+                strips.as_ref().map_or(form.wide, |strips| strips.wide),
+                strips.is_some(),
+            ));
+            form = strips.unwrap_or(form);
             simple_lists.push(List {
                 vertices: form.triangles.len() as u32,
                 capacity: 0,
@@ -289,8 +299,8 @@ impl LeafForms {
 struct KindLeafAssets {
     indices: Arc<Vec<u32>>,
     lists: Vec<List>,
-    /// How wide each variant's leaves are (metres).
-    wide: Vec<f32>,
+    /// `LeafForms::wide`.
+    wide: Vec<(f32, bool)>,
     /// Each variant's own corners.
     corners: Vec<u32>,
     root_points: Vec<Vec<Vec3>>,
@@ -1516,7 +1526,8 @@ fn spawn_strands_and_leaves(
                         middle,
                         radius: radius * 1.001 + 0.005,
                         shape: variant as u32,
-                        wide: assets.wide[variant] * leaf.anchor_scale[3].abs(),
+                        wide: assets.wide[variant].0 * leaf.anchor_scale[3].abs(),
+                        strips: assets.wide[variant].1,
                     }
                 })
                 .collect();

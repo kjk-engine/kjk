@@ -76,7 +76,8 @@ struct Square {
 // `shadow.w` is the width of its blades (metres, times the plant's own dice)
 // when its far list holds its simple form, 0 for every other plant.
 // A hanging leaf cluster has `LEAF` in `lists`, the width of its leaves in
-// `shadow.w` and a number from 0 to 1 of its own in `shadow.y`.
+// `shadow.w`, a number from 0 to 1 of its own in `shadow.y`, and 1 in
+// `shadow.z` when the leaves are strips.
 struct Plant {
     base: vec4<f32>,
     lift: f32,
@@ -205,7 +206,7 @@ fn cull(
         let leaf = (plant.lists & LEAF) != 0u;
         var radius = plant.radius;
         var size = 0u;
-        if leaf && view.form.w > 0.0 {
+        if leaf && view.form.w > 0.0 && plant.shadow.z == 0.0 {
             // The clusters that are left cover what all of them did. One that
             // is about to be left out shrinks first.
             let share = clamp(view.form.w * plant.shadow.w / sqrt(distance2), LEAF_LEAST, 1.0);
@@ -230,7 +231,9 @@ fn cull(
         var own = index - patch_first;
         let far = bits >> 16u;
         if leaf {
-            let simple = far != NO_LIST && distance2 > pow(view.form.z * plant.shadow.w, 2.0);
+            // Strips turn at once where the ground's blades end their change.
+            let turns = select(view.form.z, view.form.x * view.form.y, plant.shadow.z > 0.0);
+            let simple = far != NO_LIST && distance2 > pow(turns * plant.shadow.w, 2.0);
             let global = square.range.z + select(bits & (LEAF - 1u), far, simple);
             let slot = atomicAdd(&args[view_index * lists + global].instance_count, 1u);
             visible[view_index * region + list_starts[global] + slot] = own | (size << FORM_SHIFT);

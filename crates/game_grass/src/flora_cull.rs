@@ -293,6 +293,9 @@ pub struct Leaf {
     pub radius: f32,
     pub shape: u32,
     pub wide: f32,
+    /// Its leaves are strips, which turn simple as the ground's blades do
+    /// (`SIMPLE_PX`).
+    pub strips: bool,
 }
 
 /// A shaped patch's plants for the cull (`CullBlock`).
@@ -540,11 +543,14 @@ impl CullBlock {
             radius,
             shape,
             wide,
+            strips,
         } in leaves
         {
             let far = far + radius;
             let simple = shape + shapes;
-            let turns = leaf_simple_px() > 0.0 && lists[simple as usize].vertices > 0;
+            let turns = leaf_simple_px() > 0.0
+                && lists[simple as usize].vertices > 0
+                && (!strips || simple_px().is_some());
             for list in std::iter::once(shape).chain(turns.then_some(simple)) {
                 lists[list as usize].capacity += 1;
                 let reach = &mut reaches[list as usize];
@@ -566,7 +572,7 @@ impl CullBlock {
                 f32::from_bits(shape | LEAF | (simple << 16)),
                 0.0,
                 dice,
-                0.0,
+                f32::from(strips),
                 wide,
             ]);
         }

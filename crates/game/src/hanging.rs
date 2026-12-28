@@ -1222,6 +1222,8 @@ pub struct ObjVariant {
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub sway: Vec<f32>,
+    /// Each corner's point in the file.
+    pub points: Vec<usize>,
 }
 
 /// Reads all `o` variants from a Z-up true-metres OBJ file.
@@ -1241,6 +1243,7 @@ pub fn load_obj_variants(path: &Path) -> Option<Vec<ObjVariant>> {
                     normals: Vec::new(),
                     uvs: Vec::new(),
                     sway: Vec::new(),
+                    points: Vec::new(),
                 });
             }
             Some("v") => {
@@ -1262,7 +1265,7 @@ pub fn load_obj_variants(path: &Path) -> Option<Vec<ObjVariant>> {
                 vns.push(Vec3::new(x, y, z).normalize_or(Vec3::Z));
             }
             Some("f") => {
-                let corners: Vec<(Vec3, [f32; 2], Option<Vec3>)> = it
+                let corners: Vec<(Vec3, [f32; 2], Option<Vec3>, usize)> = it
                     .filter_map(|w| {
                         let mut parts = w.split('/');
                         let parse_idx = |part: Option<&str>, len: usize| -> Option<usize> {
@@ -1281,7 +1284,7 @@ pub fn load_obj_variants(path: &Path) -> Option<Vec<ObjVariant>> {
                         let uv = parse_idx(parts.next(), vts.len())
                             .map_or([0.0, 0.0], |i| vts[i]);
                         let vn = parse_idx(parts.next(), vns.len()).map(|i| vns[i]);
-                        Some((pts[vi], uv, vn))
+                        Some((pts[vi], uv, vn, vi))
                     })
                     .collect();
                 if corners.len() < 3 {
@@ -1293,6 +1296,7 @@ pub fn load_obj_variants(path: &Path) -> Option<Vec<ObjVariant>> {
                         normals: Vec::new(),
                         uvs: Vec::new(),
                         sway: Vec::new(),
+                        points: Vec::new(),
                     });
                 }
                 let v = variants.last_mut().expect("non-empty");
@@ -1301,11 +1305,12 @@ pub fn load_obj_variants(path: &Path) -> Option<Vec<ObjVariant>> {
                     let face_n = (tri[1].0 - tri[0].0)
                         .cross(tri[2].0 - tri[0].0)
                         .normalize_or(Vec3::Z);
-                    for (p, uv, vn) in tri {
+                    for (p, uv, vn, point) in tri {
                         v.positions.push(p.to_array());
                         v.normals.push(vn.unwrap_or(face_n).to_array());
                         v.uvs.push(uv);
                         v.sway.push(p.length());
+                        v.points.push(point);
                     }
                 }
             }

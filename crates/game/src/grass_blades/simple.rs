@@ -24,6 +24,7 @@
 //! form's few triangles in place of all of them).
 
 use super::ShapeVertex;
+use crate::leaf_sheets::{SimpleLeaves, Triangles};
 use bevy::prelude::*;
 use std::collections::HashMap;
 
@@ -562,6 +563,37 @@ pub(super) fn triangles(steps: &[(usize, bool)]) -> Vec<u32> {
         first = end + u32::from(tip);
     }
     out
+}
+
+/// The simple form of a mesh of strips that is no plant of the ground, such as
+/// hanging grass. `points` are its corners' points in the file. The width is its
+/// blades' mean width. `None` when the mesh is not made of strips.
+pub fn strips(mesh: Triangles, points: &[usize]) -> Option<SimpleLeaves> {
+    let mut template: Vec<ShapeVertex> = (mesh.places.iter().zip(mesh.uvs))
+        .map(|(place, uv)| ShapeVertex {
+            place: Vec3::from_array(*place),
+            sway: 0.0,
+            uv: Vec2::from_array(*uv),
+            shade: 1.0,
+            ground: false,
+            top: false,
+            normal: None,
+            frond: Vec4::ZERO,
+            root: Vec3::ZERO,
+            stalk: None,
+            far: Vec3::ZERO,
+        })
+        .collect();
+    let form = simplify(&mut template, points)?;
+    let steps = shared_steps(std::slice::from_ref(&form));
+    let corners = form.corners(&steps).into_iter();
+    Some(SimpleLeaves {
+        corners: corners
+            .map(|c| (c as u32, template[c].place + template[c].far))
+            .collect(),
+        triangles: triangles(&steps),
+        wide: form.blade,
+    })
 }
 
 /// The plant `template`, whose corners are the file's points `ids`, with

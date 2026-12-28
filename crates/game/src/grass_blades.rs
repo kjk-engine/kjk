@@ -28,6 +28,7 @@ mod simple;
 use simple::SimpleForm;
 #[doc(hidden)]
 pub use simple::simplified;
+pub use simple::strips;
 
 /// The shapes a tuft can take on the Ultra path.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

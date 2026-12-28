@@ -28,6 +28,8 @@ pub struct Triangles<'a> {
     pub uvs: &'a [[f32; 2]],
 }
 
+/// The simple form of a mesh, also of one made of strips
+/// (`grass_blades::strips`).
 pub struct SimpleLeaves {
     /// Its corners: the mesh's own corner that each comes from, and its new
     /// place (metres). Empty when the mesh is not made of such leaves.
