@@ -19,7 +19,7 @@ use super::skin::{
     Field, Found, Patch, Seen, Wide, at_least, bend, dot, measure, out, spread, unit, widen,
 };
 use super::solve::{
-    AWAY, BELOW, DIFFERS, HIDDEN, below, cross, free, held_on, limit, seams, turns, walk_side,
+    AWAY, BELOW, DIFFERS, HIDDEN, NEAR, below, cross, free, held_on, limit, seams, turns, walk_side,
 };
 use super::{Drape, TICK, orthogonal};
 use crate::Frame;
@@ -1270,6 +1270,10 @@ impl Drape {
             return None;
         }
         let far = middle.distance(skin.place[k]);
+        // Skin that is farther than `NEAR` from all cloth is not carried along, so this search
+        // does not see it. When it ends 30 cm away, it only tells that nothing is close. With a
+        // larger number here, a leg that swings toward the cloth would stay unseen.
+        let clear = at_least(far, own.reach[k]).clamp(0.0, 0.8 * NEAR);
         // The search went over to another limb, which has its own search.
         let other = usize::from(own.limb[k]);
         if other != limb && self.seeds[s][other] != NONE {
@@ -1277,14 +1281,14 @@ impl Drape {
             return None;
         }
         if far > size + own.reach[k] {
-            *last = Found::away(skin, k as u16, middle, at_least(far, own.reach[k]).max(0.0));
+            *last = Found::away(skin, k as u16, middle, clear);
             return None;
         }
         // Next to the border of a limb, the cloth can lie beside its skin and not above it. At
         // the seat, the skin of the thigh ends below the trunk and faces down there.
         let way = middle - skin.place[k];
         if !below(way, skin.normal[k], size + 0.02, BELOW * own.reach[k]) {
-            *last = Found::away(skin, k as u16, middle, at_least(far, own.reach[k]).max(0.0));
+            *last = Found::away(skin, k as u16, middle, clear);
             return None;
         }
         // A part of the body that is new to this cloth has no side yet. When its skin faces the
