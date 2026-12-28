@@ -44,51 +44,39 @@ pub enum FloraView {
 /// not read this light; where it does not, the tuft is lit as its
 /// neighbours are, not at full light.
 pub fn ground_light(
-    ir: &asset_odyssey::model::ModelIr,
     drawn: &[asset_odyssey::model::MeshIr],
-    origin: [f32; 3],
     tufts: &[Tuft],
+    under: &[Option<Under>],
 ) -> Vec<[f32; 3]> {
-    let own: Vec<Option<[f32; 3]>> = under_tufts(ir, drawn, origin, tufts)
-        .into_iter()
+    let own: Vec<Option<[f32; 3]>> = (under.iter())
         .map(|under| {
-            under.and_then(|under| {
-                let mesh = &drawn[under.mesh];
-                mesh.lightmap.is_none().then_some(mesh.self_illum)
-            })
+            let mesh = &drawn[under.as_ref()?.mesh];
+            mesh.lightmap.is_none().then_some(mesh.self_illum)
         })
         .collect();
-    let over: Vec<usize> = (0..tufts.len()).filter(|&i| own[i].is_some()).collect();
-    (0..tufts.len())
-        .map(|i| {
-            own[i].unwrap_or_else(|| {
-                let at = Vec3::from_array(tufts[i].position);
-                over.iter()
-                    .min_by(|&&a, &&b| {
-                        let da = at.distance_squared(Vec3::from_array(tufts[a].position));
-                        let db = at.distance_squared(Vec3::from_array(tufts[b].position));
-                        da.total_cmp(&db)
-                    })
-                    .and_then(|&nearest| own[nearest])
-                    .unwrap_or([1.0; 3])
-            })
-        })
-        .collect()
+    let at = |i: usize| Vec3::from_array(tufts[i].position);
+    let over = Nearest::new(
+        (0..tufts.len())
+            .filter(|&i| own[i].is_some())
+            .map(at)
+            .collect(),
+    );
+    let lights: Vec<[f32; 3]> = own.iter().flatten().copied().collect();
+    crate::wall_shape::on_all_cores(tufts.len(), TUFTS_A_TASK, |i| {
+        own[i].unwrap_or_else(|| over.of(at(i)).map_or([1.0; 3], |nearest| lights[nearest]))
+    })
 }
 
-/// The texture of the mesh drawn under each tuft (among `drawn`, meshes of
-/// `ir`'s nodes) and the tuft's place on it, for the flora's pieces that
-/// take the floor's colour (`flora::Kind::floor`). None over no mesh.
+/// The texture of the mesh drawn under each tuft (`under`, among `drawn`)
+/// and the tuft's place on it, for the flora's pieces that take the floor's
+/// colour (`flora::Kind::floor`). None over no mesh.
 pub fn ground_texture(
-    ir: &asset_odyssey::model::ModelIr,
     drawn: &[asset_odyssey::model::MeshIr],
-    origin: [f32; 3],
-    tufts: &[Tuft],
+    under: &[Option<Under>],
 ) -> Vec<Option<(String, [f32; 2])>> {
-    under_tufts(ir, drawn, origin, tufts)
-        .into_iter()
+    (under.iter())
         .map(|under| {
-            let under = under?;
+            let under = under.as_ref()?;
             let mesh = &drawn[under.mesh];
             let name = mesh.texture.as_deref()?.to_ascii_lowercase();
             if mesh.uv1.len() != mesh.positions.len() {
@@ -127,8 +115,8 @@ pub fn ground_lightmap(
     drawn: &[asset_odyssey::model::MeshIr],
     origin: [f32; 3],
     tufts: &[Tuft],
+    under: &[Option<Under>],
 ) -> Option<(String, Vec<[f32; 2]>)> {
-    let under = under_tufts(ir, drawn, origin, tufts);
     let is_any = |mesh: &asset_odyssey::model::MeshIr| {
         mesh.lightmap.is_some() && mesh.uv2.len() == mesh.positions.len()
     };
@@ -139,8 +127,8 @@ pub fn ground_lightmap(
                 .any(|known| known.name.eq_ignore_ascii_case(name))
         }) && mesh.uv2.len() == mesh.positions.len()
     };
-    let found = lightmap_under(drawn, tufts, &under, is_new)
-        .or_else(|| lightmap_under(drawn, tufts, &under, is_any));
+    let found = lightmap_under(drawn, tufts, under, is_new)
+        .or_else(|| lightmap_under(drawn, tufts, under, is_any));
     // A test (`KJK_GRASS_LIGHT_LOG`): how many of the patch's tufts stand
     // over each kind of mesh, and which lightmap the patch takes.
     if std::env::var_os("KJK_GRASS_LIGHT_LOG").is_some() {
@@ -179,22 +167,32 @@ fn lightmap_under(
     under: &[Option<Under>],
     takes: impl Fn(&asset_odyssey::model::MeshIr) -> bool,
 ) -> Option<(String, Vec<[f32; 2]>)> {
-    let lightmap_of = |under: &Under| {
-        let mesh = &drawn[under.mesh];
-        takes(mesh)
-            .then(|| mesh.lightmap.as_deref().map(str::to_ascii_lowercase))
-            .flatten()
-    };
-    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    // Each mesh's lightmap among those taken, by its number in `names`.
+    let mut names: Vec<String> = Vec::new();
+    let lightmaps: Vec<Option<usize>> = (drawn.iter())
+        .map(|mesh| {
+            let name = (mesh.lightmap.as_deref())
+                .filter(|_| takes(mesh))?
+                .to_ascii_lowercase();
+            Some(names.iter().position(|n| *n == name).unwrap_or_else(|| {
+                names.push(name);
+                names.len() - 1
+            }))
+        })
+        .collect();
+    let mut counts = vec![0usize; names.len()];
     for under in under.iter().flatten() {
-        if let Some(lightmap) = lightmap_of(under) {
-            *counts.entry(lightmap).or_default() += 1;
+        if let Some(lightmap) = lightmaps[under.mesh] {
+            counts[lightmap] += 1;
         }
     }
-    let name = counts
-        .into_iter()
-        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))?
-        .0;
+    let taken = (0..names.len())
+        .filter(|&n| counts[n] > 0)
+        .max_by(|&a, &b| {
+            counts[a]
+                .cmp(&counts[b])
+                .then_with(|| names[b].cmp(&names[a]))
+        })?;
     let places: Vec<Option<[f32; 2]>> = under
         .iter()
         .map(|under| {
@@ -203,7 +201,7 @@ fn lightmap_under(
             if mesh.lightmap.is_none() {
                 return Some(GROUND_UNLIT);
             }
-            if lightmap_of(under).as_deref() != Some(name.as_str()) {
+            if lightmaps[under.mesh] != Some(taken) {
                 return None;
             }
             let [a, b, c] = under
@@ -212,94 +210,220 @@ fn lightmap_under(
             Some((a + (b - a) * under.u + (c - a) * under.v).to_array())
         })
         .collect();
-    let known: Vec<(Vec2, [f32; 2])> = (tufts.iter().zip(&places))
-        .filter_map(|(tuft, place)| {
-            Some((Vec2::new(tuft.position[0], tuft.position[1]), (*place)?))
-        })
-        .collect();
+    let flat = |i: usize| Vec3::new(tufts[i].position[0], tufts[i].position[1], 0.0);
+    let known = Nearest::new(
+        (0..tufts.len())
+            .filter(|&i| places[i].is_some())
+            .map(flat)
+            .collect(),
+    );
+    let known_places: Vec<[f32; 2]> = places.iter().flatten().copied().collect();
     let places = crate::wall_shape::on_all_cores(tufts.len(), TUFTS_A_TASK, |i| {
-        let tuft = &tufts[i];
         places[i].unwrap_or_else(|| {
-            let at = Vec2::new(tuft.position[0], tuft.position[1]);
-            (known.iter())
-                .min_by(|x, y| {
-                    x.0.distance_squared(at)
-                        .total_cmp(&y.0.distance_squared(at))
-                })
-                .map_or([0.0; 2], |nearest| nearest.1)
+            known
+                .of(flat(i))
+                .map_or([0.0; 2], |nearest| known_places[nearest])
         })
     });
-    Some((name, places))
+    Some((names.swap_remove(taken), places))
 }
 
-/// The triangle of `meshes` drawn under a tuft: its mesh, its corners, and
+/// Points on a grid of cells seen from above, for the nearest one of them.
+struct Nearest {
+    points: Vec<Vec3>,
+    cell: f32,
+    low: Vec2,
+    size: [i64; 2],
+    /// Where each cell's points start in `order`, and where the last ends.
+    starts: Vec<u32>,
+    /// The points' numbers, cell by cell.
+    order: Vec<u32>,
+}
+
+impl Nearest {
+    /// The most cells of the grid.
+    const CELLS: f32 = 65536.0;
+
+    fn new(points: Vec<Vec3>) -> Nearest {
+        let (low, high) = points
+            .iter()
+            .fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(low, high), p| {
+                (low.min(p.truncate()), high.max(p.truncate()))
+            });
+        let span = (high - low).max(Vec2::ZERO);
+        let cell = (span.x * span.y / Self::CELLS).sqrt();
+        let cell = cell.max(span.max_element() / Self::CELLS).max(0.25);
+        let mut grid = Nearest {
+            size: [span.x, span.y].map(|span| (span / cell) as i64 + 1),
+            cell,
+            low,
+            starts: Vec::new(),
+            order: vec![0; points.len()],
+            points,
+        };
+        let cells: Vec<usize> = (grid.points.iter())
+            .map(|point| {
+                let [x, y] = grid.cell_of(point.truncate());
+                (y * grid.size[0] + x) as usize
+            })
+            .collect();
+        let mut starts = vec![0u32; (grid.size[0] * grid.size[1]) as usize + 1];
+        for cell in &cells {
+            starts[cell + 1] += 1;
+        }
+        for cell in 1..starts.len() {
+            starts[cell] += starts[cell - 1];
+        }
+        let mut next = starts.clone();
+        for (number, cell) in (0..).zip(cells) {
+            grid.order[next[cell] as usize] = number;
+            next[cell] += 1;
+        }
+        grid.starts = starts;
+        grid
+    }
+
+    /// The cell of `at`, or for a point beside the grid the cell nearest it.
+    fn cell_of(&self, at: Vec2) -> [i64; 2] {
+        let cell = (at - self.low) / self.cell;
+        [
+            (cell.x as i64).clamp(0, self.size[0] - 1),
+            (cell.y as i64).clamp(0, self.size[1] - 1),
+        ]
+    }
+
+    /// The number of the point nearest `at`, the first of those as near.
+    fn of(&self, at: Vec3) -> Option<usize> {
+        let [x, y] = self.cell_of(at.truncate());
+        let mut best: Option<(f32, u32)> = None;
+        for ring in 0..self.size[0].max(self.size[1]) {
+            // A point of this ring is at least `ring - 1` cells away. The
+            // slack is for the rounding of the distances.
+            let least = (ring - 1).max(0) as f32 * self.cell;
+            if best.is_some_and(|(nearest, _)| least * least * 0.999 > nearest) {
+                break;
+            }
+            for row in (y - ring).max(0)..=(y + ring).min(self.size[1] - 1) {
+                let whole = row == y - ring || row == y + ring;
+                let step = if whole || ring == 0 { 1 } else { 2 * ring };
+                for column in (x - ring..=x + ring).step_by(step as usize) {
+                    if column < 0 || column >= self.size[0] {
+                        continue;
+                    }
+                    let cell = (row * self.size[0] + column) as usize;
+                    for &number in
+                        &self.order[self.starts[cell] as usize..self.starts[cell + 1] as usize]
+                    {
+                        let distance = at.distance_squared(self.points[number as usize]);
+                        if best.is_none_or(|(nearest, first)| {
+                            (distance.total_cmp(&nearest).then(number.cmp(&first))).is_lt()
+                        }) {
+                            best = Some((distance, number));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, number)| number as usize)
+    }
+}
+
+/// The triangle drawn under a tuft: the number of its mesh, its corners, and
 /// the tuft's place on it.
-struct Under {
+pub struct Under {
     mesh: usize,
     corners: [u32; 3],
     u: f32,
     v: f32,
 }
 
+/// The side of the cells `under_tufts` sorts the triangles into, in metres.
+const UNDER_CELL_M: f32 = 2.0;
+
 /// For each tuft, the triangle of `meshes` (meshes of `ir`'s nodes) whose
 /// height under or over the tuft is the nearest, within `GROUND_REACH_M`.
-fn under_tufts(
+pub fn under_tufts(
     ir: &asset_odyssey::model::ModelIr,
     meshes: &[asset_odyssey::model::MeshIr],
     origin: [f32; 3],
     tufts: &[Tuft],
 ) -> Vec<Option<Under>> {
-    const CELL_M: f32 = 2.0;
     const GROUND_REACH_M: f32 = 1.0;
     let rest = crate::scene::node_rest_transforms(&ir.nodes);
     let shift = Vec3::from_array(origin);
-    let cell = |p: Vec2| ((p.x / CELL_M).floor() as i32, (p.y / CELL_M).floor() as i32);
-    let mut triangles: Vec<([Vec3; 3], usize, [u32; 3])> = Vec::new();
-    let mut grid: std::collections::HashMap<(i32, i32), Vec<u32>> = Default::default();
-    for (number, mesh) in meshes.iter().enumerate() {
-        if mesh.skinned || mesh.positions.is_empty() {
-            continue;
+    let cell = |p: Vec2| {
+        (
+            (p.x / UNDER_CELL_M).floor() as i32,
+            (p.y / UNDER_CELL_M).floor() as i32,
+        )
+    };
+    // Only the triangles in a cell with a tuft are kept.
+    let mut cells: bevy::platform::collections::HashMap<(i32, i32), u32> = Default::default();
+    let cell_of: Vec<u32> = (tufts.iter())
+        .map(|tuft| {
+            let count = cells.len() as u32;
+            *(cells.entry(cell(Vec2::new(tuft.position[0], tuft.position[1])))).or_insert(count)
+        })
+        .collect();
+    let Some((low, high)) = cells.keys().fold(None, |all, &(x, y)| {
+        let ((lx, ly), (hx, hy)) = all.unwrap_or(((x, y), (x, y)));
+        Some(((lx.min(x), ly.min(y)), (hx.max(x), hy.max(y))))
+    }) else {
+        return Vec::new();
+    };
+    type Triangle = ([Vec3; 3], usize, [u32; 3]);
+    let of_meshes = crate::wall_shape::on_all_cores(meshes.len(), 8, |number| {
+        let mesh = &meshes[number];
+        let mut found: Vec<(u32, Triangle)> = Vec::new();
+        if mesh.skinned {
+            return found;
         }
         let place = rest.get(mesh.node).copied().unwrap_or(Mat4::IDENTITY);
+        let points: Vec<Vec3> = (mesh.positions.iter())
+            .map(|point| place.transform_point3(Vec3::from_array(*point)) + shift)
+            .collect();
         for corners in mesh.indices.as_chunks::<3>().0 {
-            let Some(points) = corners
-                .iter()
-                .map(|&i| mesh.positions.get(i as usize).copied())
-                .collect::<Option<Vec<_>>>()
-            else {
+            let [Some(&a), Some(&b), Some(&c)] = corners.map(|i| points.get(i as usize)) else {
                 continue;
             };
-            let points: [Vec3; 3] = std::array::from_fn(|k| {
-                place.transform_point3(Vec3::from_array(points[k])) + shift
-            });
-            let low = points[0]
-                .truncate()
-                .min(points[1].truncate())
-                .min(points[2].truncate());
-            let high = points[0]
-                .truncate()
-                .max(points[1].truncate())
-                .max(points[2].truncate());
-            let (lx, ly) = cell(low);
-            let (hx, hy) = cell(high);
+            let [fa, fb, fc] = [a, b, c].map(Vec3::truncate);
+            let (lx, ly) = cell(fa.min(fb).min(fc));
+            let (hx, hy) = cell(fa.max(fb).max(fc));
             if (hx - lx) * (hy - ly) > 4096 {
                 continue;
             }
-            let index = triangles.len() as u32;
-            triangles.push((points, number, *corners));
-            for x in lx..=hx {
-                for y in ly..=hy {
-                    grid.entry((x, y)).or_default().push(index);
+            for x in lx.max(low.0)..=hx.min(high.0) {
+                for y in ly.max(low.1)..=hy.min(high.1) {
+                    if let Some(&cell) = cells.get(&(x, y)) {
+                        found.push((cell, ([a, b, c], number, *corners)));
+                    }
                 }
             }
         }
+        found
+    });
+    let mut starts = vec![0u32; cells.len() + 1];
+    for (cell, _) in of_meshes.iter().flatten() {
+        starts[*cell as usize + 1] += 1;
+    }
+    for cell in 1..starts.len() {
+        starts[cell] += starts[cell - 1];
+    }
+    let mut next = starts.clone();
+    let none: Triangle = ([Vec3::ZERO; 3], 0, [0; 3]);
+    let mut triangles = vec![none; starts[cells.len()] as usize];
+    for (cell, triangle) in of_meshes.into_iter().flatten() {
+        let slot = &mut next[cell as usize];
+        triangles[*slot as usize] = triangle;
+        *slot += 1;
     }
     crate::wall_shape::on_all_cores(tufts.len(), TUFTS_A_TASK, |i| {
-        let tuft = &tufts[i];
-        let at = Vec3::from_array(tuft.position);
+        let at = Vec3::from_array(tufts[i].position);
+        let cell = cell_of[i] as usize;
         let mut best: Option<(f32, Under)> = None;
-        for &index in grid.get(&cell(at.truncate())).into_iter().flatten() {
-            let ([a, b, c], mesh, corners) = triangles[index as usize];
+        for &([a, b, c], mesh, corners) in
+            &triangles[starts[cell] as usize..starts[cell + 1] as usize]
+        {
             let (v0, v1, p) = ((b - a).truncate(), (c - a).truncate(), (at - a).truncate());
             let det = v0.x * v1.y - v1.x * v0.y;
             if det.abs() < 1e-8 {
@@ -478,6 +602,43 @@ mod cover_tests {
     use super::*;
 
     #[test]
+    fn nearest_is_the_first_of_the_nearest_points() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        // Crowded and sparse points, a line of them, one, and none.
+        for (count, wide, high) in [
+            (2000, 50.0, 40.0),
+            (60, 900.0, 5.0),
+            (300, 300.0, 0.0),
+            (1, 1.0, 1.0),
+            (0, 1.0, 1.0),
+        ] {
+            let points: Vec<Vec3> = (0..count)
+                .map(|_| {
+                    let at = Vec3::new(next() * wide, next() * high, next() * 4.0);
+                    // Rounded points share places, so some are as near.
+                    if next() < 0.5 { at.round() } else { at }
+                })
+                .collect();
+            let grid = Nearest::new(points.clone());
+            for _ in 0..4000 {
+                let at = Vec3::new(next() * wide * 1.6, next() * (high + 9.0), next() * 4.0);
+                let at = (at - Vec3::new(wide * 0.3, 4.0, 0.0)).round();
+                let whole = (0..points.len()).min_by(|&a, &b| {
+                    at.distance_squared(points[a])
+                        .total_cmp(&at.distance_squared(points[b]))
+                });
+                assert_eq!(grid.of(at), whole);
+            }
+        }
+    }
+
+    #[test]
     fn the_grid_gives_what_a_search_of_every_plant_gives() {
         let mut state = 0x2545_f491_4f6c_dd1d_u64;
         let mut next = move || {
@@ -516,25 +677,14 @@ mod cover_tests {
 /// How many tufts one task of `on_all_cores` works on at a time.
 const TUFTS_A_TASK: usize = 1024;
 
-/// The plant (an index of the flora's kinds, or `flora::NONE`) of each
-/// shaped tuft of each patch, by its layer's rules
-/// (`flora::Layer::choose`). A tuft's light is the light under it, ranked
-/// among the tufts the layers grow on the walkmesh: 0 the darkest, 1 the
-/// brightest. A tuft beside the walkmesh takes the rank its light would
-/// have among them. A plant above the hip (`flora::HIP_M`) is left out
-/// within its layer's `clear_m` of a path, a door or a trigger zone.
-fn choose_plants(
+/// The light under each shaped tuft of each patch, by which its plant is
+/// chosen: its place's on the patch's lightmap, or the brightness of its
+/// ground where it has none.
+fn lights_under(
     textures: &std::collections::BTreeMap<String, asset_odyssey::texture::TextureIr>,
     grass: &SceneGrass,
-    flora: &crate::flora::Flora,
-) -> Vec<Option<Vec<u8>>> {
-    let beside = |layer: u8| {
-        flora
-            .layers
-            .get(usize::from(layer))
-            .is_some_and(|l| matches!(l.ground, crate::flora::Ground::Beside { .. }))
-    };
-    let lights: Vec<Vec<f32>> = grass
+) -> Vec<Vec<f32>> {
+    grass
         .patches
         .iter()
         .map(|patch| {
@@ -558,10 +708,30 @@ fn choose_plants(
                     })
             })
         })
-        .collect();
+        .collect()
+}
+
+/// The plant (an index of the flora's kinds, or `flora::NONE`) of each
+/// shaped tuft of each patch, by its layer's rules
+/// (`flora::Layer::choose`). A tuft's light is the light under it, ranked
+/// among the tufts the layers grow on the walkmesh: 0 the darkest, 1 the
+/// brightest. A tuft beside the walkmesh takes the rank its light would
+/// have among them. A plant above the hip (`flora::HIP_M`) is left out
+/// within its layer's `clear_m` of a path, a door or a trigger zone.
+fn choose_plants(
+    lights: &[Vec<f32>],
+    grass: &SceneGrass,
+    flora: &crate::flora::Flora,
+) -> Vec<Option<Vec<u8>>> {
+    let beside = |layer: u8| {
+        flora
+            .layers
+            .get(usize::from(layer))
+            .is_some_and(|l| matches!(l.ground, crate::flora::Ground::Beside { .. }))
+    };
     // The ranks among the tufts on the walkmesh, in the patches' order.
     let mut on_walk = Vec::new();
-    for (patch, light) in grass.patches.iter().zip(&lights) {
+    for (patch, light) in grass.patches.iter().zip(lights) {
         if let Some(blades) = &patch.blades {
             on_walk.extend(
                 light
@@ -582,7 +752,7 @@ fn choose_plants(
     let tuft_ranks: Vec<Vec<f32>> = grass
         .patches
         .iter()
-        .zip(&lights)
+        .zip(lights)
         .map(|(patch, light)| {
             let Some(blades) = &patch.blades else {
                 return Vec::new();
@@ -710,7 +880,7 @@ fn choose_plants(
     }
     if std::env::var_os("KJK_GRASS_SHOWCASE").is_some() {
         let (mut medium, mut ground) = (Vec::new(), Vec::new());
-        for ((patch, kinds), light) in grass.patches.iter().zip(&chosen).zip(&lights) {
+        for ((patch, kinds), light) in grass.patches.iter().zip(&chosen).zip(lights) {
             let (Some(blades), Some(kinds)) = (&patch.blades, kinds) else {
                 continue;
             };
@@ -786,6 +956,37 @@ pub fn prepare(
     textures: &std::collections::BTreeMap<String, asset_odyssey::texture::TextureIr>,
     grass: &SceneGrass,
 ) -> PreparedFlora {
+    Unprepared::of(textures, grass).prepare(grass)
+}
+
+/// What `prepare` reads from an area's textures. With it, the plants can be
+/// prepared while the rest of the load changes the textures.
+pub struct Unprepared {
+    /// The grass texture, unless it did not decode.
+    art: Option<asset_odyssey::texture::TextureIr>,
+    lights: Vec<Vec<f32>>,
+}
+
+impl Unprepared {
+    pub fn of(
+        textures: &std::collections::BTreeMap<String, asset_odyssey::texture::TextureIr>,
+        grass: &SceneGrass,
+    ) -> Unprepared {
+        let art = textures.get(&grass.texture).cloned();
+        let lights = match (&art, &grass.flora) {
+            (Some(_), Some(_)) => lights_under(textures, grass),
+            _ => Vec::new(),
+        };
+        Unprepared { art, lights }
+    }
+
+    /// The shapes and the chosen kinds of the grass this was made of.
+    pub fn prepare(&self, grass: &SceneGrass) -> PreparedFlora {
+        prepare_with(self, grass)
+    }
+}
+
+fn prepare_with(Unprepared { art, lights }: &Unprepared, grass: &SceneGrass) -> PreparedFlora {
     let empty = PreparedFlora {
         groups: Vec::new(),
         group_of: Vec::new(),
@@ -797,7 +998,7 @@ pub fn prepare(
         group_maps: Vec::new(),
     };
     // A texture that did not decode draws nothing rather than white quads.
-    let Some(art) = textures.get(&grass.texture) else {
+    let Some(art) = art else {
         return empty;
     };
     // The area's flora (`flora`) draws its layers from its sheet; without
@@ -826,7 +1027,7 @@ pub fn prepare(
     // The flora's plants follow the ground (`flora::Layer::choose`): the
     // light under each tuft, ranked across the area, and its fields.
     let flora_kinds: Vec<Option<Vec<u8>>> = match (flora, &shapes) {
-        (Some(flora), Some(_)) => choose_plants(textures, grass, flora),
+        (Some(flora), Some(_)) => choose_plants(lights, grass, flora),
         _ => Vec::new(),
     };
     info!(

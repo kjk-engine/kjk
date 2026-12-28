@@ -569,6 +569,17 @@ impl SceneGrass {
         }
     }
 
+    /// The same grass with no tufts.
+    fn without_patches(&self) -> SceneGrass {
+        SceneGrass {
+            texture: self.texture.clone(),
+            patches: Vec::new(),
+            flora: self.flora.clone(),
+            prepared: None,
+            ..*self
+        }
+    }
+
     /// The textures it draws with: its own and its patches' lightmaps.
     fn textures(&self) -> impl Iterator<Item = &String> {
         std::iter::once(&self.texture).chain(
@@ -5675,10 +5686,15 @@ fn room_grass(
             .map_or(ir.meshes.as_slice(), |meshes| meshes.as_slice())
     });
     let under = drawn.unwrap_or(ir.meshes.as_slice());
-    let ground = crate::grass_load::ground_light(ir, under, room.position, &tufts);
-    let on_ground = |tufts: &mut [asset_odyssey::grass::Tuft]| {
+    let under_of = |tufts: &[asset_odyssey::grass::Tuft]| {
+        crate::grass_load::under_tufts(ir, under, room.position, tufts)
+    };
+    let under_own = under_of(&tufts);
+    let ground = crate::grass_load::ground_light(under, &tufts, &under_own);
+    let on_ground = |tufts: &mut [asset_odyssey::grass::Tuft],
+                     under: &[Option<crate::grass_load::Under>]| {
         drawn
-            .and_then(|drawn| crate::grass_load::ground_lightmap(ir, drawn, room.position, tufts))
+            .and_then(|drawn| crate::grass_load::ground_lightmap(ir, drawn, room.position, tufts, under))
             .map(|(name, places)| {
                 for (tuft, place) in tufts.iter_mut().zip(places) {
                     tuft.lightmap_uv = place;
@@ -5686,24 +5702,31 @@ fn room_grass(
                 name
             })
     };
-    let ground_lightmap = on_ground(&mut tufts);
+    let ground_lightmap = on_ground(&mut tufts, &under_own);
     let floor_wanted = setup
         .flora
         .as_ref()
         .is_some_and(|flora| flora.kinds.iter().any(|k| k.floor > 0.0));
     let blades = blades.map(|(mut blades, layer)| {
-        on_ground(&mut blades);
+        let under_blades = under_of(&blades);
+        on_ground(&mut blades, &under_blades);
         let floor = if floor_wanted {
             let replaced = crate::replacement::draw_meshes(area_data, ir, true);
-            let under = replaced
+            let floor = replaced
                 .as_deref()
                 .map_or(ir.meshes.as_slice(), |meshes| meshes.as_slice());
-            crate::grass_load::ground_texture(ir, under, room.position, &blades)
+            if std::ptr::eq(floor, under) {
+                crate::grass_load::ground_texture(floor, &under_blades)
+            } else {
+                let on_floor =
+                    crate::grass_load::under_tufts(ir, floor, room.position, &blades);
+                crate::grass_load::ground_texture(floor, &on_floor)
+            }
         } else {
             Vec::new()
         };
         BladeTufts {
-            ground: crate::grass_load::ground_light(ir, under, room.position, &blades),
+            ground: crate::grass_load::ground_light(under, &blades, &under_blades),
             tufts: blades,
             fields: Vec::new(),
             layer,
@@ -7060,14 +7083,14 @@ pub fn module_scene_with(
         plants = crate::grass_load::standing_plants(drawn, &ready.0);
         drawn.prepared = Some(ready);
     }
-    // Nothing below reads the grass, so an area without a ground chooses its
+    // Nothing below reads the tufts, so an area without a ground chooses its
     // plants while the rest is read.
-    let textures = Arc::new(textures);
     let mut choosing = None;
     if let Some(mut drawn) = grass.take_if(|g| g.flora.is_some() && g.prepared.is_none()) {
-        let textures = Arc::clone(&textures);
+        grass = Some(drawn.without_patches());
+        let unprepared = crate::grass_load::Unprepared::of(&textures, &drawn);
         choosing = Some(std::thread::spawn(move || {
-            let ready = crate::grass_load::prepare(&textures, &drawn);
+            let ready = unprepared.prepare(&drawn);
             drawn.prepared = Some(crate::grass_load::Prepared(Arc::new(ready)));
             drawn
         }));
@@ -7161,15 +7184,6 @@ pub fn module_scene_with(
             (lit, &rooms),
         ))
     });
-    if let Some(choosing) = choosing {
-        grass = Some(
-            choosing
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-        );
-    }
-    let textures = Arc::unwrap_or_clone(textures);
-    laps.lap("plants chosen");
     let mut scene = LoadedScene {
         game: Some(game),
         loose: None,
@@ -7303,6 +7317,14 @@ pub fn module_scene_with(
         Err(why) => bevy::log::warn!("built: {why}, so no built material is drawn"),
     }
     crate::area_builds::run(&mut scene, game, &mut laps);
+    if let Some(choosing) = choosing {
+        scene.grass = Some(
+            choosing
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        );
+    }
+    laps.lap("plants chosen");
     Ok(scene)
 }
 
