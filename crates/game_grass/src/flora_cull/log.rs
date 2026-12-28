@@ -209,13 +209,16 @@ fn report(copied: &Copied, (draws, drawn): &(Vec<u32>, Vec<u64>), data: &[u8]) {
         for (pass, pass_name) in PASS_NAMES.iter().enumerate() {
             let at = view * PASSES + pass;
             let issued = draws
-                .get(at + usize::from(hangs) * MOST_VIEWS * PASSES).copied().unwrap_or(0);
+                .get(at + usize::from(hangs) * MOST_VIEWS * PASSES)
+                .copied()
+                .unwrap_or(0);
             if issued == 0 {
                 continue;
             }
             let (mut kept, mut kept_triangles, mut kept_corners) = (0u64, 0u64, 0u64);
             let (mut whole, mut padded) = (0u64, 0u64);
-            for (patch, &(first, count, plants, longest, own)) in copied.patches.iter().enumerate() {
+            for (patch, &(first, count, plants, longest, own)) in copied.patches.iter().enumerate()
+            {
                 let bits = drawn
                     .get(at * copied.words + patch / 64)
                     .copied()

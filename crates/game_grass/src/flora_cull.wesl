@@ -29,6 +29,9 @@
 // simple form, and `form.y` how many times as far the change ends. The
 // scene camera's are used in its cascades too, so a plant's shadow has the
 // plant's form.
+// `form.z` is how far a hanging leaf one metre wide is when its cluster turns
+// to its simple form, and `form.w` when clusters start to be left out (0:
+// never).
 struct View {
     planes: array<vec4<f32>, 6>,
     eye: vec4<f32>,
@@ -72,6 +75,8 @@ struct Square {
 // far card (a piece that lies on the ground, changing over a band).
 // `shadow.w` is the width of its blades (metres, times the plant's own dice)
 // when its far list holds its simple form, 0 for every other plant.
+// A hanging leaf cluster has `LEAF` in `lists`, the width of its leaves in
+// `shadow.w` and a number from 0 to 1 of its own in `shadow.y`.
 struct Plant {
     base: vec4<f32>,
     lift: f32,
@@ -110,6 +115,12 @@ const NO_LIST: u32 = 0xffffu;
 const FORM_SHIFT: u32 = 23u;
 const FORM_WHOLE: u32 = 255u;
 const LANES: u32 = 64u;
+const LEAF: u32 = 0x8000u;
+// The least share of the clusters that is left far away.
+const LEAF_LEAST: f32 = 0.25;
+// A cluster's size (times 1 / `LEAF_SIZES`) in its form bits, 0 for its own.
+const LEAF_SIZES: f32 = 127.0;
+const LEAF_GROWN: f32 = 3.0;
 
 fn in_view(view: View, middle: vec3<f32>, reach: vec3<f32>) -> bool {
     for (var i = 0u; i < 6u; i++) {
@@ -191,8 +202,24 @@ fn cull(
         if !flat && (distance2 >= plant.base.w || (shadow && distance2 >= plant.shadow.x)) {
             continue;
         }
+        let leaf = (plant.lists & LEAF) != 0u;
+        var radius = plant.radius;
+        var size = 0u;
+        if leaf && view.form.w > 0.0 {
+            // The clusters that are left cover what all of them did. One that
+            // is about to be left out shrinks first.
+            let share = clamp(view.form.w * plant.shadow.w / sqrt(distance2), LEAF_LEAST, 1.0);
+            if share < 1.0 {
+                if plant.shadow.y >= share {
+                    continue;
+                }
+                let left = smoothstep(0.0, 0.1, share - plant.shadow.y);
+                size = max(u32(round(LEAF_SIZES * left / sqrt(share))), 1u);
+                radius *= LEAF_GROWN;
+            }
+        }
         let centre = (m * vec4<f32>(plant.base.xyz + vec3<f32>(0.0, 0.0, plant.lift), 1.0)).xyz;
-        if !in_view_sphere(view, centre, plant.radius) {
+        if !in_view_sphere(view, centre, radius) {
             continue;
         }
         let plant_depth = dot(view.depth.xyz, centre) - view.depth.w;
@@ -202,6 +229,13 @@ fn cull(
         let bits = plant.lists;
         var own = index - patch_first;
         let far = bits >> 16u;
+        if leaf {
+            let simple = far != NO_LIST && distance2 > pow(view.form.z * plant.shadow.w, 2.0);
+            let global = square.range.z + select(bits & (LEAF - 1u), far, simple);
+            let slot = atomicAdd(&args[view_index * lists + global].instance_count, 1u);
+            visible[view_index * region + list_starts[global] + slot] = own | (size << FORM_SHIFT);
+            continue;
+        }
         let starts = view.form.x * plant.shadow.w;
         if far != NO_LIST && starts > 0.0 {
             let changed = (sqrt(distance2) / starts - 1.0) / (view.form.y - 1.0);

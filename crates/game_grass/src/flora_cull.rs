@@ -39,7 +39,8 @@
 //! and the same buffers. All leaves of one room, lightmap and kind are one
 //! patch, and each of their chunks is a square. A leaf's sphere takes the
 //! place of a plant's, and one call draws all lists of a patch where the
-//! device allows it (`CullGpu::joined`).
+//! device allows it (`CullGpu::joined`). A cluster whose leaves are small on
+//! the screen is drawn in its simple form (`leaf_sheets`, `LEAF_SIMPLE_PX`).
 //!
 //! The plants kept are drawn by the same shader as before, so the picture
 //! does not change. A view that is not the scene camera nor one of its
@@ -251,6 +252,47 @@ fn dice(at: [f32; 3]) -> f32 {
         h ^= h >> 15;
     }
     (h >> 8) as f32 / 16_777_216.0
+}
+
+/// A hanging leaf cluster is drawn in its simple form where its leaves are
+/// fewer pixels wide than this. `KJK_HANG_SIMPLE_PX` sets another width, and 0
+/// keeps the full forms.
+const LEAF_SIMPLE_PX: f32 = 4.0;
+/// Where the leaves are fewer pixels wide than this, only a share of the
+/// clusters is drawn, each one larger. It is a trial and off, because far
+/// strands look dotted with it. `KJK_HANG_THIN_PX=2` turns it on.
+const LEAF_THIN_PX: f32 = 0.0;
+/// A plant's list number has this bit when it is a hanging leaf cluster.
+const LEAF: u32 = 0x8000;
+/// How many times its radius a thinned cluster can reach from its middle:
+/// it is drawn up to twice as large, about its anchor.
+const LEAF_GROWN: f32 = 3.0;
+
+/// A width in pixels from the environment variable `name`.
+fn asked_px(name: &str, usual: f32) -> f32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|px| px.trim().parse().ok())
+        .unwrap_or(usual)
+}
+
+fn leaf_simple_px() -> f32 {
+    static PX: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *PX.get_or_init(|| asked_px("KJK_HANG_SIMPLE_PX", LEAF_SIMPLE_PX))
+}
+
+fn leaf_thin_px() -> f32 {
+    static PX: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *PX.get_or_init(|| asked_px("KJK_HANG_THIN_PX", LEAF_THIN_PX))
+}
+
+/// A hanging leaf cluster: the sphere round it, its shape's number and the
+/// width of its leaves (metres).
+pub struct Leaf {
+    pub middle: Vec3,
+    pub radius: f32,
+    pub shape: u32,
+    pub wide: f32,
 }
 
 /// A shaped patch's plants for the cull (`CullBlock`).
@@ -470,12 +512,12 @@ impl CullBlock {
         }
     }
 
-    /// The cull's view of hanging leaves, drawn within `far` metres. Each
-    /// leaf is the middle and the radius of its sphere and its shape's
-    /// number, sorted by square, and `squares` holds the number of leaves of
-    /// each. `lists` are the shapes' in `indices`.
+    /// The cull's view of hanging leaves, drawn within `far` metres and
+    /// sorted by square. `squares` holds the number of leaves of each.
+    /// `lists` are the shapes' in `indices`, then their simple forms', which
+    /// have no vertices for a shape without one.
     pub fn of_leaves(
-        leaves: &[(Vec3, f32, u32)],
+        leaves: &[Leaf],
         squares: &[u32],
         mut lists: Vec<List>,
         indices: Arc<Vec<u32>>,
@@ -487,14 +529,32 @@ impl CullBlock {
             list.capacity = 0;
         }
         let mut plants = Vec::with_capacity(leaves.len());
-        for &(middle, radius, shape) in leaves {
-            lists[shape as usize].capacity += 1;
+        let shapes = lists.len() as u32 / 2;
+        let grown = if leaf_thin_px() > 0.0 {
+            LEAF_GROWN
+        } else {
+            1.0
+        };
+        for &Leaf {
+            middle,
+            radius,
+            shape,
+            wide,
+        } in leaves
+        {
             let far = far + radius;
-            let reach = &mut reaches[shape as usize];
-            reach.low = reach.low.min(middle);
-            reach.high = reach.high.max(middle);
-            reach.far = reach.far.max(far);
-            reach.until = f32::INFINITY;
+            let simple = shape + shapes;
+            let turns = leaf_simple_px() > 0.0 && lists[simple as usize].vertices > 0;
+            for list in std::iter::once(shape).chain(turns.then_some(simple)) {
+                lists[list as usize].capacity += 1;
+                let reach = &mut reaches[list as usize];
+                reach.low = reach.low.min(middle);
+                reach.high = reach.high.max(middle);
+                reach.far = reach.far.max(far);
+                reach.until = f32::INFINITY;
+            }
+            let dice = dice(middle.to_array());
+            let simple = if turns { simple } else { NO_LIST };
             plants.push([
                 middle.x,
                 middle.y,
@@ -503,11 +563,11 @@ impl CullBlock {
                 0.0,
                 radius,
                 0.0,
-                f32::from_bits(shape | (NO_LIST << 16)),
+                f32::from_bits(shape | LEAF | (simple << 16)),
                 0.0,
+                dice,
                 0.0,
-                0.0,
-                0.0,
+                wide,
             ]);
         }
         let mut first = 0;
@@ -521,9 +581,11 @@ impl CullBlock {
                     first,
                     count,
                 };
-                for &(middle, radius, _) in &leaves[first as usize..(first + count) as usize] {
-                    square.low = square.low.min(middle - radius);
-                    square.high = square.high.max(middle + radius);
+                for &Leaf { middle, radius, .. } in
+                    &leaves[first as usize..(first + count) as usize]
+                {
+                    square.low = square.low.min(middle - grown * radius);
+                    square.high = square.high.max(middle + grown * radius);
                     square.far2 = square.far2.max((far + radius).powi(2));
                 }
                 first += count;
@@ -1019,7 +1081,9 @@ fn band_of(
 /// A view's frustum planes and eye as `flora_cull.wesl`'s `View`, the eye's
 /// w 1 for a shadow cascade, and a cascade's `band`, below whose 16 m
 /// squares a shadow can fall `fall` metres. `form` is how far a blade one
-/// metre wide is when its plant starts to change to its simple form.
+/// metre wide is when its plant starts to change to its simple form. `leaf`
+/// is how far a hanging leaf one metre wide is when its cluster turns to its
+/// simple form, and when clusters start to be left out (0: never).
 fn view_bytes(
     frustum: &Frustum,
     eye: Vec3,
@@ -1027,6 +1091,7 @@ fn view_bytes(
     band: Option<Band>,
     fall: f32,
     form: f32,
+    leaf: Vec2,
     out: &mut Vec<u8>,
 ) {
     for half in &frustum.half_spaces {
@@ -1060,7 +1125,7 @@ fn view_bytes(
     for value in [near, far, per_metre, fall] {
         out.extend(value.to_le_bytes());
     }
-    for value in [form, FORM_CHANGE, 0.0, 0.0] {
+    for value in [form, FORM_CHANGE, leaf.x, leaf.y] {
         out.extend(value.to_le_bytes());
     }
 }
@@ -1104,6 +1169,9 @@ fn prepare(
         let form = simple_px().map_or(0.0, |px| {
             0.5 * view.viewport.w as f32 * view.clip_from_view.y_axis.y / px
         });
+        let pixels = 0.5 * view.viewport.w as f32 * view.clip_from_view.y_axis.y;
+        let reach = |px: f32| if px > 0.0 { pixels / px } else { 0.0 };
+        let leaf = Vec2::new(reach(leaf_simple_px()), reach(leaf_thin_px()));
         judged.push((view.world_from_view.translation(), form));
         frusta.push(Some(*frustum));
         let mut bytes = Vec::with_capacity(VIEW_BYTES);
@@ -1114,6 +1182,7 @@ fn prepare(
             None,
             0.0,
             form,
+            leaf,
             &mut bytes,
         );
         let world_from_view = view.world_from_view;
@@ -1150,6 +1219,7 @@ fn prepare(
                 band,
                 gpu.fall.max(SHADOW_DROP_M),
                 form,
+                leaf,
                 &mut bytes,
             );
             judged.push((eye, form));
@@ -1221,12 +1291,13 @@ fn prepare(
     }
     gpu.seen.clear();
     for (&(eye, _), frustum) in judged.iter().zip(&frusta).take(placed.len()) {
-        gpu.seen.extend(cpu.patches.iter().map(|(_, block)| match frustum {
-            Some(frustum) if block.hangs => {
-                block.seen(frustum, eye, &cpu.frame.world_from_local)
-            }
-            _ => !block.hangs,
-        }));
+        gpu.seen
+            .extend(cpu.patches.iter().map(|(_, block)| match frustum {
+                Some(frustum) if block.hangs => {
+                    block.seen(frustum, eye, &cpu.frame.world_from_local)
+                }
+                _ => !block.hangs,
+            }));
     }
     gpu.view_names = placed.iter().map(|(.., name)| *name).collect();
     gpu.views = views_now;
@@ -1335,8 +1406,10 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
         }
         for plant in &block.plants {
             let mut plant = *plant;
-            // How far below its point its shadow can fall.
-            plant[9] = plant[2] - lowest + SHADOW_DROP_M;
+            if !block.hangs {
+                // How far below its point its shadow can fall.
+                plant[9] = plant[2] - lowest + SHADOW_DROP_M;
+            }
             for value in plant {
                 plants.extend(value.to_le_bytes());
             }

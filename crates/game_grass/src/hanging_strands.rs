@@ -26,12 +26,13 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use kjk_game::display::Display;
+use kjk_game::leaf_sheets;
 use kjk_game::hanging::{self, HangingBake, HangingKind, HangingRules, HangingView, ObjVariant};
 use kjk_game::scene::{self, Culling, PrimaryScene};
 use kjk_game::shading_file::HangLook;
 use kjk_game::viewer::LoadedScene;
 
-use crate::flora_cull::{CullBlock, FloraCull, FloraCullGeneration, List};
+use crate::flora_cull::{CullBlock, FloraCull, FloraCullGeneration, Leaf, List};
 use crate::{
     ALPHA_TEST, BAKED, CLOCK, FOGGED, GrassMaterial, GrassParams, HANG_ART, HANG_NORMAL,
     HANG_ROUGH, LIGHTMAPPED, LINEAR_LIGHTMAP, STRAND_INFO, STRAND_MODE_LEAF, STRAND_MODE_LEAF_CULLED, STRAND_MODE_STEM,
@@ -216,36 +217,80 @@ fn culled() -> bool {
 
 /// The variants' triangles as numbers of the corners in the kind's shape
 /// buffer, where equal corners of a variant share the first one's number,
-/// and each variant's list.
-fn leaf_indices(variants: &[ObjVariant], max_corners: usize) -> (Vec<u32>, Vec<List>) {
-    let mut indices = Vec::new();
-    let mut lists = Vec::new();
-    for (number, variant) in variants.iter().enumerate() {
-        let first = indices.len() as u32;
-        let mut own: HashMap<[u32; 9], u32> = HashMap::new();
-        for corner in 0..variant.positions.len() {
-            let ([x, y, z], [i, j, k], [u, v]) = (
-                variant.positions[corner],
-                variant.normals[corner],
-                variant.uvs[corner],
+/// and each variant's list, then each variant's list of its simple form.
+struct LeafForms {
+    indices: Vec<u32>,
+    lists: Vec<List>,
+    /// The width of each variant's leaves (metres).
+    wide: Vec<f32>,
+    /// The simple forms' corners (`build_leaf_shape_buffer`).
+    simple: Vec<(usize, usize, Vec3)>,
+}
+
+impl LeafForms {
+    fn of(variants: &[ObjVariant]) -> LeafForms {
+        let max_corners = variants
+            .iter()
+            .map(|v| v.positions.len())
+            .max()
+            .unwrap_or(0);
+        let mut simple = Vec::new();
+        let mut indices = Vec::new();
+        let mut lists = Vec::new();
+        let (mut simple_lists, mut wide) = (Vec::new(), Vec::new());
+        for (number, variant) in variants.iter().enumerate() {
+            let first = indices.len() as u32;
+            let mut own: HashMap<[u32; 9], u32> = HashMap::new();
+            for corner in 0..variant.positions.len() {
+                let ([x, y, z], [i, j, k], [u, v]) = (
+                    variant.positions[corner],
+                    variant.normals[corner],
+                    variant.uvs[corner],
+                );
+                let bits = [x, y, z, i, j, k, u, v, variant.sway[corner]].map(f32::to_bits);
+                let at = (number * max_corners + corner) as u32;
+                indices.push(*own.entry(bits).or_insert(at));
+            }
+            lists.push(List {
+                vertices: variant.positions.len() as u32,
+                capacity: 0,
+                first,
+                corners: own.len() as u32,
+            });
+            let form = leaf_sheets::simplify(leaf_sheets::Triangles {
+                places: &variant.positions,
+                uvs: &variant.uvs,
+            });
+            wide.push(form.wide);
+            simple_lists.push(List {
+                vertices: form.triangles.len() as u32,
+                capacity: 0,
+                first: indices.len() as u32,
+                corners: form.corners.len() as u32,
+            });
+            let at = (variants.len() * max_corners + simple.len()) as u32;
+            indices.extend(form.triangles.iter().map(|corner| at + corner));
+            simple.extend(
+                form.corners
+                    .iter()
+                    .map(|&(from, place)| (number, from as usize, place)),
             );
-            let bits = [x, y, z, i, j, k, u, v, variant.sway[corner]].map(f32::to_bits);
-            let at = (number * max_corners + corner) as u32;
-            indices.push(*own.entry(bits).or_insert(at));
         }
-        lists.push(List {
-            vertices: variant.positions.len() as u32,
-            capacity: 0,
-            first,
-            corners: own.len() as u32,
-        });
+        lists.extend(simple_lists);
+        LeafForms {
+            indices,
+            lists,
+            wide,
+            simple,
+        }
     }
-    (indices, lists)
 }
 
 struct KindLeafAssets {
     indices: Arc<Vec<u32>>,
     lists: Vec<List>,
+    /// How wide each variant's leaves are (metres).
+    wide: Vec<f32>,
     /// Each variant's own corners.
     corners: Vec<u32>,
     root_points: Vec<Vec<Vec3>>,
@@ -488,8 +533,12 @@ fn leaf_size_class(count: usize) -> usize {
     count.div_ceil(step) * step
 }
 
+/// The variants' corners, `max_corners` for each, then the corners `simple` of
+/// their simple forms, each the variant and the corner it comes from and its
+/// place.
 fn build_leaf_shape_buffer(
     variants: &[ObjVariant],
+    simple: &[(usize, usize, Vec3)],
     buffers: &mut Assets<ShaderBuffer>,
 ) -> (Handle<ShaderBuffer>, usize) {
     let max_corners = variants
@@ -500,7 +549,7 @@ fn build_leaf_shape_buffer(
     // Header: 1 x vec4<u32> = [max_corners, num_variants, 0, 0] (16 bytes),
     // followed by num_variants * max_corners * GpuLeafVert (48 bytes each).
     let header_bytes = 16usize;
-    let vert_count = variants.len() * max_corners;
+    let vert_count = variants.len() * max_corners + simple.len();
     let total_bytes = header_bytes + vert_count * std::mem::size_of::<GpuLeafVert>();
     let mut raw = vec![0u8; total_bytes];
 
@@ -510,10 +559,14 @@ fn build_leaf_shape_buffer(
     }
 
     let mut offset = header_bytes;
-    for variant in variants {
-        for c in 0..max_corners {
+    let corners = variants
+        .iter()
+        .flat_map(|variant| (0..max_corners).map(move |c| (variant, c, None)))
+        .chain(simple.iter().map(|&(variant, c, place)| (&variants[variant], c, Some(place))));
+    for (variant, c, place) in corners {
+        {
             let v = if c < variant.positions.len() {
-                let p = variant.positions[c];
+                let p = place.map_or(variant.positions[c], |place| place.to_array());
                 let n = variant.normals[c];
                 let uv = variant.uvs[c];
                 let sway = variant.sway[c];
@@ -670,8 +723,21 @@ fn spawn_strands_and_leaves(
             && let Some(mesh_rel) = kind.mesh.as_deref()
             && let Some(variants) = hanging::load_obj_variants(&mroot.join(mesh_rel))
         {
-            let (shape_buf, max_corners) = build_leaf_shape_buffer(&variants, buffers);
-            let (indices, lists) = leaf_indices(&variants, max_corners);
+            let forms = LeafForms::of(&variants);
+            let (shape_buf, max_corners) =
+                build_leaf_shape_buffer(&variants, &forms.simple, buffers);
+            let LeafForms {
+                indices,
+                lists,
+                wide,
+                simple,
+            } = forms;
+            bevy::log::info!(
+                "hanging forms: {}: triangles {:?}, leaves {:?} m wide",
+                kind.name,
+                lists.iter().map(|list| list.vertices / 3).collect::<Vec<_>>(),
+                wide
+            );
             if max_corners > 0 {
                 let art = load_tex_handle(
                     mroot,
@@ -703,6 +769,7 @@ fn spawn_strands_and_leaves(
                 Some(KindLeafAssets {
                     indices: Arc::new(indices),
                     lists,
+                    wide,
                     root_points: if kind.name == "ivy-fork" {
                         variants.iter().map(footprint).collect()
                     } else {
@@ -714,7 +781,14 @@ fn spawn_strands_and_leaves(
                     variant_count: variants.len(),
                     extents: variants
                         .iter()
-                        .map(|variant| Extent::of_points(&variant.positions))
+                        .enumerate()
+                        .map(|(number, variant)| {
+                            let mut extent = Extent::of_points(&variant.positions);
+                            for (_, _, place) in simple.iter().filter(|corner| corner.0 == number) {
+                                extent.add(*place, Vec3::ZERO);
+                            }
+                            extent
+                        })
                         .collect(),
                     art,
                     normal,
@@ -1433,12 +1507,17 @@ fn spawn_strands_and_leaves(
             bevy::light::NotShadowCaster,
         ));
         if culled() {
-            let leaves: Vec<(Vec3, f32, u32)> = instances
+            let leaves: Vec<Leaf> = instances
                 .iter()
                 .map(|leaf| {
                     let variant = leaf.variant().min(assets.extents.len() - 1);
                     let (middle, radius) = leaf.sphere(&assets.extents[variant]);
-                    (middle, radius * 1.001 + 0.005, variant as u32)
+                    Leaf {
+                        middle,
+                        radius: radius * 1.001 + 0.005,
+                        shape: variant as u32,
+                        wide: assets.wide[variant] * leaf.anchor_scale[3].abs(),
+                    }
                 })
                 .collect();
             let block = CullBlock::of_leaves(

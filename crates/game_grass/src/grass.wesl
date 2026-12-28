@@ -1451,6 +1451,9 @@ fn strand_ribbon(world_from_local: mat4x4<f32>, a: Attributes, eye: vec3<f32>, s
 @if(GRASS_HANG_LEAF) {
 // The leaf's number in a list of the cull (`flora_cull.wesl`).
 const HANG_NUMBER: u32 = 0x7fffffu;
+// The cluster's size beside its number (`flora_cull.wesl`'s `LEAF_SIZES`).
+const HANG_SIZE_SHIFT: u32 = 23u;
+const HANG_SIZES: f32 = 127.0;
 
 struct HangLeafVert {
     pos_sway: vec4<f32>,
@@ -1563,7 +1566,11 @@ fn no_leaf() -> HangLeafPos {
 
 fn hang_leaf_of(world_from_local: mat4x4<f32>, a: Attributes) -> HangLeafPos {
 @if(HANG_CULLED) {
-    let inst = hang_leaves[a.slot & HANG_NUMBER];
+    var inst = hang_leaves[a.slot & HANG_NUMBER];
+    let size = a.slot >> HANG_SIZE_SHIFT;
+    if size != 0u {
+        inst.anchor_scale.w *= f32(size) / HANG_SIZES;
+    }
     return hang_leaf_eval(world_from_local, inst, hang_leaf_shapes.verts[a.vertex_index], inst.rock_len.w);
 } @else {
     let vertex_index = leaf_corner_of(a);
