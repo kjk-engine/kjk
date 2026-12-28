@@ -988,9 +988,10 @@ pub struct OdysseyBound {
     #[texture(70, filterable = false, visibility(fragment))]
     hiz: Handle<Image>,
     /// The shade of the clouds (`kjk_game::cloud_shade`), which only the
-    /// shaders of an area with clouds read.
+    /// shaders of an area with clouds read. Sampled with
+    /// `water_sdf_sampler`: a stage may have 16 samplers, and the ground's
+    /// materials have them all.
     #[texture(88, visibility(fragment))]
-    #[sampler(89, visibility(fragment))]
     cloud_shade: Handle<Image>,
     /// In a look-dev build, the look-dev values: the spare values, then the
     /// numbers of the armed functions (`lookdev::VALUES`).

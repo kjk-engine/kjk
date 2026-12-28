@@ -8,10 +8,10 @@
 // others.
 
 import kjk::odyssey_bindings::{probe_list};
+@if(CLOUD_SHADE) import kjk::odyssey_bindings::{water_sdf_sampler};
 
 @if(CLOUD_SHADE) {
 @group(constants::MATERIAL_BIND_GROUP) @binding(88) var cloud_shade_texture: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(89) var cloud_shade_sampler: sampler;
 
 /// How wide the map is, in metres (`cloud_shade::LAND_M`).
 const CLOUD_LAND_M: f32 = 4096.0;
@@ -28,8 +28,8 @@ fn cloud_shade_uv(position: vec3<f32>, way: vec3<f32>) -> vec2<f32> {
 /// of every branch and before it asks for a sun's light.
 fn stand_under_clouds(position: vec3<f32>) {
     clouds_let = vec2<f32>(
-        textureSampleLevel(cloud_shade_texture, cloud_shade_sampler, cloud_shade_uv(position, probe_list.sun_way.xyz), 0.0).x,
-        textureSampleLevel(cloud_shade_texture, cloud_shade_sampler, cloud_shade_uv(position, probe_list.sun2_way.xyz), 0.0).y,
+        textureSampleLevel(cloud_shade_texture, water_sdf_sampler, cloud_shade_uv(position, probe_list.sun_way.xyz), 0.0).x,
+        textureSampleLevel(cloud_shade_texture, water_sdf_sampler, cloud_shade_uv(position, probe_list.sun2_way.xyz), 0.0).y,
     );
 }
 }
