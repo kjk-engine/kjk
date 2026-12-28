@@ -94,8 +94,9 @@ use sim::combat::{Fighter, Sheath};
 use sim::skeleton::Hand;
 use vfs::resolver::Resolver;
 
+use crate::hilt_stow::hang::Pose;
 use crate::hilt_stow::swing::{self, Swing};
-use crate::hilt_stow::{HiltStowShape, HipMount};
+use crate::hilt_stow::{self, HiltStowShape, HipMount, HipRig};
 use crate::scene::LiveBlades;
 use crate::settled::{InHand, InHands, Shape};
 use crate::stow_fit::{ClothesMount, Follow, Rests, StandOff};
@@ -1852,7 +1853,7 @@ pub fn arm(
             // A short lightsaber's single blade has shorter planes.
             let short = matches!(specs.as_slice(), [one] if one.length < SHORT_PLANES_BELOW);
             let all: Vec<BladeSpec> = specs.iter().chain(&sides).cloned().collect();
-            held.stow = Some(HiltStowShape::of(&hilt, &all, short));
+            held.stow = Some(hilt_stow::shape(&hilt, &all, short));
             placed.ir = hilt;
             // A lightsaber's power is its JA blade, lit as the sim lights it.
             held.power = None;
@@ -2480,6 +2481,8 @@ struct Wield {
     beside: Option<ClothesMount>,
     /// Its swing on the belt loop while it hangs there (`hilt_stow::swing`).
     swing: Option<Swing>,
+    /// Where it hangs from its loop now, without the loose cloth below it.
+    hanging: Option<Pose>,
     /// It was just put on the belt from the hand: its swing starts by
     /// settling against the leg.
     settle: bool,
@@ -2500,6 +2503,27 @@ impl Wield {
             _ => true,
         }
     }
+
+    /// Whether it is a hilt that hangs from a belt loop now.
+    fn on_loop(&self) -> bool {
+        let hangs = self.hung == Hung::Belt && !self.away;
+        hangs && self.stow.is_some() && self.hip.is_some() && self.follow.is_none()
+    }
+}
+
+/// A hilt that hangs from a belt loop, as the body and its own swing hold it.
+/// The loose cloth below it turns it farther outward (`loose_parts`).
+#[derive(Clone, Copy, Debug)]
+pub struct HangingHilt {
+    /// The model's root entity, and the node of the pelvis above it.
+    pub root: Entity,
+    pub node: Entity,
+    pub rig: &'static HipRig,
+    pub shape: HiltStowShape,
+    /// 0 on the right side and 1 on the left one.
+    pub side: usize,
+    /// How it hangs, in the hip frame.
+    pub pose: Pose,
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -2767,12 +2791,14 @@ impl Wielded {
     /// The node that each weapon hangs on now, held or stowed, with the ends
     /// and the radius of a capsule around the weapon in the space of that node.
     /// A lit blade has a capsule of its own. Loose cloth keeps off them
-    /// (`loose_parts`).
+    /// (`loose_parts`). A hilt that hangs from a belt loop is not among them,
+    /// because it lies on the cloth (`hanging_hilts`).
     pub fn weapon_capsules(&self) -> Vec<(Entity, [Vec3; 2], f32)> {
         /// The length and the radius of a lit blade, in metres.
         const BLADE: (f32, f32) = (1.0, 0.02);
         let mut out = Vec::new();
-        for wield in self.slots.iter().flatten().filter(|wield| !wield.away) {
+        let carried = |wield: &&Wield| !wield.away && !wield.on_loop();
+        for wield in self.slots.iter().flatten().filter(carried) {
             let (node, local) = match wield.hung {
                 Hung::Hand => None,
                 Hung::Belt => wield.belt,
@@ -2797,6 +2823,23 @@ impl Wielded {
             }
         }
         out
+    }
+
+    /// The hilts that hang from a belt loop now, for the loose cloth below them
+    /// (`loose_parts`).
+    pub fn hanging_hilts(&self) -> impl Iterator<Item = HangingHilt> + '_ {
+        (self.slots.iter().enumerate()).filter_map(|(side, wield)| {
+            let wield = wield.as_ref().filter(|wield| wield.on_loop())?;
+            let hip = wield.hip?;
+            Some(HangingHilt {
+                root: wield.root,
+                node: hip.pelvis,
+                rig: hip.rig,
+                shape: wield.stow?,
+                side,
+                pose: wield.hanging?,
+            })
+        })
     }
 
     /// Rebinds any held/stowed weapon anchor referencing `old` onto `new`
@@ -2924,6 +2967,7 @@ impl Wielded {
                 beside: hands.beside[at].filter(|_| hip.is_some()),
                 stand_off: None,
                 swing: None,
+                hanging: None,
                 settle: false,
                 shape: armed.shape,
                 grasped: false,
@@ -3405,7 +3449,7 @@ impl Wielded {
                 continue;
             };
             if wield.hung != Hung::Belt || wield.away || !wield.fitted(slot) {
-                wield.swing = None;
+                (wield.swing, wield.hanging) = (None, None);
                 continue;
             }
             let side = usize::from(slot == 1);
@@ -3450,9 +3494,10 @@ impl Wielded {
                 }
                 None => pose,
             };
-            let place = pose.transform(&shape, hip.rig);
-            // Loose cloth keeps off the hilt where it hangs now
-            // (`weapon_capsules`).
+            let place = hilt_stow::placed(&pose, &shape, hip.rig);
+            // The hilt then turns outward until it lies on the loose cloth
+            // (`hanging_hilts`).
+            wield.hanging = Some(pose);
             if let Some((_, belt)) = &mut wield.belt {
                 *belt = place;
             }

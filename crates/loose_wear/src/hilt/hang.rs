@@ -1,8 +1,10 @@
 //! The resting pose of a hilt on the belt, worked out each frame from the
 //! posed body with no state of its own (`rest_pose`).
 
-use bevy::prelude::*;
+use glam::{Mat3, Quat, Vec3};
+use loose::Frame;
 
+use super::fit::Fit;
 use super::{HiltKind, HiltStowShape, HipRig, Tapered, closest_between_tapered};
 
 /// How long the belt loop is (metres): the hilt's collar hangs this far
@@ -89,30 +91,32 @@ pub(super) fn leaning(
 /// (`HipRig`): the capsules the hilt is kept clear of, and the way down.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Around {
+    /// The hilt's fit to the body in the rest pose.
+    pub fit: Fit,
     pub capsules: Vec<Tapered>,
     pub down: Vec3,
 }
 
 impl Around {
-    /// The body around the hilt on `side`, with the thigh and the shin at
-    /// `thigh` and `shin` in the pelvis node's space and the world's down
-    /// at `gravity` in the hip frame (unit length). The shin is left out for
-    /// a hilt that does not reach it (`SHIN_FROM_BELOW`).
+    /// The body around the hilt on `side`, whose fit is `fit`. `legs` takes a
+    /// point of the thigh node's space, and one of the shin node's, into the
+    /// pelvis node's space. The world's down is at `gravity` in the hip frame (unit
+    /// length). The shin is left out for a hilt that does not reach it
+    /// (`SHIN_FROM_BELOW`).
     pub fn of(
         rig: &HipRig,
         shape: &HiltStowShape,
-        side: usize,
-        (thigh, shin): (Transform, Transform),
+        (side, fit): (usize, Fit),
+        legs: [&dyn Fn(Vec3) -> Vec3; 2],
         gravity: Vec3,
     ) -> Around {
         let to_hip = rig.turn.inverse();
-        let placed = |capsule: &Tapered, at: Transform| Tapered {
-            ends: capsule.ends.map(|end| to_hip * at.transform_point(end)),
+        let placed = |capsule: &Tapered, leg: usize| Tapered {
+            ends: capsule.ends.map(|end| to_hip * legs[leg](end)),
             radii: capsule.radii,
         };
         // Each capsule is as much narrower as the hilt's fit to the skin
         // asks (`Fit::narrower`), so the fitted resting pose clears it.
-        let fit = super::fit::of(rig, shape, side);
         let narrowed = |capsule: Tapered, which: usize| Tapered {
             radii: capsule
                 .radii
@@ -121,12 +125,13 @@ impl Around {
         };
         let mut capsules = vec![
             narrowed(rig.hips, 0),
-            narrowed(placed(&rig.thigh[side], thigh), 1),
+            narrowed(placed(&rig.thigh[side], 0), 1),
         ];
         if reaches_shin(shape) {
-            capsules.push(narrowed(placed(&rig.shin[side], thigh * shin), 2));
+            capsules.push(narrowed(placed(&rig.shin[side], 1), 2));
         }
         Around {
+            fit,
             capsules,
             down: blended_down(gravity),
         }
@@ -229,14 +234,14 @@ impl Pose {
 
     /// The hilt model's place in the pelvis node's space, its axis through
     /// `top` and `along`, its side `roll` faces turned to the body.
-    pub fn transform(&self, shape: &HiltStowShape, rig: &HipRig) -> Transform {
+    pub fn place(&self, shape: &HiltStowShape, rig: &HipRig) -> Frame {
         let x = -self.out;
         let z = self.along;
         let y = z.cross(x);
         let turn = Quat::from_mat3(&Mat3::from_cols(x, y, z)) * Quat::from_rotation_z(shape.roll);
         let pivot = Vec3::new(shape.axis.x, shape.axis.y, shape.z_top + shape.d_above);
         let at = self.top - turn * pivot;
-        Transform::from_translation(rig.turn * at).with_rotation((rig.turn * turn).normalize())
+        Frame::new(rig.turn * at, (rig.turn * turn).normalize())
     }
 }
 
@@ -248,13 +253,13 @@ pub fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
 
 /// The hilt's resting pose on `side` of `rig`, with the body posed as
 /// `around` has it: hung from its fitted belt loop, leaning back and out as
-/// fitted to the body's skin (`fit::of`), turned
+/// fitted to the body's skin (`Around::fit`), turned
 /// further out and back as little as keeps it clear of the hips, thigh
 /// and shin, by a smooth maximum of the two turns.
 pub fn rest_pose(shape: &HiltStowShape, rig: &HipRig, side: usize, around: &Around) -> Pose {
     let down = around.down;
     // The belt loop and the lean at rest are fitted to the body's skin.
-    let fit = super::fit::of(rig, shape, side);
+    let fit = around.fit;
     let (toward, lean, outward) = leaning(rig, side, down, fit.lean);
     let at = |degrees: f32| {
         let (sin, cos) = degrees.to_radians().sin_cos();

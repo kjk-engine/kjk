@@ -44,7 +44,7 @@ const ALL: u32 = 4;
 
 /// Where both cannot hold, the lengths count. These are the most passes for them alone,
 /// and the greatest length after them, as a share of the length at rest.
-pub(super) const LAST: u32 = 40;
+pub(super) const LAST: u32 = 80;
 pub(super) const LONGEST: f32 = 1.045;
 
 /// Four pairs of guide points without a common point.

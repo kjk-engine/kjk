@@ -303,8 +303,14 @@ impl Wearing {
     /// The weapons and other stiff objects that the loose cloth of remade
     /// garments keeps off.
     pub fn set_props(&mut self, props: &[Prop]) {
+        self.set_weapons(props, &[]);
+    }
+
+    /// The same with the hilts on the belt in `belt`. A skirt does not feel them, because they
+    /// lie on it (`hilt::lift`).
+    pub fn set_weapons(&mut self, props: &[Prop], belt: &[Prop]) {
         if let Some(drape) = &mut self.drape {
-            drape.set_props(props);
+            drape.set_weapons(props, belt);
         }
     }
 

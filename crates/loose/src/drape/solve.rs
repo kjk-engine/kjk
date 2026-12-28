@@ -1848,7 +1848,7 @@ impl Drape {
                 let near = rods.near(p, Vec3A::ZERO, TELLS);
                 for (at, votes) in votes.iter_mut().enumerate().skip(4 * first).take(4) {
                     let slot = s * count + at;
-                    if near & (1 << (at % 4)) == 0 {
+                    if near & (1 << (at % 4)) == 0 || self.props[at].on_belt {
                         self.over[slot] = 0;
                         continue;
                     }
@@ -1942,7 +1942,7 @@ impl Drape {
             }
             let near = if under { wide } else { near };
             let slot = s * self.capsules.len() + at;
-            if near & (1 << (at % 4)) == 0 {
+            if near & (1 << (at % 4)) == 0 || skirt && self.props[at].on_belt {
                 self.aside[slot] = Vec3::ZERO;
                 continue;
             }

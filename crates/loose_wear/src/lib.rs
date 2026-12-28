@@ -9,6 +9,7 @@
 
 pub mod dressed;
 pub mod hair;
+pub mod hilt;
 pub mod load;
 pub mod model;
 pub mod pictures;

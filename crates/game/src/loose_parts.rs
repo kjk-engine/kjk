@@ -37,6 +37,11 @@
 //!   once a frame at the body's place. Its air drag meets that moving air
 //!   instead of still air, so an interior, whose wind is still, adds none.
 //!
+//! - A hilt that hangs from the belt lies on a remade skirt and on the floor.
+//!   The skirt does not feel it, and the hilt turns outward about its loop
+//!   after each step until it lies on the cloth of the same frame
+//!   (`loose_wear::hilt::lift`, `Hanging`).
+//!
 //! `KJK_LOOSE=off` turns the solver off for the run. The clips then play
 //! their keys on every loose bone.
 //!
@@ -67,6 +72,8 @@ use bevy::tasks::ComputeTaskPool;
 use console::{DumpDue, DumpFacts};
 use loose::drape::Prop;
 use loose::{Frame, Puff, Tress};
+use loose_wear::hilt::hang::Pose;
+use loose_wear::hilt::lift::{Lift, Under};
 pub(crate) use loose_wear::model::Model;
 use loose_wear::model::{Trace, traced, tune};
 pub(crate) use loose_wear::wearing::{FULL_RATE, Wearing};
@@ -76,6 +83,7 @@ use self::sewn::Sewn;
 use crate::blasts::Blasts;
 use crate::loose_view::Loose;
 use crate::scene::DrawnBlades;
+use crate::weapons::HangingHilt;
 use crate::wind::Wind;
 
 mod comb;
@@ -502,6 +510,49 @@ struct State {
     puffs: Vec<Puff>,
     /// The loose bones' clip poses under the solver's turns.
     turned: Turned,
+    /// The hilts on the belt.
+    hilts: Vec<Hanging>,
+}
+
+/// A hilt on the belt of a body with a remade skirt.
+struct Hanging {
+    own: HangingHilt,
+    lift: Lift,
+    /// How it lies on the skirt, once the skirt was moved.
+    lies: Option<Pose>,
+}
+
+impl Hanging {
+    /// The hilt as sleeves and capes keep off it.
+    fn prop(&self, nodes: &[Entity]) -> Option<Prop> {
+        let (top, bottom) = self.lies.unwrap_or(self.own.pose).ends(&self.own.shape);
+        Some(Prop {
+            node: nodes.iter().position(|own| *own == self.own.node)?,
+            ends: [top, bottom].map(|p| self.own.rig.turn * p),
+            radius: self.own.shape.radius,
+        })
+    }
+
+    /// Lays the hilt on the skirt and on the floor after a step of `seconds`.
+    fn lay(&mut self, under: Under, seconds: Option<f32>) {
+        let hilt = (&self.own.shape, self.own.rig, self.own.side);
+        self.lies = Some(self.lift.follow(hilt, self.own.pose, under, seconds));
+    }
+
+    /// Puts the model `weight` of the way from how it hangs to how it lies.
+    fn show(&self, weight: f32, transforms: &mut Query<&mut Transform>) {
+        let (Some(lies), hangs) = (self.lies.filter(|_| weight > 0.0), self.own.pose) else {
+            return;
+        };
+        let pose = Pose::about(
+            hangs.top.lerp(lies.top, weight),
+            (hangs.along.lerp(lies.along, weight)).normalize_or(lies.along),
+            hangs.out.lerp(lies.out, weight),
+        );
+        if let Ok(mut transform) = transforms.get_mut(self.own.root) {
+            *transform = crate::hilt_stow::placed(&pose, &self.own.shape, self.own.rig);
+        }
+    }
 }
 
 /// A body's loose bones as the clips posed them, under the solver's turns.
@@ -599,7 +650,22 @@ impl State {
             moved: false,
             puffs: Vec::new(),
             turned: Turned::default(),
+            hilts: Vec::new(),
         }
+    }
+
+    /// Takes the hilts that hang from the belt in this frame. One that hung
+    /// there before goes on from where it lay.
+    fn hang(&mut self, hilts: impl Iterator<Item = HangingHilt>) {
+        let mut before = std::mem::take(&mut self.hilts);
+        self.hilts.extend(hilts.map(|own| {
+            let was = before.iter().position(|was| was.own.root == own.root);
+            let (lift, lies) = match was.map(|at| before.swap_remove(at)) {
+                Some(was) => (was.lift, was.lies),
+                None => (Lift::default(), None),
+            };
+            Hanging { own, lift, lies }
+        }));
     }
 
     /// Whether the body's solver is kept: it is moved, or it still blends
@@ -674,7 +740,10 @@ impl State {
                     Some(Prop { node, ends, radius })
                 })
                 .collect();
-            self.wearing.set_props(&props);
+            let belt: Vec<Prop> = (self.hilts.iter())
+                .filter_map(|hilt| hilt.prop(nodes))
+                .collect();
+            self.wearing.set_weapons(&props, &belt);
         }
         self.wearing.set_weight(self.weight);
         if worn.ms - *self.first.get_or_insert(worn.ms) <= GOES_ALONG_MS {
@@ -686,6 +755,16 @@ impl State {
                 Some(Frame::new(t.translation, t.rotation))
             });
         self.wearing.blend_drawn(model, self.weight);
+        if let Some(garments) = &self.wearer.model.garments {
+            let under = Under {
+                garments,
+                wearing: &self.wearing,
+                model,
+                floor: worn.floor,
+            };
+            let gone = seconds.filter(|_| !self.wearing.reset());
+            self.hilts.iter_mut().for_each(|hilt| hilt.lay(under, gone));
+        }
         if let Some(traced) = traced() {
             self.write_trace(traced, worn, (frame, seconds), model);
         }
@@ -804,6 +883,8 @@ impl Histories {
 #[derive(Resource, Default)]
 pub struct Solving {
     worn: Vec<Worn>,
+    /// The hilts on the belts, each with the root entity of its body.
+    hanging: Vec<(Entity, HangingHilt)>,
     histories: Histories,
     cut: bool,
     seen: Option<Seen>,
@@ -849,6 +930,12 @@ impl Solving {
         }
         self.cut = cut;
         self.seen = seen;
+    }
+
+    /// The hilts that hang from the belts in this frame, each with the root
+    /// entity of its body, as `Wielded::hang_hilts` placed them.
+    pub(crate) fn hang(&mut self, hanging: Vec<(Entity, HangingHilt)>) {
+        self.hanging = hanging;
     }
 
     /// Stops the cloth/strand solver for a severed body so its robe freezes
@@ -986,6 +1073,7 @@ pub(crate) fn solve(
     solving.frame += 1;
     let (frame, cut) = (solving.frame, std::mem::take(&mut solving.cut));
     let worn = std::mem::take(&mut solving.worn);
+    let hanging = std::mem::take(&mut solving.hanging);
     let seen = solving.seen.take();
     let clock = worn.iter().find(|one| !one.player).or(worn.first());
     match clock {
@@ -1080,9 +1168,11 @@ pub(crate) fn solve(
             stiff.insert(one.root);
         }
     }
-    for state in states.values_mut() {
+    for (root, state) in states.iter_mut() {
         state.stepped = false;
         state.moved = false;
+        let own = hanging.iter().filter(|(body, _)| body == root);
+        state.hang(own.map(|(_, hilt)| *hilt));
     }
     let mut jobs: Vec<(&Worn, &mut State)> = states
         .iter_mut()
@@ -1158,6 +1248,9 @@ pub(crate) fn solve(
             } else {
                 state.turned.keep(&mut transforms);
             }
+        }
+        for hilt in state.hilts.iter().filter(|_| kept) {
+            hilt.show(state.weight, &mut transforms);
         }
         kept
     });

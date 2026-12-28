@@ -20,6 +20,8 @@ use std::sync::{Mutex, PoisonError};
 
 use asset_odyssey::model::{Matrix, ModelIr};
 use bevy::prelude::*;
+use loose_wear::hilt::clothes::{Clothes, Part};
+use loose_wear::hilt::stand_off as beside_hilt;
 
 use crate::hilt_stow::{BodySkin, HipRig};
 use crate::scene::to_mat4;
@@ -44,7 +46,7 @@ const BACK: (f32, f32, f32) = (0.40, 0.40, 0.75);
 /// The back as `Follow` keeps it. It reaches down to the feet. The lower end of a
 /// sword meets the thighs when a person sits, and the lower end of a staff meets
 /// the feet when a person kneels.
-const BACK_PART: clothes::Part = clothes::Part {
+const BACK_PART: Part = Part {
     out: Vec3::NEG_Y,
     across: Vec3::X,
     size: (BACK.0, 1.30, BACK.2),
@@ -242,8 +244,8 @@ pub struct Rests {
     back: Option<Rest>,
     /// The clothes on the back, and on the right and the left hip, as they move
     /// with the body.
-    backing: Option<clothes::Clothes>,
-    hips: [Option<clothes::Clothes>; 2],
+    backing: Option<Clothes>,
+    hips: [Option<Clothes>; 2],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -328,17 +330,17 @@ impl Rests {
         let backing = back.as_ref().and_then(|back| {
             let (on, _) = stow_nodes(ir, false, Stow::Back)[0]?;
             let to_map = back.into * to_mat4(&ir.nodes[on].world).inverse();
-            clothes::Clothes::new(&parents, &points, on, (to_map, back.into), BACK_PART)
+            Clothes::new(&parents, &points, on, (to_map, back.into), BACK_PART)
         });
         let rig = HipRig::cached(ir);
         let mut points = points;
         if rig.is_some() {
-            points.extend(body.bound_inside(stand_off::CELL));
+            points.extend(body.bound_inside(beside_hilt::CELL));
         }
         let hips = [0, 1].map(|side| {
             let rig = rig?;
             let pelvis = to_mat4(&ir.nodes[rig.pelvis].world);
-            stand_off::clothes(rig, side, &parents, &points, pelvis)
+            beside_hilt::clothes(rig, side, &parents, &points, pelvis)
         });
         Self {
             thighs: [

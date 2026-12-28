@@ -19,6 +19,7 @@ use glam::{Mat4, Vec3};
 use loose::drape::{Cut, Dress, Fine, Guide, Hangs, Joint, Pattern, Rules, Skinned, Wool};
 use tracing::warn;
 
+use crate::hilt::lift::Hips;
 use crate::model::Model;
 use crate::skin::to_mat4;
 use crate::skull::Skull;
@@ -33,6 +34,8 @@ pub struct Garments {
     /// The meshes of the smaller models that show the same cloth
     /// (`Model::with_level`).
     pub smaller: Vec<SmallerMesh>,
+    /// The points of the skirts that a hilt on the belt may lie on.
+    pub hips: Hips,
 }
 
 /// A mesh of the model that cloth moves.
@@ -304,7 +307,7 @@ impl BodySurface {
             pattern.follow(at, Rules { arm, crease, hilt });
         }
         let pattern = Arc::new(pattern);
-        let meshes = (self.fine.iter().enumerate())
+        let meshes: Vec<ClothMesh> = (self.fine.iter().enumerate())
             .map(|(k, &mesh)| ClothMesh {
                 mesh,
                 node: ir.meshes[mesh].node,
@@ -315,6 +318,7 @@ impl BodySurface {
         Ok(Garments {
             pattern,
             wool: Wool::default(),
+            hips: Hips::of(ir, guides, &meshes),
             meshes,
             smaller: Vec::new(),
         })

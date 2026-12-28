@@ -8,9 +8,9 @@ use image::RgbImage;
 use loose::Frame;
 use loose::drape::{Prop, TICK};
 use loose_wear::Wearing;
-use loose_wear::skin::to_mat4;
+use loose_wear::hilt::lift::Under;
 
-use crate::arms::{Arms, Back};
+use crate::arms::{Arms, Hanging};
 use crate::cast::Cast;
 use crate::clips::Clip;
 use crate::cost::{Costs, Watch};
@@ -51,8 +51,6 @@ pub struct Stage<'a> {
     pub gust: Vec3,
     /// Only how the skirts hang is found.
     pub quick: bool,
-    /// For each point of each mesh, whether the body alone carries it.
-    solid: Vec<Vec<bool>>,
     eyes: Eyes,
     names: Vec<String>,
 }
@@ -315,17 +313,6 @@ impl<'a> Stage<'a> {
         let mut stage = Stage {
             cast,
             eyes,
-            solid: (ir.meshes.iter().enumerate())
-                .map(|(mesh, own)| {
-                    let mut solid = vec![true; own.positions.len()];
-                    for own in cast.guides.iter().flat_map(|g| &g.meshes) {
-                        if own.mesh == mesh {
-                            (solid.iter_mut().zip(&own.share)).for_each(|(s, x)| *s &= *x <= 0.0);
-                        }
-                    }
-                    solid
-                })
-                .collect(),
             arms: None,
             mixes: false,
             gust: Vec3::ZERO,
@@ -414,21 +401,6 @@ impl<'a> Stage<'a> {
         Ok(stage)
     }
 
-    /// Gives the body its weapons. `swap` tells whether they change all the time.
-    pub fn arm(&mut self, swap: bool, back: Option<Back>) {
-        let ir = &self.cast.ir;
-        let world: Vec<Affine3A> = (ir.nodes.iter())
-            .map(|node| Affine3A::from_mat4(to_mat4(&node.world)))
-            .collect();
-        let points: Vec<Vec3> = (self.skins.iter())
-            .flat_map(|skin| &ir.meshes[skin.mesh].positions)
-            .map(|p| Vec3::from_array(*p))
-            .collect();
-        let mut arms = Arms::new(ir, &world, &points, swap);
-        arms.back = back;
-        self.arms = Some(arms);
-    }
-
     /// Gives the cloth the poses at the times of its steps in the frame that ends at
     /// `time`.
     fn between(
@@ -473,20 +445,39 @@ impl<'a> Stage<'a> {
         [up.iter().copied().fold(0.0, f32::max), mean]
     }
 
-    /// The weapons in a pose.
-    fn props(
+    /// Hangs the weapons on the body before the step of the cloth that ends at `time`. Returns
+    /// those in the hand and on the back.
+    fn hang(
         &self,
-        world: &[Affine3A],
-        time: (&str, f64),
-        posed: &[Vec<(Vec3, Vec3)>],
+        hanging: &mut Hanging,
+        wearing: &mut Wearing,
+        poses: (&[Frame], &[Frame]),
+        (clip, time): (&str, f64),
     ) -> Vec<Prop> {
         let Some(arms) = &self.arms else {
             return Vec::new();
         };
-        let solid = (posed.iter().zip(&self.solid))
-            .flat_map(|(points, solid)| points.iter().zip(solid))
-            .filter_map(|((p, _), solid)| solid.then_some(*p));
-        arms.props(world, time, solid)
+        let held = arms.held(clip, time);
+        arms.hang(hanging, poses, time);
+        // The cloth knows the hilt on the belt where it lay in the last frame.
+        let belt = arms.belt(hanging);
+        wearing.set_weapons(&held, belt.as_slice());
+        held
+    }
+
+    /// Lays the hilt on the belt on the cloth after its step of `seconds`, with the model at
+    /// `model`.
+    fn lay(&self, hanging: &mut Hanging, wearing: &Wearing, model: Frame, seconds: Option<f32>) {
+        let garments = self.cast.model.garments.as_ref();
+        if let Some((arms, garments)) = self.arms.as_ref().zip(garments) {
+            let under = Under {
+                garments,
+                wearing,
+                model,
+                floor: Some(0.0),
+            };
+            arms.lay(hanging, under, seconds.filter(|_| !wearing.reset()));
+        }
     }
 
     /// The name of the guide that moves a fine mesh.
@@ -509,6 +500,7 @@ impl<'a> Stage<'a> {
         let cast = self.cast;
         let garments = cast.model.garments.as_ref().expect("the stage has cloth");
         let mut wearing = Wearing::new(&cast.model);
+        let mut hanging = Hanging::default();
         let nodes: Vec<usize> = (0..cast.ir.nodes.len()).collect();
         let length = clip.length();
         let frames = ((length + rest) * fps as f32).ceil() as usize;
@@ -564,8 +556,8 @@ impl<'a> Stage<'a> {
                 posed[skin.mesh] = skin.posed(&world);
             }
             posed.extend(cast.head.iter().map(|head| head.posed(&world)));
-            let props = self.props(&world, (&clip.name, time), &posed);
-            wearing.set_props(&props);
+            let poses = (frames_of.as_slice(), locals.as_slice());
+            let carried = self.hang(&mut hanging, &mut wearing, poses, (&clip.name, time));
             wearing.set_wind(if GUST.contains(&time) {
                 self.gust
             } else {
@@ -576,6 +568,8 @@ impl<'a> Stage<'a> {
             if frame > 0 && wearing.reset() {
                 report.resets += 1;
             }
+            self.lay(&mut hanging, &wearing, place, step);
+            let belt = self.arms.as_ref().and_then(|arms| arms.belt(&hanging));
             let drape = wearing.drape().expect("the stage has cloth");
             let points: Vec<Vec3> = drape.points().collect();
             if let Some([up, above, _]) = drape.raised() {
@@ -711,8 +705,7 @@ impl<'a> Stage<'a> {
                 }
             }
             // What a player sees.
-            let weapons: Vec<Weapon> = props
-                .iter()
+            let weapons: Vec<Weapon> = (carried.iter().chain(&belt))
                 .map(|prop| Weapon::at(prop, world[prop.node]))
                 .collect();
             let from = (frames_of[pelvis].translation, floor);
@@ -986,6 +979,7 @@ impl<'a> Stage<'a> {
     /// The time of each frame by the clock and on the processor, and the sums of the parts.
     fn run(&self, clip: &Clip, fps: u32) -> (Vec<[f32; 2]>, [f32; 5]) {
         let mut wearing = Wearing::new(&self.cast.model);
+        let mut hanging = Hanging::default();
         let nodes: Vec<usize> = (0..self.cast.ir.nodes.len()).collect();
         let frames = (clip.length() * fps as f32).ceil() as usize;
         let took = (0..=frames)
@@ -994,17 +988,14 @@ impl<'a> Stage<'a> {
                 let locals = clip.pose(&self.cast.ir, time);
                 let place = clip.place(time);
                 let step = (frame > 0).then_some(1.0 / fps as f32);
-                if self.arms.is_some() {
-                    let (world, _) = worlds(self.cast, place, &locals);
-                    let mut posed = vec![Vec::new(); self.cast.ir.meshes.len()];
-                    for skin in &self.skins {
-                        posed[skin.mesh] = skin.posed(&world);
-                    }
-                    wearing.set_props(&self.props(&world, (&clip.name, f64::from(time)), &posed));
-                }
+                let (_, frames_of) = worlds(self.cast, place, &locals);
+                let poses = (frames_of.as_slice(), locals.as_slice());
+                let now = (clip.name.as_str(), f64::from(time));
+                self.hang(&mut hanging, &mut wearing, poses, now);
                 self.between(&mut wearing, clip, step, f64::from(time), &nodes);
                 let watch = Watch::start();
                 wearing.step(step, (place, Some(0.0), 0.0), &nodes, |n| Some(locals[n]));
+                self.lay(&mut hanging, &wearing, place, step);
                 let took = watch.stop();
                 if frame == 0 {
                     wearing.watch();

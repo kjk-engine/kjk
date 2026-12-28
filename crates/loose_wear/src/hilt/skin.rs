@@ -7,15 +7,17 @@
 //! derives on `Surface` and `Surface::moved`. That pull request fits one
 //! fixed place per body with it. Here it sets where a swinging hilt rests.
 
-use asset_odyssey::model::{Matrix, MeshIr, ModelIr, SkinIr};
-use bevy::prelude::*;
+use std::collections::HashMap;
 
-use crate::scene::to_mat4;
+use asset_odyssey::model::{Matrix, MeshIr, ModelIr, SkinIr};
+use glam::{Mat4, Vec2, Vec3};
+
+use crate::skin::to_mat4;
 
 /// A body's triangles, either all but its arms' or its arms' alone, in one
 /// pose.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Surface {
+pub struct Surface {
     triangles: Vec<[Vec3; 3]>,
     /// For each triangle, the way its outside faces.
     outside: Vec<Vec3>,
@@ -23,7 +25,7 @@ pub(crate) struct Surface {
 
 /// A body's triangles that are not an arm's, which pose they are in, and
 /// which way each faces.
-pub(crate) struct BodySkin<'a> {
+pub struct BodySkin<'a> {
     ir: &'a ModelIr,
     /// Per mesh, its triangles (vertex indexes) and whether each one's
     /// winding faces against its vertex normals.
@@ -33,12 +35,12 @@ pub(crate) struct BodySkin<'a> {
 /// What moves a point of a body's skin: up to four nodes, the share of each, and
 /// where the point is in the space of that node. A share of 0 is an empty place.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Bound {
+pub struct Bound {
     pub by: [(usize, f32, Vec3); 4],
 }
 
 /// The node that moves vertex `vertex` of `skin` the most.
-pub(crate) fn top_joint(skin: &SkinIr, vertex: usize) -> Option<usize> {
+pub fn top_joint(skin: &SkinIr, vertex: usize) -> Option<usize> {
     let joints = skin.vertex_joints.get(vertex)?;
     let weights = skin.vertex_weights.get(vertex)?;
     let top = (0..4).max_by(|&a, &b| weights[a].total_cmp(&weights[b]))?;
@@ -104,10 +106,9 @@ fn subtree(ir: &ModelIr, node: usize) -> Vec<usize> {
 /// hand alone, the shoulder at the top, and everything below the shoulder.
 /// The fingers have nodes of their own beside the weapon's.
 fn arm_nodes(ir: &ModelIr) -> Vec<usize> {
-    let hands: Vec<usize> = crate::weapons::hand_nodes(ir, None)
-        .into_iter()
-        .flatten()
-        .map(|(node, _)| node)
+    let hands: Vec<usize> = asset_odyssey::hooks::HANDS
+        .iter()
+        .filter_map(|name| ir.node_index(name))
         .collect();
     let mut arms = Vec::new();
     for &hand in &hands {
@@ -125,12 +126,12 @@ fn arm_nodes(ir: &ModelIr) -> Vec<usize> {
 }
 
 impl<'a> BodySkin<'a> {
-    pub(crate) fn new(ir: &'a ModelIr) -> Self {
+    pub fn new(ir: &'a ModelIr) -> Self {
         Self::of(ir, false)
     }
 
     /// The triangles of the arms and hands alone.
-    pub(crate) fn arms(ir: &'a ModelIr) -> Self {
+    pub fn arms(ir: &'a ModelIr) -> Self {
         Self::of(ir, true)
     }
 
@@ -236,7 +237,7 @@ impl<'a> BodySkin<'a> {
     }
 
     /// The points of its triangles in the rest pose, and what moves each.
-    pub(crate) fn bound(&self) -> Vec<(Vec3, Bound)> {
+    pub fn bound(&self) -> Vec<(Vec3, Bound)> {
         let rest: Vec<Matrix> = self.ir.nodes.iter().map(|node| node.world).collect();
         let mut out = Vec::new();
         for (mesh, triangles, _) in &self.parts {
@@ -258,7 +259,7 @@ impl<'a> BodySkin<'a> {
     /// and what moves each. With the corners (`bound`), the points of a triangle
     /// then lie at most `apart` metres from each other. A large flat plate has
     /// few corners.
-    pub(crate) fn bound_inside(&self, apart: f32) -> Vec<(Vec3, Bound)> {
+    pub fn bound_inside(&self, apart: f32) -> Vec<(Vec3, Bound)> {
         /// A side of a triangle is cut into this many parts at the most.
         const MOST_PARTS: f32 = 16.0;
         let rest: Vec<Matrix> = self.ir.nodes.iter().map(|node| node.world).collect();
@@ -292,17 +293,13 @@ impl<'a> BodySkin<'a> {
     }
 
     /// The surface with the nodes at `worlds`.
-    pub(crate) fn surface(&self, worlds: &[Matrix]) -> Surface {
+    pub fn surface(&self, worlds: &[Matrix]) -> Surface {
         self.surface_with(worlds, |_, _| ())
     }
 
     /// The surface with the nodes at `worlds`. `change` gets the number of each
     /// mesh and the places of its points in the model's space, and may move them.
-    pub(crate) fn surface_with(
-        &self,
-        worlds: &[Matrix],
-        change: impl Fn(usize, &mut [Vec3]),
-    ) -> Surface {
+    pub fn surface_with(&self, worlds: &[Matrix], change: impl Fn(usize, &mut [Vec3])) -> Surface {
         let (mut triangles, mut outside) = (Vec::new(), Vec::new());
         for (mesh, ids, flips) in &self.parts {
             let mut at = self.positions(*mesh, worlds);
@@ -322,7 +319,7 @@ impl<'a> BodySkin<'a> {
 
 impl Surface {
     /// The surface moved by `by`.
-    pub(crate) fn moved(mut self, by: Vec3) -> Surface {
+    pub fn moved(mut self, by: Vec3) -> Surface {
         for corners in &mut self.triangles {
             for corner in corners {
                 *corner += by;
@@ -332,12 +329,12 @@ impl Surface {
     }
 
     /// Its triangles.
-    pub(crate) fn triangles(&self) -> &[[Vec3; 3]] {
+    pub fn triangles(&self) -> &[[Vec3; 3]] {
         &self.triangles
     }
 
     /// How many triangles it has.
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.triangles.len()
     }
 
@@ -345,7 +342,7 @@ impl Surface {
     /// level line from it toward `axis` to the nearest triangle that the
     /// line crosses, when that triangle faces away from `axis`. None for a
     /// point inside the cloth, or one with no triangle toward `axis`.
-    pub(crate) fn gap(&self, point: Vec3, axis: Vec3) -> Option<f32> {
+    pub fn gap(&self, point: Vec3, axis: Vec3) -> Option<f32> {
         let mut way = Vec3::new(axis.x - point.x, axis.y - point.y, 0.0);
         if way.length() < 1e-4 {
             return None;
@@ -369,7 +366,7 @@ impl Surface {
     /// The triangles that reach into the heights `low` to `high` and come
     /// within `reach` of `axis` across the floor: the only ones a hilt at
     /// the hip can lie inside.
-    pub(crate) fn near(&self, (low, high): (f32, f32), axis: Vec3, reach: f32) -> Surface {
+    pub fn near(&self, (low, high): (f32, f32), axis: Vec3, reach: f32) -> Surface {
         let (mut triangles, mut outside) = (Vec::new(), Vec::new());
         for (corners, facing) in self.triangles.iter().zip(&self.outside) {
             let (bottom, top) = corners
@@ -393,7 +390,7 @@ impl Surface {
     /// level line from `axis` through it to the nearest triangle that the
     /// line crosses, when that triangle faces away from `axis`. A point
     /// outside the cloth, or one with no triangle past it, is 0.
-    pub(crate) fn depth(&self, point: Vec3, axis: Vec3) -> f32 {
+    pub fn depth(&self, point: Vec3, axis: Vec3) -> f32 {
         let mut way = Vec3::new(point.x - axis.x, point.y - axis.y, 0.0);
         if way.length() < 1e-4 {
             way = Vec3::X;
@@ -417,13 +414,11 @@ impl Surface {
 
 /// A surface with its triangles sorted into the cells of a grid. A question about
 /// one point then tries a few triangles and not all of them.
-#[cfg(feature = "probes")]
-pub(crate) struct Gridded {
+pub struct Gridded {
     surface: Surface,
-    cells: bevy::platform::collections::HashMap<[i32; 3], Vec<u32>>,
+    cells: HashMap<[i32; 3], Vec<u32>>,
 }
 
-#[cfg(feature = "probes")]
 impl Gridded {
     /// The side of a cell, the way from one place to the next at which a line
     /// looks into its cell, and how far a line goes, in metres.
@@ -435,8 +430,8 @@ impl Gridded {
         (point / Self::CELL).floor().to_array().map(|x| x as i32)
     }
 
-    pub(crate) fn new(surface: Surface) -> Self {
-        let mut cells = bevy::platform::collections::HashMap::<_, Vec<u32>>::default();
+    pub fn new(surface: Surface) -> Self {
+        let mut cells = HashMap::<_, Vec<u32>>::default();
         for (number, corners) in surface.triangles.iter().enumerate() {
             let [a, b, c] = *corners;
             // A line that crosses the triangle looks into a cell at most half a
@@ -481,7 +476,7 @@ impl Gridded {
     /// A line that meets the edge between two triangles can miss both of them, and
     /// then ends at a leg far behind the cloth. So two more lines that lean a little
     /// have to say that the point lies inside, and the shortest way out counts.
-    pub(crate) fn depth_along(&self, point: Vec3, way: Vec3) -> f32 {
+    pub fn depth_along(&self, point: Vec3, way: Vec3) -> f32 {
         /// How far the other lines lean, as a slope. This is 3 degrees.
         const LEAN: f32 = 0.05;
         let depth = |way: Vec3| {
@@ -500,7 +495,7 @@ impl Gridded {
 
     /// How far (metres) `point` stands off the cloth behind it, against `way`,
     /// which goes out of the body.
-    pub(crate) fn gap_along(&self, point: Vec3, way: Vec3) -> Option<f32> {
+    pub fn gap_along(&self, point: Vec3, way: Vec3) -> Option<f32> {
         (self.first(point, -way)).and_then(|(at, inside)| (!inside).then_some(at))
     }
 }

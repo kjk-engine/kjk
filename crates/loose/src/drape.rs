@@ -234,6 +234,8 @@ struct Felt {
 #[derive(Debug, Clone)]
 struct Hung {
     prop: Prop,
+    /// It hangs from the belt outside of the skirts, and they do not feel it.
+    on_belt: bool,
     /// The place in `Pattern::nodes` of the closest node above it that the
     /// cloth knows, and the nodes from there down to it.
     above: u16,
@@ -582,8 +584,12 @@ impl Drape {
         } else {
             let mut new = Drape::new(pattern, self.wool);
             new.air = self.air.clone();
-            let props: Vec<Prop> = self.props.iter().map(|hung| hung.prop).collect();
-            new.set_props(&props);
+            let [props, belt] = [false, true].map(|on_belt| -> Vec<Prop> {
+                (self.props.iter().filter(|hung| hung.on_belt == on_belt))
+                    .map(|hung| hung.prop)
+                    .collect()
+            });
+            new.set_weapons(&props, &belt);
             *self = new;
         }
     }
@@ -634,16 +640,27 @@ impl Drape {
     ///
     /// The ends of a weapon may move against its node from one step to the next.
     pub fn set_props(&mut self, props: &[Prop]) {
-        let kind = |prop: &Prop| (prop.node, prop.radius);
-        if (self.props.iter().map(|hung| kind(&hung.prop))).eq(props.iter().map(kind)) {
-            for (hung, prop) in self.props.iter_mut().zip(props) {
+        self.set_weapons(props, &[]);
+    }
+
+    /// The same with the hilts on the belt in `belt`. They lie on the skirts, so the skirts do
+    /// not feel them. Sleeves and capes do.
+    pub fn set_weapons(&mut self, props: &[Prop], belt: &[Prop]) {
+        let all = || {
+            let on_belt = belt.iter().map(|prop| (prop, true));
+            props.iter().map(|prop| (prop, false)).chain(on_belt)
+        };
+        let kind = |(prop, on_belt): (&Prop, bool)| (prop.node, prop.radius, on_belt);
+        let known = self.props.iter().map(|hung| (&hung.prop, hung.on_belt));
+        if known.map(kind).eq(all().map(kind)) {
+            for (hung, (prop, _)) in self.props.iter_mut().zip(all()) {
                 hung.prop = *prop;
             }
             return;
         }
         let pattern = &self.pattern;
-        self.props = (props.iter())
-            .filter_map(|prop| {
+        self.props = all()
+            .filter_map(|(prop, on_belt)| {
                 let mut chain = Vec::new();
                 let mut at = prop.node;
                 loop {
@@ -653,6 +670,7 @@ impl Drape {
                         let above = above as u16;
                         return Some(Hung {
                             prop: *prop,
+                            on_belt,
                             above,
                             chain,
                             before: prop.ends,

@@ -3335,6 +3335,7 @@ fn draw(
     // A cutscene's next staged line is a cut, which puts every robe back on
     // its target.
     let line = staged_line(view);
+    loose.hang(std::mem::take(&mut view.cast.hanging));
     loose.posed(
         (
             std::mem::take(&mut view.cast.worn),

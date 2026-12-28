@@ -20,7 +20,7 @@ use loose_wear::model::Model;
 use loose_wear::wearing::Wearing;
 use vfs::resolver::{Resolver, TextureQuality};
 
-use crate::hilt_stow::hang::{Around, rest_pose};
+use crate::hilt_stow::hang::rest_pose;
 use crate::hilt_stow::swing::{Moment, Swing};
 use crate::hilt_stow::{BodySkin, Gridded, HipRig};
 use crate::remade::{Asked, Remade, dressed};
@@ -403,7 +403,7 @@ impl Belt<'_> {
         let pelvis = (world.translation, world.rotation * rig.turn);
         let gravity = pelvis.1.inverse() * Vec3::NEG_Z;
         let legs = (locals[rig.thighs[side]], locals[rig.shins[side]]);
-        let around = Around::of(rig, &shape, side, legs, gravity);
+        let around = crate::hilt_stow::around(rig, &shape, side, legs, gravity);
         let rest = rest_pose(&shape, rig, side, &around);
         let ms = f64::from(seconds) * 1000.0;
         let swing = self.swings.get_mut(&number);
@@ -432,7 +432,7 @@ impl Belt<'_> {
             Some(clothes) => clothes.clear(&shape, pose, local),
             None => pose,
         };
-        Some(pose.transform(&shape, rig))
+        Some(crate::hilt_stow::placed(&pose, &shape, rig))
     }
 }
 

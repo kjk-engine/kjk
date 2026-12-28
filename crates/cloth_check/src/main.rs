@@ -150,6 +150,10 @@ struct Cli {
     /// limb% have the numbers, and the others are 0
     #[arg(long, conflicts_with = "pictures")]
     quick: bool,
+    /// Hang another hilt on the belt, as kind:length:radius in metres. The kind is single,
+    /// short, double or crossguard
+    #[arg(long, value_parser = arms::hilt)]
+    hilt: Option<loose_wear::hilt::HiltStowShape>,
     /// Change the weapons every 0.7 seconds, from the hand to the belt and back
     #[arg(long, conflicts_with = "bare")]
     swap: bool,
@@ -267,7 +271,9 @@ fn run(cli: &Cli) -> Result<(), String> {
         let back = (cli.back.as_ref())
             .map(|path| arms::Back::read(path, &cli.carry, &cast.ir))
             .transpose()?;
-        stage.arm(cli.swap, back);
+        let mut arms = arms::Arms::new(&cast.ir, cli.hilt.unwrap_or_else(arms::regular), cli.swap);
+        arms.back = back;
+        stage.arms = Some(arms);
     }
     stage.mixes = cli.mix;
     stage.quick = cli.quick;

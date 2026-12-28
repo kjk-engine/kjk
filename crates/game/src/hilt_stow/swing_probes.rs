@@ -193,7 +193,7 @@ fn swing(
                 rotation: Quat::from_rotation_x(lift.to_radians()) * thigh.rotation,
                 ..thigh
             };
-            let around = Around::of(
+            let around = crate::hilt_stow::around(
                 body.rig,
                 shape,
                 side,
@@ -394,7 +394,7 @@ fn crossguard_side(body: &Body, shape: &HiltStowShape) -> Result<String, String>
     let frames = swing(body, (shape, 0), (run, END, 60.0), false);
     let worst = (frames.iter())
         .map(|frame| {
-            let placed = frame.pose.transform(shape, body.rig);
+            let placed = super::placed(&frame.pose, shape, body.rig);
             let side = (body.rig.turn.inverse() * placed.rotation) * Vec3::X;
             side.dot(Vec3::X).abs().asin().to_degrees()
         })
@@ -449,7 +449,7 @@ fn still_at_tilted_idle(
         let thigh = local(rig.thighs[0]);
         let shin = local(rig.shins[0]);
         for shape in shapes {
-            let around = Around::of(&rig, shape, 0, (thigh, shin), gravity);
+            let around = crate::hilt_stow::around(&rig, shape, 0, (thigh, shin), gravity);
             let rest_pose = rest_pose(shape, &rig, 0, &around);
             for &rate in &RATES {
                 let count = (HOLD_SECONDS * rate).round() as usize;
@@ -548,6 +548,7 @@ fn above_loop_contact(staff: &HiltStowShape) -> Result<String, String> {
         radii: [cap_radius, cap_radius],
     };
     let around = Around {
+        fit: super::fit::of(&rig, staff, 0),
         capsules: vec![upper_capsule],
         down: Vec3::NEG_Z,
     };

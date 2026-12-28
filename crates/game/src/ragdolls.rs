@@ -1122,12 +1122,6 @@ pub(crate) fn humanoid_doll(ir: &ModelIr, rest: &Rest) -> Option<Arc<Doll>> {
     })
 }
 
-/// Body model `ir`'s nodes and the vertices of its skin, in its rest pose
-/// (model space), as a ragdoll is fitted to them (`skeleton`).
-pub(crate) fn rest_skin(ir: &ModelIr) -> (Vec<ragdoll::Node>, Vec<ragdoll::Vertex>) {
-    loose_wear::skin::skeleton(ir, &cast::rest_of(ir))
-}
-
 /// The radius of the capsule KOTOR's humanoid ragdoll fits to node `node`
 /// of body model `ir`, if it fits one there.
 #[cfg(feature = "probes")]

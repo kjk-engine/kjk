@@ -9,7 +9,7 @@
 //! by 2 cm a frame, and each rattle gave the rod speed, which drove the
 //! hilt against its cone's limits on every stride of a walk.
 
-use bevy::prelude::*;
+use glam::{Quat, Vec3};
 
 use super::hang::{Around, CONTACT_MARGIN, LEVER_LEAST, Pose, frame};
 use super::{HiltKind, HiltStowShape, HipRig, Tapered, closest_between_tapered};
@@ -336,7 +336,7 @@ impl Swing {
 
 /// Where the belt loop of `at`'s hilt is in the world (Bevy's space).
 fn belt_in_world(at: &Moment) -> Vec3 {
-    at.pelvis.0 + at.pelvis.1 * super::fit::of(at.rig, at.shape, at.side).belt
+    at.pelvis.0 + at.pelvis.1 * at.around.fit.belt
 }
 
 /// The cone a hilt may swing in about its resting axis: the axis, the ways

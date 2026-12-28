@@ -230,7 +230,8 @@ fn rests_at(points: &[(f32, f32)], pull: f32) -> f32 {
 #[cfg(feature = "probes")]
 pub(super) fn follows_the_hips() -> Result<String, String> {
     use super::BACK_PART;
-    use super::clothes::Clothes;
+    use loose_wear::hilt::clothes::Clothes;
+
     use crate::hilt_stow::Bound;
 
     const HIPS: usize = 2;

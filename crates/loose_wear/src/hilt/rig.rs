@@ -7,10 +7,11 @@ use std::sync::Mutex;
 
 use asset_odyssey::hooks;
 use asset_odyssey::model::{MeshIr, ModelIr};
-use bevy::prelude::*;
+use glam::{Quat, Vec3};
 
 use super::skin::{BodySkin, Surface, top_joint};
 use super::{HiltKind, Tapered, percentile};
+use crate::skin::{rest_of, skeleton};
 
 /// The right and the left thigh's node.
 const THIGHS: [&str; 2] = ["rthigh_g", "lthigh_g"];
@@ -110,8 +111,8 @@ pub struct HipRig {
     /// The body's skin about the hips in the rest pose, in the hip frame:
     /// all but its arms (`cloth`), and its arms alone (`arms`). A hilt's
     /// belt loop and resting lean are fitted to them (`fit`).
-    pub(crate) cloth: Surface,
-    pub(crate) arms: Surface,
+    pub cloth: Surface,
+    pub arms: Surface,
 }
 
 /// The rigs measured so far, by body model name and vertex count (K1 and
@@ -161,7 +162,7 @@ impl HipRig {
         {
             return None;
         }
-        let (nodes, skin) = crate::ragdolls::rest_skin(ir);
+        let (nodes, skin) = skeleton(ir, &rest_of(ir));
         let rest = |node: usize| nodes[node].rest;
         let pelvis_rest = rest(pelvis);
         // The hip frame: the pelvis's place in the rest pose, the model's

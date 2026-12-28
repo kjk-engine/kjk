@@ -4148,6 +4148,9 @@ pub struct Cast {
     /// The bodies posed this frame whose robes or capes the solver moves
     /// (`loose_parts`).
     pub(crate) worn: Vec<crate::loose_parts::Worn>,
+    /// The hilts on the belts of the bodies with remade loose cloth, each with
+    /// the root entity of its body (`hang_hilts`).
+    pub(crate) hanging: Vec<(Entity, weapons::HangingHilt)>,
     /// The roots of the bodies posed this frame, and what each does with its
     /// arms (`arms_out`).
     pub(crate) arms_busy: Vec<(Entity, crate::arms_out::Busy)>,
@@ -4238,6 +4241,16 @@ impl Cast {
         for wielded in self.holdings.all_wielded_mut() {
             wielded.hang_hilts((ms, sways), transforms, globals, world_down);
         }
+        self.hanging.clear();
+        for (&id, member) in &self.members {
+            let Some(member) = member else { continue };
+            let loose =
+                (member.body.loose.as_ref()).is_some_and(|wearer| wearer.model.garments.is_some());
+            if let Some(wielded) = self.holdings.wielded(id).filter(|_| loose) {
+                let hilts = wielded.hanging_hilts();
+                (self.hanging).extend(hilts.map(|hilt| (member.body.root, hilt)));
+            }
+        }
     }
 
     pub fn new(
@@ -4283,6 +4296,7 @@ impl Cast {
             posed_feet: BTreeMap::new(),
             clip_step_walkers: std::collections::BTreeSet::new(),
             worn: Vec::new(),
+            hanging: Vec::new(),
             arms_busy: Vec::new(),
             odyssey_anim: crate::odyssey_anim::OdysseyAnimRuntime::new(true, false),
         }

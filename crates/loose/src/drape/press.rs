@@ -211,7 +211,8 @@ impl Drape {
                 hand.ends[1] = hand.ends[0] + hand.along * far;
             }
         }
-        let props = self.props.iter().zip(&self.now.hung).enumerate();
+        let props = (self.props.iter().zip(&self.now.hung).enumerate())
+            .filter(|(_, (hung, _))| !hung.on_belt);
         rods.extend(props.map(|(prop, (hung, own))| {
             let frame = world[usize::from(hung.above)].then(*own);
             let rod = Rod::new(ends(frame, hung.prop.ends), hung.prop.radius, 0);
