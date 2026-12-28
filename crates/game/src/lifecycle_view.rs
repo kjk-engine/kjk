@@ -59,9 +59,10 @@ const LONGEST_COMPILE: f32 = 120.0;
 const SHADER_NOTE: f32 = 1.0;
 /// Render frames a new picture's meshes take to reach the render world and
 /// ask for their pipelines when pipelines are still compiling, and when the
-/// pipeline cache is already warm.
+/// pipeline cache is already warm. The render world is up to two frames
+/// behind, so the first frames counted may not show the picture yet.
 const WAIT_FRAMES: u64 = 4;
-const WAIT_FRAMES_WARM: u64 = 1;
+const WAIT_FRAMES_WARM: u64 = 3;
 
 /// Waits until the render world can draw a new picture whole. Bevy
 /// compiles a render pipeline in the background the first time a mesh
@@ -203,10 +204,18 @@ fn compiling((warmup, compiled): &Drawing) -> bool {
     warmup.is_some() || (compiled.as_ref()).is_some_and(|compiled| !compiled.passes_ready())
 }
 
-/// Looks at the picture after the last install, every frame.
+/// Looks at the picture after the last install, every frame. While the
+/// loading screen covers it, macOS compiles its pipelines on several threads
+/// (`compile_new_off_thread`): also those that no warm-up knew and that the
+/// area asks for when it is first drawn, such as the grass's.
 fn watch_picture(loading: Res<Loading>, mut picture: ResMut<Picture>, drawing: Drawing) {
     let warming = compiling(&drawing);
     picture.observe(loading.committed, drawing.1.as_deref(), warming);
+    let shown = (loading.committed).is_some_and(|committed| picture.ready(committed));
+    let covered = loading.active && !shown;
+    bevy::render::render_resource::compile_new_off_thread(
+        covered || (drawing.1.as_ref()).is_some_and(|compiled| compiled.warming()),
+    );
 }
 
 /// Whether the scene's cameras are currently held on `crate::pipelines::LAYER` while
