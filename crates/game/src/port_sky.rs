@@ -28,7 +28,7 @@ use crate::lights::{GpuLight, lamp_kind};
 use crate::scene::{SceneLights, game_to_bevy};
 use crate::server_ports::LAMP;
 use crate::shadows::SUN_RADIUS;
-use crate::sim_host::{OwnView, SceneSwap};
+use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_sky::{Sky, smooth, turned};
 
 #[cfg(feature = "probes")]
@@ -245,7 +245,7 @@ impl Plugin for PortSkyPlugin {
             Update,
             renew
                 .after(crate::charts::follow)
-                .run_if(resource_exists::<OwnView>)
+                .run_if(resource_exists::<PresentedSnapshot>)
                 .run_if(resource_exists::<SceneSwap>)
                 .run_if(resource_exists::<ActiveScenes>),
         );
@@ -255,7 +255,8 @@ impl Plugin for PortSkyPlugin {
 /// Keeps the sky and the light of the port that is shown as they are at the time of the galaxy.
 fn renew(
     mut painter: ResMut<Painter>,
-    (own, swap, scenes): (Res<OwnView>, Res<SceneSwap>, Res<ActiveScenes>),
+    (own, presented): (Option<Res<OwnView>>, Res<PresentedSnapshot>),
+    (swap, scenes): (Res<SceneSwap>, Res<ActiveScenes>),
     lights: Option<ResMut<SceneLights>>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -273,13 +274,15 @@ fn renew(
             ..Painter::default()
         };
     }
-    let now_ms = own.presented.current().time_ms;
-    let galaxy_ms = match &own.place {
-        Some(place) => place.now(now_ms).galaxy_ms,
+    let told = own
+        .as_ref()
+        .and_then(|own| Some((own, own.place.as_ref()?)));
+    let galaxy_ms = match told {
+        Some((own, place)) => place.now(own.presented.current().time_ms).galaxy_ms,
         // No host tells the time on the stage of a port.
         None => {
             let begun_ms = entry.scene.sky_at.map_or(0, |at| at.galaxy_ms);
-            begun_ms.saturating_add(now_ms)
+            begun_ms.saturating_add(presented.0.current().time_ms)
         }
     };
     painter.poll();
