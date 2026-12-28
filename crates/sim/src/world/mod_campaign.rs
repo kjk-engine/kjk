@@ -29,7 +29,7 @@ use super::{
     Avatar, Away, Benched, Clock, Fighting, Id, Object, Placed, Player, PlayerSheet, RuleBookRes,
     Static, scale,
 };
-use super::{mod_factions, mod_interact, mod_screens};
+use super::{host_orders, mod_factions, mod_interact, mod_screens};
 use crate::action::Action;
 use crate::components::ModComponentTables;
 use crate::events::{KeptEvents, Told, announce};
@@ -1013,7 +1013,8 @@ fn skip_time(world: &mut World, seconds: u32) -> Result<(), Refusal> {
 }
 
 /// Carries out what the players and the host ordered in this tick for the whole campaign
-/// (`Action::AnswerTrade`, `Action::SkipTime`, `Action::AnswerAgreement`, `Action::GiveUp`).
+/// (`Action::AnswerTrade`, `Action::SkipTime`, `Action::AnswerAgreement`, `Action::GiveUp`), and
+/// what the host changes in this world (`Action::Host`).
 pub(crate) fn obey(world: &mut World, seat: Seat, order: &Action) {
     match order {
         Action::AnswerTrade { number, refusal } => {
@@ -1028,6 +1029,7 @@ pub(crate) fn obey(world: &mut World, seat: Seat, order: &Action) {
             mod_factions::answer(world, seat, *number, *accept);
         }
         Action::GiveUp => mod_factions::give_up(world, seat),
+        Action::Host(order) => host_orders::carry_out(world, order),
         _ => {}
     }
 }

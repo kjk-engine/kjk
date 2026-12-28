@@ -217,6 +217,22 @@ small program of its own out of the crate `kjk_server`:
 The sample [`samples/projects/settlers`](../samples/projects/settlers/README.md) is such a
 program. The games of the players need the same mods.
 
+A program can read every cell of its universe between two ticks (`Universe::cell`). It can also
+change something with the next tick. It puts an `Action::Host` into the input of the tick, for any
+seat. These are the orders (`sim::action::HostOrder`):
+
+- `Craft` puts a ship or a vehicle into a cell, in a state that the program has, for example out of
+  a database. The state has the damage, the shields, the fitted parts and the cargo. Its seats have
+  to be free. `Action::in_cell` names the cell. The event `vehicle.created` has the new number of
+  the ship and the `key` of the order.
+- `Component` writes or removes the row that somebody has in a component of a mod.
+- `Seat` puts a character into a seat of a ship in the same cell.
+
+A recording has these orders, so a replay needs no database. No player can send them. When an order
+cannot be carried out, the event `change.refused` has the reason, and its `mod` is `Host`. The
+check is `the program of a server changes the world` of the group `components of mods` of `kjk sim
+probes`.
+
 A project with another world implements the trait `World` and gives it to `run::universe`.
 `World::begin` makes a new universe. `World::level_of` finds the levels of a saved one, and the
 process ends with its error when it cannot. `World::cells` says which cells run, and where a new

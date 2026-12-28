@@ -101,8 +101,8 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// (`Action::UseScreen`, tag 98), and an order for the crew, the squad or the
 /// parts of a ship (`Action::OrderCraft`, tag 99). A player answers a duel or a war
 /// (`Action::AnswerAgreement`, tag 120) and gives one up (`Action::GiveUp`, tag 121).
-/// The tag 96 (`Action::AnswerTrade`) is only for
-/// recordings, because no client may send it. The host tells each player what
+/// The tags 96 (`Action::AnswerTrade`) and 101 (`Action::Host`) are only for
+/// recordings, because no client may send them. The host tells each player what
 /// the sensors of that player's craft have found (`Message::SeatContacts`,
 /// message 33). It tells the players of a session with several cells where their
 /// cell is in the galaxy (`Message::SeatPlace`, message 34). A cell can be the room inside of

@@ -1653,7 +1653,9 @@ impl Universe {
         for (seat, act) in input.actions() {
             let seat_cell = cell_of(*seat);
             let route = act.route(seat_cell, &|id| self.entity_cell(id));
-            if gone_seats.contains(seat) && !matches!(route, ActionRoute::Universe) {
+            let is_of_host = matches!(act.bare(), Action::Host(_));
+            let is_universe = matches!(route, ActionRoute::Universe);
+            if gone_seats.contains(seat) && !is_universe && !is_of_host {
                 continue;
             }
             match route {

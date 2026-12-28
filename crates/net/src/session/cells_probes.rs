@@ -15,7 +15,7 @@ use std::panic::AssertUnwindSafe;
 use std::thread;
 use std::time::Instant;
 
-use sim::action::Action;
+use sim::action::{Action, HostOrder};
 use sim::contacts::ContactLevel;
 use sim::determinism as pinned;
 use sim::module::ObjectKind;
@@ -729,6 +729,14 @@ fn refused_actions(probes: &mut Probes) {
         cell: CellId(2),
         ready: true,
     };
+    let of_host = || {
+        Action::Host(Box::new(HostOrder::Component {
+            of: SimId(1),
+            mod_id: "a_mod".to_string(),
+            component: "rank".to_string(),
+            bytes: None,
+        }))
+    };
     let told = |epoch, action| CellAction::new(CellId(2), epoch, action, None);
     // In the cell is an object with the number that `take` names.
     let mut there = sends::Running::new(2, 4).world.snapshot();
@@ -748,6 +756,7 @@ fn refused_actions(probes: &mut Probes) {
         (told(7, take()), Some(coming), true, Err(Refusal::NotLoaded)),
         (told(7, wrapped()), Some(now), true, Err(Refusal::Nested)),
         (told(7, ready()), Some(now), true, Err(Refusal::HostOnly)),
+        (told(7, of_host()), Some(now), true, Err(Refusal::HostOnly)),
         (
             told(7, Action::Break),
             Some(now),
@@ -761,10 +770,12 @@ fn refused_actions(probes: &mut Probes) {
         (take(), true, Err(Refusal::OneCell)),
         (wrapped(), true, Err(Refusal::Nested)),
         (ready(), true, Err(Refusal::HostOnly)),
+        (of_host(), true, Err(Refusal::HostOnly)),
         (Action::Break, false, Ok(())),
         (take(), false, Ok(())),
         (wrapped(), false, Err(Refusal::Nested)),
         (ready(), false, Err(Refusal::HostOnly)),
+        (of_host(), false, Err(Refusal::HostOnly)),
     ];
     let judged = format!(
         "{} actions in message 31 and {} in message 7 were judged right",

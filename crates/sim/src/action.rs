@@ -438,6 +438,112 @@ pub enum Action {
     },
     /// The player gives up every duel and every war of its character.
     GiveUp,
+    /// The program that steps the world changes something in it (`world::host_orders`). It belongs
+    /// to no player, whatever its seat is, and the network takes none from a player.
+    Host(Box<HostOrder>),
+}
+
+/// What the program that steps the world can change in it (`Action::Host`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostOrder {
+    /// A craft comes into the cell in the state in which another program had it, with its damage,
+    /// its fitted parts and its cargo ([`Self::craft`]). `Action::in_cell` names the cell. It gets
+    /// a new number, and the event `vehicle.created` tells the number together with `key`.
+    Craft {
+        /// The program's own number for it.
+        key: u32,
+        state: Vec<u8>,
+    },
+    /// The row that `of` has in a component of a mod. Without bytes the row goes away.
+    Component {
+        of: crate::snapshot::SimId,
+        mod_id: String,
+        component: String,
+        bytes: Option<Vec<u8>>,
+    },
+    /// A character sits down in a seat of a craft in the same cell. [`sim_core::InternId::NONE`]
+    /// is the first free one.
+    Seat {
+        who: crate::snapshot::SimId,
+        craft: crate::snapshot::SimId,
+        seat: sim_core::InternId,
+    },
+}
+
+impl HostOrder {
+    /// A craft with the state `state`, for example out of a snapshot of another world.
+    pub fn craft(key: u32, state: &sim_world::craft::CraftState) -> Self {
+        let mut out = Writer::default();
+        let list = [(crate::snapshot::SimId(0), state.clone())];
+        sim_world::craft::CraftState::encode_list(&list, &mut out);
+        Self::Craft { key, state: out.0 }
+    }
+
+    /// The entity whose cell carries out the order.
+    pub fn about(&self) -> Option<crate::snapshot::SimId> {
+        match self {
+            Self::Craft { .. } => None,
+            Self::Component { of, .. } => Some(*of),
+            Self::Seat { craft, .. } => Some(*craft),
+        }
+    }
+
+    fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Craft { key, state } => {
+                out.u8(0);
+                out.u32(*key);
+                out.section(state);
+            }
+            Self::Component {
+                of,
+                mod_id,
+                component,
+                bytes,
+            } => {
+                out.u8(1);
+                out.u32(of.0);
+                out.string(mod_id);
+                out.string(component);
+                out.u8(u8::from(bytes.is_some()));
+                if let Some(bytes) = bytes {
+                    out.section(bytes);
+                }
+            }
+            Self::Seat { who, craft, seat } => {
+                out.u8(2);
+                out.u32(who.0);
+                out.u32(craft.0);
+                seat.encode(out);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        use crate::snapshot::SimId;
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => Self::Craft {
+                key: input.u32()?,
+                state: input.section()?.to_vec(),
+            },
+            1 => Self::Component {
+                of: SimId(input.u32()?),
+                mod_id: input.string()?,
+                component: input.string()?,
+                bytes: match input.u8()? {
+                    0 => None,
+                    _ => Some(input.section()?.to_vec()),
+                },
+            },
+            2 => Self::Seat {
+                who: SimId(input.u32()?),
+                craft: SimId(input.u32()?),
+                seat: sim_core::InternId::decode(input)?,
+            },
+            _ => return Err(input.invalid("order of the host", at)),
+        })
+    }
 }
 
 /// What a player does on a screen of a mod (`Action::UseScreen`). The mod hears of it.
@@ -1133,6 +1239,8 @@ const SKIP_TIME: u8 = 97;
 const USE_SCREEN: u8 = 98;
 const ORDER_CRAFT: u8 = 99;
 const BRING_CHARACTER: u8 = 100;
+/// Only recordings have it, because no player may send it.
+const HOST: u8 = 101;
 const ANSWER_AGREEMENT: u8 = 120;
 const GIVE_UP: u8 = 121;
 
@@ -1738,6 +1846,10 @@ impl Action {
                 }
             }
             Action::GiveUp => out.u8(GIVE_UP),
+            Action::Host(order) => {
+                out.u8(HOST);
+                order.encode(out);
+            }
         }
     }
 
@@ -2090,6 +2202,7 @@ impl Action {
                 }
             }
             GIVE_UP => Action::GiveUp,
+            HOST => Action::Host(Box::new(HostOrder::decode(input)?)),
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -2211,6 +2324,10 @@ impl Action {
             | Action::AiStyle { who: id, .. } => match entity_cell(*id) {
                 Some(cell) if cell != seat_cell => ActionRoute::TargetCell(cell),
                 _ => ActionRoute::SeatCell,
+            },
+            Action::Host(order) => match order.about().and_then(entity_cell) {
+                Some(cell) => ActionRoute::TargetCell(cell),
+                None => ActionRoute::SeatCell,
             },
             // Cell-local / seat-cell actions (all 11 object-index actions route
             // via `Action::InCell` when targeting an adjacent cell):
@@ -2352,6 +2469,7 @@ impl Action {
             | Action::SkipTime { .. }
             | Action::AnswerAgreement { .. }
             | Action::GiveUp
+            | Action::Host(_)
             | Action::UseScreen(_) => None,
         }
     }

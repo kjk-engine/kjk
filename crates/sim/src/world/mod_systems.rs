@@ -33,8 +33,8 @@ pub(super) fn mod_systems(world: &mut World) {
     run(world, &[], is_talk);
 }
 
-/// Carries out the orders for the whole campaign. A cell gets none, because its universe keeps
-/// them.
+/// Carries out the orders for the whole campaign, and those of the host. A cell gets only those of
+/// the host, because its universe keeps the others.
 fn obey(world: &mut World) {
     let orders = world.resource::<super::Inputs>().0.actions().iter();
     let is_ours = |action: &Action| {
@@ -44,6 +44,7 @@ fn obey(world: &mut World) {
                 | Action::SkipTime { .. }
                 | Action::AnswerAgreement { .. }
                 | Action::GiveUp
+                | Action::Host(_)
         )
     };
     let orders = orders.filter(|(_, action)| is_ours(action.bare()));
