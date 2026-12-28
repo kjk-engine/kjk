@@ -282,6 +282,17 @@ pub mod topics {
     /// A ship is free from a port. It has the same actors and facts as `space.dock.granted`.
     /// When the other one is gone, only the first actor and `vehicle` are there.
     pub const SPACE_UNDOCKED: &str = "space.undocked";
+    /// The tow line of a ship took hold of something. The first actor is the ship and the second is
+    /// what it tows now. The payload has the record of the first as `vehicle`, and that of the
+    /// second as `to`.
+    pub const SPACE_TOW_BEGAN: &str = "space.tow.began";
+    /// The tow line let go. It has the same actors and facts as `space.tow.began`. When the other
+    /// one is gone, only the first actor and `vehicle` are there. The payload also has a `reason`.
+    /// It is `let_go` when the pilot pressed the key, `torn` when the two were too far apart,
+    /// `broken` when the part or the ship does not work any more, `gone` when the other one is not
+    /// there any more, `manned` when somebody flies it again, and `moved` when one of the two docked,
+    /// landed or set out on a way.
+    pub const SPACE_TOW_ENDED: &str = "space.tow.ended";
     /// The sensors of a ship found another one. The first actor is the ship with the sensors
     /// and the second is the one that they found. The payload has the record of the first as
     /// `vehicle`, and how much the sensors know as `level`, which is `detected`, `identified`
@@ -318,11 +329,13 @@ pub mod topics {
 
     /// The events that need a look at the ships at the start and at the end of a tick, beside
     /// those of vehicles.
-    pub const OF_DOCKS: [&str; 4] = [
+    pub const OF_DOCKS: [&str; 6] = [
         SPACE_DOCK_REQUESTED,
         SPACE_DOCK_GRANTED,
         SPACE_DOCK_REFUSED,
         SPACE_UNDOCKED,
+        SPACE_TOW_BEGAN,
+        SPACE_TOW_ENDED,
     ];
 
     /// The events of objects that need such a look too.

@@ -78,6 +78,7 @@ pub mod squadron;
 pub mod squads;
 pub mod storage;
 pub mod systems;
+pub mod tows;
 pub mod traffic;
 pub mod travel;
 pub mod travellers;

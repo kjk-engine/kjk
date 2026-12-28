@@ -13,7 +13,7 @@ use collision::Body;
 use sim_core::{InternId, Medium, SimId};
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, ControlFrame, CraftBody, CraftMissile, CraftPilot,
-    CraftShots, CraftStats, CraftSystems, Helm, Load, Presence, RigidState, Seats, triggers,
+    CraftShots, CraftStats, CraftSystems, Helm, Load, Presence, RigidState, Seats, Tow, triggers,
     vehicle_buttons,
 };
 use sim_world::travel::Travel;
@@ -466,7 +466,8 @@ pub(super) fn hull_bodies<'a>(
 
 /// `Stage::MoveVehicles`: the handling model of each craft moves it. A craft
 /// without one goes on as it did in the last tick, as a body does in a vacuum. A
-/// craft that is held by another one is moved with it later (`attach`). A creature
+/// craft that is held by another one is moved with it later (`attach`). One that is towed goes on
+/// as it did, and the line pulls it later (`craft_tows`). A creature
 /// that can be ridden has moved already, as every character does.
 ///
 /// A client that runs ahead of the host moves only the crafts that a player
@@ -495,7 +496,7 @@ pub(super) fn vehicles(
         (Without<Attached>, Without<CraftMissile>),
     >,
     held: Query<(&Id, &CraftBody, &Attached)>,
-    people: Query<(&Id, Option<&Avatar>), With<Attached>>,
+    (people, lines): (Query<(&Id, Option<&Avatar>), With<Attached>>, Query<&Tow>),
     (inputs, scripts): (Res<Inputs>, Res<Scripts>),
 ) {
     if clock.msec == 0 {
@@ -509,6 +510,7 @@ pub(super) fn vehicles(
             .chain(held.iter().map(|(id, craft, _)| (id, craft))),
     ));
     let carried = Carried::of(held.iter().map(|(id, _, on)| (id.0, on.parent)));
+    let towed: Vec<SimId> = lines.iter().map(|tow| tow.craft).collect();
     let mut crafts: Vec<_> = free.iter_mut().collect();
     crafts.sort_unstable_by_key(|(id, ..)| id.0);
     let own: Option<Vec<SimId>> = (clock.reason == StepReason::Predict).then(|| {
@@ -535,8 +537,9 @@ pub(super) fn vehicles(
                 go_on(craft, clock.msec);
                 continue;
             };
-            // Nothing slows a ship down whose engines are dead.
-            if physics.medium == Medium::Vacuum && vehicle.is_disabled(*systems) {
+            // Nothing slows a ship down whose engines are dead, and a towed one does not use them.
+            let is_towed = towed.contains(&id.0);
+            if physics.medium == Medium::Vacuum && (is_towed || vehicle.is_disabled(*systems)) {
                 go_on(craft, clock.msec);
                 continue;
             }
@@ -621,12 +624,13 @@ pub(super) fn drift(body: &mut RigidState, msec: u32) {
 }
 
 /// `Stage::PostVehicleSystems`: the parts of the crafts do their work, which changes
-/// what each craft can do. Then crafts dock and leave their ports, ships use objects in space, and
-/// crafts that nobody needs any more break up.
+/// what each craft can do. Then crafts dock and leave their ports, tow lines pull, ships use objects
+/// in space, and crafts that nobody needs any more break up.
 pub(super) fn vehicle_systems(world: &mut World) {
     craft_systems::run(world);
     super::craft_docks::docks(world);
     super::craft_decks::run(world);
+    super::craft_tows::run(world);
     if world.resource::<Clock>().reason != StepReason::Predict {
         super::craft_repairs::run(world);
         super::craft_objects::run(world);

@@ -13,13 +13,14 @@ use sim_core::{CraftPos, InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{
     Contact, CraftBody, CraftMissile, CraftPilot, CraftState, MAX_MISSILES, RigidState, SeatState,
-    vehicle_buttons,
+    Tow, vehicle_buttons,
 };
 use vehicle_api::records::GuidanceRecord;
 
 use crate::docks::{DOCK_FRONT, GAP_M, Voyage, level_of};
 use crate::guns::{Fight, WHOLE, put_as};
 use crate::sensors::moved;
+use crate::tows::{line_part, ruin};
 use crate::{
     CELL, COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, holding, length, vehicles,
 };
@@ -557,8 +558,8 @@ struct Course {
 struct Busy {
     /// Ticks in which the origin moved.
     moves: u32,
-    /// How many of these had the ship at its port, shots of a late player and a
-    /// missile with a target in them.
+    /// How many of these had the ship at its port, shots of a late player, a
+    /// missile with a target and a wreck in tow in them.
     with_all: u32,
     /// How often a craft lost points.
     hits: u32,
@@ -566,7 +567,7 @@ struct Busy {
 
 /// The player's ship is at a port of a station that turns. The player sees the
 /// others late and fires guns and missiles at a ship that passes. Two enemy pilots
-/// attack with guns and missiles.
+/// attack with guns and missiles, and one of them has a wreck in tow.
 fn fight_at_station(moves: bool) -> Result<(Course, Busy), String> {
     let catalog = Arc::new(vehicles()?);
     let void = level_of("void", BoxWorld::new(), &catalog);
@@ -587,9 +588,12 @@ fn fight_at_station(moves: bool) -> Result<(Course, Busy), String> {
         passes,
         |_| {},
     )?;
-    for (at, yaw) in [
-        ([700.0, 1_900.0, 200.0], -110.0),
-        ([1_500.0, 300.0, -250.0], 180.0),
+    let still = (0.0, [0.0; 3]);
+    let behind = place([1_620.0, 300.0, -250.0]);
+    let wreck = put_as(&mut fight.drive, COURIER, behind, still, ruin)?;
+    for (at, yaw, tows) in [
+        ([700.0, 1_900.0, 200.0], -110.0, false),
+        ([1_500.0, 300.0, -250.0], 180.0, true),
     ] {
         put_as(
             &mut fight.drive,
@@ -599,6 +603,11 @@ fn fight_at_station(moves: bool) -> Result<(Course, Busy), String> {
             |craft| {
                 let pilot = CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1);
                 craft.pilot = Some(pilot);
+                if tows {
+                    craft.tow = Some(Tow { craft: wreck });
+                    let parts = craft.systems.iter_mut().map(|own| &mut own.parts);
+                    parts.for_each(|parts| parts.push(line_part()));
+                }
             },
         )?;
     }
@@ -645,7 +654,8 @@ fn fight_at_station(moves: bool) -> Result<(Course, Busy), String> {
             docked.is_some_and(|body| body.contact == Contact::Docked(station, DOCK_FRONT));
         let follows = (missiles(&snapshot).iter()).any(|(_, missile, _)| missile.target.is_some());
         let is_late = snapshot.shots.iter().any(|shot| shot.lag_ms > 0);
-        busy.with_all += u32::from(is_docked && follows && is_late);
+        let tows = ships().any(|(_, craft)| craft.tow.is_some());
+        busy.with_all += u32::from(is_docked && follows && is_late && tows);
         if moves {
             let to = [[40, -25, 7], [-31, 12, -9], [-9, 13, 2]][(tick / 20 % 3) as usize];
             fight.drive.universe.rebase_frame(CELL, to)?;
@@ -670,7 +680,7 @@ fn origin_moves_in_a_fight() -> Result<String, String> {
     check(
         busy.hits >= 20 && busy.with_all >= 10,
         format!(
-            "the same {} hits in 25 s with {} moves of the origin, and {} of them had a docked ship, late shots and a missile with a target",
+            "the same {} hits in 25 s with {} moves of the origin, and {} of them had a docked ship, late shots, a missile with a target and a wreck in tow",
             busy.hits, busy.moves, busy.with_all
         ),
     )

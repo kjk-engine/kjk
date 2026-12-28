@@ -224,6 +224,64 @@ summary = "A ship lets down its ramp when it stands on the ground and is not fas
 source = "ours"
 see = "sim::world::craft_docks::ramps_down"
 
+[tow]
+title = "Tow Lines"
+summary = """
+A ship with a tow line can take a ship that is out of action, a ship with nobody in it or an
+object in tow. The pilot presses the key for the special part. The line takes hold of the target
+that the missiles are being locked on, or else of the nearest one that it reaches. It does not
+take hold of anything that is faster than {vehicles.tow.speed_m_s} relative to the ship. The next press of the key
+lets it go.
+
+The line keeps the same room between the two. It pulls when they are farther apart and pushes
+when they are closer. How far it reaches, how much room it leaves and how strong it is are in the
+record of the part. A heavy wreck makes the ship slow. The line tears when the two are more than
+{vehicles.tow.tears_share} times as far apart as it reaches. It also lets go when one of the two docks, lands or
+sets out on a way, and when somebody flies the other ship again.
+"""
+
+[tow.speed_m_s]
+name = "Relative Speed for a Tow Line"
+value = 40.0
+unit = "m/s"
+range = [1.0, 500.0]
+summary = "A tow line takes hold only of something that is not faster than {vehicles.tow.speed_m_s} relative to the ship."
+source = "ours"
+see = "sim::world::craft_tows::nearest"
+
+[tow.follow_share_s]
+name = "Correction of the Distance on a Tow Line"
+value = 0.8
+range = [0.05, 5.0]
+summary = "A tow line makes up {vehicles.tow.follow_share_s} times the difference to its length in each second, but it never pulls faster than its record says."
+source = "ours"
+see = "sim::world::craft_tows::pulled"
+
+[tow.calm_share_s]
+name = "Calming on a Tow Line"
+value = 0.6
+range = [0.0, 5.0]
+summary = "What a ship tows loses {vehicles.tow.calm_share_s} times its sideways speed and its spin in each second, as seen from the ship."
+source = "ours"
+see = "sim::world::craft_tows::pulled"
+
+[tow.turn_deg_s]
+name = "Turning on a Tow Line"
+value = 15.0
+unit = "deg/s"
+range = [0.0, 180.0]
+summary = "What a ship tows turns its nose to the ship with {vehicles.tow.turn_deg_s}."
+source = "ours"
+see = "sim::world::craft_tows::faces"
+
+[tow.tears_share]
+name = "Distance at Which a Tow Line Tears"
+value = 1.25
+range = [1.0, 10.0]
+summary = "A tow line tears when the two are more than {vehicles.tow.tears_share} times as far apart as it reaches."
+source = "ours"
+see = "sim::world::craft_tows::over"
+
 [pods]
 title = "Escape Pods"
 summary = """

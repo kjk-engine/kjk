@@ -130,17 +130,21 @@ pub enum Effect {
     SensorCloak,
     /// The craft pulls another one to its dock port and holds it there.
     TractorBeam,
+    /// The craft takes hold of a wreck, an empty ship or an object and tows it, or it lets that
+    /// one go.
+    TowLine,
     /// Nothing by itself. The hook of a mod that the part names does the work.
     Hook,
 }
 
 /// The effects by their names in a record.
-const EFFECTS: [(&str, Effect); 6] = [
+const EFFECTS: [(&str, Effect); 7] = [
     ("afterburner_burst", Effect::AfterburnerBurst),
     ("shield_overcharge", Effect::ShieldOvercharge),
     ("chaff", Effect::Chaff),
     ("sensor_cloak", Effect::SensorCloak),
     ("tractor_beam", Effect::TractorBeam),
+    ("tow_line", Effect::TowLine),
     ("hook", Effect::Hook),
 ];
 
@@ -168,6 +172,8 @@ pub struct ActiveDef {
     pub heat: u16,
     /// What a tractor beam can do. Other effects have none.
     pub beam: Option<Beam>,
+    /// What a tow line can do. Other effects have none.
+    pub line: Option<TowLine>,
 }
 
 /// What a tractor beam can do.
@@ -177,6 +183,19 @@ pub struct Beam {
     pub reach_m: u16,
     /// How fast it pulls, in metres per second.
     pub pull_m_s: u16,
+}
+
+/// What a tow line can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TowLine {
+    /// How far away it takes hold of a craft, in metres.
+    pub reach_m: u16,
+    /// How fast it draws the craft in, in metres per second.
+    pub pull_m_s: u16,
+    /// How much room it leaves between the two crafts, in metres.
+    pub length_m: u16,
+    /// How much force it can do, in kilonewtons.
+    pub strength_kn: u32,
 }
 
 impl ActiveDef {
@@ -219,20 +238,38 @@ impl ActiveDef {
             let says = format!("it is {} and cannot be less than 0", record.power_draw);
             return Err(("power_draw", says));
         }
-        let pulls = effect.1 == Effect::TractorBeam;
-        for (field, value) in [("reach_m", record.reach_m), ("pull_m_s", record.pull_m_s)] {
+        let is_line = effect.1 == Effect::TowLine;
+        let pulls = is_line || effect.1 == Effect::TractorBeam;
+        let numbers = [
+            ("reach_m", record.reach_m.map(u32::from), pulls),
+            ("pull_m_s", record.pull_m_s.map(u32::from), pulls),
+            ("length_m", record.length_m.map(u32::from), is_line),
+            ("strength_kn", record.strength_kn, is_line),
+        ];
+        for (field, value, has) in numbers {
             let says = match value {
-                None | Some(0) if pulls => "a tractor beam needs a number above 0 here",
-                Some(_) if !pulls => "only the effect `tractor_beam` has this number",
+                None | Some(0) if has && is_line => "a tow line needs a number above 0 here",
+                None | Some(0) if has => "a tractor beam needs a number above 0 here",
+                Some(_) if !has && pulls => "only the effect `tow_line` has this number",
+                Some(_) if !has => {
+                    "only the effects `tractor_beam` and `tow_line` have this number"
+                }
                 _ => continue,
             };
             return Err((field, says.to_string()));
         }
+        let pull = record.reach_m.zip(record.pull_m_s);
+        let rest = record.length_m.zip(record.strength_kn);
         Ok(Self {
-            beam: record
-                .reach_m
-                .zip(record.pull_m_s)
-                .map(|(reach_m, pull_m_s)| Beam { reach_m, pull_m_s }),
+            beam: (pull.filter(|_| !is_line)).map(|(reach_m, pull_m_s)| Beam { reach_m, pull_m_s }),
+            line: pull
+                .zip(rest)
+                .map(|((reach_m, pull_m_s), (length_m, strength_kn))| TowLine {
+                    reach_m,
+                    pull_m_s,
+                    length_m,
+                    strength_kn,
+                }),
             effect: effect.1,
             button: slot.1,
             duration_ms: record.duration_ms as u16,
@@ -458,6 +495,25 @@ impl VehicleCatalog {
     /// destroyed has ended.
     pub fn beam(&self, systems: &CraftSystems) -> Option<Beam> {
         self.lasting(systems).find_map(|active| active.beam)
+    }
+
+    /// The tow line of a craft with these parts, if it has one that is whole enough and switched
+    /// on.
+    pub fn tow_line(&self, systems: &CraftSystems) -> Option<TowLine> {
+        let fitted = systems.parts.iter();
+        let mut works = fitted.filter(|fitted| fitted.on && fitted.integrity > 0);
+        works.find_map(|fitted| self.part(fitted.part)?.active?.line)
+    }
+
+    /// Whether the pilot of a craft with these parts pressed the key for its tow line in the tick
+    /// of `msec` that has just run the parts.
+    pub fn throws_line(&self, systems: &CraftSystems, msec: u32) -> bool {
+        (systems.parts.iter().filter(|fitted| fitted.wait_ms > 0)).any(|fitted| {
+            let active = self.part(fitted.part).and_then(|part| part.active);
+            active.is_some_and(|active| {
+                active.line.is_some() && active.turned(fitted, msec) == part_state::BEGAN
+            })
+        })
     }
 
     /// Switches the tractor beam of a craft with these parts off. The part has to wait as

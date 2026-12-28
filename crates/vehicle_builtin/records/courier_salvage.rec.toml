@@ -1,0 +1,21 @@
+# The courier for somebody who collects wrecks and cargo. It has a tow line.
+schema = 1
+record = "kjk.vehicles:loadout/courier_salvage"
+
+[fields]
+name = "Salvage"
+vehicle = "kjk.vehicles:vehicle/courier"
+
+[fields.parts]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+booster = "kjk.vehicles:part/afterburner"
+utility_1 = "kjk.vehicles:part/chaff_launcher"
+utility_2 = "kjk.vehicles:part/tow_line"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"
+shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"
+pod_left = "kjk.vehicles:part/one_person_pod"
+pod_right = "kjk.vehicles:part/one_person_pod"

@@ -467,6 +467,22 @@ fn port_near(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Optio
     is_near.then_some(Port::Near)
 }
 
+/// What the ship `own` tows, and how far it is from the ship, in metres.
+fn towed<'c>(
+    snapshot: &Snapshot,
+    catalog: &'c VehicleCatalog,
+    own: SimId,
+) -> Option<(&'c VehicleDef, f32)> {
+    let craft = |id: SimId| {
+        let (_, craft) = (snapshot.crafts.iter()).find(|(other, _)| *other == id)?;
+        Some((craft.body?, craft.tow))
+    };
+    let (ship, tow) = craft(own)?;
+    let (other, _) = craft(tow?.craft)?;
+    let way = Vec3::from_array(other.body.pos.minus(ship.body.pos));
+    Some((catalog.vehicle(other.class)?, way.length()))
+}
+
 /// The object in space that the pilot of the ship `own` can use now with [`OBJECT_KEY`]. The
 /// simulation chooses in the same way (`craft_objects` in `sim`).
 fn object_near<'c>(
@@ -559,7 +575,15 @@ pub fn dock(
                 let does = does.unwrap_or_else(|| format!("Use {}", name_of(object, resolver)));
                 format!("{key}: {does}")
             });
-            let lines = [port, screen, object, pods].into_iter().flatten();
+            let tow = (seated.steers)
+                .then(|| towed(snapshot, catalog, seated.vehicle))
+                .flatten();
+            let tow = tow.map(|(other, far_m)| {
+                let key = key_name(&prompts, KeyAction::Kick, "Kick");
+                let name = name_of(other, swap.resolver.as_deref());
+                format!("In tow: {name}, {far_m:.0} m\n{key}: Let it go")
+            });
+            let lines = [port, screen, tow, object, pods].into_iter().flatten();
             let lines: Vec<String> = lines.collect();
             (!lines.is_empty()).then(|| lines.join("\n"))
         });

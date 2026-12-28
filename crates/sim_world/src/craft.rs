@@ -622,6 +622,25 @@ impl Attached {
     }
 }
 
+/// The tow line of a craft holds another craft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Component)]
+pub struct Tow {
+    /// The craft at the end of the line.
+    pub craft: SimId,
+}
+
+impl Tow {
+    fn encode(self, out: &mut Writer) {
+        out.u32(self.craft.0);
+    }
+
+    fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            craft: SimId(input.u32()?),
+        })
+    }
+}
+
 /// A part in a hardpoint of a craft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FittedPart {
@@ -1445,6 +1464,7 @@ pub struct CraftState {
     pub travel: Option<Travel>,
     pub object: Option<SpaceObject>,
     pub charts: Option<Charts>,
+    pub tow: Option<Tow>,
 }
 
 impl CraftState {
@@ -1495,6 +1515,7 @@ impl CraftState {
             self.travel.is_some(),
             self.object.is_some(),
             self.charts.is_some(),
+            self.tow.is_some(),
         ];
         out.u16((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u16::from(*has) << bit));
         if let Some(body) = &self.body {
@@ -1530,12 +1551,15 @@ impl CraftState {
         if let Some(charts) = &self.charts {
             charts.encode(out);
         }
+        if let Some(tow) = self.tow {
+            tow.encode(out);
+        }
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
         let at = input.at();
         let mask = input.u16()?;
-        if mask == 0 || mask >> 11 != 0 {
+        if mask == 0 || mask >> 12 != 0 {
             return Err(input.invalid("parts of a craft", at));
         }
         let has = |bit: u8| mask & 1 << bit != 0;
@@ -1551,6 +1575,7 @@ impl CraftState {
             travel: has(8).then(|| Travel::decode(input)).transpose()?,
             object: has(9).then(|| SpaceObject::decode(input)).transpose()?,
             charts: has(10).then(|| Charts::decode(input)).transpose()?,
+            tow: has(11).then(|| Tow::decode(input)).transpose()?,
         })
     }
 }

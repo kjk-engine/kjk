@@ -26,7 +26,7 @@ E22 has no entry here.
 | [E5](#e5-double-spending) | Can two cells spend the same money? | no long run is written down |
 | [E6](#e6-id-exhaustion) | Can a number be given out twice? | no long run is written down |
 | [E7](#e7-integer-positions) | Are positions exact far away from the origin? | passed |
-| [E8](#e8-origin-change-in-a-fight) | Does a fight stay the same when the origin moves? | passed without tow lines |
+| [E8](#e8-origin-change-in-a-fight) | Does a fight stay the same when the origin moves? | passed without tow lines, not run with them |
 | [E9](#e9-300-ships-on-a-small-server) | Can a small server run a battle of 300 ships? | not run on ARM |
 | [E10](#e10-snapshot-time) | How long does a snapshot with many entities take? | missed the limit |
 | [E11](#e11-real-fuel-speed) | How long may all mods work in a tick? | not run on ARM or on a weak PC |
@@ -138,7 +138,8 @@ cargo run --release -p space_lab
 
 ## E8 Origin change in a fight
 
-The origin of a cell moves again and again while ships fire guns and missiles at each other.
+The origin of a cell moves again and again while ships fire guns and missiles at each other. One
+ship is docked, one player sees the others late, and one ship has a wreck in tow.
 
 ```sh
 cargo run --release -p vehicle_probes --example vehicles -- missiles
@@ -146,6 +147,8 @@ cargo run --release -p vehicle_probes --example vehicles -- missiles
 
 - Pass rule: the check "a move of the origin changes nothing in a whole fight" passes. The same
   shots and missiles hit the same ships as in a fight without the moves.
+- The check "a move of the origin changes nothing on a line" of the group `tow lines` looks at a line
+  alone.
 - It needs nothing else, and CI runs it.
 
 ## E9 300 ships on a small server

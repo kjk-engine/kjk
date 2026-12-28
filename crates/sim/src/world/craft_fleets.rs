@@ -10,6 +10,7 @@ use bevy_ecs::prelude::{Entity, World};
 use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
 use sim_world::craft::{
     Attached, Cargo, Choice, CraftBody, CraftPilot, CraftState, CraftSystems, Order, RigidState,
+    Tow,
 };
 use sim_world::{CombatLevel, FactionReputation, Id};
 use vehicle_api::VehicleDef;
@@ -67,6 +68,8 @@ pub(crate) fn look(world: &mut World, ids: &BTreeSet<SimId>) -> BTreeMap<SimId, 
             taken.insert(on.parent);
         }
     }
+    let mut lines = world.query::<(&Id, &Tow)>();
+    joined.extend((lines.iter(world)).flat_map(|(id, tow)| [id.0, tow.craft]));
     let mut all = world.query::<(&Id, &CraftBody, Option<&CraftSystems>, Option<&CraftPilot>)>();
     (all.iter(world))
         .filter(|(id, ..)| ids.contains(&id.0))

@@ -1889,6 +1889,7 @@ crates/sim/src/world/craft_pods.rs STEPS  # how many places along its way are lo
 crates/sim/src/world/craft_pods.rs STEP_M  # how far a pod goes along its way at a time when its place is looked for, in metres, and how often
 crates/sim/src/world/craft_repairs.rs WHOLE  # a part without any damage has so many points
 crates/sim/src/world/craft_squads.rs STEP_M  # a ship that flies somewhere gets the place this many metres ahead of it
+crates/sim/src/world/craft_tows.rs SAME_WAY  # two directions are the same when the sine of half the angle between them is less than this
 crates/sim/src/world/craft_turrets.rs STEPS  # how many steps the aiming error of a turret can have
 crates/sim/src/world/craft_turrets.rs STEPS_PER_DEG  # the steps of a full turn in `SeatState::error`
 crates/sim/src/world/ship_fight.rs ASIDE_M  # how far a ship that has no room goes up before it looks for room again
@@ -2116,7 +2117,6 @@ crates/vehicle_api/src/mount.rs NEXT_GAIT_M_S  # A creature that is this much fa
 crates/vehicle_api/src/mount.rs STEERED  # bit flag in CraftBody::model[0] for a steered mount
 crates/vehicle_api/src/mount.rs WINDED  # bit flag in CraftBody::model[0] for a winded mount
 crates/vehicle_api/src/object.rs BREAKS_UP_MS  # How long an object is still there after it was destroyed, in milliseconds. Every player learns of the end in this time and sees it
-crates/vehicle_api/src/object.rs MASS_KG  # The mass of every object, in kilograms. No force moves an object, so nobody notices it
 crates/vehicle_api/src/object.rs MOST_STAYS_S  # The longest time that an object can stay which does not stay for good. It is a month
 crates/vehicle_api/src/object.rs MOST_USE_M  # The farthest that a ship can be from an object that it uses, in metres
 crates/vehicle_api/src/path.rs MOST_PLACES  # How many places the curve of a path has at most

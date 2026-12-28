@@ -27,7 +27,7 @@ use sim_core::{Medium, PartInstanceId, SimId};
 use sim_world::Id;
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, Choice, CraftBody, CraftPilot, CraftSystems, Order,
-    Presence, RigidState, Seats, vehicle_buttons,
+    Presence, RigidState, Seats, Tow, vehicle_buttons,
 };
 use vehicle_api::{ADRIFT, HardpointDef, VehicleCatalog, VehicleDef, turned};
 
@@ -450,6 +450,8 @@ pub(super) fn break_up(world: &mut World) {
         .crew_adrift_ms;
     let level = world.resource::<Static>().0.clone();
     let insides = world.resource::<Insides>().clone();
+    let mut lines = world.query::<&Tow>();
+    let towed: Vec<SimId> = lines.iter(world).map(|tow| tow.craft).collect();
     let mut all = world.query::<(
         &Id,
         &CraftBody,
@@ -474,8 +476,9 @@ pub(super) fn break_up(world: &mut World) {
             true => after.max(adrift_ms),
             false => after,
         };
-        // A wreck that another craft holds stays there.
-        let is_wreck = is_out && on.is_none() && !insides.has(id.0);
+        // A wreck that another craft holds or tows stays there.
+        let is_held = on.is_some() || towed.contains(&id.0);
+        let is_wreck = is_out && !is_held && !insides.has(id.0);
         if is_out && systems.spent_ms == CraftSystems::OLD_WRECK {
             continue;
         }

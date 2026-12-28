@@ -442,6 +442,8 @@ The game itself sends these events. Their text has one fact on each line, for ex
 | `space.dock.granted` | The ship, and the one with the port. | `vehicle`, `to`, `port`, `by` (`port` or `beam`) |
 | `space.dock.refused` | The ship. | `vehicle`, `reason` (`out_of_reach`, `badly_placed`, `no_clearance` or `held`) |
 | `space.undocked` | The ship, and the one with the port. | `vehicle`, `to`, `port` |
+| `space.tow.began` | The ship with the tow line, and what it tows. | `vehicle`, `to` |
+| `space.tow.ended` | The ship with the tow line, and what it towed. | `vehicle`, `to`, `reason` (`let_go`, `torn`, `broken`, `gone`, `manned` or `moved`) |
 | `space.contact.detected`, `space.contact.scanned`, `space.contact.lost` | The ship, and what it found. | `vehicle`, `level`, `contact`, `cargo` |
 | `space.object.created` | The new object, and the vehicle near which it appeared. | `mod`, `key`, `object` |
 | `space.object.interacted` | The ship and the object. | `object`, `vehicle`, `by` (`key` or `near`), `who`, and `rescued` with the number of people whom the ship took on board |

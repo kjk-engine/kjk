@@ -214,8 +214,12 @@ record! {
         /// one of them. A ship that uses the object takes them into its free seats. Without a
         /// model only the people in the seats are drawn.
         seats: BTreeMap<String, SeatRecord> = BTreeMap::new(),
+        /// Whether a ship can take the object in tow with a tow line.
+        towable: bool = true,
+        /// How heavy the object is for a ship that tows it, in kilograms.
+        mass_kg: f32 = 1000.0,
         /// The dock ports of the object, each under its own name. A tractor beam needs one to
-        /// take the object in tow. They are hardpoints of the kind `dock`.
+        /// hold the object. They are hardpoints of the kind `dock`.
         ports: BTreeMap<String, HardpointRecord> = BTreeMap::new(),
         /// The scripts of the games (NWScript) that run when something happens to the
         /// object, each under the name of the event: `used`, `damaged`, `destroyed`, `docked`
@@ -1120,8 +1124,9 @@ record! {
     pub struct ActiveRecord {
         /// The effect: `afterburner_burst` makes the vehicle faster,
         /// `shield_overcharge` charges its shields faster, `chaff` makes missiles
-        /// lose it, `sensor_cloak` hides it from sensors, and `tractor_beam` pulls
-        /// another vehicle to a dock port of this one. `hook` leaves the work to the
+        /// lose it, `sensor_cloak` hides it from sensors, `tractor_beam` pulls
+        /// another vehicle to a dock port of this one, and `tow_line` takes a wreck, an
+        /// empty ship or an object in tow or lets it go. `hook` leaves the work to the
         /// function of a mod that the part names in `hook`.
         effect: String,
         /// The key: `boost`, `special`, `countermeasures` or `jump`.
@@ -1136,12 +1141,19 @@ record! {
         heat_cost: i32 = 0,
         /// How much power the part uses while the effect lasts.
         power_draw: i32 = 0,
-        /// Only for `tractor_beam`, which needs it. How far from the dock port the
-        /// beam takes hold of a vehicle, in metres.
+        /// Only for `tractor_beam` and `tow_line`, which need it. How far away it takes hold
+        /// of a vehicle, in metres. A beam counts from the dock port, and a line from
+        /// the hull.
         reach_m: Option<u16> = None,
-        /// Only for `tractor_beam`, which needs it. How fast the beam pulls, in
+        /// Only for `tractor_beam` and `tow_line`, which need it. How fast it pulls, in
         /// metres per second.
         pull_m_s: Option<u16> = None,
+        /// Only for `tow_line`, which needs it. How much room the line leaves between the
+        /// two vehicles, in metres.
+        length_m: Option<u16> = None,
+        /// Only for `tow_line`, which needs it. How much force the line can do, in
+        /// kilonewtons. With 1,000 it speeds up 100 tonnes by 10 m/s in a second.
+        strength_kn: Option<u32> = None,
     }
 }
 

@@ -270,6 +270,9 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 near: Some(parent),
             }),
             charts: Some(sim_world::travel::Charts(std::sync::Arc::new(charts()))),
+            tow: Some(sim_world::craft::Tow {
+                craft: crate::SimId(42),
+            }),
         }
     };
     (station, fighter)

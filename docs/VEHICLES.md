@@ -845,12 +845,14 @@ The players get only the result (`CraftStats`).
 
 | Field of `active` | Meaning |
 |---|---|
-| `effect` | What happens. `afterburner_burst` makes the vehicle faster. `shield_overcharge` charges the shields faster, also right after a hit. `chaff` leads missiles astray and prevents new locks. `sensor_cloak` hides the vehicle from the sensors of others, except from close by. `tractor_beam` pulls another ship to a dock port. See "Docking by force". `hook` leaves the effect to the function of a mod, which the part names with `hook`. It needs a `cooldown_ms` of at least 100. |
+| `effect` | What happens. `afterburner_burst` makes the vehicle faster. `shield_overcharge` charges the shields faster, also right after a hit. `chaff` leads missiles astray and prevents new locks. `sensor_cloak` hides the vehicle from the sensors of others, except from close by. `tractor_beam` pulls another ship to a dock port. See "Docking by force". `tow_line` takes a wreck, an empty ship or an object in tow. See "Tow lines". `hook` leaves the effect to the function of a mod, which the part names with `hook`. It needs a `cooldown_ms` of at least 100. |
 | `slot` | The key: `special`, `countermeasures`, `boost` or `jump`. All parts with the same key start together. |
 | `duration_ms`, `cooldown_ms` | How long the effect lasts, and how long the part rests after that. |
 | `heat_cost` | How hot one use makes the part, in percent. |
 | `power_draw` | How much more power the part needs while the effect lasts. |
-| `reach_m`, `pull_m_s` | Only for `tractor_beam`, which needs both. How far the beam reaches, and how fast it pulls. |
+| `reach_m`, `pull_m_s` | Only for `tractor_beam` and `tow_line`, which need both. How far it reaches, and how fast it pulls. A beam counts from the dock port, and a line counts from the hull. |
+| `length_m` | Only for `tow_line`, which needs it. How many metres of room the line leaves between the two ships. |
+| `strength_kn` | Only for `tow_line`, which needs it. The most force that the line can do, in kilonewtons. With 1,000 it speeds up 100 tonnes by 10 m/s in a second. |
 
 How strong each effect is stands in the chapter "Vehicles and Ships" of
 [`RULEBOOK.md`](RULEBOOK.md). How likely it is that chaff leads a missile astray is a
@@ -1007,6 +1009,46 @@ others as the factions do.
 A pod has no inside. Who gets up from a seat in it comes out behind the port of the other
 ship, when that ship has an inside. From there the way back is to take a seat of the pod.
 
+### Tow lines
+
+A ship with a tow line can take something along through space. It is a part with the effect
+`tow_line`. kjk has one for small ships, which is the record `kjk.vehicles:part/tow_line`. The command
+`vehicle courier_salvage` calls a courier with it.
+
+The pilot presses the key for the special part. The line then takes hold of one of these.
+
+- An object in space. A record can forbid that with `towable = false`.
+- A ship that is out of action.
+- A ship with nobody in it.
+
+The target that the missiles are being locked on comes first, and then the nearest one in reach. The
+pilot reads that it is out of reach when there is none. The next press of the key lets it go.
+
+The line keeps the same room between the two. It pulls when they are farther apart and pushes when
+they are closer. What is towed turns its nose to the ship, and its own engines rest. Both feel the
+force of the line, so a heavy wreck makes the ship slow. A ship can tow one thing at a time, and
+something that is towed cannot tow anything itself.
+
+The line also lets go by itself in these cases.
+
+- The two are 1.25 times as far apart as the line reaches. Then it tears.
+- The part or the ship with the line does not work any more.
+- One of the two docks, lands, or sets out on a way through the star system or on a jump.
+- Somebody flies the other ship again.
+
+A wreck does not break up while it is in tow. A cell of open space does not split between two crafts
+with a line between them. The numbers are in the section `vehicles.tow` of the rules, and mods hear
+the events `space.tow.began` and `space.tow.ended`. The code is in
+`crates/sim/src/world/craft_tows.rs`, and the group `tow lines` of `kjk sim probes` checks it. Tow
+lines work only in space.
+
+This command takes a picture of a courier that tows another one. The console command `seat special`
+does the same as the key.
+
+```
+kjk play --stage space --headless --cmds "seat pilot; wait 1s; refit courier_salvage; vehicle courier; wait 1s; seat special; seat camera orbit 120 15 2; wait 8s; screenshot tow; dump tow; quit"
+```
+
 ### Escape pods and wrecks
 
 An escape pod is a part of the kind `pod`. Its field `pod` names a vehicle with at least one
@@ -1124,7 +1166,9 @@ half = [0.82, 0.82, 1.89]
 | `used_up` | With `true` the object is gone after a ship used it once. |
 | `stays_s` | How long the object stays, in seconds. Without this field it stays for good. |
 | `seats` | Seats for people who drift in space, each under its own name. They have the fields of the seats of a vehicle, but they control nothing. A ship that uses the object takes the people in it into its own free seats. An object with seats needs `use_m`, and it cannot have `hull_points` or `stays_s`. Without a `model` only the people are drawn. |
-| `ports` | Dock ports, each under its own name. A tractor beam needs one to take the object in tow. |
+| `ports` | Dock ports, each under its own name. A tractor beam needs one to hold the object. |
+| `towable` | Whether a ship can take the object in tow with a tow line. It is `true` without this field. |
+| `mass_kg` | How heavy the object is for a ship that tows it, in kilograms. It is 1,000 without this field. |
 | `scripts` | The scripts of a KOTOR mod (NWScript) for the events `used`, `damaged`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
 
 An object comes into the game in three ways.
@@ -1713,7 +1757,7 @@ The game writes these values for layouts and view mods. On foot only
 | `server_port` | The ports of a server without game files and of the space stage, and which of them run. The server and the game make the same port from its name (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on

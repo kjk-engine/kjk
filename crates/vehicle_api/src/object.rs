@@ -17,9 +17,6 @@ use crate::records::{
 };
 use crate::scripts;
 
-/// The mass of every object, in kilograms. No force moves an object, so nobody notices it.
-const MASS_KG: f32 = 1_000.0;
-
 /// How long an object is still there after it was destroyed, in milliseconds. Every player learns
 /// of the end in this time and sees it.
 const BREAKS_UP_MS: u32 = 200;
@@ -83,7 +80,7 @@ pub(crate) fn object(
         model: record.model,
         model_at: record.model_at,
         model_turn_deg: record.model_turn_deg,
-        mass_kg: MASS_KG,
+        mass_kg: record.mass_kg,
         max_mass_kg: None,
         hull: record.hull,
         collision: record.collision,

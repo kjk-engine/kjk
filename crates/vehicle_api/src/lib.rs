@@ -93,7 +93,7 @@ pub use path::{OnPath, PathDef};
 pub use pilot::{
     GunReach, HELMSMAN, PilotModel, PilotRegistry, PilotRules, PilotView, SeenCraft, Steering,
 };
-pub use power::{ActiveDef, BALANCED, Beam, Channel, Effect, PartRules, Ran, Supply};
+pub use power::{ActiveDef, BALANCED, Beam, Channel, Effect, PartRules, Ran, Supply, TowLine};
 pub use record_types::{CatalogError, FieldError, ShownText};
 pub use sensors::{
     PlainSensors, Reading, Senses, SensorChange, SensorLook, SensorNumbers, SensorRules,

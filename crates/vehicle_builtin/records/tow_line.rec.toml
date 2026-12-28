@@ -1,0 +1,23 @@
+schema = 1
+record = "kjk.vehicles:part/tow_line"
+
+# A line for small ships. The key for the special part of the ship takes a wreck, an empty ship or
+# an object in tow, and the next press lets it go.
+[fields]
+name = "Tow line"
+kind = "utility"
+size = 1
+mass_kg = 300
+price = 2500
+points = 150
+power_draw = 1
+
+[fields.active]
+effect = "tow_line"
+slot = "special"
+duration_ms = 500
+cooldown_ms = 1500
+reach_m = 300
+pull_m_s = 20
+length_m = 25
+strength_kn = 3000

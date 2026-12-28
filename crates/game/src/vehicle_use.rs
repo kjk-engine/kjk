@@ -201,7 +201,8 @@ pub const EJECT_KEY: Key = Key::Security;
 /// How long this key has to be held, in seconds.
 const EJECT_HELD_S: f32 = 1.0;
 
-/// How long the console's `seat leave` holds the use key.
+/// How long the console's `seat leave` holds the use key, and `seat special` the key for the
+/// special part.
 const LEAVE_HELD_S: f32 = 0.1;
 
 /// A ship turns by less than this between two frames, in degrees.
@@ -312,6 +313,8 @@ pub struct VehicleUse {
     use_was_up: bool,
     /// How long the use key is still held because the console asked for that (`seat leave`).
     leaves_s: f32,
+    /// The same for the key of the special part (`seat special`).
+    uses_part_s: f32,
     /// Whether the keys for the attack and for the other attack are held.
     fires: [bool; 2],
     /// Whether the key that docks is held.
@@ -452,6 +455,11 @@ impl VehicleUse {
             ["leave"] => {
                 (self.seated).ok_or("You do not sit in a vehicle.")?;
                 self.leaves_s = LEAVE_HELD_S;
+                Ok(None)
+            }
+            ["special"] => {
+                (self.seated).ok_or("You do not sit in a vehicle.")?;
+                self.uses_part_s = LEAVE_HELD_S;
                 Ok(None)
             }
             [name] => {
@@ -906,6 +914,7 @@ fn take_keys(
         seat.unwrap_or(false)
     });
     used.leaves_s = (used.leaves_s - time.delta_secs()).max(0.0);
+    used.uses_part_s = (used.uses_part_s - time.delta_secs()).max(0.0);
     for words in std::mem::take(&mut used.asked) {
         let around = (own.as_ref()).and_then(|own| ship_inside::around(own, &swap.level));
         let who = snapshot.standing(seat.0);
@@ -1142,6 +1151,9 @@ pub(crate) fn steer(
         command.extra |= u64::from(vehicle_buttons::EJECT);
     }
     command.extra |= u64::from(used.parts);
+    if used.uses_part_s > 0.0 {
+        command.extra |= u64::from(vehicle_buttons::SPECIAL);
+    }
     if !seated.steers {
         return command;
     }
