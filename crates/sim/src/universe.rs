@@ -776,6 +776,12 @@ impl Universe {
                 campaign_merge::publish(&self.campaign, &mut other.sim_mut().world);
             }
         }
+        if self.applied.is_some() {
+            // All cells have this campaign now. Without this line, each of them would seem to have
+            // got everything that is new in it.
+            self.leave_cells_their_own();
+            self.applied = Some(Arc::new(self.campaign.clone()));
+        }
         self.refill_leases();
         self.rebuild_entity_index();
         Ok(())
