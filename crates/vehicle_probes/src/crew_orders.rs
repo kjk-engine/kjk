@@ -13,7 +13,7 @@ use crate::docks::{ABOARD, GAP_M, Voyage};
 use crate::guns::Fight;
 use crate::scripts::{floor, level, walker};
 use crate::squads::{ally, member, pilot};
-use crate::{BIKE, CELL, Drive, PLAYER, TICKS_A_SECOND, goes_on_in, ground, vehicles};
+use crate::{BIKE, CELL, Drive, PLAYER, TICKS_A_SECOND, goes_on_from_here, ground, vehicles};
 
 /// One player and one companion, who is the creature `probe_walker` of the level.
 const JOINS: &str = r#"
@@ -79,7 +79,7 @@ fn crew(who: SimId, seat: Option<&str>) -> CraftOrder {
 /// the player says so, and also when the player gets off. Nobody else can be told, and the seat
 /// of the pilot is only for players.
 fn companions_sit_down() -> Result<String, String> {
-    let (mut drive, who) = with_companion([0.0, 25.0, 0.0], (BIKE, [0.0, 2.0, 0.9]))?;
+    let (mut drive, who) = with_companion([0.0, 28.0, 0.0], (BIKE, [0.0, 2.0, 0.9]))?;
     let on_foot = drive.tells(crew(who, Some("passenger")));
     drive.enter(0);
     drive.seated(0)?;
@@ -90,9 +90,12 @@ fn companions_sit_down() -> Result<String, String> {
         drive.tells(crew(player, Some("passenger"))),
         drive.tells(crew(SimId(9_999), Some("passenger"))),
     ];
+    // The companion has followed the player while the player got on, and walks the rest of the way.
     let is_heard = drive.tells(crew(who, Some("passenger")));
-    let saved = goes_on_in(&mut drive, Command::default())?;
-    let took = drive.waits_for(who, 1)? + 2.0;
+    drive.run(Command::default(), 0.3);
+    let is_early = drive.in_seats()?[1].is_some();
+    let saved = goes_on_from_here(&mut drive, Command::default())?;
+    let took = drive.waits_for(who, 1)? + 1.3;
     let rides = drive.in_seats()?;
     drive.finishes();
     let gets_off = drive.tells(crew(who, None));
@@ -129,7 +132,8 @@ fn companions_sit_down() -> Result<String, String> {
                     vec![Notice::CannotUse],
                 ]
             && is_heard.is_empty()
-            && took > 2.5
+            && !is_early
+            && took > 1.5
             && rides == [Some(player), Some(who)]
             && gets_off.is_empty()
             && alone == [Some(player), None]
