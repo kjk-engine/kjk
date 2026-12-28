@@ -1884,8 +1884,7 @@ impl ModHooks for ProfileMods {
             motion_require_component: self.motion_require_component.clone(),
             table_specs: self.interop.campaign.tables.clone(),
             encounters: self.interop.campaign.encounters.clone(),
-            session: (self.interop.campaign.session.as_ref())
-                .map_or_else(Default::default, |(_, rules)| *rules),
+            session: self.session(),
             ..Default::default()
         };
         #[cfg(feature = "wasm-mods")]
@@ -1988,6 +1987,11 @@ impl ModHooks for ProfileMods {
         {
             combat_api::CombatModeRegistry::new()
         }
+    }
+
+    fn session(&self) -> sim_core::campaign::SessionRules {
+        let session = self.interop.campaign.session.as_ref();
+        session.map_or_else(Default::default, |(_, rules)| *rules)
     }
 
     fn digest(&self) -> [u8; 32] {

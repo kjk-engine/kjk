@@ -25,7 +25,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
-use session::lobby::{Collision, Companion, Game, Lobby, Playing, SLOTS, Summary};
+use session::lobby::{Collision, Companion, Game, Lobby, Playing, SLOTS, Slot, Summary};
 use sim::script::party_choice::{self, Choice};
 use ui::intent::{CharacterDesc, Intent, LobbyIntent, SessionIntent};
 use ui::vm::{
@@ -445,6 +445,10 @@ pub fn open_with_profile(
     status: &dyn Fn(String),
 ) -> Result<LobbyHost, String> {
     let host_has_ja = host_has_jedi_academy(discovery, profile.map(Arc::as_ref));
+    let seats = seats_of(profile.map(Arc::as_ref));
+    if seats < 2 {
+        return Err(ui::strings::LOBBY_NO_GUESTS.to_string());
+    }
     // Open the lobby with the KOTOR campaign install alone so guests without
     // Jedi Academy can join. JA credentials are enforced at `Server::begin`
     // only when the host starts in a Real-Time + Classic session.
@@ -475,9 +479,9 @@ pub fn open_with_profile(
     let (other_side, other_mods) = other.unzip();
     status(format!("Hosting on port {port}"));
     let address = std::net::SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), port);
-    let socket = crate::listen_socket(address, true)?;
+    let socket = crate::listen_socket_for(address, true, seats)?;
     let socket = net::netem::Netem::new(socket, crate::netem_conditions(None)?);
-    let net = OpenNet::open_with_policy(socket, SLOTS as u8, credentials, None, allow_client_mods)?;
+    let net = OpenNet::open_with_policy(socket, seats, credentials, None, allow_client_mods)?;
     net.with_server(|server| {
         server.set_ja_assets(host_has_ja);
         server.set_other_side(other_side);
@@ -548,6 +552,7 @@ pub fn lobby_of(chosen: &Chosen, profile: Option<&LoadedProfile>) -> Lobby {
     let settings = crate::settings::Settings::read().of_profile(profile);
     let saber_rules = settings.saber_rules().name().to_string();
     let mut lobby = Lobby::new(host_name(), saber_rules, settings.collision());
+    lobby = lobby.with_seats(seats_of(profile));
     lobby.show_replies = settings.on(ui::screens::options::SHOW_REPLIES);
     lobby.cheats = crate::console_view::coop_rule(Some(&settings));
     lobby.reset(
@@ -556,6 +561,14 @@ pub fn lobby_of(chosen: &Chosen, profile: Option<&LoadedProfile>) -> Lobby {
         &chosen.current,
     );
     lobby
+}
+
+/// How many players a lobby with `profile` has room for. The project of the profile decides it,
+/// and else there is room for the main character and two companions.
+pub fn seats_of(profile: Option<&LoadedProfile>) -> u8 {
+    let mods = profile.into_iter().flat_map(|loaded| &loaded.solved_mods);
+    let rules = session::mod_campaign::session_rules(mods.map(|of| &of.manifest));
+    rules.most_seats(SLOTS as u8)
 }
 
 impl LobbyHost {
@@ -589,8 +602,9 @@ impl LobbyHost {
         let Some(net) = &self.net else {
             return;
         };
+        let slots = self.lobby.slots.len();
         let refused: Vec<bool> = net.with_server(|server| {
-            (0..SLOTS)
+            (0..slots)
                 .map(|slot| server.slot_refusal(slot).is_some())
                 .collect()
         });
@@ -805,8 +819,8 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
     let party = lobby.party();
     let companions = (lobby.companions.iter())
         .map(|companion| {
-            let played = (0..SLOTS).find_map(|slot| {
-                let place = lobby.slots[slot].as_ref()?;
+            let played = (lobby.slots.iter().enumerate()).find_map(|(slot, place)| {
+                let place = place.as_ref()?;
                 (place.playing == Playing::Companion(companion.npc))
                     .then(|| (slot, place.name.clone()))
             });
@@ -835,8 +849,8 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
                 .map_or_else(String::new, |place| place.name.clone()),
         }
     });
-    let slots = std::array::from_fn(|slot| {
-        let place = lobby.slots[slot].as_ref()?;
+    let slot_view = |(slot, place): (usize, &Option<Slot>)| {
+        let place = place.as_ref()?;
         let state = match (slot, place.ready, place.delay_ms) {
             (0, ..) => LobbySlotState::Host,
             (_, true, _) => LobbySlotState::Ready,
@@ -877,7 +891,8 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
             state,
             delay_ms: (slot > 0).then_some(place.delay_ms),
         })
-    });
+    };
+    let slots = lobby.slots.iter().enumerate().map(slot_view).collect();
     let save = summary.map(|summary| LobbySaveView {
         name: summary.save.clone(),
         area: summary.area.clone(),

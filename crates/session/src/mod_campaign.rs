@@ -28,6 +28,79 @@ pub struct Campaign {
     pub session: Option<(String, SessionRules)>,
 }
 
+/// The rules of the project among mods with these manifests, without loading the mods. A lobby
+/// needs them before there is a world. No project gives the rules of KOTOR.
+pub fn session_rules<'a>(mods: impl IntoIterator<Item = &'a record::ModManifest>) -> SessionRules {
+    let mut sections = mods.into_iter().map(|manifest| &manifest.campaign.session);
+    let section = sections.find_map(|section| section.as_ref());
+    section.map_or_else(SessionRules::default, rules_of)
+}
+
+/// What the section `[session]` of a mod says.
+fn rules_of(session: &record::SessionSection) -> SessionRules {
+    SessionRules {
+        own_credits: session.own_credits,
+        approval_ms: session.trade_approval_s.map(|seconds| seconds * 1000),
+        clock: match session.clock {
+            record::ClockRule::Free => ClockRule::Free,
+            record::ClockRule::Agreed => ClockRule::Agreed,
+            record::ClockRule::Fixed => ClockRule::Fixed,
+        },
+        reputation: owner(session.reputation),
+        players: match session.players {
+            BetweenGroups::Friends => Regard::Friend,
+            BetweenGroups::Neutral => Regard::Neutral,
+            BetweenGroups::Enemies => Regard::Enemy,
+        },
+        attack_mark_ms: session.attack_mark_s.map(|seconds| seconds * 1000),
+        seats: session.seats.and_then(|seats| u8::try_from(seats).ok()),
+        guests: match session.guests {
+            record::GuestPlays::Companion => GuestPlays::Companion,
+            record::GuestPlays::Character => GuestPlays::Character,
+            record::GuestPlays::Nobody => GuestPlays::Nobody,
+        },
+        items: owner(session.items),
+        experience: owner(session.experience),
+        conversations: match session.conversations {
+            record::Conversations::Gather => Conversations::Gather,
+            record::Conversations::StopPlace => Conversations::StopPlace,
+            record::Conversations::Private => Conversations::Private,
+        },
+        pause: match session.pause {
+            record::PauseRule::Anyone => PauseRule::Anyone,
+            record::PauseRule::Host => PauseRule::Host,
+            record::PauseRule::Nobody => PauseRule::Nobody,
+        },
+        defeat: match session.defeat {
+            record::DefeatRule::LoadSave => DefeatRule::LoadSave,
+            record::DefeatRule::SafePlace => DefeatRule::SafePlace,
+            record::DefeatRule::Script => DefeatRule::Script,
+        },
+        absent: match session.absent {
+            record::AbsentRule::Stays => AbsentRule::Stays,
+            record::AbsentRule::Disappears => AbsentRule::Disappears,
+            record::AbsentRule::SleepsAboard => AbsentRule::SleepsAboard,
+            record::AbsentRule::Companion => AbsentRule::Companion,
+        },
+        new_module: match session.new_module {
+            ModuleMoves::Everybody => TransitionRule::Everybody,
+            ModuleMoves::Place => TransitionRule::CallersCell,
+            ModuleMoves::Group => TransitionRule::CallersGroup,
+        },
+        save_every_ms: session.save_every_min.map(|minutes| minutes * 60_000),
+        newcomers: session.newcomers.map(|newcomers| Newcomers {
+            items: newcomers.items,
+            most_credits: newcomers.credits,
+        }),
+        helpers: match session.helpers {
+            record::HelperRule::Free => HelperRule::Free,
+            record::HelperRule::Joins => HelperRule::Joins,
+            record::HelperRule::Refused => HelperRule::Refused,
+        },
+        needs_consent: session.needs_consent,
+    }
+}
+
 impl Campaign {
     /// Adds what the mod with this manifest declares. Two mods with a `[session]` section are
     /// refused, because a session has one set of rules.
@@ -64,7 +137,7 @@ impl Campaign {
             range_m: encounter.range_m,
         });
         self.encounters.extend(encounters);
-        let Some(session) = sections.session else {
+        let Some(session) = &sections.session else {
             return Ok(());
         };
         if let Some((other, _)) = &self.session {
@@ -72,67 +145,7 @@ impl Campaign {
                 "The mods {other} and {id} both decide how a session works (`[session]` in `mod.toml`). Take one of them out of the profile."
             ));
         }
-        let rules = SessionRules {
-            own_credits: session.own_credits,
-            approval_ms: session.trade_approval_s.map(|seconds| seconds * 1000),
-            clock: match session.clock {
-                record::ClockRule::Free => ClockRule::Free,
-                record::ClockRule::Agreed => ClockRule::Agreed,
-                record::ClockRule::Fixed => ClockRule::Fixed,
-            },
-            reputation: owner(session.reputation),
-            players: match session.players {
-                BetweenGroups::Friends => Regard::Friend,
-                BetweenGroups::Neutral => Regard::Neutral,
-                BetweenGroups::Enemies => Regard::Enemy,
-            },
-            attack_mark_ms: session.attack_mark_s.map(|seconds| seconds * 1000),
-            seats: session.seats.and_then(|seats| u8::try_from(seats).ok()),
-            guests: match session.guests {
-                record::GuestPlays::Companion => GuestPlays::Companion,
-                record::GuestPlays::Character => GuestPlays::Character,
-                record::GuestPlays::Nobody => GuestPlays::Nobody,
-            },
-            items: owner(session.items),
-            experience: owner(session.experience),
-            conversations: match session.conversations {
-                record::Conversations::Gather => Conversations::Gather,
-                record::Conversations::StopPlace => Conversations::StopPlace,
-                record::Conversations::Private => Conversations::Private,
-            },
-            pause: match session.pause {
-                record::PauseRule::Anyone => PauseRule::Anyone,
-                record::PauseRule::Host => PauseRule::Host,
-                record::PauseRule::Nobody => PauseRule::Nobody,
-            },
-            defeat: match session.defeat {
-                record::DefeatRule::LoadSave => DefeatRule::LoadSave,
-                record::DefeatRule::SafePlace => DefeatRule::SafePlace,
-                record::DefeatRule::Script => DefeatRule::Script,
-            },
-            absent: match session.absent {
-                record::AbsentRule::Stays => AbsentRule::Stays,
-                record::AbsentRule::Disappears => AbsentRule::Disappears,
-                record::AbsentRule::SleepsAboard => AbsentRule::SleepsAboard,
-                record::AbsentRule::Companion => AbsentRule::Companion,
-            },
-            new_module: match session.new_module {
-                ModuleMoves::Everybody => TransitionRule::Everybody,
-                ModuleMoves::Place => TransitionRule::CallersCell,
-                ModuleMoves::Group => TransitionRule::CallersGroup,
-            },
-            save_every_ms: session.save_every_min.map(|minutes| minutes * 60_000),
-            newcomers: session.newcomers.map(|newcomers| Newcomers {
-                items: newcomers.items,
-                most_credits: newcomers.credits,
-            }),
-            helpers: match session.helpers {
-                record::HelperRule::Free => HelperRule::Free,
-                record::HelperRule::Joins => HelperRule::Joins,
-                record::HelperRule::Refused => HelperRule::Refused,
-            },
-            needs_consent: session.needs_consent,
-        };
+        let rules = rules_of(session);
         self.session = Some((id.clone(), rules));
         Ok(())
     }

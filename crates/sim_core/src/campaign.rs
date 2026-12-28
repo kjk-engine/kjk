@@ -422,6 +422,17 @@ pub struct SessionRules {
     pub needs_consent: bool,
 }
 
+impl SessionRules {
+    /// How many players can be in one world. `usual` is the number when the project does not say
+    /// it. A project without guests has one player.
+    pub fn most_seats(&self, usual: u8) -> u8 {
+        match self.guests {
+            GuestPlays::Nobody => 1,
+            GuestPlays::Companion | GuestPlays::Character => self.seats.unwrap_or(usual).max(1),
+        }
+    }
+}
+
 impl Default for SessionRules {
     fn default() -> Self {
         Self {

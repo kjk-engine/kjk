@@ -99,7 +99,7 @@ fn view(
 ) -> BarSetupView {
     let identity = (means.me, &means.sheet, means.fighter);
     let (chosen, counts) = chosen_items(snapshot, identity, level.scripts(), picking);
-    let mine = laid_kit(snapshot, level, (&means.sheet, means.fighter), active);
+    let mine = laid_kit(snapshot, level, identity, active);
     let stock = Stock {
         chosen: &chosen,
         mine: mine.as_ref(),

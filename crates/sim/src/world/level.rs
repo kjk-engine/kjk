@@ -477,6 +477,13 @@ impl Level {
         specs
     }
 
+    /// What the project of this level decides about its sessions. A level without mods has the
+    /// rules of KOTOR.
+    pub fn session_rules(&self) -> crate::SessionRules {
+        let mods = self.mods.as_ref();
+        mods.map_or_else(Default::default, |mods| mods.session())
+    }
+
     /// Returns every `(mod_index, tag)` action pair allowed to pass a tactical
     /// break from both profile mods and built-in combat modes.
     #[inline]

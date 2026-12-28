@@ -3197,6 +3197,9 @@ pub(crate) struct AutosaveDue {
     installs: Option<usize>,
     pub owed: bool,
     pub tried: Option<Instant>,
+    /// The game's time in milliseconds when the session began or when the last autosave was
+    /// made, whichever is later.
+    since_ms: Option<u64>,
 }
 
 impl AutosaveDue {
@@ -3220,6 +3223,28 @@ impl AutosaveDue {
         self.installs = Some(installs);
         self.owed = eligible && !loaded;
         self.owed
+    }
+
+    /// Whether an autosave became owed because the project wants one every `every_ms`
+    /// milliseconds of play (`save_every_min` in `[session]`). `time_ms` is the game's time, so
+    /// a paused game is not saved again and again. The player's own setting decides too
+    /// (`eligible`).
+    pub(crate) fn wait(&mut self, every_ms: Option<u32>, time_ms: u64, eligible: bool) -> bool {
+        // A save from an earlier time was loaded.
+        let since = self.since_ms.filter(|since| *since <= time_ms);
+        let since = *self.since_ms.insert(since.unwrap_or(time_ms));
+        let is_over = every_ms.is_some_and(|every| time_ms - since >= u64::from(every));
+        if self.owed || !eligible || !is_over {
+            return false;
+        }
+        self.owed = true;
+        true
+    }
+
+    /// An autosave was made at `time_ms`.
+    pub(crate) fn made(&mut self, time_ms: u64) {
+        self.owed = false;
+        self.since_ms = Some(time_ms);
     }
 }
 
@@ -3444,7 +3469,35 @@ pub fn autosave_probes() -> sim::probe::Checks {
     let restored_entered = restored.observe(1, false, true, false);
     let reloaded = restored.observe(2, false, true, true);
     let entered_after = restored.observe(3, false, true, false);
+    // The project wants an autosave each minute.
+    let minute = Some(60_000);
+    let mut timed = AutosaveDue::default();
+    let waits = [(5_000, true), (64_999, true), (65_000, true)];
+    let waits = waits.map(|(at, on)| timed.wait(minute, at, on));
+    timed.made(66_000);
+    let next = [
+        timed.wait(minute, 125_999, true),
+        timed.wait(minute, 126_000, false),
+        timed.wait(None, 126_000, true),
+        timed.wait(minute, 126_000, true),
+    ];
+    timed.made(126_000);
+    let earlier = [
+        timed.wait(minute, 9_000, true),
+        timed.wait(minute, 69_000, true),
+    ];
     vec![
+        (
+            "autosave_owed_as_often_as_the_project_wants",
+            sim::probe::check(
+                waits == [false, false, true]
+                    && next == [false, false, false, true]
+                    && earlier == [false, true],
+                format!(
+                    "after the start {waits:?}, after an autosave {next:?}, after an older save was loaded {earlier:?}"
+                ),
+            ),
+        ),
         (
             "autosave_owed_each_game",
             sim::probe::check(
@@ -3503,6 +3556,8 @@ fn autosave(
         commands.remove_resource::<FromSave>();
     }
     let loaded = from_save || authority.installs.last().is_some_and(|last| last.reload);
+    let rules = swap.as_ref().map(|swap| swap.level.session_rules());
+    let every_ms = rules.and_then(|rules| rules.save_every_ms);
     // An arena's level is never saved (`saves::refusal`): none owed there.
     // Read from the scene's level: the world itself may be away, being
     // stepped (`sim_worker`), until `settle` below brings it home.
@@ -3518,6 +3573,10 @@ fn autosave(
         loaded,
     ) {
         info!(target: "saves", installs = authority.installs.len(), "autosave owed");
+    }
+    let time_ms = authority.last.time_ms;
+    if due.wait(every_ms, time_ms, eligible) {
+        info!(target: "saves", ?every_ms, "autosave owed, as the project wants");
     }
     // A script's (`DoSinglePlayerAutoSave`), on the same terms.
     if std::mem::take(&mut authority.autosave_asked) && eligible {
@@ -3566,7 +3625,7 @@ fn autosave(
         seat,
     ) {
         Ok(_) => {
-            due.owed = false;
+            due.made(time_ms);
             autosaved.0 = true;
         }
         // KOTOR's refusals pass: the autosave waits for them.

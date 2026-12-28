@@ -804,7 +804,7 @@ fn space(
 }
 
 /// The host's lobby started: the world of `save` (none: a new game of
-/// `game`, made as `character`) loads with the lobby's three seats on a
+/// `game`, made as `character`) loads with the lobby's seats on a
 /// thread of its own, its players kept on `net`. `save` comes with its id in
 /// the folder of the saves.
 pub(crate) fn host_from_lobby(
@@ -828,13 +828,14 @@ pub(crate) fn host_from_lobby(
         } else {
             Vec::new()
         };
+        let profile = context.loaded_profile(Some(game));
         let result = crate::netem_conditions(None).and_then(|conditions| {
             crate::host_session(
                 &discovery,
                 crate::HostSpec {
                     stage: new_game(Some(game)),
                     arrive: None,
-                    seats: session::lobby::SLOTS as u8,
+                    seats: crate::lobby_host::seats_of(profile.as_deref()),
                     guests: sim::Guests::Companions,
                     address: std::net::SocketAddr::new(
                         std::net::Ipv6Addr::UNSPECIFIED.into(),
@@ -859,7 +860,7 @@ pub(crate) fn host_from_lobby(
                     relay_url: None,
                     status: &status,
                     lobby: Some(net),
-                    profile: context.loaded_profile(Some(game)),
+                    profile,
                     bake: context.bake.clone(),
                     combat_modes: context.combat_modes.clone(),
                     allow_client_mods: None,

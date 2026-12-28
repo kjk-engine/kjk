@@ -170,7 +170,7 @@ fn dress(
             };
             let item = snapshot
                 .goods
-                .carried(sim::inventory::PARTY)
+                .carried(snapshot.goods.pack_of(wearer))
                 .find(|(_, item)| item.template == template);
             item.zip(slot).map(|((item, _), slot)| match whom {
                 Some(who) => Action::EquipOn { who, item, slot },

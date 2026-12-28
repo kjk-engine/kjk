@@ -149,6 +149,7 @@ pub use save::{
 };
 #[cfg(feature = "probes")]
 pub use script::flee_probes;
+pub use sim_core::campaign::{GuestPlays, PauseRule, SessionRules};
 pub use sim_core::cold_cx::{
     ColdCx, ColdCxBackend, DeferredModEvent, KvError, KvNamespaceSpec, KvSync, KvValue,
     LEGACY_SCHEMA_VERSION, SaveUpgradeHook, SavedModRecord, canon_f32,

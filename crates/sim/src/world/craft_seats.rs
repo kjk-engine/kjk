@@ -803,6 +803,15 @@ fn stand(world: &dyn CollisionWorld, from: Option<Vec3>, soles: Vec3) -> Option<
     })
 }
 
+/// Where the origin of a character is that is put at `soles` in the empty `level`, in metres.
+/// There is no place when something solid is around it, or in the way from the place `from`.
+pub(super) fn foothold(level: &crate::world::Level, from: Vec3, soles: Vec3) -> Option<Vec3> {
+    let chest = [from[0], from[1], from[2] - motion::SOLE_Z * UNIT];
+    let from = (from != soles).then_some(chest);
+    let found = level.with(None, |collision| stand(collision, from, soles));
+    found.map(|(origin, _)| origin)
+}
+
 /// Where the soles of a character are that is put at `soles` in the empty `level`, in metres.
 /// There is no place when something solid is around it, or when there is no ground under it.
 #[cfg(feature = "probes")]

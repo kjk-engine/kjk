@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use sim_core::campaign::{
-    Approval, ClockRule, Good, Leg, Owner, PurseId, Request, SessionRules, Trade, TradeApprover,
-    Whereabouts, credits,
+    Approval, Belonging, ClockRule, Good, Leg, Owner, PurseId, Request, SessionRules, Trade,
+    TradeApprover, Whereabouts, credits,
 };
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, KvNamespaceSpec, KvSync, KvValue};
 use sim_core::events::{EventSubscription, fact, topics};
@@ -28,6 +28,7 @@ use crate::inventory::{Catalog, ItemFacts, PARTY, Terms};
 use crate::module::{ObjectData, ObjectKind, Placement};
 use crate::notice::Notice;
 use crate::probe::{Checks, check};
+use crate::script::Pending;
 use crate::script::mods::{HELD, refusals};
 use crate::{CellFrame, Level, Snapshot, StepReason, TickInput, Universe, WorldConfig};
 
@@ -42,6 +43,7 @@ pub fn probes() -> Checks {
         ("a project approves trades", approved_trades()),
         ("a database that answers late", late_answers()),
         ("one purse and six purses", purses()),
+        ("items and experience of each player", own_things()),
         ("owners by their permanent numbers", permanent_owners()),
         ("prices of mods", prices()),
         ("events of items and shops", item_events()),
@@ -1303,6 +1305,102 @@ fn purses() -> Result<String, String> {
         format!(
             "one purse: {shared:?}. Six purses: {own:?}, and {refused} times somebody had too little. Medpacs {medpacs:?}. With one purse again the party has {} credits.",
             together.0
+        ),
+    )
+}
+
+/// Three players, each with items and experience of their own, while the credits belong to the
+/// party. A script gives them experience. Then the project changes its mind.
+fn own_things() -> Result<String, String> {
+    use fmt_odyssey::ncs::{Const, Op};
+    const CATALOG: &str = r#"
+// 0
+object GetFirstPC();
+// 1
+void GiveXPToCreature(object oCreature, int nGiveXPAmount);
+"#;
+    let call = |routine: u16, args: u8| Op::Action { routine, args };
+    let mut asm = script_ncs::probes::Asm::default();
+    asm.op(Op::Const(Const::Int(500)))
+        .op(call(0, 0))
+        .op(call(1, 2))
+        .op(Op::Retn);
+    let library = crate::probe::library(CATALOG, [("probe_xp", asm.build())]).with_items(catalog());
+    let config = WorldConfig {
+        seats: 3,
+        ..WorldConfig::one_seat()
+    };
+    let own = SessionRules {
+        items: Belonging::Character,
+        experience: Belonging::Character,
+        ..SessionRules::default()
+    };
+    let mut game = Game::asking(config, own, |level| level.with_scripts(library))?;
+    let [first, second, third] = [0, 1, 2].map(|seat| game.players[seat]);
+    // What the party had is the first player's.
+    game.give(PARTY, "gem", 3, false)?;
+    let mut state = game.world.script_state().clone();
+    state.set_xp(PARTY, 1_000);
+    game.world.set_script_state(state);
+    game.steps(2);
+    let gems = |game: &Game| [first, second, third].map(|who| game.count(who.0, "gem"));
+    let before = gems(&game);
+    // The mod gives one to the second player, who sells it. The third player cannot sell it.
+    game.ask(Request::Trade(Trade {
+        number: 1,
+        actor: first,
+        legs: vec![items(None, Some(Owner::Holder(second)), "gem", 2)],
+    }));
+    game.steps(2);
+    let given = gems(&game);
+    for player in [second, third] {
+        game.open_store(player);
+    }
+    let state = game.world.script_state();
+    let gem = state.items.held_by(second.0).next().ok_or("no gem")?.0;
+    let sell = Action::Sell {
+        store: game.store.0,
+        item: gem,
+    };
+    let gold = game.world.script_state().gold;
+    game.told();
+    game.step([(2, sell.clone())]);
+    let refused = game.told();
+    let refused = refused.contains(&(Seat(2), Notice::NotForSale));
+    game.step([(1, sell)]);
+    let sold = (gems(&game), game.world.script_state().gold > gold);
+    let mut state = game.world.script_state().clone();
+    state
+        .pending
+        .push_back(Pending::new("probe_xp", crate::script::MODULE));
+    game.world.set_script_state(state);
+    game.step([]);
+    let state = game.world.script_state();
+    let xp = [first, second, third].map(|who| state.xp(who.0));
+    let shown = [first, second, third].map(|who| game.last.progress.xp_of(who));
+    game.reload()?;
+    game.steps(2);
+    let loaded = gems(&game);
+    // Everything belongs to the party again.
+    let desk = Arc::clone(&game.desk);
+    let shared = Profile(Arc::new(move || asking(&desk, SessionRules::default())));
+    game.level = shop()?.with_mods(Some(Arc::new(shared)));
+    game.reload()?;
+    game.steps(2);
+    let state = game.world.script_state();
+    let together = (game.count(PARTY, "gem"), state.xp(PARTY), gems(&game));
+    check(
+        before == [3, 0, 0]
+            && given == [3, 2, 0]
+            && refused
+            && sold == ([3, 1, 0], true)
+            && xp == [1_500, 500, 500]
+            && shown == xp
+            && loaded == sold.0
+            && together == (4, 1_500, [0; 3]),
+        format!(
+            "gems {before:?}, {given:?} after a gift, {:?} after a sale and {loaded:?} after a load. Somebody else could not sell it: {refused}. Experience {xp:?}, shown {shown:?}. The party has {together:?} at the end.",
+            sold.0
         ),
     )
 }

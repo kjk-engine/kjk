@@ -14,7 +14,7 @@ use net::session::server::{RECONNECT_US, Server, ServerConfig, ServerEvent};
 use net::wire::{ClientModsSummary, PeerTarget};
 use net::{NetTime, Transport};
 use sim::interest::AddedInterest;
-use sim::{TickRate, Universe, UniverseLoadPolicy};
+use sim::{PauseRule, TickRate, Universe, UniverseLoadPolicy};
 use universe_host::directory::{Ask, Member, Secret, Service};
 use universe_host::ferry::Ferry;
 use universe_host::handoff::{Folder, Handoffs};
@@ -324,9 +324,11 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
     let first = first.ok_or("the first cell of the universe does not run")?;
     // A server with more than 4 players sends every fourth tick, and it does not wait for
     // the slowest fifth of them.
-    let is_crowd = settings.seats > 4;
+    let rules = first.sim().level().session_rules();
+    let seats = (settings.seats).min(rules.most_seats(settings.seats));
+    let is_crowd = seats > 4;
     let config = ServerConfig {
-        seats: settings.seats,
+        seats,
         rate: TickRate::default(),
         every: if is_crowd { 4 } else { 2 },
         link: net::link::Config::default(),
@@ -350,7 +352,13 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
     };
     let level = LevelRequest::Stage(first.sim().level().id());
     // The players need no Jedi Academy.
-    Ok(Server::new(config, level).with_ja_assets(false))
+    let mut server = Server::new(config, level).with_ja_assets(false);
+    // The world runs on nobody's computer, so nobody is the host who could pause it.
+    server.set_pause_rule(match rules.pause {
+        PauseRule::Host => PauseRule::Nobody,
+        rule => rule,
+    });
+    Ok(server)
 }
 
 fn send(server: &mut Server, udp: &mut Udp, now: NetTime) {

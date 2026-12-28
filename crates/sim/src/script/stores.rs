@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use super::state::State;
 use super::{Library, workbench};
 use crate::action::Action;
-use crate::inventory::{Goods, Item, ItemFacts, PARTY, Terms, Trade, multiplied, price, slots};
+use crate::inventory::{Goods, Item, ItemFacts, Terms, Trade, multiplied, price, slots};
 use crate::notice::Notice;
 
 /// An item that a player bought or sold.
@@ -82,10 +82,11 @@ impl State {
             .filter(|trade| trade.store == store)
             .ok_or(Notice::NoTrade)?
             .terms;
+        let pack = self.pack_of(player);
         let (from, to, open, percent) = if buying {
-            (store, PARTY, terms.sells, terms.markup)
+            (store, pack, terms.sells, terms.markup)
         } else {
-            (PARTY, store, terms.buys, terms.markdown)
+            (pack, store, terms.buys, terms.markdown)
         };
         let value = self
             .items
@@ -116,7 +117,7 @@ impl State {
             price: paid,
             is_buying: buying,
         };
-        Ok((self.pool_carried(library, PARTY), Some(bargain)))
+        Ok((self.pool_carried(library, pack), Some(bargain)))
     }
 
     /// What players see of the items in play: the gold, the items the
@@ -136,8 +137,7 @@ impl State {
         module: &str,
     ) -> Goods {
         let stores = self.trades.values().map(|trade| trade.store);
-        let whole = [PARTY]
-            .into_iter()
+        let whole = (self.packs().into_iter())
             .chain(members.iter().copied())
             .chain(stores);
         let mut items: BTreeMap<u32, &Item> = whole
@@ -185,6 +185,7 @@ impl State {
                 .collect(),
             seen_templates: self.seen_templates.clone(),
             purses: self.player_purses(),
+            packs: self.player_packs(),
             offers: self.offers(),
         }
     }

@@ -1715,8 +1715,14 @@ impl Universe {
         let mut bodies = (party.entities.values())
             .filter(|entry| entry.in_party)
             .peekable();
+        // A project can want something else than a lost game (`world::falls::defeat`).
+        let mut worlds = self.cells.values();
+        let can_lose = worlds.next().is_none_or(|cell| {
+            let session = cell.sim().hooks().session;
+            session.defeat == sim_core::campaign::DefeatRule::LoadSave
+        });
         let universe_defeated =
-            bodies.peek().is_some() && bodies.all(|body| !body.alive || body.downed);
+            can_lose && bodies.peek().is_some() && bodies.all(|body| !body.alive || body.downed);
         if universe_defeated {
             if self.campaign.lost.is_none() {
                 self.campaign.lost = Some(self.campaign.clock.time_ms);

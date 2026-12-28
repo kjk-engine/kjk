@@ -41,7 +41,13 @@ impl Step<'_> {
             start.asker = user;
         }
         let private = self.view.seat_of(start.asker).is_some() && (computer || !cutscene(dlg));
-        let party = !runs_on && !private && !computer && party_pc(&mains, lent, start.pc);
+        // In a project whose conversations are private, no other player is held or gathered.
+        let is_private_rule = self.is_private_rule();
+        let party = !runs_on
+            && !private
+            && !computer
+            && !is_private_rule
+            && party_pc(&mains, lent, start.pc);
         let listener = if private { start.asker } else { start.pc };
         self.state.talk.user = Some(listener);
         if !start.bark && private && used && self.join(&start) {
@@ -211,7 +217,7 @@ impl Step<'_> {
         } else {
             None
         }
-        .filter(|_| self.view.together());
+        .filter(|_| self.view.together() && !is_private_rule);
         if matches!(gathers, Some(crate::script::Gathered::Everyone)) {
             self.close_stores();
         }
@@ -251,6 +257,7 @@ impl Step<'_> {
         // One player at a time uses a computer, so nobody joins its screen.
         if private
             && !is_computer(dlg)
+            && !is_private_rule
             && self.view.seat_of(listener) == Some(crate::world::LEADER_SEAT.0)
         {
             self.bring_near(id);

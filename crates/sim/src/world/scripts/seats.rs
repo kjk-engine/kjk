@@ -258,8 +258,8 @@ pub(super) fn seat_actions(
             // changes nothing.
             Action::PickMine { row } => {
                 let body = acting(view, seat.0, player);
-                let carried =
-                    (crate::world::traps::kits(state, catalog).iter()).any(|(_, kit)| kit == row);
+                let carried = (crate::world::traps::kits(state, catalog, body.0).iter())
+                    .any(|(_, kit)| kit == row);
                 let character = view.thing(body).and_then(|thing| thing.character);
                 let Some(worn) = character.filter(|_| carried) else {
                     continue;
@@ -515,11 +515,11 @@ fn edit_bar(
 ) -> bool {
     use crate::action::BarEdit;
     use crate::combat::bar::{Content, Rules, assignable};
-    let mines = !crate::world::traps::kits(state, library.items()).is_empty();
+    let mines = !crate::world::traps::kits(state, library.items(), who.0).is_empty();
     let game = crate::combat::passive::Game::named(&view.module.game);
     changed(view, out, who, |sheet| {
         let mut bar = sheet.bar;
-        let devices = crate::world::item_uses::party_devices(state, library, sheet.race);
+        let devices = crate::world::item_uses::party_devices(state, library, (who, sheet.race));
         Rules::with(game, Some(library), (mines, &devices), |rules| {
             let listed = |content| assignable(sheet, rules).contains(&content);
             match edit {

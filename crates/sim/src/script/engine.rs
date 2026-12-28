@@ -2127,7 +2127,7 @@ impl Engine<'_> {
         let worn = self.state.in_slot(who.0, slot);
         let carried = self
             .state
-            .carried(items::holder(self.view, &self.state.party, who));
+            .carried(items::holder(self.view, self.state, who));
         let weapons: Vec<(ObjectId, crate::combat::Weapon)> = worn
             .into_iter()
             .chain(carried)
@@ -2172,7 +2172,7 @@ impl Engine<'_> {
         let worn = self.state.in_slot(who.0, slots::BODY);
         let bar = worn.and_then(&class).map_or(0, |(_, class)| class);
         self.state
-            .carried(items::holder(self.view, &self.state.party, who))
+            .carried(items::holder(self.view, self.state, who))
             .into_iter()
             .filter_map(|id| {
                 let (facts, class) = class(id)?;
@@ -5471,7 +5471,7 @@ impl Engine<'_> {
                     .then(|| self.most_damaging(caller, ranged, slot))
                     .flatten();
                 if let Some(best) = best.and_then(|best| self.state.one_of(best)) {
-                    let back = items::holder(view, &self.state.party, caller);
+                    let back = items::holder(view, self.state, caller);
                     let catalog = self.library.items();
                     self.state
                         .equip(catalog, self.out, best, caller.0, slot, back);
@@ -5486,7 +5486,7 @@ impl Engine<'_> {
                 use crate::inventory::slots;
                 let best = self.most_effective_armour(caller);
                 if let Some(best) = best.and_then(|best| self.state.one_of(best)) {
-                    let back = items::holder(view, &self.state.party, caller);
+                    let back = items::holder(view, self.state, caller);
                     let catalog = self.library.items();
                     self.state
                         .equip(catalog, self.out, best, caller.0, slots::BODY, back);
@@ -6393,13 +6393,12 @@ impl Engine<'_> {
                 .and_then(|item| state.item_facts(catalog, &item.template))
         }
         let purse = |who: ObjectId| {
-            view.thing(who)
-                .and_then(|thing| thing.character)
-                .map(|_| items::holder(view, &self.state.party, who))
-                .map(|holder| match holder {
-                    inventory::PARTY => self.state.payer(who.0),
-                    own => own,
-                })
+            view.thing(who).and_then(|thing| thing.character).map(|_| {
+                match items::shares(view, &self.state.party, who) {
+                    true => self.state.payer(who.0),
+                    false => who.0,
+                }
+            })
         };
         match bound {
             // A component or chemical made on a creature is a count, no
@@ -6413,7 +6412,7 @@ impl Engine<'_> {
                 if !self.exists(on) {
                     return Value::Object(ObjectId::INVALID);
                 }
-                let holder = items::holder(view, &self.state.party, on);
+                let holder = items::holder(view, self.state, on);
                 let stack = int(args, 2).clamp(1, i32::from(u16::MAX)) as u16;
                 let mut made =
                     self.state
@@ -6454,16 +6453,14 @@ impl Engine<'_> {
                     .unwrap_or(ObjectId::INVALID),
             ),
             GetFirstItemInInventory => {
-                let carried = self
-                    .state
-                    .carried(items::holder(view, &self.state.party, item));
+                let carried = self.state.carried(items::holder(view, self.state, item));
                 self.first(caller, walk::INVENTORY, carried)
             }
             GetNextItemInInventory => self.next(caller, walk::INVENTORY),
             GetItemPossessedBy => {
                 let who = item;
                 let tag = key(text(args, 1));
-                let holder = items::holder(view, &self.state.party, who);
+                let holder = items::holder(view, self.state, who);
                 let tagged = |(_, held): &(u32, &inventory::Item)| {
                     self.state
                         .item_facts(catalog, &held.template)
@@ -6596,7 +6593,7 @@ impl Engine<'_> {
                 if let Some(slot) = slot
                     && let Some(item) = self.state.one_of(item)
                 {
-                    let back = items::holder(view, &self.state.party, caller);
+                    let back = items::holder(view, self.state, caller);
                     self.state
                         .equip(catalog, self.out, item, caller.0, slot, back);
                     super::forfeit_equip(self.library, view, self.state, caller, (item.0, slot));
@@ -6626,14 +6623,14 @@ impl Engine<'_> {
                     .and_then(|held| held.slot)
                     .is_some_and(in_hand);
                 if !(worn_in_hand && super::grappled(view, caller)) {
-                    let to = items::holder(view, &self.state.party, caller);
+                    let to = items::holder(view, self.state, caller);
                     self.state.stow(catalog, self.out, item, to);
                 }
                 Value::Int(0)
             }
             // Taken from a player's character: items lost.
             ActionTakeItem => {
-                let to = items::holder(view, &self.state.party, caller);
+                let to = items::holder(view, self.state, caller);
                 let from = self.state.items.get(&item.0).map(|held| held.holder);
                 let lost = self.pc_holds(item) && !self.is_pc(caller);
                 self.state.carry(self.out, item, to);
@@ -6651,7 +6648,7 @@ impl Engine<'_> {
             ActionGiveItem | GiveItem => {
                 let receiver = object(args, 1);
                 let had = self.pc_holds(item);
-                let to = items::holder(view, &self.state.party, receiver);
+                let to = items::holder(view, self.state, receiver);
                 self.state.carry(self.out, item, to);
                 if self.is_creature(receiver) {
                     self.pool(to);

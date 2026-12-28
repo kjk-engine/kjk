@@ -147,6 +147,14 @@ impl<'a> Reader<'a> {
         PurseId { owner, ..purse }
     }
 
+    /// Who carries the items of a character of the party.
+    fn pack_of(&self, who: SimId) -> Owner {
+        match self.state().pack_of(who.0) {
+            PARTY => Owner::Group(0),
+            own => Owner::Holder(SimId(own)),
+        }
+    }
+
     /// The same trade with the owners that its money and its items really belong to.
     fn resolved(&self, trade: &Trade) -> Result<Trade, Refusal> {
         if trade.legs.is_empty() || trade.legs.len() > MOST_LEGS {
@@ -158,7 +166,7 @@ impl<'a> Reader<'a> {
         let real = |owner: Owner, is_money: bool| match self.present(owner) {
             Owner::Holder(who) if self.is_party(who) => Ok(match is_money {
                 true => self.purse_of(who),
-                false => Owner::Group(0),
+                false => self.pack_of(who),
             }),
             Owner::Holder(who) if self.row(who).is_none() => Err(refusals::HOLDER),
             Owner::Character(who) if who.entity().is_none() => Err(refusals::HOLDER),
@@ -256,7 +264,7 @@ impl Campaign for Reader<'_> {
 
     fn items(&self, owner: Owner) -> Vec<Stack> {
         let owner = match self.present(owner) {
-            Owner::Holder(who) if self.is_party(who) => Owner::Group(0),
+            Owner::Holder(who) if self.is_party(who) => self.pack_of(who),
             owner => owner,
         };
         let Some(holder) = holder_of(owner) else {

@@ -266,9 +266,10 @@ fn save(
 fn autosave(
     mut joined: ResMut<Joined>,
     (player, settings): (Option<Res<crate::crash::PlayerRun>>, Option<Res<Settings>>),
-    (showing, asked): (
+    (showing, asked, presented): (
         Option<Res<crate::movie_view::Showing>>,
         Option<ResMut<Asked>>,
+        Option<Res<crate::sim_host::PresentedSnapshot>>,
     ),
     mut autosaved: ResMut<Autosaved>,
     (made, from_save, mut commands): (
@@ -311,6 +312,11 @@ fn autosave(
     if own.due.observe(own.entered, is_first, eligible, loaded) {
         info!(target: "saves", areas = own.entered, "autosave owed");
     }
+    let time_ms = presented.map_or(0, |presented| presented.0.current().time_ms);
+    let every_ms = joined.level.session_rules().save_every_ms;
+    if own.due.wait(every_ms, time_ms, eligible) {
+        info!(target: "saves", ?every_ms, "autosave owed, as the project wants");
+    }
     if std::mem::take(&mut asked.autosave) && eligible {
         info!(target: "saves", "a script asks for an autosave");
         own.due.owed = true;
@@ -333,7 +339,7 @@ fn autosave(
     let names = (planet.to_string(), area);
     match write(&mut joined, Slot::Auto, names, recorded, movie) {
         Ok(_) => {
-            own.due.owed = false;
+            own.due.made(time_ms);
             autosaved.0 = true;
         }
         // The game cannot be saved in this moment. The autosave waits.

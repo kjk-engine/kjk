@@ -2517,11 +2517,12 @@ fn target(
         targeted.selected = 0;
     }
     let catalog = level.scripts().map(|library| library.items());
+    let pack = snapshot.goods.pack_of(me.id.0);
     // The best security spike the party carries.
     let spike = catalog.and_then(|catalog| {
         snapshot
             .goods
-            .carried(sim::inventory::PARTY)
+            .carried(pack)
             .filter_map(|(id, item)| {
                 Some((
                     snapshot.goods.facts(catalog, &item.template)?.tools,
@@ -2542,7 +2543,7 @@ fn target(
         .map(|catalog| {
             snapshot
                 .goods
-                .carried(sim::inventory::PARTY)
+                .carried(pack)
                 .filter(|(_, item)| {
                     snapshot
                         .goods

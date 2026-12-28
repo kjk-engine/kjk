@@ -13,6 +13,8 @@
 //! 5. new revives start: a seat's acting body holding use with a downed
 //!    party member ahead in reach, the nearest;
 //! 6. out of combat (`super::InCombat`), the downed get up with `RISE_HP`.
+//!
+//! A project can want something else than the loss (`defeat`).
 
 use bevy_ecs::prelude::*;
 
@@ -64,9 +66,10 @@ pub(super) fn falls(
     clock: Res<Clock>,
     inputs: Res<Inputs>,
     level: Res<Static>,
-    (in_combat, rulebook, party_view): (
+    (in_combat, rulebook, hooks, party_view): (
         Res<super::InCombat>,
         Res<super::RuleBookRes>,
+        Res<crate::hooks::Hooks>,
         Option<Res<sim_world::UniversePartyView>>,
     ),
     scripts: Res<super::scripts::Scripts>,
@@ -83,6 +86,7 @@ pub(super) fn falls(
     riders: Query<&Id, With<sim_world::craft::Attached>>,
 ) {
     let book = &rulebook.0;
+    let can_lose = hooks.session.defeat == sim_core::campaign::DefeatRule::LoadSave;
     reviving.0 = 0;
     let now = clock.time_ms;
     let mut rows: Vec<Row> = actors.iter_mut().collect();
@@ -124,7 +128,7 @@ pub(super) fn falls(
         };
         !fighter.alive() && !now_fell
     };
-    if lost.0.is_none() && !party.is_empty() && party.iter().all(|&at| down(at)) {
+    if can_lose && lost.0.is_none() && !party.is_empty() && party.iter().all(|&at| down(at)) {
         lost.0 = Some(now);
     }
     if lost.0.is_some() {
@@ -143,12 +147,12 @@ pub(super) fn falls(
     if !any_in_combat {
         let down_min_ms = book.downed.rising.down_min_ms;
         for &at in &party {
-            let (.., player, fighting) = &mut rows[at];
+            let (id, .., player, fighting) = &mut rows[at];
             let due = fighting
                 .0
                 .fallen
                 .is_some_and(|fallen| now >= fallen.since_ms + down_min_ms);
-            if due {
+            if due && !defeat::is_held(id.0, &fighting.0) {
                 stand_with_rules(&mut player.0, &mut fighting.0, anims, now, book);
             }
         }
@@ -442,6 +446,9 @@ fn revive(
         let Some(revive) = rows[at].5.0.fallen.and_then(|fallen| fallen.revive) else {
             continue;
         };
+        if revive.by == rows[at].0.0 {
+            continue;
+        }
         let by = rows.binary_search_by_key(&revive.by, |(id, ..)| id.0).ok();
         let keeps = by.and_then(|by| {
             let reviver = &rows[by];
@@ -503,6 +510,7 @@ pub fn revive_ms_with_rules(rank: u8, book: &rules::RuleBook) -> u32 {
         .max(rev.least_ms)
 }
 
+pub(super) mod defeat;
 #[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]

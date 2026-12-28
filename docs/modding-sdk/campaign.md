@@ -252,7 +252,7 @@ quests = "world"
 | `defeat` | `"load_save"`, `"safe_place"` or `"script"` | What happens when nobody of a group of players stands any more. The players choose a save, or the characters wake up at a safe place, or a mod decides. The default is `"load_save"`. |
 | `absent` | `"stays"`, `"disappears"`, `"sleeps_aboard"` or `"companion"` | What happens to the character of a player who is away. It stands where it was, or it is gone, or it sleeps aboard its ship, or it follows its group as a companion. The default is `"stays"`. |
 | `new_module` | `"everybody"`, `"place"` or `"group"` | Whom the script function `StartNewModule` moves. The default is `"everybody"`, as in KOTOR. |
-| `save_every_min` | 1 to 1,440 | The host saves the world by itself after this many minutes. |
+| `save_every_min` | 1 to 1,440 | The host saves the world by itself after this many minutes of play. A player who turned the autosave off in the options turned this off too. |
 | `helpers` | `"free"`, `"joins"` or `"refused"` | What happens when a third character heals or helps one side of a duel or a war. Nothing happens, or the helper joins that side, or the help is refused. The default is `"free"`. |
 | `agreements` | `"asked"` or `"free"` | With `"asked"` two players have to accept a duel or a war before it starts. The default is `"asked"`. |
 
@@ -271,6 +271,50 @@ that is possible. Two mods with `[session]` cannot be in one profile, and the me
 When the credits belong to the characters, each new player begins with nothing, and the first
 player keeps what the party had. The credits belong to the player's seat. Another player who
 takes the seat later also gets its credits.
+
+### Items and experience of each character
+
+- **Items.** With `items = "character"` each player's character has a pack of its own. What a
+  player finds, buys or makes goes into that pack. A player sells, wears and uses only what is in
+  it. The components and the chemicals for the workbench are also in the pack.
+- **Scripts of the game.** A script of KOTOR that asks for an item of the player looks into the
+  pack of the character that it asks about. An item that a trade of a mod gives to the group
+  goes to the first player.
+- **Experience.** With `experience = "character"` each player's character has its own
+  experience. When somebody earns experience, every player of the same group whose character is
+  in the area gets all of it.
+- **Companions.** A companion that nobody plays uses the pack, the credits and the experience of
+  the first player. Only the first player can change what such a companion wears.
+- **An older save.** When a project begins to use these rules, the first player gets what the
+  party had. When it stops using them, the party gets what all players had, and the most
+  experience that one of them had.
+
+### Pauses and conversations
+
+- With `pause = "host"` only the player whose computer runs the game can pause it and end a
+  pause. On a server without such a player nobody can.
+- With `pause = "nobody"` the game goes on while a player reads the menu.
+- A player who is not allowed to pause gets a message that says so. The rule is only for players.
+  A mod can still stop the time.
+- With `conversations = "stop_place"` only the area of the conversation stands still. The areas
+  of the other players go on.
+
+### Defeat
+
+A group of players is defeated when nobody of the group stands any more, wherever its members
+are. The companions belong to the group of the first player.
+
+- With `"load_save"` the game is over when nobody of the whole party stands, as in KOTOR.
+- With `"safe_place"` the characters lie where they fell for 5 seconds. Then they wake at the
+  place where the area begins, with half of their vitality. A character aboard a ship or a
+  vehicle wakes where it lies.
+- With `"script"` the characters lie there until a mod wakes them with `wake_actor`. When a mod
+  has woken one of them, that character can revive the others.
+- In each case a mod hears of the defeat as the event `relation.group.defeated`. With
+  `"load_save"` there is no such event.
+
+The rules `downed.waking.wait_ms` and `downed.waking.vitality_percent` have the two numbers, and
+a mod can change them.
 
 ### Approving trades in a program of your own
 

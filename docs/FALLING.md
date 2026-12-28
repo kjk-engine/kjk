@@ -52,6 +52,16 @@
   no save, the menu. A save loaded in place, or from the menu, writes no
   autosave, as KOTOR writes none when a game is loaded. Only a module
   entered owes one (`sim_host::autosave`).
+- **A project's defeat** (`[session] defeat`, `falls::defeat`): with
+  `"safe_place"` or `"script"` the world is never lost. A group of players
+  is defeated when nobody of it stands in any cell. Its members are then
+  held where they lie: each has a revive by itself (`Revive::by`), so
+  nobody else can revive it and it does not get up when the fight ends.
+  With `"safe_place"` that revive takes `downed.waking.wait_ms` and ends at
+  the entry of the area. With `"script"` it never ends, and a mod wakes the
+  character. The cell with the first member tells the mods
+  (`relation.group.defeated`). `docs/modding-sdk/campaign.md` has the rules
+  for authors.
 - **Control**: when the body the first seat leads through goes down, the
   next standing party member in the leader key's order leads
   (`world::scripts::passes_on`, as Tab would), past a companion a guest
