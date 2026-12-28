@@ -114,7 +114,7 @@ const TUBES: u32 = 3u;
 
 // How wide a leaf is on the screen, in pixels, where each form ends. A twig
 // changes to the next form over the last part of the way (`CHANGE`).
-const ENDS: array<f32, 6> = array<f32, 6>(9.0, 3.6, 2.1, 1.5, 1.05, 0.62);
+const ENDS: array<f32, 6> = array<f32, 6>(13.0, 5.0, 2.4, 1.6, 1.05, 0.62);
 const CHANGE: f32 = 0.30;
 // Below this width whole twigs leave too.
 const LAST_PX: f32 = 0.36;

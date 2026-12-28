@@ -147,7 +147,7 @@ impl Shapes {
         let own = &kind.twig;
         let long = own.length_m;
         // It bends to one side and then up again.
-        let bend = [dice.between([-0.14, 0.14]) * long, dice.between([-0.10, 0.10]) * long];
+        let bend = [dice.between([-0.20, 0.20]) * long, dice.between([-0.14, 0.14]) * long];
         let line = |t: f32| {
             let wave = (t * 3.4).sin();
             Vec3::new(bend[0] * wave, long * t, bend[1] * wave + 0.10 * long * t * t)

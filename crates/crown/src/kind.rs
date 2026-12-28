@@ -37,6 +37,14 @@ pub struct Grow {
     pub wander: f32,
     /// How far a long branch sags, as a share of its length.
     pub sag: f32,
+    /// How far each piece of a branch sets off to the side, as a share of its
+    /// step.
+    pub crook: f32,
+    /// The longest a thin branch runs without a twig, in metres.
+    pub bare_m: f32,
+    /// How much lower the upper half of the crown stands than its shape says,
+    /// as a share of its height.
+    pub settle: f32,
 }
 
 impl Default for Grow {
@@ -52,6 +60,9 @@ impl Default for Grow {
             straight: 0.45,
             wander: 0.35,
             sag: 0.04,
+            crook: 0.25,
+            bare_m: 0.4,
+            settle: 0.0,
         }
     }
 }
