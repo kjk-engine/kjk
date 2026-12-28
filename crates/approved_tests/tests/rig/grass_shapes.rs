@@ -102,14 +102,14 @@ fn a_plants_triangles_share_their_corners() {
 
 /// A tuft's simple form is the same tuft with fewer, wider blades. A tuft of
 /// 40 blades keeps 10 of them, and a stem with 8 seeds stays and keeps 3 of
-/// the seeds. The simple form covers as much as the full one, as high above
-/// the ground. The full form,
-/// changed all the way, is the simple form and nothing more, so no eye sees
+/// the seeds. The simple form hides as much of what is behind it as the full
+/// one, and it stands as high above the ground. The full form, changed all
+/// the way, is the simple form and nothing more, so no eye sees
 /// the change from the one to the other. Every blade still stands on the
 /// ground. A plant that is not made of blades has no simple form.
 /// (proposed 2026-12-28)
 #[test]
-fn a_tufts_simple_form_covers_as_much_with_fewer_blades() {
+fn a_tufts_simple_form_hides_as_much_with_fewer_blades() {
     let at = |place: Vec3, stalk: Option<(Vec3, f32)>, frond: f32| ShapeVertex {
         place,
         sway: place.z,
@@ -194,9 +194,54 @@ fn a_tufts_simple_form_covers_as_much_with_fewer_blades() {
         .iter()
         .map(|t| area([placed(&t[0]), placed(&t[1]), placed(&t[2])]))
         .sum();
+    // What each form hides, seen from 20 degrees above the ground on four
+    // sides, as squares of a grid.
+    let hides = |triangles: &[[Vec3; 3]]| {
+        let mut hidden = 0;
+        for turn in [0.2f32, 1.0, 1.8, 2.6] {
+            let mut grid = vec![false; 300 * 300];
+            let right = Vec3::new(turn.cos(), turn.sin(), 0.0);
+            let back = Vec3::new(-turn.sin(), turn.cos(), 0.0);
+            let seen = |p: Vec3| {
+                let up = p.z * 0.94 + p.dot(back) * 0.34;
+                Vec2::new(p.dot(right), up) * 180.0 + Vec2::splat(110.0)
+            };
+            for t in triangles {
+                let t = t.map(seen);
+                let low = t[0].min(t[1]).min(t[2]).floor();
+                let high = t[0].max(t[1]).max(t[2]).ceil();
+                for y in low.y as usize..=high.y as usize {
+                    for x in low.x as usize..=high.x as usize {
+                        let at = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                        let side = |k: usize| (t[(k + 1) % 3] - t[k]).perp_dot(at - t[k]);
+                        let sides = [side(0), side(1), side(2)];
+                        if sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0) {
+                            grid[y * 300 + x] = true;
+                        }
+                    }
+                }
+            }
+            hidden += grid.iter().filter(|full| **full).count();
+        }
+        hidden as f32
+    };
+    let full_hides = hides(
+        &plant
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| t.map(|v| v.place))
+            .collect::<Vec<_>>(),
+    );
+    let kept_hides = hides(
+        &simple
+            .iter()
+            .map(|t| t.map(|c| placed(&changed[c])))
+            .collect::<Vec<_>>(),
+    );
     assert!(
-        (kept / full - 1.0).abs() < 0.03,
-        "it covers {kept} of {full}"
+        (kept_hides / full_hides - 1.0).abs() < 0.05,
+        "it hides {kept_hides} squares, the full form {full_hides}"
     );
     assert!(
         (whole / kept - 1.0).abs() < 0.01,

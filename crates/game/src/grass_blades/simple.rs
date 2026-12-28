@@ -10,8 +10,11 @@
 //!   much as its whole group did.
 //! - A stem that carries seed heads or petals is always kept, and each
 //!   stem keeps its own share of what hangs on it.
-//! - A kept blade loses the steps that move its edges by less than a share
-//!   of its new width (`BEND_KEPT`).
+//! - A kept blade loses the bends that move it by less than a share of its
+//!   new width (`BEND_KEPT`).
+//! - The kept blades stand more evenly than all of them did, so they overlap
+//!   less and would hide more of the ground. They are narrowed until the
+//!   plant hides as much as before (`hides`).
 //!
 //! Each corner of the full form knows its way to its place in the simple
 //! form (`ShapeVertex::far`). A dropped blade narrows to a line, a kept one
@@ -30,12 +33,28 @@ const GROUP: usize = 4;
 /// fewest parts a stem keeps of what hangs on it.
 const FEWEST_BLADES: usize = 6;
 const FEWEST_HUNG: usize = 3;
-/// A step stays when leaving it out would move the blade's edge by more than
-/// this share of a widened blade's width.
-const BEND_KEPT: f32 = 0.35;
+/// A bend stays when leaving it out would move the blade by more than this
+/// share of a widened blade's width.
+const BEND_KEPT: f32 = 0.5;
 /// A widened part is at most this share of its length wide. A shorter part,
 /// such as a petal, grows longer as well.
 const WIDEST: f32 = 0.4;
+/// The views in which a plant's two forms must hide as much: degrees above
+/// the ground, and round the plant.
+const HIDING_VIEWS: [(f32, f32); 6] = [
+    (12.0, 0.0),
+    (12.0, 60.0),
+    (12.0, 120.0),
+    (35.0, 30.0),
+    (35.0, 90.0),
+    (35.0, 150.0),
+];
+/// The squares of `hides`'s grid from the plant's foot to its farthest point.
+const HIDING_GRID: usize = 160;
+/// How often the kept blades' widths are corrected, and how much more their
+/// width has to change than what they hide, because they overlap.
+const HIDING_ROUNDS: usize = 3;
+const HIDING_POWER: f32 = 1.4;
 /// Where a blade's root counts against its tip when blades are grouped.
 const ROOT_SHARE: f32 = 0.5;
 
@@ -195,36 +214,113 @@ fn grouped(members: &mut [usize], groups: usize, at: &[[f32; 5]], out: &mut Vec<
     grouped(high, groups - left, at, out);
 }
 
-/// The steps of a strip with these middles and half widths that stay: its
-/// first and last, and each whose edge would move by more than `slack` on
-/// the straight piece without it.
-fn bends_kept(middles: &[Vec3], halves: &[f32], slack: f32) -> Vec<usize> {
-    fn between(
-        (middles, halves): (&[Vec3], &[f32]),
-        (a, b): (usize, usize),
-        slack: f32,
-        out: &mut Vec<usize>,
-    ) {
+/// The steps of a strip with these middles that stay: its first and last,
+/// and each bend farther than `slack` from the straight piece without it.
+fn bends_kept(middles: &[Vec3], slack: f32) -> Vec<usize> {
+    fn between(middles: &[Vec3], a: usize, b: usize, slack: f32, out: &mut Vec<usize>) {
         let way = middles[b] - middles[a];
         let off = |k: usize| {
             let from = middles[k] - middles[a];
             let t = (from.dot(way) / way.length_squared().max(1e-12)).clamp(0.0, 1.0);
-            from.distance(way * t) + (halves[k] - halves[a].lerp(halves[b], t)).abs()
+            from.distance(way * t)
         };
         let Some(far) = (a + 1..b).max_by(|&x, &y| off(x).total_cmp(&off(y))) else {
             return;
         };
         if off(far) > slack {
-            between((middles, halves), (a, far), slack, out);
+            between(middles, a, far, slack, out);
             out.push(far);
-            between((middles, halves), (far, b), slack, out);
+            between(middles, far, b, slack, out);
         }
     }
     let last = middles.len() - 1;
     let mut kept = vec![0];
-    between((middles, halves), (0, last), slack, &mut kept);
+    between(middles, 0, last, slack, &mut kept);
     kept.push(last);
     kept
+}
+
+/// A blade of the simple form.
+struct Kept {
+    part: usize,
+    /// The steps of the part that stay, and the new middle and half width of
+    /// each of its steps.
+    steps: Vec<usize>,
+    placed: Vec<(Vec3, Vec3)>,
+    /// It stands for more blades than itself.
+    widened: bool,
+}
+
+/// How much a plant of these strips hides of what is behind it, summed over
+/// `HIDING_VIEWS`, as squares of a grid whose lines are `1 / HIDING_GRID` of
+/// the plant's `size` apart. Each strip is its steps' middles and half widths.
+fn hides(strips: impl Iterator<Item = Vec<(Vec3, Vec3)>> + Clone, size: f32) -> usize {
+    let across = 2 * HIDING_GRID + 1;
+    let mut hidden = 0;
+    let mut grid = vec![false; across * across];
+    for (up, turn) in HIDING_VIEWS {
+        grid.fill(false);
+        let (up, turn) = (up.to_radians(), turn.to_radians());
+        let right = Vec3::new(turn.cos(), turn.sin(), 0.0);
+        let top = Vec3::new(-turn.sin() * up.sin(), turn.cos() * up.sin(), up.cos());
+        let seen = |p: Vec3| {
+            Vec2::new(p.dot(right), p.dot(top)) * (HIDING_GRID as f32 / size)
+                + Vec2::splat(HIDING_GRID as f32)
+        };
+        for strip in strips.clone() {
+            for pair in strip.windows(2) {
+                let ((a, ah), (b, bh)) = (pair[0], pair[1]);
+                let corners = [seen(a - ah), seen(a + ah), seen(b + bh), seen(b - bh)];
+                for t in [[0, 1, 2], [0, 2, 3]] {
+                    fill(&mut grid, across, t.map(|k| corners[k]));
+                }
+            }
+        }
+        hidden += grid.iter().filter(|full| **full).count();
+    }
+    hidden
+}
+
+/// How much the widened ones of the kept blades `blades` have to change in
+/// width for the simple form to hide as much as all of `parts` do.
+fn hiding_width(parts: &[Part], blades: &[Kept], size: f32) -> f32 {
+    let full = parts
+        .iter()
+        .map(|p| p.middles().into_iter().zip(p.halves()).collect());
+    let before = hides(full, size);
+    let mut width = 1.0;
+    for _ in 0..HIDING_ROUNDS {
+        let simple = blades.iter().map(|b| {
+            let wide = if b.widened { width } else { 1.0 };
+            b.steps
+                .iter()
+                .map(|&s| (b.placed[s].0, b.placed[s].1 * wide))
+                .collect()
+        });
+        let after = hides(simple, size);
+        width *= (before as f32 / after.max(1) as f32).powf(HIDING_POWER);
+    }
+    width
+}
+
+/// Marks the squares of a grid `across` wide whose middles lie in the
+/// triangle `t`.
+fn fill(grid: &mut [bool], across: usize, t: [Vec2; 3]) {
+    let low = t[0].min(t[1]).min(t[2]).max(Vec2::ZERO);
+    let high = t[0]
+        .max(t[1])
+        .max(t[2])
+        .min(Vec2::splat(across as f32 - 1.0));
+    for y in low.y as usize..=high.y.max(0.0) as usize {
+        for x in low.x as usize..=high.x.max(0.0) as usize {
+            let at = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+            let side = |a: Vec2, b: Vec2| (b - a).perp_dot(at - a);
+            let sides = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+            if sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0) {
+                grid[y * across + x] = true;
+            }
+        }
+    }
 }
 
 /// The simple form of the plant `template`, whose corners are the file's
@@ -255,18 +351,18 @@ pub(super) fn simplify(template: &mut [ShapeVertex], ids: &[usize]) -> Option<Si
         hung.entry(part.frond).or_default().push(k);
     }
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut blades = Vec::new();
+    let mut loose = Vec::new();
     for (k, part) in parts.iter().enumerate().filter(|(_, p)| !p.hangs) {
         if hung.contains_key(&part.frond) {
             groups.push(vec![k]);
         } else {
-            blades.push(k);
+            loose.push(k);
         }
     }
     let share = |n: usize, fewest: usize| n.div_ceil(GROUP).max(fewest).min(n);
-    if !blades.is_empty() {
-        let count = share(blades.len(), FEWEST_BLADES);
-        grouped(&mut blades, count, &at, &mut groups);
+    if !loose.is_empty() {
+        let count = share(loose.len(), FEWEST_BLADES);
+        grouped(&mut loose, count, &at, &mut groups);
     }
     for members in hung.values_mut() {
         let count = share(members.len(), FEWEST_HUNG);
@@ -275,7 +371,7 @@ pub(super) fn simplify(template: &mut [ShapeVertex], ids: &[usize]) -> Option<Si
 
     // Every corner of one point of the file moves the same way.
     let mut far_of: HashMap<usize, Vec3> = HashMap::new();
-    let mut strips = Vec::new();
+    let mut blades: Vec<Kept> = Vec::new();
     for group in &groups {
         let area_of_group: f32 = group.iter().map(|&k| parts[k].area()).sum();
         // The one whose tip is nearest to where its group's tips are, each
@@ -310,14 +406,7 @@ pub(super) fn simplify(template: &mut [ShapeVertex], ids: &[usize]) -> Option<Si
         for middle in &mut middles {
             *middle = root + (*middle - root) * longer;
         }
-        // A blade keeps its widest place, or its cover would sink toward its
-        // dark root. What hangs on a stem is too short for that to show.
-        let about = area_of_group / (part.area() * longer).max(1e-12);
-        let widths: Vec<f32> = halves
-            .iter()
-            .map(|h| if part.hangs { 0.0 } else { h.length() * about })
-            .collect();
-        let steps = bends_kept(&middles, &widths, slack);
+        let steps = bends_kept(&middles, slack);
         let pick = |of: &[Vec3]| steps.iter().map(|&s| of[s]).collect::<Vec<_>>();
         let wider = area_of_group / area(&pick(&middles), &pick(&halves)).max(1e-12);
         // Each step's new middle and half width: its own where it stays,
@@ -343,15 +432,32 @@ pub(super) fn simplify(template: &mut [ShapeVertex], ids: &[usize]) -> Option<Si
                 );
             }
         }
-        for ([l, r], (middle, half)) in part.pairs.iter().zip(&placed) {
-            far_of.insert(ids[l.1], *middle - *half - l.0);
-            far_of.insert(ids[r.1], *middle + *half - r.0);
+        blades.push(Kept {
+            part: kept,
+            steps,
+            placed,
+            widened: group.len() > 1,
+        });
+    }
+    let size = template
+        .iter()
+        .map(|v| v.place.length())
+        .fold(1e-6f32, f32::max);
+    let width = hiding_width(&parts, &blades, size);
+    let mut strips = Vec::new();
+    for blade in &blades {
+        let part = &parts[blade.part];
+        let wide = if blade.widened { width } else { 1.0 };
+        for ([l, r], (middle, half)) in part.pairs.iter().zip(&blade.placed) {
+            far_of.insert(ids[l.1], *middle - *half * wide - l.0);
+            far_of.insert(ids[r.1], *middle + *half * wide - r.0);
         }
-        if let (Some(tip), Some((middle, _))) = (part.tip, placed.last()) {
+        if let (Some(tip), Some((middle, _))) = (part.tip, blade.placed.last()) {
             far_of.insert(ids[tip.1], *middle - tip.0);
         }
         strips.push(Strip {
-            pairs: steps
+            pairs: blade
+                .steps
                 .iter()
                 .filter_map(|&s| part.pairs.get(s))
                 .map(|[l, r]| [l.1, r.1])
