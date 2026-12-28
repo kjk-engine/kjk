@@ -44,6 +44,10 @@ pub mod topics {
     /// A character walks into a trigger. It is the first actor. The payload has the
     /// trigger's tag as `tag`.
     pub const TRIGGER_ENTERED: &str = "trigger.entered";
+    /// A player uses a placeable or speaks to a character. The first actor is the character of
+    /// the player and the second is the placeable or the other character. The payload has the tag
+    /// of the second one as `tag`. A mod can open a screen with it.
+    pub const OBJECT_USED: &str = "object.used";
     /// A quest reaches another entry. The payload has its tag as `quest` and the number of
     /// the entry as `stage`.
     pub const QUEST_STAGE: &str = "quest.stage";

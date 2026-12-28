@@ -414,6 +414,7 @@ The game itself sends these events. Their text has one fact on each line, for ex
 | `module.entered` | The character of the first player there. | `module` |
 | `character.died` | The dead one and the killer. | `tag` |
 | `trigger.entered` | The character and the trigger. | `tag` |
+| `object.used` | The player's character, and the placeable or character that the player used. | `tag` |
 | `quest.stage` | | `quest`, `stage` |
 | `item.used` | The user and the target. | `item` |
 | `dialog.action` | The speaker and the listener. | `tag` |

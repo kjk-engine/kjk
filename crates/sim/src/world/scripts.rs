@@ -1928,7 +1928,16 @@ pub(super) fn scripts(
         if !once.insert((object.0, player.0)) {
             continue;
         }
-        if view.thing(object).and_then(|thing| thing.kind) == Some(ObjectKind::Door) {
+        let thing = view.thing(object);
+        let is_door = thing.and_then(|thing| thing.kind) == Some(ObjectKind::Door);
+        if !is_door {
+            out.told.push(crate::events::Told::new(
+                topics::OBJECT_USED,
+                [Some(player.0), Some(object.0)],
+                &[("tag", thing.map_or("", Thing::tag))],
+            ));
+        }
+        if is_door {
             doors.push((object, player));
         } else if attacking(&view, state, player, book) {
             // A use while a script has the user attacking waits behind the

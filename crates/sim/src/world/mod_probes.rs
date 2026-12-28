@@ -26,7 +26,7 @@ use sim_world::factions::{self as allegiances, Allegiance, Allegiances, FIRST_LA
 use sim_world::native_hooks::{PlayersRule, Strangers};
 
 use super::SimWorld;
-use crate::action::Action;
+use crate::action::{Action, Verb};
 use crate::combat::Relation;
 use crate::combat::sheet::factions;
 use crate::hooks::{Hooks, ModHooks};
@@ -53,6 +53,7 @@ pub fn probes() -> Checks {
         ("owners by their permanent numbers", permanent_owners()),
         ("prices of mods", prices()),
         ("events of items and shops", item_events()),
+        ("events of used things", used_things()),
         ("creatures and quests of mods", encounters()),
         ("time goes forward", skipped()),
         ("players in two areas", two_areas()),
@@ -1623,6 +1624,78 @@ fn item_events() -> Result<String, String> {
     check(
         quiet.is_empty() && sorted == expected && stock == (7, 0),
         format!("{heard:?}. The store has {stock:?} gems and medpacs."),
+    )
+}
+
+/// A mod hears which placeable a player uses and to which character a player speaks, and who the
+/// player is. It hears nothing of a thing that is out of reach.
+fn used_things() -> Result<String, String> {
+    const THINGS: [(ObjectKind, &str, f32, Verb); 3] = [
+        (ObjectKind::Placeable, "terminal", 1.0, Verb::Use),
+        (ObjectKind::Creature, "clerk", -1.0, Verb::Talk),
+        (ObjectKind::Placeable, "far_terminal", 9.0, Verb::Use),
+    ];
+    let users: Arc<Mutex<Vec<[Option<SimId>; 2]>>> = Arc::default();
+    let desk = Arc::new(Desk::default());
+    let (of, ears) = (Arc::clone(&desk), Arc::clone(&users));
+    let hooks: MakesHooks = Arc::new(move || {
+        let mut hooks = asking(&of, SessionRules::default());
+        let ears = Arc::clone(&ears);
+        hooks.event_hooks.push(EventSubscription {
+            key: HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 1,
+            },
+            mod_id: MOD.to_string(),
+            topic_filter: topics::OBJECT_USED.to_string(),
+            hook: Box::new(
+                move |event: &DeferredModEvent, _: u16, _: &mut ColdCx<'_>| {
+                    ears.lock().expect("no check panicked").push(event.actors);
+                    Ok(())
+                },
+            ),
+        });
+        hooks
+    });
+    let level = shop()?;
+    let mut data = (**level.module().ok_or("the level has no module")?).clone();
+    let at = data.entry.position;
+    let first = data.placements.len() as u32;
+    data.placements.extend(THINGS.map(|(kind, tag, y, _)| {
+        Placement::Own(ObjectData {
+            useable: true,
+            sheet: (kind == ObjectKind::Creature).then(crate::combat::Sheet::dev_soldier),
+            ..ObjectData::bare(kind, tag, [at[0], at[1] + y, at[2]])
+        })
+    }));
+    let level = level
+        .with_module(data)
+        .with_mods(Some(Arc::new(Profile(hooks))));
+    let mut game = Game::of_level(WorldConfig::one_seat(), desk, level)?;
+    game.steps(60);
+    game.heard();
+    let mut wanted = Vec::new();
+    for (nth, (kind, _, _, verb)) in (first..).zip(THINGS) {
+        let place = crate::Kind::Object(kind, nth);
+        let thing = (game.last.entities.iter()).find(|entity| entity.kind == place);
+        wanted.push([
+            Some(game.players[0]),
+            Some(thing.ok_or(format!("the thing {nth} is not there"))?.id),
+        ]);
+        // Two uses in one tick are one.
+        let used = || (0, Action::Use { object: nth, verb });
+        game.step([used(), used()]);
+        game.steps(5);
+    }
+    let heard: Vec<String> = (game.heard().into_iter())
+        .filter(|(topic, _)| topic == topics::OBJECT_USED)
+        .map(|(_, facts)| facts)
+        .collect();
+    let users = users.lock().expect("no check panicked").clone();
+    check(
+        heard == ["tag=terminal", "tag=clerk"] && users == wanted[..2],
+        format!("{heard:?} by {users:?}, and the things are {wanted:?}"),
     )
 }
 
