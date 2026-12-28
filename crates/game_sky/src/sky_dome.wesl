@@ -6,6 +6,7 @@ import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import kjk::tone::encode_22;
 import kjk::sky_air::view_uv;
+@if(SKY_CLOUDS) import kjk::sky_clouds::{clouds_now, thick_clouds, thick_light, thin_clouds, z_up};
 
 struct Dome {
     // The way toward each sun (Bevy space), w the cosine of half its width.
@@ -50,6 +51,16 @@ const BRIGHTEST: f32 = 2.0;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<storage, read> bodies: array<Body>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var faces: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var face_sampler: sampler;
+@if(SKY_CLOUDS) {
+// The clouds (`clouds.rs`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var cloud_lights: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var cloud_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var cloud_mores: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var cloud_near: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var thin_tex: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var thin_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var cloud_now: texture_2d<f32>;
+}
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -192,10 +203,21 @@ fn over_bodies(way: vec3<f32>, behind: vec3<f32>) -> vec3<f32> {
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let way = normalize(in.way);
     // Level 0, as the turn jumps from 1 to 0 at one side of the sky.
-    var light = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
+    let air = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
+    var light = air;
     light += sun_light(way, dome.way1, dome.disc1, dome.glare1, dome.more.x, dome.more.w == 1.0 || dome.more.w == 3.0);
     light += sun_light(way, dome.way2, dome.disc2, dome.glare2, dome.more.y, dome.more.w >= 2.0);
     light += over_bodies(way, star_light(way));
+@if(SKY_CLOUDS) {
+    // The clouds stand in front of the suns, the moons and the stars.
+    let up = z_up(way);
+    if up.z > 0.0 {
+        let now = clouds_now(cloud_now);
+        let veil = thin_clouds(now, thin_tex, thin_sampler, up, air);
+        let thick = thick_clouds(now, cloud_lights, cloud_mores, cloud_near, cloud_sampler, up);
+        light = (light * veil.a + veil.rgb) * thick.light.w + thick_light(now, thick, air);
+    }
+}
     if dome.more.z < 0.5 {
         light = encode_22(min(light, vec3<f32>(1.0)));
     }

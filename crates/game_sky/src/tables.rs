@@ -186,7 +186,7 @@ struct Tools {
 }
 
 #[derive(Resource, Default)]
-struct Made {
+pub(crate) struct Made {
     tools: Option<Tools>,
     /// What the tables were last made from, and for which image.
     held: Option<(Air, TextureViewId)>,
@@ -284,7 +284,7 @@ fn tools(device: &RenderDevice, cache: &PipelineCache) -> Tools {
 }
 
 /// Makes the tables that no longer hold the sky wanted.
-fn make(
+pub(crate) fn make(
     wanted: Res<Wanted>,
     mut made: ResMut<Made>,
     images: Res<RenderAssets<GpuImage>>,
