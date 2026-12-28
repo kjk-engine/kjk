@@ -478,7 +478,8 @@ A ship waits before it comes out of a jump or rises from an area when 300 other 
 already within 20 km of that place. It asks again every second and comes out as soon as there
 are fewer. The limit is a number of ships and not the time that the computer needs for them,
 because a recording must have the same result on every computer. Rules of another crate can
-have another limit (`TravelRules::waits`), and a mod can change the answer.
+have another limit (`TravelRules::waits`), and a mod can change the answer. The check is `a ship
+waits for room at the end of its jump`.
 
 A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
 `most_s`. A damaged drive takes longer, up to twice as long.
