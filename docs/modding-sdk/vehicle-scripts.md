@@ -89,6 +89,7 @@ nothing.
 
 | Function | Result |
 |---|---|
+| `GetVehicleCargo(oVehicle)` | The mass of the cargo in kilograms. |
 | `GetVehicleHull(oVehicle)`, `GetMaxVehicleHull(oVehicle)` | The points of the hull, and those of a whole hull. |
 | `GetVehicleShield(oVehicle, nSide)`, `GetMaxVehicleShield(oVehicle)` | The points of the shield on one side, and those of a full shield. The sides are `VEHICLE_SIDE_FRONT`, `VEHICLE_SIDE_REAR`, `VEHICLE_SIDE_LEFT` and `VEHICLE_SIDE_RIGHT`. |
 | `GetVehicleSpeed(oVehicle)` | The speed in metres per second. |

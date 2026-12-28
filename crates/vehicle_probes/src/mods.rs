@@ -908,7 +908,7 @@ fn orders(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
     let mut wanted = wanted.map(String::from).to_vec();
     wanted.sort();
     Ok((
-        wrong.is_empty() && said == wanted && row[2..] == [19, 0] && faults == 0,
+        wrong.is_empty() && said == wanted && row[2..] == [21, 0] && faults == 0,
         format!(
             "the host took {} requests and {} wrong ones. {}. {}",
             row[2],

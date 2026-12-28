@@ -46,6 +46,10 @@ pub struct Command {
     pub vehicle_axes: VehicleAxes,
 }
 
+// The world keeps a command for every seat of every tick that it can go back to. The rates of a
+// vehicle fill what was padding before, so they cost no memory.
+const _: () = assert!(size_of::<Command>() == 32);
+
 /// The turn rates that a pilot asks for, packed into 32 bits. Pitch and yaw have
 /// 11 bits each and roll has 10. The nose goes up, to the left and over the right
 /// wing when they are positive.

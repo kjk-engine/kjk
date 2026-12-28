@@ -1355,6 +1355,15 @@ impl State {
         });
     }
 
+    /// `object` does `action` before everything else that it has to do.
+    pub(crate) fn queue_first(&mut self, object: ObjectId, action: Action) {
+        let queued = Queued {
+            action,
+            started_ms: None,
+        };
+        self.actions.entry(object.0).or_default().insert(0, queued);
+    }
+
     /// `who` no longer walks to a seat of a vehicle, or not to one of `vehicle`.
     pub(crate) fn forget_seat(&mut self, who: ObjectId, vehicle: Option<ObjectId>) {
         if let Some(queue) = self.actions.get_mut(&who.0) {

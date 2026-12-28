@@ -872,6 +872,8 @@ pub const PART_NONE: &str = "Empty";
 pub const PART_FIT: &str = "Fit this part";
 pub const PART_REMOVE: &str = "Take the part out";
 pub const PART_NO_CHOICE: &str = "No other part fits here";
+/// It follows the name of the part that is there.
+pub const PART_CHANGES: &str = " changes these numbers of the vehicle: ";
 pub const PART_NEEDED: &str = "The vehicle needs a part in this place.";
 pub const PART_NO_WORKSHOP: &str =
     "The parts can only be changed while the vehicle is docked at a station with a workshop.";

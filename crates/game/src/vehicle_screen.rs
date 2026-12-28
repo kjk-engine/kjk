@@ -7,12 +7,12 @@
 
 use bevy::prelude::*;
 use sim::craft::{Contact, CraftState, Order};
-use sim::{Instances, InternId, Kind, Level, Seat, SimId, Snapshot};
+use sim::{Instances, InternId, Kind, Level, PartInstanceId, Seat, SimId, Snapshot};
 use ui::vm::{
     PartChoiceView, PartPlaceView, SquadShipView, VehicleCompanionView, VehicleSeatView,
     VehicleView,
 };
-use vehicle_api::{HardpointDef, Misfit, ShownText, VehicleCatalog, VehicleDef};
+use vehicle_api::{HardpointDef, Misfit, PartDef, ShownText, Stat, VehicleCatalog, VehicleDef};
 use vfs::resolver::Resolver;
 
 use crate::leader_view::{Busy, busy};
@@ -233,13 +233,18 @@ fn part_place(
     let with = |part: Option<InternId>| catalog.with_part(vehicle, systems, (place.id, part));
     let choices: Vec<PartChoiceView> = (catalog.parts_for(&place.record).into_iter())
         .filter(|new| own.is_none_or(|own| own.part != new.id))
-        .map(|new| PartChoiceView {
-            id: new.id.0,
-            name: name(new),
-            price: price(Some(new.id)),
-            refused: with(Some(new.id))
-                .err()
-                .map_or_else(Vec::new, |says| why(&says)),
+        .map(|new| {
+            let (rolls, chances) = chances(new);
+            PartChoiceView {
+                id: new.id.0,
+                name: name(new),
+                price: price(Some(new.id)),
+                refused: with(Some(new.id))
+                    .err()
+                    .map_or_else(Vec::new, |says| why(&says)),
+                rolls,
+                chances,
+            }
         })
         .collect();
     if choices.is_empty() && own.is_none() {
@@ -250,9 +255,63 @@ fn part_place(
         name: around.place(place.record.name.as_ref(), &place.name),
         part: part.map_or_else(Vec::new, name),
         condition: own.map_or(0, |own| (own.integrity / 10) as u8),
+        changes: (own.zip(part)).map_or_else(Vec::new, |(own, part)| changes(part, own.instance)),
         worth: own.filter(|_| with(None).is_ok()).map(|_| -price(None)),
         choices,
     })
+}
+
+/// What the player reads for a number of a vehicle that a part changes.
+const fn number(stat: Stat) -> &'static str {
+    match stat {
+        Stat::Mass => "mass",
+        Stat::Accel => "acceleration",
+        Stat::Brake => "brakes",
+        Stat::LeftAccel => "thrust to the left",
+        Stat::RightAccel => "thrust to the right",
+        Stat::UpAccel => "thrust up",
+        Stat::DownAccel => "thrust down",
+        Stat::Pitch => "pitch rate",
+        Stat::Yaw => "yaw rate",
+        Stat::Roll => "roll rate",
+        Stat::TopSpeed => "top speed",
+        Stat::BoostSpeed => "boost speed",
+        Stat::Shield => "shield points",
+        Stat::ShieldRecharge => "shield recharge",
+        Stat::Sensors => "sensor range",
+        Stat::Signature => "distance at which others find it",
+        Stat::JumpTime => "charging time of the jump drive",
+        Stat::Thrust => "thrust in all directions",
+        Stat::Turn => "all turn rates",
+    }
+}
+
+/// Thousandths as percent, with a digit after the point only when it is needed.
+fn percent(thousandths: i16) -> String {
+    let (whole, rest) = (thousandths.abs() / 10, thousandths.abs() % 10);
+    let sign = if thousandths < 0 { "-" } else { "" };
+    match rest {
+        0 => format!("{sign}{whole}%"),
+        rest => format!("{sign}{whole}.{rest}%"),
+    }
+}
+
+/// What the one part `own` changes by chance.
+fn changes(part: &PartDef, own: PartInstanceId) -> Vec<u8> {
+    let each = part.rolls(own).map(|(stat, by)| {
+        let plus = if by > 0 { "+" } else { "" };
+        format!("{} {plus}{}", number(stat), percent(by))
+    });
+    words(&each.collect::<Vec<_>>().join(", "))
+}
+
+/// What a new part of this kind can change by chance.
+fn chances(part: &PartDef) -> (usize, Vec<u8>) {
+    let (rolls, numbers) = part.chances();
+    let each = numbers.iter().map(|(stat, [low, high])| {
+        format!("{} {} to {}", number(*stat), percent(*low), percent(*high))
+    });
+    (rolls, words(&each.collect::<Vec<_>>().join(", ")))
 }
 
 /// The first reason why a vehicle cannot have a part, as a sentence.

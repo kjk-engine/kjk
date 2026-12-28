@@ -67,6 +67,10 @@ impl Crafts for NoVehicles {
         None
     }
 
+    fn cargo(&self, _: SimId) -> Option<u32> {
+        None
+    }
+
     fn parts(&self, _: SimId) -> &[PartFacts] {
         &[]
     }
@@ -225,6 +229,10 @@ fn read(engine: &mut Engine, name: &str, caller: ObjectId, args: &[Value]) -> Op
         "GetVehicleSpeed" => {
             let vel = facts().map_or([0.0; 3], |facts| facts.vel);
             Value::Float(crate::math::length(vel))
+        }
+        "GetVehicleCargo" => {
+            let kg = vehicles.cargo(craft).unwrap_or(0);
+            Value::Int(i32::try_from(kg).unwrap_or(i32::MAX))
         }
         "GetIsVehicleDisabled" => is(craft_state::OUT),
         "GetIsVehicleOnGround" => is(craft_state::GROUNDED),

@@ -2,7 +2,7 @@
 //! happens in a battle.
 
 use sim::probe::{Checks, check};
-use sim::{CellWorld, Command, craft_fitting_probes, craft_hull_probes};
+use sim::{CellWorld, Command, craft_fitting_probes, craft_hull_probes, craft_range_probes};
 use sim_core::math::dot;
 use sim_core::{InternId, SimId};
 use sim_world::combat::sheet::factions;
@@ -64,6 +64,21 @@ fn close_hulls() -> Result<String, String> {
         close > 0 && close < tested,
         format!("{close} of {tested} hulls were close, and the rows found the same ones"),
     )
+}
+
+/// The sorted list finds the same crafts for a shot as a test of every craft.
+fn close_shots() -> Result<String, String> {
+    let cases = craft_range_probes::the_list_finds_what_is_close(&vehicles()?)?;
+    let is_right = (cases.iter()).all(|case| case.met > 0 && case.close * 20 < case.pairs);
+    let counts: Vec<String> = (cases.iter())
+        .map(|case| {
+            format!(
+                "of {} pairs {} were close along the axis, {} were tested and {} met",
+                case.pairs, case.along, case.close, case.met
+            )
+        })
+        .collect();
+    check(is_right, counts.join(". "))
 }
 
 /// A battle in which the stages keep what they know about the parts of the crafts is the same
@@ -156,6 +171,7 @@ fn nearest_missiles() -> Result<String, String> {
 pub fn probes() -> Checks {
     vec![
         ("close hulls", close_hulls()),
+        ("close shots", close_shots()),
         ("kept fittings", kept_fittings()),
         ("the nearest missiles", nearest_missiles()),
     ]

@@ -46,6 +46,7 @@ pub mod network;
 pub mod newcomers;
 pub mod news;
 pub mod objects;
+pub mod on_foot;
 pub mod orders;
 pub mod parts;
 pub mod pilots;
@@ -305,7 +306,7 @@ impl Drive {
     }
 
     /// A bike next to the player, who stands still.
-    fn bike() -> Result<Self, String> {
+    pub fn bike() -> Result<Self, String> {
         Self::new(BIKE, [0.0, 2.0, 0.9], false)
     }
 

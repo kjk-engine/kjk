@@ -4081,12 +4081,13 @@ fn door_used(world: &mut World) -> bool {
     })
 }
 
-/// Computes actors currently busy at a Pazaak table and whether every seated
-/// player is busy at a table.
+/// Computes actors who take no part in rounds, and whether every seated player is busy at a
+/// Pazaak table. These actors are at a Pazaak table, or in a closed seat of a vehicle.
 fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
+    let shut_in = super::craft_minds::shut_in(world);
     let tabled = world.resource::<super::Tabled>().0.clone();
     if tabled.is_empty() {
-        return (Vec::new(), false);
+        return (shut_in, false);
     }
     let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
     let mut actors: Vec<(SimId, Option<Seat>)> = world
@@ -4123,6 +4124,7 @@ fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
     }
     let all_busy =
         !seat_bodies.is_empty() && seat_bodies.iter().all(|&(_, body)| busy.contains(&body));
+    busy.extend(shut_in);
     (busy, all_busy)
 }
 

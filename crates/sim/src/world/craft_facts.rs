@@ -231,6 +231,7 @@ pub(crate) type Columns = (
     Option<&'static CraftSystems>,
     Option<&'static CraftPilot>,
     Option<&'static Travel>,
+    Option<&'static CraftStats>,
 );
 
 type Column<'a> = (
@@ -240,6 +241,7 @@ type Column<'a> = (
     Option<&'a CraftSystems>,
     Option<&'a CraftPilot>,
     Option<&'a Travel>,
+    Option<&'a CraftStats>,
 );
 
 /// A craft with everything that a mod or a script can read of it.
@@ -251,6 +253,8 @@ pub(crate) struct CraftRow<'a> {
     systems: Option<&'a CraftSystems>,
     pilot: Option<&'a CraftPilot>,
     travel: Option<&'a Travel>,
+    /// The mass of its cargo, in kilograms.
+    cargo_kg: u32,
     known: Known,
 }
 
@@ -274,16 +278,19 @@ pub(crate) fn gather<'a>(
 ) -> Vec<CraftRow<'a>> {
     let mut rows: Vec<_> = crafts
         .filter(|(_, body, ..)| around.level.vehicles().vehicle(body.class).is_some())
-        .map(|(id, body, seats, systems, pilot, travel)| CraftRow {
-            id: id.0,
-            around,
-            body,
-            seats,
-            systems,
-            pilot,
-            travel,
-            known: Known::default(),
-        })
+        .map(
+            |(id, body, seats, systems, pilot, travel, stats)| CraftRow {
+                id: id.0,
+                around,
+                body,
+                seats,
+                systems,
+                pilot,
+                travel,
+                cargo_kg: stats.map_or(0, |stats| stats.load.cargo_kg as u32),
+                known: Known::default(),
+            },
+        )
         .collect();
     rows.sort_unstable_by_key(|row| row.id);
     rows
@@ -379,6 +386,7 @@ fn character(things: &[Thing], who: SimId) -> Option<&Character> {
 pub(crate) struct ShipSeen {
     id: SimId,
     facts: CraftFacts,
+    cargo_kg: u32,
     parts: Vec<PartFacts>,
     seats: Vec<SeatFacts>,
     contacts: Vec<ContactFacts>,
@@ -395,6 +403,7 @@ impl ShipSeen {
         Some(Self {
             id: craft,
             facts: seen.craft(craft)?,
+            cargo_kg: seen.cargo(craft)?,
             parts: seen.parts(craft).to_vec(),
             seats: seen.seats(craft).to_vec(),
             contacts: seen.contacts(craft).to_vec(),
@@ -483,6 +492,11 @@ impl Crafts for ForScripts<'_> {
     fn craft(&self, craft: SimId) -> Option<CraftFacts> {
         let own = self.own(craft).map(|own| own.facts);
         own.or_else(|| self.seen().craft(craft))
+    }
+
+    fn cargo(&self, craft: SimId) -> Option<u32> {
+        let own = self.own(craft).map(|own| own.cargo_kg);
+        own.or_else(|| self.seen().cargo(craft))
     }
 
     fn parts(&self, craft: SimId) -> &[PartFacts] {
@@ -631,6 +645,10 @@ impl<'r, 'a> Seen<'r, 'a> {
     fn craft(self, craft: SimId) -> Option<CraftFacts> {
         let row = self.row(craft)?;
         *row.known.facts.get_or_init(|| self.facts_of(row))
+    }
+
+    fn cargo(self, craft: SimId) -> Option<u32> {
+        self.row(craft).map(|row| row.cargo_kg)
     }
 
     fn parts(self, craft: SimId) -> &'r [PartFacts] {
@@ -849,6 +867,10 @@ impl Crafts for Reader<'_> {
 
     fn craft(&self, craft: SimId) -> Option<CraftFacts> {
         self.seen().craft(craft)
+    }
+
+    fn cargo(&self, craft: SimId) -> Option<u32> {
+        self.seen().cargo(craft)
     }
 
     fn parts(&self, craft: SimId) -> &[PartFacts] {

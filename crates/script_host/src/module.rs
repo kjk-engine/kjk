@@ -299,6 +299,7 @@ fn missing_capability_error(fn_name: &str, caps: ScriptCaps) -> Option<String> {
         }
         "list_crafts"
         | "read_craft"
+        | "read_craft_cargo"
         | "read_craft_parts"
         | "read_craft_seats"
         | "read_craft_contacts"

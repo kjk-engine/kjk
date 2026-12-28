@@ -26,6 +26,9 @@ mod moving;
 mod riders;
 mod shots;
 
+#[cfg(feature = "probes")]
+pub use riders::probes as rider_probes;
+
 use bevy::prelude::*;
 use kjk_game::hud_api::{OwnView, PlayViewDrawn, PresentedSnapshot};
 use kjk_game::model_spawn::RenderHub;

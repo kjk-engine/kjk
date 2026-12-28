@@ -264,6 +264,7 @@ const GROUPS: &[Group] = &[
     ("wheels and legs", vehicle_probes::rolling::probes),
     ("mounts", vehicle_probes::mounts::probes),
     ("run over", vehicle_probes::run_over::probes),
+    ("people and vehicles", vehicle_probes::on_foot::probes),
     ("vehicle orders", vehicle_probes::crew_orders::probes),
     ("dunes", || {
         vehicle_probes::dunes::probes(&kjk_game::discover())
@@ -324,6 +325,8 @@ const GROUPS: &[Group] = &[
     ("squads", vehicle_probes::squads::probes),
     ("ship fights", vehicle_probes::encounters::probes),
     ("vehicle keys", kjk_game::vehicle_use::probes),
+    ("hands and feet", kjk_game::limbs::probes::probes),
+    ("riders", game_vehicles::rider_probes::probes),
     ("vehicles in KOTOR's mode", kjk_game::combat_modes::seat_probes),
     ("joystick", kjk_game::joystick::probes),
     ("vehicle network", vehicle_probes::network::probes),

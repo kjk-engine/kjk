@@ -4197,6 +4197,7 @@ dependencies = [
  "sim",
  "ui",
  "vehicle_api",
+ "vehicle_probes",
  "vfs",
 ]
 

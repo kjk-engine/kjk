@@ -213,6 +213,40 @@ fn picks_the_next() -> Result<String, String> {
     )
 }
 
+/// The key for the target at the crosshair locks on the ship that is closest to it, and it stays on
+/// that ship when the player presses it again.
+fn picks_the_aimed_one() -> Result<String, String> {
+    let mut fight = fight(None)?;
+    let mut crafts = Vec::new();
+    for aside in [20.0, -60.0, 100.0] {
+        crafts.push(fight.target(COURIER, [1_000.0, aside, 0.0], 0.0, [0.0; 3])?);
+    }
+    fight.wait(0.2);
+    let mut found = Vec::new();
+    for button in [
+        vehicle_buttons::NEXT_TARGET,
+        vehicle_buttons::TARGET_LOCK,
+        vehicle_buttons::TARGET_LOCK,
+    ] {
+        for _ in 0..12 {
+            fight.drive.step(holding(Command::default(), button), None);
+        }
+        fight.drive.step(Command::default(), None);
+        let own = seat(&mut fight)?;
+        found.push((own.lock, own.lock_ms));
+    }
+    let [other, aimed, again] = [found[0], found[1], found[2]];
+    check(
+        other.0 == Some(crafts[1])
+            && [aimed.0, again.0] == [Some(crafts[0]); 2]
+            && again.1 > aimed.1,
+        format!(
+            "after the ship beside it, the key locks on the one at the crosshair and goes on for {} ms and {} ms",
+            aimed.1, again.1
+        ),
+    )
+}
+
 /// The records with another way to follow a target.
 fn pursuing(pursuit: &str) -> String {
     format!(
@@ -673,6 +707,10 @@ pub fn probes() -> Checks {
     vec![
         ("a launcher locks on what is in front of it", locks()),
         ("a key picks the next target", picks_the_next()),
+        (
+            "a key picks the target at the crosshair",
+            picks_the_aimed_one(),
+        ),
         ("a missile follows a ship that crosses its way", follows()),
         ("a missile loses a ship behind it", loses_its_target()),
         (

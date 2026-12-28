@@ -9,6 +9,7 @@ use sim_world::craft::{Contact, CraftBody};
 use vehicle_api::HandlingStep;
 
 use crate::RADIANS;
+use crate::ground::stands_on;
 use crate::slide::slide;
 
 /// What a model asks for, along the axes that the craft has at the start of the tick.
@@ -39,8 +40,8 @@ pub fn push(craft: &mut CraftBody, step: &HandlingStep<'_>, push: &Push, flies: 
     body.spin = cut(spin, limits::SPIN_DEG_S * RADIANS);
     body.rot = body.rot.turned(body.spin.map(f64::from), f64::from(dt));
     slide(body, step);
-    craft.contact = match push.is_grounded && step.medium != Medium::Vacuum {
-        true => Contact::Ground,
+    craft.contact = match push.is_grounded {
+        true => stands_on(step),
         false => Contact::Free,
     };
 }

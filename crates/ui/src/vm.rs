@@ -1387,6 +1387,9 @@ pub struct PartPlaceView {
     /// What the workshop pays for the part that is there. `None` when there is no part, or
     /// when the vehicle needs it.
     pub worth: Option<i32>,
+    /// What the part that is there changes by chance, such as `top speed +6%`. It is empty for a
+    /// part that changes nothing by chance.
+    pub changes: Vec<u8>,
     /// The other parts for this place.
     pub choices: Vec<PartChoiceView>,
 }
@@ -1402,6 +1405,10 @@ pub struct PartChoiceView {
     pub price: i32,
     /// Why the vehicle cannot have the part, such as its mass. It is empty when it can.
     pub refused: Vec<u8>,
+    /// How many numbers each part of this kind changes by chance.
+    pub rolls: usize,
+    /// Which numbers these can be and how far they go, such as `top speed 5% to 20%`.
+    pub chances: Vec<u8>,
 }
 
 /// The co-op lobby as the lobby screen shows it, made by the game from the

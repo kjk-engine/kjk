@@ -31,9 +31,10 @@ handling record for air, as the courier does.
 | Crouch | Brake | Move down |
 | Walk | Boost | Boost |
 | Attack, Alternate Attack | Fire the guns | Fire the guns. On the courier, Attack fires the lasers and Alternate Attack fires a missile. |
+| Aim | Aim a pistol in an open seat | Lock the missiles on the ship that is closest to the crosshair |
 | Lock On | | Pick another target for the missiles |
 | Stealth | | Switch the flight assist off while the key is held |
-| Holster | | Dock, and leave the dock port again |
+| Holster | Take the pistol out or put it away, in an open seat | Dock, and leave the dock port again |
 | Block | | Put the landing gear out while the key is held, in space |
 | Kick | Use the special part, such as an afterburner | Use the special part, such as an afterburner |
 | Next Feat | Use the countermeasures | Use the countermeasures, such as chaff against missiles |
@@ -98,7 +99,9 @@ the squad can give these orders.
 a workshop, the player can buy another part for a place, or sell the part that is there. The
 waystation has a workshop. The workshop takes the old part for half of its price, and for less
 when the part is damaged. A part that does not fit is shown with the reason. A place that must have
-a part cannot be emptied. Every player in the vehicle can change its parts.
+a part cannot be emptied. Every player in the vehicle can change its parts. For a crafted part the page
+says which numbers of the vehicle it changes and by how much. For a crafted part in the workshop the
+page says which numbers such a part can change and how far each change can go.
 
 ### Travel to other places
 
@@ -478,6 +481,7 @@ These rules apply to such a ship.
 | `leave`, `leave_ms` | The animation of leaving the seat and how long it takes. |
 | `ik` | What the hands and the feet hold on to. See "Hands and feet". |
 | `exits` | Where a character can stand after leaving. The first place that is not blocked is used. |
+| `open` | With `true`, the character sits in the open. Bolts, shots and characters outside of the vehicle can hit the character there, and the character can use a pistol. Without this field the seat is closed. See "Pistols from open seats". |
 | `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. A name such as `my_mod:sensors` is a channel of a mod. The keys of that mod that belong to the channel work in the seat ([`MODS.md`](MODS.md), section "Keys for a seat in a vehicle"). |
 | `camera` | Where the camera is. It is `chase`, `chase_low`, `turret`, `cockpit`, `orbit` or `rail`. See "The cameras of a seat". |
 | `camera_at` | Where the camera `cockpit` is, in metres from the middle of the vehicle. Without this field it is 0.25 m in front of `at` and 0.75 m above it, where the eyes of a sitting character are. |
@@ -720,7 +724,9 @@ The host works out what a vehicle can do in this order.
 3. The skill of the pilot. Each point of Dexterity modifier and Awareness makes the vehicle turn
    1% faster, up to 15%.
 4. The changes of mods (`change_craft_stat`) and of crafted parts. All of them add up.
-5. The mass of the cargo. A script sets it with `set_craft_cargo` or `SetVehicleCargo`. A vehicle
+5. The mass of the cargo. A script sets it with `set_craft_cargo` or `SetVehicleCargo` and reads it
+   with `read_craft_cargo` or `GetVehicleCargo`. A WASM mod does the same with `set_cargo` and
+   `cargo`. A vehicle
    that is twice as heavy speeds up and brakes half as fast. A pilot who throws the cargo away
    gets rid of this mass.
 6. Broken engines and the power of the engines.
@@ -842,7 +848,8 @@ launcher, and it works like any other gun.
 | `guide` | The function of a mod that says where the missile turns, for example `my_mod:climb`. Then `pursuit` and `gain` count only when that function fails. |
 
 The seat of a launcher locks on an enemy before anybody else, and then on the ship that
-is closest to the direction of the launcher. The key "Lock On" picks the next one. A
+is closest to the direction of the launcher. The key "Aim" locks on the ship that is closest to that
+direction, also when it is no enemy. The key "Lock On" picks the next one. A
 missile that is fired before the lock is complete flies straight on. An AI pilot locks
 only on the ship that it attacks, and it waits for the lock.
 
@@ -1310,6 +1317,41 @@ The driver counts as the attacker, so the victim's friends know whom to attack. 
 fire off, a vehicle does not hurt the driver's own party. A vehicle that rolls without a driver
 hurts everybody. The numbers are in the section `vehicles.run_over` of the rules.
 
+### Pistols from open seats
+
+A character in an open seat can fire a blaster pistol, or one in each hand, while the vehicle drives.
+Both seats of the speeder bike are open. The seat must not have guns of its own, because the attack
+key fires those. The attack key first takes the pistol out and then fires it. The key that takes a
+weapon out and puts it away works in the seat too. The bolt goes to the crosshair and has the speed of
+the vehicle on top of its own speed. Feats for blasters work as on foot. Rifles, lightsabers,
+grenades and Force powers do not work in a seat.
+
+A companion in an open seat fires its pistol at the enemies that it sees. The right arm of a
+character with a drawn pistol points where the character looks, and does not hold on to the vehicle.
+
+A character in a closed seat uses none of its own weapons. Characters outside of the vehicle do not
+fight that character. They fight the vehicle. In the classic combat mode such a character takes no
+part in the rounds.
+
+### What people on foot do about vehicles
+
+Characters that nobody plays watch the vehicles near them. These rules are in the section
+`vehicles.minds` of the rules.
+
+1. **They jump aside.** A character looks at each vehicle that will run into it within 1.1 seconds.
+   In 60% of the cases it runs out of the way, to the nearer side. The rest do not notice the vehicle
+   in time. A character decides again after 4 seconds.
+2. **They run away.** A character flees from an enemy vehicle with guns that comes closer than 25 m
+   when the character's weapon does nothing to that vehicle. Companions stay with the party.
+3. **They shoot.** A character with a blaster shoots at an enemy vehicle that its bolts can hurt, when
+   no other enemy is closer. It aims ahead of a vehicle that moves.
+4. **They get in.** When an enemy vehicle is within 150 m, a character gets into a free seat with guns
+   within 15 m. It also gets into a free pilot's seat when the record of the vehicle has the field
+   `autopilot`, and then this AI pilot flies the vehicle. Companions wait for an order from the player.
+
+A character does none of this during a scene or a conversation, or while a script tells it to use a
+certain attack.
+
 ### Hand weapons against vehicles
 
 A blaster bolt of a character hits the first vehicle in its way. What it does there is in the
@@ -1469,10 +1511,11 @@ The game writes these values for layouts and view mods. On foot only
 | `server_port` | The ports of a server without game files and of the space stage, and which of them run. The server and the game make the same port from its name (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
-(`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), what a shot can meet
+(`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on
+foot do about vehicles (`world/craft_minds.rs`), what a shot can meet
 (`world/craft_range.rs`), the missiles and their locks (`world/craft_missiles.rs`), the
 sensors (`world/craft_sensors.rs`), the parts with their power and heat
 (`world/craft_systems.rs`), docking (`world/craft_docks.rs`), ships on the decks of others (`world/craft_decks.rs`), the AI pilots
@@ -1527,7 +1570,9 @@ and the catalogue knows the model of each tuning.
 A character that enters or leaves is in the seat already. `SeatState::busy_ms` counts the time
 down, and `SeatState::leaving` has the number of the exit. The simulation keeps the character at the
 seat for that time. `crates/game_vehicles/src/riders.rs` draws the way between the ground and the
-seat, and holds the hands and the feet to their places.
+seat, and holds the hands and the feet to their places. The check `riders` of `kjk sim probes` lets a
+player get on a bike and off it, and it measures each step of the drawn way. The check `hands and
+feet` measures how close a hand and a foot come to a place (`crates/game/src/limbs.rs`).
 
 A shot is not an entity. `Snapshot::shots` has where it started, its speed and the
 time, and every computer works out where it is from these three. Only the host takes
@@ -1640,7 +1685,7 @@ choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A
 crate can choose the ships in another way with the trait `DetailPolicy`, and a mod with a WASM module
 can do it with `[space.detail]`.
 
-Three shortcuts make a battle faster and do not change what happens in it. The check
+Four shortcuts make a battle faster and do not change what happens in it. The check
 `large battles` compares each of them with the slow way.
 
 - In every tick, each ship looks for others that it could run into. The hulls of all ships
@@ -1651,6 +1696,19 @@ Three shortcuts make a battle faster and do not change what happens in it. The c
   parts have changed (`world/craft_fittings.rs`).
 - The missiles that follow a ship are in a sorted list, so a pilot finds the nearest one
   behind the ship without a look at all others.
+- The ships and the characters that a shot can hit are sorted along one axis too. Each of them has
+  a box around its way in the tick, and a shot gets the exact test only with those whose box it
+  touches (`world/craft_range.rs`).
+
+Shots and sensors do not use a grid, because a grid would not make them faster. In a battle of 300
+ships in a cube with sides of 3 km, a shot looks at about 10 to 20 ships of the sorted list. It
+compares six numbers with each of them, and fewer than one shot in ten gets an exact test. A grid
+would have to be filled anew in every tick, and each shot would have to look up at least one of its
+squares.
+
+The sensors of the ships of kjk reach 4 to 12 km. A battle is smaller than that, so a grid would find
+every ship of the battle for every other one. A tenth of the ships looks around in each tick. With 300
+ships this is 9,000 distances in a tick.
 
 ### Many ships in one star system
 
