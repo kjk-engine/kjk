@@ -76,6 +76,7 @@ fn fires(command: &Command) -> u8 {
         (is_down(buttons::ATTACK), triggers::FIRST),
         (is_down(buttons::ALT_ATTACK), triggers::SECOND),
         (command.extra & NEXT_TARGET != 0, triggers::NEXT),
+        (command.extra & TARGET_LOCK != 0, triggers::LOCK),
     ]
     .into_iter()
     .chain(
@@ -89,14 +90,17 @@ fn fires(command: &Command) -> u8 {
 /// The key that picks the next target.
 const NEXT_TARGET: u64 = vehicle_buttons::NEXT_TARGET as u64;
 
+/// The key that locks the missiles on the target at the crosshair.
+const TARGET_LOCK: u64 = vehicle_buttons::TARGET_LOCK as u64;
+
 /// The keys that work once for each time they go down: the one that docks, the one for the
-/// escape pod, the one that uses an object, the one that picks the next target, and those that
-/// share the power.
+/// escape pod, the one that uses an object, the two that choose a target, and those that share the
+/// power.
 const ONCE: u64 = {
     let [engines, shields, weapons, systems] = vehicle_buttons::POWER;
     let power = engines | shields | weapons | systems;
     let own = vehicle_buttons::DOCK | vehicle_buttons::EJECT | vehicle_buttons::USE_OBJECT;
-    (own | power) as u64 | NEXT_TARGET
+    (own | power) as u64 | NEXT_TARGET | TARGET_LOCK
 };
 
 /// What a character in a seat does with its own body: nothing but look around.
@@ -202,15 +206,15 @@ fn takeover(
             }
         }
     }
-    pilot
-        .is_some_and(|pilot| pilot.stands_in && !is_stranger)
-        .then_some(Takeover::HandBack)
-}
     // A stranger in the pilot's seat keeps the AI pilot that flies for them
     // (`craft_minds::man_the_seats`).
     let is_stranger = steering
         .and_then(|nth| crew[nth])
         .is_some_and(|who| !who.is_keyed && !who.party);
+    pilot
+        .is_some_and(|pilot| pilot.stands_in && !is_stranger)
+        .then_some(Takeover::HandBack)
+}
 
 /// The crafts that people sit in.
 type Manned = (
@@ -302,14 +306,14 @@ pub(super) fn vehicle_controls(
             inputs.0.insert(seat, rest);
             seat_inputs.insert(seat, rest);
             fighting.0.last_command = rest;
-            // The movement of the character, which does this for everybody on
-            // foot, does not run.
-            player.0.command_angles = command.angles;
-            player.0.command_aim = command.aim;
             if shoots {
                 let puts_away = inputs.0.actions().contains(&(seat, Action::Holster));
                 craft_minds::draws(&mut fighting.0, puts_away);
             }
+            // The movement of the character, which does this for everybody on
+            // foot, does not run.
+            player.0.command_angles = command.angles;
+            player.0.command_aim = command.aim;
             crate::motion::look_around(&mut player.0, command.angles, &rulebook.0);
             seated.view = [player.0.view[0], player.0.view[1]];
         }

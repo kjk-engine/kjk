@@ -315,6 +315,8 @@ pub struct VehicleUse {
     gear: bool,
     /// Whether the key that picks another target for the missiles is held.
     picks: bool,
+    /// Whether the key that locks the missiles on the ship at the crosshair is held.
+    locks: bool,
     /// How long [`EJECT_KEY`] is held already, in seconds.
     eject_held_s: f32,
     /// The buttons of [`PART_KEYS`], [`POWER_KEYS`] and [`OBJECT_KEY`] that are held, as bits
@@ -467,9 +469,9 @@ impl VehicleUse {
                 helm: None,
                 travel: None,
                 side_keys_turn: false,
+                has_free_hands: false,
                 rot: DetQuat::IDENTITY,
                 turn: [1.0; 3],
-                has_free_hands: false,
                 speed: 0.0,
                 top_speed: 100.0,
             }),
@@ -575,6 +577,7 @@ fn fact(
             "fires": used.fires,
             "docks": used.docks,
             "picks": used.picks,
+            "locks": used.locks,
             "ejects": used.eject_held_s >= EJECT_HELD_S,
             "parts": used.parts,
             "helm": seated.helm.map(|helm| format!("{helm:?}")),
@@ -728,13 +731,13 @@ fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Option<S
         let systems = state.systems.as_ref();
         catalog.stats(body, systems, Load::default(), &PartRules::default())
     });
-    Some(Seated {
-        vehicle,
-        class: body.class,
     let steers = def.steering(seats) == Some(usize::from(seat));
     let side_keys_turn = catalog.side_keys_turn(body);
     let is_open = (def.seats.get(usize::from(seat)))
         .is_some_and(|seat| seat.record.open && seat.guns().next().is_none());
+    Some(Seated {
+        vehicle,
+        class: body.class,
         seat,
         steers,
         commands: def
@@ -905,7 +908,8 @@ fn take_keys(
             }
         }
     }
-    (used.fires, used.docks, used.picks) = ([false; 2], false, false);
+    (used.fires, used.docks) = ([false; 2], false);
+    (used.picks, used.locks) = (false, false);
     used.gear = false;
     used.parts = 0;
     let ejected_s = std::mem::take(&mut used.eject_held_s);
@@ -939,11 +943,11 @@ fn take_keys(
     };
     let guns = [Key::Attack, Key::AltAttack].map(|key| actions.held(key) || by_script(key));
     let (docks, picks) = (actions.held(Key::Holster), actions.held(Key::LockOn));
+    let locks = actions.held(TARGET_KEY) && !now.has_free_hands;
     let gear = actions.held(Key::Block) || by_script(Key::Block);
     let ejects = actions.held(EJECT_KEY) || by_script(EJECT_KEY);
     let picked = (SEATS.iter()).position(|key| actions.pressed(*key));
     let told = (WING_KEYS.into_iter()).find(|(key, _)| now.steers && actions.pressed(*key));
-    let locks = actions.held(TARGET_KEY) && !now.has_free_hands;
     let ordered = (HELM_KEYS.iter())
         .position(|key| now.commands && actions.pressed(*key))
         .map(|nth| now.told(nth));
@@ -956,16 +960,17 @@ fn take_keys(
         .filter(|(key, _)| actions.held(*key) || by_script(*key))
         .fold(0, |all, (_, button)| all | button);
     for key in ON_FOOT {
+        if now.has_free_hands && PISTOL_KEYS.contains(&key) {
+            continue;
+        }
         actions.set_held(key, false);
         actions.clear_pressed(key);
     }
     if busy(taken) {
-        if now.has_free_hands && PISTOL_KEYS.contains(&key) {
-            continue;
-        }
         return;
     }
-    (used.fires, used.docks, used.picks) = (guns, docks, picks);
+    (used.fires, used.docks) = (guns, docks);
+    (used.picks, used.locks) = (picks, locks);
     used.gear = gear;
     if ejects {
         used.eject_held_s = ejected_s + time.delta_secs();
@@ -1107,6 +1112,9 @@ pub(crate) fn steer(
     // Whoever is at a launcher picks its target, also when somebody else steers.
     if used.picks {
         command.extra |= u64::from(vehicle_buttons::NEXT_TARGET);
+    }
+    if used.locks {
+        command.extra |= u64::from(vehicle_buttons::TARGET_LOCK);
     }
     if used.eject_held_s >= EJECT_HELD_S {
         command.extra |= u64::from(vehicle_buttons::EJECT);

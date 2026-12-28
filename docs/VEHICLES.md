@@ -776,7 +776,8 @@ launcher, and it works like any other gun.
 | `guide` | The function of a mod that says where the missile turns, for example `my_mod:climb`. Then `pursuit` and `gain` count only when that function fails. |
 
 The seat of a launcher locks on an enemy before anybody else, and then on the ship that
-is closest to the direction of the launcher. The key "Lock On" picks the next one. A
+is closest to the direction of the launcher. The key "Aim" locks on the ship that is closest to that
+direction, also when it is no enemy. The key "Lock On" picks the next one. A
 missile that is fired before the lock is complete flies straight on. An AI pilot locks
 only on the ship that it attacks, and it waits for the lock.
 

@@ -193,7 +193,11 @@ pub mod vehicle_buttons {
     /// Flies without the flight assist while it is held.
     pub const ASSIST_OFF: u16 = 1 << 2;
     pub const COUNTERMEASURES: u16 = 1 << 3;
+    /// Locks the missiles on the craft that is closest to where the launcher points, also when it
+    /// is no enemy. It works once for each time it goes down.
     pub const TARGET_LOCK: u16 = 1 << 4;
+    /// Locks the missiles on another craft in front of the launcher. It works once for each time it
+    /// goes down.
     pub const NEXT_TARGET: u16 = 1 << 5;
     /// Puts the landing gear out while it is held. The ship then floats over the ground
     /// or the deck below it, and it can touch down there.
@@ -369,6 +373,9 @@ pub mod triggers {
     pub const FIRST: u8 = 1 << 0;
     /// The second group of guns of the seat.
     pub const SECOND: u8 = 1 << 1;
+    /// The seat wants to lock its missiles on the target that is closest to where the launcher
+    /// points. It is set only in the tick in which the key went down.
+    pub const LOCK: u8 = 1 << 2;
     /// How many groups of guns a seat has a button for.
     pub const GROUPS: usize = 2;
     /// The engines, the shields, the weapons and the systems get power before the

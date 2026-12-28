@@ -289,6 +289,15 @@ fn next_lock(
 ) -> (Option<SimId>, u16) {
     let msec = u16::try_from(msec).unwrap_or(u16::MAX);
     let wants_next = seat.fires & triggers::NEXT != 0;
+    if seat.fires & triggers::LOCK != 0 {
+        // The target that the gunner points at, whoever it is.
+        let nearest = (marks.iter())
+            .min_by(|(a, aside), (b, other)| aside.total_cmp(other).then(a.id.cmp(&b.id)));
+        let id = nearest.map(|(mark, _)| mark.id);
+        if id.is_some() && id != seat.lock {
+            return (id, 0);
+        }
+    }
     let is_seen = |id: SimId| marks.iter().any(|(mark, _)| mark.id == id);
     if let Some(id) = seat.lock.filter(|_| !wants_next) {
         if is_seen(id) {
