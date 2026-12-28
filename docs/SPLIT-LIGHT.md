@@ -61,6 +61,5 @@ The suns' direct light comes from the ray-traced direct light, and only where th
 
 ## Open
 
-- The lightmap of the river's mirror and other pictures of the sky do not follow a moving sun.
+- A river mirrors a picture of the sky, and that picture does not follow a moving sun.
 - The bake leaves out most leaves of trees, so the bounced light and the light of the sky pass through them.
-- kjk Studio copies a bake without its `day` folder.

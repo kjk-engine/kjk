@@ -2009,20 +2009,41 @@ pub fn keep_bake(shown: &Path, folder: &Path, module: &str) -> Result<(PathBuf, 
 /// to a place outside of it.
 fn copy_bake(from: &Path, folder: &Path, to: &Path) -> Result<usize, String> {
     mod_files::remove_dir(folder, to)?;
+    let mut lightmaps = copy_bake_files((from, from), folder, to)?;
+    // A split bake holds its sets of files in folders of their own.
+    let parts = from.join(level_data::PARTS_FOLDER);
+    let index = parts.join(level_data::PARTS_INDEX);
+    if index.is_file() {
+        let new = to.join(level_data::PARTS_FOLDER);
+        mod_files::make_dir(folder, &new)?;
+        let text = mod_files::read(from, &index)?;
+        mod_files::write(folder, &new.join(level_data::PARTS_INDEX), &text)?;
+        for set in mod_files::list(from, &parts) {
+            if let Some(name) = set.file_name().filter(|_| set.is_dir()) {
+                lightmaps += copy_bake_files((from, &set), folder, &new.join(name))?;
+            }
+        }
+    }
+    if lightmaps == 0 {
+        return Err(format!("{} has no baked lightmaps.", from.display()));
+    }
+    Ok(lightmaps)
+}
+
+/// Copies the files that lie in the folder `from` itself, which is the bake
+/// `bake` or a folder in it.
+fn copy_bake_files((bake, from): (&Path, &Path), folder: &Path, to: &Path) -> Result<usize, String> {
     mod_files::make_dir(folder, to)?;
     let mut lightmaps = 0;
-    for path in mod_files::list(from, from) {
+    for path in mod_files::list(bake, from) {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
         if !path.is_file() || !level_data::is_bake_file(name) {
             continue;
         }
-        mod_files::write(folder, &to.join(name), &mod_files::read(from, &path)?)?;
+        mod_files::write(folder, &to.join(name), &mod_files::read(bake, &path)?)?;
         lightmaps += usize::from(level_data::is_baked_lightmap(name));
-    }
-    if lightmaps == 0 {
-        return Err(format!("{} has no baked lightmaps.", from.display()));
     }
     Ok(lightmaps)
 }
