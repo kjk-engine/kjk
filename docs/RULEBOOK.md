@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `012892a3f8154e30`.
+Edition `9a6185fadd57fcc5`.
 
 ## Contents
 
@@ -321,6 +321,7 @@ Edition `012892a3f8154e30`.
   - [Stim Dart](#remote-dart)
 - [Vehicles and Ships](#vehicles)
   - [Seats](#vehicles-seats)
+  - [Touching Down](#vehicles-landing)
   - [Docking](#vehicles-dock)
   - [Escape Pods](#vehicles-pods)
   - [Guns and Damage](#vehicles-guns)
@@ -339,6 +340,7 @@ Edition `012892a3f8154e30`.
   - [Vehicles of Mods](#vehicles-orders)
   - [AI Pilots](#vehicles-pilots)
   - [Running People Over](#vehicles-run-over)
+  - [People on Foot and Vehicles](#vehicles-minds)
   - [Mounts](#vehicles-mounts)
 - [Open Space](#space)
   - [Cells in Open Space](#space-cells)
@@ -11336,6 +11338,12 @@ At 500 and above, the members of two factions of mods are friends. The members o
 
 <sub>Source: ours. Code: `sim::script::factions::Resolver`.</sub>
 
+<a id="world-factions-answer-ms"></a>**Answer to a Duel or a War** = **60 seconds** (`60000 ms`) · `world.factions.answer_ms`
+
+A project can let the players of both sides accept a duel or a war before it starts. They have 60 seconds to answer. After that time it does not start.
+
+<sub>Source: ours. Code: `sim::world::mod_factions`.</sub>
+
 ### <a id="world-interactions"></a>Moves and Noises of Mods
 
 A mod can start a move of two characters, such as a stealth takedown, and it can make a noise that enemies look for.
@@ -13707,11 +13715,73 @@ blocked. In space an exit without ground under it is blocked too. If every exit 
 blocked, the character stays in the seat. A character that is knocked out or dies
 in a seat falls out of it.
 
+The record of a seat can give the time that a character needs to get in and to get out.
+The seat controls nothing in that time. A character that leaves a vehicle faster than
+3 m/s jumps off at once.
+
 <a id="vehicles-seats-reach-m"></a>**Seat Reach** = **3 m** · `vehicles.seats.reach_m`
 
 A character can enter a vehicle within 3 m of its hull, of the seat or of one of the seat's exits.
 
 <sub>Source: ours. Code: `sim::world::craft_seats::vehicle_seats`.</sub>
+
+<a id="vehicles-seats-jump-off-m-s"></a>**Jump-Off Speed** = **3 m/s** · `vehicles.seats.jump_off_m_s`
+
+A character that leaves a vehicle faster than 3 m/s jumps off at once. From a slower one the character gets out in the time that the seat gives.
+
+<sub>Source: ours. Code: `sim::world::craft_seats::gets_up`.</sub>
+
+### <a id="vehicles-landing"></a>Touching Down
+
+A ship has touched down when its belly is on the ground, the ground is no steeper than
+18°, and the ship does not come down faster than
+4 m/s. It can also touch down on another craft, such as the deck
+of a carrier. The other craft then takes it along until its pilot flies off. A ship in
+space needs landing gear for this. While the gear is out, the ship stays level and
+floats over the ground or the deck below it. It comes down with no more than
+2 m/s while its pilot holds the key that sinks.
+
+<a id="vehicles-landing-slope-deg"></a>**Steepest Landing Place** = **18°** · `vehicles.landing.slope_deg`
+
+A ship cannot touch down on ground that is steeper than 18°.
+
+<sub>Source: ours. Code: `vehicle_handling::ground::Under::contact`.</sub>
+
+<a id="vehicles-landing-sink-m-s"></a>**Fastest Descent** = **4 m/s** · `vehicles.landing.sink_m_s`
+
+A ship cannot touch down while it sinks faster than 4 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::ground::Under::contact`.</sub>
+
+<a id="vehicles-landing-off-m-s"></a>**Speed Away from a Deck** = **2 m/s** · `vehicles.landing.off_m_s`
+
+A ship that flies off from the deck of another craft leaves it with 2 m/s.
+
+<sub>Source: ours. Code: `sim::world::craft_decks::run`.</sub>
+
+<a id="vehicles-landing-stands-m"></a>**Height of a Standing Ship** = **0.2 m** · `vehicles.landing.stands_m`
+
+A ship stands on the ground when its belly is less than 0.2 m above it. A ship that lands or that somebody calls is put 0.15 m above the ground.
+
+<sub>Source: ours. Code: `vehicle_handling::ground::Under::carries`.</sub>
+
+<a id="vehicles-landing-down-m-s"></a>**Speed of a Landing** = **2 m/s** · `vehicles.landing.down_m_s`
+
+A ship with its landing gear out comes down with up to 2 m/s while its pilot holds the key that sinks.
+
+<sub>Source: ours. Code: `vehicle_handling::space`.</sub>
+
+<a id="vehicles-landing-rise-share-s"></a>**Return to the Floating Height** = **1.5** · `vehicles.landing.rise_share_s`
+
+A ship that floats over the ground moves back to its height with 1.5 times the missing height in each second.
+
+<sub>Source: ours. Code: `vehicle_handling::space`.</sub>
+
+<a id="vehicles-landing-level-share-s"></a>**Levelling over the Ground** = **2** · `vehicles.landing.level_share_s`
+
+A ship that floats over the ground turns level with it. It makes up 2 times the missing angle in each second.
+
+<sub>Source: ours. Code: `vehicle_handling::space`.</sub>
 
 ### <a id="vehicles-dock"></a>Docking
 
@@ -13935,7 +14005,19 @@ The engines, shields, weapons or systems that the crew picks get 7 of the 16 poi
 
 <a id="vehicles-power-engine-gain"></a>**Power of the Engines** = **0.25** · `vehicles.power.engine_gain`
 
-With 8 points of power a vehicle is faster by 0.25 of its usual speed than with 4. With no points it is slower by as much. How fast it speeds up changes in the same way.
+With 8 points of power a vehicle is faster by 0.25 of its usual speed than with 4. With no points it is slower by as much. How fast it speeds up and how fast it turns change in the same way.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
+
+<a id="vehicles-power-turn-lost"></a>**Turning Without Engines** = **0.5** · `vehicles.power.turn_lost`
+
+A vehicle whose engines are all broken turns more slowly by 0.5 of its usual turn rate. When one of two engines is broken it loses half of that. The same share of its thrust is gone as of its engines.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
+
+<a id="vehicles-power-lopsided-pull"></a>**Pull of a Broken Engine** = **0.25** · `vehicles.power.lopsided_pull`
+
+A ship whose engines work only on one side turns towards the other side by itself. At full thrust it turns with 0.25 of its turn rate. With less thrust it turns more slowly. The pilot can steer against it.
 
 <sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
 
@@ -14095,6 +14177,21 @@ this mistake is. The points are the Dexterity modifier and the ranks in Awarenes
 together. Each point makes the mistake smaller by 0.04 of
 what it is without any, up to 0.6. A crew member without a body
 has points in the vehicle's own record.
+
+A pilot with these skills makes the vehicle turn faster. Each point adds
+0.01 of the usual turn rate, up to 0.15.
+
+<a id="vehicles-crew-turn-per-point"></a>**Skill of a Pilot** = **0.01** · `vehicles.crew.turn_per_point`
+
+Each point of Dexterity modifier and each rank in Awareness of the pilot makes the vehicle turn faster by 0.01 of its usual turn rate.
+
+<sub>Source: ours. Code: `sim::world::craft_systems::pilots`.</sub>
+
+<a id="vehicles-crew-turn-most"></a>**Best Pilot** = **0.15** · `vehicles.crew.turn_most`
+
+The skills of the pilot make a vehicle turn faster by at most 0.15 of its usual turn rate.
+
+<sub>Source: ours. Code: `sim::world::craft_systems::pilots`.</sub>
 
 <a id="vehicles-crew-aim-per-point"></a>**Aim of a Companion** = **0.04** · `vehicles.crew.aim_per_point`
 
@@ -14339,6 +14436,71 @@ A character that a vehicle stands on, such as a ship that lands on it, is pushed
 
 <sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
 
+### <a id="vehicles-minds"></a>People on Foot and Vehicles
+
+A character that nobody plays knows about the vehicles near it. It jumps out of the way
+when a vehicle is about to run into it. Some do not see the vehicle in time. An enemy of
+the people in a vehicle shoots at the vehicle when its weapon can damage the hull. If the
+weapon cannot do that, the character runs away from a vehicle with guns.
+
+A character that sees an enemy vehicle also gets into a free seat with guns that is close
+enough. A character at the controls of a vehicle flies or drives it when the vehicle has
+an AI pilot in its record. Companions wait for an order before they get into a vehicle.
+
+<a id="vehicles-minds-dodge-ms"></a>**Time to Jump out of the Way** = **1.1 seconds** (`1100 ms`) · `vehicles.minds.dodge_ms`
+
+A character that nobody plays starts to leave the way of a vehicle 1.1 seconds before the vehicle would hit it.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::Traffic::ways_out`.</sub>
+
+<a id="vehicles-minds-dodge-share"></a>**Share of People Who Jump out of the Way** = **60%** (`600 ‰`) · `vehicles.minds.dodge_share`
+
+60% of the characters see a vehicle that comes at them in time to jump out of its way.
+
+<sub>Source: ours. Code: `sim::world::minds::beside_traffic`.</sub>
+
+<a id="vehicles-minds-dodge-dice-ms"></a>**Time until Somebody Looks Again** = **4 seconds** (`4000 ms`) · `vehicles.minds.dodge_dice_ms`
+
+Whether a character sees a vehicle that comes at it is decided anew every 4 seconds.
+
+<sub>Source: ours. Code: `sim::world::minds::beside_traffic`.</sub>
+
+<a id="vehicles-minds-dodge-room-m"></a>**Room beside a Vehicle** = **0.4 m** · `vehicles.minds.dodge_room_m`
+
+A character that jumps out of the way goes on until 0.4 m are free between it and the hull that comes past.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::Traffic::ways_out`.</sub>
+
+<a id="vehicles-minds-free-m"></a>**Room to Run** = **1.5 m** · `vehicles.minds.free_m`
+
+A character runs away from a vehicle only where no wall is within 1.5 m.
+
+<sub>Source: ours. Code: `sim::world::minds::beside_traffic`.</sub>
+
+<a id="vehicles-minds-flee-m"></a>**Distance to a Dangerous Vehicle** = **25 m** · `vehicles.minds.flee_m`
+
+A character runs away from an enemy vehicle with guns that is within 25 m when its own weapon cannot damage the hull.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::Traffic::flight`.</sub>
+
+<a id="vehicles-minds-board-m"></a>**Distance to a Seat with Guns** = **15 m** · `vehicles.minds.board_m`
+
+A character that sees an enemy vehicle gets into a free seat with guns within 15 m. With 0 nobody does.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::man_the_seats`.</sub>
+
+<a id="vehicles-minds-alarm-m"></a>**Distance to an Enemy Vehicle** = **150 m** · `vehicles.minds.alarm_m`
+
+A character gets into a seat with guns when an enemy vehicle is within 150 m.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::man_the_seats`.</sub>
+
+<a id="vehicles-minds-look-ticks"></a>**Ticks between Two Looks for a Seat** = **60 ticks** · `vehicles.minds.look_ticks`
+
+A character looks for a seat with guns once in 60 ticks.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::man_the_seats`.</sub>
+
 ### <a id="vehicles-mounts"></a>Mounts
 
 A creature steered by a rider stands still instead of stepping when its speed is
@@ -14399,6 +14561,12 @@ Ships that change to another cell wait for the clients of their players for at m
 When the goal of a jump is on another server, the ship stays in hyperspace until its players are connected to that server. It waits at most 30 seconds and arrives then.
 
 <sub>Source: ours. Code: `sim::universe_travel`.</sub>
+
+<a id="space-cells-area-wait-ms"></a>**Longest Wait for an Area** = **30 seconds** (`30000 ms`) · `space.cells.area_wait_ms`
+
+Players who go to another area wait until all of their computers have loaded it, but at most 30 seconds.
+
+<sub>Source: ours. Code: `sim::universe_modules`.</sub>
 
 <a id="space-cells-split-m"></a>**Distance to Part** = **20000 m** · `space.cells.split_m`
 
