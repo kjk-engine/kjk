@@ -153,8 +153,9 @@ def hang(side, v, weight, bones, out=0.0):
         a = np.array([[np.cos(o), -np.sin(o), 0], [np.sin(o), np.cos(o), 0], [0, 0, 1]]) @ a
         b = turn_to(h - el, want["hand" + e] - want["forearm" + e])
         el2 = s + a @ (el - s)
-        up = [k for k, n in enumerate(bones) if n.startswith(first + "bicep")]
-        low = [k for k, n in enumerate(bones) if n[0] == first and any(x in n for x in ("forearm", "hand_g", "fngr", "thumb", "elbow"))]
+        # The skin of the newer bodies hangs mostly on helper bones, such as lhlp_upper0_g.
+        up = [k for k, n in enumerate(bones) if n.startswith((first + "bicep", first + "hlp_upper", first + "hlp_shoulder", first + "hlp_meshu"))]
+        low = [k for k, n in enumerate(bones) if n[0] == first and any(x in n for x in ("forearm", "hand_g", "fngr", "thumb", "elbow", "hlp_fore", "hlp_wrist", "hlp_finger", "hlp_meshf", "hlp_meshh"))]
         wu, wl = weight[:, up].sum(1, keepdims=True), weight[:, low].sum(1, keepdims=True)
         v += wu * ((v0 - s) @ a.T + s - v0) + wl * ((v0 - el) @ b.T + el2 - v0)
     return v
