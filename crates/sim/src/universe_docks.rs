@@ -18,7 +18,7 @@ use crate::world::craft_docks::{Joined, joined};
 /// The two highest bits in the number of a doorway. The others are the number of
 /// the craft that is held. A craft has only one port in use when it is held, and the
 /// number of an entity has neither of the two bits.
-const DOORWAY: u32 = 0b10 << 30;
+pub(crate) const DOORWAY: u32 = 0b10 << 30;
 
 /// Where the box of a doorway begins and ends in front of the port, in metres.
 /// Who goes through comes out as far behind the other port as the box begins, so
@@ -28,8 +28,9 @@ pub(crate) const BOX_M: [f32; 2] = [0.1, 1.1];
 /// How far the seam of a doorway reaches, in metres.
 pub(crate) const BAND_M: f32 = 4.0;
 
-/// Whether `portal` is a doorway between two docked crafts.
-const fn is_doorway(portal: &Portal) -> bool {
+/// Whether `portal` is a doorway between two docked crafts, or one between a ship and the area
+/// behind a port (`crate::universe_ports`).
+pub(crate) const fn is_doorway(portal: &Portal) -> bool {
     portal.spec.id >> 30 == DOORWAY >> 30
 }
 
@@ -41,14 +42,18 @@ impl Universe {
     }
 
     /// Opens the doorway between two crafts that have docked, and takes away
-    /// those of crafts that have parted.
+    /// those of crafts that have parted. A port of a station can lead into an area.
     pub(crate) fn dock_doors(&mut self, joined: &[(CellId, Joined)]) {
         let insides = self.insides();
         let had_none = !self.portals().iter().any(is_doorway);
-        if insides.len() < 2 && had_none {
+        let gates = self.gates(joined);
+        let gate_doors = self.gate_doors(&gates, &insides);
+        if insides.len() < 2 && had_none && gate_doors.is_empty() {
             return;
         }
+        let leads_on = |pair: &Joined| gates.iter().any(|gate| gate.held == pair.craft);
         let wanted: Vec<Portal> = (joined.iter())
+            .filter(|(_, pair)| !leads_on(pair))
             .filter_map(|(_, pair)| {
                 doorway(
                     pair,
@@ -56,6 +61,7 @@ impl Universe {
                     *insides.get(&pair.parent)?,
                 )
             })
+            .chain(gate_doors)
             .collect();
         self.replace_portals(wanted, is_doorway);
     }

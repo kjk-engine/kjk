@@ -23,7 +23,7 @@ use crate::world::craft_seats;
 
 /// Where somebody comes out behind a port: how far behind it and how far to the side, in
 /// metres. The first place with room is taken.
-const BEHIND_M: [[f32; 2]; 7] = [
+pub(crate) const BEHIND_M: [[f32; 2]; 7] = [
     [1.0, 0.0],
     [1.0, 0.8],
     [1.0, -0.8],
@@ -33,13 +33,14 @@ const BEHIND_M: [[f32; 2]; 7] = [
     [2.6, 0.0],
 ];
 
-/// A craft without an inside at a port of a craft that has one.
+/// A craft without an inside at a port of a craft that has one, or at the port of a station that
+/// leads into an area.
 #[derive(Clone, Copy)]
 struct Beside {
     /// The cell that both crafts are in.
     home: CellId,
     craft: SimId,
-    /// The cell inside of the other craft, and the port of that craft.
+    /// The cell inside of the other craft or the area, and the port as it is there.
     inside: CellId,
     port: DockPort,
 }
@@ -85,17 +86,32 @@ impl Universe {
         crew
     }
 
-    /// The crafts without an inside that are at a port of a craft with one.
+    /// The crafts without an inside that are at a port of a craft with one, or at a port that
+    /// leads into an area.
     fn beside_ports(&mut self) -> Vec<Beside> {
         let insides = self.insides();
         let joined = self.joined_crafts();
+        let gates = self.gates(&joined);
+        let has_gate = |craft: &SimId| gates.iter().any(|gate| gate.ship == *craft);
+        let areas = gates
+            .iter()
+            .filter(|gate| !insides.contains_key(&gate.ship));
+        let areas = areas.filter_map(|gate| {
+            let (area, port) = self.behind_gate(gate)?;
+            Some(Beside {
+                home: gate.home,
+                craft: gate.ship,
+                inside: area,
+                port,
+            })
+        });
         let ends = joined.iter().flat_map(|(home, pair)| {
             [
                 (*home, pair.craft, pair.parent, pair.parent_port),
                 (*home, pair.parent, pair.craft, pair.port),
             ]
         });
-        ends.filter(|(_, craft, ..)| !insides.contains_key(craft))
+        ends.filter(|(_, craft, ..)| !insides.contains_key(craft) && !has_gate(craft))
             .filter_map(|(home, craft, other, port)| {
                 let inside = *insides.get(&other)?;
                 (inside != home).then_some(Beside {
@@ -105,6 +121,7 @@ impl Universe {
                     port,
                 })
             })
+            .chain(areas)
             .collect()
     }
 

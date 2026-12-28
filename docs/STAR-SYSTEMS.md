@@ -198,9 +198,78 @@ landings = [
 | `at` | The ground under the middle of the ship, in metres of the area. A ship is put higher when the ground around it is higher. |
 | `facing_deg` | Where the nose points, in degrees to the left of the area's X axis. |
 | `least_ms` | How long the way down or up takes at least, in milliseconds. |
+| `transition` | What the crew sees on the way. `loading` shows the loading screen of the area. `masked` shows the planet coming closer. |
 
-A site without `landings` cannot be reached with a ship. Of the areas of the games, only the
-courtyard on Dantooine in KOTOR has a landing place so far.
+A site without `landings` cannot be reached with a ship.
+
+With `transition = "masked"` the crew sees the planet come closer, and then the air of the
+planet covers the view. The area loads during this time. The way takes as long as `least_ms`
+says, so such a site needs this number. When the area needs more than 1.5 seconds longer than
+that, the crew sees its loading screen. The areas of both games use `masked` with 8 seconds.
+
+These areas of the games have landing places.
+
+| Game | Planet or station | Areas |
+|---|---|---|
+| KOTOR | Taris | Upper City, Undercity |
+| KOTOR | Dantooine | The landing pad at the Jedi Enclave, the courtyard |
+| KOTOR | Tatooine | The docking bay, Anchorhead, the Dune Sea |
+| KOTOR | Kashyyyk | The Great Walkway |
+| KOTOR | Manaan | The docking bay |
+| KOTOR | Korriban | The Valley of the Dark Lords |
+| KOTOR | The Unknown World | The beach |
+| KOTOR 2 | Peragus | The hangar |
+| KOTOR 2 | Telos | The Restoration Zone, the polar plateau |
+| KOTOR 2 | Citadel Station | The docks |
+| KOTOR 2 | Nar Shaddaa | The landing pad |
+| KOTOR 2 | Onderon | The spaceport of Iziz, the merchant quarter |
+| KOTOR 2 | Dxun | The landing site, the jungle, the Mandalorian ruins |
+| KOTOR 2 | Dantooine | The Khoonda plains, the courtyard of the enclave |
+| KOTOR 2 | Korriban | The Valley of the Dark Lords |
+| KOTOR 2 | Malachor V | The surface |
+
+Each landing place is large enough for the courier. The other areas in the
+records have no free ground of this size.
+
+### Ports that lead into an area
+
+A ship can dock at a station. A record of the kind `port` says which area is behind one of the
+dock ports of the station. Whoever leaves the ship through its airlock then comes into this area.
+
+```toml
+[[records]]
+record = "kjk.space:station/halvane_waystation"
+[records.fields]
+sites = ["my_mod:site/hall"]
+
+[[records]]
+record = "my_mod:site/hall"
+[records.fields]
+kind = "map"
+module = "my_hall"
+
+[[records]]
+record = "my_mod:port/front"
+[records.fields]
+station = "kjk.space:station/halvane_waystation"
+hardpoint = "dock_front"
+site = "my_mod:site/hall"
+door = "wp_airlock"
+```
+
+| Field | Meaning |
+|---|---|
+| `station` | The station. It needs the field `vehicle`, because only a vehicle has dock ports. |
+| `hardpoint` | The name of the dock port in the record of that vehicle. |
+| `site` | The area. It has to be in the list `sites` of the station. |
+| `door` | The tag of a door or a waypoint in the area. People come out there and look in the direction of the door or the waypoint. Without this field they come out where the area begins. |
+
+The game loads the area when a ship with a player on board is at the port. The way back into
+the ship begins 60 cm behind the place where people come out, and it is open as long as the ship
+is there. Whoever is in the area when the ship leaves stays there.
+
+A port works only at a station that the game itself puts into space. It does this in a campaign
+with flights and in the space stage.
 
 ### Rules for travel
 
@@ -576,7 +645,19 @@ probes`. The last one needs the installed games, because it compares the records
   jump comes out between the stars. A ship that is landing or taking off cannot be stopped.
 - `Universe::last_travels` says what happened to travelling ships in the last tick.
 
-The checks are the group `travel` of `kjk sim probes`.
+The checks are the groups `travel` and `landing` of `kjk sim probes`.
+
+`crates/sim/src/universe_ports.rs` makes the way from a docked ship into the area behind a port.
+It is a portal between the cell inside of the ship and the cell of the area. The area is not where
+the station is, so nobody sees or shoots through this portal. `Universe::wanted_sites` also names the areas behind ports. The checks are the
+group `ports into areas`.
+
+`crates/sim/src/universe_modules.rs` brings players to another module without an install. The host
+allows it with `Universe::set_moves_players`. [`NET.md`](NET.md) describes the messages.
+
+`crates/game/src/campaign_host.rs` starts the host of a campaign with flights, and
+`crates/game/src/campaign_cells.rs` gives each module its cell. `crates/game/src/landing_view.rs`
+draws the way down for `masked`.
 
 ### Star systems of a generator in the simulation
 

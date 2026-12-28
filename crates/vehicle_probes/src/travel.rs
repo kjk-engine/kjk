@@ -156,6 +156,7 @@ pub(crate) type Watch = Box<dyn FnMut(&mut Universe, &UniverseStep) -> Result<()
 pub(crate) fn level_for(cell: CellId, space: &Level) -> Level {
     match cell {
         FIELD => crate::landing::field(space),
+        crate::ports::HALL => crate::ports::hall(space),
         _ => level_at(cell, space, space.vehicles()),
     }
 }

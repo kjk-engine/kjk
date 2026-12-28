@@ -2617,11 +2617,12 @@ impl Universe {
             if self.goes_into_itself(&entry) {
                 continue;
             }
-            let went = match is_ramp(entry.portal_id) {
-                true => self.walk_over(&entry),
-                false => {
-                    self.rehome_with_riders(entry.sim_id, entry.source_cell, entry.target_cell)
-                }
+            let went = if is_ramp(entry.portal_id) {
+                self.walk_over(&entry)
+            } else if self.leads_through_gate(entry.portal_id) {
+                self.go_through_gate(&entry)
+            } else {
+                self.rehome_with_riders(entry.sim_id, entry.source_cell, entry.target_cell)
             };
             for sim_id in went {
                 self.crossing_cooldown

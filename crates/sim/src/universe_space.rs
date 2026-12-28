@@ -86,6 +86,9 @@ pub struct SpaceLife {
     /// The insides of ships that the universe made, each with the record of its ship
     /// (`crate::universe_insides`).
     pub(crate) rooms: BTreeMap<CellId, InternId>,
+    /// The ships at a port of a station that leads into an area, each with the cell of the area.
+    /// It follows from the crafts, so it is not saved.
+    pub(crate) at_ports: BTreeMap<SimId, CellId>,
 }
 
 /// Ships that will go into another cell soon.
@@ -228,6 +231,8 @@ impl SpaceLife {
                 .collect::<Result<_, DecodeError>>()?,
             skyways: Skyways::decode(input)?,
             scenes: Scenes::decode(input)?,
+            // The next tick finds out what is at the ports.
+            at_ports: BTreeMap::new(),
         })
     }
 

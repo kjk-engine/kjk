@@ -18,6 +18,7 @@ use vehicle_api::Ramp;
 
 use crate::universe::Universe;
 use crate::universe_docks::{BAND_M, BOX_M, way_in};
+use crate::universe_ports::is_gate;
 use crate::world::craft_docks::ramps_down;
 use crate::world::craft_seats;
 
@@ -42,9 +43,11 @@ pub(crate) const fn is_ramp(portal: u32) -> bool {
 }
 
 /// Whether what comes to `portal` can go through it: a character, a craft or a shot. A
-/// craft does not fit on a ramp. A shot flies up a ramp that is a part of the inside.
+/// craft does not fit on a ramp. A shot flies up a ramp that is a part of the inside. Only
+/// characters go through the port of a station into an area.
 pub(crate) fn lets_over(portal: &Portal, is_character: bool, is_craft: bool) -> bool {
-    !is_ramp(portal.spec.id) || is_character || portal.is_seamless() && !is_craft
+    let is_way = is_ramp(portal.spec.id) || is_gate(portal);
+    !is_way || is_character || portal.is_seamless() && !is_craft
 }
 
 const fn number(ship: SimId, nth: usize) -> u32 {

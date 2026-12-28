@@ -50,6 +50,7 @@ pub mod pilots;
 pub mod places;
 pub mod plans;
 pub mod pods;
+pub mod ports;
 pub mod providers;
 pub mod purses;
 pub mod raid;

@@ -142,6 +142,9 @@ impl<'a> Doors<'a> {
         if let Some(own) = self.insides.get(&craft) {
             return Some(*own);
         }
+        if let Some(area) = self.universe.area_at_port(craft) {
+            return Some(area);
+        }
         let home = self.universe.entity_cell(craft)?;
         let crafts = &snapshots.get(&home)?.crafts;
         let joined = crafts.iter().filter_map(|(id, state)| {
