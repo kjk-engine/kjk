@@ -11,8 +11,8 @@ use bevy_ecs::prelude::*;
 use collision::UNIT;
 
 use super::super::{
-    Avatar, Clock, Fighting, Heals, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet, Static,
-    falls, in_party, sheet_of,
+    Avatar, Clock, Fighting, Heal, Heals, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet,
+    Static, falls, in_party, sheet_of,
 };
 use super::{Remotes, gate};
 use crate::combat::damage::Source;
@@ -88,11 +88,13 @@ impl Body {
 #[derive(Default)]
 struct Deeds {
     hits: Vec<Hit>,
-    heals: Vec<(SimId, i32)>,
+    heals: Vec<Heal>,
     /// Thrown from (units), knocked down or not.
     thrown: Vec<(SimId, Vec3, bool)>,
     /// Up again with hundredths of an HP.
     revived: Vec<(SimId, i32)>,
+    /// Whom the droids help for.
+    helper: Option<SimId>,
     /// A visual effect's row shown on a body.
     marked: Vec<(SimId, u16)>,
 }
@@ -124,7 +126,10 @@ pub(crate) fn kit(world: &mut World) {
         let gate = gate::of(world);
         let credit = gate.leader();
         let whole_party_down = !bodies.iter().any(|body| body.party && body.alive);
-        let mut deeds = Deeds::default();
+        let mut deeds = Deeds {
+            helper: credit,
+            ..Deeds::default()
+        };
         let mut darted: Vec<SimId> = Vec::new();
         let scene = Scene {
             level: &level,
@@ -174,7 +179,7 @@ pub(crate) fn kit(world: &mut World) {
                 }
             }
             if pressed(buttons::MEDPAC, KIT_DART) && !lost && !whole_party_down {
-                let Some(at) = scene.dart(remote.at, aim, &book) else {
+                let Some(at) = scene.dart(remote.at, aim, &gate, &book) else {
                     continue;
                 };
                 let body = &bodies[at];
@@ -194,9 +199,11 @@ pub(crate) fn kit(world: &mut World) {
                         .push((body.id, body.max_hp * dart.revive_permille / 1000));
                     remote.ready_ms[KIT_DART] = now + dart.revive_cooldown_ms;
                 } else {
-                    deeds
-                        .heals
-                        .push((body.id, body.max_hp * dart.heal_permille / 1000));
+                    deeds.heals.push(Heal {
+                        by: credit.unwrap_or(body.id),
+                        to: body.id,
+                        amount: body.max_hp * dart.heal_permille / 1000,
+                    });
                     remote.ready_ms[KIT_DART] = now + dart.heal_cooldown_ms;
                 }
             }
@@ -326,17 +333,24 @@ impl Scene<'_> {
 
     /// A stim dart's party member: the one under the crosshair if it needs
     /// one, else the nearest downed, else the nearest hurt, in range and
-    /// in clear sight.
-    fn dart(&self, from: Vec3, aim: Vec3, book: &rules::RuleBook) -> Option<usize> {
+    /// in clear sight. The gate says whom the droid may help.
+    fn dart(
+        &self,
+        from: Vec3,
+        aim: Vec3,
+        gate: &gate::Gate<'_>,
+        book: &rules::RuleBook,
+    ) -> Option<usize> {
         let range = book.remote.dart.range_m;
+        let takes = |body: &Body| body.party && body.needs() && gate.helps(body.id);
         let aimed = self
             .first(from, aim, range, |_| true)
             .map(|(at, _)| at)
-            .filter(|&at| self.bodies[at].party && self.bodies[at].needs());
+            .filter(|&at| takes(&self.bodies[at]));
         aimed.or_else(|| {
             let away = |body: &Body| math::length(math::sub(body.centre(), from));
             (self.bodies.iter().enumerate())
-                .filter(|(_, body)| body.party && body.needs())
+                .filter(|(_, body)| takes(body))
                 .filter(|(_, body)| away(body) <= range)
                 .filter(|(_, body)| self.clear(from, body.centre()))
                 .min_by(|(_, a), (_, b)| {
@@ -374,6 +388,15 @@ fn apply(world: &mut World, deeds: Deeds, now: u64, tick: u64) {
     world.resource_mut::<Heals>().0.extend(deeds.heals);
     if deeds.thrown.is_empty() && deeds.revived.is_empty() && deeds.marked.is_empty() {
         return;
+    }
+    let changed = &world
+        .resource::<super::super::scripts::Scripts>()
+        .state
+        .reputation;
+    if let Some(by) = deeds.helper.filter(|_| changed.allegiances.is_some()) {
+        let others = deeds.revived.iter().filter(|(to, _)| *to != by);
+        let others: Vec<_> = others.map(|(to, _)| (by, *to)).collect();
+        world.resource_mut::<sim_world::Helped>().0.extend(others);
     }
     let anims = world.resource::<Static>().0.anims.clone();
     let book = world.resource::<super::super::RuleBookRes>().0.clone();

@@ -210,7 +210,8 @@ fn write(
     let host = joined.campaign().ok_or(NO_ANSWER)?;
     let copy = host.look(move |universe| campaign_host::copy(universe, seat));
     let copy = copy.ok_or(NO_ANSWER)??;
-    let written = task_of(copy.save.clone(), copy.level.clone(), slot, names, made)?.run()?;
+    let saved = (copy.save.clone(), copy.level.clone());
+    let written = task_of(saved, (None, slot), names, made)?.run()?;
     let known = &host.about().ok_or(NO_ANSWER)?.known;
     let universe = copy.saved(written.hash, known).encode();
     let root = crate::save_view::folder().ok_or("no folder for saves here")?;

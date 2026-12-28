@@ -1,4 +1,4 @@
-//! Commands that change the area: spawn, vehicle, wingman, wing, helm, voyage, skiptime, refit
+//! Commands that change the area: spawn, vehicle, wingman, wing, helm, voyage, skiptime, challenge, refit
 //! and clearfoes.
 
 use sim::InternId;
@@ -18,6 +18,8 @@ const HELM: [&str; 6] = ["off", "course", "front", "left", "right", "rear"];
 
 /// The words for the ways in which a ship travels.
 const TRAVEL: [&str; 5] = ["stop", "cruise", "jump", "land", "launch"];
+
+const CHALLENGE: [&str; 3] = ["accept", "refuse", "giveup"];
 
 /// How fast a ship flies by order when the player does not say it, in percent.
 const HELM_SPEED: u8 = 50;
@@ -132,6 +134,17 @@ pub static SPECS: &[Spec] = &[
         place: Place::Game,
         kind: Kind::Session,
         run: skip_time,
+    },
+    Spec {
+        name: "challenge",
+        aliases: &[],
+        args: &[Arg::new("ANSWER", ArgKind::OneOf(&CHALLENGE))],
+        help: "Answer a duel or a war that somebody asks you to join. \"accept\" accepts the oldest one that waits for your answer, and \"refuse\" refuses it. \"giveup\" gives up every duel and every war that you are in.",
+        example: "challenge accept",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Session,
+        run: challenge,
     },
     Spec {
         name: "refit",
@@ -267,6 +280,18 @@ fn skip_time(parsed: &Parsed, _: &Facts) -> Ran {
         },
         format!("You ask to move the clock forward by {minutes} minutes."),
     )
+}
+
+fn challenge(parsed: &Parsed, _: &Facts) -> Ran {
+    let answer = |accept| Action::AnswerAgreement {
+        number: None,
+        accept,
+    };
+    match parsed.word(0) {
+        Some("accept") => order(answer(true), "You accept the challenge."),
+        Some("refuse") => order(answer(false), "You refuse the challenge."),
+        _ => order(Action::GiveUp, "You give up."),
+    }
 }
 
 fn refit(parsed: &Parsed, _: &Facts) -> Ran {

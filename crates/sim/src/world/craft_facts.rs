@@ -61,6 +61,14 @@ pub struct InGalaxy {
 }
 
 impl InGalaxy {
+    /// The star system that the origin of the cell is in.
+    pub(super) fn system(&self) -> Option<InternId> {
+        match self.spot {
+            Some(Spot::In { system, .. }) => Some(system),
+            _ => None,
+        }
+    }
+
     /// The star system in which something at `at` in the cell is, and where it is there, in
     /// millimetres.
     fn find(&self, at: CraftPos) -> Option<(InternId, [i64; 3])> {

@@ -59,13 +59,22 @@ faction = "city:faction/wacht"
 "#;
 
 const WATCH: InternId = InternId::of("city:faction/watch");
+const DOCKS: InternId = InternId::of("faction-ledger:faction/dock_guild");
+/// The files of the sample Faction Ledger with its guilds and its speeder.
+const GUILDS: &str = include_str!("../../../samples/mods/faction-ledger/records/guilds.rec.toml");
+const SPEEDER: &str = include_str!("../../../samples/mods/faction-ledger/records/speeder.rec.toml");
 const RECRUIT: i16 = 0;
 const GUARD: i16 = 1;
 
-/// `records` with the changes of the files `files`.
+/// `records` with the changes of the files `files` of the city.
 fn with(records: ContentRecords, files: &[&str]) -> Result<ContentRecords, String> {
+    with_mod(records, "city", files)
+}
+
+/// `records` with the files `files` of the mod `id`.
+fn with_mod(records: ContentRecords, id: &str, files: &[&str]) -> Result<ContentRecords, String> {
     let patches = (files.iter())
-        .map(|text| Ok(("city".to_string(), parse_record_toml(text, "city")?)))
+        .map(|text| Ok((id.to_string(), parse_record_toml(text, id)?)))
         .collect::<Result<Vec<_>, String>>()?;
     records.with(&patches)
 }
@@ -81,11 +90,20 @@ fn city(solids: BoxWorld) -> Result<Level, String> {
 
 /// Gives the character `who` a rank in the watch, or takes the membership away.
 fn enlist(drive: &mut Drive, who: SimId, rank: Option<i16>) -> Result<(), String> {
+    enlist_in(drive, who, WATCH, rank)
+}
+
+/// Gives the character `who` a rank in a faction and no other one, or takes it away.
+fn enlist_in(
+    drive: &mut Drive,
+    who: SimId,
+    faction: InternId,
+    rank: Option<i16>,
+) -> Result<(), String> {
     let changed = drive.universe.with_cell_script_state_mut(CELL, |state| {
         let members = &mut Arc::make_mut(&mut state.mods.factions).members;
         members.remove(&who.0);
         if let Some(rank) = rank {
-            let faction = WATCH;
             members.insert(who.0, vec![Membership { faction, rank }]);
         }
     });
@@ -120,6 +138,38 @@ fn seats() -> Result<String, String> {
     let stays = drive.seat()?;
     notes.same("somebody whom the watch expelled", stays, Some(0));
     notes.end("The pilot's seat takes guards, and the other one takes recruits too")
+}
+
+/// The speeder of the sample Faction Ledger. Its passenger is any member of the Dock Guild, and its
+/// pilot has the second rank.
+fn speeder() -> Result<String, String> {
+    const ID: &str = "faction-ledger";
+    let factions = with_mod(faction_builtin::records()?, ID, &[GUILDS])?;
+    let factions = faction_builtin::catalog(&factions);
+    let factions = factions.map_err(|problems| record::list_problems(&problems))?;
+    let vehicles = checked(&with_mod(vehicle_builtin::records()?, ID, &[SPEEDER])?)?;
+    let unknown = vehicles.unknown_factions(|faction, rank| factions.has(faction, rank));
+    let level = level_on(ground(), vehicles)?.with_faction_records(Arc::new(factions));
+    let drive = Drive::in_level(level, false)?;
+    let mut drive = drive.parked(
+        "faction-ledger:vehicle/dock_speeder",
+        [0.0, 2.0, 0.9],
+        false,
+    )?;
+    let who = drive.player;
+    let mut notes = Notes::default();
+    notes.same("wrong names in the record", unknown.len(), 0);
+    for (what, rank, seat, wanted) in [
+        ("a stranger behind", None, 1, None),
+        ("a dock hand in front", Some(0), 0, None),
+        ("a dock hand behind", Some(0), 1, Some(1)),
+        ("a dock warden in front", Some(1), 0, Some(0)),
+    ] {
+        enlist_in(&mut drive, who, DOCKS, rank)?;
+        drive.enter(seat);
+        notes.same(what, drive.seat()?, wanted);
+    }
+    notes.end("The speeder takes members of the Dock Guild, and a warden drives it")
 }
 
 /// A dock port of a station for guards.
@@ -204,6 +254,7 @@ pose = "city:anim/rid"
 pub fn probes() -> Checks {
     vec![
         ("seats for members", seats()),
+        ("the speeder of the Dock Guild", speeder()),
         ("a dock port for members", ports()),
         ("names of factions and ranks", misspelt()),
         ("poses of mods in seats", poses()),

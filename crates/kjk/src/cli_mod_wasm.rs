@@ -540,7 +540,8 @@ pub fn scripts_checked(
 
 /// The check of what `mods` do with a campaign. The tables of a mod should stay below half of
 /// what a mod may have. The systems run for a moment in an empty area, and so does the code that
-/// changes the synced components. `warnings` says what goes wrong there. `is_whole` says that
+/// changes the synced components, hears events, changes prices or works for characters.
+/// `warnings` says what goes wrong there, and which functions use more than half of their fuel. `is_whole` says that
 /// nothing that the mods need is missing. Otherwise nothing is run. Nothing is run either while a
 /// module is not built.
 pub fn campaigns_checked(
@@ -559,17 +560,15 @@ pub fn campaigns_checked(
             ));
         }
     }
-    let is_synced = |of: &record::ModComponentSpec| of.sync == record::ModComponentSync::AllPeers;
-    let has_work = mods
-        .iter()
-        .any(|(of, _)| of.campaign.system.is_some() || of.components.iter().any(is_synced));
-    if !has_work || !is_whole || !missing(mods, &never).is_empty() {
+    let has_code = (mods.iter()).any(|(of, _)| of.wasm.is_some() || of.scripts.is_some());
+    if !has_code || !is_whole || !missing(mods, &never).is_empty() {
         return Ok(());
     }
     let roots: Vec<PathBuf> = mods.iter().map(|(_, dir)| dir.to_path_buf()).collect();
     let mounted = Arc::new(session::mod_hooks::opened(&roots, book)?);
     warnings.extend(session::mod_campaign::tried(&mounted)?);
     warnings.extend(session::mod_campaign::components_tried(&mounted)?);
+    warnings.extend(session::mod_trials::calls_tried(&mounted)?);
     Ok(())
 }
 
@@ -624,6 +623,21 @@ pub fn view_mods_checked(
                 &bytes,
                 &manifest.requires_interfaces,
             )?;
+            // A few frames with 40 characters and 40 ships.
+            let frames = session::mod_hooks::bench_view_module(&manifest.id, &bytes, 8);
+            match frames {
+                Ok(stats) if stats.most_fuel > mod_abi::view::VIEW_FRAME_FUEL / 2 => {
+                    warnings.push(format!(
+                        "{}: a frame of `{}` with 40 characters used {} of {} units of fuel. A mod should stay below half of every limit",
+                        manifest.id,
+                        section.module,
+                        stats.most_fuel,
+                        mod_abi::view::VIEW_FRAME_FUEL
+                    ));
+                }
+                Ok(_) => {}
+                Err(why) => warnings.push(format!("{}: {why}", manifest.id)),
+            }
             found.push(format!("{}:{}", manifest.id, section.module));
         }
     }

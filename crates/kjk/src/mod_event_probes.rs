@@ -11,8 +11,8 @@
 //! `session::faction_probes`, `session::interact_probes`, `session::screen_probes`,
 //! `session::takedown_probes`, `session::throng_probes`, `sim::mod_probes`,
 //! `sim::interact_probes`, `sim::screen_probes` and `vehicle_probes::mods`. They need the WASM
-//! modules of the samples `bounty-prices`, `dynamic-economy`, `stealth-takedown`, `podracer`,
-//! `cloak` and `customs` and the test guests `relay`, `broker`, `arbiter`, `warden`, `usher`,
+//! modules of the samples `bounty-prices`, `dynamic-economy`, `faction-ledger`,
+//! `stealth-takedown`, `podracer`, `cloak` and `customs` and the test guests `relay`, `broker`, `arbiter`, `warden`, `usher`,
 //! `throng`, `painter`, `mechanic`, `spotter` and `crowd` (`crates/wasm_host/guests`). This file builds
 //! them. Without the Rust target `wasm32-unknown-unknown` each group says why its checks were
 //! skipped. An installed game is not needed.
@@ -57,6 +57,10 @@ const USHER: &str = concat!(
 const THRONG: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../crates/wasm_host/guests/throng"
+);
+const GUILDS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../samples/mods/faction-ledger/wasm"
 );
 const PAINTER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -114,6 +118,7 @@ fn with_modules(of: fn(&Modules) -> Checks) -> Checks {
     let modules = || {
         Ok(Modules {
             prices: built("bounty-prices", PRICES)?,
+            guilds: built("faction-ledger", GUILDS)?,
             relay: built("relay", RELAY)?,
             broker: built("broker", BROKER)?,
             arbiter: built("arbiter", ARBITER)?,

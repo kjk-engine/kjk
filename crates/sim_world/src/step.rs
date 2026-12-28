@@ -163,10 +163,25 @@ impl NextId {
 #[derive(Resource, Default, Clone)]
 pub struct TorsoSent(pub BTreeMap<SimId, Anim>);
 
-/// Pending squad-stim heals queued during `combat.fire` and applied in
-/// `hit.hurt`: `(target_id, hp_hundredths)`.
+/// Vitality that one character gives another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heal {
+    pub by: SimId,
+    pub to: SimId,
+    /// In hundredths of a point.
+    pub amount: i32,
+}
+
+/// Pending heals, such as those of a squad stim, queued during `combat.fire` and applied in
+/// `hit.hurt`.
 #[derive(Resource, Default, Clone)]
-pub struct Heals(pub Vec<(SimId, i32)>);
+pub struct Heals(pub Vec<Heal>);
+
+/// Who healed or revived whom in this tick: the helper, and the one who got help. A project can
+/// say that a helper joins a duel or a war (`HelperRule::Joins`). It is only noted while somebody
+/// here has more than a faction of the game, and the stage of the mods' events takes it.
+#[derive(Resource, Default, Clone)]
+pub struct Helped(pub Vec<(SimId, SimId)>);
 
 /// Item rows spent during combat this step: `(actor_id, spells.2da row)`.
 #[derive(Resource, Default, Clone)]

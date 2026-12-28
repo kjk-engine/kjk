@@ -99,8 +99,8 @@ pub use stages::{
 };
 pub use stances::InstanceNames;
 pub use step::{
-    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heals, Id, NextId, Placed, RuleBookRes,
-    SABER, ShotTraps, Spent, StepReason, Streams, TorsoSent, humanoid_space,
+    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heal, Heals, Helped, Id, NextId, Placed,
+    RuleBookRes, SABER, ShotTraps, Spent, StepReason, Streams, TorsoSent, humanoid_space,
     humanoid_space_with_rules,
 };
 pub use universe_views::{

@@ -51,7 +51,7 @@ In recordings, `HandOff`, `TakeIn`, `TurnDown` and `InterruptTravel` have the co
 | 4a. Flight | Built | Cells in open space in the game itself. |
 | 4b. Docking and walking aboard | Built in the simulation | Windows and walking aboard on the screen. |
 | 4c. Weapons and damage | Built | Tow lines, so experiment E8 ran without them. |
-| 4d. Parts and power | Built, with a vehicle editor in Studio | Nobody has looked at the booster on the screen. There is no sample ship with an interior. |
+| 4d. Parts and power | Built, with a vehicle editor in Studio | Nobody has looked at the booster on the screen. |
 | 4e. AI fights | Built | The end of the turret fight and the change to the next area were not seen in the game. E9 needs an ARM computer. |
 | 5. Crews and travel | All four proofs pass in the simulation. E16 passes with 10,000 handoffs. | The game does not turn travel on. |
 | 6. The universe at scale | Built. E15 passes with 2,000 fights per matchup. | Two time limits are missed (see "Measured times"). |

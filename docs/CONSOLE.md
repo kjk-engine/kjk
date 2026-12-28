@@ -233,6 +233,12 @@ Move the clock of the campaign forward by MINUTES. Characters, fights and conver
 
 Available: in-game. Example: `skiptime 480`
 
+### `challenge ANSWER`
+
+Answer a duel or a war that somebody asks you to join. "accept" accepts the oldest one that waits for your answer, and "refuse" refuses it. "giveup" gives up every duel and every war that you are in.
+
+Available: in-game. Example: `challenge accept`
+
 ### `refit PARTS`
 
 Give the vehicle that you sit in other parts. PARTS is a set of parts for it, such as courier_scout. The name of the vehicle itself brings its usual parts back.

@@ -24,6 +24,7 @@ pub mod quat;
 pub mod rng;
 mod row;
 pub mod screens;
+pub mod services;
 pub mod sim_v7;
 pub mod systems;
 pub mod tables;

@@ -108,6 +108,7 @@ pub fn probes() -> Checks {
         ("items are added, renamed and taken away", items()),
         ("a mod changes a vehicle of kjk", patches()),
         ("the check says at once what is wrong", problems()),
+        ("a ship gets a room inside", room()),
         ("the editor saves what it changed and nothing else", saves()),
     ]
 }
@@ -235,6 +236,62 @@ fn patches() -> Result<String, String> {
     )
 }
 
+/// The boxes of a room, and the warnings about places where nobody can stand.
+fn room() -> Result<String, String> {
+    let folder = Folder::new("room")?;
+    let (mut held, courier) = open(&folder, "kjk.vehicles:vehicle/courier")?;
+    let of_rooms = |held: &ContentMod| -> Vec<String> {
+        let warnings = held.checked.warnings.iter();
+        warnings
+            .filter(|says| says.contains("nobody can stand"))
+            .cloned()
+            .collect()
+    };
+    let of_courier = of_rooms(&held);
+    // The shield generator of the courier stands here.
+    let into = json!([-5.0, 0.0, -1.0]);
+    held.set(&courier, "hardpoints.shield.repair_at", &into)?;
+    let in_the_way = of_rooms(&held);
+    held.undo();
+
+    let entry = (held.entries().into_iter())
+        .find(|entry| entry.id == TUG)
+        .ok_or("the tug is gone")?;
+    let floor = json!({ "from": [-4.0, -1.5, -1.0], "to": [4.0, 1.5, -0.9] });
+    held.set(&entry, "inside.walls", &json!([floor]))?;
+    let without_exit = of_rooms(&held);
+    held.set(&entry, "seats.pilot.exits", &json!([[1.0, 0.0, -0.9]]))?;
+    held.end_step();
+    let with_exit = held.text_of(&entry);
+    let good = of_rooms(&held);
+    let wall = json!({ "from": [0.5, -1.5, -0.9], "to": [1.5, 1.5, 1.0] });
+    held.set(&entry, "inside.walls[1]", &wall)?;
+    let behind_wall = of_rooms(&held);
+    held.remove(&entry, "inside.walls[1]")?;
+    let boxes = held
+        .get(&entry, "inside.walls")
+        .and_then(|all| all.as_array());
+    let boxes = boxes.map_or(0, Vec::len);
+    let problems = held.checked.problems.len();
+    held.remove(&entry, "inside")?;
+    let is_gone = held.get(&entry, "inside").is_none();
+    let about = |says: &[String], what: &str| says.len() == 1 && says[0].contains(what);
+    check(
+        of_courier.is_empty()
+            && about(&in_the_way, "`hardpoints.shield.repair_at`")
+            && about(&without_exit, "`pilot`")
+            && good.is_empty()
+            && about(&behind_wall, "`pilot`")
+            && with_exit.contains("[fields.inside]")
+            && boxes == 1
+            && problems == 0
+            && is_gone,
+        format!(
+            "The courier has the warnings {of_courier:?}, and with a wrong place for repairs {in_the_way:?}. The tug without an exit has {without_exit:?}, with one {good:?}, and with a wall in the way {behind_wall:?}. {boxes} boxes and {problems} problems were left. The record was:\n{with_exit}"
+        ),
+    )
+}
+
 fn problems() -> Result<String, String> {
     let folder = Folder::new("problems")?;
     let (mut held, entry) = open(&folder, TUG)?;
@@ -258,15 +315,20 @@ fn problems() -> Result<String, String> {
     held.undo();
     held.undo();
     let after = held.checked.problems.len();
+    // A mistake in the manifest has a line too.
+    folder.write("mod.toml", &MANIFEST.replace("tier = 1", "tear = 1"))?;
+    let manifest = open(&folder, TUG).err().unwrap_or_else(String::new);
     check(
         before == 0
             && line == Some(8)
             && both > 0
             && after == 0
             && fits.iter().any(|part| part.ends_with("light_ion_cannon"))
-            && !fits.iter().any(|part| part.ends_with("light_shield")),
+            && !fits.iter().any(|part| part.ends_with("light_shield"))
+            && manifest.contains("`tear` in `[mod]`")
+            && manifest.contains("line 6 of mod.toml"),
         format!(
-            "the first problem is {first:?}, {both} after a second wrong field, and none after undo. These parts fit: {fits:?}"
+            "the first problem is {first:?}, {both} after a second wrong field, and none after undo. These parts fit: {fits:?}. A wrong key in the manifest gives {manifest:?}"
         ),
     )
 }

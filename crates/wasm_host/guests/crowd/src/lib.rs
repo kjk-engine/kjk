@@ -3,9 +3,9 @@
 //!
 //! `kjk_on_event` counts the hits of every ship in the component `hits`, makes a ship that was hit
 //! turn more slowly for two seconds, and sends the event `crowd.hit` for every eighth hit.
-//! `kjk_on_craft_damage` takes a tenth of each hit away. `kjk_system_tick` reads all ships and
-//! what their sensors have found, eight ships in a call. `kjk_part_tick` reads the ship of each
-//! part.
+//! `kjk_on_craft_damage` takes a tenth of each hit away. `kjk_system_tick` reads all ships, 30 of
+//! them in a call, and looks closely at the first of them. It stays below half of the fuel of a
+//! call, as the guide for mods asks. `kjk_part_tick` reads the ship of each part.
 
 #![no_std]
 
@@ -24,7 +24,9 @@ pub extern "C" fn init_post_load() {}
 /// The only component of the mod, `[components.hits]`.
 const HITS: u32 = 0;
 /// The ships that one call of the system reads.
-const SHIPS_OF_CALL: usize = 8;
+const SHIPS_OF_CALL: usize = 30;
+/// The most parts of a ship that a mod reads here.
+const MOST_PARTS: usize = 32;
 /// What the function gives back when the host refused something that it always allows.
 const REFUSED: i32 = -100;
 
@@ -77,11 +79,19 @@ pub unsafe extern "C" fn kjk_on_craft_damage(
     })
 }
 
-/// How many contacts and parts of a ship a mod can read.
+/// Reads what the sensors of a ship have found, and its parts. Gives the number of the parts. A
+/// ship can have no contacts, and an escape pod has no parts.
 fn reads(craft: u32) -> usize {
     let mut contacts = [ContactFacts::default(); 64];
-    let mut fitted = [PartFacts::default(); 32];
-    vehicle::contacts(craft, 0, &mut contacts).len() + vehicle::parts(craft, 0, &mut fitted).len()
+    let mut fitted = [PartFacts::default(); MOST_PARTS];
+    vehicle::contacts(craft, 0, &mut contacts);
+    vehicle::parts(craft, 0, &mut fitted).len()
+}
+
+/// Reads everything about a ship. False when the host does not know the ship, or when it gives
+/// fewer parts than the ship has.
+fn looks_closely(craft: u32) -> bool {
+    vehicle::read(craft).is_some_and(|facts| reads(craft) == (facts.parts as usize).min(MOST_PARTS))
 }
 
 /// # Safety
@@ -92,10 +102,14 @@ pub unsafe extern "C" fn kjk_system_tick(input: *const u8, _: u32, output: *mut 
     let work = unsafe { work(input, output) };
     let mut ids = [0; SHIPS_OF_CALL];
     let ships = vehicle::list(work.at() as u32, &mut ids);
-    for ship in ships.iter() {
-        if vehicle::read(*ship).is_none() || reads(*ship) == 0 {
-            return REFUSED;
-        }
+    let (first, others) = match ships.split_first() {
+        Some((first, others)) => (Some(first), others),
+        None => (None, ships),
+    };
+    let is_known = first.is_none_or(|ship| looks_closely(*ship))
+        && (others.iter()).all(|ship| vehicle::read(*ship).is_some());
+    if !is_known {
+        return REFUSED;
     }
     match ships.last() {
         Some(last) if ships.len() == SHIPS_OF_CALL => {

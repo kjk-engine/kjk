@@ -101,6 +101,18 @@ impl Agreement {
     }
 }
 
+impl Ends {
+    /// The words why an agreement ended by itself, in the event `relation.agreement.ended`.
+    pub const DEATH: &'static str = "death";
+    pub const HEALTH: &'static str = "health";
+    pub const DISTANCE: &'static str = "distance";
+    /// One of the two fighters of a duel is no longer in the same place.
+    pub const PLACE: &'static str = "place";
+    pub const TIME: &'static str = "time";
+    /// A side gave up.
+    pub const SURRENDER: &'static str = "surrender";
+}
+
 /// A change of what [`Factions`] reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FactionRequest {
@@ -143,6 +155,14 @@ pub enum FactionRequest {
     Stop {
         order: u64,
         reason: &'static str,
+        /// The side that lost, when one did: whether it is the second one.
+        loser: Option<bool>,
+    },
+    /// Somebody helped a side of the agreement `order` and joins it. No mod asks for this.
+    Help {
+        order: u64,
+        who: SimId,
+        is_second: bool,
     },
     Wanted {
         of: Owner,
@@ -153,6 +173,21 @@ pub enum FactionRequest {
     Group {
         who: SimId,
         group: u32,
+    },
+    /// Nobody can hurt anybody near a character, a thing or a craft. With 0 metres that ends.
+    SafeZone {
+        at: SimId,
+        metres: u32,
+    },
+    /// The story protects a character or a craft, or it no longer does.
+    Protect {
+        who: SimId,
+        on: bool,
+    },
+    /// Others take a character for a member of a faction. `None` ends it.
+    Disguise {
+        who: SimId,
+        faction: Option<InternId>,
     },
     /// A faction that a mod makes while the game runs.
     Create {
@@ -179,6 +214,10 @@ impl FactionRequest {
             Self::End { .. } | Self::Stop { .. } => "end",
             Self::Wanted { .. } => "wanted",
             Self::Group { .. } => "group",
+            Self::Help { .. } => "help",
+            Self::SafeZone { .. } => "safe_zone",
+            Self::Protect { .. } => "protect",
+            Self::Disguise { .. } => "disguise",
             Self::Create { .. } => "create",
             Self::Remove { .. } => "remove",
         }
@@ -198,7 +237,11 @@ impl FactionRequest {
             Self::Join { who, .. }
             | Self::Rank { who, .. }
             | Self::Leave { who, .. }
-            | Self::Group { who, .. } => Some(*who),
+            | Self::Group { who, .. }
+            | Self::Help { who, .. }
+            | Self::SafeZone { at: who, .. }
+            | Self::Protect { who, .. }
+            | Self::Disguise { who, .. } => Some(*who),
             Self::Start(agreement) => of(&agreement.sides[0]),
             Self::Relation { .. }
             | Self::End { .. }
@@ -222,6 +265,10 @@ pub trait Factions {
     fn memberships(&self, who: SimId) -> Vec<Membership>;
     /// How `a` stands to `b`. `None` when one of them is not here.
     fn regard(&self, a: SimId, b: SimId) -> Option<Regard>;
+    /// Whether an attack of `a` that is meant for `b` does damage. This is another question than
+    /// [`regard`](Self::regard), which says who attacks on sight. `None` when one of them is not
+    /// here.
+    fn may_hurt(&self, a: SimId, b: SimId) -> Option<bool>;
     /// The agreements in which `of` is a side, each with the mod that made it.
     fn agreements(&self, of: Owner) -> Vec<(String, Agreement)>;
     /// The bounty, when the faction looks for `of`.

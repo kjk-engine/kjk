@@ -1243,7 +1243,7 @@ fn check_single_mod(
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
     let own = (&solved[..], &plugins);
-    match crate::cli_mod_records::check(manifest.game, &files.patches, named, own) {
+    match crate::cli_mod_records::check(manifest.game, &files.patches, named, own, &book) {
         Ok(found) => warnings.extend(found),
         // A mod can change the records of another mod, and that one is not here
         // now.
@@ -1779,7 +1779,9 @@ fn check_profile(
     };
     let named = crate::cli_mod_records::files(&mods);
     let own = (&loaded.solved_mods[..], &plugins);
-    match named.and_then(|named| crate::cli_mod_records::check(game, &files.patches, named, own)) {
+    match named.and_then(|named| {
+        crate::cli_mod_records::check(game, &files.patches, named, own, &loaded.rules)
+    }) {
         Ok(found) => warnings.extend(found),
         Err(err) => return check_error(path, "profile", format, &err),
     }

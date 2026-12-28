@@ -38,6 +38,7 @@ pub(super) fn hurt(
         hooks,
         mut mod_components,
         sim_modes,
+        mut helped,
     ): (
         Res<scene::Held>,
         Res<Talking>,
@@ -48,6 +49,7 @@ pub(super) fn hurt(
         Res<crate::hooks::Hooks>,
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
+        ResMut<sim_world::Helped>,
     ),
     mut states_ended: ResMut<scripts::StatesEnded>,
     // A benched character is out of the area in TSL (`Away`): found here too.
@@ -321,12 +323,21 @@ pub(super) fn hurt(
                         }
                         None => centi,
                     };
-                    heals.push((target, centi));
+                    heals.push(Heal {
+                        by,
+                        to: target,
+                        amount: centi,
+                    });
                 }
                 ScriptEffect::HealForcePoints(amount) | ScriptEffect::DamageForcePoints(amount) => {
                     let gain = matches!(leaf, ScriptEffect::HealForcePoints(_));
                     let delta = i32::from(*amount) * 100 * if gain { 1 } else { -1 };
-                    if let Some(at) = at {
+                    let changed = &scripts.state.reputation;
+                    let is_refused = gain && !changed.lets_help(by.0, target.0);
+                    if gain && by != target && !is_refused && changed.allegiances.is_some() {
+                        helped.0.push((by, target));
+                    }
+                    if let Some(at) = at.filter(|_| !is_refused) {
                         let (.., object, sheet, _, fighting) = &mut actors[at];
                         let delta = if channelled {
                             fighting.0.force.stream(by, Flow::Pool, delta, slices, pace)
@@ -813,7 +824,11 @@ pub(super) fn hurt(
                         direction: None,
                     });
                 }
-                Flow::Heal => heals.push((id.0, slice)),
+                Flow::Heal => heals.push(Heal {
+                    by,
+                    to: id.0,
+                    amount: slice,
+                }),
                 Flow::Pool => {
                     let worn = sheet_of(*sheet, *object);
                     let most = i32::from(
@@ -825,9 +840,14 @@ pub(super) fn hurt(
             }
         }
     }
-    // Heals from others, up to each one's maximum.
-    for (target, centi) in heals {
-        if let Some(at) = find(&actors, target) {
+    // Heals from others, up to each one's maximum. The rules of a duel or a war can refuse the
+    // help of others.
+    for Heal { by, to, amount } in heals {
+        let changed = &scripts.state.reputation;
+        if !changed.lets_help(by.0, to.0) {
+            continue;
+        }
+        if let Some(at) = find(&actors, to) {
             let (.., object, sheet, _, fighting) = &mut actors[at];
             let worn = sheet_of(*sheet, *object);
             let max = i32::from(
@@ -835,7 +855,10 @@ pub(super) fn hurt(
             ) * 100;
             let hp = fighting.0.hp;
             if fighting.0.alive() {
-                fighting.0.hp = (hp + centi).min(max).max(hp);
+                fighting.0.hp = (hp + amount).min(max).max(hp);
+                if by != to && changed.allegiances.is_some() {
+                    helped.0.push((by, to));
+                }
             }
         }
     }
@@ -995,6 +1018,14 @@ pub(super) fn hurt(
         let relation = match attacker {
             Some(by) => {
                 damage::strike_relation(repute, who[by].1, actors[by].5.0.target, target_side)
+            }
+            // The guns of a vehicle and the traps of nobody are no characters.
+            None if scripts
+                .state
+                .reputation
+                .protects(hit.attacker.0, hit.target.0) =>
+            {
+                Relation::Protected
             }
             None => Relation::Outsider { aimed: true },
         };

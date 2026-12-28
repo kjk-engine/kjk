@@ -10,6 +10,7 @@ use mod_abi::wasm::{
 };
 use mod_abi::{CombatStepCtx, ModeChangeCtx};
 use sim_core::cold_cx::ColdCx;
+use sim_core::costs::Peak;
 use sim_core::hooks::SimV7Host;
 use wasmtime::{
     Extern, Global, InstancePre, Memory, Mutability, ResourceLimiter, Store, Trap, TypedFunc, Val,
@@ -191,6 +192,8 @@ pub struct Guest {
     dirty: bool,
     fuel_used: u64,
     calls: u64,
+    /// The function of the last call, and the fuel that it could use.
+    last: Option<(&'static str, u64)>,
 }
 
 /// A WASM mod's module, compiled and linked to the host's imports, and the
@@ -248,6 +251,7 @@ impl Compiled {
             dirty: false,
             fuel_used: 0,
             calls: 0,
+            last: None,
         })
     }
 }
@@ -292,6 +296,12 @@ impl Guest {
     /// The fuel the last call used. A call that ran out used `CALL_FUEL`.
     pub fn fuel_used(&self) -> u64 {
         self.fuel_used
+    }
+
+    /// The function of the last call with what it used and what it could use.
+    pub fn last_call(&self) -> Option<(&'static str, Peak)> {
+        let used = self.fuel_used;
+        (self.last).map(|(function, limit)| (function, Peak { used, limit }))
     }
 
     /// How many functions of the guest have been called.
@@ -365,6 +375,7 @@ impl Guest {
             )
         };
         self.fuel_used = fuel - live.store.get_fuel().unwrap_or(0);
+        self.last = Some((HOOK_EXPORTS[hook], fuel));
         cx.use_fuel(self.fuel_used.saturating_add(FUEL_CALL));
         let status = called.map_err(|error| trap(mod_id, error))?;
         let output = &live.memory.data(&live.store)[io + out_at..io + out_at + out_len];
@@ -451,6 +462,7 @@ impl Guest {
         let remaining = self.live.store.get_fuel().unwrap_or(0);
         let consumed = fuel_budget.saturating_sub(remaining);
         self.fuel_used = consumed;
+        self.last = Some((EXPORT_SERVICE_CALL, fuel_budget));
         let rc = called.map_err(|error| trap(&self.mod_id, error))?;
         if rc != 0 {
             return Err(ModFault::bad_output(
@@ -569,6 +581,7 @@ impl Guest {
             )
         };
         self.fuel_used = fuel - live.store.get_fuel().unwrap_or(0);
+        self.last = Some((HOOK_EXPORTS[hook], fuel));
         let status = called.map_err(|error| trap(mod_id, error))?;
         if status != 0 {
             return Err(ModFault::bad_output(
@@ -636,6 +649,7 @@ impl Guest {
         };
         host.end_cold(mod_index, matches!(called, Ok(0)));
         self.fuel_used = CALL_FUEL - live.store.get_fuel().unwrap_or(0);
+        self.last = Some((HOOK_EXPORTS[hook], CALL_FUEL));
         let status = called.map_err(|error| trap(mod_id, error))?;
         if status != 0 {
             return Err(ModFault::bad_output(
@@ -680,6 +694,7 @@ impl Guest {
         };
         host.end_cold(mod_index, matches!(called, Ok(0)));
         self.fuel_used = COMBAT_TICK_FUEL - live.store.get_fuel().unwrap_or(0);
+        self.last = Some((EXPORT_COMBAT_TICK, COMBAT_TICK_FUEL));
         let status = called.map_err(|error| trap(mod_id, error))?;
         if status != 0 {
             return Err(ModFault::bad_output(
@@ -723,6 +738,7 @@ impl Guest {
         };
         host.end_cold(mod_index, matches!(called, Ok(0)));
         self.fuel_used = CALL_FUEL - live.store.get_fuel().unwrap_or(0);
+        self.last = Some((EXPORT_ON_MODE_CHANGE, CALL_FUEL));
         let status = called.map_err(|error| trap(mod_id, error))?;
         if status != 0 {
             return Err(ModFault::bad_output(

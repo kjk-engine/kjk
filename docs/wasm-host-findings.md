@@ -395,6 +395,12 @@ first five mods needs 0.693 ns for a unit, so a step in which the systems use
 everything takes 0.36 ms. `customs` does not count for this limit, because it
 has no system. Its function only runs when somebody uses the scanner.
 
+This is enough for 50 ordinary mods. A mod should use less than half of each
+limit. A system with the cadence `hz1` then makes at most 8 calls in a second,
+and each call uses at most 125,000 units and the 9,000 units that every call
+costs. 50 such systems use 428,800 units in a step on average. Systems that
+run more often have to do less in each call, or fewer mods can have them.
+
 These two commands measure the five mods again and compare each one with the
 goal:
 
@@ -416,7 +422,18 @@ One check loads 50 mods at once and lets 72 ships fight for 20 s
 (`kjk sim probes`, group "mod vehicles", check "fifty mods in a battle").
 Some of the mods change the same records. The others run scripts, react to
 hits, change the rules for sensors, add parts with a function, or have a
-system.
+system. Six mods have a system, and three of these run 25 times a second. A
+call of a system reads 30 ships and looks closely at one of them. This is less
+than half of the fuel of a call. The check fails when a system is late.
+
+The check "fifty systems in a battle" gives all 50 mods a system that runs 25
+times a second. A step does not have room for that. The check fails when the
+systems use more than their limit, when a call goes wrong because it was late,
+or when one system gets many more calls than another one.
+
+The results below were measured before the limit for systems went down from
+1,000,000 to 520,000 units. At that time, each system read everything about
+all ships and used almost all of its fuel.
 
 - The 50 mods have 50 files with 54 records. 96 conflicts were found, and
   each of them names both mods.
@@ -436,7 +453,7 @@ twice as much. The systems are only one of five groups of functions here, and
 each group has its own limit. When all groups use all of their fuel in the
 same step, that step takes more than 0.4 ms.
 
-The mods asked for much more than the limits allow. The systems ended one of
+The mods asked for much more than the limits allowed. The systems ended one of
 their periods too late 250 times. In the 2,500 steps, 1.25 million turns of
 parts, looks of sensors and questions about hits were left out. The game went
 on without them, as the guide for modders says.

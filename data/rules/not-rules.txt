@@ -1667,6 +1667,7 @@ crates/mod_abi/src/faction.rs MOST_RELATION  # the end of the scale on which mod
 crates/mod_abi/src/faction.rs MOST_REPUTATION  # the end of the scale on which mods write fame and infamy
 crates/mod_abi/src/faction.rs WORDS  # the names of the kinds of agreements for scripts
 crates/sim/src/script/factions.rs DAY_MS  # a unit, how many milliseconds a day has
+crates/sim/src/script/factions.rs HAS_MORE  # a bit flag of the snapshot, more follows the rivals of an area
 crates/sim/src/snapshot.rs HAS_ALLEGIANCES  # a bit flag of the snapshot, the area has characters with factions of mods
 crates/sim_world/src/factions.rs FIRST_LABEL  # the first number after the 256 factions of the game
 crates/mod_abi/src/interact.rs ACTOR_FUEL  # a limit on the work of a mod in a call
@@ -1832,6 +1833,8 @@ crates/sim/src/action.rs ORDER_CRAFT  # a player action's wire tag
 crates/sim/src/action.rs ORDER_WING  # a player action's wire tag
 crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
 crates/sim/src/action.rs USE_SCREEN  # a player action's wire tag
+crates/sim/src/action.rs ANSWER_AGREEMENT  # a player action's wire tag
+crates/sim/src/action.rs GIVE_UP  # a player action's wire tag
 crates/sim/src/fight_groups.rs LOOK_TICKS  # the fight is looked at once in so many ticks, which is a quarter of a second
 crates/sim/src/fight_groups.rs START_M_S  # how fast both groups fly at the start, in metres per second
 crates/sim/src/fight_groups.rs TICK_MS  # the length of a tick, as in the game
@@ -2067,7 +2070,10 @@ crates/vehicle_api/src/encounter.rs LATEST_S  # How long after the beginning of 
 crates/vehicle_api/src/encounter.rs MOST_SHIPS  # The most ships that one group can have
 crates/vehicle_api/src/hull.rs LINES  # How many lines along each side of a hull say how large it is
 crates/vehicle_api/src/inside.rs FAR_M  # record validation upper bound: how far from the middle of a ship a box of its room can be
+crates/vehicle_api/src/inside.rs HEAD_M  # a check of a record for a warning: how high the head of somebody who stands in a room is
 crates/vehicle_api/src/inside.rs MOST_BOXES  # record validation upper bound: how many boxes the room of a ship can have
+crates/vehicle_api/src/inside.rs NEAR_FLOOR_M  # a check of a record for a warning: how close to the floor a place has to be
+crates/vehicle_api/src/inside.rs WAIST_M  # a check of a record for a warning: how wide somebody who stands in a room is, from the middle to the side
 crates/vehicle_api/src/mount.rs FULL_ROTATE  # The largest value of [`ControlFrame::rotate`]
 crates/vehicle_api/src/mount.rs FULL_TRANSLATE  # The largest value of [`ControlFrame::translate`]
 crates/vehicle_api/src/mount.rs HELD_BACK_M_S  # How much slower than it wants to be a creature can go before it gives up its speed, in metres per second. Something is in its way then

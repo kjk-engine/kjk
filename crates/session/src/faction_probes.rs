@@ -44,10 +44,11 @@ title = "Runner"
 "#;
 
 /// What both mods declare. Players in different groups leave each other alone, and each has a
-/// reputation of their own.
+/// reputation of their own. A duel starts without a question to the players.
 const SECTIONS: &str = r#"
 [session]
 players = "neutral"
+agreements = "free"
 [session.belongs_to]
 reputation = "character"
 [events.subscribe]
@@ -90,12 +91,15 @@ fn first(a, b) {
         list_actor_factions(a).len() == 0,
         relation_of(a, b) == "friend",
         relation_of(a, a) == "itself",
+        may_hurt(a, b) == false && may_hurt(a, 999999) == (),
         list_agreements(a).len() == 0,
         read_wanted(b, WATCH) == (),
         read_group(a) == 0 && read_group(999999) == (),
     ];
     add_faction_membership(a, WATCH, 0);
-    add_reputation(a, WATCH, 300, 20);
+    add_reputation(a, WATCH, 100, 0);
+    add_fame(a, WATCH, 200);
+    add_infamy(a, WATCH, 20);
     set_faction_relation(WATCH, SMUGGLERS, 600);
     start_agreement(1, "duel", a, b, #{ seconds: 3600, metres: 500, health_percent: 10 });
     set_wanted(b, WATCH, 500);
@@ -122,6 +126,7 @@ fn second(a, b) {
         faction_rank(a, WATCH) == 0,
         members.len() == 1 && members[0].faction == WATCH && members[0].rank == 0,
         relation_of(a, b) == "enemy",
+        may_hurt(a, b) == true,
         agreements.len() == 1 && one.side_a == a && one.side_b == b && one.number == 1,
         one.seconds == 3600 && one.metres == 500 && one.health_percent == 10,
         one.kind == "duel" && one.by == "judge",
@@ -133,6 +138,9 @@ fn second(a, b) {
     set_faction_rank(a, WATCH, 1);
     end_agreement(1);
     clear_wanted(b, WATCH);
+    set_safe_zone(a, 5);
+    set_protected(b, true);
+    set_disguise(a, SMUGGLERS);
     add_faction_membership(a, GUILD, 0);
     count(checks)
 }
@@ -145,11 +153,15 @@ fn third(a, b) {
         list_agreements(a).len() == 0,
         read_wanted(b, WATCH) == (),
         relation_of(a, b) == "neutral",
+        may_hurt(a, b) == false,
         members.len() == 2,
         members.some(|own| own.faction == GUILD),
     ];
     remove_faction(GUILD);
     remove_faction_membership(a, WATCH);
+    set_safe_zone(a, 0);
+    set_protected(b, false);
+    clear_disguise(a);
     set_group(b, 0);
     count(checks)
 }
@@ -178,20 +190,23 @@ fn on_event(ctx) {
 
 const TESTS: [&str; 4] = ["test.first", "test.second", "test.third", "test.fourth"];
 /// How many answers of each test have to be right.
-const WANTED: [i64; 4] = [10, 12, 7, 3];
+const WANTED: [i64; 4] = [11, 13, 8, 3];
 
 /// What the mods hear, and how often.
-const HEARD: [(&str, i64); 15] = [
+const HEARD: [(&str, i64); 18] = [
     ("faction.membership.changed", 4),
-    ("faction.reputation.changed", 2),
+    ("faction.reputation.changed", 4),
     ("faction.rank.changed", 1),
     ("faction.relation.changed", 1),
     ("faction.created", 1),
     ("faction.removed", 1),
+    ("faction.disguise.changed", 2),
     ("relation.agreement.started", 1),
     ("relation.agreement.ended", 1),
     ("relation.wanted.changed", 2),
     ("relation.group.changed", 2),
+    ("relation.safe_zone.changed", 2),
+    ("relation.protected.changed", 2),
     ("reputation", 1),
     ("rank", 1),
     ("member", 1),
@@ -226,7 +241,11 @@ fn uses(id: &str, root: PathBuf) -> Result<(bool, String), String> {
         ledger.reputations.len(),
         ledger.relations.len(),
         ledger.members.len() + ledger.wanted.len() + ledger.agreements.len(),
-        ledger.groups.len() + ledger.made.len(),
+        ledger.groups.len()
+            + ledger.made.len()
+            + ledger.safe_zones.len()
+            + ledger.protected.len()
+            + ledger.disguises.len(),
     );
     let costs = game.world.mod_costs();
     let cost = costs.into_iter().find(|cost| cost.mod_id == id);

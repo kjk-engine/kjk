@@ -253,8 +253,8 @@ quests = "world"
 | `absent` | `"stays"`, `"disappears"`, `"sleeps_aboard"` or `"companion"` | What happens to the character of a player who is away. It stands where it was, or it is gone, or it sleeps aboard its ship, or it follows its group as a companion. The default is `"stays"`. |
 | `new_module` | `"everybody"`, `"place"` or `"group"` | Whom the script function `StartNewModule` moves. The default is `"everybody"`, as in KOTOR. |
 | `save_every_min` | 1 to 1,440 | The host saves the world by itself after this many minutes. |
-| `helpers` | `"free"`, `"joins"` or `"refused"` | What happens when a third character heals or helps one side of a duel or a war. Nothing happens, or the helper joins that side, or the help is refused. The default is `"free"`. |
-| `agreements` | `"asked"` or `"free"` | With `"asked"` two players have to accept a duel or a war before it starts. The default is `"asked"`. |
+| `helpers` | `"free"`, `"joins"` or `"refused"` | What happens when a third character heals or helps one side of a duel or a war. Nothing happens, or the helper joins that side, or the help is refused. The default is `"free"`. `factions.md` explains it under "Helpers". |
+| `agreements` | `"asked"` or `"free"` | With `"asked"` the players of both sides have to accept a duel or a war before it starts. The default is `"asked"`. |
 
 A character from another world can only come in when the project has this section. It says what the
 character may bring along.

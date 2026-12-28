@@ -110,6 +110,17 @@ impl<'a> Gate<'a> {
         }
     }
 
+    /// Whether a stim dart may help party member `member`. The droid helps for the party's leader.
+    /// It does not help a rival of the leader, such as the other fighter of a duel, and the rules
+    /// of a duel or a war can refuse the help of others.
+    pub fn helps(&self, member: SimId) -> bool {
+        let Some((leader, standing)) = self.leader.zip(self.rules.repute) else {
+            return true;
+        };
+        let changed = standing.adjusted();
+        !changed.parts(leader.0, member.0) && changed.lets_help(leader.0, member.0)
+    }
+
     /// Whether party member `member` fights a creature the gate protects
     /// (it targets the member, or the member it): a duel, its fighter's
     /// alone.

@@ -1229,7 +1229,7 @@ impl Engine<'_> {
             let standing = self.view.module.repute.with(&self.state.reputation);
             return Some(match crate::module::relation(Some(standing), from, to) {
                 Relation::Itself | Relation::Party => Regard::Friend,
-                Relation::Outsider { .. } => Regard::Neutral,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => Regard::Neutral,
                 Relation::Hostile => Regard::Enemy,
             });
         }

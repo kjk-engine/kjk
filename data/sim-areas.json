@@ -76,6 +76,7 @@
       "world/mod_interact",
       "world/mod_prices",
       "world/mod_screens",
+      "world/mod_sync",
       "world/mod_systems",
       "trade_desk"
     ],

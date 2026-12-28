@@ -62,12 +62,16 @@ fn first(count: &mut Count, a: u32, b: u32) -> Result<(), i32> {
     count.check(faction::of_character(a, &mut [MemberRow::default(); 2])? == 0)?;
     count.check(faction::regard(a, b)? == Some(Regard::Friend))?;
     count.check(faction::regard(a, a)? == Some(Regard::Itself))?;
+    let hurts = (faction::may_hurt(a, b)?, faction::may_hurt(a, NOBODY)?);
+    count.check(hurts == (Some(false), None))?;
     count.check(faction::agreements(one, 0, &mut [AgreementRow::default(); 2])? == 0)?;
     count.check(faction::wanted(other, WATCH)?.is_none())?;
     count.check(faction::group(a)? == Some(0) && faction::group(NOBODY)?.is_none())?;
 
     faction::join(a, WATCH, 0)?;
-    faction::add_reputation_of(one, WATCH, 300, 20)?;
+    faction::add_reputation_of(one, WATCH, 100, 0)?;
+    faction::add_fame(one, WATCH, 200)?;
+    faction::add_infamy(one, WATCH, 20)?;
     faction::set_relation(WATCH, SMUGGLERS, 600)?;
     let ends = Ends {
         seconds: 3600,
@@ -97,6 +101,7 @@ fn second(count: &mut Count, a: u32, b: u32) -> Result<(), i32> {
     let is_watch = faction::of_character(a, &mut members)? == 1 && members[0].faction == WATCH;
     count.check(is_watch && members[0].rank == 0)?;
     count.check(faction::regard(a, b)? == Some(Regard::Enemy))?;
+    count.check(faction::may_hurt(a, b)? == Some(true))?;
     let mut rows = [AgreementRow::default(); 2];
     let is_one = faction::agreements(one, 0, &mut rows)? == 1;
     let row = rows[0];
@@ -112,6 +117,9 @@ fn second(count: &mut Count, a: u32, b: u32) -> Result<(), i32> {
     faction::set_rank(a, WATCH, 1)?;
     faction::end(1)?;
     faction::clear_wanted(other, WATCH)?;
+    faction::set_safe_zone(a, 5)?;
+    faction::set_protected(b, true)?;
+    faction::set_disguise(a, SMUGGLERS)?;
     faction::join(a, name_number(GUILD), 0)
 }
 
@@ -122,12 +130,16 @@ fn third(count: &mut Count, a: u32, b: u32) -> Result<(), i32> {
     count.check(faction::agreements(one, 0, &mut [AgreementRow::default(); 2])? == 0)?;
     count.check(faction::wanted(other, WATCH)?.is_none())?;
     count.check(faction::regard(a, b)? == Some(Regard::Neutral))?;
+    count.check(faction::may_hurt(a, b)? == Some(false))?;
     // Only as many rows as there is room for are written.
     count.check(faction::of_character(a, &mut [MemberRow::default(); 4])? == 2)?;
     count.check(faction::of_character(a, &mut [MemberRow::default(); 1])? == 1)?;
 
     faction::remove(name_number(GUILD))?;
     faction::leave(a, WATCH)?;
+    faction::set_safe_zone(a, 0)?;
+    faction::set_protected(b, false)?;
+    faction::clear_disguise(a)?;
     faction::set_group(b, 0)
 }
 

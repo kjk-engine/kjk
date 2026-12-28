@@ -723,11 +723,11 @@ fn thrown(
     ];
 }
 
-use sim_world::Heals;
 #[cfg(feature = "probes")]
 use sim_world::Sides;
 use sim_world::Targets;
 use sim_world::combat::damage::held_with_rules;
+use sim_world::{Heal, Heals};
 
 fn held(sheet: &Sheet, fighter: &Fighter) -> crate::combat::Weapon {
     held_with_rules(sheet, fighter, &rules::DEFAULTS)

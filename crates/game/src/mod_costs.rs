@@ -72,6 +72,8 @@ pub(crate) struct Line {
     /// that changed in every tick.
     pub(crate) most_synced: u64,
     pub(crate) every_tick: Vec<String>,
+    /// The functions that used more than half of what one call may use, each as a sentence.
+    pub(crate) heavy: Vec<String>,
 }
 
 /// What the last failed call of a mod said.
@@ -157,6 +159,11 @@ impl Watch {
                      the game sends it to every player again and again."
                 ));
             }
+            let is_new =
+                |function: &str| before.is_none_or(|old| !old.heavy.contains_key(function));
+            let heavy = cost.heavy.keys().zip(cost.heavy_calls());
+            let new = heavy.filter(|(function, _)| is_new(function));
+            said.extend(new.map(|(_, text)| format!("The mod \"{id}\": {text}.")));
         }
         self.older = std::mem::replace(&mut self.newer, now);
         said
@@ -192,6 +199,7 @@ impl Watch {
                 missed_characters: cost.characters.missed,
                 most_synced: cost.synced.most,
                 every_tick: cost.synced.every_tick.iter().cloned().collect(),
+                heavy: cost.heavy_calls(),
             }
         });
         lines.collect()
@@ -250,6 +258,8 @@ pub(crate) fn told(lines: &[Line]) -> Vec<String> {
                 line.every_tick.join(", ")
             ));
         }
+        let heavy = line.heavy.iter();
+        said.extend(heavy.map(|text| format!("  In its code, {text}")));
         if let Some(fault) = &line.last_fault {
             said.push(format!("  The last failed call said: {fault}"));
         }
@@ -277,6 +287,7 @@ pub(crate) fn facts(lines: &[Line]) -> serde_json::Value {
             "most_fuel_of_a_call": line.most_fuel,
             "most_synced_bytes_in_a_second": line.most_synced,
             "synced_every_tick": line.every_tick,
+            "calls_above_half_of_a_limit": line.heavy,
         })
     });
     mods.collect()

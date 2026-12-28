@@ -461,6 +461,21 @@ impl Level {
         hooks
     }
 
+    /// The mods whose versions a save of this level keeps, and the crates in native code that have
+    /// a version of their own (`NativeHooks::schema_version`).
+    pub(crate) fn saved_records(&self) -> Vec<sim_core::cold_cx::SavedModRecord> {
+        let mut records = self
+            .mods()
+            .map_or_else(Vec::new, |mods| mods.mod_records().to_vec());
+        let plugins = self.stage_plugins();
+        let native = plugins.iter().filter_map(|plugin| plugin.hooks());
+        let native = native.filter(|native| native.schema_version > 0);
+        records.extend(
+            native.map(|native| crate::hooks::native_record(&native.id, native.schema_version)),
+        );
+        records
+    }
+
     /// Whether the mods of the level work with `most` active areas at once. The error names those
     /// that do not say so in their `mod.toml` (`[streaming].multi_cell`).
     pub fn check_areas(&self, most: u8) -> Result<(), InstallError> {

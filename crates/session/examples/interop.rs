@@ -1,6 +1,7 @@
 //! Runs the checks of what mods hear and tell each other alone, without the game. The arguments
 //! are the folder with the built modules of `samples/mods/bounty-prices`,
-//! `samples/mods/dynamic-economy` and `samples/mods/stealth-takedown`, and the guests `relay`,
+//! `samples/mods/dynamic-economy`, `samples/mods/faction-ledger` and
+//! `samples/mods/stealth-takedown`, and the guests `relay`,
 //! `broker`, `arbiter`, `warden`, `usher`, `throng` and `painter`:
 //! `cargo run --release -p session --features probes --example interop -- FOLDER`
 //!
@@ -22,6 +23,7 @@ fn main() -> ExitCode {
     let mut all = String::new();
     let modules = session::interop_probes::Modules {
         prices: folder.join("bounty_prices.wasm"),
+        guilds: folder.join("faction_ledger.wasm"),
         relay: folder.join("relay.wasm"),
         broker: folder.join("broker.wasm"),
         arbiter: folder.join("arbiter.wasm"),

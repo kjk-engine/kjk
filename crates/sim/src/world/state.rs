@@ -870,10 +870,15 @@ impl SimWorld {
             let own = hooks.costs.get(index);
             let of_models = models.iter().filter(|model| model.mod_index == *index);
             let meters = own.into_iter().chain(of_models.map(|model| &model.meter));
+            let mut heavy = sim_core::costs::Heavy::new();
+            for meter in meters.clone() {
+                sim_core::costs::join_heavy(&mut heavy, meter.heavy());
+            }
             crate::events::ModCost {
                 mod_index: *index,
                 mod_id: id.clone(),
                 cost: meters.map(|meter| meter.read()).sum(),
+                heavy,
                 events: tallies
                     .0
                     .get(index)
@@ -2090,10 +2095,7 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::SimPlugin>]) -> Sched
         staged(bars::settle, Stage::StoryBars),
         staged(super::mod_systems::mod_systems, Stage::ModSystems),
         staged(mod_events, Stage::ModEvents),
-        staged(
-            (mod_mirror, super::mod_sync::count).chain(),
-            Stage::ModMirror,
-        ),
+        staged(mod_mirror, Stage::ModMirror),
     ));
 
     fn core<M>(
@@ -2285,15 +2287,14 @@ fn players_and_vehicles(world: &World) -> std::collections::BTreeSet<SimId> {
 /// copies `AuthorityOnly` component tables into their paired `AllPeers` mirror
 /// tables on a hash-staggered `(tick + phase) % k == 0` cadence so high-churn
 /// mod state stays inside single-MTU deltas while keeping `Parts::hash() == Snapshot::hash()`.
+/// After that it counts what the mods changed in this tick ([`super::mod_sync`]).
 fn mod_mirror(
     clock: Res<Clock>,
     party: Res<party::PartyState>,
     hooks: Res<crate::hooks::Hooks>,
     mut tables: ResMut<crate::components::ModComponentTables>,
+    mut tallies: ResMut<super::mod_sync::SyncTallies>,
 ) {
-    if hooks.mirrors.is_empty() {
-        return;
-    }
     let dt_ms = u64::from(clock.msec.max(1));
     // A zero-time step copies every mirror at once, so a pause-safe action's
     // change reaches the other players before the game resumes.
@@ -2320,6 +2321,7 @@ fn mod_mirror(
             period_ticks,
         );
     }
+    super::mod_sync::count(&clock, &mut tables, &mut tallies);
 }
 
 /// Builds the immutable `Arc`-backed [`sim_world::CombatLevel`] resource from a

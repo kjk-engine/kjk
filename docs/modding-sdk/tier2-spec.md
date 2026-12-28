@@ -17,7 +17,7 @@ Three samples belong to this document.
 - `samples/mods/bounty-board` is a script. It pays a reward when certain creatures die.
 - `samples/mods/bounty-prices` is a WebAssembly module with a service. The Bounty Board asks it
   how much a bounty is worth.
-- `samples/mods/faction-ledger` is a script. It adds three guilds with ranks, and a screen that
+- `samples/mods/faction-ledger` is a script with a small module for its prices. It adds three guilds with ranks, and a screen that
   shows them.
 
 ## The manifest

@@ -172,6 +172,7 @@ const GROUPS: &[Group] = &[
     ("shadow cutouts", game_render::shadow_tiles::probes),
     ("room queries", kjk_game::room_query_probes),
     ("autosave", kjk_game::sim_host::autosave_probes),
+    ("save thread", kjk_game::sim_host::save_thread_probes),
     ("solo reload", kjk_game::solo_reload_probes),
     (
         "perfect-block slow motion",

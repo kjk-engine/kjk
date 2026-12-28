@@ -44,7 +44,7 @@ fn screens_mut(world: &mut World) -> &mut BTreeMap<u8, OpenScreen> {
 }
 
 /// The characters that players play in this area, with the seats of the players.
-fn players(world: &World) -> Vec<(Seat, SimId)> {
+pub(super) fn players(world: &World) -> Vec<(Seat, SimId)> {
     let lent = super::lent(&world.resource::<Scripts>().state.party);
     // The components are known as soon as the world has done a tick.
     let Some(mut people) = world.try_query::<(&Id, Option<&Avatar>)>() else {

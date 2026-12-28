@@ -116,6 +116,9 @@ impl GuestHandle {
         if calls > 0 {
             let nanos = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
             self.0.meter.add(calls, guest.fuel_used(), nanos);
+            if let Some((function, peak)) = guest.last_call() {
+                self.0.meter.used(function, peak);
+            }
         }
         out
     }

@@ -1244,6 +1244,11 @@ struct Authority {
     autosave_asked: bool,
     /// The save that another thread writes now.
     writing: Option<Writing>,
+    /// Where the saves go instead of the player's folder. Only a check sets it.
+    saves: Option<std::path::PathBuf>,
+    /// The next save waits for this before it is written. Only a check sets it.
+    #[cfg(feature = "probes")]
+    save_gate: Option<Arc<std::sync::Mutex<()>>>,
     /// The music's volume a script set (`SetMusicVolume`), not yet taken by
     /// `script_music`.
     music_asked: Option<f32>,
@@ -1867,6 +1872,9 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             flight,
             autosave_asked: false,
             writing: None,
+            saves: None,
+            #[cfg(feature = "probes")]
+            save_gate: None,
             music_asked: None,
             rules,
             damage_taken,
@@ -3146,17 +3154,22 @@ fn store(
     }
     let level = authority.world.level().clone();
     let save = authority.save_of(snapshot);
-    let task = task_of(save, level, slot, (name, area), made)?;
+    let root = authority.saves.clone();
+    #[cfg_attr(not(feature = "probes"), expect(unused_mut))]
+    let mut task = task_of((save, level), (root, slot), (name, area), made)?;
+    #[cfg(feature = "probes")]
+    {
+        task.gate = authority.save_gate.take();
+    }
     authority.writing = Some(Writing::start(task, asker)?);
     Ok(())
 }
 
-/// What the thread for saves needs to write `save`, whose level is `level`, into `slot`, with its
-/// name and the area it shows.
+/// What the thread for saves needs to write `save`, whose level is `level`, into `slot` of the
+/// folder `root`, with its name and the area it shows. Without a `root` it is the player's folder.
 pub(crate) fn task_of(
-    save: Save,
-    level: Level,
-    slot: Slot,
+    (save, level): (Save, Level),
+    (root, slot): (Option<std::path::PathBuf>, Slot),
     (name, area): (String, String),
     made: Recorded,
 ) -> Result<Task, String> {
@@ -3191,10 +3204,12 @@ pub(crate) fn task_of(
     Ok(Task {
         save,
         level,
-        root: crate::save_view::folder().ok_or("no folder for saves here")?,
+        root: (root.or_else(crate::save_view::folder)).ok_or("no folder for saves here")?,
         slot,
         meta,
         shot: made.shot,
+        #[cfg(feature = "probes")]
+        gate: None,
     })
 }
 
@@ -3295,6 +3310,193 @@ pub fn slow_motion_probes() -> sim::probe::Checks {
     )]
 }
 
+/// A host that plays `world` alone, without a window and without a system, for the checks. Its run
+/// folder is `dir`.
+#[cfg(feature = "probes")]
+fn app_of(dir: &std::path::Path, world: SimWorld) -> Result<App, String> {
+    let mut app = App::new();
+    app.insert_resource(Headless(true))
+        .init_resource::<Time<Real>>()
+        .init_resource::<AnimationTime>()
+        .init_resource::<HeldTick>()
+        .init_resource::<WorldTick>()
+        .init_resource::<DumpFacts>()
+        .init_resource::<ModuleRequest>()
+        .init_resource::<Waited>()
+        .init_resource::<Frozen>()
+        .init_resource::<MenuHush>()
+        .init_resource::<ReloadRequest>()
+        .init_resource::<VehicleReload>()
+        .init_resource::<ModCostsAsked>()
+        .init_resource::<CameraAim>()
+        .init_resource::<crate::preload::PreloadIntent>()
+        .init_resource::<States>()
+        .insert_resource(RunFolder(dir.to_path_buf()));
+
+    let setup = SimSetup {
+        setup: Setup {
+            world: sim::WorldConfig::one_seat(),
+            rate: TickRate::default(),
+            pilot: 1,
+        },
+        level: Level::arena(),
+        driver: Driver::Player(None),
+        aim: None,
+        recording: None,
+        world: Some(world),
+        lifecycle: None,
+        net: Net::Solo,
+        seat: Seat(0),
+        step_policy: StepPolicy {
+            batch: true,
+            async_queue: true,
+            landing: Landing::Always,
+        },
+        rules: Arc::new(rules::RuleBook::defaults()),
+        mod_inputs: session::mod_hooks::ModInputs::default(),
+        view_profile: None,
+    };
+    install(app.world_mut(), setup)?;
+    Ok(app)
+}
+
+/// The saves that another thread writes (`save_thread`), with the system that the game has. One is
+/// asked for while the last one is still being written, and one cannot be written.
+#[cfg(feature = "probes")]
+pub fn save_thread_probes() -> sim::probe::Checks {
+    vec![
+        (
+            "a save waits for the one before it",
+            in_a_folder("waits", saves_in_turn),
+        ),
+        (
+            "a save that fails is told to the player",
+            in_a_folder("fails", failed_save),
+        ),
+    ]
+}
+
+/// Runs a check in a new folder, which is gone afterwards.
+#[cfg(feature = "probes")]
+fn in_a_folder(
+    tag: &str,
+    run: impl FnOnce(&std::path::Path) -> Result<String, String>,
+) -> Result<String, String> {
+    let dir = std::env::temp_dir().join(format!("kjk-save-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let done = run(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    done
+}
+
+/// A host with the system that saves, as in a game with a window. The saves go to `saves`.
+#[cfg(feature = "probes")]
+fn saving_app(dir: &std::path::Path, saves: std::path::PathBuf) -> Result<App, String> {
+    let world = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena())
+        .map_err(|error| error.to_string())?;
+    let mut app = app_of(dir, world)?;
+    app.insert_resource(Headless(false))
+        .init_resource::<crate::save_view::SaveRequest>()
+        .init_resource::<crate::save_view::SaveOutcome>()
+        .init_resource::<crate::save_view::Autosaved>()
+        .add_systems(Update, save_world);
+    app.world_mut().resource_mut::<Authority>().saves = Some(saves);
+    Ok(app)
+}
+
+/// Asks for a save with this name, as the Save screen does.
+#[cfg(feature = "probes")]
+fn ask_for_save(app: &mut App, name: &str) {
+    let asked = crate::save_view::Asked {
+        shot: None,
+        slot: None,
+        name: name.to_string(),
+        area: "Probe".to_string(),
+        on_screen: true,
+        party: Vec::new(),
+    };
+    app.world_mut()
+        .resource_mut::<crate::save_view::SaveRequest>()
+        .0 = Some(asked);
+}
+
+/// Runs frames until the player hears of a save, for at most 20 seconds.
+#[cfg(feature = "probes")]
+fn hear_of_save(app: &mut App) -> Result<crate::save_view::Saved, String> {
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_secs(20) {
+        app.update();
+        let mut outcome = app
+            .world_mut()
+            .resource_mut::<crate::save_view::SaveOutcome>();
+        if let Some(saved) = outcome.0.take() {
+            return Ok(saved);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Err("the player heard nothing of the save for 20 seconds".to_string())
+}
+
+#[cfg(feature = "probes")]
+fn saves_in_turn(dir: &std::path::Path) -> Result<String, String> {
+    let root = dir.join("saves");
+    let mut app = saving_app(dir, root.clone())?;
+    // The first save cannot go on until the check lets it.
+    let gate = Arc::new(std::sync::Mutex::new(()));
+    app.world_mut().resource_mut::<Authority>().save_gate = Some(Arc::clone(&gate));
+    let closed = gate.lock().map_err(|error| error.to_string())?;
+    ask_for_save(&mut app, "first");
+    app.update();
+    ask_for_save(&mut app, "second");
+    for _ in 0..20 {
+        app.update();
+    }
+    let world = app.world();
+    let waits = world
+        .resource::<crate::save_view::SaveRequest>()
+        .0
+        .is_some();
+    let is_quiet = world
+        .resource::<crate::save_view::SaveOutcome>()
+        .0
+        .is_none();
+    drop(closed);
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        let id = hear_of_save(&mut app)?.result?;
+        let (save, meta) = saves::read(&root, &id)?;
+        names.push((meta.name, save.snapshot.entities.len()));
+    }
+    let kept: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
+    sim::probe::check(
+        waits && is_quiet && kept == ["first", "second"],
+        format!(
+            "While the first save was being written the second one waited: {waits}, and the player heard nothing: {is_quiet}. The saves on the disk, each with its number of entities, are {names:?}."
+        ),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn failed_save(dir: &std::path::Path) -> Result<String, String> {
+    // No folder can be made where a file is.
+    let file = dir.join("a-file");
+    std::fs::write(&file, b"no folder").map_err(|error| error.to_string())?;
+    let mut app = saving_app(dir, file)?;
+    ask_for_save(&mut app, "lost");
+    let lost = hear_of_save(&mut app)?;
+    let why = lost.result.err().unwrap_or_default();
+    app.world_mut().resource_mut::<Authority>().saves = Some(dir.join("saves"));
+    ask_for_save(&mut app, "next");
+    let next = hear_of_save(&mut app)?.result;
+    sim::probe::check(
+        !why.is_empty() && lost.on_screen && next.is_ok(),
+        format!(
+            "The player heard on the Save screen: {why:?}. The next save, in a folder that exists, gave {next:?}."
+        ),
+    )
+}
+
 /// `ViewClock` unit probes plus host-level `sim_host::advance` probes verifying
 /// async presentation when `Snapshot::time_ms` diverges from `rate.time_ms(tick)`
 /// (reloaded saves, repeated pauses).
@@ -3330,49 +3532,7 @@ fn probe_host_clock_offset(
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
 
-    let mut app = App::new();
-    app.insert_resource(Headless(true))
-        .init_resource::<Time<Real>>()
-        .init_resource::<AnimationTime>()
-        .init_resource::<HeldTick>()
-        .init_resource::<WorldTick>()
-        .init_resource::<DumpFacts>()
-        .init_resource::<ModuleRequest>()
-        .init_resource::<Waited>()
-        .init_resource::<Frozen>()
-        .init_resource::<MenuHush>()
-        .init_resource::<ReloadRequest>()
-        .init_resource::<VehicleReload>()
-        .init_resource::<ModCostsAsked>()
-        .init_resource::<CameraAim>()
-        .init_resource::<crate::preload::PreloadIntent>()
-        .init_resource::<States>()
-        .insert_resource(RunFolder(dir.clone()));
-
-    let setup = SimSetup {
-        setup: Setup {
-            world: sim::WorldConfig::one_seat(),
-            rate: TickRate::default(),
-            pilot: 1,
-        },
-        level: Level::arena(),
-        driver: Driver::Player(None),
-        aim: None,
-        recording: None,
-        world: Some(world),
-        lifecycle: None,
-        net: Net::Solo,
-        seat: Seat(0),
-        step_policy: StepPolicy {
-            batch: true,
-            async_queue: true,
-            landing: Landing::Always,
-        },
-        rules: Arc::new(rules::RuleBook::defaults()),
-        mod_inputs: session::mod_hooks::ModInputs::default(),
-        view_profile: None,
-    };
-    install(app.world_mut(), setup)?;
+    let mut app = app_of(&dir, world)?;
     app.add_systems(Update, advance);
 
     let mut playing_frames = 0usize;
