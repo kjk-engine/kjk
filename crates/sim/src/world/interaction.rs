@@ -706,7 +706,7 @@ pub(crate) fn near_doors(level: &Level, origin: [f32; 3], maxs_z: f32) -> Vec<u3
 /// Whether a player at `origin` (units) standing `maxs_z` tall is within
 /// `by` units of door `index`: its box, that much larger all round,
 /// overlaps the door's closed shape.
-pub(crate) fn near_door(level: &Level, index: u32, origin: [f32; 3], maxs_z: f32, by: f32) -> bool {
+pub fn near_door(level: &Level, index: u32, origin: [f32; 3], maxs_z: f32, by: f32) -> bool {
     let Some(built) = level.collision.level() else {
         return false;
     };

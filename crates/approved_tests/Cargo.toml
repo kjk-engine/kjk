@@ -87,6 +87,7 @@ syn = { workspace = true, features = ["visit"] }
 session.workspace = true
 store.workspace = true
 sim = { workspace = true, features = ["probes"] }
+sim_probes.workspace = true
 sim_core.workspace = true
 studio_core.workspace = true
 tracing.workspace = true

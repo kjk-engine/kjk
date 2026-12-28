@@ -42,6 +42,7 @@ original_hook = { workspace = true, optional = true }
 ui.workspace = true
 # The screens' checks (`kjk gui probes`).
 ui_probes = { workspace = true, optional = true }
+sim_probes = { workspace = true, optional = true }
 # The sessions with several cells (`kjk net probes`).
 universe_host = { workspace = true, optional = true }
 fmt_ja.workspace = true
@@ -112,6 +113,7 @@ probes = [
     "console/probes",
     "dep:original_hook",
     "dep:sha2",
+    "dep:sim_probes",
     "dep:ui_probes",
     "dep:universe_host",
     "universe_host/probes",

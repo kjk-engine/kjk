@@ -21,6 +21,8 @@ use super::dialogue::{
 use super::state::State;
 use crate::wire::{Reader, Writer};
 
+pub use crate::probe::conversation;
+
 fn check(name: &'static str, ok: bool, detail: String) -> Check {
     Check { name, ok, detail }
 }
@@ -299,55 +301,6 @@ fn answers() -> Check {
         && counts.windows(2).all(|pair| pair[0] != pair[1])
         && counts[4] == counts[0];
     check("answers", ok, format!("counts {counts:?}"))
-}
-
-/// A conversation with every field set (a party one, locked, its listener
-/// `ObjectId(2)`, filmed from a default angle with locks on its turns).
-pub fn conversation() -> Conversation {
-    Conversation {
-        id: 3,
-        dialog: "end_trask01".into(),
-        owner: ObjectId(7),
-        pc: ObjectId(1),
-        asker: ObjectId(2),
-        partner: ObjectId(8),
-        entry: 55,
-        speaker: ObjectId(7),
-        replies: vec![74, 72],
-        shown_ms: 1310,
-        until_ms: u64::MAX,
-        auto: false,
-        paused: true,
-        marks: BTreeMap::from([(1, 1), (2, 0)]),
-        camera: 17,
-        listener: ObjectId(2),
-        joined: vec![ObjectId(4), ObjectId(5)],
-        party: true,
-        locked: true,
-        runs_on: false,
-        asking: ObjectId(4),
-        waits_for: ObjectId(6),
-        dealt: ObjectId(5),
-        angle: 2,
-        cursor: 5,
-        step: 3,
-        forward: true,
-        defaults_seen: true,
-        angles: vec![(55, 2), (0x8000 | 74, 1)],
-        voice_cursor: 11,
-        voices: vec![(55, 3)],
-        listener_now: ObjectId(2),
-        pair: (ObjectId(7), ObjectId(4)),
-        lock_turn: vec![ObjectId(7)],
-        lock_head: vec![ObjectId(2), ObjectId(4)],
-        clip_from_ms: 1250,
-        chosen: Some(crate::script::dialogue::Chosen {
-            nth: 1,
-            by: ObjectId(4),
-            from_ms: 1400,
-            until_ms: 2900,
-        }),
-    }
 }
 
 fn told() -> Told {

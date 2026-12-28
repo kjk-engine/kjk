@@ -199,8 +199,3 @@ fn read_ticks(
     input.finish()?;
     Ok((ticks, at))
 }
-
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::probes;

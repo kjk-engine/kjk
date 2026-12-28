@@ -1993,7 +1993,7 @@ pub(super) fn break_fragile(fighter: &mut Fighter, now: u64) -> bool {
 /// weapon whose enhancement is below its power. A limit is drained by the
 /// whole blow first, whatever its power: one the blow spends ends the
 /// effect, and takes off only what was left of it.
-pub(super) fn reduced(
+pub fn reduced(
     fighter: &mut Fighter,
     damage: i32,
     (row, enhancement): (Option<u8>, u8),
@@ -2028,11 +2028,7 @@ pub(super) fn reduced(
 /// points and its bonus (`rules::force_effects::damage_shield`), of its
 /// damage type's row (the highest flag set; none past the rows).
 #[cfg(feature = "probes")]
-pub(super) fn shield_blow(
-    shield: &effects::Lasting,
-    hit: Hit,
-    rng: &mut crate::rng::SimRng,
-) -> Hit {
+pub fn shield_blow(shield: &effects::Lasting, hit: Hit, rng: &mut crate::rng::SimRng) -> Hit {
     shield_blow_with_rules(shield, hit, rng, &rules::DEFAULTS)
 }
 

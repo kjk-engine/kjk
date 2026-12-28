@@ -23,8 +23,6 @@ use crate::combat::items::{self, Carried};
 use crate::combat::sheet::{DAMAGE_TYPES, Guards, Weapon};
 use crate::wire::{DecodeError, Reader, Writer};
 
-#[cfg(feature = "probes")]
-pub mod probes;
 pub mod properties;
 pub mod workshop;
 
@@ -917,7 +915,7 @@ impl Goods {
             .map_or(cost, |(_, multiplier)| multiplied(cost, *multiplier))
     }
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         out.u32(self.gold as u32);
         out.u32(self.items.len() as u32);
         for (id, item) in &self.items {
@@ -953,7 +951,7 @@ impl Goods {
         }
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Goods, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<Goods, DecodeError> {
         let gold = input.u32()? as i32;
         let mut items: Vec<(u32, Item)> = Vec::new();
         for _ in 0..input.u32()? {

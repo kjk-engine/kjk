@@ -356,6 +356,7 @@ dependencies = [
  "shader_lookdev",
  "sim",
  "sim_core",
+ "sim_probes",
  "skrifa",
  "store",
  "studio_core",
@@ -4054,6 +4055,7 @@ dependencies = [
  "serde_json",
  "session",
  "sim",
+ "sim_probes",
  "ui",
  "vfs",
 ]
@@ -5022,6 +5024,7 @@ dependencies = [
  "session",
  "sha2",
  "sim",
+ "sim_probes",
  "store",
  "studio_core",
  "ui",
@@ -7668,6 +7671,19 @@ version = "0.0.0"
 dependencies = [
  "combat_builtin",
  "sim",
+]
+
+[[package]]
+name = "sim_probes"
+version = "0.0.0"
+dependencies = [
+ "bevy_ecs",
+ "collision",
+ "fmt_odyssey",
+ "rules",
+ "script_ncs",
+ "sim",
+ "sim_world",
 ]
 
 [[package]]

@@ -320,7 +320,7 @@ pub(super) fn engaged_stop_watching(step: &mut Step) {
 /// end script run for `runs_for`, as a script would ask it between steps
 /// (the probes' tables).
 #[cfg(feature = "probes")]
-pub(crate) fn deal(
+pub fn deal(
     world: &mut crate::SimWorld,
     (player, runs_for): (u32, u32),
     deck: i32,

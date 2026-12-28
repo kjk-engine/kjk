@@ -241,7 +241,7 @@ pub(super) fn stealth_loss(view: &View, state: &mut State) {
 }
 
 /// Whether `observer` perceives `target` now (sees or hears it).
-pub(crate) fn perceived(state: &State, observer: u32, target: u32) -> bool {
+pub fn perceived(state: &State, observer: u32, target: u32) -> bool {
     state.perceived.get(&observer).is_some_and(|perceived| {
         perceived.seen.contains(&target) || perceived.heard.contains(&target)
     })
