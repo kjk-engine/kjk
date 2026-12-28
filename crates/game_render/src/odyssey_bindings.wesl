@@ -474,6 +474,45 @@ struct WeatherParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(40) var puddle_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(41) var puddle_sampler: sampler;
 }
+// The sun outside of a ship (`kjk_game::exterior_sun::ExteriorSun`), bound
+// only for a material in the rooms of a ship. All places in it are along the
+// axes of the ship.
+@if(EXTERIOR_SUN) {
+// A window that the sun shines through.
+struct SunWindow {
+    // xyz the middle. w how far along the ray to the sun the boxes in its
+    // list are known, in metres.
+    middle: vec4<f32>,
+    // xyz half of its size. It has no limit across the glass.
+    half_size: vec4<f32>,
+    // A point is `w - dot(xyz, point)` metres from the glass along the way
+    // to the sun.
+    plane: vec4<f32>,
+    // x the first box that can shade what this window lights, y how many.
+    list: vec4<u32>,
+}
+// A wall or a piece of furniture.
+struct SunBox {
+    middle: vec4<f32>,
+    half_size: vec4<f32>,
+}
+struct ExteriorSun {
+    // A point of the world is at `dot(xyz, point) + w` along each axis of
+    // the ship.
+    to_x: vec4<f32>,
+    to_y: vec4<f32>,
+    to_z: vec4<f32>,
+    // xyz the way to the sun, w half the angle that its disc spans.
+    way: vec4<f32>,
+    // xyz one over each part of the way.
+    inverse: vec4<f32>,
+    // x how many windows there are.
+    counts: vec4<u32>,
+    windows: array<SunWindow, 16>,
+    boxes: array<SunBox, 256>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(44) var<storage, read> exterior_sun: ExteriorSun;
+}
 // The fitted lights' grid (`fitted_lights::grid`, `GRID_WORDS` / 4 long),
 // or one `vec4` of zeros where no area has had fitted lights yet
 // (`fitted_lights::NO_GRID`). A grid whose first word is 0 holds no light,

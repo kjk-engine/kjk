@@ -353,6 +353,69 @@ fn goes_on() -> Result<String, String> {
     )
 }
 
+/// A gunner who fires only at ships that are very close.
+const SHORT_SIGHTED: &str = r#"
+schema = 1
+record = "probe.turrets:gunner/short_sighted"
+[fields]
+range_share = 0.05
+"#;
+
+/// A script gives a turret another gunner, and later the one of the record again.
+fn another_gunner() -> Result<String, String> {
+    const CHANGES: &str = r#"
+    object oShip = GetFirstVehicle();
+    SetVehicleGunner(oShip, "gunner_top", "probe.turrets:gunner/short_sighted");
+    SetVehicleGunner(oShip, "gunner_bottom", "kjk.vehicles:gunner/veteran");
+    SetVehicleGunner(oShip, "gunner_bottom", "probe.turrets:gunner/nobody");
+    SetVehicleGunner(oShip, "pilot", "kjk.vehicles:gunner/veteran");
+    "#;
+    const BACK: &str = r#"SetVehicleGunner(GetFirstVehicle(), "gunner_top", "");"#;
+    let own = parse_record_toml(SHORT_SIGHTED, "short_sighted.rec.toml")?;
+    let records = vehicle_builtin::records()?.with(&[("probe.turrets".to_string(), own)])?;
+    let scripts = [("changes", CHANGES), ("back", BACK)];
+    let level = crate::scripts::level(
+        collision::BoxWorld::new(),
+        checked(&records)?,
+        &scripts,
+        Vec::new(),
+    )?;
+    let mut fight = aboard_of(Drive::in_level(level, true)?, PILOT, 0.0)?;
+    fight.drive.script("changes")?;
+    let refused = fight.drive.log("gunner").len();
+    let gunners = |fight: &mut Fight| -> Result<Vec<Option<InternId>>, String> {
+        let seats = fight.drive.state()?.seats.ok_or("no seats")?;
+        Ok(seats.0.iter().map(|seat| seat.gunner).collect())
+    };
+    let chosen = gunners(&mut fight)?;
+    let named = |name: &str| Some(InternId::of(name));
+    let wanted = [
+        None,
+        None,
+        named("probe.turrets:gunner/short_sighted"),
+        named("kjk.vehicles:gunner/veteran"),
+        None,
+    ];
+    let foe = enemy(&mut fight, [1_500.0, 800.0, 100.0], 210.0)?;
+    let first = defended(&mut fight, foe, 5.0, Command::default())?;
+    let kept = crate::goes_on_in(&mut fight.drive, Command::default())?;
+    fight.drive.script("back")?;
+    let left = gunners(&mut fight)?[usize::from(TOP)];
+    let then = defended(&mut fight, foe, 20.0, Command::default())?;
+    check(
+        chosen == wanted
+            && refused == 2
+            && first.fired[0] == 0
+            && first.fired[1] > 0
+            && left.is_none()
+            && then.fired[0] > 0,
+        format!(
+            "with a gunner who fires only at close ships the top turret fired {} shots in 5 s and the other one {}. With its own gunner the top turret fired {} shots. {refused} changes were refused, and a loaded game is {kept}",
+            first.fired[0], first.fired[1], then.fired[0]
+        ),
+    )
+}
+
 /// The directions of a turret and their steps fit together.
 fn keeps_directions() -> Result<String, String> {
     let mut worst = 0.0_f32;
@@ -382,5 +445,6 @@ pub fn probes() -> Checks {
         ("the ship's own pilot takes over", takes_over()),
         ("a vehicle leaves without its driver", goes_away()),
         ("a saved fight with gunners goes on", goes_on()),
+        ("a script chooses another gunner", another_gunner()),
     ]
 }

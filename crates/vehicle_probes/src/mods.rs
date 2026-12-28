@@ -31,7 +31,7 @@ use crate::{
     BIKE, CELL, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, goes_on_in, heading, holding,
     length,
 };
-use crate::{crowd, customs, display, keys, salvage};
+use crate::{crowd, customs, display, garage, keys, salvage};
 use crate::{level_on, turning};
 
 /// The built modules that the checks need.
@@ -897,6 +897,7 @@ fn orders(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
         "vehicle.created 42 courier",
         "space.object.created mechanic 43 cargo_capsule",
         "change.refused crew_skill seat",
+        "change.refused gunner seat",
         "change.refused dock range",
         "change.refused undock not_now",
         "change.refused unseat room",
@@ -908,7 +909,7 @@ fn orders(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
     let mut wanted = wanted.map(String::from).to_vec();
     wanted.sort();
     Ok((
-        wrong.is_empty() && said == wanted && row[2..] == [21, 0] && faults == 0,
+        wrong.is_empty() && said == wanted && row[2..] == [23, 0] && faults == 0,
         format!(
             "the host took {} requests and {} wrong ones. {}. {}",
             row[2],
@@ -974,6 +975,7 @@ fn on_event(ctx) {
             start_travel(own, "cruise", "kjk.space:body/dantooine");
             unseat_character(ctx.actors[1]);
             set_crew_skill(own, "pilot", 9);
+            set_craft_gunner(own, "pilot", "kjk.vehicles:gunner/veteran");
             create_object(#{
                 object: CAPSULE, near: own, key: 6, y: -200, vel_x: 2, vel_z: 0.5,
                 turn_deg: 45, stays_ms: 60000,
@@ -1071,6 +1073,7 @@ fn escorts(scratch: &Scratch, _: &Modules) -> Result<(bool, String), String> {
     let mut wanted = [
         "vehicle.created 5 courier",
         "change.refused crew_skill seat",
+        "change.refused gunner seat",
         "change.refused dock range",
         "change.refused undock not_now",
         "change.refused unseat room",
@@ -1559,7 +1562,7 @@ type Check = fn(&Scratch, &Modules) -> Result<(bool, String), String>;
 
 /// The checks whose names contain one of the words in `only`. Without a word it is all of them.
 pub fn probes(modules: &Modules, only: &[String]) -> Checks {
-    let all: [(&'static str, Check); 35] = [
+    let all: [(&'static str, Check); 36] = [
         ("a module drives a racer", drives),
         ("a racer goes on after a load and in prediction", repeats),
         ("a handling model that goes wrong", goes_wrong),
@@ -1591,6 +1594,7 @@ pub fn probes(modules: &Modules, only: &[String]) -> Checks {
         ("the scanner display", customs::warns),
         ("a pilot collects cargo", salvage::collects),
         ("the wreck field", salvage::field),
+        ("a garage sells parts", garage::sells),
         ("what a player knows of ships", display::knows),
         ("a module draws star systems", display::stars),
         ("wrong drawing modules are refused", display::refused),

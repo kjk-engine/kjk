@@ -11,6 +11,10 @@
 //! parts of every craft, because the snapshot names them. A part that is broken is
 //! not drawn. A turret turns to where its gunner aims.
 //!
+//! In space a ship can be farther away than the camera sees. Its model then stands nearer and is as
+//! much smaller, so it looks the same. A ship that is seen very small has no model here. It is in
+//! the list [`FarCrafts`], from which the crate `game_space` draws it.
+//!
 //! While the camera is at the eyes of somebody in a seat ([`Cockpit`]), a vehicle whose record has
 //! an inside shows its room, and its own model is hidden with its parts.
 
@@ -22,17 +26,20 @@ use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use kjk_game::exterior_sun::{Rooms, SunlitRooms};
 use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
-use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneSwap};
+use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneCamera, SceneSwap};
+use kjk_game::lights::AreaLight;
 use kjk_game::model_fx::ModelFx;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact};
 use kjk_game::ship_inside;
+use kjk_game::space_bodies::{Far, FarCraft, FarCrafts, SpaceSky};
 use kjk_game::viewer::Placed;
 use sim::craft::CraftSystems;
 use sim::{DetQuat, InternId, SimId, Snapshot};
-use vehicle_api::{HardpointDef, PartDef, VehicleDef, model_place, turned};
+use vehicle_api::{HardpointDef, Inside, PartDef, VehicleDef, model_place, turned};
 use vfs::resolver::Resolver;
 
 use crate::boxes;
@@ -116,6 +123,8 @@ impl Fitted {
 /// What a model is made of when none of its names leads to a model.
 struct Plain {
     boxes: ModelIr,
+    /// The textures of `boxes`.
+    textures: BTreeMap<String, TextureIr>,
     /// Whether the player's log should say that the model is missing.
     warns: bool,
 }
@@ -170,7 +179,9 @@ fn read(
 ) -> Option<Ready> {
     let found = resolver.and_then(|resolver| {
         let model = (names.iter()).find_map(|name| fx_model::load(resolver, name, true))?;
-        let textures = fx_model::textures(resolver, std::iter::once(&model));
+        let mut textures = fx_model::textures(resolver, std::iter::once(&model));
+        // The pieces of a ship that breaks up are dark inside.
+        textures.extend([boxes::paint(boxes::SOOT)]);
         Some(Ready {
             model,
             textures,
@@ -180,15 +191,16 @@ fn read(
     });
     if let (None, false) = (&found, names.is_empty()) {
         let instead = match plain.as_ref().is_some_and(|plain| plain.warns) {
-            true => "so its vehicle is drawn as boxes",
+            true => "so its vehicle is drawn from boxes or shapes",
             false => "so its part is not drawn",
         };
         warn!("the game has no model {}, {instead}", names.join(" or "));
     }
     found.or_else(|| {
+        let plain = plain?;
         Some(Ready {
-            model: plain_model(plain?.boxes),
-            textures: boxes::paints(),
+            model: plain_model(plain.boxes),
+            textures: plain.textures,
             place: Transform::IDENTITY,
             is_plain: true,
         })
@@ -213,6 +225,25 @@ pub fn uninstall(world: &mut World) {
 }
 
 impl Looks {
+    fn ready(&self, class: InternId) -> Option<&Ready> {
+        match self.classes.get(&class)? {
+            Look::Ready(ready) => ready.as_deref(),
+            Look::Loading(_) => None,
+        }
+    }
+
+    /// The model of a kind of vehicle, and where it is in the vehicle. There is none before one of
+    /// them came into view.
+    pub fn model(&self, class: InternId) -> Option<(&Model, Transform)> {
+        let ready = self.ready(class)?;
+        Some((&ready.model, ready.place))
+    }
+
+    /// The textures of that model.
+    pub fn textures(&self, class: InternId) -> Option<&BTreeMap<String, TextureIr>> {
+        self.ready(class).map(|ready| &ready.textures)
+    }
+
     /// Where the node `name` of the model of `craft` is now, seen from the craft. There is none
     /// while the model is read, and none when the craft is drawn as boxes.
     pub fn node(
@@ -288,13 +319,18 @@ pub fn load<H: RenderHub>(
         commands.spawn((axes, Visibility::default())).id()
     });
     let catalog = swap.level.vehicles();
-    let mut spawn = |ready: &Ready| {
+    // The star shines into the rooms of a ship through the windows alone. A ship is in the light
+    // of the star itself, also when somebody sees it from the room of another one.
+    let mut spawn = |ready: &Ready, windowed: bool| {
         looks.seed = looks.seed.wrapping_add(1);
         let models = <H::Models as ModelsParam>::models(&mut models);
         let mut spawning = Spawning {
             spawner: models.spawner(
                 (&ready.textures, None),
-                scene.area_light(),
+                AreaLight {
+                    windowed,
+                    ..scene.area_light()
+                },
                 Batch::default(),
             ),
             hazes: &mut hazes,
@@ -309,17 +345,19 @@ pub fn load<H: RenderHub>(
     let mut old = Vec::new();
     let mut rooms = Vec::new();
     for (id, craft) in &crafts.0 {
-        // The game draws a creature that somebody rides as every creature.
-        let Some(vehicle) =
-            (catalog.vehicle(craft.class)).filter(|vehicle| catalog.mount(vehicle.id).is_none())
-        else {
+        // The game draws a creature that somebody rides as every creature, and somebody who drifts
+        // in space as every character.
+        let is_drawn = |vehicle: &&VehicleDef| {
+            catalog.mount(vehicle.id).is_none() && !vehicle.is_only_people()
+        };
+        let Some(vehicle) = catalog.vehicle(craft.class).filter(is_drawn) else {
             continue;
         };
         if !looks.crafts.contains_key(id) {
             let Some(ready) = model_of(&mut looks.classes, vehicle, &swap) else {
                 continue;
             };
-            let spawned = spawn(ready);
+            let spawned = spawn(ready, false);
             let shown = Shown {
                 class: craft.class,
                 parts: Parts::of(vehicle, &spawned, ready.place.rotation),
@@ -334,16 +372,11 @@ pub fn load<H: RenderHub>(
         let Some(shown) = looks.crafts.get_mut(id) else {
             continue;
         };
-        let inside = (vehicle.record.inside.as_ref()).filter(|_| cockpit.0 == Some(*id));
+        let inside = (vehicle.inside.as_ref()).filter(|_| cockpit.0 == Some(*id));
         match (inside, shown.room.is_some()) {
             (Some(inside), false) => {
-                let (room, textures) = ship_inside::cockpit(inside);
-                shown.room = Some(spawn(&Ready {
-                    model: plain_model(room),
-                    textures,
-                    place: Transform::IDENTITY,
-                    is_plain: false,
-                }));
+                let ready = rooms_of(&mut looks.classes, vehicle, inside);
+                shown.room = ready.map(|ready| spawn(ready, true));
             }
             (None, true) => rooms.extend(shown.room.take()),
             _ => {}
@@ -378,7 +411,7 @@ pub fn load<H: RenderHub>(
                 socket: socket(hardpoint, &shown.spawned.model.placed.ir, shown.place),
                 own: ready.place,
                 turret: gunner.map(|seat| (hardpoint.clone(), seat)),
-                spawned: spawn(ready),
+                spawned: spawn(ready, false),
             };
             shown.fitted.insert(hardpoint.id, fitted);
         }
@@ -406,6 +439,30 @@ fn look(
     }
 }
 
+/// The rooms of `vehicle`. There are none while the light of their lamps is worked out.
+fn rooms_of<'l>(
+    classes: &'l mut BTreeMap<InternId, Look>,
+    vehicle: &VehicleDef,
+    inside: &Arc<Inside>,
+) -> Option<&'l Ready> {
+    look(
+        classes,
+        InternId::of(&format!("{}#inside", vehicle.name)),
+        || {
+            let (id, inside) = (vehicle.id, Arc::clone(inside));
+            AsyncComputeTaskPool::get().spawn(async move {
+                let (rooms, textures) = ship_inside::cockpit(id, &inside);
+                Some(Ready {
+                    model: plain_model(rooms),
+                    textures,
+                    place: Transform::IDENTITY,
+                    is_plain: false,
+                })
+            })
+        },
+    )
+}
+
 /// The model of `vehicle`. There is none while it is read.
 fn model_of<'l>(
     classes: &'l mut BTreeMap<InternId, Look>,
@@ -415,6 +472,9 @@ fn model_of<'l>(
     look(classes, vehicle.id, || {
         let plain = Plain {
             boxes: boxes::of_hull(vehicle),
+            textures: (boxes::paints().into_iter())
+                .chain(crate::outside::textures(vehicle))
+                .collect(),
             warns: true,
         };
         let names: Vec<String> = vehicle.record.model.iter().cloned().collect();
@@ -446,6 +506,7 @@ fn model_in<'l>(
     look(classes, id, || {
         let plain = half.map(|half| Plain {
             boxes: boxes::of_part(half, is_turret),
+            textures: boxes::paints(),
             warns: false,
         });
         let place = place_of(record.model_at, record.model_turn_deg)
@@ -456,36 +517,82 @@ fn model_in<'l>(
     })
 }
 
+/// Half of the size of `vehicle` along its own axes, in metres. The box with this size around the
+/// middle of the vehicle has the whole hull in it.
+fn half_of(vehicle: &VehicleDef) -> Vec3 {
+    let (least, most) = vehicle.bounds;
+    let far = Vec3::from_array(least).abs();
+    far.max(Vec3::from_array(most).abs()).max(Vec3::splat(0.1))
+}
+
 /// Puts every model where its craft is, and moves its wheels or its legs. The
 /// places count from the render origin, which is near the camera, so that a ship
-/// far from the middle of its area does not tremble.
+/// far from the middle of its area does not tremble. The sunlight in the rooms around the
+/// camera moves with them. A ship in space that is far away comes nearer and is smaller.
+#[allow(clippy::too_many_arguments)]
 pub fn place(
     mut looks: ResMut<Looks>,
-    crafts: Res<DrawnCrafts>,
+    (crafts, swap): (Res<DrawnCrafts>, Res<SceneSwap>),
+    mut sunlit: ResMut<SunlitRooms>,
+    (space, mut far): (Res<SpaceSky>, ResMut<FarCrafts>),
     origin: Option<Res<RenderOrigin>>,
     time: Res<Time>,
-    (mut transforms, mut seen): (Query<&mut Transform>, Query<&mut Visibility>),
+    mut moved: ParamSet<(Query<&mut Transform>, Query<&Transform, SceneCamera>)>,
+    mut seen: Query<&mut Visibility>,
 ) {
     let clock = (time.elapsed_secs_f64(), time.delta_secs());
+    let eye = (moved.p1().iter().next())
+        .filter(|_| space.is_space)
+        .map(|eye| game_to_bevy().inverse() * eye.translation);
+    let mut transforms = moved.p0();
+    let catalog = swap.level.vehicles();
+    let mut tiny: Vec<(f32, FarCraft)> = Vec::new();
     for (id, shown) in &mut looks.bypass_change_detection().crafts {
         let Some(craft) = crafts.0.get(id) else {
             continue;
         };
         let at = game_to_bevy().inverse() * to_bevy_exact(craft.exact, origin.as_deref());
-        let place = Transform::from_translation(at).with_rotation(craft.rot);
+        let mut place = Transform::from_translation(at).with_rotation(craft.rot);
+        let mut is_hidden = shown.room.is_some();
+        if let (Some(eye), Some(vehicle)) = (eye, catalog.vehicle(shown.class)) {
+            let (half, way) = (half_of(vehicle), at - eye);
+            let (radius, distance) = (half.length(), way.length());
+            match Far::of(radius, distance) {
+                Far::Model(share) if share < 1.0 => {
+                    place.translation = eye + way * share;
+                    place.scale = Vec3::splat(share);
+                }
+                Far::Model(_) => {}
+                Far::Tiny => {
+                    is_hidden = true;
+                    let craft = FarCraft {
+                        id: *id,
+                        class: shown.class,
+                        way: way / distance,
+                        away: distance / radius,
+                        rot: craft.rot,
+                        half: half / radius,
+                    };
+                    tiny.push((distance, craft));
+                }
+            }
+        }
         let parts = (shown.fitted.values()).map(|part| (&part.spawned, part.place(&craft.aims)));
-        let hull = match shown.room {
-            Some(_) => Visibility::Hidden,
-            None => Visibility::Inherited,
+        let visibility = |is_hidden: bool| match is_hidden {
+            true => Visibility::Hidden,
+            false => Visibility::Inherited,
         };
+        let hull = visibility(is_hidden);
+        // The particles stand in the scene and not in the model, so they are not smaller with it.
+        let spray = visibility(is_hidden || place.scale.x < 1.0);
         for (spawned, own) in std::iter::once((&shown.spawned, shown.place)).chain(parts) {
             if let Ok(mut transform) = transforms.get_mut(spawned.root) {
                 *transform = place * own;
             }
-            let sprays = spawned.sprays.iter().map(|spray| spray.entity);
-            for entity in std::iter::once(spawned.root).chain(sprays) {
+            let sprays = spawned.sprays.iter().map(|one| (one.entity, spray));
+            for (entity, is_seen) in std::iter::once((spawned.root, hull)).chain(sprays) {
                 if let Ok(mut seen) = seen.get_mut(entity) {
-                    seen.set_if_neq(hull);
+                    seen.set_if_neq(is_seen);
                 }
             }
         }
@@ -493,7 +600,18 @@ pub fn place(
             && let Ok(mut transform) = transforms.get_mut(room.root)
         {
             *transform = place;
+            let inside = (catalog.vehicle(shown.class)).and_then(|vehicle| vehicle.inside.clone());
+            let axes = Transform::from_rotation(game_to_bevy());
+            sunlit.0 = inside.map(|inside| Rooms {
+                ship: shown.class,
+                inside,
+                from_world: (axes * place).compute_affine().inverse(),
+            });
         }
         (shown.parts).animate(&mut shown.spawned, craft, clock, &mut transforms);
+    }
+    if !(tiny.is_empty() && far.0.is_empty()) {
+        tiny.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        far.0 = tiny.into_iter().map(|(_, craft)| craft).collect();
     }
 }

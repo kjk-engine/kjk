@@ -224,6 +224,64 @@ summary = "A ship lets down its ramp when it stands on the ground and is not fas
 source = "ours"
 see = "sim::world::craft_docks::ramps_down"
 
+[tow]
+title = "Tow Lines"
+summary = """
+A ship with a tow line can take a ship that is out of action, a ship with nobody in it or an
+object in tow. The pilot presses the key for the special part. The line takes hold of the target
+that the missiles are being locked on, or else of the nearest one that it reaches. It does not
+take hold of anything that is faster than {vehicles.tow.speed_m_s} relative to the ship. The next press of the key
+lets it go.
+
+The line keeps the same room between the two. It pulls when they are farther apart and pushes
+when they are closer. How far it reaches, how much room it leaves and how strong it is are in the
+record of the part. A heavy wreck makes the ship slow. The line tears when the two are more than
+{vehicles.tow.tears_share} times as far apart as it reaches. It also lets go when one of the two docks, lands or
+sets out on a way, and when somebody flies the other ship again.
+"""
+
+[tow.speed_m_s]
+name = "Relative Speed for a Tow Line"
+value = 40.0
+unit = "m/s"
+range = [1.0, 500.0]
+summary = "A tow line takes hold only of something that is not faster than {vehicles.tow.speed_m_s} relative to the ship."
+source = "ours"
+see = "sim::world::craft_tows::nearest"
+
+[tow.follow_share_s]
+name = "Correction of the Distance on a Tow Line"
+value = 0.8
+range = [0.05, 5.0]
+summary = "A tow line makes up {vehicles.tow.follow_share_s} times the difference to its length in each second, but it never pulls faster than its record says."
+source = "ours"
+see = "sim::world::craft_tows::pulled"
+
+[tow.calm_share_s]
+name = "Calming on a Tow Line"
+value = 0.6
+range = [0.0, 5.0]
+summary = "What a ship tows loses {vehicles.tow.calm_share_s} times its sideways speed and its spin in each second, as seen from the ship."
+source = "ours"
+see = "sim::world::craft_tows::pulled"
+
+[tow.turn_deg_s]
+name = "Turning on a Tow Line"
+value = 15.0
+unit = "deg/s"
+range = [0.0, 180.0]
+summary = "What a ship tows turns its nose to the ship with {vehicles.tow.turn_deg_s}."
+source = "ours"
+see = "sim::world::craft_tows::faces"
+
+[tow.tears_share]
+name = "Distance at Which a Tow Line Tears"
+value = 1.25
+range = [1.0, 10.0]
+summary = "A tow line tears when the two are more than {vehicles.tow.tears_share} times as far apart as it reaches."
+source = "ours"
+see = "sim::world::craft_tows::over"
+
 [pods]
 title = "Escape Pods"
 summary = """
@@ -234,8 +292,13 @@ one character. It can dock at a station or at another ship, where the character 
 out. Only a station with a workshop gives the ship a new pod.
 
 Some ships break up a while after they were put out of action in space. Everybody in
-their seats leaves in a pod before that. A wreck with somebody aboard and without a
-pod for them stays as it is.
+their seats leaves in a pod before that.
+
+Somebody without a pod drifts in space. That happens to everybody who is still in a seat when
+the ship breaks up. A player in a seat of a ship that is out of action can also leave it like this
+with the same key. The character moves away from the ship with {vehicles.pods.adrift_m_s}. The pilot
+of another ship can take the character on board when the ship is close and has a free seat.
+Nobody who drifts in space is hurt or attacked.
 
 The crew of a ship leaves it when the ship is out of action and no player is aboard. One
 of them leaves every {vehicles.pods.crew_every_ms:s} for as long as the ship has pods. Their pods
@@ -251,6 +314,15 @@ range = [1.0, 200.0]
 summary = "An escape pod leaves its ship with {vehicles.pods.speed_m_s} on top of the speed of the ship."
 source = "ours"
 see = "sim::world::craft_pods::launch"
+
+[pods.adrift_m_s]
+name = "Speed of a Person Adrift"
+value = 1.5
+unit = "m/s"
+range = [0.0, 50.0]
+summary = "Somebody who leaves a ship in space without a pod moves away from it with {vehicles.pods.adrift_m_s}, on top of the speed of the ship."
+source = "ours"
+see = "sim::world::craft_pods::set_adrift"
 
 [pods.crew_every_ms]
 name = "Time between Pods of a Crew"
@@ -696,7 +768,8 @@ engineer's seat repairs the part that is damaged the most and needs no key. Ever
 has 1000‰ of its strength when it is whole. A character gives back
 {vehicles.repair.per_s} in a second, and {vehicles.repair.per_rank} more for each
 point of Repair. In flight a part can be repaired up to {vehicles.repair.field_most}.
-A station with a workshop repairs a docked ship completely, its hull too.
+A station with a workshop repairs a docked ship completely, its hull too. A workshop on the
+ground does the same for a vehicle that stands beside it.
 """
 
 [repair.reach_m]
@@ -739,22 +812,32 @@ source = "ours"
 see = "sim::world::craft_repairs::run"
 
 [repair.station_per_s]
-name = "Repair Speed of a Station"
+name = "Repair Speed of a Workshop"
 value = 25
 type = "u32"
 unit = "‰"
 range = [1, 1000]
-summary = "A station gives the hull and each part of a docked ship {vehicles.repair.station_per_s} of their strength back in a second."
+summary = "A workshop gives the hull and each part of a vehicle {vehicles.repair.station_per_s} of their strength back in a second."
 source = "ours"
 see = "sim::world::craft_repairs::run"
 
 [workshop]
 title = "Workshops"
 summary = """
-A player can change the parts of a vehicle that is docked at a station with a workshop. The
-player pays the price of the new part. The workshop takes the old part for
-{vehicles.workshop.trade_in} of its price. It pays less when the part is damaged.
+A player can change the parts of a vehicle that is docked at a station with a workshop, or that
+stands beside a workshop on the ground. There the vehicle has to be slower than
+{vehicles.workshop.stands_m_s}. The player pays the price of the new part. The workshop takes the
+old part for {vehicles.workshop.trade_in} of its price. It pays less when the part is damaged.
 """
+
+[workshop.stands_m_s]
+name = "Speed at a Workshop"
+value = 0.5
+unit = "m/s"
+range = [0.0, 20.0]
+summary = "A workshop on the ground works on vehicles that are not faster than {vehicles.workshop.stands_m_s}."
+source = "ours"
+see = "vehicle_api::VehicleCatalog::workshop"
 
 [workshop.trade_in]
 name = "Value of Old Parts"

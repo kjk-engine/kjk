@@ -71,8 +71,6 @@ enum Role {
     /// Closes the screens and starts the space stage alone, labelled with this
     /// (`SessionIntent::Space`).
     Space(&'static str),
-    /// Shown, not usable yet.
-    Greyed,
     /// The role given, drawn grayed and not usable while the setting
     /// named first is on (reading its default when unset).
     Unless(&'static str, bool, &'static Role),
@@ -344,8 +342,8 @@ pub struct Page {
 
 use Help::{Ours, Told};
 use Role::{
-    Back, Cycle, Defaults, Dial, Greyed, Hidden, List, Open, OpenAs, Sandbox, Slider, Space,
-    Stepped, Text, Toggle, ToggleAs, Unless,
+    Back, Cycle, Defaults, Dial, Hidden, List, Open, OpenAs, Sandbox, Slider, Space, Stepped, Text,
+    Toggle, ToggleAs, Unless,
 };
 
 /// The combat rules (`sim::combat::saber::SaberRules::name`), as the
@@ -839,6 +837,13 @@ const CAMERA_PRESETS: &[(&str, &str)] = &[
     ("kotor", strings::CAMERA_KOTOR),
     ("close", strings::CAMERA_CLOSE),
     ("custom", strings::CAMERA_CUSTOM),
+];
+
+/// What is heard of ships in space (`kjk_game::ship_sounds::SpaceSound`).
+const SPACE_SOUNDS: &[(&str, &str)] = &[
+    ("cinematic", strings::SPACE_SOUND_CINEMATIC),
+    ("cockpit", strings::SPACE_SOUND_COCKPIT),
+    ("vacuum", strings::SPACE_SOUND_VACUUM),
 ];
 
 /// How closely the camera follows: JA's damping, a stiffer one, none.
@@ -1446,7 +1451,7 @@ const PAGES: [Spec; 17] = [
             ("SLI_VO", Slider("sound.voice")),
             ("SLI_FX", Slider("sound.effects")),
             ("SLI_MOVIE", Slider("sound.movie")),
-            ("BTN_ADVANCED", Greyed),
+            ("BTN_ADVANCED", Cycle("sound.space", SPACE_SOUNDS)),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -1456,6 +1461,7 @@ const PAGES: [Spec; 17] = [
             ("SLI_VO", Told(42312)),
             ("SLI_FX", Told(42313)),
             ("SLI_MOVIE", Told(47921)),
+            ("BTN_ADVANCED", Ours(strings::SPACE_SOUND_HELP)),
         ],
     },
     // Ours, on the sound page's layout: the ways to the default, melee and
@@ -2787,10 +2793,6 @@ impl Page {
             },
             Some(List(lines)) => ControlState {
                 list: Some(list_rows(vm, lines)),
-                ..ControlState::default()
-            },
-            Some(Greyed) => ControlState {
-                disabled: true,
                 ..ControlState::default()
             },
             Some(Hidden) => ControlState {

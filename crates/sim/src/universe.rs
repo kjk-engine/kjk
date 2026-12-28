@@ -1864,6 +1864,7 @@ impl Universe {
         // STEP 4: Deterministic Entity Crossings (Avatars, NPCs & Bolts, sorted)
         // =====================================================================
         let mut crossings = band_crossings;
+        crossings.extend(self.sit_after_checks());
         if !universe_paused {
             crossings.extend(self.collect_and_apply_crossings(&band_pinned));
             crossings.extend(self.change_modules());

@@ -24,7 +24,9 @@ use bevy_ecs::prelude::{Has, With, Without};
 use bevy_ecs::query::Allow;
 use sim_core::universe::{CellFrame, CrossingEntry, FRAME_STEP_MM, FrameMotion};
 use sim_core::{CellId, CellKind, CraftPos, InternId, SimId};
-use sim_world::craft::{Attached, CraftBody, CraftMissile, CraftPilot, CraftShots, Helm, Seats};
+use sim_world::craft::{
+    Attached, CraftBody, CraftMissile, CraftPilot, CraftShots, Helm, Seats, Tow,
+};
 use sim_world::{Avatar, Away, Id};
 
 use crate::cell_world::CellWorld;
@@ -905,8 +907,9 @@ impl Universe {
 
     /// The pairs of ships that belong together however far apart they are: who
     /// fired a shot and the ship that the shot is close to, an AI pilot and its
-    /// target, a ship and what it keeps a side to, a seat and what its missiles are locked on, and a missile's target
-    /// with who fired it and with the ship that the missile is close to.
+    /// target, a ship and what it keeps a side to, a ship and what it tows, a seat and what its
+    /// missiles are locked on, and a missile's target with who fired it and with the ship that the
+    /// missile is close to.
     fn links(&mut self, cell: CellId, ships: &[(SimId, Place)]) -> Vec<(SimId, SimId)> {
         let now = self.campaign().clock.time_ms;
         let Some(frame) = self.frames().get(&cell).copied() else {
@@ -922,6 +925,8 @@ impl Universe {
             .collect();
         let mut helms = world.query::<(&Id, &Helm)>();
         links.extend((helms.iter(world)).filter_map(|(id, helm)| Some((id.0, helm.target()?))));
+        let mut lines = world.query::<(&Id, &Tow)>();
+        links.extend((lines.iter(world)).map(|(id, tow)| (id.0, tow.craft)));
         for shot in &world.resource::<CraftShots>().0 {
             let near = shot
                 .at(now)

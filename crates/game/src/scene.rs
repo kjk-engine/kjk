@@ -40,9 +40,10 @@ pub use crate::active_scenes::{
     DDGI_FAR_CELLS_PER_BLOCK, DDGI_NEAR_CELLS_PER_BLOCK, DeferredPrimaryRev, DormantCell,
     FlatFrames, FrameResolver, ORIGIN_SNAP_XZ_MM, ORIGIN_SNAP_Y_MM, PendingTeardown,
     PrimaryCellChanged, PrimaryScene, PrimarySceneRev, RenderCell, RenderOrigin, TeardownPolicy,
-    cell_root_transform, cell_root_xform, has_primary_scene, primary_scene_changed,
-    set_primary_scene_commands, set_primary_scene_world, set_primary_scene_world_with_meta,
-    sync_primary_rev, to_bevy_exact, to_bevy_world, to_game_world,
+    cell_root_transform, cell_root_xform, has_primary_scene, origin_distances,
+    primary_scene_changed, set_primary_scene_commands, set_primary_scene_world,
+    set_primary_scene_world_with_meta, sync_primary_rev, to_bevy_exact, to_bevy_world,
+    to_game_world,
 };
 /// The frame size of a headless run unless `--size` says otherwise.
 pub const HEADLESS_SIZE: (u32, u32) = (1280, 720);
@@ -903,7 +904,8 @@ fn frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
     })
 }
 
-pub(crate) fn upload(texture: &TextureIr) -> Image {
+/// `texture` as a picture for the graphics card. A texture with six sides becomes a cube.
+pub fn upload(texture: &TextureIr) -> Image {
     upload_named(None, texture)
 }
 

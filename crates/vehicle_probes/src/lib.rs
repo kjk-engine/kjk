@@ -27,6 +27,8 @@ pub mod fair;
 pub mod far_ships;
 pub mod forced;
 mod forces;
+#[cfg(feature = "mods")]
+mod garage;
 mod getting_in;
 pub mod guests;
 pub mod guns;
@@ -39,6 +41,7 @@ pub mod journeys;
 mod keys;
 pub mod landing;
 pub mod large_battles;
+pub mod locks;
 pub mod matchups;
 pub mod members;
 pub mod missiles;
@@ -51,12 +54,15 @@ pub mod news;
 pub mod objects;
 pub mod on_foot;
 pub mod orders;
+pub mod parallel;
 pub mod parts;
 pub mod pilots;
 pub mod places;
 pub mod plans;
 pub mod pods;
 pub mod ports;
+#[cfg(feature = "mods")]
+pub mod projects;
 pub mod providers;
 pub mod purses;
 pub mod raid;
@@ -78,6 +84,7 @@ pub mod squads;
 pub mod storage;
 pub mod story_ships;
 pub mod systems;
+pub mod tows;
 pub mod traffic;
 pub mod travel;
 pub mod travellers;
@@ -154,6 +161,16 @@ channels = ["flight"]
 /// The checked vehicles that come with kjk.
 fn vehicles() -> Result<VehicleCatalog, String> {
     checked(&vehicle_builtin::records()?)
+}
+
+/// The vehicles of kjk with the ships of KOTOR, and with those of KOTOR 2.
+pub fn of_both_games() -> Result<[VehicleCatalog; 2], String> {
+    let with = |game| {
+        let mut records = vehicle_builtin::records()?;
+        records.add(space_kotor::records(game)?)?;
+        checked(&records)
+    };
+    Ok([with(vfs::Game::Kotor1)?, with(vfs::Game::Kotor2)?])
 }
 
 fn checked(records: &ContentRecords) -> Result<VehicleCatalog, String> {
@@ -860,6 +877,7 @@ fn waits_in_its_area() -> Result<String, String> {
         at: [0.0, 2.0, 0.9],
         yaw_deg: 90.0,
         pilot: None,
+        is_wreck: false,
     };
     let (home, away) = (area("home", vec![bike])?, area("away", Vec::new())?);
     let start = Level::arena().with_stage_plugins(Vec::new());

@@ -10,10 +10,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use net::session::InstallRequest;
-use record::{ContentRecords, parse_record_toml};
+use record::{ContentRecords, RecordPatch, parse_record_toml};
 use server_port::Content;
 use server_port::cells::{self, Area, FIRST as PORT, GameAreas, PortCells};
 use server_port::files::{AreaFiles, Kotor};
+use sim::hooks::ModHooks;
 use sim::motion::AnimTable;
 use sim::{Beginning, CellFrame, CellId, DetQuat, Level, Origin, Seat, Universe, WorldConfig};
 use sim_core::{CraftPos, IdShare, InternId, Medium, PartInstanceId};
@@ -21,6 +22,7 @@ use sim_world::craft::RigidState;
 use sim_world::engine::EngineBuilder;
 use space_api::SpacePlugins;
 use universe_host::host::Cells;
+use vehicle_api::VehicleModels;
 
 use crate::{Settings, World};
 
@@ -36,8 +38,23 @@ const TO_SHIPS_M: f32 = 14.0;
 /// The middle of a ship is so high above the ground. It then settles on it.
 const SHIP_HIGH_M: f32 = 3.0;
 
+/// What the mods of a project add to its server. The game of each player needs the same mods.
+#[derive(Default)]
+pub struct Mods {
+    /// Their code and the rules of the session.
+    pub hooks: Option<Arc<dyn ModHooks>>,
+    /// The records of each mod with its id, in the load order of the mods. The records in the
+    /// settings come after them.
+    pub records: Vec<(String, Vec<RecordPatch>)>,
+    /// The ways to move that vehicles can have. Without them there are only those of kjk.
+    pub vehicles: Option<VehicleModels>,
+    /// The rules for travel and trade, and the generators of galaxies. Without them there are
+    /// only those of kjk.
+    pub space: Option<SpacePlugins>,
+}
+
 /// The star systems, the vehicles, the factions and the animations that come with kjk, with the
-/// changes of the settings.
+/// changes of the mods and of the settings.
 pub struct Ports {
     settings: Settings,
     /// The areas of KOTOR 1 where ships can land, and what reads them.
@@ -52,19 +69,21 @@ pub struct Ports {
 /// Opens the files of a game for a world with these ports.
 type Opens<'a> = &'a dyn Fn(&server_port::Ports) -> Result<Arc<dyn AreaFiles>, String>;
 
-/// The areas and the ports of the settings with the fights of KOTOR. Nobody has files of Jedi
-/// Academy here.
-fn with_fights(level: Level) -> Level {
+/// The area or the port `level` with the mods of the server. Nobody has files of Jedi Academy
+/// here, so all fights are those of KOTOR.
+fn of_server(level: Level, hooks: &Option<Arc<dyn ModHooks>>) -> Level {
     level
         .with_combat_modes(combat_builtin::combat_modes())
         .with_stage_plugins(combat_builtin::stage_plugins())
         .with_odyssey_only(true)
+        .with_mods(hooks.clone())
 }
 
 /// Reads areas of a game as the levels of this world.
 struct WorldAreas {
     ports: Arc<server_port::Ports>,
     files: Arc<dyn AreaFiles>,
+    hooks: Option<Arc<dyn ModHooks>>,
 }
 
 impl AreaFiles for WorldAreas {
@@ -74,41 +93,55 @@ impl AreaFiles for WorldAreas {
 
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {
         let level = self.files.level(request)?;
-        Ok(with_fights(self.ports.with_records(level)))
+        Ok(of_server(self.ports.with_records(level), &self.hooks))
     }
 }
 
 impl Ports {
     pub fn new(settings: &Settings) -> Result<Self, String> {
+        Self::with_mods(settings, Mods::default())
+    }
+
+    /// The same for a server with the mods of a project.
+    pub fn with_mods(settings: &Settings, mods: Mods) -> Result<Self, String> {
         let open = settings.games.as_ref().map(|[one, two]| {
             move |ports: &server_port::Ports| -> Result<Arc<dyn AreaFiles>, String> {
                 Ok(Arc::new(Kotor::open([one, two], ports)?))
             }
         });
-        Self::with_files(settings, open.as_ref().map(|open| open as Opens<'_>))
+        let open = open.as_ref().map(|open| open as Opens<'_>);
+        Self::with_files(settings, mods, open)
     }
 
-    /// The world of `settings` with the areas that `open` finds, when there is one.
-    pub(crate) fn with_files(settings: &Settings, open: Option<Opens<'_>>) -> Result<Self, String> {
+    /// The same with the areas that `open` finds, when there is one.
+    pub(crate) fn with_files(
+        settings: &Settings,
+        mods: Mods,
+        open: Option<Opens<'_>>,
+    ) -> Result<Self, String> {
         let mut records: ContentRecords = vehicle_builtin::records()?;
         records.add(space_builtin::records()?)?;
         records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
+        records.add(faction_builtin::records()?)?;
         let mut own = Vec::new();
         for file in &settings.records {
             let name = file.display().to_string();
             let text = std::fs::read_to_string(file).map_err(|why| format!("{name}: {why}"))?;
             own.extend(parse_record_toml(&text, &name)?);
         }
-        let mut records = records.with(&[(OWNER.to_string(), own)])?;
-        records.add(faction_builtin::records()?)?;
+        let mut patches = mods.records;
+        patches.push((OWNER.to_string(), own));
+        let records = records.with(&patches)?;
         let mut engine = EngineBuilder::new();
         space_builtin::register(&mut engine).map_err(|error| error.to_string())?;
         let engine = engine.build();
         engine.check_several_cells()?;
+        let vehicles = mods.vehicles.unwrap_or_else(vehicle_builtin::models);
+        let space = mods.space.unwrap_or_else(|| SpacePlugins::of(&engine));
         let content = Content {
             records,
-            vehicles: &vehicle_builtin::models(),
-            space: &SpacePlugins::of(&engine),
+            vehicles: &vehicles,
+            space: &space,
             area: None,
         };
         let anims = Arc::new(AnimTable::stand_in());
@@ -117,10 +150,14 @@ impl Ports {
             None => server_port::Ports::new(content, anims)?,
         });
         check_names(settings, &made)?;
+        let hooks = mods.hooks;
         let files = open.map(|open| open(&made)).transpose()?;
         let files = files.map(|files| -> Arc<dyn AreaFiles> {
-            let ports = Arc::clone(&made);
-            Arc::new(WorldAreas { ports, files })
+            Arc::new(WorldAreas {
+                ports: Arc::clone(&made),
+                files,
+                hooks: hooks.clone(),
+            })
         });
         let mut areas = Vec::new();
         if let Some(files) = &files {
@@ -129,7 +166,7 @@ impl Ports {
                 return Err(format!("KOTOR 1 has no area `{}`", gone.module));
             }
         }
-        let port = |planet: &str| with_fights(made.level(planet));
+        let port = |planet: &str| of_server(made.level(planet), &hooks);
         let first = |own: &crate::UniverseSettings| port(&own.planet);
         let other = |planet: &String| (server_port::site(planet), port(planet));
         Ok(Self {

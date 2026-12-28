@@ -259,6 +259,9 @@ fn order_about(part: &PartRow, row: &mut [u32; 4]) {
             // the end of the tick.
             asks(vehicle::set_crew_skill(new, name_number("pilot"), 9));
             never(vehicle::set_crew_skill(new, name_number("pilot"), 256));
+            let veteran = name_number("kjk.vehicles:gunner/veteran");
+            asks(vehicle::set_gunner(new, name_number("pilot"), veteran));
+            asks(vehicle::lock_seat(new, name_number("pilot"), true));
             asks(vehicle::set_cargo(new, 5_000));
             never(vehicle::set_cargo(new, 16_000_001));
             never(vehicle::set_cargo(new, -1));

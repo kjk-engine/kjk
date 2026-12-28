@@ -1,0 +1,60 @@
+# The two star systems of the server. Each of them can have a process of its own (`server.toml`).
+schema = 1
+
+[[records]]
+record = "settlers:system/farhold"
+[records.fields]
+name = "Farhold"
+galaxy_km = [1_200_000_000_000_000, 0, 0]
+stars = ["settlers:body/farhold_sun"]
+
+[[records]]
+record = "settlers:body/farhold_sun"
+[records.fields]
+name = "Farhold's Sun"
+kind = "star"
+radius_km = 700_000
+space_radius_km = 8_000_000
+
+[[records]]
+record = "settlers:body/farhold"
+[records.fields]
+name = "Farhold"
+kind = "planet"
+parent = "settlers:body/farhold_sun"
+radius_km = 6_000
+space_radius_km = 60_000
+orbit = { radius_km = 149_000_000, period_days = 360, phase_deg = 0 }
+spin = { period_h = 24, tilt_deg = 10 }
+
+[[records]]
+record = "settlers:system/brine"
+[records.fields]
+name = "Brine"
+galaxy_km = [1_340_000_000_000_000, 60_000_000_000_000, 0]
+stars = ["settlers:body/brine_sun"]
+
+[[records]]
+record = "settlers:body/brine_sun"
+[records.fields]
+name = "Brine's Sun"
+kind = "star"
+radius_km = 520_000
+space_radius_km = 7_000_000
+
+[[records]]
+record = "settlers:body/brine"
+[records.fields]
+name = "Brine"
+kind = "planet"
+parent = "settlers:body/brine_sun"
+radius_km = 5_100
+space_radius_km = 50_000
+orbit = { radius_km = 121_000_000, period_days = 290, phase_deg = 140 }
+spin = { period_h = 19, tilt_deg = 21 }
+
+# The town is a faction. Taxes go to its purse.
+[[records]]
+record = "settlers:faction/town"
+[records.fields]
+name = "Town of Farhold"

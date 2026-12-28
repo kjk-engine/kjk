@@ -22,7 +22,7 @@ pub const OWNER: &str = "kjk.vehicles";
 pub const VERSION: &str = "1.0.0";
 
 /// The record files of this crate, each with its name.
-const FILES: [(&str, &str); 55] = [
+const FILES: [(&str, &str); 61] = [
     (
         "afterburner.rec.toml",
         include_str!("../records/afterburner.rec.toml"),
@@ -64,6 +64,10 @@ const FILES: [(&str, &str); 55] = [
         include_str!("../records/courier_air.rec.toml"),
     ),
     (
+        "courier_salvage.rec.toml",
+        include_str!("../records/courier_salvage.rec.toml"),
+    ),
+    (
         "courier_scout.rec.toml",
         include_str!("../records/courier_scout.rec.toml"),
     ),
@@ -103,6 +107,10 @@ const FILES: [(&str, &str); 55] = [
     (
         "frigate_space.rec.toml",
         include_str!("../records/frigate_space.rec.toml"),
+    ),
+    (
+        "furniture.rec.toml",
+        include_str!("../records/furniture.rec.toml"),
     ),
     (
         "heavy_engine.rec.toml",
@@ -174,6 +182,10 @@ const FILES: [(&str, &str); 55] = [
         include_str!("../records/patrol_pilot.rec.toml"),
     ),
     (
+        "person_adrift.rec.toml",
+        include_str!("../records/person_adrift.rec.toml"),
+    ),
+    (
         "raider_pilot.rec.toml",
         include_str!("../records/raider_pilot.rec.toml"),
     ),
@@ -222,6 +234,10 @@ const FILES: [(&str, &str); 55] = [
         include_str!("../records/speeder_hover.rec.toml"),
     ),
     (
+        "tow_line.rec.toml",
+        include_str!("../records/tow_line.rec.toml"),
+    ),
+    (
         "tractor_beam.rec.toml",
         include_str!("../records/tractor_beam.rec.toml"),
     ),
@@ -234,8 +250,16 @@ const FILES: [(&str, &str); 55] = [
         include_str!("../records/twin_laser_turret.rec.toml"),
     ),
     (
+        "veteran_gunner.rec.toml",
+        include_str!("../records/veteran_gunner.rec.toml"),
+    ),
+    (
         "waystation.rec.toml",
         include_str!("../records/waystation.rec.toml"),
+    ),
+    (
+        "workshop.rec.toml",
+        include_str!("../records/workshop.rec.toml"),
     ),
 ];
 

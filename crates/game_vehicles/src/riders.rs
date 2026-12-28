@@ -6,6 +6,8 @@
 //! joined a game sees the craft and the own character at the same moment this
 //! way. A creature that is ridden is put there too, so it stays under its rider. In the room inside
 //! of a ship the people in the seats of this ship are put on their seats in the same way.
+//! While the camera is at the eyes of somebody in a seat, the people who walk about in the room of
+//! the ship are put into this room as it is drawn ([`walk`]).
 //!
 //! A character that gets in goes from the place where it stood to the seat, and one that gets out
 //! goes to its exit ([`Way`]). The animation of the record plays in the meantime (`cast`). In the
@@ -16,7 +18,9 @@ use std::f32::consts::FRAC_PI_2;
 
 use bevy::prelude::*;
 use kjk_game::cast::BodyRoots;
-use kjk_game::hud_api::{DrawnCraft, DrawnCrafts, OwnView, PresentedSnapshot, SceneSwap, nearby};
+use kjk_game::hud_api::{
+    Cockpit, DrawnCraft, DrawnCrafts, OwnView, PresentedSnapshot, SceneSwap, nearby,
+};
 use kjk_game::limbs::Limbs;
 use kjk_game::scene::{RenderOrigin, SceneEntity, game_to_bevy, to_bevy_exact};
 use kjk_game::ship_inside;
@@ -295,13 +299,24 @@ fn attach_to_space(
     kept.insert(body);
 }
 
+/// Where somebody who walks about in the room of a ship is drawn. `body` is how the body stands in
+/// the room, upright and at another place, and `place` is where the character is in the ship. The
+/// middle of the ship is drawn at `at`, and the ship has the turn `rot`.
+fn walk(body: Transform, place: Vec3, (at, rot): (Vec3, Quat)) -> Transform {
+    Transform {
+        translation: at + rot * (place - Vec3::Z * SOLES_M),
+        rotation: rot * body.rotation,
+        ..body
+    }
+}
+
 /// Puts everybody who sits in a craft on the seat, and a creature that carries
 /// somebody under its riders.
 #[allow(clippy::too_many_arguments)]
 pub fn sit(
     presented: Res<PresentedSnapshot>,
     crafts: Res<DrawnCrafts>,
-    (swap, own): (Res<SceneSwap>, Option<Res<OwnView>>),
+    (swap, own, cockpit): (Res<SceneSwap>, Option<Res<OwnView>>, Option<Res<Cockpit>>),
     (roots, looks): (Res<BodyRoots>, Res<Looks>),
     origin: Option<Res<RenderOrigin>>,
     (parents, limbs): (Query<&ChildOf>, Query<&Limbs>),
@@ -410,6 +425,28 @@ pub fn sit(
         }
     }
     *starts = came;
+    let walkers = own.as_ref().and_then(|own| own.walkers.as_ref());
+    if let Some((walkers, craft)) =
+        walkers.and_then(|walkers| Some((walkers, crafts.0.get(&cockpit.as_ref()?.0?)?)))
+    {
+        let at = if shifted {
+            to_space * to_bevy_exact(craft.exact, origin.as_deref())
+        } else {
+            craft.exact.as_vec3()
+        };
+        for (who, place) in &walkers.at {
+            let Some(&root) = roots.0.get(who) else {
+                continue;
+            };
+            let Ok(mut body) = transforms.get_mut(root) else {
+                continue;
+            };
+            if shifted {
+                attach_to_space(root, &mut state, &parents, &mut kept, &mut commands);
+            }
+            *body = walk(*body, *place, (at, craft.rot));
+        }
+    }
     let left: Vec<Entity> = state
         .reparented
         .keys()

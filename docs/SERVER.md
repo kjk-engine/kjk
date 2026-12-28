@@ -146,6 +146,29 @@ walk, board a ship, fly into space, jump to another star system and land in any 
 stand in the port where new players begin. The other ports only run while somebody is there or
 flies down to them.
 
+A port on a planet or a moon has day and night. The field `at_deg` in the record of a site is the
+latitude and the longitude of the site. The ports have none in their records, so they are all on the
+equator of their planet, at the longitude 0. The star comes up in the east, which is the X axis of the
+port. It is highest at noon and goes down in the west. One day takes about as long as the planet needs
+to turn around itself (`spin` in its record), and that is 24 hours on Taris. A planet without a `spin`
+turns only against its star, once in each round.
+
+- By day the air has the colour `air_color` of the planet, and it hides the stars. In the morning and
+  in the evening the sky is red near the star. A planet without air has a black sky with stars by day
+  too.
+- The light of the star falls on the port by day. At night the lamp of the port gives about half as
+  much light as the star does by day.
+- The other planets and the moons of the system are in the sky where they are at that time.
+
+The game of each player works this out from the time of the galaxy, which the server tells. A server
+does not send any light. The port of a station has the same lamp and the same stars at any time. The
+areas of KOTOR keep the light that is baked into them.
+
+`kjk play --stage port:dantooine@18` shows the port on Dantooine at 18 o'clock there, when the star goes down.
+The name behind the colon is the last part of the ID of the planet or the whole ID. The star is highest
+at 12 o'clock. The code is in `crates/game/src/port_sky.rs`, and the group `day and night at ports` of
+`kjk sim probes` checks it.
+
 The space stage of the game has the same ports (`docs/VEHICLES.md`, "Travel to other places").
 Only the waystation of Halvane has none there, because the stage is an area of this station. The
 names of these ports begin with `land` instead of `port`.
@@ -178,10 +201,26 @@ whose operator has no games works as before.
 - The names of the ports begin with `game` on such a server. So a player's game knows that ships
   can land in the areas there.
 
-A project with a world of its own implements the trait `World` and calls `run::universe` in
-its own program. `World::begin` makes a new universe. `World::level_of` finds the levels of a
-saved one, and the process ends with its error when it cannot. `World::cells` says which cells
-run, and where a new player begins.
+### A program of your own
+
+The program `kjk-server` runs no code of mods. A project that needs mods on its server makes a
+small program of its own out of the crate `kjk_server`:
+
+- `Ports::with_mods(settings, mods)` gives the world above the mods of the project. `Mods` has
+  their hooks (`session::mod_hooks::opened`), their records, and the plugins of modules for
+  vehicles and star systems. The records in the settings come after those of the mods. The mods
+  also run in the areas of KOTOR, when the settings name the folders of the games.
+- `sim::set_trade_approver` gives the program the last word about each trade of a mod
+  ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)). It counts for the whole process.
+- `run::directory` and `run::universe` do everything else.
+
+The sample [`samples/projects/settlers`](../samples/projects/settlers/README.md) is such a
+program. The games of the players need the same mods.
+
+A project with another world implements the trait `World` and gives it to `run::universe`.
+`World::begin` makes a new universe. `World::level_of` finds the levels of a saved one, and the
+process ends with its error when it cannot. `World::cells` says which cells run, and where a new
+player begins.
 
 ## Limits
 
@@ -190,7 +229,7 @@ run, and where a new player begins.
 - The areas of KOTOR 2 are not in the world of the program. The areas of KOTOR 1 are there only
   when the server has the files of both games.
 - Ships cannot land in a generated star system, because the program has no areas for these places.
-- A server with the files of the games does not load the mods of kjk.
+- The program does not load mods, also not in the areas of KOTOR. See "A program of your own".
 - Only the couriers have a room inside, because only their record describes one. A player who
   walks about in this room does not see the people in the seats.
 - When a new player gets a free seat whose old player left a character behind, that
@@ -249,6 +288,19 @@ all processes in a folder of `/tmp`.
 The longest run so far took 2 hours and 11 minutes, with 12 players, 8 ships and 120,000 credits
 on an x86-64 computer with 4 cores. It had 236 rounds, and no ship, character or credit was lost
 or doubled. A run of several days has not been done yet.
+
+The word `steady` in front of the numbers changes what the example does. Nothing is killed then,
+and the server runs for the whole time:
+
+```sh
+cargo run --release -p kjk_server --features probes --example endurance -- steady 604800 12 1
+```
+
+The check reads the memory of the server's processes every 10 seconds. It replays the recordings of
+the server while the server goes on. At the end all ships, characters and credits have to be there,
+every recording has to have the same end as the server had, and the memory may not grow. From a run
+of an hour on, the middle value of the last quarter may be at most 5% and 16 MiB above that of the
+second quarter. This run has not been done yet.
 
 ## ARM Linux
 

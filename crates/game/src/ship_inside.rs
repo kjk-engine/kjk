@@ -1,12 +1,13 @@
 //! The room inside of a ship as a joined player's game draws it.
 //!
-//! The record of a ship describes its room with boxes (`InsideRecord`). The scene of such a
-//! cell has these boxes, the glass of the windows, and the sky of the cell in which the ship
-//! flies. The host tells the place of that cell, and the client has its snapshots and the way
-//! from there to the room at the moment that is drawn (`CellPicture`).
+//! The record of a ship describes its rooms (`InsideRecord`). The scene of such a cell has
+//! these rooms with their furniture and their lamps (`ship_rooms`), and the sky of the cell in
+//! which the ship flies. The host tells the place of that cell. The client has its snapshots
+//! and the way from there to the room at the moment that is drawn (`CellPicture`).
 //!
 //! In each frame the sky and the light of the star are turned as the ship turns
-//! (`space_view`). The other ships, their missiles and their shots are drawn where they are
+//! (`space_view`). The star shines through the windows, and the patches of its light move over
+//! the floor and the walls (`exterior_sun`). The other ships, their missiles and their shots are drawn where they are
 //! seen from the room ([`look_out`]). The own ship is left out, because the room is drawn in
 //! its place.
 //!
@@ -19,26 +20,30 @@
 //!
 //! Whoever sits in a seat of the ship is in the cell of the ship and not in the room. The room
 //! shows these people as guests in its snapshots ([`Crew::seat`]). They can only be looked at.
+//!
+//! The other way round, somebody in a seat whose camera is `cockpit` sees those who walk about in
+//! the room ([`Walkers`]). They are guests in the snapshots of the cell in which the ship flies.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use asset_odyssey::model::{MeshIr, ModelIr};
-use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
-use bevy::math::DVec3;
+use asset_odyssey::model::ModelIr;
+use asset_odyssey::texture::TextureIr;
+use bevy::math::{Affine3A, DVec3};
 use bevy::prelude::*;
-use collision::Brush;
 use net::session::client::CellPicture;
 use sim::craft::CraftState;
+use sim::module::ObjectKind;
 use sim::{
-    CellId, CraftPos, DetQuat, EntityState, InGalaxy, InternId, Level, Presented, Rebase,
+    CellId, CraftPos, DetQuat, EntityState, InGalaxy, InternId, Kind, Level, Presented, Rebase,
     RigidXform, SimId, Snapshot,
 };
-use vehicle_api::VehicleCatalog;
-use vehicle_api::records::{InsideRecord, RoomBox};
+use vehicle_api::{Inside, VehicleCatalog};
 
-use crate::course;
+use crate::exterior_sun::{Rooms, SunShines, SunlitRooms};
 use crate::net_join::Joined;
+use crate::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
+use crate::ship_rooms;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_view;
 use crate::vehicle_shots::{self, DrawnShot, DrawnShots, OwnShots};
@@ -47,36 +52,6 @@ use crate::viewer::LoadedScene;
 
 /// The light of the lamps in a room.
 const LAMPS: [f32; 3] = [0.62, 0.62, 0.66];
-
-/// The pictures of the walls, which show plates of 1 by 1 metres. The first one is for floors
-/// and ceilings, and the others are for walls that face along the ship and to its sides. Each
-/// has another shade of grey, so that the edges can be seen.
-const PLATES: [(&str, u8); 3] = [
-    ("kjk_ship_inside_top", 235),
-    ("kjk_ship_inside_x", 196),
-    ("kjk_ship_inside_y", 214),
-];
-
-/// The width and the height of such a picture in texels. It shows 2 by 2 plates.
-const PLATES_SIDE: u32 = 128;
-
-/// The colour of a wall that has none in the record.
-const WALL: [f32; 3] = [0.82, 0.84, 0.9];
-
-/// The colour of a window that has none in the record.
-const GLASS: [f32; 3] = [0.55, 0.7, 0.8];
-
-/// How much of what is behind it a window hides.
-const GLASS_HIDES: f32 = 0.08;
-
-/// The name of the model with the shutters of all windows.
-const SHUTTERS: &str = "ship_inside_shutters";
-
-/// The colour of the shutters.
-const SHUTTER: [f32; 3] = [0.3, 0.32, 0.36];
-
-/// A shutter goes this far around the glass on each side, in metres.
-const SHUTTER_OVER_M: f32 = 0.02;
 
 /// The own ship is at most so far from the middle of its room, in metres. It is not exactly
 /// there while the client moves the ship and the room on between two snapshots.
@@ -88,108 +63,36 @@ pub fn scene(name: &str, level: &Level, ship: InternId, at: Option<&InGalaxy>) -
     let mut scene = space_view::scene(name, level.universe(), at);
     let vehicle = level.vehicles().vehicle(ship);
     if let (Some(inside), Some(mut room)) = (
-        vehicle.and_then(|vehicle| vehicle.record.inside.as_ref()),
+        vehicle.and_then(|vehicle| vehicle.inside.as_ref()),
         scene.models.first().cloned(),
     ) {
-        // It has no lightmap, and a static model without one stays black.
+        // Its lamps and its glass have no lightmap, and a static model without one stays black.
         room.is_static = false;
-        room.ir = shutters(inside);
+        room.ir = ship_rooms::shutters(inside);
         scene.models.push(room.clone());
-        room.ir = model(inside);
+        let (rooms, pictures) = ship_rooms::model(&light_name(ship), inside);
+        room.ir = rooms;
         scene.models.push(room);
-        scene.textures.extend(plates());
+        scene.textures.extend(pictures);
     }
     scene.ambient = LAMPS;
+    scene.windowed = true;
     scene
 }
 
-/// The pictures of [`PLATES`].
-fn plates() -> impl Iterator<Item = (String, TextureIr)> {
-    let shade = |grey: u8, x: u32, y: u32| {
-        // How far the texel is from the nearest edge of its plate.
-        let edge = |at: u32| {
-            let at = at % (PLATES_SIDE / 2);
-            at.min(PLATES_SIDE / 2 - 1 - at)
-        };
-        match edge(x).min(edge(y)) {
-            0 => grey / 2,
-            1 => grey - grey / 8,
-            _ => grey,
-        }
-    };
-    PLATES.into_iter().map(move |(name, grey)| {
-        let texels = (0..PLATES_SIDE).flat_map(|y| (0..PLATES_SIDE).map(move |x| (x, y)));
-        let texels = texels.flat_map(|(x, y)| {
-            let grey = shade(grey, x, y);
-            [grey, grey, grey.saturating_add(6), 255]
-        });
-        let picture = TextureIr {
-            width: PLATES_SIDE,
-            height: PLATES_SIDE,
-            encoding: Encoding::Rgba8,
-            mips: vec![texels.collect()],
-            cube: false,
-            frames: 1,
-            facts: TextureFacts::default(),
-            faces: Vec::new(),
-            frame_mips: Vec::new(),
-        };
-        (name.to_string(), picture)
-    })
+/// The name of the lightmap for the rooms of the ship with the record `ship`.
+fn light_name(ship: InternId) -> String {
+    format!("{:016x}", ship.0)
 }
 
-/// The walls and the windows of a room.
-fn model(inside: &InsideRecord) -> ModelIr {
-    let walls = inside.walls.iter().map(|wall| (wall.clone(), false));
-    let windows = inside.windows.iter().map(|window| (window.clone(), true));
-    of_boxes("ship_inside", walls.chain(windows))
-}
-
-/// The room as it is drawn around the camera of somebody in a seat, with its pictures. The walls
-/// have the light of the lamps in them, because the scene has only the light of open space.
-pub fn cockpit(inside: &InsideRecord) -> (ModelIr, BTreeMap<String, TextureIr>) {
-    let mut room = model(inside);
-    for mesh in &mut room.meshes {
-        let lamps = std::mem::replace(&mut mesh.ambient, [0.0; 3]);
-        mesh.self_illum = std::array::from_fn(|part| lamps[part] * LAMPS[part]);
+/// The rooms of `vehicle` with their pictures, as they are drawn around the camera of somebody
+/// in a seat.
+pub fn cockpit(vehicle: InternId, inside: &Inside) -> (ModelIr, BTreeMap<String, TextureIr>) {
+    let (mut rooms, pictures) = ship_rooms::model(&light_name(vehicle), inside);
+    for mesh in &mut rooms.meshes {
         mesh.shadow = false;
     }
-    (room, plates().collect())
-}
-
-/// The shutters of the windows of a room.
-fn shutters(inside: &InsideRecord) -> ModelIr {
-    let around = |window: &RoomBox| RoomBox {
-        from: window.from.map(|at| at - SHUTTER_OVER_M),
-        to: window.to.map(|at| at + SHUTTER_OVER_M),
-        color: Some(SHUTTER),
-    };
-    let shutters = inside.windows.iter().map(|window| (around(window), false));
-    of_boxes(SHUTTERS, shutters)
-}
-
-/// Boxes as a model. With each box comes whether it is of glass.
-fn of_boxes(name: &str, boxes: impl Iterator<Item = (RoomBox, bool)>) -> ModelIr {
-    let mut meshes: BTreeMap<([u32; 3], bool, usize), MeshIr> = BTreeMap::new();
-    for (RoomBox { from, to, color }, is_glass) in boxes {
-        let color = color.unwrap_or(if is_glass { GLASS } else { WALL });
-        let brush = Brush::cuboid(from, to);
-        for nth in 0..brush.planes.len() {
-            let (which, axes) = course::facing(&brush, nth);
-            let key = (color.map(f32::to_bits), is_glass, which);
-            let mesh = meshes.entry(key).or_insert_with(|| MeshIr {
-                ambient: color,
-                // Only the lamps light the room. The scene also has the light of the star, for
-                // the ships outside, and nothing would keep that light from going through a wall.
-                diffuse: [0.0; 3],
-                alpha: if is_glass { GLASS_HIDES } else { 1.0 },
-                shadow: !is_glass,
-                ..course::mesh(PLATES[which].0)
-            });
-            course::add_face(mesh, &brush, nth, axes);
-        }
-    }
-    course::model_of(name, meshes.into_values().collect())
+    (rooms, pictures)
 }
 
 /// How the entity `id` of `picture` is at the moment that is drawn, in the cell of the picture.
@@ -268,6 +171,30 @@ pub fn around(own: &OwnView, level: &Level) -> Option<(SimId, CraftState)> {
     Some((ship, craft))
 }
 
+/// The flight of the ship around the player's character.
+pub(crate) struct Flight {
+    pub ship: SimId,
+    /// The ship as in [`around`].
+    pub state: CraftState,
+    /// The cell in which the ship is.
+    pub cell: CellId,
+    /// How fast the ship is, in metres per second along the axes of its inside.
+    pub vel: Vec3,
+}
+
+/// How the ship around `level` flies. There is none when `level` is no inside of a ship.
+pub(crate) fn flight(own: &OwnView, level: &Level) -> Option<Flight> {
+    let (picture, ship) = own_ship(own, level)?;
+    let craft = craft_at(picture, level.vehicles(), ship)?;
+    let (_, state) = around(own, level)?;
+    Some(Flight {
+        ship,
+        state,
+        cell: picture.cell,
+        vel: quat(picture.way.rotation()) * craft.vel,
+    })
+}
+
 fn own_craft(snapshot: &Snapshot, id: SimId) -> Option<&CraftState> {
     let at = (snapshot.crafts).binary_search_by_key(&id, |(id, _)| *id);
     Some(&snapshot.crafts[at.ok()?].1)
@@ -303,8 +230,74 @@ fn crew(outside: &Snapshot, ship: SimId, catalog: &VehicleCatalog) -> Vec<Entity
     seated().unwrap_or_else(Vec::new)
 }
 
-/// Those who sit in the ship around the room `level`. They are guests in the snapshots of the room.
+/// The people in the room of the ship around the camera, as they stand in this ship.
+#[derive(Clone, Debug, Default)]
+pub struct Walkers {
+    /// Each of them with the origin of the character, in metres from the middle of the ship and
+    /// along its axes. It is the place at the moment that is drawn.
+    pub at: BTreeMap<SimId, Vec3>,
+}
+
+/// Whether `entity` is somebody who can walk about.
+fn is_person(entity: &EntityState) -> bool {
+    match entity.kind {
+        Kind::Avatar(_) | Kind::Wanderer => true,
+        Kind::Object(kind, _) => kind == ObjectKind::Creature,
+        Kind::Missile | Kind::Craft => false,
+    }
+}
+
+/// The room inside of `ship`, which flies in the cell that `shown` is of. There is none while the
+/// client does not have the room.
+fn room_in<'a, 'l>(
+    own: &'a OwnView,
+    (shown, catalog, ship): (&Presented, &VehicleCatalog, SimId),
+    level_of: impl Fn(CellId) -> Option<&'l Level>,
+) -> Option<(&'l Level, &'a CellPicture)> {
+    let moment = (shown.previous(), shown.current(), shown.alpha());
+    let ship = vehicle_use::between(catalog, moment, ship)?;
+    let near = own.others.iter().filter_map(|picture| {
+        let level = level_of(picture.cell).filter(|room| room.ship_around() == Some(ship.class))?;
+        let away = moved(picture.way, DVec3::ZERO)?.distance(ship.exact);
+        (away <= SAME_PLACE_M).then_some((away, (level, picture)))
+    });
+    let nearest = near.min_by(|a, b| a.0.total_cmp(&b.0));
+    nearest.map(|(_, room)| room)
+}
+
+/// Where `people` are, whom the last snapshot of `picture` has. It is of the room inside of a ship.
+fn walkers(picture: &CellPicture, people: &[EntityState]) -> Walkers {
+    let shown = &picture.shown;
+    let at = people.iter().map(|who| {
+        let to = Vec3::from_array(who.position);
+        let from = (shown.previous().get(who.id)).map_or(to, |was| Vec3::from_array(was.position));
+        (who.id, from.lerp(to, shown.alpha()))
+    });
+    Walkers { at: at.collect() }
+}
+
+/// `people` of the room inside of `ship`, for the snapshot `outside` of the cell in which it flies.
+/// They are beside the middle of the ship. Their directions are still those of the room, because a
+/// body is posed upright and turned with the ship when it is drawn.
+fn beside(outside: &Snapshot, ship: SimId, people: &[EntityState]) -> Vec<EntityState> {
+    let body = own_craft(outside, ship).and_then(|craft| craft.body);
+    let Some(body) = body else {
+        return Vec::new();
+    };
+    let way = RigidXform::by_mm(body.body.pos.to_mm());
+    let mut people = people.to_vec();
+    for who in &mut people {
+        who.rebase(way);
+    }
+    people
+}
+
+/// Those who are guests in the snapshots of `level`. These are the people who sit in the ship
+/// around this room, or those who walk about in the room of the ship around the camera.
 pub fn guests(own: &OwnView, level: &Level) -> Vec<SimId> {
+    if let Some(walkers) = &own.walkers {
+        return walkers.at.keys().copied().collect();
+    }
     let seated = || {
         let (picture, ship) = own_ship(own, level)?;
         let seats = own_craft(picture.shown.current(), ship)?.seats.as_ref()?;
@@ -331,12 +324,15 @@ pub(crate) fn targets(
     all
 }
 
-/// The snapshots of the room with the people in the seats of the ship.
+/// The snapshots of the room with the people in the seats of the ship, or those of the cell around
+/// the ship with the people in its room.
 #[derive(Default)]
 pub struct Crew {
-    /// The last snapshots of the room, and what they became. A snapshot is a copy with guests, which
-    /// takes time, so each is made once.
+    /// The last snapshots of the room, and what they became. A snapshot is a copy with guests,
+    /// which takes time, so each is made once.
     made: Vec<(Arc<Snapshot>, Arc<Snapshot>)>,
+    /// The ship around the camera, when the guests are the people in its room.
+    ship: Option<SimId>,
 }
 
 /// How many snapshots [`Crew`] keeps. More of them than this do not come in one frame, unless the
@@ -345,29 +341,51 @@ const KEPT: usize = 32;
 
 impl Crew {
     /// Puts the people in the seats of the ship into the snapshots that are drawn, when `level` is
-    /// a room. `level_of` finds the level of another cell.
+    /// a room. While the camera is at the eyes of somebody in the ship `cockpit`, the people in the
+    /// room of this ship are put into them, and the result says where they are. `level_of` finds
+    /// the level of another cell.
     pub fn seat<'l>(
         &mut self,
         presented: &mut PresentedSnapshot,
-        own: &OwnView,
+        (own, cockpit): (&OwnView, Option<SimId>),
         level: &Level,
         level_of: impl Fn(CellId) -> Option<&'l Level>,
-    ) {
+    ) -> Option<Walkers> {
         let outside = own_ship(own, level).and_then(|(picture, ship)| {
-            let shown = picture.shown.current();
-            let people = crew(shown, ship, level.vehicles());
-            Some((level_of(picture.cell)?, shown, people)).filter(|(.., people)| !people.is_empty())
+            let people = crew(picture.shown.current(), ship, level.vehicles());
+            Some((level_of(picture.cell)?, picture, people))
         });
-        let Some((their_level, shown, people)) = outside else {
-            self.made.clear();
-            return;
+        let walk = |ship: SimId| {
+            let around = (&presented.0, &**level.vehicles(), ship);
+            let (room, picture) = room_in(own, around, &level_of)?;
+            // Somebody who has just sat down can still be in the last snapshot of the room.
+            let is_there = |who: &EntityState| presented.0.current().get(who.id).is_some();
+            let people = picture.shown.current().entities.iter().copied();
+            let people = people.filter(|who| is_person(who) && !is_there(who));
+            Some((room, picture, people.collect()))
         };
+        // Whoever is in the room sees no other room of the ship.
+        let ship = cockpit.filter(|_| outside.is_none());
+        let found = outside.or_else(|| walk(ship?));
+        let found = found.filter(|(.., people): &(_, _, Vec<EntityState>)| !people.is_empty());
+        let Some((their_level, picture, people)) = found else {
+            self.made.clear();
+            return None;
+        };
+        if self.ship != ship {
+            self.made.clear();
+            self.ship = ship;
+        }
+        let from = (their_level, picture.shown.current());
         let mut with_crew = |own: &Arc<Snapshot>| {
             let is_it = |(from, _): &&(Arc<Snapshot>, _)| Arc::ptr_eq(from, own);
             if let Some((_, made)) = self.made.iter().find(is_it) {
                 return Arc::clone(made);
             }
-            let made = own.with_guests(level, (their_level, shown), people.iter().copied());
+            let made = match ship {
+                Some(ship) => own.with_guests(level, from, beside(own, ship, &people)),
+                None => own.with_guests(level, from, people.iter().copied()),
+            };
             let made = Arc::new(made);
             if self.made.len() >= KEPT {
                 self.made.remove(0);
@@ -381,6 +399,7 @@ impl Crew {
         for fresh in &mut presented.1 {
             *fresh = with_crew(fresh);
         }
+        ship.map(|_| walkers(picture, &people))
     }
 }
 
@@ -463,10 +482,36 @@ fn close_windows(
     };
     let shutters = models
         .iter_mut()
-        .filter(|(name, _)| name.as_str() == SHUTTERS);
+        .filter(|(name, _)| name.as_str() == ship_rooms::SHUTTERS);
     for (_, mut visibility) in shutters {
         visibility.set_if_neq(shown);
     }
+}
+
+/// Lets the star shine into the room that is drawn, unless its shutters are closed.
+fn let_in(
+    (swap, origin): (Res<SceneSwap>, Option<Res<RenderOrigin>>),
+    models: Query<(&Name, &Visibility), Without<Camera>>,
+    mut sunlit: ResMut<SunlitRooms>,
+) {
+    let level = &swap.level;
+    let Some(ship) = level.ship_around() else {
+        return;
+    };
+    let is_shutter = |name: &Name| name.as_str() == ship_rooms::SHUTTERS;
+    let is_dark = (models.iter())
+        .any(|(name, visibility)| is_shutter(name) && *visibility != Visibility::Hidden);
+    let vehicle = level.vehicles().vehicle(ship).filter(|_| !is_dark);
+    let Some(inside) = vehicle.and_then(|vehicle| vehicle.inside.clone()) else {
+        return;
+    };
+    let middle = to_bevy_exact(DVec3::ZERO, origin.as_deref());
+    let room = Affine3A::from_rotation_translation(game_to_bevy(), middle);
+    sunlit.0 = Some(Rooms {
+        ship,
+        inside,
+        from_world: room.inverse(),
+    });
 }
 
 pub struct ShipInsidePlugin;
@@ -483,6 +528,14 @@ impl Plugin for ShipInsidePlugin {
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
             )
                 .run_if(resource_exists::<OwnView>)
+                .run_if(resource_exists::<SceneSwap>),
+        )
+        .init_resource::<SunlitRooms>()
+        .add_systems(
+            PostUpdate,
+            let_in
+                .after(close_windows)
+                .before(SunShines)
                 .run_if(resource_exists::<SceneSwap>),
         );
     }

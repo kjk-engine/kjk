@@ -122,7 +122,17 @@ pub(crate) struct Start {
     /// `end_m01ab`, dark `lev_m40ac`: the combat lights' test beds), or
     /// `sandbox`, the same in the Star Forge's partly lit hall (the main
     /// menu options' Debug), with a terminal that edits the character, or
-    /// `ja:LEVEL`, a Jedi Academy level such as `ja:t1_sour`, to walk in.
+    /// `ja:LEVEL`, a Jedi Academy level such as `ja:t1_sour`, to walk in, or
+    /// `rooms:SHIP`, the rooms inside of a ship such as `rooms:freighter`. `rooms:freighter@90`
+    /// turns the ship by 90 degrees, so that the star shines through other windows. Or it is
+    /// `port:PLANET`, the port on a planet such as `port:dantooine`. `port:dantooine@18` shows it at 18
+    /// o'clock there, when the star goes down. Or it is `sky:BODY`, a planet, a moon, a star or a
+    /// belt seen from space, such as `sky:grand_ammar`. `sky:grand_ammar@5@120` shows it from a
+    /// distance of 5 radii and 120 degrees away from the middle of its day side. Or it is
+    /// `wreck:SHIP`, a ship such as `wreck:freighter` that breaks up after 10 seconds.
+    /// `ship:SHIP`, a ship such as `ship:leviathan` from outside.
+    /// `fleet:BODY`, 64 ships and a station in front of a planet, such as `fleet:grand_ammar@5`.
+    /// A third `@` with a number changes how many ships are there beside the first one.
     /// `kjk play`'s is `course` when it is left out
     #[arg(long)]
     pub(crate) stage: Option<String>,
@@ -492,6 +502,11 @@ pub(crate) fn run(
     let arena = stage == "arena"
         || stage == "floors"
         || stage == "space"
+        || stage.starts_with(kjk_game::stage::ROOMS)
+        || stage.starts_with(kjk_game::stage::SKY)
+        || stage.starts_with(kjk_game::stage::WRECK)
+        || stage.starts_with(kjk_game::stage::FLEET)
+        || stage.starts_with(kjk_game::stage::SHIP)
         || stage == kjk_game::arena::SANDBOX
         || stage.starts_with("arena:")
         || stage.starts_with("arena@");

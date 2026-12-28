@@ -37,6 +37,9 @@ const GROUND_M: f32 = 4.0;
 /// How far above the ground the hull is when the vehicle appears.
 const LIFT_M: f32 = 0.15;
 
+/// The same for a vehicle that nothing moves, which stays at this height.
+const FIXED_LIFT_M: f32 = 0.02;
+
 /// How high above the soles the way to the new vehicle has to be free.
 const CHEST_M: f32 = 1.0;
 
@@ -272,7 +275,7 @@ fn clear(
     let people = on_foot(world);
     let mut objects = world.query::<&Object>();
     let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
-    let above = sim_core::math::fmax(LIFT_M - vehicle.bounds.0[2], vehicle.rest_height);
+    let above = height(vehicle);
     level.with(states.as_deref(), |collision| {
         let is_free = |body: RigidState| {
             let (hull, middle) = (Hull::of(SimId(0), vehicle, &body), body.pos.metres_f32());
@@ -410,7 +413,7 @@ pub(crate) fn landed(
     let mut objects = world.query::<&Object>();
     let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
     let rot = turned([landing.facing_deg, 0.0, 0.0]);
-    let above = sim_core::math::fmax(LIFT_M - vehicle.bounds.0[2], vehicle.rest_height);
+    let above = height(vehicle);
     level.with(states.as_deref(), |collision| {
         // The ground under the ends of a large ship can be higher than under its middle.
         let highest = clear_height(collision, vehicle, rot, landing.at);
@@ -455,7 +458,7 @@ pub fn landing_room(
 ) -> Option<LandingRoom> {
     let vehicle = level.vehicles().vehicle(class)?;
     let rot = turned([landing.facing_deg, 0.0, 0.0]);
-    let above = sim_core::math::fmax(LIFT_M - vehicle.bounds.0[2], vehicle.rest_height);
+    let above = height(vehicle);
     Some(level.with(None, |collision| {
         let lowest = landing.at[2] + above;
         let highest = clear_height(collision, vehicle, rot, landing.at);
@@ -477,6 +480,17 @@ pub fn landing_room(
             blocked: vehicle.bumpers.iter().filter(is_blocked).count(),
         }
     }))
+}
+
+/// How high the middle of the vehicle is over the ground when it appears. Wheels and legs reach
+/// further down than the hull.
+fn height(vehicle: &VehicleDef) -> f32 {
+    let lift = if vehicle.is_fixed() {
+        FIXED_LIFT_M
+    } else {
+        LIFT_M
+    };
+    sim_core::math::fmax(lift - vehicle.bounds.0[2], vehicle.rest_height)
 }
 
 /// The hulls of all vehicles.
@@ -501,8 +515,7 @@ fn place(world: &mut World, called: &Called, vehicle: &VehicleDef) -> Option<Rig
     let mut objects = world.query::<&Object>();
     let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
     let rot = turned([called.yaw, 0.0, 0.0]);
-    // Wheels and legs reach further down than the hull.
-    let above = sim_core::math::fmax(LIFT_M - low[2], vehicle.rest_height);
+    let above = height(vehicle);
     level.with(states.as_deref(), |collision| {
         TURNS_DEG.into_iter().find_map(|turn| {
             let (sin, cos) = sin_cos_deg(called.yaw + turn);

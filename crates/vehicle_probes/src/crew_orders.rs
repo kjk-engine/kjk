@@ -1,5 +1,5 @@
 //! Checks of the orders that a player gives on the screen for a vehicle: to one ship of the squad,
-//! to a companion who takes a seat, and to the workshop of a station.
+//! to a companion who takes a seat, and to a workshop.
 
 use collision::BoxWorld;
 use sim::action::{Action, CraftOrder, WingOrder};
@@ -10,10 +10,10 @@ use sim_core::{InternId, SimId};
 use sim_world::craft::Order;
 
 use crate::docks::{ABOARD, GAP_M, Voyage};
-use crate::guns::Fight;
+use crate::guns::{Fight, put_as};
 use crate::scripts::{floor, level, walker};
 use crate::squads::{ally, member, pilot};
-use crate::{BIKE, CELL, Drive, PLAYER, TICKS_A_SECOND, goes_on_in, ground, vehicles};
+use crate::{BIKE, CELL, Drive, PLAYER, TICKS_A_SECOND, goes_on_from_here, ground, vehicles};
 
 /// One player and one companion, who is the creature `probe_walker` of the level.
 const JOINS: &str = r#"
@@ -79,7 +79,7 @@ fn crew(who: SimId, seat: Option<&str>) -> CraftOrder {
 /// the player says so, and also when the player gets off. Nobody else can be told, and the seat
 /// of the pilot is only for players.
 fn companions_sit_down() -> Result<String, String> {
-    let (mut drive, who) = with_companion([0.0, 25.0, 0.0], (BIKE, [0.0, 2.0, 0.9]))?;
+    let (mut drive, who) = with_companion([0.0, 28.0, 0.0], (BIKE, [0.0, 2.0, 0.9]))?;
     let on_foot = drive.tells(crew(who, Some("passenger")));
     drive.enter(0);
     drive.seated(0)?;
@@ -90,9 +90,12 @@ fn companions_sit_down() -> Result<String, String> {
         drive.tells(crew(player, Some("passenger"))),
         drive.tells(crew(SimId(9_999), Some("passenger"))),
     ];
+    // The companion has followed the player while the player got on, and walks the rest of the way.
     let is_heard = drive.tells(crew(who, Some("passenger")));
-    let saved = goes_on_in(&mut drive, Command::default())?;
-    let took = drive.waits_for(who, 1)? + 2.0;
+    drive.run(Command::default(), 0.3);
+    let is_early = drive.in_seats()?[1].is_some();
+    let saved = goes_on_from_here(&mut drive, Command::default())?;
+    let took = drive.waits_for(who, 1)? + 1.3;
     let rides = drive.in_seats()?;
     drive.finishes();
     let gets_off = drive.tells(crew(who, None));
@@ -129,7 +132,8 @@ fn companions_sit_down() -> Result<String, String> {
                     vec![Notice::CannotUse],
                 ]
             && is_heard.is_empty()
-            && took > 2.5
+            && !is_early
+            && took > 1.5
             && rides == [Some(player), Some(who)]
             && gets_off.is_empty()
             && alone == [Some(player), None]
@@ -319,6 +323,68 @@ fn workshop_changes_parts(is_open: bool) -> Result<String, String> {
     )
 }
 
+const WORKSHOP: &str = "kjk.vehicles:vehicle/workshop";
+const AFTERBURNER: &str = "kjk.vehicles:part/afterburner";
+
+/// A workshop on the ground repairs a bike that stands beside it and sells the bike a part. It
+/// does neither while the bike moves or is too far away, and it does nothing in open space.
+fn workshop_on_the_ground() -> Result<String, String> {
+    let level = level(ground(), vehicles()?, &[], Vec::new())?;
+    let mut drive = Drive::in_level(level.clone(), false)?.parked(BIKE, [0.0, 2.0, 0.9], false)?;
+    drive.enter(0);
+    drive.seated(0)?;
+    let give = |state: &mut sim::script::State| state.gold = 10_000;
+    (drive.universe.with_cell_script_state_mut(CELL, give)).ok_or("no cell")?;
+    let order = || part("booster", Some(AFTERBURNER));
+    let without = drive.tells(order());
+    let [x, y, z] = drive.body()?.body.pos.metres_f32();
+    let beside = [x, y + 6.0, z - 0.9 + 1.82];
+    put_as(&mut drive, WORKSHOP, beside, (0.0, [0.0; 3]), |_| {})?;
+    let mut fight = Fight { drive };
+    let own = fight.drive.craft;
+    crate::parts::change_of(&mut fight, own, |systems| systems.hull = 100)?;
+    fight.wait(4.0);
+    let repaired = fight.hull(own)?;
+    let drive = &mut fight.drive;
+    let heard = drive.tells(order());
+    let bought = (credits(drive)?, fitted(drive, "booster")?);
+    drive.run(crate::ahead(1.0), 1.0);
+    let fast = drive.tells(part("booster", None));
+    drive.run(crate::ahead(1.0), 3.0);
+    drive.run(Command::default(), 6.0);
+    let far = drive.tells(part("booster", None));
+
+    let mut space = Drive::in_level(level.as_open_space(), true)?;
+    space = space.parked(crate::COURIER, [-6.5, -0.6, 1.0], true)?;
+    space.enter(0);
+    space.seated(0)?;
+    let [x, y, z] = space.body()?.body.pos.metres_f32();
+    let beside = [x, y + 12.0, z];
+    put_as(&mut space, WORKSHOP, beside, (0.0, [0.0; 3]), |_| {})?;
+    let in_space = space.tells(part("gun_left", Some(ION)));
+
+    let wrong =
+        "schema = 1\nrecord = \"kjk.vehicles:vehicle/workshop\"\n[fields]\nworkshop_m = 0.0\n";
+    let wrong = record::parse_record_toml(wrong, "wrong.rec.toml")?;
+    let records = vehicle_builtin::records()?.with(&[("probe.workshop".to_string(), wrong)])?;
+    let refused = (crate::checked(&records).err()).is_some_and(|why| why.contains("workshop_m"));
+    let nobody = [Notice::NoWorkshop];
+    check(
+        without == nobody
+            && (135..=145).contains(&repaired)
+            && heard.is_empty()
+            && bought == (8_500, Some((InternId::of(AFTERBURNER), 1_000)))
+            && [&fast, &far, &in_space]
+                .iter()
+                .all(|heard| **heard == nobody)
+            && refused,
+        format!(
+            "in 4 s the hull of the bike went from 100 to {repaired} points. An afterburner left {} of 10,000 credits, and the player heard {heard:?}. Without a workshop the player heard {without:?}, on a bike that moves {fast:?}, far away {far:?} and in space {in_space:?}. A workshop that reaches 0 m is refused: {refused}",
+            bought.0
+        ),
+    )
+}
+
 /// A player in a courier close to a station with a workshop, and the companion who sits beside
 /// the player.
 fn two_in_a_courier() -> Result<(Voyage, SimId), String> {
@@ -402,5 +468,6 @@ pub fn probes() -> Checks {
             "a workshop in open space changes parts",
             workshop_changes_parts(true),
         ),
+        ("a workshop on the ground", workshop_on_the_ground()),
     ]
 }

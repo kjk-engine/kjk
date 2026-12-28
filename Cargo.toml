@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*", "xtask", "samples/projects/settlers/host"]
 # The WASM test guests are a workspace of their own, built for
 # `wasm32-unknown-unknown` by the approved test `phase2a3_wasm_host`.
 # Crates of others that kjk builds with a change live under
@@ -78,6 +78,7 @@ save_import = { path = "crates/save_import" }
 game = { path = "crates/game" }
 game_render = { path = "crates/game_render" }
 game_effects = { path = "crates/game_effects" }
+game_space = { path = "crates/game_space" }
 main_shader = { path = "crates/main_shader" }
 shader_lookdev = { path = "crates/shader_lookdev" }
 game_action_hud = { path = "crates/game_action_hud" }

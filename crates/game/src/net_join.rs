@@ -1062,6 +1062,7 @@ pub fn install(
         place: None,
         others: Vec::new(),
         moved: None,
+        walkers: None,
     });
     app.insert_resource(OwnSeat(seat));
     if joining.has_campaign() {
@@ -1242,10 +1243,11 @@ const WAITING_FOR_HOST: &str = "Waiting for the host";
 pub(crate) fn advance(
     input: PlayerInput,
     mut joined: ResMut<Joined>,
-    (mut presented, mut authority, mut crew): (
+    (mut presented, mut authority, mut crew, cockpit): (
         ResMut<PresentedSnapshot>,
         ResMut<crate::sim_host::AuthoritySnapshot>,
         Local<crate::ship_inside::Crew>,
+        Option<Res<crate::vehicle_use::Cockpit>>,
     ),
     mut own: ResMut<OwnView>,
     mut facts: ResMut<DumpFacts>,
@@ -1855,9 +1857,12 @@ pub(crate) fn advance(
     // The views begin anew in another cell.
     let is_same_cell = shows && joined.cells.shown() == home;
     own.moved = (kept.drop_earlier && is_same_cell).then_some(kept.moved);
+    own.walkers = None;
     if shows {
         let level_of = |cell| joined.cells.level(cell);
-        crew.seat(&mut presented, &own, &swap.level, level_of);
+        let in_ship = cockpit.and_then(|cockpit| cockpit.0);
+        let walkers = crew.seat(&mut presented, (&*own, in_ship), &swap.level, level_of);
+        own.walkers = walkers;
     }
     let (audit, cell_audit) = if joined.rebuilt.is_some() {
         (client.take_audit(), client.take_cell_audit())

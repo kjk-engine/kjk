@@ -95,6 +95,7 @@ pub(crate) mod craft_spawn;
 mod craft_squads;
 pub(crate) mod craft_stages;
 pub(crate) mod craft_systems;
+mod craft_tows;
 pub(crate) mod craft_travel;
 mod craft_turrets;
 pub(crate) mod crafts;

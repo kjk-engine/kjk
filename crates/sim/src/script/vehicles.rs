@@ -17,6 +17,8 @@ use sim_core::hooks::NO_ID;
 use sim_core::screens::{ScreenRequest, screen_parts};
 use sim_core::{CraftPos, InternId, SimId};
 
+use crate::input::Seat;
+
 use super::Change;
 use super::actions::Action;
 
@@ -29,11 +31,32 @@ const NOBODY: i32 = -2;
 
 /// How a character gets into a vehicle.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WayIn {
+pub struct WayIn<'a> {
     /// It is close enough to sit down.
     pub is_near: bool,
     /// Where it goes otherwise, in metres on the ground.
     pub at: [f32; 3],
+    /// The script that decides whether it can get in.
+    pub check: Option<&'a str>,
+}
+
+/// Somebody wants to sit down in a seat with a check. The script of the check says in the same
+/// tick whether it lets the character in.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SeatAsk {
+    pub who: SimId,
+    pub craft: SimId,
+    /// The number of the seat.
+    pub nth: u8,
+    /// The script.
+    pub check: String,
+    /// The player who hears when nobody gets in: the one who plays the character, or the one who
+    /// sent it there.
+    pub player: Option<Seat>,
+    /// The seat is in another cell than the character, so the universe brings the character there
+    /// (`universe_aboard`).
+    pub crosses: bool,
+    pub lets_in: bool,
 }
 
 /// The vehicles of a cell as its scripts see them. A script in a ship sees that ship too.
@@ -52,7 +75,7 @@ pub trait Vehicles: Crafts {
     fn around(&self, at: [f32; 3]) -> Option<ShipFacts>;
     /// How a character at `from`, in metres, gets into the seat `seat` of `craft`. With
     /// [`InternId::NONE`] it is the first free one. `None` when nobody can get in there.
-    fn way_in(&self, craft: SimId, seat: InternId, from: [f32; 3]) -> Option<WayIn>;
+    fn way_in(&self, craft: SimId, seat: InternId, from: [f32; 3]) -> Option<WayIn<'_>>;
 }
 
 /// A cell without vehicles.
@@ -113,7 +136,7 @@ impl Vehicles for NoVehicles {
         None
     }
 
-    fn way_in(&self, _: SimId, _: InternId, _: [f32; 3]) -> Option<WayIn> {
+    fn way_in(&self, _: SimId, _: InternId, _: [f32; 3]) -> Option<WayIn<'_>> {
         None
     }
 }
@@ -262,6 +285,12 @@ fn read(engine: &mut Engine, name: &str, caller: ObjectId, args: &[Value]) -> Op
             let crew = seat.filter(|seat| seat.state & seat_state::CREW != 0);
             Value::Int(crew.map_or(-1, |seat| seat.crew_skill as i32))
         }
+        "GetIsVehicleSeatLocked" => {
+            let seat = id(text(args, 1)).0;
+            let mut seats = vehicles.seats(craft).iter();
+            let seat = seats.find(|own| own.seat == seat);
+            truth(seat.is_some_and(|seat| seat.state & seat_state::LOCKED != 0))
+        }
         "GetVehiclePart" => named(part().map_or(0, |part| part.part)),
         "GetVehiclePartIntegrity" => {
             let integrity = part().map_or(0, |part| part.integrity);
@@ -391,6 +420,19 @@ fn change(
             return Some(Ok(()));
         }
         "SetCrewSkill" => CraftRequest::crew_skill(craft, hardpoint, i64::from(int(args, 2))),
+        "SetVehicleGunner" => Ok(CraftRequest::Gunner {
+            craft,
+            seat: hardpoint,
+            gunner: match text(args, 2) {
+                "" => InternId::NONE,
+                name => id(name),
+            },
+        }),
+        "SetVehicleSeatLocked" => Ok(CraftRequest::SeatLock {
+            craft,
+            seat: hardpoint,
+            shut: int(args, 2) != 0,
+        }),
         "SetVehicleCargo" => CraftRequest::cargo(craft, i64::from(int(args, 1))),
         "RequestDock" => Ok(CraftRequest::Dock { craft }),
         "RequestUndock" => Ok(CraftRequest::Undock { craft }),

@@ -72,8 +72,6 @@ pub mod shadow_tiles;
 pub mod shell;
 mod skin_once;
 mod sky_box;
-#[cfg(feature = "probes")]
-pub use sky_box::picture_probes as sky_picture_probes;
 pub mod sky_haze;
 pub mod spawn;
 pub mod ssr;

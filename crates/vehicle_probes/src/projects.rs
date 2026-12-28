@@ -1,0 +1,866 @@
+//! Checks of three of the sample projects in `samples/projects`: Frontier, Wayfarers and Gate
+//! Lanes. The fourth one, Settlers, is a server with a program of its own, and that program has
+//! its own check.
+//!
+//! Each check plays a project as a player does. The players sit in ships, choose where to fly,
+//! and use the screens of the project. Then the recording of it has to repeat every tick. No
+//! check needs files of a game, so CI can run them.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use collision::BoxWorld;
+use sim::action::{Action, Goal, ScreenUse, TableRow, TravelOrder};
+use sim::inventory::Catalog;
+use sim::probe::{Checks, check};
+use sim::{
+    Beginning, Command, Level, NewCharacter, Origin, RuleBook, Seat, TickInput, TravelStep,
+    Universe, UniverseRecording, WorldConfig, buttons,
+};
+use sim_core::campaign::{Owner, PurseId};
+use sim_core::cold_cx::DeferredModEvent;
+use sim_core::events::{fact, topics};
+use sim_core::universe::{CellFrame, CellKind, GravityField};
+use sim_core::{CraftPos, IdShare, InternId, Medium, SimId};
+use sim_world::craft::{CraftPilot, CraftState, Order, vehicle_buttons};
+use sim_world::notice::Notice;
+use sim_world::object::Repute;
+use sim_world::travel::Refusal;
+use space_api::{HOUR_MS, TrafficStep};
+use vehicle_api::VehicleCatalog;
+
+use crate::boarding::stand_at;
+use crate::customs::{catalogs_of, fit};
+use crate::docks::{AIRLOCK, level_of, port_of};
+use crate::guns::{only_guns, put_as};
+use crate::traffic::{Galaxy, OTHERS, RAIDERS};
+use crate::{CELL, COURIER, Drive, TICK_MS, TICKS_A_SECOND, holding};
+
+const PROJECTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/projects");
+/// So many cells can run at once: one for each of six players and some for ships that are on
+/// their way.
+const CELLS: u8 = 14;
+/// The players begin side by side, so many metres apart.
+const APART_M: f32 = 80.0;
+/// A ship begins so far from its station, in metres. A jump can begin 5 km away from a station.
+const AWAY_M: [f64; 3] = [0.0, 0.0, 8_000.0];
+/// A place in the ship where the seat of the pilot is in reach, in metres from its middle.
+const BY_SEAT: [f32; 3] = [6.5, 0.6, -1.0];
+
+fn id(name: &str) -> InternId {
+    InternId::of(name)
+}
+
+/// The mods of a project, as the game opens them.
+struct Project {
+    mods: Vec<String>,
+    stars: Arc<space_api::UniverseCatalog>,
+    level: Level,
+}
+
+impl Project {
+    /// The mods in `folders` of `samples/projects`, in load order.
+    fn of(folders: &[&str]) -> Result<Self, String> {
+        let roots: Vec<PathBuf> = (folders.iter())
+            .map(|folder| Path::new(PROJECTS).join(folder))
+            .collect();
+        let hooks = session::mod_hooks::opened(&roots, &RuleBook::defaults())?;
+        let (mods, _) = crate::mods::opened(&roots)?;
+        let (vehicles, stars) = catalogs_of(&roots)?;
+        let stars = Arc::new(stars);
+        let level = level_of("void", BoxWorld::new(), &Arc::new(vehicles))
+            .with_universe(Arc::clone(&stars))
+            .with_factions(Repute::at_war([RAIDERS, OTHERS]))
+            .with_scripts(sim::probe::library_of([], Catalog::new([])))
+            .with_mods(Some(Arc::new(hooks)));
+        Ok(Self {
+            mods: mods.into_iter().map(|one| one.manifest.id).collect(),
+            stars,
+            level,
+        })
+    }
+}
+
+/// How a project is played.
+#[derive(Debug, Clone, Copy)]
+enum Host {
+    /// As a game that has the characters of all players from the beginning.
+    Game(u8),
+    /// As a universe of a server, which begins without characters and has no window.
+    Server(u8),
+}
+
+/// Players who play a project in space.
+struct Play {
+    drive: Drive,
+    mods: Vec<String>,
+    /// The characters of the players, by their seats.
+    who: Vec<SimId>,
+    recording: Option<UniverseRecording>,
+    /// What the mods said and what they heard of the engine.
+    heard: Vec<DeferredModEvent>,
+    flights: Vec<(SimId, TravelStep)>,
+    refused: Vec<Refusal>,
+    /// The first call of a script that went wrong.
+    fault: Option<String>,
+}
+
+impl Play {
+    /// The players float beside each other, [`AWAY_M`] away from `place`.
+    fn begin(project: &Project, place: &str, host: Host) -> Result<Self, String> {
+        let level = project.level.clone();
+        let mut frame = CellFrame::root(CELL).of_kind(CellKind::Space);
+        (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
+        frame.origin_mm = AWAY_M.map(|part| (part * 1_000.0) as i64);
+        let (mut drive, seats) = match host {
+            Host::Game(seats) => (Drive::among_cells(CELLS, level, frame, seats)?, seats),
+            Host::Server(seats) => (on_server(level, frame, seats)?, seats),
+        };
+        drive.universe.set_space_lives(true);
+        (drive.universe).set_home_in_space(Some(Origin::At(id(place))));
+        drive.universe.set_space_traffic(true);
+        drive.universe.keep_mod_events(true);
+        for seat in 0..seats {
+            let at = [0.0, APART_M * f32::from(seat), 0.0];
+            stand_at(&mut drive, Seat(seat), (CELL, at))?;
+        }
+        let snapshot = drive.snapshot()?;
+        let who: Vec<SimId> = (0..seats)
+            .filter_map(|seat| Some(snapshot.body(Seat(seat))?.id))
+            .collect();
+        if who.len() != usize::from(seats) {
+            return Err(format!("only {} of {seats} players are there", who.len()));
+        }
+        let mut play = Self {
+            drive,
+            mods: project.mods.clone(),
+            who,
+            recording: None,
+            heard: Vec::new(),
+            flights: Vec::new(),
+            refused: Vec::new(),
+            fault: None,
+        };
+        play.wait(0.1);
+        Ok(play)
+    }
+
+    /// Nobody does anything.
+    fn idle(&self) -> TickInput {
+        let mut input = TickInput::default();
+        for (seat, _) in (0..).zip(&self.who) {
+            input.insert(Seat(seat), Command::default());
+        }
+        input
+    }
+
+    fn tick(&mut self, input: &TickInput) {
+        let step = self.drive.tick(input);
+        let tick = self.drive.tick;
+        if let Some(recording) = &mut self.recording {
+            recording.push_tick(tick, TICK_MS, input.clone(), Vec::new(), &step);
+        }
+        let universe = &mut self.drive.universe;
+        self.heard.extend(universe.take_mod_events());
+        let flights = universe.last_travels().iter();
+        self.flights
+            .extend(flights.map(|event| (event.ship, event.what)));
+        for cell in universe.active_cell_ids() {
+            let Some(cell) = universe.cell_mut(cell) else {
+                continue;
+            };
+            for (_, notice) in cell.take_notices() {
+                if let Notice::CannotTravel(why) = notice {
+                    self.refused.push(why);
+                }
+            }
+            if self.fault.is_none() && tick.is_multiple_of(TICKS_A_SECOND) {
+                let costs = cell.sim().mod_costs();
+                let bad = costs.into_iter().find(|cost| cost.cost.faults > 0);
+                let why = |cost: sim::events::ModCost| {
+                    let why = cost.events.last_fault.unwrap_or_default();
+                    format!("{}: {why}", cost.mod_id)
+                };
+                self.fault = bad.map(why);
+            }
+        }
+    }
+
+    fn wait(&mut self, seconds: f32) {
+        let input = self.idle();
+        for _ in 0..(seconds * TICKS_A_SECOND as f32) as u64 {
+            self.tick(&input);
+        }
+    }
+
+    /// The player `seat` gives `command` for so many ticks.
+    fn gives(&mut self, seat: u8, command: Command, ticks: u64) {
+        let mut input = self.idle();
+        input.insert(Seat(seat), command);
+        for _ in 0..ticks {
+            self.tick(&input);
+        }
+    }
+
+    /// The player `seat` does this in the own cell, as the client of a session with several
+    /// cells sends it.
+    fn acts(&mut self, seat: u8, action: Action) -> Result<(), String> {
+        let cell = self.drive.universe.seat_cell(Seat(seat));
+        let cell = cell.ok_or_else(|| format!("the player {seat} is in no cell"))?;
+        let action = Box::new(action);
+        let mut input = self.idle();
+        input.act(Seat(seat), Action::InCell { cell, action });
+        self.tick(&input);
+        Ok(())
+    }
+
+    /// Runs until `is_over` and gives how many seconds that took.
+    fn until(
+        &mut self,
+        what: &str,
+        seconds: u64,
+        mut is_over: impl FnMut(&mut Self) -> bool,
+    ) -> Result<f32, String> {
+        let input = self.idle();
+        for tick in 0..seconds * TICKS_A_SECOND {
+            if is_over(self) {
+                return Ok(tick as f32 / TICKS_A_SECOND as f32);
+            }
+            self.tick(&input);
+        }
+        Err(self.failed(&format!("{what} did not happen in {seconds} seconds")))
+    }
+
+    /// Everything that helps to understand why a check failed.
+    fn failed(&self, why: &str) -> String {
+        let said: Vec<String> = (self.heard.iter().filter(|event| self.is_own(event)))
+            .map(|event| {
+                let facts = String::from_utf8_lossy(&event.payload);
+                format!("{} {}", event.topic, facts.trim().replace('\n', " "))
+            })
+            .collect();
+        format!(
+            "{why}. The flights: {:?}. The orders that were refused: {:?}. The mods said {said:?}. The first fault: {:?}",
+            self.flights, self.refused, self.fault
+        )
+    }
+
+    /// Whether a mod of the project sent the event.
+    fn is_own(&self, event: &DeferredModEvent) -> bool {
+        let owner = event.topic.split('.').next();
+        self.mods.iter().any(|name| Some(name.as_str()) == owner)
+    }
+
+    fn heard_of(&self, topic: &str) -> usize {
+        (self.heard.iter())
+            .filter(|event| event.topic == topic)
+            .count()
+    }
+
+    fn craft(&mut self, craft: SimId) -> Result<CraftState, String> {
+        let state = self.drive.universe.craft(craft);
+        state.ok_or_else(|| format!("{craft:?} is gone"))
+    }
+
+    /// The player `seat` stands beside the seat of the pilot and sits down.
+    fn boards(&mut self, seat: u8, ship: SimId) -> Result<(), String> {
+        let body = self.craft(ship)?.body.ok_or("the ship has no body")?.body;
+        let at = body.point(BY_SEAT).map(|metres| metres as f32);
+        stand_at(&mut self.drive, Seat(seat), (CELL, at))?;
+        let who = self.who[usize::from(seat)];
+        let (vehicle, pilot) = (ship, 0);
+        self.acts(
+            seat,
+            Action::EnterSeat {
+                vehicle,
+                seat: pilot,
+            },
+        )?;
+        self.until("a player sits down", 5, |play| {
+            let state = play.drive.universe.craft(ship);
+            let seats = state.and_then(|state| state.seats);
+            seats.is_some_and(|seats| seats.0[0].occupant == Some(who) && !seats.0[0].is_busy())
+        })?;
+        Ok(())
+    }
+
+    fn opens(&mut self, seat: u8, screen: &str) -> Result<(), String> {
+        let screen = screen.to_string();
+        let used = Box::new(ScreenUse::Opened { screen });
+        self.acts(seat, Action::UseScreen(used))
+    }
+
+    /// The player `seat` uses a button, with the row `key` of the table `jobs` chosen.
+    fn presses(&mut self, seat: u8, control: &str, key: Option<i64>) -> Result<(), String> {
+        let row = key.map(|key| TableRow {
+            table: "jobs".to_string(),
+            key,
+        });
+        let used = Box::new(ScreenUse::Press {
+            control: control.to_string(),
+            row,
+            number: 0,
+        });
+        self.acts(seat, Action::UseScreen(used))
+    }
+
+    /// Orders the ship of the player `seat` to go there. The answer is why it does not go.
+    fn orders(&mut self, seat: u8, goal: Goal) -> Result<Option<Refusal>, String> {
+        let before = self.refused.len();
+        self.acts(seat, Action::OrderTravel(TravelOrder::Go(goal)))?;
+        Ok(self.refused.get(before).copied())
+    }
+
+    /// The same for an order that nothing forbids.
+    fn goes(&mut self, seat: u8, goal: Goal) -> Result<(), String> {
+        match self.orders(seat, goal)? {
+            None => Ok(()),
+            Some(why) => Err(self.failed(&format!("the ship does not go to {goal:?}: {why:?}"))),
+        }
+    }
+
+    /// Whether the last flight of `ship` ended at `place`.
+    fn is_at(&self, ship: SimId, place: InternId) -> bool {
+        let last = self.flights.iter().rev().find(|(of, _)| *of == ship);
+        last.is_some_and(|(_, what)| {
+            *what == TravelStep::Ended(Some(place)) || *what == TravelStep::Exited(place)
+        })
+    }
+
+    /// The ship of the player `seat` flies through its star system to `place`.
+    fn cruises(&mut self, seat: u8, ship: SimId, place: &str) -> Result<f32, String> {
+        self.goes(seat, Goal::Cruise(Some(id(place))))?;
+        let what = format!("the flight to {place}");
+        self.until(&what, 300, |play| play.is_at(ship, id(place)))
+    }
+
+    /// The ship of the player `seat` jumps to `goal` and comes out at `place`. When something
+    /// pulls it out of its jump on the way, the pilot jumps again.
+    fn jumps(&mut self, seat: u8, ship: SimId, (goal, place): (&str, &str)) -> Result<(), String> {
+        let what = format!("the jump to {place}");
+        for _ in 0..5 {
+            self.goes(seat, Goal::Jump(id(goal)))?;
+            let begun = self.flights.len();
+            let is_out = |play: &Self| {
+                let new = play.flights[begun..].iter().filter(|(of, _)| *of == ship);
+                let mut steps = new.map(|(_, what)| *what);
+                steps.any(|what| matches!(what, TravelStep::Interdicted(_)))
+            };
+            self.until(&what, 200, |play| {
+                play.is_at(ship, id(place)) || is_out(play)
+            })?;
+            if self.is_at(ship, id(place)) {
+                return Ok(());
+            }
+            self.wait(1.0);
+        }
+        Err(self.failed(&format!("{what} was stopped five times")))
+    }
+
+    /// The credits of the group, and those of each player.
+    fn credits(&self) -> Result<(i32, Vec<i64>), String> {
+        let universe = &self.drive.universe;
+        let cell = universe.seat_cell(Seat(0)).ok_or("nobody is there")?;
+        let state = (universe.cell_script_state(cell)).ok_or("the cell has no state")?;
+        let own = |who: &SimId| state.money(PurseId::credits_of(Owner::Holder(*who)));
+        Ok((state.gold, self.who.iter().map(own).collect()))
+    }
+
+    /// Puts a craft into the first cell after `change` had its way with it. This is what the
+    /// check does and no player, so it has to come before [`Self::records`].
+    fn put(
+        &mut self,
+        vehicle: &str,
+        (at, yaw): ([f32; 3], f32),
+        change: impl FnOnce(&VehicleCatalog, &mut CraftState),
+    ) -> Result<SimId, String> {
+        let catalog = Arc::clone(self.drive.level.vehicles());
+        put_as(&mut self.drive, vehicle, at, (yaw, [0.0; 3]), |craft| {
+            change(&catalog, craft);
+        })
+    }
+
+    /// From here on everything is recorded.
+    fn records(&mut self) {
+        self.recording = Some(UniverseRecording::start(&mut self.drive.universe));
+    }
+
+    /// Whether no script went wrong and the recording repeats every tick.
+    fn repeats(&mut self) -> Result<String, String> {
+        if let Some(fault) = &self.fault {
+            return Err(self.failed(&format!("a script went wrong: {fault}")));
+        }
+        let recording = self.recording.take().ok_or("there is no recording")?;
+        let level = self.drive.level.clone();
+        (UniverseRecording::decode(&recording.encode()))
+            .map_err(|error| error.to_string())?
+            .replay(|_| level.clone())?;
+        Ok(format!(
+            "The recording repeats all {} ticks",
+            recording.ticks.len()
+        ))
+    }
+}
+
+/// The same place in a universe of a server. Its players come after it has begun.
+fn on_server(level: Level, frame: CellFrame, seats: u8) -> Result<Drive, String> {
+    let mut universe = Universe::of_server(Beginning {
+        share: IdShare { nth: 0, of: 1 },
+        clock: (0, 0),
+        max_active_cells: CELLS,
+        seats,
+        root: frame,
+        level: level.clone(),
+        config: WorldConfig::one_seat(),
+        rules: Arc::new(RuleBook::defaults()),
+    })?;
+    let mut player = None;
+    for seat in 0..seats {
+        let new = NewCharacter {
+            cell: CELL,
+            at: [0.0, APART_M * f32::from(seat), 0.0],
+            yaw: 0.0,
+            sheet: WorldConfig::one_seat().sheet,
+        };
+        let who = universe.add_character(Seat(seat), &new)?;
+        player = player.or(Some(who));
+    }
+    Ok(Drive {
+        universe,
+        level,
+        player: player.ok_or("a server without players")?,
+        craft: SimId(u32::MAX),
+        tick: 0,
+        lag_ms: 0,
+        hashes: Vec::new(),
+    })
+}
+
+const PATHFINDER: &str = "frontier:vehicle/pathfinder";
+const HAVEN: &str = "frontier:station/haven_dock";
+const FORGE: &str = "frontier:station/forge_yard";
+const EMBER: &str = "frontier:station/ember_rest";
+
+/// The player takes the job `job` at Haven Dock.
+fn takes_job(play: &mut Play, job: i64) -> Result<(), String> {
+    play.opens(0, "frontier:board")?;
+    let (table, first, rows) = ("jobs".to_string(), 0, 10);
+    let asks = Box::new(ScreenUse::Ask { table, first, rows });
+    play.acts(0, Action::UseScreen(asks))?;
+    play.presses(0, "BTN_TAKE", Some(job))?;
+    play.until("the job", 2, |play| play.heard_of("frontier.job.taken") > 0)?;
+    Ok(())
+}
+
+/// The player carries medicine to the next star. The star behind that one is too far for the
+/// usual jump drive, and a ship with a better one jumps there.
+fn frontier_jobs() -> Result<String, String> {
+    let project = Project::of(&["frontier"])?;
+    let mut play = Play::begin(&project, HAVEN, Host::Game(1))?;
+    let ship = play.put(PATHFINDER, ([20.0, 0.0, 0.0], 0.0), |_, _| {})?;
+    play.boards(0, ship)?;
+    play.records();
+    let too_far = play.orders(0, Goal::Jump(id(EMBER)))?;
+    // The job from Forge Yard is not to be had here.
+    play.opens(0, "frontier:board")?;
+    play.presses(0, "BTN_TAKE", Some(2))?;
+    play.wait(0.5);
+    let elsewhere = play.heard_of("frontier.job.taken");
+    takes_job(&mut play, 0)?;
+    play.jumps(0, ship, (FORGE, FORGE))?;
+    play.until("the pay", 2, |play| play.heard_of("frontier.job.done") > 0)?;
+    play.wait(0.5);
+    let (first, _) = play.credits()?;
+    let said = play.repeats()?;
+
+    let mut far = Play::begin(&project, HAVEN, Host::Game(1))?;
+    let ship = far.put(PATHFINDER, ([20.0, 0.0, 0.0], 0.0), |catalog, craft| {
+        fit(catalog, craft, "frontier:loadout/explorer");
+    })?;
+    far.boards(0, ship)?;
+    far.records();
+    takes_job(&mut far, 1)?;
+    far.jumps(0, ship, (EMBER, EMBER))?;
+    far.until("the pay", 2, |play| play.heard_of("frontier.job.done") > 0)?;
+    far.wait(0.5);
+    let (second, _) = far.credits()?;
+    far.repeats()?;
+    check(
+        too_far == Some(Refusal::NoWay) && elsewhere == 0 && first == 900 && second == 2_600,
+        format!(
+            "a jump of 14 light years was refused with {too_far:?}, and the job at Forge brought {first} credits. A ship with the better drive made that jump and earned {second} credits. {elsewhere} jobs of another station were given out. {said}"
+        ),
+    )
+}
+
+/// The player shoots a pirate down and gets the bounty once.
+fn frontier_bounty() -> Result<String, String> {
+    let project = Project::of(&["frontier"])?;
+    let mut play = Play::begin(&project, HAVEN, Host::Game(1))?;
+    let ship = play.put(COURIER, ([20.0, 0.0, 0.0], 0.0), only_guns)?;
+    let pirate = play.put(COURIER, ([220.0, 0.0, 0.0], 180.0), |catalog, craft| {
+        only_guns(catalog, craft);
+        if let Some(systems) = &mut craft.systems {
+            systems.hull = 20;
+        }
+        craft.pilot = Some(CraftPilot::new(id("kjk.vehicles:pilot/raider"), RAIDERS));
+    })?;
+    play.boards(0, ship)?;
+    let fires = Command {
+        buttons: buttons::ATTACK,
+        ..Command::default()
+    };
+    let mut tries = 0;
+    while play.heard_of("frontier.bounty") == 0 && tries < 20 {
+        tries += 1;
+        in_front(&mut play, ship, (pirate, 200.0))?;
+        play.gives(0, fires, TICKS_A_SECOND / 2);
+    }
+    play.gives(0, fires, TICKS_A_SECOND);
+    let (credits, _) = play.credits()?;
+    let bounties = play.heard_of("frontier.bounty");
+    if credits != 400 || bounties != 1 || play.fault.is_some() {
+        return Err(play.failed(&format!("{bounties} bounties, and {credits} credits")));
+    }
+    Ok(format!(
+        "a pirate was out of action after {tries} tries, and the player has {credits} credits"
+    ))
+}
+
+/// Puts `other` so many metres in front of `ship`.
+fn in_front(play: &mut Play, ship: SimId, (other, away_m): (SimId, f32)) -> Result<(), String> {
+    let body = play.craft(ship)?.body.ok_or("the ship has no body")?.body;
+    let at = CraftPos::from_metres(body.point([away_m, 0.0, 0.0]));
+    let at = at.ok_or("the place is out of reach")?;
+    let universe = &mut play.drive.universe;
+    let cell = universe.entity_cell(ship).ok_or("the ship is in no cell")?;
+    let cell = universe.cell_mut(cell).ok_or("the cell does not run")?;
+    cell.sim_mut().change_craft(other, |craft| {
+        if let Some(body) = &mut craft.body {
+            body.body.pos = at;
+        }
+    });
+    Ok(())
+}
+
+const LANTERN_HOUSE: &str = "wayfarers:station/lantern_house";
+/// The places to find in Wayfarers, and what finding them is worth.
+const FINDS: [(&str, i64); 3] = [
+    ("wayfarers:poi/silent_freighter", 300),
+    ("wayfarers:poi/raider_camp", 500),
+    ("wayfarers:poi/drifting_cargo", 200),
+];
+
+/// Wayfarers with the session rules in `rules`. Every player has called the own ship and sits in
+/// it.
+fn wayfarers(rules: &str, host: Host) -> Result<(Play, Vec<SimId>), String> {
+    let project = Project::of(&["wayfarers", &format!("wayfarers/rules/{rules}")])?;
+    let mut play = Play::begin(&project, LANTERN_HOUSE, host)?;
+    let who = play.who.clone();
+    let seats: Vec<u8> = (0..).zip(&who).map(|(seat, _)| seat).collect();
+    for seat in &seats {
+        play.opens(*seat, "wayfarers:garage")?;
+        play.presses(*seat, "BTN_CALL", None)?;
+    }
+    let count = who.len();
+    play.until("a ship for every player", 5, |play| {
+        play.heard_of(topics::VEHICLE_CREATED) == count
+    })?;
+    // Nobody gets a second ship.
+    play.presses(0, "BTN_CALL", None)?;
+    play.wait(1.0);
+    let created = (play.heard.iter()).filter(|event| event.topic == topics::VEHICLE_CREATED);
+    let created: Vec<(String, SimId)> = created
+        .filter_map(|event| {
+            let key = fact(&event.payload, "key")?;
+            Some((key.to_string(), event.actors[0]?))
+        })
+        .collect();
+    let ships: Vec<SimId> = (who.iter())
+        .filter_map(|own| {
+            let key = own.0.to_string();
+            created.iter().find(|(of, _)| *of == key).map(|(_, id)| *id)
+        })
+        .collect();
+    if created.len() != count || ships.len() != count {
+        return Err(play.failed(&format!(
+            "{count} players have the ships {created:?}, and one of each is right"
+        )));
+    }
+    for (seat, ship) in seats.iter().zip(&ships) {
+        play.boards(*seat, *ship)?;
+    }
+    play.records();
+    Ok((play, ships))
+}
+
+/// One player goes from place to place. The credits belong to the group.
+fn wayfarers_alone() -> Result<String, String> {
+    let (mut play, ships) = wayfarers("alone", Host::Game(1))?;
+    for (place, _) in FINDS {
+        play.cruises(0, ships[0], place)?;
+        play.wait(1.0);
+    }
+    // A place counts only once.
+    play.cruises(0, ships[0], FINDS[0].0)?;
+    play.wait(1.0);
+    let (group, own) = play.credits()?;
+    if group != 1_000 || own != [0] {
+        return Err(play.failed(&format!(
+            "the group has {group} credits and not 1000, and the character has {own:?} of its own"
+        )));
+    }
+    Ok(format!(
+        "the player found three places, and the group has {group} credits. {}",
+        play.repeats()?
+    ))
+}
+
+/// Six players go to six places at the same time, and one of these is in another star system.
+/// Everybody has only what the own character has earned.
+fn wayfarers_apart(rules: &str, host: Host) -> Result<String, String> {
+    let (mut play, ships) = wayfarers(rules, host)?;
+    let [freighter, camp, cargo] = FINDS.map(|(place, _)| place);
+    let system = "kjk.space:system/halvane";
+    let cruise = |place: &str| Goal::Cruise(Some(id(place)));
+    let goals = [
+        cruise(freighter),
+        cruise(camp),
+        cruise(cargo),
+        cruise("wayfarers:body/wick"),
+        cruise("wayfarers:body/tallow"),
+        Goal::Jump(id(system)),
+    ];
+    let halvane = (play.drive.level.universe()).arrival_at(id(system));
+    let halvane = halvane.ok_or("there is no Halvane")?;
+    for (seat, goal) in (0..).zip(goals) {
+        play.goes(seat, goal)?;
+    }
+    let ends = goals.map(|goal| match goal {
+        Goal::Cruise(Some(place)) => place,
+        _ => halvane,
+    });
+    let took_s = play.until("the flights of six players", 300, |play| {
+        ships
+            .iter()
+            .zip(&ends)
+            .all(|(ship, end)| play.is_at(*ship, *end))
+    })?;
+    play.wait(1.0);
+    let universe = &play.drive.universe;
+    let mut cells: Vec<_> = (0..6)
+        .filter_map(|seat| universe.seat_cell(Seat(seat)))
+        .collect();
+    cells.sort_unstable();
+    cells.dedup();
+    let (group, own) = play.credits()?;
+    if group != 0 || own != [300, 500, 200, 0, 0, 0] || cells.len() != 6 {
+        return Err(play.failed(&format!(
+            "the players are in {} cells and not in 6. The group has {group} credits, and the characters have {own:?}",
+            cells.len()
+        )));
+    }
+    Ok(format!(
+        "after {took_s:.0} s the six players were in 6 cells and had {own:?} credits. {}",
+        play.repeats()?
+    ))
+}
+
+/// A player docks at a ship that is out of action and gets what is aboard, once.
+fn wayfarers_wreck() -> Result<String, String> {
+    let project = Project::of(&["wayfarers", "wayfarers/rules/alone"])?;
+    let mut play = Play::begin(&project, LANTERN_HOUSE, Host::Game(1))?;
+    let catalog = Arc::clone(play.drive.level.vehicles());
+    // The airlock is on the left side, so the two ships fly in opposite directions.
+    let ship = play.put(COURIER, ([20.0, 0.0, 0.0], 90.0), |_, _| {})?;
+    let wreck = play.put(COURIER, ([-20.0, 0.0, 0.0], -90.0), |_, craft| {
+        if let Some(systems) = &mut craft.systems {
+            systems.hull = 0;
+        }
+    })?;
+    play.boards(0, ship)?;
+    let body = |play: &mut Play, id| {
+        play.craft(id)?
+            .body
+            .ok_or("the ship has no body".to_string())
+    };
+    let own = body(&mut play, ship)?;
+    let (own_port, out) = port_of(&catalog, &own, AIRLOCK)?;
+    let other = body(&mut play, wreck)?;
+    let (their_port, _) = port_of(&catalog, &other, AIRLOCK)?;
+    let middle = other.body.pos.metres();
+    let at = CraftPos::from_metres(std::array::from_fn(|axis| {
+        own_port[axis] + 1.5 * out[axis] + middle[axis] - their_port[axis]
+    }));
+    let at = at.ok_or("the place is out of reach")?;
+    let cell = (play.drive.universe.cell_mut(CELL)).ok_or("the cell does not run")?;
+    cell.sim_mut().change_craft(wreck, |craft| {
+        if let Some(body) = &mut craft.body {
+            body.body.pos = at;
+        }
+    });
+    let docks = holding(Command::default(), vehicle_buttons::DOCK);
+    play.gives(0, docks, 1);
+    play.until("the dock", 20, |play| play.heard_of("wayfarers.earned") > 0)?;
+    play.wait(1.0);
+    // The same key lets go of the wreck, and then the ship docks a second time.
+    play.gives(0, docks, 1);
+    play.wait(0.2);
+    play.gives(0, docks, 1);
+    play.wait(5.0);
+    let granted = play.heard_of(topics::SPACE_DOCK_GRANTED);
+    let (credits, _) = play.credits()?;
+    if credits != 600 || play.fault.is_some() {
+        return Err(play.failed(&format!("the group has {credits} credits and not 600")));
+    }
+    Ok(format!(
+        "the ship docked {granted} times, and the group has {credits} credits"
+    ))
+}
+
+const MINE: &str = "gatelanes:station/ore_belt_factory";
+
+/// A ship can only jump at a gate, and it comes out of the gate at the other end.
+fn gates() -> Result<String, String> {
+    let project = Project::of(&["gatelanes"])?;
+    let mut play = Play::begin(&project, MINE, Host::Game(1))?;
+    let ship = play.put(COURIER, ([20.0, 0.0, 0.0], 0.0), |_, _| {})?;
+    play.boards(0, ship)?;
+    play.records();
+    let foundry = "gatelanes:system/foundry";
+    let too_early = play.orders(0, Goal::Jump(id(foundry)))?;
+    play.cruises(0, ship, "gatelanes:station/ore_belt_to_foundry")?;
+    // The gate leads to Foundry only.
+    let no_lane = play.orders(0, Goal::Jump(id("gatelanes:system/harbour")))?;
+    play.jumps(0, ship, (foundry, "gatelanes:station/foundry_to_ore_belt"))?;
+    play.wait(1.0);
+    let said = play.repeats()?;
+    check(
+        too_early == Some(Refusal::NoWay) && no_lane == Some(Refusal::NoWay),
+        format!(
+            "a jump beside the mine was refused with {too_early:?}, and one to a sector without a gate here with {no_lane:?}. The ship flew to the gate and came out of the gate at the other end. {said}"
+        ),
+    )
+}
+
+/// The factories work for two days, because traders bring what they need.
+fn factories() -> Result<String, String> {
+    let project = Project::of(&["gatelanes"])?;
+    let vehicles = Arc::clone(project.level.vehicles());
+    let mut galaxy = Galaxy::over(vehicles, Arc::clone(&project.stars));
+    galaxy.touch("gatelanes:system/ore_belt", 0);
+    galaxy.to(48 * HOUR_MS);
+    let mut empty = Vec::new();
+    let mut needs = Vec::new();
+    for market in project.stars.markets() {
+        for shelf in &market.shelves {
+            let good = project.stars.good(shelf.good);
+            let good = good.map_or("something", |good| good.name.as_str());
+            if shelf.per_hour >= 0 {
+                continue;
+            }
+            needs.push((market.at, shelf.good));
+            let stock = galaxy.stock_of(market.at, shelf.good);
+            if stock < 1.0 {
+                empty.push(good.to_string());
+            }
+        }
+    }
+    let sold = |(place, wanted): &(InternId, InternId)| {
+        let steps = galaxy.told.iter().map(|event| event.what);
+        steps.fold(0, |sum, what| match what {
+            TrafficStep::Traded {
+                at,
+                good,
+                units,
+                sold: true,
+                ..
+            } if at == *place && good == *wanted => sum + units,
+            _ => sum,
+        })
+    };
+    let brought: Vec<u32> = needs.iter().map(sold).collect();
+    check(
+        needs.len() == 9 && empty.is_empty() && brought.iter().all(|units| *units > 0),
+        format!(
+            "in 48 hours traders brought {brought:?} units for the {} needs of the four factories. These shelves are empty: {empty:?}",
+            needs.len()
+        ),
+    )
+}
+
+/// A carrier launches its fighters once when somebody attacks it, and they attack that ship.
+fn carrier() -> Result<String, String> {
+    let project = Project::of(&["gatelanes"])?;
+    let mut play = Play::begin(&project, MINE, Host::Game(1))?;
+    let ship = play.put(COURIER, ([20.0, 0.0, 0.0], 0.0), only_guns)?;
+    let carrier = play.put(
+        "gatelanes:vehicle/carrier",
+        ([620.0, 0.0, 0.0], 90.0),
+        |catalog, craft| {
+            only_guns(catalog, craft);
+            craft.pilot = Some(CraftPilot::new(id("kjk.vehicles:pilot/captain"), OTHERS));
+        },
+    )?;
+    play.boards(0, ship)?;
+    let fires = Command {
+        buttons: buttons::ATTACK,
+        ..Command::default()
+    };
+    let launched = "gatelanes.launched";
+    let mut tries = 0;
+    while play.heard_of(launched) == 0 && tries < 20 {
+        tries += 1;
+        in_front(&mut play, ship, (carrier, 400.0))?;
+        play.gives(0, fires, TICKS_A_SECOND / 2);
+    }
+    play.wait(0.5);
+    let cell = (play.drive.universe.entity_cell(carrier)).ok_or("the carrier is gone")?;
+    let cell = (play.drive.universe.cell_mut(cell)).ok_or("the cell does not run")?;
+    let crafts = cell.snapshot().crafts;
+    let fighter = id("kjk.vehicles:pilot/regular");
+    let pilots = crafts.iter().filter_map(|(_, craft)| craft.pilot);
+    let fighters: Vec<CraftPilot> = pilots.filter(|pilot| pilot.skill == fighter).collect();
+    let is_right = |pilot: &CraftPilot| {
+        pilot.order == Order::Attack(ship) && pilot.faction == OTHERS && !pilot.party
+    };
+    let after = fighters.iter().filter(|pilot| is_right(pilot)).count();
+    in_front(&mut play, ship, (carrier, 400.0))?;
+    play.gives(0, fires, TICKS_A_SECOND);
+    let times = play.heard_of(launched);
+    if fighters.len() != 4 || after != 4 || times != 1 || play.fault.is_some() {
+        return Err(play.failed(&format!(
+            "there are {} fighters, {after} of them attack the player, and the carrier launched {times} times",
+            fighters.len()
+        )));
+    }
+    Ok(format!(
+        "after {tries} tries the carrier launched {} fighters, and all of them attack the player's ship. It launched {times} time",
+        fighters.len()
+    ))
+}
+
+/// The checks whose names have one of the words in `only`, or all of them without a word.
+pub fn probes(only: &[String]) -> Checks {
+    type Run = fn() -> Result<String, String>;
+    let all: [(&'static str, Run); 9] = [
+        ("frontier jobs", frontier_jobs),
+        ("frontier bounty", frontier_bounty),
+        ("wayfarers alone", wayfarers_alone),
+        ("wayfarers with six players", || {
+            wayfarers_apart("together", Host::Game(6))
+        }),
+        ("wayfarers on a server without a window", || {
+            wayfarers_apart("server", Host::Server(6))
+        }),
+        ("wayfarers wreck", wayfarers_wreck),
+        ("gate lanes gates", gates),
+        ("gate lanes factories", factories),
+        ("gate lanes carrier", carrier),
+    ];
+    let is_wanted = |name: &str| only.is_empty() || only.iter().any(|word| name.contains(word));
+    (all.into_iter())
+        .filter(|(name, _)| is_wanted(name))
+        .map(|(name, run)| (name, run()))
+        .collect()
+}

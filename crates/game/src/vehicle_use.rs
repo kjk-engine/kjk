@@ -201,6 +201,10 @@ pub const EJECT_KEY: Key = Key::Security;
 /// How long this key has to be held, in seconds.
 const EJECT_HELD_S: f32 = 1.0;
 
+/// How long the console's `seat leave` holds the use key, and `seat special` the key for the
+/// special part.
+const LEAVE_HELD_S: f32 = 0.1;
+
 /// A ship turns by less than this between two frames, in degrees.
 const MOST_TURN_DEG: f32 = 30.0;
 
@@ -307,6 +311,10 @@ pub struct VehicleUse {
     /// got the character in does not get it out again. The sim has this rule
     /// too, but a player who joined learns of the seat later than the host.
     use_was_up: bool,
+    /// How long the use key is still held because the console asked for that (`seat leave`).
+    leaves_s: f32,
+    /// The same for the key of the special part (`seat special`).
+    uses_part_s: f32,
     /// Whether the keys for the attack and for the other attack are held.
     fires: [bool; 2],
     /// Whether the key that docks is held.
@@ -444,6 +452,16 @@ impl VehicleUse {
                 });
                 Ok(None)
             }
+            ["leave"] => {
+                (self.seated).ok_or("You do not sit in a vehicle.")?;
+                self.leaves_s = LEAVE_HELD_S;
+                Ok(None)
+            }
+            ["special"] => {
+                (self.seated).ok_or("You do not sit in a vehicle.")?;
+                self.uses_part_s = LEAVE_HELD_S;
+                Ok(None)
+            }
             [name] => {
                 let own = self.seated.map(|seated| seated.vehicle);
                 let (vehicle, seat) = (place.seat(own, name))
@@ -501,13 +519,16 @@ pub struct DrawnCraft {
 }
 
 impl DrawnCraft {
-    /// The ship around the room that is drawn. It is in the middle of the room and does not turn.
+    /// The ship around the room or the area that is drawn, with the body that
+    /// `ship_inside::around` gives it. It does not move.
     pub fn around(craft: &CraftBody) -> Self {
+        let exact = DVec3::from_array(craft.body.pos.metres());
+        let rot = craft.body.rot.unit().map(|part| part as f32);
         Self {
             class: craft.class,
-            at: Vec3::ZERO,
-            exact: DVec3::ZERO,
-            rot: Quat::IDENTITY,
+            at: exact.as_vec3(),
+            exact,
+            rot: Quat::from_array(rot).normalize(),
             vel: Vec3::ZERO,
             moving: Moving::default(),
             aims: Vec::new(),
@@ -519,6 +540,10 @@ impl DrawnCraft {
 #[derive(Resource, Debug, Default)]
 pub struct DrawnCrafts(pub BTreeMap<SimId, DrawnCraft>);
 
+/// How many pieces of ships that broke up are drawn. A dump names the number.
+#[derive(Resource, Debug, Default)]
+pub struct DrawnPieces(pub usize);
+
 pub struct VehicleUsePlugin;
 
 impl Plugin for VehicleUsePlugin {
@@ -526,6 +551,7 @@ impl Plugin for VehicleUsePlugin {
         app.init_resource::<VehicleUse>()
             .init_resource::<DrawnCrafts>()
             .init_resource::<DrawnShots>()
+            .init_resource::<DrawnPieces>()
             .init_resource::<Cockpit>()
             .add_systems(
                 PreUpdate,
@@ -561,7 +587,8 @@ impl Plugin for VehicleUsePlugin {
 /// The vehicles in a run's `dump`: the seat of the player, what the player asks
 /// of it, and every craft and shot that is drawn.
 fn fact(
-    (used, crafts, shots): (Res<VehicleUse>, Res<DrawnCrafts>, Res<DrawnShots>),
+    (used, crafts): (Res<VehicleUse>, Res<DrawnCrafts>),
+    (shots, pieces): (Res<DrawnShots>, Res<DrawnPieces>),
     presented: Res<PresentedSnapshot>,
     mut facts: ResMut<console::DumpFacts>,
 ) {
@@ -570,8 +597,11 @@ fn fact(
     }
     let snapshot = presented.0.current();
     let seated = used.seated.map(|seated| {
+        let body = craft_of(snapshot, seated.vehicle).and_then(|craft| craft.body.as_ref());
+        let turns = body.map(|body| Vec3::from_array(body.body.spin).length().to_degrees());
         serde_json::json!({
             "vehicle": seated.vehicle.0,
+            "turns_deg_s": turns,
             "seat": seated.seat,
             "steers": seated.steers,
             "fires": used.fires,
@@ -622,6 +652,7 @@ fn fact(
         "systems": systems,
         "crafts": crafts,
         "shots": shots.0.len(),
+        "pieces": pieces.0,
         "missiles": missiles.count(),
         "lock": lock,
     });
@@ -885,6 +916,8 @@ fn take_keys(
         });
         seat.unwrap_or(false)
     });
+    used.leaves_s = (used.leaves_s - time.delta_secs()).max(0.0);
+    used.uses_part_s = (used.uses_part_s - time.delta_secs()).max(0.0);
     for words in std::mem::take(&mut used.asked) {
         let around = (own.as_ref()).and_then(|own| ship_inside::around(own, &swap.level));
         let who = snapshot.standing(seat.0);
@@ -1088,8 +1121,9 @@ pub(crate) fn steer(
     let Some((used, seated)) = used.and_then(|used| Some((used, used.seated.as_ref()?))) else {
         return command;
     };
+    let leaves = (actions.held(Key::Use) && used.use_was_up) || used.leaves_s > 0.0;
     let buttons = [
-        (actions.held(Key::Use) && used.use_was_up, buttons::USE),
+        (leaves, buttons::USE),
         (used.fires[0], buttons::ATTACK),
         (used.fires[1], buttons::ALT_ATTACK),
     ];
@@ -1120,6 +1154,9 @@ pub(crate) fn steer(
         command.extra |= u64::from(vehicle_buttons::EJECT);
     }
     command.extra |= u64::from(used.parts);
+    if used.uses_part_s > 0.0 {
+        command.extra |= u64::from(vehicle_buttons::SPECIAL);
+    }
     if !seated.steers {
         return command;
     }

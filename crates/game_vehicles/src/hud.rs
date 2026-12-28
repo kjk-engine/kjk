@@ -16,7 +16,7 @@ use kjk_game::hud_api::{
     Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
     OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SCREEN_KEY,
     SceneSwap, Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party,
-    is_enemy_craft, known, leader_busy, lock_of, nearby, photo_mode_off, text_of,
+    is_at_workshop, is_enemy_craft, known, leader_busy, lock_of, nearby, photo_mode_off, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
@@ -283,7 +283,7 @@ fn free_seat<'c>(
         let free = (vehicle.seats.iter().zip(&seats.0))
             .enumerate()
             .find(|(nth, (seat, taken))| {
-                taken.occupant.is_none() && !seat.is_shut() && reaches(*nth)
+                taken.occupant.is_none() && !seat.is_locked(taken) && reaches(*nth)
             });
         let Some((seat, _)) = free else { continue };
         let middle = Vec3::from_array(craft.body.pos.metres_f32());
@@ -467,6 +467,22 @@ fn port_near(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Optio
     is_near.then_some(Port::Near)
 }
 
+/// What the ship `own` tows, and how far it is from the ship, in metres.
+fn towed<'c>(
+    snapshot: &Snapshot,
+    catalog: &'c VehicleCatalog,
+    own: SimId,
+) -> Option<(&'c VehicleDef, f32)> {
+    let craft = |id: SimId| {
+        let (_, craft) = (snapshot.crafts.iter()).find(|(other, _)| *other == id)?;
+        Some((craft.body?, craft.tow))
+    };
+    let (ship, tow) = craft(own)?;
+    let (other, _) = craft(tow?.craft)?;
+    let way = Vec3::from_array(other.body.pos.minus(ship.body.pos));
+    Some((catalog.vehicle(other.class)?, way.length()))
+}
+
 /// The object in space that the pilot of the ship `own` can use now with [`OBJECT_KEY`]. The
 /// simulation chooses in the same way (`craft_objects` in `sim`).
 fn object_near<'c>(
@@ -504,13 +520,20 @@ fn pods_needed(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Opt
     let is_weak = whole > 0 && systems.hull.saturating_mul(WEAK_HULL) < whole;
     let is_in_need = is_weak || vehicle.is_disabled(Some(systems));
     let left = catalog.pods_left(vehicle, systems).count();
-    (left > 0 && is_in_need && vehicle.is_in_space(body)).then_some(left)
+    // Somebody can leave a wreck without a pod and drifts in space then.
+    let can = left > 0 && is_in_need || vehicle.is_disabled(Some(systems));
+    (can && vehicle.is_in_space(body)).then_some(left)
 }
 
 /// Says which key docks the ship or lets it leave its port, which one opens the screen for the
-/// ship at a port, which one uses an object nearby, and which one is for the escape pods.
+/// ship at a port or at a workshop, which one uses an object nearby, and which one is for the
+/// escape pods.
 pub fn dock(
-    (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
+    (presented, swap, book): (
+        Res<PresentedSnapshot>,
+        Res<SceneSwap>,
+        Option<Res<ActiveRules>>,
+    ),
     (used, prompts): (Option<Res<VehicleUse>>, Prompts),
     (taken, photo): (Busy, Option<Res<PhotoMode>>),
     mut line: Line<DockLine>,
@@ -523,7 +546,12 @@ pub fn dock(
             let port = (seated.steers)
                 .then(|| port_near(snapshot, catalog, seated.vehicle))
                 .flatten();
-            let screen = matches!(port, Some(Port::Docked)).then(|| {
+            let stands = (book.as_ref()).map(|book| book.0.vehicles.workshop.stands_m_s);
+            let stands = stands.unwrap_or(rules::vehicles::workshop::STANDS_M_S);
+            let is_there = seated.steers
+                && (matches!(port, Some(Port::Docked))
+                    || is_at_workshop((snapshot, &swap.level), seated.vehicle, stands));
+            let screen = is_there.then(|| {
                 let key = key_name(&prompts, SCREEN_KEY, "?");
                 format!("{key}: Show the crew and the parts")
             });
@@ -540,6 +568,7 @@ pub fn dock(
             let pods = pods_needed(snapshot, catalog, seated.vehicle).map(|left| {
                 let key = key_name(&prompts, EJECT_KEY, "Security");
                 let left = match left {
+                    0 => return format!("Hold {key}: Leave the ship and drift in space"),
                     1 => "1 pod is".to_string(),
                     left => format!("{left} pods are"),
                 };
@@ -556,7 +585,15 @@ pub fn dock(
                 let does = does.unwrap_or_else(|| format!("Use {}", name_of(object, resolver)));
                 format!("{key}: {does}")
             });
-            let lines = [port, screen, object, pods].into_iter().flatten();
+            let tow = (seated.steers)
+                .then(|| towed(snapshot, catalog, seated.vehicle))
+                .flatten();
+            let tow = tow.map(|(other, far_m)| {
+                let key = key_name(&prompts, KeyAction::Kick, "Kick");
+                let name = name_of(other, swap.resolver.as_deref());
+                format!("In tow: {name}, {far_m:.0} m\n{key}: Let it go")
+            });
+            let lines = [port, screen, tow, object, pods].into_iter().flatten();
             let lines: Vec<String> = lines.collect();
             (!lines.is_empty()).then(|| lines.join("\n"))
         });

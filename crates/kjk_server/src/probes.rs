@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use net::io::{Clock, Udp};
 use net::session::cells_client::{CellClient, Rings};
 use net::{NetTime, Peer, Transport};
-use sim::action::{Action, Goal, TravelOrder};
+use sim::action::{Action, Goal, ScreenUse, TableRow, TravelOrder};
 use sim::moves::view_angles;
 use sim::{CellId, Command, Kind, SimId, Snapshot, buttons};
 use sim_core::{CellKind, InternId};
@@ -273,6 +273,28 @@ impl Player {
         if let Some(vehicle) = self.closest_ship() {
             self.ask(now, Action::EnterSeat { vehicle, seat });
         }
+    }
+
+    /// Opens the screen `screen` of a mod, such as `my-mod:market`. The host forgets it when the
+    /// player goes to another universe.
+    pub fn opens(&mut self, screen: &str) {
+        let screen = screen.to_string();
+        self.uses(ScreenUse::Opened { screen });
+    }
+
+    /// Presses the button `control` of the open screen, with the row and the number that the
+    /// player chose.
+    pub fn presses(&mut self, control: &str, row: Option<TableRow>, number: i32) {
+        let control = control.to_string();
+        self.uses(ScreenUse::Press {
+            control,
+            row,
+            number,
+        });
+    }
+
+    fn uses(&mut self, used: ScreenUse) {
+        self.client.act(Action::UseScreen(Box::new(used)));
     }
 
     /// Orders a journey, unless the ship is on one or charges for it. A new order begins the

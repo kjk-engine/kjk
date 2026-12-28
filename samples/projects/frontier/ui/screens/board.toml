@@ -1,0 +1,107 @@
+# The job board: the jobs of the station where the ship is, and the job that the player has. The
+# script `scripts/frontier.rhai` fills it (docs/modding-sdk/screens.md).
+frame = [800, 600]
+
+[screen]
+title = "Job board"
+pause_policy = "single_player_only"
+# The key of `[inputs.board]` in `mod.toml` opens the screen.
+open_input = "board"
+
+[root]
+like = "optionsmain"
+
+[[control]]
+tag = "LBL_TITLE"
+part = "optionsmain:LBL_TITLE"
+
+[[control]]
+tag = "LBL_BAR1"
+part = "optionsmain:LBL_BAR1"
+
+[[control]]
+tag = "LBL_BAR2"
+part = "optionsmain:LBL_BAR2"
+
+[[control]]
+tag = "LBL_WHAT"
+part = "optsound:LBL_MUSIC"
+left = 78
+top = 100
+width = 200
+text = "Cargo"
+
+[[control]]
+tag = "LBL_GOAL"
+part = "optsound:LBL_MUSIC"
+left = 300
+top = 100
+width = 180
+text = "Goal"
+
+[[control]]
+tag = "LBL_KG"
+part = "optsound:LBL_MUSIC"
+left = 470
+top = 100
+width = 110
+align = "right"
+text = "Mass in kg"
+
+[[control]]
+tag = "LBL_PAY"
+part = "optsound:LBL_MUSIC"
+left = 600
+top = 100
+width = 100
+align = "right"
+text = "Credits"
+
+[[control]]
+tag = "LB_JOBS"
+part = "saveload:LB_GAMES"
+left = 78
+top = 126
+width = 640
+height = 260
+component = "list_table"
+options = { table = "jobs", columns = [{ width = 7 }, { width = 6 }, { width = 3, align = "right" }, { width = 3, align = "right" }] }
+move_to = { down = "BTN_TAKE" }
+
+[[control]]
+tag = "LBL_JOB"
+part = "optsound:LBL_MUSIC"
+left = 78
+top = 410
+width = 640
+bind_text = "mod:frontier:job"
+
+[[control]]
+tag = "BTN_TAKE"
+part = "optionsmain:BTN_BACK"
+left = 78
+top = 500
+width = 150
+text = "Take the job"
+on_press = "@screen:press"
+move_to = { up = "LB_JOBS", right = "BTN_DROP" }
+
+[[control]]
+tag = "BTN_DROP"
+part = "optionsmain:BTN_BACK"
+left = 241
+top = 500
+width = 150
+text = "Give it up"
+on_press = "@screen:press"
+move_to = { up = "LB_JOBS", left = "BTN_TAKE", right = "BTN_BACK" }
+
+[[control]]
+tag = "BTN_BACK"
+part = "optionsmain:BTN_BACK"
+left = 567
+top = 500
+width = 150
+text = "Close"
+on_press = "@screen:close"
+move_to = { up = "LB_JOBS", left = "BTN_DROP" }

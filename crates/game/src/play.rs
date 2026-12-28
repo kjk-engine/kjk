@@ -558,6 +558,8 @@ pub fn compose(
         instance_models,
         lamps,
         sun,
+        windowed: false,
+        sky_at: None,
         creature_views,
         arms,
         grass,

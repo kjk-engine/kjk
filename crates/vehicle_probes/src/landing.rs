@@ -61,6 +61,7 @@ pub(crate) fn field(space: &Level) -> Level {
         at: [-60.0, -60.0, 3.0],
         yaw_deg: 0.0,
         pilot: None,
+        is_wreck: false,
     };
     level_of("field", ground(), space.vehicles())
         .with_universe(Arc::clone(space.universe()))

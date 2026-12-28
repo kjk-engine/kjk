@@ -16,15 +16,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use asset_odyssey::texture::TextureIr;
-use bevy::math::Quat;
+use bevy::math::{DMat3, DQuat, DVec3};
 use collision::nav::NavMesh;
 use collision::{Brush, BrushWorld, Ground, Surface};
 use sim::{InternId, LevelCraft};
 use space_api::UniverseCatalog;
+use vehicle_api::{VehicleCatalog, VehicleDef};
 
 use crate::installs::Install;
-use crate::space_sky::Sky;
-use crate::space_view::{FAR, SHADE, SKY_HALF};
+use crate::space_sky::{Body, Look};
+use crate::space_view::{self, FAR, SHADE, SKY_HALF};
 use crate::viewer::LoadedScene;
 
 /// The stage's level name.
@@ -140,11 +141,107 @@ pub fn crafts() -> Vec<LevelCraft> {
         at,
         yaw_deg,
         pilot: None,
+        is_wreck: false,
     };
     vec![
         craft("kjk.vehicles:vehicle/courier", COURIER, 0.0),
         craft("kjk.vehicles:vehicle/waystation", STATION, 135.0),
     ]
+}
+
+/// How long the wreck of [`wreck`] stays, in milliseconds.
+const WRECK_MS: u32 = 10_000;
+
+/// The changes to the record of `ship` for a stage where it breaks up, as a file of records. It
+/// has no rooms and no escape pods, because a wreck with rooms stays and its crew leaves in the
+/// pods.
+pub fn breaks_up(catalog: &VehicleCatalog, ship: &VehicleDef) -> String {
+    let mut text = format!(
+        "schema = 1\n\n[[records]]\nrecord = {:?}\n[records.fields]\nbreaks_up_ms = {WRECK_MS}\ninside = {{ clear = true }}\n[records.fields.loadout]\n",
+        ship.name
+    );
+    for (place, part) in &ship.record.loadout {
+        let is_pod = (catalog.part(InternId::of(part))).is_some_and(|part| part.pod.is_some());
+        if is_pod {
+            text += &format!("{place} = {{ clear = true }}\n");
+        }
+    }
+    text
+}
+
+/// The ship `ship` beside the pad in the place of the courier, out of action.
+pub fn wreck(ship: &VehicleDef) -> LevelCraft {
+    let (_, [front, left, _]) = ship.bounds;
+    // The side of the ship is where the pad begins, and the ship ends before the field.
+    let along = f64::from(FIELD[0][0] - 2.0 - front).min(0.0);
+    LevelCraft {
+        vehicle: ship.id,
+        at: [along, f64::from(PAD[0][1] - 0.1 - left), COURIER[2]],
+        yaw_deg: 0.0,
+        pilot: None,
+        is_wreck: true,
+    }
+}
+
+/// The ship `ship` in the same place, whole.
+pub fn whole(ship: &VehicleDef) -> LevelCraft {
+    LevelCraft {
+        is_wreck: false,
+        ..wreck(ship)
+    }
+}
+
+/// Where the station of [`fleet`] is. It is 5 km ahead of the courier.
+const FAR_STATION: [f64; 3] = [4_900.0, -950.0, 260.0];
+
+/// How many ships [`fleet`] has when nobody says a number. The courier beside the pad is the 64th.
+pub const FLEET: usize = 63;
+/// The most ships that it can have. One cell has room for 300 crafts.
+pub const MOST_FLEET: usize = 290;
+
+/// The courier beside the pad, `ships` other ships ahead of it, and a station behind them. Every
+/// eighth ship is a frigate, every fourth of the others is a freighter, and the rest are couriers.
+/// Nobody flies them, so that two runs show the same picture. Eight ships are in a row, and each
+/// row is farther away, wider and higher than the one before.
+pub fn fleet(ships: usize) -> Vec<LevelCraft> {
+    let [courier, station] = <[LevelCraft; 2]>::try_from(crafts())
+        .unwrap_or_else(|_| unreachable!("the stage starts with a courier and a station"));
+    let ahead = (0..ships.min(MOST_FLEET)).map(|nth| {
+        let (row, column) = ((nth / 8) as f64, (nth % 8) as f64);
+        let kind = match (nth % 8, nth % 4) {
+            (7, _) => "kjk.vehicles:vehicle/frigate",
+            (_, 3) => "kjk.vehicles:vehicle/freighter",
+            _ => "kjk.vehicles:vehicle/courier",
+        };
+        let far = 260.0 + 230.0 * row;
+        let wide = 0.16 * far + 40.0;
+        // A frigate is 190 m long, so it is beside its row and over it.
+        let [aside, over] = if column == 7.0 {
+            [130.0, 90.0]
+        } else {
+            [0.0; 2]
+        };
+        LevelCraft {
+            vehicle: InternId::of(kind),
+            at: [
+                far + 12.0 * column,
+                (column - 3.5) * wide * 0.4 + aside,
+                25.0 + 0.09 * far + 14.0 * ((nth * 5) % 7) as f64 + over,
+            ],
+            yaw_deg: 150.0 + 9.0 * column as f32,
+            pilot: None,
+            is_wreck: false,
+        }
+    });
+    let station = LevelCraft {
+        at: FAR_STATION,
+        ..station
+    };
+    [courier]
+        .into_iter()
+        .chain(ahead)
+        .chain([station])
+        .collect()
 }
 
 /// The station that the stage is beside.
@@ -209,10 +306,13 @@ pub fn frame(cell: sim::CellId) -> sim::CellFrame {
 /// galaxy's time. `None` for every other level.
 #[cfg(feature = "wasm-mods")]
 pub fn in_galaxy(level: &sim::Level) -> Option<sim::InGalaxy> {
-    if level.name() != NAME {
-        return None;
-    }
-    let (stars, beside) = (level.universe(), InternId::of(BESIDE));
+    in_the_sky(level.universe()).filter(|_| level.name() == NAME)
+}
+
+/// The place of the stage among the stars. There is none when a mod took the station out of the
+/// records.
+pub fn in_the_sky(stars: &UniverseCatalog) -> Option<sim::InGalaxy> {
+    let beside = InternId::of(BESIDE);
     Some(sim::InGalaxy {
         spot: Some(space_api::Spot::In {
             system: stars.place(beside)?.system,
@@ -223,17 +323,71 @@ pub fn in_galaxy(level: &sim::Level) -> Option<sim::InGalaxy> {
     })
 }
 
+/// How high the body of [`near_body`] is over the horizon of the pad, in degrees.
+const AHEAD_DEG: f64 = 15.0;
+
+/// How far the viewer of [`near_body`] is above the plane of the planets, as a share of the way to
+/// the body. A ring is seen from above then.
+const ABOVE: f64 = 0.3;
+
+/// A place that is `radii` radii of the body `body` away from its middle. The body is over the
+/// horizon in the direction `yaw_deg` there, which is 90 for the Y axis. Seen from the body, the
+/// star and the viewer are `turned_deg` degrees apart, so 0 shows the day side and 180 shows the
+/// night side.
+pub fn near_body(
+    stars: &UniverseCatalog,
+    body: InternId,
+    (radii, turned_deg): (f64, f64),
+    yaw_deg: f64,
+) -> Option<sim::InGalaxy> {
+    let system = stars.place(body)?.system;
+    let radius_mm = stars.body(body)?.record.radius_km * 1e6;
+    let middle = stars.place_mm(body, 0)?;
+    // From inside of the body, its star is seen in the direction from which the light comes.
+    let bodies = Body::all(stars, system, middle, 0)?;
+    let star = bodies.iter().find_map(|body| match &body.look {
+        Look::Sun(sun) => Some(sun.way.as_dvec3()),
+        _ => None,
+    });
+    let star = star.unwrap_or(DVec3::X);
+    let aside = DVec3::Z.cross(star).normalize_or(DVec3::Y);
+    let (sin, cos) = turned_deg.to_radians().sin_cos();
+    let to_viewer = (star * cos + aside * sin + DVec3::Z * ABOVE).normalize();
+    let at = to_viewer * radii * radius_mm;
+    let at_mm = std::array::from_fn(|axis| middle[axis] + at[axis] as i64);
+
+    let ahead = -to_viewer;
+    let right = ahead.cross(DVec3::Z).normalize_or(DVec3::X);
+    let axes = DMat3::from_cols(right, ahead, right.cross(ahead));
+    let turn = DQuat::from_mat3(&axes)
+        * DQuat::from_rotation_x(-AHEAD_DEG.to_radians())
+        * DQuat::from_rotation_z((90.0 - yaw_deg).to_radians());
+    Some(sim::InGalaxy {
+        spot: Some(space_api::Spot::In { system, at_mm }),
+        rot: sim::DetQuat::nearest(turn.to_array()),
+        galaxy_ms: 0,
+    })
+}
+
 /// The stage as a scene: the pad, the sky at the start of the galaxy's time, and
 /// the light of the star in it.
 /// A mod can take the station out of the records. The sky is then missing.
 pub fn scene(world: &BrushWorld, universe: &UniverseCatalog) -> LoadedScene {
+    scene_at(world, universe, in_the_sky(universe))
+}
+
+/// The pad with the sky that is seen from `at`.
+pub fn scene_at(
+    world: &BrushWorld,
+    universe: &UniverseCatalog,
+    at: Option<sim::InGalaxy>,
+) -> LoadedScene {
     let (pad, textures) = crate::course::model(world);
     let mut textures: BTreeMap<String, TextureIr> = textures.into_iter().collect();
-    let mut sun = None;
-    let sky = Sky::seen_from(universe, InternId::of(BESIDE), 0).map(|sky| {
-        let sky = sky.leaning(Quat::from_rotation_x(LEAN_DEG.to_radians()));
-        sun = sky.sun();
-        let (sky, pictures) = sky.model(NAME, SKY_HALF);
+    let sun = at.and_then(|at| space_view::sky(universe, Some(&at)).sun());
+    // The planets are drawn over the box of the stars (`space_bodies`).
+    let sky = at.map(|at| {
+        let (sky, pictures) = space_view::stars(universe, Some(&at)).model(NAME, SKY_HALF);
         textures.extend(pictures);
         sky
     });
@@ -255,6 +409,7 @@ pub fn scene(world: &BrushWorld, universe: &UniverseCatalog) -> LoadedScene {
     if sun.is_some() {
         (scene.lit, scene.sun, scene.ambient) = (true, sun, SHADE);
     }
+    scene.sky_at = at;
     let look = format!("view_far = {FAR:.1}\n");
     scene.look = crate::look_file::Look::parse(&look).ok().map(Into::into);
     scene

@@ -1,12 +1,14 @@
 //! Checks of the bodies in the sky of open space.
+//!
+//! No check draws a picture. They compare where [`Bodies`] has each body with the sky that
+//! `space_sky` paints as a whole for the same place.
 
+use asset_odyssey::texture::TextureIr;
 use sim::DetQuat;
 use sim::probe::{Checks, check};
 use space_api::PlaceKind;
 
 use super::*;
-use crate::space_sky::Sky;
-use crate::surface::Surface;
 
 /// How many directions along each edge of a side of the sky are compared.
 const LOOKS: usize = 160;
@@ -100,151 +102,177 @@ impl Flight {
     }
 }
 
-/// The colour of a picture at a place from 0 to 1 along both edges, between its texels.
-fn texel(picture: &TextureIr, across: f32, down: f32) -> [f32; 4] {
-    let (side, texels) = (picture.width as usize, &picture.mips[0]);
-    let place = |share: f32| {
-        let at = (share * side as f32 - 0.5).clamp(0.0, (side - 1) as f32);
-        (at as usize, (at as usize + 1).min(side - 1), at.fract())
-    };
-    let ((x0, x1, right), (y0, y1, low)) = (place(across), place(down));
-    std::array::from_fn(|part| {
-        let at = |x: usize, y: usize| f32::from(texels[(y * side + x) * 4 + part]) / 255.0;
-        let row = |y: usize| at(x0, y) * (1.0 - right) + at(x1, y) * right;
-        row(y0) * (1.0 - low) + row(y1) * low
-    })
+/// A direction of a sky, by the side, the row and the column.
+struct Seen {
+    way: Vec3,
+    /// How much the painted sky with the bodies differs there from the stars alone.
+    off: f32,
 }
 
-/// What a player sees in the direction `way`: the box, and the bodies in front of it.
-fn drawn(under: [f32; 4], way: Vec3, bodies: &[(Transform, &TextureIr)]) -> [f32; 3] {
-    let mut color = [under[0], under[1], under[2]];
-    for (place, picture) in bodies {
-        let back = place.rotation.inverse();
-        let (local, middle) = (back * way, back * place.translation);
-        if local.z >= 0.0 {
-            continue;
-        }
-        let hit = (local * (middle.z / local.z) - middle) / place.scale;
-        if hit.x.abs() > 1.0 || hit.y.abs() > 1.0 {
-            continue;
-        }
-        let over = texel(picture, hit.x * 0.5 + 0.5, 0.5 - hit.y * 0.5);
-        for (part, over_part) in color.iter_mut().zip(over) {
-            *part += (over_part - *part) * over[3];
+/// The colour of a picture at a place from 0 to 1 along both edges.
+fn texel(picture: &TextureIr, across: f32, down: f32) -> Vec3 {
+    let (side, texels) = (picture.width as usize, &picture.mips[0]);
+    let place = |share: f32| ((share * side as f32) as usize).min(side - 1);
+    let first = (place(down) * side + place(across)) * 4;
+    Vec3::from_array(std::array::from_fn(|part| {
+        f32::from(texels[first + part]) / 255.0
+    }))
+}
+
+/// What the bodies change in a sky that is painted as a whole for `at`.
+fn painted(universe: &UniverseCatalog, at: &InGalaxy) -> Vec<Seen> {
+    let whole = crate::space_view::sky(universe, Some(at)).pictures("whole");
+    let stars = crate::space_view::stars(universe, Some(at)).pictures("stars");
+    let mut seen = Vec::new();
+    for (side, face) in asset_ja::sky::faces().into_iter().enumerate() {
+        let [facing, right, top] = face.map(Vec3::from_array);
+        for look in 0..LOOKS * LOOKS {
+            let share = |step: usize| (step as f32 + 0.5) / LOOKS as f32;
+            let (across, down) = (share(look % LOOKS), share(look / LOOKS));
+            let way = facing + right * (across * 2.0 - 1.0) - top * (down * 2.0 - 1.0);
+            let [is, was] = [&whole, &stars].map(|sky| texel(&sky[side].1, across, down));
+            seen.push(Seen {
+                way: way.normalize(),
+                off: (is - was).abs().max_element(),
+            });
         }
     }
-    color
+    seen
 }
 
-/// The models of the bodies with the box behind them look as the sky does that is painted as a
-/// whole.
-fn same_sky(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String> {
+/// Whether the rocks of a belt are seen near the direction `way`.
+fn is_rock(rocks: &[(Vec3, f32)], way: Vec3) -> bool {
+    // A texel of the painted sky is this wide at most.
+    let texel = 2.0 / LOOKS as f32;
+    let hits = |(rock, wide): &(Vec3, f32)| rock.dot(way) > (wide + texel).cos();
+    rocks.iter().any(hits)
+}
+
+/// The bodies after a flight up to the frame `last`, and the place there.
+fn flown(universe: &UniverseCatalog, flight: &Flight, last: i64) -> (Vec<Shown>, InGalaxy) {
+    let mut bodies = Bodies::default();
+    for frame in 0..=last {
+        bodies.follow(seen(universe, &flight.at(frame)), true, 1.0 / 60.0);
+    }
+    // The ship stays there for a second, and the bodies come to rest.
+    let at = flight.at(last);
+    for _ in 0..60 {
+        bodies.follow(seen(universe, &at), true, 1.0 / 60.0);
+    }
+    (bodies.shown(Quat::IDENTITY), at)
+}
+
+/// The square of a body has everything in it that a painted sky shows of the body.
+fn squares(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String> {
     let (mut said, mut ok) = (Vec::new(), true);
-    for frame in [0, FRAMES * 3 / 4, FRAMES] {
-        let at = flight.at(frame);
-        let whole = crate::space_view::sky(universe, Some(&at)).pictures("whole");
-        let stars = Sky::stars_of(universe, flight.system).ok_or("there are no stars")?;
-        let stars = stars.pictures("stars");
-        let pictures: BTreeMap<String, TextureIr> =
-            models("sky", universe, Some(&at)).1.into_iter().collect();
-        let bodies = Bodies::as_spawned(universe, Some(&at));
-        let places = bodies.places("sky");
-        let mut shown: Vec<_> = (bodies.ids().keys())
-            .map(|slot| {
-                (
-                    places[&model_name("sky", *slot)],
-                    &pictures[&picture_name("sky", *slot)],
-                )
-            })
-            .collect();
-        shown.sort_by(|(one, _), (other, _)| {
-            (other.translation.length()).total_cmp(&one.translation.length())
-        });
-        let (mut sum, mut wrong) = (0.0, 0);
-        for (side, face) in asset_ja::sky::faces().into_iter().enumerate() {
-            let [facing, right, top] = face.map(Vec3::from_array);
-            for look in 0..LOOKS * LOOKS {
-                let share = |step: usize| (step as f32 + 0.5) / LOOKS as f32;
-                let (across, down) = (share(look % LOOKS), share(look / LOOKS));
-                let way = facing + right * (across * 2.0 - 1.0) - top * (down * 2.0 - 1.0);
-                let is = drawn(texel(&stars[side].1, across, down), way.normalize(), &shown);
-                let should = texel(&whole[side].1, across, down);
-                let off = (0..3).map(|part| (is[part] - should[part]).abs());
-                let off = off.fold(0.0, f32::max);
-                sum += off;
-                wrong += usize::from(off > 0.12);
+    for last in [0, FRAMES] {
+        let (shown, at) = flown(universe, flight, last);
+        let mut rocks = Vec::new();
+        for body in &shown {
+            if let Look::Belt(belt) = &body.look {
+                rocks.extend(belt.points().into_iter().map(|rock| (rock.way, rock.wide)));
             }
         }
-        let count = (6 * LOOKS * LOOKS) as f32;
-        let (mean, wrong) = (sum / count * 255.0, wrong as f32 / count * 100.0);
-        ok &= mean < 1.5 && wrong < 0.3;
+        // A body is in the square with half this width at the distance 1, or all around.
+        let is_covered = |way: Vec3| {
+            let inside = |body: &Shown| {
+                let ((middle, _), Some(half)) = (body.look.place(), body.look.half()) else {
+                    return !matches!(body.look, Look::Belt(_));
+                };
+                let along = way.dot(middle);
+                // The largest circle in the square, however the square is turned.
+                along > 0.0 && (way / along - middle).length() <= half + 1.0 / LOOKS as f32
+            };
+            shown.iter().any(inside)
+        };
+        let lit = painted(universe, &at)
+            .into_iter()
+            .filter(|one| one.off > 0.06);
+        let (mut inside, mut outside) = (0, 0);
+        for one in lit {
+            match is_covered(one.way) || is_rock(&rocks, one.way) {
+                true => inside += 1,
+                false => outside += 1,
+            }
+        }
+        ok &= outside == 0 && inside > 20;
         said.push(format!(
-            "after {frame} frames {} bodies, {mean:.2} of 255 off, {wrong:.2}% clearly",
-            shown.len()
+            "after {last} frames the painted sky shows bodies in {inside} directions with a \
+             square and in {outside} without one"
         ));
     }
     check(ok, said.join("; "))
 }
 
-/// A body never jumps in a flight, and few pictures are painted.
-fn smooth(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String> {
-    let mut bodies = Bodies::as_spawned(universe, Some(&flight.at(0)));
-    let (mut painted, mut most, mut before) = (0, 0.0_f32, bodies.places("sky"));
-    let (mut largest, mut jump) = (0.0_f32, 0.0_f32);
-    let mut steps: BTreeMap<String, f32> = BTreeMap::new();
-    for frame in 1..=FRAMES {
-        let now = seen(universe, &flight.at(frame));
-        bodies.follow(&now, true, 1.0 / 60.0);
-        // Painting itself takes longer than a frame.
-        if frame % 6 == 0
-            && let Some(order) = bodies.order(&now)
-        {
-            let picture = Picture {
-                slot: order.slot,
-                next: order.next,
-                image: Body::nothing(),
-            };
-            bodies.take("sky", picture);
-            painted += 1;
-        }
-        let places = bodies.places("sky");
-        for (name, place) in &places {
-            let half = |place: &Transform| place.scale.x / place.translation.length();
-            largest = largest.max(half(place));
-            if let Some(had) = before.get(name) {
-                // How far the middle and the edge go, as angles. A body that moves smoothly goes
-                // almost as far as in the frame before.
-                let turned = had.translation.angle_between(place.translation);
-                let step = turned + (half(place) - half(had)).abs();
-                let last = steps.insert(name.clone(), step).unwrap_or(step);
-                (most, jump) = (most.max(step), jump.max((step - last).abs()));
+/// The day side of each planet is where the painted sky has it.
+fn same_sky(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String> {
+    let (mut said, mut ok) = (Vec::new(), true);
+    for last in [0, FRAMES * 3 / 4, FRAMES] {
+        let (shown, at) = flown(universe, flight, last);
+        let (mut day, mut dark) = (0, 0);
+        for one in painted(universe, &at) {
+            // The nearest planet in this direction comes first.
+            let ball = shown.iter().find_map(|body| match &body.look {
+                Look::Ball(ball) => {
+                    let along = one.way.dot(ball.way) * ball.away;
+                    let near = ball.away * ball.away - along * along;
+                    // The edge of the picture is left out, because its texels are wide.
+                    let hits = along > 0.0 && near < 0.85;
+                    hits.then(|| {
+                        let ground = one.way * (along - (1.0 - near).sqrt());
+                        (ground - ball.way * ball.away).dot(ball.to_sun)
+                    })
+                }
+                _ => None,
+            });
+            if ball.is_some_and(|sun| sun > 0.3) {
+                day += 1;
+                dark += usize::from(one.off < 0.03);
             }
         }
-        before = places;
+        // A star of the galaxy can have the colour of the ground in front of it.
+        ok &= dark * 100 <= day;
+        said.push(format!(
+            "after {last} frames {day} directions meet the day side of a planet, and the painted \
+             sky has nothing in {dark} of them"
+        ));
+        if last == FRAMES {
+            ok &= day > 500;
+        }
     }
-    check(
-        jump < 0.02 && most < 0.2 && painted < 160 && largest > 0.3,
-        format!(
-            "{painted} pictures in {FRAMES} frames, a body goes at most {most:.3} rad in a frame \
-             and {jump:.3} rad more or less than in the frame before, the largest is \
-             {largest:.2} wide"
-        ),
-    )
+    check(ok, said.join("; "))
 }
 
-/// What is around a body in its picture stays free, so no square is in front of the stars.
-fn see_through(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String> {
-    let (models, pictures) = super::models("sky", universe, Some(&flight.at(0)));
-    let surface = |(model, (_, picture)): (&ModelIr, &(String, TextureIr))| {
-        let hint = (model.meshes[0].transparency_hint, false);
-        let facts = &picture.facts;
-        crate::surface::surface(hint, 1.0, (Some(facts), &[facts]))
-    };
-    let blended = (models.iter().zip(&pictures)).map(surface);
-    let blended = blended.filter(|surface| *surface == Surface::Blend).count();
+/// A body never jumps in a flight.
+fn smooth(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String> {
+    let mut bodies = Bodies::default();
+    let (mut most, mut largest, mut jump) = (0.0_f32, 0.0_f32, 0.0_f32);
+    let mut before: BTreeMap<InternId, (Vec3, f32)> = BTreeMap::new();
+    let mut steps: BTreeMap<InternId, f32> = BTreeMap::new();
+    for frame in 0..=FRAMES {
+        bodies.follow(seen(universe, &flight.at(frame)), true, 1.0 / 60.0);
+        for Shown { id, look } in bodies.shown(Quat::IDENTITY) {
+            let Look::Ball(ball) = look else {
+                continue;
+            };
+            let now = (ball.way, 1.0 / ball.away);
+            largest = largest.max(now.1);
+            let Some(had) = before.insert(id, now) else {
+                continue;
+            };
+            // How far the middle and the edge go, as angles. A body that moves smoothly goes
+            // almost as far as in the frame before.
+            let step = had.0.angle_between(now.0) + (now.1 - had.1).abs();
+            let last = steps.insert(id, step).unwrap_or(step);
+            (most, jump) = (most.max(step), jump.max((step - last).abs()));
+        }
+    }
     check(
-        blended == models.len(),
-        format!("{blended} of {} pictures are blended", models.len()),
+        jump < 0.02 && most < 0.2 && largest > 0.3,
+        format!(
+            "in {FRAMES} frames a planet goes at most {most:.3} rad in a frame and {jump:.3} rad \
+             more or less than in the frame before, and the largest is {largest:.2} wide"
+        ),
     )
 }
 
@@ -254,12 +282,9 @@ pub fn probes(universe: &UniverseCatalog, station: InternId) -> Checks {
         probe(universe, &Flight::new(universe, station)?)
     };
     vec![
+        ("each body in the sky is inside of its square", of(squares)),
         (
-            "the stars are seen around a planet and not a square",
-            of(see_through),
-        ),
-        (
-            "the bodies in the sky look as in a painted sky",
+            "the bodies in the sky are where a painted sky has them",
             of(same_sky),
         ),
         ("the bodies in the sky move smoothly", of(smooth)),

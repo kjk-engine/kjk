@@ -34,6 +34,8 @@ sim_world.workspace = true
 space_api.workspace = true
 space_builtin.workspace = true
 space_kotor.workspace = true
+# The memory of the processes, for the checks.
+sysinfo = { version = "0.39", default-features = false, features = ["system"], optional = true }
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 universe_host.workspace = true
 vehicle_api.workspace = true
@@ -42,7 +44,7 @@ vfs.workspace = true
 
 [features]
 # Players for the checks.
-probes = ["net/probes", "dep:collision", "dep:content_catalog"]
+probes = ["net/probes", "dep:collision", "dep:content_catalog", "dep:sysinfo"]
 
 [[example]]
 name = "proof"

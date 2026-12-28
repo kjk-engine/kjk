@@ -256,3 +256,15 @@ void SetVehicleCargo(object oVehicle, int nKilograms);
 
 // The mass of the cargo of oVehicle in kilograms. It is 0 for something that is no vehicle.
 int GetVehicleCargo(object oVehicle = OBJECT_SELF);
+
+// Locks a seat of oVehicle, or unlocks it when bLocked is FALSE. Nobody can enter a locked seat.
+// Whoever sits there stays.
+void SetVehicleSeatLocked(object oVehicle, string sSeat, int bLocked);
+
+// Whether a seat of oVehicle is locked.
+int GetIsVehicleSeatLocked(object oVehicle, string sSeat);
+
+// Says who fires the guns of a seat of oVehicle while no player does. sGunner is a record of the
+// kind gunner, for example "kjk.vehicles:gunner/veteran". With "" it is what the record of the
+// seat says. A seat without a crew member gets one.
+void SetVehicleGunner(object oVehicle, string sSeat, string sGunner);

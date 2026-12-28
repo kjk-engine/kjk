@@ -539,7 +539,14 @@ pub struct SeatState {
     /// Whether the seat is locked, when a mod or a script said so. Otherwise the record of the
     /// seat says it.
     pub shut: Option<bool>,
+    /// The record of the gunner who fires the guns of the seat, when a mod or a script said so.
+    /// Otherwise the record of the seat says it.
+    pub gunner: Option<InternId>,
 }
+
+/// The bit beside the lock of a seat that says that the record of a gunner follows. Seats from
+/// before there was one do not have it.
+const HAS_GUNNER: u8 = 1 << 2;
 
 impl SeatState {
     /// Whether the character in the seat gets in or out, so that the seat controls nothing.
@@ -588,7 +595,12 @@ impl Seats {
             seat.player.encode(out);
             // 0 stands for what the record says.
             out.u16(seat.crew_skill.map_or(0, |skill| u16::from(skill) + 1));
-            out.u8(seat.shut.map_or(0, |is_shut| 1 + u8::from(is_shut)));
+            let shut = seat.shut.map_or(0, |is_shut| 1 + u8::from(is_shut));
+            let gunner = seat.gunner.map_or(0, |_| HAS_GUNNER);
+            out.u8(shut | gunner);
+            if let Some(gunner) = seat.gunner {
+                gunner.encode(out);
+            }
         }
     }
 
@@ -600,7 +612,7 @@ impl Seats {
         }
         let mut seats = Vec::with_capacity(count);
         for _ in 0..count {
-            seats.push(SeatState {
+            let mut seat = SeatState {
                 occupant: decode_id(input)?,
                 aim: [input.u16()? as i16, input.u16()? as i16],
                 fires: input.u8()?,
@@ -612,13 +624,21 @@ impl Seats {
                 error: [input.u16()? as i16, input.u16()? as i16],
                 player: Presence::decode(input)?,
                 crew_skill: byte_or_none(input, "skill of a crew")?,
-                shut: match (input.at(), input.u8()?) {
-                    (_, 0) => None,
-                    (_, 1) => Some(false),
-                    (_, 2) => Some(true),
-                    (at, _) => return Err(input.invalid("lock of a seat", at)),
-                },
-            });
+                shut: None,
+                gunner: None,
+            };
+            let at = input.at();
+            let more = input.u8()?;
+            seat.shut = match more & !HAS_GUNNER {
+                0 => None,
+                1 => Some(false),
+                2 => Some(true),
+                _ => return Err(input.invalid("lock of a seat", at)),
+            };
+            if more & HAS_GUNNER != 0 {
+                seat.gunner = Some(InternId::decode(input)?);
+            }
+            seats.push(seat);
         }
         Ok(Self(seats))
     }
@@ -699,6 +719,25 @@ impl Attached {
             parent,
             slot,
             local: RigidState::decode(input)?,
+        })
+    }
+}
+
+/// The tow line of a craft holds another craft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Component)]
+pub struct Tow {
+    /// The craft at the end of the line.
+    pub craft: SimId,
+}
+
+impl Tow {
+    fn encode(self, out: &mut Writer) {
+        out.u32(self.craft.0);
+    }
+
+    fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            craft: SimId(input.u32()?),
         })
     }
 }
@@ -1490,7 +1529,7 @@ impl CraftMissile {
 }
 
 /// What a thing in space has that nobody flies, such as a cargo capsule or a mine. It is a craft
-/// without seats and engines, and its record is of the kind `object`.
+/// without engines, and its record is of the kind `object`. Somebody who drifts in space sits in one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Component)]
 pub struct SpaceObject {
     /// The time of the cell at which it disappears. It is 0 until the first tick of the object,
@@ -1532,6 +1571,7 @@ pub struct CraftState {
     pub travel: Option<Travel>,
     pub object: Option<SpaceObject>,
     pub charts: Option<Charts>,
+    pub tow: Option<Tow>,
 }
 
 impl CraftState {
@@ -1567,6 +1607,7 @@ impl CraftState {
             self.travel.is_some(),
             self.object.is_some(),
             self.charts.is_some(),
+            self.tow.is_some(),
         ];
         out.u16((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u16::from(*has) << bit));
         if let Some(body) = &self.body {
@@ -1632,12 +1673,15 @@ impl CraftState {
         if let Some(charts) = &self.charts {
             charts.encode(out);
         }
+        if let Some(tow) = self.tow {
+            tow.encode(out);
+        }
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
         let at = input.at();
         let mask = input.u16()?;
-        if mask == 0 || mask >> 11 != 0 {
+        if mask == 0 || mask >> 12 != 0 {
             return Err(input.invalid("parts of a craft", at));
         }
         let has = |bit: u8| mask & 1 << bit != 0;
@@ -1653,6 +1697,7 @@ impl CraftState {
             travel: has(8).then(|| Travel::decode(input)).transpose()?,
             object: has(9).then(|| SpaceObject::decode(input)).transpose()?,
             charts: has(10).then(|| Charts::decode(input)).transpose()?,
+            tow: has(11).then(|| Tow::decode(input)).transpose()?,
         })
     }
 }

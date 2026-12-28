@@ -10,6 +10,21 @@ hull = [
     { at = [-4.0, 5.5, 0.0], half = [3.5, 2.5, 0.8] },
     { at = [-4.0, -5.5, 0.0], half = [3.5, 2.5, 0.8] },
 ]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    # The hull.
+    { at = [-2.5, 0.0, 0.0], half = [6.5, 3.0, 1.1], color = [0.42, 0.46, 0.52] },
+    { at = [-2.5, 0.0, 0.0], half = [6.45, 2.3, 2.0], color = [0.3, 0.33, 0.38] },
+    { at = [6.5, 0.0, 0.0], half = [2.5, 3.0, 1.7], front = [0.5, 0.45], color = [0.42, 0.46, 0.52] },
+    { at = [5.8, 0.0, 1.4], half = [1.6, 1.3, 0.5], front = [0.8, 0.3], color = [0.06, 0.09, 0.13] },
+    { at = [-2.5, 0.0, 0.7], half = [6.55, 3.05, 0.12], color = [0.6, 0.36, 0.18] },
+    # The wings.
+    { at = [-4.0, 5.4, 0.0], half = [3.5, 2.6, 0.3], front = [1.0, 0.4], color = [0.42, 0.46, 0.52], both_sides = true },
+    { at = [-4.2, 7.9, 0.0], half = [3.0, 0.16, 0.8], front = [1.0, 0.4], color = [0.6, 0.36, 0.18], both_sides = true },
+    # The engines.
+    { at = [-9.1, 1.5, 0.0], half = [0.5, 1.2, 1.2], kind = "cylinder", color = [0.3, 0.33, 0.38], both_sides = true },
+    { at = [-9.62, 1.5, 0.0], half = [0.04, 0.95, 0.95], kind = "cylinder", glows = true, color = [0.5, 0.74, 1.0], both_sides = true },
+]
 tuning = { air = "kjk.vehicles:handling/courier_air", vacuum = "kjk.vehicles:handling/courier_space" }
 hull_points = 1800
 sensors_m = 8000.0
@@ -179,76 +194,31 @@ enter_at = [6.5, -2.0, -1.0]
 # The room inside, which players walk about in while the ship flies. The cockpit is at the
 # front, and the machines are at the rear. The airlock is a small chamber on the left side,
 # and the chamber on the right side is behind the place where boarders can break in.
+[fields.inside.rooms.cabin]
+from = [-8.6, -2.6, -1.0]
+to = [8.6, 2.6, 1.5]
+wall_m = 0.4
+floor = [0.42, 0.44, 0.48]
+
+[fields.inside.rooms.airlock]
+from = [2.2, 3.0, -1.0]
+to = [3.8, 4.3, 1.5]
+wall_m = 0.3
+floor = [0.42, 0.44, 0.48]
+
+[fields.inside.rooms.breach]
+from = [2.2, -4.3, -1.0]
+to = [3.8, -3.0, 1.5]
+wall_m = 0.3
+floor = [0.42, 0.44, 0.48]
+
 [fields.inside]
-walls = [
-    # The floor.
-    { from = [-9.0, -3.0, -1.5], to = [1.9, 3.0, -1.0], color = [0.42, 0.44, 0.48] },
-    { from = [1.9, -4.6, -1.5], to = [4.1, 4.6, -1.0], color = [0.42, 0.44, 0.48] },
-    { from = [4.1, -3.0, -1.5], to = [9.0, 3.0, -1.0], color = [0.42, 0.44, 0.48] },
-    # The ceiling.
-    { from = [-9.0, -3.0, 1.5], to = [1.9, 3.0, 1.9] },
-    { from = [1.9, -4.6, 1.5], to = [4.1, 4.6, 1.9] },
-    { from = [4.1, -3.0, 1.5], to = [9.0, 3.0, 1.9] },
-    # The wall at the rear.
-    { from = [-9.0, -2.6, -1.0], to = [-8.6, 2.6, 1.5] },
-    # The left side, with a window behind the airlock, one in front of it, and one beside the
-    # pilot.
-    { from = [-9.0, 2.6, -1.0], to = [-0.2, 3.0, 1.5] },
-    { from = [-0.2, 2.6, -1.0], to = [1.6, 3.0, -0.1] },
-    { from = [-0.2, 2.6, 1.0], to = [1.6, 3.0, 1.5] },
-    { from = [1.6, 2.6, -1.0], to = [2.2, 3.0, 1.5] },
-    { from = [3.8, 2.6, -1.0], to = [4.5, 3.0, 1.5] },
-    { from = [4.5, 2.6, -1.0], to = [5.6, 3.0, -0.1] },
-    { from = [4.5, 2.6, 1.0], to = [5.6, 3.0, 1.5] },
-    { from = [5.6, 2.6, -1.0], to = [7.4, 3.0, 1.5] },
-    { from = [7.4, 2.6, -1.0], to = [8.4, 3.0, -0.1] },
-    { from = [7.4, 2.6, 1.0], to = [8.4, 3.0, 1.5] },
-    { from = [8.4, 2.6, -1.0], to = [9.0, 3.0, 1.5] },
-    # The right side, with the same windows.
-    { from = [-9.0, -3.0, -1.0], to = [-0.2, -2.6, 1.5] },
-    { from = [-0.2, -3.0, -1.0], to = [1.6, -2.6, -0.1] },
-    { from = [-0.2, -3.0, 1.0], to = [1.6, -2.6, 1.5] },
-    { from = [1.6, -3.0, -1.0], to = [2.2, -2.6, 1.5] },
-    { from = [3.8, -3.0, -1.0], to = [4.5, -2.6, 1.5] },
-    { from = [4.5, -3.0, -1.0], to = [5.6, -2.6, -0.1] },
-    { from = [4.5, -3.0, 1.0], to = [5.6, -2.6, 1.5] },
-    { from = [5.6, -3.0, -1.0], to = [7.4, -2.6, 1.5] },
-    { from = [7.4, -3.0, -1.0], to = [8.4, -2.6, -0.1] },
-    { from = [7.4, -3.0, 1.0], to = [8.4, -2.6, 1.5] },
-    { from = [8.4, -3.0, -1.0], to = [9.0, -2.6, 1.5] },
-    # The front, with the window of the cockpit and two posts in it.
-    { from = [8.6, -2.6, -1.0], to = [9.0, 2.6, -0.2] },
-    { from = [8.6, -2.6, 1.3], to = [9.0, 2.6, 1.5] },
-    { from = [8.6, 0.85, -0.2], to = [9.0, 0.95, 1.3] },
-    { from = [8.6, -0.95, -0.2], to = [9.0, -0.85, 1.3] },
-    # The chamber of the airlock. Its outer hatch is orange.
-    { from = [1.9, 3.0, -1.0], to = [2.2, 4.6, 1.5] },
-    { from = [3.8, 3.0, -1.0], to = [4.1, 4.6, 1.5] },
-    { from = [2.2, 4.3, -1.0], to = [3.8, 4.6, 1.5], color = [0.85, 0.5, 0.16] },
-    # The chamber on the right side.
-    { from = [1.9, -4.6, -1.0], to = [2.2, -3.0, 1.5] },
-    { from = [3.8, -4.6, -1.0], to = [4.1, -3.0, 1.5] },
-    { from = [2.2, -4.6, -1.0], to = [3.8, -4.3, 1.5], color = [0.5, 0.52, 0.56] },
-    # The controls under the front window.
-    { from = [7.9, -2.2, -1.0], to = [8.6, 2.2, -0.3], color = [0.24, 0.27, 0.34] },
-    # The seats of the pilot and the copilot.
-    { from = [6.2, 0.3, -1.0], to = [6.8, 0.9, -0.55], color = [0.3, 0.2, 0.16] },
-    { from = [6.1, 0.3, -1.0], to = [6.2, 0.9, 0.35], color = [0.3, 0.2, 0.16] },
-    { from = [6.2, -0.9, -1.0], to = [6.8, -0.3, -0.55], color = [0.3, 0.2, 0.16] },
-    { from = [6.1, -0.9, -1.0], to = [6.2, -0.3, 0.35], color = [0.3, 0.2, 0.16] },
-    # The hatches of the two escape pods are red.
-    { from = [5.95, 2.55, -1.0], to = [7.05, 2.6, 1.0], color = [0.75, 0.16, 0.12] },
-    { from = [5.95, -2.6, -1.0], to = [7.05, -2.55, 1.0], color = [0.75, 0.16, 0.12] },
-    # The reactor.
-    { from = [-2.3, -0.8, -1.0], to = [-0.7, 0.8, 0.0], color = [0.2, 0.5, 0.62] },
-    # The shield generator.
-    { from = [-5.7, -0.7, -1.0], to = [-4.1, 0.7, 0.8], color = [0.34, 0.42, 0.66] },
-    # The hyperdrive.
-    { from = [-7.8, -0.6, -1.0], to = [-6.7, 0.6, -0.2], color = [0.46, 0.34, 0.6] },
-    # The two engines.
-    { from = [-8.6, 0.8, -1.0], to = [-6.6, 2.2, 0.7], color = [0.55, 0.36, 0.24] },
-    { from = [-8.6, -2.2, -1.0], to = [-6.6, -0.8, 0.7], color = [0.55, 0.36, 0.24] },
+doorways = [
+    { from = [2.2, 2.6, -1.0], to = [3.8, 3.0, 1.5] },
+    { from = [2.2, -3.0, -1.0], to = [3.8, -2.6, 1.5] },
 ]
+# One window behind the airlock, one in front of it and one beside the pilot, the same on the
+# right side, and three at the front.
 windows = [
     { from = [-0.2, 2.75, -0.1], to = [1.6, 2.85, 1.0] },
     { from = [4.5, 2.75, -0.1], to = [5.6, 2.85, 1.0] },
@@ -259,6 +229,35 @@ windows = [
     { from = [8.75, 0.95, -0.2], to = [8.85, 2.6, 1.3] },
     { from = [8.75, -0.85, -0.2], to = [8.85, 0.85, 1.3] },
     { from = [8.75, -2.6, -0.2], to = [8.85, -0.95, 1.3] },
+]
+furniture = [
+    { kind = "kjk.vehicles:furniture/chair", at = [6.5, 0.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/chair", at = [6.5, -0.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/console", at = [8.25, 1.45, -1.0], facing_deg = 180, size = [0.7, 1.4, 0.95] },
+    { kind = "kjk.vehicles:furniture/console", at = [8.25, 0.0, -1.0], facing_deg = 180, size = [0.7, 1.4, 0.95] },
+    { kind = "kjk.vehicles:furniture/console", at = [8.25, -1.45, -1.0], facing_deg = 180, size = [0.7, 1.4, 0.95] },
+    { kind = "kjk.vehicles:furniture/pod_hatch", at = [6.5, 2.6, -1.0], facing_deg = 270 },
+    { kind = "kjk.vehicles:furniture/pod_hatch", at = [6.5, -2.6, -1.0], facing_deg = 90 },
+    { kind = "kjk.vehicles:furniture/airlock_hatch", at = [3.0, 4.3, -1.0], facing_deg = 270 },
+    { kind = "kjk.vehicles:furniture/airlock_hatch", at = [3.0, -4.3, -1.0], facing_deg = 90, color = [0.5, 0.52, 0.56] },
+    { kind = "kjk.vehicles:furniture/reactor", at = [-1.5, 0.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/machine", at = [-4.9, 0.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/engine", at = [-7.25, 0.0, -1.0], size = [1.1, 1.2, 0.9], color = [0.42, 0.34, 0.56] },
+    { kind = "kjk.vehicles:furniture/engine", at = [-7.6, 1.5, -1.0] },
+    { kind = "kjk.vehicles:furniture/engine", at = [-7.6, -1.5, -1.0] },
+    { kind = "kjk.vehicles:furniture/locker", at = [-1.0, 2.6, -1.0], facing_deg = 270, size = [0.4, 0.7, 1.9] },
+    { kind = "kjk.vehicles:furniture/locker", at = [-1.75, 2.6, -1.0], facing_deg = 270, size = [0.4, 0.7, 1.9] },
+    { kind = "kjk.vehicles:furniture/screen", at = [-3.4, 2.6, 0.1], facing_deg = 270 },
+    { kind = "kjk.vehicles:furniture/shelf", at = [-1.6, -2.6, -1.0], facing_deg = 90, size = [0.4, 1.8, 1.9] },
+    { kind = "kjk.vehicles:furniture/screen", at = [-3.6, -2.6, 0.1], facing_deg = 90 },
+    { kind = "kjk.vehicles:furniture/pipes", at = [-4.6, 2.6, 1.08], facing_deg = 270, size = [0.4, 7.6, 0.4] },
+    { kind = "kjk.vehicles:furniture/pipes", at = [-4.6, -2.6, 1.08], facing_deg = 90, size = [0.4, 7.6, 0.4] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [5.0, 0.0, 1.42] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [1.5, 0.0, 1.42] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-2.8, 0.0, 1.42] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-6.4, 0.0, 1.42] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [3.0, 3.6, 1.42], size = [0.8, 0.3, 0.08] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [3.0, -3.6, 1.42], size = [0.8, 0.3, 0.08] },
 ]
 
 [fields.loadout]

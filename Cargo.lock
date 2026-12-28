@@ -4186,6 +4186,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_space"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "bevy",
+ "game",
+ "game_render",
+ "sim",
+]
+
+[[package]]
 name = "game_vehicles"
 version = "0.0.0"
 dependencies = [
@@ -5110,6 +5121,7 @@ dependencies = [
  "space_api",
  "space_builtin",
  "space_kotor",
+ "sysinfo",
  "toml_edit",
  "universe_host",
  "vehicle_api",
@@ -5222,6 +5234,7 @@ dependencies = [
  "embed-resource",
  "game_effects",
  "game_grass",
+ "game_space",
  "kjk",
 ]
 
@@ -7702,6 +7715,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "settlers_host"
+version = "0.0.0"
+dependencies = [
+ "ctrlc",
+ "kjk_server",
+ "record",
+ "rules",
+ "session",
+ "sim",
+ "sim_core",
+]
+
+[[package]]
 name = "sevenz-rust2"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8164,6 +8190,7 @@ version = "0.0.0"
 dependencies = [
  "game_effects",
  "game_grass",
+ "game_space",
  "kjk_studio",
 ]
 

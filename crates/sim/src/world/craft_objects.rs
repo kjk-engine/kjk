@@ -1,5 +1,5 @@
 //! Things in space that nobody flies, such as cargo capsules, wrecks, mines and buoys. Each is a
-//! craft without seats and engines, whose record is of the kind `object`
+//! craft without engines, whose record is of the kind `object`
 //! (`vehicle_api::records::ObjectRecord`).
 //!
 //! An object drifts on as it was created. A ship that is close enough can use it. For some
@@ -7,6 +7,9 @@
 //! Either way the mods hear about it (`topics::SPACE_OBJECT_INTERACTED`), and they decide what it
 //! means. An object disappears when it is used up, when its time is over, or when somebody
 //! destroys it.
+//!
+//! Somebody who drifts in space sits in an object. The ship that uses it takes the people in it into
+//! its free seats. An object with people in it is not used up.
 //!
 //! Only the host does this.
 
@@ -20,7 +23,7 @@ use vehicle_api::records::{ObjectRecord, UsedBy};
 
 use super::craft_news::CraftNews;
 use super::scripts::Scripts;
-use super::{Avatar, RuleBookRes, Static, craft_facts};
+use super::{Avatar, RuleBookRes, Static, craft_facts, craft_seats};
 use crate::events::Told;
 use crate::input::Seat;
 use crate::notice::{Notice, Notices};
@@ -167,7 +170,7 @@ pub(super) fn run(world: &mut World) {
         thing.state.near = near.map(|at| ships[at].id);
         uses.extend(near.map(|at| (at, nth)));
     }
-    let mut refused: Vec<SimId> = Vec::new();
+    let mut refused: Vec<(SimId, Notice)> = Vec::new();
     for (at, ship) in ships.iter().enumerate().filter(|(_, ship)| ship.asks) {
         let reaches = |thing: &Thing<'_>| {
             let is_free = thing.record.used_by == UsedBy::Key;
@@ -185,13 +188,23 @@ pub(super) fn run(world: &mut World) {
             .filter(|nth| can((*nth, &things[*nth])).is_some());
         match locked.or_else(|| nearest(things.iter().enumerate().map(can))) {
             Some(nth) => uses.push((at, nth)),
-            None => refused.extend(ship.pilot),
+            None => refused.extend(ship.pilot.map(|pilot| (pilot, Notice::OutOfReach))),
         }
     }
     for (at, nth) in uses {
         let (ship, thing) = (&ships[at], &mut things[nth]);
-        used(world, ship, thing);
-        if thing.record.used_up {
+        let aboard = craft_seats::seated(world, thing.id);
+        let mut taken = 0;
+        for who in &aboard {
+            taken += usize::from(craft_seats::take_aboard(world, *who, ship.id));
+        }
+        // The ship has no free seat.
+        if taken == 0 && !aboard.is_empty() {
+            refused.extend(ship.pilot.map(|pilot| (pilot, Notice::CannotUse)));
+            continue;
+        }
+        used(world, ship, thing, taken);
+        if thing.record.used_up && taken == aboard.len() {
             thing.is_gone = true;
             tell(
                 world,
@@ -213,10 +226,9 @@ pub(super) fn run(world: &mut World) {
             *state = thing.state;
         }
     }
-    for pilot in refused {
+    for (pilot, notice) in refused {
         if let Some(seat) = player_of(world, pilot) {
-            let told = (seat, Notice::OutOfReach);
-            world.resource_mut::<Notices>().0.push(told);
+            world.resource_mut::<Notices>().0.push((seat, notice));
         }
     }
 }
@@ -229,9 +241,10 @@ fn nearest(ways: impl Iterator<Item = Option<f32>>) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
-/// Tells the mods that a ship used an object.
-fn used(world: &mut World, ship: &Ship<'_>, thing: &Thing<'_>) {
+/// Tells the mods that a ship used an object, and how many people it took on board (`taken`).
+fn used(world: &mut World, ship: &Ship<'_>, thing: &Thing<'_>, taken: usize) {
     let who = ship.pilot.map(|pilot| pilot.0.to_string());
+    let rescued = (taken > 0).then(|| taken.to_string());
     let mut facts = vec![
         ("object", thing.vehicle.name.as_str()),
         ("vehicle", ship.vehicle.name.as_str()),
@@ -244,6 +257,7 @@ fn used(world: &mut World, ship: &Ship<'_>, thing: &Thing<'_>) {
         ),
     ];
     facts.extend(who.as_deref().map(|who| ("who", who)));
+    facts.extend(rescued.as_deref().map(|count| ("rescued", count)));
     let actors = [Some(ship.id.0), Some(thing.id.0)];
     let told = Told::new(topics::SPACE_OBJECT_INTERACTED, actors, &facts);
     tell(world, told);

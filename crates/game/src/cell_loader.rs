@@ -347,7 +347,8 @@ fn prepare_port(
     name: &str,
 ) -> Result<LoadedModule, String> {
     let level = server_ports::level(installer, name)?;
-    let scene = body.map(|body| dress(server_ports::scene(name), body));
+    // The host tells the galaxy's time when the player is there (`port_sky`).
+    let scene = body.map(|body| dress(server_ports::scene(&level, 0), body));
     Ok(without_files(installer, level, scene))
 }
 

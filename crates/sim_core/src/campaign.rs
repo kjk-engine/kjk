@@ -435,6 +435,10 @@ pub struct SessionRules {
     pub helpers: HelperRule,
     /// Two players have to accept a duel or a war between them before it starts.
     pub needs_consent: bool,
+    /// Only a member with this rank or a higher one can take money from the purse of a faction,
+    /// and only a member of a group from the purse of that group. Without it a mod's trade can
+    /// take money from both for everybody.
+    pub purse_rank: Option<i16>,
 }
 
 impl SessionRules {
@@ -470,6 +474,7 @@ impl Default for SessionRules {
             newcomers: None,
             helpers: HelperRule::Free,
             needs_consent: true,
+            purse_rank: None,
         }
     }
 }

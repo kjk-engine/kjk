@@ -939,7 +939,7 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
             "Only members of a certain faction with a high enough rank can do that.".into()
         }
         Notice::NoWorkshop => {
-            "The parts of a vehicle can only be changed while it is docked at a station with a workshop."
+            "The parts of a vehicle can only be changed at a workshop. It has to be docked at a station with a workshop, or stand beside a workshop on the ground."
                 .into()
         }
         Notice::CannotWait => "You cannot skip time now.".into(),

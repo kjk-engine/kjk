@@ -1,0 +1,38 @@
+wait world
+wait 2s
+ui look to 0 0
+wait 500ms
+ui key hold forward
+wait 5s
+ui key up forward
+wait 1s
+vehicle my_shuttle
+wait 1s
+screenshot 1-beside-the-shuttle
+seat pilot
+wait 2s
+screenshot 2-in-the-shuttle
+dump 2-in-the-shuttle
+voyage launch
+wait 12s
+screenshot 3-in-space
+ui keys tap KeyE
+wait 4s
+screenshot 4-in-the-room
+dump 4-in-the-room
+ui look 180 0
+wait 1s
+screenshot 5-the-other-way
+ui key hold forward
+wait 1500ms
+ui key up forward
+wait 500ms
+screenshot 6-has-walked
+dump 6-has-walked
+seat pilot
+wait 3s
+screenshot 7-in-the-seat-again
+vehicle my_ship
+wait 2s
+screenshot 8-the-small-ship
+quit

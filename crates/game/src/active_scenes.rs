@@ -1018,6 +1018,22 @@ pub const ORIGIN_FOLLOWS_M: f64 = 4_000.0;
 /// How near the middle of the area the camera is when the origin returns to it.
 pub const ORIGIN_RETURNS_M: f64 = 3_000.0;
 
+/// The two distances of this run, [`ORIGIN_FOLLOWS_M`] and [`ORIGIN_RETURNS_M`]. The environment
+/// variable `KJK_ORIGIN_FOLLOWS_M` changes the first one for a check of pictures, and the second
+/// one is three quarters of it then.
+pub fn origin_distances() -> [f64; 2] {
+    static ASKED: std::sync::OnceLock<[f64; 2]> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let asked = std::env::var("KJK_ORIGIN_FOLLOWS_M").ok();
+        let asked = asked.and_then(|metres| metres.parse::<f64>().ok());
+        // Half a block is the shortest way that the origin moves.
+        let asked = asked.filter(|metres| *metres >= ORIGIN_SNAP_XZ_MM as f64 / 1_000.0);
+        asked.map_or([ORIGIN_FOLLOWS_M, ORIGIN_RETURNS_M], |metres| {
+            [metres, metres * 0.75]
+        })
+    })
+}
+
 /// Floating-origin state (`L4`, `Seam 1`).
 ///
 /// Inactive (`frame == None`, `enabled == false`, `origin_mm == [0, 0, 0]`,
@@ -1088,6 +1104,16 @@ impl RenderOrigin {
     /// it counts from the origin. Near the middle of the area the origin goes
     /// back to that middle. An area of the games never leaves it.
     pub fn follow_camera(&mut self, camera: Vec3) -> Option<Vec3> {
+        self.follow_camera_within(camera, [ORIGIN_FOLLOWS_M, ORIGIN_RETURNS_M])
+    }
+
+    /// The same with other distances at which the origin follows and at which it returns, in
+    /// metres.
+    pub fn follow_camera_within(
+        &mut self,
+        camera: Vec3,
+        [follows, returns]: [f64; 2],
+    ) -> Option<Vec3> {
         let from_origin = game_to_bevy().inverse() * camera;
         let mm = |metres: f32| (f64::from(metres) * 1_000.0).round() as i64;
         let from_origin = from_origin.to_array().map(mm);
@@ -1096,10 +1122,10 @@ impl RenderOrigin {
             let metres_of = |mm: i64| mm as f64 * 0.001;
             DVec3::from_array(mm.map(metres_of)).length() < metres
         };
-        if self.origin_mm != [0; 3] && within(from_middle, ORIGIN_RETURNS_M) {
+        if self.origin_mm != [0; 3] && within(from_middle, returns) {
             return self.rebase_by_mm(self.origin_mm.map(|mm| -mm));
         }
-        if within(from_origin, ORIGIN_FOLLOWS_M) {
+        if within(from_origin, follows) {
             return None;
         }
         self.enabled = true;

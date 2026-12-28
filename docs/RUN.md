@@ -139,6 +139,13 @@ on Vulkan with the memory budget extension. lavapipe has the extension, but
 its budget is all of the VM's memory and its use counts every program on
 the VM, so there the percent is a share of the whole VM.
 
+`KJK_ORIGIN_FOLLOWS_M` is how far the camera can go from the render origin before
+the origin follows it, in metres. It is 4,000 without the variable. A smaller
+number shows whether a player sees such a move (`docs/EXPERIMENTS.md`, E12). The
+least number is 72. A dump's `render_origin` fact says where the origin is
+(`at_m`), how often it has moved (`moves`) and the anti-aliasing of the frame
+(`antialias`).
+
 `KJK_HOME` names kjk's folder for its settings, saves and logs. When the
 system's own folder for kjk has a file `moved-to.txt` whose first line is
 the path of an existing folder, kjk uses that folder instead.
@@ -459,6 +466,24 @@ without DLSS. Under a temporal choice, a line under each scene gives the
 GPU time of the upscaler's resolve (`taa_upscale`) and of the sharpening
 (`sharpen`). `taa-sharpen-off` is `taa` with the options' Sharpening off,
 to compare with `taa`, where it is at Medium.
+
+`space-potato`, `space-standard` and `space-high` compare the game with the
+drawing targets in space (`docs/VEHICLES.md`, "Drawing targets in space"). Each
+has the settings and the picture size of such a computer. They set
+`KJK_STREAM_TIER` and time the graphics card. Without `--scenes` they run
+`space_fleet` and `space_fleet_outside`. The bench then prints for each number
+whether it is within the target, and it ends with an error when one is not.
+
+```bash
+kjk bench --preset space-standard --label space
+```
+
+`kjk space-pictures` films three scenes in space without a window and compares the
+frames of each film. `docs/EXPERIMENTS.md` describes them as E12, E13 and E14.
+`--only origin`, `--only cabin` and `--only depth` run one of them, `--look taa`
+runs only the films with TAA, and `--keep` keeps the films. The pictures that show
+the most are in `kjk-artifacts/space-pictures`. A film takes 1.5 MB for each frame
+on the disk while it is measured.
 
 `kjk compare-pictures` tells how far two pictures of one size differ. It
 prints the largest and the mean difference of a colour channel, in steps

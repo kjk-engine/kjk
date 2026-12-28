@@ -5,12 +5,11 @@
 //! the cell is in the galaxy (`net::session::places`), and the sky is painted for that place.
 //!
 //! The scene is made before the player comes into the cell. The stars of the galaxy are on a box
-//! around the camera. The suns, the planets and the moons are models of their own
-//! (`space_bodies`). They move a little in every frame, so the sky changes smoothly while a ship
-//! flies fast through a star system. One thread beside the game paints new pictures of the bodies
-//! that look different from another place. When the ship comes into another star system, it paints
-//! the whole sky. The new pictures take the place of the old ones in the scene, so nothing is
-//! spawned again.
+//! around the camera. The suns, the planets, the moons and the belts are drawn by the crate
+//! `game_space` (`space_bodies`). They move a little in every frame, so the sky changes smoothly
+//! while a ship flies fast through a star system. When the ship comes into another star system, a
+//! thread beside the game paints the box of the stars again. The new pictures take the place of the
+//! old ones in the scene, so nothing is spawned again.
 //!
 //! The room inside of a ship has such a sky too (`ship_inside`). It is that of the cell in which
 //! the ship flies, and it is turned against the turn of the ship in every frame.
@@ -31,9 +30,9 @@ use crate::active_scenes::{ActiveScenes, RenderCell};
 use crate::scene::{SceneLights, game_to_bevy};
 use crate::ship_inside;
 use crate::sim_host::{OwnView, SceneSwap};
-use crate::space_bodies::{self, Bodies, Order, Picture, SkyBodies};
-use crate::space_sky::Sky;
-use crate::viewer::{LoadedScene, Placed};
+use crate::space_bodies::{self, Bodies, FarCrafts, SkyBodies, SpaceSky};
+use crate::space_sky::{self, Sky};
+use crate::viewer::LoadedScene;
 
 /// Half the size of the sky's box, in metres. Everything in a cell is nearer.
 pub const SKY_HALF: f32 = 200_000.0;
@@ -74,7 +73,7 @@ pub fn lean(at: &InGalaxy) -> Quat {
 }
 
 /// The sky at `at` without the bodies of the star system.
-fn stars(universe: &UniverseCatalog, at: Option<&InGalaxy>) -> Sky {
+pub(crate) fn stars(universe: &UniverseCatalog, at: Option<&InGalaxy>) -> Sky {
     let near = at.and_then(|at| match at.spot? {
         Spot::In { system, .. } => Sky::stars_of(universe, system),
         Spot::Between(_) => None,
@@ -86,9 +85,7 @@ fn stars(universe: &UniverseCatalog, at: Option<&InGalaxy>) -> Sky {
 /// The scene of a cell of open space with the name `name`.
 pub fn scene(name: &str, universe: &UniverseCatalog, at: Option<&InGalaxy>) -> LoadedScene {
     let sun = sky(universe, at).sun().unwrap_or(NO_SUN);
-    let (box_model, mut pictures) = stars(universe, at).model(name, SKY_HALF);
-    let (bodies, more) = space_bodies::models(name, universe, at);
-    pictures.extend(more);
+    let (box_model, pictures) = stars(universe, at).model(name, SKY_HALF);
     let textures: BTreeMap<String, TextureIr> = pictures.into_iter().collect();
     let mut scene = crate::viewer_ja::level_scene(
         name.into(),
@@ -99,10 +96,8 @@ pub fn scene(name: &str, universe: &UniverseCatalog, at: Option<&InGalaxy>) -> L
         None,
         Vec::new(),
     );
-    let of = scene.models[0].clone();
-    let placed = |ir| Placed { ir, ..of.clone() };
-    scene.models.extend(bodies.into_iter().map(placed));
     (scene.lit, scene.sun, scene.ambient) = (true, Some(sun), SHADE);
+    scene.sky_at = at.copied();
     let look = format!("view_far = {FAR:.1}\n");
     scene.look = crate::look_file::Look::parse(&look).ok().map(Into::into);
     scene
@@ -190,12 +185,8 @@ fn is_elsewhere(one: &InGalaxy, other: &InGalaxy) -> bool {
     system(one) != system(other) || one.rot != other.rot
 }
 
-/// What a thread has painted.
-struct Painted {
-    /// The pictures of the box, when the whole sky is new.
-    stars: Vec<(String, TextureIr)>,
-    bodies: Vec<Picture>,
-}
+/// The sides of the box of the stars, as a thread has painted them.
+type Painted = Vec<(String, TextureIr)>;
 
 /// Paints the sky of the cell that is shown.
 #[derive(Resource, Default)]
@@ -237,33 +228,60 @@ pub struct SpaceViewPlugin;
 
 impl Plugin for SpaceViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Painter>();
-        app.init_resource::<SkyBodies>().add_systems(
-            Update,
-            renew
-                .after(crate::charts::follow)
-                .run_if(resource_exists::<OwnView>)
-                .run_if(resource_exists::<SceneSwap>)
-                .run_if(resource_exists::<ActiveScenes>),
-        );
+        app.init_resource::<Painter>()
+            .init_resource::<SkyBodies>()
+            .init_resource::<SpaceSky>()
+            .init_resource::<FarCrafts>()
+            .add_systems(
+                Update,
+                (
+                    renew
+                        .after(crate::charts::follow)
+                        .run_if(resource_exists::<OwnView>)
+                        .run_if(resource_exists::<SceneSwap>)
+                        .run_if(resource_exists::<ActiveScenes>),
+                    clear.run_if(not(resource_exists::<OwnView>)),
+                ),
+            );
+    }
+}
+
+/// Nothing is in the sky after the player left the game.
+fn clear(mut sky: ResMut<SpaceSky>, mut far: ResMut<FarCrafts>) {
+    if sky.is_space {
+        *sky = SpaceSky::default();
+    }
+    if !far.0.is_empty() {
+        far.0.clear();
     }
 }
 
 /// Keeps the sky of the cell that is shown as it is at the place of the cell.
 fn renew(
     mut painter: ResMut<Painter>,
-    mut places: ResMut<SkyBodies>,
+    (mut boxes, mut sky_now): (ResMut<SkyBodies>, ResMut<SpaceSky>),
     time: Res<Time>,
     (own, swap, scenes): (Res<OwnView>, Res<SceneSwap>, Res<ActiveScenes>),
     lights: Option<ResMut<SceneLights>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let level = &swap.level;
-    let has_sky = level.is_open_space() || sim::is_inside(level.name());
-    let entry = (scenes.primary_entry()).filter(|_| swap.scene && has_sky);
-    let Some((entry, place)) = entry.zip(own.place.as_ref()) else {
-        *painter = Painter::default();
-        places.0.clear();
+    let entry = scenes.primary_entry().filter(|_| swap.scene);
+    // The place that the scene was made for. The landing pad of the space stage keeps it, and so
+    // does a stage that no host runs.
+    let made_for = entry.and_then(|entry| entry.scene.sky_at.filter(|at| at.spot.is_some()));
+    let moves = level.is_open_space() || sim::is_inside(level.name());
+    let told = own.place.as_ref().filter(|_| moves);
+    let is_space = moves || made_for.is_some();
+    let shown = entry.filter(|_| is_space && (told.is_some() || made_for.is_some()));
+    let Some(entry) = shown else {
+        if painter.of.is_some() {
+            *painter = Painter::default();
+        }
+        boxes.0.clear();
+        if sky_now.is_space {
+            *sky_now = SpaceSky::default();
+        }
         return;
     };
     let mut models = entry.scene.models.iter();
@@ -271,26 +289,28 @@ fn renew(
     let Some(name) = name else {
         return;
     };
-    // Without the cell around a ship, its windows show what they showed last.
-    let Some((snapshot, turn)) = world_around(&own, level) else {
-        return;
+    let (at, turn, is_fast) = match (told, made_for) {
+        (Some(place), _) => {
+            // Without the cell around a ship, its windows show what they showed last.
+            let Some((snapshot, turn)) = world_around(&own, level) else {
+                return;
+            };
+            let now_ms = place.now(snapshot.time_ms).galaxy_ms;
+            let at = viewpoint(&place.told, now_ms, snapshot, level.universe());
+            (at, turn, place.told.spot.is_none())
+        }
+        (None, Some(at)) => (at, Quat::IDENTITY, false),
+        (None, None) => return,
     };
     let universe = level.universe();
-    let now_ms = place.now(snapshot.time_ms).galaxy_ms;
-    let at = viewpoint(&place.told, now_ms, snapshot, universe);
-    let bodies = space_bodies::seen(universe, &at);
 
     if painter.of.is_none_or(|(of, _)| of != entry.cell) {
-        // What the scene was made for is not known, so all of it is painted once more. The
-        // pictures of the scene are shown until then.
-        *painter = Painter {
-            bodies: Bodies::as_spawned(universe, Some(&at)),
-            ..Painter::default()
-        };
+        *painter = Painter::default();
+        // The box was painted for that place when the scene was made.
+        painter.of = made_for.map(|at| (entry.cell, at));
     }
-    if let Some(painted) = painter.poll() {
-        let new = (painted.bodies.into_iter()).map(|picture| painter.bodies.take(name, picture));
-        for (name, picture) in new.chain(painted.stars) {
+    if let Some(stars) = painter.poll() {
+        for (name, picture) in stars {
             entry
                 .scene
                 .images
@@ -301,31 +321,24 @@ fn renew(
     if is_elsewhere && painter.job.is_none() {
         painter.of = Some((entry.cell, at));
         let (universe, name) = (Arc::clone(universe), name.to_string());
-        let orders = Bodies::orders(bodies.clone());
-        painter.begin(move || Painted {
-            stars: stars(&universe, Some(&at)).pictures(&name),
-            bodies: orders.into_iter().map(Order::paint).collect(),
-        });
+        painter.begin(move || stars(&universe, Some(&at)).pictures(&name));
     }
-    let is_fast = place.told.spot.is_none();
-    painter.bodies.follow(&bodies, is_fast, time.delta_secs());
-    if painter.job.is_none()
-        && let Some(order) = painter.bodies.order(&bodies)
-    {
-        painter.begin(move || Painted {
-            stars: Vec::new(),
-            bodies: vec![order.paint()],
-        });
-    }
-    places.0 = painter.bodies.places(name);
-    for place in places.0.values_mut() {
-        place.translation = turn * place.translation;
-        place.rotation = turn * place.rotation;
-    }
-    let stars = format!("{name}{}", asset_ja::sky::SUFFIX);
-    places.0.insert(stars, Transform::from_rotation(turn));
+    let bodies = space_bodies::seen(universe, &at);
+    let sun = space_sky::sun_of(&bodies);
+    painter.bodies.follow(bodies, is_fast, time.delta_secs());
+    let box_name = format!("{name}{}", asset_ja::sky::SUFFIX);
+    boxes.0 = BTreeMap::from([(box_name, Transform::from_rotation(turn))]);
 
-    let mut sun = sky(universe, Some(&at)).sun().unwrap_or(NO_SUN);
+    let star = sun.as_ref().map(|sun| {
+        let way = turn * Vec3::from_array(sun.at).normalize_or(Vec3::Z);
+        (way, Vec3::from_array(sun.colour))
+    });
+    *sky_now = SpaceSky {
+        is_space: true,
+        bodies: painter.bodies.shown(turn),
+        star,
+    };
+    let mut sun = sun.unwrap_or(NO_SUN);
     sun.at = (turn * Vec3::from_array(sun.at)).to_array();
     if (painter.sun.as_ref()).is_none_or(|had| is_other_light(had, &sun))
         && let Some(mut lights) = lights

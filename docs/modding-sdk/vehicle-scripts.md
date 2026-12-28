@@ -102,6 +102,7 @@ nothing.
 | `GetVehicleTarget(oVehicle)` | The vehicle that its AI pilot attacks. |
 | `GetVehicleSeat(oCharacter)` | The name of the seat in which a character sits. |
 | `GetVehicleOccupant(oVehicle, sSeat)` | The character in a seat. |
+| `GetIsVehicleSeatLocked(oVehicle, sSeat)` | Whether nobody can enter the seat. |
 | `GetVehiclePart(oVehicle, sHardpoint)` | The record of the part in a hardpoint. |
 | `GetVehiclePartIntegrity(oVehicle, sHardpoint)` | How whole that part is, from 0 to 1000. |
 | `GetIsVehiclePartWorking(oVehicle, sHardpoint)` | Whether that part works. |
@@ -119,6 +120,7 @@ nothing.
 | `SetVehiclePartOn(oVehicle, sHardpoint, bOn)` | Switches a part on or off. |
 | `SetVehiclePart(oVehicle, sHardpoint, sPart)` | Puts a new part into a hardpoint. With `""` the hardpoint is empty. |
 | `SetVehicleCargo(oVehicle, nKilograms)` | The cargo of the vehicle has this mass from now on, from 0 to 16,000,000 kg. A heavier vehicle speeds up and brakes more slowly. |
+| `SetVehicleSeatLocked(oVehicle, sSeat, bLocked)` | Locks a seat, or unlocks it. Nobody can enter a locked seat. Whoever sits there stays. |
 | `ChangeVehicleStat(oVehicle, sStat, nThousandths, fSeconds, nKey)` | Makes a number of the vehicle higher or lower for some time. 500 makes it one and a half times as large, and -500 half as large. The names of the numbers are in [`tier2-spec.md`](tier2-spec.md), section "Vehicles". |
 
 ### Crew members without a body
@@ -129,6 +131,7 @@ while nobody sits there. A large ship does not need a character for each of its 
 | Function | What it does |
 |---|---|
 | `SetCrewSkill(oVehicle, sSeat, nSkill)` | Says how good this crew member is, from 0 to 255. It counts like Dexterity modifier and Awareness for one who fires guns, and like Repair for one who repairs. A seat without such a crew member gets one. -1 stands for what the record of the seat says. |
+| `SetVehicleGunner(oVehicle, sSeat, sGunner)` | Says who fires the guns of the seat while no player does. `sGunner` is a record of the kind `gunner`, for example `"kjk.vehicles:gunner/veteran"`. With `""` it is what the record of the seat says. A seat without a crew member gets one. |
 | `GetCrewSkill(oVehicle, sSeat)` | How good this crew member is. It is -1 when the seat has none. |
 
 ### Screens of mods
@@ -160,9 +163,9 @@ while nobody sits there. A large ship does not need a character for each of its 
 
 | Function | What it does |
 |---|---|
-| `EnterVehicleSeat(oVehicle, sSeat, oCharacter)` | Puts a character into a seat at once. Without a name it is the first free seat. |
+| `EnterVehicleSeat(oVehicle, sSeat, oCharacter)` | Puts a character into a seat at once. Without a name it is the first free seat. A locked seat stays empty. The check of a seat is not asked. |
 | `LeaveVehicle(oCharacter)` | Lets a character out of its seat at once. |
-| `ActionEnterSeat(oVehicle, sSeat, bRun)` | An action. The character walks to the vehicle and sits down. |
+| `ActionEnterSeat(oVehicle, sSeat, bRun)` | An action. The character walks to the vehicle and sits down. When the seat has a check, its script is asked first (`docs/VEHICLES.md`, section "Locked seats and checks"). |
 | `ActionLeaveVehicle()` | An action. The character gets out of its seat. |
 | `RequestDock(oVehicle)`, `RequestUndock(oVehicle)` | The vehicle docks at the port within its reach, or leaves its port. |
 

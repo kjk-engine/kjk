@@ -116,6 +116,12 @@ these guides explain what they are for.
 | `kjk.vehicle@1` | this guide, "Vehicles" |
 | `kjk.space@1` | this guide, "Decisions about space" |
 
+The number after the `@` is the version of a capability. A new function does not change it. When a
+function changes or goes away, the capability gets a new version. A mod that was built for the old
+version goes on working beside it, because kjk keeps an old version for at least two years. In the
+last release with the old version, `kjk mod check` warns about each mod that needs it. A mod that
+needs a capability or a version that kjk does not have is refused, and the message names it.
+
 Every module must also export `kjk_abi_version() -> u32`. The game runs
 modules that return any version from 3 (`mod_abi::wasm::ABI_VERSION_V3`)
 to 7 (`mod_abi::wasm::ABI_VERSION`). `mod_abi::export_io_buffer!()`

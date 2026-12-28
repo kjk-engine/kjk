@@ -19,8 +19,9 @@ use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 
 use super::{
     Action, Actions, AskedCamera, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide,
-    Key, Look, Place, Quat, SeatCamera, Seated, Travel, VehicleUse, angles_of, between, chase,
-    look_view_angles, looking, nearby, seated, side_turn, steer, turn_rates, turned_on_way,
+    Key, LEAVE_HELD_S, Look, Place, Quat, SeatCamera, Seated, Travel, VehicleUse, angles_of,
+    between, chase, look_view_angles, looking, nearby, seated, side_turn, steer, turn_rates,
+    turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -161,16 +162,22 @@ fn ship_follows_view() -> Result<String, String> {
 }
 
 /// The press of the use key that got the character into the seat does not get
-/// it out again, and the next one does.
+/// it out again, and the next one does. The console's `seat leave` is such a press too.
 fn use_key() -> Result<String, String> {
     let mut pilot = Pilot::new(Drive::riding()?);
     pilot.keys.set_held(Key::Use, true);
     let first = pilot.command()?.buttons & buttons::USE != 0;
     pilot.used.use_was_up = true;
     let next = pilot.command()?.buttons & buttons::USE != 0;
+    pilot.keys.set_held(Key::Use, false);
+    let none = pilot.command()?.buttons & buttons::USE != 0;
+    pilot.used.leaves_s = LEAVE_HELD_S;
+    let asked = pilot.command()?.buttons & buttons::USE != 0;
     check(
-        !first && next,
-        format!("the first press leaves: {first}, the next press leaves: {next}"),
+        !first && next && !none && asked,
+        format!(
+            "the first press leaves: {first}, the next press leaves: {next}, no press leaves: {none}, the console's command leaves: {asked}"
+        ),
     )
 }
 
@@ -465,6 +472,7 @@ fn screen() -> Result<String, String> {
         level: drive.level(),
         resolver: None,
         trade_in: 0.5,
+        stands_m_s: 0.5,
     };
     let of = |player: u8| crate::vehicle_screen::view(&around, sim::Seat(player), &seat);
     let (own, other) = (
@@ -760,6 +768,7 @@ fn stars_of_a_room() -> Result<String, String> {
             way: RigidXform::by_mm(courier.body.pos.to_mm().map(|mm| -mm)),
         }],
         moved: None,
+        walkers: None,
     };
     let mut world = World::new();
     world.insert_resource(PresentedSnapshot(own.presented.clone(), Vec::new()));
@@ -818,6 +827,7 @@ impl Room {
                 way: RigidXform::by_mm(body.body.pos.to_mm().map(|mm| -mm)),
             }],
             moved: None,
+            walkers: None,
         };
         Ok(Self {
             level: level.ok_or("the ship has no room")?,
@@ -830,7 +840,8 @@ impl Room {
     fn shown(&self, crew: &mut crate::ship_inside::Crew, drive: &Drive) -> PresentedSnapshot {
         let fresh = vec![Arc::clone(&self.nobody)];
         let mut shown = PresentedSnapshot(sim::Presented::shared(Arc::clone(&self.nobody)), fresh);
-        crew.seat(&mut shown, &self.own, &self.level, |_| Some(drive.level()));
+        let level_of = |_| Some(drive.level());
+        crew.seat(&mut shown, (&self.own, None), &self.level, level_of);
         shown
     }
 }
@@ -960,6 +971,78 @@ fn companion_in_the_room() -> Result<String, String> {
     )
 }
 
+/// Somebody who walks about in the room of a courier in flight, as the pilot with the camera
+/// `cockpit` sees them. They stand at their place in the ship and look where they look in the room.
+/// The target key does not choose them. With another camera they are not there.
+fn walker_in_the_cockpit() -> Result<String, String> {
+    let mut drive = Drive::flying()?;
+    let (player, body) = (drive.player(), drive.body()?);
+    let room = Room::of(&mut drive)?;
+    let outside = Arc::new(drive.snapshot()?);
+    let pilots = |seats: &sim::craft::Seats| seats.0.iter().any(|s| s.occupant == Some(player));
+    let ship = (outside.crafts.iter())
+        .find(|(_, craft)| craft.seats.as_ref().is_some_and(pilots))
+        .map(|(id, _)| *id)
+        .ok_or("nobody flies the ship")?;
+    let mut who = *outside.get(player).ok_or("there is no pilot")?;
+    who.id = sim::SimId(u32::MAX);
+    who.position = [2.0, 0.5, 0.6];
+    who.player.as_mut().ok_or("the pilot has no body")?.view = [0.0, 90.0, 0.0];
+    let mut inside = (*room.nobody).clone();
+    inside.entities = vec![who];
+    let mut own = OwnView {
+        presented: sim::Presented::shared(Arc::clone(&outside)),
+        others: vec![CellPicture {
+            cell: sim::CellId(2),
+            shown: sim::Presented::shared(Arc::new(inside)),
+            way: RigidXform {
+                from: body.body.rot,
+                ..RigidXform::by_mm(body.body.pos.to_mm())
+            },
+        }],
+        ..room.own
+    };
+    let seen = |own: &OwnView, camera: Option<sim::SimId>| {
+        let mut shown = PresentedSnapshot(sim::Presented::shared(Arc::clone(&outside)), Vec::new());
+        let mut crew = crate::ship_inside::Crew::default();
+        let level_of = |_| Some(&room.level);
+        let walkers = crew.seat(&mut shown, (own, camera), drive.level(), level_of);
+        (shown, walkers)
+    };
+    let (without, nobody) = seen(&own, None);
+    let (shown, walkers) = seen(&own, Some(ship));
+    own.walkers = walkers;
+    let there = own.walkers.as_ref().and_then(|all| all.at.get(&who.id));
+    let place = *there.ok_or("the pilot sees nobody in the room")?;
+    let guest = shown.0.current().get(who.id);
+    let guest = guest.ok_or("the snapshot has nobody from the room")?;
+    let off = place.distance(Vec3::from_array(who.position));
+    let from_ship = DVec3::from_array(guest.position.map(f64::from))
+        - DVec3::from_array(body.body.pos.metres());
+    let beside = from_ship.distance(DVec3::from_array(who.position.map(f64::from)));
+    let view = guest.player.ok_or("the guest has no body")?.view;
+    let guests = crate::ship_inside::guests(&own, drive.level());
+    let targets =
+        crate::ship_inside::targets((drive.level(), shown.0.current()), player, Some(&own));
+    let is_target = targets.iter().any(|one| {
+        sim::target::entity(shown.0.current(), one.index).is_some_and(|it| it.id == who.id)
+    });
+    let is_hidden = nobody.is_none() && without.0.current().get(who.id).is_none();
+    check(
+        off < 0.001
+            && beside < 0.01
+            && (view[1] - 90.0).abs() < 0.1
+            && guests == [who.id]
+            && !is_target
+            && is_hidden,
+        format!(
+            "the walker is {:.1} mm from the place in the ship and looks to {:.1} degrees. The target key can choose the walker: {is_target}. With another camera the walker is not there: {is_hidden}",
+            off * 1_000.0,
+            view[1]
+        ),
+    )
+}
+
 /// The probe group `vehicle keys`.
 pub fn probes() -> Checks {
     vec![
@@ -1001,6 +1084,10 @@ pub fn probes() -> Checks {
         (
             "nobody in the room can choose a companion in a seat",
             companion_in_the_room(),
+        ),
+        (
+            "a pilot sees who walks about in the room",
+            walker_in_the_cockpit(),
         ),
         ("a passenger and a character on foot do not steer", others()),
     ]

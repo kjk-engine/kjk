@@ -45,7 +45,6 @@ const GROUPS: &[Group] = &[
     ("scene hold", kjk_game::scene_hold_probes),
     ("legacy blend", game_render::legacy_blend_probes),
     ("entity culling", game_render::entity_cull_probes),
-    ("pictures of planets", game_render::sky_picture_probes),
     ("first pose", game_render::first_pose_probes),
     ("tonemapping", kjk_game::rolloff::probes),
     ("gpu load check", kjk_game::load_check_probes),
@@ -289,11 +288,10 @@ const GROUPS: &[Group] = &[
     ("part functions", vehicle_probes::hooks::probes),
     ("vehicles of mods", vehicle_probes::orders::probes),
     ("space objects", vehicle_probes::objects::probes),
+    ("tow lines", vehicle_probes::tows::probes),
     ("components of mods", vehicle_probes::components::probes),
-    (
-        "seats and ports of factions",
-        vehicle_probes::members::probes,
-    ),
+    ("seats and ports of factions", vehicle_probes::members::probes),
+    ("locked seats", vehicle_probes::locks::probes),
     ("scripts and vehicles", vehicle_probes::scripts::probes),
     ("mods and AI pilots", vehicle_probes::plans::probes),
     ("mods and space", vehicle_probes::providers::probes),
@@ -346,10 +344,14 @@ const GROUPS: &[Group] = &[
     ("vehicle keys", kjk_game::vehicle_use::probes),
     ("hands and feet", kjk_game::limbs::probes::probes),
     ("riders", game_vehicles::rider_probes::probes),
-    (
-        "vehicles in KOTOR's mode",
-        kjk_game::combat_modes::seat_probes,
-    ),
+    ("pieces of ships", game_vehicles::piece_probes::probes),
+    ("outside of ships", game_vehicles::outside::probes::probes),
+    ("light in rooms", kjk_game::ship_rooms::probes),
+    ("sunlight in rooms", kjk_game::exterior_sun::probes::probes),
+    ("day and night at ports", day_and_night),
+    ("ship sounds", kjk_game::ship_sounds::probes::probes),
+    ("space pictures", crate::space_pictures::probes::probes),
+    ("vehicles in KOTOR's mode", kjk_game::combat_modes::seat_probes),
     ("joystick", kjk_game::joystick::probes),
     ("vehicle network", vehicle_probes::network::probes),
     ("vehicle crew", vehicle_probes::crew::probes),
@@ -479,6 +481,12 @@ const GROUPS: &[Group] = &[
     ("power registry", crate::power_registry_probes::probes),
     ("saber styles", crate::saber_styles_probes::probes),
 ];
+
+/// The sky and the light of the ports on planets, whose records need no files of a game.
+fn day_and_night() -> sim::probe::Checks {
+    let ports = kjk_game::installs::stage_ports_of(crate::engine());
+    kjk_game::port_sky::probes::probes(ports)
+}
 
 /// The scripts' and conversations' clips (`session::clip_probes`), on K1's
 /// and TSL's data where this machine has the installs.

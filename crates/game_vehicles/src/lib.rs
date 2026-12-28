@@ -4,8 +4,10 @@
 //!   model, or with one that the game does not have, is drawn as the boxes of
 //!   its hull.
 //! - [`moving`] turns the wheels of vehicles and moves the legs of walkers.
+//! - [`pieces`] cuts the model of a ship that breaks up into pieces that drift apart.
 //! - [`shots`] draws what the guns of vehicles fire, with a flash where it hits,
 //!   and asks for the sounds of both.
+//! - [`tows`] draws the tow lines between ships and what they tow.
 //! - [`jumps`] draws the streaks of light that fly past a ship while it jumps.
 //! - [`riders`] puts each character in a seat where the seat is drawn.
 //! - [`hud`] says which key enters a vehicle nearby and which key docks, shows the
@@ -23,15 +25,22 @@ mod hud_parts;
 mod jumps;
 mod looks;
 mod moving;
+pub mod outside;
+mod pieces;
 mod riders;
 mod shots;
+mod tows;
 
+#[cfg(feature = "probes")]
+pub use pieces::probes as piece_probes;
 #[cfg(feature = "probes")]
 pub use riders::probes as rider_probes;
 
 use bevy::prelude::*;
+use kjk_game::exterior_sun::{SunShines, SunlitRooms};
 use kjk_game::hud_api::{OwnView, PlayViewDrawn, PresentedSnapshot};
 use kjk_game::model_spawn::RenderHub;
+use kjk_game::space_bodies::{FarCrafts, ShipsPlaced, SpaceSky};
 use kjk_game::teardown;
 
 /// The views of vehicles and ships, drawn by the rendering hub `H`.
@@ -49,19 +58,27 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
         teardown::add(app, teardown::Step::PlayEffects, looks::uninstall);
         app.init_resource::<looks::Looks>()
             .init_resource::<shots::Shots>()
+            .init_resource::<pieces::Pieces>()
             .init_resource::<jumps::Streaks>()
+            .init_resource::<tows::Lines>()
+            .init_resource::<SunlitRooms>()
+            .init_resource::<SpaceSky>()
+            .init_resource::<FarCrafts>()
             .add_systems(
                 PostUpdate,
                 (
                     looks::load::<H>,
-                    looks::place,
+                    looks::place.in_set(ShipsPlaced),
                     riders::sit,
                     shots::draw::<H>,
+                    pieces::draw::<H>,
+                    tows::draw::<H>,
                     jumps::draw::<H>.run_if(resource_exists::<OwnView>),
                 )
                     .chain()
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .after(PlayViewDrawn)
+                    .before(SunShines)
                     .before(TransformSystems::Propagate),
             )
             .add_systems(

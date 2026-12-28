@@ -201,6 +201,13 @@ jobs:
             "$program" --help
           done
 
+      # The sample mods of the last releases still work with this one. Their modules are built from
+      # the source of their own release, so they have its mod interface. One system is enough,
+      # because the modules do the same on every system.
+      - name: mods of older releases
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/older-mods.sh "$(ls -d target/packages/kjk-*/ | head -n 1)kjk"
+
       # Proof the package came from this repository's workflow at this
       # commit: a Sigstore-signed provenance anyone can check with
       # `gh attestation verify <file> --repo kjk-engine/kjk`. Hand runs

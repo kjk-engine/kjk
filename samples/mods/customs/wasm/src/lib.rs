@@ -372,7 +372,7 @@ pub unsafe extern "C" fn kjk_part_tick(input: *const u8, _: u32, _: *mut u8, _: 
 }
 
 /// A player has entered a ship. The patrol comes once to each ship that is in open space and in no
-/// star system, such as the one in the space stage of the game.
+/// star system.
 fn entered(event: &Event<'_>) -> Result<(), i32> {
     let ship = event.actors().into_iter().flatten();
     let Some(ship) = ship.filter_map(vehicle::read).next() else {

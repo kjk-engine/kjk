@@ -469,13 +469,17 @@ impl Level {
         let mut hooks = self
             .mods()
             .map_or_else(Default::default, |mods| mods.hooks());
-        let plugins = self.stage_plugins();
-        let native = plugins.iter().filter_map(|plugin| plugin.hooks());
-        for (nth, of) in (0..).zip(native) {
+        for (nth, of) in (0..).zip(self.native_hooks()) {
             hooks.add_native(nth, of);
         }
         hooks.merge_combat_modes(self.combat_modes());
         hooks
+    }
+
+    /// New hooks of each crate in native code that has any.
+    pub(crate) fn native_hooks(&self) -> Vec<sim_world::NativeHooks> {
+        let plugins = self.stage_plugins();
+        plugins.iter().filter_map(|plugin| plugin.hooks()).collect()
     }
 
     /// The mods whose versions a save of this level keeps, and the crates in native code that have
@@ -484,8 +488,7 @@ impl Level {
         let mut records = self
             .mods()
             .map_or_else(Vec::new, |mods| mods.mod_records().to_vec());
-        let plugins = self.stage_plugins();
-        let native = plugins.iter().filter_map(|plugin| plugin.hooks());
+        let native = self.native_hooks().into_iter();
         let native = native.filter(|native| native.schema_version > 0);
         records.extend(
             native.map(|native| crate::hooks::native_record(&native.id, native.schema_version)),
@@ -850,18 +853,23 @@ impl Level {
     /// There is none when the record describes no room, or when the inside is an area of the
     /// game.
     pub fn inside_of(&self, ship: InternId) -> Option<Level> {
-        let vehicle = self.vehicles.vehicle(ship)?;
-        let room = vehicle.record.inside.as_ref()?;
-        if room.area.is_some() {
-            return None;
-        }
-        let solids = room
+        let inside = self.vehicles.vehicle(ship)?.inside.as_ref()?;
+        let solids = inside
             .solids()
-            .map(|one| collision::Solid::level(one.from, one.to));
-        let solids = solids.fold(collision::BoxWorld::new(), collision::BoxWorld::with);
+            .map(|(from, to)| collision::Solid::level(from, to));
+        let boxes = collision::BoxWorld {
+            solids: solids.collect(),
+        };
+        // Nobody walks on the furniture, which comes last.
+        let floors = boxes.floors(
+            inside.walls.len() + inside.windows.len(),
+            (collision::player::STAND_HEIGHT - collision::player::SOLE_Z) * collision::UNIT,
+        );
+        let nav = NavMesh::build(&floors, crate::walk::CLEARANCE * collision::UNIT);
         Some(Level {
             name: inside_name(ship),
-            collision: Arc::new(solids),
+            collision: Arc::new(boxes),
+            nav: Some(Arc::new(nav)),
             kind: CellKind::Interior,
             crafts: Arc::new([]),
             digests: Arc::new(OnceLock::new()),

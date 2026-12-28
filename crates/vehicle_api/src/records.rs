@@ -35,12 +35,14 @@ pub const OBJECT: &str = "object";
 
 /// The kind in the id of the record of how well a ship hits another one.
 pub const DUEL: &str = "duel";
+/// The kind in the id of the record of something that stands in the rooms of ships.
+pub const FURNITURE: &str = "furniture";
 
 /// The channel of a seat that turns its turrets.
 pub(crate) const TURRET: &str = "turret";
 
 /// The kinds of records that this crate reads, each with its schema.
-pub fn schemas() -> [(&'static str, Shape); 15] {
+pub fn schemas() -> [(&'static str, Shape); 16] {
     [
         (VEHICLE, VehicleRecord::shape()),
         (HANDLING, ModelRecord::shape()),
@@ -57,6 +59,7 @@ pub fn schemas() -> [(&'static str, Shape); 15] {
         (ENCOUNTER, EncounterRecord::shape()),
         (DUEL, DuelRecord::shape()),
         (OBJECT, ObjectRecord::shape()),
+        (FURNITURE, FurnitureRecord::shape()),
     ]
 }
 
@@ -81,6 +84,10 @@ record! {
         max_mass_kg: Option<f32> = None,
         /// The boxes that make up the hull, for shots and for collisions.
         hull: Vec<HullBox> = Vec::new(),
+        /// The shapes that are drawn when the game has none of the models in `model`. Without
+        /// them the boxes in `hull` are drawn. Shots and other vehicles never meet these shapes,
+        /// so they should be about as large as the hull.
+        outside: Vec<OuterShape> = Vec::new(),
         /// The exact shape of a large ship or a station, from files that `kjk bake
         /// collision` made. `my_mod:collision/station` is the file
         /// `collision/station.kjkcol` of the mod `my_mod`. Shots and other vehicles
@@ -116,6 +123,11 @@ record! {
         /// Whether crafts that are docked here get all of their hull points and parts
         /// back after a while, as at a station with a workshop.
         repairs_docked: bool = false,
+        /// How far the workshop of the vehicle reaches on the ground, in metres. It repairs the
+        /// vehicles and the ships that stand there, and players can change their parts. The hull
+        /// of a vehicle has to be so close to the middle of the workshop. Without this number the
+        /// vehicle has no such workshop.
+        workshop_m: Option<f32> = None,
         /// The seats, each under its own name.
         seats: BTreeMap<String, SeatRecord> = BTreeMap::new(),
         /// The places for parts, each under its own name.
@@ -135,9 +147,17 @@ record! {
         despawn_after_s: u32 = 0,
         /// How long the vehicle stays in space after it was put out of action. Then it
         /// breaks up. Characters in its seats leave in its escape pods before that, and
-        /// the vehicle stays as long as somebody is still aboard. Without this number it
-        /// never breaks up. A ship with an inside does not break up either.
+        /// those without a pod drift in space (`adrift`). Without this number it never breaks
+        /// up. A ship with an inside does not break up either.
         breaks_up_ms: Option<u32> = None,
+        /// What somebody becomes who leaves the vehicle in space without an escape pod: a record
+        /// of the kind `object` with a seat. Without this field it is
+        /// `kjk.vehicles:object/person_adrift`.
+        adrift: Option<String> = None,
+        /// The sound of the engine, which plays without an end while the vehicle works. It is
+        /// the name of a sound file of the game, or `ion`, `repulsor` or `motor` for an engine
+        /// of kjk. Without this field the handling model says which engine of kjk it is.
+        engine_sound: Option<String> = None,
         /// The sound of a vehicle out of action that breaks up.
         breaks_up_sound: Option<String> = None,
         /// Whether the vehicle also breaks up when it still works and nobody is in it, as
@@ -199,8 +219,16 @@ record! {
         used_up: bool = false,
         /// How long the object stays, in seconds. Without this number it stays for good.
         stays_s: Option<u32> = None,
+        /// The seats of the object, each under its own name. Somebody who drifts in space sits in
+        /// one of them. A ship that uses the object takes them into its free seats. Without a
+        /// model only the people in the seats are drawn.
+        seats: BTreeMap<String, SeatRecord> = BTreeMap::new(),
+        /// Whether a ship can take the object in tow with a tow line.
+        towable: bool = true,
+        /// How heavy the object is for a ship that tows it, in kilograms.
+        mass_kg: f32 = 1000.0,
         /// The dock ports of the object, each under its own name. A tractor beam needs one to
-        /// take the object in tow. They are hardpoints of the kind `dock`.
+        /// hold the object. They are hardpoints of the kind `dock`.
         ports: BTreeMap<String, HardpointRecord> = BTreeMap::new(),
         /// The scripts of the games (NWScript) that run when something happens to the
         /// object, each under the name of the event: `used`, `damaged`, `destroyed`, `docked`
@@ -225,12 +253,22 @@ record! {
     /// `area` names. The places of the room are in metres from the middle of the ship. X is
     /// forward, Y is left and Z is up, as for the hull.
     pub struct InsideRecord {
-        /// The floor, the ceiling, the walls and what stands in the room.
+        /// The rooms by their names. Each has a floor, a ceiling and four walls.
+        rooms: BTreeMap<String, RoomRecord> = BTreeMap::new(),
+        /// The openings from one room to the next. Each is a box that is cut out of the walls,
+        /// the floors and the ceilings of the rooms.
+        doorways: Vec<BoxRecord> = Vec::new(),
+        /// The stairs.
+        stairs: Vec<StairsRecord> = Vec::new(),
+        /// More boxes. They can be walls inside of a room, or a whole room without `rooms`.
         walls: Vec<RoomBox> = Vec::new(),
-        /// The windows. Nobody gets through them, and space is seen through them.
+        /// The windows. Nobody gets through them, and space is seen through them. Each makes a
+        /// hole of its size in the wall of a room.
         windows: Vec<RoomBox> = Vec::new(),
+        /// What stands in the rooms.
+        furniture: Vec<PlacedRecord> = Vec::new(),
         /// The area of the game that is the inside of the ship. A ship with an area has no
-        /// `walls` and no `windows`.
+        /// rooms, walls, windows or furniture of its own.
         area: Option<InsideArea> = None,
         /// How strong the gravity inside is. 1 is that of the KOTOR games.
         gravity: f32 = 1.0,
@@ -241,6 +279,158 @@ record! {
         /// Whether the people inside feel how the ship speeds up, slows down and turns. It
         /// pushes them about when it is stronger than their hold on the floor.
         feels_flight: bool = false,
+    }
+}
+
+record! {
+    /// One room of a ship. The walls are outside of the box from `from` to `to`.
+    pub struct RoomRecord {
+        /// The rear right corner of the room on its floor.
+        from: [f32; 3],
+        /// The front left corner of the room under its ceiling.
+        to: [f32; 3],
+        /// How thick the walls, the floor and the ceiling are. Two rooms beside each other
+        /// that are twice as far apart have no gap between their walls.
+        wall_m: f32 = 0.15,
+        /// The colour of the walls: how much red, green and blue light they reflect, each from
+        /// 0 to 1. Without this field they are light grey.
+        walls: Option<[f32; 3]> = None,
+        /// The colour of the floor. Without this field it is that of the walls.
+        floor: Option<[f32; 3]> = None,
+        /// The colour of the ceiling. Without this field it is that of the walls.
+        ceiling: Option<[f32; 3]> = None,
+    }
+}
+
+record! {
+    /// A box without a colour. Its sides are parallel to those of the ship, or to those of the
+    /// piece of furniture that it belongs to.
+    pub struct BoxRecord {
+        /// The rear right corner at the bottom of the box.
+        from: [f32; 3],
+        /// The front left corner at the top of the box.
+        to: [f32; 3],
+    }
+}
+
+record! {
+    /// Stairs from one floor to a higher one. They fill the box from `from` to `to`, and the
+    /// last step is as high as the box.
+    pub struct StairsRecord {
+        /// The rear right corner at the bottom of the box.
+        from: [f32; 3],
+        /// The front left corner at the top of the box.
+        to: [f32; 3],
+        /// The direction in which the stairs go up, in degrees: 0 to the front of the ship, 90
+        /// to its left side, 180 to its rear and 270 to its right side.
+        up_deg: f32,
+        /// The colour of the steps. Without this field they are grey.
+        color: Option<[f32; 3]> = None,
+    }
+}
+
+record! {
+    /// A piece of furniture at its place in a ship.
+    pub struct PlacedRecord {
+        /// The record of the piece, such as `kjk.vehicles:furniture/chair`.
+        kind: String,
+        /// Where the middle of its foot is, in metres from the middle of the ship. For a piece
+        /// that hangs on a wall it is a place on the wall.
+        at: [f32; 3],
+        /// The direction in which the piece looks, in degrees: 0, 90, 180 or 270. It looks to
+        /// the front of the ship at 0 and to its left side at 90.
+        facing_deg: f32 = 0.0,
+        /// How long, wide and high the piece is. Without this field it has the size of its
+        /// record.
+        size: Option<[f32; 3]> = None,
+        /// The main colour of the piece. Without this field it has that of its record.
+        color: Option<[f32; 3]> = None,
+    }
+}
+
+record! {
+    /// One shape of the outside of a vehicle that has no model. X is the front of the vehicle, Y is
+    /// its left side and Z is up.
+    pub struct OuterShape {
+        /// The middle of the shape, in metres from the middle of the vehicle.
+        at: [f32; 3],
+        /// Half of the length, the width and the height of the shape, in metres.
+        half: [f32; 3],
+        /// The form of the shape.
+        kind: ShapeKind = ShapeKind::Box,
+        /// The direction from one end of a cylinder or a ring to the other end.
+        along: ShapeAxis = ShapeAxis::X,
+        /// How wide and how high the front of the shape is, as a share of its rear. With
+        /// `[1.0, 0.0]` a box is a wedge whose front is an edge, and with `[0.5, 0.5]` a cylinder
+        /// gets thinner towards its front.
+        front: [f32; 2] = [1.0, 1.0],
+        /// How the shape is turned: yaw, pitch and roll in degrees.
+        turn_deg: [f32; 3] = [0.0; 3],
+        /// The colour of the shape: red, green and blue, each from 0 to 1.
+        color: [f32; 3] = [0.45, 0.48, 0.53],
+        /// Whether the shape glows in its colour, such as a row of windows or an engine.
+        glows: bool = false,
+        /// Whether the vehicle has the same shape on its other side too, as in a mirror.
+        both_sides: bool = false,
+    }
+}
+
+record! {
+    /// Something that can stand in the rooms of ships. X is where it looks, Y is its left side
+    /// and Z is up. The middle of its foot is at `[0, 0, 0]`. A piece for a wall has the wall
+    /// behind it at x = 0.
+    pub struct FurnitureRecord {
+        /// How long, wide and high the piece is, in metres. A ship can give it another size.
+        size: [f32; 3],
+        /// The main colour: how much red, green and blue light it reflects, each from 0 to 1.
+        color: [f32; 3],
+        /// How bright the shapes that glow light the room. A lamp under a ceiling has 1.
+        light: f32 = 0.0,
+        /// The boxes that nobody gets through. Without this field the piece stops nobody.
+        solids: Vec<BoxRecord> = Vec::new(),
+        /// What is drawn.
+        shapes: Vec<ShapeRecord>,
+    }
+}
+
+choice! {
+    /// The form of one part of a piece of furniture.
+    pub enum ShapeKind {
+        /// A box.
+        Box = "box",
+        /// A cylinder that fills the box.
+        Cylinder = "cylinder",
+        /// The outer edge of a cylinder, without the rest of it.
+        Ring = "ring",
+    }
+}
+
+choice! {
+    /// A direction of a piece of furniture.
+    pub enum ShapeAxis {
+        X = "x",
+        Y = "y",
+        Z = "z",
+    }
+}
+
+record! {
+    /// One part of a piece of furniture, as it is drawn.
+    pub struct ShapeRecord {
+        /// The rear right corner at the bottom of the box around the shape.
+        from: [f32; 3],
+        /// The front left corner at the top of the box around the shape.
+        to: [f32; 3],
+        /// The form of the shape.
+        kind: ShapeKind = ShapeKind::Box,
+        /// The direction from one end of a cylinder or a ring to the other end.
+        along: ShapeAxis = ShapeAxis::Z,
+        /// How far the front of the shape leans down, in degrees. It turns around its middle.
+        pitch_deg: f32 = 0.0,
+        /// The colour of the shape. Without this field it has the main colour of the piece.
+        color: Option<[f32; 3]> = None,
+        /// Whether the shape glows in its colour.
+        glows: bool = false,
     }
 }
 
@@ -593,9 +783,11 @@ record! {
         /// Only with `faction`. The lowest rank that can enter, by its name in the record of
         /// the faction. Without this field every member can.
         rank: Option<String> = None,
-        /// Nobody can enter until a script unlocks the seat.
+        /// Nobody can enter until a mod or a script unlocks the seat.
         locked: bool = false,
-        /// A script that decides whether a character can enter.
+        /// A script of the game that decides whether a character can enter. It runs for the
+        /// vehicle, and the character is its entering object. A number other than 0 lets the
+        /// character in. When the area does not have the script, nobody gets in.
         check: Option<String> = None,
     }
 }
@@ -964,7 +1156,10 @@ record! {
         model_scale: f32 = 1.0,
         /// The effects of the part, by the moment they show at.
         vfx: BTreeMap<String, String> = BTreeMap::new(),
-        /// The sounds of the part, by the moment they play at.
+        /// The sounds of the part, by the moment they play at. `engine` plays without an end
+        /// while an engine works, `active` when the effect of the part begins, and `breaks` when
+        /// the part breaks. Each is the name of a sound file of the game. `engine` can also be
+        /// `ion`, `repulsor` or `motor` for an engine of kjk.
         audio: BTreeMap<String, String> = BTreeMap::new(),
     }
 }
@@ -974,8 +1169,9 @@ record! {
     pub struct ActiveRecord {
         /// The effect: `afterburner_burst` makes the vehicle faster,
         /// `shield_overcharge` charges its shields faster, `chaff` makes missiles
-        /// lose it, `sensor_cloak` hides it from sensors, and `tractor_beam` pulls
-        /// another vehicle to a dock port of this one. `hook` leaves the work to the
+        /// lose it, `sensor_cloak` hides it from sensors, `tractor_beam` pulls
+        /// another vehicle to a dock port of this one, and `tow_line` takes a wreck, an
+        /// empty ship or an object in tow or lets it go. `hook` leaves the work to the
         /// function of a mod that the part names in `hook`.
         effect: String,
         /// The key: `boost`, `special`, `countermeasures` or `jump`.
@@ -990,12 +1186,19 @@ record! {
         heat_cost: i32 = 0,
         /// How much power the part uses while the effect lasts.
         power_draw: i32 = 0,
-        /// Only for `tractor_beam`, which needs it. How far from the dock port the
-        /// beam takes hold of a vehicle, in metres.
+        /// Only for `tractor_beam` and `tow_line`, which need it. How far away it takes hold
+        /// of a vehicle, in metres. A beam counts from the dock port, and a line from
+        /// the hull.
         reach_m: Option<u16> = None,
-        /// Only for `tractor_beam`, which needs it. How fast the beam pulls, in
+        /// Only for `tractor_beam` and `tow_line`, which need it. How fast it pulls, in
         /// metres per second.
         pull_m_s: Option<u16> = None,
+        /// Only for `tow_line`, which needs it. How much room the line leaves between the
+        /// two vehicles, in metres.
+        length_m: Option<u16> = None,
+        /// Only for `tow_line`, which needs it. How much force the line can do, in
+        /// kilonewtons. With 1,000 it speeds up 100 tonnes by 10 m/s in a second.
+        strength_kn: Option<u32> = None,
     }
 }
 

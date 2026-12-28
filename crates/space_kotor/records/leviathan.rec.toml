@@ -2,7 +2,7 @@ schema = 1
 
 # The Leviathan, the flagship of Saul Karath, 600 m long. Its bridge, its command deck, its prison
 # block and its hangar are the areas of the game. KOTOR shows the ship only in films and has no
-# model of it, so it is drawn as the boxes of its hull.
+# model of it, so it is drawn from shapes.
 [[records]]
 record = "kjk.space:vehicle/leviathan"
 [records.fields]
@@ -13,6 +13,33 @@ hull = [
     { at = [220.0, 0.0, 0.0], half = [80.0, 22.0, 14.0] },
     { at = [-120.0, 0.0, 45.0], half = [30.0, 20.0, 20.0] },
     { at = [-250.0, 0.0, 0.0], half = [40.0, 55.0, 28.0] },
+]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    # The hull with its decks above and below.
+    { at = [-30.0, 0.0, 0.0], half = [190.0, 45.0, 9.0], color = [0.38, 0.4, 0.44] },
+    { at = [-40.0, 0.0, 14.5], half = [179.0, 37.0, 6.5], front = [0.55, 0.5], color = [0.38, 0.4, 0.44] },
+    { at = [-40.0, 0.0, -14.5], half = [179.0, 37.0, 6.5], front = [0.55, 0.5], color = [0.38, 0.4, 0.44] },
+    { at = [-60.0, 0.0, 20.5], half = [150.0, 6.0, 1.5], color = [0.22, 0.23, 0.26] },
+    { at = [-60.0, 0.0, -20.5], half = [150.0, 6.0, 1.5], color = [0.22, 0.23, 0.26] },
+    { at = [-30.0, 45.0, 0.0], half = [186.0, 0.3, 0.4], glows = true, color = [1.0, 0.86, 0.58], both_sides = true },
+    { at = [-20.0, 34.0, 17.0], half = [130.0, 0.4, 0.3], glows = true, color = [1.0, 0.86, 0.58], turn_deg = [-4.0, 0.0, 0.0], both_sides = true },
+    # The two arms of the bow, with a gap between them.
+    { at = [222.0, 13.5, 0.0], half = [78.0, 8.5, 14.0], front = [0.4, 0.35], color = [0.38, 0.4, 0.44], both_sides = true },
+    { at = [182.0, 0.0, 0.0], half = [36.0, 6.0, 6.0], color = [0.22, 0.23, 0.26] },
+    { at = [150.0, 30.0, 0.0], half = [14.0, 14.0, 8.0], front = [0.3, 0.6], color = [0.38, 0.4, 0.44], both_sides = true },
+    # The tower with the bridge.
+    { at = [-122.0, 0.0, 32.0], half = [26.0, 13.0, 11.0], front = [0.8, 0.8], color = [0.38, 0.4, 0.44] },
+    { at = [-118.0, 0.0, 54.0], half = [22.0, 20.0, 9.0], front = [0.75, 0.55], color = [0.5, 0.52, 0.56] },
+    { at = [-124.0, 0.0, 64.0], half = [4.0, 8.0, 1.0], color = [0.22, 0.23, 0.26] },
+    { at = [-95.4, 0.0, 54.2], half = [0.6, 13.0, 0.9], glows = true, color = [1.0, 0.86, 0.58] },
+    # The engines.
+    { at = [-250.0, 0.0, 0.0], half = [40.0, 55.0, 16.0], color = [0.38, 0.4, 0.44] },
+    { at = [-250.0, 0.0, 0.0], half = [39.0, 38.0, 28.0], color = [0.22, 0.23, 0.26] },
+    { at = [-291.0, 35.0, 8.0], half = [6.0, 9.5, 9.5], kind = "cylinder", color = [0.22, 0.23, 0.26], both_sides = true },
+    { at = [-297.2, 35.0, 8.0], half = [0.4, 7.5, 7.5], kind = "cylinder", glows = true, color = [1.0, 0.42, 0.22], both_sides = true },
+    { at = [-291.0, 20.0, -12.0], half = [6.0, 9.5, 9.5], kind = "cylinder", color = [0.22, 0.23, 0.26], both_sides = true },
+    { at = [-297.2, 20.0, -12.0], half = [0.4, 7.5, 7.5], kind = "cylinder", glows = true, color = [1.0, 0.42, 0.22], both_sides = true },
 ]
 tuning = { vacuum = "kjk.space:handling/capital_space" }
 hull_points = 120000

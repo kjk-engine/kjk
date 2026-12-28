@@ -565,7 +565,7 @@ impl Vehicles for ForScripts<'_> {
         self.around.ship_at(None, at, None).facts()
     }
 
-    fn way_in(&self, craft: SimId, seat: InternId, from: Vec3) -> Option<WayIn> {
+    fn way_in(&self, craft: SimId, seat: InternId, from: Vec3) -> Option<WayIn<'_>> {
         // Nobody gets into a ship with an inside of its own from here.
         if self.cell.insides.has(craft) {
             return None;
@@ -573,8 +573,11 @@ impl Vehicles for ForScripts<'_> {
         let row = self.seen().row(craft)?;
         let (vehicle, seats, body) = (row.vehicle()?, row.seats?, &row.body.body);
         let mut wanted = (vehicle.seats.iter().zip(&seats.0)).enumerate();
-        let (nth, _) = wanted.find(|(_, (own, state))| match seat {
-            InternId::NONE => state.occupant.is_none() && !own.is_shut(),
+        let (nth, (own, _)) = wanted.find(|(_, (own, state))| match seat {
+            // A seat with a check is only for those who name it.
+            InternId::NONE => {
+                state.occupant.is_none() && !own.is_locked(state) && own.entry_check().is_none()
+            }
             seat => InternId::of(&own.name) == seat,
         })?;
         let reach = self.around.book.vehicles.seats.reach_m;
@@ -584,6 +587,7 @@ impl Vehicles for ForScripts<'_> {
         Some(WayIn {
             is_near: vehicle.in_reach(nth, body, from, reach),
             at: places.min_by(|a, b| far(a).total_cmp(&far(b)))?,
+            check: own.entry_check(),
         })
     }
 }
@@ -606,26 +610,22 @@ impl<'r, 'a> Seen<'r, 'a> {
         Some(&self.rows[at])
     }
 
-    /// What the workshop that `craft` is docked at asks for this change of the part in a
-    /// hardpoint, in credits (`vehicle_api::VehicleCatalog::price`). Without a part the hardpoint
-    /// is empty after that. It is an error when there is no workshop or when the part does not
-    /// fit.
+    /// What the workshop at which `craft` is asks for this change of the part in a hardpoint, in
+    /// credits (`vehicle_api::VehicleCatalog::price`). Without a part the hardpoint is empty after
+    /// that. It is an error when there is no workshop or when the part does not fit.
     fn part_price(
         self,
         craft: SimId,
         (hardpoint, part): (InternId, Option<InternId>),
     ) -> Result<i32, Notice> {
         let row = self.row(craft).ok_or(Notice::NoWorkshop)?;
-        let Contact::Docked(at, _) = row.body.contact else {
-            return Err(Notice::NoWorkshop);
-        };
-        let workshop = self.row(at).and_then(CraftRow::vehicle);
-        if !workshop.is_some_and(|workshop| workshop.record.repairs_docked) {
-            return Err(Notice::NoWorkshop);
-        }
+        let catalog = row.around.level.vehicles();
+        let rules = &row.around.book.vehicles.workshop;
+        let others = self.rows.iter().map(|row| (row.id, row.body, row.systems));
+        let stands = (!row.around.level.is_open_space()).then_some(rules.stands_m_s);
+        (catalog.workshop((craft, row.body), others, stands)).ok_or(Notice::NoWorkshop)?;
         let own = row.vehicle().zip(row.systems);
         let (vehicle, systems) = own.ok_or(Notice::CannotUpgrade)?;
-        let catalog = row.around.level.vehicles();
         let is_there = |fitted: &sim_world::craft::FittedPart| {
             fitted.hardpoint == hardpoint && Some(fitted.part) == part
         };
@@ -633,8 +633,7 @@ impl<'r, 'a> Seen<'r, 'a> {
         if fits.is_err() || systems.parts.iter().any(is_there) {
             return Err(Notice::CannotUpgrade);
         }
-        let trade_in = row.around.book.vehicles.workshop.trade_in;
-        Ok(catalog.price(systems, (hardpoint, part), trade_in))
+        Ok(catalog.price(systems, (hardpoint, part), rules.trade_in))
     }
 
     fn list(self, after: u32, most: usize) -> Vec<SimId> {
@@ -845,6 +844,7 @@ impl<'a> CraftRow<'a> {
                     (seat.steers(), seat_state::STEERS),
                     (state.player != Presence::Never, seat_state::PLAYER),
                     (crew.is_some(), seat_state::CREW),
+                    (seat.is_locked(state), seat_state::LOCKED),
                 ];
                 SeatFacts {
                     seat: InternId::of(&seat.name).0,
@@ -981,6 +981,12 @@ pub(super) fn change(
         CraftRequest::Dock { craft } => craft_docks::dock(world, craft),
         CraftRequest::Undock { craft } => craft_docks::undock(world, craft),
         CraftRequest::CrewSkill { craft, seat, skill } => train(world, craft, seat, skill),
+        CraftRequest::Gunner {
+            craft,
+            seat,
+            gunner,
+        } => arm(world, craft, seat, gunner),
+        CraftRequest::SeatLock { craft, seat, shut } => lock(world, craft, seat, shut),
         CraftRequest::Cargo { craft, kg } => load(world, craft, kg),
         _ => change_systems(world, mod_id, about, request),
     })
@@ -1142,6 +1148,48 @@ fn train(
         .filter(|nth| vehicle.seats[*nth].repairs() || vehicle.has_gunner(*nth))
         .ok_or(refusals::SEAT)?;
     seats.0.get_mut(nth).ok_or(refusals::SEAT)?.crew_skill = skill;
+    Ok(())
+}
+
+/// Says who fires the guns of the seat while no player does. The new gunner picks an enemy of its
+/// own. A seat without a crew member gets one with it.
+fn arm(world: &mut World, craft: SimId, seat: InternId, gunner: InternId) -> Result<(), Refusal> {
+    let level = world.resource::<Static>().0.clone();
+    let chosen = (gunner != InternId::NONE).then_some(gunner);
+    if chosen.is_some_and(|own| level.vehicles().gunner(own).is_none()) {
+        return Err(refusals::NAME);
+    }
+    let mut crafts = world.query::<(&Id, &CraftBody, &mut Seats)>();
+    let (_, body, mut seats) = (crafts.iter_mut(world))
+        .find(|(id, ..)| id.0 == craft)
+        .ok_or(refusals::SEAT)?;
+    let vehicle = level.vehicles().vehicle(body.class);
+    let vehicle = vehicle.ok_or(refusals::VEHICLE)?;
+    let nth = (vehicle.seats.iter())
+        .position(|own| InternId::of(&own.name) == seat)
+        .filter(|nth| vehicle.has_gunner(*nth))
+        .ok_or(refusals::SEAT)?;
+    let state = seats.0.get_mut(nth).ok_or(refusals::SEAT)?;
+    if state.gunner != chosen {
+        state.gunner = chosen;
+        state.prey = None;
+        state.error = [0; 2];
+    }
+    Ok(())
+}
+
+/// Locks a seat, or unlocks it. Whoever sits there stays.
+fn lock(world: &mut World, craft: SimId, seat: InternId, shut: bool) -> Result<(), Refusal> {
+    let level = world.resource::<Static>().0.clone();
+    let mut crafts = world.query::<(&Id, &CraftBody, &mut Seats)>();
+    let (_, body, mut seats) = (crafts.iter_mut(world))
+        .find(|(id, ..)| id.0 == craft)
+        .ok_or(refusals::SEAT)?;
+    let vehicle = level.vehicles().vehicle(body.class);
+    let mut own = vehicle.ok_or(refusals::VEHICLE)?.seats.iter();
+    let nth = own.position(|own| InternId::of(&own.name) == seat);
+    let state = nth.and_then(|nth| seats.0.get_mut(nth));
+    state.ok_or(refusals::SEAT)?.shut = Some(shut);
     Ok(())
 }
 

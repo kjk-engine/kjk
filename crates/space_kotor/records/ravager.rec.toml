@@ -1,8 +1,8 @@
 schema = 1
 
 # The Ravager, the flagship of Darth Nihilus, 1,200 m long. Its bridge and its command deck are the
-# areas of the game. KOTOR 2 shows the ship only in films and has no model of it, so it is drawn as
-# the boxes of its hull.
+# areas of the game. KOTOR 2 shows the ship only in films and has no model of it, so it is drawn from
+# shapes.
 [[records]]
 record = "kjk.space:vehicle/ravager"
 [records.fields]
@@ -13,6 +13,43 @@ hull = [
     { at = [500.0, 0.0, 0.0], half = [100.0, 60.0, 22.0] },
     { at = [-450.0, 0.0, 0.0], half = [150.0, 130.0, 50.0] },
     { at = [-230.0, 0.0, 62.0], half = [60.0, 60.0, 27.0] },
+]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    # The hull.
+    { at = [50.0, 0.0, 0.0], half = [350.0, 110.0, 14.0], color = [0.33, 0.32, 0.31] },
+    { at = [30.0, 0.0, 23.0], half = [330.0, 84.0, 9.0], front = [0.55, 0.4], color = [0.33, 0.32, 0.31] },
+    { at = [30.0, 0.0, -23.0], half = [330.0, 84.0, 9.0], front = [0.55, 0.4], color = [0.33, 0.32, 0.31] },
+    { at = [60.0, 0.0, 33.0], half = [280.0, 9.0, 2.0], color = [0.3, 0.24, 0.2] },
+    { at = [60.0, 0.0, -33.0], half = [280.0, 9.0, 2.0], color = [0.3, 0.24, 0.2] },
+    # The bow has two arms, and one of them is broken.
+    { at = [505.0, 36.0, 0.0], half = [95.0, 22.0, 20.0], front = [0.3, 0.45], color = [0.33, 0.32, 0.31] },
+    { at = [470.0, -36.0, 0.0], half = [70.0, 22.0, 20.0], front = [0.7, 0.8], color = [0.33, 0.32, 0.31] },
+    { at = [541.0, -37.0, 1.0], half = [3.0, 11.0, 11.0], color = [0.07, 0.065, 0.06], turn_deg = [14.0, 8.0, 0.0] },
+    { at = [440.0, 0.0, 0.0], half = [42.0, 20.0, 12.0], color = [0.3, 0.24, 0.2] },
+    # The tower with the bridge.
+    { at = [-232.0, 0.0, 50.0], half = [56.0, 46.0, 15.0], front = [0.8, 0.7], color = [0.33, 0.32, 0.31] },
+    { at = [-226.0, 0.0, 76.0], half = [54.0, 60.0, 13.0], front = [0.7, 0.5], color = [0.33, 0.32, 0.31] },
+    { at = [-171.6, 0.0, 75.0], half = [0.8, 36.0, 0.9], glows = true, color = [0.75, 0.55, 0.35] },
+    # The wounds of the battle of Malachor.
+    { at = [210.0, 52.0, 29.0], half = [34.0, 15.0, 3.0], color = [0.07, 0.065, 0.06], turn_deg = [24.0, 0.0, 0.0] },
+    { at = [-60.0, -60.0, 31.0], half = [46.0, 13.0, 3.0], color = [0.07, 0.065, 0.06], turn_deg = [-16.0, 0.0, 0.0] },
+    { at = [90.0, -108.0, 4.0], half = [40.0, 4.0, 6.0], color = [0.07, 0.065, 0.06], turn_deg = [6.0, 0.0, 0.0] },
+    { at = [330.0, 109.0, -3.0], half = [24.0, 3.0, 7.0], color = [0.07, 0.065, 0.06] },
+    { at = [120.0, 40.0, -31.0], half = [50.0, 17.0, 3.0], color = [0.07, 0.065, 0.06], turn_deg = [38.0, 0.0, 0.0] },
+    { at = [-20.0, 110.0, 7.0], half = [210.0, 0.4, 0.5], glows = true, color = [0.75, 0.55, 0.35] },
+    { at = [-150.0, -110.0, 7.0], half = [90.0, 0.4, 0.5], glows = true, color = [0.75, 0.55, 0.35] },
+    # The engines. Two of the six are dead.
+    { at = [-450.0, 0.0, 0.0], half = [150.0, 130.0, 24.0], color = [0.33, 0.32, 0.31] },
+    { at = [-450.0, 0.0, 0.0], half = [148.5, 92.0, 50.0], front = [0.9, 0.7], color = [0.3, 0.24, 0.2] },
+    { at = [-602.0, 80.0, 15.0], half = [10.0, 17.0, 17.0], kind = "cylinder", color = [0.3, 0.24, 0.2], both_sides = true },
+    { at = [-612.4, 80.0, 15.0], half = [0.6, 13.0, 13.0], kind = "cylinder", glows = true, color = [1.0, 0.5, 0.25] },
+    { at = [-612.4, -80.0, 15.0], half = [0.6, 13.0, 13.0], kind = "cylinder", color = [0.07, 0.065, 0.06] },
+    { at = [-602.0, 30.0, -15.0], half = [10.0, 17.0, 17.0], kind = "cylinder", color = [0.3, 0.24, 0.2], both_sides = true },
+    { at = [-612.4, 30.0, -15.0], half = [0.6, 13.0, 13.0], kind = "cylinder", glows = true, color = [1.0, 0.5, 0.25], both_sides = true },
+    { at = [-602.0, 30.0, 27.0], half = [10.0, 17.0, 17.0], kind = "cylinder", color = [0.3, 0.24, 0.2], both_sides = true },
+    { at = [-612.4, -30.0, 27.0], half = [0.6, 13.0, 13.0], kind = "cylinder", glows = true, color = [1.0, 0.5, 0.25] },
+    { at = [-612.4, 30.0, 27.0], half = [0.6, 13.0, 13.0], kind = "cylinder", color = [0.07, 0.065, 0.06] },
 ]
 tuning = { vacuum = "kjk.space:handling/capital_space" }
 hull_points = 200000

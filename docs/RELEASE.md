@@ -251,6 +251,10 @@ audit`, `try-script`, and `try-conversation`. When a Studio package does not
 build, the draft has the player's packages, and its notes say which Studio
 package is missing.
 
+On Linux the `package` job also checks the sample mods of older releases with
+the new `kjk mod check`. The script `.github/scripts/older-mods.sh` does this.
+It shows whether a mod that was made for an older version still loads.
+
 The sim determinism test runs on each OS in a job of its own, beside the
 package's build. The draft leaves out the packages of an OS whose test did
 not pass. `cargo xtask dist` builds `kjk` and the save editor at once (the

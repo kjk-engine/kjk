@@ -373,6 +373,9 @@ pub struct OwnView {
     /// The way from the places of the last frame to those of this one. It is only there in the
     /// frame in which the origin of the shown cell has moved.
     pub moved: Option<sim::RigidXform>,
+    /// The people in the room of the ship in which the player's character sits. They are only
+    /// there while the camera is at its eyes.
+    pub walkers: Option<crate::ship_inside::Walkers>,
 }
 
 /// A place in the galaxy that the host told, and the time of the game when it came.

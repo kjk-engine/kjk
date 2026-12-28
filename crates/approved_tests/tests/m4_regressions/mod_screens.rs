@@ -9,7 +9,7 @@
 fn players_use_the_screens_of_mods() {
     approved_tests::init_stage_plugins();
     let checks = sim::screen_probes::probes();
-    assert_eq!(checks.len(), 10);
+    assert_eq!(checks.len(), 11);
     let wrong: Vec<String> = checks
         .into_iter()
         .filter_map(|(name, result)| Some(format!("{name}: {}", result.err()?)))

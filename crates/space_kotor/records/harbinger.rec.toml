@@ -1,8 +1,7 @@
 schema = 1
 
 # The Harbinger, a cruiser of the Republic, 315 m long. Its three decks are the areas of the game.
-# KOTOR 2 shows the ship only in films and has no model of it, so it is drawn as the boxes of its
-# hull.
+# KOTOR 2 shows the ship only in films and has no model of it, so it is drawn from shapes.
 [[records]]
 record = "kjk.space:vehicle/harbinger"
 [records.fields]
@@ -13,6 +12,36 @@ hull = [
     { at = [60.0, 0.0, 0.0], half = [60.0, 13.0, 11.0] },
     { at = [-30.0, 0.0, 0.0], half = [50.0, 20.0, 16.0] },
     { at = [-115.0, 0.0, 0.0], half = [40.0, 30.0, 20.0] },
+]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    # The bow is as high as a hammer.
+    { at = [130.0, 0.0, 20.0], half = [18.0, 13.0, 14.0], front = [0.7, 0.75], color = [0.6, 0.58, 0.54] },
+    { at = [130.0, 0.0, -20.0], half = [18.0, 13.0, 14.0], front = [0.7, 0.75], color = [0.6, 0.58, 0.54] },
+    { at = [129.5, 0.0, 0.0], half = [17.0, 14.0, 8.0], front = [0.8, 0.9], color = [0.42, 0.41, 0.39] },
+    { at = [146.7, 0.0, 0.0], half = [0.6, 9.0, 1.0], glows = true, color = [1.0, 0.86, 0.58] },
+    { at = [126.0, 0.0, 30.0], half = [12.0, 13.2, 1.5], color = [0.5, 0.13, 0.1] },
+    { at = [126.0, 0.0, -30.0], half = [12.0, 13.2, 1.5], color = [0.5, 0.13, 0.1] },
+    # The neck.
+    { at = [60.0, 0.0, 0.0], half = [60.0, 13.0, 4.0], color = [0.6, 0.58, 0.54] },
+    { at = [60.0, 0.0, 0.0], half = [59.4, 9.0, 9.0], color = [0.42, 0.41, 0.39] },
+    { at = [60.0, 0.0, 10.0], half = [50.0, 3.0, 1.0], color = [0.6, 0.58, 0.54] },
+    { at = [60.0, 0.0, -10.0], half = [50.0, 3.0, 1.0], color = [0.6, 0.58, 0.54] },
+    { at = [60.0, 9.1, 5.8], half = [52.0, 0.2, 0.3], glows = true, color = [1.0, 0.86, 0.58], both_sides = true },
+    # The middle.
+    { at = [-30.0, 0.0, 0.0], half = [50.0, 20.0, 7.0], color = [0.6, 0.58, 0.54] },
+    { at = [-30.0, 0.0, 0.0], half = [49.3, 14.0, 16.0], color = [0.6, 0.58, 0.54] },
+    { at = [-30.0, 0.0, 5.0], half = [50.1, 20.1, 0.9], color = [0.5, 0.13, 0.1] },
+    { at = [-30.0, 14.1, 11.0], half = [44.0, 0.2, 0.3], glows = true, color = [1.0, 0.86, 0.58], both_sides = true },
+    # The engines with their fins.
+    { at = [-115.0, 0.0, 0.0], half = [40.0, 30.0, 10.0], color = [0.6, 0.58, 0.54] },
+    { at = [-115.0, 0.0, 0.0], half = [39.3, 19.7, 20.0], color = [0.42, 0.41, 0.39] },
+    { at = [-118.0, 30.0, 0.0], half = [30.0, 0.6, 16.0], front = [1.0, 0.5], color = [0.6, 0.58, 0.54], both_sides = true },
+    { at = [-115.0, 20.1, 14.0], half = [34.0, 0.2, 0.3], glows = true, color = [1.0, 0.86, 0.58], both_sides = true },
+    { at = [-156.0, 18.0, 8.0], half = [6.0, 8.0, 8.0], kind = "cylinder", color = [0.42, 0.41, 0.39], both_sides = true },
+    { at = [-162.2, 18.0, 8.0], half = [0.4, 6.2, 6.2], kind = "cylinder", glows = true, color = [0.5, 0.74, 1.0], both_sides = true },
+    { at = [-156.0, 18.0, -8.0], half = [6.0, 8.0, 8.0], kind = "cylinder", color = [0.42, 0.41, 0.39], both_sides = true },
+    { at = [-162.2, 18.0, -8.0], half = [0.4, 6.2, 6.2], kind = "cylinder", glows = true, color = [0.5, 0.74, 1.0], both_sides = true },
 ]
 tuning = { vacuum = "kjk.space:handling/cruiser_space" }
 hull_points = 60000
