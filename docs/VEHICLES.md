@@ -223,7 +223,8 @@ to repair a part.
   engine room of a ship that characters can walk in.
 - A crew member in an engineer's seat repairs the part that is damaged the most. This
   needs no key. The freighter and the frigate have such a seat. In the frigate a member of
-  the ship's own crew works there while the seat is empty.
+  the ship's own crew works there while the seat is empty. This member stops when the ship is out
+  of action. A character can still repair the engines or the reactor then, and the ship works again.
 - A station with a workshop repairs everything of a docked ship. The waystation is one.
 - A workshop on the ground repairs everything of a vehicle or a ship that stands beside it and that
   is not faster than 0.5 m/s. It does not work in open space.
