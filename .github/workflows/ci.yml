@@ -171,6 +171,16 @@ jobs:
         if: needs.scope.outputs.run_approved_tests == 'true'
         run: cargo run --profile ci-test -p space_lab
 
+      # The four sample projects (samples/projects), without files of a game. The
+      # first program plays three of them. Settlers has a server program of its
+      # own, and its check starts three processes of it.
+      - name: sample projects
+        if: needs.scope.outputs.run_approved_tests == 'true'
+        run: |
+          cargo run --profile ci-test -p vehicle_probes --features mods --example projects
+          cargo build --profile ci-test -p settlers_host --features checks
+          cargo run --profile ci-test -p settlers_host --features checks --example settle
+
       # The copied bevy_shader's own tests (third_party/README.md), which
       # cover which pipelines a shader edit queues again. Reuses `--profile
       # ci-test` crates such as bevy_ecs.

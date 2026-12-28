@@ -347,6 +347,7 @@ lanes_only = 1
 | `light_years_per_s` | 600 | How far a ship comes in a second of its jump. |
 | `least_s`, `most_s` | 15, 90 | How long a jump takes at least and at most, in seconds. |
 | `range_light_years` | 0 | How far a ship can jump. With 0 it can jump to every system. |
+| `range_by_drive` | 0 | With 1 the range is `range_light_years` divided by the `jump_drive` of the ship's drive. A ship with a drive of 0.5 then jumps twice as far. A damaged drive jumps less far, because its number is higher. |
 | `well_radii` | 0.5 | How far from the surface of a body a jump can begin, in radii of the body. |
 | `well_km` | 5 | How far from every body and every station a jump can begin at least, in kilometres. |
 | `lanes_only` | 0 | With 1 a ship can jump only along lanes. |
@@ -401,7 +402,7 @@ count = 2
 |---|---|
 | `from`, `to` | A system, or a body or a station in it. |
 | `one_way` | With `true` the lane leads only from `from` to `to`. |
-| `kind` | A lane of the kind `gate` begins at the body or the station that `from` names. A ship has to fly there first. |
+| `kind` | A lane of the kind `gate` begins at the body or the station that `from` names. A ship has to fly there first. It comes out at the body or the station that `to` names, also when the pilot chose another place in that system. |
 | `time_s` | How long the jump takes. Without this field the travel rules say it. |
 | `danger_thousandths` | How likely it is at each stage that something pulls the ship out, in thousandths. |
 | `ambush` | The fight that waits then: a record of the kind `encounter` without `ship` and without `replaces`. Its groups come around the ship ([`VEHICLES.md`](VEHICLES.md)). |

@@ -56,7 +56,7 @@ The guide is in `docs/modding-sdk/tier3-spec.md`, and `docs/WASM.md`, sections "
 vehicles and star systems", has all functions. Build the modules with `kjk mod build samples/mods/customs`, and add the folder to a
 profile.
 
-The game itself cannot fly to another star system yet, so the checkpoint and the ambush are there
-only in a session whose host has turned on cells in open space. In the space stage of the game
-there are no star systems. The mod therefore sends one ship of the patrol there when a player
-enters a ship for the first time.
+To try the mod, start the space stage of the game and fly from Halvane to Corsin. The commands for
+this and what you should see are in `samples/trials/README.md`. A level with open space can also
+have no star systems at all. There the mod sends one ship of the patrol when a player enters a ship
+for the first time.

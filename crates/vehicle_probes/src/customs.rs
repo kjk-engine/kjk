@@ -60,9 +60,9 @@ fn goods(drive: &mut Drive, cell: CellId) -> Result<[i32; 3], String> {
     Ok([count(CODES), count(MEDPAC), state.gold])
 }
 
-/// Makes a courier a ship of the patrol.
-fn cutter(catalog: &VehicleCatalog, craft: &mut CraftState) {
-    let of = catalog.named(InternId::of("customs:loadout/cutter"));
+/// Gives a craft the parts of `loadout`.
+pub(crate) fn fit(catalog: &VehicleCatalog, craft: &mut CraftState, loadout: &str) {
+    let of = catalog.named(InternId::of(loadout));
     if let (Some((vehicle, parts)), Some(systems)) = (of, &mut craft.systems) {
         let mut number = 100;
         let fits = catalog.refit(vehicle, systems, parts, || {
@@ -74,6 +74,11 @@ fn cutter(catalog: &VehicleCatalog, craft: &mut CraftState) {
             part.on = true;
         }
     }
+}
+
+/// Makes a courier a ship of the patrol.
+fn cutter(catalog: &VehicleCatalog, craft: &mut CraftState) {
+    fit(catalog, craft, "customs:loadout/cutter");
     craft.pilot = Some(CraftPilot::new(InternId::of(PATROL), PATROLS));
 }
 
@@ -295,7 +300,14 @@ pub(crate) fn warns(scratch: &Scratch, modules: &Modules) -> Result<(bool, Strin
 pub(crate) fn catalogs(
     root: &std::path::Path,
 ) -> Result<(VehicleCatalog, UniverseCatalog), String> {
-    let (mods, patches) = opened(&[root.to_path_buf()])?;
+    catalogs_of(&[root.to_path_buf()])
+}
+
+/// The same with all mods in `roots`, which are in load order.
+pub(crate) fn catalogs_of(
+    roots: &[std::path::PathBuf],
+) -> Result<(VehicleCatalog, UniverseCatalog), String> {
+    let (mods, patches) = opened(roots)?;
     let mut records = vehicle_builtin::records()?;
     records.add(space_builtin::records()?)?;
     records.add(space_kotor::records(vfs::Game::Kotor2)?)?;

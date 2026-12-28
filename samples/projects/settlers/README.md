@@ -1,0 +1,58 @@
+# Settlers
+
+A world for many players that runs all the time on a server without a window. This project shows how
+a project makes a server program of its own, and how that program approves the trades of the players.
+
+| Folder or file | What it is |
+|---|---|
+| `mod/` | The mod that the server and the games of the players have. |
+| `server.toml` | The settings of the server. [`docs/SERVER.md`](../../../docs/SERVER.md) describes them. |
+| `host/` | The program `settlers-server` in Rust. |
+
+- **Two universes.** The star systems Farhold and Brine each have a process of their own. When one
+  of them stops, the players in the other one play on.
+- **The ferry** has ten seats and a room inside. It jumps from one star system to the other, and all
+  who are aboard come along.
+- **The datapad** opens with Shift+P. It shows the credits and has buttons for the speeder, an engine
+  and the tax of the town. A settler gets 1,000 credits when they open it for the first time.
+- **The speeder** comes when its settler calls it, and it goes away again with another button. Nobody
+  can send it away while somebody sits in it. There is also a bantha, which is an animal that
+  settlers can ride.
+- **The tuned engine** costs 600 credits. Its values are rolled when it is made, so no two of them
+  are the same.
+
+## The program
+
+`host/src/lib.rs` gives the server of kjk the mod of the project. `host/src/ledger.rs` is the
+approver of the trades. It writes each trade into a file, the ledger, before the game does it. A
+project with a real database would ask it there. The script gives nothing away before the answer has
+come.
+
+```sh
+cargo build --release -p settlers_host
+settlers-server check samples/projects/settlers/server.toml samples/projects/settlers/mod
+settlers-server directory samples/projects/settlers/server.toml
+settlers-server universe 0 samples/projects/settlers/server.toml samples/projects/settlers/mod
+settlers-server universe 1 samples/projects/settlers/server.toml samples/projects/settlers/mod
+settlers-server ledger samples/projects/settlers/server.toml
+```
+
+The commands with `directory` and `universe` run until Ctrl+C. The last one prints what everybody has
+got and given. Change `secret` in `server.toml` before other computers can reach the server.
+
+A trade that took longer than `trade_approval_s` is refused in the game, and it can still be in the
+ledger. A real project has to compare the two after a failure.
+
+## What the check does
+
+```sh
+cargo build --release -p settlers_host --features checks
+cargo run --release -p settlers_host --features checks --example settle
+```
+
+It starts the directory and both universes, and three players connect. Everybody gets the first
+credits and pays the tax. Two of them fly the ferry to the other universe, where the pilot buys an
+engine and has too few credits for a second one. The third one calls a speeder and sits down in it.
+Then all processes are killed and start again. Everybody comes back, and the pilot pays the tax a
+second time. At the end the ledgers have eight trades with the right credits, and all recordings give
+the same result again.

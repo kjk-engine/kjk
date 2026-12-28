@@ -1,0 +1,23 @@
+wait world
+wait 2s
+seat pilot
+wait 2s
+refit courier_shadow
+wait 2s
+voyage launch
+wait 20s
+screenshot 1-in-space
+dump 1-in-space
+ui keys tap KeyG
+wait 2s
+screenshot 2-field-is-up
+dump 2-field-is-up
+wait 15s
+screenshot 3-field-is-still-up
+wait 6s
+screenshot 4-field-is-down
+dump 4-field-is-down
+wait 25s
+screenshot 5-field-is-ready-again
+dump 5-field-is-ready-again
+quit

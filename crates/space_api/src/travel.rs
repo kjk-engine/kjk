@@ -22,7 +22,7 @@ use vehicle_api::{Chain, ModelKey, Provided};
 
 use crate::catalog::{LaneDef, UniverseCatalog};
 use crate::generator::LIGHT_YEAR_KM;
-use crate::records::BodyKind;
+use crate::records::{BodyKind, LaneKind};
 
 /// The travel rules of every place whose galaxy names no others.
 pub const DEFAULT_TRAVEL: &str = "kjk.space:travel/hyperdrive";
@@ -76,6 +76,18 @@ impl Departure<'_> {
         };
         let to = self.catalog.place(self.to)?.system;
         (self.catalog.lanes_from(system)).find_map(|(lane, end)| (end == to).then_some(lane))
+    }
+
+    /// The body or the station at the other end, when the ship goes through a gate. There is none
+    /// when the lane names only a system there.
+    pub fn gate_end(&self) -> Option<InternId> {
+        let lane = (self.lane()).filter(|lane| lane.record.kind == LaneKind::Gate)?;
+        let to = self.catalog.place(self.to)?.system;
+        let end = match lane.systems[1] == to {
+            true => &lane.record.to,
+            false => &lane.record.from,
+        };
+        Some(self.catalog.place(InternId::of(end))?.id)
     }
 }
 

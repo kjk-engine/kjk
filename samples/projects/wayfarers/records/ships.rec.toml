@@ -1,0 +1,48 @@
+# The ships. Each of them has a room inside, a jump drive and places for other parts.
+schema = 1
+
+# The first ship of every player: a courier with less power and with a better shield.
+[[records]]
+record = "wayfarers:loadout/first_ship"
+[records.fields]
+name = "Lamplighter"
+vehicle = "kjk.vehicles:vehicle/courier"
+[records.fields.parts]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "wayfarers:part/boarding_gun"
+shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"
+utility_1 = "kjk.vehicles:part/chaff_launcher"
+pod_left = "kjk.vehicles:part/one_person_pod"
+pod_right = "kjk.vehicles:part/one_person_pod"
+
+# A gun for people who want to go aboard. Its shots break parts and shields and spare the hull.
+[[records]]
+record = "wayfarers:part/boarding_gun"
+[records.fields]
+name = "Boarding gun"
+kind = "weapon"
+size = 1
+mass_kg = 240
+points = 90
+price = 3_200
+power_draw = 3
+[records.fields.gun]
+shot = "kjk.vehicles:shot/light_ion"
+interval_ms = 260
+
+[[records]]
+record = "wayfarers:loadout/raider"
+[records.fields]
+name = "Raider"
+vehicle = "kjk.vehicles:vehicle/courier"
+[records.fields.parts]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"
+shield = "kjk.vehicles:part/light_shield"
