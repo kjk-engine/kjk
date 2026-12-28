@@ -548,7 +548,8 @@ struct ShapeVertex {
     // vertices share, y the share of the frond's turn it takes, z how much
     // it flutters, w how far along the frond it is.
     motion: vec4<f32>,
-    // xyz its frond's root, as `place`.
+    // xyz its frond's root, as `place`, and w its way to its place in the
+    // plant's simple form (packed, `far_way`).
     root: vec4<f32>,
     // On a stiff blade, xyz the point of its stem it hangs from, as
     // `place`, and w the share of the frond's turn that point takes; w
@@ -593,7 +594,8 @@ struct ShapeList {
     counts: vec4<u32>,
     // The flora's wind (`flora::Wind`): x and y the distances (metres) over
     // which each plant's own motion fades out, z how strongly the plants
-    // past them lean with the gusts against the near ones.
+    // past them lean with the gusts against the near ones, w the longest
+    // way of a corner to its place in the simple form (`far_way`).
     wind: vec4<f32>,
     kinds: array<Kind, 32>,
     vertices: array<ShapeVertex>,
@@ -626,7 +628,8 @@ const HAS_LEAF_MAPS: u32 = 8u;
 // A vertex of one plant of one of the cull's lists (`flora_cull.rs`): the
 // vertex's number in its shape, and the plant's entry in the list, its
 // number in the patch's tuft list with `FAR_CARD` set when the plant is
-// drawn as its far flat card.
+// drawn as its far flat card, and from bit `FORM_SHIFT` on how far it has
+// changed to its simple form, of `FORM_WHOLE`.
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
     @builtin(vertex_index) vertex_index: u32,
@@ -634,6 +637,9 @@ struct Attributes {
 }
 
 const FAR_CARD: u32 = 0x80000000u;
+const FORM_SHIFT: u32 = 23u;
+const FORM_WHOLE: u32 = 255u;
+const TUFT_NUMBER: u32 = 0x7fffffu;
 
 // How much a shaped tuft differs from the next: its height by up to
 // `TUFT_TALLER` either way, its lean by up to `TUFT_LEAN` (across, as a
@@ -720,6 +726,13 @@ fn unfold(bits: u32) -> vec3<f32> {
     return normalize(n);
 }
 
+/// A corner's way to its place in its plant's simple form
+/// (`grass_blades`'s `far_bits`), in the units of `ShapeVertex::place`.
+fn far_way(bits: u32) -> vec3<f32> {
+    let steps = vec3<u32>(bits & 1023u, (bits >> 10u) & 1023u, (bits >> 20u) & 1023u);
+    return (vec3<f32>(steps) / 511.0 - vec3<f32>(1.0)) * shape_list.wind.w;
+}
+
 /// Four numbers from 0 to 1 that stay with the tuft at `base`.
 fn tuft_dice(base: vec3<f32>) -> vec4<f32> {
     var h = vec4<u32>(bitcast<vec3<u32>>(base), 0x9e3779b9u);
@@ -751,12 +764,19 @@ fn light_way_of(bits: u32) -> vec3<f32> {
 fn vertex_of(a: Attributes) -> Vertex {
     let per = max(shape_list.counts.x, 1u);
     let far = (a.tuft & FAR_CARD) != 0u;
-    let tuft = tuft_list[min(a.tuft & ~FAR_CARD, max(arrayLength(&tuft_list), 1u) - 1u)];
+    let tuft = tuft_list[min(a.tuft & TUFT_NUMBER, max(arrayLength(&tuft_list), 1u) - 1u)];
     let corner_index = min(a.vertex_index, per - 1u);
     let bits = bitcast<u32>(tuft.place.w);
     let variant = bits & 31u;
     let shape = min(bits >> 5u, max(shape_list.counts.y, 1u) - 1u);
-    let corner = shape_list.vertices[shape * per + corner_index];
+    var corner = shape_list.vertices[shape * per + corner_index];
+    let form = f32((a.tuft >> FORM_SHIFT) & FORM_WHOLE) / f32(FORM_WHOLE);
+    if form > 0.0 {
+        corner.place = vec4<f32>(
+            corner.place.xyz + form * far_way(bitcast<u32>(corner.root.w)),
+            corner.place.w,
+        );
+    }
     let kind = shape_list.kinds[variant];
     let flags = kind.info.y;
     let quad = grass.shape.x;

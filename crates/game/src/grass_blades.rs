@@ -24,6 +24,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod simple;
+use simple::SimpleForm;
+#[doc(hidden)]
+pub use simple::simplified;
+
 /// The shapes a tuft can take on the Ultra path.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shape {
@@ -140,6 +145,9 @@ pub struct ShapeVertex {
     /// turn that point takes. The blade then follows that point and rocks
     /// about it. `None` elsewhere.
     pub stalk: Option<(Vec3, f32)>,
+    /// The way from `place` to its place in the plant's simple form
+    /// (`simple`), 0 for a plant that has none.
+    pub far: Vec3,
 }
 
 /// The shapes a tuft can take and how they are drawn.
@@ -179,6 +187,10 @@ pub struct Shapes {
     group_of: Vec<u8>,
 }
 
+/// The steps, either way, of one number of a corner's way to the simple form
+/// (`far_bits`).
+const FAR_STEPS: f32 = 511.0;
+
 /// The words of one corner of a shape as `grass.wesl`'s `ShapeVertex`
 /// reads it.
 const RECORD_WORDS: usize = 24;
@@ -212,6 +224,40 @@ struct ShapeIndex {
     /// Each shape's first `KEPT_CORNERS` corners are its far card and not
     /// part of its mesh (`top_views`).
     carded: bool,
+    /// The shapes' simple forms, when they have them.
+    simple: Option<SimpleIndex>,
+    /// The longest way of a corner to the simple form along one axis, which
+    /// `far_bits` is a share of.
+    far_span: f32,
+}
+
+/// The shapes' simple forms (`simple`). They are laid out alike, so one
+/// list of triangles draws the simple form of every shape, and the plants of
+/// all of a patch's shapes share one draw.
+#[derive(Clone, Default)]
+struct SimpleIndex {
+    /// The number of the forms' first corner in every shape's corners.
+    base: usize,
+    /// Each shape's corners of its simple form: copies of the corners of
+    /// its full form, which the shader moves all the way.
+    records: Vec<Vec<[u32; RECORD_WORDS]>>,
+    /// The first of the forms' indices in `ShapeIndex::indices`, and their
+    /// number.
+    first: u32,
+    drawn: u32,
+    /// The mean width of the full forms' blades, in the units of
+    /// `ShapeVertex::place`.
+    blade: f32,
+}
+
+/// The simple forms of a plant's shapes as the flora's cull draws them.
+#[derive(Clone, Copy, Debug)]
+pub struct SimpleDraw {
+    /// The first of their indices in `Shapes::indices`, their number, and
+    /// the corners the vertex shader runs for per plant.
+    pub first: u32,
+    pub drawn: u32,
+    pub corners: u32,
 }
 
 impl ShapeIndex {
@@ -222,10 +268,21 @@ impl ShapeIndex {
     ///
     /// With `carded`, a shape's first `KEPT_CORNERS` corners are its far
     /// card (`top_views`): they are kept as they are and left out of the
-    /// index, so only the far card's draw reads them.
-    fn of(templates: &[Vec<ShapeVertex>], lengths: &[usize], carded: bool) -> ShapeIndex {
+    /// index, so only the far card's draw reads them. `simple` holds each
+    /// shape's simple form, or nothing when the shapes have none.
+    fn of(
+        templates: &[Vec<ShapeVertex>],
+        lengths: &[usize],
+        carded: bool,
+        simple: &[SimpleForm],
+    ) -> ShapeIndex {
         let mut index = ShapeIndex {
             carded,
+            far_span: templates
+                .iter()
+                .flatten()
+                .map(|v| v.far.abs().max_element())
+                .fold(0.0, f32::max),
             ..ShapeIndex::default()
         };
         let mut indices = Vec::new();
@@ -237,7 +294,7 @@ impl ShapeIndex {
                 std::collections::HashMap::new();
             let mut own = Vec::with_capacity(length);
             for (k, (v, m)) in template[..length].iter().zip(&measures).enumerate() {
-                let record = corner_record(v, m);
+                let record = corner_record(v, m, index.far_span);
                 let number = if k < KEPT_CORNERS {
                     records.push(record);
                     let number = records.len() as u32 - 1;
@@ -270,6 +327,31 @@ impl ShapeIndex {
             indices.extend(own);
             index.records.push(records);
         }
+        if !simple.is_empty() && simple.len() == templates.len() {
+            let steps = simple::shared_steps(simple);
+            let records: Vec<Vec<_>> = templates
+                .iter()
+                .zip(simple)
+                .map(|(template, form)| {
+                    let measures = plant_measures(template);
+                    form.corners(&steps)
+                        .into_iter()
+                        .map(|c| corner_record(&template[c], &measures[c], index.far_span))
+                        .collect()
+                })
+                .collect();
+            let base = index.corners;
+            let triangles = simple::triangles(&steps);
+            index.corners += records.iter().map(Vec::len).max().unwrap_or(0);
+            index.simple = Some(SimpleIndex {
+                base,
+                records,
+                first: indices.len() as u32,
+                drawn: triangles.len() as u32,
+                blade: simple.iter().map(|f| f.blade).sum::<f32>() / simple.len() as f32,
+            });
+            indices.extend(triangles.iter().map(|c| c + base as u32));
+        }
         index.indices = Arc::new(indices);
         index
     }
@@ -281,7 +363,7 @@ impl ShapeIndex {
 #[doc(hidden)]
 pub fn indexed_corners(templates: Vec<Vec<ShapeVertex>>, carded: bool) -> (Vec<u32>, bool) {
     let (_, templates, lengths) = padded(templates);
-    let index = ShapeIndex::of(&templates, &lengths, carded);
+    let index = ShapeIndex::of(&templates, &lengths, carded, &[]);
     let holds = index_holds(&templates, &lengths, &index);
     (index.counts, holds)
 }
@@ -313,7 +395,7 @@ fn index_holds(templates: &[Vec<ShapeVertex>], lengths: &[usize], index: &ShapeI
         let wanted: Vec<[u32; RECORD_WORDS]> = template[..length]
             .iter()
             .zip(&measures)
-            .map(|(v, m)| corner_record(v, m))
+            .map(|(v, m)| corner_record(v, m, index.far_span))
             .collect();
         let kept = (0..KEPT_CORNERS.min(length)).all(|k| {
             (index.carded || own.get(k).is_some_and(|&n| n as usize == k))
@@ -347,8 +429,9 @@ fn index_holds(templates: &[Vec<ShapeVertex>], lengths: &[usize], index: &ShapeI
 }
 
 /// The words of the corner `v` of a shape, with its measures `m`, as
-/// `grass.wesl`'s `ShapeVertex` reads them.
-fn corner_record(v: &ShapeVertex, m: &PlantMeasure) -> [u32; RECORD_WORDS] {
+/// `grass.wesl`'s `ShapeVertex` reads them, `far_span` its shapes' longest
+/// way to the simple form.
+fn corner_record(v: &ShapeVertex, m: &PlantMeasure, far_span: f32) -> [u32; RECORD_WORDS] {
     let (stalk, share) = v.stalk.unwrap_or((v.root, -1.0));
     [
         v.place.x,
@@ -375,13 +458,24 @@ fn corner_record(v: &ShapeVertex, m: &PlantMeasure) -> [u32; RECORD_WORDS] {
         v.root.x,
         v.root.y,
         v.root.z,
-        0.0,
+        f32::from_bits(far_bits(v.far, far_span)),
         stalk.x,
         stalk.y,
         stalk.z,
         share,
     ]
     .map(f32::to_bits)
+}
+
+/// `way` as three 10-bit numbers, each a share of `span` in `FAR_STEPS`
+/// steps either way, as `grass.wesl`'s `far_way` reads them. The top two
+/// bits stay 0, so the word is never a float's NaN.
+fn far_bits(way: Vec3, span: f32) -> u32 {
+    if span <= 0.0 {
+        return 0;
+    }
+    let steps = |c: f32| ((c / span).clamp(-1.0, 1.0) * FAR_STEPS + FAR_STEPS).round() as u32;
+    steps(way.x) | (steps(way.y) << 10) | (steps(way.z) << 20)
 }
 
 /// How far a shape reaches about its tuft's point, in the units of
@@ -430,12 +524,17 @@ pub struct KindCull {
     /// How strongly the far plants lean with the gusts against the near
     /// ones (`flora::Wind::far_lean`).
     pub far_lean: f32,
+    /// The mean width of its blades against a quad, as `width`, for a kind
+    /// with a simple form (`simple`). 0 for the rest.
+    pub blade: f32,
 }
 
 /// The shapes of a kind of plant that is not drawn from the sheet's cards:
 /// a real mesh's variants, or blades made here.
 struct Group {
     templates: Vec<Vec<ShapeVertex>>,
+    /// Each template's simple form, or nothing when they have none.
+    simple: Vec<SimpleForm>,
     art: Option<TextureIr>,
     relief: Option<TextureIr>,
     maps: Option<TextureIr>,
@@ -672,6 +771,7 @@ fn carpet_card(angle: f32, out: &mut Vec<ShapeVertex>) {
         frond: Vec4::ZERO,
         root: Vec3::ZERO,
         stalk: None,
+        far: Vec3::ZERO,
     };
     out.extend([
         at(0.0, 0.0),
@@ -704,6 +804,7 @@ fn card(angle: f32, width: f32, rows: usize, bow: f32, lean: f32, out: &mut Vec<
                 frond: Vec4::ZERO,
                 root: Vec3::ZERO,
                 stalk: None,
+                far: Vec3::ZERO,
             };
             (at(-1.0, 0.0), at(1.0, 1.0))
         })
@@ -748,6 +849,7 @@ fn blade(
             frond: Vec4::ZERO,
             root: Vec3::ZERO,
             stalk: None,
+            far: Vec3::ZERO,
         };
         pairs.push((v(-1.0), v(1.0)));
     }
@@ -768,6 +870,7 @@ fn blade(
             frond: Vec4::ZERO,
             root: Vec3::ZERO,
             stalk: None,
+            far: Vec3::ZERO,
         },
     ]);
 }
@@ -789,6 +892,7 @@ fn padded(mut templates: Vec<Vec<ShapeVertex>>) -> (usize, Vec<Vec<ShapeVertex>>
             frond: Vec4::ZERO,
             root: Vec3::ZERO,
             stalk: None,
+            far: Vec3::ZERO,
         });
         template.resize(vertices, last);
     }
@@ -877,6 +981,7 @@ fn clumps(path: &std::path::Path) -> Option<Vec<Vec<ShapeVertex>>> {
                         frond: Vec4::ZERO,
                         root: Vec3::ZERO,
                         stalk: None,
+                        far: Vec3::ZERO,
                     }
                 })
                 .collect()
@@ -934,6 +1039,7 @@ fn top_card(angle: f32, out: &mut Vec<ShapeVertex>) {
         frond: Vec4::ZERO,
         root: Vec3::ZERO,
         stalk: None,
+        far: Vec3::ZERO,
     };
     out.extend([
         at(0.0, 0.0),
@@ -948,8 +1054,14 @@ fn top_card(angle: f32, out: &mut Vec<ShapeVertex>) {
 /// The variants of a real mesh: each object (`o`) of an OBJ file, Z up, in
 /// metres, standing on its origin, as triangles with their own normals.
 /// Across and up are shares of `height` (the tallest variant's). A piece
-/// that does not `lie` moves with the wind by its height.
-fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<Vec<ShapeVertex>>> {
+/// that does not `lie` moves with the wind by its height. The second list
+/// holds each variant's simple form (`simple`), or nothing when one of them
+/// cannot take one.
+fn mesh_variants(
+    path: &std::path::Path,
+    height: f32,
+    lie: bool,
+) -> Option<(Vec<Vec<ShapeVertex>>, Vec<SimpleForm>)> {
     let clock = std::time::Instant::now();
     let text = std::fs::read_to_string(path)
         .inspect_err(|why| warn!("flora mesh {}: {why}", path.display()))
@@ -1009,6 +1121,7 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
                                 frond: Vec4::ZERO,
                                 root: Vec3::ZERO,
                                 stalk: None,
+                                far: Vec3::ZERO,
                             },
                             point,
                         ))
@@ -1029,22 +1142,30 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
         }
     }
     objects.retain(|(o, _)| !o.is_empty());
-    let objects: Vec<Vec<ShapeVertex>> = objects
+    let mut forms = Vec::new();
+    let mut objects: Vec<Vec<ShapeVertex>> = objects
         .into_iter()
         .map(|(mut object, ids)| {
             if !lie {
                 find_fronds(&mut object, &ids);
+                forms.extend(simple::simplify(&mut object, &ids));
             }
             object
         })
         .collect();
+    if forms.len() < objects.len() {
+        forms.clear();
+        for v in objects.iter_mut().flatten() {
+            v.far = Vec3::ZERO;
+        }
+    }
     info!(
         "flora timing: mesh {}: read {} ms, parse {} ms",
         path.display(),
         read.as_millis(),
         (clock.elapsed() - read).as_millis()
     );
-    (!objects.is_empty()).then_some(objects)
+    (!objects.is_empty()).then_some((objects, forms))
 }
 
 /// A piece that lies on the ground changes to its far card over this many
@@ -1220,6 +1341,7 @@ fn top_views(
             frond: Vec4::ZERO,
             root: Vec3::ZERO,
             stalk: None,
+            far: Vec3::ZERO,
         };
         let (a, b, c, d) = (
             corner(Vec2::new(0.0, 0.0)),
@@ -1877,7 +1999,7 @@ impl Shapes {
                     lie,
                     maps,
                 } => {
-                    let Some(templates) = mesh_variants(obj, *height_m, *lie) else {
+                    let Some((templates, simple)) = mesh_variants(obj, *height_m, *lie) else {
                         continue;
                     };
                     let Some(own_art) = picture(file) else {
@@ -1913,6 +2035,7 @@ impl Shapes {
                     gpu.flags &= !(KIND_CARPET | KIND_TOP);
                     others.push(Group {
                         templates,
+                        simple,
                         // A piece is not shaded, so it reads no relief.
                         relief: if carded { None } else { relief(&own_art) },
                         maps: leaf_maps(maps, &own_art),
@@ -1933,6 +2056,7 @@ impl Shapes {
                     gpu.flags &= !KIND_TOP;
                     others.push(Group {
                         templates: flora_blades(&mut dice, *count, *width),
+                        simple: Vec::new(),
                         art: None,
                         relief: None,
                         maps: None,
@@ -1944,7 +2068,7 @@ impl Shapes {
             }
             kinds[i] = gpu;
         }
-        let index = ShapeIndex::of(&templates, &lengths, false);
+        let index = ShapeIndex::of(&templates, &lengths, false, &[]);
         Some(Shapes {
             vertices,
             index,
@@ -1982,7 +2106,7 @@ impl Shapes {
         out.push(self);
         for group in others {
             let (vertices, templates, lengths) = padded(group.templates);
-            let index = ShapeIndex::of(&templates, &lengths, group.carded);
+            let index = ShapeIndex::of(&templates, &lengths, group.carded, &group.simple);
             out.push(Shapes {
                 vertices,
                 index,
@@ -2133,7 +2257,7 @@ impl Shapes {
                 }
             }
         }
-        let index = ShapeIndex::of(&templates, &lengths, false);
+        let index = ShapeIndex::of(&templates, &lengths, false, &[]);
         Some(Shapes {
             vertices,
             index,
@@ -2178,6 +2302,16 @@ impl Shapes {
         &self.index.counts
     }
 
+    /// The shapes' simple forms, or `None` when they have none.
+    pub fn simple(&self) -> Option<SimpleDraw> {
+        let simple = self.index.simple.as_ref()?;
+        Some(SimpleDraw {
+            first: simple.first,
+            drawn: simple.drawn,
+            corners: simple.records.first().map_or(0, Vec::len) as u32,
+        })
+    }
+
     /// Whether the index gives back every shape's triangle list
     /// (`index_holds`, the probes' `flora_cull_lists_hold_every_plant`).
     #[doc(hidden)]
@@ -2198,9 +2332,11 @@ impl Shapes {
                     stiff: false,
                 };
                 for v in template {
-                    reach.across = reach.across.max(v.place.truncate().length());
-                    reach.low = reach.low.min(v.place.z);
-                    reach.high = reach.high.max(v.place.z);
+                    for place in [v.place, v.place + v.far] {
+                        reach.across = reach.across.max(place.truncate().length());
+                        reach.low = reach.low.min(place.z);
+                        reach.high = reach.high.max(place.z);
+                    }
                     reach.stiff |= v.stalk.is_some();
                 }
                 reach
@@ -2252,6 +2388,7 @@ impl Shapes {
                 0.0
             },
             far_lean: self.wind.far_lean,
+            blade: self.index.simple.as_ref().map_or(0.0, |s| s.blade) * k.width,
             flutter: if fronds { sway.flutter.abs() } else { 0.0 },
         }
     }
@@ -2279,7 +2416,7 @@ impl Shapes {
             self.wind.own_fade_m.0,
             self.wind.own_fade_m.1,
             self.wind.far_lean,
-            0.0,
+            self.index.far_span,
         ]);
         for k in &self.kinds {
             // The kind's colours carry its brightness (`Shading::bright`).
@@ -2319,10 +2456,19 @@ impl Shapes {
             put(&[sway.spread, sway.flutter, sway.flutter_speed, sway.swing]);
         }
         let corners = self.index.corners.max(1);
-        for records in &self.index.records {
+        for (shape, records) in self.index.records.iter().enumerate() {
             let last = records.last().copied().unwrap_or([0; RECORD_WORDS]);
+            let simple = self.index.simple.as_ref();
             for k in 0..corners {
-                let record = records.get(k).unwrap_or(&last);
+                let record = records
+                    .get(k)
+                    .or_else(|| {
+                        simple?
+                            .records
+                            .get(shape)?
+                            .get(k.checked_sub(simple?.base)?)
+                    })
+                    .unwrap_or(&last);
                 for &word in record {
                     out.extend(word.to_le_bytes());
                 }

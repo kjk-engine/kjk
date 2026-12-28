@@ -9,6 +9,11 @@
 // into its patch's list of far flat cards when its kind turns flat at its
 // distance (`grass.wesl`'s `KIND_FLAT_FAR`). Each list is drawn by one
 // indirect draw, whose plant count this pass writes.
+//
+// A plant whose blades are thin on the screen is drawn in its simple form
+// (`grass_blades`'s `simple`), from its patch's one list of simple forms.
+// On its way there it is still drawn from its shape's list, and the share
+// of the change goes to the vertex shader with the plant's number.
 
 // One view: its frustum's six planes (a point p is inside a plane when
 // dot(xyz, p) + w > 0), and the place the plants' distance is judged from,
@@ -19,12 +24,17 @@
 // the band's nearest and farthest depths, z how much a shadow's depth
 // changes for each metre it falls along the sun's way, and w how far
 // below a 16 m square's box (metres) its plants' shadows can fall, 0 when
-// every depth reads the view.
+// every depth reads the view. `form.x` is how far from the camera (metres)
+// a blade one metre wide would be when its plant starts to change to its
+// simple form, and `form.y` how many times as far the change ends. The
+// scene camera's are used in its cascades too, so a plant's shadow has the
+// plant's form.
 struct View {
     planes: array<vec4<f32>, 6>,
     eye: vec4<f32>,
     depth: vec4<f32>,
     band: vec4<f32>,
+    form: vec4<f32>,
 }
 
 struct Frame {
@@ -60,6 +70,8 @@ struct Square {
 // `shadow.y` how far below its point (metres) its shadow can fall, and
 // `shadow.z` the distance² to which it is also drawn as itself beside its
 // far card (a piece that lies on the ground, changing over a band).
+// `shadow.w` is the width of its blades (metres, times the plant's own dice)
+// when its far list holds its simple form, 0 for every other plant.
 struct Plant {
     base: vec4<f32>,
     lift: f32,
@@ -89,11 +101,14 @@ struct DrawArgs {
 @group(0) @binding(4) var<storage, read> shown: array<u32>;
 @group(0) @binding(5) var<storage, read_write> args: array<DrawArgs>;
 // The kept plants: each its number in its patch's tuft list, with
-// `FAR_CARD` set when it is drawn as its far flat card.
+// `FAR_CARD` set when it is drawn as its far flat card, and from bit
+// `FORM_SHIFT` on how far it has changed to its simple form, of `FORM_WHOLE`.
 @group(0) @binding(6) var<storage, read_write> visible: array<u32>;
 
 const FAR_CARD: u32 = 0x80000000u;
 const NO_LIST: u32 = 0xffffu;
+const FORM_SHIFT: u32 = 23u;
+const FORM_WHOLE: u32 = 255u;
 const LANES: u32 = 64u;
 
 fn in_view(view: View, middle: vec3<f32>, reach: vec3<f32>) -> bool {
@@ -185,8 +200,19 @@ fn cull(
             continue;
         }
         let bits = plant.lists;
-        let own = index - patch_first;
+        var own = index - patch_first;
         let far = bits >> 16u;
+        let starts = view.form.x * plant.shadow.w;
+        if far != NO_LIST && starts > 0.0 {
+            let changed = (sqrt(distance2) / starts - 1.0) / (view.form.y - 1.0);
+            if changed >= 1.0 {
+                let global = square.range.z + far;
+                let slot = atomicAdd(&args[view_index * lists + global].instance_count, 1u);
+                visible[view_index * region + list_starts[global] + slot] = own | (FORM_WHOLE << FORM_SHIFT);
+                continue;
+            }
+            own |= u32(round(smoothstep(0.0, 1.0, changed) * f32(FORM_WHOLE))) << FORM_SHIFT;
+        }
         let flat = far != NO_LIST && plant.flat2 > 0.0 && distance2 > plant.flat2;
         if flat {
             let global = square.range.z + far;

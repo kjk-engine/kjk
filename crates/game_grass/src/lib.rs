@@ -1749,8 +1749,12 @@ fn spawn(
                         .map(|(k, _)| k.name.as_str())
                         .collect()
                 });
+                let simple = groups
+                    .get(group)
+                    .and_then(|shapes| shapes.simple())
+                    .map_or(0, |simple| simple.drawn / 3);
                 info!(
-                    "flora group {group} {names:?}: {patches} patches, {lists} lists, {plants} plants, {triangles} triangles ({padded} padded)"
+                    "flora group {group} {names:?}: {patches} patches, {lists} lists, {plants} plants, {triangles} triangles ({padded} padded), {simple} triangles in the simple form of a plant"
                 );
             }
         }
