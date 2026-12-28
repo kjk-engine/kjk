@@ -119,6 +119,8 @@ pub(super) struct Shown {
     /// The points that lie close to such a surface after the first push, and the place of
     /// their surfaces in `pinches`.
     tight: Vec<(u32, u16)>,
+    /// The surfaces around each other sample of a skirt.
+    open: Vec<(u16, Near)>,
     /// How far each prime point is pushed.
     raised: Vec<Vec3A>,
     /// The way from the drawn middle of each sample to its place in the solver.
@@ -179,7 +181,11 @@ struct Side {
 
 type Sides = [Option<Side>; LIMBS + 1];
 
+/// The surfaces next to a sample, and the depth of the full push and without any push in each.
+type Near = [Option<(Surface, [f32; 2])>; LIMBS + 1];
+
 /// The skin of one limb next to a sample.
+#[derive(Debug, Clone)]
 struct Surface {
     limb: usize,
     /// The point of the skin next to the sample.
@@ -257,6 +263,84 @@ fn squeeze(
             }
             placed.lean(push / far, far);
             placed.place += push;
+        }
+    }
+}
+
+/// A push out of one part of the body takes the points around it along. Some of them then lie in
+/// another part to which they had enough room before, as in the thigh in front of the chest of a
+/// character who rolls. Those points go back out of it.
+fn give_back(
+    pattern: &Pattern,
+    open: &[(u16, Near)],
+    (busy, raised): (&[u16], &[Vec3A]),
+    prime: &mut [Placed],
+    skin: &Field,
+) {
+    let cut = &pattern.cut;
+    for (s, surfaces) in open.iter().filter(|(s, _)| busy.binary_search(s).is_ok()) {
+        let sample = usize::from(*s);
+        let guide = usize::from(cut.samples[sample].guide);
+        let (start, end) = cut.leads[sample];
+        for &(Surface { point, normal, .. }, _) in surfaces.iter().flatten() {
+            let mut patch = None;
+            for k in start as usize..end as usize {
+                let toward = -raised[k].dot(normal);
+                if toward <= LEAST {
+                    continue;
+                }
+                let around = || Patch::of(skin, &cut.skin.patch[point], cut.skin.reach[point]);
+                let (placed, rest) = (&mut prime[k], &pattern.prime[k]);
+                let (far, way, aside) = if pattern.skin_firm[point] {
+                    on_foot(pattern, skin, point, placed.place)
+                } else {
+                    patch.get_or_insert_with(around).measure(placed.place)
+                };
+                let deep = rest.room - far - pattern.belt(skin, guide, point, placed.place);
+                let back = deep.min(toward) * rest.share;
+                if aside <= BESIDE * cut.skin.reach[point] && deep <= DEEP[1] && back > LEAST {
+                    placed.lean(way, back);
+                    placed.place += way * back;
+                }
+            }
+        }
+    }
+}
+
+/// Brings the points out of the body that go with the leading ones. Where the cloth lies around
+/// a shin, the leading points around such a point are outside, and it is still in the skin.
+fn keep_out(pattern: &Pattern, open: &[(u16, Near)], prime: &mut [Placed], skin: &Field) {
+    let cut = &pattern.cut;
+    for (s, surfaces) in open {
+        let sample = usize::from(*s);
+        let guide = usize::from(cut.samples[sample].guide);
+        if cut.is_covered(cut.samples[sample].guide) {
+            continue;
+        }
+        let all = cut.leads[sample].1 as usize..cut.flocks[sample].1 as usize;
+        let (flock, rests) = (&mut prime[all.clone()], &pattern.prime[all]);
+        for (surface, depths) in surfaces.iter().flatten() {
+            let k = surface.point;
+            let plane = Plane::of(skin.place[k], skin.normal[k], 0.0);
+            let mut patch = None;
+            for (flock, rests) in flock.chunks_mut(4).zip(rests.chunks(4)) {
+                let low = plane.low(flock, rests);
+                for at in low {
+                    let (placed, rest) = (&mut flock[at], &rests[at]);
+                    let around = || Patch::of(skin, &cut.skin.patch[k], cut.skin.reach[k]);
+                    let (far, way, aside) = if pattern.skin_firm[k] {
+                        on_foot(pattern, skin, k, placed.place)
+                    } else {
+                        patch.get_or_insert_with(around).measure(placed.place)
+                    };
+                    let deep = rest.room - far - pattern.belt(skin, guide, k, placed.place);
+                    let push = deep.min(depths[0]) * rest.share;
+                    if aside <= BESIDE * cut.skin.reach[k] && deep <= depths[1] && push > LEAST {
+                        placed.lean(way, push);
+                        placed.place += way * push;
+                    }
+                }
+            }
         }
     }
 }
@@ -358,6 +442,7 @@ impl Shown {
             lift: vec![Vec3A::ZERO; pattern.cut.samples.len()],
             pinches: Vec::new(),
             tight: Vec::new(),
+            open: Vec::new(),
             raised: vec![Vec3A::ZERO; pattern.prime.len()],
             gaps: Vec::new(),
             tucked: Vec::new(),
@@ -831,6 +916,7 @@ impl Drape {
         let [skirt, coat] = [ground, floor + 0.002].map(|floor| Flat::new(ground, floor));
         shown.hits.clear();
         shown.pinches.clear();
+        shown.open.clear();
         shown.tight.clear();
         shown.lift.fill(Vec3A::ZERO);
         for (s, &(start, end)) in cut.leads.iter().enumerate() {
@@ -1025,11 +1111,24 @@ impl Drape {
                     shown.lift[s] += lift * ((push - done).max(0.0) / push);
                 }
             }
+            if cut.skirt[guide] && surfaces.iter().any(Option::is_some) {
+                let near = surfaces.map(|surface| {
+                    surface.map(|surface| {
+                        let depths = depths(&surface);
+                        (surface, depths)
+                    })
+                });
+                shown.open.push((s as u16, near));
+            }
         }
         shown.raise(pattern);
         let tight = (&shown.pinches[..], &shown.tight[..]);
         let skin = if moves { &shown.skin } else { &self.skin };
         squeeze(pattern, tight, &mut shown.prime, skin);
+        if !shown.hits.is_empty() {
+            let raised = (&shown.busy[..], &shown.raised[..]);
+            give_back(pattern, &shown.open, raised, &mut shown.prime, skin);
+        }
         // This comes after `raise`, because the points there go up together with their
         // neighbours, and also those below an arm.
         self.press(pattern, (skin, &rods), &mut shown.prime, &mut shown.found);
@@ -1047,6 +1146,7 @@ impl Drape {
             shown.follow(pattern, true);
         }
         let skin = if moves { &shown.skin } else { &self.skin };
+        keep_out(pattern, &shown.open, &mut shown.prime, skin);
         self.cover_feet(pattern, skin, &shown.normal, &mut shown.prime);
         for (s, &(start, end)) in cut.flocks.iter().enumerate() {
             let guide = usize::from(cut.samples[s].guide);
