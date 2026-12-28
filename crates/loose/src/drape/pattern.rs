@@ -277,6 +277,8 @@ pub struct Pattern {
     /// The skin at the last piece of each arm, and the skin of each foot.
     pub(super) hands: [Vec<u16>; 2],
     pub(super) feet: [Vec<u16>; 2],
+    /// The pairs of points of a foot that lie next to each other.
+    pub(super) foot_edges: [Vec<[u16; 2]>; 2],
     /// Whether each of them belongs to a foot. A boot is hard, and flesh gives way to it.
     pub(super) skin_firm: Vec<bool>,
     /// The corners of the feet, each with the end of a foot to which it belongs.
@@ -382,6 +384,7 @@ impl Pattern {
             arm_thick: [[0.0; PIECES]; 2],
             hands: Default::default(),
             feet: Default::default(),
+            foot_edges: Default::default(),
             skin_firm: Vec::new(),
             corners: Vec::new(),
             slides: Vec::new(),
@@ -613,6 +616,10 @@ impl Pattern {
             }
             let firm = own().filter(|&k| self.skin_firm[k]).map(|k| k as u16);
             self.feet[limb - 3] = firm.collect();
+            self.foot_edges[limb - 3] = (self.feet[limb - 3].iter())
+                .flat_map(|&a| cut.skin.near[usize::from(a)].map(|b| [a, b]))
+                .filter(|&[a, b]| b != NONE && a < b && self.skin_firm[usize::from(b)])
+                .collect();
             self.find_corners(&cut, limb);
         }
         self.hem = (cut.hangs.iter().enumerate())
@@ -1022,6 +1029,9 @@ impl Pattern {
         }
     }
 }
+
+/// How far the middle of a drawn triangle is from its three points, as a share of the edge.
+pub(super) const MIDDLE: f32 = 0.58;
 
 /// Stands for a piece of the line through a limb that is not there.
 pub(super) const NO_PIECE: u8 = u8::MAX;

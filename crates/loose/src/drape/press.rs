@@ -12,9 +12,9 @@ use super::Drape;
 use super::cut::{LIMBS, NONE};
 use super::fine::{BESIDE, Placed};
 use super::limb::smooth;
-use super::pattern::{Pattern, line, walk};
+use super::pattern::{MIDDLE, Pattern, line, walk};
 use super::skin::{Field, Found, Patch, dot, on_line};
-use super::solve::{AWAY, ends};
+use super::solve::{AWAY, ends, limit};
 use crate::Frame;
 
 /// The slope at which the cloth leaves the arm or the weapon, as the sine, the cosine and the
@@ -263,9 +263,9 @@ impl Drape {
         normals: &[Vec3A],
         prime: &mut [Placed],
     ) {
-        /// The cloth is level this far around a corner, and then it falls off as steeply as
-        /// this, in metres and as a tangent.
-        const LEVEL: f32 = 0.010;
+        /// The cloth is level at least and at most this far around a corner, and then it falls off
+        /// as steeply as this, in metres and as a tangent.
+        const LEVEL: [f32; 2] = [0.010, 0.030];
         const FALLS: f32 = 2.0;
         /// The boot sticks out at most this far. When it sticks out twice as far, it goes
         /// through an opening, and the cloth is not pushed at all. In metres.
@@ -274,6 +274,8 @@ impl Drape {
         const HIDES: f32 = 0.006;
         /// The middle of the foot must lie this far on one side of the cloth, in metres.
         const SIDE: f32 = 0.02;
+        /// A boot is at most this much higher between two of its points, in metres.
+        const ROUND: f32 = 0.01;
         let cut = &pattern.cut;
         if !cut.skirt.contains(&true) {
             return;
@@ -286,13 +288,16 @@ impl Drape {
         let mut hidden: Vec<Option<bool>> = Vec::new();
         let mut points: Vec<(usize, Vec3A, [f32x4; 3], [f32x4; 3])> = Vec::new();
         // How high the corners reach over a place, next to it.
-        let reach = |near: &[[f32x4; 3]], own: &[f32x4; 3], up: &[f32x4; 3]| {
+        // A corner below the middle of a drawn triangle would stick out if the cloth was not level
+        // as far as the three points of the triangle.
+        let reach = |near: &[[f32x4; 3]], at: usize, own: &[f32x4; 3], up: &[f32x4; 3]| {
+            let level = f32x4::splat((MIDDLE * cut.wide[at]).clamp(LEVEL[0], LEVEL[1]));
             let over = (near.iter())
                 .map(|q| {
                     let gap: [f32x4; 3] = std::array::from_fn(|k| q[k] - own[k]);
                     let high = dot(gap, *up);
                     let beside = (dot(gap, gap) - high * high).fast_max(f32x4::ZERO);
-                    let falls = (beside.sqrt() - f32x4::splat(LEVEL)).fast_max(f32x4::ZERO);
+                    let falls = (beside.sqrt() - level).fast_max(f32x4::ZERO);
                     high - f32x4::splat(FALLS) * falls
                 })
                 .fold(f32x4::splat(f32::MIN), f32x4::fast_max);
@@ -312,18 +317,28 @@ impl Drape {
             }
         };
         for limb in 3..LIMBS {
-            let foot: Vec<Vec3A> = (pattern.feet[limb - 3].iter())
+            let mut foot: Vec<Vec3A> = (pattern.feet[limb - 3].iter())
                 .map(|&k| skin.place[usize::from(k)])
                 .filter(|p| p.x < 0.5 * AWAY)
                 .collect();
-            hidden.clear();
-            hidden.resize(foot.len(), None);
             if foot.is_empty() {
                 continue;
             }
             let middle = foot.iter().sum::<Vec3A>() / foot.len() as f32;
             let long = (foot.iter().map(|p| p.distance_squared(middle))).fold(0.0, f32::max);
             let long = long.sqrt();
+            // The points of a foot are farther from each other than the tent is wide at its top. So
+            // the middle between two of them holds it up too. The boot is round there.
+            foot.extend(pattern.foot_edges[limb - 3].iter().filter_map(|edge| {
+                let [a, b] = edge.map(|k| skin.place[usize::from(k)]);
+                let [up_a, up_b] = edge.map(|k| skin.normal[usize::from(k)]);
+                let way = b - a;
+                let round = up_b * way.dot(up_b) - up_a * way.dot(up_a);
+                (a.x < 0.5 * AWAY && b.x < 0.5 * AWAY)
+                    .then(|| 0.5 * (a + b) + limit(round * 0.125, ROUND))
+            }));
+            hidden.clear();
+            hidden.resize(foot.len(), None);
             for (s, &(start, end)) in cut.flocks.iter().enumerate() {
                 if start == end || !cut.skirt[usize::from(cut.samples[s].guide)] {
                     continue;
@@ -338,7 +353,7 @@ impl Drape {
                 if side.abs() < SIDE {
                     continue;
                 }
-                let far = size + LEVEL + 2.0 * OUT;
+                let far = size + LEVEL[1] + 2.0 * OUT;
                 let close = |p: &Vec3A| p.distance_squared(place) < far * far;
                 fours(&mut foot.iter().copied().filter(close), &mut near);
                 if near.is_empty() {
@@ -358,7 +373,7 @@ impl Drape {
                     let (p, rest) = (prime.place, &pattern.prime[at]);
                     let ([px, py, pz], up) = (p.to_array(), way.to_array().map(f32x4::splat));
                     let own = [px, py, pz].map(f32x4::splat);
-                    if reach(&near, &own, &up) + rest.room > 0.0 {
+                    if reach(&near, at, &own, &up) + rest.room > 0.0 {
                         points.push((at, way, own, up));
                     }
                 }
@@ -375,7 +390,7 @@ impl Drape {
                 fours(&mut seen, &mut near);
                 for &(at, way, own, up) in &points {
                     let rest = &pattern.prime[at];
-                    let over = reach(&near, &own, &up) + rest.room;
+                    let over = reach(&near, at, &own, &up) + rest.room;
                     if over > 0.0 {
                         let share = ((2.0 * OUT - over) / OUT).clamp(0.0, 1.0);
                         prime[at].place += way * (over * share * counts.abs() * rest.share);
