@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use net::session::cells_msg::MAX_GATES;
 use net::session::places;
 use sim::interest::{AddedInterest, Doors, SeatInterest};
 use sim::notice::Notice;
@@ -41,8 +42,9 @@ pub struct Leaving {
 pub struct UniverseView {
     /// The frames of the active cells.
     pub frames: BTreeMap<CellId, CellFrame>,
-    /// Every portal at rest (`Portal::at_rest`). It is the same list as before
-    /// until a portal changes.
+    /// The portals at rest (`Portal::at_rest`). It is the same list as before until a
+    /// portal changes. Of a cell with more than [`MAX_GATES`] portals it has those that are
+    /// closest to a player's character. The universe lets everybody through the others too.
     pub portals: Arc<[Portal]>,
     /// The active cells that the universe itself makes, stores and ends, each with
     /// the cell of the game that it is like (`Universe::living_cells`).
@@ -120,6 +122,45 @@ fn places(
         .collect()
 }
 
+/// The numbers of the portals that the players are not told, because one of their cells has
+/// more than [`MAX_GATES`]. Many ships with rooms can stand in one area, and each has a ramp.
+/// The portals that are farthest from the characters of `seats` are left out. A character
+/// counts on both sides of a portal, so whoever is in a ship knows the way out of it.
+fn left_out(
+    portals: &[Portal],
+    snapshots: &BTreeMap<CellId, Arc<Snapshot>>,
+    seats: &[Seat],
+) -> BTreeSet<u32> {
+    let mut left_out = BTreeSet::new();
+    if portals.len() <= MAX_GATES {
+        return left_out;
+    }
+    let far = |portal: &Portal| {
+        let sides = [portal.spec.cell_a, portal.spec.cell_b].into_iter();
+        let ways = sides.filter_map(|cell| Some((snapshots.get(&cell)?, portal.middle(cell)?)));
+        let bodies = ways.flat_map(|(there, middle)| {
+            let bodies = seats.iter().filter_map(|seat| there.body(*seat));
+            bodies.filter_map(move |body| {
+                let at = body.player.as_ref()?.origin;
+                Some((0..3).map(|axis| (at[axis] - middle[axis]).powi(2)).sum())
+            })
+        });
+        bodies.fold(f32::INFINITY, f32::min)
+    };
+    let mut of_cells: BTreeMap<CellId, Vec<(f32, u32)>> = BTreeMap::new();
+    for portal in portals {
+        let entry = (far(portal), portal.spec.id);
+        for cell in [portal.spec.cell_a, portal.spec.cell_b] {
+            of_cells.entry(cell).or_default().push(entry);
+        }
+    }
+    for mut of_cell in of_cells.into_values() {
+        of_cell.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        left_out.extend(of_cell.iter().skip(MAX_GATES).map(|(_, id)| *id));
+    }
+    left_out
+}
+
 /// Reads views, one after the other.
 #[derive(Debug, Default)]
 pub struct Viewer {
@@ -157,7 +198,7 @@ impl Viewer {
         let events = universe.take_mod_events();
         let copy = asks.copy.then(|| Box::new(universe.checkpoint()));
         let universe = &*universe;
-        self.keep_portals(universe);
+        self.keep_portals(universe, snapshots, &asks.seats);
         let living = universe.living_cells();
         let is_area = |cell: &CellId| {
             let frame = universe.frames().get(cell);
@@ -182,7 +223,7 @@ impl Viewer {
             wanted_modules,
             departing,
             gates: (asks.seats.iter())
-                .map(|seat| (*seat, doors.gates(*seat, snapshots)))
+                .map(|seat| (*seat, self.told(doors.gates(*seat, snapshots))))
                 .collect(),
             places: places(universe, snapshots, &asks.seats),
             interest: interest.then(|| asks.seats.iter().map(of_seat).collect()),
@@ -205,11 +246,27 @@ impl Viewer {
         }
     }
 
+    /// Those of `gates` whose portals the players know.
+    fn told(&self, mut gates: Vec<u32>) -> Vec<u32> {
+        gates.retain(|gate| self.portals.iter().any(|portal| portal.spec.id == *gate));
+        gates
+    }
+
     /// Makes the list of portals again if one of them changed.
-    fn keep_portals(&mut self, universe: &Universe) {
+    fn keep_portals(
+        &mut self,
+        universe: &Universe,
+        snapshots: &BTreeMap<CellId, Arc<Snapshot>>,
+        seats: &[Seat],
+    ) {
         let frames = universe.frames();
+        let left_out = left_out(universe.portals(), snapshots, seats);
         // A portal of a cell without a frame leads nowhere yet.
-        let at_rest = || (universe.portals().iter()).filter_map(|portal| portal.at_rest(frames));
+        let at_rest = || {
+            (universe.portals().iter())
+                .filter(|portal| !left_out.contains(&portal.spec.id))
+                .filter_map(|portal| portal.at_rest(frames))
+        };
         if !at_rest().eq(self.portals.iter().cloned()) {
             self.portals = at_rest().collect();
         }

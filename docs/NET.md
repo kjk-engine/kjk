@@ -588,9 +588,14 @@ needs (`Server::set_interest`).
   one cell that those players see, and it changes nothing for a player in the
   cell form. When the gates of a player change, that player's next 4 sends go
   without this wait, because the gates are in the same datagram.
-- Too large cells: a cell with more than 200 creatures that can fight, or with
-  more than 8 portals, is sent to nobody (`ServerEvent::CellRefused`). The
-  creatures are counted once, when the cell begins to run.
+- Too large cells: a cell with more than 200 creatures that can fight is sent to
+  nobody (`ServerEvent::CellRefused`). The creatures are counted once, when the cell
+  begins to run.
+- Many portals: the players are told at most 8 portals of a cell. A cell can have more of
+  them when many ships with rooms have landed in one area. The host then tells the 8 that
+  are closest to a player's character (`universe_host::view`). A character can also go
+  through one of the others. The client does not predict that crossing, so it corrects
+  the character once.
 - Hidden entities: `AddedInterest::hidden` lists for each player the entities that
   the player may not know of. `Server::set_hidden` is told before a player joins,
   so the first keyframe does not name them either. The list works in both forms
