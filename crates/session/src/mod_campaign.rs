@@ -235,14 +235,22 @@ fn owner(of: ReputationOwner) -> Belonging {
 }
 
 /// The length of a tick in the trials.
-const TICK_MS: u32 = 8;
+pub(crate) const TICK_MS: u32 = 8;
+
+/// A library without a script. The code of mods runs only where there is one.
+pub(crate) fn no_scripts() -> Result<sim::script::Library, String> {
+    let catalog = script_ncs::catalog::Catalog::parse("").map_err(|why| why.to_string())?;
+    Ok(sim::script::Library::new(
+        catalog,
+        BTreeMap::new(),
+        Default::default(),
+    ))
+}
 
 /// An empty area with one player, in which the code of `mods` runs.
-fn empty_area(mods: &Arc<ProfileMods>) -> Result<sim::SimWorld, String> {
-    let catalog = script_ncs::catalog::Catalog::parse("").map_err(|why| why.to_string())?;
-    let library = sim::script::Library::new(catalog, BTreeMap::new(), Default::default());
+pub(crate) fn empty_area(mods: &Arc<ProfileMods>) -> Result<sim::SimWorld, String> {
     let level = sim::determinism::proving_ground()
-        .with_scripts(library)
+        .with_scripts(no_scripts()?)
         .with_stage_plugins(Vec::new())
         .with_mods(Some(mods.clone()));
     sim::SimWorld::new(sim::WorldConfig::one_seat(), level)
@@ -311,6 +319,12 @@ fn sync_warnings(cost: &sim::events::ModCost) -> Vec<String> {
     restless.chain(large).collect()
 }
 
+/// The functions of a system.
+pub(crate) const OF_SYSTEMS: [&str; 2] = [
+    mod_abi::campaign::EXPORT_SYSTEM_TICK,
+    mod_abi::campaign::EXPORT_TIME_ADVANCE,
+];
+
 /// Runs the systems of `mods` for some periods in an empty area with one player, and then after
 /// a skip of a day. Gives a warning for each one that fails, that is late or that uses more than
 /// half of a limit. `kjk mod check` shows them. A profile without systems is not run.
@@ -354,17 +368,16 @@ pub fn tried(mods: &Arc<ProfileMods>) -> Result<Vec<String>, String> {
                 cadence.name()
             ));
         }
-        let (fuel, calls) = (cadence.fuel(), cadence.calls());
-        if tally.most_fuel > fuel / 2 {
+        let calls = cadence.calls();
+        // `mod_trials::calls_tried` tells of the other functions.
+        let mut of_system = cost.heavy.clone();
+        of_system.retain(|function, _| OF_SYSTEMS.contains(function));
+        for text in sim_core::costs::heavy_calls(&of_system) {
             let way = match calls {
                 1 => "Do less in one call, or choose a slower cadence",
                 _ => "Go on in the next call (`SYSTEM_MORE`)",
             };
-            warnings.push(format!(
-                "{id}: a call of the system used {} units of fuel, and one call has {fuel} with the cadence \"{}\". Stay below half of it. {way}",
-                tally.most_fuel,
-                cadence.name()
-            ));
+            warnings.push(format!("{id}: {text}. {way}"));
         }
         if cadence != Cadence::EveryTick && tally.most_calls > calls / 2 {
             warnings.push(format!(

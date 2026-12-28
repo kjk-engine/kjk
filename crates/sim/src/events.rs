@@ -133,6 +133,15 @@ pub struct ModCost {
     pub characters: sim_core::craft::CraftTally,
     /// The changes of the mod's synced components.
     pub synced: SyncTally,
+    /// The functions that used more than half of what one call may use.
+    pub heavy: sim_core::costs::Heavy,
+}
+
+impl ModCost {
+    /// What to tell the modder about the functions in [`Self::heavy`], one sentence for each.
+    pub fn heavy_calls(&self) -> Vec<String> {
+        sim_core::costs::heavy_calls(&self.heavy)
+    }
 }
 
 /// How many bytes of synced components (`sync = "all_peers"`) one mod should change in a second,

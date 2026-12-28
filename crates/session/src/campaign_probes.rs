@@ -408,16 +408,28 @@ fn markets(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Strin
     ))
 }
 
-/// What `kjk mod check` says about a system that works well and about one that needs three of
-/// its four calls.
+/// What `kjk mod check` says about a system that works well, about one that needs three of its
+/// four calls, and about a script that works until its limit when it hears an event.
 fn trials(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let tried = |root: PathBuf| crate::mod_campaign::tried(&Arc::new(opened(&[root])?));
     let good = tried(economy(scratch, modules)?)?;
     let busy = tried(broker(scratch, modules)?)?;
-    let is_right = good.is_empty() && busy.len() == 1 && busy[0].contains("needs 3 calls");
+    let calls = |root: PathBuf| crate::mod_trials::calls_tried(&Arc::new(opened(&[root])?));
+    let light = calls(economy(scratch, modules)?)?;
+    let manifest = "[events.subscribe]\n\"barter.*\" = true\n[scripts]\nentry = \"main.rhai\"\n";
+    let script = scratch.script("toiler", manifest, "fn on_event(ctx) { loop { } }")?;
+    let heavy = calls(script)?;
+    let is_right = good.is_empty()
+        && busy.len() == 1
+        && busy[0].contains("needs 3 calls")
+        && light.is_empty()
+        && heavy.len() == 1
+        && heavy[0].starts_with("toiler: one call of `the script` used");
     Ok((
         is_right,
-        format!("Dynamic Economy: {good:?}. The test module: {busy:?}"),
+        format!(
+            "Dynamic Economy: {good:?} and {light:?}. The test module: {busy:?}. A script without an end: {heavy:?}"
+        ),
     ))
 }
 

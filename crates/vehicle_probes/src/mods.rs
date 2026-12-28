@@ -251,6 +251,56 @@ pub(crate) fn last_fault(drive: &mut Drive, id: &str) -> Option<String> {
     cost.events.last_fault
 }
 
+/// What `kjk mod check` says after the vehicles of the samples fought for a moment, and after those
+/// of a mod whose handling model works until its fuel is gone.
+fn tried(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
+    const TOILS: &str = r#"
+schema = 1
+[[records]]
+record = "mechanic:handling/toils"
+[records.fields]
+model = "mechanic:toils"
+[[records]]
+record = "mechanic:vehicle/toils"
+[records.fields]
+name = "Toils"
+mass_kg = 300
+hull = [{ at = [0.0, 0.0, 0.0], half = [1.5, 0.5, 0.4] }]
+tuning = { air = "mechanic:handling/toils" }
+[records.fields.seats.pilot]
+kind = "pilot"
+at = [0.0, 0.0, 0.4]
+channels = ["flight"]
+open = true
+"#;
+    let says = |root: PathBuf| {
+        let roots = [root];
+        let profile = Profile::of(&roots)?;
+        let (_, patches) = opened(&roots)?;
+        let own: Vec<String> = (patches.iter().flat_map(|(_, patches)| patches))
+            .map(|patch| patch.record.to_string())
+            .collect();
+        let is_own = |name: &str| own.iter().any(|own| own == name);
+        let catalog = Arc::new(profile.catalog);
+        session::mod_trials::vehicles_tried(&profile.hooks, &catalog, is_own)
+    };
+    let mut good = says(racer(scratch, modules)?)?;
+    good.extend(says(sample(scratch, "cloak", &modules.cloak)?)?);
+    good.extend(says(sample(scratch, "customs", &modules.customs)?)?);
+    let toils = mechanic(
+        scratch,
+        modules,
+        &format!("{MODELS}[vehicle.handling.toils]\n"),
+    )?;
+    std::fs::write(toils.join("records/toils.rec.toml"), TOILS).map_err(|why| why.to_string())?;
+    let bad = says(toils)?;
+    let is_named = |text: &String| text.contains("kjk_handling") && text.starts_with(MECHANIC);
+    Ok((
+        good.is_empty() && bad.len() == 1 && bad.iter().all(is_named),
+        format!("The samples: {good:?}. The mod that uses all of its fuel: {bad:?}"),
+    ))
+}
+
 /// The racer floats, speeds up, turns with one engine, brakes, and its engines get hot.
 fn drives(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let profile = Profile::of(&[racer(scratch, modules)?])?;
@@ -1509,10 +1559,11 @@ type Check = fn(&Scratch, &Modules) -> Result<(bool, String), String>;
 
 /// The checks whose names contain one of the words in `only`. Without a word it is all of them.
 pub fn probes(modules: &Modules, only: &[String]) -> Checks {
-    let all: [(&'static str, Check); 34] = [
+    let all: [(&'static str, Check); 35] = [
         ("a module drives a racer", drives),
         ("a racer goes on after a load and in prediction", repeats),
         ("a handling model that goes wrong", goes_wrong),
+        ("the trial of kjk mod check", tried),
         ("a module changes what hits do", hurts),
         ("wrong handling models are refused", refused),
         ("a module hides a ship", hides),

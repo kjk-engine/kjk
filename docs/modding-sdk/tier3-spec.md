@@ -257,7 +257,7 @@ on_time_advance = true
 
 A mod should stay below half of each limit. `kjk mod check` runs the system for a short time in an
 empty area, and warns when it uses more than half of the fuel of a call or of the calls of a
-period.
+period. The section "Half of every limit" says how it tries the other functions.
 
 `mod_abi::campaign::work` reads the arguments of both functions.
 
@@ -719,9 +719,31 @@ and never time, so every computer in co-op reaches them at the same point.
 A read of the host costs fuel too. Gathering many ships or many rows of a table is often most of the
 work of a mod. The prices are in `docs/WASM.md`.
 
-A mod cannot count on the whole limit, because other mods use it as well. Stay below half of the
-limits of a call, and let a function run no more often than it has to. The console command
-`mods costs` shows the calls, the fuel and the time of each mod, and what was left out.
+A mod cannot count on the whole limit, because other mods use it as well. Let a function run no
+more often than it has to. The console command `mods costs` shows the calls, the fuel and the time
+of each mod, and what was left out.
+
+### Half of every limit
+
+Every function of a mod should use less than half of the fuel that one call may use, and a script
+less than half of its operations. A later version of the module host can count more fuel for the
+same work. A mod that stays below half goes on working then.
+
+`kjk mod check` tries the code of a mod for a moment and names each function that uses more than
+half.
+
+- Each event that the mod asks for comes once, without its facts.
+- The player gets one row of each component for characters.
+- A store asks for the prices of 64 goods.
+- The vehicles and the ships that the mod adds or changes fight against others of the same kind for
+  10 seconds, in space and over flat ground. The pilots, the turrets, the missiles, the parts and
+  the sensors work in this fight.
+- A view module draws 8 frames with 40 characters and 40 ships.
+
+The check does not try anything while a module is not built, or while another mod is missing that
+the mod needs. The trial does not know what a mod waits for, so a function can use more in the
+game. The game writes the same words into its log when a function uses more than half. `mods costs`
+lists these functions too.
 
 `docs/wasm-host-findings.md` has the measurements behind these numbers.
 

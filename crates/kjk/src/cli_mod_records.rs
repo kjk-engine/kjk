@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use record::{
     ContentFiles, ContentRecords, ModManifest, ModSource, RECORD_SCHEMA, RecordPatch,
@@ -156,12 +157,14 @@ const TRIED_SECTORS: u32 = 3;
 /// Checks the records of new content in `patches` and the `files` that they name,
 /// together with those of kjk and what the modules of `mods` work out, which is in `plugins`. The
 /// error has a line for each wrong field. What works but is probably not wanted comes back as
-/// warnings.
+/// warnings. The vehicles of a mod whose module works for vehicles fight for a moment, with the
+/// numbers of `rules`.
 pub(crate) fn check(
     game: Game,
     patches: &[(String, RecordPatch)],
     files: ContentFiles,
     (mods, plugins): (&[record::SolvedMod], &Plugins),
+    rules: &rules::RuleBook,
 ) -> Result<Vec<String>, String> {
     let content: Vec<(String, Vec<RecordPatch>)> = (patches.iter())
         .filter(|(_, patch)| patch.record.is_content())
@@ -217,7 +220,48 @@ pub(crate) fn check(
         warnings.extend(loose);
     }
     warnings.extend(loose_channels(mods, &vehicles));
+    warnings.extend(vehicles_tried(mods, vehicles, &own, rules)?);
     Ok(warnings)
+}
+
+/// The functions that a fight between vehicles calls.
+const OF_VEHICLES: [&str; 9] = [
+    mod_abi::vehicle::EXPORT_HANDLING,
+    mod_abi::vehicle::EXPORT_CRAFT_DAMAGE,
+    mod_abi::vehicle::EXPORT_PART_TICK,
+    mod_abi::pilots::EXPORT_PILOT_PLAN,
+    mod_abi::pilots::EXPORT_PILOT_DECIDE,
+    mod_abi::pilots::EXPORT_TURRET_CHOOSE,
+    mod_abi::pilots::EXPORT_MISSILE_GUIDE,
+    mod_abi::providers::EXPORT_SPACE_SENSORS,
+    mod_abi::providers::EXPORT_SPACE_DETAIL,
+];
+
+/// A warning for each function for vehicles that uses more than half of its fuel in a short fight.
+/// Nothing is tried while a module is not built or while a mod is missing that `mods` need.
+fn vehicles_tried(
+    mods: &[record::SolvedMod],
+    vehicles: VehicleCatalog,
+    own: &[String],
+    rules: &rules::RuleBook,
+) -> Result<Vec<String>, String> {
+    let of_vehicles = |of: &record::SolvedMod| {
+        let mut hooks = of.manifest.wasm.iter().flat_map(|wasm| &wasm.hooks);
+        hooks.any(|(hook, _)| OF_VEHICLES.contains(&hook.as_str()))
+    };
+    let listed: Vec<(&ModManifest, &Path)> = (mods.iter())
+        .map(|of| (&of.manifest, of.root.as_path()))
+        .collect();
+    // A profile has the mods that its mods need. A mod that is checked alone may lack them.
+    let is_whole = mods.len() > 1 || mods.iter().all(|of| of.manifest.requires_mods.is_empty());
+    let missing = crate::cli_mod_wasm::missing(&listed, &crate::cli_mod_wasm::never);
+    if !is_whole || !mods.iter().any(of_vehicles) || !missing.is_empty() {
+        return Ok(Vec::new());
+    }
+    let roots: Vec<PathBuf> = mods.iter().map(|of| of.root.clone()).collect();
+    let mounted = Arc::new(session::mod_hooks::opened(&roots, rules)?);
+    let is_own = |name: &str| own.iter().any(|own| own == name);
+    session::mod_trials::vehicles_tried(&mounted, &Arc::new(vehicles), is_own)
 }
 
 /// The keys of `mods` that belong to a channel which no seat has, and the seats with a channel of

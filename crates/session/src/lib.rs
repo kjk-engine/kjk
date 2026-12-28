@@ -43,6 +43,7 @@ mod mod_pilots;
 pub mod mod_plugins;
 pub mod mod_scripts;
 pub mod mod_space;
+pub mod mod_trials;
 pub mod mod_vehicles;
 pub mod odyssey_anim;
 pub use minigame::probes as minigame_probes;

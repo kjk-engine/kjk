@@ -829,10 +829,15 @@ impl SimWorld {
             let own = hooks.costs.get(index);
             let of_models = models.iter().filter(|model| model.mod_index == *index);
             let meters = own.into_iter().chain(of_models.map(|model| &model.meter));
+            let mut heavy = sim_core::costs::Heavy::new();
+            for meter in meters.clone() {
+                sim_core::costs::join_heavy(&mut heavy, meter.heavy());
+            }
             crate::events::ModCost {
                 mod_index: *index,
                 mod_id: id.clone(),
                 cost: meters.map(|meter| meter.read()).sum(),
+                heavy,
                 events: tallies
                     .0
                     .get(index)
