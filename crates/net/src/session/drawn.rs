@@ -411,6 +411,10 @@ impl Track {
     /// Where the craft is at `time_ms`.
     fn at(&self, time_ms: u64) -> RigidState {
         let ahead = i64::try_from(time_ms).unwrap_or(0) - i64::try_from(self.time_ms).unwrap_or(0);
+        // Even a turn of nothing can change the last bit of the rotation.
+        if ahead == 0 {
+            return self.body;
+        }
         let seconds = ahead.clamp(-MOST_AHEAD_MS, MOST_AHEAD_MS) as f64 / 1_000.0;
         let RigidState {
             pos,
