@@ -137,15 +137,11 @@ Once per clone, install the git hooks:
 ```bash
 cargo xtask hooks            # git config core.hooksPath .githooks
 cargo xtask publish-check    # what the pre-commit hook runs
-cargo xtask lint             # what the pre-push hook runs
+cargo fmt --all -- --check   # what the pre-push hook runs
 ```
 
-`cargo xtask lint` runs the format check, and clippy on the crates that the
-branch changes compared with `origin/main`. It turns on every feature of those
-crates except `dlss`, which needs NVIDIA's SDK. It checks `approved_tests`
-without its optional features, because they compile the whole game. CI checks
-both. The setting is a relative path,
-so every worktree uses the hooks of its own branch.
+The setting is a relative path, so every worktree uses the hooks of its own
+branch.
 
 The `Makefile` wraps the same commands (`make run`, `make publish-check`,
 `make hooks`, and `make duo` for `cargo xtask duo`, `NET.md`) for machines

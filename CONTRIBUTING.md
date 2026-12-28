@@ -92,10 +92,9 @@ cargo fmt --all -- --check \
   && cargo test --release -p approved_tests --test approved -- <name>
 ```
 
-At every push, the pre-push hook runs `cargo xtask lint`. It runs the format
-check, and clippy on the crates that your branch changes. You can also run it
-yourself. CI runs clippy on the whole workspace and all the approved tests on
-every pull request, so you do not need to run those before each commit.
+At every push, the pre-push hook runs the format check again. CI runs clippy on
+the whole workspace and all the approved tests on every pull request, so you do
+not need to run those yourself.
 
 The tests build the layers with the `probes` feature, and the default `kjk`
 builds them without it, so the two builds don't share the sim. CI runs the

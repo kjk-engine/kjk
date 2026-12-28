@@ -56,14 +56,11 @@ projects read are named in `README.md` and `NOTICE`, and belong there.
 * **At every commit**, the pre-commit hook runs `cargo xtask publish-check`. It
   searches the files in the git index for the forbidden shapes. Passing it
   proves only that those shapes are absent.
-* **At every push**, the pre-push hook runs `cargo xtask lint`. It runs the
-  format check, and clippy on the crates that the branch changes. A failure
-  stops the push. Fix the error and push again.
-  - The first run in a worktree also compiles the dependencies. When the branch
-    changes a large crate, such as `game`, run `cargo xtask lint` in the
-    background first. The push then takes seconds.
-  - Do not skip the hook with `--no-verify` because a check failed. Use it only
-    when the check cannot run on that machine, and say so in the pull request.
+* **At every push**, the pre-push hook runs the format check. A failure stops
+  the push. Run `cargo fmt --all`, commit the result and push again.
+  - The hook does not run clippy, and you do not need to run it either. CI runs
+    it on every pull request.
+  - Do not skip the hook with `--no-verify` because the check failed.
   - The hook runs once `cargo xtask hooks` has been run in the clone.
 * **On every pull request**, also on drafts, CI runs clippy on the whole
   workspace and all the approved tests. Do not run either of these before each
