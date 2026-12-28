@@ -3352,17 +3352,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             var rt_sun2_vis = rt_di.sun2_vis;
 @if(SKIPS_PREPASS) {
             // Only a surface that the prepass leaves out can miss its light
-            // here. No visible pixel of another surface comes in. With this
-            // branch in its shader, though, such a surface was black along its
-            // edges on Apple's GPUs, whether or not the branch traced a ray.
-            if rt_di.weight < 0.05 {
-                rt_fitted = vec3<f32>(0.0);
-                rt_dom = vec3<f32>(0.0);
-                let fb_res = fitted_lights(in.world_position.xyz, geom_normal, geom_normal, geom_normal, raw_has_normal, room, near, 1.0, 1.0, 0.0, true, false, true, view_dir, pbr.roughness, pbr.f0);
-                rt_fitted = fb_res.lit * room_gain;
-                rt_sun1_vis = 1.0;
-                rt_sun2_vis = 1.0;
-            }
+            // here, and takes the lights without their shadows. This must not
+            // be a branch: where some pixels of a group entered it, Apple's
+            // GPUs lost the light of the others. People and walls had black
+            // blocks along their edges, and blended moss had holes.
+            let missed = rt_di.weight < 0.05;
+            let fb_res = fitted_lights(in.world_position.xyz, geom_normal, geom_normal, geom_normal, raw_has_normal, room, near, 1.0, 1.0, 0.0, true, false, true, view_dir, pbr.roughness, pbr.f0);
+            rt_fitted = select(rt_fitted, fb_res.lit * room_gain, missed);
+            rt_dom = select(rt_dom, vec3<f32>(0.0), missed);
+            rt_sun1_vis = select(rt_sun1_vis, 1.0, missed);
+            rt_sun2_vis = select(rt_sun2_vis, 1.0, missed);
 }
 @if(SUN_STENCIL) {
             rt_sun1_vis *= sun_stencil(in.world_position.xyz);
