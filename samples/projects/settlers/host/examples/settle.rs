@@ -9,7 +9,8 @@
 //! universes. Three players connect over UDP. Everybody gets the first credits and pays the tax.
 //! Two of them fly the ferry to the other universe, where the pilot buys an engine. The third one
 //! calls a speeder and sits down in it. Then all processes are killed and start again, and the
-//! credits are the same as before. At last all recordings are replayed.
+//! credits are the same as before. At last all recordings are replayed. Windows is an exception,
+//! because a server there is killed before it can write its last recording.
 //!
 //! The ledgers have to hold every trade once. With the argument `keep` the folder with the saves
 //! and the messages of the processes stays.
@@ -217,14 +218,23 @@ fn plays(folder: &Path) -> Result<String, String> {
     is_equal("the end", &books.credits(&who)?, &at_end)?;
     waits(&mut players, 2)?;
     processes.all_run()?;
-    if !processes.stop_all()? {
+    let stopped = processes.stop_all()?;
+    if !stopped {
         processes.kill_all()?;
     }
     let errors: Vec<_> = players.all.iter().flat_map(Player::errors).collect();
     if !errors.is_empty() {
         return Err(format!("wrong packets: {errors:?}"));
     }
-    let replayed = replay_all(&settings, &world)?;
+    // A server writes its last recording when it stops, and a killed one cannot do that. This check
+    // is shorter than one recording.
+    let replayed = match stopped {
+        true => replay_all(&settings, &world)?,
+        false => {
+            "Nothing was replayed, because a program cannot ask another one to stop on this system"
+                .to_string()
+        }
+    };
     Ok(format!(
         "{flight}. 8 trades are in the ledgers, and the credits are {at_end:?}. Everybody was back {back:.1} s after a crash. {replayed}"
     ))

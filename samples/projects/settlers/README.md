@@ -14,7 +14,9 @@ a project makes a server program of its own, and how that program approves the t
 - **The ferry** has ten seats and a room inside. It jumps from one star system to the other, and all
   who are aboard come along.
 - **The datapad** opens with Shift+P. It shows the credits and has buttons for the speeder, an engine
-  and the tax of the town. A settler gets 1,000 credits when they open it for the first time.
+  and the tax of the town. A settler gets 1,000 credits when they open it for the first time. The town
+  knows this settler from then on, which is one point of fame. The fame travels along to the other
+  universe, so nobody gets the credits a second time there.
 - **The speeder** comes when its settler calls it, and it goes away again with another button. Nobody
   can send it away while somebody sits in it. There is also a bantha, which is an animal that
   settlers can ride.
@@ -54,5 +56,6 @@ It starts the directory and both universes, and three players connect. Everybody
 credits and pays the tax. Two of them fly the ferry to the other universe, where the pilot buys an
 engine and has too few credits for a second one. The third one calls a speeder and sits down in it.
 Then all processes are killed and start again. Everybody comes back, and the pilot pays the tax a
-second time. At the end the ledgers have eight trades with the right credits, and all recordings give
-the same result again.
+second time. At the end the ledgers have eight trades with the right credits. On Linux and macOS all
+recordings then give the same result again. On Windows the check kills the servers at the end, so
+they cannot write their last recording and nothing is replayed.
