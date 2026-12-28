@@ -5109,6 +5109,7 @@ dependencies = [
  "space_api",
  "space_builtin",
  "space_kotor",
+ "sysinfo",
  "toml_edit",
  "universe_host",
  "vehicle_api",

@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use net::NetTime;
-use sim::action::{Action, Goal, ScreenUse, TableRow};
+use sim::action::{Action, Goal, TableRow};
 use sim::handoff::HandoffId;
 use sim::hooks::{Hooks, ModHooks};
 use sim::{
@@ -38,6 +38,10 @@ use universe_host::storage::Files;
 use super::{Player, Players, Processes, Role, settings};
 use crate::run::Say;
 use crate::{Ports, Settings, World, run};
+
+mod steady;
+
+pub use steady::stays_level;
 
 /// The mod with which the players pay each other.
 const BANK: &str = "kjk.endurance";
@@ -67,6 +71,17 @@ pub struct Plan {
     pub lasts: Duration,
     pub players: u8,
     pub seed: u64,
+}
+
+impl Plan {
+    /// The number of the players, when the check can be done with them.
+    fn crowd(&self) -> Result<usize, String> {
+        let count = usize::from(self.players);
+        match count >= 6 && count.is_multiple_of(2) {
+            true => Ok(count),
+            false => Err("the check needs an even number of players, and at least 6".to_string()),
+        }
+    }
 }
 
 /// [`Ports`] with the bank.
@@ -273,6 +288,21 @@ impl Count {
         Ok(count)
     }
 
+    /// What is there after everybody has begun. It is an error when it is not what `plan` says.
+    fn at_start(settings: &Settings, world: &Bank, plan: &Plan) -> Result<Self, String> {
+        let first = Self::of(settings, world)?;
+        let right = i64::from(plan.players) * FIRST_CREDITS;
+        let crowd = usize::from(plan.players) + usize::from(settings.ships) * UNIVERSES.len();
+        match first.credits() == right && first.places.len() == crowd {
+            true => Ok(first),
+            false => Err(format!(
+                "at the start there are {} credits instead of {right}, and {} ships and characters instead of {crowd}",
+                first.credits(),
+                first.places.len()
+            )),
+        }
+    }
+
     fn add_universe(&mut self, nth: u16, universe: &mut Universe) -> Result<(), String> {
         for cell in universe.active_cell_ids() {
             if let Some(one) = universe.cell_mut(cell) {
@@ -385,6 +415,8 @@ struct Cast {
     on_foot: BTreeSet<usize>,
     /// How often somebody stood up in a ship.
     stood_up: u32,
+    /// When each player played the own character the last time.
+    played_at: Vec<NetTime>,
 }
 
 impl Cast {
@@ -409,6 +441,7 @@ impl Cast {
             paid: 0,
             on_foot: BTreeSet::new(),
             stood_up: 0,
+            played_at: vec![NetTime(0); players],
         }
     }
 
@@ -502,6 +535,16 @@ impl Cast {
             .collect()
     }
 
+    fn note_who_plays(&mut self, players: &[Player], now: NetTime) {
+        let characters = players.iter().zip(&self.characters);
+        for ((one, own), at) in characters.zip(&mut self.played_at) {
+            // Everybody has the whole time at the beginning.
+            if *at == NetTime(0) || one.plays(now) && one.character() == Some(*own) {
+                *at = now;
+            }
+        }
+    }
+
     /// Now and then each player pays another one, who can also be in the other universe.
     fn pay(&mut self, players: &mut [Player], now: NetTime, random: &mut SimRng) {
         for (nth, player) in players.iter_mut().enumerate() {
@@ -516,7 +559,7 @@ impl Cast {
                 table: "characters".to_string(),
                 key: i64::from(self.characters[other].0),
             };
-            player.presses(PAY, Some(row), 1 + random.below(MOST_PAID) as i32);
+            player.presses_at_desk(PAY, Some(row), 1 + random.below(MOST_PAID) as i32);
             self.paid += 1;
         }
     }
@@ -528,21 +571,9 @@ impl Player {
         self.character().is_some() && now.since(self.newest.1) < FRESH_US
     }
 
-    fn presses(&mut self, control: &str, row: Option<TableRow>, number: i32) {
-        let uses = [
-            // The host forgets it when the player goes to another universe.
-            ScreenUse::Opened {
-                screen: DESK.to_string(),
-            },
-            ScreenUse::Press {
-                control: control.to_string(),
-                row,
-                number,
-            },
-        ];
-        for used in uses {
-            self.client.act(Action::UseScreen(Box::new(used)));
-        }
+    fn presses_at_desk(&mut self, control: &str, row: Option<TableRow>, number: i32) {
+        self.opens(DESK);
+        self.presses(control, row, number);
     }
 
     fn closest_ship_but(&self, taken: &BTreeSet<SimId>) -> Option<SimId> {
@@ -729,10 +760,7 @@ impl Fate {
 /// The check. The answer says what happened in it.
 pub fn endures(plan: &Plan, say: Say<'_>) -> Result<String, String> {
     let begun = Instant::now();
-    let count = usize::from(plan.players);
-    if count < 6 || count % 2 == 1 {
-        return Err("the check needs an even number of players, and at least 6".to_string());
-    }
+    let count = plan.crowd()?;
     let settings = settings(&plan.folder, plan.players)?;
     let world = Bank::new(&settings)?;
     let mut random = SimRng::new(plan.seed, 0);
@@ -759,20 +787,12 @@ pub fn endures(plan: &Plan, say: Say<'_>) -> Result<String, String> {
     if !fate.processes.stop_all()? {
         fate.processes.kill_all()?;
     }
-    let first = Count::of(&settings, &world)?;
-    let right = i64::from(plan.players) * FIRST_CREDITS;
-    let crowd = count + usize::from(settings.ships) * UNIVERSES.len();
-    if first.credits() != right || first.places.len() != crowd {
-        return Err(format!(
-            "at the start there are {} credits instead of {right}, and {} ships and characters instead of {crowd}",
-            first.credits(),
-            first.places.len()
-        ));
-    }
+    let first = Count::at_start(&settings, &world, plan)?;
     say(&format!(
-        "{count} players in {} crews, {} ships and {right} credits are there",
+        "{count} players in {} crews, {} ships and {} credits are there",
         cast.crews.len(),
-        settings.ships * 2
+        settings.ships * 2,
+        first.credits()
     ));
 
     let mut rounds = 0;
@@ -832,7 +852,7 @@ fn begin(players: &mut Players, cast: &mut Cast) -> Result<(), String> {
         if now >= asks_at {
             asks_at = now.plus(500_000);
             for player in all {
-                player.presses(BEGIN, None, 0);
+                player.presses_at_desk(BEGIN, None, 0);
             }
         }
     };

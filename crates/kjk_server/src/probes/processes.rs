@@ -98,6 +98,12 @@ impl Processes {
         same.map(|one| one.number).collect()
     }
 
+    /// The numbers by which the computer knows the processes, each with its role.
+    pub fn ids(&self) -> Vec<(Role, u32)> {
+        let all = self.running.iter();
+        all.map(|one| (one.role, one.child.id())).collect()
+    }
+
     /// What the process has written into its file.
     pub fn log(&self, number: u32) -> String {
         let process = self.running.iter().find(|one| one.number == number);

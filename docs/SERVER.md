@@ -217,6 +217,19 @@ The longest run so far took 2 hours and 11 minutes, with 12 players, 8 ships and
 on an x86-64 computer with 4 cores. It had 236 rounds, and no ship, character or credit was lost
 or doubled. A run of several days has not been done yet.
 
+The word `steady` in front of the numbers changes what the example does. Nothing is killed then,
+and the server runs for the whole time:
+
+```sh
+cargo run --release -p kjk_server --features probes --example endurance -- steady 604800 12 1
+```
+
+The check reads the memory of the server's processes every 10 seconds. It replays the recordings of
+the server while the server goes on. At the end all ships, characters and credits have to be there,
+every recording has to have the same end as the server had, and the memory may not grow. From a run
+of an hour on, the middle value of the last quarter may be at most 5% and 16 MiB above that of the
+second quarter. This run has not been done yet.
+
 ## ARM Linux
 
 `kjk-server` and the example `proof` also run on Linux for 64-bit ARM (`aarch64-unknown-linux-gnu`).
