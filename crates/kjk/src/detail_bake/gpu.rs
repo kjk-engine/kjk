@@ -2852,8 +2852,8 @@ pub(super) fn bake_lights(
         let glows: &[bool] = if options.b_only { &[true] } else { &[false, true] };
         let lights: Vec<(&[Vec3], (Vec3, bool))> = glows.iter().map(|&glow| (&direct_light[..], (Vec3::ZERO, glow))).collect();
         let mut made = bounced(&lights, (1.0, BOUNCES), (10, 40), &mut |pass| lap(format!("bounce {pass}"), &mut times))?;
-        let bounce_b = made.light.pop().unwrap_or_default();
-        let bounce_a = made.light.pop().unwrap_or_default();
+        let bounce_b = made.light.pop().unwrap_or(Vec::new());
+        let bounce_a = made.light.pop().unwrap_or(Vec::new());
         (Rc::new(bounce_a), Rc::new(bounce_b), Rc::new(made.ways), Rc::new(made.probes))
     };
     let probe_lamps: Vec<Vec3> = (0..probe_range.1)
@@ -2902,7 +2902,7 @@ pub(super) fn bake_lights(
         for (light, gathered) in Rc::make_mut(&mut probe_sky).iter_mut().zip(made.probes) {
             *light += gathered;
         }
-        let mut from = made.light.pop().unwrap_or_default();
+        let mut from = made.light.pop().unwrap_or(Vec::new());
         from.iter_mut().zip(sky_light.iter()).for_each(|(light, start)| *light += *start);
         Rc::new(from)
     } else {
@@ -4897,7 +4897,7 @@ fn smooth_shadows(
             if o.z > 1e-6 { s.z / o.z } else { 1.0 },
         )
     };
-    let shares = super::parallel(counts.len(), &share);
+    let shares = super::parallel(counts.len(), share);
     let shares = texels.smoothed(&shares, layers::Reach::Shadows)?;
     let counted = (shadowed.iter_mut().zip(shares).zip(open).zip(counts)).filter(|(_, counts)| **counts);
     counted.for_each(|(((shadowed, share), open), _)| *shadowed = *open * share);

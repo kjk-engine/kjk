@@ -2086,7 +2086,7 @@ impl BakeFolder {
             Some(crate::placeable_light::read_text(&text, &label, area, names, fill))
         };
         let Some(split) = &self.split else {
-            return read(&self.source).unwrap_or_default();
+            return read(&self.source).unwrap_or(BTreeMap::new());
         };
         let sets = (split.shares.iter())
             .filter_map(|share| Some((*share, read(&split.set(&self.source, share))?)))
@@ -2722,7 +2722,7 @@ impl Relight {
         };
         NewLight {
             lightmaps,
-            probes: baked_probes((stored, &used), &self.rooms, true).probes.unwrap_or_default(),
+            probes: baked_probes((stored, &used), &self.rooms, true).probes.unwrap_or(Vec::new()),
             placeables: baked_placeables((stored, &used), &self.area, &self.lit, &[], &[], true),
         }
     }

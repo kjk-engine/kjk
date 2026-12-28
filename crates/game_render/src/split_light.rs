@@ -71,7 +71,7 @@ fn follow(
         let first = SkyNow::of(loaded).baked_light();
         *shown = Shown {
             scene: Some(primary.rev()),
-            shares: first.map(|light| parts.shares(&light)).unwrap_or_default(),
+            shares: first.map(|light| parts.shares(&light)).unwrap_or(Vec::new()),
             coming: None,
         };
     }

@@ -442,7 +442,7 @@ pub fn add_probes(sets: Vec<(Share, HybridProbeSet)>) -> Result<HybridProbeSet, 
             sum.stored_ref = sum.stored_ref.or(probe.stored_ref);
         }
     }
-    sum.maps = maps.unwrap_or_default();
+    sum.maps = maps.unwrap_or(Vec::new());
     (sum.sun1, sum.sun2) = suns.unwrap_or((None, None));
     Ok(sum)
 }

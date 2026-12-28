@@ -275,7 +275,7 @@ impl Source {
     /// The light on a place that takes the share `whole` of the sky, `high`
     /// of it from the high part, and is `roofed` under a roof, without the
     /// suns' direct light.
-    fn from_sky(&self, sun: &Sun, (whole, high): (f32, f32), roofed: f32) -> Vec3 {
+    fn sky_light(&self, sun: &Sun, (whole, high): (f32, f32), roofed: f32) -> Vec3 {
         let open = match self {
             Source::Suns(_) => Vec3::ZERO,
             Source::Sky { high: true, colour } => *colour * high,
@@ -314,7 +314,7 @@ fn start(baked: &Baked, source: &Source) -> Result<Vec<Vec3>, String> {
     let level = source.on_level_ground(sun);
     Ok(super::super::parallel(baked.scene.points.len(), |i| match sky_seen.on_pane[i] {
         true => level,
-        false => source.from_sky(sun, (sky_seen.whole[i], high(i)), sky_seen.roofed[i]),
+        false => source.sky_light(sun, (sky_seen.whole[i], high(i)), sky_seen.roofed[i]),
     }))
 }
 
@@ -390,7 +390,7 @@ impl Traced<'_> {
         let places = (0..scene.probe_range.1)
             .map(|j| {
                 let sky = (sky_seen.place_whole[j], sky_seen.place_high[j]);
-                source.from_sky(sun, sky, sky_seen.place_roofed[j]) + self.gathered[j * layers + k]
+                source.sky_light(sun, sky, sky_seen.place_roofed[j]) + self.gathered[j * layers + k]
             })
             .collect();
         let sunlit = matches!(source, Source::Suns(_)).then(|| self.layer.sunlit(k)).transpose()?;
