@@ -48,9 +48,17 @@ impl Plugin for SplitLightPlugin {
 
 /// Starts to add the light up again when it no longer stands for the light the
 /// area has now.
-fn follow(primary: kjk_game::scene::PrimaryScene, sky: Option<Res<SkyNow>>, mut shown: ResMut<Shown>) {
+fn follow(
+    primary: kjk_game::scene::PrimaryScene,
+    sky: Option<Res<SkyNow>>,
+    mut shown: ResMut<Shown>,
+) {
     let scene = primary.get().and_then(|scene| {
-        Some((scene.sky.parts.as_ref()?, scene.relight.as_ref()?, &scene.sky))
+        Some((
+            scene.sky.parts.as_ref()?,
+            scene.relight.as_ref()?,
+            &scene.sky,
+        ))
     });
     let (Some((parts, relight, loaded)), Some(sky)) = (scene, sky) else {
         if shown.scene.is_some() {
@@ -117,7 +125,9 @@ fn show(world: &mut World) {
         return;
     }
     crate::bake_swap::put_new_light(world, &new);
-    let NewLight { probes, placeables, .. } = *new;
+    let NewLight {
+        probes, placeables, ..
+    } = *new;
     let mut scenes = world.resource_mut::<ActiveScenes>();
     // No system spawns the scene again for its new probes.
     let entry = scenes.bypass_change_detection().primary_entry_mut();

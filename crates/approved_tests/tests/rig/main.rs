@@ -22,6 +22,7 @@ mod rock_materials;
 mod sand_relief;
 mod shared_models;
 mod sky_files;
+mod split_light;
 mod studio_baselines;
 mod sun_stencil;
 mod swell_walk;

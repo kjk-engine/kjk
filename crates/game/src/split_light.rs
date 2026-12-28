@@ -101,7 +101,9 @@ impl Index {
         let mut sets = Vec::with_capacity(file.sets.len());
         for set in file.sets {
             let colour = || {
-                let colour = set.colour.ok_or(format!("the set {} has no colour", set.name))?;
+                let colour = set
+                    .colour
+                    .ok_or(format!("the set {} has no colour", set.name))?;
                 Ok::<Vec3, String>(linear(colour))
             };
             let kind = match set.kind.as_str() {
@@ -123,13 +125,21 @@ impl Index {
                 "sky-high" => Kind::SkyHigh(colour()?),
                 "sky-low" => Kind::SkyLow(colour()?),
                 "lamps" => Kind::Lamps,
-                other => return Err(format!("the set {} is of the unknown kind {other}", set.name)),
+                other => {
+                    return Err(format!(
+                        "the set {} is of the unknown kind {other}",
+                        set.name
+                    ));
+                }
             };
             // The name is a folder's.
             if set.name.is_empty() || set.name.contains(['/', '\\', '.']) {
                 return Err(format!("{:?} is no name for a set", set.name));
             }
-            sets.push(Set { name: set.name, kind });
+            sets.push(Set {
+                name: set.name,
+                kind,
+            });
         }
         if sets.is_empty() {
             return Err("it lists no set".into());
@@ -171,12 +181,18 @@ impl Index {
                 Kind::SkyLow(made) => over(light.sky_low, *made),
                 Kind::Lamps => Vec3::splat(light.lamps),
             };
-            shares.push(Share { set, light: times, sunlit: 0.0 });
+            shares.push(Share {
+                set,
+                light: times,
+                sunlit: 0.0,
+            });
         }
         let now: Vec<Sun> = light.suns.iter().collect();
         let all = |suns: &[Sun]| suns.iter().map(|sun| sun.colour).sum::<Vec3>();
         for (set, share) in self.nearest(&now) {
-            let Kind::Suns(made) = &self.sets[set].kind else { continue };
+            let Kind::Suns(made) = &self.sets[set].kind else {
+                continue;
+            };
             shares.push(Share {
                 set,
                 light: over(all(&now), all(made)) * share,
@@ -263,7 +279,12 @@ impl Sum {
     /// Adds a set's lightmap (linear light and the suns' share) and its
     /// direction map (a unit vector and how much of the light comes that way).
     /// Every set's maps have the same size.
-    pub fn add<L, W>(&mut self, share: &Share, light: &Texels<L>, ways: Option<&Texels<W>>) -> Result<(), String>
+    pub fn add<L, W>(
+        &mut self,
+        share: &Share,
+        light: &Texels<L>,
+        ways: Option<&Texels<W>>,
+    ) -> Result<(), String>
     where
         L: Fn(usize) -> [f32; 4],
         W: Fn(usize) -> [f32; 4],
@@ -308,7 +329,13 @@ impl Sum {
     /// The finished lightmap and its direction map. `None` when nothing was
     /// added.
     pub fn finish(self) -> Option<(TextureIr, Option<TextureIr>)> {
-        let Sum { width, height, light, sunlit, ways } = self;
+        let Sum {
+            width,
+            height,
+            light,
+            sunlit,
+            ways,
+        } = self;
         if light.is_empty() {
             return None;
         }
@@ -354,7 +381,12 @@ fn texture((width, height): (usize, usize), encoding: Encoding, mips: Vec<Vec<u8
 
 /// The mean of the texels of a map of size `whole` that lie under texel `i` of
 /// a map of the smaller size `small`.
-fn mean_under(whole: (usize, usize), small: (usize, usize), i: usize, at: impl Fn(usize) -> Vec3) -> Vec3 {
+fn mean_under(
+    whole: (usize, usize),
+    small: (usize, usize),
+    i: usize,
+    at: impl Fn(usize) -> Vec3,
+) -> Vec3 {
     let (x, y) = (i % small.0, i / small.0);
     let span = |at: usize, whole: usize, small: usize| {
         let first = at * whole / small;
@@ -375,7 +407,9 @@ fn mean_under(whole: (usize, usize), small: (usize, usize), i: usize, at: impl F
 pub fn add_probes(sets: Vec<(Share, HybridProbeSet)>) -> Result<HybridProbeSet, String> {
     // Only the lamps' set names the stored texels that a room's fill comes
     // from, by their numbers in its own list of maps.
-    let maps = (sets.iter()).find(|(_, set)| !set.maps.is_empty()).map(|(_, set)| set.maps.clone());
+    let maps = (sets.iter())
+        .find(|(_, set)| !set.maps.is_empty())
+        .map(|(_, set)| set.maps.clone());
     // The suns that the probes name are those of the nearest moment.
     let suns = (sets.iter())
         .filter(|(share, _)| share.sunlit > 0.0)
@@ -392,7 +426,10 @@ pub fn add_probes(sets: Vec<(Share, HybridProbeSet)>) -> Result<HybridProbeSet, 
     };
     sum.probes.iter_mut().for_each(|probe| scale(probe, &share));
     for (share, set) in sets {
-        if set.format != sum.format || set.rooms != sum.rooms || set.probes.len() != sum.probes.len() {
+        if set.format != sum.format
+            || set.rooms != sum.rooms
+            || set.probes.len() != sum.probes.len()
+        {
             return Err("its sets have different probes".into());
         }
         for (sum, mut probe) in sum.probes.iter_mut().zip(set.probes) {
@@ -412,7 +449,9 @@ pub fn add_probes(sets: Vec<(Share, HybridProbeSet)>) -> Result<HybridProbeSet, 
 
 /// The light on the placeables' vertices from the sets together. A set stores
 /// it as a level, half as bright as it shows.
-pub fn add_placeables(sets: Vec<(Share, BTreeMap<u32, BakedPlaceable>)>) -> BTreeMap<u32, BakedPlaceable> {
+pub fn add_placeables(
+    sets: Vec<(Share, BTreeMap<u32, BakedPlaceable>)>,
+) -> BTreeMap<u32, BakedPlaceable> {
     let mut sum: BTreeMap<u32, BakedPlaceable> = BTreeMap::new();
     for (share, set) in sets {
         for (object, light) in set {
@@ -430,7 +469,10 @@ pub fn add_placeables(sets: Vec<(Share, BTreeMap<u32, BakedPlaceable>)>) -> BTre
             }
         }
     }
-    for light in sum.values_mut().flat_map(|of| of.meshes.iter_mut().flatten().flatten()) {
+    for light in sum
+        .values_mut()
+        .flat_map(|of| of.meshes.iter_mut().flatten().flatten())
+    {
         *light = (level_of(Vec3::from_array(*light)) / GAIN).to_array();
     }
     sum
