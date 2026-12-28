@@ -205,15 +205,14 @@ pub fn draw<H: RenderHub>(
         Query<&GlobalTransform, SceneCamera>,
         Option<Res<RenderOrigin>>,
     ),
-    mut posing: ParamSet<(Query<(&mut Transform, &mut Visibility)>, Drawing)>,
+    mut transforms: Query<(&mut Transform, &mut Visibility)>,
     mut models: StaticSystemParam<H::Models>,
-    mut looks: StaticSystemParam<H::Looks>,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
     mut commands: Commands,
 ) {
     let trails = &mut *trails;
     if swap.generation != trails.generation
-        || (trails.space).is_some_and(|space| !posing.p0().contains(space))
+        || (trails.space).is_some_and(|space| !transforms.contains(space))
     {
         let last = std::mem::take(trails);
         trails.generation = swap.generation;
@@ -280,7 +279,7 @@ pub fn draw<H: RenderHub>(
         let Some(look) = trails.streaks.get_mut(colour) else {
             continue;
         };
-        for _ in 0..look.streak.show(places, &mut posing.p0()) {
+        for _ in 0..look.streak.show(places, &mut transforms) {
             trails.seed = trails.seed.wrapping_add(1);
             let models = <H::Models as ModelsParam>::models(&mut models);
             let mut spawning = Spawning {
@@ -331,7 +330,7 @@ pub fn draw<H: RenderHub>(
         let place = *craft * effect.behind();
         if let Some(copy) = trails.copies.get_mut(&effect.key) {
             copy.left_s = 0.0;
-            if let Ok((mut transform, _)) = posing.p0().get_mut(copy.spawned.root) {
+            if let Ok((mut transform, _)) = transforms.get_mut(copy.spawned.root) {
                 *transform = place;
             }
             continue;
@@ -368,9 +367,22 @@ pub fn draw<H: RenderHub>(
         }
         commands.entity(copy.spawned.root).try_despawn();
     }
+}
 
+/// Moves the particles and the glow of the effects that [`draw`] made. It is a system of its own,
+/// because making a model and changing one need the same stores of meshes and materials.
+pub fn animate<H: RenderHub>(
+    mut trails: ResMut<Trails>,
+    time: Res<Time>,
+    cameras: Query<&GlobalTransform, SceneCamera>,
+    mut drawing: Drawing,
+    mut looks: StaticSystemParam<H::Looks>,
+) {
+    if trails.copies.is_empty() {
+        return;
+    }
     // The particles of an effect that has just ended live on, and no new ones come.
-    let mut drawing = posing.p1();
+    let camera = cameras.iter().next();
     let turn = camera.map_or(Quat::IDENTITY, GlobalTransform::rotation);
     let facing = fx_model::facing(turn);
     let clock = (time.elapsed_secs_f64() * 1_000.0, time.delta_secs());
