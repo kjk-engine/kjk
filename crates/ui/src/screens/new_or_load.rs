@@ -9,13 +9,17 @@
 //! one character's saves at a time, and a save can be bookmarked. Playing
 //! alone, several saves can be picked and deleted together
 //! (`save_groups`).
+//!
+//! A guest in a game whose guests play characters of their own chooses the
+//! character here too, where the project lets it come from another world.
+//! The first row is a new character, and a save brings its main character.
 
 use fmt_odyssey::gui::{Control, Gui};
 
 use crate::edit::EditBox;
 use crate::input::Key;
 use crate::intent::SessionIntent;
-use crate::intent::{DEFAULT_PORT, Intent};
+use crate::intent::{DEFAULT_PORT, GuestCharacter, Intent};
 use crate::paint::ControlState;
 use crate::screen::{RowClick, Screen, ScreenId};
 use crate::screens::campaign;
@@ -32,6 +36,8 @@ const MOST_SEATS: u8 = 3;
 
 pub struct NewOrLoad {
     host: bool,
+    /// A guest chooses a character for the running game.
+    brings: bool,
     seats: u8,
     port: EditBox,
     /// The port typed was refused, and has not changed since.
@@ -45,6 +51,7 @@ impl NewOrLoad {
     pub fn solo() -> NewOrLoad {
         NewOrLoad {
             host: false,
+            brings: false,
             seats: 1,
             port: EditBox::new(5),
             refused: None,
@@ -53,9 +60,17 @@ impl NewOrLoad {
         }
     }
 
+    pub fn bring() -> NewOrLoad {
+        NewOrLoad {
+            brings: true,
+            ..NewOrLoad::solo()
+        }
+    }
+
     pub fn host() -> NewOrLoad {
         NewOrLoad {
             host: true,
+            brings: false,
             seats: SEATS,
             port: EditBox::with(&DEFAULT_PORT.to_string(), 5),
             refused: None,
@@ -80,6 +95,11 @@ impl NewOrLoad {
         shown.get(index).copied()
     }
 
+    /// Whether the saves cannot be changed here.
+    fn keeps_saves(&self) -> bool {
+        self.host || self.brings
+    }
+
     /// The area's name of the save pointed at, or of a new game's first
     /// area.
     fn area<'v>(&self, vm: &'v ViewModel) -> &'v str {
@@ -92,6 +112,16 @@ impl NewOrLoad {
     /// at loaded.
     fn start(&mut self, vm: &ViewModel, out: &mut Vec<Intent>) {
         let save = self.save(vm).map(|save| save.id.clone());
+        if self.brings {
+            match save {
+                Some(save) => out.extend([
+                    Intent::CloseAll,
+                    Intent::Character(GuestCharacter::Saved(save)),
+                ]),
+                None => out.push(Intent::OpenFor("chargen", "guest".into())),
+            }
+            return;
+        }
         let new_game = |then: String, out: &mut Vec<Intent>| {
             if let Some(active) = vm.session.campaign {
                 out.extend(campaign::begin(active, &then));
@@ -133,7 +163,11 @@ impl NewOrLoad {
 
 impl Screen for NewOrLoad {
     fn id(&self) -> ScreenId {
-        ScreenId(if self.host { "host" } else { "solo" })
+        ScreenId(match (self.host, self.brings) {
+            (true, _) => "host",
+            (false, true) => "bring",
+            (false, false) => "solo",
+        })
     }
 
     fn layout(&self) -> &str {
@@ -143,8 +177,16 @@ impl Screen for NewOrLoad {
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         match control.tag.as_str() {
             "LBL_PANELNAME" if self.host => text(strings::HOST_TITLE),
+            "LBL_PANELNAME" if self.brings => text(strings::OWN_CHARACTER_TITLE),
             "LBL_PANELNAME" => text(strings::SOLO_TITLE),
-            "LB_GAMES" => self.browse.list(Some(strings::NEW_GAME), vm, self.pointed),
+            "LB_GAMES" => {
+                let first = match self.brings {
+                    true => strings::NEW_CHARACTER,
+                    false => strings::NEW_GAME,
+                };
+                self.browse.list(Some(first), vm, self.pointed)
+            }
+            "LBL_PLANETNAME" | "LBL_AREANAME" if self.brings && self.save(vm).is_none() => hidden(),
             "LBL_PLANETNAME" if self.host => ControlState {
                 disabled: self.refused.as_ref() == Some(&self.port.text),
                 ..ControlState::default()
@@ -154,6 +196,7 @@ impl Screen for NewOrLoad {
             "LBL_AREANAME" => text(planet_and_area(self.area(vm)).1),
             "LBL_SCREENSHOT" => match self.save(vm) {
                 Some(save) => save_picture(save),
+                None if self.brings => hidden(),
                 None => screenshot(Some(&vm.new_game.module)),
             },
             "LBL_TIMEPLAYED" => time_played(self.save(vm)),
@@ -164,6 +207,7 @@ impl Screen for NewOrLoad {
                 self.save(vm).map_or(&[][..], |save| save.party.as_slice()),
             ),
             "CB_CLOUDSAVE" => hidden(),
+            "BTN_DELETE" if self.brings => hidden(),
             "BTN_DELETE" if self.host => text(format!("{} {}", strings::SEATS, self.seats)),
             "BTN_DELETE" if self.browse.selecting => self.browse.delete_state(vm),
             "BTN_DELETE" => ControlState {
@@ -186,6 +230,7 @@ impl Screen for NewOrLoad {
 
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
         match tag {
+            "BTN_DELETE" if self.brings => {}
             "BTN_DELETE" if self.host => self.seats = self.seats % MOST_SEATS + 1,
             "BTN_DELETE" if self.browse.selecting => self.browse.delete_picked(vm, out),
             "BTN_DELETE" => {
@@ -212,15 +257,18 @@ impl Screen for NewOrLoad {
             return true;
         }
         let save = self.save(vm);
-        self.browse.key(key, save, vm, self.host, out)
+        self.browse.key(key, save, vm, self.keeps_saves(), out)
     }
 
     fn pad_hints(&self, vm: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
-        Some(self.browse.pad_hints(self.save(vm), vm, self.host))
+        Some(self.browse.pad_hints(self.save(vm), vm, self.keeps_saves()))
     }
 
     fn mouse_hints(&self, vm: &ViewModel) -> Option<Vec<(&'static str, Vec<u8>)>> {
-        Some(self.browse.mouse_hints(self.save(vm), vm, self.host))
+        Some(
+            self.browse
+                .mouse_hints(self.save(vm), vm, self.keeps_saves()),
+        )
     }
 
     /// A right click on a save's row bookmarks it, a middle click renames
@@ -237,7 +285,9 @@ impl Screen for NewOrLoad {
         let save = index
             .checked_sub(1)
             .and_then(|index| self.browse.shown(vm).get(index).copied());
-        let taken = self.browse.other_click(save, click, self.host, out);
+        let taken = self
+            .browse
+            .other_click(save, click, self.keeps_saves(), out);
         if taken && click == RowClick::CtrlLeft {
             self.pointed = index;
         }

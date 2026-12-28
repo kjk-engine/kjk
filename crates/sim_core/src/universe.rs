@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::quat::DetQuat;
+use crate::wire::{ByteReader, DecodeError, Writer};
 use crate::{CellId, CraftPos, OutOfLimits, SimId, SimRng, within};
 
 /// The most cells that a universe can step at once. Each universe has its own
@@ -288,21 +289,64 @@ impl GravityField {
                 };
                 place.map(|part| -part * share * strong(thousandths))
             }
-            Self::Spin {
-                thousandths,
-                radius_m,
-            } => {
-                let share = strong(thousandths) / f64::from(radius_m.max(1));
+            Self::Spin { .. } => {
+                let share = self.spin_squared(full);
                 [0.0, place[1] * share, place[2] * share]
             }
         };
         pull.map(|part| part as f32)
+    }
+
+    /// The square of the speed at which a wheel with this gravity turns about the
+    /// cell's X axis, in radians per second. It is 0 for every other gravity.
+    pub fn spin_squared(self, full: f32) -> f64 {
+        match self {
+            Self::Spin {
+                thousandths,
+                radius_m,
+            } => f64::from(full) * f64::from(thousandths) / 1_000.0 / f64::from(radius_m.max(1)),
+            _ => 0.0,
+        }
     }
 }
 
 impl Default for GravityField {
     fn default() -> Self {
         Self::NORMAL
+    }
+}
+
+/// How a frame moves, as the people in it feel it. A frame has this only when a
+/// project wants its people to feel something. The universe works it out after
+/// each tick from what the craft does that the frame follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FrameForces {
+    /// How fast the origin of the frame gets faster, in millimetres per second
+    /// squared along the frame's own axes.
+    pub speeds_up: [i32; 3],
+    /// How fast the frame turns about its own axes, in millionths of a radian
+    /// per second.
+    pub turns: [i32; 3],
+}
+
+impl FrameForces {
+    /// `speeds_up` is in metres per second squared, and `turns` is in radians per
+    /// second.
+    pub fn of(speeds_up: [f64; 3], turns: [f64; 3]) -> Self {
+        Self {
+            speeds_up: speeds_up.map(|part| (part * 1e3).round() as i32),
+            turns: turns.map(|part| (part * 1e6).round() as i32),
+        }
+    }
+
+    /// Metres per second squared.
+    pub fn acceleration(&self) -> [f64; 3] {
+        self.speeds_up.map(|part| f64::from(part) / 1e3)
+    }
+
+    /// Radians per second.
+    pub fn spin(&self) -> [f64; 3] {
+        self.turns.map(|part| f64::from(part) / 1e6)
     }
 }
 
@@ -372,6 +416,9 @@ pub struct CellFrame {
     pub rot: DetQuat,
     pub motion: FrameMotion,
     pub gravity: GravityField,
+    /// What the people in the frame feel of its movement. In a frame without it
+    /// they feel nothing, however the frame moves.
+    pub forces: Option<FrameForces>,
     pub medium: Medium,
     pub tier: Tier,
     pub time: TimeRule,
@@ -399,6 +446,7 @@ impl CellFrame {
             rot: DetQuat::IDENTITY,
             motion: FrameMotion::Fixed,
             gravity: CellKind::Module.gravity(),
+            forces: None,
             medium: CellKind::Module.medium(),
             tier: Tier::Full,
             time: CellKind::Module.time_rule(),
@@ -583,6 +631,38 @@ impl RigidXform {
         Self::of(sum, turn.after(self.from), next.to)
     }
 
+    pub fn encode(self, out: &mut Writer) {
+        for mm in self.delta_mm {
+            out.u64(mm as u64);
+        }
+        for um in self.delta_um {
+            out.u16(um);
+        }
+        self.from.encode(out);
+        self.to.encode(out);
+    }
+
+    pub fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        let mut delta_mm = [0; 3];
+        for mm in &mut delta_mm {
+            *mm = input.u64()? as i64;
+        }
+        let at = input.at();
+        let mut delta_um = [0; 3];
+        for um in &mut delta_um {
+            *um = input.u16()?;
+        }
+        if delta_um.iter().any(|um| *um > 999) {
+            return Err(input.invalid("micrometres of a way", at));
+        }
+        Ok(Self {
+            delta_mm,
+            delta_um,
+            from: DetQuat::decode(input)?,
+            to: DetQuat::decode(input)?,
+        })
+    }
+
     /// The rotation from the axes of the source frame to those of the target
     /// frame.
     pub fn rotation(self) -> DetQuat {
@@ -745,6 +825,10 @@ impl FramePos {
         Some(way.apply_metres(self.at))
     }
 }
+
+/// How many frames can be above another one. The cell inside of a fighter that
+/// stands in the hangar of a ship has three.
+pub const MOST_FRAMES_ABOVE: usize = 4;
 
 /// The frame of `cell`, then its parent's, and so on. It ends at the first
 /// unknown cell, and after 16 frames, because parents can go in a circle.

@@ -8,12 +8,15 @@
 use std::collections::BTreeMap;
 
 use collision::UNIT;
-use sim_core::universe::{CellFrame, FrameMotion, Portal, RigidXform, frame_and_parents};
+use sim_core::quat;
+use sim_core::universe::{
+    CellFrame, FrameForces, FrameMotion, MOST_FRAMES_ABOVE, Portal, RigidXform, frame_and_parents,
+};
 use sim_core::{CellId, CellKind, DetQuat, SimId};
 use sim_world::craft::RigidState;
 
 use crate::cell_world::CellWorld;
-use crate::math::{Vec3, add, cross, scale};
+use crate::math::{Vec3, add, cross, scale, sub};
 
 type Frames = BTreeMap<CellId, CellFrame>;
 type Cells = BTreeMap<CellId, CellWorld>;
@@ -66,6 +69,18 @@ pub(crate) fn follow(
 /// because it is measured from such a cell. The entity can never go in there.
 pub(crate) fn moves(frames: &Frames, entity: SimId, cell: CellId) -> bool {
     frame_and_parents(frames, cell).any(|frame| anchor(frame) == Some(entity))
+}
+
+/// Whether `entity` can go into `cell`. It cannot when the cell moves with it, or when a cell
+/// that moves with it would have too many frames above it.
+pub(crate) fn lets_in(frames: &Frames, entity: SimId, cell: CellId) -> bool {
+    let above = frame_and_parents(frames, cell).count();
+    let fits = |one: &CellId| {
+        let mut chain = frame_and_parents(frames, *one);
+        let below = chain.position(|frame| anchor(frame) == Some(entity));
+        below.is_none_or(|below| above + below <= MOST_FRAMES_ABOVE)
+    };
+    !moves(frames, entity, cell) && frames.keys().all(fits)
 }
 
 fn anchor(frame: &CellFrame) -> Option<SimId> {
@@ -176,6 +191,78 @@ pub(crate) fn speeds(frames: &Frames, cells: &mut Cells) -> BTreeMap<[CellId; 2]
         ))
     };
     frames.values().filter_map(speed).collect()
+}
+
+/// How each frame with forces moves through the cell that its anchor is in, along the axes of
+/// that cell. The spin is about the axes of the frame.
+pub(crate) type Movements = BTreeMap<CellId, (CellId, Moving)>;
+
+/// The movements of the frames whose people feel something.
+pub(crate) fn movements(frames: &Frames, cells: &mut Cells) -> Movements {
+    let moves = |frame: &CellFrame| {
+        let FrameMotion::Anchored { cell, entity } = frame.motion else {
+            return None;
+        };
+        let parent = cells.get_mut(&cell)?;
+        let (velocity, spin) = match body_of(frame, parent, entity) {
+            Some(body) => (body.vel, body.spin),
+            None => (parent.entity(entity)?.velocity, [0.0; 3]),
+        };
+        Some((frame.id, (cell, Moving { velocity, spin })))
+    };
+    let feel = frames.values().filter(|frame| frame.forces.is_some());
+    feel.filter_map(moves).collect()
+}
+
+/// Works out what the people in each frame with forces feel after a tick of `seconds`.
+/// `before` is what `movements` gave at the beginning of the tick. A frame inside of another
+/// one that has forces too feels what happens to both.
+pub(crate) fn note_forces(
+    frames: &mut Frames,
+    cells: &mut Cells,
+    before: &Movements,
+    seconds: f32,
+) {
+    let now = movements(frames, cells);
+    let mut feel: Vec<(usize, CellId)> = (frames.values())
+        .filter(|frame| frame.forces.is_some())
+        .map(|frame| (frame_and_parents(frames, frame.id).count(), frame.id))
+        .collect();
+    // The outer frames come first.
+    feel.sort_unstable();
+    for (_, cell) in feel {
+        let frame = frames[&cell];
+        let (velocity, gains, spin) = match (before.get(&cell), now.get(&cell)) {
+            (then, Some((home, now))) => {
+                // Who goes into another cell has another speed there, but nobody feels that.
+                let then = then.filter(|(from, _)| from == home);
+                let gains = then.map_or([0.0; 3], |(_, then)| {
+                    scale(sub(now.velocity, then.velocity), 1.0 / seconds)
+                });
+                (now.velocity, gains, now.spin)
+            }
+            _ => Default::default(),
+        };
+        let outer = (frame.parent)
+            .and_then(|parent| frames.get(&parent)?.forces)
+            .unwrap_or_default();
+        let (turns, at) = (outer.spin(), frame.way_to_parent().apply_metres([0.0; 3]));
+        let around = quat::cross(turns, quat::cross(turns, at.map(f64::from)));
+        let aside = quat::cross(turns, velocity.map(f64::from));
+        let speeds_up = outer.acceleration();
+        let all: [f64; 3] = std::array::from_fn(|axis| {
+            speeds_up[axis] + f64::from(gains[axis]) + around[axis] + 2.0 * aside[axis]
+        });
+        let into = frame.rot.inverse();
+        let turns = into.turn(turns);
+        let forces = FrameForces::of(
+            into.turn(all),
+            std::array::from_fn(|axis| turns[axis] + f64::from(spin[axis])),
+        );
+        frames
+            .entry(cell)
+            .and_modify(|frame| frame.forces = Some(forces));
+    }
 }
 
 /// How the point `at` of `cell`, in metres, moves through the universe when it

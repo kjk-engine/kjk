@@ -755,6 +755,11 @@ pub fn lobby_players(here: usize, places: usize) -> String {
 pub const COMPUTER_WAITING_HOST: &str = "Waiting for the host...";
 pub const RECONNECTING_HOST: &str = "Connection to the host lost. Reconnecting...";
 pub const LOBBY_DROID: &str = "Remote droid";
+/// The title and the first row of the screen on which a guest chooses a character.
+pub const OWN_CHARACTER_TITLE: &str = "Your Character";
+pub const NEW_CHARACTER: &str = "New Character";
+pub const LOBBY_OWN_CHARACTER: &str = "Own character";
+pub const LOBBY_OWN_CHARACTERS: &str = "In this game every guest plays a character of their own. You choose yours when the game has started.";
 pub const LOBBY_SAVE: &str = "Save";
 pub const LOBBY_AREA: &str = "Area";
 pub const LOBBY_GAME_ROW: &str = "Game";

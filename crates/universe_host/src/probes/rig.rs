@@ -1003,6 +1003,11 @@ impl Rig {
         })
     }
 
+    /// Notes something that went wrong, so that the session fails and says what it was.
+    pub fn fault(&mut self, what: String) {
+        self.missed.push(what);
+    }
+
     /// Waits until the client of `seat` has loaded `cell`.
     pub fn wait_live(&mut self, seat: u8, cell: CellId) -> f64 {
         let what = format!("cell {} is live for player {seat}", cell.0);

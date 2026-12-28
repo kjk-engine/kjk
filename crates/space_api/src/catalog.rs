@@ -21,7 +21,7 @@ use crate::records::{
     BODY, BodyKind, BodyRecord, ECONOMY, GALAXY, GOOD, GalaxyRecord, LANE, LOOK, LaneRecord,
     LookRecord, MARKET, MapEntryRecord, MarketRecord, OrbitRecord, POI, PORT, PoiRecord,
     PortRecord, SITE, STATION, SYSTEM, SiteKind, SiteRecord, StationRecord, SystemRecord, TRAFFIC,
-    TRAVEL, TrafficWork, TransitionKind,
+    TRAVEL, TrafficRecord, TrafficWork, TransitionKind,
 };
 use crate::traffic::TrafficDef;
 use crate::travel::{DEFAULT_TRAVEL, TravelDef, light_years};
@@ -34,6 +34,9 @@ const MOST_FILE_NAME: usize = 16;
 /// The most letters in the name of a map, because the names of its rooms are
 /// longer (`level_data::map::NAME_LEN`).
 const MOST_MAP_NAME: usize = 12;
+
+/// The most letters in the name of a copy of an area.
+const MOST_COPY_NAME: usize = 32;
 
 /// The most stars that a look can ask for.
 const MOST_STARS: u32 = 20_000;
@@ -254,6 +257,10 @@ pub struct MapRow {
 pub struct SiteDef {
     pub id: InternId,
     pub name: String,
+    /// The name of the area: the module or the map, and for a copy of one also the name of the
+    /// copy ([`sim_core::campaign::copy_of_area`]). No two places with the same name here are
+    /// different areas.
+    pub area: String,
     pub record: SiteRecord,
     /// The body or the station that has the site. Nobody can reach a site that
     /// no record lists.
@@ -648,6 +655,7 @@ impl UniverseCatalog {
         self.find_ports(vehicles, faults);
         self.find_markets(faults);
         self.find_traffic(vehicles, faults);
+        self.check_settled(vehicles, faults);
     }
 
     /// Makes a [`Place`] of every body, station and point of interest. Their
@@ -1039,6 +1047,80 @@ impl UniverseCatalog {
         self.wants = Wants::default();
     }
 
+    /// Checks what the galaxies say about the places that a generator makes. The records for
+    /// these places are made only when a ship comes near, so nobody would hear of a mistake
+    /// before.
+    fn check_settled(&self, vehicles: &VehicleCatalog, faults: &mut Faults) {
+        for galaxy in self.galaxies.values() {
+            let Some(settled) = &galaxy.record.settled else {
+                continue;
+            };
+            let entry = |kind: &str, name: &str| join(&join("settled", kind), name);
+            let mut wrong = |entry: &str, found: FieldError| {
+                faults.add(&galaxy.name, join(entry, &found.path), found.says);
+            };
+            let shares = (settled.areas.iter())
+                .map(|(name, area)| (entry("areas", name), area.share))
+                .chain(
+                    (settled.markets.iter())
+                        .map(|(name, market)| (entry("markets", name), market.share)),
+                );
+            for (entry, share) in shares {
+                if !(0.0..=1.0).contains(&share) {
+                    let says = format!("it is {share} and must be 0 to 1");
+                    wrong(&entry, FieldError::new("share", says));
+                }
+            }
+            for (name, area) in &settled.areas {
+                let entry = join(&entry("areas", name), "site");
+                if area.site.copy.is_some() {
+                    let says = "each place gets a copy of its own. Leave the field out";
+                    wrong(&entry, FieldError::new("copy", says));
+                } else if let Err(found) = site(InternId::NONE, name, area.site.clone()) {
+                    wrong(&entry, found);
+                }
+            }
+            for (name, market) in &settled.markets {
+                let entry = entry("markets", name);
+                let record = MarketRecord {
+                    at: String::new(),
+                    goods: market.goods.clone(),
+                };
+                if let Err(found) = MarketDef::read(InternId::NONE, name, &record) {
+                    wrong(&entry, found);
+                }
+                for (own, shelf) in &market.goods {
+                    if !self.goods.contains_key(&InternId::of(&shelf.good)) {
+                        let field = format!("goods.{own}.good");
+                        let says = format!("there is no good record `{}`", shelf.good);
+                        wrong(&entry, FieldError::new(field, says));
+                    }
+                }
+            }
+            for (name, traffic) in &settled.traffic {
+                let entry = entry("traffic", name);
+                if !traffic.places.is_empty() || traffic.always {
+                    let field = if traffic.always { "always" } else { "places" };
+                    let says = "the ships fly between the markets of a sector as soon as somebody \
+                                comes there. Leave the field out";
+                    wrong(&entry, FieldError::new(field, says));
+                    continue;
+                }
+                let record = TrafficRecord {
+                    places: vec![String::new(); 2],
+                    ..traffic.clone()
+                };
+                match TrafficDef::read(InternId::NONE, name, record) {
+                    Ok(mut def) => {
+                        (def.find_ship(vehicles).into_iter())
+                            .for_each(|found| wrong(&entry, found));
+                    }
+                    Err(found) => wrong(&entry, found),
+                }
+            }
+        }
+    }
+
     /// Finds the ships and the places of the ships that fly on their own.
     fn find_traffic(&mut self, vehicles: &VehicleCatalog, faults: &mut Faults) {
         for traffic in self.traffic.values_mut() {
@@ -1201,10 +1283,11 @@ impl UniverseCatalog {
         (self.sites.values()).filter(|site| site.of.is_some() && !site.record.landings.is_empty())
     }
 
-    /// The site where ships can land in the area `area`, which is a module or a map.
+    /// The site where ships can land in the area `area`, which is a module, a map, or a copy of
+    /// one ([`SiteDef::area`]).
     pub fn landable_in(&self, area: &str) -> Option<&SiteDef> {
         self.landable()
-            .find(|site| site.record.module.eq_ignore_ascii_case(area))
+            .find(|site| site.area.eq_ignore_ascii_case(area))
     }
 
     /// The sites that the galaxy map of KOTOR can offer, each with what its
@@ -1538,6 +1621,15 @@ fn site(id: InternId, name: &str, record: SiteRecord) -> Result<SiteDef, FieldEr
         let says = format!("the name of {what} has at most {most} letters");
         return Err(FieldError::new("module", says));
     }
+    if let Some(copy) = &record.copy {
+        let is_plain = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
+        if !(1..=MOST_COPY_NAME).contains(&copy.len()) || !copy.chars().all(is_plain) {
+            let says = format!(
+                "the name of a copy has 1 to {MOST_COPY_NAME} letters, digits and underscores"
+            );
+            return Err(FieldError::new("copy", says));
+        }
+    }
     if record.transition == TransitionKind::Seamless {
         return Err(FieldError::new(
             "transition",
@@ -1591,9 +1683,14 @@ fn site(id: InternId, name: &str, record: SiteRecord) -> Result<SiteDef, FieldEr
             ));
         }
     }
+    let area = match &record.copy {
+        Some(copy) => sim_core::campaign::copy_of_area(&record.module, copy),
+        None => record.module.clone(),
+    };
     Ok(SiteDef {
         id,
         name: name.to_string(),
+        area,
         record,
         of: InternId::NONE,
     })

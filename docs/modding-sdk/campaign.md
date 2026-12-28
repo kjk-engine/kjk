@@ -246,11 +246,11 @@ quests = "world"
 | `reputation` | `"group"`, `"character"` or `"world"` | Whose fame and infamy count for a player's character. `factions.md` describes it, together with the keys `players` and `attack_mark_s`. |
 | `quests` | `"world"` | There is no other choice yet. |
 | `seats` | 1 to 64 | The most players in one world. Without this key the game decides, which is 3 in KOTOR. |
-| `guests` | `"companion"`, `"character"` or `"nobody"` | A player who joins plays one of the companions, or a character of their own. With `"nobody"` no player can join. The default is `"companion"`. |
+| `guests` | `"companion"`, `"character"` or `"nobody"` | A player who joins plays one of the companions, or a character of their own. With `"nobody"` no player can join. The default is `"companion"`. See "Characters of the guests". |
 | `conversations` | `"gather"`, `"stop_place"` or `"private"` | With `"gather"` the others play on while one player talks, and some conversations gather the party, as in KOTOR. With `"stop_place"` the place stands still until the conversation ends. With `"private"` nobody is gathered. The default is `"gather"`. |
 | `pause` | `"anyone"`, `"host"` or `"nobody"` | Who can pause the game for everybody. The default is `"anyone"`. |
 | `defeat` | `"load_save"`, `"safe_place"` or `"script"` | What happens when nobody of a group of players stands any more. The players choose a save, or the characters wake up at a safe place, or a mod decides. The default is `"load_save"`. |
-| `absent` | `"stays"`, `"disappears"`, `"sleeps_aboard"` or `"companion"` | What happens to the character of a player who is away. It stands where it was, or it is gone, or it sleeps aboard its ship, or it follows its group as a companion. The default is `"stays"`. |
+| `absent` | `"stays"`, `"disappears"`, `"sleeps_aboard"` or `"companion"` | What happens to the character of a player who is away. It stands where it was, or it is gone, or it sleeps aboard its ship, or it follows its group as a companion. The default is `"stays"`. See "Players who are away". |
 | `new_module` | `"everybody"`, `"place"` or `"group"` | Whom the script function `StartNewModule` moves. The default is `"everybody"`, as in KOTOR. |
 | `save_every_min` | 1 to 1,440 | The host saves the world by itself after this many minutes of play. A player who turned the autosave off in the options turned this off too. |
 | `helpers` | `"free"`, `"joins"` or `"refused"` | What happens when a third character heals or helps one side of a duel or a war. Nothing happens, or the helper joins that side, or the help is refused. The default is `"free"`. `factions.md` explains it under "Helpers". |
@@ -264,6 +264,11 @@ character may bring along.
 items = false
 credits = 500
 ```
+
+| Key | Meaning |
+|---|---|
+| `items` | With `true` the character brings what it wears and carries. Things that belong to a story stay behind. |
+| `credits` | The most credits that the character brings. |
 
 Without this section the party shares its credits as in KOTOR, and the game approves each trade
 that is possible. Two mods with `[session]` cannot be in one profile, and the message names both.
@@ -288,6 +293,52 @@ takes the seat later also gets its credits.
 - **An older save.** When a project begins to use these rules, the first player gets what the
   party had. When it stops using them, the party gets what all players had, and the most
   experience that one of them had.
+
+### Characters of the guests
+
+With `guests = "character"` no guest plays a companion. Each guest has a character of their own,
+and the character stays in the world of the host.
+
+- A guest who has no character yet flies a remote droid. After 2 seconds a screen asks who the guest
+  wants to be. When the guest closes this screen without a choice, it opens again after 20 seconds.
+- The guest makes a new character. When the project has `[session.newcomers]`, the guest can also
+  choose one of their own saves. The main character of that save then comes into the world.
+- The character appears beside the first player who stands in the area. It waits while somebody
+  fights and while all players sit in ships or vehicles.
+- A new character has the level that the experience of the party allows. With
+  `experience = "character"` it begins without experience.
+- A character from another world keeps its looks, its class, its levels, its feats, its powers and its
+  experience. When the characters share their experience, it can still take the levels that the
+  experience of the party allows.
+- The reputation of the character, its ship and what mods remember about it stay in the other world.
+- The character has to come from the same game. A character of KOTOR cannot come into a world of
+  KOTOR 2.
+- The game of the host trusts the save of the guest. It checks that the classes exist and that the
+  level is allowed, but it does not check how the character got them.
+
+The seat of such a guest is kept for good. The guest gets the same character back on the next day,
+also when the host has started the game again from a save. The guest's computer remembers the
+seat for each host. A guest who joined with a join code has no such memory, and gets a free seat.
+When all seats are kept for others, a new guest reads that the seats are taken.
+
+### Players who are away
+
+A player is away when the player's computer has sent nothing for 60 seconds. This number is
+`party.seats.keep_ms` in the rules. The character of such a player finishes a fight first. Then
+the rule `absent` says what happens.
+
+| `absent` | What happens to the character |
+|---|---|
+| `"stays"` | It stands where it was. |
+| `"disappears"` | It is gone from the area. |
+| `"sleeps_aboard"` | It sits down in a free seat of the closest ship in the same place, but never in the seat of the pilot. A character that is inside of a ship stays there. When there is no such ship, the character is gone from the area. |
+| `"companion"` | The game plays it. It follows a player of its own group and fights beside this player, as a companion does. |
+
+- When the player comes back, the character is there again at the place where it is then.
+- A character that sits in a ship or a vehicle keeps its seat, whatever the rule says.
+- A conversation, a trade or a pazaak match of the player ends when the character steps aside.
+- An area with such a character stays loaded, also when no other player is in it.
+- The rule does nothing for a player who plays alone.
 
 ### Pauses and conversations
 

@@ -66,7 +66,8 @@ pub(super) fn launch(world: &mut World) {
         })
         .count();
     let players = 1 + spoke.iter().filter(|seat| !phantom(seat)).count();
-    let short = players > characters;
+    // Where the guests play characters of their own, a guest without one flies until it comes.
+    let short = players > characters || super::drivers::own_only(world);
     let flies = |seat: &Seat| {
         playing && spoke.contains(seat) && !bodied.contains(seat) && (short || phantom(seat))
     };

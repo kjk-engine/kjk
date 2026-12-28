@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use bevy_ecs::prelude::Entity;
+use bevy_ecs::query::Allow;
 use sim_core::SimId;
 use sim_core::hooks::ComponentSync;
 use sim_core::universe::{Rebase, RigidXform};
@@ -17,7 +18,8 @@ use sim_world::craft_history::{CraftHistory, CraftPast};
 use sim_world::history::{History, RehomedHistory};
 use sim_world::motion::Ground;
 use sim_world::{
-    Avatar, Away, Benched, Bolt, Clock, Fighting, Id, Object, Placed, Player, PlayerSheet,
+    Absent, Avatar, Away, Benched, Bolt, Clock, Fighting, Id, Object, Placed, Player, PlayerSheet,
+    Silent,
 };
 
 use crate::anchor::Moving;
@@ -44,6 +46,8 @@ pub(crate) struct Traveller {
     placed: Option<Placed>,
     benched: Option<Benched>,
     away: Option<Away>,
+    silent: Option<Silent>,
+    absent: Option<Absent>,
     wanderer: Option<Wanderer>,
     motion: Option<Motion>,
     lifetime: Option<Lifetime>,
@@ -72,7 +76,7 @@ impl Traveller {
             return None;
         }
         let world = &mut from.world;
-        let mut all = world.query::<(Entity, &Id)>();
+        let mut all = world.query_filtered::<(Entity, &Id), Allow<Away>>();
         let (entity, _) = all.iter(world).find(|(_, of)| of.0 == id)?;
         let object = world.get::<Object>(entity).cloned();
         let mut placed = world.get::<Placed>(entity).map(|placed| Placed(placed.0));
@@ -80,6 +84,8 @@ impl Traveller {
             .get::<Benched>(entity)
             .map(|benched| Benched(benched.0));
         let away = world.get::<Away>(entity).map(|_| Away);
+        let silent = world.get::<Silent>(entity).map(|own| Silent(own.0));
+        let absent = world.get::<Absent>(entity).copied();
         let wanderer = world.get::<Wanderer>(entity).copied();
         let mut motion = world.get::<Motion>(entity).copied();
         let lifetime = world.get::<Lifetime>(entity).copied();
@@ -128,6 +134,8 @@ impl Traveller {
             placed,
             benched,
             away,
+            silent,
+            absent,
             wanderer,
             motion,
             lifetime,
@@ -152,6 +160,8 @@ impl Traveller {
             placed,
             benched,
             away,
+            silent,
+            absent,
             wanderer,
             mut motion,
             lifetime,
@@ -180,7 +190,8 @@ impl Traveller {
             object
         });
         let avatar = match state.kind {
-            Kind::Avatar(seat) => Some(Avatar(seat)),
+            // The character of a player who is away waits here too.
+            Kind::Avatar(seat) if absent.is_none() => Some(Avatar(seat)),
             _ => None,
         };
 
@@ -198,6 +209,8 @@ impl Traveller {
             placed,
             benched,
             away,
+            silent,
+            absent,
             wanderer,
             motion,
             lifetime,

@@ -23,6 +23,9 @@
 //!   objects made in the new module (`snapshot::Spawned`, from their
 //!   templates), keeping their ids, fights and sheets, on the next free
 //!   spots; the module left does not keep them;
+//! - a creature that one of them rides comes along with its riders in its
+//!   seats, made anew from its template like a companion. It stands where its
+//!   first rider would (`world::craft_mounts::Ride`);
 //! - a trigger leading out that the arrival stands in already counts the
 //!   player (and a guest's companion, as its seat) as inside, so arriving
 //!   never fires it (nor bounces the party back); any other is entered;
@@ -52,6 +55,7 @@ use crate::snapshot::{
     CellId, EntityState, Kind, ObjectState, Place, SimId, Snapshot, SnapshotHash, Stashed,
 };
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
+use crate::world::craft_mounts::Ride;
 use crate::world::{Digests, Level, OwnShip, SimWorld, craft_entity, in_doorway};
 use sim_core::OutOfLimits;
 use sim_world::craft::CraftState;
@@ -339,11 +343,15 @@ pub(crate) struct Arriving {
     pub companions: Vec<SimId>,
     /// No other player is in the module.
     pub is_first: bool,
+    /// The creatures that they ride. All of them stand on the ground until they have arrived.
+    pub rides: Vec<Ride>,
 }
 
 impl Arriving {
     fn has(&self, id: SimId) -> bool {
-        self.companions.contains(&id) || self.players.iter().any(|(_, own)| *own == id)
+        self.companions.contains(&id)
+            || self.players.iter().any(|(_, own)| *own == id)
+            || self.rides.iter().any(|ride| ride.mount == id)
     }
 }
 
@@ -406,6 +414,19 @@ impl SimWorld {
             passing.insert(*id, inside_of(origin, &at));
             at.push((*id, origin));
         }
+        for ride in &who.rides {
+            // The creature stands where its first rider would.
+            let is_rider = |id: SimId| ride.riders.iter().any(|(rider, _)| *rider == id);
+            let Some((_, origin)) = at.iter().copied().find(|(id, _)| is_rider(*id)) else {
+                continue;
+            };
+            let on_foot: Vec<(SimId, [f32; 3])> = (at.iter())
+                .filter(|(id, _)| !is_rider(*id))
+                .copied()
+                .collect();
+            passing.insert(ride.mount, inside_of(origin, &on_foot));
+            at.push((ride.mount, origin));
+        }
         let now_ms = here.time_ms;
         let mut bodies = self.world.query::<(
             &sim_world::Id,
@@ -428,6 +449,9 @@ impl SimWorld {
             {
                 fighting.0 = fighter;
             }
+        }
+        for ride in &who.rides {
+            ride.mount_up(&mut self.world);
         }
         self.enters_exits(&level, who);
         if who.is_first {
@@ -586,6 +610,73 @@ fn companions(before: &Snapshot, old: Option<&Level>) -> Vec<(EntityState, Strin
             Some((entity, facts.template.clone()))
         })
         .collect()
+}
+
+/// The creatures that the players and `companions` ride in `before`, each with its template. A
+/// creature stays behind when `to`, the level that they go to, does not know its template.
+fn rides(
+    before: &Snapshot,
+    (from, to): (&Level, &Level),
+    companions: &[(EntityState, String)],
+) -> Vec<(Ride, EntityState, String)> {
+    let players = (before.entities.iter())
+        .filter(|entity| matches!(entity.kind, Kind::Avatar(_)))
+        .map(|entity| entity.id);
+    let who = players
+        .chain(companions.iter().map(|(entity, _)| entity.id))
+        .collect();
+    let rides = Ride::all_in(from.vehicles(), &before.crafts, &who);
+    if rides.is_empty() {
+        return Vec::new();
+    }
+    let instances = Instances::in_snapshot(from, before);
+    (rides.into_iter())
+        .filter_map(|ride| {
+            let mut all = before.entities.iter();
+            let mount = all.find(|entity| entity.id == ride.mount)?;
+            let facts = instances.of_entity(mount)?;
+            to.template(ObjectKind::Creature, &facts.template)?;
+            let mount = EntityState {
+                sheet: mount.sheet.or(facts.sheet),
+                ..*mount
+            };
+            Some((ride, mount, facts.template.clone()))
+        })
+        .collect()
+}
+
+/// Puts the riders of `ride` into their seats. The creature stands where the first of them
+/// stands in `entities`, and it looks along `yaw`. The answer is its body, and what all of them
+/// have of a craft. `state` is what the creature had.
+fn seated(
+    ride: &Ride,
+    level: &Level,
+    state: Option<&(SimId, CraftState)>,
+    (entities, yaw): (&mut [EntityState], f32),
+) -> Option<(MotionState, Vec<(SimId, CraftState)>)> {
+    let is_rider = |id: SimId| ride.riders.iter().any(|(rider, _)| *rider == id);
+    let (first, _) = ride.riders.first()?;
+    let first = entities.iter().find(|entity| entity.id == *first)?;
+    let origin = first.player?.origin;
+    let mut player = MotionState::standing(origin, yaw);
+    player.set_view([0.0, yaw, 0.0]);
+    let on_foot: Vec<(SimId, [f32; 3])> = (entities.iter())
+        .filter(|entity| matches!(entity.kind, Kind::Avatar(_)) && !is_rider(entity.id))
+        .filter_map(|entity| Some((entity.id, entity.player?.origin)))
+        .collect();
+    player.jam.passing = inside_of(origin, &on_foot);
+    let (own, riders) = ride.arrived(level.vehicles(), &state?.1, &player)?;
+    let mut crafts = vec![(ride.mount, own)];
+    for (who, state, at) in riders {
+        if let Some(entity) = entities.iter_mut().find(|entity| entity.id == who) {
+            entity.position = at;
+            if let Some(player) = &mut entity.player {
+                player.origin = math::scale(at, 1.0 / UNIT);
+            }
+            crafts.push((who, state));
+        }
+    }
+    Some((player, crafts))
 }
 
 /// Puts the ship of the players into the area with `players` and `companions` in its seats.
@@ -768,7 +859,15 @@ pub(crate) fn assemble(
             companions.push((entity, template.clone()));
         }
     }
-    let following = |entity: &EntityState| companions.iter().any(|(c, _)| c.id == entity.id);
+    // The creatures that they ride come along too.
+    let rides = match old.filter(|_| !minigame) {
+        Some(old) => rides(before, (old, level), &companions),
+        None => Vec::new(),
+    };
+    let following = |entity: &EntityState| {
+        companions.iter().any(|(c, _)| c.id == entity.id)
+            || rides.iter().any(|(ride, ..)| ride.mount == entity.id)
+    };
     if let Some(current) = &before.place {
         // A fight between ships begins anew each time, so its ships do not stay.
         let is_fight = old.is_some_and(|old| old.ship_fight().is_some());
@@ -1042,6 +1141,33 @@ pub(crate) fn assemble(
         entities[avatar] = swapped(a, c);
         entities[creature] = swapped(c, a);
     }
+    for (ride, mount, template) in &rides {
+        let made = crate::snapshot::Spawned {
+            kind: ObjectKind::Creature,
+            template: template.to_string(),
+            yaw: spot.yaw,
+            holds: Vec::new(),
+        };
+        let index = instances.make(level, made);
+        let state = (before.crafts.iter()).find(|(id, _)| *id == ride.mount);
+        let come = seated(ride, level, state, (&mut entities, spot.yaw));
+        let Some((player, own)) = come else {
+            continue;
+        };
+        crafts.extend(own);
+        entities.push(EntityState {
+            kind: Kind::Object(ObjectKind::Creature, index),
+            position: math::scale(player.origin, UNIT),
+            velocity: [0.0; 3],
+            player: Some(player),
+            object: Some(ObjectState::default()),
+            fighter: arrived(mount.fighter),
+            ..*mount
+        });
+    }
+    if !rides.is_empty() {
+        crafts.sort_unstable_by_key(|(id, _)| *id);
+    }
     // Arriving inside a trigger that leads out, or in an open door's
     // doorway, is not entering it (no bounce back): for each seat's player,
     // the companion a guest drives as its seat (`world::drivers`), and the
@@ -1183,6 +1309,7 @@ pub(crate) fn assemble(
         ready: None,
         // The companions stay kept for their seats.
         kept: before.kept.clone(),
+        absent: before.absent.clone(),
         // The party table names the leader's body again once the world
         // stands (`world::lent`).
         leading: None,
@@ -1242,6 +1369,26 @@ impl Fallback {
             level.name()
         )
     }
+}
+
+/// Where the soles of a character are that comes to somebody who stands at `at` in `level` and
+/// looks along `yaw`. Everybody in `taken` keeps the place. `at` and the answer are in metres, and
+/// `taken` are the origins of the others in units.
+pub(crate) fn beside(level: &Level, at: [f32; 3], yaw: f32, taken: &[[f32; 3]]) -> [f32; 3] {
+    let spot = Spot {
+        position: [at[0], at[1], at[2] + motion::SOLE_Z * UNIT],
+        yaw,
+    };
+    let taken: Vec<_> = taken.iter().map(|origin| (*origin, APART)).collect();
+    let stood = stand_players(level, None, spot, &taken, 1);
+    let origin = stood.origins.first();
+    origin.map_or(spot.position, |origin| {
+        [
+            origin[0] * UNIT,
+            origin[1] * UNIT,
+            (origin[2] + motion::SOLE_Z) * UNIT,
+        ]
+    })
 }
 
 /// Finds places for `count` players who arrive at `spot`. `states` are those of the level's

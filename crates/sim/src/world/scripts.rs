@@ -1611,7 +1611,9 @@ pub(super) fn scripts(
     let cheating = (inputs.0.actions().iter())
         .any(|(_, action)| matches!(action, Action::Arena(_) | Action::Cheat(_)));
     let mut arena_edits = false;
-    let makes = |(_, action): &(_, Action)| matches!(action, Action::MakeCharacter(_));
+    let makes = |(_, action): &(_, Action)| {
+        matches!(action, Action::MakeCharacter(_) | Action::BringCharacter(_))
+    };
     if !fight.0 && inputs.0.actions().iter().any(makes) {
         let is_tsl = level.game() == crate::combat::passive::Game::Tsl;
         arena_edits = own_character::made(
@@ -1619,7 +1621,8 @@ pub(super) fn scripts(
             &view,
             state,
             &mut personas,
-            (&inputs.0, is_tsl),
+            &inputs.0,
+            (is_tsl, hooks.session.newcomers),
             &seats,
             &mut out,
         );

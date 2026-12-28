@@ -18,9 +18,13 @@ pub(crate) struct JoinArgs {
     /// Bring a character of your own, made by quick creation:
     /// CLASS:PORTRAIT[:NAME], as `kjk play --made`. The host makes it at the
     /// first level. It needs a host whose guests have characters of their own
-    /// (`kjk host --guests avatars`)
+    /// (`kjk host --guests avatars`, or a project with `guests = "character"`)
     #[arg(long, value_parser = crate::cli_play::parse_made)]
     made: Option<(u8, String, String)>,
+    /// Bring the main character of this save of yours, by the save's id. It
+    /// needs a host whose project allows it (`[session.newcomers]`)
+    #[arg(long, conflicts_with = "made")]
+    bring: Option<String>,
     /// Scripted input instead of the keyboard (see `moves.rs`)
     #[arg(long)]
     moves: Option<String>,
@@ -134,6 +138,7 @@ pub(crate) fn run(
         trace: args.trace.as_deref(),
         made: (args.made.as_ref())
             .map(|(class, portrait, name)| (*class, portrait.as_str(), name.as_str())),
+        bring: args.bring.as_deref(),
         token: None,
         remember: player.0,
         // The log has it; stdout says only the end (`hashed … files`).

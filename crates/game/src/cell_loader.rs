@@ -370,16 +370,20 @@ pub struct HostLoader {
     /// The module of each cell that the game knows, and what its world starts
     /// with.
     known: BTreeMap<CellId, (InstallRequest, WorldConfig)>,
+    /// The worlds of the modules that the game gets to know later start with this.
+    config: WorldConfig,
 }
 
 impl HostLoader {
     pub fn new(
         installer: Arc<Installer>,
         known: BTreeMap<CellId, (InstallRequest, WorldConfig)>,
+        config: WorldConfig,
     ) -> HostLoader {
         HostLoader {
             modules: ModuleLoader::new(installer, None),
             known,
+            config,
         }
     }
 }
@@ -388,6 +392,10 @@ impl LoadsCells for HostLoader {
     fn begin(&mut self, cell: CellId, _: &CellKey) {
         let (request, _) = &self.known[&cell];
         self.modules.start(cell, request, StreamPriority::P1High);
+    }
+
+    fn learn(&mut self, cell: CellId, request: &InstallRequest) {
+        self.known.insert(cell, (request.clone(), self.config));
     }
 
     fn cancel(&mut self, cell: CellId) {

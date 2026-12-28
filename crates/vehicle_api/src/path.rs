@@ -1,8 +1,8 @@
 //! The paths that vehicles follow.
 
 use record_types::{FieldError, FromRecord, Value};
-use sim_core::InternId;
 use sim_core::math::{Vec3, add, dot, scale, sub};
+use sim_core::{InternId, RigidXform};
 
 use crate::records::PathRecord;
 
@@ -147,6 +147,19 @@ impl PathDef {
             } else {
                 self.heading(nth)
             },
+        }
+    }
+
+    /// The place `far` metres along the path in another cell, in which the path lies as `rails`
+    /// says.
+    pub fn seen_from(&self, rails: RigidXform, far: f64) -> OnPath {
+        let on = self.at(far);
+        if rails == RigidXform::IDENTITY {
+            return on;
+        }
+        OnPath {
+            at: rails.apply_metres(on.at),
+            ahead: rails.turn(on.ahead),
         }
     }
 

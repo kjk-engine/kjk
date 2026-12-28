@@ -129,7 +129,7 @@ fn catalogs() -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> 
 /// other one stands in it.
 pub(crate) struct Trip {
     pub drive: Drive,
-    catalog: Arc<UniverseCatalog>,
+    pub catalog: Arc<UniverseCatalog>,
     pub ship: SimId,
     pilot: SimId,
     /// What happened to the ship, each with the time in seconds.

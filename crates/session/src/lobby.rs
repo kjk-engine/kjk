@@ -17,10 +17,14 @@
 //! chooses it, the game controls it. The host can put other companions in a
 //! free place, and the game controls them too.
 //!
+//! A project can let every guest play a character of its own (`Lobby::own_characters`). Then
+//! the host always plays the story's character, and no guest plays a companion.
+//!
 //! A slot is not a simulation seat. When the game starts, the slot that
 //! plays the story's character sits in the first seat, whose player answers
 //! the story's dialogue, and the other players sit in the seats after it
-//! (`Lobby::seats`).
+//! (`Lobby::seats`). Guests with characters of their own sit in the seat with the number of their
+//! slot, because a save keeps each character for its seat.
 
 use sim::script::party_choice::Choice;
 
@@ -71,6 +75,8 @@ pub enum Playing {
     Companion(u8),
     /// A remote droid, because the party has no companion for this player.
     Droid,
+    /// A character of the player's own, which comes into the world after the start.
+    Own,
 }
 
 /// What a player asks for in the lobby: the story's character, or the
@@ -117,6 +123,8 @@ pub struct Lobby {
     /// Classic, requires JA on every peer; `false`: Classic KOTOR only,
     /// strictly JA-free on every peer).
     pub ja_assets: bool,
+    /// Every guest plays a character of its own (`sim_core::campaign::GuestPlays::Character`).
+    pub own_characters: bool,
     pub companions: Vec<Companion>,
     pub with_party: Vec<u8>,
     /// One place for each player that there can be, at least the host's.
@@ -134,6 +142,7 @@ impl Lobby {
             cheats: sim::cheats::Rule::Host,
             allow_client_mods: true,
             ja_assets: true,
+            own_characters: false,
             companions: Vec::new(),
             with_party: Vec::new(),
             slots: vec![
@@ -184,7 +193,8 @@ impl Lobby {
 
     /// Makes sure exactly one player plays the story's character: when no
     /// slot does, the host plays it, and when more than one does, every one
-    /// after the first flies a droid. Whether anything changed.
+    /// after the first flies a droid or plays its own character. Whether
+    /// anything changed.
     pub fn keep_one_hero(&mut self) -> bool {
         let heroes: Vec<usize> = (0..self.slots.len())
             .filter(|&slot| self.playing(slot) == Some(Playing::Hero))
@@ -197,7 +207,7 @@ impl Lobby {
             }
             [_, rest @ ..] => {
                 for &slot in rest {
-                    self.set_playing(slot, Playing::Droid);
+                    self.set_playing(slot, self.without_companion());
                 }
                 true
             }
@@ -333,9 +343,20 @@ impl Lobby {
         }
     }
 
+    /// What a guest plays who has no companion.
+    fn without_companion(&self) -> Playing {
+        match self.own_characters {
+            true => Playing::Own,
+            false => Playing::Droid,
+        }
+    }
+
     /// The default companion for a new guest, taken out of the host's
     /// places.
     fn take_default(&mut self) -> Playing {
+        if self.own_characters {
+            return Playing::Own;
+        }
         match self.default_companion() {
             Some(npc) => {
                 self.with_party.retain(|&held| held != npc);
@@ -375,11 +396,15 @@ impl Lobby {
     /// can give it up only by such a swap, so a free companion is refused
     /// to them. Refused too: an empty slot, a companion the lobby does not
     /// list, one the story made unavailable, and a choice that would put a
-    /// third companion in the party.
+    /// third companion in the party. Where every guest plays a character of
+    /// its own, every change is refused.
     pub fn choose(&mut self, slot: usize, pick: Pick, swap: bool) -> bool {
         let Some(own) = self.playing(slot) else {
             return false;
         };
+        if self.own_characters {
+            return own == Playing::Hero && pick == Pick::Hero;
+        }
         let before = self.slots.clone();
         let npc = match pick {
             Pick::Hero if own == Playing::Hero => return true,
@@ -489,7 +514,7 @@ impl Lobby {
             .filter(|&slot| self.slots[slot].is_some())
             .collect();
         for &slot in &guests {
-            self.set_playing(slot, Playing::Droid);
+            self.set_playing(slot, self.without_companion());
         }
         for slot in guests {
             let playing = self.take_default();
@@ -503,7 +528,8 @@ impl Lobby {
     /// Each occupied slot when the game starts, by slot: its simulation
     /// seat and what it plays. The slot that plays the story's character
     /// sits in the first seat. The other occupied slots sit in the seats
-    /// after it, in slot order.
+    /// after it, in slot order. A guest with a character of its own sits in
+    /// the seat with the slot's number.
     pub fn seats(&self) -> Vec<(usize, u8, Playing)> {
         let hero = self.hero_slot();
         let mut next = 0u8;
@@ -512,6 +538,8 @@ impl Lobby {
                 let playing = self.playing(slot)?;
                 let seat = if slot == hero {
                     0
+                } else if playing == Playing::Own {
+                    slot as u8
                 } else {
                     next += 1;
                     next
@@ -755,6 +783,24 @@ pub mod probes {
                     party: &[0, 1],
                     ready: [true, false, false],
                     seats: &[(0, 0), (1, 1), (2, 2)],
+                },
+            ),
+            (
+                "guests with their own characters keep the seats of their slots and take nobody",
+                usual(0),
+                |lobby| {
+                    lobby.own_characters = true;
+                    lobby.join("guest 0".into());
+                    lobby.join("guest 1".into());
+                    lobby.leave(1);
+                    pick(lobby, 2, 0, false) || take_hero(lobby, 2) || !lobby.fill(0)
+                },
+                Want {
+                    made: false,
+                    playing: [Some(Hero), None, Some(Playing::Own)],
+                    party: &[1],
+                    ready: [true, false, false],
+                    seats: &[(0, 0), (2, 2)],
                 },
             ),
             (

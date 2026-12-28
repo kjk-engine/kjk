@@ -421,6 +421,15 @@ pub enum LobbyIntent {
     Leave,
 }
 
+/// The character of a guest in a game whose guests play characters of their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuestCharacter {
+    /// Character creation made it.
+    Made(CharacterDesc),
+    /// The main character of the player's own save with this id.
+    Saved(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
     /// Play an interface sound (the stack hands it to the game in
@@ -444,6 +453,8 @@ pub enum Intent {
     Session(SessionIntent),
     /// Something a player did in the co-op lobby (`screens::lobby`).
     Lobby(LobbyIntent),
+    /// A guest chose the character to play in the running game.
+    Character(GuestCharacter),
     /// The screens read `game`'s data from now on (the menu's New Game of
     /// one campaign: its character creation's tables and art).
     Campaign(vfs::Game),

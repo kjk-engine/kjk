@@ -29,6 +29,42 @@ struct Atlas {
     by_hand: Arc<UniverseCatalog>,
     /// The catalogues that are in use. The host and the clients of one program share them.
     made: Mutex<Vec<Made>>,
+    /// The same for [`UniverseCatalog::visited`].
+    visited: Mutex<Vec<Made>>,
+}
+
+impl Atlas {
+    /// The catalogue of `list` for `charts`. When none is in use, it is made with the systems
+    /// in the sectors that `wanted` returns.
+    fn catalog(
+        self: &Arc<Self>,
+        list: &Mutex<Vec<Made>>,
+        charts: &GeneratedGalaxies,
+        wanted: impl FnOnce() -> BTreeSet<(InternId, [i32; 3])>,
+    ) -> Option<Arc<UniverseCatalog>> {
+        let mut made = list.lock().unwrap_or_else(PoisonError::into_inner);
+        made.retain(|(_, made)| made.as_ref().is_none_or(|made| made.strong_count() > 0));
+        if let Some((_, known)) = made.iter().find(|(of, _)| **of == *charts) {
+            return known.as_ref()?.upgrade();
+        }
+        let charts = Arc::new(charts.clone());
+        let wanted = GeneratedGalaxies {
+            made_by: charts.made_by.clone(),
+            sectors: wanted(),
+        };
+        let new = (self.make)(&wanted).map(|mut new| {
+            new.growth = Growth {
+                atlas: Some(Arc::clone(self)),
+                of: Some(Arc::clone(&charts)),
+            };
+            Arc::new(new)
+        });
+        let new = new
+            .map_err(|why| eprintln!("universe: the generated star systems cannot be made: {why}"))
+            .ok();
+        made.push((charts, new.as_ref().map(Arc::downgrade)));
+        new
+    }
 }
 
 /// How a catalogue grows. Two catalogues with the same systems are equal, whatever is in here.
@@ -78,6 +114,7 @@ impl UniverseCatalog {
                 make: Box::new(make),
                 by_hand: Arc::new(self.clone()),
                 made: Mutex::default(),
+                visited: Mutex::default(),
             };
             self.growth.atlas = Some(Arc::new(atlas));
         }
@@ -94,11 +131,15 @@ impl UniverseCatalog {
         self.growth.atlas.is_some()
     }
 
-    /// The systems of the records alone. No ship changes this catalogue, so what flies on its
-    /// own through the galaxy uses it.
-    pub fn by_hand(self: &Arc<Self>) -> &Arc<Self> {
-        let atlas = self.growth.atlas.as_ref();
-        atlas.map_or(self, |atlas| &atlas.by_hand)
+    /// The systems of the records, and every generated system in the sectors `known`, which are
+    /// those that somebody was in. It does not depend on where the ships are now, so what flies
+    /// on its own through the galaxy uses it.
+    pub fn visited(self: &Arc<Self>, known: &GeneratedGalaxies) -> Arc<Self> {
+        let Some(atlas) = &self.growth.atlas else {
+            return Arc::clone(self);
+        };
+        let found = atlas.catalog(&atlas.visited, known, || known.sectors.clone());
+        found.unwrap_or_else(|| Arc::clone(&atlas.by_hand))
     }
 
     /// The catalogue for `charts`, or that of a new game when there are none. `None` when this
@@ -113,27 +154,7 @@ impl UniverseCatalog {
             all.growth.atlas = Some(Arc::clone(atlas));
             return Some(Arc::new(all));
         };
-        let mut made = atlas.made.lock().unwrap_or_else(PoisonError::into_inner);
-        made.retain(|(_, made)| made.as_ref().is_none_or(|made| made.strong_count() > 0));
-        if let Some((_, known)) = made.iter().find(|(of, _)| of == charts) {
-            return known.as_ref()?.upgrade();
-        }
-        let wanted = GeneratedGalaxies {
-            made_by: charts.made_by.clone(),
-            sectors: with_neighbours(charts),
-        };
-        let new = (atlas.make)(&wanted).map(|mut new| {
-            new.growth = Growth {
-                atlas: Some(Arc::clone(atlas)),
-                of: Some(Arc::clone(charts)),
-            };
-            Arc::new(new)
-        });
-        let new = new
-            .map_err(|why| eprintln!("universe: the generated star systems cannot be made: {why}"))
-            .ok();
-        made.push((Arc::clone(charts), new.as_ref().map(Arc::downgrade)));
-        new
+        atlas.catalog(&atlas.made, charts, || with_neighbours(charts))
     }
 
     /// The charts of a ship that is in the `systems` or on its way to them. There are none when

@@ -383,9 +383,9 @@ fn alone(courtyard: bool) -> Result<String, String> {
         level: field.clone(),
         asked: Vec::new(),
     };
-    let key = |module: &str| CellKey::module(vfs::Game::Kotor1, module);
+    let key = Box::new(|module: &str| CellKey::module(vfs::Game::Kotor1, module));
     let cells = own_host::cells(sheet, &planets);
-    let cells = StageCells::with_loader(cells, &areas, ("k1", &key), Box::new(loader));
+    let cells = StageCells::with_loader(cells, &areas, ("k1", key), Box::new(loader));
     let mut host = Some(OwnHost::run(universe, server, Box::new(cells), &spec)?);
 
     let clock = solo::clock();

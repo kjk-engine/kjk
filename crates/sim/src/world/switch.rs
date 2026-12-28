@@ -47,6 +47,7 @@
 use bevy_ecs::prelude::*;
 
 use bevy_ecs::query::Allow;
+use sim_world::Absent;
 
 use super::{Avatar, Away, Benched, Fighting, Id, Inputs, LEADER_SEAT, Object, Player};
 use crate::combat::passive::Game;
@@ -97,7 +98,7 @@ pub(super) fn sync(world: &mut World) {
             riding.push((entity, id.0));
         }
     }
-    let mut own = world.query_filtered::<(Entity, Option<&Avatar>, Option<&Benched>), (Without<Object>, With<Player>, Allow<Away>)>();
+    let mut own = world.query_filtered::<(Entity, Option<&Avatar>, Option<&Benched>), (Without<Object>, With<Player>, Without<Absent>, Allow<Away>)>();
     let seats: Vec<(Entity, bool)> = own
         .iter(world)
         .filter_map(|(entity, avatar, benched)| match (avatar, benched) {

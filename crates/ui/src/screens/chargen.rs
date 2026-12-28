@@ -51,7 +51,7 @@ use rules::progression::creation::{HIGHEST, LOWEST, POINTS, RAISE_COST};
 
 use crate::edit::EditBox;
 use crate::input::Key;
-use crate::intent::{CharacterDesc, GameAction, Intent, SessionIntent};
+use crate::intent::{CharacterDesc, GameAction, GuestCharacter, Intent, SessionIntent};
 use crate::keyboard::{Keyboard, Pressed, ShapedFor};
 use crate::paint::{Cell, CellLook, ControlState, Look};
 use crate::screen::{Grow, Screen, ScreenId, grown_extent};
@@ -291,6 +291,8 @@ enum Then {
         seats: u8,
         port: u16,
     },
+    /// No new game. A guest plays the character in the running one.
+    Guest,
     /// Not a new character: party member `who`, taking `level`.
     LevelUp {
         who: u32,
@@ -403,7 +405,8 @@ fn splitmix(state: &mut u64) -> u64 {
 
 impl Chargen {
     /// For `solo`, or `host:<seats>:<port>`, each with the campaign's key
-    /// after it when it names one (`solo:tsl`).
+    /// after it when it names one (`solo:tsl`), or for a `guest` in the
+    /// running game.
     pub fn new(then: &str) -> Option<Chargen> {
         let mut words: Vec<&str> = then.split(':').collect();
         let campaign = words.last().and_then(|key| vfs::Game::from_key(key));
@@ -412,6 +415,7 @@ impl Chargen {
         }
         let then = match words[..] {
             ["solo"] => Then::Solo,
+            ["guest"] => Then::Guest,
             ["host", seats, port] => Then::Host {
                 seats: seats.parse().ok()?,
                 port: port.parse().ok()?,
@@ -960,6 +964,11 @@ impl Chargen {
             out.push(Intent::Close);
             return;
         }
+        if step == Step::Play && self.then == Then::Guest {
+            let made = GuestCharacter::Made(self.made(vm));
+            out.extend([Intent::CloseAll, Intent::Character(made)]);
+            return;
+        }
         if step == Step::Play {
             out.push(self.session(vm).map_or(Intent::Close, Intent::Session));
             return;
@@ -1033,9 +1042,9 @@ impl Chargen {
         }
     }
 
-    /// The game to start as the character made; none levelling up.
-    fn session(&self, vm: &ViewModel) -> Option<SessionIntent> {
-        let character = Some(CharacterDesc {
+    /// The character that the player made.
+    fn made(&self, vm: &ViewModel) -> CharacterDesc {
+        CharacterDesc {
             class: self.class,
             female: self.female,
             portrait: self.portrait(vm).unwrap_or(String::new()),
@@ -1046,7 +1055,13 @@ impl Chargen {
             // The game gives the character its number as the new game
             // starts.
             id: None,
-        });
+        }
+    }
+
+    /// The game to start as the character made. There is none for a guest,
+    /// and none levelling up.
+    fn session(&self, vm: &ViewModel) -> Option<SessionIntent> {
+        let character = Some(self.made(vm));
         Some(match self.then {
             Then::Solo => SessionIntent::Solo {
                 save: None,
@@ -1060,7 +1075,7 @@ impl Chargen {
                 character,
                 campaign: self.campaign,
             },
-            Then::LevelUp { .. } => return None,
+            Then::Guest | Then::LevelUp { .. } => return None,
         })
     }
 

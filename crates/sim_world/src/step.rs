@@ -87,6 +87,38 @@ pub struct Benched(pub Seat);
 #[derive(Component)]
 pub struct Away;
 
+/// The own character of a player whose seat gives no commands since this time of the simulation,
+/// in milliseconds. Only a project that wants something for absent players has it.
+#[derive(Component)]
+pub struct Silent(pub u64);
+
+/// The own character of a player who is away, and what became of it. It has [`Benched`] and no
+/// [`Avatar`].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Absent {
+    pub seat: Seat,
+    /// When the player's last command came.
+    pub since_ms: u64,
+    pub is: Absence,
+}
+
+/// What became of the character of a player who is away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Absence {
+    /// Nothing yet, because the player can come back at once ([`Silent`]).
+    Waits,
+    /// It is out of the area.
+    Gone,
+    /// It sits in a craft and does nothing.
+    Asleep,
+    /// It follows its group, and its mind plays it.
+    Follows,
+}
+
+impl Absence {
+    pub const ALL: [Self; 4] = [Self::Waits, Self::Gone, Self::Asleep, Self::Follows];
+}
+
 /// Where a module object stands (metres).
 #[derive(Component)]
 pub struct Placed(pub [f32; 3]);

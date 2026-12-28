@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use script_ncs::vm::ObjectId;
 pub use sim_core::{CellId, SimId, SnapshotHash};
+pub use sim_world::{Absence, Absent};
 
 use crate::combat::bar::BarSimExt as _;
 use crate::combat::fighter::{FighterSimExt as _, Life};
@@ -1685,6 +1686,9 @@ pub struct Snapshot {
     /// The companions kept for the seats that drove them, by seat
     /// (`world::drivers`).
     pub kept: Vec<Kept>,
+    /// The own characters of the players who are away, by seat, when the project wants something
+    /// for them (`world::drivers`).
+    pub absent: Vec<Absent>,
     /// The companion leading the party (`world::lent`: the host's portrait
     /// click or a script's `SetPartyLeader`), which the first seat moves
     /// while its own character stands.
@@ -2100,18 +2104,30 @@ impl Snapshot {
     /// another (`world::switch`).
     pub fn benched(&self, entity: &EntityState) -> bool {
         match entity.kind {
-            Kind::Avatar(seat) => self.driven(seat).is_some(),
+            Kind::Avatar(seat) => self.driven(seat).is_some() || self.absence(seat).is_some(),
             _ => false,
         }
     }
 
+    /// What became of the own character of `seat`, whose player is away.
+    pub fn absence(&self, seat: Seat) -> Option<Absence> {
+        let absent = self.absent.iter().find(|absent| absent.seat == seat)?;
+        Some(absent.is).filter(|is| *is != Absence::Waits)
+    }
+
     /// Whether `entity` is benched out of the area, as its game has it
-    /// (`world::switch::leaves_area`: TSL's, not K1's).
+    /// (`world::switch::leaves_area`: TSL's, not K1's), or gone because its player is away.
     pub fn away(&self, entity: &EntityState) -> bool {
+        let Kind::Avatar(seat) = entity.kind else {
+            return false;
+        };
+        if let Some(absence) = self.absence(seat) {
+            return absence == Absence::Gone;
+        }
         let game = self.place.as_ref().map_or_else(Default::default, |place| {
             crate::combat::passive::Game::named(&place.game)
         });
-        self.benched(entity) && crate::world::switch::leaves_area(game)
+        self.driven(seat).is_some() && crate::world::switch::leaves_area(game)
     }
 
     /// A new id, the next the world would give, taken: for what is put
@@ -2133,7 +2149,7 @@ impl Snapshot {
             .filter(|_| seat == crate::world::LEADER_SEAT)
             .and_then(|id| self.get(id))
             .or_else(|| self.driven(seat))
-            .or_else(|| self.own(seat))
+            .or_else(|| self.own(seat).filter(|_| self.absence(seat).is_none()))
     }
 
     /// The seat whose commands act through `entity`, if any. It is worked
@@ -2152,7 +2168,7 @@ impl Snapshot {
     fn carried(&self, entity: &EntityState) -> Option<Seat> {
         let driver = entity.fighter.and_then(|fighter| fighter.mind.driver);
         driver.or(match entity.kind {
-            Kind::Avatar(seat) if self.driven(seat).is_none() => Some(seat),
+            Kind::Avatar(seat) if !self.benched(entity) => Some(seat),
             _ => None,
         })
     }
@@ -3001,6 +3017,7 @@ impl Snapshot {
             crate::walk::LinkCrossing::encode_list(&named.link_crossings, out);
             sim_world::craft::CraftState::encode_list(&named.crafts, out);
             sim_world::craft::CraftShot::encode_list(&named.shots, out);
+            encode_absent(&self.absent, out);
         }
     }
 
@@ -3154,7 +3171,7 @@ impl Snapshot {
                 mod_pause,
                 world_conversations,
                 link_crossings,
-                (crafts, shots),
+                (crafts, shots, absent),
             ),
         ) = if current {
             let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
@@ -3227,14 +3244,15 @@ impl Snapshot {
                     } else {
                         Vec::new()
                     };
-                // Older snapshots have no crafts and no shots of them.
+                // Older snapshots have no crafts, no shots of them and no absent players.
                 let crafts = if input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
                     (
                         sim_world::craft::CraftState::decode_list(&mut input)?,
                         sim_world::craft::CraftShot::decode_list(&mut input)?,
+                        decode_absent(&mut input)?,
                     )
                 } else {
-                    (Vec::new(), Vec::new())
+                    Default::default()
                 };
                 (
                     ai_styles,
@@ -3482,6 +3500,7 @@ impl Snapshot {
             paused_by,
             ready,
             kept,
+            absent,
             leading,
             solo,
             minigame,
@@ -4518,6 +4537,35 @@ fn decode_kept(input: &mut Reader) -> Result<Vec<Kept>, DecodeError> {
         });
     }
     Ok(kept)
+}
+
+fn encode_absent(absent: &[Absent], out: &mut Writer) {
+    out.u8(u8::try_from(absent.len()).expect("no more absent players than seats"));
+    for absent in absent {
+        let is = Absence::ALL.iter().position(|is| *is == absent.is);
+        out.u8(absent.seat.0);
+        out.u64(absent.since_ms);
+        out.u8(is.map_or(0, |code| code as u8));
+    }
+}
+
+fn decode_absent(input: &mut Reader) -> Result<Vec<Absent>, DecodeError> {
+    let mut absent: Vec<Absent> = Vec::new();
+    for _ in 0..input.u8()? {
+        let at = input.at();
+        let seat = Seat(input.u8()?);
+        if seat.0 >= crate::MAX_SEATS || absent.last().is_some_and(|last| last.seat >= seat) {
+            return Err(input.invalid("absent seat", at));
+        }
+        let since_ms = input.u64()?;
+        let is = Absence::ALL.get(usize::from(input.u8()?)).copied();
+        absent.push(Absent {
+            seat,
+            since_ms,
+            is: is.ok_or_else(|| input.invalid("absent player", at))?,
+        });
+    }
+    Ok(absent)
 }
 
 fn decode_minigame(input: &mut Reader) -> Result<Option<crate::minigame::Course>, DecodeError> {

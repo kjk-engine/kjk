@@ -347,8 +347,12 @@ impl Lobby {
 
     /// What choosing the row's `entry` does for the viewing player: the
     /// main character or a companion another player has is a swap; for the
-    /// host, a free companion is put in the party.
+    /// host, a free companion is put in the party. A guest who plays a
+    /// character of their own chooses nobody here.
     fn choose(lobby: &LobbyView, entry: Entry) -> Option<LobbyIntent> {
+        if lobby.own_characters && !lobby.host {
+            return None;
+        }
         let companion = match entry {
             Entry::Hero(hero) if hero.slot == lobby.own_slot => return None,
             Entry::Hero(_) => return Some(LobbyIntent::Choose(LobbyPick::Hero)),
@@ -383,6 +387,9 @@ impl Lobby {
 
     /// What the description strip says about the row's `entry`.
     fn told_of(lobby: &LobbyView, entry: Entry) -> String {
+        if lobby.own_characters && !lobby.host {
+            return strings::LOBBY_OWN_CHARACTERS.to_string();
+        }
         let companion = match entry {
             Entry::Hero(hero) => {
                 let name = fmt_odyssey::code_page(&hero.name);

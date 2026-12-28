@@ -238,6 +238,7 @@ pub fn run(
     world.world.insert_resource(CellPhysics {
         gravity: GravityField::ZeroG,
         medium: Medium::Vacuum,
+        forces: None,
     });
     world.world.insert_resource(CraftHitLog::default());
     if terms.detail == Detail::Simple {

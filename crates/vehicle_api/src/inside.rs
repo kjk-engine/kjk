@@ -1,7 +1,7 @@
 //! The inside of a ship, as its record describes it: a room or an area of the game.
 
 use record_types::{FieldError, join};
-use sim_core::CraftPos;
+use sim_core::{CraftPos, GravityField};
 use sim_world::craft::RigidState;
 
 use crate::catalog::{HardpointDef, POD, VehicleCatalog, VehicleDef, turned};
@@ -18,6 +18,9 @@ const NEAR_FLOOR_M: f32 = 0.1;
 const WAIST_M: f32 = 0.25;
 /// How high the room has to be for a character, in metres.
 const HEAD_M: f32 = 1.7;
+/// How weak and how strong the gravity inside can be. 1 is that of the KOTOR games. Who jumps
+/// without any gravity would never come down again.
+const GRAVITY: [f32; 2] = [0.1, 3.0];
 
 impl InsideRecord {
     /// The walls and the windows. Nobody gets through any of them.
@@ -25,8 +28,42 @@ impl InsideRecord {
         self.walls.iter().chain(&self.windows)
     }
 
+    /// How things fall inside.
+    pub fn gravity_field(&self) -> GravityField {
+        let thousandths = (self.gravity * 1_000.0).round() as u16;
+        match self.wheel_m {
+            Some(radius) => GravityField::Spin {
+                thousandths,
+                radius_m: radius.round() as u32,
+            },
+            None => GravityField::Uniform { thousandths },
+        }
+    }
+
     pub(crate) fn check(&self) -> Result<(), FieldError> {
+        let [least, most] = GRAVITY;
+        if !(least..=most).contains(&self.gravity) {
+            return Err(FieldError::new(
+                "inside.gravity",
+                format!("the gravity is between {least} and {most}. 1 is that of the KOTOR games"),
+            ));
+        }
+        if self
+            .wheel_m
+            .is_some_and(|radius| !(1.0..=FAR_M).contains(&radius))
+        {
+            return Err(FieldError::new(
+                "inside.wheel_m",
+                format!("the radius of the wheel is between 1 m and {FAR_M} m"),
+            ));
+        }
         if let Some(area) = &self.area {
+            if self.wheel_m.is_some() {
+                return Err(FieldError::new(
+                    "inside.wheel_m",
+                    "only a room with `walls` can be a wheel, because an area of the game does not lie around the axis of the ship",
+                ));
+            }
             if self.solids().next().is_some() {
                 return Err(FieldError::new(
                     "inside.area",

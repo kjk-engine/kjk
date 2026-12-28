@@ -11,6 +11,78 @@ generator = "kjk.space:frontier"
 generator_version = 1
 seed = 4_051
 
+# What people have in the systems of the generator. Some planets and moons and all stations have
+# a market. In each sector ships fly between the markets.
+[records.fields.settled.markets.colony]
+on = ["planet"]
+share = 0.25
+goods.food = { good = "kjk.space:good/food", stock = 600, most = 1_000, per_hour = 30 }
+goods.ore = { good = "kjk.space:good/ore", stock = 400, most = 1_000, per_hour = 15 }
+goods.machines = { good = "kjk.space:good/machines", stock = 40, most = 200, per_hour = -4 }
+goods.medicine = { good = "kjk.space:good/medicine", stock = 20, most = 100, per_hour = -2 }
+
+[records.fields.settled.markets.mine]
+on = ["moon"]
+share = 0.15
+goods.ore = { good = "kjk.space:good/ore", stock = 700, most = 1_000, per_hour = 40 }
+goods.food = { good = "kjk.space:good/food", stock = 100, most = 400, per_hour = -10 }
+goods.machines = { good = "kjk.space:good/machines", stock = 20, most = 100, per_hour = -3 }
+
+[records.fields.settled.markets.station]
+on = ["station"]
+goods.food = { good = "kjk.space:good/food", stock = 200, most = 800, per_hour = -15 }
+goods.ore = { good = "kjk.space:good/ore", stock = 200, most = 1_000, per_hour = -25 }
+goods.machines = { good = "kjk.space:good/machines", stock = 150, most = 300, per_hour = 6 }
+goods.medicine = { good = "kjk.space:good/medicine", stock = 80, most = 200, per_hour = 3 }
+
+[records.fields.settled.traffic.traders]
+name = "Trader"
+fleets = 6
+ship = "kjk.vehicles:vehicle/freighter"
+pilot = "kjk.vehicles:pilot/trader"
+
+[records.fields.settled.traffic.patrol]
+name = "Patrol"
+does = "patrol"
+fleets = 1
+count = 2
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/patrol"
+faction = 2
+
+[records.fields.settled.traffic.raiders]
+name = "Raider"
+does = "raid"
+fleets = 1
+count = 2
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/raider"
+faction = 1
+
+[[records]]
+record = "kjk.space:good/food"
+[records.fields]
+name = "Food"
+price = 12
+
+[[records]]
+record = "kjk.space:good/ore"
+[records.fields]
+name = "Ore"
+price = 20
+
+[[records]]
+record = "kjk.space:good/machines"
+[records.fields]
+name = "Machines"
+price = 95
+
+[[records]]
+record = "kjk.space:good/medicine"
+[records.fields]
+name = "Medicine"
+price = 140
+
 [[records]]
 record = "kjk.space:system/halvane"
 [records.fields]

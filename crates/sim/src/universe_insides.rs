@@ -25,23 +25,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sim_core::universe::{CellFrame, FrameMotion, frame_and_parents};
+use sim_core::universe::{CellFrame, FrameMotion, MOST_FRAMES_ABOVE, frame_and_parents};
 use sim_core::{CellId, CellKind, DetQuat, InternId, SimId};
-use vehicle_api::records::InsideArea;
+use vehicle_api::records::{InsideArea, InsideRecord};
 
 use crate::universe::Universe;
 use crate::world::craft_docks::{Joined, ramps_down};
 use crate::world::{Level, WorldConfig};
 
-/// `frame` as that of a cell inside of a ship, with its origin at the origin of its parent. How
-/// time passes and how things fall in an area of the game stays as it is.
-fn at_origin(frame: CellFrame) -> CellFrame {
+/// `frame` as that of a cell inside of a ship with the record `inside`. Its origin is at the
+/// origin of its parent. How time passes in an area of the game stays as it is.
+fn at_origin(frame: CellFrame, inside: &InsideRecord) -> CellFrame {
     CellFrame {
         kind: CellKind::Interior,
         motion: FrameMotion::Fixed,
         origin_mm: [0; 3],
         origin_um: [0; 3],
         rot: DetQuat::IDENTITY,
+        gravity: inside.gravity_field(),
+        forces: inside.feels_flight.then(Default::default),
         ..frame
     }
 }
@@ -88,8 +90,11 @@ impl Universe {
         };
         (self.space.awaited, self.space.areas) = Default::default();
         for (ship, Needs { home, class }) in needed {
-            if let Some(area) = self.area_of_ship(home, class) {
-                self.join_area((ship, home, class), &area, &joined);
+            let Some(inside) = self.inside_of_ship(home, class) else {
+                continue;
+            };
+            if let Some(area) = &inside.area {
+                self.join_area((ship, home, class), (&inside, area), &joined);
                 continue;
             }
             let known = have.get(&ship).copied();
@@ -113,7 +118,7 @@ impl Universe {
                     cell: home,
                     entity: ship,
                 },
-                ..CellFrame::root(room).of_kind(CellKind::Interior)
+                ..at_origin(CellFrame::root(room).of_kind(CellKind::Interior), &inside)
             };
             let config = WorldConfig::one_seat();
             if self.activate_cell(room, frame, level, config).is_ok() {
@@ -125,10 +130,10 @@ impl Universe {
         self.follow_anchors();
     }
 
-    /// The area of the game that is the inside of a ship with the record `class` in `home`.
-    fn area_of_ship(&self, home: CellId, class: InternId) -> Option<InsideArea> {
+    /// The inside of a ship with the record `class` in `home`.
+    fn inside_of_ship(&self, home: CellId, class: InternId) -> Option<InsideRecord> {
         let vehicle = self.cell(home)?.sim().level().vehicles().vehicle(class)?;
-        vehicle.inside_area().cloned()
+        vehicle.record.inside.clone()
     }
 
     /// Lets the cell of `area` follow `ship`, which is in the cell `home` and has the record
@@ -137,7 +142,7 @@ impl Universe {
     fn join_area(
         &mut self,
         (ship, home, class): (SimId, CellId, InternId),
-        area: &InsideArea,
+        (record, area): (&InsideRecord, &InsideArea),
         joined: &[(CellId, Joined)],
     ) {
         let small = |module: &str| module.to_ascii_lowercase();
@@ -149,7 +154,7 @@ impl Universe {
             }
             return;
         };
-        if !self.lead_area(ship, home, inside) {
+        if !self.lead_area((ship, home), inside, record) {
             return;
         }
         self.space.areas.insert(module);
@@ -160,10 +165,13 @@ impl Universe {
                 .and_then(|deck| self.frames().get(&deck));
             let joins = |deck: &CellFrame| deck.parent != Some(inside) && deck.id != home;
             if let Some(deck) = deck.copied().filter(joins) {
-                self.set_frame(CellFrame {
+                let deck = CellFrame {
                     parent: Some(inside),
-                    ..at_origin(deck)
-                });
+                    ..at_origin(deck, record)
+                };
+                if self.frames_above(&deck) <= MOST_FRAMES_ABOVE {
+                    self.set_frame(deck);
+                }
             }
         }
         for (_, pair) in joined {
@@ -181,9 +189,15 @@ impl Universe {
         }
     }
 
-    /// Lets the running area `inside` follow `ship`. The answer is false when another ship has
-    /// it, or when the ship is in it.
-    fn lead_area(&mut self, ship: SimId, home: CellId, inside: CellId) -> bool {
+    /// Lets the running area `inside` follow `ship`, whose inside has the record `record`. The
+    /// answer is false when another ship has the area, when the ship is in it, or when the ship
+    /// is in the inside of too many others.
+    fn lead_area(
+        &mut self,
+        (ship, home): (SimId, CellId),
+        inside: CellId,
+        record: &InsideRecord,
+    ) -> bool {
         let Some(frame) = self.frames().get(&inside).copied() else {
             return false;
         };
@@ -198,14 +212,18 @@ impl Universe {
             if owner.is_some_and(|owner| self.entity_cell(owner).is_some()) {
                 return false;
             }
-            self.set_frame(CellFrame {
+            let there = CellFrame {
                 parent: Some(home),
                 motion: FrameMotion::Anchored {
                     cell: home,
                     entity: ship,
                 },
-                ..at_origin(frame)
-            });
+                ..at_origin(frame, record)
+            };
+            if self.frames_above(&there) > MOST_FRAMES_ABOVE {
+                return false;
+            }
+            self.set_frame(there);
         }
         true
     }

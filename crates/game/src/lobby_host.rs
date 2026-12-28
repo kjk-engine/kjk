@@ -20,13 +20,20 @@
 //!
 //! The command line's hosts (`kjk host`, `cargo xtask duo`, the chain) go
 //! straight into the game, as before: `HostSpec::lobby` is `None` for them.
+//!
+//! In a project whose guests play characters of their own (`Lobby::own_characters`) a save keeps
+//! the seat of each guest who has one. The lobby keeps these places, so a guest who comes back
+//! gets their own place and character, and somebody else takes a free one.
 
+use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
+use net::session::server::{FOR_GOOD, SeatKey};
 use session::lobby::{Collision, Companion, Game, Lobby, Playing, SLOTS, Slot, Summary};
 use sim::script::party_choice::{self, Choice};
+use sim_core::campaign::{GuestPlays, SessionRules};
 use ui::intent::{CharacterDesc, Intent, LobbyIntent, SessionIntent};
 use ui::vm::{
     LobbyCompanionState, LobbyCompanionView, LobbyHeroView, LobbySaveView, LobbySlotState,
@@ -54,6 +61,9 @@ pub struct Chosen {
     pub companions: Vec<Companion>,
     /// The companions in the save's party now.
     pub current: Vec<u8>,
+    /// The seats of the guests who have characters of their own in the save
+    /// (`campaign_host::Saved::keys`).
+    pub keys: Vec<(sim::Seat, SeatKey)>,
 }
 
 /// The host's lobby: its state, the save, and the network open for it.
@@ -170,7 +180,9 @@ pub fn choose(
     let save = read.as_ref().map(|(save, _)| save);
     let (summary, companions, current) =
         summarize(save, meta, character.as_ref(), game, assets.as_mut());
+    let beside = id.as_deref().and_then(crate::campaign_host::read);
     Ok(Chosen {
+        keys: beside.map_or_else(Vec::new, |beside| beside.keys),
         id,
         save: read.map(|(save, _)| save),
         character,
@@ -444,6 +456,10 @@ pub fn open_with_profile(
     allow_client_mods: bool,
     status: &dyn Fn(String),
 ) -> Result<LobbyHost, String> {
+    if let Some(id) = &chosen.id {
+        let flies = crate::campaign_host::flies(profile.map(Arc::as_ref));
+        crate::campaign_host::check_space(id, flies)?;
+    }
     let host_has_ja = host_has_jedi_academy(discovery, profile.map(Arc::as_ref));
     let seats = seats_of(profile.map(Arc::as_ref));
     if seats < 2 {
@@ -504,6 +520,9 @@ pub fn open_with_profile(
     lobby.ja_assets = host_has_ja;
     lobby.allow_client_mods = allow_client_mods;
     lobby.set_client_mods(0, mods.client_only.clone());
+    if lobby.own_characters {
+        keep_places(&net, &[], &chosen.keys);
+    }
     Ok(LobbyHost {
         lobby,
         chosen,
@@ -553,6 +572,7 @@ pub fn lobby_of(chosen: &Chosen, profile: Option<&LoadedProfile>) -> Lobby {
     let saber_rules = settings.saber_rules().name().to_string();
     let mut lobby = Lobby::new(host_name(), saber_rules, settings.collision());
     lobby = lobby.with_seats(seats_of(profile));
+    lobby.own_characters = rules_of(profile).guests == GuestPlays::Character;
     lobby.show_replies = settings.on(ui::screens::options::SHOW_REPLIES);
     lobby.cheats = crate::console_view::coop_rule(Some(&settings));
     lobby.reset(
@@ -563,12 +583,57 @@ pub fn lobby_of(chosen: &Chosen, profile: Option<&LoadedProfile>) -> Lobby {
     lobby
 }
 
+/// What the project of `profile` says about a session with several players.
+fn rules_of(profile: Option<&LoadedProfile>) -> SessionRules {
+    let mods = profile.into_iter().flat_map(|loaded| &loaded.solved_mods);
+    session::mod_campaign::session_rules(mods.map(|of| &of.manifest))
+}
+
 /// How many players a lobby with `profile` has room for. The project of the profile decides it,
 /// and else there is room for the main character and two companions.
 pub fn seats_of(profile: Option<&LoadedProfile>) -> u8 {
-    let mods = profile.into_iter().flat_map(|loaded| &loaded.solved_mods);
-    let rules = session::mod_campaign::session_rules(mods.map(|of| &of.manifest));
-    rules.most_seats(SLOTS as u8)
+    rules_of(profile).most_seats(SLOTS as u8)
+}
+
+/// Keeps the places of the lobby for the players of the save, by the `keys` of the save. Those of
+/// the save before (`old`) are free again.
+fn keep_places(net: &OpenNet, old: &[(sim::Seat, SeatKey)], keys: &[(sim::Seat, SeatKey)]) {
+    net.with_server(|server| {
+        for (_, key) in old {
+            server.end_reserve(*key);
+        }
+        let kept = |(seat, key): &(sim::Seat, SeatKey)| {
+            server.reserve(*seat, *key, FOR_GOOD).then_some(*seat)
+        };
+        let kept = keys.iter().filter_map(kept).collect();
+        server.keep_for_good(kept);
+    });
+}
+
+/// Gives each guest with a character of their own the seat of that character in the save, and
+/// everybody else the first free one. `slots` are the lobby's places with the key of the player
+/// in each, and `keys` are the seats that the save keeps. A player for whom no seat is left gets
+/// one that the world does not have, and is told that the game is full.
+fn own_seats(
+    slots: &[(usize, Option<SeatKey>)],
+    keys: &[(sim::Seat, SeatKey)],
+) -> Vec<(usize, sim::Seat)> {
+    let mut taken: BTreeSet<sim::Seat> = keys.iter().map(|(seat, _)| *seat).collect();
+    taken.insert(sim::Seat(0));
+    let seat_of = |&(slot, key): &(usize, Option<SeatKey>)| {
+        if slot == 0 {
+            return (slot, sim::Seat(0));
+        }
+        let own = keys.iter().find(|(_, own)| Some(*own) == key);
+        let seat = own.map(|(seat, _)| *seat).unwrap_or_else(|| {
+            let mut all = (1..sim::MAX_SEATS).map(sim::Seat);
+            let free = all.find(|seat| !taken.contains(seat));
+            free.unwrap_or(sim::Seat(u8::MAX))
+        });
+        taken.insert(seat);
+        (slot, seat)
+    };
+    slots.iter().map(seat_of).collect()
 }
 
 impl LobbyHost {
@@ -663,6 +728,9 @@ impl LobbyHost {
                     chosen.companions.clone(),
                     &chosen.current,
                 );
+                if let Some(net) = self.net.as_ref().filter(|_| self.lobby.own_characters) {
+                    keep_places(net, &self.chosen.keys, &chosen.keys);
+                }
                 self.chosen = chosen;
             }
             Some(Ok(Err(why))) => {
@@ -751,9 +819,10 @@ impl LobbyHost {
 /// `save` with `lobby`'s party written into it: the party changes that make
 /// it, queued for its scripts to make as it loads, each seat's companion
 /// seeded, and its module planned for the players present (the player of
-/// the story's character and each player who plays a companion drive a
-/// body, and `sim::scaling` counts those; a player who flies a droid drives
-/// none, the host too). A lobby whose story's character nobody plays gives
+/// the story's character and each player who plays a companion or a
+/// character of their own drive a body, and `sim::scaling` counts those; a
+/// player who flies a droid drives none, the host too). A lobby whose
+/// story's character nobody plays gives
 /// it to the host first, so the game never starts without it.
 pub fn started(save: &sim::Save, lobby: &Lobby) -> Result<sim::Save, String> {
     let mut lobby = lobby.clone();
@@ -786,7 +855,9 @@ pub fn started(save: &sim::Save, lobby: &Lobby) -> Result<sim::Save, String> {
         })
         .collect();
     save.seat_companions(&seats);
-    save.plan_for(u8::try_from(1 + seats.len()).unwrap_or(u8::MAX));
+    let has_body = |(_, _, playing): &(usize, u8, Playing)| *playing != Playing::Droid;
+    let bodies = lobby.seats().into_iter().filter(has_body).count();
+    save.plan_for(u8::try_from(bodies).unwrap_or(u8::MAX));
     Ok(save)
 }
 
@@ -799,6 +870,27 @@ fn seat_slots(lobby: &Lobby) -> Vec<(usize, sim::Seat)> {
     (lobby.seats().into_iter())
         .map(|(slot, seat, _)| (slot, sim::Seat(seat)))
         .collect()
+}
+
+impl LobbyHost {
+    /// Each occupied slot's seat for the game that starts on `net` ([`seat_slots`]). Guests with
+    /// characters of their own get the seats of these ([`own_seats`]).
+    fn seat_slots(&self, net: &OpenNet) -> Vec<(usize, sim::Seat)> {
+        let seats = seat_slots(&self.lobby);
+        if !self.lobby.own_characters {
+            return seats;
+        }
+        let keys = net.with_server(|server| server.keys_here());
+        let key_in = |slot: usize| {
+            let own = keys.iter().find(|(own, _)| usize::from(own.0) == slot);
+            own.map(|(_, key)| *key)
+        };
+        let slots: Vec<(usize, Option<SeatKey>)> = seats
+            .iter()
+            .map(|(slot, _)| (*slot, key_in(*slot)))
+            .collect();
+        own_seats(&slots, &self.chosen.keys)
+    }
 }
 
 /// The settings value of a collision mode.
@@ -881,6 +973,12 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
                 None,
                 true,
             ),
+            Playing::Own => (
+                ui::strings::bytes(ui::strings::LOBBY_OWN_CHARACTER),
+                Vec::new(),
+                None,
+                false,
+            ),
         };
         Some(LobbySlotView {
             player: place.name.clone(),
@@ -920,6 +1018,7 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
         cheats: crate::console_view::rule_key(lobby.cheats).to_string(),
         hero,
         companions,
+        own_characters: lobby.own_characters,
         slots,
         address: String::new(),
         join_code: None,
@@ -1101,7 +1200,7 @@ fn start(world: &mut World, mut host: LobbyHost) {
     let Some(mut net) = host.net.take() else {
         return;
     };
-    net.seat_slots(seat_slots(&host.lobby));
+    net.seat_slots(host.seat_slots(&net));
     net.with_server(net::session::Server::start);
     crate::settings::fix_session_collision();
     let save = match host.started_save() {
@@ -1221,7 +1320,7 @@ pub fn headless_with_profile(
         host.send();
     }
     let mut net = host.net.take().ok_or("the lobby has no network")?;
-    net.seat_slots(seat_slots(&host.lobby));
+    net.seat_slots(host.seat_slots(&net));
     net.with_server(net::session::Server::start);
     crate::settings::fix_session_collision();
     let save = host.started_save()?;
@@ -1497,6 +1596,32 @@ mod probes {
                 2,
             ),
         ];
+        // Guests with characters of their own. Kalle comes back, and Mia is new. The save keeps
+        // the seats 1 and 2, and the lobby was on another save when the two came.
+        let key = |token| SeatKey::of(token).unwrap_or(SeatKey([0; 16]));
+        let keys = [(sim::Seat(1), key(11)), (sim::Seat(2), key(12))];
+        let slots = [(0, None), (1, Some(key(20))), (2, Some(key(11)))];
+        let seats = own_seats(&slots, &keys);
+        let mut own = lobby();
+        own.own_characters = true;
+        let current = own.party();
+        if let Some(summary) = own.summary.clone() {
+            own.reset(summary, own.companions.clone(), &current);
+        }
+        let planned = started(&save(), &own).map(|after| {
+            let players = after.snapshot.place.as_ref().map(|place| place.players);
+            (players, kept(&after), queued(&after))
+        });
+        checks.push((
+            "lobby_gives_guests_the_seats_of_their_own_characters",
+            sim::probe::check(
+                seats == [(0, sim::Seat(0)), (1, sim::Seat(3)), (2, sim::Seat(1))]
+                    && planned == Ok((Some(3), Vec::new(), Vec::new())),
+                format!(
+                    "The host has seat 0, a new guest a free seat and a guest who comes back the old seat: {seats:?}. Planned for, seats' companions and party changes: {planned:?}"
+                ),
+            ),
+        ));
         for (name, change, want_queued, want_kept, want_players) in cases {
             let mut lobby = lobby();
             change(&mut lobby);

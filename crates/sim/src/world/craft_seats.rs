@@ -51,20 +51,40 @@ const AT_SEAT_M: f32 = 0.1;
 /// The crafts that have an inside of their own, which is another cell. The
 /// universe says it before each tick, so no snapshot has it.
 #[derive(Debug, Clone, Default, Resource)]
-pub(crate) struct Insides(Option<Arc<BTreeSet<SimId>>>);
+pub(crate) struct Insides {
+    crafts: Option<Arc<BTreeSet<SimId>>>,
+    /// The cell itself is inside of a craft.
+    is_inside: bool,
+}
 
 impl Insides {
     /// A list without any craft needs no memory, because every rewind of a client makes one.
     pub fn new(crafts: BTreeSet<SimId>) -> Self {
-        Self((!crafts.is_empty()).then(|| Arc::new(crafts)))
+        Self {
+            crafts: (!crafts.is_empty()).then(|| Arc::new(crafts)),
+            is_inside: false,
+        }
+    }
+
+    /// The same for a cell that is inside of a craft itself, or that is not.
+    pub fn seen_from(&self, is_inside: bool) -> Self {
+        Self {
+            is_inside,
+            ..self.clone()
+        }
     }
 
     pub fn has(&self, craft: SimId) -> bool {
-        (self.0.as_ref()).is_some_and(|crafts| crafts.contains(&craft))
+        (self.crafts.as_ref()).is_some_and(|crafts| crafts.contains(&craft))
     }
 
     pub fn crafts(&self) -> impl Iterator<Item = SimId> {
-        self.0.iter().flat_map(|crafts| crafts.iter().copied())
+        self.crafts.iter().flat_map(|crafts| crafts.iter().copied())
+    }
+
+    /// Whether this cell is inside of a craft.
+    pub fn is_inside(&self) -> bool {
+        self.is_inside
     }
 }
 
@@ -772,6 +792,34 @@ fn settle(world: &mut World, entity: Entity, on: Attached) {
     }
 }
 
+/// The ship that is closest to the character `who`, with a free seat in it where the character
+/// can sleep. That is no seat in which somebody steers.
+pub(super) fn berth(world: &mut World, who: SimId) -> Option<(SimId, u8)> {
+    let person = person_of(world, who)?;
+    let vehicles = vehicles(world);
+    let level = world.resource::<Static>().0.clone();
+    let catalog = level.vehicles();
+    let from = person.at();
+    let far = |vehicle: &Vehicle| {
+        let way = sub(from, point(&vehicle.craft.body, [0.0; 3]));
+        way.iter().map(|part| part * part).sum::<f32>()
+    };
+    let mut ships: Vec<(f32, &Vehicle)> = (vehicles.iter())
+        .filter(|vehicle| catalog.flies(&vehicle.craft))
+        .map(|vehicle| (far(vehicle), vehicle))
+        .collect();
+    ships.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+    ships.iter().find_map(|(_, ship)| {
+        let def = catalog.vehicle(ship.craft.class)?;
+        let nth = def.seats.iter().enumerate().find_map(|(nth, seat)| {
+            let place = (ship.id, u8::try_from(nth).ok()?);
+            let fits = !seat.steers() && mod_factions::lets_in(world, person.side, seat.access());
+            (fits && free_seat(world, &person, &vehicles, place).is_some()).then_some(place.1)
+        });
+        Some((ship.id, nth?))
+    })
+}
+
 /// Puts the character `who`, who stands in this cell, into the seat `nth` of `craft`, which
 /// is free. Nothing is asked about how far away it is. The character comes from another seat of
 /// the craft (`changes`) and is there at once, or it gets in as its seat says.
@@ -955,6 +1003,18 @@ pub fn standing_room(level: &crate::world::Level, soles: Vec3) -> Option<Vec3> {
     let found = level.with(None, |collision| stand(collision, None, soles));
     let ([x, y, z], _) = found.filter(|(_, on_ground)| *on_ground)?;
     Some([x, y, z + motion::SOLE_Z * UNIT])
+}
+
+/// Whether a way leads from one place of the empty `level` to another. Both are places of soles,
+/// in metres. Closed doors are not in the way.
+#[cfg(feature = "probes")]
+pub fn way_between(level: &crate::world::Level, from: Vec3, to: Vec3) -> bool {
+    let origin = |[x, y, z]: Vec3| scale([x, y, z - motion::SOLE_Z * UNIT], 1.0 / UNIT);
+    let doors = |_| crate::ObjectState {
+        state: collision::GONE,
+        ..Default::default()
+    };
+    crate::walk::leads(level, origin(from), origin(to), &doors)
 }
 
 /// The crafts in whose seats the characters of players sit.
@@ -1174,6 +1234,18 @@ pub(crate) fn let_out(world: &mut World, who: SimId) {
     {
         seat.seat(None, 0);
         put_seats(world, &vehicle);
+    }
+}
+
+/// Takes everybody out of the seats of `craft`. They stay at the places of their seats.
+pub(crate) fn empty(world: &mut World, craft: SimId) {
+    let is_on = |person: &Person| person.on.is_some_and(|on| on.parent == craft);
+    let all: Vec<SimId> = (people(world).iter())
+        .filter(|person| is_on(person))
+        .map(|person| person.id)
+        .collect();
+    for who in all {
+        let_out(world, who);
     }
 }
 

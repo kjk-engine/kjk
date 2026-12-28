@@ -211,6 +211,7 @@ impl Planned {
         let loader = HostLoader::new(
             installer.clone(),
             [0, 1].map(|at| (CELLS[at], to_load(at))).into(),
+            config,
         );
         let cells = GameCells::new(
             StreamPolicyConfig::default(),

@@ -177,6 +177,7 @@ A project with another world implements the trait `World` and gives it to `run::
 - Nobody has joined such a server with the whole game yet. The checks join with the network
   client of the game, and they do not draw anything.
 - The areas of the KOTOR games are not in the world of the program.
+- Ships cannot land in a generated star system, because the program has no areas for these places.
 - Only the couriers have a room inside, because only their record describes one. A player who
   walks about in this room does not see the people in the seats.
 - When a new player gets a free seat whose old player left a character behind, that

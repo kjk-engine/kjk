@@ -5,9 +5,13 @@
 //! (`VehicleDef::path`). The pilot sets the speed along the path and can move to
 //! the side of it. The model puts the vehicle onto its place, so nothing pushes it
 //! off the path.
+//!
+//! The places of the path are in metres of the area in which the vehicle joins it. A path can
+//! lead through a doorway into the next area. The vehicle goes on there, because it keeps how
+//! its path lies in the area that it is in (`CraftBody::rails`).
 
-use sim_core::DetQuat;
 use sim_core::math::{Vec3, add, cross, dot, fclamp, fmax, fmax_f64, fmin, scale, sub};
+use sim_core::{DetQuat, RigidXform};
 use sim_world::craft::{Contact, CraftBody, CraftStats, Load, RigidState};
 use vehicle_api::{HandlingModel, HandlingStep, ModelKey, Moving, PathDef, VehicleDef};
 
@@ -195,8 +199,13 @@ impl Rail {
 
     /// Where a vehicle with `kept` belongs, and the directions there: ahead, to
     /// the left and up.
-    fn place(path: &PathDef, kept: &Kept, up: Vec3, height: f32) -> (Vec3, [Vec3; 3]) {
-        let on = path.at(kept.far);
+    fn place(
+        (path, rails): (&PathDef, RigidXform),
+        kept: &Kept,
+        up: Vec3,
+        height: f32,
+    ) -> (Vec3, [Vec3; 3]) {
+        let on = path.seen_from(rails, kept.far);
         let left = unit(cross(up, on.ahead)).unwrap_or([0.0, 1.0, 0.0]);
         let top = cross(on.ahead, left);
         let at = add(on.at, add(scale(left, kept.aside), scale(top, height)));
@@ -270,6 +279,7 @@ impl HandlingModel for Rail {
     fn moving(&self, craft: &CraftBody, _numbers: &[f32], _vehicle: &VehicleDef) -> Moving {
         Moving {
             along: Some(along(craft)),
+            rails: craft.rails.unwrap_or(RigidXform::IDENTITY),
             ..Moving::default()
         }
     }
@@ -282,8 +292,10 @@ impl HandlingModel for Rail {
         let (fall, down) = falling(step.gravity, [0.0, 0.0, -1.0]);
         let up = scale(down, -1.0);
         let mut kept = Kept::read(craft);
-        let new = !kept.there;
+        let new = !kept.there || craft.rails.is_none();
+        let rails = craft.rails.filter(|_| !new).unwrap_or(RigidXform::IDENTITY);
         if new {
+            craft.rails = Some(rails);
             kept = Kept {
                 there: true,
                 far: path.nearest(craft.body.pos.metres_f32()),
@@ -326,7 +338,7 @@ impl HandlingModel for Rail {
         kept.aside = aside;
 
         let body = &mut craft.body;
-        let (at, [ahead, left, top]) = Self::place(path, &kept, up, n[key::HEIGHT]);
+        let (at, [ahead, left, top]) = Self::place((path, rails), &kept, up, n[key::HEIGHT]);
         let way = sub(at, body.pos.metres_f32());
         let long = dot(way, way).sqrt();
         // A vehicle that is not at its place yet goes there. One that is far away
@@ -351,7 +363,7 @@ impl HandlingModel for Rail {
         );
         let heading = unit(heading).unwrap_or(ahead);
         let bend = scale(
-            sub(path.at(kept.far + BEND_M).ahead, ahead),
+            sub(path.seen_from(rails, kept.far + BEND_M).ahead, ahead),
             1.0 / BEND_M as f32,
         );
         let pull = dot(bend, left) * kept.speed * kept.speed * n[key::BANK];

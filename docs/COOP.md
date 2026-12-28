@@ -12,7 +12,8 @@ ready check: `PARTY.md`; the party's fall: `FALLING.md`.
   the ring a player each, and 2 seats unless told (every seat's player
   stands from the start, so a third would stand idle).
 - A guest can bring a character of its own when guests have characters of
-  their own (`--guests avatars`). `kjk join HOST --made CLASS:PORTRAIT[:NAME]`
+  their own (`--guests avatars`, or `guests = "character"` in a project's
+  `[session]`). `kjk join HOST --made CLASS:PORTRAIT[:NAME]`
   makes one by quick creation, like `kjk play --made`. The guest sends
   `Action::MakeCharacter`, and the host makes the first level by the rules of
   a new game (`world/scripts/own_character.rs`). So a guest cannot send a
@@ -22,9 +23,22 @@ ready check: `PARTY.md`; the party's fall: `FALLING.md`.
   plays a companion, during a fight, and from a guest whose character was
   made before. It sends no answer. The guest's game asks every 3 seconds
   until its seat has become the character, and tells the player after a
-  minute without success (`own_character.rs` in `crates/game`). There is no
-  screen for this yet. The host does not check whether the body in the
-  request exists in its game.
+  minute without success (`own_character.rs` in `crates/game`). The host
+  does not check whether the body in the request exists in its game.
+- In a project with `guests = "character"` a guest never drives a companion.
+  `modding-sdk/campaign.md` describes what the players see, under "Characters
+  of the guests". The guest's game opens the screen `bring` when the project
+  has `[session.newcomers]`, and character creation (`chargen:guest`) when
+  it does not. `world/drivers/newcomers.rs` puts the character into the area
+  in the step of the request, because the guest has no figure before.
+- `kjk join HOST --bring SAVE` brings the main character of a save of the
+  guest (`sim::brought::Brought`, `Action::BringCharacter`). The host takes it
+  only with `[session.newcomers]`. The action carries the facts of the items
+  too, because the host may not have the mod that they come from.
+- `world/drivers/absent.rs` lets the character of a player who is away step
+  aside, as `[session] absent` says (`Snapshot::absent`). The checks are the
+  groups `a player who is away` and `a character from another world` of `kjk mod
+  probes`.
 - Each authority step (`world::drivers::assign`, first) a guest that sent a
   command takes the first party member no one drives (joining order, the
   standing first); none free, it flies a remote droid (below). One that
@@ -236,8 +250,15 @@ Any player can play the main character
   greyed. Its own controls are read from its own seat
   (`sim_host::Authority::seat`, the `OwnSeat` the screens read).
 - The seats last the whole session: a module change and the reload after
-  the party fell keep them. A save keeps no seats. Loaded alone or hosted
-  again, the host plays the main character.
+  the party fell keep them. A save keeps no seats, except in a project with
+  `guests = "character"`. Loaded alone or hosted again, the host plays the
+  main character.
+- In a project with `guests = "character"` the row of companions is only for
+  the host, who chooses the party. Each guest's place says "Own character",
+  and the guest chooses it when the game has started. The file
+  `universe.kjku` beside the save has the keys of the guests' seats
+  (`campaign_host::Saved::keys`). The lobby gives a guest who comes back the
+  place of the old seat (`lobby_host::keep_places`).
 - When the main character's player leaves on purpose, the host's player
   takes the first seat at once. When their connection is lost, the seat is
   kept for them for 60 seconds after the host times them out

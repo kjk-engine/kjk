@@ -612,7 +612,10 @@ pub fn host_session(
         force_stand_in: spec.force_stand_in,
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
-    if campaign_host::has_flight(&play_options) {
+    if let Some(save) = spec.save_id {
+        campaign_host::check_space(save, campaign_host::flies(profile.as_deref()))?;
+    }
+    if campaign_host::has_universe(&play_options) {
         let settings =
             (spec.has_settings).then(|| settings::Settings::load().of_profile(profile.as_deref()));
         let own = own_host::Spec {
@@ -935,6 +938,8 @@ pub struct JoinSpec<'a> {
     /// The character that the player brings along, by quick creation: a class
     /// (a row of `classes.2da`), a player portrait and a name.
     pub made: Option<(u8, &'a str, &'a str)>,
+    /// The same, but the main character of this save of the player.
+    pub bring: Option<&'a str>,
     /// The token of a seat that the host keeps for this player (`own_host`).
     pub token: Option<u64>,
     /// A player's game: it joins with the seat token it kept for this host
@@ -1147,19 +1152,27 @@ fn join_with(
         Some(begun) => begun,
         None => play::load_for(discovery, &options, Some(guest), sets)?,
     };
-    if let Some(made) = spec.made {
+    if spec.made.is_some() || spec.bring.is_some() {
         let level = &loaded.sim.level;
+        let is_only = level.session_rules().guests == sim_core::campaign::GuestPlays::Character;
         let own = |resolver: &vfs::resolver::Resolver| {
-            persona::guest(level, resolver, joining.seat, made)
+            if let Some(save) = spec.bring {
+                let own = own_character::of_save(save, level, resolver)?;
+                return Ok(Some(own_character::Brought::old(own, is_only)));
+            }
+            let made = spec
+                .made
+                .map(|made| persona::guest(level, resolver, joining.seat, made));
+            let made = made.transpose()?;
+            Ok(made.map(|made| own_character::Brought::new(made, is_only)))
         };
-        let creation = match &loaded.sim.lifecycle {
+        let brought = match &loaded.sim.lifecycle {
             Some(lifecycle) => lifecycle.installer.base_resolver().and_then(own),
             None => {
                 viewer::resolver(discovery, Game::Kotor1, None).and_then(|resolver| own(&resolver))
             }
         };
-        let creation = creation.map_err(|error| format!("join: your character: {error}"))?;
-        joining.brought = Some(own_character::Brought::new(creation));
+        joining.brought = brought.map_err(|error| format!("join: your character: {error}"))?;
     }
     loaded.sim.net = sim_host::Net::Join(Box::new(joining));
     Ok(loaded)

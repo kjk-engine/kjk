@@ -151,7 +151,8 @@ The record of a ship can describe the room inside of it. While a player is aboar
 ship in open space, the room has a cell of its own, in which the crew walks about. All of
 these rooms together have at most {space.insides.most_share:pct} of the cells that can be active
 at the same time. A player in another ship cannot stand up from the seat until a room is
-free.
+free. People in such a room feel nothing of the flight, unless the record of the ship says that
+they do.
 """
 
 [insides.most_share]
@@ -163,6 +164,15 @@ range = [0, 1000]
 summary = "The rooms inside of ships have at most {space.insides.most_share:pct} of the active cells of a game."
 source = "ours"
 see = "sim::universe_insides"
+
+[insides.most_push_m_s2]
+name = "Strongest Push of a Flying Ship"
+value = 25.0
+unit = "m/s²"
+range = [0.0, 1000.0]
+summary = "In a ship whose record says that people feel its flight, the ship pushes them by at most {space.insides.most_push_m_s2} when it speeds up, slows down or turns. The gravity comes on top."
+source = "ours"
+see = "sim_world::craft::CellPhysics::pull_on_people"
 
 [traffic]
 title = "Ships on Their Own"

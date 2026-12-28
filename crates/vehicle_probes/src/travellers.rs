@@ -193,8 +193,8 @@ impl Cells for Planet {
         changes
     }
 
-    fn sites_wanted(&mut self, sites: &[InternId]) {
-        self.is_wanted = sites.contains(&id(SITE));
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
+        self.is_wanted = sites.iter().any(|(site, _)| *site == id(SITE));
     }
 
     fn failed(&mut self, cell: CellId, _: &str) {

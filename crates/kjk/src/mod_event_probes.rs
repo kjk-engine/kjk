@@ -163,6 +163,7 @@ pub fn vehicles() -> Checks {
 /// The checks with mods of native code come first.
 pub fn campaigns() -> Checks {
     let mut checks = sim::mod_probes::probes();
+    checks.extend(sim::guest_probes::probes());
     checks.extend(with_modules(session::campaign_probes::probes));
     checks.push(("the template of a script", script_template()));
     checks.push(("the template of a system", system_template()));

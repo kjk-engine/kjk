@@ -18,6 +18,9 @@ pub const FEMALE: u8 = 1;
 /// The last `gender.2da` row (`GENDER_NONE`).
 const GENDERS: u8 = 4;
 
+/// The longest name that a guest can give its character, in letters.
+const NAME_LETTERS: usize = 32;
+
 /// One seat's player.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Persona {
@@ -36,6 +39,17 @@ pub struct Persona {
 impl Persona {
     pub fn female(&self) -> bool {
         self.gender == FEMALE
+    }
+
+    /// These looks for the character of a guest in `seat`. The name has at most 32 letters
+    /// and none that controls a terminal.
+    pub fn guest(&self, seat: Seat) -> Persona {
+        let letters = (self.name.chars()).filter(|letter| !letter.is_control());
+        Persona {
+            seat,
+            name: letters.take(NAME_LETTERS).collect(),
+            ..*self
+        }
     }
 
     pub(crate) fn encode(&self, out: &mut Writer) {

@@ -8,7 +8,10 @@ use sim::combat::sheet::{Sheet, factions};
 use sim::module::{ObjectData, Placement, Repute};
 use sim::motion::AnimTable;
 use sim::probe::{Checks, check};
-use sim::{Command, Level, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy};
+use sim::{
+    CampaignIntent, Command, Level, StepReason, TickInput, Universe, UniverseHead,
+    UniverseLoadPolicy,
+};
 use sim_core::InternId;
 use sim_core::SimId;
 use sim_world::craft::vehicle_buttons;
@@ -424,6 +427,185 @@ fn wrong_records() -> Result<String, String> {
     )
 }
 
+/// The number and the riders of every creature with seats in `snapshot`.
+fn saddles(snapshot: &Snapshot) -> Vec<(SimId, Vec<Option<SimId>>)> {
+    let bantha = InternId::of(BANTHA);
+    (snapshot.crafts.iter())
+        .filter(|(_, state)| state.body.is_some_and(|body| body.class == bantha))
+        .map(|(id, state)| {
+            let seats = state.seats.iter().flat_map(|seats| &seats.0);
+            (*id, seats.map(|seat| seat.occupant).collect())
+        })
+        .collect()
+}
+
+/// How far `rider` is from the first seat of the only bantha in `snapshot`, in metres.
+fn off_saddle(snapshot: &Snapshot, rider: SimId) -> Result<f32, String> {
+    let body = (snapshot.crafts.iter()).find_map(|(_, state)| state.body);
+    let seat = body.ok_or("no bantha is here")?.body.point([0.2, 0.0, 2.2]);
+    let one = snapshot.entities.iter().find(|entity| entity.id == rider);
+    let at = one.and_then(|one| one.player).ok_or("no rider is here")?;
+    Ok(length(std::array::from_fn(|axis| {
+        at.origin[axis] * UNIT - seat[axis] as f32
+    })))
+}
+
+/// The area `name` with the creatures `placed`. Every area knows the template of the bantha.
+fn area(name: &str, placed: Vec<ObjectData>) -> Result<Level, String> {
+    let mut module = empty_module()?;
+    module.name = name.into();
+    module.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+    (module.placements).extend(placed.into_iter().map(Placement::Own));
+    let template = (
+        "probe_bantha".to_string(),
+        Arc::new(creature(factions::NEUTRAL)),
+    );
+    let library = sim::probe::library_of([], sim::inventory::Catalog::default())
+        .with_creatures([template].into());
+    Ok(
+        Level::new(name, Arc::new(ground()), Arc::new(AnimTable::stand_in()))
+            .with_stage_plugins(Vec::new())
+            .with_module(module)
+            .with_scripts(library)
+            .with_vehicles(Arc::new(catalog()?)),
+    )
+}
+
+/// The bantha comes along when its rider goes to another area, as in the games. A bantha that
+/// nobody rides stays in its area.
+fn comes_along() -> Result<String, String> {
+    let home = area("home", vec![creature(factions::NEUTRAL)])?;
+    let away = area("away", Vec::new())?;
+    let error = |error: sim::InstallError| error.to_string();
+    let start = Level::arena().with_stage_plugins(Vec::new());
+    let mut world = SimWorld::new(WorldConfig::one_seat(), start).map_err(error)?;
+    let mut tick = 0;
+    let mut run = |world: &mut SimWorld, command: Command, action: Option<Action>, ticks: u32| {
+        for nth in 0..ticks {
+            tick += 1;
+            let mut input = TickInput::default();
+            input.insert(PLAYER, command);
+            if let Some(action) = action.clone().filter(|_| nth == 0) {
+                input.act(PLAYER, action);
+            }
+            sim::step(world, tick, &input, TICK_MS, StepReason::Authority);
+        }
+        world.snapshot()
+    };
+    let still = Command::default();
+    world.install(home.clone(), None).map_err(error)?;
+    let first = run(&mut world, still, None, 2);
+    let [(bantha, _)] = saddles(&first)[..] else {
+        return Err(format!(
+            "the first area has the banthas {:?}",
+            saddles(&first)
+        ));
+    };
+    let rider = first.body(PLAYER).ok_or("no player")?.id;
+    let sits = Action::EnterSeat {
+        vehicle: bantha,
+        seat: 0,
+    };
+    run(&mut world, still, Some(sits), 250);
+    let there = world.install(away.clone(), None).map_err(error)?;
+    let mounted = vec![(bantha, vec![Some(rider), None])];
+    let (arrived, off) = (saddles(&there), off_saddle(&there, rider)?);
+    let read = Snapshot::decode(&there.encode()).map_err(|error| error.to_string())?;
+    let at = |snapshot: &Snapshot| {
+        let body = (snapshot.crafts.iter()).find_map(|(_, state)| state.body);
+        body.map_or([0.0; 3], |body| body.body.pos.metres_f32())
+    };
+    let rode = run(&mut world, ahead(1.0), None, 250);
+    let way = sim_core::math::sub(at(&rode), at(&there));
+    // The rider gets off, and the bantha stays there.
+    let press = Command {
+        buttons: buttons::USE,
+        ..still
+    };
+    run(&mut world, press, None, 1);
+    let left = saddles(&run(&mut world, still, None, 125));
+    world.install(home, None).map_err(error)?;
+    let without = saddles(&run(&mut world, still, None, 2));
+    world.install(away, None).map_err(error)?;
+    let again = saddles(&run(&mut world, still, None, 2));
+    let alone = vec![(bantha, vec![None, None])];
+    check(
+        arrived == mounted
+            && off < 0.001
+            && read == there
+            && length(way) > 2.0
+            && left == alone
+            && without.is_empty()
+            && again == alone,
+        format!(
+            "in the other area the bantha has the riders {arrived:?}, and the rider is {:.2} mm from the seat. They ride on for {:.1} m. After the rider got off and went back, the first area has the banthas {without:?} and the other one {again:?}",
+            1_000.0 * off,
+            length(way)
+        ),
+    )
+}
+
+/// The same while several areas run. Two players ride the bantha, and both sit on it again.
+fn comes_along_in_a_universe() -> Result<String, String> {
+    const AWAY: CellId = CellId(7);
+    let home = area("home", vec![creature(factions::NEUTRAL)])?;
+    let mut drive = Drive::with_seats(home, false, 2)?;
+    let universe = &mut drive.universe;
+    universe.set_moves_players(true);
+    let config = WorldConfig {
+        seats: 2,
+        ..WorldConfig::one_seat()
+    };
+    let frame = CellFrame::at_mm(AWAY, [500_000, 0, 0]);
+    universe.activate_cell(AWAY, frame, area("away", Vec::new())?, config)?;
+    drive.step(Command::default(), None);
+    let before = drive.snapshot()?;
+    let [(bantha, _)] = saddles(&before)[..] else {
+        return Err(format!(
+            "the first area has the banthas {:?}",
+            saddles(&before)
+        ));
+    };
+    let mut riders = Vec::new();
+    for seat in [Seat(0), Seat(1)] {
+        riders.push(Some(before.body(seat).ok_or("a player is missing")?.id));
+        let mut input = TickInput::default();
+        let place = Action::EnterSeat {
+            vehicle: bantha,
+            seat: seat.0,
+        };
+        input.act(seat, place);
+        drive.tick(&input);
+    }
+    drive.run(Command::default(), 2.0);
+    let mounted = saddles(&drive.snapshot()?);
+    let request = CampaignIntent::RequestStartNewModule {
+        module: "away".into(),
+        entry: None,
+    };
+    if !drive.universe.queue_cell_intent(CELL, request) {
+        return Err("the universe does not take the request".into());
+    }
+    drive.universe.flush_pending_intents();
+    drive.run(Command::default(), 0.1);
+    let left = saddles(&drive.snapshot()?);
+    let there = drive
+        .universe
+        .cell_mut(AWAY)
+        .ok_or("the other area is gone")?;
+    let there = there.snapshot();
+    let arrived = saddles(&there);
+    let off = off_saddle(&there, riders[0].ok_or("no rider")?)?;
+    let both = vec![(bantha, riders)];
+    check(
+        mounted == both && left.is_empty() && arrived == both && off < 0.001,
+        format!(
+            "the bantha has the riders {mounted:?}. After the change of the area it has {arrived:?} in the other one, and the first rider is {:.2} mm from the seat. The first area still has {left:?}",
+            1_000.0 * off
+        ),
+    )
+}
+
 /// The probe group `mounts`.
 pub fn probes() -> Checks {
     vec![
@@ -440,6 +622,11 @@ pub fn probes() -> Checks {
         ("the rider of a bantha that dies is on foot", dies()),
         ("nobody rides an enemy", enemies()),
         ("a loaded game and a client go on the same way", goes_on()),
+        ("a bantha comes along into another area", comes_along()),
+        (
+            "a bantha with two riders goes to another area",
+            comes_along_in_a_universe(),
+        ),
         ("wrong records of mounts are named", wrong_records()),
     ]
 }

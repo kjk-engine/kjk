@@ -22,7 +22,7 @@ use net::handshake::{Credentials, JoinKey};
 use net::io::Socket;
 use net::netem::{Conditions, Netem};
 use net::session::msg::InstallRequest;
-use net::session::server::{SeatKey, Server};
+use net::session::server::{FOR_GOOD, SeatKey, Server};
 use net::session::{LevelRequest, ServerConfig};
 use net::{Peer, Transport};
 use server_port::cells::PortCells;
@@ -32,6 +32,7 @@ use sim::notice::Notice;
 use sim::{
     Beginning, CellId, IdShare, InternId, Level, Origin, Seat, TickRate, Universe, WorldConfig,
 };
+use sim_core::campaign::GuestPlays;
 use universe_host::host::{Cells, HostEvent, UniverseHost};
 use vfs::{Discovery, Game};
 
@@ -169,6 +170,8 @@ pub enum Order {
     Say(Seat, String),
     /// Sends a save to the other players (`saves::copies`).
     Copy(Vec<u8>),
+    /// Asks whose seats are kept for good (`Server::keys_for_good`).
+    Keys(Sender<Vec<(Seat, SeatKey)>>),
     /// A save is loaded soon. The world stands still, and all players load the area of the
     /// request. The answer is the last tick of the world.
     Installing(InstallRequest, Sender<u64>),
@@ -247,6 +250,7 @@ impl OwnHost {
             game: Game::Kotor1,
             has_ja: assets.ja_assets,
             has_stances: false,
+            keys: &[],
         };
         let rules = assets.rules();
         let server = begins.server(discovery, (profile, &rules), spec, None)?;
@@ -270,6 +274,7 @@ impl OwnHost {
             game: Game::from_key(&announced.game).ok_or("the campaign is of no known game")?,
             has_ja: !level.odyssey_only(),
             has_stances: start.saber_rules.stance_sets(),
+            keys: &campaign.keys,
         };
         let profile = spec.profile.map(|profile| &**profile);
         let server = begins.server(discovery, (profile, rules), spec, lobby)?;
@@ -322,7 +327,9 @@ impl OwnHost {
                 players,
                 campaign,
             } = plays;
-            let mut host = UniverseHost::start(now, &mut server, universe, cells, added);
+            let keeps = keeps_seats(&universe);
+            let host = UniverseHost::start(now, &mut server, universe, cells, added);
+            let mut host = host.keeping_seats(keeps);
             if campaign.is_none() {
                 host = host.stay();
             }
@@ -416,6 +423,14 @@ impl OwnHost {
         answer.recv_timeout(LOOK_WAIT).ok()
     }
 
+    /// The seats of the guests who have characters of their own, each with the key of its player.
+    /// There is no answer when the host has ended or is stuck.
+    pub fn keys(&self) -> Option<Vec<(Seat, SeatKey)>> {
+        let (answers, answer) = channel();
+        self.order(Order::Keys(answers));
+        answer.recv_timeout(LOOK_WAIT).ok()
+    }
+
     /// What the host has told since the last call.
     pub fn words(&self) -> Vec<Word> {
         let words = self.words.lock().unwrap_or_else(PoisonError::into_inner);
@@ -452,6 +467,7 @@ pub(crate) fn joins<'a>(
         plan_delay: Duration::ZERO,
         trace: None,
         made: None,
+        bring: None,
         token,
         remember: false,
         status,
@@ -538,6 +554,8 @@ struct Begins<'a> {
     has_ja: bool,
     /// Whether the session plays the stance sets that are installed.
     has_stances: bool,
+    /// The seats that are kept for their players ([`Campaign::keys`]).
+    keys: &'a [(Seat, SeatKey)],
 }
 
 impl Begins<'_> {
@@ -593,6 +611,7 @@ impl Begins<'_> {
             }
         };
         server.set_pause_rule(self.level.session_rules().pause);
+        keep(&mut server, self.keys);
         let token = own_token();
         let until = solo::now().plus(OWN_SEAT_US);
         let seat = SeatKey::of(token).and_then(|key| server.reserve_for_host(key, until, is_new));
@@ -603,6 +622,21 @@ impl Begins<'_> {
             token: Some(token),
         })
     }
+}
+
+/// Keeps these seats for their players, who were here before the save was made. A player who is
+/// here already has the seat.
+fn keep(server: &mut Server, keys: &[(Seat, SeatKey)]) {
+    for (seat, key) in keys {
+        server.reserve(*seat, *key, FOR_GOOD);
+    }
+}
+
+/// Whether the guests play characters of their own, whose seats are kept for good.
+fn keeps_seats(universe: &Universe) -> bool {
+    let first = universe.cell(universe.primary_cell());
+    let rules = first.map(|cell| cell.sim().level().session_rules());
+    rules.is_some_and(|rules| rules.guests == GuestPlays::Character)
 }
 
 /// A token that nobody can guess.
@@ -690,6 +724,9 @@ fn obey(
                 bevy::log::warn!(target: "saves", "no copy for the players: {why}");
             }
         }
+        Order::Keys(answers) => {
+            let _ = answers.send(server.keys_for_good());
+        }
         Order::Installing(request, tick) => {
             host.wait(now, server);
             server.installing(request);
@@ -700,8 +737,11 @@ fn obey(
             host.stop(now, server);
             let (announced, after) = campaign.first;
             server.reloaded(now, announced, &after);
+            keep(server, &campaign.keys);
             let (cells, added) = (Box::new(campaign.cells), AddedInterest::default());
-            return UniverseHost::start(now, server, campaign.universe, cells, added);
+            let keeps = keeps_seats(&campaign.universe);
+            let host = UniverseHost::start(now, server, campaign.universe, cells, added);
+            return host.keeping_seats(keeps);
         }
     }
     host

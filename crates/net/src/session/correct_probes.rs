@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use sim::{CellId, Level, Portal, RuleBook, Seat, SimId, TickInput, TickRate};
+use sim::{CellId, EntityState, Level, Portal, RuleBook, Seat, SimId, TickInput, TickRate};
 
 use super::doorways::{Doorways, Room};
 use super::rebase::{Job, Live, run};
@@ -32,6 +32,8 @@ pub struct Corrected {
     pub cell: Option<CellId>,
     /// How many entities the client stepped in that cell.
     pub entities: usize,
+    /// The player's body after the last tick.
+    pub own: Option<EntityState>,
 }
 
 /// Makes corrections one after the other. As in a client that plays, each uses
@@ -106,8 +108,14 @@ impl Corrections {
         let done = run(job)?;
         let us = worked_us() - began;
         let (cell, entities) = (done.live.spot().cell, done.snapshots.last()?);
+        let own = entities.snapshot.get(plan.own).copied();
         let entities = entities.snapshot.entities.len();
         self.last = Some(done.live);
-        Some(Corrected { us, cell, entities })
+        Some(Corrected {
+            us,
+            cell,
+            entities,
+            own,
+        })
     }
 }

@@ -400,8 +400,10 @@ fn shares_the_cells() -> Result<String, String> {
 }
 
 pub fn probes() -> Checks {
-    vec![
+    let mut checks: Checks = vec![
         ("two players walk about in a ship that flies", plays()),
         ("the rooms of ships share the cells", shares_the_cells()),
-    ]
+    ];
+    checks.extend(crate::forces::probes());
+    checks
 }
