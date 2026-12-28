@@ -300,7 +300,7 @@ impl Sky {
         let bodies = Body::all(catalog, system, here, galaxy_ms)?;
         let mut sky = Self::stars_of(catalog, system)?;
         let mut balls = Vec::new();
-        for body in bodies.into_iter().flatten() {
+        for body in bodies {
             match body.look {
                 Look::Sun(sun) => sky.suns.push(sun),
                 Look::Ball(ball) => balls.push((body.distance, *ball)),
