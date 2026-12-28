@@ -556,7 +556,7 @@ impl Vehicles for ForScripts<'_> {
         self.around.ship_at(None, at, None).facts()
     }
 
-    fn way_in(&self, craft: SimId, seat: InternId, from: Vec3) -> Option<WayIn> {
+    fn way_in(&self, craft: SimId, seat: InternId, from: Vec3) -> Option<WayIn<'_>> {
         // Nobody gets into a ship with an inside of its own from here.
         if self.cell.insides.has(craft) {
             return None;
@@ -564,8 +564,11 @@ impl Vehicles for ForScripts<'_> {
         let row = self.seen().row(craft)?;
         let (vehicle, seats, body) = (row.vehicle()?, row.seats?, &row.body.body);
         let mut wanted = (vehicle.seats.iter().zip(&seats.0)).enumerate();
-        let (nth, _) = wanted.find(|(_, (own, state))| match seat {
-            InternId::NONE => state.occupant.is_none() && !own.is_shut(),
+        let (nth, (own, _)) = wanted.find(|(_, (own, state))| match seat {
+            // A seat with a check is only for those who name it.
+            InternId::NONE => {
+                state.occupant.is_none() && !own.is_locked(state) && own.entry_check().is_none()
+            }
             seat => InternId::of(&own.name) == seat,
         })?;
         let reach = self.around.book.vehicles.seats.reach_m;
@@ -575,6 +578,7 @@ impl Vehicles for ForScripts<'_> {
         Some(WayIn {
             is_near: vehicle.in_reach(nth, body, from, reach),
             at: places.min_by(|a, b| far(a).total_cmp(&far(b)))?,
+            check: own.entry_check(),
         })
     }
 }
@@ -836,6 +840,7 @@ impl<'a> CraftRow<'a> {
                     (seat.steers(), seat_state::STEERS),
                     (state.player != Presence::Never, seat_state::PLAYER),
                     (crew.is_some(), seat_state::CREW),
+                    (seat.is_locked(state), seat_state::LOCKED),
                 ];
                 SeatFacts {
                     seat: InternId::of(&seat.name).0,
@@ -972,6 +977,7 @@ pub(super) fn change(
         CraftRequest::Dock { craft } => craft_docks::dock(world, craft),
         CraftRequest::Undock { craft } => craft_docks::undock(world, craft),
         CraftRequest::CrewSkill { craft, seat, skill } => train(world, craft, seat, skill),
+        CraftRequest::SeatLock { craft, seat, shut } => lock(world, craft, seat, shut),
         CraftRequest::Cargo { craft, kg } => load(world, craft, kg),
         _ => change_systems(world, mod_id, about, request),
     })
@@ -1133,6 +1139,21 @@ fn train(
         .filter(|nth| vehicle.seats[*nth].repairs() || vehicle.has_gunner(*nth))
         .ok_or(refusals::SEAT)?;
     seats.0.get_mut(nth).ok_or(refusals::SEAT)?.crew_skill = skill;
+    Ok(())
+}
+
+/// Locks a seat, or unlocks it. Whoever sits there stays.
+fn lock(world: &mut World, craft: SimId, seat: InternId, shut: bool) -> Result<(), Refusal> {
+    let level = world.resource::<Static>().0.clone();
+    let mut crafts = world.query::<(&Id, &CraftBody, &mut Seats)>();
+    let (_, body, mut seats) = (crafts.iter_mut(world))
+        .find(|(id, ..)| id.0 == craft)
+        .ok_or(refusals::SEAT)?;
+    let vehicle = level.vehicles().vehicle(body.class);
+    let mut own = vehicle.ok_or(refusals::VEHICLE)?.seats.iter();
+    let nth = own.position(|own| InternId::of(&own.name) == seat);
+    let state = nth.and_then(|nth| seats.0.get_mut(nth));
+    state.ok_or(refusals::SEAT)?.shut = Some(shut);
     Ok(())
 }
 

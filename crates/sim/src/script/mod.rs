@@ -3816,6 +3816,30 @@ struct Step<'a> {
     left_watching: Vec<u8>,
 }
 
+impl<'a> Step<'a> {
+    fn new(
+        (library, view, book): (&'a Library, &'a View<'a>, &'a rules::RuleBook),
+        state: &'a mut State,
+        rng: &'a mut SimRng,
+        report: &'a mut Report,
+        out: &'a mut Out,
+    ) -> Self {
+        Self {
+            library,
+            view,
+            state,
+            rng,
+            report,
+            out,
+            book,
+            iterators: Iterators::new(),
+            runs: 0,
+            first_scripts_wait: false,
+            left_watching: Vec::new(),
+        }
+    }
+}
+
 impl Step<'_> {
     /// `who` was an object and is gone (destroyed): what it had waiting,
     /// its delayed commands and the events sent it, goes with it, as in
@@ -5254,7 +5278,11 @@ impl Step<'_> {
     ) -> bool {
         let (who, craft) = (SimId(thing.id.0), SimId(vehicle.0));
         let (now, moves) = (self.view.now_ms, &self.book.scripts.moves);
-        let gives_up = match self.view.vehicles.way_in(craft, seat, thing.position) {
+        let view = self.view;
+        let gives_up = match view.vehicles.way_in(craft, seat, thing.position) {
+            Some(way) if way.is_near && !self.lets_in(way.check, craft, who) => {
+                "the check of the seat does not let it in"
+            }
             Some(way) if way.is_near => {
                 let request = sim_core::craft::CraftRequest::Seat { craft, who, seat };
                 self.out.changes.push(Change::Craft(request));
@@ -5284,6 +5312,19 @@ impl Step<'_> {
         );
         self.report.line(line);
         true
+    }
+
+    /// Whether `who` gets into a seat of `craft` with this `check`, a script. It runs for the
+    /// craft, and `who` is its entering object. A number other than 0 lets `who` in. A seat
+    /// without a check lets everybody in.
+    fn lets_in(&mut self, check: Option<&str>, craft: SimId, who: SimId) -> bool {
+        let Some(check) = check else { return true };
+        let event = Event {
+            entering: Some(ObjectId(who.0)),
+            ..Event::default()
+        };
+        let says = self.run(check, ObjectId(craft.0), event, None);
+        says.is_some_and(|says| says != 0)
     }
 
     /// Runs the events waiting (`State::pending`), in order, while the
@@ -5548,6 +5589,24 @@ pub(crate) fn standing(at: [f32; 3]) -> [f32; 3] {
 
 pub(super) use crate::math::flat_distance as flat;
 
+/// Asks the checks of the seats that somebody wants to sit down in.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ask_checks(
+    library: &Library,
+    state: &mut State,
+    view: &View,
+    asks: &mut [vehicles::SeatAsk],
+    rng: &mut SimRng,
+    report: &mut Report,
+    out: &mut Out,
+    book: &rules::RuleBook,
+) {
+    let mut step = Step::new((library, view, book), state, rng, report, out);
+    for ask in asks {
+        ask.lets_in = step.lets_in(Some(&ask.check), ask.craft, ask.who);
+    }
+}
+
 /// Runs what is due at `view.now_ms`: events waiting, then deferred code
 /// by when it is due and the order it was deferred in, then each object's
 /// action queue (`RUNS_PER_STEP` script runs at most). What they change
@@ -5588,19 +5647,7 @@ pub fn run_due_with_rules(
 ) {
     // Before any script runs, so that only deferred code holds values.
     state.compact();
-    let mut step = Step {
-        library,
-        view,
-        state,
-        rng,
-        report,
-        out,
-        book,
-        iterators: Iterators::new(),
-        runs: 0,
-        first_scripts_wait: false,
-        left_watching: Vec::new(),
-    };
+    let mut step = Step::new((library, view, book), state, rng, report, out);
     let exit = step.choose_party();
     pazaak::step(&mut step);
     // The attacks that begin now: the attacker plays the animation its

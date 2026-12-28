@@ -264,6 +264,17 @@ fn register_vehicles(engine: &mut Engine) {
         require_vehicle("set_crew_skill")?;
         request(CraftRequest::crew_skill(craft_arg(craft)?, named(seat), skill).map_err(rhai_err)?)
     });
+    engine.register_fn(
+        "lock_craft_seat",
+        |craft: i64, seat: &str, is_locked: bool| {
+            require_vehicle("lock_craft_seat")?;
+            request(CraftRequest::SeatLock {
+                craft: craft_arg(craft)?,
+                seat: named(seat),
+                shut: is_locked,
+            })
+        },
+    );
     engine.register_fn("set_craft_cargo", |craft: i64, kg: i64| {
         require_vehicle("set_craft_cargo")?;
         request(CraftRequest::cargo(craft_arg(craft)?, kg).map_err(rhai_err)?)
@@ -704,6 +715,7 @@ fn read_craft_seats(craft: i64) -> Answer<Array> {
             ("steers", has(seat.state, seat_state::STEERS)),
             ("is_player", has(seat.state, seat_state::PLAYER)),
             ("has_crew", has(seat.state, seat_state::CREW)),
+            ("is_locked", has(seat.state, seat_state::LOCKED)),
             ("crew_skill", whole(seat.crew_skill)),
         ])
     };

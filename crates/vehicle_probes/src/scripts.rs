@@ -101,12 +101,16 @@ void Amount(string sName, float fNumber) { SetGlobalString(sName, FloatToString(
 void Thing(string sName, object oThing) { SetGlobalString(sName, ObjectToString(oThing)); }
 "#;
 
-/// A library of `scripts`, each with its name and the text of its `main`.
+/// A library of `scripts`, each with its name and the text of its `main`. A script that decides
+/// something has the whole function `StartingConditional` instead.
 fn library(scripts: &[(&str, &str)]) -> Result<Library, String> {
     let catalog = Catalog::parse(GAME).map_err(|error| error.to_string())?;
     let mut compiled = BTreeMap::new();
     for (name, body) in scripts {
-        let source = format!("{TOP}\nvoid main()\n{{\n{body}\n}}\n");
+        let source = match body.contains("StartingConditional") {
+            true => format!("{TOP}\n{body}"),
+            false => format!("{TOP}\nvoid main()\n{{\n{body}\n}}\n"),
+        };
         let ncs = compile(name, source.as_bytes(), &|_| None, &catalog);
         let ncs = ncs.map_err(|error| error.to_string())?;
         compiled.insert((*name).to_string(), ncs);

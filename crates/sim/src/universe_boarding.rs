@@ -18,6 +18,7 @@ use vehicle_api::DockPort;
 use crate::input::Seat;
 use crate::notice::Notice;
 use crate::universe::Universe;
+use crate::universe_aboard::WayToSeat;
 use crate::world::craft_docks::Joined;
 use crate::world::craft_seats;
 
@@ -146,25 +147,20 @@ impl Universe {
         went
     }
 
-    /// Lets the player `seat` sit down in the seat `nth` of `craft`, which has no inside and
-    /// is at a port of the craft that the player is in. The answer is none when it is not.
-    pub(crate) fn enter_through_port(
+    /// The way of the player `seat` to the seat `nth` of `craft`, which has no inside and is at
+    /// a port of the craft that the player is in. The answer is none when it is not.
+    pub(crate) fn way_through_port(
         &mut self,
         seat: Seat,
         (craft, nth): (SimId, u8),
-    ) -> Option<Result<CrossingEntry, Notice>> {
+    ) -> Option<Result<WayToSeat, Notice>> {
         let here = self.seat_cell(seat)?;
         let beside = (self.beside_ports().into_iter())
             .find(|beside| beside.craft == craft && beside.inside == here)?;
-        Some(self.sit_behind(seat, &beside, nth))
+        Some(self.way_behind(seat, &beside, nth))
     }
 
-    fn sit_behind(
-        &mut self,
-        seat: Seat,
-        beside: &Beside,
-        nth: u8,
-    ) -> Result<CrossingEntry, Notice> {
+    fn way_behind(&mut self, seat: Seat, beside: &Beside, nth: u8) -> Result<WayToSeat, Notice> {
         let person = (self.cell_mut(beside.inside))
             .and_then(|cell| craft_seats::person(cell.peek(), seat))
             .ok_or(Notice::CannotUse)?;
@@ -173,9 +169,11 @@ impl Universe {
         }
         let cell = self.cell_mut(beside.home).ok_or(Notice::CannotUse)?;
         let port = beside.port.at.pos.metres_f32();
-        let place = craft_seats::sits_behind(cell.peek(), &person, port, (beside.craft, nth))?;
-        self.carry_over(person.id, (beside.inside, beside.home), place)
-            .ok_or(Notice::CannotUse)
+        Ok(WayToSeat {
+            who: person.id,
+            cells: (beside.inside, beside.home),
+            place: craft_seats::sits_behind(cell.peek(), &person, port, (beside.craft, nth))?,
+        })
     }
 }
 

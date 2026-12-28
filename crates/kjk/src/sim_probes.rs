@@ -280,6 +280,7 @@ const GROUPS: &[Group] = &[
     ("space objects", vehicle_probes::objects::probes),
     ("components of mods", vehicle_probes::components::probes),
     ("seats and ports of factions", vehicle_probes::members::probes),
+    ("locked seats", vehicle_probes::locks::probes),
     ("scripts and vehicles", vehicle_probes::scripts::probes),
     ("mods and AI pilots", vehicle_probes::plans::probes),
     ("mods and space", vehicle_probes::providers::probes),

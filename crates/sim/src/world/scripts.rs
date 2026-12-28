@@ -273,6 +273,9 @@ pub(crate) struct Scripts {
     pub made: Vec<script::Made>,
     /// A script ended the game lost (`script::Out::lost`), for `apply`.
     pub lost: bool,
+    /// Who wants to sit down in a seat with a check in this tick. The list is empty at the end of
+    /// it.
+    pub(crate) seat_asks: Vec<script::vehicles::SeatAsk>,
     /// The party's leaving through the exit it asks for has been heard
     /// (`script::leaving`), while it goes on asking.
     leaving: bool,
@@ -2232,9 +2235,20 @@ pub(super) fn scripts(
         || !talk.released.is_empty()
         || !talk.barks.is_empty()
         || !state.levelling.is_empty()
+        || !scripts.seat_asks.is_empty()
         || script::presentation::level_up_dlg_due(library, state, &view);
     if busy {
         move_meter.swap_into(&mut scripts.report);
+        script::ask_checks(
+            library,
+            state,
+            &view,
+            &mut scripts.seat_asks,
+            &mut streams.authority,
+            &mut scripts.report,
+            &mut out,
+            book,
+        );
         script::run_due_with_rules(
             library,
             state,

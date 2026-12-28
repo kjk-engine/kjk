@@ -676,9 +676,11 @@ record! {
         /// Only with `faction`. The lowest rank that can enter, by its name in the record of
         /// the faction. Without this field every member can.
         rank: Option<String> = None,
-        /// Nobody can enter until a script unlocks the seat.
+        /// Nobody can enter until a mod or a script unlocks the seat.
         locked: bool = false,
-        /// A script that decides whether a character can enter.
+        /// A script of the game that decides whether a character can enter. It runs for the
+        /// vehicle, and the character is its entering object. A number other than 0 lets the
+        /// character in. When the area does not have the script, nobody gets in.
         check: Option<String> = None,
     }
 }

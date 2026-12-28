@@ -1751,6 +1751,7 @@ crates/mod_abi/src/vehicle.rs JUMP  # a bit flag of the interface for WASM modul
 crates/mod_abi/src/vehicle.rs JUMP_TIME  # a number of the interface for WASM modules, how long the jump drive charges
 crates/mod_abi/src/vehicle.rs LANDING_GEAR  # a bit flag of the interface for WASM modules
 crates/mod_abi/src/vehicle.rs LEFT_ACCEL  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs LOCKED  # a bit flag of the interface for WASM modules, nobody can enter the seat, and whoever sits there stays
 crates/mod_abi/src/vehicle.rs MASS  # a number of the interface for WASM modules
 crates/mod_abi/src/vehicle.rs MOST_HANDLING_KEYS  # a limit of the interface for WASM modules, the most numbers of one handling model
 crates/mod_abi/src/vehicle.rs MOST_HANDLING_MODELS  # a limit of the interface for WASM modules, the most handling models of one mod

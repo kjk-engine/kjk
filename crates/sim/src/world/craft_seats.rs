@@ -40,6 +40,7 @@ use crate::module::Side;
 use crate::motion::{self, Anim};
 use crate::notice::{Notice, Notices};
 use crate::script::mods::{Refusal, refusals};
+use crate::script::vehicles::SeatAsk;
 
 /// How far under an exit the ground is looked for. A character that finds none
 /// falls.
@@ -134,7 +135,8 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 /// - `Action::EnterSeat` puts the player's character into a free seat within
 ///   `vehicles.seats.reach_m` of it. A character that sits in the same vehicle
 ///   already changes to that seat from anywhere in it. A seat with a faction takes only
-///   members of it.
+///   members of it. The script of a seat with a check is asked later in the tick, and then the
+///   character sits down ([`let_in`]).
 /// - A press of the use key leaves the seat. When the seat has an animation for that, the
 ///   character is out at its end ([`gets_up`]). In the meantime the seat controls nothing, as
 ///   while somebody gets in.
@@ -191,6 +193,11 @@ pub(super) fn vehicle_seats(world: &mut World) {
         let Some(at) = people.iter().position(|person| person.seat == Some(seat)) else {
             continue;
         };
+        // The universe has asked already for somebody who comes from the room of a ship.
+        let asks = &world.resource::<Scripts>().seat_asks;
+        if asks.iter().any(|ask| ask.who == people[at].id) {
+            continue;
+        }
         if let Err(notice) = enter(world, &mut people, at, &mut vehicles, (vehicle, nth)) {
             world.resource_mut::<Notices>().0.push((seat, notice));
         }
@@ -338,7 +345,7 @@ fn send(
     };
     match seat_for(world, &people[at], vehicles, (craft, nth), None) {
         Ok(taken) => {
-            take_seat(world, people, at, vehicles, taken);
+            take_or_ask(world, people, at, vehicles, (taken, Some(seat)));
             Ok(())
         }
         Err(Notice::OutOfReach) if !insides.has(craft) => {
@@ -521,7 +528,8 @@ fn free_seat(
     let level = &world.resource::<Static>().0;
     let def = level.vehicles().vehicle(vehicle.craft.class)?;
     let seat = def.seats.get(usize::from(nth))?;
-    let taken = vehicle.seats.0.get(usize::from(nth))?.occupant.is_some() || seat.is_shut();
+    let state = vehicle.seats.0.get(usize::from(nth))?;
+    let taken = state.occupant.is_some() || seat.is_locked(state);
     // A creature that talks to somebody or fights the character does not let
     // it up.
     let talking = &world.resource::<Talking>().0;
@@ -534,7 +542,8 @@ fn free_seat(
 }
 
 /// Whether the seat `nth` of `vehicle` is free for `person` and lets them in, wherever the person
-/// is in the cell. Nobody comes from outside into a craft with an inside of its own.
+/// is in the cell. Nobody comes from outside into a craft with an inside of its own. Nobody who
+/// acts alone tries a seat with a check.
 pub(super) fn is_open_to(
     world: &World,
     person: &Person,
@@ -547,7 +556,7 @@ pub(super) fn is_open_to(
         .and_then(|own| level.vehicles().vehicle(own.craft.class))
         .and_then(|def| def.seats.get(usize::from(nth)));
     let lets_in = seat.is_some_and(|seat| {
-        !seat.is_shut() && mod_factions::lets_in(world, person.side, seat.access())
+        seat.entry_check().is_none() && mod_factions::lets_in(world, person.side, seat.access())
     });
     lets_in
         && !world.resource::<Insides>().has(vehicle)
@@ -563,8 +572,79 @@ fn enter(
     (vehicle, nth): (SimId, u8),
 ) -> Result<(), Notice> {
     let taken = seat_for(world, &people[at], vehicles, (vehicle, nth), None)?;
-    take_seat(world, people, at, vehicles, taken);
+    let player = people[at].seat;
+    take_or_ask(world, people, at, vehicles, (taken, player));
     Ok(())
+}
+
+/// Sits `people[at]` down in a free seat, or has the check of the seat asked first. The player
+/// `player` hears when the check lets nobody in.
+fn take_or_ask(
+    world: &mut World,
+    people: &mut [Person],
+    at: usize,
+    vehicles: &mut [Vehicle],
+    ((which, on), player): ((usize, Attached), Option<Seat>),
+) {
+    let AttachSlot::Seat(nth) = on.slot else {
+        return;
+    };
+    let check = seat_of(world, &vehicles[which], nth).and_then(|seat| seat.record.check);
+    let Some(check) = check else {
+        return take_seat(world, people, at, vehicles, (which, on));
+    };
+    let (who, craft) = (people[at].id, vehicles[which].id);
+    ask(
+        world,
+        SeatAsk {
+            who,
+            craft,
+            nth,
+            check,
+            player,
+            crosses: false,
+            lets_in: false,
+        },
+    );
+}
+
+/// Has the scripts of this cell answer in this tick whether a character can sit down. Only the
+/// last wish of a character counts.
+pub(crate) fn ask(world: &mut World, ask: SeatAsk) {
+    let asks = &mut world.resource_mut::<Scripts>().seat_asks;
+    asks.retain(|own| own.who != ask.who);
+    asks.push(ask);
+}
+
+/// `Stage::StoryApply`: whoever got a yes from the check of a seat sits down, if that is still
+/// possible. Those whose seat is in another cell wait for the universe ([`asked_across`]).
+pub(super) fn let_in(world: &mut World) {
+    let asks = std::mem::take(&mut world.resource_mut::<Scripts>().seat_asks);
+    let (across, here): (Vec<_>, Vec<_>) = asks.into_iter().partition(|ask| ask.crosses);
+    world.resource_mut::<Scripts>().seat_asks = across;
+    let (mut people, mut vehicles) = (people(world), vehicles(world));
+    for ask in here {
+        let at = people.iter().position(|person| person.id == ask.who);
+        let taken = match at.filter(|_| ask.lets_in) {
+            Some(at) => {
+                let seat = (ask.craft, ask.nth);
+                seat_for(world, &people[at], &vehicles, seat, None).map(|taken| (at, taken))
+            }
+            None => Err(Notice::CannotUse),
+        };
+        match (taken, ask.player) {
+            (Ok((at, taken)), _) => take_seat(world, &mut people, at, &mut vehicles, taken),
+            (Err(notice), Some(player)) => {
+                world.resource_mut::<Notices>().0.push((player, notice));
+            }
+            (Err(_), None) => {}
+        }
+    }
+}
+
+/// Those in this cell who want a seat in another one, with the answers of the checks.
+pub(crate) fn asked_across(world: &mut World) -> Vec<SeatAsk> {
+    std::mem::take(&mut world.resource_mut::<Scripts>().seat_asks)
 }
 
 /// Sits `people[at]` down in a free seat of `vehicles[which]`, as `on` says.
@@ -691,7 +771,8 @@ fn exits_of(world: &World, vehicle: &Vehicle, nth: u8) -> Vec<Vec3> {
 /// Puts the character `who` into the seat `seat` of `craft`, or into the first free one when it
 /// is [`InternId::NONE`], because a mod wants that. The character can be anywhere in the cell. It
 /// may sit in another seat of the same craft, but not in another craft. Nobody is put into a craft
-/// with an inside of its own.
+/// with an inside of its own. The check of a seat is not asked, but only a mod that names such a
+/// seat gets it.
 pub(super) fn board(
     world: &mut World,
     who: SimId,
@@ -715,7 +796,10 @@ pub(super) fn board(
         return Ok(());
     }
     let taken = (0..seats.len().min(MAX_SEATS))
-        .filter(|nth| seat == InternId::NONE || InternId::of(&seats[*nth].name) == seat)
+        .filter(|nth| match seat {
+            InternId::NONE => seats[*nth].entry_check().is_none(),
+            seat => InternId::of(&seats[*nth].name) == seat,
+        })
         .find_map(|nth| free_seat(world, &people[at], &vehicles, (craft, nth as u8)));
     match (taken, own) {
         (Some(taken), _) => {
@@ -999,6 +1083,28 @@ pub(crate) fn sits_behind(
     Ok(scale(at, 1.0 / UNIT))
 }
 
+/// The question to the script of the seat `nth` of `craft`, which is in this cell, when the seat
+/// has a check. The character `who` is in another cell and is not let in yet.
+pub(crate) fn question(
+    world: &mut World,
+    who: SimId,
+    (craft, nth): (SimId, u8),
+    player: Seat,
+) -> Option<SeatAsk> {
+    let vehicles = vehicles(world);
+    let vehicle = vehicles.iter().find(|vehicle| vehicle.id == craft)?;
+    let check = seat_of(world, vehicle, nth)?.record.check?;
+    Some(SeatAsk {
+        who,
+        craft,
+        nth,
+        check,
+        player: Some(player),
+        crosses: true,
+        lets_in: false,
+    })
+}
+
 /// The characters in the seats of `craft`.
 pub(crate) fn seated(world: &mut World, craft: SimId) -> Vec<SimId> {
     let mut all = world.query::<(&Id, &Seats)>();
@@ -1075,9 +1181,22 @@ pub(crate) fn place_for(
 ) -> Result<(u8, Vec3), Notice> {
     let vehicles = vehicles(world);
     let vehicle = vehicles.iter().find(|vehicle| vehicle.id == craft);
+    let level = &world.resource::<Static>().0;
+    let nth = vehicle.and_then(|vehicle| seat_for_companion(level, vehicle, place));
+    let nth = nth.ok_or(Notice::CannotUse)?;
+    Ok((nth, place_at(world, person, (craft, nth))?))
+}
+
+/// Where the seat `nth` of `craft` is in units, when the companion `person` can sit down there.
+pub(crate) fn place_at(
+    world: &mut World,
+    person: &Person,
+    (craft, nth): (SimId, u8),
+) -> Result<Vec3, Notice> {
+    let vehicles = vehicles(world);
+    let vehicle = vehicles.iter().find(|vehicle| vehicle.id == craft);
     let vehicle = vehicle.ok_or(Notice::CannotUse)?;
     let level = world.resource::<Static>().0.clone();
-    let nth = seat_for_companion(&level, vehicle, place).ok_or(Notice::CannotUse)?;
     free_seat(world, person, &vehicles, (craft, nth)).ok_or(Notice::CannotUse)?;
     let def = level.vehicles().vehicle(vehicle.craft.class);
     let seat = def.and_then(|def| def.seats.get(usize::from(nth)));
@@ -1086,7 +1205,7 @@ pub(crate) fn place_for(
         return Err(Notice::NotAMember);
     }
     let at = point(&vehicle.craft.body, seat.record.at);
-    Ok((nth, scale(at, 1.0 / UNIT)))
+    Ok(scale(at, 1.0 / UNIT))
 }
 
 /// Who stands up from a seat of `craft` now. `pressed` are the players that hold

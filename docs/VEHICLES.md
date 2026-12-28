@@ -465,11 +465,46 @@ whose ship has no room at the moment stays in the seat.
 | `camera_at` | Where the camera `cockpit` is, in metres from the middle of the vehicle. Without this field it is 0.25 m in front of `at` and 0.75 m above it, where the eyes of a sitting character are. |
 | `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. |
 | `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
-| `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. A mod can put any character into the seat with the function `board`. |
-| `locked`, `check` | Limits on who can enter. For now a seat with one of them is shut for everybody. |
+| `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. A mod or a script can put any character into the seat (`seat_character`, `EnterVehicleSeat`). |
+| `locked` | With `true`, nobody can enter the seat until a mod or a script unlocks it. See "Locked seats and checks". |
+| `check` | The name of a script that decides whether a character can enter the seat. See "Locked seats and checks". |
 
 The first seat in the order that has `flight` and somebody in it steers the
 vehicle. A copilot with `flight` thus takes over when the pilot leaves.
+
+### Locked seats and checks
+
+Nobody can enter a locked seat. A script locks and unlocks a seat of one vehicle with
+`SetVehicleSeatLocked`, and a mod does it with `lock_craft_seat` or `lock_seat`. A saved game keeps
+that. Whoever sits in the seat when it is locked stays there, and can leave. The vehicle screen
+marks a locked seat.
+
+A `check` is a script of the game. It runs when a character wants to sit down in the seat.
+`OBJECT_SELF` is the vehicle and `GetEnteringObject()` is the character. The script has the form
+`int StartingConditional()`. The character sits down in the same tick when the result is not 0.
+Otherwise the character does not sit down, and the player reads that this is not possible. When the
+area does not have the script, nobody gets in.
+
+```c
+int StartingConditional()
+{
+    // Only somebody with the keycard can fly the shuttle.
+    return GetIsObjectValid(GetItemPossessedBy(GetEnteringObject(), "shuttle_key"));
+}
+```
+
+These are the rules for a check.
+
+- The script is asked for every character who sits down. This is also so for one who changes from
+  another seat of the vehicle, and for a companion whom the player sends to the seat.
+- The script is asked for a character with the action `ActionEnterSeat` when the character arrives
+  at the seat.
+- The script runs in the area where the character is. For somebody in the rooms of a ship this is
+  the inside of the ship.
+- Creatures who look for a free seat on their own leave out a seat with a check. So do the crews of
+  encounters, and everybody who asks for the first free seat.
+- `EnterVehicleSeat`, `seat_character` and `seat` put a character into the seat without asking the
+  script. They cannot put anybody into a locked seat.
 
 ### Entering and leaving
 
@@ -1485,7 +1520,7 @@ The game writes these values for layouts and view mods. On foot only
 | `server_port` | The ports of a server without game files and of the space stage, and which of them run. The server and the game make the same port from its name (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on

@@ -212,9 +212,20 @@ impl SeatDef {
         own.or_else(|| self.record.crew.is_some().then_some(0))
     }
 
-    /// Whether nobody can enter the seat. No script is asked yet, so a seat with a check
-    /// is shut like a locked one.
-    pub fn is_shut(&self) -> bool {
+    /// Whether nobody can enter the seat now. `state` is the same seat of a vehicle in the
+    /// game. A mod or a script can lock and unlock it.
+    pub fn is_locked(&self, state: &SeatState) -> bool {
+        state.shut.unwrap_or(self.record.locked)
+    }
+
+    /// The script that decides whether a character can enter the seat.
+    pub fn entry_check(&self) -> Option<&str> {
+        self.record.check.as_deref()
+    }
+
+    /// Whether not everybody can take the seat when a new vehicle appears, because it is locked
+    /// or because a script has to be asked first.
+    pub fn is_guarded(&self) -> bool {
         self.record.locked || self.record.check.is_some()
     }
 
