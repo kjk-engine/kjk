@@ -45,7 +45,12 @@ pub(crate) fn aboard_with(
     vehicle: &str,
     seat: u8,
 ) -> Result<Fight, String> {
-    let mut drive = Drive::on_foot(collision::BoxWorld::new(), catalog, true)?;
+    let drive = Drive::on_foot(collision::BoxWorld::new(), catalog, true)?;
+    aboard_in(drive, vehicle, seat)
+}
+
+/// The same for a player who is alone in a level already.
+pub(crate) fn aboard_in(mut drive: Drive, vehicle: &str, seat: u8) -> Result<Fight, String> {
     let soles = crate::soles(&drive.character()?);
     let at = (drive.catalog().vehicle(InternId::of(vehicle)))
         .ok_or("there is no such ship")?

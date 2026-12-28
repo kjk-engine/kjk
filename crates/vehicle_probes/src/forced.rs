@@ -21,9 +21,9 @@ use sim_world::notice::Notice;
 use vehicle_api::VehicleCatalog;
 
 use crate::boarding::stand_in;
-use crate::docks::{ABOARD, FLOOR_M, frame_of, level_at, level_of};
+use crate::docks::{ABOARD, FLOOR_M, frame_of, level_at, level_of, shuts, with_a_lock};
 use crate::guns::{Fight, put_as};
-use crate::helm::{BRIDGE, FRIGATE, aboard};
+use crate::helm::{BRIDGE, FRIGATE, aboard, aboard_in};
 use crate::{
     CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, empty_module, holding, length,
     soles, vehicles,
@@ -460,7 +460,15 @@ impl Hunt {
     /// The other ship is at `at` seen from the airlock: ahead along the frigate, away from it
     /// and up. It has the speed `vel`.
     fn new(at: Vec3, vel: Vec3, change: impl FnOnce(&mut CraftState)) -> Result<Self, String> {
-        let mut fight = aboard(FRIGATE, BRIDGE)?;
+        Self::of(aboard(FRIGATE, BRIDGE)?, (at, vel), change)
+    }
+
+    /// The same for the frigate of `fight`.
+    fn of(
+        mut fight: Fight,
+        (at, vel): (Vec3, Vec3),
+        change: impl FnOnce(&mut CraftState),
+    ) -> Result<Self, String> {
         let [x, y, z] = fight.middle()?;
         let there = [x + 40.0 + at[0], y + 12.5 + at[1], z + at[2]];
         let prey = put_as(&mut fight.drive, COURIER, there, (0.0, vel), change)?;
@@ -605,6 +613,17 @@ fn refuses() -> Result<String, String> {
         }
     };
     is_taken("a wreck", true, Hunt::new(near, still, wreck))?;
+    // The mod shuts the airlock of the frigate, so that it takes no ship.
+    for (state, what) in [
+        (1, "an enemy at a locked airlock"),
+        (2, "an enemy at a shut airlock"),
+    ] {
+        let drive = Drive::in_level(with_a_lock(FRIGATE)?, true)?;
+        let fight = aboard_in(drive, FRIGATE, BRIDGE)?;
+        let mut hunt = Hunt::of(fight, (near, still), of_enemy)?;
+        shuts(hunt.drive(), state)?;
+        is_taken(what, state < 2, Ok(hunt))?;
+    }
     // The projector is destroyed while the ship is on its way.
     let mut broken = Hunt::new([0.0, 200.0, 0.0], still, of_enemy)?;
     broken.beams();
@@ -632,7 +651,7 @@ fn refuses() -> Result<String, String> {
         format!(
             "{}. A ship on its way was held: {on_the_way}, and after the projector was destroyed: {after}",
             match wrong.is_empty() {
-                true => "the beam takes an enemy and a wreck, but no ship without a crew, no fast one, none behind the port and none too far away".into(),
+                true => "the beam takes an enemy and a wreck, but no ship without a crew, no fast one, none behind the port and none too far away. It takes none to a port that a mod shut with the value 2".into(),
                 false => wrong.join(", "),
             }
         ),
