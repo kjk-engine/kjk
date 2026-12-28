@@ -8,6 +8,7 @@ use sim_world::craft::RigidState;
 use vehicle_api::{Surroundings, Touch, VehicleDef};
 
 use super::craft_hulls::Hulls;
+use super::craft_stages::MAX_DEPTH;
 
 /// What stops a craft on the ground: everything that stops a character, but for the
 /// bodies of characters. The walls along the open edge of a walkmesh are among it,
@@ -86,6 +87,11 @@ impl<'a> Hull<'a> {
     fn inside(&self, at: Vec3) -> Vec3 {
         let into = self.body.rot.inverse();
         into.turn_f32(sub(at, self.middle))
+    }
+
+    /// How fast the hull moves at the place `at` of the cell, in metres per second.
+    fn moves(&self, at: Vec3) -> Vec3 {
+        self.body.velocity_at(self.inside(at))
     }
 
     /// Whether one of the spheres of `other` reaches into this hull.
@@ -187,10 +193,40 @@ fn ball(radius: f32) -> Shape {
     })
 }
 
+/// Which crafts are held by which, by the rising number of the held one. A craft never runs
+/// into what it takes along, such as a fighter at its dock port or on its deck.
+#[derive(Default)]
+pub(super) struct Carried(Vec<(SimId, SimId)>);
+
+impl Carried {
+    /// `held` names each craft that is held and the craft that holds it.
+    pub fn of(held: impl Iterator<Item = (SimId, SimId)>) -> Self {
+        let mut held: Vec<_> = held.collect();
+        held.sort_unstable();
+        Self(held)
+    }
+
+    /// Whether `craft` is `own`, or hangs on it through other crafts.
+    fn is_part(&self, craft: SimId, own: SimId) -> bool {
+        let mut at = craft;
+        for _ in 0..=MAX_DEPTH {
+            if at == own {
+                return true;
+            }
+            match self.0.binary_search_by_key(&at, |(held, _)| *held) {
+                Ok(nth) => at = self.0[nth].1,
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+}
+
 /// What is around the craft `own`.
 pub(super) struct Around<'a> {
     world: &'a dyn CollisionWorld,
     hulls: &'a Hulls<'a>,
+    carried: &'a Carried,
     own: SimId,
     /// Whether the craft flies.
     flies: bool,
@@ -206,7 +242,7 @@ impl<'a> Around<'a> {
     /// The craft is `own`, one of `hulls`. It moves for `msec`.
     pub fn new(
         world: &'a dyn CollisionWorld,
-        hulls: &'a Hulls<'a>,
+        (hulls, carried): (&'a Hulls<'a>, &'a Carried),
         own: &Hull<'_>,
         flies: bool,
         msec: u32,
@@ -214,10 +250,11 @@ impl<'a> Around<'a> {
         let speed = dot(own.body.vel, own.body.vel).sqrt();
         let far_m = own.vehicle.reach + speed * msec as f32 / 1_000.0 + NEAR_M;
         let mut near = hulls.near(own.middle, far_m);
-        near.retain(|at| hulls.get(*at).id != own.id);
+        near.retain(|at| !carried.is_part(hulls.get(*at).id, own.id));
         Self {
             world,
             hulls,
+            carried,
             own: own.id,
             flies,
             middle: own.middle,
@@ -256,7 +293,7 @@ impl<'a> Around<'a> {
         let (middle, far) = around(from, to, radius);
         (self.hulls.near(middle, far).into_iter())
             .map(|at| self.hulls.get(at))
-            .filter(|hull| hull.id != self.own)
+            .filter(|hull| !self.carried.is_part(hull.id, self.own))
             .filter_map(|hull| hull.sweep(from, to, radius))
             .chain(level)
             .reduce(sooner)
@@ -280,6 +317,14 @@ impl Surroundings for Around<'_> {
     fn sweep(&self, from: Vec3, to: Vec3, radius: f32) -> Option<Touch> {
         let level = (self.world).sweep(from, to, &ball(radius), self.stops());
         self.first(level, from, to, radius)
+    }
+
+    fn is_craft(&self, entity: u32) -> bool {
+        self.hulls.of(SimId(entity)).is_some()
+    }
+
+    fn moves(&self, entity: u32, at: Vec3) -> Vec3 {
+        (self.hulls.of(SimId(entity))).map_or([0.0; 3], |hull| hull.moves(at))
     }
 
     fn is_clear(&self, at: Vec3, radius: f32) -> bool {

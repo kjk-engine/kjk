@@ -18,8 +18,8 @@ use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimI
 use sim_world::combat::sheet::factions;
 use sim_world::contacts::{ContactLevel, Contacts};
 use sim_world::craft::{
-    AttachSlot, Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftSystems, Order,
-    Presence, Seats, SpaceObject, StatEffect, Wing,
+    AttachSlot, Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftStats, CraftSystems,
+    Order, Presence, Seats, SpaceObject, StatEffect, Wing,
 };
 use sim_world::object::Side;
 use sim_world::travel::{Goal, Travel};
@@ -950,6 +950,7 @@ pub(super) fn change(
         CraftRequest::Dock { craft } => craft_docks::dock(world, craft),
         CraftRequest::Undock { craft } => craft_docks::undock(world, craft),
         CraftRequest::CrewSkill { craft, seat, skill } => train(world, craft, seat, skill),
+        CraftRequest::Cargo { craft, kg } => load(world, craft, kg),
         _ => change_systems(world, mod_id, about, request),
     })
 }
@@ -1110,6 +1111,17 @@ fn train(
         .filter(|nth| vehicle.seats[*nth].repairs() || vehicle.has_gunner(*nth))
         .ok_or(refusals::SEAT)?;
     seats.0.get_mut(nth).ok_or(refusals::SEAT)?.crew_skill = skill;
+    Ok(())
+}
+
+/// The cargo of the craft has the mass `kg` from now on. A craft that cannot move has no use
+/// for it.
+fn load(world: &mut World, craft: SimId, kg: u32) -> Result<(), Refusal> {
+    let mut crafts = world.query::<(&Id, &mut CraftStats)>();
+    let (_, mut stats) = (crafts.iter_mut(world))
+        .find(|(id, _)| id.0 == craft)
+        .ok_or(refusals::NOT_NOW)?;
+    stats.load.cargo_kg = kg as f32;
     Ok(())
 }
 

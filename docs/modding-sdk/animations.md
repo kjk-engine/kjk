@@ -1,7 +1,8 @@
 # Animations of a mod
 
 This guide is for mods that add animations to characters. A mod can use them for a move of two
-characters (`interactions.md`), and for the pose in the seat of a vehicle.
+characters (`interactions.md`), and for the pose in the seat of a vehicle. A seat can also have
+animations of entering and leaving.
 
 An animation is a record of the kind `anim` in a file `records/*.rec.toml`. The mod needs
 `records = true` under `[capabilities]`. No module and no script is needed for the animation
@@ -148,7 +149,21 @@ another mod works too, and then the other mod belongs in `[dependencies]`.
   `begin_paired_action`. A module names it in `animations` of `interact::begin`. When there is no
   animation with the name, the mod receives `change.refused` with the reason `animation`.
 - **The seat of a vehicle.** The field `pose` of a seat has the id (`docs/VEHICLES.md`). Use an
-  animation with `loops = true`, or one with a single key for each bone.
+  animation with `loops = true`, or one with a single key for each bone. The fields `enter` and
+  `leave` have the ids of the animations of entering and leaving. The game moves the character to
+  the seat while the animation plays, so its keys do not have to.
+
+kjk has these animations for seats without a cabin. Every mod can name them.
+
+| Animation | Meaning |
+|---|---|
+| `kjk.vehicles:anim/ride_low` | The character leans over the handles of a bike. The feet are behind the body. |
+| `kjk.vehicles:anim/ride_upright` | The character sits upright with a leg on each side, as on an animal. |
+| `kjk.vehicles:anim/mount` | The character swings a leg over the vehicle and sits down. It takes 0.9 s. |
+| `kjk.vehicles:anim/dismount` | The character gets off. It takes 0.8 s. |
+
+The hands and the feet only have to be close to the vehicle in these animations. The field `ik` of
+the seat brings them to their places.
 
 An animation is only drawn. It does not change where the game's rules see the arms and the head of
 the character.

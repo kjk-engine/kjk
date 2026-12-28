@@ -47,7 +47,7 @@ turn_deg_s = 40.0
 order = 0
 kind = "pilot"
 at = [0.3, 0.0, 2.4]
-pose = "speeder_ride"
+pose = "kjk.vehicles:anim/ride_upright"
 # This seat steers the creature.
 channels = ["flight"]
 open = true
@@ -56,5 +56,5 @@ open = true
 order = 1
 kind = "passenger"
 at = [-0.6, 0.0, 2.4]
-pose = "speeder_ride_back"
+pose = "kjk.vehicles:anim/ride_upright"
 open = true

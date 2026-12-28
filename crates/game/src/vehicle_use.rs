@@ -17,6 +17,7 @@
 //! | Crouch | Brake | Move down |
 //! | Walk | Boost | Boost |
 //! | Stealth | | Switch the flight assist off while it is held |
+//! | Block | | Put the landing gear out while it is held |
 //! | Holster | | Dock, and leave the dock port again |
 //!
 //! In every seat of a ship in space, [`EJECT_KEY`] gets the character into an escape pod
@@ -48,26 +49,30 @@
 //! the place for it ([`Repair`]).
 //!
 //! The play view draws every craft at the moment that it draws the characters at
-//! ([`drawn`]), and its camera stands behind the vehicle or behind the turret of the
-//! seat ([`Chase`]). A player whose camera is in first person looks out from the seat.
+//! ([`drawn`]), and its camera stands where the seat says ([`Chase`]). A player whose camera
+//! is in first person looks out from the seat. The console command `seat` gets the character
+//! into a seat and chooses another camera ([`VehicleUse::ask`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bevy::input::mouse::AccumulatedMouseMotion;
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use mod_abi::view_vehicle::{CRAFT_CAMERA_M, CRAFT_CAMERA_REACHES, CraftCamera, camera_axes};
 use session::mod_hooks::ResolvedModInput;
 use session::view_vehicles::Known;
 use sim::action::{Action, HelmOrder, HelmSide, TravelOrder, WingOrder};
-use sim::craft::{Course, CraftBody, CraftState, Helm, vehicle_buttons};
+use sim::craft::{Course, CraftBody, CraftState, Helm, Load, vehicle_buttons};
 use sim::travel::Travel;
 use sim::{Command, DetQuat, InternId, SimId, Snapshot, VehicleAxes, buttons};
-use vehicle_api::records::SeatCamera;
-use vehicle_api::{HardpointDef, Moving, PartRules, ShownText, VehicleCatalog, VehicleDef, aimed};
+use vehicle_api::records::{SeatCamera, SeatRecord};
+use vehicle_api::{
+    HardpointDef, Moving, PartRules, PathDef, ShownText, VehicleCatalog, VehicleDef, aimed,
+};
 use vfs::resolver::Resolver;
 
+use crate::console_view::ConsoleLog;
 use crate::joystick::{Flight, Joystick};
 use crate::leader_view::{Busy, busy};
 use crate::loot::Outgoing;
@@ -296,6 +301,8 @@ pub struct VehicleUse {
     fires: [bool; 2],
     /// Whether the key that docks is held.
     docks: bool,
+    /// Whether the key for the landing gear is held.
+    gear: bool,
     /// Whether the key that picks another target for the missiles is held.
     picks: bool,
     /// How long [`EJECT_KEY`] is held already, in seconds.
@@ -316,7 +323,31 @@ pub struct VehicleUse {
     pub trip: Option<TravelOrder>,
     /// Where a mod wants the camera in this frame (`kjk.view_vehicle@1`).
     pub(crate) mod_camera: Option<CraftCamera>,
+    /// Whether the player looks around freely and the view does not steer. The cameras `orbit`
+    /// and `rail` are like this.
+    looks_around: bool,
+    /// How many notches of the mouse wheel closer the camera `orbit` is.
+    closer: f32,
+    /// The camera that the console asked for in place of the one of the seat.
+    asked_camera: Option<AskedCamera>,
+    /// The words of the console's `seat` commands that were not carried out yet.
+    asked: Vec<Vec<String>>,
 }
+
+/// A camera that the console asked for (`seat camera`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AskedCamera {
+    kind: SeatCamera,
+    /// How far the camera `orbit` is to the left of the nose and up from the vehicle, in
+    /// degrees. Without it the camera stands where the player looks from.
+    side: Option<[f32; 2]>,
+    /// How many times further away than usual the camera `orbit` is.
+    far: f32,
+}
+
+/// The vehicle that the camera is inside of in this frame. Its room is drawn in place of its hull.
+#[derive(Resource, Debug, Default, PartialEq, Eq)]
+pub struct Cockpit(pub Option<SimId>);
 
 /// Whether an input of a mod works now. One that belongs to a channel of a seat works only
 /// while the player's character sits in such a seat. The host has the same rule for actions.
@@ -333,6 +364,83 @@ pub(crate) fn reaches(used: Option<&VehicleUse>, input: &ResolvedModInput, of_mo
 /// belong to the vehicle in each combat mode (`combat_modes`).
 pub fn sits(used: Option<&VehicleUse>) -> bool {
     used.is_some_and(|used| used.seated.is_some())
+}
+
+/// The vehicles around the player's character, for a `seat` command of the console.
+struct Place<'a> {
+    crafts: Vec<(SimId, &'a CraftState)>,
+    catalog: &'a VehicleCatalog,
+    /// Where the character is, in metres.
+    at: Vec3,
+}
+
+impl Place<'_> {
+    /// The vehicle that the character sits in, or else the closest one with a seat that `name`
+    /// means, and the number of that seat.
+    fn seat(&self, own: Option<SimId>, name: &str) -> Option<(SimId, u8)> {
+        let number = name
+            .parse::<usize>()
+            .ok()
+            .and_then(|nth| nth.checked_sub(1));
+        let mut found = Vec::new();
+        for (id, craft) in &self.crafts {
+            let Some((body, def)) = (craft.body.as_ref())
+                .and_then(|body| Some((body, self.catalog.vehicle(body.class)?)))
+            else {
+                continue;
+            };
+            let named = def.seats.iter().position(|seat| seat.name == name);
+            let nth = named.or(number).filter(|nth| *nth < def.seats.len());
+            let away = DVec3::from_array(body.body.pos.metres()).distance(self.at.as_dvec3());
+            let away = if own == Some(*id) { -1.0 } else { away };
+            found.extend(nth.map(|nth| (away, *id, nth as u8)));
+        }
+        let nearest = found.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+        nearest.map(|(_, id, nth)| (id, nth))
+    }
+}
+
+impl VehicleUse {
+    /// Runs the console's `seat` command in the next frame.
+    pub fn ask(&mut self, words: Vec<String>) {
+        self.asked.push(words);
+    }
+
+    /// Carries out a `seat` command. The answer is what the simulation has to do for it.
+    fn carry_out(&mut self, words: &[String], place: &Place) -> Result<Option<Action>, String> {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["camera"] | ["camera", "off"] => {
+                self.asked_camera = None;
+                Ok(None)
+            }
+            ["camera", kind, numbers @ ..] => {
+                let kind = (SeatCamera::ALL.iter().copied())
+                    .find(|camera| camera.word() == *kind)
+                    .ok_or_else(|| format!("There is no camera \"{kind}\" for a seat."))?;
+                let number = |text: &&str| {
+                    (text.parse::<f32>().ok())
+                        .filter(|number| number.is_finite())
+                        .ok_or_else(|| format!("\"{text}\" is not a number."))
+                };
+                let numbers = numbers.iter().map(number).collect::<Result<Vec<_>, _>>()?;
+                self.asked_camera = Some(AskedCamera {
+                    kind,
+                    side: (numbers.first())
+                        .map(|left| [*left, numbers.get(1).copied().unwrap_or(0.0)]),
+                    far: numbers.get(2).map_or(1.0, |far| far.clamp(0.1, 20.0)),
+                });
+                Ok(None)
+            }
+            [name] => {
+                let own = self.seated.map(|seated| seated.vehicle);
+                let (vehicle, seat) = (place.seat(own, name))
+                    .ok_or_else(|| format!("No vehicle here has a seat \"{name}\"."))?;
+                Ok(Some(Action::EnterSeat { vehicle, seat }))
+            }
+            _ => Err("The command seat needs a seat or the word camera.".to_string()),
+        }
+    }
 }
 
 #[cfg(feature = "probes")]
@@ -379,6 +487,21 @@ pub struct DrawnCraft {
     pub aims: Vec<Vec3>,
 }
 
+impl DrawnCraft {
+    /// The ship around the room that is drawn. It is in the middle of the room and does not turn.
+    pub fn around(craft: &CraftBody) -> Self {
+        Self {
+            class: craft.class,
+            at: Vec3::ZERO,
+            exact: DVec3::ZERO,
+            rot: Quat::IDENTITY,
+            vel: Vec3::ZERO,
+            moving: Moving::default(),
+            aims: Vec::new(),
+        }
+    }
+}
+
 /// Every craft of the area as the play view drew this frame.
 #[derive(Resource, Debug, Default)]
 pub struct DrawnCrafts(pub BTreeMap<SimId, DrawnCraft>);
@@ -390,6 +513,7 @@ impl Plugin for VehicleUsePlugin {
         app.init_resource::<VehicleUse>()
             .init_resource::<DrawnCrafts>()
             .init_resource::<DrawnShots>()
+            .init_resource::<Cockpit>()
             .add_systems(
                 PreUpdate,
                 take_keys
@@ -589,8 +713,10 @@ fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Option<S
     let def = catalog.vehicle(body.class)?;
     // A client that has just joined has no stats yet. The numbers of a new craft are
     // near enough until then.
-    let stats = (state.stats)
-        .or_else(|| catalog.stats(body, state.systems.as_ref(), &PartRules::default()));
+    let stats = (state.stats).or_else(|| {
+        let systems = state.systems.as_ref();
+        catalog.stats(body, systems, Load::default(), &PartRules::default())
+    });
     Some(Seated {
         vehicle,
         class: body.class,
@@ -696,8 +822,13 @@ fn take_keys(
     (presented, own): (Res<PresentedSnapshot>, Option<Res<OwnView>>),
     (seat, swap): (Res<OwnSeat>, Res<SceneSwap>),
     (taken, scripted): (Busy, Option<Res<ScriptedPlayInput>>),
-    (joystick, mouse): (Option<Res<Joystick>>, Option<Res<AccumulatedMouseMotion>>),
+    (joystick, mouse, wheel): (
+        Option<Res<Joystick>>,
+        Option<Res<AccumulatedMouseMotion>>,
+        Option<Res<AccumulatedMouseScroll>>,
+    ),
     (crafts, book): (Option<Res<DrawnCrafts>>, Option<Res<ActiveRules>>),
+    mut log: Option<ResMut<ConsoleLog>>,
     time: Res<Time>,
 ) {
     let snapshot = own
@@ -720,14 +851,45 @@ fn take_keys(
     }
     let vehicle = |seated: &Option<Seated>| seated.as_ref().map(|seated| seated.vehicle);
     if vehicle(&now) != vehicle(&used.seated) {
-        used.use_was_up = false;
+        (used.use_was_up, used.closer) = (false, 0.0);
         let front = (now.as_ref()).and_then(|now| turn_to_the_front(snapshot, seat.0, now.rot));
         actions.look += front.unwrap_or_else(Vec2::default);
     }
     let turned = (used.seated.zip(now)).and_then(|(had, now)| turned_on_way(&had, &now));
     actions.look += turned.unwrap_or_else(Vec2::default);
     used.seated = now;
+    used.looks_around = now.is_some_and(|now| {
+        let seat = catalog.vehicle(now.class).and_then(|vehicle| {
+            let nth = usize::from(now.seat);
+            Some(camera_of(used.asked_camera, vehicle, nth)?.looks_around())
+        });
+        seat.unwrap_or(false)
+    });
+    for words in std::mem::take(&mut used.asked) {
+        let around = (own.as_ref()).and_then(|own| ship_inside::around(own, &swap.level));
+        let who = snapshot.standing(seat.0);
+        let place = Place {
+            crafts: nearby(snapshot, around.as_ref()).collect(),
+            catalog,
+            at: who.map_or(Vec3::ZERO, |who| Vec3::from_array(who.position)),
+        };
+        match used.carry_out(&words, &place) {
+            Ok(Some(action)) => {
+                if let Some(outgoing) = &mut outgoing {
+                    outgoing.0.push(action);
+                }
+            }
+            Ok(None) => {}
+            Err(says) => {
+                warn!(target: "console", "{says}");
+                if let Some(log) = &mut log {
+                    log.push(says, true);
+                }
+            }
+        }
+    }
     (used.fires, used.docks, used.picks) = ([false; 2], false, false);
+    used.gear = false;
     used.parts = 0;
     let ejected_s = std::mem::take(&mut used.eject_held_s);
     used.flight = Flight::default();
@@ -760,6 +922,7 @@ fn take_keys(
     };
     let guns = [Key::Attack, Key::AltAttack].map(|key| actions.held(key) || by_script(key));
     let (docks, picks) = (actions.held(Key::Holster), actions.held(Key::LockOn));
+    let gear = actions.held(Key::Block) || by_script(Key::Block);
     let ejects = actions.held(EJECT_KEY) || by_script(EJECT_KEY);
     let picked = (SEATS.iter()).position(|key| actions.pressed(*key));
     let told = (WING_KEYS.into_iter()).find(|(key, _)| now.steers && actions.pressed(*key));
@@ -782,6 +945,7 @@ fn take_keys(
         return;
     }
     (used.fires, used.docks, used.picks) = (guns, docks, picks);
+    used.gear = gear;
     if ejects {
         used.eject_held_s = ejected_s + time.delta_secs();
     }
@@ -822,8 +986,13 @@ fn take_keys(
     if let (Some(order), Some(outgoing)) = (ordered, &mut outgoing) {
         outgoing.0.push(Action::OrderHelm(order));
     }
-    let side = side_turn(&now, &actions);
-    actions.look.x += (side * time.delta_secs()).to_degrees();
+    if used.looks_around {
+        let notches = wheel.map_or(0.0, |wheel| crate::view_mods::wheel_notches(&wheel).y);
+        used.closer = (used.closer + notches).clamp(CLOSER.0, CLOSER.1);
+    } else {
+        let side = side_turn(&now, &actions);
+        actions.look.x += (side * time.delta_secs()).to_degrees();
+    }
     if let Some(joystick) = joystick.filter(|_| now.steers) {
         used.flight = joystick.flight();
     }
@@ -833,7 +1002,7 @@ fn take_keys(
         && ((used.flight.turn.iter()).any(|part| part.abs() > STICK_STEERS)
             || used.by_stick && !moved);
     let share = 1.0 - (-VIEW_FOLLOWS_HZ * time.delta_secs()).exp();
-    if used.by_stick {
+    if used.by_stick && !used.looks_around {
         // The mouse finds the view where the nose is.
         let front = turn_to_the_front(snapshot, seat.0, now.rot).unwrap_or_else(Vec2::default);
         actions.look += front * share * 0.5;
@@ -945,6 +1114,7 @@ pub(crate) fn steer(
         (command.right, command.up) = (lever(right, flight.side), lever(up, flight.lift));
         pressed.push((held(Key::Stealth), vehicle_buttons::ASSIST_OFF));
         pressed.push((used.docks, vehicle_buttons::DOCK));
+        pressed.push((used.gear, vehicle_buttons::LANDING_GEAR));
     }
     for (_, button) in pressed.into_iter().filter(|(on, _)| *on) {
         command.extra |= u64::from(button);
@@ -959,6 +1129,8 @@ pub(crate) fn steer(
         }
     } else if is_ordered {
         [0.0; 3]
+    } else if used.looks_around {
+        key_rates(seated, side_turn(seated, actions))
     } else {
         turn_rates(seated, view, side_turn(seated, actions))
     };
@@ -975,6 +1147,14 @@ fn stick_rates(seated: &Seated, [pitch, yaw, roll]: [f32; 3]) -> [f32; 3] {
     }
     let turn = if yaw.abs() >= roll.abs() { yaw } else { -roll };
     [0.0, turn, 0.0]
+}
+
+/// The rates of pitch, yaw and roll of a vehicle that only the keys turn, from -1 to 1. They
+/// turn it to the right by `side` radians per second.
+fn key_rates(seated: &Seated, side: f32) -> [f32; 3] {
+    let most = seated.turn[1];
+    let turn = if most > 0.0 { -side / most } else { 0.0 };
+    [0.0, turn.clamp(-1.0, 1.0), 0.0]
 }
 
 /// The rates of pitch, yaw and roll that bring the nose to where the player
@@ -1013,14 +1193,33 @@ fn turn_rates(seated: &Seated, view: [f32; 3], side: f32) -> [f32; 3] {
     ]
 }
 
-/// The pose of every character that sits in a vehicle, as its seat names it. The
-/// text is empty when the seat names none.
+/// What a character in a seat plays.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Riding<'a> {
+    /// The animation that the seat names. The text is empty when it names none.
+    pose: &'a str,
+    /// The animation of getting in or out, when it began and how long it takes, in
+    /// milliseconds of the simulation.
+    gets: Option<(&'a str, u64, u32)>,
+}
+
+impl Riding<'_> {
+    pub fn acting(&self, bound: &crate::acting::Bound) -> sim::combat::idle::Acting {
+        let gets = self.gets;
+        gets.and_then(|(name, since, ms)| crate::acting::getting(bound, name, since, ms))
+            .unwrap_or_else(|| crate::acting::riding(bound, self.pose))
+    }
+}
+
+/// What every character plays that sits in a vehicle or gets in or out. `around` is the ship
+/// around the room that is drawn (`ship_inside::around`).
 pub(crate) fn poses<'a>(
     snapshot: &Snapshot,
+    around: Option<&(SimId, CraftState)>,
     catalog: &'a VehicleCatalog,
-) -> BTreeMap<SimId, &'a str> {
+) -> BTreeMap<SimId, Riding<'a>> {
     let mut poses = BTreeMap::new();
-    for (_, craft) in &snapshot.crafts {
+    for (_, craft) in nearby(snapshot, around) {
         let (Some(seats), Some(body)) = (&craft.seats, &craft.body) else {
             continue;
         };
@@ -1028,8 +1227,18 @@ pub(crate) fn poses<'a>(
             continue;
         };
         for (seat, taken) in vehicle.seats.iter().zip(&seats.0) {
-            let pose = seat.record.pose.as_deref().unwrap_or("");
-            poses.extend(taken.occupant.map(|who| (who, pose)));
+            let record = &seat.record;
+            let (name, whole_ms) = match taken.leaving {
+                Some(_) => (&record.leave, record.leave_ms),
+                None => (&record.enter, record.enter_ms),
+            };
+            let gone_ms = u64::from(whole_ms.saturating_sub(taken.busy_ms));
+            let since = snapshot.time_ms.saturating_sub(gone_ms);
+            let gets = (name.as_deref())
+                .filter(|_| taken.is_busy())
+                .map(|name| (name, since, u32::from(whole_ms)));
+            let pose = record.pose.as_deref().unwrap_or("");
+            poses.extend(taken.occupant.map(|who| (who, Riding { pose, gets })));
         }
     }
     poses
@@ -1093,9 +1302,30 @@ pub(crate) fn between(
         exact: at,
         rot: quat(start.rot).slerp(quat(end_body.rot), t),
         vel: Vec3::from_array(start.vel).lerp(Vec3::from_array(end_body.vel), t),
-        moving: catalog.moving(&end),
+        moving: Moving {
+            along: along_between(catalog, (&body(from).unwrap_or(end), &end, t)),
+            ..catalog.moving(&end)
+        },
         aims: aims.unwrap_or_else(Vec::new),
     })
+}
+
+/// How far along its path a vehicle is between two snapshots, in metres. There is none for a
+/// vehicle that follows no path.
+fn along_between(
+    catalog: &VehicleCatalog,
+    (from, to, t): (&CraftBody, &CraftBody, f32),
+) -> Option<f64> {
+    let end = catalog.moving(to).along?;
+    let long = catalog.path(catalog.vehicle(to.class)?)?.long();
+    let way = catalog.moving(from).along.map_or(0.0, |start| end - start);
+    // Between the end and the start of a closed path the way is the short one.
+    let way = if way.abs() > long * 0.5 {
+        way - long * way.signum()
+    } else {
+        way
+    };
+    Some(end - way * f64::from(1.0 - t))
 }
 
 /// Where the turrets of each seat of the craft `id` point between two snapshots.
@@ -1127,6 +1357,8 @@ pub(crate) struct Chase {
     pub angles: [f32; 3],
     /// The field of view in degrees from the top of the screen to its bottom.
     pub fov: f32,
+    /// Whether the camera is inside of the vehicle, at the eyes of the character in the seat.
+    pub is_inside: bool,
 }
 
 /// How far behind a vehicle the camera stands, for a vehicle without any
@@ -1140,6 +1372,14 @@ const OVER_M: [f32; 2] = [0.3, 0.15];
 
 /// How much closer and lower the camera of the kind `chase_low` is.
 const LOW: f32 = 0.7;
+
+/// How many times further away than `chase` the camera of the kind `orbit` is.
+const ORBIT_FAR: f32 = 1.6;
+
+/// How much further away it is after a notch of the mouse wheel, and how many notches it goes
+/// away and comes closer at most.
+const NOTCH: f32 = 0.88;
+const CLOSER: (f32, f32) = (-6.0, 8.0);
 
 /// How far behind a turret the camera stands, and how far over it the camera looks,
 /// for a turret without any size and for each metre of half its size.
@@ -1212,6 +1452,7 @@ impl Chase {
             exact: (craft.exact + over.as_dvec3(), way),
             angles,
             fov,
+            is_inside: false,
         }
     }
 
@@ -1273,19 +1514,93 @@ impl Chase {
         Self::from_pivot(craft, (over, way), angles, fov)
     }
 
-    /// The view of somebody who sits at the place `seat` of `craft` and looks along
-    /// `view`.
+    /// The view of somebody who sits in the seat `seat` of `craft` and looks along
+    /// `view`. The top of the picture is on the side where the top of the craft is.
     fn from_seat(
-        seat: [f32; 3],
+        seat: &SeatRecord,
         craft: &DrawnCraft,
         (view, leans): ([f32; 3], Option<Quat>),
         fov: f32,
     ) -> Self {
         let [ahead, up] = EYES_M;
-        let eyes = Vec3::from_array(seat) + Vec3::new(ahead, 0.0, up);
-        let angles = leans.map_or([view[0], view[1], 0.0], angles_of);
-        Self::from_pivot(craft, (craft.rot * eyes, Vec3::ZERO), angles, fov)
+        let own = Vec3::from_array(seat.at) + Vec3::new(ahead, 0.0, up);
+        let eyes = seat.camera_at.map_or(own, Vec3::from_array);
+        let turn = leans.unwrap_or_else(|| {
+            let forward = looking(view) * Vec3::X;
+            let left = (craft.rot * Vec3::Z).cross(forward).try_normalize();
+            left.map_or(looking(view), |left| {
+                Quat::from_mat3(&Mat3::from_cols(forward, left, forward.cross(left)))
+            })
+        });
+        Self {
+            is_inside: true,
+            ..Self::from_pivot(craft, (craft.rot * eyes, Vec3::ZERO), angles_of(turn), fov)
+        }
     }
+
+    /// The camera that looks at the middle of `craft` along `view`, `far` times as far away as
+    /// the one behind it.
+    fn around(
+        vehicle: &VehicleDef,
+        craft: &DrawnCraft,
+        (view, far): ([f32; 3], f32),
+        fov: f32,
+    ) -> Self {
+        let (low, high) = vehicle.bounds;
+        let [low, high] = [low, high].map(Vec3::from_array);
+        let half = ((high - low) / 2.0).max_element();
+        let angles = [view[0], view[1], 0.0];
+        let way = looking(angles) * Vec3::NEG_X * (BEHIND_M[0] + BEHIND_M[1] * half) * far;
+        let middle = craft.rot * ((low + high) / 2.0);
+        Self::from_pivot(craft, (middle, way), angles, fov)
+    }
+
+    /// The camera that follows `craft` along `path` and looks ahead along it. It stays on the
+    /// path when the vehicle goes to the side. Without a path it stands behind the craft, and the
+    /// craft does not lean in the picture.
+    fn on_rail(vehicle: &VehicleDef, craft: &DrawnCraft, path: Option<&PathDef>, fov: f32) -> Self {
+        let (low, high) = vehicle.bounds;
+        let half = ((high[0] - low[0]) / 2.0).max((high[1] - low[1]) / 2.0);
+        let over = Vec3::Z * (high[2] + OVER_M[0] + OVER_M[1] * half);
+        let away = BEHIND_M[0] + BEHIND_M[1] * half;
+        let [from, to]: [Vec3; 2] = match path.zip(craft.moving.along) {
+            Some((path, along)) => {
+                // Before the start and after the end of an open path the camera goes straight on.
+                let place = |far: f64| {
+                    let on = path.at(far);
+                    let past = if path.closed {
+                        0.0
+                    } else {
+                        far - far.clamp(0.0, path.long())
+                    };
+                    Vec3::from_array(on.at) + Vec3::from_array(on.ahead) * past as f32
+                };
+                // The vehicle can be higher than its path.
+                let up = Vec3::Z * (craft.at.z - place(along).z);
+                let away = f64::from(away);
+                [along - away, along + away].map(|far| place(far) + up - craft.at + over)
+            }
+            None => [-1.0, 1.0].map(|side| craft.rot * Vec3::X * away * side + over),
+        };
+        let ahead = (to - from).try_normalize().unwrap_or(Vec3::X);
+        let angles = [
+            (-ahead.z).asin().to_degrees(),
+            ahead.y.atan2(ahead.x).to_degrees(),
+            0.0,
+        ];
+        Self::from_pivot(craft, (over, from - over), angles, fov)
+    }
+}
+
+/// The camera of the seat `nth` of `vehicle`, or the one that the console asked for. A seat that
+/// turns turrets has a camera behind the first one of them.
+fn camera_of(asked: Option<AskedCamera>, vehicle: &VehicleDef, nth: usize) -> Option<SeatCamera> {
+    let own = vehicle.seats.get(nth)?.record.camera;
+    let usual = match vehicle.turret_of(nth) {
+        Some(_) => SeatCamera::Turret,
+        None => SeatCamera::Chase,
+    };
+    Some((asked.map(|asked| asked.kind).or(own)).unwrap_or(usual))
 }
 
 /// The camera of the player who sits in a vehicle, or none on foot. `view` is
@@ -1300,7 +1615,8 @@ pub(crate) fn chase(
     let used = used?;
     let craft = crafts.get(&used.seated.as_ref()?.vehicle)?;
     let vehicle = level.vehicles().vehicle(craft.class)?;
-    let own = own_camera(used, (craft, vehicle), look)?;
+    let path = level.vehicles().path(vehicle);
+    let own = own_camera(used, (craft, vehicle, path), look)?;
     Some(match &used.mod_camera {
         Some(camera) => own.with_mods(camera, craft, vehicle.reach),
         None => own,
@@ -1310,22 +1626,34 @@ pub(crate) fn chase(
 /// The camera of a seat without what mods ask for.
 fn own_camera(
     used: &VehicleUse,
-    (craft, vehicle): (&DrawnCraft, &VehicleDef),
+    (craft, vehicle, path): (&DrawnCraft, &VehicleDef, Option<&PathDef>),
     (view, fov, first): ([f32; 3], f32, bool),
 ) -> Option<Chase> {
     let seated = used.seated.as_ref()?;
     let nth = usize::from(seated.seat);
     let seat = &vehicle.seats.get(nth)?.record;
-    if first {
-        return Some(Chase::from_seat(seat.at, craft, (view, used.leans), fov));
-    }
-    let turret = vehicle.turret_of(nth);
-    let share = match (seat.camera, turret) {
-        (None | Some(SeatCamera::Turret), Some(turret)) => {
+    let kind = camera_of(used.asked_camera, vehicle, nth)?;
+    let share = match (kind, vehicle.turret_of(nth)) {
+        (SeatCamera::Orbit, _) => {
+            let asked = used.asked_camera;
+            let view = (asked.and_then(|asked| asked.side)).map_or(view, |[left, up]| {
+                let nose = craft.rot * Vec3::X;
+                let yaw = nose.y.atan2(nose.x).to_degrees();
+                [up, yaw + left + 180.0, 0.0]
+            });
+            let far = ORBIT_FAR * NOTCH.powf(used.closer) * asked.map_or(1.0, |asked| asked.far);
+            return Some(Chase::around(vehicle, craft, (view, far), fov));
+        }
+        (SeatCamera::Rail, _) => return Some(Chase::on_rail(vehicle, craft, path, fov)),
+        (SeatCamera::Cockpit, _) => {
+            return Some(Chase::from_seat(seat, craft, (view, used.leans), fov));
+        }
+        _ if first => return Some(Chase::from_seat(seat, craft, (view, used.leans), fov)),
+        (SeatCamera::Turret, Some(turret)) => {
             return Some(Chase::at_turret(turret, craft, view, fov));
         }
-        (Some(SeatCamera::ChaseLow), _) => LOW,
-        _ => 1.0,
+        (SeatCamera::ChaseLow, _) => LOW,
+        (SeatCamera::Turret | SeatCamera::Chase, _) => 1.0,
     };
     let view = (view, used.leans, share);
     Some(Chase::behind(vehicle, seated.top_speed, craft, view, fov))

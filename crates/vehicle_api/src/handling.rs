@@ -100,6 +100,19 @@ pub trait Surroundings {
     /// `to`.
     fn sweep(&self, from: [f32; 3], to: [f32; 3], radius: f32) -> Option<Touch>;
 
+    /// Whether `entity`, which a ray or a sphere met, is a craft.
+    fn is_craft(&self, entity: u32) -> bool {
+        let _ = entity;
+        false
+    }
+
+    /// How fast the surface of the craft `entity` moves at the place `at`, in metres per
+    /// second. What is not a craft stands still.
+    fn moves(&self, entity: u32, at: [f32; 3]) -> [f32; 3] {
+        let _ = (entity, at);
+        [0.0; 3]
+    }
+
     /// Whether there is certainly nothing within `radius` metres of `at`, as in
     /// open space. A model can leave out its sweeps then. `false` stands for
     /// something and for an answer that nobody worked out.
@@ -142,6 +155,8 @@ pub struct Moving {
     /// Where the legs of a walker are in their walk, from 0 to 1. One round is a
     /// step with the left foot and then one with the right foot.
     pub stride: Option<f32>,
+    /// How far along its path a vehicle on a path is, in metres.
+    pub along: Option<f64>,
 }
 
 /// A way to move, such as hovering or flying in space.

@@ -18,14 +18,13 @@ use bevy_ecs::prelude::{Entity, Resource, With, World};
 use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 use script_ncs::vm::ObjectId;
 use sim_core::craft::ActionSeat;
-use sim_core::math::{Vec3, add, scale, sub};
+use sim_core::math::{Vec3, add, dot, scale, sub};
 use sim_core::{InternId, Medium, SimId};
 use sim_world::Id;
 use sim_world::craft::{
-    AttachSlot, Attached, CellPhysics, CraftBody, MAX_SEATS, Presence, RigidState, Seats,
-    vehicle_buttons,
+    AttachSlot, Attached, CellPhysics, CraftBody, MAX_SEATS, RigidState, Seats, vehicle_buttons,
 };
-use vehicle_api::VehicleDef;
+use vehicle_api::{SeatDef, VehicleDef};
 
 use super::craft_around::Hull;
 use super::scripts::Scripts;
@@ -136,7 +135,9 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 ///   `vehicles.seats.reach_m` of it. A character that sits in the same vehicle
 ///   already changes to that seat from anywhere in it. A seat with a faction takes only
 ///   members of it.
-/// - A press of the use key leaves the seat.
+/// - A press of the use key leaves the seat. When the seat has an animation for that, the
+///   character is out at its end ([`gets_up`]). In the meantime the seat controls nothing, as
+///   while somebody gets in.
 /// - A character that is dead or knocked out falls out of its seat.
 /// - A creature that becomes the enemy of its rider throws the rider off.
 /// - The key for the escape pod leaves a craft in space (`craft_pods`).
@@ -178,7 +179,7 @@ pub(super) fn vehicle_seats(world: &mut World) {
         let falls = !person.able
             || (vehicles.iter())
                 .any(|vehicle| vehicle.id == on.parent && is_enemy(world, vehicle, &person));
-        if (leaves && !stays) || falls {
+        if falls || gets_up(world, &people, at, &mut vehicles, leaves && !stays) {
             leave(world, &mut people, at, &mut vehicles, falls);
             if person.seat.is_some() && people[at].on.is_none() {
                 companions_follow(world, &mut people, &mut vehicles, on.parent);
@@ -236,7 +237,12 @@ fn companions_follow(
         }
         let state = &mut world.resource_mut::<Scripts>().state;
         state.forget_seat(ObjectId(person.id.0), Some(ObjectId(craft.0)));
-        if is_in(&person) {
+        // A companion who is just getting in turns around at once.
+        let mut seats = vehicles.iter().flat_map(|vehicle| &vehicle.seats.0);
+        let gets_in = seats.any(|seat| {
+            seat.occupant == Some(person.id) && seat.is_busy() && seat.leaving.is_none()
+        });
+        if is_in(&person) && (gets_in || gets_up(world, people, at, vehicles, true)) {
             leave(world, people, at, vehicles, false);
         }
     }
@@ -309,6 +315,17 @@ fn send(
     let state = &mut world.resource_mut::<Scripts>().state;
     state.forget_seat(ObjectId(who.0), None);
     let sits_in = people[at].on.map(|on| on.parent);
+    if sits_in.is_some() && to.is_none() {
+        if gets_up(world, people, at, vehicles, true) {
+            leave(world, people, at, vehicles, false);
+        }
+        let mut seats = vehicles.iter().flat_map(|vehicle| &vehicle.seats.0);
+        let gets_out = seats.any(|seat| seat.occupant == Some(who) && seat.leaving.is_some());
+        return match people[at].on.is_none() || gets_out {
+            true => Ok(()),
+            false => Err(Notice::CannotUse),
+        };
+    }
     if sits_in.is_some() && sits_in != to.map(|((craft, _), _)| craft) {
         leave(world, people, at, vehicles, false);
         if people[at].on.is_some() {
@@ -429,7 +446,7 @@ fn free_the_lost(world: &mut World, people: &mut [Person], vehicles: &mut [Vehic
                     && (person.on).is_some_and(|on| on.parent == vehicle.id && on.slot == slot)
             });
             if !sits {
-                seat.occupant = None;
+                seat.seat(None, 0);
                 changed = true;
             }
         }
@@ -540,14 +557,113 @@ fn take_seat(
     let AttachSlot::Seat(nth) = on.slot else {
         return;
     };
+    // Who changes the seat inside of the vehicle is there at once.
+    let mut enter_ms = seat_of(world, &vehicles[which], nth).map_or(0, |seat| seat.record.enter_ms);
     if let Some(AttachSlot::Seat(old)) = person.on.map(|on| on.slot) {
-        vehicles[which].seats.0[usize::from(old)].occupant = None;
+        vehicles[which].seats.0[usize::from(old)].seat(None, 0);
+        enter_ms = 0;
     }
-    let seat = &mut vehicles[which].seats.0[usize::from(nth)];
-    (seat.occupant, seat.player) = (Some(person.id), Presence::Never);
+    vehicles[which].seats.0[usize::from(nth)].seat(Some(person.id), enter_ms);
     put_seats(world, &vehicles[which]);
     people[at].on = Some(on);
     settle(world, person.entity, on);
+}
+
+/// The seat `nth` of `vehicle` as its record has it.
+fn seat_of(world: &World, vehicle: &Vehicle, nth: u8) -> Option<SeatDef> {
+    let level = &world.resource::<Static>().0;
+    let def = level.vehicles().vehicle(vehicle.craft.class)?;
+    def.seats.get(usize::from(nth)).cloned()
+}
+
+/// Whether `people[at]` leaves its seat in this tick. `wants` says that it wants to leave from
+/// now on.
+///
+/// A seat with an animation for that keeps the character until the end of it. The exit that is
+/// free at the start is the one that everybody sees the character go to. Nobody begins to leave
+/// when no exit is free, and nobody who gets in turns around. From a vehicle that is faster than
+/// `vehicles.seats.jump_off_m_s` the character jumps off at once.
+fn gets_up(
+    world: &mut World,
+    people: &[Person],
+    at: usize,
+    vehicles: &mut [Vehicle],
+    wants: bool,
+) -> bool {
+    let person = people[at];
+    let Some((on, AttachSlot::Seat(nth))) = person.on.map(|on| (on, on.slot)) else {
+        return false;
+    };
+    let Some(which) = vehicles.iter().position(|vehicle| vehicle.id == on.parent) else {
+        return wants;
+    };
+    let Some(state) = vehicles[which].seats.0.get_mut(usize::from(nth)) else {
+        return wants;
+    };
+    if state.leaving.is_some() {
+        if state.is_busy() {
+            return false;
+        }
+        // Whoever finds every exit blocked now stays in the seat.
+        state.leaving = None;
+        put_seats(world, &vehicles[which]);
+        return true;
+    }
+    if !wants || state.is_busy() {
+        return false;
+    }
+    let leave_ms = seat_of(world, &vehicles[which], nth).map_or(0, |seat| seat.record.leave_ms);
+    let vel = vehicles[which].craft.body.vel;
+    let fast = world
+        .resource::<RuleBookRes>()
+        .0
+        .vehicles
+        .seats
+        .jump_off_m_s;
+    if leave_ms == 0 || dot(vel, vel) > fast * fast {
+        return true;
+    }
+    if world.resource::<Insides>().has(on.parent) {
+        // The universe looks for the way out, because it is in another cell.
+        begin_to_leave(world, &mut vehicles[which], nth, (leave_ms, 0));
+        return false;
+    }
+    let exits = exits_of(world, &vehicles[which], nth);
+    let body = vehicles[which].craft.body;
+    let seat = point(&body, on.local.pos.metres_f32());
+    let way = way_out(
+        world,
+        people,
+        person.id,
+        vehicles,
+        (Some(seat), &body),
+        &exits,
+    );
+    if let Some((_, exit)) = way {
+        begin_to_leave(world, &mut vehicles[which], nth, (leave_ms, exit));
+    }
+    false
+}
+
+/// The character in the seat `nth` of `vehicle` begins to get out to the exit `exit`.
+fn begin_to_leave(
+    world: &mut World,
+    vehicle: &mut Vehicle,
+    nth: u8,
+    (leave_ms, exit): (u16, usize),
+) {
+    let state = &mut vehicle.seats.0[usize::from(nth)];
+    state.busy_ms = leave_ms;
+    state.leaving = Some(u8::try_from(exit).unwrap_or(0));
+    put_seats(world, vehicle);
+}
+
+/// Where the soles of a character are that left the seat `nth` of `vehicle`
+/// (`VehicleDef::exits`).
+fn exits_of(world: &World, vehicle: &Vehicle, nth: u8) -> Vec<Vec3> {
+    let level = &world.resource::<Static>().0;
+    let def = level.vehicles().vehicle(vehicle.craft.class);
+    def.map_or_else(Vec::new, |def| def.exits(usize::from(nth)))
 }
 
 /// Puts the character `who` into the seat `seat` of `craft`, or into the first free one when it
@@ -635,8 +751,9 @@ fn settle(world: &mut World, entity: Entity, on: Attached) {
 }
 
 /// Puts the character `who`, who stands in this cell, into the seat `nth` of `craft`, which
-/// is free. Nothing is asked about how far away it is.
-pub(crate) fn sit(world: &mut World, who: SimId, (craft, nth): (SimId, u8)) {
+/// is free. Nothing is asked about how far away it is. The character comes from another seat of
+/// the craft (`changes`) and is there at once, or it gets in as its seat says.
+pub(crate) fn sit(world: &mut World, who: SimId, (craft, nth): (SimId, u8), changes: bool) {
     let level = world.resource::<Static>().0.clone();
     let person = people(world).into_iter().find(|person| person.id == who);
     let vehicle = vehicles(world)
@@ -648,10 +765,11 @@ pub(crate) fn sit(world: &mut World, who: SimId, (craft, nth): (SimId, u8)) {
     let seat = (level.vehicles().vehicle(vehicle.craft.class))
         .and_then(|def| def.seats.get(usize::from(nth)));
     let on = seat.and_then(|seat| super::ship_fight::seated(craft, nth, seat));
+    let enter_ms = seat.map_or(0, |seat| seat.record.enter_ms);
     let (Some(on), Some(state)) = (on, vehicle.seats.0.get_mut(usize::from(nth))) else {
         return;
     };
-    (state.occupant, state.player) = (Some(who), Presence::Never);
+    state.seat(Some(who), if changes { 0 } else { enter_ms });
     put_seats(world, &vehicle);
     settle(world, person.entity, on);
 }
@@ -676,31 +794,27 @@ fn leave(
     let Some(which) = vehicles.iter().position(|vehicle| vehicle.id == on.parent) else {
         return;
     };
-    let catalog = Arc::clone(world.resource::<Static>().0.vehicles());
-    let craft = &vehicles[which].craft;
-    let place = (catalog.vehicle(craft.class)).and_then(|def| {
-        let (exits, body) = (def.exits(usize::from(nth)), &craft.body);
-        let seat = point(body, on.local.pos.metres_f32());
-        way_out(
-            world,
-            people,
-            person.id,
-            vehicles,
-            (Some(seat), body),
-            &exits,
-        )
-    });
+    let exits = exits_of(world, &vehicles[which], nth);
+    let body = vehicles[which].craft.body;
+    let seat = point(&body, on.local.pos.metres_f32());
+    let place = way_out(
+        world,
+        people,
+        person.id,
+        vehicles,
+        (Some(seat), &body),
+        &exits,
+    );
     if place.is_none() && !falls {
         return;
     }
     let vehicle = &mut vehicles[which];
-    vehicle.seats.0[usize::from(nth)].occupant = None;
+    vehicle.seats.0[usize::from(nth)].seat(None, 0);
     put_seats(world, vehicle);
     people[at].on = None;
-    let body = &vehicle.craft.body;
     let velocity = match place {
         // A character that jumps off keeps the speed of the place it was at.
-        Some((_, exit)) => body.velocity_at(exit),
+        Some((_, exit)) => body.velocity_at(exits[exit]),
         None => body.vel,
     };
     let mut em = world.entity_mut(person.entity);
@@ -718,7 +832,7 @@ fn leave(
 }
 
 /// The first of `exits` where the character `who` has room to stand, as its
-/// origin in units, with the exit itself. The exits are those of a vehicle that is at
+/// origin in units, with the number of the exit. The exits are those of a vehicle that is at
 /// `body`. Nothing is in the way from the place `from`, if there is one. `people` and
 /// `vehicles` are those of the cell that the exits are in.
 fn way_out(
@@ -728,7 +842,7 @@ fn way_out(
     vehicles: &[Vehicle],
     (from, body): (Option<Vec3>, &RigidState),
     exits: &[Vec3],
-) -> Option<(Vec3, Vec3)> {
+) -> Option<(Vec3, usize)> {
     let level = world.resource::<Static>().0.clone();
     let hulls: Vec<Hull> = (vehicles.iter())
         .filter_map(|other| {
@@ -750,7 +864,7 @@ fn way_out(
     ];
     let floats = mediums.contains(&Medium::Vacuum);
     level.with(states.as_deref(), |collision| {
-        exits.iter().find_map(|&exit| {
+        exits.iter().enumerate().find_map(|(nth, &exit)| {
             let soles = point(body, exit);
             let (origin, on_ground) = stand(collision, from, soles)?;
             if floats && !on_ground {
@@ -767,7 +881,7 @@ fn way_out(
                         && way[1].abs() < 2.0 * half
                         && way[2].abs() < high[2] - low[2]
                 });
-            clear.then(|| (scale(origin, 1.0 / UNIT), exit))
+            clear.then(|| (scale(origin, 1.0 / UNIT), nth))
         })
     })
 }
@@ -954,15 +1068,18 @@ pub(crate) fn place_for(
 }
 
 /// Who stands up from a seat of `craft` now. `pressed` are the players that hold
-/// the use key, and `asked` those that want to sit down somewhere.
+/// the use key, and `asked` those that want to sit down somewhere. Whoever leaves through a
+/// port (`at_once`) does it without an animation.
 pub(crate) fn rising(
     world: &mut World,
     craft: SimId,
-    pressed: &[Seat],
-    asked: &[Seat],
+    (pressed, asked): (&[Seat], &[Seat]),
+    at_once: bool,
 ) -> Vec<Rising> {
-    (people(world).into_iter())
-        .filter_map(|person| {
+    let (people, mut vehicles) = (people(world), vehicles(world));
+    (0..people.len())
+        .filter_map(|at| {
+            let person = people[at];
             let on = person.on.filter(|on| on.parent == craft)?;
             let AttachSlot::Seat(nth) = on.slot else {
                 return None;
@@ -970,7 +1087,13 @@ pub(crate) fn rising(
             let presses =
                 (person.seat).is_some_and(|seat| pressed.contains(&seat) && !asked.contains(&seat));
             let falls = !person.able;
-            (falls || (presses && !person.used_before)).then_some(Rising {
+            let wants = presses && !person.used_before;
+            let goes = falls
+                || match at_once {
+                    true => wants,
+                    false => gets_up(world, &people, at, &mut vehicles, wants),
+                };
+            goes.then_some(Rising {
                 id: person.id,
                 seat: person.seat,
                 nth,
@@ -1003,7 +1126,7 @@ pub(crate) fn let_out(world: &mut World, who: SimId) {
     if let (Some(mut vehicle), AttachSlot::Seat(nth)) = (seats, on.slot)
         && let Some(seat) = vehicle.seats.0.get_mut(usize::from(nth))
     {
-        seat.occupant = None;
+        seat.seat(None, 0);
         put_seats(world, &vehicle);
     }
 }

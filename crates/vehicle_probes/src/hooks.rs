@@ -209,7 +209,7 @@ impl Sheet {
         let senses = catalog.senses(vehicle, Some((systems, &supply)), &rules);
         let shield = catalog.shield(systems, &rules);
         Some(Self {
-            stats: catalog.stats(body, Some(systems), &rules)?,
+            stats: catalog.stats(body, Some(systems), Default::default(), &rules)?,
             shield: shield.points as f32,
             recharge: shield.recharge_per_s as f32,
             sensors: senses.sensors_m,

@@ -10,6 +10,9 @@
 //! node of the vehicle's model that the hardpoint names. Every player sees the
 //! parts of every craft, because the snapshot names them. A part that is broken is
 //! not drawn. A turret turns to where its gunner aims.
+//!
+//! While the camera is at the eyes of somebody in a seat ([`Cockpit`]), a vehicle whose record has
+//! an inside shows its room, and its own model is hidden with its parts.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,10 +24,11 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
-use kjk_game::hud_api::{DrawnCrafts, OwnView, PresentedSnapshot, SceneSwap};
+use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneSwap};
 use kjk_game::model_fx::ModelFx;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact};
+use kjk_game::ship_inside;
 use kjk_game::viewer::Placed;
 use sim::craft::CraftSystems;
 use sim::{DetQuat, InternId, SimId, Snapshot};
@@ -72,6 +76,8 @@ struct Shown {
     is_plain: bool,
     /// The parts in the hardpoints, by the names of these.
     fitted: BTreeMap<InternId, Fitted>,
+    /// The room around the camera, while that is inside of the craft.
+    room: Option<Spawned>,
 }
 
 /// A part that is drawn.
@@ -206,6 +212,33 @@ pub fn uninstall(world: &mut World) {
     }
 }
 
+impl Looks {
+    /// Where the node `name` of the model of `craft` is now, seen from the craft. There is none
+    /// while the model is read, and none when the craft is drawn as boxes.
+    pub fn node(
+        &self,
+        craft: SimId,
+        name: &str,
+        transforms: &Query<&mut Transform>,
+    ) -> Option<Vec3> {
+        let shown = self.crafts.get(&craft)?;
+        let nodes = &shown.spawned.model.placed.ir.nodes;
+        let mut next = nodes
+            .iter()
+            .position(|node| node.name.eq_ignore_ascii_case(name));
+        next?;
+        let mut at = Vec3::ZERO;
+        // A model has no more nodes in one line than it has nodes.
+        for _ in 0..nodes.len() {
+            let Some(node) = next else { break };
+            let own = transforms.get(*shown.spawned.nodes.get(node)?).ok()?;
+            at = own.transform_point(at);
+            next = nodes[node].parent;
+        }
+        Some(shown.place.transform_point(at))
+    }
+}
+
 fn systems_of(snapshot: &Snapshot, id: SimId) -> Option<&CraftSystems> {
     let at = (snapshot.crafts).binary_search_by_key(&id, |(id, _)| *id);
     snapshot.crafts[at.ok()?].1.systems.as_ref()
@@ -217,7 +250,7 @@ fn systems_of(snapshot: &Snapshot, id: SimId) -> Option<&CraftSystems> {
 pub fn load<H: RenderHub>(
     mut looks: ResMut<Looks>,
     (crafts, presented): (Res<DrawnCrafts>, Res<PresentedSnapshot>),
-    (swap, joined): (Res<SceneSwap>, Option<Res<OwnView>>),
+    (swap, joined, cockpit): (Res<SceneSwap>, Option<Res<OwnView>>, Res<Cockpit>),
     primary: PrimaryScene,
     mut models: StaticSystemParam<H::Models>,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
@@ -242,8 +275,9 @@ pub fn load<H: RenderHub>(
     gone.extend(left.iter().filter_map(|id| looks.crafts.remove(id)));
     for shown in gone {
         take_away(&shown.spawned, &mut commands);
-        for fitted in shown.fitted.values() {
-            take_away(&fitted.spawned, &mut commands);
+        let parts = shown.fitted.values().map(|fitted| &fitted.spawned);
+        for spawned in parts.chain(&shown.room) {
+            take_away(spawned, &mut commands);
         }
     }
     let Some(scene) = primary.get() else {
@@ -273,6 +307,7 @@ pub fn load<H: RenderHub>(
         spawning.spawn(ready.model.copy(), false)
     };
     let mut old = Vec::new();
+    let mut rooms = Vec::new();
     for (id, craft) in &crafts.0 {
         // The game draws a creature that somebody rides as every creature.
         let Some(vehicle) =
@@ -292,12 +327,27 @@ pub fn load<H: RenderHub>(
                 place: ready.place,
                 is_plain: ready.is_plain,
                 fitted: BTreeMap::new(),
+                room: None,
             };
             looks.crafts.insert(*id, shown);
         }
         let Some(shown) = looks.crafts.get_mut(id) else {
             continue;
         };
+        let inside = (vehicle.record.inside.as_ref()).filter(|_| cockpit.0 == Some(*id));
+        match (inside, shown.room.is_some()) {
+            (Some(inside), false) => {
+                let (room, textures) = ship_inside::cockpit(inside);
+                shown.room = Some(spawn(&Ready {
+                    model: plain_model(room),
+                    textures,
+                    place: Transform::IDENTITY,
+                    is_plain: false,
+                }));
+            }
+            (None, true) => rooms.extend(shown.room.take()),
+            _ => {}
+        }
         // A ship that is seen from the room inside of another one is in another cell.
         let others = joined.iter().flat_map(|joined| &joined.others);
         let mut all =
@@ -333,8 +383,8 @@ pub fn load<H: RenderHub>(
             shown.fitted.insert(hardpoint.id, fitted);
         }
     }
-    for fitted in old {
-        take_away(&fitted.spawned, &mut commands);
+    for spawned in (old.iter().map(|fitted| &fitted.spawned)).chain(&rooms) {
+        take_away(spawned, &mut commands);
     }
 }
 
@@ -414,7 +464,7 @@ pub fn place(
     crafts: Res<DrawnCrafts>,
     origin: Option<Res<RenderOrigin>>,
     time: Res<Time>,
-    mut transforms: Query<&mut Transform>,
+    (mut transforms, mut seen): (Query<&mut Transform>, Query<&mut Visibility>),
 ) {
     let clock = (time.elapsed_secs_f64(), time.delta_secs());
     for (id, shown) in &mut looks.bypass_change_detection().crafts {
@@ -424,10 +474,25 @@ pub fn place(
         let at = game_to_bevy().inverse() * to_bevy_exact(craft.exact, origin.as_deref());
         let place = Transform::from_translation(at).with_rotation(craft.rot);
         let parts = (shown.fitted.values()).map(|part| (&part.spawned, part.place(&craft.aims)));
+        let hull = match shown.room {
+            Some(_) => Visibility::Hidden,
+            None => Visibility::Inherited,
+        };
         for (spawned, own) in std::iter::once((&shown.spawned, shown.place)).chain(parts) {
             if let Ok(mut transform) = transforms.get_mut(spawned.root) {
                 *transform = place * own;
             }
+            let sprays = spawned.sprays.iter().map(|spray| spray.entity);
+            for entity in std::iter::once(spawned.root).chain(sprays) {
+                if let Ok(mut seen) = seen.get_mut(entity) {
+                    seen.set_if_neq(hull);
+                }
+            }
+        }
+        if let Some(room) = &shown.room
+            && let Ok(mut transform) = transforms.get_mut(room.root)
+        {
+            *transform = place;
         }
         (shown.parts).animate(&mut shown.spawned, craft, clock, &mut transforms);
     }

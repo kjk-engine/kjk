@@ -8,7 +8,7 @@ use collision::trig::atan2_deg;
 use record_types::{FieldError, FromRecord, Value, join};
 use sim_core::math::{fclamp, fmax, fmin};
 use sim_core::{DetQuat, InternId};
-use sim_world::craft::{ControlFrame, CraftStats, MODEL_BYTES, vehicle_buttons};
+use sim_world::craft::{ControlFrame, CraftStats, Load, MODEL_BYTES, vehicle_buttons};
 
 use crate::catalog::{VehicleDef, turned, with_seats};
 use crate::records::{
@@ -230,8 +230,10 @@ impl MountDef {
                 0.0,
             ],
             turn: [0.0, self.record.turn_deg_s * radians, 0.0],
+            pull: [0.0; 2],
             top_speed: tireless,
             boost_speed: if fastest > tireless { fastest } else { 0.0 },
+            load: Load::default(),
         }
     }
 

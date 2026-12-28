@@ -33,7 +33,7 @@ use std::sync::Arc;
 use rules::RuleBook;
 use sim_core::math::{fclamp, fmax, fmin};
 use sim_core::{InternId, SimRng};
-use sim_world::craft::{Cargo, Choice, CraftState};
+use sim_world::craft::{Cargo, Choice, CraftState, Load};
 
 use crate::catalog::{PilotDef, VehicleCatalog, VehicleDef};
 use crate::choice::{ChoiceAsk, Situation, choices};
@@ -376,7 +376,7 @@ impl VehicleCatalog {
     ) -> Option<CombatProfile> {
         let (body, systems) = (craft.body.as_ref()?, craft.systems.as_ref()?);
         let vehicle = self.vehicle(body.class)?;
-        let stats = self.stats(body, Some(systems), rules)?;
+        let stats = self.stats(body, Some(systems), Load::default(), rules)?;
         let skill = self.pilot(pilot)?;
         let supply = self.supply(systems, rules);
         let guns = (systems.parts.iter().enumerate())

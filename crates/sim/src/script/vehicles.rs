@@ -383,6 +383,7 @@ fn change(
             return Some(Ok(()));
         }
         "SetCrewSkill" => CraftRequest::crew_skill(craft, hardpoint, i64::from(int(args, 2))),
+        "SetVehicleCargo" => CraftRequest::cargo(craft, i64::from(int(args, 1))),
         "RequestDock" => Ok(CraftRequest::Dock { craft }),
         "RequestUndock" => Ok(CraftRequest::Undock { craft }),
         "JumpToSystem" => to().and_then(|place| travel(Journey::Jump(place))),

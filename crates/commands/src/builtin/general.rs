@@ -74,6 +74,17 @@ pub static SPECS: &[Spec] = &[
         kind: Kind::Local,
         run: joystick,
     },
+    Spec {
+        name: "seat",
+        aliases: &[],
+        args: &[Arg::new("WORDS", ArgKind::Text)],
+        help: "Sit down in a seat of the closest vehicle, or change to another seat of the one that you sit in. WORDS is the name of the seat in the record of the vehicle, such as pilot, or its number, such as 1. \"seat camera KIND\" gives you another camera in every seat. KIND is chase, chase_low, turret, cockpit, orbit or rail. For orbit, three more numbers say how many degrees to the left of the nose and up from the vehicle the camera is, and how many times further away than usual. \"seat camera off\" brings the camera of the seat back.",
+        example: "seat camera orbit 90 10 1",
+        group: Group::General,
+        place: Place::Game,
+        kind: Kind::Local,
+        run: seat,
+    },
 ];
 
 /// What an axis or a button of a joystick can do in a vehicle.
@@ -143,6 +154,13 @@ fn whereami(_: &Parsed, facts: &Facts) -> Ran {
 fn joystick(parsed: &Parsed, _: &Facts) -> Ran {
     let words = (0..2).filter_map(|at| parsed.word(at));
     Ok(vec![Effect::Joystick(words.map(str::to_string).collect())])
+}
+
+fn seat(parsed: &Parsed, _: &Facts) -> Ran {
+    let words = parsed.word(0).unwrap_or("");
+    Ok(vec![Effect::Seat(
+        words.split_whitespace().map(str::to_lowercase).collect(),
+    )])
 }
 
 fn version(_: &Parsed, facts: &Facts) -> Ran {

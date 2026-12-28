@@ -117,6 +117,7 @@ nothing.
 | `SetVehiclePartIntegrity(oVehicle, sHardpoint, nIntegrity)` | Damages or repairs a part. A whole part has 1000. |
 | `SetVehiclePartOn(oVehicle, sHardpoint, bOn)` | Switches a part on or off. |
 | `SetVehiclePart(oVehicle, sHardpoint, sPart)` | Puts a new part into a hardpoint. With `""` the hardpoint is empty. |
+| `SetVehicleCargo(oVehicle, nKilograms)` | The cargo of the vehicle has this mass from now on, from 0 to 16,000,000 kg. A heavier vehicle speeds up and brakes more slowly. |
 | `ChangeVehicleStat(oVehicle, sStat, nThousandths, fSeconds, nKey)` | Makes a number of the vehicle higher or lower for some time. 500 makes it one and a half times as large, and -500 half as large. The names of the numbers are in [`tier2-spec.md`](tier2-spec.md), section "Vehicles". |
 
 ### Crew members without a body

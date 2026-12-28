@@ -13,7 +13,7 @@ use collision::Body;
 use sim_core::{InternId, Medium, SimId};
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, ControlFrame, CraftBody, CraftMissile, CraftPilot,
-    CraftShots, CraftStats, CraftSystems, Helm, Presence, RigidState, Seats, triggers,
+    CraftShots, CraftStats, CraftSystems, Helm, Load, Presence, RigidState, Seats, triggers,
     vehicle_buttons,
 };
 use sim_world::travel::Travel;
@@ -21,7 +21,7 @@ use sim_world::{Clock, Fighting, Id, Placed, in_party};
 use vehicle_api::records::DisconnectPolicy;
 use vehicle_api::{HandlingStep, VehicleCatalog, VehicleDef};
 
-use super::craft_around::{Around, Hull};
+use super::craft_around::{Around, Carried, Hull};
 use super::craft_detail::LastPressed;
 use super::craft_hulls::Hulls;
 use super::scripts::Scripts;
@@ -308,6 +308,10 @@ pub(super) fn vehicle_controls(
         let mut also = 0;
         for (nth, state) in seats.0.iter_mut().enumerate() {
             let who = state.occupant.and_then(of);
+            // Who gets in or out does nothing else.
+            let is_busy = state.is_busy();
+            let msec = u16::try_from(clock.msec).unwrap_or(u16::MAX);
+            state.busy_ms = state.busy_ms.saturating_sub(msec);
             // Only the host knows who is connected.
             if !predicting {
                 state.player = who.map_or(Presence::Never, |who| {
@@ -318,7 +322,8 @@ pub(super) fn vehicle_controls(
                 state.fires = 0;
                 continue;
             };
-            let command = &who.command;
+            let idle = || who.command.as_ref().map(Command::idle);
+            let command = &if is_busy { idle() } else { who.command };
             let frame = command.as_ref().map(control_of);
             if command.is_some() || !predicting {
                 state.fires = command.as_ref().map_or(0, fires);
@@ -454,7 +459,7 @@ pub(super) fn vehicles(
         ),
         (Without<Attached>, Without<CraftMissile>),
     >,
-    held: Query<(&Id, &CraftBody), With<Attached>>,
+    held: Query<(&Id, &CraftBody, &Attached)>,
     people: Query<(&Id, Option<&Avatar>), With<Attached>>,
     (inputs, scripts): (Res<Inputs>, Res<Scripts>),
 ) {
@@ -465,8 +470,10 @@ pub(super) fn vehicles(
     let full = rulebook.0.movement.air.gravity * collision::UNIT;
     let mut all_hulls = Hulls::new(hulls(
         catalog,
-        free.iter().map(|(id, craft, ..)| (id, craft)).chain(&held),
+        (free.iter().map(|(id, craft, ..)| (id, craft)))
+            .chain(held.iter().map(|(id, craft, _)| (id, craft))),
     ));
+    let carried = Carried::of(held.iter().map(|(id, _, on)| (id.0, on.parent)));
     let mut crafts: Vec<_> = free.iter_mut().collect();
     crafts.sort_unstable_by_key(|(id, ..)| id.0);
     let own: Option<Vec<SimId>> = (clock.reason == StepReason::Predict).then(|| {
@@ -517,7 +524,9 @@ pub(super) fn vehicles(
                 continue;
             };
             let known = stats.filter(|_| !changed).copied();
-            let anew = || catalog.stats(craft, *systems, &craft_systems::part_rules(&rulebook.0));
+            let load = stats.map_or_else(Load::default, |stats| stats.load);
+            let rules = || craft_systems::part_rules(&rulebook.0);
+            let anew = || catalog.stats(craft, *systems, load, &rules());
             let Some(mut stats) = known.or_else(anew) else {
                 continue;
             };
@@ -526,6 +535,7 @@ pub(super) fn vehicles(
                 let [_, brakes, ..] = stats.thrust;
                 stats.thrust = [0.0, brakes, 0.0, 0.0, 0.0, 0.0];
                 stats.turn = [0.0; 3];
+                stats.pull = [0.0; 2];
             }
             let hull = Hull::of(id.0, vehicle, &craft.body);
             let flies = tuning.model.flies();
@@ -537,7 +547,7 @@ pub(super) fn vehicles(
                 stats: &stats,
                 medium: physics.medium,
                 gravity: physics.gravity.pull(craft.body.pos.metres(), full),
-                around: &Around::new(world, &all_hulls, &hull, flies, clock.msec),
+                around: &Around::new(world, (&all_hulls, &carried), &hull, flies, clock.msec),
             };
             match travel.filter(|travel| travel.is_on_way()) {
                 Some(travel) => {
@@ -580,6 +590,7 @@ pub(super) fn drift(body: &mut RigidState, msec: u32) {
 pub(super) fn vehicle_systems(world: &mut World) {
     craft_systems::run(world);
     super::craft_docks::docks(world);
+    super::craft_decks::run(world);
     if world.resource::<Clock>().reason != StepReason::Predict {
         super::craft_repairs::run(world);
         super::craft_objects::run(world);

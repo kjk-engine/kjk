@@ -4045,6 +4045,8 @@ pub struct Cast {
     /// The bolt hits of the last moments (`bolt_hits::BoltHits`): each body
     /// struck flinches from them.
     pub bolt_hits: Vec<crate::bolt_hits::BoltHit>,
+    /// The ship around the room that is drawn (`ship_inside::around`). Those in its seats sit.
+    pub ship: Option<(SimId, sim::craft::CraftState)>,
     /// How the player's own gun, seen from behind, lines up with the point
     /// under the crosshair as last drawn (`aim_pose::Sight`), for the dumps.
     pub sight: Option<crate::aim_pose::Sight>,
@@ -4193,6 +4195,7 @@ impl Cast {
             drawn_floor: Default::default(),
             ready: BTreeMap::new(),
             bolt_hits: Vec::new(),
+            ship: None,
             sight: None,
             wields,
             unequipped: Vec::new(),
@@ -5216,6 +5219,9 @@ impl Cast {
             crate::foot_plant::Legs::of(names, &rest_of(&placed.ir))
         })
         .flatten();
+        if let Some(limbs) = crate::limbs::Limbs::of(&placed.ir, &nodes) {
+            commands.entity(root).insert(limbs);
+        }
         let doll = match &look {
             Look::Retargeted { rig, .. } => self.ragdolls.humanoid(rig),
             Look::Clips(_) => {
@@ -5917,7 +5923,7 @@ impl Cast {
         self.note_unequipped(newest, level);
         self.note_talking(newest, level);
         let riding = newest.map_or_else(BTreeMap::new, |newest| {
-            crate::vehicle_use::poses(newest, level.vehicles())
+            crate::vehicle_use::poses(newest, self.ship.as_ref(), level.vehicles())
         });
         let head_look = head_look::enabled();
         let looks = if head_look {
@@ -6564,8 +6570,8 @@ struct Placing<'a> {
     reach: &'a [(Blade, Hand)],
     look: Option<Gaze>,
     talking: Option<Acting>,
-    /// The pose of the seat it sits in (`vehicle_use::poses`).
-    riding: Option<&'a str>,
+    /// What it plays in the seat of a vehicle (`vehicle_use::poses`).
+    riding: Option<crate::vehicle_use::Riding<'a>>,
     /// A grapple finisher's grabber: where its hands hold its victim.
     touches: Vec<GrappleTouch>,
     /// In OdysseyNative mode, the clip of the paired combat exchange it
@@ -9920,7 +9926,7 @@ type GrappleTouch = (asset_ja::rig::Side, Vec3, f32);
 /// and where its hands hold a victim.
 type Over<'a> = (
     Option<Acting>,
-    Option<&'a str>,
+    Option<crate::vehicle_use::Riding<'a>>,
     &'a [Flinch],
     &'a [GrappleTouch],
 );
@@ -9988,7 +9994,7 @@ fn place<T: Transforms>(
         .and_then(|f| drawn_acting(f, moving, ms, ja_body));
     // It sits as long as nothing else plays on it.
     let sits = |acting: Option<Acting>, bound: &acting::Bound| {
-        acting.or_else(|| riding.map(|pose| acting::riding(bound, pose)))
+        acting.or_else(|| riding.map(|riding| riding.acting(bound)))
     };
     // A speaker talks standing (`acting::or_talk`); a character has none.
     let talk = talking.filter(|_| !moving && at.alive && at.fighter.is_some());

@@ -7,7 +7,7 @@
 //! the air has only its speed.
 
 use sim_core::math::{Vec3, add, cross, dot, fclamp, fmax, fmin, scale};
-use sim_world::craft::{Contact, CraftBody, CraftStats, RigidState};
+use sim_world::craft::{Contact, CraftBody, CraftStats, Load, RigidState};
 use vehicle_api::{
     HandlingModel, HandlingStep, MAX_WHEELS, ModelKey, Moving, VehicleDef, WheelDef,
 };
@@ -318,8 +318,10 @@ impl HandlingModel for Wheeled {
             mass_kg: vehicle.record.mass_kg,
             thrust: [accel, brake, 0.0, 0.0, 0.0, 0.0],
             turn: [0.0, numbers[key::TURN] * RADIANS, 0.0],
+            pull: [0.0; 2],
             top_speed: numbers[key::TOP_SPEED],
             boost_speed: numbers[key::BOOST_SPEED],
+            load: Load::default(),
         }
     }
 

@@ -13,17 +13,20 @@
 //!
 //! A gun whose shot has a guidance record is a launcher. What it fires is an entity
 //! that turns on its way (`craft_missiles`), and only the authority fires it.
+//!
+//! The blaster bolts of characters fly in `Stage::CombatBolts`. [`small_arms`] looks which of
+//! them hit a vehicle.
 
 use bevy_ecs::prelude::{Commands, Entity, Query, QueryState, Res, ResMut, With, World};
 use bevy_ecs::system::{ParamSet, SystemParam};
 use sim_core::math::{Vec3, mad, scale, sub};
-use sim_core::{CraftPos, SimId};
+use sim_core::{CraftPos, InternId, SimId};
 use sim_world::craft::{
     Attached, CraftBody, CraftHit, CraftHitLog, CraftHits, CraftMissile, CraftShot, CraftShots,
     CraftSystems, MAX_MISSILES, MAX_SHOTS, Seats, triggers,
 };
 use sim_world::craft_history::CraftHistory;
-use sim_world::{Clock, History, Hit, Hits, Id, NextId};
+use sim_world::{Bolt, Clock, History, Hit, Hits, Id, NextId};
 use vehicle_api::{Blow, ShotDef, VehicleDef};
 
 use super::craft_detail::SimpleCrafts;
@@ -40,6 +43,9 @@ use crate::combat::damage::Source;
 use crate::input::Seat;
 use crate::world::objects::Battering;
 
+/// The record that says what the blaster bolt of a character does to a vehicle.
+const SMALL_ARMS: &str = "kjk.vehicles:shot/small_arms";
+
 /// What the shots of a cell can meet, and where it is noted.
 #[derive(SystemParam)]
 pub(super) struct Met<'w, 's> {
@@ -53,6 +59,9 @@ pub(super) struct Met<'w, 's> {
     simple: Res<'w, SimpleCrafts>,
     actors: Query<'w, 's, ActorParts>,
     missiles: Flying<'w, 's>,
+    /// The blaster bolts of characters.
+    bolts: Query<'w, 's, (Entity, &'static Bolt)>,
+    riders: Query<'w, 's, (&'static Id, &'static Attached)>,
     commands: Commands<'w, 's>,
 }
 
@@ -123,12 +132,85 @@ pub(super) fn vehicle_weapons(
         let all = (&*clock, &*level, &*rulebook);
         fly(all, (&mut shots, fired), both.p0());
     }
+    small_arms((&clock, &level, &rulebook), both.p0());
     // A missile leaves its launcher at the end of the tick.
     let mut met = both.p0();
     for missile in missiles {
         if let Some(id) = ids.take() {
             met.commands.spawn((Id(id), missile.0, missile.1));
         }
+    }
+}
+
+/// What the blaster bolts of characters do to vehicles. Everything else that a bolt can meet in
+/// this tick stopped it before (`Stage::CombatBolts`). How much a bolt does is in the record
+/// [`SMALL_ARMS`], so a hand weapon cannot damage the hull of a warship.
+fn small_arms((clock, level, rulebook): (&Clock, &Static, &RuleBookRes), met: Met<'_, '_>) {
+    let Met {
+        mut craft_hits,
+        crafts,
+        simple,
+        actors,
+        bolts,
+        riders,
+        mut commands,
+        ..
+    } = met;
+    if bolts.is_empty() || crafts.is_empty() {
+        return;
+    }
+    let catalog = &**level.0.vehicles();
+    let kind = InternId::of(SMALL_ARMS);
+    if catalog.shot(kind).is_none() {
+        return;
+    }
+    let holders = Holders::of(&crafts);
+    let sides = craft_range::sides(level.0.friendly_fire(), &actors);
+    let range = Range::now((catalog, &simple), (&crafts, &actors), &holders, clock.msec);
+    let depth = rulebook.0.vehicles.guns.part_depth_m;
+    let mut flying: Vec<_> = (bolts.iter())
+        .map(|(entity, bolt)| (entity, &bolt.0))
+        .collect();
+    flying.sort_unstable_by_key(|(_, bolt)| (bolt.owner, bolt.from_ms));
+    for (entity, bolt) in flying {
+        // A grenade lies on the ground, and a bolt of a scene hits whom the scene says.
+        if bolt.scripted || bolt.lob.is_some() || bolt.held.is_some() {
+            continue;
+        }
+        let place = |at_ms: u64| {
+            let at = scale(bolt.at(at_ms), collision::UNIT);
+            CraftPos::from_metres(at.map(f64::from))
+        };
+        let tick = [clock.time_ms - u64::from(clock.msec), clock.time_ms];
+        let [Some(from), Some(to)] = tick.map(place) else {
+            continue;
+        };
+        // Who shoots from the open seat of a vehicle does not hit it.
+        let on = riders.iter().find(|(id, _)| id.0 == bolt.owner);
+        let own = on.map_or(bolt.owner, |(_, on)| holders.root(on.parent));
+        let way = Way::whole([from, to]);
+        let radius = bolt.half_size * collision::UNIT;
+        let met = range.craft_met((bolt.owner, own, radius), &way, None, (&sides, depth));
+        let Some((_, craft, Blow { at, part })) = met else {
+            continue;
+        };
+        craft_hits.0.push(CraftHit {
+            craft,
+            at,
+            part,
+            shot: CraftShot {
+                kind,
+                shooter: bolt.owner,
+                gun: u8::MAX,
+                gunner: Some(bolt.owner),
+                from,
+                vel: scale(bolt.velocity, collision::UNIT),
+                start_ms: tick[0],
+                lag_ms: 0,
+                count: 1,
+            },
+        });
+        commands.entity(entity).despawn();
     }
 }
 
@@ -371,6 +453,8 @@ fn fly(
         actors,
         missiles,
         mut commands,
+        bolts: _,
+        riders: _,
     } = met;
     let catalog = &**level.0.vehicles();
     let holders = Holders::of(&crafts);
