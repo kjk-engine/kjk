@@ -237,10 +237,9 @@ impl Plugin for SpaceViewPlugin {
                 (
                     renew
                         .after(crate::charts::follow)
-                        .run_if(resource_exists::<OwnView>)
                         .run_if(resource_exists::<SceneSwap>)
                         .run_if(resource_exists::<ActiveScenes>),
-                    clear.run_if(not(resource_exists::<OwnView>)),
+                    clear.run_if(not(resource_exists::<SceneSwap>)),
                 ),
             );
     }
@@ -261,7 +260,7 @@ fn renew(
     mut painter: ResMut<Painter>,
     (mut boxes, mut sky_now): (ResMut<SkyBodies>, ResMut<SpaceSky>),
     time: Res<Time>,
-    (own, swap, scenes): (Res<OwnView>, Res<SceneSwap>, Res<ActiveScenes>),
+    (own, swap, scenes): (Option<Res<OwnView>>, Res<SceneSwap>, Res<ActiveScenes>),
     lights: Option<ResMut<SceneLights>>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -271,7 +270,9 @@ fn renew(
     // does a stage that no host runs.
     let made_for = entry.and_then(|entry| entry.scene.sky_at.filter(|at| at.spot.is_some()));
     let moves = level.is_open_space() || sim::is_inside(level.name());
-    let told = own.place.as_ref().filter(|_| moves);
+    // A stage that no host runs has no `OwnView`.
+    let own = own.as_deref().filter(|_| moves);
+    let told = own.and_then(|own| Some((own, own.place.as_ref()?)));
     let is_space = moves || made_for.is_some();
     let shown = entry.filter(|_| is_space && (told.is_some() || made_for.is_some()));
     let Some(entry) = shown else {
@@ -290,9 +291,9 @@ fn renew(
         return;
     };
     let (at, turn, is_fast) = match (told, made_for) {
-        (Some(place), _) => {
+        (Some((own, place)), _) => {
             // Without the cell around a ship, its windows show what they showed last.
-            let Some((snapshot, turn)) = world_around(&own, level) else {
+            let Some((snapshot, turn)) = world_around(own, level) else {
                 return;
             };
             let now_ms = place.now(snapshot.time_ms).galaxy_ms;

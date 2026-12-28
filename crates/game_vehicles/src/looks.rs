@@ -33,7 +33,7 @@ use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneC
 use kjk_game::lights::AreaLight;
 use kjk_game::model_fx::ModelFx;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
-use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact};
+use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact, to_mat4};
 use kjk_game::ship_inside;
 use kjk_game::space_bodies::{Far, FarCraft, FarCrafts, SpaceSky};
 use kjk_game::viewer::Placed;
@@ -184,8 +184,7 @@ fn socket(
         nodes.find(|node| node.name.eq_ignore_ascii_case(name))
     });
     let at = node.map_or(Vec3::from_array(record.at), |node| {
-        let [.., at] = Mat4::from_cols_array_2d(&node.world).to_cols_array_2d();
-        place * Vec3::new(at[0], at[1], at[2])
+        place * to_mat4(&node.world).w_axis.truncate()
     });
     Transform::from_translation(at).with_rotation(turn)
 }
