@@ -157,7 +157,7 @@ pub(crate) fn level_for(cell: CellId, space: &Level) -> Level {
     match cell {
         FIELD => crate::landing::field(space),
         crate::ports::HALL => crate::ports::hall(space),
-        crate::decks::DECK | crate::decks::HOLD => crate::decks::deck(space, cell),
+        crate::ship_areas::DECK | crate::ship_areas::HOLD => crate::ship_areas::deck(space, cell),
         _ => level_at(cell, space, space.vehicles()),
     }
 }
