@@ -537,6 +537,7 @@ pub mod probes {
                             vehicle: vehicles[nth as usize % vehicles.len()],
                             way: [RigidState::default(); 2],
                             crew: Vec::new(),
+                            bare: Vec::new(),
                             is_simple: false,
                         };
                         let from = place(&mut dice, spread);
