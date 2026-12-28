@@ -625,6 +625,8 @@ impl<'r, 'a> Seen<'r, 'a> {
         (catalog.workshop((craft, row.body), others, stands)).ok_or(Notice::NoWorkshop)?;
         let own = row.vehicle().zip(row.systems);
         let (vehicle, systems) = own.ok_or(Notice::CannotUpgrade)?;
+        let place = vehicle.place_in(systems, hardpoint);
+        let hardpoint = place.map_or(hardpoint, |place| place.id);
         let is_there = |fitted: &sim_world::craft::FittedPart| {
             fitted.hardpoint == hardpoint && Some(fitted.part) == part
         };
@@ -1278,9 +1280,10 @@ fn change_systems(
         .ok_or(refusals::VEHICLE)?;
     let vehicle = catalog.vehicle(body.class).ok_or(refusals::VEHICLE)?;
     let part_at = |systems: &CraftSystems, hardpoint: InternId| {
+        let place = vehicle.place_in(systems, hardpoint);
         let mut parts = systems.parts.iter();
         parts
-            .position(|part| part.hardpoint == hardpoint)
+            .position(|part| place.is_some_and(|place| place.id == part.hardpoint))
             .ok_or(refusals::PART)
     };
     match request {

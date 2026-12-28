@@ -29,6 +29,7 @@ use crate::hull::{Ball, HitBox};
 use crate::inside::Inside;
 use crate::mount::MountDef;
 use crate::object::object;
+use crate::on_parts::OnPart;
 use crate::path::PathDef;
 use crate::pilot::PilotModel;
 use crate::power::{ActiveDef, BALANCED, Channel, DELTAS, Effect, PartRules};
@@ -306,10 +307,13 @@ fn is_channel(channel: &str) -> bool {
 /// A hardpoint, in the order of the record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HardpointDef {
-    /// The name of the hardpoint in the record.
+    /// The name of the hardpoint in the record. The name of a place on a part begins with the
+    /// name of the hardpoint of this part, as in `turret_top/left`.
     pub name: String,
     pub id: InternId,
     pub record: HardpointRecord,
+    /// The part that the hardpoint is on. A hardpoint of the vehicle itself has none.
+    pub on: Option<OnPart>,
 }
 
 /// A checked vehicle.
@@ -346,6 +350,8 @@ pub struct VehicleDef {
     /// The boxes of the parts that a shot can hit, each with the place of its
     /// hardpoint in the list.
     pub(crate) targets: Vec<(usize, HitBox)>,
+    /// How many of these boxes are places on parts.
+    pub(crate) boxes_on_parts: usize,
     /// How far from the middle of the vehicle the furthest of these boxes goes,
     /// in metres.
     pub reach: f32,
@@ -662,10 +668,10 @@ pub fn shapes<'a>(
 /// Every vehicle, part and tuning, by the number of its record.
 #[derive(Debug, Clone, Default)]
 pub struct VehicleCatalog {
-    vehicles: ById<VehicleDef>,
+    pub(crate) vehicles: ById<VehicleDef>,
     tunings: ById<Tuning>,
-    parts: ById<PartDef>,
-    loadouts: BTreeMap<InternId, LoadoutDef>,
+    pub(crate) parts: ById<PartDef>,
+    pub(crate) loadouts: BTreeMap<InternId, LoadoutDef>,
     shots: ById<ShotDef>,
     damage_types: BTreeMap<InternId, DamageTypeRecord>,
     guidances: BTreeMap<InternId, GuidanceRecord>,
@@ -696,6 +702,8 @@ pub struct VehicleCatalog {
     has_part_hooks: bool,
     /// Whether any part changes something by chance.
     pub(crate) has_rolls: bool,
+    /// The hardpoint of the part below, for each place on a part.
+    pub(crate) on_parts: BTreeMap<InternId, InternId>,
     has_planners: bool,
     has_scripts: bool,
     guides: Guides,
@@ -905,6 +913,7 @@ impl VehicleCatalog {
         errors.extend(catalog.name_the_ridden());
         errors.extend(catalog.name_the_fought());
         errors.extend(catalog.furnish(&wrong));
+        errors.extend(catalog.grow(&wrong));
         errors.extend(catalog.loose_ends(&wrong));
         if errors.is_empty() {
             catalog.find_rest_heights();
@@ -1411,9 +1420,13 @@ impl VehicleCatalog {
 
     fn gather_words(&mut self) {
         for vehicle in self.vehicles.values() {
-            let hardpoints = vehicle.hardpoints.iter().map(|point| &point.name);
-            for name in hardpoints.chain(vehicle.seats.iter().map(|seat| &seat.name)) {
-                let word = self.words.entry(InternId::of(name));
+            let hardpoints = vehicle
+                .hardpoints
+                .iter()
+                .map(|point| (point.id, &point.name));
+            let seats = (vehicle.seats.iter()).map(|seat| (InternId::of(&seat.name), &seat.name));
+            for (id, name) in hardpoints.chain(seats) {
+                let word = self.words.entry(id);
                 word.or_insert_with(|| name.clone());
             }
         }
@@ -1776,6 +1789,7 @@ pub(crate) fn with_seats(
             name: name.clone(),
             id: InternId::of(name),
             record: hardpoint.clone(),
+            on: None,
         })
         .collect();
     hardpoints.sort_by(|a, b| (a.record.order, &a.name).cmp(&(b.record.order, &b.name)));
@@ -1800,6 +1814,12 @@ pub(crate) fn with_seats(
     for hardpoint in &hardpoints {
         let path = join("hardpoints", &hardpoint.name);
         size(hardpoint.record.size, &path)?;
+        if hardpoint.name.contains('/') {
+            return Err(FieldError::new(
+                path,
+                "the name cannot have a `/`, because that stands for a place on a part",
+            ));
+        }
         if hardpoint.record.kinds.is_empty() {
             return Err(FieldError::new(
                 join(&path, "kinds"),
@@ -1967,6 +1987,7 @@ pub(crate) fn with_seats(
         hull,
         shapes: Vec::new(),
         targets,
+        boxes_on_parts: 0,
         reach,
         ball,
         object: None,
@@ -2086,7 +2107,7 @@ pub fn model_place(at: [f32; 3], turn_deg: [f32; 3]) -> ModelPlace {
     }
 }
 
-fn size(size: u8, path: &str) -> Result<(), FieldError> {
+pub(crate) fn size(size: u8, path: &str) -> Result<(), FieldError> {
     if (1..=MOST_SIZE).contains(&size) {
         Ok(())
     } else {
@@ -2141,6 +2162,7 @@ fn part(
         ));
     }
     let rolled = rolled(&record)?;
+    crate::on_parts::check(&record)?;
     if record.gun.is_some() && record.kind != GUN {
         return Err(FieldError::new(
             "kind",

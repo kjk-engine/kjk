@@ -105,7 +105,7 @@ pub fn lines(
         let twins = systems.parts.iter().filter(|other| other.part == own.part);
         let place = place.filter(|_| twins.count() > 1);
         let place = place.map_or(String::new(), |at| {
-            format!(" ({})", at.name.replace('_', " "))
+            format!(" ({})", at.name.replace(['_', '/'], " "))
         });
         Some(format!("{}{place} {says}", name_of(part, resolver)))
     });

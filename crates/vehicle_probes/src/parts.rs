@@ -73,6 +73,17 @@ size = 1
 power_output = 12
 
 [[records]]
+record = "probe.parts:part/first_gun"
+[records.fields]
+name = "First gun"
+kind = "weapon"
+power_draw = 3
+priority = 1
+[records.fields.gun]
+shot = "kjk.vehicles:shot/light_laser"
+interval_ms = 200
+
+[[records]]
 record = "probe.parts:loadout/dark"
 [records.fields]
 name = "Dark"
@@ -679,6 +690,50 @@ fn refits() -> Result<String, String> {
     )
 }
 
+/// When the power is not enough for two guns, the gun with the lower priority stops. Of two guns
+/// with the same priority the later one stops.
+fn priority() -> Result<String, String> {
+    let catalog = tuned()?;
+    let vehicle = catalog.vehicle(InternId::of(COURIER)).ok_or("no courier")?;
+    let works = |right: &str| {
+        let gun = "kjk.vehicles:part/light_laser_cannon";
+        let parts = [
+            ("reactor", "probe.parts:part/tiny_reactor"),
+            ("engine_left", "kjk.vehicles:part/ion_engine"),
+            ("engine_right", "kjk.vehicles:part/ion_engine"),
+            ("shield", "kjk.vehicles:part/light_shield"),
+            ("gun_left", gun),
+            ("gun_right", right),
+        ];
+        let parts = parts.map(|(at, part)| (at.to_string(), part.to_string()));
+        let mut systems = CraftSystems {
+            pips: BALANCED,
+            ..CraftSystems::default()
+        };
+        let fits = catalog.refit(
+            vehicle,
+            &mut systems,
+            &parts.into(),
+            PartInstanceId::default,
+        );
+        fits.map_err(|misfits| format!("{misfits:?}"))?;
+        let supply = catalog.supply(&systems, &rules());
+        Ok::<_, String>(["gun_left", "gun_right"].map(|at| {
+            let mut fitted = systems.parts.iter();
+            let nth = fitted.position(|part| part.hardpoint == InternId::of(at));
+            nth.is_some_and(|nth| supply.works(nth))
+        }))
+    };
+    let same = works("kjk.vehicles:part/light_laser_cannon")?;
+    let first = works("probe.parts:part/first_gun")?;
+    check(
+        same == [true, false] && first == [false, true],
+        format!(
+            "with the same priority the left and the right gun work {same:?}, and with a higher priority for the right gun {first:?}"
+        ),
+    )
+}
+
 /// Every reason why parts do not fit is named with its hardpoint.
 fn misfits() -> Result<String, String> {
     let catalog = tuned()?;
@@ -824,6 +879,7 @@ pub fn probes() -> Checks {
         ("a cloak hides a ship", cloak()),
         ("chaff leads missiles astray", chaff()),
         ("the console changes the parts", refits()),
+        ("the parts stop by their priority", priority()),
         ("parts that do not fit are refused", misfits()),
         ("a mod puts a booster into the bike", booster()),
         ("a loaded game and a client have the same parts", goes_on()),

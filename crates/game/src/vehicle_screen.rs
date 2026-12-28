@@ -138,6 +138,10 @@ pub fn view(around: &Around<'_>, seat: Seat, seated: &Seated) -> Option<VehicleV
         squad: squad(around, seated.vehicle),
         leads: seated.steers,
         places: (vehicle.hardpoints.iter())
+            .filter(|place| {
+                let mut systems = craft.systems.iter();
+                systems.any(|systems| vehicle.has_place(systems, place))
+            })
             .filter_map(|place| part_place(around, (vehicle, craft), place))
             .collect(),
         credits: around.snapshot.goods.credits(seat),
@@ -247,7 +251,7 @@ fn part_place(
     };
     let price = |part: Option<InternId>| catalog.price(systems, (place.id, part), around.trade_in);
     let with = |part: Option<InternId>| catalog.with_part(vehicle, systems, (place.id, part));
-    let choices: Vec<PartChoiceView> = (catalog.parts_for(&place.record).into_iter())
+    let choices: Vec<PartChoiceView> = (catalog.parts_for(place).into_iter())
         .filter(|new| own.is_none_or(|own| own.part != new.id))
         .map(|new| {
             let (rolls, chances) = chances(new);
@@ -268,13 +272,29 @@ fn part_place(
     }
     Some(PartPlaceView {
         id: place.id.0,
-        name: around.place(place.record.name.as_ref(), &place.name),
+        name: place_name(around, vehicle, place),
         part: part.map_or_else(Vec::new, name),
         condition: own.map_or(0, |own| (own.integrity / 10) as u8),
         changes: (own.zip(part)).map_or_else(Vec::new, |(own, part)| changes(part, own.instance)),
         worth: own.filter(|_| with(None).is_ok()).map(|_| -price(None)),
         choices,
     })
+}
+
+/// What the record calls a hardpoint. A place on a part comes after the hardpoint of this part, as
+/// in "Top turret, left".
+fn place_name(around: &Around<'_>, vehicle: &VehicleDef, place: &HardpointDef) -> Vec<u8> {
+    let name = place.record.name.as_ref();
+    let Some(on) = &place.on else {
+        return around.place(name, &place.name);
+    };
+    let mut hardpoints = vehicle.hardpoints.iter();
+    let below = hardpoints.find(|below| below.id == on.hardpoint);
+    let mut whole = below.map_or_else(Vec::new, |below| place_name(around, vehicle, below));
+    let own = name.and_then(|name| text_of(name, around.resolver));
+    let own = own.unwrap_or_else(|| on.own.replace('_', " "));
+    whole.extend(words(&format!(", {own}")));
+    whole
 }
 
 /// What the player reads for a number of a vehicle that a part changes.

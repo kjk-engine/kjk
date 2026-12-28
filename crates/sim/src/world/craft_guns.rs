@@ -357,7 +357,7 @@ fn fire(
                         .filter(|_| lag_ms > 0)
                         .unwrap_or(craft.body),
                 };
-                let at = hardpoint.record.at;
+                let at = hardpoint.muzzle(along);
                 let along = body.rot.turn_f32(along);
                 let speed = gun.shot.record.speed_m_s;
                 if let Some(from) = CraftPos::from_metres(body.point(at)) {

@@ -110,13 +110,21 @@ impl Fitted {
         let Some(along) = aim else {
             return self.socket * self.own;
         };
+        // A gun on a turret goes around the turret.
+        let moved = self.turret.as_ref().map_or(Vec3::ZERO, |(turret, _)| {
+            Vec3::from_array(turret.muzzle(along.to_array())) - Vec3::from_array(turret.record.at)
+        });
+        let socket = Transform {
+            translation: self.socket.translation + moved,
+            ..self.socket
+        };
         // A turret turns around its own upright axis first, and then its barrel goes
         // up or down.
         let along = self.socket.rotation.inverse() * along;
         let left = along.y.atan2(along.x);
         let up = along.z.atan2(along.x.hypot(along.y));
         let turn = Quat::from_rotation_z(left) * Quat::from_rotation_y(-up);
-        self.socket * Transform::from_rotation(turn) * self.own
+        socket * Transform::from_rotation(turn) * self.own
     }
 }
 
@@ -140,10 +148,25 @@ fn turn_of(turn: DetQuat) -> Quat {
     Quat::from_array(turn.unit().map(|part| part as f32))
 }
 
-/// Where `hardpoint` is, seen from the craft: at the node that it names, or at the
-/// place in its record. `model` is that of the vehicle, and `place` says where it
-/// is in the craft.
-fn socket(hardpoint: &HardpointDef, model: &ModelIr, place: Transform) -> Transform {
+/// Where `hardpoint` of `vehicle` is, seen from the craft: at the node that it names, or at the
+/// place in its record. A place on a part is as far from the node of this part as the record
+/// says. `model` is that of the vehicle, and `place` says where it is in the craft.
+fn socket(
+    vehicle: &VehicleDef,
+    hardpoint: &HardpointDef,
+    model: &ModelIr,
+    place: Transform,
+) -> Transform {
+    let below = hardpoint.on.as_ref().and_then(|on| {
+        let mut hardpoints = vehicle.hardpoints.iter();
+        hardpoints.find(|below| below.id == on.hardpoint)
+    });
+    if let Some(below) = below {
+        let off = Vec3::from_array(hardpoint.record.at) - Vec3::from_array(below.record.at);
+        let at = socket(vehicle, below, model, place).translation + off;
+        let turn = turn_of(turned(hardpoint.record.turn_deg));
+        return Transform::from_translation(at).with_rotation(turn);
+    }
     let record = &hardpoint.record;
     let turn = turn_of(turned(record.turn_deg));
     let node = record.socket.as_ref().and_then(|name| {
@@ -387,8 +410,15 @@ pub fn load<H: RenderHub>(
             std::iter::once(presented.0.current()).chain(others.map(|other| other.shown.current()));
         let systems = all.find_map(|snapshot| systems_of(snapshot, *id));
         let whole = |hardpoint: &InternId| {
-            let part = systems?.parts.iter().find(|p| p.hardpoint == *hardpoint);
-            part.filter(|part| part.integrity > 0).map(|part| part.part)
+            let is_whole = |at: InternId| {
+                let part = systems?.parts.iter().find(|part| part.hardpoint == at);
+                part.filter(|part| part.integrity > 0).map(|part| part.part)
+            };
+            // What is on a destroyed part is gone too.
+            if let Some(below) = catalog.below(*hardpoint) {
+                is_whole(below)?;
+            }
+            is_whole(*hardpoint)
         };
         let changed: Vec<InternId> = (shown.fitted.iter())
             .filter(|(hardpoint, fitted)| whole(hardpoint) != Some(fitted.part))
@@ -408,7 +438,12 @@ pub fn load<H: RenderHub>(
             };
             let fitted = Fitted {
                 part: part.id,
-                socket: socket(hardpoint, &shown.spawned.model.placed.ir, shown.place),
+                socket: socket(
+                    vehicle,
+                    hardpoint,
+                    &shown.spawned.model.placed.ir,
+                    shown.place,
+                ),
                 own: ready.place,
                 turret: gunner.map(|seat| (hardpoint.clone(), seat)),
                 spawned: spawn(ready, false),

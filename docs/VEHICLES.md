@@ -848,6 +848,63 @@ can give a turret of one ship the gunner `kjk.vehicles:gunner/veteran`, who aims
 farther away, or a gunner of its own. It names the ship, the seat and the gunner. A saved game keeps
 the new gunner.
 
+### Parts on parts
+
+A part can have places for other parts. Its field `hardpoints` lists them, each under its own name.
+The modular turret of kjk is such a part. It has no gun of its own and places for two small guns.
+
+```toml
+schema = 1
+record = "my_mod:part/twin_mount"
+
+[fields]
+name = "Twin mount"
+kind = "weapon"
+size = 2
+
+[fields.hardpoints.left]
+kinds = ["weapon"]
+at = [0.4, 0.45, 0.2]
+
+[fields.hardpoints.right]
+kinds = ["weapon"]
+at = [0.4, -0.45, 0.2]
+
+[fields.loadout]
+left = "kjk.vehicles:part/light_laser_cannon"
+right = "kjk.vehicles:part/light_laser_cannon"
+```
+
+| Field of a place | Meaning |
+|---|---|
+| `kinds`, `size` | What fits here, as for a hardpoint of a vehicle. A part with places of its own does not fit, and neither does a dock port, a ramp or an escape pod. |
+| `at`, `turn_deg` | Where the place is and which way it looks, seen from the hardpoint of the part below. All guns of a turret point where the turret points, so `turn_deg` counts only on a part that does not turn. |
+| `half` | Half the size of the box where a shot damages the part. |
+| `order`, `name` | The order in lists, and the name that the player reads. |
+| `required` | Whether the part below needs a part here. |
+
+`loadout` names the parts that a new part has in its places. A set of parts for a vehicle names a
+part on another part by both places. The set `freighter_gunship` of kjk has an ion cannon on the left
+side of the top turret.
+
+```toml
+[fields.parts]
+turret_top = "kjk.vehicles:part/modular_turret"
+"turret_top/left" = "kjk.vehicles:part/light_ion_cannon"
+```
+
+These rules hold for a part on another part.
+
+- It belongs to the same group of guns as the hardpoint below, and the same seat fires it.
+- On a turret it goes around the turret when the turret turns.
+- It does not work while the part below is switched off or destroyed.
+- It has a permanent number, points, heat and power of its own, as every part has.
+- It has its own line on the vehicle screen, and a workshop can change it there.
+- A workshop that removes the part below also takes the parts on it, and pays for all of them.
+
+A part can have 16 places. The records name up to 256 boxes on one vehicle that shots can hit,
+counting the places on every part that fits.
+
 ### Parts
 
 A part is a record of the kind `part`. Every part has these fields.
@@ -861,6 +918,7 @@ A part is a record of the kind `part`. Every part has these fields.
 | `points` | How much damage the part takes. A part with less than half of its points works worse, and a part without any points does not work. |
 | `power_output` | How much power the part makes. A part with this field is a reactor. |
 | `power_draw` | How much power the part needs. |
+| `priority` | Which parts stop first when the power is not enough. The part with the smallest number stops first. It is 0 when the record does not say. |
 | `heat_per_s` | How hot the part gets in a second of work, as a percentage of what it can take. |
 | `tuning_deltas` | How the part changes the numbers of the vehicle. |
 | `active` | What the part does when its key is pressed. |
@@ -868,6 +926,7 @@ A part is a record of the kind `part`. Every part has these fields.
 | `jump_drive` | A ship with this part can jump to other star systems. The number says how many times as long as usual its jumps take ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md)). |
 | `pod` | The vehicle that an escape pod becomes when it leaves the ship. Every part of the kind `pod` needs this field. |
 | `audio` | The sounds of the part, each under the moment at which it plays. See "The sounds of vehicles". |
+| `hardpoints`, `loadout` | The places for other parts on this part, and the parts that a new part has there. See "Parts on parts". |
 | `model`, `fallback_model` | The model of the part. The second one is drawn when the game does not have the first one. |
 | `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. |
 
@@ -962,7 +1021,8 @@ also make the engines faster and let the vehicle turn faster, charge the shields
 guns fire more often and let the sensors reach further.
 
 What one of the four does not need goes to the others. When the power is still not enough,
-the last parts in the order of the hardpoints stop. `kjk mod check` warns when the usual
+parts stop. The part with the smallest `priority` stops first. Of two parts with the same
+priority the one whose hardpoint comes later stops first. `kjk mod check` warns when the usual
 parts of a vehicle need more power than its reactor makes. A vehicle without a reactor has
 all the power that it needs.
 

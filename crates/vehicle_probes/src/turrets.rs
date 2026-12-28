@@ -1,23 +1,28 @@
 //! Checks of the turrets of ships, of the AI gunners who fire them, and of what a ship
 //! does when its pilot is not there.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use record::parse_record_toml;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
 use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, buttons};
 use sim_core::math::{scale, sub};
-use sim_core::{InternId, SimId};
+use sim_core::{InternId, PartInstanceId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{CraftPilot, CraftShot, Presence};
 use vehicle_api::{aimed, apart};
 
 use crate::guns::{Fight, WHOLE, put, put_as};
+use crate::parts::change_of;
 use crate::{
     BIKE, COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, ground, length, vehicles,
 };
 
 pub(crate) const FREIGHTER: &str = "kjk.vehicles:vehicle/freighter";
 const REGULAR: &str = "kjk.vehicles:pilot/regular";
+const GUNSHIP: &str = "kjk.vehicles:loadout/freighter_gunship";
 
 /// The seats of the freighter, and the places of its guns in the list of its parts.
 const PILOT: u8 = 0;
@@ -416,6 +421,90 @@ fn another_gunner() -> Result<String, String> {
     )
 }
 
+/// A turret of a workshop has places for two guns. Each gun is a part of its own, goes around the
+/// turret when it turns, and stops with the turret. A new turret comes with its usual guns.
+fn guns_on_a_turret() -> Result<String, String> {
+    let mut fight = aboard(TOP, 0.0)?;
+    let own = fight.drive.craft;
+    let catalog = Arc::clone(fight.drive.level.vehicles());
+    let named = catalog.named(InternId::of(GUNSHIP));
+    let (vehicle, parts) = named.ok_or("no freighter with a modular turret")?;
+    let mut number = 100;
+    change_of(&mut fight, own, |systems| {
+        let numbers = || {
+            number += 1;
+            PartInstanceId(number)
+        };
+        if catalog.refit(vehicle, systems, parts, numbers).is_err() {
+            systems.parts.clear();
+        }
+    })?;
+    // Up and to the left of the ship, which points to the front of the cell.
+    let command = Command {
+        buttons: buttons::ATTACK,
+        ..looking(10.0, 90.0)
+    };
+    fight.drive.run(looking(10.0, 90.0), 3.0);
+    let mut volley = |fight: &mut Fight| -> Result<BTreeMap<InternId, [f32; 3]>, String> {
+        let mut muzzles = BTreeMap::new();
+        for _ in 0..TICKS_A_SECOND {
+            fight.drive.step(command, None);
+            let body = fight.drive.body()?.body;
+            for shot in fired(fight)? {
+                let from = shot.from.minus(body.pos).map(|part| part as f32);
+                muzzles.insert(shot.kind, body.rot.inverse().turn_f32(from));
+            }
+        }
+        Ok(muzzles)
+    };
+    let muzzles = volley(&mut fight)?;
+    let kinds = ["light_ion", "light_laser"].map(|name| {
+        let kind = InternId::of(&format!("kjk.vehicles:shot/{name}"));
+        muzzles.get(&kind).copied()
+    });
+    let [Some(left), Some(right)] = kinds else {
+        return Err(format!("the guns fired {muzzles:?}"));
+    };
+    // The gun on the left of the turret is behind the other one when the turret points to the
+    // left.
+    let between = sub(right, left);
+    let turns = (between[0] - 0.9).abs() < 0.05 && between[1].abs() < 0.05;
+    let systems = |fight: &mut Fight| fight.drive.state()?.systems.ok_or("no parts".to_string());
+    let top = InternId::of("turret_top");
+    let whole = systems(&mut fight)?;
+    let sold = catalog.with_part(vehicle, &whole, (top, None));
+    let sold = sold.map_err(|misfits| format!("{misfits:?}"))?;
+    let gone = sold.keys().all(|at| !at.starts_with("turret_top"));
+    let again = (top, Some(InternId::of("kjk.vehicles:part/modular_turret")));
+    let again = catalog.with_part(vehicle, &whole, again);
+    let again = again.map_err(|misfits| format!("{misfits:?}"))?;
+    let usual =
+        (again.get("turret_top/left")).is_some_and(|part| part.ends_with("light_laser_cannon"));
+    let left_gun = InternId::of("turret_top/left");
+    let place = vehicle.place_in(&whole, left_gun).ok_or("no place")?.id;
+    let swap = (
+        left_gun,
+        Some(InternId::of("kjk.vehicles:part/modular_turret")),
+    );
+    let refused = catalog.with_part(vehicle, &whole, swap).is_err();
+    let worth = [top, place].map(|at| -catalog.price(&whole, (at, None), 1.0));
+    change_of(&mut fight, own, |systems| {
+        for part in &mut systems.parts {
+            if part.hardpoint == top {
+                part.integrity = 0;
+            }
+        }
+    })?;
+    let after = volley(&mut fight)?.len();
+    check(
+        turns && gone && usual && refused && after == 0 && worth[0] > worth[1] && worth[1] > 0,
+        format!(
+            "the ion gun fires from {left:?} and the laser from {right:?}. Without the turret both guns are gone {gone}, a new turret has its usual guns {usual}, a turret on a turret is refused {refused}, the turret with its guns is worth {} credits and one gun {}, and {after} kinds of shots come from a destroyed turret",
+            worth[0], worth[1]
+        ),
+    )
+}
+
 /// The directions of a turret and their steps fit together.
 fn keeps_directions() -> Result<String, String> {
     let mut worst = 0.0_f32;
@@ -440,6 +529,7 @@ pub fn probes() -> Checks {
         ("the steps of a turret's direction", keeps_directions()),
         ("a turret follows the player's view", follows_view()),
         ("a turret stays in its arc", stays_in_arc()),
+        ("a turret has places for two guns", guns_on_a_turret()),
         ("the crew fires the turrets", crew_defends()),
         ("a player has a turret alone", player_keeps_turret()),
         ("the ship's own pilot takes over", takes_over()),

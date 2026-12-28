@@ -1110,6 +1110,10 @@ record! {
         /// How much power the part makes. The engines, the shields, the weapons and
         /// the other parts of the vehicle share it.
         power_output: i32 = 0,
+        /// Which parts stop first when there is too little power for all parts that share
+        /// it. The part with the smallest number stops first. Of two parts with the same
+        /// number the one whose hardpoint comes later in the list stops first.
+        priority: i32 = 0,
         /// How much hotter the part gets in a second of work, in percent of what it
         /// can take. At 100 percent it stops until it has cooled down. A gun works
         /// from a shot until it can fire again, a part with `active` while its effect
@@ -1142,6 +1146,13 @@ record! {
         /// that somebody leaves the ship in: a record of the kind `vehicle`. After that
         /// the part has no points left, and only a station with a workshop can replace it.
         pod: Option<String> = None,
+        /// The places for other parts on this part, each under its own name. The turret of
+        /// a ship can have places for two guns. A part in one of them is named by both
+        /// places in a list of parts, such as `turret_top/left`.
+        hardpoints: BTreeMap<String, OwnPlaceRecord> = BTreeMap::new(),
+        /// The part in each of these places when the part is new. A place that is not in
+        /// this list is empty.
+        loadout: BTreeMap<String, String> = BTreeMap::new(),
         /// The model that is drawn at the hardpoint.
         model: Option<String> = None,
         /// The model that is drawn when the first one is not installed.
@@ -1161,6 +1172,33 @@ record! {
         /// the part breaks. Each is the name of a sound file of the game. `engine` can also be
         /// `ion`, `repulsor` or `motor` for an engine of kjk.
         audio: BTreeMap<String, String> = BTreeMap::new(),
+    }
+}
+
+record! {
+    /// A place for another part on a part. The guns in the places of a turret turn with
+    /// the turret, and the seat that fires the turret fires them too. No part in such a
+    /// place works when the part below it is destroyed or switched off.
+    pub struct OwnPlaceRecord {
+        /// The place in lists.
+        order: i32 = 0,
+        /// Which kinds of parts fit, such as `weapon`.
+        kinds: Vec<String>,
+        /// The name of the place that the player reads. Without it the player reads the
+        /// name in the record.
+        name: Option<ShownText> = None,
+        /// The largest part that fits, from 1 to 5.
+        size: u8 = 1,
+        /// Where the place is, in metres from the hardpoint of the part below it and along
+        /// the axes of that hardpoint.
+        at: [f32; 3] = [0.0; 3],
+        /// Which way a part here looks, seen from the part below it: yaw, pitch and roll in
+        /// degrees. All guns of a turret point where the turret points.
+        turn_deg: [f32; 3] = [0.0; 3],
+        /// Half the size of the box where a shot hits the part, in metres.
+        half: Option<[f32; 3]> = None,
+        /// Whether the part below needs a part here.
+        required: bool = false,
     }
 }
 

@@ -22,7 +22,7 @@ pub const OWNER: &str = "kjk.vehicles";
 pub const VERSION: &str = "1.0.0";
 
 /// The record files of this crate, each with its name.
-const FILES: [(&str, &str); 61] = [
+const FILES: [(&str, &str); 63] = [
     (
         "afterburner.rec.toml",
         include_str!("../records/afterburner.rec.toml"),
@@ -95,6 +95,10 @@ const FILES: [(&str, &str); 61] = [
     (
         "freighter_air.rec.toml",
         include_str!("../records/freighter_air.rec.toml"),
+    ),
+    (
+        "freighter_gunship.rec.toml",
+        include_str!("../records/freighter_gunship.rec.toml"),
     ),
     (
         "freighter_space.rec.toml",
@@ -172,6 +176,10 @@ const FILES: [(&str, &str); 61] = [
     (
         "missile_launcher.rec.toml",
         include_str!("../records/missile_launcher.rec.toml"),
+    ),
+    (
+        "modular_turret.rec.toml",
+        include_str!("../records/modular_turret.rec.toml"),
     ),
     (
         "one_person_pod.rec.toml",

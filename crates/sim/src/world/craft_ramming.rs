@@ -248,8 +248,8 @@ pub(super) fn run_over(
 fn rammers<'c>(level: &'c Static, crafts: &Crafts<'_, '_>, msec: u32) -> Vec<Rammer<'c>> {
     let catalog = level.0.vehicles();
     let mut rammers: Vec<Rammer<'c>> = (crafts.iter())
-        .filter(|(_, _, on, _)| on.is_none())
-        .filter_map(|(id, craft, _, seats)| {
+        .filter(|(_, _, on, ..)| on.is_none())
+        .filter_map(|(id, craft, _, seats, _)| {
             let vehicle = catalog.vehicle(craft.class)?;
             if !vehicle.is_solid() || catalog.mount(craft.class).is_some() {
                 return None;

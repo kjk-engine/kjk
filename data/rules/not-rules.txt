@@ -2129,6 +2129,9 @@ crates/vehicle_api/src/mount.rs WINDED  # bit flag in CraftBody::model[0] for a 
 crates/vehicle_api/src/object.rs BREAKS_UP_MS  # How long an object is still there after it was destroyed, in milliseconds. Every player learns of the end in this time and sees it
 crates/vehicle_api/src/object.rs MOST_STAYS_S  # The longest time that an object can stay which does not stay for good. It is a month
 crates/vehicle_api/src/object.rs MOST_USE_M  # The farthest that a ship can be from an object that it uses, in metres
+crates/vehicle_api/src/on_parts.rs MOST_BOXES  # how many numbers one byte has
+crates/vehicle_api/src/on_parts.rs MOST_PLACES  # limit for a record, which keeps the list of a vehicle short
+crates/vehicle_api/src/on_parts.rs WAYS  # names of kinds
 crates/vehicle_api/src/outside.rs FAR_M  # record validation upper bound: how far from the middle of its vehicle a shape of the outside can be
 crates/vehicle_api/src/outside.rs MOST_SHAPES  # record validation upper bound: how many shapes the outside of a vehicle can have
 crates/vehicle_api/src/outside.rs WIDEST  # record validation upper bound: how many times wider or higher than its rear the front of a shape can be

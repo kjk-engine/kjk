@@ -7,7 +7,8 @@
 //!
 //! A channel gets a share of the power as large as its share of the pips. What it
 //! does not need goes to the channels that have too little. When that is still not
-//! enough, the last parts of the channel stop. More pips also make a channel work
+//! enough, the parts of the channel with the smallest `priority` stop, and of these the last
+//! ones first. More pips also make a channel work
 //! better than usual, and fewer make it work worse.
 //!
 //! All of this follows from [`CraftSystems`], which every client has. A client that
@@ -417,7 +418,7 @@ impl VehicleCatalog {
             let Some(part) = self.part(fitted.part) else {
                 continue;
             };
-            let is_able = is_able(fitted);
+            let is_able = is_able(fitted) && self.is_carried(systems, fitted.hardpoint);
             if part.output > 0 {
                 let [share, of] = whole(fitted.integrity, rules.worn_at);
                 let own = u32::from(is_able) * part.output * u32::from(share) / u32::from(of);
@@ -448,10 +449,14 @@ impl VehicleCatalog {
         if given == supply.draw {
             return supply;
         }
-        for (nth, fitted) in systems.parts.iter().take(MAX_PARTS).enumerate() {
-            let Some(part) = self.part(fitted.part).filter(|_| supply.works(nth)) else {
-                continue;
-            };
+        let mut served: Vec<(usize, &FittedPart, &PartDef)> =
+            (systems.parts.iter().take(MAX_PARTS).enumerate())
+                .filter(|(nth, _)| supply.works(*nth))
+                .filter_map(|(nth, fitted)| Some((nth, fitted, self.part(fitted.part)?)))
+                .collect();
+        // Those with the same priority stay in the order of the hardpoints.
+        served.sort_by_key(|(.., part)| std::cmp::Reverse(part.record.priority));
+        for (nth, fitted, part) in served {
             let (left, draw) = (&mut given[part.channel as usize], part.draw(fitted));
             if draw <= *left {
                 *left -= draw;
