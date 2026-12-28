@@ -1554,6 +1554,19 @@ fn build_statics(cpu: &CpuSet, gpu: &mut GpuSet, device: &RenderDevice) {
     if leaf_shapes.is_empty() {
         leaf_shapes.resize(16, 0);
     }
+    if log::on() {
+        let bytes = indices.len() + squares.len() + plants.len() + starts.len() + leaf_shapes.len();
+        info!(
+            "{} cull: buffers built again, {} patches, {:.1} MB",
+            if (cpu.patches.first()).is_some_and(|patch| patch.1.hangs) {
+                "leaf"
+            } else {
+                "flora"
+            },
+            cpu.patches.len(),
+            bytes as f64 / 1e6
+        );
+    }
     gpu.statics = Some(Statics {
         indices: device.create_buffer_with_data(&BufferInitDescriptor {
             label: Some("flora_cull_indices"),
