@@ -130,8 +130,8 @@ While nothing is chosen, this key still switches the leader.
 - Every planet, moon and station without a ship's hull has a landing port in this game. A port
   is a flat field with 16 landing places. The ports are those of `kjk-server`
   (`docs/SERVER.md`).
-- A ship can also land in the areas of the game whose records have landing places. So far this is
-  the courtyard on Dantooine in KOTOR. The area loads while the ship flies down. The player can
+- A ship can also land in the areas of the game whose records have landing places
+  (`docs/STAR-SYSTEMS.md`, "Landing and taking off"). The area loads while the ship flies down. The player can
   get out and walk around. Doors and scripts that lead to another area do nothing in this game,
   so the player flies away with the ship again. This was tried out only with an empty field in
   place of the area.

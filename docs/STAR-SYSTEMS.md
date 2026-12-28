@@ -628,6 +628,14 @@ The checks are the groups `traffic`, `traffic near a player`, `raids near a play
 4. The movies are shown, and the area is loaded as `StartNewModule` loads one. A site
    with a script runs the script instead.
 
+### The games' own planets on the galaxy map
+
+The rows of `planetary.2da` are the planets of the galaxy map. The field `map_rows` of a body or a
+station lists the rows that this place has. The map shows the name, the picture and the model
+from the table. When a mod writes one of them into the record of the place, the map shows
+the mod's one instead (`UniverseCatalog::map_row`). A mod that changes `planetary.2da` itself still
+works, because the records of kjk alone change nothing. Two places cannot have the same row.
+
 ## What is not built yet
 
 - Fast flights and jumps in a campaign. Only the space stage has them (`docs/VEHICLES.md`,
@@ -637,8 +645,6 @@ The checks are the groups `traffic`, `traffic near a player`, `raids near a play
 - `port` is read and checked, but nothing uses it in play.
 - Ships that fly on their own and trade in a campaign. The space stage has the traffic.
 - Fights at a point of interest that go on while no player is there.
-- A galaxy map that shows the games' own planets from their records. It still takes
-  them from `planetary.2da`.
 - Records of the Ebon Hawk and of the large ships of the two games.
 - The transition `masked`. It is loaded like `loading`. `seamless` is refused.
 - Traffic, markets and places to land in the star systems that a generator made.

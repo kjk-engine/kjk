@@ -6,9 +6,10 @@
 //! areas where the party can arrive. The records have the same form as those of a
 //! mod, so a mod can add a moon to Dantooine or move Citadel Station.
 //!
-//! The galaxy map of the two games still reads `planetary.2da`, and the scripts of
-//! the games still say where the party goes. No site of these records asks for a
-//! place on the galaxy map, so the map shows every planet once.
+//! The scripts of the games say where the party goes from the galaxy map. The planets of
+//! the map are the rows of `planetary.2da`, and `map_rows` says which row a place has. No
+//! site of these records asks for a place on the galaxy map, so the map shows every planet
+//! once.
 //!
 //! The Ebon Hawk, the Leviathan, the Harbinger and the Ravager are ships and no
 //! stations. They are not in the records yet.

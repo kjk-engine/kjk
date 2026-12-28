@@ -1,6 +1,7 @@
 //! The star systems of KOTOR and KOTOR 2 (`space_kotor`) compared with the installed
 //! games. A planet has the name, the model and the picture of its row in
-//! `planetary.2da`, and every area is there and has the name that its record gives.
+//! `planetary.2da`, and every area is there and has the name that its record gives. Every
+//! landing place has ground, and the courier fits on it.
 
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffValue};
@@ -21,6 +22,89 @@ pub fn probes() -> Checks {
     (games.into_iter())
         .map(|(name, game)| (name, planets(game)))
         .collect()
+}
+
+/// The ship for which the landing places are made.
+const SHIP: &str = "kjk.vehicles:vehicle/courier";
+
+/// How uneven the ground under a ship can be, in metres.
+const UNEVEN_M: f32 = 0.8;
+
+/// Loads every area with a landing place, from the games that this machine has.
+pub fn landings() -> Checks {
+    let games = [
+        ("the landing places of KOTOR", Game::Kotor1),
+        ("the landing places of KOTOR 2", Game::Kotor2),
+    ];
+    (games.into_iter())
+        .map(|(name, game)| (name, room_to_land(game)))
+        .collect()
+}
+
+fn room_to_land(game: Game) -> Result<String, String> {
+    let discovery = kjk_game::discover();
+    let Ok(install) = kjk_game::installs::open(&discovery, game) else {
+        return Ok("the game is not installed: skipped".into());
+    };
+    let installer = crate::scenes::installer(&discovery, game.key())?;
+    let universe = install.universe();
+    let sites: Vec<_> = (universe.sites())
+        .filter(|site| !site.record.landings.is_empty())
+        .collect();
+    // Each area takes some seconds to load, and the areas have nothing to do with each other.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let look = || {
+        let mut found = Vec::new();
+        loop {
+            let nth = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(site) = sites.get(nth) else {
+                return found;
+            };
+            found.push(uneven_places(&installer, &site.record));
+        }
+    };
+    let found: Vec<Result<Vec<String>, String>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..3).map(|_| scope.spawn(look)).collect();
+        (workers.into_iter())
+            .flat_map(|worker| {
+                (worker.join()).unwrap_or_else(|_| vec![Err("a worker stopped".into())])
+            })
+            .collect()
+    });
+    let wrong: Vec<String> = (found.into_iter())
+        .flat_map(|found| found.unwrap_or_else(|why| vec![why]))
+        .collect();
+    let places: usize = sites.iter().map(|site| site.record.landings.len()).sum();
+    check(
+        wrong.is_empty() && places > 0,
+        match wrong.is_empty() {
+            true => format!(
+                "the courier fits on all {places} places in {} areas",
+                sites.len()
+            ),
+            false => wrong.join("; "),
+        },
+    )
+}
+
+/// What is wrong with the landing places of a site.
+fn uneven_places(
+    installer: &kjk_game::lifecycle::Installer,
+    site: &space_api::records::SiteRecord,
+) -> Result<Vec<String>, String> {
+    let request = installer.request(&site.module, None, 1);
+    let plan = installer.plan_without_encounters(&request);
+    let level = plan.map_err(|why| format!("{}: {why}", site.module))?.level;
+    let ship = sim::InternId::of(SHIP);
+    let mut wrong = Vec::new();
+    for (nth, landing) in site.landings.iter().enumerate() {
+        let room = sim::landing_room(&level, ship, landing).ok_or("there is no courier")?;
+        let has_ground = room.ground_m.is_some_and(|off| off.abs() < UNEVEN_M);
+        if !has_ground || room.raised_m > UNEVEN_M || room.blocked > 0 {
+            wrong.push(format!("{} place {nth}: {room:?}", site.module));
+        }
+    }
+    Ok(wrong)
 }
 
 fn planets(game: Game) -> Result<String, String> {
@@ -82,6 +166,14 @@ fn same(universe: &UniverseCatalog, table: &TwoDa, row: usize, name: u32) -> Res
         .flat_map(|system| &system.places)
         .find(|place| universe.shown_name(**place) == Some(&line))
         .ok_or(format!("no record has the name {name}"))?;
+    let rows = (universe.body(*place).map(|body| &body.record.map_rows)).or_else(|| {
+        universe
+            .station(*place)
+            .map(|station| &station.record.map_rows)
+    });
+    if !rows.is_some_and(|rows| rows.iter().any(|own| usize::from(*own) == row)) {
+        return Err(format!("the record does not have the row {row}"));
+    }
     // A station has no look.
     let Some(body) = universe.body(*place) else {
         return Ok(());

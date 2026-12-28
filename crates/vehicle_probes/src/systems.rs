@@ -6,7 +6,7 @@ use std::sync::Arc;
 use record::{ContentRecords, list_problems, parse_record_toml};
 use serde_json::Value;
 use sim::galaxy::{SiteTrip, galaxies_after_a_load, site_trip};
-use sim::probe::Checks;
+use sim::probe::{Checks, check};
 use sim_core::InternId;
 use sim_world::engine::EngineBuilder;
 use space_api::{
@@ -125,7 +125,7 @@ galaxy_map = { at = [0.7, 0.6], script = "probe_site" }
 "#;
 
 /// Records with one mistake each, and what the message has to say.
-const WRONG: [(&str, &str, &str); 15] = [
+const WRONG: [(&str, &str, &str); 17] = [
     (
         "a map whose name is too long",
         r#"record = "p.x:site/a"
@@ -193,6 +193,18 @@ fields = { module = "danm13", transition = "seamless" }"#,
         "Use `loading` or `masked`",
     ),
     (
+        "a way down that is shown for no time",
+        r#"record = "p.x:site/a"
+fields = { module = "danm13", transition = "masked" }"#,
+        "a `masked` way needs the time",
+    ),
+    (
+        "two places on one spot of the galaxy map",
+        r#"record = "p.x:body/a"
+fields = { name = "A", kind = "moon", parent = "kjk.space:body/orsk", radius_km = 10, map_rows = [7, 7] }"#,
+        "has the row 7 of the galaxy map already",
+    ),
+    (
         "a station whose vehicle does not exist",
         r#"record = "p.x:station/a"
 fields = { name = "A", parent = "kjk.space:body/orsk", vehicle = "p.x:vehicle/none" }"#,
@@ -227,6 +239,7 @@ pub fn probes() -> Checks {
         ("a mod adds a planet and moves a station", modded()),
         ("wrong records of space are named", wrong()),
         ("a mod's planet is on the galaxy map", on_map()),
+        ("a mod changes a planet of the galaxy map", changed_row()),
         ("a generated galaxy", generated()),
         ("the first generator writes the same", versions()),
         ("an old save keeps its own galaxy", old_save()),
@@ -340,6 +353,57 @@ orbit = { radius_km = 200_000, period_days = 20 }
         ));
     }
     Ok(says.join(", "))
+}
+
+/// The galaxy map shows what the table of the game says about its planets, and what a mod wrote
+/// about one of them.
+fn changed_row() -> Result<String, String> {
+    let patch = r#"
+schema = 1
+
+[[records]]
+record = "kjk.space:body/dantooine"
+[records.fields]
+name = "Dantooine Prime"
+
+[[records]]
+record = "kjk.space:look/tatooine"
+[records.fields]
+icon = "my_icon"
+"#;
+    let mut records = space_builtin::records()?;
+    records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
+    let rows = |records: &ContentRecords| -> Result<Vec<(u8, space_api::MapRow)>, String> {
+        let kept = GeneratedGalaxies::default();
+        let catalog = content_catalog::universe(records, &vehicles()?, &plugins()?, &kept)
+            .map_err(|problems| list_problems(&problems))?;
+        Ok((0..=u8::MAX)
+            .filter_map(|row| Some((row, catalog.map_row(row)?.clone())))
+            .collect())
+    };
+    let before = rows(&records)?;
+    let patches = parse_record_toml(patch, "map.rec.toml")?;
+    let after = rows(&records.with(&[("probe.map".into(), patches)])?)?;
+    let wanted = vec![
+        (
+            3,
+            space_api::MapRow {
+                name: Some(space_api::ShownText::Text("Dantooine Prime".into())),
+                ..space_api::MapRow::default()
+            },
+        ),
+        (
+            4,
+            space_api::MapRow {
+                icon: Some("my_icon".into()),
+                ..space_api::MapRow::default()
+            },
+        ),
+    ];
+    check(
+        before.is_empty() && after == wanted,
+        format!("without a mod the records change {before:?}, and with it {after:?}"),
+    )
 }
 
 fn orbits() -> Result<String, String> {

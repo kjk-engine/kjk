@@ -235,6 +235,8 @@ pub use world::craft_fittings::probes as craft_fitting_probes;
 #[cfg(feature = "probes")]
 pub use world::craft_hulls::probes as craft_hull_probes;
 pub use world::craft_sky::side_attacks;
+#[cfg(feature = "probes")]
+pub use world::craft_spawn::{LandingRoom, landing_room};
 pub use world::craft_systems::part_rules;
 #[cfg(feature = "probes")]
 pub use world::destroy_probes as destroys;

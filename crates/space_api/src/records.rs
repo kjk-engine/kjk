@@ -134,6 +134,10 @@ record! {
         spin: Option<SpinRecord> = None,
         /// The areas on the body that a player can reach.
         sites: Vec<String> = Vec::new(),
+        /// The rows of `planetary.2da` that this place has on the galaxy map of the games. The
+        /// map shows the name, the model and the picture of the table. When a mod writes them
+        /// into the records, it shows those of the records.
+        map_rows: Vec<u8> = Vec::new(),
         /// The surface, the air and the light of the body.
         look: Option<String> = None,
     }
@@ -191,6 +195,10 @@ record! {
         turn_deg: [f32; 3] = [0.0; 3],
         /// The areas inside the station.
         sites: Vec<String> = Vec::new(),
+        /// The rows of `planetary.2da` that this place has on the galaxy map of the games. The
+        /// map shows the name of the table. When a mod writes a name into the records, it shows
+        /// that one.
+        map_rows: Vec<u8> = Vec::new(),
     }
 }
 
@@ -209,7 +217,8 @@ choice! {
     pub enum TransitionKind {
         /// The loading screen shows until the area is there.
         Loading = "loading",
-        /// The area is loaded while the descent is shown.
+        /// The area is loaded while the descent is shown. When the area is not there after
+        /// `least_ms`, the loading screen shows.
         Masked = "masked",
         /// The ship flies down without a break. No version of kjk can do this
         /// yet.
@@ -232,7 +241,8 @@ record! {
         waypoint: Option<String> = None,
         /// How a ship comes down to it.
         transition: TransitionKind = TransitionKind::Loading,
-        /// How long a masked descent is shown at least, in milliseconds.
+        /// How long the way down or up takes at least, in milliseconds. A masked descent is
+        /// shown for that long.
         least_ms: u32 = 0,
         /// Where on the body it is: the latitude and the longitude in degrees.
         at_deg: [f32; 2] = [0.0; 2],
