@@ -54,10 +54,11 @@ use bevy::camera::RenderTarget;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::core_pipeline::prepass::{
     BackgroundMotionVectorsBindGroup, BackgroundMotionVectorsPipelineId, MotionVectorPrepass,
+    PreviousViewData,
 };
 use bevy::math::Vec3A;
 use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{MaterialPipeline, MaterialPipelineKey, PreviousGlobalTransform, PreviousViewData};
+use bevy::pbr::{MaterialPipeline, MaterialPipelineKey, PreviousGlobalTransform};
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 use bevy::render::render_resource::{
@@ -1090,9 +1091,15 @@ fn motion_debug(
 /// that has its own place beside the area does not move with the origin.
 #[cfg(feature = "probes")]
 fn history_stays() -> Result<String, String> {
+    use bevy::camera::CameraProjection;
     let mut world = World::new();
     world.init_resource::<RenderOrigin>();
-    let proj = Mat4::perspective_infinite_reverse_rh(1.0, 1.5, 0.1);
+    let lens = PerspectiveProjection {
+        fov: 1.0,
+        aspect_ratio: 1.5,
+        ..default()
+    };
+    let proj = lens.get_clip_from_view();
     let (was, eye) = (
         Vec3::new(3_900.0, 20.0, -7.0),
         Vec3::new(3_902.0, 20.0, -7.0),
