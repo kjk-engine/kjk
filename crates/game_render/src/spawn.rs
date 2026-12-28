@@ -733,6 +733,10 @@ struct PendingStaticPart {
     ray_tris: Option<Vec<crate::ray_structures::RayTriLocal>>,
 }
 
+/// The least alpha of a leaf's texel in the outline of its sheet
+/// (`leaf_outline`), as the bake takes it (`stops_light` in `kjk`'s baker).
+const LEAF_CUT: u8 = 128;
+
 /// Decoded small mip (`<= 64 px`) of a diffuse texture for fast per-triangle
 /// UV sampling when building `RayTriSurface` metadata at scene spawn.
 struct SmallTex {
@@ -1329,6 +1333,12 @@ pub(crate) struct Spawner<'t> {
     /// structure, which stops a fight's light under Ultra
     /// (`ray_structures::RayRoom`).
     pub walled: bool,
+    /// The room spawned now takes part in a split bake's light
+    /// (`split_light`): the live sun is stopped by what stopped the sun in
+    /// the bake, and by leaves. These are the meshes with a lightmap of a
+    /// room without walkable ground, and the outlines of see-through sheets
+    /// (`leaf_outline`).
+    pub casts_live: bool,
     /// The room spawned now is one of the area's sky rooms
     /// (`look_file::Look::sky_rooms`), drawn with the bake's sky.
     pub sky_room: bool,
@@ -1771,6 +1781,7 @@ impl<'t> Spawner<'t> {
             room: None,
             modded_bounds: BTreeMap::new(),
             walled: false,
+            casts_live: false,
             sky_room: false,
             sky_unlit: false,
             no_glow: Vec::new(),
@@ -3371,6 +3382,52 @@ impl<'t> Spawner<'t> {
             skin.vertex_joints.len() == part.positions.len()
                 && skin.vertex_weights.len() == part.positions.len()
         });
+        // A see-through sheet stands in the ray structures as its outline.
+        let sheet = self.casts_live
+            && matches!(surface, Surface::Cutout | Surface::OpaqueAlpha)
+            && skinned.is_none()
+            && part.dangly.is_none()
+            && self.move_part.is_none()
+            && water.is_none()
+            && part.alpha >= 0.99
+            && diffuse.is_some_and(|facts| facts.alpha && !facts.decal && facts.envmap.is_none());
+        let outline = texture.filter(|_| sheet).and_then(|name| {
+            let small = (self.small_tex.entry(name))
+                .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir))
+                .as_ref()?;
+            let alpha = |texel: usize| small.rgba[4 * texel + 3];
+            let solid = crate::leaf_outline::Solid::of(small.width, small.height, alpha, LEAF_CUT)?;
+            let mesh = solid.cut_out((&part.positions, &part.uv1, &part.indices));
+            let light = lighting.self_illum;
+            let tris = build_ray_tris(
+                &mesh.0, &mesh.1, &mesh.2, Mat4::IDENTITY, Some(small), None, light, part.diffuse, false,
+            );
+            (!mesh.2.is_empty()).then_some((mesh, tris))
+        });
+        let outlined = outline.is_some();
+        if let (Some(room), Some(((positions, _, indices), tris))) = (self.room, outline) {
+            let mesh = Mesh::new(
+                bevy::mesh::PrimitiveTopology::TriangleList,
+                bevy::asset::RenderAssetUsages::RENDER_WORLD,
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+            .with_inserted_indices(Indices::U32(indices));
+            let (parent, place) = node_parent(model_root, nodes, rest_xforms, part.node);
+            let child = commands
+                .spawn((
+                    Mesh3d(stores.meshes.add(mesh)),
+                    place,
+                    room_tag(room),
+                    crate::ray_structures::RayRoom(room),
+                    crate::ray_structures::RayTriSurface(Arc::new(tris)),
+                ))
+                .id();
+            if let Some(slot) = self.ray_slot {
+                commands.entity(child).insert(crate::ray_structures::RaySlot(slot));
+            }
+            self.join_cell(commands, child);
+            commands.entity(parent).add_child(child);
+        }
         if let Some(merge) = merge
             && !strip
             && !merge.dynamic.get(part.node).copied().unwrap_or(true)
@@ -3403,9 +3460,10 @@ impl<'t> Spawner<'t> {
                 (0, 0)
             };
             let has_normals = part.normals.len() == count;
-            let ray_room = self.room.is_some() && self.walled && surface != Surface::Cutout;
+            let walled = self.walled || (self.casts_live && lightmap.is_some());
+            let ray_room = self.room.is_some() && walled && surface != Surface::Cutout;
             let colors = if let Some(light) = &light {
-                tally.vertex_lit += 1;
+                self.tally.vertex_lit += 1;
                 light.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]).collect()
             } else {
                 vec![[1.0f32; 4]; count]
@@ -3477,7 +3535,7 @@ impl<'t> Spawner<'t> {
             if self.area.shadowed && !is_room && surface.is_opaque() {
                 self.solid = true;
             }
-            tally.drawn += 1;
+            self.tally.drawn += 1;
             return Vec::new();
         }
         // A room's see-through surfaces are sorted among everything else
@@ -3544,10 +3602,10 @@ impl<'t> Spawner<'t> {
                     }
                     commands.entity(parent_entity).add_child(child);
                 }
-                tally.drawn += 1;
-                tally.vertex_lit += usize::from(light.is_some());
-                tally.split[0] += 1;
-                tally.split[1] += pieces.len();
+                self.tally.drawn += 1;
+                self.tally.vertex_lit += usize::from(light.is_some());
+                self.tally.split[0] += 1;
+                self.tally.split[1] += pieces.len();
                 return Vec::new();
             }
         }
@@ -3570,7 +3628,7 @@ impl<'t> Spawner<'t> {
         if let Some(light) = &light {
             let colours: Vec<[f32; 4]> = light.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]).collect();
             base_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
-            tally.vertex_lit += 1;
+            self.tally.vertex_lit += 1;
         }
         if self.pack_part && light.is_none() && contact.is_none() && skinned.is_none() {
             base_mesh = packed(base_mesh);
@@ -3611,14 +3669,14 @@ impl<'t> Spawner<'t> {
                 .vertex_weights
                 .iter()
                 .all(|w| (w.iter().sum::<f32>() - 1.0).abs() < WHOLE_WEIGHT);
-            tally.skinned_meshes += 1;
+            self.tally.skinned_meshes += 1;
             let unweighted = skin
                 .vertex_weights
                 .iter()
                 .filter(|w| w.iter().sum::<f32>() < 0.5)
                 .count();
             if unweighted > 0 {
-                tally.unweighted_skins.push(format!(
+                self.tally.unweighted_skins.push(format!(
                     "{}/{}: {unweighted} of {}",
                     placed.ir.name,
                     placed.ir.nodes[part.node].name,
@@ -3696,9 +3754,10 @@ impl<'t> Spawner<'t> {
                 // whole mesh. A mesh that a skin or its dangles move, or that
                 // moves by itself, is left out, as its structure would not
                 // follow it.
-                if self.walled
+                if (self.walled || (self.casts_live && lightmap.is_some()))
                     && material::writes_depth(surface)
                     && surface != Surface::Cutout
+                    && !outlined
                     && skinned.is_none()
                     && part.dangly.is_none()
                     && swept.is_none()
@@ -4888,6 +4947,16 @@ pub(crate) fn build_cell(
                     .any(|sky| name.starts_with(sky.as_str()))
             })
         });
+        spawner.casts_live = loaded.relight.is_some()
+            && !spawner.sky_room
+            && room.is_some_and(|room| {
+                let name = &loaded.rooms[room].name;
+                let replaced = |sky: &kjk_game::sky_file::Sky| {
+                    sky.replaces.iter().any(|sky| sky.eq_ignore_ascii_case(name))
+                };
+                !loaded.sky.file.as_deref().is_some_and(replaced)
+                    && (spawner.walled || placed.ir.meshes.iter().any(|mesh| mesh.lightmap.is_some()))
+            });
         spawner.sky_unlit =
             spawner.sky_room && spawner.look.as_deref().is_some_and(|look| look.sky_unlit);
         spawner.solid = false;
