@@ -347,8 +347,8 @@ the rule `absent` says what happens.
 - With `pause = "nobody"` the game goes on while a player reads the menu.
 - A player who is not allowed to pause gets a message that says so. The rule is only for players.
   A mod can still stop the time.
-- With `conversations = "stop_place"` only the area of the conversation stands still. The areas
-  of the other players go on.
+- With `conversations = "stop_place"` only the area of the conversation stands still. The other
+  players in that area cannot move either. The areas of the other players go on.
 
 ### Defeat
 

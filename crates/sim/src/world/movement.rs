@@ -11,9 +11,10 @@ use crate::walk::WalkerExt as _;
 /// yaw held where the body faces (a line's start turns it, S2).
 ///
 /// A seat's body is held in the conversation it stands in (`Told::holding`,
-/// R1), else, while a party conversation is up (`Told::party`), in that
-/// one: every seat's body then. A body watching a pazaak match (`Tabled`,
-/// R9a) is held so too, turned to the table's player, the match paused or
+/// R1), else, while a conversation is up that stops every player in the place
+/// (`Told::stopping`), in that one: every seat's body then. A body watching
+/// a pazaak match (`Tabled`, R9a) is held so too, turned to the table's
+/// player, the match paused or
 /// not: its table stays up with Leave (R39), and a fight that reaches it
 /// ends its watching. A watching seat has no body, and keeps its command.
 pub(super) fn hold_talkers(
@@ -28,7 +29,8 @@ pub(super) fn hold_talkers(
         return;
     }
     let lent = lent(&scripts.state.party);
-    let party = talking.0.party();
+    let seats = scene::seat_bodies(avatars.iter().map(|(id, avatar, _)| (avatar.0, id.0)), lent);
+    let stopping = talking.0.stopping(&seats);
     for (id, avatar, player) in &avatars {
         let acting = acting_body(avatar.0, id.0, lent);
         // A conversation with the companion it moves holds it too.
@@ -48,7 +50,7 @@ pub(super) fn hold_talkers(
             .0
             .iter()
             .find(|table| table.watchers.contains(&acting.0));
-        let faced = match (own.or(party), table) {
+        let faced = match (own.or(stopping), table) {
             (Some(_), _) => None,
             (None, Some(table)) => Some(table.player),
             (None, None) => continue,
