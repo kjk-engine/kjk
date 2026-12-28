@@ -1460,7 +1460,7 @@ impl ProfileMount {
                         }
                         hasher.update(&(rel.len() as u64).to_le_bytes());
                         hasher.update(rel.as_bytes());
-                        hasher.update(&blake3_file(disk_path)?);
+                        hasher.update(&mod_file_digest(disk_path)?);
                     }
                 }
                 MountedMod::Archive(archive) => {
@@ -2098,17 +2098,21 @@ impl FileHashes {
         }
     }
 
+    /// The kept hash of `path`, when the file still has the state it was
+    /// hashed in.
+    fn trusted(&self, path: &Path, state: &FileState, now: u128) -> Option<[u8; 32]> {
+        let hash = self.files.get(path)?;
+        (hash.state == *state && state.settled_at(hash.hashed_at_ns.min(now)))
+            .then_some(hash.digest)
+    }
+
     /// Hashes each of `files` that has no trusted hash, on every core, and
     /// keeps the hashes of `folder` in the store when that was much work.
     fn refresh(&mut self, folder: &Path, files: &[(PathBuf, FileState)]) {
         let now = unix_ns(std::time::SystemTime::now());
         let stale: Vec<&(PathBuf, FileState)> = files
             .iter()
-            .filter(|(path, state)| {
-                !(self.files.get(path)).is_some_and(|hash| {
-                    hash.state == *state && state.settled_at(hash.hashed_at_ns.min(now))
-                })
-            })
+            .filter(|(path, state)| self.trusted(path, state, now).is_none())
             .collect();
         let next = std::sync::atomic::AtomicUsize::new(0);
         let hash_some = || {
@@ -2163,6 +2167,20 @@ impl FileHashes {
             });
             let _ = store.put(FILE_HASHES_KIND, &Self::key(folder), &encode_hashes(lines));
         }
+    }
+}
+
+/// The content hash of a mod's file: the kept one ([`mod_folders_stamp_in`]),
+/// or that of its bytes.
+fn mod_file_digest(path: &Path) -> io::Result<[u8; 32]> {
+    let state = FileState::of(&fs::metadata(path)?);
+    let kept = MOD_FILE_HASHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .trusted(path, &state, unix_ns(std::time::SystemTime::now()));
+    match kept {
+        Some(digest) => Ok(digest),
+        None => blake3_file(path),
     }
 }
 
