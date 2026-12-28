@@ -1152,8 +1152,8 @@ impl UniverseCatalog {
         }
     }
 
-    /// Finds the vehicle of every station, and checks that each port is a dock
-    /// port of its station and leads to an area of it.
+    /// Finds the vehicle of every station and the ships of the story, and checks that each port
+    /// is a dock port of its station and leads to an area of it.
     fn find_ports(&mut self, vehicles: &VehicleCatalog, faults: &mut Faults) {
         for station in self.stations.values_mut() {
             if let Some(vehicle) = &station.record.vehicle {
@@ -1161,6 +1161,17 @@ impl UniverseCatalog {
                 let found = faults.find(&station.name, "vehicle", vehicle, &[VEHICLE], known);
                 let vehicle = found.and_then(|id| vehicles.vehicle(id));
                 station.reach_m = vehicle.map_or(0.0, |vehicle| vehicle.reach);
+            }
+        }
+        for site in self.sites.values() {
+            for (nth, story) in site.record.story_ships.iter().enumerate() {
+                let path = |field: &str| format!("story_ships[{nth}].{field}");
+                let known = |id: InternId| vehicles.vehicle(id).is_some();
+                faults.find(&site.name, &path("ship"), &story.ship, &[VEHICLE], known);
+                if story.global.is_empty() {
+                    let says = "a variable of the game's scripts has a name".to_string();
+                    faults.add(&site.name, &path("global"), says);
+                }
             }
         }
         for port in self.ports.values() {

@@ -189,7 +189,9 @@ The frigate also has a tractor beam. The key for the special part switches it on
 It pulls a ship that is up to 400 m away from the airlock on the left side. The key that
 docks lets the ship go again.
 
-Four ships of the games are vehicles too. `vehicle ebon_hawk` calls the Ebon Hawk in both games.
+Four ships of the games are vehicles too. A campaign with flights has the Ebon Hawk where the story
+has it ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md), "The ships of the story"). Everywhere else
+`vehicle ebon_hawk` calls it, in both games.
 In KOTOR, `vehicle leviathan` calls the Leviathan, which is 600 m long. In KOTOR 2,
 `vehicle harbinger` calls the Harbinger with 300 m, and `vehicle ravager` calls the Ravager with
 1,200 m. The games have a model of the Ebon Hawk alone, so the other three are drawn as the boxes
@@ -1574,7 +1576,7 @@ squads (`world/craft_squads.rs`), the functions of mods for parts and AI pilots
 (`world/craft_hooks.rs`, `world/craft_parts.rs`, `world/craft_plans.rs`), the escape pods and wrecks (`world/craft_pods.rs`), the objects in space (`world/craft_objects.rs`), the ship fights that take the place of turret fights
 (`world/ship_fight.rs`), the mounts (`world/craft_mounts.rs`) and what a vehicle can
 run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`), the crews that board each other's ships (`universe_boarding.rs`), the ramps of ships that have landed (`universe_ramps.rs`), the seats inside a ship
-(`universe_aboard.rs`) and the rooms and areas that ships get by themselves (`universe_insides.rs`). `docs/SIM.md` describes these two.
+(`universe_aboard.rs`) and the rooms and areas that ships get by themselves (`universe_insides.rs`). `docs/SIM.md` describes these two. The ships of the story of a game are in `universe_story_ships.rs`.
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
 `crates/game/src/ship_inside.rs` draws the room inside of a ship, the people in its seats and what is
 outside of its windows. Those people are in the cell of the ship. `Snapshot::with_guests` puts them

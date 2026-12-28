@@ -89,6 +89,7 @@ impl Universe {
             false => self.joined_crafts(),
         };
         (self.space.awaited, self.space.areas) = Default::default();
+        self.space.areas.extend(self.space.sought.iter().cloned());
         for (ship, Needs { home, class }) in needed {
             let Some(inside) = self.inside_of_ship(home, class) else {
                 continue;
@@ -131,7 +132,7 @@ impl Universe {
     }
 
     /// The inside of a ship with the record `class` in `home`.
-    fn inside_of_ship(&self, home: CellId, class: InternId) -> Option<InsideRecord> {
+    pub(crate) fn inside_of_ship(&self, home: CellId, class: InternId) -> Option<InsideRecord> {
         let vehicle = self.cell(home)?.sim().level().vehicles().vehicle(class)?;
         vehicle.record.inside.clone()
     }
@@ -283,6 +284,7 @@ impl Universe {
                 }
             }
         }
+        crewed.extend(self.story_ships_with(&homes));
         if crewed.is_empty() {
             return BTreeMap::new();
         }

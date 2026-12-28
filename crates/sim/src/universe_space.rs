@@ -33,6 +33,7 @@ use crate::input::Seat;
 use crate::universe::Universe;
 use crate::universe_encounters::Scenes;
 use crate::universe_riders::Riders;
+use crate::universe_story_ships::StoryShip;
 use crate::universe_traffic::Skyways;
 use crate::universe_travel::Journeys;
 use crate::wire::{DecodeError, Reader, Writer};
@@ -96,6 +97,12 @@ pub struct SpaceLife {
     /// The ships at a port of a station that leads into an area, each with the cell of the area.
     /// It follows from the crafts, so it is not saved.
     pub(crate) at_ports: BTreeMap<SimId, CellId>,
+    /// The ships that the story of the game has, each under its record
+    /// (`crate::universe_story_ships`).
+    pub(crate) story_ships: BTreeMap<InternId, StoryShip>,
+    /// The stored areas with a ship that the story has somewhere else now. The ship goes there
+    /// when the area runs. The universe finds them out again each time, so they are not saved.
+    pub(crate) sought: BTreeSet<String>,
 }
 
 /// Ships that will go into another cell soon.
@@ -198,6 +205,12 @@ impl SpaceLife {
                 out.string(module);
             }
         }
+        out.u32(self.story_ships.len() as u32);
+        for (class, own) in &self.story_ships {
+            class.encode(out);
+            out.u32(own.ship.0);
+            own.site.encode(out);
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -256,10 +269,19 @@ impl SpaceLife {
             missing: (0..input.u32()?)
                 .map(|_| input.string())
                 .collect::<Result<_, DecodeError>>()?,
+            story_ships: (0..input.u32()?)
+                .map(|_| {
+                    let class = InternId::decode(input)?;
+                    let ship = SimId(input.u32()?);
+                    let site = InternId::decode(input)?;
+                    Ok((class, StoryShip { ship, site }))
+                })
+                .collect::<Result<_, DecodeError>>()?,
             skyways: Skyways::decode(input)?,
             scenes: Scenes::decode(input)?,
             // The next tick finds out what is at the ports.
             at_ports: BTreeMap::new(),
+            sought: BTreeSet::new(),
         })
     }
 
@@ -1125,25 +1147,32 @@ impl Universe {
                 (self.open_level(like)).or_else(|| self.open_level(bubble.cell))
             });
             let Some(level) = level else { continue };
-            if (self.activate_cell(cell, frame, level, WorldConfig::one_seat())).is_err() {
-                continue;
-            }
-            let woken = self
-                .space
-                .asleep
-                .remove(&cell)
-                .unwrap_or_else(Asleep::default);
-            for (follower, entity) in woken.followers {
-                if let Some(frame) = self.frames().get(&follower).copied() {
-                    self.set_frame(CellFrame {
-                        parent: Some(cell),
-                        motion: FrameMotion::Anchored { cell, entity },
-                        ..frame
-                    });
-                }
-            }
-            self.follow_anchors();
+            self.wake_cell(cell, frame, level);
         }
+    }
+
+    /// Brings back the stored cell `cell` of open space, and what followed its ships. It stays
+    /// stored when no more cells can be active.
+    pub(crate) fn wake_cell(&mut self, cell: CellId, frame: CellFrame, level: Level) -> bool {
+        if (self.activate_cell(cell, frame, level, WorldConfig::one_seat())).is_err() {
+            return false;
+        }
+        let woken = self
+            .space
+            .asleep
+            .remove(&cell)
+            .unwrap_or_else(Asleep::default);
+        for (follower, entity) in woken.followers {
+            if let Some(frame) = self.frames().get(&follower).copied() {
+                self.set_frame(CellFrame {
+                    parent: Some(cell),
+                    motion: FrameMotion::Anchored { cell, entity },
+                    ..frame
+                });
+            }
+        }
+        self.follow_anchors();
+        true
     }
 
     /// Moves the origin of `cell` to the middle of its ships when one of them is

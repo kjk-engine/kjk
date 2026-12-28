@@ -422,6 +422,17 @@ pub(crate) fn landed(
     })
 }
 
+/// A new ship with the record `class` at the place `body`. Nobody flies it.
+pub(crate) fn standing(world: &mut World, class: InternId, body: RigidState) -> Option<SimId> {
+    let level = world.resource::<Static>().0.clone();
+    let medium = world.resource::<CellPhysics>().medium;
+    let vehicle = level.vehicles().vehicle(class)?;
+    let id = number(world, None).ok()?;
+    let craft = (level.vehicles()).new_craft(vehicle, body, medium, PartInstanceId::default);
+    crafts::put(&mut world.spawn(Id(id)), Some(&craft));
+    Some(id)
+}
+
 /// How a vehicle fits on a landing place of an area where no other vehicle is.
 #[cfg(feature = "probes")]
 #[derive(Debug, Clone, Copy, PartialEq)]

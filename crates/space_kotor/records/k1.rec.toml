@@ -156,6 +156,7 @@ least_ms = 8_000
 landings = [
     { at = [179, 78, 12.61], facing_deg = 270 },
 ]
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 15 }]
 
 [[records]]
 record = "kjk.space:site/dantooine_courtyard"
@@ -251,6 +252,7 @@ least_ms = 8_000
 landings = [
     { at = [3, -30, 0], facing_deg = 225 },
 ]
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 35 }]
 
 [[records]]
 record = "kjk.space:site/tatooine_anchorhead"
@@ -338,6 +340,9 @@ record = "kjk.space:site/kashyyyk_landing_port"
 [records.fields]
 name = { strref = 10399 }
 module = "kas_m22aa"
+transition = "masked"
+least_ms = 8_000
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 20 }]
 
 [[records]]
 record = "kjk.space:site/kashyyyk_walkway"
@@ -424,6 +429,7 @@ landings = [
     { at = [391, 147, 8], facing_deg = 105 },
     { at = [437, 148, 8], facing_deg = 180 },
 ]
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 25 }]
 
 [[records]]
 record = "kjk.space:site/manaan_ahto_west"
@@ -495,6 +501,9 @@ record = "kjk.space:site/korriban_dreshdae"
 [records.fields]
 name = { strref = 12882 }
 module = "korr_m33aa"
+transition = "masked"
+least_ms = 8_000
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 30 }]
 
 [[records]]
 record = "kjk.space:site/korriban_academy"
@@ -603,6 +612,9 @@ record = "kjk.space:site/star_forge_deck_1"
 [records.fields]
 name = { strref = 35431 }
 module = "sta_m45aa"
+transition = "masked"
+least_ms = 8_000
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 50 }]
 
 [[records]]
 record = "kjk.space:system/yavin"

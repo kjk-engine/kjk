@@ -303,6 +303,8 @@ record! {
         /// that finds none waits above the area. Nobody can fly down to a site without
         /// such a place.
         landings: Vec<LandingRecord> = Vec::new(),
+        /// The ships that the story of the game has here. The area shows them itself.
+        story_ships: Vec<StoryShipRecord> = Vec::new(),
         /// How the galaxy map of KOTOR offers the site. The map does not show a
         /// site without it.
         galaxy_map: Option<MapEntryRecord> = None,
@@ -316,6 +318,19 @@ record! {
         at: [f32; 3],
         /// Where the ship looks, in degrees to the left of the area's X axis.
         facing_deg: f32 = 0.0,
+    }
+}
+
+record! {
+    /// A ship that the story of a game has at a site while a global variable of its scripts has
+    /// a certain number. A campaign with flights then has this ship.
+    pub struct StoryShipRecord {
+        /// The ship: a record of the kind `vehicle`.
+        ship: String,
+        /// The name of the global variable that says where the ship is.
+        global: String,
+        /// The number of the variable while the ship is here.
+        is: i32,
     }
 }
 

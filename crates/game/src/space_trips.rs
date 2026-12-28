@@ -16,7 +16,7 @@ const JUMPS: usize = 20;
 /// travels now.
 ///
 /// - A ship that prepares for a flight or flies fast can stop.
-/// - A ship in an area can take off.
+/// - A ship in an area can take off, and so can one that the story of the game has at a site.
 /// - A ship in a star system can land on the nearest body or station, fly fast to every place
 ///   of the system, the nearest one first, or straight ahead.
 /// - A ship in space can jump to the nearest [`JUMPS`] other star systems, the nearest one
@@ -26,6 +26,7 @@ pub fn choices(level: &Level, place: &InGalaxy, travel: Option<&Travel>) -> Vec<
     match travel {
         Some(Travel::Charging { .. } | Travel::Cruise(_)) => return vec![TravelOrder::Stop],
         Some(Travel::Jump(_) | Travel::Descent(_)) => return Vec::new(),
+        Some(Travel::Moored(_)) => return vec![TravelOrder::Go(Goal::Launch)],
         None => {}
     }
     if !level.is_open_space() && stars.landable_in(level.name()).is_some() {

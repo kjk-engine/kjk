@@ -76,6 +76,7 @@ pub mod ship_areas;
 pub mod squadron;
 pub mod squads;
 pub mod storage;
+pub mod story_ships;
 pub mod systems;
 pub mod traffic;
 pub mod travel;

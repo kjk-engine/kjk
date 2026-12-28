@@ -141,6 +141,10 @@ impl Sky {
                 let site = self.catalog.site(descent.site);
                 [site.and_then(|site| self.system_of(site.of)), None]
             }
+            Travel::Moored(site) => {
+                let site = self.catalog.site(site);
+                [site.and_then(|site| self.system_of(site.of)), None]
+            }
             Travel::Charging {
                 goal: Goal::Jump(to),
                 ..

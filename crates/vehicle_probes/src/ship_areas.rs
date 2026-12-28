@@ -23,7 +23,7 @@ use crate::traffic::catalogs;
 use crate::travel::{GUEST, PILOT, Trip, level_for};
 use crate::{CELL as SPACE, COURIER, Drive, checked, ground};
 
-const DECKS: &str = r#"
+pub(crate) const DECKS: &str = r#"
 [[records]]
 record = "kjk.vehicles:vehicle/courier"
 [records.fields.inside]

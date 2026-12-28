@@ -195,8 +195,9 @@ With it the game keeps running while it loads another area. These are the differ
 The Ebon Hawk, the Leviathan, the Harbinger and the Ravager are ships in such a campaign, and their
 insides are the areas of the games. While somebody is aboard, the area flies with the ship. The
 people in it walk about, talk and trade as always. [`VEHICLES.md`](VEHICLES.md) describes this in
-"An area as the inside of a ship". The games themselves put none of these ships anywhere. A mod or
-the console command `vehicle` does.
+"An area as the inside of a ship". The Ebon Hawk is there as soon as the party has it in the story,
+and it is docked on the planet where the story has it ("The ships of the story" below). The other
+three come only when a mod or the console command `vehicle` calls them.
 
 The game saves such a campaign like any other. The save has the area of the player's character
 in the same form as every other save. The file `universe.kjku` beside it has all other areas,
@@ -251,7 +252,6 @@ landings = [
 | `facing_deg` | Where the nose points, in degrees to the left of the area's X axis. |
 | `least_ms` | How long the way down or up takes at least, in milliseconds. |
 | `transition` | What the crew sees on the way. `loading` shows the loading screen of the area. `masked` shows the planet coming closer. |
-
 | `copy` | A short name of small letters and digits. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
 
 A site without `landings` cannot be reached with a ship.
@@ -284,6 +284,56 @@ These areas of the games have landing places.
 
 Each landing place is large enough for the courier. The other areas in the
 records have no free ground of this size.
+
+### The ships of the story
+
+The party of KOTOR has the Ebon Hawk after Taris, and the party of KOTOR 2 has it once it has left
+Peragus. A global variable of the scripts says on which planet the ship is. The record of a site
+names this variable.
+
+```toml
+[[records]]
+record = "kjk.space:site/tatooine_docking_bay"
+[records.fields]
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 35 }]
+```
+
+| Field | Meaning |
+|---|---|
+| `ship` | The ship. It is a record of the kind `vehicle`. |
+| `global` | The name of a global variable with a number. |
+| `is` | The number that the variable has while the ship is at this site. |
+
+A campaign with flights has the ship as soon as the variable has one of these numbers. A game
+without flights does not use the field.
+
+- The ship is docked at the site. The area of the game shows the ship, so the game draws no
+  second one and nobody can walk into it.
+- The party goes aboard and leaves the ship through the doors of the game, as always. While
+  somebody is in the area inside of the ship, this area belongs to the ship. People can then sit
+  down in its seats.
+- The pilot of the docked ship can take off with the keys for a journey, or with `voyage launch`.
+  The pilot sees the planet from close by and not the area.
+- The players can fly the ship anywhere. It stays there until the variable gets the number of
+  another site, for example because the party chose a planet on the galaxy map. Then the ship is
+  docked at that site. A ship in a jump arrives first. When a player sits in a ship that flies, the
+  ship goes to the site after the player has left the seat.
+- A ship that lands on the site where the story has it is docked there again. On every other site it
+  lands on a landing place.
+- A flight does not change the variable, so the scripts of the game do not notice it. The door of
+  the Ebon Hawk that leads out of the ship still leads to the planet of the story.
+- After the ship has taken off, the area of the game still shows it, because it is a part of the
+  area's model.
+
+These sites have the Ebon Hawk.
+
+| Game | Sites |
+|---|---|
+| KOTOR | The landing pad at the Jedi Enclave, the landing port on Kashyyyk, the docking bays on Manaan and Tatooine, Dreshdae on Korriban, the first deck of the Star Forge |
+| KOTOR 2 | The docks of Citadel Station, the secret academy on Telos, the landing pad on Nar Shaddaa, the landing site on Dxun, the Khoonda plains on Dantooine, the Valley of the Dark Lords on Korriban |
+
+The Ebon Hawk is not docked on the Unknown World and on Malachor V. It has crashed there, and its
+inside is another area on the Unknown World.
 
 ### Ports that lead into an area
 
@@ -770,6 +820,12 @@ The checks are the groups `travel` and `landing` of `kjk sim probes`.
 It is a portal between the cell inside of the ship and the cell of the area. The area is not where
 the station is, so nobody sees or shoots through this portal. `Universe::wanted_sites` also names the areas behind ports. The checks are the
 group `ports into areas`.
+
+`crates/sim/src/universe_story_ships.rs` has the ships of the story. A docked one rests in a cell of
+its own with the state `Travel::Moored`, like a ship that waits above an area. The universe looks
+once a second whether a variable has the number of another site. When the ship is in a stored area,
+the universe asks the host for this area first (`Universe::wanted_modules`). The checks are the
+group `ships of the story` of `kjk sim probes`.
 
 `crates/sim/src/universe_modules.rs` brings players to another module without an install. The host
 allows it with `Universe::set_moves_players`. [`NET.md`](NET.md) describes the messages.
