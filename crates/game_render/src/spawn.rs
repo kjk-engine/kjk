@@ -2327,7 +2327,7 @@ impl<'t> Spawner<'t> {
             let contact = contact.or_else(|| {
                 let stones = self.stones.as_deref()?;
                 let texture = part.texture.as_deref()?;
-                stones.contact(texture, &part.positions).map(<[_]>::to_vec)
+                stones.contact(texture, &part.positions)
             });
             let part = shaped.as_ref().map_or(part, |(mesh, _)| mesh);
             // A floor of the ground's textures is drawn as the floor bake
@@ -2592,7 +2592,7 @@ impl<'t> Spawner<'t> {
                 skinned: false,
             });
         }
-        if self.bakes && self.owner.is_some() && self.area.shadowed {
+        if self.bakes && !is_scenery(placed) && self.owner.is_some() && self.area.shadowed {
             crate::shadow_tiles::bake(
                 commands,
                 (stores.meshes, stores.materials),
@@ -2708,7 +2708,7 @@ impl<'t> Spawner<'t> {
         let textures = &self.textures;
         let usage = match self.keep_part {
             true => RenderAssetUsages::default(),
-            false => mesh_usage(placed, part, self.bakes),
+            false => mesh_usage(placed, part, self.bakes && !is_scenery(placed)),
         };
         let texture = part
             .texture
@@ -9322,6 +9322,15 @@ fn keep_encoded_views(mut views: Query<&mut ResolvedCompositingSpace, With<Encod
             space.0 = Some(CompositingSpace::Srgb);
         }
     }
+}
+
+/// Whether `placed` is the floor's stones and roots (`ground_stones`). They
+/// are spawned among the characters, whose lighting they take, but nothing
+/// moves or cuts them. So they need no character's shadow meshes and no copy
+/// in main memory, which are gigabytes for an area with millions of their
+/// triangles.
+fn is_scenery(placed: &Placed) -> bool {
+    placed.ir.name == kjk_game::ground_stones::MODEL
 }
 
 /// Where a mesh of `placed` is kept. A skinned mesh stays in main memory

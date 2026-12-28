@@ -26,18 +26,27 @@ use crate::floor_pieces::{Placed, read_obj};
 /// The start of every texture name of the pieces' meshes.
 pub const PREFIX: &str = "kjkpiece_";
 
-/// The pieces as a model, with their textures and each mesh's corners'
-/// tangents, whose W carries how far the corner is from the floor.
-#[derive(Clone, Debug)]
+/// The name of the pieces' model.
+pub const MODEL: &str = "kjk_ground_pieces";
+
+/// What the spawn asks of the pieces beside their model and textures
+/// (`Built`): how far each mesh's corners are from the floor.
+#[derive(Debug)]
 pub struct GroundStones {
-    pub model: ModelIr,
-    pub textures: Vec<(String, TextureIr)>,
-    /// By texture name and first corner: the tangents of a mesh, one a
-    /// corner (`contact`).
-    contact: HashMap<(String, [u32; 3]), Vec<[f32; 4]>>,
+    /// By texture name and first corner: how far each corner of a mesh is
+    /// from the floor (`contact_of`).
+    contact: HashMap<(String, [u32; 3]), Vec<f32>>,
     /// How many pieces, and how many triangles in all.
     pub pieces: usize,
     pub triangles: usize,
+}
+
+/// The pieces as the area's loader takes them. The scene owns the model and
+/// the textures, which are hundreds of megabytes, so neither is held twice.
+pub struct Built {
+    pub stones: GroundStones,
+    pub model: ModelIr,
+    pub textures: Vec<(String, TextureIr)>,
 }
 
 impl GroundStones {
@@ -48,10 +57,11 @@ impl GroundStones {
 
     /// The tangents of the model's mesh with `texture` and `positions`, one
     /// a corner, whose `w` is how far the corner is from the floor.
-    pub fn contact(&self, texture: &str, positions: &[[f32; 3]]) -> Option<&[[f32; 4]]> {
+    pub fn contact(&self, texture: &str, positions: &[[f32; 3]]) -> Option<Vec<[f32; 4]>> {
         let first = positions.first()?.map(f32::to_bits);
-        let tangents = self.contact.get(&(texture.to_owned(), first))?;
-        (tangents.len() == positions.len()).then_some(tangents.as_slice())
+        let contact = self.contact.get(&(texture.to_owned(), first))?;
+        (contact.len() == positions.len())
+            .then(|| contact.iter().map(|&w| [1.0, 0.0, 0.0, w]).collect())
     }
 }
 
@@ -119,7 +129,7 @@ fn texture_of(rgba: image::RgbaImage) -> TextureIr {
 
 /// The pieces of `placed`, whose files lie under `folder` (the mod folder's
 /// `ground` folder).
-pub fn build(placed: &Placed, folder: &Path) -> Result<GroundStones, String> {
+pub fn build(placed: &Placed, folder: &Path) -> Result<Built, String> {
     let mut meshes = Vec::new();
     let mut textures = Vec::new();
     let mut contact = HashMap::new();
@@ -167,7 +177,7 @@ pub fn build(placed: &Placed, folder: &Path) -> Result<GroundStones, String> {
                 dangly: None,
                 referenced: false,
             };
-            let mut tangents = Vec::new();
+            let mut contacts = Vec::new();
             for &i in pieces {
                 let piece = &placed.piece[i];
                 let turn = Quat::from_array(piece.turn).normalize();
@@ -184,13 +194,13 @@ pub fn build(placed: &Placed, folder: &Path) -> Result<GroundStones, String> {
                     let [u, v] = obj.uvs[k];
                     mesh.uv1.push([u, 1.0 - v]);
                     let over = (world - floor).dot(up);
-                    tangents.push([1.0, 0.0, 0.0, contact_of(over, piece.foot_m)]);
+                    contacts.push(contact_of(over, piece.foot_m));
                 }
                 mesh.indices.extend(obj.indices.iter().map(|&i| base + i));
                 triangles += obj.indices.len() / 3;
             }
             if let Some(first) = mesh.positions.first() {
-                contact.insert((texture.clone(), first.map(f32::to_bits)), tangents);
+                contact.insert((texture.clone(), first.map(f32::to_bits)), contacts);
                 meshes.push(mesh);
             }
         }
@@ -242,10 +252,10 @@ pub fn build(placed: &Placed, folder: &Path) -> Result<GroundStones, String> {
     }
     let model = ModelIr {
         id: 0,
-        name: "kjk_ground_pieces".into(),
+        name: MODEL.into(),
         supermodel: None,
         nodes: vec![NodeIr {
-            name: "kjk_ground_pieces".into(),
+            name: MODEL.into(),
             parent: None,
             translation: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
@@ -261,11 +271,13 @@ pub fn build(placed: &Placed, folder: &Path) -> Result<GroundStones, String> {
         refusals: Vec::new(),
         folded: Vec::new(),
     };
-    Ok(GroundStones {
+    Ok(Built {
+        stones: GroundStones {
+            contact,
+            pieces: placed.piece.len(),
+            triangles,
+        },
         model,
         textures,
-        contact,
-        pieces: placed.piece.len(),
-        triangles,
     })
 }

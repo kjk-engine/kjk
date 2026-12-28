@@ -6468,10 +6468,13 @@ pub fn module_scene_with(
     }
     // The stones, slabs and roots the floor shape bake placed as meshes
     // (`ground_stones`), as one model drawn with the rooms.
-    let stones = ground_stones(&area_data);
-    if let Some(stones) = &stones {
+    let (stones, stone_model, stone_textures) = match ground_stones(&area_data) {
+        Some(built) => (Some(built.stones), Some(built.model), built.textures),
+        None => (None, None, Vec::new()),
+    };
+    if let Some(model) = stone_model {
         models.push(Placed {
-            ir: stones.model.clone(),
+            ir: model,
             offset: [0.0; 3],
             facing: 0.0,
             // Lit as an object, by the light probes: a static model takes
@@ -6971,8 +6974,8 @@ pub fn module_scene_with(
         textures.extend(sky.textures.clone());
         missing.retain(|name| !sky.textures.contains_key(name));
     }
-    if let Some(stones) = &stones {
-        textures.extend(stones.textures.iter().cloned());
+    if stones.is_some() {
+        textures.extend(stone_textures);
         missing.retain(|name| !crate::ground_stones::GroundStones::is_piece(name));
     }
     for room in &own_fx {
@@ -7432,7 +7435,7 @@ fn read_wear_maps(textures: &mut BTreeMap<String, TextureIr>, lights: &[String],
 /// The ground's pieces of `area_data`'s area (`ground_stones`), when it has
 /// the rules and the floor shape bake placed some. A placed file or a mesh
 /// that does not read is logged, and the area draws without them.
-fn ground_stones(area_data: &crate::area_data::AreaData) -> Option<crate::ground_stones::GroundStones> {
+fn ground_stones(area_data: &crate::area_data::AreaData) -> Option<crate::ground_stones::Built> {
     area_data.ground_pieces_text()?;
     let file = crate::floor_pieces::placed_file(area_data.floor_bake_file()?);
     if !file.is_file() {
@@ -7451,17 +7454,17 @@ fn ground_stones(area_data: &crate::area_data::AreaData) -> Option<crate::ground
     }
     let folder = file.parent()?;
     match crate::ground_stones::build(&placed, folder) {
-        Ok(stones) => {
+        Ok(built) => {
             bevy::log::info!(
                 "floor pieces: {} pieces of {} meshes, {} triangles, and {} root lines from {} ({:.0} ms)",
-                stones.pieces,
-                stones.model.meshes.len(),
-                stones.triangles,
+                built.stones.pieces,
+                built.model.meshes.len(),
+                built.stones.triangles,
                 placed.root.len(),
                 file.display(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
-            Some(stones)
+            Some(built)
         }
         Err(why) => {
             bevy::log::warn!("floor pieces: {why}");
