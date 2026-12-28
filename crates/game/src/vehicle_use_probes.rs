@@ -435,6 +435,7 @@ fn screen() -> Result<String, String> {
         level: drive.level(),
         resolver: None,
         trade_in: 0.5,
+        stands_m_s: 0.5,
     };
     let of = |player: u8| crate::vehicle_screen::view(&around, sim::Seat(player), &seat);
     let (own, other) = (

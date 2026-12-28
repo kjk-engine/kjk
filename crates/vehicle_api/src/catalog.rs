@@ -213,7 +213,8 @@ impl SeatDef {
     pub fn crew(&self, state: &SeatState) -> Option<u8> {
         let of_record = self.record.crew_skill;
         let own = state.crew_skill.or(of_record);
-        own.or_else(|| self.record.crew.is_some().then_some(0))
+        let is_there = self.record.crew.is_some() || state.gunner.is_some();
+        own.or_else(|| is_there.then_some(0))
     }
 
     /// Whether nobody can enter the seat now. `state` is the same seat of a vehicle in the
@@ -1376,9 +1377,16 @@ impl VehicleCatalog {
         self.gunners.get(&id)
     }
 
-    /// The gunner who fires the guns of the seat `nth` when no player does.
-    pub fn gunner_in(&self, vehicle: &VehicleDef, nth: usize) -> Option<&GunnerDef> {
-        self.gunner(vehicle.seats.get(nth)?.gunner)
+    /// The gunner who fires the guns of the seat `nth` when no player does. `state` is the same
+    /// seat of a vehicle in the game. A mod or a script can choose another gunner for it.
+    pub fn gunner_in(
+        &self,
+        vehicle: &VehicleDef,
+        (nth, state): (usize, &SeatState),
+    ) -> Option<&GunnerDef> {
+        let of_record = vehicle.seats.get(nth)?.gunner;
+        let chosen = state.gunner.and_then(|own| self.gunner(own));
+        chosen.or_else(|| self.gunner(of_record))
     }
 
     pub fn formation(&self, id: InternId) -> Option<&FormationRecord> {
@@ -1664,6 +1672,7 @@ fn vehicle(
 ) -> Result<VehicleDef, FieldError> {
     let mut record = VehicleRecord::read(value, "")?;
     scripts::check(&mut record.scripts, &scripts::OF_VEHICLES)?;
+    crate::workshop::check(&record)?;
     shaped(id, name, record, shapes)
 }
 

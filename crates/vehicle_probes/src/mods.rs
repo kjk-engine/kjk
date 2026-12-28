@@ -897,6 +897,7 @@ fn orders(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
         "vehicle.created 42 courier",
         "space.object.created mechanic 43 cargo_capsule",
         "change.refused crew_skill seat",
+        "change.refused gunner seat",
         "change.refused dock range",
         "change.refused undock not_now",
         "change.refused unseat room",
@@ -908,7 +909,7 @@ fn orders(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
     let mut wanted = wanted.map(String::from).to_vec();
     wanted.sort();
     Ok((
-        wrong.is_empty() && said == wanted && row[2..] == [22, 0] && faults == 0,
+        wrong.is_empty() && said == wanted && row[2..] == [23, 0] && faults == 0,
         format!(
             "the host took {} requests and {} wrong ones. {}. {}",
             row[2],
@@ -974,6 +975,7 @@ fn on_event(ctx) {
             start_travel(own, "cruise", "kjk.space:body/dantooine");
             unseat_character(ctx.actors[1]);
             set_crew_skill(own, "pilot", 9);
+            set_craft_gunner(own, "pilot", "kjk.vehicles:gunner/veteran");
             create_object(#{
                 object: CAPSULE, near: own, key: 6, y: -200, vel_x: 2, vel_z: 0.5,
                 turn_deg: 45, stays_ms: 60000,
@@ -1071,6 +1073,7 @@ fn escorts(scratch: &Scratch, _: &Modules) -> Result<(bool, String), String> {
     let mut wanted = [
         "vehicle.created 5 courier",
         "change.refused crew_skill seat",
+        "change.refused gunner seat",
         "change.refused dock range",
         "change.refused undock not_now",
         "change.refused unseat room",

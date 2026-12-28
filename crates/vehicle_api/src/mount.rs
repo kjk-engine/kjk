@@ -184,6 +184,7 @@ impl MountDef {
                 sensors_m: 0.0,
                 signature: 1.0,
                 repairs_docked: false,
+                workshop_m: None,
                 seats: record.seats.clone(),
                 hardpoints: Default::default(),
                 loadout: Default::default(),

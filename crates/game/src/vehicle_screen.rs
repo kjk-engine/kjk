@@ -6,7 +6,7 @@
 //! through `loot::action` to the simulation, which decides about them.
 
 use bevy::prelude::*;
-use sim::craft::{Contact, CraftState, Order};
+use sim::craft::{CraftState, Order};
 use sim::{Instances, InternId, Kind, Level, PartInstanceId, Seat, SimId, Snapshot};
 use ui::vm::{
     PartChoiceView, PartPlaceView, SquadShipView, VehicleCompanionView, VehicleSeatView,
@@ -39,6 +39,8 @@ pub struct Around<'a> {
     pub resolver: Option<&'a Resolver>,
     /// What a workshop pays for an old part, as a share of its price.
     pub trade_in: f32,
+    /// How fast a vehicle can be at a workshop on the ground.
+    pub stands_m_s: f32,
 }
 
 impl Around<'_> {
@@ -105,16 +107,30 @@ fn sentence(text: &str) -> String {
         .collect()
 }
 
+/// Whether a workshop works on the craft `own` now. `stands_m_s` is how fast it can be at a
+/// workshop on the ground.
+pub fn is_at_workshop((snapshot, level): (&Snapshot, &Level), own: SimId, stands_m_s: f32) -> bool {
+    let crafts = || {
+        snapshot
+            .crafts
+            .iter()
+            .filter_map(|(id, craft)| Some((*id, craft.body.as_ref()?, craft.systems.as_ref())))
+    };
+    let stands = (!level.is_open_space()).then_some(stands_m_s);
+    crafts()
+        .find(|(id, ..)| *id == own)
+        .is_some_and(|(_, body, _)| {
+            let workshop = (level.vehicles()).workshop((own, body), crafts(), stands);
+            workshop.is_some()
+        })
+}
+
 /// What the screen shows to the player `seat`, who sits in `seated`.
 pub fn view(around: &Around<'_>, seat: Seat, seated: &Seated) -> Option<VehicleView> {
     let craft = around.craft(seated.vehicle)?;
     let vehicle = around.vehicle(craft)?;
-    let workshop = match craft.body.as_ref()?.contact {
-        Contact::Docked(at, _) => (around.craft(at))
-            .and_then(|at| around.vehicle(at))
-            .is_some_and(|at| at.record.repairs_docked),
-        _ => false,
-    };
+    let cell = (around.snapshot, around.level);
+    let workshop = is_at_workshop(cell, seated.vehicle, around.stands_m_s);
     Some(VehicleView {
         name: words(&around.name(craft)?),
         seats: seats(around, vehicle, craft),
@@ -349,7 +365,9 @@ pub(crate) fn show(
         return;
     }
     let snapshot = presented.0.current();
-    let trade_in = book.map(|book| book.0.vehicles.workshop.trade_in);
+    let rules = book.as_ref().map(|book| &book.0.vehicles.workshop);
+    let trade_in = rules.map(|rules| rules.trade_in);
+    let stands_m_s = rules.map(|rules| rules.stands_m_s);
     let primary = universe.as_ref().map(|universe| universe.primary_cell());
     let others: Vec<&Snapshot> = (universe.iter())
         .flat_map(|universe| {
@@ -366,6 +384,7 @@ pub(crate) fn show(
         level: &swap.level,
         resolver: swap.resolver.as_deref(),
         trade_in: trade_in.unwrap_or(rules::vehicles::workshop::TRADE_IN),
+        stands_m_s: stands_m_s.unwrap_or(rules::vehicles::workshop::STANDS_M_S),
     };
     ui.vm.vehicle = (used.seated.as_ref()).and_then(|seated| view(&around, seat.0, seated));
     match (&ui.vm.vehicle, opens) {

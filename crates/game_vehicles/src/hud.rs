@@ -16,7 +16,7 @@ use kjk_game::hud_api::{
     Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
     OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SCREEN_KEY,
     SceneSwap, Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party,
-    is_enemy_craft, known, leader_busy, lock_of, nearby, photo_mode_off, text_of,
+    is_at_workshop, is_enemy_craft, known, leader_busy, lock_of, nearby, photo_mode_off, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
@@ -526,9 +526,14 @@ fn pods_needed(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Opt
 }
 
 /// Says which key docks the ship or lets it leave its port, which one opens the screen for the
-/// ship at a port, which one uses an object nearby, and which one is for the escape pods.
+/// ship at a port or at a workshop, which one uses an object nearby, and which one is for the
+/// escape pods.
 pub fn dock(
-    (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
+    (presented, swap, book): (
+        Res<PresentedSnapshot>,
+        Res<SceneSwap>,
+        Option<Res<ActiveRules>>,
+    ),
     (used, prompts): (Option<Res<VehicleUse>>, Prompts),
     (taken, photo): (Busy, Option<Res<PhotoMode>>),
     mut line: Line<DockLine>,
@@ -541,7 +546,12 @@ pub fn dock(
             let port = (seated.steers)
                 .then(|| port_near(snapshot, catalog, seated.vehicle))
                 .flatten();
-            let screen = matches!(port, Some(Port::Docked)).then(|| {
+            let stands = (book.as_ref()).map(|book| book.0.vehicles.workshop.stands_m_s);
+            let stands = stands.unwrap_or(rules::vehicles::workshop::STANDS_M_S);
+            let is_there = seated.steers
+                && (matches!(port, Some(Port::Docked))
+                    || is_at_workshop((snapshot, &swap.level), seated.vehicle, stands));
+            let screen = is_there.then(|| {
                 let key = key_name(&prompts, SCREEN_KEY, "?");
                 format!("{key}: Show the crew and the parts")
             });

@@ -119,6 +119,11 @@ record! {
         /// Whether crafts that are docked here get all of their hull points and parts
         /// back after a while, as at a station with a workshop.
         repairs_docked: bool = false,
+        /// How far the workshop of the vehicle reaches on the ground, in metres. It repairs the
+        /// vehicles and the ships that stand there, and players can change their parts. The hull
+        /// of a vehicle has to be so close to the middle of the workshop. Without this number the
+        /// vehicle has no such workshop.
+        workshop_m: Option<f32> = None,
         /// The seats, each under its own name.
         seats: BTreeMap<String, SeatRecord> = BTreeMap::new(),
         /// The places for parts, each under its own name.

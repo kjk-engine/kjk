@@ -6,7 +6,6 @@
 
 use record_types::{FieldError, FromRecord, Value, join};
 use sim_core::InternId;
-use sim_core::math::fmax;
 use sim_world::craft::RigidState;
 
 use crate::catalog::{Shapes, VehicleDef, shaped};
@@ -99,6 +98,7 @@ pub(crate) fn object(
         sensors_m: 0.0,
         signature: record.signature,
         repairs_docked: false,
+        workshop_m: None,
         seats: record.seats,
         hardpoints: record.ports,
         loadout: Default::default(),
@@ -186,12 +186,6 @@ impl VehicleDef {
         if self.is_fixed() || thing.use_m <= 0.0 {
             return None;
         }
-        let way = place.pos.minus(own.pos);
-        let far = way.iter().map(|part| part * part).sum::<f32>().sqrt();
-        // The hull is looked at only when it can be close enough.
-        let is_near = far <= thing.use_m
-            || far <= thing.use_m + fmax(self.reach, 0.0)
-                && self.holds(own.rot.inverse().turn_f32(way), thing.use_m);
-        is_near.then_some(far)
+        self.near(own, place, thing.use_m)
     }
 }

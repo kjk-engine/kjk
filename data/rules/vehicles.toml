@@ -768,7 +768,8 @@ engineer's seat repairs the part that is damaged the most and needs no key. Ever
 has 1000‰ of its strength when it is whole. A character gives back
 {vehicles.repair.per_s} in a second, and {vehicles.repair.per_rank} more for each
 point of Repair. In flight a part can be repaired up to {vehicles.repair.field_most}.
-A station with a workshop repairs a docked ship completely, its hull too.
+A station with a workshop repairs a docked ship completely, its hull too. A workshop on the
+ground does the same for a vehicle that stands beside it.
 """
 
 [repair.reach_m]
@@ -811,22 +812,32 @@ source = "ours"
 see = "sim::world::craft_repairs::run"
 
 [repair.station_per_s]
-name = "Repair Speed of a Station"
+name = "Repair Speed of a Workshop"
 value = 25
 type = "u32"
 unit = "‰"
 range = [1, 1000]
-summary = "A station gives the hull and each part of a docked ship {vehicles.repair.station_per_s} of their strength back in a second."
+summary = "A workshop gives the hull and each part of a vehicle {vehicles.repair.station_per_s} of their strength back in a second."
 source = "ours"
 see = "sim::world::craft_repairs::run"
 
 [workshop]
 title = "Workshops"
 summary = """
-A player can change the parts of a vehicle that is docked at a station with a workshop. The
-player pays the price of the new part. The workshop takes the old part for
-{vehicles.workshop.trade_in} of its price. It pays less when the part is damaged.
+A player can change the parts of a vehicle that is docked at a station with a workshop, or that
+stands beside a workshop on the ground. There the vehicle has to be slower than
+{vehicles.workshop.stands_m_s}. The player pays the price of the new part. The workshop takes the
+old part for {vehicles.workshop.trade_in} of its price. It pays less when the part is damaged.
 """
+
+[workshop.stands_m_s]
+name = "Speed at a Workshop"
+value = 0.5
+unit = "m/s"
+range = [0.0, 20.0]
+summary = "A workshop on the ground works on vehicles that are not faster than {vehicles.workshop.stands_m_s}."
+source = "ours"
+see = "vehicle_api::VehicleCatalog::workshop"
 
 [workshop.trade_in]
 name = "Value of Old Parts"

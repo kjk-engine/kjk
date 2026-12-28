@@ -297,6 +297,7 @@ The next functions ask for a change. When the change is not possible, the mod re
 | `seat_character(who, craft, seat)` | A character takes a seat. With `""` it takes the first free one. A locked seat stays empty. The check of a seat is not asked. |
 | `unseat_character(who)` | A character gets up from its seat. |
 | `set_crew_skill(craft, seat, skill)` | The crew member without a body in the seat has this skill, from 0 to 255. -1 stands for what the record of the seat says. |
+| `set_craft_gunner(craft, seat, gunner)` | The gunner with this record fires the guns of the seat while no player does, for example `kjk.vehicles:gunner/veteran`. `""` stands for what the record of the seat says. A seat without a crew member gets one. |
 | `lock_craft_seat(craft, seat, is_locked)` | A seat is locked or unlocked. Nobody can enter a locked seat. Whoever sits there stays. |
 | `set_craft_cargo(craft, kg)` | The cargo of the craft has this mass from now on, in kilograms, from 0 to 16,000,000. A heavier craft speeds up and brakes more slowly. |
 | `dock_craft(craft)`, `undock_craft(craft)` | A ship docks at the port within its reach, or leaves its port. |

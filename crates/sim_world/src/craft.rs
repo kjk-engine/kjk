@@ -458,7 +458,14 @@ pub struct SeatState {
     /// Whether the seat is locked, when a mod or a script said so. Otherwise the record of the
     /// seat says it.
     pub shut: Option<bool>,
+    /// The record of the gunner who fires the guns of the seat, when a mod or a script said so.
+    /// Otherwise the record of the seat says it.
+    pub gunner: Option<InternId>,
 }
+
+/// The bit beside the lock of a seat that says that the record of a gunner follows. Seats from
+/// before there was one do not have it.
+const HAS_GUNNER: u8 = 1 << 2;
 
 impl SeatState {
     /// Whether the character in the seat gets in or out, so that the seat controls nothing.
@@ -507,7 +514,12 @@ impl Seats {
             seat.player.encode(out);
             // 0 stands for what the record says.
             out.u16(seat.crew_skill.map_or(0, |skill| u16::from(skill) + 1));
-            out.u8(seat.shut.map_or(0, |is_shut| 1 + u8::from(is_shut)));
+            let shut = seat.shut.map_or(0, |is_shut| 1 + u8::from(is_shut));
+            let gunner = seat.gunner.map_or(0, |_| HAS_GUNNER);
+            out.u8(shut | gunner);
+            if let Some(gunner) = seat.gunner {
+                gunner.encode(out);
+            }
         }
     }
 
@@ -519,7 +531,7 @@ impl Seats {
         }
         let mut seats = Vec::with_capacity(count);
         for _ in 0..count {
-            seats.push(SeatState {
+            let mut seat = SeatState {
                 occupant: decode_id(input)?,
                 aim: [input.u16()? as i16, input.u16()? as i16],
                 fires: input.u8()?,
@@ -531,13 +543,21 @@ impl Seats {
                 error: [input.u16()? as i16, input.u16()? as i16],
                 player: Presence::decode(input)?,
                 crew_skill: byte_or_none(input, "skill of a crew")?,
-                shut: match (input.at(), input.u8()?) {
-                    (_, 0) => None,
-                    (_, 1) => Some(false),
-                    (_, 2) => Some(true),
-                    (at, _) => return Err(input.invalid("lock of a seat", at)),
-                },
-            });
+                shut: None,
+                gunner: None,
+            };
+            let at = input.at();
+            let more = input.u8()?;
+            seat.shut = match more & !HAS_GUNNER {
+                0 => None,
+                1 => Some(false),
+                2 => Some(true),
+                _ => return Err(input.invalid("lock of a seat", at)),
+            };
+            if more & HAS_GUNNER != 0 {
+                seat.gunner = Some(InternId::decode(input)?);
+            }
+            seats.push(seat);
         }
         Ok(Self(seats))
     }

@@ -78,6 +78,8 @@ pub const IMPORT_SEAT_CHARACTER: &str = "seat_character";
 pub const IMPORT_UNSEAT_CHARACTER: &str = "unseat_character";
 /// `set_crew_skill(craft, seat: i64, skill) -> 0`
 pub const IMPORT_SET_CREW_SKILL: &str = "set_crew_skill";
+/// `set_craft_gunner(craft, seat: i64, gunner: i64) -> 0`
+pub const IMPORT_SET_CRAFT_GUNNER: &str = "set_craft_gunner";
 /// `lock_craft_seat(craft, seat: i64, is_locked) -> 0`
 pub const IMPORT_LOCK_CRAFT_SEAT: &str = "lock_craft_seat";
 /// `set_craft_cargo(craft, kilograms) -> 0`
@@ -793,6 +795,8 @@ pub mod vehicle {
         fn unseat_raw(who: u32) -> i32;
         #[link_name = "set_crew_skill"]
         fn crew_raw(craft: u32, seat: u64, skill: i32) -> i32;
+        #[link_name = "set_craft_gunner"]
+        fn gunner_raw(craft: u32, seat: u64, gunner: u64) -> i32;
         #[link_name = "lock_craft_seat"]
         fn lock_raw(craft: u32, seat: u64, is_locked: u32) -> i32;
         #[link_name = "set_craft_cargo"]
@@ -945,6 +949,14 @@ pub mod vehicle {
     pub fn set_crew_skill(craft: u32, seat: u64, skill: i32) -> bool {
         // SAFETY: as in `change_hull`.
         unsafe { crew_raw(craft, seat, skill) == 0 }
+    }
+
+    /// Says who fires the guns of the seat with this name while no player does. `gunner` is the
+    /// name of a record of the kind `gunner`. 0 stands for what the record of the seat says. A
+    /// seat without a crew member gets one.
+    pub fn set_gunner(craft: u32, seat: u64, gunner: u64) -> bool {
+        // SAFETY: as in `change_hull`.
+        unsafe { gunner_raw(craft, seat, gunner) == 0 }
     }
 
     /// Locks the seat with this name, or unlocks it. Nobody can enter a locked seat. Whoever sits

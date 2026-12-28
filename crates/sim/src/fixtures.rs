@@ -203,6 +203,7 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 player: sim_world::craft::Presence::Away(400),
                 crew_skill: Some(7),
                 shut: Some(true),
+                gunner: Some(InternId::of("kjk.vehicles:gunner/veteran")),
             }])),
             systems: Some(CraftSystems {
                 parts: vec![part],

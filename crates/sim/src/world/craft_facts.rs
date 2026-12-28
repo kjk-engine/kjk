@@ -609,26 +609,22 @@ impl<'r, 'a> Seen<'r, 'a> {
         Some(&self.rows[at])
     }
 
-    /// What the workshop that `craft` is docked at asks for this change of the part in a
-    /// hardpoint, in credits (`vehicle_api::VehicleCatalog::price`). Without a part the hardpoint
-    /// is empty after that. It is an error when there is no workshop or when the part does not
-    /// fit.
+    /// What the workshop at which `craft` is asks for this change of the part in a hardpoint, in
+    /// credits (`vehicle_api::VehicleCatalog::price`). Without a part the hardpoint is empty after
+    /// that. It is an error when there is no workshop or when the part does not fit.
     fn part_price(
         self,
         craft: SimId,
         (hardpoint, part): (InternId, Option<InternId>),
     ) -> Result<i32, Notice> {
         let row = self.row(craft).ok_or(Notice::NoWorkshop)?;
-        let Contact::Docked(at, _) = row.body.contact else {
-            return Err(Notice::NoWorkshop);
-        };
-        let workshop = self.row(at).and_then(CraftRow::vehicle);
-        if !workshop.is_some_and(|workshop| workshop.record.repairs_docked) {
-            return Err(Notice::NoWorkshop);
-        }
+        let catalog = row.around.level.vehicles();
+        let rules = &row.around.book.vehicles.workshop;
+        let others = self.rows.iter().map(|row| (row.id, row.body, row.systems));
+        let stands = (!row.around.level.is_open_space()).then_some(rules.stands_m_s);
+        (catalog.workshop((craft, row.body), others, stands)).ok_or(Notice::NoWorkshop)?;
         let own = row.vehicle().zip(row.systems);
         let (vehicle, systems) = own.ok_or(Notice::CannotUpgrade)?;
-        let catalog = row.around.level.vehicles();
         let is_there = |fitted: &sim_world::craft::FittedPart| {
             fitted.hardpoint == hardpoint && Some(fitted.part) == part
         };
@@ -636,8 +632,7 @@ impl<'r, 'a> Seen<'r, 'a> {
         if fits.is_err() || systems.parts.iter().any(is_there) {
             return Err(Notice::CannotUpgrade);
         }
-        let trade_in = row.around.book.vehicles.workshop.trade_in;
-        Ok(catalog.price(systems, (hardpoint, part), trade_in))
+        Ok(catalog.price(systems, (hardpoint, part), rules.trade_in))
     }
 
     fn list(self, after: u32, most: usize) -> Vec<SimId> {
@@ -985,6 +980,11 @@ pub(super) fn change(
         CraftRequest::Dock { craft } => craft_docks::dock(world, craft),
         CraftRequest::Undock { craft } => craft_docks::undock(world, craft),
         CraftRequest::CrewSkill { craft, seat, skill } => train(world, craft, seat, skill),
+        CraftRequest::Gunner {
+            craft,
+            seat,
+            gunner,
+        } => arm(world, craft, seat, gunner),
         CraftRequest::SeatLock { craft, seat, shut } => lock(world, craft, seat, shut),
         CraftRequest::Cargo { craft, kg } => load(world, craft, kg),
         _ => change_systems(world, mod_id, about, request),
@@ -1147,6 +1147,33 @@ fn train(
         .filter(|nth| vehicle.seats[*nth].repairs() || vehicle.has_gunner(*nth))
         .ok_or(refusals::SEAT)?;
     seats.0.get_mut(nth).ok_or(refusals::SEAT)?.crew_skill = skill;
+    Ok(())
+}
+
+/// Says who fires the guns of the seat while no player does. The new gunner picks an enemy of its
+/// own. A seat without a crew member gets one with it.
+fn arm(world: &mut World, craft: SimId, seat: InternId, gunner: InternId) -> Result<(), Refusal> {
+    let level = world.resource::<Static>().0.clone();
+    let chosen = (gunner != InternId::NONE).then_some(gunner);
+    if chosen.is_some_and(|own| level.vehicles().gunner(own).is_none()) {
+        return Err(refusals::NAME);
+    }
+    let mut crafts = world.query::<(&Id, &CraftBody, &mut Seats)>();
+    let (_, body, mut seats) = (crafts.iter_mut(world))
+        .find(|(id, ..)| id.0 == craft)
+        .ok_or(refusals::SEAT)?;
+    let vehicle = level.vehicles().vehicle(body.class);
+    let vehicle = vehicle.ok_or(refusals::VEHICLE)?;
+    let nth = (vehicle.seats.iter())
+        .position(|own| InternId::of(&own.name) == seat)
+        .filter(|nth| vehicle.has_gunner(*nth))
+        .ok_or(refusals::SEAT)?;
+    let state = seats.0.get_mut(nth).ok_or(refusals::SEAT)?;
+    if state.gunner != chosen {
+        state.gunner = chosen;
+        state.prey = None;
+        state.error = [0; 2];
+    }
     Ok(())
 }
 

@@ -1522,6 +1522,7 @@ crates/sim/src/world/state.rs SPACE_STAGES  # the names of the stages of space
 crates/sim/src/world/state.rs VEHICLE_STAGES  # the names of the stages of vehicles
 crates/sim/src/world/craft_around.rs RAY_M  # how thick a ray is that looks for the ground, so that it does not fall through the gaps of a walkmesh
 crates/sim/src/world/craft_spawn.rs CHEST_M  # how high the way to a vehicle from the console has to be free
+crates/sim/src/world/craft_spawn.rs FIXED_LIFT_M  # how far over the ground a vehicle that never moves appears, so that its boxes do not touch the ground
 crates/sim/src/world/craft_spawn.rs GROUND_M  # how far up and down the ground is looked for under a vehicle from the console
 crates/sim/src/world/craft_spawn.rs LIFT_M  # how far over the ground a vehicle from the console appears
 crates/sim/src/world/craft_spawn.rs TURNS_DEG  # the directions in which room for a vehicle from the console is looked for
@@ -1534,6 +1535,7 @@ crates/sim_world/src/craft.rs DOCK  # a bit flag of a control frame
 crates/sim_world/src/craft.rs EJECT  # a bit flag of a control frame
 crates/sim_world/src/craft.rs FIRST  # a bit flag of the buttons that fire the guns of a seat
 crates/sim_world/src/craft.rs GROUPS  # how many of the bits of a trigger are for guns
+crates/sim_world/src/craft.rs HAS_GUNNER  # a bit flag of the saved form of a seat
 crates/sim_world/src/craft.rs JUMP  # a bit flag of a control frame
 crates/sim_world/src/craft.rs LANDING_GEAR  # a bit flag of a control frame
 crates/sim_world/src/craft.rs LOCK  # a bit flag of the buttons of a seat
@@ -2186,6 +2188,7 @@ crates/vehicle_api/src/turret.rs EDGE_DEG  # How far outside of its arc a turret
 crates/vehicle_api/src/turret.rs STEPS_PER_DEG  # The steps of a full turn in `SeatState::aim`
 crates/vehicle_api/src/wheels.rs IN_LINE_M  # Wheels that are closer together than this stand in one line, in metres. They cannot hold a vehicle upright
 crates/vehicle_api/src/wheels.rs MAX_WHEELS  # How many wheels a vehicle has at most
+crates/vehicle_api/src/workshop.rs MOST_REACH_M  # record validation upper bound: how far from a vehicle its workshop can work
 crates/vehicle_builtin/src/lib.rs FILES  # The record files of this crate, each with its name
 crates/vehicle_handling/src/atmosphere.rs ACCEL  # model key index in KEYS table
 crates/vehicle_handling/src/atmosphere.rs BOOST_ACCEL  # model key index in KEYS table

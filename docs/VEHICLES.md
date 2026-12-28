@@ -95,9 +95,11 @@ to attack, to choose its own enemies, to follow, or to stay where it is. An orde
 stays until the ship or the whole squad gets another order. Only the pilot of the ship that leads
 the squad can give these orders.
 
-**Parts** lists the places for parts of the vehicle. While the vehicle is docked at a station with
-a workshop, the player can buy another part for a place, or sell the part that is there. The
-waystation has a workshop. The workshop takes the old part for half of its price, and for less
+**Parts** lists the places for parts of the vehicle. While the vehicle is at a workshop, the player
+can buy another part for a place, or sell the part that is there. A ship is at a workshop while it is
+docked at a station that has one, such as the waystation. A vehicle on the ground is at a workshop
+while it stands beside one. The console command `vehicle workshop` puts a workshop on the ground. It
+reaches the vehicles that are up to 7 m away from its middle. The workshop takes the old part for half of its price, and for less
 when the part is damaged. A part that does not fit is shown with the reason. A place that must have
 a part cannot be emptied. Every player in the vehicle can change its parts. For a crafted part the page
 says which numbers of the vehicle it changes and by how much. For a crafted part in the workshop the
@@ -212,7 +214,7 @@ and AI pilots do not attack it.
 
 ### Repairs
 
-A damaged part works worse, and a broken part does not work at all. There are three ways
+A damaged part works worse, and a broken part does not work at all. There are four ways
 to repair a part.
 
 - A character walks to the place for the part and holds the use key. The screen says so
@@ -222,9 +224,11 @@ to repair a part.
   needs no key. The freighter and the frigate have such a seat. In the frigate a member of
   the ship's own crew works there while the seat is empty.
 - A station with a workshop repairs everything of a docked ship. The waystation is one.
+- A workshop on the ground repairs everything of a vehicle or a ship that stands beside it and that
+  is not faster than 0.5 m/s. It does not work in open space.
 
 A crew can repair a part up to 75% of its strength, and it cannot repair the hull. Only a
-station can do that. The skill Repair makes a character faster. The chapter "Repairs" of
+workshop can do that. The skill Repair makes a character faster. The chapter "Repairs" of
 [`RULEBOOK.md`](RULEBOOK.md) has the numbers.
 
 ### Joysticks
@@ -321,6 +325,7 @@ forward, the second is to the left and the third is up.
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
 | `inside` | The inside of a ship. It has rooms with windows and furniture, or it is an area of the game. See "The room inside of a ship" and "An area as the inside of a ship". |
 | `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
+| `workshop_m` | How far a workshop on the ground reaches, in metres. It repairs the vehicles and the ships that stand there, and players can buy and sell parts. The hull of a vehicle has to be so close to the middle of the workshop. Any vehicle can have such a workshop, so it can also be a truck. Without this field there is none. |
 | `adrift` | The object in which somebody drifts who leaves the vehicle in space without an escape pod. Without this field it is `kjk.vehicles:object/person_adrift`. See "People who drift in space". |
 | `engine_sound` | The sound of the engine. It is the name of a sound file of the game, or `ion`, `repulsor` or `motor`. See "The sounds of vehicles". |
 | `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
@@ -556,7 +561,7 @@ These rules apply to such a ship.
 | `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. A name such as `my_mod:sensors` is a channel of a mod. The keys of that mod that belong to the channel work in the seat ([`MODS.md`](MODS.md), section "Keys for a seat in a vehicle"). |
 | `camera` | Where the camera is. It is `chase`, `chase_low`, `turret`, `cockpit`, `orbit` or `rail`. See "The cameras of a seat". |
 | `camera_at` | Where the camera `cockpit` is, in metres from the middle of the vehicle. Without this field it is 0.25 m in front of `at` and 0.75 m above it, where the eyes of a sitting character are. |
-| `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. |
+| `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. A mod or a script can choose another gunner for one vehicle (`set_craft_gunner`, `SetVehicleGunner`). |
 | `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
 | `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. A mod or a script can put any character into the seat (`seat_character`, `EnterVehicleSeat`). |
 | `locked` | With `true`, nobody can enter the seat until a mod or a script unlocks it. See "Locked seats and checks". |
@@ -753,6 +758,11 @@ close, `attacker` those for an enemy that attacks the ship, and `weak` those for
 with a damaged hull. `aim_error_deg` is how far the gunner aims past the enemy at most,
 and `reaction_ms` is how long the gunner keeps the same mistake. The field `policy` can name a
 function of a mod, for example `my_mod:weakest`. This function then picks the enemy.
+
+kjk has two gunners. `kjk.vehicles:gunner/regular` fires the turrets of all ships. A mod or a script
+can give a turret of one ship the gunner `kjk.vehicles:gunner/veteran`, who aims better and fires from
+farther away, or a gunner of its own. It names the ship, the seat and the gunner. A saved game keeps
+the new gunner.
 
 ### Parts
 
@@ -1998,8 +2008,6 @@ records whose IDs give the same number are refused when the game loads.
 
 ## What is not built yet
 
-- Another gunner crew for the guns of an empty seat because a mod wants it.
-- A workshop for vehicles on the ground. The console command `refit` changes their parts.
 - The people who walk about in the room of a ship, as somebody with the camera `cockpit` in the same
   ship sees them.
 - Models of the Leviathan, the Harbinger and the Ravager from outside. The games have none.

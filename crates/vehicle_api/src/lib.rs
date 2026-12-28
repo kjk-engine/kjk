@@ -66,6 +66,7 @@ mod squad;
 mod trial;
 mod turret;
 mod wheels;
+mod workshop;
 
 pub use catalog::{
     Access, Bumper, GUN, Gun, HardpointDef, ModelPlace, POD, PartDef, PilotDef, SHIELD, SeatDef,
