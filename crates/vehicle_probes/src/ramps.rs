@@ -117,8 +117,49 @@ impl Trip {
         }
         let (cell, at) = self.guest_place()?;
         Err(format!(
-            "the second player stops at {at:.2?} in {cell:?} and not at {goal:?}"
+            "the second player stops at {at:.2?} in {cell:?} and not at {goal:?}. {}",
+            self.around_guest()
         ))
+    }
+
+    /// What decides where the second player can go: the seat, the cells that run and what each of
+    /// them follows, the ways out of the player's cell, and the areas that the universe asks for.
+    pub(crate) fn around_guest(&mut self) -> String {
+        let told = self.drive.notices();
+        let Ok((home, state)) = self.guest_now() else {
+            return "The player is in no cell".into();
+        };
+        let universe = &mut self.drive.universe;
+        let body = (universe.cell_mut(home)).and_then(|cell| Some(cell.snapshot().body(GUEST)?.id));
+        let seat = body.and_then(|body| universe.craft(body)?.attached);
+        let cells: Vec<String> = (universe.active_cell_ids().into_iter())
+            .map(|id| {
+                let name = universe.cell(id).map(|cell| cell.sim().level().name());
+                let frame = universe.frames().get(&id);
+                let follows = frame.map(|frame| (frame.kind, frame.parent, frame.motion));
+                format!("{} {name:?} {follows:?}", id.0)
+            })
+            .collect();
+        let ways: Vec<String> = (universe.portals().iter())
+            .filter(|portal| portal.joins(home))
+            .map(|portal| {
+                let units = portal.middle(home).unwrap_or([f32::NAN; 3]);
+                // Whoever stands in a way and is still here found no room on the other side.
+                let stands_in = portal.crossing_target(home, state.origin).is_some();
+                format!(
+                    "{:#x} to {:?} at {:.2?}, open: {}, the player stands in it: {stands_in}",
+                    portal.spec.id,
+                    portal.other_side(home),
+                    units.map(|part| part * collision::UNIT),
+                    portal.spec.open
+                )
+            })
+            .collect();
+        format!(
+            "The seat: {seat:?}. The cells: {cells:?}. The ways out: {ways:?}. Wanted: {:?} and {} sites. The players were told {told:?}",
+            universe.wanted_modules(),
+            universe.wanted_sites().len(),
+        )
     }
 
     /// The same over all of `goals`.
