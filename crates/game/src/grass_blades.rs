@@ -1054,13 +1054,15 @@ fn top_card(angle: f32, out: &mut Vec<ShapeVertex>) {
 
 /// The variants of a real mesh: each object (`o`) of an OBJ file, Z up, in
 /// metres, standing on its origin, as triangles with their own normals.
-/// Across and up are shares of `height` (the tallest variant's). A piece
+/// Across and up are shares of `height` (the tallest variant's), and the plants
+/// stand `scale` times as large. A piece
 /// that does not `lie` moves with the wind by its height. The second list
 /// holds each variant's simple form (`simple`), or nothing when one of them
 /// cannot take one.
 fn mesh_variants(
     path: &std::path::Path,
     height: f32,
+    scale: f32,
     lie: bool,
 ) -> Option<(Vec<Vec<ShapeVertex>>, Vec<SimpleForm>)> {
     let clock = std::time::Instant::now();
@@ -1151,7 +1153,7 @@ fn mesh_variants(
                 find_fronds(&mut object, &ids);
                 forms.extend(
                     simple::simplify(&mut object, &ids)
-                        .or_else(|| simple::simplify_leaves(&mut object)),
+                        .or_else(|| simple::simplify_leaves(&mut object, height * scale)),
                 );
             }
             object
@@ -1163,6 +1165,16 @@ fn mesh_variants(
             v.far = Vec3::ZERO;
         }
     }
+    info!(
+        "flora forms: {} at scale {scale}: triangles {:?}, steps of the simple strips {:?}, blade {:?} m",
+        path.display(),
+        objects.iter().map(|o| o.len() / 3).collect::<Vec<_>>(),
+        forms.iter().map(SimpleForm::steps).collect::<Vec<_>>(),
+        forms
+            .iter()
+            .map(|form| form.blade * height * scale)
+            .collect::<Vec<_>>()
+    );
     info!(
         "flora timing: mesh {}: read {} ms, parse {} ms",
         path.display(),
@@ -2003,7 +2015,7 @@ impl Shapes {
                     lie,
                     maps,
                 } => {
-                    let Some((templates, simple)) = mesh_variants(obj, *height_m, *lie) else {
+                    let Some((templates, simple)) = mesh_variants(obj, *height_m, kind.scale, *lie) else {
                         continue;
                     };
                     let Some(own_art) = picture(file) else {

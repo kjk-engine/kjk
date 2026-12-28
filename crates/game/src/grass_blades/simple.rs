@@ -523,6 +523,12 @@ pub(super) fn shared_steps(forms: &[SimpleForm]) -> Vec<(usize, bool)> {
 }
 
 impl SimpleForm {
+    /// How many steps its strips have.
+    pub(super) fn steps(&self) -> Vec<usize> {
+        let of = |s: &Strip| s.pairs.len() - 1 + usize::from(s.tip.is_some());
+        self.strips.iter().map(of).collect()
+    }
+
     /// The template corners of the form's corners, laid out by `steps`
     /// (`shared_steps`). A strip with fewer steps than its place holds
     /// repeats its last ones, which draw nothing.
@@ -572,31 +578,30 @@ const LEAF_AS_BLADE: f32 = 0.3 / 4.0;
 
 /// The simple form of the plant `template` when it is made of leaves
 /// (`leaf_sheets`), with each corner's way to it (`ShapeVertex::far`). `None`,
-/// with nothing changed, when it is not.
-pub(super) fn simplify_leaves(template: &mut [ShapeVertex]) -> Option<SimpleForm> {
+/// with nothing changed, when it is not. Its places are `metres` metres each.
+pub(super) fn simplify_leaves(template: &mut [ShapeVertex], metres: f32) -> Option<SimpleForm> {
     let places: Vec<[f32; 3]> = template.iter().map(|v| v.place.to_array()).collect();
     let uvs: Vec<[f32; 2]> = template.iter().map(|v| v.uv.to_array()).collect();
-    let form = crate::leaf_sheets::simplify(Triangles {
+    let mesh = Triangles {
         places: &places,
         uvs: &uvs,
-    });
+    };
+    let form = crate::leaf_sheets::simplify(mesh, metres);
     if form.triangles.is_empty() {
         return None;
     }
     for (v, moved) in template.iter_mut().zip(&form.moved) {
         v.far = *moved - v.place;
     }
-    let sheets = form.corners.as_chunks::<4>().0.iter();
+    let mut strips: Vec<Strip> = form
+        .strips
+        .into_iter()
+        .map(|pairs| Strip { pairs, tip: None })
+        .collect();
+    // As `simplify` sorts them, for the steps the variants share.
+    strips.sort_by_key(|strip| std::cmp::Reverse(strip.pairs.len()));
     Some(SimpleForm {
-        strips: sheets
-            .map(|sheet| {
-                let [a, b, c, d] = sheet.map(|corner| corner.0 as usize);
-                Strip {
-                    pairs: vec![[a, b], [d, c]],
-                    tip: None,
-                }
-            })
-            .collect(),
+        strips,
         blade: form.wide * LEAF_AS_BLADE,
     })
 }
@@ -628,6 +633,7 @@ pub fn strips(mesh: Triangles, points: &[usize]) -> Option<SimpleLeaves> {
             .map(|c| (c as u32, template[c].place + template[c].far))
             .collect(),
         triangles: triangles(&steps),
+        strips: Vec::new(),
         moved: Vec::new(),
         wide: form.blade,
     })

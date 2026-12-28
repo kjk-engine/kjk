@@ -228,7 +228,8 @@ struct LeafForms {
 }
 
 impl LeafForms {
-    fn of(variants: &[ObjVariant]) -> LeafForms {
+    /// The plants stand about `scale` times as large as the variants.
+    fn of(variants: &[ObjVariant], scale: f32) -> LeafForms {
         let max_corners = variants
             .iter()
             .map(|v| v.positions.len())
@@ -261,7 +262,7 @@ impl LeafForms {
                 places: &variant.positions,
                 uvs: &variant.uvs,
             };
-            let mut form = leaf_sheets::simplify(mesh);
+            let mut form = leaf_sheets::simplify(mesh, scale);
             let strips = form
                 .triangles
                 .is_empty()
@@ -733,7 +734,12 @@ fn spawn_strands_and_leaves(
             && let Some(mesh_rel) = kind.mesh.as_deref()
             && let Some(variants) = hanging::load_obj_variants(&mroot.join(mesh_rel))
         {
-            let forms = LeafForms::of(&variants);
+            let [least, most] = if kind.leaf_spacing_m > 0.005 {
+                kind.leaf_scale
+            } else {
+                kind.scale
+            };
+            let forms = LeafForms::of(&variants, 0.5 * (least + most));
             let (shape_buf, max_corners) =
                 build_leaf_shape_buffer(&variants, &forms.simple, buffers);
             let LeafForms {

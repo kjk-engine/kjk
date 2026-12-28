@@ -255,7 +255,8 @@ fn dice(at: [f32; 3]) -> f32 {
 }
 
 /// A hanging leaf cluster is drawn in its simple form where its leaves are
-/// fewer pixels wide than this. `KJK_HANG_SIMPLE_PX` sets another width, and 0
+/// fewer pixels wide than this. The width stands for the detail the simple form
+/// loses, which is then half a pixel large (`leaf_sheets`'s `LOST_PX`). `KJK_HANG_SIMPLE_PX` sets another width, and 0
 /// keeps the full forms.
 const LEAF_SIMPLE_PX: f32 = 4.0;
 /// Where the leaves are fewer pixels wide than this, only a share of the
