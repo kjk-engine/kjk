@@ -207,6 +207,7 @@ pub fn fire(
                     math::length(math::sub(at, here)) <= squad_reach
                         && party == my_party
                         && (party || faction == my_faction)
+                        && !reputation.0.parts(id.0.0, other.0)
                 });
                 if near {
                     heals.0.push((other, i32::from(points) * 100));
