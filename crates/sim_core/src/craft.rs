@@ -664,6 +664,7 @@ impl CraftRequest {
 /// cell.
 pub trait Crafts {
     /// The crafts with a higher number than `after`, by rising number, `most` of them at most.
+    /// With 0 the list begins with the first craft. On a server that one can have the number 0.
     fn list(&self, after: u32, most: usize) -> Vec<SimId>;
     /// What is known of a craft. `None` when there is no such craft.
     fn craft(&self, craft: SimId) -> Option<CraftFacts>;

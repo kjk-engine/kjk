@@ -249,7 +249,7 @@ vehicle is that number. The names of vehicles, parts, seats and hardpoints are t
 
 | Function | Result |
 |---|---|
-| `list_crafts()`, `list_crafts(after)` | The numbers of the vehicles, from the lowest one above `after` on. |
+| `list_crafts()`, `list_crafts(after)` | The numbers of the vehicles, from the lowest one above `after` on. Without `after` or with 0 the list begins with the first vehicle. |
 | `read_craft(craft)` | A map with what is known of the vehicle, or `()`. |
 | `read_craft_cargo(craft)` | The mass of the cargo in kilograms, or `()` when there is no such vehicle. |
 | `read_craft_parts(craft)` | One map for each part, with `part`, `hardpoint`, `integrity`, `heat`, `wait_ms`, `works`, `is_active`, `is_on` and `is_too_hot`. |

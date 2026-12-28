@@ -813,7 +813,8 @@ pub mod vehicle {
     }
 
     /// The vehicles with a higher number than `after`, by rising number, as many as `out` has
-    /// room for. No vehicle has the number 0.
+    /// room for. With 0 the list begins with the first vehicle. On a server that one can have the
+    /// number 0, so `out` needs room for at least two numbers.
     pub fn list(after: u32, out: &mut [u32]) -> &[u32] {
         // SAFETY: the host defines the import with this signature and writes at most `cap`
         // numbers.
