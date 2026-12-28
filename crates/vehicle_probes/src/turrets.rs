@@ -387,7 +387,7 @@ fn another_gunner() -> Result<String, String> {
     )?;
     let mut fight = aboard_of(Drive::in_level(level, true)?, PILOT, 0.0)?;
     fight.drive.script("changes")?;
-    let refused = fight.drive.log("gunner").len();
+    let refused = fight.drive.log("gunner refused").len();
     let gunners = |fight: &mut Fight| -> Result<Vec<Option<InternId>>, String> {
         let seats = fight.drive.state()?.seats.ok_or("no seats")?;
         Ok(seats.0.iter().map(|seat| seat.gunner).collect())
@@ -401,8 +401,9 @@ fn another_gunner() -> Result<String, String> {
         named("kjk.vehicles:gunner/veteran"),
         None,
     ];
-    let foe = enemy(&mut fight, [1_500.0, 800.0, 100.0], 210.0)?;
-    let first = defended(&mut fight, foe, 5.0, Command::default())?;
+    // The guns reach 960 m, and both turrets can point at an enemy at the height of the ship.
+    let foe = enemy(&mut fight, [700.0, 350.0, -20.0], 210.0)?;
+    let first = defended(&mut fight, foe, 3.0, Command::default())?;
     let kept = crate::goes_on_in(&mut fight.drive, Command::default())?;
     fight.drive.script("back")?;
     let left = gunners(&mut fight)?[usize::from(TOP)];
@@ -415,7 +416,7 @@ fn another_gunner() -> Result<String, String> {
             && left.is_none()
             && then.fired[0] > 0,
         format!(
-            "with a gunner who fires only at close ships the top turret fired {} shots in 5 s and the other one {}. With its own gunner the top turret fired {} shots. {refused} changes were refused, and a loaded game is {kept}",
+            "with a gunner who fires only at close ships the top turret fired {} shots in 3 s and the other one {}. With its own gunner the top turret fired {} shots. {refused} changes were refused, and a loaded game is {kept}",
             first.fired[0], first.fired[1], then.fired[0]
         ),
     )
