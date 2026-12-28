@@ -870,13 +870,24 @@ impl Drape {
                 })
             });
             let outer = shown.normal[usize::from(cut.samples[s].main)] * cut.outward[guide];
-            // A limb that came through from the inside.
+            // A limb that came through from the inside. A fast shin moves 4 cm between the last
+            // step and the frame, and the cloth is not on its other side because of that.
             let depths = |surface: &Surface| {
-                if cut.encloses(guide, surface.limb) && surface.normal.dot(outer) > 0.3 {
+                let k = surface.point;
+                let step = if moves {
+                    let way = skin.place[k] - self.skin.place[k];
+                    (way - (middle - self.cloth.place[s])).dot(surface.normal)
+                } else {
+                    0.0
+                };
+                let step = step.clamp(0.0, FASTEST * TICK);
+                let depths = if cut.encloses(guide, surface.limb) && surface.normal.dot(outer) > 0.3
+                {
                     SURE
                 } else {
                     DEEP
-                }
+                };
+                depths.map(|depth| depth + step)
             };
             let faces =
                 |a: &Surface| (surfaces.iter().flatten()).any(|b| a.normal.dot(b.normal) < -FACING);
