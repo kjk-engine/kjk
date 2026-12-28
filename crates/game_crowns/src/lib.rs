@@ -192,7 +192,8 @@ fn spawn(
         ))
         .id();
     commands.entity(root).add_child(entity);
-    for tree in &area.trees {
+    let shading = crowns::mode() != Mode::Unshaded;
+    for tree in area.trees.iter().filter(|_| shading) {
         let Some((mesh, surface)) = stand_in(tree) else { continue };
         let copy = commands
             .spawn((

@@ -14,8 +14,9 @@
 //! are not drawn while the crown is, and no ray meets them. Under Classic
 //! lighting KOTOR's own tree is drawn.
 //!
-//! `KJK_CROWNS=off` leaves the area as it is without the file, and
-//! `KJK_CROWNS=bare` draws neither the crowns nor what they take the place of.
+//! `KJK_CROWNS=off` leaves the area as it is without the file,
+//! `KJK_CROWNS=bare` draws neither the crowns nor what they take the place of,
+//! and `KJK_CROWNS=unshaded` leaves the crowns out of the rays.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -47,6 +48,7 @@ pub enum Mode {
     On,
     Off,
     Bare,
+    Unshaded,
 }
 
 /// `KJK_CROWNS`.
@@ -55,6 +57,7 @@ pub fn mode() -> Mode {
     *MODE.get_or_init(|| match std::env::var("KJK_CROWNS").as_deref() {
         Ok("off") => Mode::Off,
         Ok("bare") => Mode::Bare,
+        Ok("unshaded") => Mode::Unshaded,
         _ => Mode::On,
     })
 }
