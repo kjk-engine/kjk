@@ -27,7 +27,7 @@ const PASSES: usize = 3;
 const PASS_NAMES: [&str; PASSES] = ["prepass", "main pass", "shadow"];
 
 /// Whether `KJK_FLORA_LOG` is set.
-pub(super) fn on() -> bool {
+pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KJK_FLORA_LOG").is_some())
 }

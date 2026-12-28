@@ -414,6 +414,7 @@ impl Plugin for GrassPlugin {
                 count
                     .after(kjk_game::scene_view::AssetsCounted)
                     .before(console::ConsoleQueue),
+                hanging_strands::count::log.run_if(flora_cull::log::on),
             ),
         )
         .add_systems(

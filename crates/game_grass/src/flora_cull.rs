@@ -80,7 +80,7 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, R
 
 use crate::GrassMaterial;
 
-mod log;
+pub(crate) mod log;
 
 /// The side of the squares (metres) each patch's plants are sorted by, as
 /// KOTOR's own grass is cut under Enhanced lighting (`CHUNK_M`).

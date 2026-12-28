@@ -34,6 +34,8 @@ use crate::{
     HANG_ROUGH, LIGHTMAPPED, LINEAR_LIGHTMAP, STRAND_INFO, STRAND_MODE_LEAF, STRAND_MODE_STEM,
 };
 
+pub(crate) mod count;
+
 const LEAF_CHUNK_M: f32 = 16.0;
 const HANG_FAR_M: f32 = 52.0;
 const HANG_FADE_START_M: f32 = 38.0;
@@ -162,6 +164,15 @@ impl GpuLeafInstance {
         self.meta[3] as usize
     }
 
+    /// The sphere round this plant.
+    fn sphere(&self, shape: &Extent) -> (Vec3, f32) {
+        let half = (shape.max - shape.min) * 0.5;
+        (
+            self.extent(shape).0,
+            half.length() * self.anchor_scale[3].abs(),
+        )
+    }
+
     /// The box of this plant, turned and scaled as `hang_leaf_eval` in `grass.wesl` does it.
     /// `shape` is the box of the plant's variant in the variant's own space.
     fn extent(&self, shape: &Extent) -> (Vec3, Vec3) {
@@ -194,6 +205,8 @@ struct StemTextures {
 }
 
 struct KindLeafAssets {
+    /// Each variant's own corners.
+    corners: Vec<u32>,
     root_points: Vec<Vec<Vec3>>,
     shape_buf: Handle<ShaderBuffer>,
     max_corners: usize,
@@ -649,6 +662,7 @@ fn spawn_strands_and_leaves(
                     } else {
                         Vec::new()
                     },
+                    corners: variants.iter().map(|v| v.positions.len() as u32).collect(),
                     shape_buf,
                     max_corners,
                     variant_count: variants.len(),
@@ -761,6 +775,7 @@ fn spawn_strands_and_leaves(
         let mut infos: Vec<[f32; 4]> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut extent = Extent::EMPTY;
+        let mut parts: Vec<count::Part> = Vec::new();
 
         for s_idx in strand_indices {
             let s = &bake.strands[s_idx];
@@ -832,6 +847,16 @@ fn spawn_strands_and_leaves(
                 infos.push(info);
             }
 
+            if crate::flora_cull::log::on() {
+                let points: Vec<[f32; 3]> = joints.iter().map(|j| j.position).collect();
+                let bounds = Extent::of_points(&points).aabb();
+                parts.push(count::Part {
+                    middle: bounds.center.into(),
+                    radius: Vec3::from(bounds.half_extents).length(),
+                    triangles: 2 * (len as u32 - 1),
+                });
+            }
+
             for k in 0..(len as u32 - 1) {
                 let b = base_v + k * 2;
                 indices.push(b);
@@ -847,6 +872,7 @@ fn spawn_strands_and_leaves(
             continue;
         }
 
+        let sent = indices.len() as u32 / 3;
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
@@ -902,7 +928,7 @@ fn spawn_strands_and_leaves(
             Visibility::Hidden
         };
 
-        commands.spawn((
+        let mut piece = commands.spawn((
             HangingStrandMesh(room_idx),
             ChildOf(root),
             scene::RoomPart(room_idx),
@@ -915,6 +941,13 @@ fn spawn_strands_and_leaves(
             vis,
             bevy::light::NotShadowCaster,
         ));
+        if crate::flora_cull::log::on() {
+            piece.insert(count::Counted {
+                kind: "stems".into(),
+                sent,
+                parts,
+            });
+        }
         stem_batches += 1;
     }
 
@@ -1315,7 +1348,7 @@ fn spawn_strands_and_leaves(
             Visibility::Hidden
         };
 
-        commands.spawn((
+        let mut piece = commands.spawn((
             HangingStrandMesh(room_idx),
             ChildOf(root),
             scene::RoomPart(room_idx),
@@ -1328,6 +1361,24 @@ fn spawn_strands_and_leaves(
             vis,
             bevy::light::NotShadowCaster,
         ));
+        if crate::flora_cull::log::on() {
+            piece.insert(count::Counted {
+                kind: kind.name.clone(),
+                sent: corner_count as u32 / 3,
+                parts: instances
+                    .iter()
+                    .map(|plant| {
+                        let variant = plant.variant().min(assets.extents.len() - 1);
+                        let (middle, radius) = plant.sphere(&assets.extents[variant]);
+                        count::Part {
+                            middle,
+                            radius,
+                            triangles: assets.corners[variant] / 3,
+                        }
+                    })
+                    .collect(),
+            });
+        }
         spawned_leaf_chunks += 1;
     }
 
