@@ -93,6 +93,8 @@ and a `reason` (`campaign.md`, "A mod asks and the game decides").
 | In a script | In a module | What it does |
 |---|---|---|
 | `add_reputation(owner, faction, fame, infamy)` | `add_reputation_of(...)` | Changes both numbers. A change can be negative. |
+| `add_fame(owner, faction, amount)` | `add_fame(...)` | Changes only the fame. |
+| `add_infamy(owner, faction, amount)` | `add_infamy(...)` | Changes only the infamy. |
 | `pardon(owner, faction)` | `pardon(...)` | The faction forgets all infamy. The record needs `can_pardon = true`. |
 | `set_faction_relation(a, b, relation)` | `set_relation(...)` | Sets what two factions think of each other. |
 | `add_faction_membership(who, faction, rank)` | `join(...)` | The character joins with this rank. |
