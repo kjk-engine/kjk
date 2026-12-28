@@ -635,7 +635,8 @@ fn main_menu(resolver: Option<Resolver>, game: Game) -> Task<Result<Ready, Strin
         if let Some(exile) = &figure.exile {
             stand_exile((&resolver, game), exile, &mut models, &mut cache)?;
         }
-        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models, Vec::new());
+        let (textures, _, provenance) =
+            viewer::textures_with_provenance(&resolver, &models, Vec::new());
         let menu = &models[0].ir;
         let default = menu.animations.iter().find(|clip| clip.name == "default");
         let mut stage = stage_of(&resolver, menu, default);
@@ -714,7 +715,8 @@ fn model(resolver: Resolver, name: String, aspect: f32) -> Task<Result<Ready, St
             clip,
             ..Placed::at(ir, [0.0; 3])
         }];
-        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models, Vec::new());
+        let (textures, _, provenance) =
+            viewer::textures_with_provenance(&resolver, &models, Vec::new());
         let placed = &models[0];
         let frame = match node(&models, hooks::CAMERA_HOOK) {
             Some(eye) if placed.ir.meshes.is_empty() => through_lens(eye),
@@ -757,7 +759,8 @@ fn item(resolver: Resolver, template: String, aspect: f32) -> Task<Result<Ready,
         .ok_or(format!("{template}: no model"))?;
         let ir = viewer::model(&resolver, &name)?.ok_or(format!("{name}.mdl: not found"))?;
         let models = vec![Placed::at(ir, [0.0; 3])];
-        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models, Vec::new());
+        let (textures, _, provenance) =
+            viewer::textures_with_provenance(&resolver, &models, Vec::new());
         // Across its longest side, its shortest towards the camera.
         let (min, max) = drawn_bounds(&models, &textures);
         let size = max - min;
@@ -869,7 +872,8 @@ fn class_figure(
                 }
             }
         }
-        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models, Vec::new());
+        let (textures, _, provenance) =
+            viewer::textures_with_provenance(&resolver, &models, Vec::new());
         let default = stage.animations.iter().find(|clip| clip.name == "default");
         let mut lit = stage_of(&resolver, &stage, default);
         lighting_all(&mut lit, &models);
@@ -916,7 +920,8 @@ fn creature_figure(
             ([0.0; 3], facing),
             &mut models,
         )?;
-        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models, Vec::new());
+        let (textures, _, provenance) =
+            viewer::textures_with_provenance(&resolver, &models, Vec::new());
         let frame = framed((&models, &textures), Vec3::Y, Vec3::Z, aspect);
         let ready = Ready {
             models,
@@ -1022,7 +1027,8 @@ fn made_figure(
             lights,
             ..stage_of(&resolver, &stage, default)
         };
-        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models, Vec::new());
+        let (textures, _, provenance) =
+            viewer::textures_with_provenance(&resolver, &models, Vec::new());
         Ok(Ready {
             models,
             textures,
@@ -1393,7 +1399,8 @@ fn stand_in_figure(
             ([0.0; 3], 0.0),
             &mut models,
         )?;
-        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models, Vec::new());
+        let (textures, _, provenance) =
+            viewer::textures_with_provenance(&resolver, &models, Vec::new());
         let ready = Ready {
             models,
             textures,
