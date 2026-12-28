@@ -967,7 +967,9 @@ impl Drape {
                     0.0
                 };
                 let step = step.clamp(0.0, FASTEST * TICK);
-                let depths = if cut.encloses(guide, surface.limb) && surface.normal.dot(outer) > 0.3
+                let depths = if cut.encloses(guide, surface.limb)
+                    && !pattern.is_above(guide, k)
+                    && surface.normal.dot(outer) > 0.3
                 {
                     SURE
                 } else {
@@ -1408,7 +1410,8 @@ impl Drape {
         let cut = &pattern.cut;
         let guide = usize::from(cut.samples[s].guide);
         let (far, normal) = pattern.height(skin, guide, k, middle);
-        let side = if side == Vec3A::ZERO && cut.encloses(guide, limb) {
+        let inside = || cut.encloses(guide, limb) && !pattern.is_above(guide, k);
+        let side = if side == Vec3A::ZERO && inside() {
             self.normal[usize::from(cut.samples[s].main)] * cut.outward[guide]
         } else {
             side

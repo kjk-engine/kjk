@@ -38,6 +38,10 @@ pub(super) const LAYER: f32 = 0.009;
 /// The skin of a leg up to this height above the sole belongs to the foot, in metres.
 const FOOT: f32 = 0.09;
 
+/// The body from this far above the highest point of a skirt lies outside of the skirt, in metres.
+/// The belly may bulge out over the belt.
+const ABOVE: f32 = 0.05;
+
 /// The deepest that a sample may lie in the widest part of a body, in metres.
 const DEEP: f32 = 0.16;
 
@@ -213,6 +217,9 @@ pub struct Pattern {
     /// The height of the hem of each guide at rest. What lies below it, as the foot below a
     /// short skirt, may come to either side of the cloth.
     pub(super) hem: Vec<f32>,
+    /// The height at rest up to which the body lies inside of each guide. The chest and the head
+    /// lie above a skirt. Only its outer side can meet them, when a flip or a roll lifts it.
+    pub(super) top: Vec<f32>,
     /// The first piece of the line through each limb that lies below the hem of each guide.
     pub(super) bare: Vec<[u8; LIMBS - 1]>,
     /// The piece of the arm that each sample of a sleeve lies around at rest.
@@ -313,6 +320,13 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    /// Whether a point of the skin lies above a skirt, where only the outer side of the cloth can
+    /// meet it.
+    #[inline]
+    pub(super) fn is_above(&self, guide: usize, point: usize) -> bool {
+        self.skin.place[point].z >= self.top[guide]
+    }
+
     /// The cloth of `dress`. The body, its clothes and their meshes must be
     /// the ones that `cut` was made from. Only the places of their points and
     /// the bones may differ.
@@ -378,6 +392,7 @@ impl Pattern {
             cores: Vec::new(),
             around: Vec::new(),
             hem: Vec::new(),
+            top: Vec::new(),
             bare: Vec::new(),
             sample_around: Vec::new(),
             sample_home: Vec::new(),
@@ -634,6 +649,14 @@ impl Pattern {
                     Hangs::Sleeve => f32::MIN,
                     _ => heights.get(heights.len() / 12).copied().unwrap_or(f32::MIN),
                 }
+            })
+            .collect();
+        self.top = (cut.skirt.iter().enumerate())
+            .map(|(guide, &skirt)| {
+                let own = (self.guide.iter().zip(&cut.of))
+                    .filter(|(_, of)| skirt && usize::from(**of) == guide)
+                    .map(|(p, _)| p.z + ABOVE);
+                own.reduce(f32::max).unwrap_or(f32::MAX)
             })
             .collect();
         self.bare = vec![[PIECES as u8; LIMBS - 1]; cut.hangs.len()];

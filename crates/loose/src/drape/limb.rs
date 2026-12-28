@@ -370,6 +370,7 @@ impl Drape {
                     way,
                     least: 0.0,
                     hem: f32::MIN,
+                    top: f32::MAX,
                 };
                 let near = self.near(pattern, s, limb);
                 let point = self.nearby.nearest(near, side, self.seeds[s][limb], p);

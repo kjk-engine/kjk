@@ -242,6 +242,7 @@ impl Drape {
             let own = &mut found[limb];
             if let Some((point, height, normal)) =
                 self.surface(pattern, skin, (s, limb), middle, far, own)
+                && !pattern.is_above(usize::from(pattern.cut.samples[s].guide), point)
             {
                 far = height;
                 ground = Some(Ground {

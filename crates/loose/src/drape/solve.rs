@@ -1278,12 +1278,14 @@ impl Drape {
                 way: bed.way,
                 least: FACES,
                 hem: f32::MIN,
+                top: f32::MAX,
             }
         } else if pattern.cut.encloses(guide, limb) && !self.flipped(pattern, s) {
             Facing {
                 way: base.outer,
                 least: -0.3,
                 hem: pattern.hem[guide],
+                top: pattern.top[guide],
             }
         } else {
             Facing::ANY
@@ -1581,14 +1583,20 @@ impl Drape {
                 continue;
             }
             let most = best.map_or(AWAY, |(left, _)| left.max(0.0) + room);
-            let (far, normal) = match self.found[s][limb].seen_with(&self.skin, p, most, &QUICK) {
+            let found = &self.found[s][limb];
+            let (k, (far, normal)) = match found.seen_with(&self.skin, p, most, &QUICK) {
                 Seen::Away => continue,
-                Seen::At(far, normal) | Seen::Perhaps(far, normal) => (far, normal),
+                Seen::At(far, normal) | Seen::Perhaps(far, normal) => {
+                    (usize::from(found.point), (far, normal))
+                }
                 Seen::Lost => {
                     let k = usize::from(walk(&cut.skin.near, &self.skin.place, start, p, 12));
-                    pattern.height(&self.skin, guide, k, p)
+                    (k, pattern.height(&self.skin, guide, k, p))
                 }
             };
+            if pattern.is_above(guide, k) {
+                continue;
+            }
             let left = far - room - below;
             if best.is_none_or(|(least, _)| left < least) {
                 best = Some((left, normal));
@@ -2240,13 +2248,14 @@ pub(super) fn walk_side(near: &[[u16; 8]], skin: &Field, start: u16, p: Vec3A, w
 }
 
 /// The side of a limb on which the cloth belongs: a direction, and the least cosine
-/// between it and the way out of the limb. It counts only for the skin that lies above
-/// `hem` at rest.
+/// between it and the way out of the limb. It counts only for the skin that lies between
+/// `hem` and `top` at rest.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Facing {
     pub way: Vec3A,
     pub least: f32,
     pub hem: f32,
+    pub top: f32,
 }
 
 impl Facing {
@@ -2255,6 +2264,7 @@ impl Facing {
         way: Vec3A::ZERO,
         least: -1.0,
         hem: f32::MIN,
+        top: f32::MAX,
     };
 
     #[inline]
@@ -2265,7 +2275,7 @@ impl Facing {
     /// How much the way out at the point `k` of the skin leads to the wrong side.
     #[inline]
     fn wrong(&self, pattern: &Pattern, k: u16, normal: Vec3A) -> f32 {
-        if pattern.skin.place[usize::from(k)].z < self.hem {
+        if !(self.hem..self.top).contains(&pattern.skin.place[usize::from(k)].z) {
             return 0.0;
         }
         (self.least - normal.dot(self.way)).max(0.0)
