@@ -755,7 +755,9 @@ impl Plane {
         let way = [x - self.middle[0], y - self.middle[1], z - self.middle[2]];
         let up = dot(way, self.normal);
         let room = f32x4::new(std::array::from_fn(|k| {
-            rests.get(k).map_or(-AWAY * AWAY, |rest| rest.room)
+            rests
+                .get(k)
+                .map_or(-AWAY * AWAY, |rest| rest.room + rest.sag)
         }));
         let bent = ((dot(way, way) - up * up) * f32x4::splat(8.0)).fast_min(f32x4::splat(BENT));
         let clear = (self.height + up)
@@ -1086,7 +1088,8 @@ impl Drape {
                         own
                     };
                     let belt = pattern.belt(skin, guide, k, placed.place);
-                    let deep = rest.room + SOFT - far - belt - gives;
+                    let sag = if limb > 0 { rest.sag } else { 0.0 };
+                    let deep = rest.room + sag + SOFT - far - belt - gives;
                     if deep <= 0.0 || deep > depths[1] {
                         continue;
                     }

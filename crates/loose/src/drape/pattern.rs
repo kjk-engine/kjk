@@ -116,6 +116,8 @@ pub(super) struct Rest {
     pub share: f32,
     /// From 0 next to a held point of the guide to 1 a hand's breadth away.
     pub loose: f32,
+    /// How much lower than its corners the middle of a drawn triangle lies on a round arm or leg.
+    pub sag: f32,
 }
 
 /// What carries a point of a fine mesh: its guide points, and the bones where the cloth
@@ -843,6 +845,7 @@ impl Pattern {
             self.prime.push(Rest {
                 place: place.into(),
                 room: 0.0,
+                sag: 0.0,
                 share: own.share,
                 loose: smooth((hangs - 0.03) / 0.12),
             });
@@ -1050,12 +1053,16 @@ impl Pattern {
                 least = least.min(inner[at] - self.skin_up[seed].min(RAISED));
             }
             self.prime[at].room = room.max(least);
+            self.prime[at].sag = (MIDDLE * cut.wide[at]).powi(2) / (2.0 * ROUND);
         }
     }
 }
 
 /// How far the middle of a drawn triangle is from its three points, as a share of the edge.
 pub(super) const MIDDLE: f32 = 0.58;
+
+/// The radius of a leg or of an upper arm, in metres.
+const ROUND: f32 = 0.055;
 
 /// Stands for a piece of the line through a limb that is not there.
 pub(super) const NO_PIECE: u8 = u8::MAX;
