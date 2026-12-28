@@ -168,6 +168,7 @@ impl MountDef {
                 model_turn_deg: [0.0; 3],
                 mass_kg: 1.0,
                 hull: Vec::new(),
+                outside: Vec::new(),
                 collision: Vec::new(),
                 inside: None,
                 tuning: TuningRecord {

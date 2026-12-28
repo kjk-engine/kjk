@@ -84,6 +84,10 @@ record! {
         max_mass_kg: Option<f32> = None,
         /// The boxes that make up the hull, for shots and for collisions.
         hull: Vec<HullBox> = Vec::new(),
+        /// The shapes that are drawn when the game has none of the models in `model`. Without
+        /// them the boxes in `hull` are drawn. Shots and other vehicles never meet these shapes,
+        /// so they should be about as large as the hull.
+        outside: Vec<OuterShape> = Vec::new(),
         /// The exact shape of a large ship or a station, from files that `kjk bake
         /// collision` made. `my_mod:collision/station` is the file
         /// `collision/station.kjkcol` of the mod `my_mod`. Shots and other vehicles
@@ -332,6 +336,33 @@ record! {
         size: Option<[f32; 3]> = None,
         /// The main colour of the piece. Without this field it has that of its record.
         color: Option<[f32; 3]> = None,
+    }
+}
+
+record! {
+    /// One shape of the outside of a vehicle that has no model. X is the front of the vehicle, Y is
+    /// its left side and Z is up.
+    pub struct OuterShape {
+        /// The middle of the shape, in metres from the middle of the vehicle.
+        at: [f32; 3],
+        /// Half of the length, the width and the height of the shape, in metres.
+        half: [f32; 3],
+        /// The form of the shape.
+        kind: ShapeKind = ShapeKind::Box,
+        /// The direction from one end of a cylinder or a ring to the other end.
+        along: ShapeAxis = ShapeAxis::X,
+        /// How wide and how high the front of the shape is, as a share of its rear. With
+        /// `[1.0, 0.0]` a box is a wedge whose front is an edge, and with `[0.5, 0.5]` a cylinder
+        /// gets thinner towards its front.
+        front: [f32; 2] = [1.0, 1.0],
+        /// How the shape is turned: yaw, pitch and roll in degrees.
+        turn_deg: [f32; 3] = [0.0; 3],
+        /// The colour of the shape: red, green and blue, each from 0 to 1.
+        color: [f32; 3] = [0.45, 0.48, 0.53],
+        /// Whether the shape glows in its colour, such as a row of windows or an engine.
+        glows: bool = false,
+        /// Whether the vehicle has the same shape on its other side too, as in a mirror.
+        both_sides: bool = false,
     }
 }
 

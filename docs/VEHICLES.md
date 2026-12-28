@@ -195,8 +195,7 @@ docks lets the ship go again.
 Four ships of the games are vehicles too. `vehicle ebon_hawk` calls the Ebon Hawk in both games.
 In KOTOR, `vehicle leviathan` calls the Leviathan, which is 600 m long. In KOTOR 2,
 `vehicle harbinger` calls the Harbinger with 300 m, and `vehicle ravager` calls the Ravager with
-1,200 m. The games have a model of the Ebon Hawk alone, so the other three are drawn as the boxes
-of their hulls. The insides of these ships are the areas of the games. A campaign with flights
+1,200 m. The games have a model of the Ebon Hawk alone, so kjk draws the other three from shapes. The insides of these ships are the areas of the games. A campaign with flights
 opens them, and in the space stage nobody can stand up in these ships.
 
 The command `vehicle boarding_pod` calls a pod with room for six. It breaks into the
@@ -303,7 +302,8 @@ forward, the second is to the left and the third is up.
 | Field | Meaning |
 |---|---|
 | `name` | The name that the player reads. |
-| `model` | The model from the game's files. A vehicle without a model is drawn as the boxes of its hull. |
+| `model` | The model from the game's files. A vehicle without a model is drawn from the shapes in `outside`, or as the boxes of its hull when it has none. |
+| `outside` | The shapes of a vehicle without a model ("The outside of a ship without a model" below). |
 | `model_at`, `model_turn_deg` | Where the model is, seen from the middle of the vehicle, and how it is turned. Use them when the model's own origin or front is somewhere else. |
 | `mass_kg` | The mass without any parts. Heavy parts make the vehicle speed up more slowly. |
 | `max_mass_kg` | The most that the vehicle and its parts can weigh together. Heavier parts are refused. Without this field there is no limit. |
@@ -333,6 +333,48 @@ forward, the second is to the left and the third is up.
 | `breaks_up_empty` | Whether the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. |
 | `spared` | Whether AI pilots and AI gunners leave the vehicle alone. |
 | `scripts` | The scripts of a KOTOR mod (NWScript) that run when something happens to the vehicle. The events are `entered`, `left`, `damaged`, `disabled`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
+
+### The outside of a ship without a model
+
+A vehicle without a model of the game can have a list of shapes. The game then draws these and not the
+boxes of the hull. Shots and other vehicles still meet the hull, so the shapes should be about as large as
+the hull is.
+
+```toml
+outside = [
+    { at = [0.0, 0.0, 0.0], half = [9.0, 3.0, 2.0], front = [0.5, 0.4], color = [0.4, 0.45, 0.5] },
+    { at = [-9.2, 1.5, 0.0], half = [0.4, 1.0, 1.0], kind = "cylinder", glows = true, color = [0.5, 0.7, 1.0], both_sides = true },
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `at` | The middle of the shape in metres from the middle of the vehicle. X is the front, Y is the left side and Z is up. |
+| `half` | Half of its length, its width and its height in metres. |
+| `kind` | `box`, `cylinder` or `ring`. It is `box` when it is missing. |
+| `along` | The direction of a cylinder or a ring from one end to the other: `x`, `y` or `z`. It is `x` when it is missing. |
+| `front` | How wide and how high the front is, as a share of the rear. `[1.0, 0.0]` makes a wedge from a box. |
+| `turn_deg` | How the shape is turned: yaw, pitch and roll in degrees. |
+| `color` | Red, green and blue, each from 0 to 1. |
+| `glows` | With `true` the shape glows in its colour, such as a row of windows or an engine. |
+| `both_sides` | With `true` the ship has the same shape on its other side too. |
+
+A shape that does not glow has plates of slightly different brightness. All shapes of one colour are drawn
+together, so a ship with few colours takes less time. A vehicle can have 512 shapes. Do not let the
+surfaces of two shapes lie in one plane at the same place, because they flicker there. The group
+`outside of ships` of `kjk sim probes` compares the size of the shapes with the hull.
+
+The courier, the frigate, the waystation, both pods, the Leviathan, the Harbinger and the Ravager have such
+an outside. `kjk play --stage ship:leviathan` shows one of them, or any other vehicle. The Harbinger and
+the Ravager need KOTOR 2. These commands save two pictures of a ship each and end.
+
+```
+kjk play --stage ship:leviathan --headless --cmds "camera 107.5 -372.8 201.3 140 -20 60; wait 3s; screenshot leviathan; camera -666.3 -380.2 166.0 40 -16 60; wait 1s; screenshot leviathan_rear; quit"
+kjk play --stage ship:harbinger --headless --cmds "camera 67.7 -194.0 95.7 140 -20 60; wait 3s; screenshot harbinger; camera -335.3 -197.8 77.3 40 -16 60; wait 1s; screenshot harbinger_rear; quit"
+kjk play --stage ship:ravager --headless --cmds "camera 198.3 -779.9 390.3 140 -20 60; wait 3s; screenshot ravager; camera -1376.2 -794.9 318.5 40 -16 60; wait 1s; screenshot ravager_rear; quit"
+kjk play --stage ship:frigate --headless --cmds "camera 47.8 -115.4 63.6 140 -20 60; wait 3s; screenshot frigate; camera -199.6 -117.8 52.3 40 -16 60; wait 1s; screenshot frigate_rear; quit"
+kjk play --stage ship:courier --headless --cmds "camera 15.4 -17.7 8.3 140 -20 60; wait 3s; screenshot courier; camera -15.7 -18.0 6.9 40 -16 60; wait 1s; screenshot courier_rear; quit"
+```
 
 ### The shape of a large ship
 
@@ -788,7 +830,7 @@ A part is a record of the kind `part`. Every part has these fields.
 | `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. |
 
 Everybody sees the parts of every vehicle. A part without a model is not drawn. In a
-vehicle that is drawn as boxes, such a part is drawn as a box too. A broken part is not
+vehicle without a model, such a part is drawn as a box too. A broken part is not
 drawn.
 
 `tuning_deltas` can have these names. A name that ends in `mul` multiplies the number of
@@ -1873,7 +1915,8 @@ room (`universe_insides.rs`). The game of a player in this room draws the walls 
 windows of the record (`ship_inside.rs` in `game`). It also has the snapshots of the cell in
 which the ship flies. From these it draws the other ships and their shots, and it turns the
 sky and the light of the star in each frame as the ship turns. The people who sit in the seats
-of the own ship are in the other cell, and a player in the room does not see them yet.
+of the own ship are in the other cell, and the game shows them in the room too
+(`crates/game/src/ship_inside.rs`).
 
 When the inside is an area of the game, the universe asks the host for it
 (`Universe::wanted_modules`), as it does for players who go to another area. Then it attaches
@@ -2040,6 +2083,5 @@ records whose IDs give the same number are refused when the game loads.
 
 - The people who walk about in the room of a ship, as somebody with the camera `cockpit` in the same
   ship sees them.
-- Models of the Leviathan, the Harbinger and the Ravager from outside. The games have none.
 - Vehicles that follow a path from one cell into the next.
 - Mounts that come along with the party into another area.

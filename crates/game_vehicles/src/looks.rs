@@ -123,6 +123,8 @@ impl Fitted {
 /// What a model is made of when none of its names leads to a model.
 struct Plain {
     boxes: ModelIr,
+    /// The textures of `boxes`.
+    textures: BTreeMap<String, TextureIr>,
     /// Whether the player's log should say that the model is missing.
     warns: bool,
 }
@@ -189,15 +191,16 @@ fn read(
     });
     if let (None, false) = (&found, names.is_empty()) {
         let instead = match plain.as_ref().is_some_and(|plain| plain.warns) {
-            true => "so its vehicle is drawn as boxes",
+            true => "so its vehicle is drawn from boxes or shapes",
             false => "so its part is not drawn",
         };
         warn!("the game has no model {}, {instead}", names.join(" or "));
     }
     found.or_else(|| {
+        let plain = plain?;
         Some(Ready {
-            model: plain_model(plain?.boxes),
-            textures: boxes::paints(),
+            model: plain_model(plain.boxes),
+            textures: plain.textures,
             place: Transform::IDENTITY,
             is_plain: true,
         })
@@ -469,6 +472,9 @@ fn model_of<'l>(
     look(classes, vehicle.id, || {
         let plain = Plain {
             boxes: boxes::of_hull(vehicle),
+            textures: (boxes::paints().into_iter())
+                .chain(crate::outside::textures(vehicle))
+                .collect(),
             warns: true,
         };
         let names: Vec<String> = vehicle.record.model.iter().cloned().collect();
@@ -500,6 +506,7 @@ fn model_in<'l>(
     look(classes, id, || {
         let plain = half.map(|half| Plain {
             boxes: boxes::of_part(half, is_turret),
+            textures: boxes::paints(),
             warns: false,
         });
         let place = place_of(record.model_at, record.model_turn_deg)

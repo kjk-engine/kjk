@@ -99,6 +99,7 @@ pub(crate) fn object(
         signature: record.signature,
         repairs_docked: false,
         workshop_m: None,
+        outside: Vec::new(),
         seats: record.seats,
         hardpoints: record.ports,
         loadout: Default::default(),

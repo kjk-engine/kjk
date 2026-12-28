@@ -109,8 +109,10 @@ fn wheel(radius: f32, width: f32, node: usize) -> [MeshIr; 3] {
 
 /// The hull and the wheels of `vehicle` as a model. It looks along its X axis.
 pub fn of_hull(vehicle: &VehicleDef) -> ModelIr {
-    let mut meshes = Vec::new();
-    for (nth, part) in vehicle.record.hull.iter().enumerate() {
+    let mut meshes = crate::outside::meshes(vehicle);
+    let has_shapes = !meshes.is_empty();
+    let boxes = (vehicle.record.hull.iter()).filter(|_| !has_shapes);
+    for (nth, part) in boxes.enumerate() {
         let turn = turned(part.turn_deg);
         let place = |at: Vec3| {
             let at = turn.turn_f32(at.to_array());

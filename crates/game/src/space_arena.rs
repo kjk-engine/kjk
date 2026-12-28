@@ -183,6 +183,14 @@ pub fn wreck(ship: &VehicleDef) -> LevelCraft {
     }
 }
 
+/// The ship `ship` in the same place, whole.
+pub fn whole(ship: &VehicleDef) -> LevelCraft {
+    LevelCraft {
+        is_wreck: false,
+        ..wreck(ship)
+    }
+}
+
 /// Where the station of [`fleet`] is. It is 5 km ahead of the courier.
 const FAR_STATION: [f64; 3] = [4_900.0, -950.0, 260.0];
 

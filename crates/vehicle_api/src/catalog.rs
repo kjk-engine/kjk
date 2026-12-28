@@ -1673,6 +1673,7 @@ fn vehicle(
     let mut record = VehicleRecord::read(value, "")?;
     scripts::check(&mut record.scripts, &scripts::OF_VEHICLES)?;
     crate::workshop::check(&record)?;
+    crate::outside::check(&record.outside)?;
     shaped(id, name, record, shapes)
 }
 

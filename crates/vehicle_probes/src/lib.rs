@@ -157,6 +157,16 @@ fn vehicles() -> Result<VehicleCatalog, String> {
     checked(&vehicle_builtin::records()?)
 }
 
+/// The vehicles of kjk with the ships of KOTOR, and with those of KOTOR 2.
+pub fn of_both_games() -> Result<[VehicleCatalog; 2], String> {
+    let with = |game| {
+        let mut records = vehicle_builtin::records()?;
+        records.add(space_kotor::records(game)?)?;
+        checked(&records)
+    };
+    Ok([with(vfs::Game::Kotor1)?, with(vfs::Game::Kotor2)?])
+}
+
 fn checked(records: &ContentRecords) -> Result<VehicleCatalog, String> {
     vehicle_builtin::catalog(records, &vehicle_builtin::models())
         .map_err(|problems| record::list_problems(&problems))

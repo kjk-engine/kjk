@@ -43,6 +43,9 @@ pub const SKY: &str = "sky:";
 /// `--stage wreck:<ship>` shows a ship that breaks up (`Stage::wreck`).
 pub const WRECK: &str = "wreck:";
 
+/// `--stage ship:<ship>` shows a ship from outside (`Stage::ship`).
+pub const SHIP: &str = "ship:";
+
 /// `--stage fleet:<body>` shows 64 ships and a station in front of a body (`Stage::fleet`).
 pub const FLEET: &str = "fleet:";
 
@@ -78,6 +81,9 @@ impl<'a> View<'a> {
         })
     }
 }
+
+/// A small module of KOTOR 2, for a stage with the ships of that game.
+const TSL_MODULE: &str = "001ebo";
 
 /// The id of the record of a ship. `name` is this id, or the name of one of kjk's ships.
 fn ship_id(name: &str) -> String {
@@ -138,7 +144,7 @@ pub fn is_area(name: &str) -> bool {
         crate::space_arena::NAME,
         crate::arena::SANDBOX,
     ];
-    let of_others = ["ja:", "arena:", "arena@", ROOMS, SKY, WRECK, FLEET];
+    let of_others = ["ja:", "arena:", "arena@", ROOMS, SKY, WRECK, SHIP, FLEET];
     !built.contains(&name)
         && !server_port::is_port(name)
         && !of_others.iter().any(|start| name.starts_with(start))
@@ -450,8 +456,20 @@ impl Stage {
         profile: Option<&crate::profile::LoadedProfile>,
         combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
+        let module = crate::arena::BASE_MODULE;
+        Self::space_of(discovery, module, anims, seats, profile, combat_modes)
+    }
+
+    /// The same with the scripts, the creatures and the ships of the game that has `module`.
+    fn space_of(
+        discovery: &Discovery,
+        module: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
         use crate::{arena, space_arena};
-        let module = arena::BASE_MODULE;
         let game = crate::installs::game_of_module_for(discovery, module, profile);
         let installer =
             Installer::open_with_profile(discovery, game, anims.clone(), true, profile)?
@@ -588,6 +606,42 @@ impl Stage {
                 .with_crafts(vec![wreck]),
             ..stage
         })
+    }
+
+    /// The space stage with a ship in the place of the courier, to look at it from outside. `ship`
+    /// is the id of its record, or the last part of it. A ship that only KOTOR 2 has is shown with
+    /// the ships of that game.
+    fn ship(
+        discovery: &Discovery,
+        ship: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        use crate::{arena, space_arena};
+        let mut why = format!("there is no vehicle `{ship}`");
+        for module in [arena::BASE_MODULE, TSL_MODULE] {
+            let anims = Arc::clone(&anims);
+            let stage = Self::space_of(discovery, module, anims, seats, profile, combat_modes);
+            let stage = match stage {
+                Ok(stage) => stage,
+                Err(error) => {
+                    why = error;
+                    continue;
+                }
+            };
+            let found = (stage.level.vehicles().vehicles())
+                .find(|own| own.name == ship || own.name.rsplit('/').next() == Some(ship))
+                .map(space_arena::whole);
+            if let Some(found) = found {
+                return Ok(Stage {
+                    level: (stage.level.clone()).with_crafts(vec![found]),
+                    ..stage
+                });
+            }
+        }
+        Err(why)
     }
 
     /// The pad of the space stage near a body of a star system, to look at that body. `view` is the
@@ -910,6 +964,9 @@ impl Stage {
             }
             _ if let Some(ship) = name.strip_prefix(WRECK) => {
                 Stage::wreck(discovery, ship, anims, seats, profile, combat_modes)
+            }
+            _ if let Some(ship) = name.strip_prefix(SHIP) => {
+                Stage::ship(discovery, ship, anims, seats, profile, combat_modes)
             }
             _ if let Some(view) = name.strip_prefix(FLEET) => {
                 Stage::fleet(discovery, view, anims, seats, profile, combat_modes)

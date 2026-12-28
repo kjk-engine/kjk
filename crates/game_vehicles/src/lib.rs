@@ -25,6 +25,7 @@ mod hud_parts;
 mod jumps;
 mod looks;
 mod moving;
+pub mod outside;
 mod pieces;
 mod riders;
 mod shots;

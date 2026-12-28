@@ -55,6 +55,7 @@ mod hull;
 mod inside;
 mod mount;
 mod object;
+mod outside;
 mod path;
 mod pilot;
 mod power;
