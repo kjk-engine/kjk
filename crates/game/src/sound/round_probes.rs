@@ -15,7 +15,7 @@ use sim::probe::{Checks, check};
 use super::echo_probes::{clip, jump};
 use super::round::{Floor, Rounds};
 use super::wall_probes::{FRAME_MS, doors, near, placed};
-use super::walls::{Before, Hearing, Place, Playing, Reach, Walls, Within};
+use super::walls::{Before, Hearing, Held, Place, Playing, Reach, Walls, Within};
 
 pub fn probes() -> Checks {
     vec![
@@ -33,6 +33,8 @@ pub fn probes() -> Checks {
         ("a door that opens lets a sound out", door_opens()),
         ("a sound inside a wall is heard in its room", in_the_wall()),
         ("the character hears, the camera turns", two_ears()),
+        ("the player's own hum stays in the middle", own_hum()),
+        ("a sound that runs along does not trail", runs_along()),
     ]
 }
 
@@ -423,5 +425,91 @@ fn two_ears() -> Result<String, String> {
             "the character beside the sound hears {clear:?}, behind the wall {hidden:?}; its \
              camera {off:.1}° from the doorway's corner"
         ),
+    )
+}
+
+/// The player's own hum, which is at the camera, while the camera runs along the
+/// far side of the wall from the character, the way round leading to it. The same
+/// hum of somebody else is heard from the doorway, and becomes the player's own
+/// halfway.
+fn own_hum() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let hears = |own: &dyn Fn(u32) -> bool| -> Vec<Reach> {
+        let mut walls = Walls::default();
+        (0..60)
+            .map(|frame| {
+                let eye = ground_point(3.0, frame as f32 * 0.08 - 5.0, 1.5);
+                let hearing = Hearing {
+                    eye,
+                    ..ground.hearing(true, ear())
+                };
+                let held = Held {
+                    name: "hum",
+                    who: Some(1),
+                    own: own(frame),
+                    place: near(eye),
+                    heard: true,
+                };
+                let now = f64::from(frame) * FRAME_MS;
+                walls.step(Some(&hearing), (now, false), &[], &[held]).1[0].1
+            })
+            .collect()
+    };
+    let own = hears(&|_| true);
+    let other = hears(&|_| false);
+    let taken = hears(&|frame| frame >= 30);
+    let stays = |heard: &[Reach]| heard.iter().all(|reach| *reach == Reach::default());
+    let moved = |heard: &[Reach]| {
+        heard
+            .iter()
+            .filter(|reach| reach.heard_at.is_some())
+            .count()
+    };
+    check(
+        stays(&own) && moved(&other) == 60 && moved(&taken[..30]) == 30 && stays(&taken[30..]),
+        format!(
+            "of 60 frames it is heard from elsewhere in {}, somebody else's in {}, one that \
+             becomes the player's in {}",
+            moved(&own),
+            moved(&other),
+            moved(&taken)
+        ),
+    )
+}
+
+/// Somebody 2 m beside the listener, last heard from a doorway 2 m off, is now in
+/// the clear, and both run at 5 m a second: how long until the sound is where they
+/// are.
+fn runs_along() -> Result<String, String> {
+    let ground = Ground::new()?;
+    let mut walls = Walls::default();
+    let mut there = None;
+    for frame in 0..100u32 {
+        let along = frame as f32 * 5.0 / 60.0 - 4.5;
+        let listener = ground_point(-5.0, along, 1.5);
+        let runner = ground_point(-3.0, along, 1.5);
+        let hearing = ground.hearing(true, listener);
+        if frame == 0 {
+            // After a pause every sound is at once where it belongs.
+            walls.step(Some(&hearing), (-FRAME_MS, false), &[], &[]);
+        }
+        let playing = Playing {
+            id: 1,
+            place: near(runner),
+            reach: Reach {
+                wall: 0.0,
+                heard_at: Some(Vec3::from_array(ground_point(-5.0, along + 2.0, 1.5))),
+            },
+        };
+        let now = f64::from(frame) * FRAME_MS;
+        let reach = walls.step(Some(&hearing), (now, false), &[playing], &[]).0[0];
+        if reach.heard_at.is_none() && there.is_none() {
+            there = Some(now);
+        }
+    }
+    let there = there.ok_or("it trails behind for as long as they run")?;
+    check(
+        (200.0..700.0).contains(&there),
+        format!("heard from its own place after {there:.0} ms"),
     )
 }

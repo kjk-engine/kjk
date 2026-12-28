@@ -37,7 +37,7 @@ const RAMP_MS: f32 = 300.0;
 /// thirds of it in this. Two ways round a pillar can be as long as each other.
 const TURN_MS: f32 = 100.0;
 /// A sound that no longer comes round is heard from its own place once it is
-/// this near to it (a share of how far off it is).
+/// this near to it (a share of how far off it is, a metre at least).
 const THERE: f32 = 0.02;
 /// The most sounds already playing whose lines are drawn in one frame. One
 /// that begins is always looked at first.
@@ -265,13 +265,14 @@ pub(super) struct Playing {
     pub reach: Reach,
 }
 
-/// A loop held this frame: its name, whose it is (if anyone's), where it is,
-/// and whether a wall can come before it now (it has a place in the world,
-/// within earshot).
+/// A loop held this frame: its name, whose it is (if anyone's), whether that is
+/// the player, whose own no wall hides, where it is, and whether a wall can come
+/// before it now (it has a place in the world, within earshot).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Held<'a> {
     pub name: &'a str,
     pub who: Option<u64>,
+    pub own: bool,
     pub place: Place,
     pub heard: bool,
 }
@@ -286,6 +287,8 @@ struct Hidden {
     drawn: Option<Drawn>,
     /// Since which frame they are due to be drawn again.
     due: Option<u64>,
+    /// Where the sound itself was in the last frame (metres).
+    stood: Option<Vec3>,
 }
 
 struct Drawn {
@@ -431,6 +434,11 @@ impl Walls {
         for (at, (held, &place)) in loops.iter().zip(&places).enumerate() {
             let same = self.loops.get_mut(held.name).expect("placed above");
             let hidden = &mut same[place].hidden;
+            if held.own {
+                // It may have been someone else's until now.
+                *hidden = Hidden::new(Reach::default());
+                continue;
+            }
             if !held.heard {
                 continue;
             }
@@ -518,6 +526,7 @@ impl Hidden {
             round: None,
             drawn: None,
             due: None,
+            stood: None,
         }
     }
 
@@ -552,6 +561,8 @@ impl Hidden {
         if self.drawn.is_none() {
             return self.now;
         }
+        let own = Vec3::from_array(place.at);
+        let stood = self.stood.replace(own).unwrap_or(own);
         if passed == f32::INFINITY {
             self.arrive(ear, place);
             return self.now;
@@ -559,7 +570,13 @@ impl Hidden {
         let to = self.reached(ear, place);
         let by = passed / RAMP_MS;
         self.now.wall += (to.way.wall - self.now.wall).clamp(-by, by);
-        let own = Vec3::from_array(place.at);
+        if to.round.is_none()
+            && let Some(at) = &mut self.now.heard_at
+        {
+            // On the way back to the sound it goes along with it. It would trail
+            // behind one that runs with the listener for as long as both run.
+            *at += own - stood;
+        }
         self.now.heard_at = match (self.now.heard_at, to.round) {
             (None, None) => None,
             (now, to) => {
@@ -574,7 +591,7 @@ impl Hidden {
                 let far = ear.distance(now);
                 let far = far + (away - far) * part;
                 let heard_at = ear + from * far;
-                let there = to.is_none() && heard_at.distance(own) <= THERE * away;
+                let there = to.is_none() && heard_at.distance(own) <= THERE * away.max(1.0);
                 (!there).then_some(heard_at)
             }
         };

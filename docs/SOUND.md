@@ -58,7 +58,8 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   2 m away.
 - **Saber hums** play from the middle of the drawn blades
   (`scene::DrawnBlades`), or from the bearer's position if none is drawn. JA
-  always uses the bearer's position. The player's own hum stays at the camera.
+  always uses the bearer's position. The player's own hum stays at the camera, and
+  walls don't affect it (`Hold::own`).
 - **Beds** (music, ambience, a movie's sound) are held every frame too,
   heard alike in both ears at a gain: one begun fades in, one let go fades
   out, a new gain is glided to, each over its fade; one played to its end
@@ -268,7 +269,8 @@ and it is less muffled than the first. All values are kjk's own.
   still sounds like it comes through the wall.
 - **Transitions**: the muffling changes over 300 ms. The direction and the
   distance change separately, with a time constant of 100 ms, so a sound that
-  changes sides does not pass through the listener.
+  changes sides does not pass through the listener. While a sound returns from a
+  doorway to its real position, it moves along with its source.
 - **Out of earshot**: voices keep running while their speaker is out of earshot.
   They then lose the doorway position and play from the speaker again. When the
   player takes control of a character, that character's voice also loses its

@@ -447,20 +447,17 @@ fn sound(
         if !f.saber.on || !f.alive() || f.saber.thrown.is_some() || hidden {
             continue;
         }
-        // Walls are looked for in front of the body: a blade can stick into
-        // one.
-        let (at, core) = match eye {
-            Some(eye) if me == Some(entity.id) => (eye, eye),
-            _ => {
-                let body = Vec3::from_array(crate::sound::chest_at(entity.position)) / UNIT;
-                let blade = middle_of_blades(entity.id, &wielders, &drawn).map(|at| at / UNIT);
-                let stands = Vec3::from_array(entity.position) / UNIT;
-                (blade.unwrap_or(stands), body)
-            }
-        };
+        // The player's own is where the listener is. For the others, walls are
+        // looked for in front of the body: a blade can stick into one.
+        let own = eye.filter(|_| me == Some(entity.id));
+        let at = own.unwrap_or_else(|| {
+            let blade = middle_of_blades(entity.id, &wielders, &drawn);
+            blade.unwrap_or(Vec3::from_array(entity.position)) / UNIT
+        });
         loops.0.push(Hold {
             who: Some(u64::from(entity.id.0)),
-            core: Some(core),
+            core: Some(Vec3::from_array(crate::sound::chest_at(entity.position)) / UNIT),
+            own: own.is_some(),
             ..Hold::at(blades.setup.of(saber).0[1].clone(), at)
         });
     }

@@ -126,6 +126,7 @@ fn moving_loop() -> Result<String, String> {
         let held = Held {
             name: "hum",
             who: None,
+            own: false,
             place: near(at),
             heard: true,
         };
@@ -214,6 +215,7 @@ fn turns() -> Result<String, String> {
             Held {
                 name: "hum",
                 who: None,
+                own: false,
                 place: near(at),
                 heard: true,
             }

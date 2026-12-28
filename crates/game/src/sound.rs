@@ -237,6 +237,9 @@ pub struct Hold {
     pub rate: f64,
     /// A sound object's, which may stand inside a wall (`walls::open_side`).
     pub object: bool,
+    /// The player's own, which is where the listener is: no wall hides it, and
+    /// it comes round none.
+    pub own: bool,
 }
 
 impl Hold {
@@ -250,6 +253,7 @@ impl Hold {
             gain: 1.0,
             rate: 1.0,
             object: false,
+            own: false,
         }
     }
 }
@@ -1178,6 +1182,7 @@ fn mix(
             walls::Held {
                 name: &hold.name,
                 who: hold.who,
+                own: hold.own,
                 place: Place {
                     at,
                     core,

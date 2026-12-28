@@ -222,6 +222,7 @@ fn numbers() -> Result<String, String> {
         .map(|(who, at)| Held {
             name: "hum",
             who,
+            own: false,
             place: near(at),
             heard: true,
         });
