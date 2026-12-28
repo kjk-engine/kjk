@@ -3396,8 +3396,16 @@ impl<'t> Spawner<'t> {
                 .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir))
                 .as_ref()?;
             let alpha = |texel: usize| small.rgba[4 * texel + 3];
-            let solid = crate::leaf_outline::Solid::of(small.width, small.height, alpha, LEAF_CUT)?;
-            let mesh = solid.cut_out((&part.positions, &part.uv1, &part.indices));
+            let sheet = (&part.positions[..], &part.uv1[..], &part.indices[..]);
+            let size = (small.width, small.height);
+            let (width, height, texels, cut) = crate::leaf_outline::coarse(size, alpha, LEAF_CUT, sheet)?;
+            let solid = crate::leaf_outline::Solid::of(width, height, |texel| texels[texel], cut)?;
+            let mesh = solid.cut_out(sheet);
+            bevy::log::info!(
+                "leaves: {name} stands in the rays' structures as {} triangles for its {}, {width} by {height} texels",
+                mesh.2.len() / 3,
+                part.indices.len() / 3,
+            );
             let light = lighting.self_illum;
             let tris = build_ray_tris(
                 &mesh.0, &mesh.1, &mesh.2, Mat4::IDENTITY, Some(small), None, light, part.diffuse, false,

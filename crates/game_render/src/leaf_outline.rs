@@ -17,6 +17,64 @@ pub struct Solid {
 /// triangle with more keeps its whole shape.
 const COPIES: f32 = 64.0;
 
+/// The length in metres that a texel of an outline stands for at least. The
+/// edge of a sun's shadow is wider than this a few metres behind a leaf, so
+/// finer outlines only make more triangles.
+const LEAST_TEXEL_M: f32 = 0.04;
+
+/// The alpha of a texture made smaller, so that a texel of it is at least
+/// `LEAST_TEXEL_M` long on the triangles `indices` of a mesh: the width, the
+/// height, the alpha, and the least alpha that counts as solid. The share of
+/// the texture that is solid stays the same, so thin leaves do not vanish.
+/// `None` when the triangles show too little of it to have an outline.
+pub fn coarse(
+    (mut width, mut height): (usize, usize),
+    alpha: impl Fn(usize) -> u8,
+    cut: u8,
+    (positions, uv, indices): (&[[f32; 3]], &[[f32; 2]], &[u32]),
+) -> Option<(usize, usize, Vec<u8>, u8)> {
+    let (mut metres, mut copies) = (0.0f64, 0.0f64);
+    for triangle in indices.as_chunks::<3>().0 {
+        let corner = |i: u32| {
+            let at = Vec3::from_array(*positions.get(i as usize)?);
+            Some((at, Vec2::from_array(*uv.get(i as usize)?)))
+        };
+        if let [Some(a), Some(b), Some(c)] = triangle.map(corner) {
+            metres += f64::from((b.0 - a.0).cross(c.0 - a.0).length());
+            copies += f64::from((b.1 - a.1).perp_dot(c.1 - a.1).abs());
+        }
+    }
+    if metres <= 0.0 || copies <= 0.0 {
+        return None;
+    }
+    let side = (metres / copies).sqrt() as f32;
+    let mut texels: Vec<u8> = (0..width * height).map(alpha).collect();
+    let solid = texels.iter().filter(|&&a| a >= cut).count();
+    let share = solid as f32 / texels.len().max(1) as f32;
+    while side / (width.max(height) as f32) < LEAST_TEXEL_M {
+        let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+        if (w, h) == (width, height) {
+            return None;
+        }
+        let (dx, dy) = (width / w, height / h);
+        texels = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w * dx, i / w * dy);
+                let sum: usize = (0..dx * dy)
+                    .map(|k| usize::from(texels[(y + k / dx) * width + x + k % dx]))
+                    .sum();
+                (sum / (dx * dy)) as u8
+            })
+            .collect();
+        (width, height) = (w, h);
+    }
+    let mut sorted = texels.clone();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    let kept = ((share * texels.len() as f32).round() as usize).clamp(1, texels.len());
+    let cut = sorted[kept - 1].max(1);
+    Some((width, height, texels, cut))
+}
+
 impl Solid {
     /// The parts of a texture of `width` by `height` texels whose alpha is at
     /// least `cut`. `None` when it is solid or clear everywhere.
@@ -212,6 +270,25 @@ mod tests {
                     || (near(x, 5.99, 7.01) && near(y, 5.99, 7.01))
             );
         }
+    }
+
+    #[test]
+    fn a_small_sheet_takes_a_coarser_outline_of_the_same_share() {
+        // Stripes of leaves, one texel of four wide, on a 64 by 64 texture.
+        let alpha = |i: usize| if i % 64 % 32 < 8 { 255 } else { 0 };
+        let (positions, uv, indices) = sheet();
+        for (size, side) in [(8.0f32, 64), (1.0, 8)] {
+            let positions = positions.map(|p| p.map(|c| c * size / 2.0));
+            let sheet = (&positions[..], &uv[..], &indices[..]);
+            let (width, height, texels, cut) = coarse((64, 64), alpha, 128, sheet).unwrap();
+            assert_eq!((width, height), (side, side));
+            let solid = texels.iter().filter(|&&a| a >= cut).count();
+            assert_eq!(solid * 4, width * height);
+            assert!(size / 2.0 / width as f32 >= LEAST_TEXEL_M);
+        }
+        // A blade of grass throws no shadow of its own.
+        let positions = positions.map(|p| p.map(|c| c * 0.01));
+        assert!(coarse((64, 64), alpha, 128, (&positions, &uv, &indices)).is_none());
     }
 
     #[test]
