@@ -359,7 +359,7 @@ fn of_the_games() -> Result<String, String> {
         records.add(space_kotor::records(game)?)?;
         let catalog = checked(&records)?;
         let own = |name: &str| name.starts_with("kjk.space:");
-        let short = catalog.power_warnings(own);
+        let short = catalog.warnings(own);
         if !short.is_empty() {
             return Err(short.join("\n"));
         }
