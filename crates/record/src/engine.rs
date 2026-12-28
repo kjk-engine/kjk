@@ -38,6 +38,28 @@ pub const ENGINE_INTERFACES: [&str; 11] = [
     mod_abi::view_vehicle::VIEW_VEHICLE_CAPABILITY,
 ];
 
+/// The interfaces of [`ENGINE_INTERFACES`] that a later version of kjk will not have any more, each
+/// with that version. When a new version of an interface comes out, the old one stays for at least
+/// two years. It is in this list for the whole last release that has it.
+const LEAVING: &[(&str, &str)] = &[];
+
+/// What the author of a mod that needs `interfaces` should know about their future.
+pub fn leaving(interfaces: &[String]) -> Vec<String> {
+    leaving_of(LEAVING, interfaces)
+}
+
+/// [`leaving`] with a list of its own, for a check.
+pub fn leaving_of(list: &[(&str, &str)], interfaces: &[String]) -> Vec<String> {
+    let told = |needed: &String| {
+        let (_, version) = list.iter().find(|(name, _)| name == needed)?;
+        Some(format!(
+            "The mod needs `{needed}`, and kjk {version} will not have it any more. Move the mod to a newer version of `{}`",
+            name(needed)
+        ))
+    };
+    interfaces.iter().filter_map(told).collect()
+}
+
 /// The interface that says that a session has `game`.
 pub fn game_interface(game: Game) -> &'static str {
     match game {
