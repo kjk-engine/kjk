@@ -1,6 +1,6 @@
-"""Fit and cut MakeHuman's ponytail01 on Bastila's head."""
+"""Bastila's hair: MakeHuman's ponytail01 fitted to her head in front of the crown, and the parting of `parting.py` and the two ponytails of `tails.py` behind it."""
 import numpy as np
-from scipy.interpolate import CubicSpline, PchipInterpolator
+from scipy.interpolate import CubicSpline, PchipInterpolator, RegularGridInterpolator
 from scipy.ndimage import gaussian_filter, gaussian_filter1d
 from scipy.spatial import cKDTree
 
@@ -159,7 +159,7 @@ def pulled(hair, s, rng, tie=TIE, start=0., loose=228, fit=None, under=1.8, high
     # Broad locks lie side by side like roof tiles.
     for a in np.r_[np.arange(-10.6, 10.7, 1.15)]:
         side = np.sign(a)*ramp(0, 1.2, abs(a))
-        # On her right the sweep covers the hair above the ear, so the locks start under it there.
+        # In front of the ear they start under other hair.
         low = bool(halo or ears) and abs(a) > 7.8
         layers.lock(hair, s, a+rng.normal(0,.15), rng.uniform(18,32), rng.uniform(*root)+(.12+.04*rng.random())*(bool(halo) and low and a < 0), rng.uniform(.86,1), f'root{rng.integers(5)}', rng,
                     across=4, along=40 if abs(a) < 7 else 28, lift=rng.uniform(*broad), dome=3., tilt=-1.3*side+.15*rng.normal(), drift=rng.normal(0,.45)-.6*side*ramp(3,6,abs(a)),
@@ -193,9 +193,14 @@ ramp = layers.ramp
 OVER_EAR = [(73,24,56),(79,18,44),(86,11,28),(92,4,12),(93.5,-5,-4),(90,-17,-17),(82,-33,-31),(68,-52,-46),(48,-69,-57),(24,-81,-65)]
 
 
-def over_ears(hair, rng, tie=TIE, fit=None, before=()):
+def pull(tie, sign):
+    """How far the end of a strand moves to reach its tie. `tie` is one move for both sides, or a dictionary with one for each side."""
+    return tie[sign] if isinstance(tie, dict) else tie
+
+
+def over_ears(hair, rng, tie=TIE, fit=None, before=(), most=None):
     """Thin strands that sag over the top of each ear. Each takes a slightly different way, so the hair ends there in a soft edge.
-    `before` holds places in front of the way, so that the strands start under other hair."""
+    `before` holds places in front of the way, so that the strands start under other hair. `most` is how high they lie at most."""
     way = np.array([*before, *OVER_EAR], float)
     base = layers.even(way if fit is None else fit(way), 120)
     for sign in (-1, 1):
@@ -212,13 +217,16 @@ def over_ears(hair, rng, tie=TIE, fit=None, before=()):
                 p[:,1] -= rng.uniform(4,20)*ramp(.36,.56,j)*ramp(1,.72,j)
                 p[:,2] += 5*ramp(.42,.56,j)*ramp(1,.72,j)
             p[:,1] += layers.blend(m, 3, rng, .8)
-            p += tie*ramp(.5,1,j)[:, None]
+            p += pull(tie, sign)*ramp(.5,1,j)[:, None]
             if fit is not None:
                 p = lifted(hair, p, 2.5, (2.,))
             d, q, n = hair.closest(p)
             high = (.8+rng.uniform(1.,3.))*ramp(0,.2,(j-first)/(last-first))+.4
             p += n*np.maximum(high-d, 0)[:, None]
-            face = unit(n+[sign*.4,.2,0])
+            if most is not None:
+                p = smooth(p-n*(np.clip(d-most-high, 0, 14)*ramp(.80,.55,j))[:, None], 1.)
+            # The top of the ear faces up. Strands that took their light from it shone as a bright patch in the dark hair around them.
+            face = unit(n+[sign*.4,.2,0]) if most is None else unit(head_normal(p)+[sign*.3,0,0])
             along = np.gradient(p, axis=0)
             width = rng.uniform(7,12) if not soft else rng.uniform(5,8)
             card = f'free{rng.integers(3,7)}' if not soft else f'lock{rng.integers(2)}'
@@ -229,9 +237,10 @@ def over_ears(hair, rng, tie=TIE, fit=None, before=()):
 EAR_EDGE = [(70,24,67),(76,15,57),(81,6,44),(86,-1,30),(90,-4,15),(92,-10,1),(90,-20,-12),(82,-34,-27),(69,-51,-43),(48,-68,-56),(26,-80,-64)]
 
 
-def drape(hair, s, rng, count, tie=TIE, fit=None, bare=False):
+def drape(hair, s, rng, count, tie=TIE, fit=None, bare=False, calm=False):
     """Strands that start under the hair at the temple, run back along the lower edge of the hair and touch the top of the ear. Each lies at another height, so the edge is uneven and soft.
-    `bare` means that no hair covers their start, so there their hairs start one after another."""
+    `bare` means that no hair covers their start, so there their hairs start one after another. With `calm` the light falls on them as on
+    the side of the head, and not as on the ear below them."""
     way = np.array(EAR_EDGE, float)
     base = layers.even(way if fit is None else fit(way), 120)
     for sign in (-1, 1):
@@ -248,7 +257,7 @@ def drape(hair, s, rng, count, tie=TIE, fit=None, bare=False):
             # In front of the ear they spread out farther down and cover the hairline there.
             p[:,1] += -low*bow-deep*ramp(-.02,.16,j)*ramp(.42,.12,j)*1.15+layers.blend(m, 3, rng, 1.5)*bow
             p[:,0] += rng.uniform(0,2.5)*bow-.12*low*bow
-            p = p*[sign,1,1]+tie*ramp(.5,1,j)[:, None]
+            p = p*[sign,1,1]+pull(tie, sign)*ramp(.5,1,j)[:, None]
             d, q, n = hair.closest(p)
             face = unit(n*.6+[sign*.9,.25,.05])
             high = .5+(.8+rng.uniform(.3,1.8))*ramp(0,.15,(j-first)/(last-first))
@@ -264,6 +273,8 @@ def drape(hair, s, rng, count, tie=TIE, fit=None, bare=False):
                 p = p+n*np.clip(.35-d, 0, 6)[:, None]
                 p = np.stack([gaussian_filter1d(x, .8, mode='nearest') for x in p.T], 1)
                 face = unit(top+(face-top)*ramp(.12,.42,j)[:, None])
+            if calm:
+                face = unit(head_normal(p)+[sign*.3,0,0])
             layers.ribbon(hair, p, unit(np.cross(np.gradient(p, axis=0), face)), face, (rng.uniform(5,8) if soft else rng.uniform(7,11))*(1-.3*j), f'lock{int(rng.random() < .5)}' if soft else f'free{rng.integers(3,7)}',
                           across=1, part=int(soft), strand=(0 if bare else .05+first*.3, .9*last))
 
@@ -296,12 +307,6 @@ def on_ears(hair, rng, count=13, fit=None):
                           strand=(.1+first*.3, .8*last))
 
 
-# The side sweep runs from her left temple over the forehead and the right temple to the top of the right ear.
-# These are the places of its lower and its upper edge.
-SWEEP_LOW = [(67,32,74),(57,46,90),(45,55,101),(28,60,108),(8,58,112),(-12,53,112),(-31,46,106),(-47,37,95),(-60,27,82),(-70,18,68),(-79,9,52),(-87,1,34),(-91,-8,14),(-90,-18,-4)]
-SWEEP_HIGH = [(66,40,74),(58,54,87),(46,66,97),(30,77,102),(9,85,103),(-12,88,100),(-32,82,96),(-49,71,87),(-62,58,75),(-73,45,62),(-82,36,44),(-89,27,24),(-92,16,4),(-91,3,-14)]
-
-
 def rest(s, p, gap, share=1.):
     """Lifts points off the hair under them, so that they lie at least `gap` above it. Also gives that hair's normal and the height before."""
     a, t = np.meshgrid(np.linspace(-13, 13, 420), np.linspace(0, .6, 260), indexing='ij')
@@ -314,121 +319,159 @@ def rest(s, p, gap, share=1.):
     return p+out*(np.maximum(0, gap-high)*share)[..., None], out, high
 
 
-def fringe(hair, s, rng):
-    """The hair that falls to the side over the forehead."""
-    low, high = (layers.even(np.array(q, float), 61) for q in (SWEEP_LOW, SWEEP_HIGH))
-    # The lower edge wanders a little.
-    low += unit(high-low)*(layers.blend(61, 9, rng, 1.5)*ramp(0, 6, np.arange(61)))[:, None]
-    u = np.linspace(0, 1, 13)[:, None]
-    p = low[None]*(1-u[..., None])+high[None]*u[..., None]
-    for _ in range(3):
-        _, q, n = hair.closest(p)
-        p = q+n*6*np.sin(np.pi*.5*u)[..., None]
-    _, q, n = hair.closest(p)
-    t = np.linspace(0, 1, q.shape[1])[None]
-    # It is thin at both ends, and its lower edge lies on the skin. Its upper edge lies in the fold under the hair over the forehead.
-    thick = .3+(.3+6.6*np.sin(np.pi*np.clip(u*.8, 0, 1))**1.35)*np.sin(np.pi*(.10+.80*t))**.6
-    p = q+n*thick[..., None]
-    side = ramp(.42, .62, t)*np.ones_like(u)
-    p, out, high = rest(s, p, 1.5+2.4*np.sin(np.pi*np.clip(u*.85+.08, 0, 1)), side)
-    n = unit(n+out*side[..., None])
-    # The hair over the forehead and at the side rolls over the upper part of the sweep, so the sweep comes out from under it everywhere.
-    under = np.maximum(ramp(.58, .90, u)*ramp(.95, .82, t), ramp(.09, .02, t))
-    p = p-out*(under*(3.2+np.maximum(0, high)))[..., None]
-    p = np.stack([gaussian_filter(x, (.9, 1.6), mode='nearest') for x in np.moveaxis(p, -1, 0)], -1)
-    w = layers.Sheet(p, 0, lambda g: n)
-    rows = len(p)-1
-    # The closed layer ends some millimetres above the lower edge. Below it there are only thin pieces and single hairs, so no rim shows.
-    layers.shell(hair, w, 2.6, rows*.96, 'shell1', across=9, along=30, drop=.9, start=.0, end=.66, bunch=1)
-    for a in np.linspace(2.5, rows*.95, 11):
-        layers.lock(hair, w, a, rng.uniform(11,16), rng.uniform(0,.04), rng.uniform(.80,1), f'root{rng.integers(3,5)}', rng, across=3, along=24,
-                    lift=rng.uniform(.6,1.5), dome=1.2, tilt=.4, drift=rng.normal(0,.5), wave=.35, rise=.1, fall=.3, end_lift=.5, skip=.04)
-    for j in range(34):
-        # Every third piece lies at the lower edge.
-        a, t0 = rng.uniform(.5, 2.6) if j%3 == 0 else rng.uniform(1.5, rows), rng.uniform(0,.5)
-        layers.lock(hair, w, a, rng.uniform(7,13), t0, min(1, t0+rng.uniform(.36,.55)), f'free{rng.integers(3,7)}', rng, across=2, along=16,
-                    lift=rng.uniform(.4,1.0) if a < 2.6 else rng.uniform(1.0,3.0), dome=.9 if a > 2.6 else .4, drift=rng.normal(0,1.2), wave=.7, rise=.2, fall=.35, end_lift=.4)
-    # Along the lower edge fine hairs lie on the skin. They run almost the same way as the sweep and go under its lowest strands.
-    # At her left temple, where the sweep grows out of the skin, some start up to 13 millimetres in front of it.
-    step = float(np.linalg.norm(w.at(np.zeros(9), np.linspace(.1,.9,9))-w.at(np.ones(9), np.linspace(.1,.9,9)), axis=1).mean())
-    for j in range(84):
-        t0 = .70*rng.random()**1.5
-        far = (3.4+9*ramp(.20,.02,t0))*rng.random()**2.2+.8*rng.random()
-        long = rng.uniform(20,36)*ramp(-.05,.18,t0)+rng.uniform(10,16)+1.2*far
-        k = np.linspace(0, 1, 6)
-        tt = np.minimum(t0+long*k/w.length(0), 1)
-        up = -far+(far+rng.uniform(1.5,5))*k**.9
-        edge = w.at(np.zeros(6), tt)
-        path = np.where((up > 0)[:, None], w.at(np.maximum(up, 0)/step, tt), edge+(edge-w.at(np.ones(6), tt))*(np.maximum(-up, 0)/step)[:, None])
-        d, q, nn = hair.closest(path)
-        path = q+nn*np.where(up < 1, np.clip(d, .3, .35+.5*k), np.maximum(d, .5)+.5)[:, None]
-        path = np.stack([gaussian_filter1d(x, .7, mode='nearest') for x in path.T], 1)
-        _, _, nn = hair.closest(path)
-        card = 'baby' if j%3 else 'lock1'
-        layers.ribbon(hair, path, np.cross(np.gradient(path, axis=0), nn), nn, rng.uniform(2.5,5) if card == 'baby' else rng.uniform(3,6), card, flip=rng.random() < .5, strand=(.0, .5))
-    # Longer single hairs follow the lower edge.
-    for _ in range(46):
-        a, t0 = rng.uniform(-.8, 1.4), rng.uniform(0,.75)
-        k = np.linspace(0, 1, 8)
-        tt = np.minimum(t0+rng.uniform(.14,.34)*k, 1)
-        aa = a+rng.normal(-.1,.6)*k
-        path = w.at(np.maximum(aa, 0), tt)+(w.at(np.zeros(8),tt)-w.at(np.ones(8),tt))*np.maximum(-aa,0)[:, None]
-        d, q, nn = hair.closest(path)
-        path = path+nn*(np.maximum(.4-d, 0)+.3+rng.uniform(.4,1.4)*np.sin(np.pi*k))[:, None]
-        layers.ribbon(hair, path, np.cross(np.gradient(path, axis=0), nn), nn, rng.uniform(4,7), f'fly{rng.integers(1,4)}', strand=(t0, tt[-1]))
-    layers.flyaways(hair, w, rng, 38, (1, rows), (.0,.75), reach=(30,70), lift=(.8,1.8), arc=(.5,2.2), width=(6,10), wild=.15)
-    return w
+# How high the surface of the hair may stand over the skin, by row and by the share of the way to the tie. It rises in a straight slope from the forehead
+# to the clasp and lies close to the head at the sides, like the hair of the original model.
+LOW_ROWS, LOW_PLACES = [0,3,5,7,9,11,13], [0,.04,.085,.17,.25,.33,.42,.5,1]
+LOW = [[0,6.5,10,14,17.5,20,19,17,15], [0,6,9.5,13,16,18,17.5,16,14], [0,5,7.5,10,12,13.5,13.5,13,12], [0,3.5,5,6.5,8,9,10,10,10],
+       [0,2.6,3.6,4.6,5.6,7,8,9,9], [0,2,3,4,5,6,7,8,8], [0,2,3,4,5,6,7,8,8]]
 
 
-def temple(hair, s, rng, sweep):
-    """Loose locks at both temples that hang in front of the ears in long thin curves. On her right they are the lowest hair of the sweep, which
-    leaves it at the temple and falls down. On her left they come out from under the hair above the temple."""
-    right = np.array([(-70,17,70),(-76,2,62),(-80,-16,56),(-79,-40,51),(-76,-64,49),(-73,-90,50),(-70,-118,53),(-65,-142,58)], float)
-    left = np.array([(62,57,83),(68,46,75),(75,28,66),(81,4,59),(83,-18,55),(82,-40,53),(78,-62,53),(75,-86,56),(75,-110,60)], float)
+def lowered(hair, s):
+    """The same surface, pressed down to the heights of `LOW`. The rows behind the ears stay as they are."""
+    rows, places = s.p.shape[:2]
+    a, t = np.meshgrid(np.minimum(abs(s.first+s.step*np.arange(rows)), 13), np.linspace(0, 1, places), indexing='ij')
+    most = RegularGridInterpolator((LOW_ROWS, LOW_PLACES), np.array(LOW, float))(np.stack([a, t], -1))
+    d, q, n = hair.closest(s.p)
+    soft = np.minimum(1.5, .25*most+1e-3)
+    high = -soft*np.logaddexp(-d/soft, -most/soft)
+    move = gaussian_filter(np.minimum(high-d, 0)*ramp(14.5, 12.5, abs(s.first+s.step*np.arange(rows)))[:, None], (.8, 1.), mode='nearest')*ramp(0, .02, t)
+    n = np.stack([gaussian_filter(x, (1.5, 2.), mode='nearest') for x in np.moveaxis(n, -1, 0)], -1)
+    return layers.Sheet(s.p+unit(n)*move[..., None], s.first, head_normal, s.step)
+
+
+def smooth(p, much):
+    return np.stack([gaussian_filter1d(x, much, mode='nearest') for x in p.T], 1)
+
+
+def laid(hair, p, high, turns=6):
+    """Moves the points of a strand to the height `high` over the skin."""
+    for _ in range(turns):
+        d, q, n = hair.closest(p)
+        p = smooth(p+n*(high-d)[:, None], .7)
+    d, q, n = hair.closest(p)
+    return p+n*np.maximum(high-d, 0)[:, None], n
+
+
+# Thin strands leave the hair over her left eye, cross the forehead and end in the hair of her right temple. Sideways and up, from the root to the tip.
+ACROSS = [[(37,88),(31,76),(21,65.5),(5,56.5),(-14,49.5),(-34,43),(-52,35),(-66,24),(-75,11)],
+          [(41,85),(35,72.5),(26,60.5),(11,49),(-8,40.5),(-28,33),(-46,23.5),(-61,10),(-72,-8)]]
+
+
+def across(hair, s, rng):
+    """The strands that lie across the forehead. Each is a thin lock with a few single hairs beside it."""
+    m = 15
+    k = np.linspace(0, 1, m)
+    for j, points in enumerate(ACROSS):
+        way = np.array([(x, y, 104-.0085*x*x) for x, y in points], float)
+        base = layers.even(way, m)
+        # Width, card, part, how far it strays, how much of the way it goes. The first card of each is closed, so that the skin does not show through the strand.
+        plan = [(8.5,'free3',0,0,1.),(6.5,'lock0',1,.5,.95),(6,'lock1',1,1.3,1.),(4,'fly2',1,2.6,.95)] if j == 0 else \
+               [(7.0,'free4',0,0,.97),(5.0,'lock0',1,.6,1.),(4,'fly3',1,2.4,1.)]
+        for i, (width, card, part, stray, share) in enumerate(plan):
+            p = np.stack([np.interp(k*share, k, x) for x in base.T], 1)
+            p[:,1] += stray*layers.blend(m, 3, rng, .9)*ramp(.05, .3, k)+.8*rng.normal()*(i > 0)
+            # The strand bows off the forehead, and its shadow falls on the skin.
+            high = 1.6+.25*i+(2.6+.5*j)*np.sin(np.pi*np.clip(k*1.05, 0, 1))**1.2
+            p, n = laid(hair, p, high)
+            # Its root lies on the hair, and its tip runs into the hair of the temple.
+            p, top, over = rest(s, p, 1.7+.25*i, np.maximum(ramp(.30, .16, k), ramp(.80, .92, k)))
+            p = smooth(p, 1.)
+            # The light comes from above, and the original's strands are dark. So the strand takes its light as if it faced a little downwards.
+            layers.ribbon(hair, p, np.cross(np.gradient(p, axis=0), n), unit(n+np.array([0,-.9,0])), width*(.55+.45*ramp(0, .15, k))*(1-.72*k**2), card, part=part, curl=.10, strand=(.12, .95), flip=i%2 == 1,
+                          span=(.08, .62) if i < 3 else (0, 1))  # the darker upper part of the cards, because the light falls on it as on the bare forehead
+
+
+# Pointed strands that hang from the hairline beside her left eye. The first number is the width at the root.
+BESIDE_EYE = [(10.5, [(41,75,97),(47,63,94),(52,49,93),(55.5,31,95),(58,11,94),(59,-9,92),(58.5,-27,89),(57,-43,87)]),
+              (12, [(52,68,89),(57,55,87),(61.5,39,85),(64.5,19,85),(66,-3,84),(66,-24,81),(64.5,-43,79),(62,-59,78)]),
+              (9.0, [(59,58,80),(64,44,77),(67.5,26,76),(69.5,7,76),(70,-9,74),(69,-22,72)])]
+
+
+def beside_eye(hair, s, rng):
+    m = 11
+    k = np.linspace(0, 1, m)
+    for width, points in BESIDE_EYE:
+        base = layers.even(np.array(points, float), m)
+        for i, (card, wide, stray, share) in enumerate([('free3', 1., 0, 1.), ('lock0', .75, .5, .92), ('lock1', .8, 1.3, .84), ('fly2', .6, 2.6, .97)]):
+            p = np.stack([np.interp(k*share, k, x) for x in base.T], 1)
+            p += np.array([.35,0,.9])*(stray*layers.blend(m, 3, rng, .9)*ramp(.1, .5, k))[:, None]
+            d, q, n = hair.closest(p)
+            high = 1.4+.3*i+4.2*ramp(.12, .6, k)
+            p = p+n*(high-d)[:, None]*np.maximum(ramp(.5, .2, k), d < high)[:, None]
+            p = rest(s, p, 1.5+.3*i, ramp(.34, .16, k))[0]
+            p = smooth(p, 1.)
+            face = unit(n*(1-ramp(.1, .6, k))[:, None]+np.array([.62,.05,.78])*(.3+ramp(.1, .6, k))[:, None])
+            side = unit(np.cross(np.gradient(p, axis=0), face))
+            hair.tress = mesh.LOCK
+            layers.ribbon(hair, p, side, face, width*wide*(.6+.4*ramp(0, .2, k))*(1-.80*k**1.5), card, across=2 if i == 0 else 1, part=int(i > 0), swing=.75*ramp(.30, .95, k), curl=.12, span=(.12, 1) if i == 0 else (0, 1))
+            hair.tress = 0
+
+
+def temple(hair, s, rng):
+    """A long lock hangs in front of each ear and ends in a point under the jaw. It comes out from under the hair above the temple, and a few thin strands lie around it."""
+    right = np.array([(-60,62,82),(-67,48,75),(-74,30,66),(-80,7,58),(-82,-17,53),(-82,-41,50),(-79,-66,49),(-74,-94,51),(-68,-124,56)], float)
+    left = right*[-1,1,1]+[.5,-1,0]
     # Outwards, forwards at the temple, forwards at the tip, width, card, part, share of the way.
-    # Together the full locks make a soft curtain that is about 25 millimetres wide and reaches the front edge of the ear.
-    full = [(.2,-9,-6,9,'free0',0,.62),(.5,-5,-3,8,'free1',0,.74),(.3,-12,-9,10,'free2',0,.55),(.4,-7,-2,8,'free1',0,.66),(.8,-17,-14,10,'free0',0,.60),
-            (1.0,-14,-10,9,'free2',0,.72),(.7,-22,-19,10,'free1',0,.48),(1.2,-19,-15,8,'free0',0,.66),(.9,-25,-21,9,'free2',0,.42)]
-    thin = [(1.2,1,2,8,'lock0',1,1),(1.0,-5,-5,9,'lock0',1,.88),(.8,4,6,7,'lock1',1,.72),(1.6,8,12,7,'lock1',1,.95),(2.2,-12,-15,9,'lock0',1,.92),(.4,2,7,8,'lock0',1,.60),
-            (2.0,-22,-23,9,'lock0',1,.66),(1.6,-27,-25,8,'lock1',1,.52),(1.4,-2,4,8,'lock0',1,.80),(1.9,-17,-19,9,'lock0',1,.78),(2.4,-8,-11,9,'lock0',1,.70),
-            (1.8,-20,-16,8,'lock1',1,.96),(1.3,-10,-7,8,'lock0',1,1),(2.1,-15,-21,8,'lock1',1,.60)]
-    for path, plan in [(right, full+thin), (left, full[:3]+full[4:]+thin[:3]+thin[4:])]:
-        m = 21
-        # All locks of one side share a slight wave, and each adds one of its own.
+    full = [(.3,-9,-3,28,'root1',0,.97),(1.0,-15,-8,24,'root3',0,.86),(1.6,-4,0,19,'free3',0,1.),(2.1,-18,-11,17,'free4',0,.74),(2.5,-10,-4,14,'free0',0,.92)]
+    thin = [(1.2,1,3,8,'free5',0,.97),(2.6,-14,-10,9,'free6',0,.97),(1.0,4,6,7,'lock1',1,.74),(2.9,-22,-19,9,'free5',0,.66)]
+    for path in (right, left):
+        m = 14
+        # All locks of one side share a slight wave, and each adds a little of its own.
         turn = rng.uniform(0, 6.3)
         sign = np.sign(path[0,0])
-        for out, start, front, width, card, part, share in plan:
-            if sign < 0:
-                # The lock lies in the sweep first. Each one leaves it at another place.
-                a, t0 = rng.uniform(.2,3.2), rng.uniform(.24,.38)
-                on = sweep.at(np.linspace(a, .3*a, 6), np.linspace(t0, .52, 6))
-                base = layers.even(np.concatenate([on, path]), 200)
-            else:
-                base = layers.even(path, 200)
+        for out, start, front, width, card, part, share in full+thin:
+            slim = width < 10
+            base = layers.even(path, 200)
             p = base[np.linspace(0, share*199, m).astype(int)].copy()
             k = np.linspace(0, 1, m)
             loose = ramp(24, -30, p[:,1])
             grow = loose*ramp(.12,.9,k)
-            p[:,0] += sign*out*grow+sign*layers.blend(m,3,rng,2.4)*grow
-            # Each lock hangs in a bow of its own.
-            p[:,2] += start*ramp(34, 6, p[:,1])+(front-start)*grow+layers.blend(m,3,rng,3.8)*grow+rng.uniform(-3,6)*np.sin(np.pi*k)*loose+2.6*np.sin(p[:,1]/19+turn)*grow
+            stray = 1.7 if slim else .8
+            p[:,0] += sign*out*(.4+.6*grow)+sign*layers.blend(m,3,rng,stray)*grow
+            p[:,2] += start*ramp(34, 6, p[:,1])+(front-start)*grow+layers.blend(m,3,rng,1.6*stray)*grow+2.2*np.sin(p[:,1]/21+turn)*grow
             d, q, n = hair.closest(p)
-            near = p[:,1] > -70
-            low = .8+(.8+1.2*rng.random()+1.2*(part == 1))*ramp(34, 10, p[:,1])
-            p += n*(near*(np.maximum(low, d*(1-ramp(30, 20, p[:,1])))-d))[:, None]
-            if sign < 0:
-                # In the sweep it lies among the upper strands.
-                on_top, _, _ = rest_on(sweep, p, .5+1.1*rng.random())
-                p = p+(on_top-p)*ramp(20, 30, p[:,1])[:, None]
+            # It keeps clear of the cheek and the jaw.
+            low = .9+.5*out*ramp(34, 10, p[:,1])+3.2*ramp(10, -30, p[:,1])
+            p += n*np.where(p[:,1] > -112, np.maximum(low, d*(1-ramp(30, 20, p[:,1])))-d, 0)[:, None]
             # The locks at the back come over the hair above the ear and not out from under it.
-            p = rest(s, p, .6+1.4*rng.random(), ramp(-16, -4, p[:,1])*ramp(76, 64, p[:,2]))[0] if start < -9 else p
-            p = np.stack([gaussian_filter1d(x, 1.4, mode='nearest') for x in p.T], 1)
+            p = rest(s, p, .8+.4*out, ramp(-16, -4, p[:,1])*ramp(76, 64, p[:,2]))[0] if start < -8 else p
+            p = smooth(p, 1.4)
             # The light falls on it as on the hair around it, and lower down as on a strand that hangs free.
-            face = unit(n*(1-loose)[:, None]+np.array([sign*.80,.05,.60])*loose[:, None])
-            hang = unit(np.array([-sign*.60,0,.80])+rng.normal(0,.2,3))
+            face = unit(n*(1-loose)[:, None]+np.array([sign*.92,.05,.38])*loose[:, None])
+            hang = unit(np.array([-sign*.36,0,.93])+rng.normal(0,.08+.1*slim,3))
             side = unit(np.cross(np.gradient(p, axis=0), face))
             side = unit(side*np.where(project(side, hang) < 0, -1, 1)[:, None]*(1-loose)[:, None]+hang*loose[:, None])
-            layers.ribbon(hair, p, side, face, width*(.55+.45*ramp(0,.15,k))*(1-.62*k**1.4), card, across=2 if part == 0 else 1, part=part, swing=ramp(.4,1,k)*.6, curl=.12*rng.choice([-1,1]))
+            hair.tress = mesh.LOCK
+            layers.ribbon(hair, p, side, face, width*(.60+.40*ramp(0,.2,k))*(1-.84*k**2.1), card, across=1 if slim else 3, part=part, swing=ramp(.36,.85,k), curl=.12, flip=rng.random() < .5,
+                          span=(0,1) if part else (.12,1))
+            hair.tress = 0
+
+
+# The way of the lock behind her left ear, from the hair over the ear to the collar.
+BEHIND_EAR = [(87,14,14),(90,2,2),(90,-16,-9),(86,-36,-18),(79,-56,-24),(72,-76,-25),(67,-96,-22),(63,-112,-16),(61,-126,-9)]
+
+
+def behind_ear(hair, rng):
+    """A full lock on each side comes out of the hair over the ear, hangs down behind the ear and ends in a point above the collar."""
+    base = layers.even(np.array(BEHIND_EAR, float), 200)
+    # Outwards, backwards, width, card, share of the way.
+    plan = [(.0, 0, 24, 'root1', .96), (1.2, 6, 19, 'root3', .86), (.8, -6, 18, 'root0', .90), (2.2, 2, 15, 'free4', 1.), (2.6, -4, 10, 'free6', .93), (1.6, 10, 11, 'free3', .72), (2., -10, 9, 'free5', .80)]
+    for sign in (-1, 1):
+        for out, back, width, card, share in plan:
+            m = 14
+            k = np.linspace(0, 1, m)
+            p = base[np.linspace(0, share*199, m).astype(int)]*[sign,1,1]
+            grow = ramp(.05, .5, k)*(1-.75*k**2)
+            p[:,2] -= back*grow+layers.blend(m, 4, rng, 1.3)*ramp(.2, 1, k)
+            p[:,0] += sign*(out+layers.blend(m, 4, rng, .9)*ramp(.2, 1, k))
+            d, q, n = hair.closest(p)
+            above = p[:,1] > -75
+            p += n*(above*np.maximum(3.+out-d, 0))[:, None]
+            p = np.stack([gaussian_filter1d(x, 1.2, mode='nearest') for x in p.T], 1)
+            face = unit(head_normal(p)*(1-ramp(.3, .8, k))[:, None]+np.array([sign*1.,.05,-.12])*(.4+ramp(.3, .8, k))[:, None])
+            hair.tress = mesh.LOCK
+            layers.ribbon(hair, p, np.cross(np.gradient(p, axis=0), face), face, width*(.62+.38*ramp(0, .25, k))*(1-.82*k**2.2), card, across=2, part=0, swing=.6*ramp(.30, .95, k), curl=.14, span=(.10, 1))
+            hair.tress = 0
 
 
 def sideburns(hair, rng, count=(30, 38)):
@@ -448,15 +491,6 @@ def sideburns(hair, rng, count=(30, 38)):
             p = q+n*(.3+rng.uniform(.2,.9)*np.sin(np.pi*k*.8))[:, None]
             card = 'baby' if v > .35 or rng.random() < .4 else f'edge{rng.integers(2)}'
             layers.ribbon(hair, p, np.cross(np.gradient(p, axis=0), n), n, rng.uniform(4,7), card, flip=rng.random() < .5, strand=(0,.3))
-
-
-def rest_on(sweep, p, gap):
-    """Lifts points until they lie `gap` above the sweep."""
-    a, t = np.meshgrid(np.linspace(0, len(sweep.p)-1, 60), np.linspace(.1, .8, 160), indexing='ij')
-    top, n = sweep.at(a, t).reshape(-1, 3), sweep.normal(a, t).reshape(-1, 3)
-    d, i = cKDTree(top).query(p)
-    high = project(p-top[i], n[i])
-    return p+n[i]*np.maximum(0, gap-high)[:, None], n[i], high
 
 
 def tail(hair, obj, rng, shift=TIE, fly=60):
@@ -520,14 +554,17 @@ def metal(hair, s, shift=TIE):
     f = tris(quads(np.arange(p.size//3).reshape(p.shape[:2])))
     n = unit(np.stack(np.broadcast_arrays(np.cos(theta), y*0, np.sin(theta)), -1))
     hair.add(p+shift, f, np.zeros((*p.shape[:2],2)), n, 1, .05, part=2)
-    if s is None:
-        return
+    if s is not None:
+        clasp(hair, s)
+
+
+def clasp(hair, s):
     # A shallow barrette with a raised rim crosses the crown.
     u = np.linspace(-1,1,49)[:,None]
     z = np.array([-5,-4.8,-4.1,-3.6,0,3.6,4.1,4.8,5,5,-5,-5])
     raise_by = np.array([-1,1,1.6,.6,1,.6,1.6,1,-1,-5,-5,-1])
-    p = s.at(*np.broadcast_arrays(u*3.4, .30-z*.0026))
-    p[...,1] += raise_by*1.5+8.6-2.5*u**2
+    p = s.at(*np.broadcast_arrays(u*2.5, .30-z*.0020))
+    p[...,1] += raise_by*1.1+5.8-3.*u**2
     p[...,1] += .72*np.cos(u*26)*np.exp(-.09*z*z)
     p[...,2] += 1.06*np.cos(u*15)*np.sin(z*.31)
     f = tris(quads(np.arange(p.size//3).reshape(p.shape[:2])))
@@ -535,35 +572,49 @@ def metal(hair, s, shift=TIE):
 
 
 def build(refresh=False):
+    import parting
+    import scalp
+    import tails
+    import tied
+
     base = load_head('bastila','female',refresh)
     hair = Hair('bastila','female',base,[0,1615,0])
     obj = Obj('ponytail01')
     # Each step has random numbers of its own, so that a change to one leaves the others as they are.
     rng = [np.random.default_rng(70+k) for k in range(8)]
-    s = surface(obj)
-    pulled(hair, s, rng[0], loose=100, high=(3.2,5.4), pieces=72, broad=(1.6,2.7), halo=112, late=.18)
-    sweep = fringe(hair, s, rng[1])
-    sides = [layers.Hairline(hair, s, np.linspace(lo, hi, 80)) for lo, hi in [(-11.2,-6),(5.6,11.2)]]
-    # On her right the sweep and the locks of the temple cover the hairline. On her left single hairs grow in front of it down to the ear.
-    seen = layers.Hairline(hair, s, np.linspace(5.6, 8.2, 60))
-    back = [layers.Hairline(hair, s, np.linspace(lo, hi, 90)) for lo, hi in [(-18,-11.8),(11.8,18)]]
-    front = layers.Hairline(hair, s, np.linspace(-6, 5.6, 80))
-    layers.fringe(hair, seen, rng[2], gap=.95, width=6, before=(-1.5,12), reach=(9,17), height=1.0, slant=38, turn=16, points=5, thin=2.6)
-    for line in back:
-        layers.fringe(hair, line, rng[3], gap=2.2, width=8, before=(.5,8), reach=(12,22), height=1.4, slant=-30, turn=12)
-    temple(hair, s, rng[4], sweep)
+    s = lowered(hair, tied.combed(hair, surface(obj, tie=np.zeros(3)), np.random.default_rng(81), most=24., steep=.60))
+    line = parting.line(hair)
+    halves = {sign: parting.half(hair, s, line, sign) for sign in (-1, 1)}
+    parting.gathered(hair, halves, parting.crest(hair, s), rng[0])
+    # The strands over the ears end at the two ties.
+    ends = {sign: (parting.TIE-[25,-81,-65])*[sign,1,1] for sign in (-1, 1)}
+    over_ears(hair, rng[7], ends, before=[(48,58,94),(60,45,82)], most=4.)
+    drape(hair, s, np.random.default_rng(79), 26, ends, calm=True)
+    on_ears(hair, np.random.default_rng(77), 13)
+    back = [layers.Hairline(hair, half, np.linspace(11.8, 18, 90)) for half, _ in halves.values()]
+    middle = [layers.Hairline(hair, half, np.linspace(-1, parting.LAST, 120)) for _, half in halves.values()]
+    front = layers.Hairline(hair, s, np.linspace(-11.2, 11.2, 200))
+    tied.front_edge(hair, s, rng[1])
+    layers.hairline(hair, front, rng[2], slant=18, thin=1.8)
+    for edge in back:
+        layers.fringe(hair, edge, rng[3], gap=2.2, width=8, before=(.5,8), reach=(12,22), height=1.4, slant=0, turn=14)
+    for edge in middle:
+        layers.fringe(hair, edge, rng[3], gap=2.4, width=7, before=(-.6,.6), reach=(12,24), height=1.2, slant=0, turn=12, points=5)
+    temple(hair, s, rng[4])
+    across(hair, s, np.random.default_rng(84))
+    beside_eye(hair, s, np.random.default_rng(85))
+    behind_ear(hair, np.random.default_rng(83))
     sideburns(hair, np.random.default_rng(78))
-    tail(hair, obj, rng[5])
-    metal(hair, s)
-    import scalp
-    edge = layers.Hairline(hair, sweep, np.full(150,.5), np.linspace(.02,.55,150), inside=(1,0), grow=(1,.25))
-    scalp.grow(hair, [*sides, *back, front, edge], s, rng[6], dense=(4.5,15), before=4, strength=(.12,.5),
-               fine=[(edge,15,900,.55,9), (seen,14,520,.5,14)])
+    tails.tails(hair, rng[5])
+    clasp(hair, s)
+    scalp.grow(hair, [front, *back, *middle], [s.part(-9, 9), *(sheet for half in halves.values() for sheet in half)], rng[6], dense=(1,9), before=3, strength=(.2,.65),
+               fine=[(front,13,1500,.55,16)])
     hair.export([obj.source], 'Bastila', 'bastila',
-                'The cap follows Bastila\u2019s head. The ponytail sits at the nape. The side sweep, strands, loose pieces, colours, UVs and gold fittings are new.')
+                'The cap follows Bastila\u2019s head in front of the crown. The parting, the two ponytails, the hairline, the strands, the loose pieces, the colours, the UVs and the metal bands are new.')
+    tails.metal_picture().save(mesh.ROOT/'bastila/metal.png')
     # The picture already has the colour of her target, so the tint only sets the brightness.
-    (mesh.ROOT/'bastila/hair_rm.txi').write_text('hair_shader 1\nhair_rough 0.42\nhair_shine 0.62\nhair_root 0.38\nhair_inside 0.85\n'
-                                                 'hair_vary 0.7\nhair_flow 1\nhair_tint 0.55 0.55 0.56\n', encoding='ascii')
+    (mesh.ROOT/'bastila/hair_rm.txi').write_text('hair_shader 1\nhair_rough 0.30\nhair_shine 0.9\nhair_root 0.34\nhair_inside 0.74\n'
+                                                 'hair_vary 3.0\nhair_flow 1\nhair_tint 0.295 0.216 0.155\n', encoding='ascii')
 
 
 if __name__ == '__main__':

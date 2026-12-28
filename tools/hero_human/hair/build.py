@@ -74,6 +74,8 @@ def validate(name, base):
 
 # The colour of Bastila's hair, measured from her target picture. The other styles are a neutral brown that Studio colours.
 TINTS = {'bastila': (.803,.737,.640)}
+# How much the small locks differ in brightness and shine (`strands.make`). Her hair has clear dark and light streaks.
+STREAKS = {'bastila': 1.}
 
 
 def pictures(folder):
@@ -86,7 +88,7 @@ def pictures(folder):
         buzz.pictures(folder)
     else:
         import strands
-        strands.make(folder, TINTS.get(folder.name,(1.,1.,1.)))
+        strands.make(folder, TINTS.get(folder.name,(1.,1.,1.)), streak=STREAKS.get(folder.name,0.))
 
 
 def separate(folder):
