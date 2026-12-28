@@ -781,8 +781,8 @@ impl SmallTex {
     fn sample(&self, uv: [f32; 2]) -> [u8; 3] {
         let u = wrapped(uv[0]);
         let v = wrapped(uv[1]);
-        let x = ((u * self.width as f32).floor() as usize).min(self.width - 1);
-        let y = ((v * self.height as f32).floor() as usize).min(self.height - 1);
+        let x = ((u * self.width as f32) as usize).min(self.width - 1);
+        let y = ((v * self.height as f32) as usize).min(self.height - 1);
         let o = (y * self.width + x) * 4;
         [self.rgba[o], self.rgba[o + 1], self.rgba[o + 2]]
     }
@@ -856,7 +856,9 @@ impl LightTex {
     fn sample(&self, uv: [f32; 2]) -> [f32; 3] {
         let x = wrapped(uv[0]) * self.width as f32 - 0.5;
         let y = wrapped(uv[1]) * self.height as f32 - 0.5;
-        let (x0, y0) = (x.floor(), y.floor());
+        // Neither is under -0.5.
+        let floor = |v: f32| if v < 0.0 { -1.0 } else { v as i32 as f32 };
+        let (x0, y0) = (floor(x), floor(y));
         let (fx, fy) = (x - x0, y - y0);
         let at = |dx: f32, dy: f32| {
             let px = ((x0 + dx).max(0.0) as usize).min(self.width - 1);
@@ -872,7 +874,7 @@ impl LightTex {
 
 /// Fewest triangles of a slice that `build_ray_tris` gives a thread. A mesh
 /// of fewer than twice as many stays on the calling thread.
-const RAY_TRIS_SLICE: usize = 4096;
+const RAY_TRIS_SLICE: usize = 1024;
 
 /// Builds per-triangle local-space surface metadata (`RayTriLocal`) for a
 /// room mesh part. Each triangle's record depends on that triangle alone, so
