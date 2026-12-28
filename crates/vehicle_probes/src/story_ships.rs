@@ -50,6 +50,7 @@ record = "probe.trade:site/field"
 module = "field"
 least_ms = 1500
 landings = [{ at = [-60.0, 60.0, 0.0], facing_deg = 90.0 }]
+story_ships = [{ ship = "probe.trade:vehicle/not_there", global = "WHERE_IS_IT", is = 30 }]
 "#;
 
 const AT_MEADOW: (&str, i32) = ("probe.trade:site/meadow", 15);
@@ -272,6 +273,19 @@ fn only_with_flights() -> Result<String, String> {
     )
 }
 
+/// A project can use the star systems of a game without its ships.
+fn has_no_record() -> Result<String, String> {
+    let mut trip = in_meadow(true)?;
+    let before = trip.drive.universe.active_cell_ids();
+    trip.story_says(30)?;
+    let after = trip.drive.universe.active_cell_ids();
+    let ships = trip.couriers().len();
+    check(
+        ships == 0 && before == after,
+        format!("{ships} ships came. The cells were {before:?}, and then {after:?}"),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("the story has a ship, and the players fly it", flies()),
@@ -284,5 +298,6 @@ pub fn probes() -> Checks {
             "a game without flights has no such ship",
             only_with_flights(),
         ),
+        ("the story names a ship without a record", has_no_record()),
     ]
 }

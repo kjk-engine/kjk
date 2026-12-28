@@ -352,7 +352,7 @@ story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANE
 
 | Field | Meaning |
 |---|---|
-| `ship` | The ship. It is a record of the kind `vehicle`. |
+| `ship` | The ship. It is a record of the kind `vehicle`. Without this record the site has no such ship, so a project can use the star systems of a game without its ships. |
 | `global` | The name of a global variable with a number. |
 | `is` | The number that the variable has while the ship is at this site. |
 
