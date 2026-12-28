@@ -269,7 +269,7 @@ pub(super) fn vehicle_controls(
     let lent = super::lent(&scripts.state.party);
     let mut asked: Vec<Seated> = Vec::new();
     for (id, avatar, (object, sheet), mut fighting, mut player, on) in &mut people {
-        let AttachSlot::Seat(nth) = on.slot else {
+        let Some(nth) = on.slot.seat() else {
             continue;
         };
         let mut seated = Seated {
@@ -645,7 +645,8 @@ pub(super) fn vehicle_systems(world: &mut World) {
 type NoBody = (Without<CraftBody>, Without<Player>);
 
 /// `Stage::PostAttach`: everything that is attached to a craft goes where the
-/// craft went. A fighter in a hangar goes before its own pilot.
+/// craft went. A fighter in a hangar goes before its own pilot. Who has a seat from a distance
+/// stays where it is.
 pub(super) fn attach(
     mut crafts: Query<(&Id, &mut CraftBody, Option<&Attached>)>,
     mut riders: Query<(&Attached, &mut Player), Without<CraftBody>>,
@@ -686,6 +687,12 @@ pub(super) fn attach(
         }
     }
     for (on, mut player) in &mut riders {
+        if matches!(on.slot, AttachSlot::Remote(_)) {
+            if player.0.velocity != [0.0; 3] {
+                player.0.velocity = [0.0; 3];
+            }
+            continue;
+        }
         if let Some(body) = find(&placed, on.parent).and_then(|parent| parent.carry(&on.local)) {
             player.0.origin = math::scale(body.pos.metres_f32(), 1.0 / collision::UNIT);
             player.0.velocity = math::scale(body.vel, 1.0 / collision::UNIT);

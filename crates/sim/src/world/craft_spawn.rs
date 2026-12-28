@@ -245,6 +245,7 @@ fn near(world: &mut World, id: SimId) -> Option<RigidState> {
     let stands = person.map(|(_, player, on)| {
         let soles = [0.0, 0.0, crate::motion::SOLE_Z];
         let at = scale(add(player.0.origin, soles), UNIT);
+        let on = on.filter(|on| !matches!(on.slot, AttachSlot::Remote(_)));
         (at, player.0.view[1], on.map(|on| on.parent))
     });
     let craft = match stands {

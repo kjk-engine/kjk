@@ -21,6 +21,7 @@ mod display;
 pub mod docks;
 pub mod dunes;
 pub mod editor;
+pub mod emplacements;
 pub mod encounters;
 pub mod engine_parts;
 pub mod fair;

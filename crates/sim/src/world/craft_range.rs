@@ -446,7 +446,9 @@ fn people_in(
                 min: stands.min,
                 max: stands.max,
                 moved: scale(player.0.velocity, seconds * collision::UNIT),
-                root: on.map(|on| holders.root(on.parent)),
+                root: on
+                    .filter(|on| !matches!(on.slot, AttachSlot::Remote(_)))
+                    .map(|on| holders.root(on.parent)),
             }
         })
         .collect();

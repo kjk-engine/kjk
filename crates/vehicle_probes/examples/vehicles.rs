@@ -51,6 +51,10 @@ fn main() -> ExitCode {
         ("large battles", vehicle_probes::large_battles::probes),
         ("engine parts", vehicle_probes::engine_parts::probes),
         ("turrets", vehicle_probes::turrets::probes),
+        (
+            "fixed guns and droids",
+            vehicle_probes::emplacements::probes,
+        ),
         ("crews and repairs", vehicle_probes::repairs::probes),
         ("helm", vehicle_probes::helm::probes),
         ("travel", vehicle_probes::travel::probes),

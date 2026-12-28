@@ -16,8 +16,7 @@ use sim_core::math::{dot, fclamp, short_to_degrees};
 use sim_world::contacts::Contacts;
 use sim_world::craft::CellPhysics;
 use sim_world::craft::{
-    AttachSlot, Attached, ControlFrame, Course, CraftBody, CraftMissile, CraftPilot, Helm,
-    SeatState, Seats,
+    Attached, ControlFrame, Course, CraftBody, CraftMissile, CraftPilot, Helm, SeatState, Seats,
 };
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Clock, Fighting, Id};
@@ -477,7 +476,7 @@ fn rest(aboard: &Aboard<'_, '_>, mut people: Query<'_, '_, Riders>) {
     let lent = super::lent(&aboard.scripts.state.party);
     let catalog = aboard.level.0.vehicles();
     for (id, avatar, (object, sheet), mut player, mut fighting, on) in &mut people {
-        let AttachSlot::Seat(nth) = on.slot else {
+        let Some(nth) = on.slot.seat() else {
             continue;
         };
         if super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent).is_some() {

@@ -22,7 +22,8 @@ use sim_core::math::{Vec3, add, dot, scale, sub};
 use sim_core::{InternId, Medium, SimId};
 use sim_world::Id;
 use sim_world::craft::{
-    AttachSlot, Attached, CellPhysics, CraftBody, MAX_SEATS, RigidState, Seats, vehicle_buttons,
+    AttachSlot, Attached, CellPhysics, CraftBody, CraftSystems, MAX_SEATS, RigidState, Seats,
+    vehicle_buttons,
 };
 use vehicle_api::{SeatDef, VehicleDef};
 
@@ -134,6 +135,8 @@ pub(super) struct Vehicle {
     id: SimId,
     craft: CraftBody,
     seats: Seats,
+    /// It is out of action.
+    is_out: bool,
     /// A creature that carries riders stands with somebody too.
     creature: Option<Side>,
 }
@@ -189,17 +192,24 @@ pub(super) fn vehicle_seats(world: &mut World) {
     let insides = world.resource::<Insides>().clone();
     for at in 0..people.len() {
         let person = people[at];
-        let Some(on) = (person.on).filter(|on| matches!(on.slot, AttachSlot::Seat(_))) else {
+        let Some(on) = (person.on).filter(|on| on.slot.seat().is_some()) else {
             continue;
         };
-        if insides.has(on.parent) {
+        let is_remote = matches!(on.slot, AttachSlot::Remote(_));
+        if insides.has(on.parent) && !is_remote {
             continue;
+        }
+        let is_lost = is_remote && !is_in_range(world, &person, on, &vehicles);
+        if let Some(seat) = person.seat.filter(|_| is_lost) {
+            let notices = &mut world.resource_mut::<Notices>().0;
+            notices.push((seat, Notice::OutOfReach));
         }
         let leaves =
             (person.seat).is_some_and(|seat| pressed.contains(&seat) && !person.used_before);
         // Who changes the seat in this tick does not leave the vehicle.
         let stays = asked.iter().any(|(seat, ..)| person.seat == Some(*seat));
         let falls = !person.able
+            || is_lost
             || (vehicles.iter())
                 .any(|vehicle| vehicle.id == on.parent && is_enemy(world, vehicle, &person));
         if falls || gets_up(world, &people, at, &mut vehicles, leaves && !stays) {
@@ -230,6 +240,19 @@ pub(super) fn vehicle_seats(world: &mut World) {
         }
     }
     super::craft_repairs::trade(world, &people);
+}
+
+/// Whether `person`, who has the seat `on` from a distance, is still close enough to the craft,
+/// and the craft still works.
+fn is_in_range(world: &World, person: &Person, on: Attached, vehicles: &[Vehicle]) -> bool {
+    let level = &world.resource::<Static>().0;
+    let vehicle = vehicles.iter().find(|vehicle| vehicle.id == on.parent);
+    vehicle.is_some_and(|vehicle| {
+        let def = level.vehicles().vehicle(vehicle.craft.class);
+        def.zip(on.slot.seat()).is_some_and(|(def, nth)| {
+            !vehicle.is_out && def.in_reach(usize::from(nth), &vehicle.craft.body, person.at(), 0.0)
+        })
+    })
 }
 
 /// The orders of the players to their companions: who gives it, to whom, and for which seat.
@@ -423,25 +446,34 @@ pub(super) fn people(world: &mut World) -> Vec<Person> {
 }
 
 fn vehicles(world: &mut World) -> Vec<Vehicle> {
+    let level = world.resource::<Static>().0.clone();
+    let is_out = |craft: &CraftBody, systems: Option<&CraftSystems>| {
+        let def = level.vehicles().vehicle(craft.class);
+        def.is_some_and(|def| def.is_disabled(systems))
+    };
     let mut rows = world.query::<(
         Entity,
         &Id,
         &CraftBody,
         &Seats,
+        Option<&CraftSystems>,
         Option<&Fighting>,
         Option<&Object>,
     )>();
     let mut vehicles: Vec<Vehicle> = (rows.iter(world))
-        .map(|(entity, id, craft, seats, fighting, object)| Vehicle {
-            entity,
-            id: id.0,
-            craft: *craft,
-            seats: seats.clone(),
-            creature: fighting.map(|fighting| {
-                let sheet = super::sheet_of(None, object);
-                super::side_of(id.0, None, &fighting.0, &sheet)
-            }),
-        })
+        .map(
+            |(entity, id, craft, seats, systems, fighting, object)| Vehicle {
+                entity,
+                id: id.0,
+                craft: *craft,
+                seats: seats.clone(),
+                is_out: is_out(craft, systems),
+                creature: fighting.map(|fighting| {
+                    let sheet = super::sheet_of(None, object);
+                    super::side_of(id.0, None, &fighting.0, &sheet)
+                }),
+            },
+        )
         .collect();
     vehicles.sort_unstable_by_key(|vehicle| vehicle.id);
     vehicles
@@ -452,7 +484,7 @@ fn vehicles(world: &mut World) -> Vec<Vehicle> {
 fn free_the_lost(world: &mut World, people: &mut [Person], vehicles: &mut [Vehicle]) {
     for person in people.iter_mut() {
         let Some(on) = person.on else { continue };
-        let AttachSlot::Seat(nth) = on.slot else {
+        let Some(nth) = on.slot.seat() else {
             continue;
         };
         let sits = (vehicles.iter())
@@ -468,10 +500,11 @@ fn free_the_lost(world: &mut World, people: &mut [Person], vehicles: &mut [Vehic
         let mut changed = false;
         for (nth, seat) in vehicle.seats.0.iter_mut().enumerate().take(MAX_SEATS) {
             let Some(who) = seat.occupant else { continue };
-            let slot = AttachSlot::Seat(nth as u8);
+            let own = Some(nth as u8);
             let sits = (people.iter()).any(|person| {
                 person.id == who
-                    && (person.on).is_some_and(|on| on.parent == vehicle.id && on.slot == slot)
+                    && (person.on)
+                        .is_some_and(|on| on.parent == vehicle.id && on.slot.seat() == own)
             });
             if !sits {
                 seat.seat(None, 0);
@@ -512,7 +545,7 @@ fn seat_for(
     }
     match person.on.map(|on| (on.parent, on.slot)) {
         // From one seat to another in the same vehicle.
-        Some((parent, AttachSlot::Seat(_))) if parent == vehicle.id => {}
+        Some((parent, AttachSlot::Seat(_))) if parent == vehicle.id && !seat.is_remote() => {}
         Some(_) => return Err(Notice::CannotUse),
         None => {
             let from = scale(person.origin, UNIT);
@@ -521,7 +554,7 @@ fn seat_for(
                 Some(body) => def.in_reach_inside(usize::from(nth), body, from, reach),
                 // Nobody gets in from outside. Who comes from inside is at the
                 // seat already.
-                None if has_inside => {
+                None if has_inside && !seat.is_remote() => {
                     let way = sub(from, point(&vehicle.craft.body, seat.record.at));
                     way.iter().all(|part| part.abs() < AT_SEAT_M)
                 }
@@ -549,7 +582,8 @@ fn free_seat(
     let def = level.vehicles().vehicle(vehicle.craft.class)?;
     let seat = def.seats.get(usize::from(nth))?;
     let state = vehicle.seats.0.get(usize::from(nth))?;
-    let taken = state.occupant.is_some() || seat.is_locked(state);
+    let is_dead = seat.is_remote() && vehicle.is_out;
+    let taken = state.occupant.is_some() || seat.is_locked(state) || is_dead;
     // A creature that talks to somebody or fights the character does not let
     // it up.
     let talking = &world.resource::<Talking>().0;
@@ -576,7 +610,9 @@ pub(super) fn is_open_to(
         .and_then(|own| level.vehicles().vehicle(own.craft.class))
         .and_then(|def| def.seats.get(usize::from(nth)));
     let lets_in = seat.is_some_and(|seat| {
-        seat.entry_check().is_none() && mod_factions::lets_in(world, person.side, seat.access())
+        seat.entry_check().is_none()
+            && !seat.is_remote()
+            && mod_factions::lets_in(world, person.side, seat.access())
     });
     lets_in
         && !world.resource::<Insides>().has(vehicle)
@@ -606,7 +642,7 @@ fn take_or_ask(
     vehicles: &mut [Vehicle],
     ((which, on), player): ((usize, Attached), Option<Seat>),
 ) {
-    let AttachSlot::Seat(nth) = on.slot else {
+    let Some(nth) = on.slot.seat() else {
         return;
     };
     let check = seat_of(world, &vehicles[which], nth).and_then(|seat| seat.record.check);
@@ -676,7 +712,7 @@ fn take_seat(
     (which, on): (usize, Attached),
 ) {
     let person = people[at];
-    let AttachSlot::Seat(nth) = on.slot else {
+    let Some(nth) = on.slot.seat() else {
         return;
     };
     // Who changes the seat inside of the vehicle is there at once.
@@ -713,8 +749,11 @@ fn gets_up(
     wants: bool,
 ) -> bool {
     let person = people[at];
-    let Some((on, AttachSlot::Seat(nth))) = person.on.map(|on| (on, on.slot)) else {
-        return false;
+    let (on, nth) = match person.on.map(|on| (on, on.slot)) {
+        Some((on, AttachSlot::Seat(nth))) => (on, nth),
+        // Nobody gets out of a seat that is used from a distance.
+        Some((_, AttachSlot::Remote(_))) => return wants,
+        _ => return false,
     };
     let Some(which) = vehicles.iter().position(|vehicle| vehicle.id == on.parent) else {
         return wants;
@@ -810,7 +849,8 @@ pub(super) fn board(
     }
     let level = world.resource::<Static>().0.clone();
     let def = level.vehicles().vehicle(vehicle.craft.class);
-    let seats = &def.ok_or(refusals::VEHICLE)?.seats;
+    let seats_of = def.ok_or(refusals::VEHICLE)?;
+    let seats = &seats_of.seats;
     let own = people[at].on.map(|on| on.slot);
     if seat == InternId::NONE && own.is_some() {
         return Ok(());
@@ -820,6 +860,11 @@ pub(super) fn board(
             InternId::NONE => seats[*nth].entry_check().is_none(),
             seat => InternId::of(&seats[*nth].name) == seat,
         })
+        .filter(|nth| {
+            let from = people[at].at();
+            let is_near = || seats_of.in_reach(*nth, &vehicle.craft.body, from, 0.0);
+            !seats[*nth].is_remote() || own.is_none() && is_near()
+        })
         .find_map(|nth| free_seat(world, &people[at], &vehicles, (craft, nth as u8)));
     match (taken, own) {
         (Some(taken), _) => {
@@ -827,7 +872,7 @@ pub(super) fn board(
             Ok(())
         }
         // The character sits in that seat already.
-        (None, Some(AttachSlot::Seat(nth)))
+        (None, Some(AttachSlot::Seat(nth) | AttachSlot::Remote(nth)))
             if (seats.get(usize::from(nth))).is_some_and(|own| InternId::of(&own.name) == seat) =>
         {
             Ok(())
@@ -897,7 +942,9 @@ pub(super) fn berth(world: &mut World, who: SimId) -> Option<(SimId, u8)> {
         let def = catalog.vehicle(ship.craft.class)?;
         let nth = def.seats.iter().enumerate().find_map(|(nth, seat)| {
             let place = (ship.id, u8::try_from(nth).ok()?);
-            let fits = !seat.steers() && mod_factions::lets_in(world, person.side, seat.access());
+            let fits = !seat.steers()
+                && !seat.is_remote()
+                && mod_factions::lets_in(world, person.side, seat.access());
             (fits && free_seat(world, &person, &vehicles, place).is_some()).then_some(place.1)
         });
         Some((ship.id, nth?))
@@ -942,8 +989,14 @@ fn leave(
     falls: bool,
 ) {
     let person = people[at];
-    let Some((on, AttachSlot::Seat(nth))) = person.on.map(|on| (on, on.slot)) else {
-        return;
+    let (on, nth) = match person.on.map(|on| (on, on.slot)) {
+        Some((on, AttachSlot::Seat(nth))) => (on, nth),
+        Some((_, AttachSlot::Remote(_))) => {
+            let_go(world, &person, vehicles);
+            people[at].on = None;
+            return;
+        }
+        _ => return,
     };
     let Some(which) = vehicles.iter().position(|vehicle| vehicle.id == on.parent) else {
         return;
@@ -981,6 +1034,23 @@ fn leave(
         player.0.velocity = scale(velocity, 1.0 / UNIT);
         player.0.ground = None;
         // The key that let the character out opens no door next to it.
+        player.0.flags |= motion::motion_flags::USE_SPENT;
+    }
+}
+
+/// Takes the seat that `person` has from a distance away. The character stays where it stands.
+fn let_go(world: &mut World, person: &Person, vehicles: &mut [Vehicle]) {
+    for vehicle in vehicles.iter_mut() {
+        let mut own = vehicle.seats.0.iter_mut();
+        if let Some(seat) = own.find(|seat| seat.occupant == Some(person.id)) {
+            seat.seat(None, 0);
+            put_seats(world, vehicle);
+        }
+    }
+    let mut em = world.entity_mut(person.entity);
+    em.remove::<Attached>();
+    if let Some(mut player) = em.get_mut::<Player>() {
+        // The key that ended this opens no door next to the character.
         player.0.flags |= motion::motion_flags::USE_SPENT;
     }
 }
@@ -1185,12 +1255,22 @@ pub(crate) fn question(
     })
 }
 
-/// The characters in the seats of `craft`.
+/// The characters in the seats of `craft`. Those who have a seat from a distance are not in it.
 pub(crate) fn seated(world: &mut World, craft: SimId) -> Vec<SimId> {
-    let mut all = world.query::<(&Id, &Seats)>();
-    let seats = (all.iter(world)).find_map(|(id, seats)| (id.0 == craft).then_some(seats));
-    let seats = seats.into_iter().flat_map(|seats| &seats.0);
-    seats.filter_map(|seat| seat.occupant).collect()
+    let level = world.resource::<Static>().0.clone();
+    let mut all = world.query::<(&Id, &CraftBody, &Seats)>();
+    let Some((_, body, seats)) = all.iter(world).find(|(id, ..)| id.0 == craft) else {
+        return Vec::new();
+    };
+    let vehicle = level.vehicles().vehicle(body.class);
+    let is_in = |nth: usize| {
+        let seat = vehicle.and_then(|vehicle| vehicle.seats.get(nth));
+        !seat.is_some_and(SeatDef::is_remote)
+    };
+    (seats.0.iter().enumerate())
+        .filter(|(nth, _)| is_in(*nth))
+        .filter_map(|(_, seat)| seat.occupant)
+        .collect()
 }
 
 /// The seat with the channel `channel` in which the character `who` sits.
@@ -1355,6 +1435,7 @@ pub(super) fn take_aboard(world: &mut World, who: SimId, craft: SimId) -> bool {
         let state = ship.seats.0.get(nth);
         state.is_some_and(|state| state.occupant.is_none() && !seat.is_locked(state))
             && seat.entry_check().is_none()
+            && !seat.is_remote()
             && mod_factions::lets_in(world, person.side, seat.access())
     };
     let free = (def.seats.iter().enumerate())
@@ -1379,7 +1460,7 @@ pub(crate) fn let_out(world: &mut World, who: SimId) {
     let seats = vehicles(world)
         .into_iter()
         .find(|craft| craft.id == on.parent);
-    if let (Some(mut vehicle), AttachSlot::Seat(nth)) = (seats, on.slot)
+    if let (Some(mut vehicle), Some(nth)) = (seats, on.slot.seat())
         && let Some(seat) = vehicle.seats.0.get_mut(usize::from(nth))
     {
         seat.seat(None, 0);

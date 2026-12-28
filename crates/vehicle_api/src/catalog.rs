@@ -164,6 +164,28 @@ impl SeatDef {
                 ));
             }
         }
+        if let Some(far_m) = record.remote_m {
+            let problem = if record.kind != SeatKind::Operator {
+                Some((
+                    "kind",
+                    "only an `operator` has a seat from a distance".to_string(),
+                ))
+            } else if far_m <= 0.0 {
+                let says = format!("it is {far_m} and must be more than 0");
+                Some(("remote_m", says))
+            } else if record.enter_ms > 0 || record.leave_ms > 0 {
+                let says = "the seat has `remote_m`, so nobody gets in or out";
+                Some(("enter_ms", says.to_string()))
+            } else if record.open {
+                let says = "the seat has `remote_m`, so nobody sits in it";
+                Some(("open", says.to_string()))
+            } else {
+                None
+            };
+            if let Some((field, says)) = problem {
+                return Err(FieldError::new(join(&path, field), says));
+            }
+        }
         let grips = join(&path, "ik");
         for (field, long) in [
             ("hands", record.ik.hands.len()),
@@ -207,6 +229,11 @@ impl SeatDef {
     /// Whether the seat turns the turrets that it fires.
     pub fn turns(&self) -> bool {
         self.turns
+    }
+
+    /// Whether a character has the seat from a distance and stays where it stands.
+    pub fn is_remote(&self) -> bool {
+        self.record.remote_m.is_some()
     }
 
     /// Whether somebody in the seat repairs the parts of the vehicle.
@@ -477,8 +504,11 @@ impl VehicleDef {
 
     /// Whether a character at `from` is close enough to get into the seat `nth`: to
     /// the hull, to the seat or to one of its exits. `body` is where the vehicle is,
-    /// and `reach` is in metres.
+    /// and `reach` is in metres. A seat that is used from a distance has its own reach.
     pub fn in_reach(&self, nth: usize, body: &RigidState, from: [f32; 3], reach: f32) -> bool {
+        if let Some(far_m) = self.seats.get(nth).and_then(|seat| seat.record.remote_m) {
+            return is_close([[0.0; 3]], body, from, far_m);
+        }
         let middle = body.pos.metres_f32();
         let way = std::array::from_fn(|axis| from[axis] - middle[axis]);
         if self.holds(body.rot.inverse().turn_f32(way), reach) {

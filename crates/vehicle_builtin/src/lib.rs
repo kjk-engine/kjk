@@ -22,7 +22,7 @@ pub const OWNER: &str = "kjk.vehicles";
 pub const VERSION: &str = "1.0.0";
 
 /// The record files of this crate, each with its name.
-const FILES: [(&str, &str); 67] = [
+const FILES: [(&str, &str); 70] = [
     (
         "afterburner.rec.toml",
         include_str!("../records/afterburner.rec.toml"),
@@ -89,6 +89,10 @@ const FILES: [(&str, &str); 67] = [
     ),
     ("duels.rec.toml", include_str!("../records/duels.rec.toml")),
     (
+        "droid_hover.rec.toml",
+        include_str!("../records/droid_hover.rec.toml"),
+    ),
+    (
         "energy.rec.toml",
         include_str!("../records/energy.rec.toml"),
     ),
@@ -127,6 +131,10 @@ const FILES: [(&str, &str); 67] = [
     (
         "furniture.rec.toml",
         include_str!("../records/furniture.rec.toml"),
+    ),
+    (
+        "gun_emplacement.rec.toml",
+        include_str!("../records/gun_emplacement.rec.toml"),
     ),
     (
         "heavy_engine.rec.toml",
@@ -224,6 +232,10 @@ const FILES: [(&str, &str); 67] = [
     (
         "riding.rec.toml",
         include_str!("../records/riding.rec.toml"),
+    ),
+    (
+        "scout_droid.rec.toml",
+        include_str!("../records/scout_droid.rec.toml"),
     ),
     (
         "seeker.rec.toml",

@@ -626,6 +626,7 @@ These rules apply to such a ship.
 | `name` | The name of the seat that the player reads on the vehicle screen. Without it the player reads the seat's name in the record. |
 | `kind` | `pilot`, `copilot`, `gunner`, `engineer`, `operator`, `passenger` or `rider`. |
 | `at`, `facing_deg` | Where the character sits, and which way the character looks. |
+| `remote_m` | Only for an `operator`. How far away from the vehicle the character can be, in metres. See "Steering from a distance". |
 | `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. A character whose model lacks it sits as on a chair. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. |
 | `enter`, `enter_ms` | The animation of entering the seat, by the same names as in `pose`, and how long it takes in milliseconds. See "Entering and leaving". |
 | `leave`, `leave_ms` | The animation of leaving the seat and how long it takes. |
@@ -643,6 +644,44 @@ These rules apply to such a ship.
 
 The first seat in the order that has `flight` and somebody in it steers the
 vehicle. A copilot with `flight` thus takes over when the pilot leaves.
+
+### Steering from a distance
+
+A seat with the kind `operator` and the field `remote_m` is for somebody who does not get in. The
+character stays where it stands, and the camera goes to the vehicle. The droid `scout_droid` of kjk
+has such a seat for a distance of at most 80 m.
+
+- A character can take the seat from anywhere within `remote_m` of the vehicle. A player presses
+  the use key beside the vehicle, or enters the console command `seat operator`. A script uses
+  `ActionEnterSeat`, and a mod uses `seat_character`.
+- The use key ends it. It also ends when the vehicle is farther away than `remote_m`, when the
+  vehicle is out of action, and when the character is knocked out. In the first two of these cases
+  the player reads that the vehicle is out of reach.
+- The character cannot walk or fight in the meantime. Enemies see it where it stands and can hit it
+  there.
+- When the vehicle goes to another area or to another part of space, the character stays behind.
+- The seat has no `enter_ms`, no `leave_ms` and no `open`.
+
+The droid that KOTOR 2 lets the player steer in some scenes has nothing to do with this. It works
+as in the game.
+
+This command steers the droid away from the player and saves two pictures. The second one shows
+what the droid sees.
+
+```
+kjk play --headless --cmds "warp danm14aa; wait 5s; vehicle scout_droid; wait 1s; seat operator; wait 1s; screenshot droid; seat camera cockpit; wait 1s; screenshot droid_view; quit"
+```
+
+### Guns that stand on the ground
+
+A vehicle without `tuning` never moves. With a seat of the kind `gunner` and one hardpoint for a
+gun it is a gun emplacement. `gun_emplacement` of kjk is one. It has a twin laser turret, and its
+gunner sits in the open. Nobody fires it while the seat is empty. An enemy on foot who is close to
+it gets into the seat when hostile ships come (see "What people on foot do about vehicles").
+
+```
+kjk play --headless --cmds "warp danm14aa; wait 5s; vehicle gun_emplacement; wait 1s; seat gunner; wait 1s; screenshot emplacement; quit"
+```
 
 ### Locked seats and checks
 
@@ -1973,7 +2012,7 @@ The game writes these values for layouts and view mods. On foot only
 | `server_port` | The ports of a server without game files and of the space stage, and which of them run. The server and the game make the same port from its name (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on

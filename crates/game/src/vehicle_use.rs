@@ -1295,7 +1295,9 @@ pub(crate) fn poses<'a>(
         let Some(vehicle) = catalog.vehicle(body.class) else {
             continue;
         };
-        for (seat, taken) in vehicle.seats.iter().zip(&seats.0) {
+        let seats = vehicle.seats.iter().zip(&seats.0);
+        // Who has a seat from a distance stands there as everybody else.
+        for (seat, taken) in seats.filter(|(seat, _)| !seat.is_remote()) {
             let record = &seat.record;
             let (name, whole_ms) = match taken.leaving {
                 Some(_) => (&record.leave, record.leave_ms),

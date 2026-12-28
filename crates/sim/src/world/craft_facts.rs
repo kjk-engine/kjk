@@ -18,8 +18,8 @@ use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimI
 use sim_world::combat::sheet::factions;
 use sim_world::contacts::{ContactLevel, Contacts};
 use sim_world::craft::{
-    AttachSlot, Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftStats, CraftSystems,
-    Order, Presence, Seats, SpaceObject, StatEffect, Wing,
+    Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftStats, CraftSystems, Order,
+    Presence, Seats, SpaceObject, StatEffect, Wing,
 };
 use sim_world::object::Side;
 use sim_world::travel::{Goal, Travel};
@@ -997,7 +997,7 @@ pub(super) fn change(
 fn craft_of(world: &mut World, who: SimId) -> Option<SimId> {
     let mut people = world.query::<(&Id, &Attached)>();
     let on = (people.iter(world)).find_map(|(id, on)| (id.0 == who).then_some(*on))?;
-    matches!(on.slot, AttachSlot::Seat(_)).then_some(on.parent)
+    on.slot.seat().map(|_| on.parent)
 }
 
 /// Creates a craft and remembers which mod made it.

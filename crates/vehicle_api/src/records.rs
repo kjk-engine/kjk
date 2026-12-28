@@ -697,7 +697,8 @@ choice! {
         Copilot = "copilot",
         Gunner = "gunner",
         Engineer = "engineer",
-        /// Steers something from a distance, as TSL's remote droid is.
+        /// Steers something from a distance, such as a small droid. The seat then has
+        /// `remote_m`.
         Operator = "operator",
         Passenger = "passenger",
         /// Rides on a creature.
@@ -716,8 +717,14 @@ record! {
         name: Option<ShownText> = None,
         /// What the seat is for.
         kind: SeatKind,
-        /// Where the character sits, in metres from the middle of the vehicle.
+        /// Where the character sits, in metres from the middle of the vehicle. For a seat
+        /// with `remote_m` it is where the player looks out in first person.
         at: [f32; 3],
+        /// Only for an `operator`. How far away from the vehicle the character can be, in
+        /// metres. The character does not get in, but stays where it stands. It can take
+        /// the seat from anywhere within this distance, and it loses the seat when the
+        /// vehicle is farther away.
+        remote_m: Option<f32> = None,
         /// Which way the character looks, in degrees to the left of forward.
         facing_deg: f32 = 0.0,
         /// The animation of a character in the seat: the name of a row of

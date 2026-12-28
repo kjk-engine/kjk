@@ -10,8 +10,8 @@ use bevy_ecs::prelude::{DetectChangesMut, World};
 use sim_core::SimId;
 use sim_core::math::{fmax, fmin};
 use sim_world::craft::{
-    AttachSlot, Attached, Cargo, CraftBody, CraftMissile, CraftPilot, CraftStats, CraftSystems,
-    Seats, triggers, vehicle_buttons,
+    Attached, Cargo, CraftBody, CraftMissile, CraftPilot, CraftStats, CraftSystems, Seats,
+    triggers, vehicle_buttons,
 };
 use sim_world::{Clock, Id};
 use vehicle_api::{Channel, Effect, PartRules, Supply, VehicleCatalog, VehicleDef};
@@ -176,7 +176,7 @@ fn pilots(world: &mut World) -> Vec<(SimId, f32)> {
     let book = std::sync::Arc::clone(&world.resource::<RuleBookRes>().0);
     let crew = &book.vehicles.crew;
     let mut pilots: Vec<(SimId, f32)> = (people.iter(world))
-        .filter(|(_, on, ..)| matches!(on.slot, AttachSlot::Seat(_)))
+        .filter(|(_, on, ..)| on.slot.seat().is_some())
         .map(|(id, _, sheet, object)| {
             let points = craft_sky::hand(&sheet_of(sheet, object), &book).max(0) as f32;
             (

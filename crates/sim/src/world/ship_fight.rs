@@ -28,12 +28,15 @@ const ASIDE_M: f32 = 40.0;
 /// How often it does that at most.
 const TRIES: usize = 16;
 
-/// A character in the seat `nth` of the craft `ship`.
+/// A character in the seat `nth` of the craft `ship`, or one that has it from a distance.
 pub(super) fn seated(ship: SimId, nth: u8, seat: &SeatDef) -> Option<Attached> {
     let at = CraftPos::from_metres(seat.record.at.map(f64::from))?;
     Some(Attached {
         parent: ship,
-        slot: AttachSlot::Seat(nth),
+        slot: match seat.is_remote() {
+            true => AttachSlot::Remote(nth),
+            false => AttachSlot::Seat(nth),
+        },
         local: RigidState::at(at, turned([seat.record.facing_deg, 0.0, 0.0])),
     })
 }
