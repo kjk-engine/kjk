@@ -51,6 +51,8 @@ STOCK_SUPERMODELS = Path(r"C:\RGBMoCap\kotor_carth_test\stock_supermodels")
 CARTH_TOML = Path(r"C:\RGBMoCap\kotor_carth_test\carth_jacket_kit\p_carthbb.kjkmdl.toml")
 WORK_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\build_smocap_v11")
 MOD_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\mod_mocap_carth_v11")
+# The name of the part of a .glb file that holds the numbers.
+BIN_CHUNK = int.from_bytes(b"BIN\0", "little")
 
 # G2: Map internal library names -> canonical K1/TSL animations.2da names
 KOTOR_NAME_REMAP = {
@@ -1049,7 +1051,7 @@ def inject_animations_into_glb_and_toml(base_glb: Path, base_toml: Path, anim_re
     gltf = json.loads(raw[20:20 + j_len].decode("utf-8"))
     b_off = 20 + j_len
     b_len, b_type = struct.unpack("<II", raw[b_off:b_off + 8])
-    assert b_type == 0x004E4942
+    assert b_type == BIN_CHUNK
     bin_buf = bytearray(raw[b_off + 8:b_off + 8 + b_len])
 
     node_idx_by_name = {n["name"]: i for i, n in enumerate(gltf["nodes"]) if "name" in n}
@@ -1137,7 +1139,7 @@ def inject_animations_into_glb_and_toml(base_glb: Path, base_toml: Path, anim_re
         f.write(struct.pack("<4sII", b"glTF", 2, total_out))
         f.write(struct.pack("<II", len(j_bytes), 0x4E4F534A))
         f.write(j_bytes)
-        f.write(struct.pack("<II", len(bin_buf), 0x004E4942))
+        f.write(struct.pack("<II", len(bin_buf), BIN_CHUNK))
         f.write(bin_buf)
 
     # G1: Load stock animation metadata across the K1 humanoid supermodel chain

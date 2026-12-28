@@ -256,7 +256,7 @@ def main():
         vf = (
             f"drawbox=x=0:y=0:w=iw:h=58:color=black@0.62:t=fill,"
             f"drawtext=fontfile='{font_bold}':text='{safe_title_esc}':x=18:y=10:fontsize=22:fontcolor=white,"
-            f"drawtext=fontfile='{font_reg}':text='{safe_sub_esc}':x=18:y=36:fontsize=14:fontcolor=0x94a3b8,"
+            f"drawtext=fontfile='{font_reg}':text='{safe_sub_esc}':x=18:y=36:fontsize=14:fontcolor=#94a3b8,"
             f"drawtext=fontfile='{font_reg}':text='L=Blue  R=Coral':x=w-135:y=20:fontsize=14:fontcolor=0xcbd5e1"
         )
         cmd = [FFMPEG, "-y", "-loglevel", "error"]

@@ -854,7 +854,7 @@ def main():
             f"drawbox=x=639:y=56:w=2:h=484:color=white@0.25:t=fill,"
             f"drawbox=x=0:y=0:w=1280:h=56:color=black@0.76:t=fill,"
             f"drawtext=fontfile='{font_b}':text='{title_txt}':x=18:y=9:fontsize=21:fontcolor=white,"
-            f"drawtext=fontfile='{font_r}':text='{sub_txt}':x=18:y=35:fontsize=13:fontcolor=0x94a3b8,"
+            f"drawtext=fontfile='{font_r}':text='{sub_txt}':x=18:y=35:fontsize=13:fontcolor=#94a3b8,"
             f"drawbox=x=14:y=506:w=230:h=24:color=0x0f172a@0.78:t=fill,"
             f"drawtext=fontfile='{font_b}':text='MOCAP CHARACTER (Polished v6)':x=22:y=511:fontsize=12:fontcolor=0x38bdf8,"
             f"drawbox=x=654:y=506:w=275:h=24:color=0x0f172a@0.78:t=fill,"

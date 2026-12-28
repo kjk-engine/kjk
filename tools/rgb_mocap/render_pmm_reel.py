@@ -196,7 +196,7 @@ def render_clips(clips, out_mp4: Path, work_dir: Path, qa_map: dict):
             f"drawbox=x=639:y=56:w=2:h=484:color=white@0.22:t=fill,"
             f"drawbox=x=0:y=0:w=1280:h=56:color=black@0.68:t=fill,"
             f"drawtext=fontfile='{font_b}':text='{t_esc}':x=18:y=9:fontsize=22:fontcolor=white,"
-            f"drawtext=fontfile='{font_r}':text='{s_esc}':x=18:y=35:fontsize=13:fontcolor=0x94a3b8,"
+            f"drawtext=fontfile='{font_r}':text='{s_esc}':x=18:y=35:fontsize=13:fontcolor=#94a3b8,"
             f"drawtext=fontfile='{font_r}':text='FULL BODY (3/4)':x=510:y=514:fontsize=12:fontcolor=0xcbd5e1@0.85,"
             f"drawtext=fontfile='{font_r}':text='HEAD & HANDS CLOSE-UP':x=1100:y=514:fontsize=12:fontcolor=0xcbd5e1@0.85"
         )
