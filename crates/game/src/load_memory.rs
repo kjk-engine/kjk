@@ -1,4 +1,5 @@
-//! The memory each load takes, one line in the log when the loading screen
+//! The limit on what one frame uploads (`UPLOAD_PER_FRAME`), and the memory
+//! each load takes: one line in the log when the loading screen
 //! lifts and one more `SETTLED` later, so that a load that starts to need
 //! much more memory than the area needs in play shows in every log.
 //!
@@ -24,6 +25,14 @@ const EVERY: Duration = Duration::from_millis(50);
 /// How long after the loading screen the memory in play is read. The textures
 /// and the meshes of the load are freed by then.
 const SETTLED: Duration = Duration::from_secs(5);
+
+/// How many bytes of meshes and textures one frame uploads to the graphics
+/// card before the rest waits for the next frame. Each upload goes through a
+/// copy in main memory that lives until the card has read it. Without a
+/// limit, a new area is uploaded in two or three frames, and the copies of
+/// all of its meshes and textures exist at once. A frame in play uploads far
+/// less than this.
+const UPLOAD_PER_FRAME: usize = 256 * 1024 * 1024;
 
 /// The highest memory seen while its thread runs, which is until it is
 /// dropped.
@@ -110,6 +119,9 @@ pub struct LoadMemoryPlugin;
 
 impl Plugin for LoadMemoryPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Last, watch);
+        app.insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame::new(
+            UPLOAD_PER_FRAME,
+        ))
+        .add_systems(Last, watch);
     }
 }

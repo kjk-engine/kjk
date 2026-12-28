@@ -378,12 +378,26 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
 #[derive(Resource)]
 pub struct PrepareNextFrameAssets<A: RenderAsset> {
     assets: Vec<(AssetId<A::SourceAsset>, A::SourceAsset)>,
+    /// kjk: how many of them wait for the frame's upload limit
+    /// (`uploads_held`).
+    held: usize,
+}
+
+/// kjk: the assets of every type that wait for the upload limit.
+static UPLOADS_HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// kjk: how many assets the last frame left for the next one, because it had
+/// uploaded as much as `RenderAssetBytesPerFrame` allows. While there are
+/// any, a new scene is not drawn whole.
+pub fn uploads_held() -> usize {
+    UPLOADS_HELD.load(Ordering::Relaxed)
 }
 
 impl<A: RenderAsset> Default for PrepareNextFrameAssets<A> {
     fn default() -> Self {
         Self {
             assets: Default::default(),
+            held: 0,
         }
     }
 }
@@ -398,6 +412,7 @@ pub fn prepare_assets<A: RenderAsset>(
     bpf: Res<RenderAssetBytesPerFrameLimiter>,
 ) {
     let mut wrote_asset_count = 0;
+    let mut held = 0;
 
     let mut param = param.into_inner();
     let queued_assets = core::mem::take(&mut prepare_next_frame.assets);
@@ -413,6 +428,7 @@ pub fn prepare_assets<A: RenderAsset>(
             // this way we always write at least one (sized) asset per frame.
             // in future we could also consider partial asset uploads.
             if bpf.exhausted() {
+                held += 1;
                 prepare_next_frame.assets.push((id, extracted_asset));
                 continue;
             }
@@ -452,7 +468,11 @@ pub fn prepare_assets<A: RenderAsset>(
         let previous_asset = render_assets.remove(id);
 
         let write_bytes = if let Some(size) = A::byte_len(&extracted_asset) {
-            if bpf.exhausted() {
+            // kjk: an asset that is drawn already is updated whatever the
+            // limit says. Its old version was just removed, so it would
+            // vanish from the picture until its turn came.
+            if bpf.exhausted() && previous_asset.is_none() {
+                held += 1;
                 prepare_next_frame.assets.push((id, extracted_asset));
                 continue;
             }
@@ -478,6 +498,10 @@ pub fn prepare_assets<A: RenderAsset>(
             }
         }
     }
+
+    let before = core::mem::replace(&mut prepare_next_frame.held, held);
+    UPLOADS_HELD.fetch_add(held, Ordering::Relaxed);
+    UPLOADS_HELD.fetch_sub(before, Ordering::Relaxed);
 
     if bpf.exhausted() && !prepare_next_frame.assets.is_empty() {
         debug!(
