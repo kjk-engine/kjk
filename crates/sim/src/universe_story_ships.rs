@@ -35,8 +35,8 @@ pub(crate) struct StoryShip {
     pub site: InternId,
 }
 
-/// Where a ship of the story is now.
-enum Found {
+/// Where a ship is now.
+pub(crate) enum Found {
     In(CellId),
     /// In a stored cell that has to run first.
     Stored,
@@ -95,7 +95,7 @@ impl Universe {
 
     /// Looks for the ship `id`. A stored cell that has it is brought back, or its area is asked
     /// for.
-    fn find_ship(&mut self, id: SimId) -> Found {
+    pub(crate) fn find_ship(&mut self, id: SimId) -> Found {
         if let Some(cell) = self.entity_cell(id) {
             return Found::In(cell);
         }

@@ -227,11 +227,15 @@ seat. These are the orders (`sim::action::HostOrder`):
   the ship and the `key` of the order.
 - `Component` writes or removes the row that somebody has in a component of a mod.
 - `Seat` puts a character into a seat of a ship in the same cell.
+- `KeepActive` keeps the cell of open space around a ship running when no player is near. A stored
+  cell comes back for it. The order counts until another one with `keeps` off, and a save has it.
+  A cell that runs costs time in every tick, and it takes one of the places for active cells.
+  `World::cells` decides the same for the areas.
 
 A recording has these orders, so a replay needs no database. No player can send them. When an order
 cannot be carried out, the event `change.refused` has the reason, and its `mod` is `Host`. The
-check is `the program of a server changes the world` of the group `components of mods` of `kjk sim
-probes`.
+checks are `the program of a server changes the world` of the group `components of mods` of `kjk sim
+probes`, and `the host keeps a cell without players` of its group `space cells`.
 
 A project with another world implements the trait `World` and gives it to `run::universe`.
 `World::begin` makes a new universe. `World::level_of` finds the levels of a saved one, and the

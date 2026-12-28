@@ -43,6 +43,8 @@ pub(super) fn carry_out(world: &mut World, order: &HostOrder) {
             let done = craft_facts::change(world, (SCRIPTS, HOST_ID), request);
             (("vehicle", "seat"), done)
         }
+        // The universe did it before this tick of the cell.
+        HostOrder::KeepActive { .. } => return,
     };
     let Err(why) = done else {
         return;
@@ -55,7 +57,7 @@ pub(super) fn carry_out(world: &mut World, order: &HostOrder) {
     ];
     let key = match order {
         HostOrder::Craft { key, .. } => Some(key.to_string()),
-        HostOrder::Component { .. } | HostOrder::Seat { .. } => None,
+        _ => None,
     };
     facts.extend(key.as_ref().map(|key| ("key", key.as_str())));
     let actors = [order.about().map(|id| id.0), None];

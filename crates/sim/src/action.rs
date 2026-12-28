@@ -468,6 +468,12 @@ pub enum HostOrder {
         craft: crate::snapshot::SimId,
         seat: sim_core::InternId,
     },
+    /// The cell of open space that `craft` is in runs on without players, and a stored one comes
+    /// back for it. The order counts until another one with `keeps` off.
+    KeepActive {
+        craft: crate::snapshot::SimId,
+        keeps: bool,
+    },
 }
 
 impl HostOrder {
@@ -482,7 +488,8 @@ impl HostOrder {
     /// The entity whose cell carries out the order.
     pub fn about(&self) -> Option<crate::snapshot::SimId> {
         match self {
-            Self::Craft { .. } => None,
+            // The universe does the second one, and not a cell.
+            Self::Craft { .. } | Self::KeepActive { .. } => None,
             Self::Component { of, .. } => Some(*of),
             Self::Seat { craft, .. } => Some(*craft),
         }
@@ -516,6 +523,11 @@ impl HostOrder {
                 out.u32(craft.0);
                 seat.encode(out);
             }
+            Self::KeepActive { craft, keeps } => {
+                out.u8(3);
+                out.u32(craft.0);
+                out.u8(u8::from(*keeps));
+            }
         }
     }
 
@@ -540,6 +552,10 @@ impl HostOrder {
                 who: SimId(input.u32()?),
                 craft: SimId(input.u32()?),
                 seat: sim_core::InternId::decode(input)?,
+            },
+            3 => Self::KeepActive {
+                craft: SimId(input.u32()?),
+                keeps: input.u8()? != 0,
             },
             _ => return Err(input.invalid("order of the host", at)),
         })

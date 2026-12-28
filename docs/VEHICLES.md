@@ -2154,7 +2154,8 @@ Ships in open space fly in cells that the universe makes by itself
 other get into one cell. A group that has been more than 20 km away from the others
 for 10 seconds gets a cell of its own. The origin of a cell moves along with its
 ships. A cell that no player needs is stored, and it comes back when a ship comes
-close. The numbers are in `data/rules/space.toml`.
+close. The numbers are in `data/rules/space.toml`. The host can keep the cell of a ship
+active with the order `HostOrder::KeepActive`.
 
 A host has to turn this on. The server does it for its universes, and the game does it for
 a campaign with flights (`game::campaign_host`). KOTOR and TSL without flights never do.
