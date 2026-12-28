@@ -118,11 +118,11 @@ where
         changes
     }
 
-    fn sites_wanted(&mut self, sites: &[InternId]) {
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
         let wanted = self
             .others
             .iter()
-            .filter(|(_, (site, _))| sites.contains(site));
+            .filter(|(_, (site, _))| sites.iter().any(|(wanted, _)| wanted == site));
         self.wanted = wanted.map(|(cell, _)| *cell).collect();
     }
 

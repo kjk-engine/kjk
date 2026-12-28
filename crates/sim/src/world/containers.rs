@@ -372,6 +372,7 @@ pub(super) fn containers(
             | Action::CellReady { .. }
             | Action::EnterSeat { .. }
             | Action::MakeCharacter(_)
+            | Action::BringCharacter(_)
             | Action::OrderWing(_)
             | Action::OrderHelm(_)
             | Action::OrderCraft(_)

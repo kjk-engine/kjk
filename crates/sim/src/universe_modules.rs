@@ -27,6 +27,7 @@ use crate::components::ModComponentTables;
 use crate::input::{Command, Seat};
 use crate::install::{Arriving, members};
 use crate::universe::Universe;
+use crate::world::craft_mounts::Ride;
 use crate::world::craft_seats;
 use crate::world::scripts::Scripts;
 use crate::world::{Module, SimWorld};
@@ -424,15 +425,21 @@ impl Universe {
             if party.players.is_empty() && party.others.is_empty() {
                 continue;
             }
-            let bodies: Vec<SimId> = (party.players.iter().map(|(_, id)| *id))
+            let mut bodies: BTreeSet<SimId> = (party.players.iter().map(|(_, id)| *id))
                 .chain(party.others.iter().copied())
                 .collect();
             let world = &mut cell.sim_mut().world;
+            // The creatures that they ride come along. Whoever else sits on one gets off.
+            let rides = Ride::all(world, &bodies);
             for id in &bodies {
                 craft_seats::let_out(world, *id);
             }
+            for ride in &rides {
+                craft_seats::empty(world, ride.mount);
+                bodies.insert(ride.mount);
+            }
             let mut tables = world.resource_mut::<ModComponentTables>();
-            tables.drop_area_rows_of(&bodies.iter().copied().collect());
+            tables.drop_area_rows_of(&bodies);
             cell.sim_mut().forget_visitors(&movers);
             for id in bodies {
                 if from == to {
@@ -449,6 +456,7 @@ impl Universe {
             }
             arriving.players.extend(party.players);
             arriving.companions.extend(party.others);
+            arriving.rides.extend(rides);
         }
         arriving.players.sort_unstable();
         // The companions stand in the order of the party table.

@@ -237,7 +237,10 @@ pub(crate) fn attacks(a: u8, b: u8) -> bool {
     (a == RAIDERS) != (b == RAIDERS)
 }
 
-fn skies<'a>(vehicles: &'a VehicleCatalog, catalog: &'a Arc<UniverseCatalog>) -> Skies<'a> {
+pub(crate) fn skies<'a>(
+    vehicles: &'a VehicleCatalog,
+    catalog: &'a Arc<UniverseCatalog>,
+) -> Skies<'a> {
     Skies {
         catalog,
         vehicles,

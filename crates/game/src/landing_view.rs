@@ -61,7 +61,7 @@ pub(crate) fn way<'a>(snapshot: &Snapshot, universe: &'a UniverseCatalog) -> Opt
 pub(crate) fn loading(own: &OwnView, level: &sim::Level) -> Option<String> {
     let (snapshot, _) = world_around(own, level)?;
     let way = way(snapshot, level.universe())?;
-    (way.shows_loading()).then(|| way.site.record.module.to_ascii_lowercase())
+    (way.shows_loading()).then(|| way.site.area.to_ascii_lowercase())
 }
 
 impl Way<'_> {

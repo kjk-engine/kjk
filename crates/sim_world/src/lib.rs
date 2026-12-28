@@ -99,9 +99,9 @@ pub use stages::{
 };
 pub use stances::InstanceNames;
 pub use step::{
-    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heal, Heals, Helped, Id, NextId, Placed,
-    RuleBookRes, SABER, ShotTraps, Spent, StepReason, Streams, TorsoSent, humanoid_space,
-    humanoid_space_with_rules,
+    Absence, Absent, Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heal, Heals, Helped, Id,
+    NextId, Placed, RuleBookRes, SABER, ShotTraps, Silent, Spent, StepReason, Streams, TorsoSent,
+    humanoid_space, humanoid_space_with_rules,
 };
 pub use universe_views::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, PortalNeighbor, PortalNeighborView,

@@ -1500,6 +1500,7 @@ crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origi
 crates/sim_core/src/universe.rs LEAST_APART  # a guard against a portal without a direction
 crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a universe can step at once
 crates/sim_core/src/universe.rs MAX_ORIGIN_MM  # how far from zero the origin of a cell can be
+crates/sim_core/src/universe.rs MOST_FRAMES_ABOVE  # how many cells can be around another one, as a ship is around the inside of a fighter in its hangar
 crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm
 crates/sim_core/src/universe.rs UM_PER_MM  # unit conversion, micrometres in a millimetre
 crates/sim_core/src/craft_pos.rs CRAFT_STEPS_PER_M  # a craft's position is kept in steps of 1/16,384 m
@@ -1512,7 +1513,7 @@ crates/sim/src/world/craft_ramming.rs LOOKS_M  # how far apart the places are th
 crates/sim/src/world/craft_stages.rs MAX_DEPTH  # how many crafts can hold one another in a chain
 crates/sim/src/action.rs ENTER_SEAT  # a player action's wire tag
 crates/sim/src/action.rs MAKE_CHARACTER  # a player action's wire tag
-crates/sim/src/creation.rs NAME_LETTERS  # the longest name that fits on the screens of the other players
+crates/sim/src/persona.rs NAME_LETTERS  # the longest name that fits on the screens of the other players
 crates/sim/src/world/craft_seats.rs AT_SEAT_M  # how far from its seat a character is that the universe has just put there
 crates/sim/src/world/craft_seats.rs DROP_M  # how far the ground is looked for under the place where a character leaves a vehicle
 crates/sim_world/src/input.rs BITS  # a wire size: the bits of each steering axis
@@ -1841,6 +1842,10 @@ crates/sim/src/action.rs ORDER_CRAFT  # a player action's wire tag
 crates/sim/src/action.rs ORDER_WING  # a player action's wire tag
 crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
 crates/sim/src/action.rs USE_SCREEN  # a player action's wire tag
+crates/sim/src/action.rs BRING_CHARACTER  # a player action's wire tag
+crates/sim/src/brought.rs MOST_CLASSES  # a wire limit: the classes of a character that a guest brings along
+crates/sim/src/brought.rs MOST_ITEMS  # a wire limit: the items of a character that a guest brings along
+crates/sim_world/src/step.rs ALL  # what can have become of the character of a player who is away, a list
 crates/sim/src/action.rs ANSWER_AGREEMENT  # a player action's wire tag
 crates/sim/src/action.rs GIVE_UP  # a player action's wire tag
 crates/sim/src/fight_groups.rs LOOK_TICKS  # the fight is looked at once in so many ticks, which is a quarter of a second
@@ -1932,6 +1937,7 @@ crates/sim_world/src/craft.rs USE_OBJECT  # uses the nearest object in space, su
 crates/sim_world/src/travel.rs MOST_CHARTED  # a damaged or forged ship cannot make the computer fill more sectors of a galaxy than this
 crates/space_api/src/catalog.rs FARTHEST_LANDING_M  # How far from the middle of an area a ship can land, in metres
 crates/space_api/src/catalog.rs MM_PER_KM  # unit conversion: millimetres in a kilometre
+crates/space_api/src/catalog.rs MOST_COPY_NAME  # The most letters in the name of a copy of an area
 crates/space_api/src/catalog.rs MOST_FILE_NAME  # The most letters in the name of a file in a game's archives
 crates/space_api/src/catalog.rs MOST_LANDINGS  # How many places for ships an area has at most
 crates/space_api/src/catalog.rs MOST_MAP_NAME  # The most letters in the name of a map, because the names of its rooms are longer (`level_data::map::NAME_LEN`)
@@ -1948,6 +1954,7 @@ crates/space_api/src/orbit.rs LONGEST_MS  # The longest period, in milliseconds.
 crates/space_api/src/orbit.rs MM_PER_KM  # unit conversion: millimetres in a kilometre
 crates/space_api/src/orbit.rs MS_PER_HOUR  # time conversion: milliseconds in an hour
 crates/space_api/src/orbit.rs TURN  # geometry: radians in a full turn (2*pi)
+crates/space_api/src/settle.rs SHARES  # A number that keeps the random numbers of the shares apart from all others
 crates/space_api/src/traffic.rs GAP_HOURS  # In the steps of a gap, all trips that begin in so many hours are the same
 crates/space_api/src/traffic.rs LONGEST_AGAIN_S  # The longest time until a new group comes, in seconds
 crates/space_api/src/traffic.rs LONGEST_REPAIR_H  # The longest time that the repair of a ship takes, in hours
@@ -2096,6 +2103,7 @@ crates/vehicle_api/src/encounter.rs LATEST_S  # How long after the beginning of 
 crates/vehicle_api/src/encounter.rs MOST_SHIPS  # The most ships that one group can have
 crates/vehicle_api/src/hull.rs LINES  # How many lines along each side of a hull say how large it is
 crates/vehicle_api/src/inside.rs FAR_M  # record validation upper bound: how far from the middle of a ship a box of its room can be
+crates/vehicle_api/src/inside.rs GRAVITY  # record validation bounds: how weak and how strong the gravity inside of a ship can be
 crates/vehicle_api/src/inside.rs FRAME_M  # the look of the frame around a doorway, which stops nobody
 crates/vehicle_api/src/inside.rs FRAME_OUT_M  # the look of the frame around a doorway, which stops nobody
 crates/vehicle_api/src/inside.rs GREY  # the colour of stairs and frames that have none in the record
@@ -2344,5 +2352,6 @@ crates/vehicle_handling/src/wheeled.rs TURN_RADIUS  # model key index in KEYS ta
 crates/vehicle_handling/src/wheeled.rs TURN_RESPONSE  # model key index in KEYS table
 crates/vehicle_handling/src/wheeled.rs WALL  # A surface that is steeper than this is a wall for a wheel. It is the cosine of the angle to the vehicle's top
 crates/sim/src/events.rs MOST_CHANGED_BYTES_PER_SECOND  # a limit for mods, above which a mod is named and nothing changes in the game
+crates/sim/src/universe_encounters.rs WHOLE  # A whole hull has so many thousandths
 crates/sim/src/world/mod_sync.rs EVERY_TICK_MS  # how long a row of a mod has to change before the mod is named for it
 crates/sim_world/src/native_hooks.rs FIRST_NATIVE  # the first number of the hooks of native crates

@@ -42,6 +42,7 @@
       "stealth/",
       "transition",
       "spawner",
+      "brought",
       "creation",
       "levels",
       "world/scripts/",

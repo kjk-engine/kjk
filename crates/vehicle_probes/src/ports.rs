@@ -75,6 +75,7 @@ pub(crate) fn area(space: &Level, name: &str, (tag, at, facing): (&str, [f32; 2]
     let [x, y] = at;
     module.placements.push(Placement::Own(ObjectData {
         kind: ObjectKind::Waypoint,
+        tag: tag.to_string(),
         ..ObjectData::unknown(tag, [x, y, 0.0], facing)
     }));
     let library = sim::probe::library_of([], sim::inventory::Catalog::default());

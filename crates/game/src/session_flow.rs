@@ -719,6 +719,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             plan_delay: std::time::Duration::ZERO,
                             trace: None,
                             made: None,
+                            bring: None,
                             token: None,
                             remember: player,
                             status: &status,

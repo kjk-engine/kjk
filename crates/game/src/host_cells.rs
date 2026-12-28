@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use net::session::msg::InstallRequest;
 use net::session::server::CellAbout;
 use sim::{CellFrame, CellId, InternId, Level, WorldConfig};
 use universe_host::host::{CellChange, Cells, NewCell, Used};
@@ -45,6 +46,11 @@ pub struct LoadedCell {
 /// Loads cells while the host steps.
 pub trait LoadsCells: Send {
     fn begin(&mut self, cell: CellId, key: &CellKey);
+
+    /// The game got to know the module of `request`, which `cell` has from now on.
+    fn learn(&mut self, cell: CellId, request: &InstallRequest) {
+        let _ = (cell, request);
+    }
 
     /// Nobody needs the cell any more. It can still be among the finished ones.
     fn cancel(&mut self, cell: CellId);
@@ -100,6 +106,23 @@ impl GameCells {
     /// Ships that fly down to `site` land in `cell`, which the game knows.
     pub fn add_site(&mut self, site: InternId, cell: CellId) {
         self.sites.insert(site, cell);
+    }
+
+    /// Whether the game knows a cell for `site`.
+    pub fn has_site(&self, site: InternId) -> bool {
+        self.sites.contains_key(&site)
+    }
+
+    /// The game got to know the module of `request`, where ships that fly down to `site` land.
+    pub fn learn(
+        &mut self,
+        (site, cell): (InternId, CellId),
+        known: KnownCell,
+        of: &InstallRequest,
+    ) {
+        self.loader.learn(cell, of);
+        self.add(cell, known);
+        self.add_site(site, cell);
     }
 
     /// The game got to know another cell, such as the inside of a new ship.
@@ -236,8 +259,8 @@ impl Cells for GameCells {
         changes
     }
 
-    fn sites_wanted(&mut self, sites: &[InternId]) {
-        let cells = sites.iter().filter_map(|site| self.sites.get(site));
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
+        let cells = sites.iter().filter_map(|(site, _)| self.sites.get(site));
         self.wanted.extend(cells);
     }
 

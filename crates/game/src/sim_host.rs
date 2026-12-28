@@ -1501,12 +1501,13 @@ impl Plugin for SimHostPlugin {
             .init_resource::<crate::net_graph::HostGraph>()
             .init_resource::<CursorState>()
             .init_resource::<AutosaveDue>()
+            .init_resource::<crate::campaign_view::Writes>()
             .init_resource::<TranscriptWritten>()
             .add_systems(
                 Update,
                 publish_host_net_graph.run_if(resource_exists::<Authority>),
             )
-            .add_systems(Last, finish_save)
+            .add_systems(Last, (finish_save, crate::campaign_view::finish_save))
             .add_systems(
                 PreUpdate,
                 (
@@ -1527,6 +1528,7 @@ impl Plugin for SimHostPlugin {
                             crate::net_join::advance,
                             crate::net_cells::follow,
                             crate::campaign_view::systems(),
+                            crate::own_character::choose,
                             crate::net_join::leave_ended,
                         )
                             .chain()
@@ -3208,6 +3210,7 @@ pub(crate) fn task_of(
         slot,
         meta,
         shot: made.shot,
+        beside: None,
         #[cfg(feature = "probes")]
         gate: None,
     })
@@ -3386,7 +3389,8 @@ fn app_of(dir: &std::path::Path, world: SimWorld) -> Result<App, String> {
 }
 
 /// The saves that another thread writes (`save_thread`), with the system that the game has. One is
-/// asked for while the last one is still being written, and one cannot be written.
+/// asked for while the last one is still being written, one cannot be written, and one has a file
+/// beside it that names it.
 #[cfg(feature = "probes")]
 pub fn save_thread_probes() -> sim::probe::Checks {
     vec![
@@ -3397,6 +3401,10 @@ pub fn save_thread_probes() -> sim::probe::Checks {
         (
             "a save that fails is told to the player",
             in_a_folder("fails", failed_save),
+        ),
+        (
+            "the file beside a save is made when the save is on the disk",
+            in_a_folder("beside", beside_comes_last),
         ),
     ]
 }
@@ -3498,6 +3506,47 @@ fn saves_in_turn(dir: &std::path::Path) -> Result<String, String> {
         waits && is_quiet && kept == ["first", "second"],
         format!(
             "While the first save was being written the second one waited: {waits}, and the player heard nothing: {is_quiet}. The saves on the disk, each with its number of entities, are {names:?}."
+        ),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn beside_comes_last(dir: &std::path::Path) -> Result<String, String> {
+    const FILE: &str = "beside.bin";
+    let root = dir.join("saves");
+    let mut app = saving_app(dir, root.clone())?;
+    let mut authority = app.world_mut().resource_mut::<Authority>();
+    authority.settle();
+    let snapshot = authority.world.snapshot();
+    let saved = (authority.save_of(snapshot), authority.world.level().clone());
+    let made = Recorded {
+        character: None,
+        party: Vec::new(),
+        played: None,
+        shot: None,
+        layers: Vec::new(),
+    };
+    let names = ("beside".to_string(), "Probe".to_string());
+    let mut task = task_of(saved, (Some(root.clone()), Slot::Named(None)), names, made)?;
+    let folder = root.clone();
+    // What the disk has when the file beside the save is made.
+    let look = move |world: blake3::Hash| {
+        let saves = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        let worlds = saves.filter_map(|save| std::fs::read(save.path().join(saves::WORLD)).ok());
+        let named = worlds.filter(|bytes| blake3::hash(bytes) == world).count();
+        vec![named as u8]
+    };
+    task.beside = Some(crate::save_thread::Beside {
+        file: FILE,
+        bytes: Box::new(look),
+    });
+    let (_, stored) = Writing::start(task, Asker::Game)?.finish();
+    let file = std::fs::read(root.join(stored?.id).join(FILE)).map_err(|why| why.to_string())?;
+    sim::probe::check(
+        file == [1],
+        format!(
+            "When the file beside the save was made, {} save on the disk had the world that the file names.",
+            file.first().copied().unwrap_or(0)
         ),
     )
 }
@@ -3833,6 +3882,7 @@ fn reload_start(
     if let Some(writing) = &mut authority.writing {
         writing.wait();
     }
+    crate::campaign_host::check_space(id, false)?;
     let (save, meta) =
         crate::save_view::read(id).map_err(|why| format!("The save does not load: {why}"))?;
     info!(target: "saves", id, "reloading");

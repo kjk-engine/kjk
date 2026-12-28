@@ -153,16 +153,18 @@ impl Trip {
         }
     }
 
-    /// The second player leaves the seat, if there is room.
+    /// The second player leaves the seat, if there is room. The key has to be up before.
     fn guest_stands_up(&mut self) -> Result<Place, String> {
-        let mut input = TickInput::default();
-        input.insert(PILOT, Command::default());
-        let command = Command {
-            buttons: buttons::USE_HELD,
-            ..Command::default()
-        };
-        input.insert(GUEST, command);
-        self.tick(&input)?;
+        for buttons in [0, buttons::USE, 0] {
+            let mut input = TickInput::default();
+            input.insert(PILOT, Command::default());
+            let command = Command {
+                buttons,
+                ..Command::default()
+            };
+            input.insert(GUEST, command);
+            self.tick(&input)?;
+        }
         self.fly(Command::default(), 0.3)?;
         self.guest_place()
     }
@@ -220,10 +222,11 @@ fn flies() -> Result<String, String> {
             && is_near(after, up)
             && home == SPACE,
         format!(
-            "the ship asks for {asked:?} and later for {still:?}. The area follows the ship: {follows}. The second player stays in the seat before it runs: {}. After that they stand at {}. They sit in the ship again: {}",
+            "the ship asks for {asked:?} and later for {still:?}. The area follows the ship: {follows}. The second player stays in the seat before it runs: {}. After that they stand at {}. They sit in the ship again: {}. {}",
             early == SPACE,
             said(&[up, after]),
-            home == SPACE
+            home == SPACE,
+            trip.around_guest()
         ),
     )
 }
@@ -304,21 +307,26 @@ fn only_one() -> Result<String, String> {
     trip.fly(Command::default(), 2.0)?;
     let sits = trip.drive.universe.craft(other);
     let sits = sits.and_then(|craft| craft.seats?.0[0].occupant);
-    let first = trip.leader(DECK) == Some(trip.ship) && sits.is_some();
+    let leader = trip.leader(DECK);
+    let first = leader == Some(trip.ship) && sits.is_some();
     let (stays, _) = trip.guest_stands_up()?;
+    let around = trip.around_guest();
 
     let mut without = Trip::in_seats()?;
     let is_told = without.drive.universe.refuse_module("DECK");
     without.fly(Command::default(), 2.0)?;
     let asked = without.wanted();
-    let (waits, _) = without.guest_stands_up()?;
+    without.guest_stands_up()?;
+    let seats = (without.drive.universe.craft(without.ship)).and_then(|craft| craft.seats);
+    let waits = seats.is_some_and(|seats| seats.0[1].occupant.is_some());
     without.is_steered()?;
     check(
-        first && stays == SPACE && is_told && asked.is_empty() && waits == SPACE,
+        first && stays == SPACE && is_told && asked.is_empty() && waits,
         format!(
-            "the area stays with the first ship: {first}. The pilot of the second ship stays in the seat: {}. After the host said no the ship asks for {asked:?}, and the player stays in the seat: {}",
+            "the area follows {leader:?}, and the first ship is {:?}. The pilot of the second ship is {sits:?}. The pilot of the second ship stays in the seat: {}. After the host said no the ship asks for {asked:?}, and the player stays in the seat: {}. {around}",
+            trip.ship,
             stays == SPACE,
-            waits == SPACE
+            waits
         ),
     )
 }

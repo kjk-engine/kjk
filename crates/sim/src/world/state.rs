@@ -4,12 +4,16 @@
 use super::stages::staged;
 use super::*;
 use crate::combat::sheet::SheetSimExt as _;
+use crate::hooks::Hooks;
 use crate::visitors::Visitors;
+use bevy_ecs::query::Allow;
 use bevy_ecs::schedule::ScheduleConfigs;
 use bevy_ecs::system::ScheduleSystem;
 use sim_core::CellIds;
+use sim_core::campaign::AbsentRule;
 use sim_world::craft::CraftBody;
 use sim_world::party::Pauses;
+use sim_world::{Absence, Absent, Silent};
 
 pub(super) type EntityRow = (
     &'static Id,
@@ -239,6 +243,7 @@ impl SimWorld {
             paused_by: None,
             ready: None,
             kept: Vec::new(),
+            absent: Vec::new(),
             leading: None,
             solo: false,
             minigame: None,
@@ -517,6 +522,7 @@ impl SimWorld {
         world.insert_resource(combat_level(&level));
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
+        let absent = absent_in(snapshot, world.resource::<Hooks>());
         let game = world.resource::<Static>().0.game();
         let tsl = game == crate::combat::passive::Game::Tsl;
         let classes = world
@@ -533,7 +539,7 @@ impl SimWorld {
                 &instances,
                 &snapshot.progress.careers,
                 classes.as_ref(),
-                &driving,
+                (&driving, absent),
                 &snapshot.link_crossings,
                 tsl,
                 away,
@@ -551,6 +557,7 @@ impl SimWorld {
         let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
         let craft_rows = world.query_filtered::<crafts::CraftRow, crafts::HasCraft>();
         let chart_rows = world.query();
+        let absent_rows = world.query_filtered::<AbsentRow, Allow<Away>>();
         let mut world = SimWorld {
             cell_id: crate::CellId::ROOT,
             world,
@@ -559,6 +566,7 @@ impl SimWorld {
             restore_rows,
             craft_rows,
             chart_rows,
+            absent_rows,
             live_ids_scratch: Vec::new(),
             needs_full_prune,
         };
@@ -1159,6 +1167,7 @@ impl SimWorld {
         }
 
         let driving = driving_seats(snapshot);
+        let absent = absent_in(snapshot, self.world.resource::<Hooks>());
         let game = self.world.resource::<Static>().0.game();
         let tsl = game == crate::combat::passive::Game::Tsl;
         let allow_hybrid = self.rules().weapons.pistol.allow_saber_blaster;
@@ -1197,7 +1206,7 @@ impl SimWorld {
                 instances,
                 &snapshot.progress.careers,
                 level.scripts().map(|library| library.classes()),
-                &driving,
+                (&driving, absent),
                 &snapshot.link_crossings,
                 tsl,
                 away,
@@ -1402,6 +1411,7 @@ impl SimWorld {
                 .resource::<ground_nav::ActiveLinkCrossings>()
                 .to_snapshot(),
             crafts: crafts::listed(&mut self.craft_rows, &self.world),
+            absent: absent_now(&mut self.absent_rows, &self.world),
             shots: self
                 .world
                 .resource::<sim_world::craft::CraftShots>()
@@ -1543,6 +1553,41 @@ fn party_ai_styles(party: &crate::script::party::Party) -> Vec<(SimId, u8)> {
         .collect()
 }
 
+/// The absent players of a snapshot. A project that wants nothing for them has them stand where
+/// they were, also when the snapshot is of another project.
+fn absent_in<'a>(snapshot: &'a Snapshot, hooks: &Hooks) -> &'a [Absent] {
+    match hooks.session.absent {
+        AbsentRule::Stays => &[],
+        _ => &snapshot.absent,
+    }
+}
+
+/// What the world knows of a character whose player is away or silent.
+pub(super) type AbsentRow = (
+    Option<&'static Avatar>,
+    Option<&'static Silent>,
+    Option<&'static Absent>,
+);
+
+fn absent_now(rows: &mut QueryState<AbsentRow, Allow<Away>>, world: &World) -> Vec<Absent> {
+    if world.resource::<Hooks>().session.absent == AbsentRule::Stays {
+        return Vec::new();
+    }
+    let mut absent: Vec<Absent> = (rows.iter(world))
+        .filter_map(|row| match row {
+            (_, _, Some(absent)) => Some(*absent),
+            (Some(avatar), Some(silent), None) => Some(Absent {
+                seat: avatar.0,
+                since_ms: silent.0,
+                is: Absence::Waits,
+            }),
+            _ => None,
+        })
+        .collect();
+    absent.sort_unstable_by_key(|absent| absent.seat);
+    absent
+}
+
 fn driving_seats(snapshot: &Snapshot) -> Vec<Seat> {
     snapshot
         .entities
@@ -1611,6 +1656,7 @@ fn populate_resources(
     world.insert_resource(sim_world::craft::CellPhysics {
         gravity: level.kind().gravity(),
         medium: level.kind().medium(),
+        forces: None,
     });
     world.insert_resource(sim_world::craft::CraftShots(snapshot.shots.clone()));
     world.insert_resource(sim_world::craft::CraftHits::default());
@@ -1730,9 +1776,41 @@ fn new_player(
     }
 }
 
+/// Makes a new character for `seat`, as a new world does for its players. There is none when the
+/// cell has no numbers left.
+pub(crate) fn add_player(
+    world: &mut World,
+    seat: Seat,
+    soles: [f32; 3],
+    yaw: f32,
+    sheet: &Sheet,
+) -> Option<SimId> {
+    let id = world.resource_mut::<NextId>().take()?;
+    let rules = Arc::clone(&world.resource::<super::RuleBookRes>().0);
+    let entity = new_player((id, seat), soles, yaw, sheet, &rules);
+    let instances = world.resource::<Module>().instances.clone();
+    let level = world.resource::<Static>().0.clone();
+    let is_tsl = level.game() == crate::combat::passive::Game::Tsl;
+    let classes = level.scripts().map(|library| library.classes());
+    let mut spawned = world.spawn(Id(id));
+    let nobody = Default::default();
+    sync_entity(
+        &mut spawned,
+        &entity,
+        &instances,
+        &nobody,
+        classes,
+        (&[], &[]),
+        &[],
+        is_tsl,
+        false,
+        false,
+    );
+    Some(id)
+}
+
 impl SimWorld {
-    /// Makes a new character for `seat`, as a new world does for its players. There is none
-    /// when the cell has no numbers left.
+    /// [`add_player`] between two steps.
     pub(crate) fn add_player(
         &mut self,
         seat: Seat,
@@ -1740,27 +1818,7 @@ impl SimWorld {
         yaw: f32,
         sheet: &Sheet,
     ) -> Option<SimId> {
-        let id = self.world.resource_mut::<NextId>().take()?;
-        let entity = new_player((id, seat), soles, yaw, sheet, &self.rule_book());
-        let instances = self.world.resource::<Module>().instances.clone();
-        let level = self.world.resource::<Static>().0.clone();
-        let is_tsl = level.game() == crate::combat::passive::Game::Tsl;
-        let classes = level.scripts().map(|library| library.classes());
-        let mut spawned = self.world.spawn(Id(id));
-        let nobody = Default::default();
-        sync_entity(
-            &mut spawned,
-            &entity,
-            &instances,
-            &nobody,
-            classes,
-            &[],
-            &[],
-            is_tsl,
-            false,
-            false,
-        );
-        Some(id)
+        add_player(&mut self.world, seat, soles, yaw, sheet)
     }
 }
 
@@ -1771,7 +1829,7 @@ fn sync_entity(
     instances: &Instances,
     careers: &std::collections::BTreeMap<u32, crate::levels::Career>,
     classes: Option<&crate::levels::Classes>,
-    driving: &[Seat],
+    (driving, absent): (&[Seat], &[Absent]),
     link_crossings: &[(SimId, crate::walk::LinkCrossing)],
     tsl: bool,
     away: bool,
@@ -1809,10 +1867,23 @@ fn sync_entity(
                 walker.link = link_crossing;
             }
             em.insert((Player(player), Fighting(fighter), PlayerSheet(sheet)));
-            if driving.contains(&seat) {
+            let absent = absent.iter().find(|absent| absent.seat == seat).copied();
+            let is_silent = absent.is_some_and(|absent| absent.is == Absence::Waits);
+            match absent.filter(|_| !is_silent) {
+                Some(absent) => em.insert(absent),
+                None => em.remove::<Absent>(),
+            };
+            match absent.filter(|_| is_silent) {
+                Some(absent) => em.insert(Silent(absent.since_ms)),
+                None => em.remove::<Silent>(),
+            };
+            let gone = absent
+                .filter(|_| !is_silent)
+                .map(|absent| absent.is == Absence::Gone);
+            if driving.contains(&seat) || gone.is_some() {
                 em.remove::<Avatar>();
                 em.insert(Benched(seat));
-                if away {
+                if gone.unwrap_or(away) {
                     em.insert(Away);
                 } else {
                     em.remove::<Away>();

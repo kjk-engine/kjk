@@ -42,20 +42,11 @@ pub struct Creation {
     pub choices: Choices,
 }
 
-/// The longest name that a guest can give its character, in letters.
-const NAME_LETTERS: usize = 32;
-
 impl Creation {
     /// Who the character of `seat` is when a guest brings this creation
-    /// (`Action::MakeCharacter`). The name has at most 32 letters and none that
-    /// controls a terminal.
+    /// (`Action::MakeCharacter`).
     pub fn guest(&self, seat: Seat) -> Persona {
-        let letters = (self.persona.name.chars()).filter(|letter| !letter.is_control());
-        Persona {
-            seat,
-            name: letters.take(NAME_LETTERS).collect(),
-            ..self.persona
-        }
+        self.persona.guest(seat)
     }
 
     pub(crate) fn encode(&self, out: &mut Writer) {

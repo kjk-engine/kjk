@@ -2005,7 +2005,9 @@ impl Install {
                 base.power_shapes = self.power_shapes.clone();
                 base.saber_styles = self.saber_styles.clone();
                 base.mod_names = Arc::new(vfs::resolver::ModNames {
-                    creatures: self.interop.campaign.creatures(),
+                    creatures: (self.interop.campaign.creatures().into_iter())
+                        .chain(self.vehicles().ridden())
+                        .collect(),
                     scripts: self.vehicles().scripts(),
                     animations: self.animations(),
                 });

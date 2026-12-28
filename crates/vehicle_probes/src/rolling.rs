@@ -5,10 +5,10 @@ use collision::{Brush, BrushWorld};
 use record::parse_record_toml;
 use sim::Command;
 use sim::probe::{Checks, check};
-use sim_core::universe::{CellFrame, GravityField};
-use sim_core::{InternId, Medium};
+use sim_core::universe::{CellFrame, GravityField, PortalSpec, frame_xform};
+use sim_core::{CellId, InternId, Medium};
 use sim_world::craft::{Contact, CraftBody, RigidState, vehicle_buttons};
-use vehicle_api::VehicleCatalog;
+use vehicle_api::{MountDef, VehicleCatalog};
 use vehicle_handling::{rail, walker, wheeled};
 
 use crate::{
@@ -502,6 +502,87 @@ fn train() -> Result<String, String> {
     )
 }
 
+/// The area behind the doorways of the railway.
+const BEYOND: CellId = CellId(9);
+/// Where the middle of that area is in the first one, in metres. The area is turned by a quarter
+/// to the left.
+const BEYOND_AT: [f32; 2] = [100.0, 30.0];
+
+/// A place of the first area in metres, as the area `BEYOND` has it.
+fn beyond([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [y - BEYOND_AT[1], BEYOND_AT[0] - x, z]
+}
+
+/// A doorway where the rails go through Y = 0 at `x`. The part of the area with Y over 0 is in
+/// `BEYOND`.
+fn gate(id: u32, x: f32) -> PortalSpec {
+    let units = |at: [f32; 3]| at.map(|metres| metres / collision::UNIT);
+    let (low, high) = ([x - 5.0, -1.5, -1.0], [x + 5.0, -0.1, 6.0]);
+    let [from, to] = [[low[0], 0.1, low[2]], [high[0], 1.5, high[2]]];
+    let [back, forth] = [beyond(low), beyond(high)];
+    PortalSpec {
+        id,
+        cell_a: CELL,
+        cell_b: BEYOND,
+        a_to_b_min_units: units(from),
+        a_to_b_max_units: units(to),
+        b_to_a_min_units: units(std::array::from_fn(|axis| back[axis].min(forth[axis]))),
+        b_to_a_max_units: units(std::array::from_fn(|axis| back[axis].max(forth[axis]))),
+        band_half_depth_units: 100.0,
+        open: true,
+    }
+}
+
+/// The rails lead through a doorway into the next area and through another one back. The train
+/// follows them through both, although the next area is turned.
+fn through_doorways() -> Result<String, String> {
+    let mut drive = Drive::with(
+        TRAIN,
+        [58.0, -20.0, 2.0],
+        false,
+        (crate::ground(), catalog("")?),
+    )?;
+    let mut frame = CellFrame::at_mm(BEYOND, [100_000, 30_000, 0]);
+    frame.rot = MountDef::facing(90.0);
+    let level = level_on(crate::ground(), catalog("")?)?;
+    let config = sim::WorldConfig::one_seat();
+    drive.universe.activate_cell(BEYOND, frame, level, config)?;
+    for (id, x) in [(1, 60.0), (2, -60.0)] {
+        let added = drive.universe.add_portal(gate(id, x));
+        added.map_err(|broken| broken.to_string())?;
+    }
+    drive.run(Command::default(), 0.1);
+    let (mut homes, mut off, mut jump) = (vec![CELL], 0.0_f32, 0.0_f32);
+    let mut last: Option<[f32; 3]> = None;
+    for _ in 0..45 * TICKS_A_SECOND {
+        drive.step(Command::default(), None);
+        let home = (drive.universe.entity_cell(drive.craft)).ok_or("the train is gone")?;
+        let way = frame_xform(drive.universe.frames(), home, CELL).ok_or("no way back")?;
+        let at = way.apply_metres(place(&drive.body()?));
+        off = off.max((at[0].hypot(at[1]) - 60.0).abs());
+        if let Some(last) = last {
+            jump = jump.max(length(std::array::from_fn(|axis| at[axis] - last[axis])));
+        }
+        last = Some(at);
+        if homes.last() != Some(&home) {
+            homes.push(home);
+        }
+    }
+    let speed = length(drive.body()?.body.vel);
+    // It goes twice around in this time, and it goes 16 cm in a tick.
+    check(
+        homes.starts_with(&[CELL, BEYOND, CELL, BEYOND])
+            && off < 0.6
+            && jump < 0.2
+            && (speed - 20.0).abs() < 0.3,
+        format!(
+            "it was in the areas {:?} by turns, {off:.2} m off the circle at most, and went {:.0} cm in a tick at most. It has {speed:.1} m/s",
+            homes.iter().map(|home| home.0).collect::<Vec<_>>(),
+            100.0 * jump
+        ),
+    )
+}
+
 fn races() -> Result<String, String> {
     let mut drive = driving(RACER, Vec::new(), 1.3)?;
     let mut sides = Vec::new();
@@ -616,6 +697,10 @@ pub fn probes() -> Checks {
         ("a walker walks in whole steps", walks()),
         ("a walker climbs only what it can", walks_uphill()),
         ("a train follows its rails", train()),
+        (
+            "a train follows its rails into the next area",
+            through_doorways(),
+        ),
         ("a racer stays on its track", races()),
         (
             "a walker stands on a moon without air",

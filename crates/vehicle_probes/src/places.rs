@@ -155,8 +155,11 @@ fn goes_on() -> Result<String, String> {
     trip.fly(Command::default(), 1.1)?;
     let gone = real(&trip).len();
     let kept = trip.drive.universe.encounter_ships(id(BATTLE));
-    trip.fly(Command::default(), 60.0)?;
+    // The fight goes on without a player, also after a load. It would still be the same fight
+    // when nobody had loaded.
+    trip.fly(Command::default(), 30.0)?;
     trip.reload()?;
+    trip.fly(Command::default(), 30.0)?;
     put_at(&mut trip, NEAR)?;
     trip.fly(Command::default(), 1.1)?;
     let back = found(&mut trip)?;
@@ -168,6 +171,12 @@ fn goes_on() -> Result<String, String> {
         moved = moved.max(nearest);
     }
     let lost = points(&before) - points(&back);
+    let can_fight = |ships: &BTreeMap<SimId, Found>, is_raider: bool| {
+        let mut ships = ships.values().filter(|ship| ship.hull > 0);
+        ships.any(|ship| ship.faction.is_some_and(|own| (own == 1) == is_raider))
+    };
+    let goes_on = can_fight(&before, true) && can_fight(&before, false);
+    let ended = !can_fight(&back, true) || !can_fight(&back, false);
     check(
         far == 0
             && whole == Some(5)
@@ -177,11 +186,15 @@ fn goes_on() -> Result<String, String> {
             && fought
             && gone == 0
             && kept == Some(before.len())
-            && back.len() == before.len()
+            && back.len() <= before.len()
             && moved < 700.0
-            && lost.abs() < 200,
+            && if goes_on {
+                lost > 0 || ended
+            } else {
+                lost.abs() < 200
+            },
         format!(
-            "{far} of {whole:?} ships were real while the player was 25 km away. Close to the battle the raiders had {:?} hull points, the traders {:?} and the wreck {:?}, and the raiders attacked the trader {aims}. After 45 s {came} ship more was there, and somebody was hit {fought} ({hurt} points less). When the player had left, {gone} crafts were there and {kept:?} ships were kept. A minute and a load later {} of {} ships were there again, at most {moved:.0} m from where they had been, with {lost} hull points less",
+            "{far} of {whole:?} ships were real while the player was 25 km away. Close to the battle the raiders had {:?} hull points, the traders {:?} and the wreck {:?}, and the raiders attacked the trader {aims}. After 45 s {came} ship more was there, and somebody was hit {fought} ({hurt} points less). When the player had left, {gone} crafts were there and {kept:?} ships were kept. The fight was not over then {goes_on}. A minute and a load later {} of {} ships were there again, at most {moved:.0} m from where they had been, with {lost} hull points less, and one side could not fight any longer {ended}",
             hulls[0],
             hulls[1],
             hulls[2],
@@ -268,6 +281,44 @@ fn capsules() -> Result<String, String> {
             first.len(),
             own.len(),
             back.len(),
+        ),
+    )
+}
+
+/// The player leaves in the middle of the fight and comes back after a long time. The fight has
+/// ended by itself, and only one side can still fight. Nothing more happens afterwards.
+fn ends_alone() -> Result<String, String> {
+    let mut trip = near_battle(NEAR)?;
+    trip.fly(Command::default(), 5.0)?;
+    put_at(&mut trip, FAR)?;
+    trip.fly(Command::default(), 1.1)?;
+    let left = trip.drive.universe.encounter_ships(id(BATTLE));
+    let mut seen = Vec::new();
+    for minutes in [120, 60] {
+        let now = trip.drive.universe.galaxy_ms();
+        (trip.drive.universe).set_galaxy_ms(now + minutes * 60_000);
+        trip.fly(Command::default(), 1.1)?;
+        let there = trip.drive.universe.encounter_ships(id(BATTLE));
+        let crafts = real(&trip).len();
+        seen.push((there, crafts));
+    }
+    put_at(&mut trip, NEAR)?;
+    trip.fly(Command::default(), 1.1)?;
+    let back = found(&mut trip)?;
+    let armed = |is_raider: bool| {
+        let mut ships = back.values().filter(|ship| ship.hull > 0);
+        ships.any(|ship| ship.faction.is_some_and(|own| (own == 1) == is_raider))
+    };
+    let (raiders, others) = (armed(true), armed(false));
+    check(
+        left == Some(5)
+            && seen[0] == seen[1]
+            && seen[0].1 == 0
+            && seen[0].0 == Some(back.len())
+            && !(raiders && others),
+        format!(
+            "{left:?} ships were at the place when the player left after 5 s. Two hours later there were {:?}, and an hour after that {:?}. Raiders who can fight are there {raiders}, and others who can fight {others}",
+            seen[0].0, seen[1].0
         ),
     )
 }
@@ -429,6 +480,7 @@ fn repeats() -> Result<String, String> {
 pub fn probes() -> Checks {
     vec![
         ("a fight that goes on already", goes_on()),
+        ("a fight ends without a player", ends_alone()),
         ("capsules at the place", capsules()),
         ("everything is there again", again()),
         ("a provider of another crate", provided()),

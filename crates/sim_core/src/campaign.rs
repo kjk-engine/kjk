@@ -22,6 +22,21 @@ pub const MOST_MONEY: i64 = 1 << 53;
 /// The name of KOTOR's money.
 pub const CREDITS: &str = "credits";
 
+/// This stands between the name of an area and the name of its copy. No file has it in its name.
+const COPY: char = '@';
+
+/// The name of the copy `copy` of the area `module`. Both have the same files, but they are
+/// different places, and what happens in one of them does not happen in the other.
+pub fn copy_of_area(module: &str, copy: &str) -> String {
+    format!("{module}{COPY}{copy}")
+}
+
+/// The module or the map whose files the area `area` has. For an area that is no copy this is its
+/// own name.
+pub fn files_of_area(area: &str) -> &str {
+    area.split_once(COPY).map_or(area, |(module, _)| module)
+}
+
 /// The number of KOTOR's money among the currencies.
 pub fn credits() -> InternId {
     InternId::of(CREDITS)

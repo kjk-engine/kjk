@@ -152,7 +152,7 @@ impl ShipAt<'_> {
         let at = self.place();
         if at.is_none() && site.is_none() && self.travel.is_none() && !self.is_in_space {
             let area = self.level.name();
-            let is_here = |site: &&SiteDef| site.record.module.eq_ignore_ascii_case(area);
+            let is_here = |site: &&SiteDef| site.area.eq_ignore_ascii_case(area);
             site = stars.sites().find(is_here);
             facts.site = site.map_or(0, |site| site.id.0);
         }

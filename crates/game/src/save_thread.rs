@@ -16,6 +16,13 @@ pub(crate) enum Slot {
     Auto,
 }
 
+/// Another file of a save, which names the save's world by its hash. The thread makes and writes
+/// it when the world is on the disk, so no such file names a world that is not there.
+pub(crate) struct Beside {
+    pub(crate) file: &'static str,
+    pub(crate) bytes: Box<dyn FnOnce(blake3::Hash) -> Vec<u8> + Send>,
+}
+
 /// Everything that a save needs. Nothing in it changes when the game goes on.
 pub(crate) struct Task {
     pub(crate) save: sim::Save,
@@ -25,6 +32,7 @@ pub(crate) struct Task {
     pub(crate) meta: saves::Meta,
     /// The picture that is written beside the save.
     pub(crate) shot: Option<Arc<crate::save_shot::Picture>>,
+    pub(crate) beside: Option<Beside>,
     /// The thread waits for this before it writes. Only a check sets it.
     #[cfg(feature = "probes")]
     pub(crate) gate: Option<Arc<std::sync::Mutex<()>>>,
@@ -36,8 +44,6 @@ pub(crate) struct Stored {
     pub(crate) meta: saves::Meta,
     /// The save without what only the host knows, for the other players.
     pub(crate) copy: Vec<u8>,
-    /// The hash of the save's own bytes.
-    pub(crate) hash: blake3::Hash,
 }
 
 /// Who asked for a save.
@@ -58,6 +64,7 @@ impl Task {
             slot,
             meta,
             shot,
+            beside,
             #[cfg(feature = "probes")]
             gate,
         } = self;
@@ -84,13 +91,11 @@ impl Task {
         }
         // The whole save's hash (the VM's state too): a load of it says the same (`play::load`).
         let bytes = blake3::hash(&world);
+        if let Some(beside) = beside {
+            saves::write_shot(&root, &id, beside.file, &(beside.bytes)(bytes))?;
+        }
         info!(target: "saves", id, tick, %hash, save = %bytes, "saved");
-        Ok(Stored {
-            id,
-            meta,
-            copy,
-            hash: bytes,
-        })
+        Ok(Stored { id, meta, copy })
     }
 }
 

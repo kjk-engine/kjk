@@ -54,7 +54,9 @@ pub struct UniverseView {
     /// (`Universe::rooms`).
     pub rooms: BTreeMap<CellId, InternId>,
     /// The areas that ships fly down to and that do not run (`Universe::wanted_sites`).
-    pub wanted_sites: Vec<InternId>,
+    ///
+    /// Each has the name of its area ([`space_api::SiteDef::area`]).
+    pub wanted_sites: Vec<(InternId, String)>,
     /// The modules that players wait for and that do not run (`Universe::wanted_modules`).
     pub wanted_modules: Vec<String>,
     /// The ships that are on their way to a place of another universe of the server, each
@@ -73,6 +75,8 @@ pub struct UniverseView {
     pub inhabited: BTreeSet<CellId>,
     /// The seats with a player and without a character.
     pub without: Vec<Seat>,
+    /// The seats with a player and with a character.
+    pub seated: Vec<Seat>,
     /// Who holds the game, if anybody does.
     pub paused_by: Option<Seat>,
     /// The players whom the host has to bring to another module. There are none when the
@@ -139,7 +143,10 @@ impl Viewer {
             let told = told.into_iter().flatten();
             notices.extend(told.map(|(seat, notice)| (*cell, seat, notice)));
         }
-        let wanted_sites = universe.wanted_sites();
+        let wanted_sites = universe.wanted_sites().into_iter();
+        let wanted_sites = wanted_sites
+            .filter_map(|site| Some((site, universe.area_of_site(site)?)))
+            .collect();
         let wanted_modules = universe.wanted_modules();
         let departing = universe.bound_elsewhere();
         let interest = asks.interest || crossed;
@@ -158,6 +165,8 @@ impl Viewer {
         };
         let doors = Doors::of(universe);
         let of_seat = |seat: &Seat| doors.interest(*seat, snapshots, &asks.added);
+        let has_character = |seat: &Seat| universe.seat_cell(*seat).is_some();
+        let (seated, without) = asks.seats.iter().copied().partition(has_character);
         UniverseView {
             frames: (snapshots.keys())
                 .filter_map(|cell| Some((*cell, *universe.frames().get(cell)?)))
@@ -178,9 +187,8 @@ impl Viewer {
             places: places(universe, snapshots, &asks.seats),
             interest: interest.then(|| asks.seats.iter().map(of_seat).collect()),
             inhabited,
-            without: (asks.seats.iter().copied())
-                .filter(|seat| universe.seat_cell(*seat).is_none())
-                .collect(),
+            without,
+            seated,
             paused_by: universe.campaign().paused_by,
             leaving: (universe.module_transitions().iter())
                 .filter(|_| !universe.moves_players())

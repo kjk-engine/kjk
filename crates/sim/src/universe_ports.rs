@@ -165,7 +165,7 @@ impl Universe {
                 port,
                 of_station,
                 site: site.id,
-                area: site.record.module.clone(),
+                area: site.area.clone(),
                 door: record.door.clone(),
             })
         })

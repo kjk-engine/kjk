@@ -455,6 +455,9 @@ furniture = [
 | `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. |
 | `walls` | More boxes, such as a wall inside of a room. A box can have a `color`. A record without `rooms` can also make its whole room from such boxes. |
 | `furniture` | What stands in the rooms. `kind` is the record of the piece and `at` is the middle of its foot. `facing_deg` is 0, 90, 180 or 270. `size` and `color` change the piece. |
+| `gravity` | How strong the gravity inside is, from 0.1 to 3. 1 is the gravity of the KOTOR games, and the field has this value when it is missing. |
+| `wheel_m` | The room is a wheel that turns about the X axis of the ship. `gravity` is the strength at this distance from the axis, in metres. It can be from 1 to 500. |
+| `feels_flight` | With `true` the people inside feel how the ship flies. The field is `false` when it is missing. |
 
 The rooms, the stairs and the furniture can have 2,048 boxes together. A ship can have 128 rooms, and
 512 doorways and windows together. Let the floor go on for about 1.3 m behind a dock port and behind
@@ -527,6 +530,35 @@ the ship has landed. All of these rooms together can use half of the cells that 
 at once. The rule `space.insides.most_share` sets this share. A room that nobody is in gives up
 its place when an area or a group of ships in space needs it, and it comes back later. A player
 whose ship has no room at the moment stays in the seat.
+
+#### Gravity inside of a ship
+
+People inside of a ship notice nothing of its flight, unless the record has `feels_flight = true`.
+Then three things pull at them:
+
+- When the ship speeds up, slows down or changes its direction, they are pushed the other way.
+- When the ship turns, they are pushed away from the axis about which it turns.
+- When they walk or jump while the ship turns, they are pushed to the side (the Coriolis force).
+
+All three together push with at most 25 m/s². The rule `space.insides.most_push_m_s2` sets this
+number. A character that stands on the floor holds on against a push of up to about 15 m/s² along
+the floor. A stronger push moves the character. A character that jumps is moved by every push. A
+push upwards that is stronger than the gravity lifts a character off the floor.
+
+In a wheel the floor is on the inside of the rim, below the axis. People stand with their feet
+along the negative Z axis of the ship, as in every room, so the floor should only be a small part
+of the rim. The gravity gets weaker nearer to the axis. With `feels_flight = true` people in the
+wheel also feel that it turns. Who runs along the rim in the direction of the turn gets heavier,
+and who runs against it gets lighter. The rim turns as fast as `gravity` and `wheel_m` need, and
+the ship does not have to turn for this.
+
+An area as the inside of a ship can have `gravity` and `feels_flight` too. They stand in
+`[fields.inside]`, beside `area`. Only a room can be a wheel.
+
+These forces work on characters that move by the keys of a player, that stand, that jump or
+that lie on the floor. They do not work on a character that a script or its own mind walks along
+a path, on objects, on shots, or on vehicles inside of the ship. A change of the ship's rate of
+turn alone is not felt either.
 
 ### An area as the inside of a ship
 
@@ -1530,6 +1562,11 @@ the area, and the path is a smooth curve from one place to the next. With
 `closed = true` it goes back from the last place to the first one. A new vehicle on a
 path begins at the place of the path that is nearest to it.
 
+When several areas are open at a time, a path can lead through a doorway into the next area. The
+vehicle follows it there. All places of the path are in metres of the area in which the vehicle
+began, also those behind the doorway. This works at the doorways through which players walk from one
+area into the next without a loading screen. The areas of KOTOR and KOTOR 2 have no such doorways.
+
 ```toml
 schema = 1
 record = "my_mod:path/round_trip"
@@ -1711,6 +1748,12 @@ riders off. A creature cannot be mounted during a conversation. A member of the 
 cannot be a mount. Force powers that slow a creature down or make it faster do not
 change its pace while somebody rides it.
 
+A creature that somebody rides comes along when its riders go to another area. All riders who go
+sit in their seats there. A rider of another group, who stays, gets off first. The creature keeps
+its health and its breath. A creature that nobody rides stays in its area, and it is there when
+the party comes back. The game loads the models of all creatures with a mount record together
+with each area.
+
 When the crosshair is on a creature that can be ridden, its actions have an entry
 "Ride". It is the first entry when the creature has no conversation of its own. When
 the creature has one, "Dialog" stays first, and "Ride" is the last entry.
@@ -1809,7 +1852,7 @@ The game writes these values for layouts and view mods. On foot only
 | `server_port` | The ports of a server without game files and of the space stage, and which of them run. The server and the game make the same port from its name (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on
@@ -1867,6 +1910,14 @@ gives it a `CraftBody` and `Seats`, and the stage of the vehicles copies its pla
 speed into them after it has moved. Seats, riders, the camera and the network
 therefore treat it like a vehicle. `CraftBody::model` has its pace and its stamina.
 
+A mount goes to another area with its riders (`world::craft_mounts::Ride`). In a universe with
+several cells it changes the cell as every other creature does. An install makes it anew from its
+template, as it does with the companions. In both cases the riders are in their seats before the
+first tick in the new area.
+
+`CraftBody::rails` says how the path of a vehicle lies in the cell in which the vehicle is. The
+simulation changes it together with the place of the vehicle, whenever a vehicle changes its cell.
+
 `CraftBody` does not have the number of its handling model. It has the number of its tuning record,
 and the catalogue knows the model of each tuning.
 
@@ -1917,6 +1968,17 @@ which the ship flies. From these it draws the other ships and their shots, and i
 sky and the light of the star in each frame as the ship turns. The people who sit in the seats
 of the own ship are in the other cell, and the game shows them in the room too
 (`crates/game/src/ship_inside.rs`).
+
+The frame of the cell says how strong the gravity is and whether people feel the flight
+(`CellFrame::forces`). After each tick the universe compares how fast the ship was before and
+after it, and writes the result into the frame (`anchor::note_forces`). A cell inside of a cell
+adds what the outer one feels. `CellPhysics::pull_on_people` turns this into one more
+acceleration for the movement step of a character. The frames are saved and sent, so the
+computer of a player predicts the own character with the same pull. The checks are in the group
+`rooms in ships` of `kjk sim probes`.
+
+A cell can have at most four others around it (`MOST_FRAMES_ABOVE`). A fighter in the hangar of a
+ship needs three. A ship cannot fly into another one when its own inside would lie deeper.
 
 When the inside is an area of the game, the universe asks the host for it
 (`Universe::wanted_modules`), as it does for players who go to another area. Then it attaches
@@ -2083,5 +2145,3 @@ records whose IDs give the same number are refused when the game loads.
 
 - The people who walk about in the room of a ship, as somebody with the camera `cockpit` in the same
   ship sees them.
-- Vehicles that follow a path from one cell into the next.
-- Mounts that come along with the party into another area.

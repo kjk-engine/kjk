@@ -1448,6 +1448,8 @@ pub struct LobbyView {
     pub hero: Option<LobbyHeroView>,
     /// Every recruited companion, in the party selection screen's order.
     pub companions: Vec<LobbyCompanionView>,
+    /// Every guest plays a character of their own, so nobody chooses a companion to play.
+    pub own_characters: bool,
     /// A slot for each player that there can be, the host's first.
     pub slots: Vec<Option<LobbySlotView>>,
     /// Where friends join ("192.168.1.20:7777"), shown to the host.

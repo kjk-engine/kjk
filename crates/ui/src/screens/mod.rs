@@ -249,6 +249,7 @@ pub const SCREENS: &[Registered] = &[
     screen("pazaak_setup", |_| boxed(pazaak::Setup::default())),
     screen("pazaak_game", |_| boxed(pazaak::Game::default())).stands_in(pazaak::stand_in),
     screen("solo", |_| boxed(new_or_load::NewOrLoad::solo())),
+    screen("bring", |_| boxed(new_or_load::NewOrLoad::bring())),
     screen("save", |_| boxed(save_load::SaveLoad::saving())),
     screen("load", |_| boxed(save_load::SaveLoad::loading())),
     screen("host", |_| boxed(new_or_load::NewOrLoad::host())),

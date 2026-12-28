@@ -578,10 +578,12 @@ fn walks_through() -> Result<String, String> {
 }
 
 pub fn probes() -> Checks {
-    vec![
+    let mut checks: Checks = vec![
         ("every place in a ship can be reached", leads_everywhere()),
         ("a player walks through the large ships", walks_through()),
         ("two players walk about in a ship that flies", plays()),
         ("the rooms of ships share the cells", shares_the_cells()),
-    ]
+    ];
+    checks.extend(crate::forces::probes());
+    checks
 }

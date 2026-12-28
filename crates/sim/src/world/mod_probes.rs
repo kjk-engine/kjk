@@ -72,13 +72,13 @@ void AddJournalQuestEntry(string szPlotID, int nState, int bAllowOverrideHigher=
 // 1
 void DestroyObject(object oDestroy, float fDelay=0.0f, int bNoFade = FALSE, float fDelayUntilFade = 0.0f);
 "#;
-const TICK_MS: u32 = 8;
+pub(super) const TICK_MS: u32 = 8;
 pub const MOD: &str = "probe.trader";
 const STORE: &str = "shop";
 /// What a blade is worth.
 const BLADE: u32 = 100;
 
-fn catalog() -> Catalog {
+pub(super) fn catalog() -> Catalog {
     let item = |template: &str, cost, stacking| ItemFacts {
         cost,
         stacking,
@@ -403,6 +403,18 @@ impl Game {
         self.told.extend(self.world.take_notices());
     }
 
+    /// A step in which only the players of `seats` give a command. The others are away.
+    pub fn step_of(&mut self, seats: &[u8]) {
+        self.tick += 1;
+        let mut input = TickInput::default();
+        for seat in seats {
+            input.insert(Seat(*seat), Command::default());
+        }
+        let reason = StepReason::Authority;
+        self.last = crate::step(&mut self.world, self.tick, &input, TICK_MS, reason);
+        self.told.extend(self.world.take_notices());
+    }
+
     /// A step with actions of the host.
     fn act(&mut self, actions: Vec<Action>) {
         self.tick += 1;
@@ -513,6 +525,13 @@ impl Game {
     pub fn reload(&mut self) -> Result<(), String> {
         let save = self.saved()?;
         self.world = (save.world_as_saved(self.level.clone())).map_err(|why| why.to_string())?;
+        Ok(())
+    }
+
+    /// The save of this game is loaded for `seats` players, as a host loads it.
+    pub fn hosted_for(&mut self, seats: u8) -> Result<(), String> {
+        let save = self.saved()?;
+        (self.world, self.seats) = (save.world(&self.level, seats, None)?, seats);
         Ok(())
     }
 

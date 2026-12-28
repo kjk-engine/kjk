@@ -10,7 +10,7 @@ use sim::{Level, Seat, SimWorld, TickInput, TickRate};
 
 use super::client::{Client, ClientConfig, ClientEvent};
 use super::msg::{LevelRequest, Message};
-use super::server::{SeatKey, Server, ServerConfig, ServerEvent};
+use super::server::{FOR_GOOD, SeatKey, Server, ServerConfig, ServerEvent};
 use crate::handshake::{self, Credentials, Refusal};
 use crate::link::Config;
 use crate::probes::Probes;
@@ -284,8 +284,19 @@ impl Room {
 /// Each message read back as it was written.
 fn round_trips(probes: &mut Probes) {
     let lobby = Box::new(usual(2));
+    let mut own = usual(0);
+    own.own_characters = true;
+    own.join("Mia".into());
+    let own = Box::new(own);
     let messages = [
         ("lobby", Message::Lobby { slot: 2, lobby }),
+        (
+            "lobby with own characters",
+            Message::Lobby {
+                slot: 1,
+                lobby: own,
+            },
+        ),
         (
             "choose a companion",
             Message::Choose {
@@ -738,7 +749,7 @@ fn host_with_token(probes: &mut Probes) {
     room.server().start();
     room.begin_with(&MIA_LEADS);
     let until = room.now.plus(seconds(60) as u64 * STEP_US);
-    let kept = room.server().reserve_for_host(key, until);
+    let kept = room.server().reserve_for_host(key, until, true);
     // Somebody who is faster than the host's own game does not get the seat.
     let late = room.join("Late", BUILD);
     room.pump(20);
@@ -754,11 +765,12 @@ fn host_with_token(probes: &mut Probes) {
         room.seat(late),
         room.seat(host),
     ];
+    let is_new = room.server().is_new_in(Seat(1));
     probes.check(
         "lobby: a host whose player joins with a token",
-        "Mia has seat 0 and Kalle seat 2. The seat 1 is kept for the host's own player, and somebody else who joins before gets none",
-        kept == Some(Seat(1)) && seats == [Some(0), Some(2), None, Some(1)],
-        format!("kept {kept:?}, seats {seats:?}"),
+        "Mia has seat 0 and Kalle seat 2. The seat 1 is kept for the host's own player, who gets a new character, and somebody else who joins before gets none",
+        kept == Some(Seat(1)) && seats == [Some(0), Some(2), None, Some(1)] && is_new,
+        format!("kept {kept:?}, seats {seats:?}, a new character: {is_new}"),
     );
 
     let here = SocketAddr::from(([127, 0, 0, 1], 4_000));
@@ -782,6 +794,75 @@ fn host_with_token(probes: &mut Probes) {
     );
 }
 
+/// The seats of guests with characters of their own (`Server::keep_for_good`), in the lobby on a
+/// save and in the session that begins from it.
+fn own_characters(probes: &mut Probes) {
+    const KALLE: u64 = 0x4b41_4c4c;
+    let Some(key) = SeatKey::of(KALLE) else {
+        return;
+    };
+    let kalle = |room: &mut Room| {
+        let at = Peer::Local(room.guests.len() as u32 + 1);
+        let own = Credentials {
+            reconnect: Some(KALLE),
+            ..credentials("Kalle", BUILD)
+        };
+        let index = room.join_from(at, own);
+        room.pump(20);
+        index
+    };
+    let slot_of = |room: &mut Room, index: usize| {
+        let peer = room.guests[index].0;
+        let here = room.server().stats().connections;
+        let own = here.iter().find(|own| own.peer == peer);
+        own.map(|own| own.seat.0)
+    };
+    // The save has Kalle's character in seat 1.
+    let mut room = Room::new();
+    let kept = room.server().reserve(Seat(1), key, FOR_GOOD);
+    room.server().keep_for_good([Seat(1)].into());
+    let mia = room.join("Mia", BUILD);
+    let late = room.join("Late", BUILD);
+    room.pump(20);
+    let first = kalle(&mut room);
+    let came = [mia, late, first].map(|index| slot_of(&mut room, index));
+    quit(&mut room, first);
+    room.pump(20);
+    let other = room.join("Other", BUILD);
+    room.pump(20);
+    let again = kalle(&mut room);
+    let back = [other, again].map(|index| slot_of(&mut room, index));
+    probes.check(
+        "lobby: a guest with a character in the save keeps the place",
+        "Mia gets slot 2, because slot 1 is kept for Kalle. Nobody else gets it, also after Kalle has left the lobby, and Kalle comes back into it",
+        kept && came == [Some(2), None, Some(1)] && back == [None, Some(1)],
+        format!("Mia, a late guest and Kalle {came:?}, another guest and Kalle again {back:?}"),
+    );
+
+    room.server().start();
+    room.begin();
+    room.pump(20);
+    room.server().keep_for_good([Seat(1), Seat(2)].into());
+    quit(&mut room, again);
+    quit(&mut room, mia);
+    room.pump(seconds(120));
+    let keys = room.server().keys_for_good();
+    let seats: Vec<u8> = keys.iter().map(|(seat, _)| seat.0).collect();
+    let new = room.join("New", BUILD);
+    room.pump(20);
+    let third = kalle(&mut room);
+    let seat = room.seat(third);
+    probes.check(
+        "lobby: a guest with an own character leaves the session",
+        "Kalle and Mia leave on purpose. Two minutes later both seats are still kept, somebody new gets none, and Kalle comes back into seat 1",
+        seats == [1, 2] && room.seat(new).is_none() && seat == Some(1),
+        format!(
+            "kept {seats:?}, somebody new {:?}, Kalle {seat:?}",
+            room.seat(new)
+        ),
+    );
+}
+
 /// The lobby's checks.
 pub fn probes() -> Probes {
     let mut probes = Probes::default();
@@ -796,5 +877,6 @@ pub fn probes() -> Probes {
     hero_away(&mut probes);
     hero_for_the_session(&mut probes);
     host_with_token(&mut probes);
+    own_characters(&mut probes);
     probes
 }

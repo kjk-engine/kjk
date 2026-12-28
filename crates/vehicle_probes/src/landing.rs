@@ -8,7 +8,7 @@ use std::sync::Arc;
 use sim::action::{Goal, TravelOrder};
 use sim::probe::{Checks, check};
 use sim::{
-    Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, TravelStep,
+    Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, TravelStep, Universe,
     UniverseRecording, WorldConfig,
 };
 use sim_core::universe::CellFrame;
@@ -160,6 +160,15 @@ impl Trip {
         let away = self.seen_from(DANTOOINE)?.map(|part| part as f32);
         Ok((high_km, apart(self.nose()?, away)))
     }
+}
+
+/// A universe that began in the area `field`, after the ship of the player took off from there. The
+/// answer also has the cell in space in which the ship is.
+pub fn in_space() -> Result<(Universe, CellId), String> {
+    let mut trip = Trip::in_area("field")?;
+    trip.takes_off(|_| Ok(()))?;
+    let home = trip.cell()?;
+    Ok((trip.drive.universe, home))
 }
 
 struct Landing {

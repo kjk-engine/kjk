@@ -75,6 +75,55 @@ record! {
         /// How the markets of the galaxy make their prices and what traders do: a record
         /// of the kind `economy`.
         economy: Option<String> = None,
+        /// What people have in the star systems that the generator makes.
+        settled: Option<SettledRecord> = None,
+    }
+}
+
+choice! {
+    /// A place that a generator makes and where people can live.
+    pub enum SettledPlace {
+        Planet = "planet",
+        Moon = "moon",
+        Station = "station",
+    }
+}
+
+record! {
+    /// What people have in the star systems that a generator makes. Each entry has a name that
+    /// the galaxy chooses. A new entry changes nothing at the places that a game has already.
+    pub struct SettledRecord {
+        /// The areas where ships can land.
+        areas: BTreeMap<String, SettledAreaRecord> = BTreeMap::new(),
+        /// The markets. A place has at most one, which is the first one by name.
+        markets: BTreeMap<String, SettledMarketRecord> = BTreeMap::new(),
+        /// Ships that fly on their own. Each sector with enough markets has them, and they fly
+        /// between all of its markets. The field `places` is left out.
+        traffic: BTreeMap<String, TrafficRecord> = BTreeMap::new(),
+    }
+}
+
+record! {
+    /// An area that some of the generated places have.
+    pub struct SettledAreaRecord {
+        /// Which kinds of places can have it.
+        on: Vec<SettledPlace> = vec![SettledPlace::Planet, SettledPlace::Moon],
+        /// How many of these places have it, from 0 to 1.
+        share: f32 = 0.2,
+        /// The area. Each place has a copy of its own (`copy`).
+        site: SiteRecord,
+    }
+}
+
+record! {
+    /// A market that some of the generated places have.
+    pub struct SettledMarketRecord {
+        /// Which kinds of places can have it.
+        on: Vec<SettledPlace> = vec![SettledPlace::Station],
+        /// How many of these places have it, from 0 to 1.
+        share: f32 = 1.0,
+        /// The goods, each under a name that the market chooses.
+        goods: BTreeMap<String, ShelfRecord>,
     }
 }
 
@@ -239,6 +288,10 @@ record! {
         kind: SiteKind = SiteKind::Module,
         /// The area: the name of the module or of the map.
         module: String,
+        /// Several places can look the same and still be different ones. Each of them then has
+        /// the same `module` and another name here. What happens in one of them does not
+        /// happen in the others.
+        copy: Option<String> = None,
         /// The tag of the waypoint where the party arrives. Without one the
         /// party arrives where the area begins.
         waypoint: Option<String> = None,
@@ -459,7 +512,7 @@ record! {
         faction: u8 = 5,
         /// The bodies and the stations between which the ships fly. A trader needs a
         /// market at each of them.
-        places: Vec<String>,
+        places: Vec<String> = Vec::new(),
         /// How many units of goods each ship carries at most.
         hold: u32 = 100,
         /// How many credits each group has at the start.

@@ -1314,6 +1314,12 @@ impl VehicleCatalog {
         self.mounts.values()
     }
 
+    /// The templates of all creatures that can be ridden. One of them can come into any area with
+    /// its rider.
+    pub fn ridden(&self) -> impl Iterator<Item = String> {
+        self.ridden.keys().cloned()
+    }
+
     /// Whether the keys for left and right turn a craft with this body. Those of
     /// a ship push it to the side.
     pub fn side_keys_turn(&self, body: &CraftBody) -> bool {

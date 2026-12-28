@@ -188,7 +188,7 @@ fn shown_name(id: &str, name: String, damaged: bool) -> String {
 }
 
 /// The screens that list the saves.
-const LISTING: [&str; 4] = ["solo", "host", "save", "load"];
+const LISTING: [&str; 5] = ["solo", "host", "bring", "save", "load"];
 
 /// The campaign the menu or the game is on now. With no screens' assets,
 /// KOTOR 1.

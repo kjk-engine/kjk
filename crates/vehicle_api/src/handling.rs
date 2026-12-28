@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rules::RuleBook;
 use sim_core::costs::Meter;
-use sim_core::{InternId, Medium};
+use sim_core::{InternId, Medium, RigidXform};
 use sim_world::craft::{CraftBody, CraftStats};
 use sim_world::engine::{EngineBuilder, EngineError};
 
@@ -160,6 +160,8 @@ pub struct Moving {
     pub stride: Option<f32>,
     /// How far along its path a vehicle on a path is, in metres.
     pub along: Option<f64>,
+    /// How the path lies in the cell of the vehicle ([`CraftBody::rails`]).
+    pub rails: RigidXform,
 }
 
 /// A way to move, such as hovering or flying in space.

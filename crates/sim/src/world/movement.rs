@@ -1,6 +1,8 @@
 //! The step's moves: players held in conversations, then every actor
 //! moved (`move_actors`).
 
+use sim_world::craft::CellPhysics;
+
 use super::*;
 use crate::walk::WalkerExt as _;
 
@@ -338,6 +340,21 @@ pub(super) fn ready_grenades(
     }
 }
 
+/// What pulls at `body` in a cell with `physics` besides the gravity of the rulebook, in units
+/// per second squared.
+fn pull_on(
+    physics: &CellPhysics,
+    body: &motion::MotionState,
+    book: &rules::RuleBook,
+) -> math::Vec3 {
+    let place = body.origin.map(|part| f64::from(part) * f64::from(UNIT));
+    let moving = (place, scale(body.velocity, UNIT));
+    let full = book.movement.air.gravity * UNIT;
+    let most = book.space.insides.most_push_m_s2;
+    let pull = physics.pull_on_people(moving, full, most);
+    pull.map_or([0.0; 3], |pull| scale(pull, 1.0 / UNIT))
+}
+
 /// Characters in order, each moved by its command through move_body: players
 /// in seat order, then creatures in id order (`command_for`). Doors stand as
 /// their states have them, and every living character is a body others
@@ -361,7 +378,7 @@ pub(super) fn ready_grenades(
 /// of what re-stepping costs (the authority moves everyone).
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
-    (module, clock): (Res<Module>, Res<Clock>),
+    (module, clock, physics): (Res<Module>, Res<Clock>, Res<CellPhysics>),
     (inputs, grenade_keys, hooks, saber_move_hooks, mut mod_components, modes): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
@@ -1817,6 +1834,7 @@ pub(super) fn move_actors(
             // so without this a seat that stops would turn to face the
             // camera's heading on its first idle tick.
             let kept_yaw = (modes.ground_nav() && seat.is_some()).then_some(player.0.view[1]);
+            let pull = pull_on(&physics, &player.0, rulebook);
             let touches = level.0.with(states.as_deref(), |world| {
                 // A body walking a planned route passes through placeables'
                 // drawn shapes and is stopped by the walls round their
@@ -1855,6 +1873,7 @@ pub(super) fn move_actors(
                     &level.0.anims,
                     Some(&mut arms),
                     rulebook,
+                    pull,
                 )
             });
             if let Some(yaw) = kept_yaw {

@@ -597,7 +597,8 @@ pub struct LayerProblem {
 /// The files that no area names, but that mods can bring into every area.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModNames {
-    /// The templates of creatures (`[encounters.<name>]` in `mod.toml`).
+    /// The templates of creatures (`[encounters.<name>]` in `mod.toml`, and the records of the
+    /// kind `mount`).
     pub creatures: Vec<String>,
     /// The scripts of vehicles (`scripts` in their records).
     pub scripts: Vec<String>,
@@ -1371,6 +1372,8 @@ impl Resolver {
         index: &'a DirIndex,
         module: &str,
     ) -> Result<ModuleSources<'a>, ResolveError> {
+        // A copy of an area has the files of the area (`sim_core::campaign::files_of_area`).
+        let module = module.split('@').next().unwrap_or(module);
         let module = module.to_ascii_lowercase();
         let rim_rel = format!("modules/{module}.rim");
         let mod_rel = format!("modules/{module}.mod");

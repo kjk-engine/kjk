@@ -588,7 +588,7 @@ needs (`Server::set_interest`).
   runs and until their clients have loaded it, or until `cells.area_wait_ms` has
   passed. Then they change into it. The session rule `new_module` says who goes.
   When the game cannot load the module, the host drops the request and tells the
-  players (`HostEvent::NoModule`). A campaign with flights does this
+  players (`HostEvent::NoModule`). A campaign with several areas does this
   (`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
 - New modules in any other universe: a script that starts a new module moves
   everybody. A universe whose rule moves only some players is told that this is not
@@ -599,12 +599,18 @@ needs (`Server::set_interest`).
   the trades and the pazaak matches of the cell end once, in the tick of the
   request.
 
-- The player who hosts a campaign with flights: the game of this player joins the host in the same
+- The player who hosts a campaign with several areas: the game of this player joins the host in the same
   program over the network, as the others do. Before that, `Server::reserve_for_host` keeps a seat
   for this player. It is the first seat, or the seat that the co-op lobby gave to the host when
   another player has the first one. The first seat plays the main character. When its player leaves
   for good, `Server::host_goes_first` sends the host's game away and lets it join again on the
   first seat. A game that hosts for others through a relay reaches its own host directly.
+
+- Seats that are kept for good: in a project with `guests = "character"` the host tells the
+  server which seats have a character (`Server::keep_for_good`). When the player of such a seat
+  leaves, only the same token gets the seat back, however long it takes. The server never
+  stores a token. It has a hash of it (`SeatKey`), and the save has the same hashes
+  (`Server::keys_for_good`). A player whom the server moved to another server gives up the seat.
 
 `kjk net probes` plays whole sessions with this loop over links that lose, delay
 and reorder packets (`universe_host::probes`). `--only TEXT` plays only those with
@@ -976,6 +982,8 @@ In `PROTOCOL_VERSION = 17`, the co-op handshake compares only simulation-affecti
 
 `Welcome` includes `allow_client_mods: bool`. The host defaults `allow_client_mods` to `false` on duel and other player-against-player stages (`FriendlyFire::Full`) and to `true` on co-op stages (`FriendlyFire::Off` and `FriendlyFire::Area`). A host can override the default with `kjk host --allow-client-mods=true` or `--allow-client-mods=false`. When `allow_client_mods` is `false`, the host refuses any remote guest whose `ClientModsSummary::count` is above 0 with `Refusal::ClientMods` (wire code 15, with the count), the refused guest lists its own active client-only mods in the refusal message, and the host does not mount its own `[view_wasm]` mods.
 
+The lobby of a project with `guests = "character"` has a flag after `ja_assets` that says so. The playing code 3 of a slot means that its player has a character of their own.
+
 In `PROTOCOL_VERSION = 22`, `Welcome` also carries `ja_assets: bool`, `Lobby` carries `ja_assets: bool`, and each lobby `Slot` carries `has_ja: bool`. The lobby itself never requires Jedi Academy so players with and without Jedi Academy can gather together. A host with Jedi Academy can cycle Combat Rules between Jedi Academy, Advanced, and Classic KOTOR (No JA); a host without Jedi Academy is locked to Classic KOTOR (No JA). If a JA-enabled mode is selected while any joined guest lacks Jedi Academy, Start is blocked until the host switches to Classic KOTOR (No JA). When the session begins, `Server::begin` re-checks every lobby guest's stored credentials against the session's final credentials (which include Jedi Academy only when `ja_assets` is `true`). When `ja_assets` is `false`, both the host and every guest load strictly JA-free Classic KOTOR stand-ins so their animation digests and presentation match.
 
 Authority-only discrete mod events (`Notice::Mod`) are packed per seat per tick into one reliable `Message::ModNotices` (wire ID 24, exempt from `needs_settled_ring`) that includes the tick, the scene epoch, and up to 16 notices. The host checks per-mod notice payload bytes per seat per tick against `MOD_COMPONENT_FRAME_WARN_BYTES` (1,024 bytes) for `ServerEvent::ModComponentBudget`. While a seat's connection has queued control messages, at least 128 reliable messages in flight (half of `MAX_IN_FLIGHT`), or at least half of `MAX_WINDOW_BYTES` in flight, the host drops that seat's mod notices, counts the drops in `ConnectionStats::mod_notices_dropped`, and emits `ServerEvent::ModNoticesDropped` at most once per second per seat. Every server control message (`Welcome`, `Level`, `Installing`, `Hold`, `Installed`, `Resume`, `Notice`, `Screen`, `Sound`, `Explosion`, `Lobby`, `Start`, `Closed`) uses a 64-entry per-connection FIFO queue flushed ahead of keyframes, save copies, and mod notices when the reliable window is full, and the host disconnects the peer if its control queue stays blocked for 4 seconds or overflows. On the guest side, `Client` drops any `Message::ModNotices` whose epoch does not match the current scene epoch, and `IncomingModNotices` releases each current-epoch batch when the presented snapshot reaches that batch's tick.
@@ -994,6 +1002,7 @@ kjk join steam:76561197960287930    # or a hosting Steam friend's name: kjk join
 kjk host --stage end_m01aa --relay [--relay-url URL]  # short join code (`XXX-XXX`), direct UDP hole-punching
 kjk join K7P-4MX [--relay-url URL]                     # or `code:K7P-4MX`
 kjk join 127.0.0.1 --made scout:po_pfha2:Mira   # with a character of your own, on a host with --guests avatars
+kjk join 127.0.0.1 --bring 0001   # with the main character of your save 0001, in a project with [session.newcomers]
 kjk join 127.0.0.1[:29170] [--password P] [--moves …] [--plan-delay S] [--trace own.csv] [--headless --cmds '…']
 #   --password: the command line only for now (the menu's host and join screens have no field for it)
 cargo xtask duo [--netem …] [--connect ::1] [--plan-delay 35] [--profile HOST] [--guest-profile GUEST]   # or: make duo

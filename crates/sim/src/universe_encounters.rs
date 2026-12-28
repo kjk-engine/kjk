@@ -7,17 +7,23 @@
 //! they were and how much of their hulls was left. A ship that was destroyed, that got away
 //! or that a player took is gone for good.
 //!
-//! While no player is near, nothing moves in a scene. It happens once a second, together with
-//! the traffic (`universe_traffic`), and only in a game that has traffic.
+//! While no player is near, nothing moves in a scene. Enemies who are there still fight. Such a
+//! fight is worked out at once, like one of the traffic ([`FarFight`]), and the ships have what
+//! is left of them when it ends or when a player comes back in the middle of it.
+//!
+//! All of this happens once a second, together with the traffic (`universe_traffic`), and only in
+//! a game that has traffic.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sim_core::rng::mix64;
-use sim_core::{CellId, DetQuat, InternId, SimId};
+use sim_core::{CellId, DetQuat, InternId, Medium, PartInstanceId, SimId};
 use sim_world::craft::{Cargo, Choice, CraftPilot, RigidState, Wing};
 use space_api::{HOUR_MS, Skies, Visit};
-use vehicle_api::check_groups;
 use vehicle_api::records::{EncounterGroup, EncounterSide};
+use vehicle_api::skirmish::{CombatProfile, Entrant, Fate, Skirmish};
+use vehicle_api::{PartRules, check_groups};
 
 use crate::combat::sheet::factions;
 use crate::universe::Universe;
@@ -26,6 +32,9 @@ use crate::universe_traffic::{Watcher, between, moved};
 use crate::universe_travel::Origin;
 use crate::wire::{DecodeError, Reader, Writer};
 use crate::world::craft_fleets::{self, Coming, Seen};
+
+/// A whole hull has so many thousandths.
+const WHOLE: u16 = 1_000;
 
 /// The group of all objects at a place that nobody flies ([`Ship::is_object`]).
 const OBJECTS: u8 = u8::MAX;
@@ -67,6 +76,221 @@ struct Scene {
     /// When a player was at the place for the last time, in the time of the galaxy.
     seen_ms: u64,
     ships: Vec<Ship>,
+    /// The fight that goes on there without a player.
+    fight: Option<FarFight>,
+    /// When the ships look for enemies again while no player is near, in the time of the galaxy.
+    /// They do it when the last player has left, after a fight, and when others come.
+    looks_ms: Option<u64>,
+}
+
+/// A fight at a point of interest that goes on while no player is near.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FarFight {
+    began_ms: u64,
+    /// How long it goes on.
+    seconds: u32,
+    seed: u64,
+    /// The ships of both sides in the order in which they come: the place in the list of the
+    /// scene, and in which second the ship comes.
+    sides: [Vec<(u8, u32)>; 2],
+}
+
+impl FarFight {
+    fn until_ms(&self) -> u64 {
+        self.began_ms + u64::from(self.seconds) * 1_000
+    }
+
+    /// Lets the fight go on for `seconds` or to its end.
+    fn play(&self, skies: Skies<'_>, ships: &[Ship], seconds: u32) -> Skirmish {
+        let mut known = BTreeMap::new();
+        let mut coming = |side: usize, second: u32| -> Vec<Entrant> {
+            let new = self.sides[side].iter().filter(|(_, at_s)| *at_s == second);
+            new.filter_map(|(nth, _)| {
+                let ship = ships.get(usize::from(*nth))?;
+                let profile = known
+                    .entry((ship.ship, ship.pilot))
+                    .or_insert_with(|| ship.profile(skies));
+                Some(Entrant {
+                    profile: profile.clone()?,
+                    hull: f32::from(ship.hull) / f32::from(WHOLE),
+                    cargo: Cargo::None,
+                })
+            })
+            .collect()
+        };
+        let first = [coming(0, 0), coming(1, 0)];
+        let (vehicles, rules) = (skies.vehicles, skies.fights.skirmish);
+        let mut course = Skirmish::new(vehicles, rules, [&first[0], &first[1]], self.seed);
+        while !course.is_over() && course.seconds() < seconds {
+            course.step(vehicles, [false; 2]);
+            for side in [0, 1] {
+                let new = coming(side, course.seconds());
+                if !new.is_empty() {
+                    course.join(vehicles, side, &new);
+                }
+            }
+        }
+        course
+    }
+
+    fn encode(&self, out: &mut Writer) {
+        out.u64(self.began_ms);
+        out.u32(self.seconds);
+        out.u64(self.seed);
+        for side in &self.sides {
+            out.u8(side.len() as u8);
+            for (nth, at_s) in side {
+                out.u8(*nth);
+                out.u32(*at_s);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut own = Self {
+            began_ms: input.u64()?,
+            seconds: input.u32()?,
+            seed: input.u64()?,
+            ..Self::default()
+        };
+        for side in &mut own.sides {
+            for _ in 0..input.u8()? {
+                side.push((input.u8()?, input.u32()?));
+            }
+        }
+        Ok(own)
+    }
+}
+
+impl Scene {
+    /// What happens without a player until `now_ms`. After a long time several fights can follow
+    /// each other.
+    fn go_on(&mut self, skies: Skies<'_>, place: InternId, now_ms: u64) {
+        if self.ships.iter().any(|ship| ship.craft.is_some()) {
+            return;
+        }
+        loop {
+            if let Some(fight) = &self.fight {
+                if now_ms < fight.until_ms() {
+                    return;
+                }
+                self.settle(skies, now_ms);
+            } else if let Some(at_ms) = self.looks_ms.filter(|at_ms| *at_ms <= now_ms) {
+                self.look(skies, place, at_ms);
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// The ships look for enemies at `now_ms`, and a fight begins when there are some.
+    fn look(&mut self, skies: Skies<'_>, place: InternId, now_ms: u64) {
+        let later = self.ships.iter().map(|ship| ship.from_ms);
+        self.looks_ms = later.filter(|from_ms| *from_ms > now_ms).min();
+        let Some(sides) = sides_of(skies, &self.ships, now_ms) else {
+            return;
+        };
+        let seed = mix64(mix64(skies.seed ^ place.0) ^ u64::from(self.times)) ^ mix64(now_ms);
+        let mut fight = FarFight {
+            began_ms: now_ms,
+            seconds: 0,
+            seed,
+            sides,
+        };
+        let course = fight.play(skies, &self.ships, skies.fights.longest_s);
+        fight.seconds = course.seconds().max(1);
+        self.fight = Some(fight);
+    }
+
+    /// The fight is over at `now_ms`, or it is broken off then. What happened to the ships until
+    /// then stays.
+    fn settle(&mut self, skies: Skies<'_>, now_ms: u64) {
+        let Some(fight) = self.fight.take() else {
+            return;
+        };
+        let seconds = now_ms.saturating_sub(fight.began_ms) / 1_000;
+        let seconds = u32::try_from(seconds).map_or(fight.seconds, |own| own.min(fight.seconds));
+        let course = fight.play(skies, &self.ships, seconds);
+        let mut fled = BTreeSet::new();
+        for (side, own) in fight.sides.iter().enumerate() {
+            for ((nth, _), end) in own.iter().zip(course.ships(side)) {
+                let Some(ship) = self.ships.get_mut(usize::from(*nth)) else {
+                    continue;
+                };
+                let hull = (end.hull * f32::from(WHOLE)).round();
+                ship.hull = hull.clamp(1.0, f32::from(WHOLE)) as u16;
+                match end.fate {
+                    Fate::Fights => {}
+                    Fate::Down => ship.hull = 0,
+                    Fate::Surrendered => ship.has_given_up = true,
+                    Fate::Fled => {
+                        fled.insert(*nth);
+                    }
+                }
+            }
+        }
+        let mut nth = 0;
+        self.ships.retain(|_| {
+            nth += 1;
+            !fled.contains(&(nth - 1))
+        });
+        // The winners can have other enemies there. After a fight without a winner nothing
+        // happens until somebody else comes.
+        if course.winner().is_some() {
+            self.looks_ms = Some(fight.until_ms().min(now_ms));
+        }
+    }
+}
+
+/// Who fights whom among `ships` at `now_ms` when no player is near. The first two groups that
+/// are enemies begin, and everybody who is an enemy of only one of them helps the other one. That
+/// goes for those who come later, too.
+fn sides_of(skies: Skies<'_>, ships: &[Ship], now_ms: u64) -> Option<[Vec<(u8, u32)>; 2]> {
+    // The ships whose crews can fight, by their groups.
+    let mut groups: BTreeMap<u8, Vec<(u8, u32)>> = BTreeMap::new();
+    for (nth, ship) in ships.iter().enumerate() {
+        let Ok(nth) = u8::try_from(nth) else {
+            break;
+        };
+        if ship.flies() && ship.profile(skies).is_some() {
+            let late_s = ship.from_ms.saturating_sub(now_ms).div_ceil(1_000);
+            let late_s = u32::try_from(late_s).unwrap_or(u32::MAX);
+            groups.entry(ship.group).or_default().push((nth, late_s));
+        }
+    }
+    let one_of = |group: u8| groups.get(&group).map(|own| &ships[usize::from(own[0].0)]);
+    let are_enemies = |a: u8, b: u8| {
+        let (Some(one), Some(other)) = (one_of(a), one_of(b)) else {
+            return false;
+        };
+        one.attacks == Some(b)
+            || other.attacks == Some(a)
+            || (one.party, one.faction) != (other.party, other.faction)
+                && (skies.at_war)(one.side(), other.side())
+    };
+    let is_there = |group: &u8| groups[group].iter().any(|(_, late_s)| *late_s == 0);
+    let there: Vec<u8> = groups.keys().copied().filter(is_there).collect();
+    let pairs = there
+        .iter()
+        .flat_map(|a| there.iter().map(move |b| (*a, *b)));
+    let (one, other) = pairs
+        .into_iter()
+        .find(|(a, b)| a < b && are_enemies(*a, *b))?;
+    let mut sides: [Vec<(u8, u32)>; 2] = [Vec::new(), Vec::new()];
+    for (group, own) in &groups {
+        let side = match (are_enemies(*group, other), are_enemies(*group, one)) {
+            _ if *group == one => 0,
+            _ if *group == other => 1,
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => continue,
+        };
+        sides[side].extend(own);
+    }
+    for side in &mut sides {
+        side.sort_by_key(|(nth, late_s)| (*late_s, *nth));
+    }
+    Some(sides)
 }
 
 /// The scenes that players have come to.
@@ -84,6 +308,13 @@ impl Scenes {
             for ship in &scene.ships {
                 ship.encode(out);
             }
+            out.u8(u8::from(scene.fight.is_some()) | u8::from(scene.looks_ms.is_some()) << 1);
+            if let Some(fight) = &scene.fight {
+                fight.encode(out);
+            }
+            if let Some(looks_ms) = scene.looks_ms {
+                out.u64(looks_ms);
+            }
         }
     }
 
@@ -94,10 +325,17 @@ impl Scenes {
             let mut scene = Scene {
                 times: input.u32()?,
                 seen_ms: input.u64()?,
-                ships: Vec::new(),
+                ..Scene::default()
             };
             for _ in 0..input.u32()? {
                 scene.ships.push(Ship::decode(input)?);
+            }
+            let has = input.u8()?;
+            if has & 1 != 0 {
+                scene.fight = Some(FarFight::decode(input)?);
+            }
+            if has & 2 != 0 {
+                scene.looks_ms = Some(input.u64()?);
             }
             own.0.insert(place, scene);
         }
@@ -191,6 +429,25 @@ impl Ship {
     /// Whether it can fly and fight.
     fn flies(&self) -> bool {
         self.has_crew() && !self.has_given_up
+    }
+
+    /// The faction whose enemies it has. Those of the players have the enemies of the players.
+    fn side(&self) -> u8 {
+        match self.party {
+            true => factions::PLAYER,
+            false => self.faction,
+        }
+    }
+
+    /// What it can do in a fight. There is no answer for a ship that cannot be damaged.
+    fn profile(&self, skies: Skies<'_>) -> Option<Arc<CombatProfile>> {
+        let fitted = skies.vehicles.named(self.ship)?;
+        let (still, new) = (RigidState::default(), PartInstanceId::default);
+        let ship = (skies.vehicles).craft_with(fitted, still, Medium::Vacuum, new);
+        (skies
+            .vehicles
+            .profile(&ship, self.pilot, &PartRules::default()))
+        .map(Arc::new)
     }
 }
 
@@ -306,7 +563,7 @@ impl Universe {
             .collect();
         let seen = self.look_at(&ids);
         for scene in scenes.0.values_mut() {
-            self.keep(scene, &seen, (watchers, far_m));
+            self.keep((scene, now_ms), &seen, (watchers, far_m));
         }
         let mut visited: BTreeMap<InternId, Vec<Watcher>> = BTreeMap::new();
         for watcher in watchers {
@@ -351,9 +608,13 @@ impl Universe {
                 scene.ships = ships_of(skies, &groups.unwrap_or_else(BTreeMap::new), now_ms);
                 scene.ships.extend(objects_of(&visit));
                 scene.times = scene.times.saturating_add(1);
+                (scene.fight, scene.looks_ms) = (None, None);
             }
             scene.seen_ms = now_ms;
-            self.show(scene, now_ms, &watchers);
+            self.show(scene, (skies, now_ms), &watchers);
+        }
+        for (place, scene) in &mut scenes.0 {
+            scene.go_on(skies, *place, now_ms);
         }
         self.space.scenes = scenes;
     }
@@ -362,7 +623,7 @@ impl Universe {
     /// they are taken away.
     fn keep(
         &mut self,
-        scene: &mut Scene,
+        (scene, now_ms): (&mut Scene, u64),
         seen: &BTreeMap<SimId, (CellId, Seen)>,
         (watchers, far_m): (&[Watcher], f32),
     ) {
@@ -372,6 +633,7 @@ impl Universe {
             at.is_none_or(|at| !watchers.iter().any(|one| within(one.at, at, far_m)))
         };
         let (mut is_near, mut is_held) = (false, false);
+        let was_real = scene.ships.iter().any(|ship| ship.craft.is_some());
         let mut ships = std::mem::take(&mut scene.ships);
         ships.retain_mut(|ship| {
             let Some((id, cell)) = ship.craft else {
@@ -412,13 +674,17 @@ impl Universe {
                 }
                 self.take_ship(cell, id);
             }
+            if was_real {
+                // Who fought until now goes on with it.
+                scene.looks_ms = Some(now_ms);
+            }
         }
         scene.ships = ships;
     }
 
     /// Makes the ships of a scene real when one of `watchers`, who are at its place, is near
     /// to one of them.
-    fn show(&mut self, scene: &mut Scene, now_ms: u64, watchers: &[Watcher]) {
+    fn show(&mut self, scene: &mut Scene, (skies, now_ms): (Skies<'_>, u64), watchers: &[Watcher]) {
         let rules = self.rules();
         let (near_m, most) = (
             rules.space.traffic.near_m,
@@ -430,7 +696,7 @@ impl Universe {
             let own = watchers.iter().find(|watcher| watcher.cell == cell);
             Some((cell, own?.middle))
         });
-        let nearest = || {
+        let nearest = |scene: &Scene| {
             let ways = watchers.iter().flat_map(|watcher| {
                 let ships = scene.ships.iter().filter(|ship| is_due(ship));
                 ships.map(|ship| {
@@ -442,7 +708,12 @@ impl Universe {
             let close = nearest.filter(|(far, ..)| *far <= f64::from(near_m));
             close.map(|(_, cell, middle)| (cell, middle))
         };
-        let Some((cell, middle)) = there.or_else(nearest) else {
+        if there.is_none() && scene.fight.is_some() && nearest(scene).is_some() {
+            // The player comes in the middle of a fight, or a moment after somebody got away.
+            scene.settle(skies, now_ms);
+            scene.looks_ms = Some(now_ms);
+        }
+        let Some((cell, middle)) = there.or_else(|| nearest(scene)) else {
             return;
         };
         let mut count = self.guests_in(cell);

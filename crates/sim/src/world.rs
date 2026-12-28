@@ -78,7 +78,7 @@ pub mod craft_hooks;
 pub(crate) mod craft_hulls;
 mod craft_minds;
 mod craft_missiles;
-mod craft_mounts;
+pub(crate) mod craft_mounts;
 mod craft_news;
 pub(crate) mod craft_objects;
 mod craft_parts;
@@ -169,6 +169,8 @@ mod mod_actors;
 mod mod_calls;
 pub(crate) mod mod_campaign;
 pub use mod_campaign::MOST_SKIP_S;
+#[cfg(feature = "probes")]
+pub mod guest_probes;
 #[cfg(feature = "probes")]
 pub mod interact_probes;
 pub(crate) mod mod_factions;
@@ -1004,6 +1006,7 @@ pub struct SimWorld {
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
     craft_rows: crafts::CraftRows,
     chart_rows: QueryState<&'static sim_world::travel::Charts>,
+    absent_rows: QueryState<state::AbsentRow, bevy_ecs::query::Allow<Away>>,
     live_ids_scratch: Vec<SimId>,
     needs_full_prune: bool,
 }
@@ -1022,6 +1025,13 @@ impl SimWorld {
     /// Assigns this world's cell identity.
     pub fn set_cell_id(&mut self, cell_id: crate::CellId) {
         self.cell_id = cell_id;
+    }
+
+    /// Lets everything fall in this world as in the cell with the frame `frame`. No snapshot
+    /// says how that is.
+    pub fn falls_as_in(&mut self, frame: &crate::CellFrame) {
+        let physics = sim_world::craft::CellPhysics::of(frame);
+        self.world.insert_resource(physics);
     }
 
     /// Extracts the universe-global [`crate::CampaignState`] from this world.
