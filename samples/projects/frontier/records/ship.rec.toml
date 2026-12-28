@@ -29,8 +29,9 @@ mass_kg = 21000
 max_mass_kg = 26000
 hull = [
     { at = [0.0, 0.0, 0.0], half = [8.0, 2.6, 1.8] },
-    { at = [-3.0, 5.0, -0.4], half = [4.0, 2.6, 0.6] },
-    { at = [-3.0, -5.0, -0.4], half = [4.0, 2.6, 0.6] },
+    # The wings. They are short, so that the airlock comes close to the ports of other ships.
+    { at = [-3.0, 3.4, -0.4], half = [4.0, 0.8, 0.6] },
+    { at = [-3.0, -3.4, -0.4], half = [4.0, 0.8, 0.6] },
 ]
 tuning = { air = "kjk.vehicles:handling/courier_air", vacuum = "frontier:handling/pathfinder_space" }
 hull_points = 1500
@@ -75,7 +76,7 @@ name = "Small mount on the left"
 order = 3
 kinds = ["weapon"]
 size = 1
-at = [1.5, 6.5, -0.6]
+at = [1.5, 3.9, -0.6]
 half = [1.0, 0.2, 0.2]
 
 [records.fields.hardpoints.gun_right]
@@ -83,7 +84,7 @@ name = "Small mount on the right"
 order = 4
 kinds = ["weapon"]
 size = 1
-at = [1.5, -6.5, -0.6]
+at = [1.5, -3.9, -0.6]
 half = [1.0, 0.2, 0.2]
 
 [records.fields.hardpoints.shield]
@@ -111,7 +112,7 @@ half = [0.5, 0.4, 0.3]
 order = 8
 kinds = ["dock"]
 size = 1
-at = [2.0, 2.6, 0.25]
+at = [4.0, 2.6, 0.25]
 turn_deg = [90.0, 0.0, 0.0]
 half = [0.5, 0.8, 1.25]
 

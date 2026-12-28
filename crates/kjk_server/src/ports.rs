@@ -17,6 +17,7 @@ use server_port::files::{AreaFiles, Kotor};
 use sim::hooks::ModHooks;
 use sim::motion::AnimTable;
 use sim::{Beginning, CellFrame, CellId, DetQuat, Level, Origin, Seat, Universe, WorldConfig};
+use sim_core::campaign::{DefeatRule, SessionRules};
 use sim_core::{CraftPos, IdShare, InternId, Medium, PartInstanceId};
 use sim_world::craft::RigidState;
 use sim_world::engine::EngineBuilder;
@@ -70,9 +71,15 @@ pub struct Ports {
 type Opens<'a> = &'a dyn Fn(&server_port::Ports) -> Result<Arc<dyn AreaFiles>, String>;
 
 /// The area or the port `level` with the mods of the server. Nobody has files of Jedi Academy
-/// here, so all fights are those of KOTOR.
+/// here, so all fights are those of KOTOR. No player can load a save of a server. Without a
+/// project the players of a defeated group therefore wake up where the area begins.
 fn of_server(level: Level, hooks: &Option<Arc<dyn ModHooks>>) -> Level {
+    let rules = SessionRules {
+        defeat: DefeatRule::SafePlace,
+        ..SessionRules::default()
+    };
     level
+        .with_session_rules(rules)
         .with_combat_modes(combat_builtin::combat_modes())
         .with_stage_plugins(combat_builtin::stage_plugins())
         .with_odyssey_only(true)

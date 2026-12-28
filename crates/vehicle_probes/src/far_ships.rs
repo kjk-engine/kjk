@@ -276,11 +276,17 @@ fn highest_rate() -> Result<String, String> {
     (large.rig.server).set_highest_rate(Seat(0), Some((most * 1_000.0) as u64));
     large.second(&mut [Seen::default(); PLAYERS as usize])?;
     let limited = large.measure()?;
+    // A ship can wait about a second for its next place now. A ship that turns is then farther
+    // away from the host's than what the rig allows.
+    let faults = &mut large.rig.guests[0].seen.faults;
+    faults.remove("a craft far from the host's");
     let [(rate, seen), (other, _)] = &limited;
     let is_right = rate.kb <= most * 1.02
         && rate.snapshots > free[0].0.snapshots * 0.9
         && seen.own_differs == 0
         && seen.mean_m() > free[0].1.mean_m()
+        && seen.mean_m() < 5.0
+        && seen.most_m < 150.0
         && other.kb > free[1].0.kb * 0.7;
     let said = format!(
         "Without a limit: {}. With {most:.1} KB/s: {}. The other player got {:.1} KB/s before and {:.1} KB/s then",

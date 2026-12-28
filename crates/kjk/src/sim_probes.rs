@@ -42,6 +42,7 @@ const GROUPS: &[Group] = &[
     ("stim effect", kjk_game::stim_fx::probes),
     ("camera sizes", kjk_game::display::probes),
     ("sharpening", kjk_game::sharpen::probes),
+    ("smoothing", kjk_game::temporal::probes),
     ("scene hold", kjk_game::scene_hold_probes),
     ("legacy blend", game_render::legacy_blend_probes),
     ("entity culling", game_render::entity_cull_probes),

@@ -374,6 +374,15 @@ fn shots_of(list: &[u8]) -> &[[u8; CraftShot::BYTES]] {
     list.get(2..).unwrap_or(&[]).as_chunks().0
 }
 
+/// The shots at the places `which` of what `CraftShot::encode_list` wrote, as it writes them.
+fn some_shots(list: &[u8], which: &[usize]) -> Vec<u8> {
+    let shots = shots_of(list);
+    let some: Vec<[u8; CraftShot::BYTES]> = (which.iter())
+        .filter_map(|at| shots.get(*at).copied())
+        .collect();
+    [&(some.len() as u16).to_le_bytes(), some.as_flattened()].concat()
+}
+
 /// The shots `now` after `base` (see the module's grammar).
 fn encode_shots(base: &[u8], now: &[u8], out: &mut Vec<u8>) {
     if base == now {

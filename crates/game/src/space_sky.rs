@@ -80,7 +80,7 @@ const ROCK_SIZES: [f32; 2] = [2.0e-5, 6.0e-4];
 const LEAST_ROCK: f32 = 0.0013;
 
 /// How bright the rocks of a belt are. Without this, nobody would see them beside the stars.
-const ROCK_LIGHT: f32 = 1.7;
+const ROCK_LIGHT: f32 = 5.0;
 
 /// A station that is seen smaller than this becomes darker with its distance. The number is the
 /// sine of half the angle.

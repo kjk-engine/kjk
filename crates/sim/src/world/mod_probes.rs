@@ -36,7 +36,9 @@ use crate::module::{Adjustments, ObjectData, ObjectKind, Placement, Repute, Side
 use crate::notice::Notice;
 use crate::probe::{Checks, check};
 use crate::script::Pending;
+use crate::script::factions::{decode_allegiances, encode_allegiances};
 use crate::script::mods::{HELD, refusals};
+use crate::wire::{Reader, Writer};
 use crate::{CellFrame, Level, Snapshot, StepReason, TickInput, Universe, WorldConfig};
 
 pub fn probes() -> Checks {
@@ -70,6 +72,7 @@ pub fn probes() -> Checks {
         ("changes of synced components", synced_changes()),
         ("a save with large tables", large_tables()),
         ("the time of a tick with 1,024 events", event_time()),
+        ("the newest agreement decides", newest_agreement()),
         ("the time to know a friend from an enemy", relation_time()),
     ]
 }
@@ -2329,6 +2332,118 @@ fn fastest(limit: f64, mut round: impl FnMut() -> f64) -> f64 {
     best
 }
 
+/// Characters are on the first, the second or both sides of many agreements. A character knows its
+/// agreements as sets of bits, and here a list that is read one after the other says the same.
+fn newest_agreement() -> Result<String, String> {
+    const PEOPLE: u32 = 40;
+    let mut rng = SimRng::new(11, 1);
+    let fights: Vec<allegiances::Terms> = (0..200)
+        .map(|_| allegiances::Terms::of_number(rng.below(4) as u8).expect("one of four"))
+        .collect();
+    let mut lists: Vec<Vec<(u16, bool)>> = Vec::new();
+    for _ in 0..PEOPLE {
+        // Some have few agreements and some have many.
+        let rare = 1 + rng.below(60);
+        let mut own = Vec::new();
+        for nth in 0..200 {
+            for is_second in [false, true] {
+                if rng.below(rare) == 0 {
+                    own.push((nth, is_second));
+                }
+            }
+        }
+        lists.push(own);
+    }
+    let people = (1..).zip(&lists).map(|(id, list)| {
+        let mut own = Allegiance {
+            id,
+            ..Allegiance::default()
+        };
+        for (nth, is_second) in list {
+            own.agreements.insert(*nth, *is_second);
+        }
+        own
+    });
+    let all = Allegiances {
+        people: people.collect(),
+        fights,
+        ..Allegiances::default()
+    };
+    for (own, list) in all.people.iter().zip(&lists) {
+        if !own.agreements.iter().eq(list.iter().copied())
+            || own.agreements.count() as usize != list.len()
+        {
+            return Err(format!("{:?} are not {list:?}", own.agreements));
+        }
+    }
+    let mut out = Writer::default();
+    encode_allegiances(&all, &mut out);
+    let read = decode_allegiances(&mut Reader::new("allegiances", &out.0));
+    if read.as_ref().ok() != Some(&all) {
+        return Err(format!("a client reads something else: {:?}", read.err()));
+    }
+    // The side of a character in an agreement. Who is on both sides counts for the second one.
+    let side_in = |who: u32, nth: u16| {
+        let list = &lists[who as usize - 1];
+        let mut sides = list.iter().filter(|(own, _)| *own == nth);
+        sides.next_back().map(|(_, is_second)| *is_second)
+    };
+    let of = |id: u32| Side {
+        id,
+        faction: 5,
+        party: false,
+    };
+    let (mut ruled, mut hunted, mut nothing) = (0_u32, 0_u32, 0_u32);
+    for a in 1..=PEOPLE {
+        for b in (1..=PEOPLE).filter(|b| *b != a) {
+            let against = (0..200_u16).rev().filter(|nth| {
+                let (own, other) = (side_in(a, *nth), side_in(b, *nth));
+                own.is_some() && other.is_some() && own != other
+            });
+            let against: Vec<u16> = against.collect();
+            let is_bounty =
+                |nth: &&u16| all.fights[usize::from(**nth)] == allegiances::Terms::Bounty;
+            let rule = against.iter().find(|nth| !is_bounty(nth));
+            let bounty = against.iter().find(is_bounty);
+            let found = all.relation((of(a), of(b)), || false, || false);
+            let is_right = match (rule, bounty) {
+                (Some(nth), _) => {
+                    ruled += 1;
+                    let is_peace = all.fights[usize::from(*nth)] == allegiances::Terms::Peace;
+                    found
+                        == Some(if is_peace {
+                            Relation::Party
+                        } else {
+                            Relation::Hostile
+                        })
+                }
+                (None, Some(nth)) => {
+                    hunted += 1;
+                    match side_in(a, *nth) {
+                        Some(false) => found == Some(Relation::Hostile),
+                        _ => matches!(found, Some(Relation::Open | Relation::Protected)),
+                    }
+                }
+                (None, None) => {
+                    nothing += 1;
+                    found == Some(Relation::Outsider { aimed: false })
+                }
+            };
+            if !is_right {
+                return Err(format!(
+                    "{a} and {b} are {found:?} with the agreements {against:?}"
+                ));
+            }
+        }
+    }
+    if ruled.min(hunted).min(nothing) == 0 {
+        return Err(format!("{ruled}, {hunted} and {nothing} pairs are too few"));
+    }
+    Ok(format!(
+        "Of the pairs of {PEOPLE} characters {ruled} stand to each other as their newest duel, war or peace says. {hunted} have only a bounty between them, and {nothing} have nothing."
+    ))
+}
+
 /// How long the events of mods take in a tick, and how long one answer of `relation` takes, for a
 /// person to read.
 pub fn times() -> Result<String, String> {
@@ -2449,7 +2564,7 @@ fn time_of_relation(limit: f64) -> Result<f64, String> {
         let first = nth % PEOPLE;
         let second = (first + 1 + nth / PEOPLE) % PEOPLE;
         for (who, is_second) in [(first, false), (second, true)] {
-            people[usize::from(who)].agreements.push((nth, is_second));
+            people[usize::from(who)].agreements.insert(nth, is_second);
         }
     }
     let allegiances = Allegiances {

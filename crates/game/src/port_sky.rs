@@ -30,6 +30,7 @@ use crate::server_ports::LAMP;
 use crate::shadows::SUN_RADIUS;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_sky::{Sky, smooth, turned};
+use crate::space_view;
 
 #[cfg(feature = "probes")]
 pub mod probes;
@@ -39,6 +40,10 @@ pub const NIGHT_SHADE: [f32; 3] = [0.13, 0.14, 0.18];
 
 /// How strong the lamp of the port is at night. The one of a station has 1.
 const NIGHT_LAMP: f32 = 0.55;
+
+/// The least light on the ground at any hour, as a share of the light that the lamp gives it at
+/// night.
+const LEAST_LIGHT: f32 = 0.8;
 
 /// How strongly the air lights every side by day.
 const AIR_LIGHT: f32 = 0.30;
@@ -157,7 +162,8 @@ impl<'a> Site<'a> {
 /// What lights a port.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Light {
-    /// The star by day and the lamp at night. Neither of them shines while they take turns.
+    /// The star by day and the lamp at night. Neither of them shines while they take turns. The
+    /// port is lit from every side then.
     pub sun: Sun,
     /// The light that comes from every side, beside [`NIGHT_SHADE`].
     pub air: Vec3,
@@ -185,8 +191,16 @@ pub fn light(sky: &Sky) -> Option<Light> {
         Some(colour) => colour.lerp(Vec3::ONE, 0.4) * around.low_light() * AIR_LIGHT,
         None => Vec3::splat(GROUND_LIGHT),
     };
-    let air = air * around.day();
+    // The star does not light the ground much when it is low, and the lamp is not on yet.
+    let least = on_ground(&LAMP) * NIGHT_LAMP * LEAST_LIGHT;
+    let air = (air * around.day()).max(least - on_ground(&sun));
     Some(Light { sun, air })
+}
+
+/// How much of the light of `sun` falls on level ground.
+fn on_ground(sun: &Sun) -> Vec3 {
+    let height = Vec3::from_array(sun.at).normalize_or_zero().z.max(0.0);
+    Vec3::from_array(sun.colour) * sun.multiplier * height
 }
 
 /// Paints the sky of the port that is shown.
@@ -260,7 +274,8 @@ fn renew(
     lights: Option<ResMut<SceneLights>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let entry = scenes.primary_entry().filter(|_| swap.scene);
+    let entry = scenes.primary_entry();
+    let entry = entry.filter(|entry| space_view::shows_level(&swap, &entry.scene));
     let shown = entry.zip(Site::of(&swap.level));
     let Some((entry, site)) = shown else {
         if painter.cell.is_some() {

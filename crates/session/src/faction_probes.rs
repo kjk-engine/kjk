@@ -336,7 +336,8 @@ fn on_dialog_cond(ctx) {
 "#;
 
 /// A conversation that begins with the line 0 when the condition `is_watch` holds, and else with
-/// the line 1.
+/// the line 1. The player can answer both. A line without an answer is only spoken, and no
+/// conversation opens.
 fn greeting() -> Dlg {
     let of = |fields: Vec<(&str, GffValue)>| GffStruct {
         id: 0,
@@ -347,25 +348,31 @@ fn greeting() -> Dlg {
             })
             .collect(),
     };
-    let line = |text: &str| {
+    let text = |text: &str| {
         let text = LocString {
             strref: u32::MAX,
             strings: vec![(0, text.as_bytes().to_vec())],
         };
-        of(vec![("Text", GffValue::LocString(text))])
+        ("Text", GffValue::LocString(text))
     };
-    let start = |index: u32, condition: &str| {
+    let link = |index: u32, condition: &str| {
         of(vec![
             ("Index", GffValue::Dword(index)),
             ("Active", GffValue::ResRef(condition.as_bytes().to_vec())),
         ])
     };
+    let line = |line: &str| {
+        let replies = GffValue::List(vec![link(0, "")]);
+        of(vec![text(line), ("RepliesList", replies)])
+    };
     let lines = ["Welcome back, recruit.", "Who are you?"].map(line);
+    let reply = of(vec![text("Goodbye.")]);
     Dlg::read(&of(vec![
         ("EntryList", GffValue::List(lines.to_vec())),
+        ("ReplyList", GffValue::List(vec![reply])),
         (
             "StartingList",
-            GffValue::List(vec![start(0, "is_watch"), start(1, "")]),
+            GffValue::List(vec![link(0, "is_watch"), link(1, "")]),
         ),
     ]))
 }

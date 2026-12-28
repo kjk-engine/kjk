@@ -196,9 +196,9 @@ fn beside(world: &mut World) -> Vec<Work> {
 }
 
 /// The work of the crew in the seats with the channel `repair`. Everybody in such a seat
-/// repairs the part of the craft that is damaged the most. A crew member without a body stops
-/// when the craft is out of action. Otherwise a ship that is out of action without its engines
-/// would be back after a moment.
+/// repairs the part of the craft that is damaged the most. A crew without a body gives up a craft
+/// that is out of action. Otherwise a ship that needs only one of its parts would work again at
+/// once.
 fn engineers(world: &mut World) -> Vec<Work> {
     let level = world.resource::<Static>().0.clone();
     let book = Arc::clone(&world.resource::<RuleBookRes>().0);

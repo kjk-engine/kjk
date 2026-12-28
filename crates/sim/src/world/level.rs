@@ -50,6 +50,9 @@ pub struct Level {
     /// in its digest: a recording or a save compares the profile's digest
     /// on its own (`Recording::profile`).
     pub(super) mods: Option<Arc<dyn crate::hooks::ModHooks>>,
+    /// The rules of the sessions in a level without mods (`with_session_rules`). They are not in
+    /// the digest of the level, for the same reason as `mods`.
+    pub(super) session: crate::SessionRules,
     /// Built-in and profile combat modes available to worlds built in this level
     /// (`with_combat_modes`).
     pub(super) combat_modes: combat_api::CombatModeRegistry,
@@ -229,6 +232,7 @@ impl Level {
             styles: Arc::new([]),
             style_unlocks: Arc::new(crate::combat::saber::styles::StyleUnlocks::new()),
             mods: None,
+            session: crate::SessionRules::default(),
             combat_modes: combat_api::CombatModeRegistry::new(),
             stage_plugins: None,
             vehicles: Arc::default(),
@@ -344,6 +348,15 @@ impl Level {
                 seats.0.get(def.steering(seats)?)?.occupant
             });
         steered == Some(who)
+    }
+
+    /// This level with `rules` for its sessions as long as it has no mods. Otherwise it has the
+    /// rules of KOTOR then.
+    pub fn with_session_rules(self, rules: crate::SessionRules) -> Level {
+        Level {
+            session: rules,
+            ..self
+        }
     }
 
     /// This level with the mods of the profile it was built with. Every
@@ -466,9 +479,11 @@ impl Level {
     /// New hooks for a world in this level. They are those of the mods, those of the crates in
     /// native code (`SimPlugin::hooks`) and the combat modes.
     pub(crate) fn make_hooks(&self) -> crate::hooks::Hooks {
-        let mut hooks = self
-            .mods()
-            .map_or_else(Default::default, |mods| mods.hooks());
+        let without_mods = || crate::hooks::Hooks {
+            session: self.session,
+            ..Default::default()
+        };
+        let mut hooks = self.mods().map_or_else(without_mods, |mods| mods.hooks());
         for (nth, of) in (0..).zip(self.native_hooks()) {
             hooks.add_native(nth, of);
         }
@@ -540,10 +555,10 @@ impl Level {
     }
 
     /// What the project of this level decides about its sessions. A level without mods has the
-    /// rules of KOTOR.
+    /// rules of KOTOR, or those of `with_session_rules`.
     pub fn session_rules(&self) -> crate::SessionRules {
         let mods = self.mods.as_ref();
-        mods.map_or_else(Default::default, |mods| mods.session())
+        mods.map_or(self.session, |mods| mods.session())
     }
 
     /// Returns every `(mod_index, tag)` action pair allowed to pass a tactical

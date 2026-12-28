@@ -54,7 +54,7 @@ use super::frame::proved;
 use super::visitors::RowVisitors;
 use super::{
     Check, CodecError, FrameHeader, Reader, Rebuilt, decode, decode_blob, encode_blob, encode_row,
-    encode_with, put_varint, unpack,
+    encode_with, put_varint, some_shots, unpack,
 };
 
 /// The first 16 bytes of a BLAKE3 hash.
@@ -308,19 +308,21 @@ impl CellState {
         picks: &[Pick],
         redacted: Option<&Redacted>,
     ) -> CellState {
-        self.view_drawn(base, picks, &[], redacted)
+        self.view_drawn(base, picks, (&[], None), redacted)
     }
 
     /// `view` for a receiver who only sees some of the crafts. `crafts` has a pick for each craft
     /// of `redacted`, or of this state without it. It is empty when all of them go as they are.
+    /// `shots` are the places of the shots that go, or None when all of them do.
     pub fn view_drawn(
         &self,
         base: Option<&CellState>,
         picks: &[Pick],
-        crafts: &[CraftPick],
+        (crafts, shots): (&[CraftPick], Option<&[usize]>),
         redacted: Option<&Redacted>,
     ) -> CellState {
         let whole = redacted.is_none()
+            && shots.is_none()
             && crafts.iter().all(|pick| *pick == CraftPick::Now)
             && picks.len() == self.rows.len()
             && (picks.iter().enumerate()).all(|(at, pick)| *pick == Pick::Now(at));
@@ -368,6 +370,9 @@ impl CellState {
                     row.cold = old.cold.clone();
                 }
             }
+        }
+        if let Some(shots) = shots {
+            parts.shots = some_shots(&parts.shots, shots);
         }
         let own = (&self.parts.crafts[..], &self.crafts[..]);
         let known = base.map(|base| (&base.parts.crafts[..], &base.crafts[..]));

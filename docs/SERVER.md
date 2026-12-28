@@ -170,6 +170,10 @@ walk, board a ship, fly into space, jump to another star system and land in any 
 stand in the port where new players begin. The other ports only run while somebody is there or
 flies down to them.
 
+No player can load a save of a server. When no player of a group stands any more, all of them wake up
+where the area begins, after the time in the rule `downed.waking.wait_ms`. Somebody aboard a ship
+wakes up where they lie. A project can choose something else with `defeat` in `[session]`.
+
 A port on a planet or a moon has day and night. The field `at_deg` in the record of a site is the
 latitude and the longitude of the site. The ports have none in their records, so they are all on the
 equator of their planet, at the longitude 0. The star comes up in the east, which is the X axis of the

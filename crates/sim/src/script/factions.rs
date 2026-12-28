@@ -16,7 +16,7 @@ use sim_core::faction::{
     Regard, Reputation,
 };
 use sim_core::{InternId, SimId};
-use sim_world::factions::{Allegiance, Allegiances, FIRST_LABEL, Label, Question, Terms};
+use sim_world::factions::{Allegiance, Allegiances, FIRST_LABEL, Label, OnSides, Question, Terms};
 use sim_world::native_hooks::{PlayersRule, Strangers};
 use vehicle_api::Access;
 
@@ -805,9 +805,11 @@ impl<'a> FactionBook<'a> {
                 ..Allegiance::default()
             };
             for (running, nth) in agreements.iter().zip(0..) {
-                let on = [false, true].into_iter();
-                let on = on.filter(|is_second| self.is_on(running, *is_second, side));
-                own.agreements.extend(on.map(|is_second| (nth, is_second)));
+                for is_second in [false, true] {
+                    if self.is_on(running, is_second, side) {
+                        own.agreements.insert(nth, is_second);
+                    }
+                }
             }
             let known = members.iter().filter(|of| labels.contains_key(&of.faction));
             own.is.extend(known.clone().map(|of| labels[&of.faction]));
@@ -880,15 +882,13 @@ impl<'a> FactionBook<'a> {
                 if present.side.party {
                     own.group = own.group.max(one.group);
                 }
-                own.agreements.extend(one.agreements);
+                own.agreements.join(&one.agreements);
                 own.is.extend(one.is);
                 own.foes.extend(one.foes);
                 own.friends.extend(one.friends);
             }
         }
         let people = people.into_values().map(|mut own| {
-            own.agreements.sort_unstable();
-            own.agreements.dedup();
             for labels in [&mut own.is, &mut own.foes, &mut own.friends] {
                 labels.sort_unstable();
                 labels.dedup();
@@ -1000,10 +1000,10 @@ pub(crate) fn encode_allegiances(own: &Allegiances, out: &mut Writer) {
     for one in &own.people {
         out.u32(one.id);
         out.u32(one.group);
-        out.u16(one.agreements.len() as u16);
-        for (nth, is_second) in &one.agreements {
+        out.u16(one.agreements.count() as u16);
+        for (nth, is_second) in one.agreements.iter() {
             // There are fewer than 32,768 agreements in one area.
-            out.u16(nth << 1 | u16::from(*is_second));
+            out.u16(nth << 1 | u16::from(is_second));
         }
         encode_labels(&one.is, out);
         encode_labels(&one.foes, out);
@@ -1126,15 +1126,19 @@ pub(crate) fn decode_allegiances(input: &mut Reader) -> Result<Allegiances, Deco
     for _ in 0..input.u32()? {
         let id = rising(input, people.last().map(|one| one.id))?;
         let group = input.u32()?;
-        let mut agreements: Vec<(u16, bool)> = Vec::new();
+        let mut agreements = OnSides::default();
+        let mut last = None;
         for _ in 0..input.u16()? {
             let at = input.at();
             let both = input.u16()?;
-            let side = (both >> 1, both & 1 != 0);
-            if agreements.last().is_some_and(|last| *last >= side) {
+            if last.is_some_and(|last| last >= both) {
                 return Err(input.invalid("order of the agreements of a character", at));
             }
-            agreements.push(side);
+            if usize::from(both >> 1) >= fights.len() {
+                return Err(input.invalid("agreement of a character", at));
+            }
+            agreements.insert(both >> 1, both & 1 != 0);
+            last = Some(both);
         }
         people.push(Allegiance {
             id,

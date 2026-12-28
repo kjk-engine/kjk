@@ -585,11 +585,15 @@ impl Plugin for VehicleUsePlugin {
 }
 
 /// The vehicles in a run's `dump`: the seat of the player, what the player asks
-/// of it, and every craft and shot that is drawn.
+/// of it, every craft and shot that is drawn, and how many suns, planets and
+/// other bodies are in the sky.
 fn fact(
     (used, crafts): (Res<VehicleUse>, Res<DrawnCrafts>),
     (shots, pieces): (Res<DrawnShots>, Res<DrawnPieces>),
-    presented: Res<PresentedSnapshot>,
+    (presented, sky): (
+        Res<PresentedSnapshot>,
+        Option<Res<crate::space_bodies::SpaceSky>>,
+    ),
     mut facts: ResMut<console::DumpFacts>,
 ) {
     if !facts.wanted() {
@@ -647,6 +651,7 @@ fn fact(
     });
     let crafts: Vec<serde_json::Value> = crafts.collect();
     let fact = serde_json::json!({
+        "sky_bodies": sky.map_or(0, |sky| sky.bodies.len()),
         "seated": seated,
         "repairs": used.repair.map(|repair| repair.vehicle.0),
         "systems": systems,

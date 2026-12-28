@@ -4334,6 +4334,8 @@ pub(crate) fn apply_render_origin_rebase(
         return;
     }
     let epoch_changed = origin.epoch != last_state.0;
+    // `RenderOrigin::follow_frame` begins an epoch too, and nothing that is drawn moves then.
+    let stays = epoch_changed && origin.frame.is_some() && origin.frame == last_state.1;
     // On an epoch discontinuity (`RenderOrigin::reset()` or `enter_frame()`),
     // resync cached origin and recompute cell roots WITHOUT applying a stale
     // translation delta to cameras, atmosphere, or temporal caches (`H2`).
@@ -4424,8 +4426,12 @@ pub(crate) fn apply_render_origin_rebase(
         }
     }
 
-    // 5. Honest 1-frame TAA/DLSS temporal cut (`H2`).
-    if let Some(cut) = res.temporal_cut.as_deref_mut() {
+    // 5. Honest 1-frame TAA/DLSS temporal cut (`H2`). After a shift the history moves along
+    // (`kjk_game::temporal`).
+    if shift_bevy == Vec3::ZERO
+        && !stays
+        && let Some(cut) = res.temporal_cut.as_deref_mut()
+    {
         cut.0 = true;
     }
 

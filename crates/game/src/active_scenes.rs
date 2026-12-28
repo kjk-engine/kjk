@@ -1012,7 +1012,7 @@ const _: () = {
 
 /// How far the camera gets from the render origin before the origin follows, in
 /// metres. At this distance a 32-bit float steps by a quarter of a millimetre.
-/// Each move costs one frame of the temporal filters.
+/// The temporal filters keep their history (`temporal::keep_history`).
 pub const ORIGIN_FOLLOWS_M: f64 = 4_000.0;
 
 /// How near the middle of the area the camera is when the origin returns to it.
