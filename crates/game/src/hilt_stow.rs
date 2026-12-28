@@ -8,8 +8,9 @@
 
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
-pub(crate) use loose_wear::hilt::skin;
-pub(crate) use loose_wear::hilt::skin::{BodySkin, Bound};
+pub(crate) use loose_wear::hilt::skin::BodySkin;
+#[cfg(feature = "probes")]
+pub(crate) use loose_wear::hilt::skin::{self, Bound};
 pub use loose_wear::hilt::{
     Closest, HiltKind, HiltStowShape, HipRig, Tapered, closest_between_tapered, hang, swing,
 };

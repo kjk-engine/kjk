@@ -79,6 +79,9 @@ A list with one entry for each part that hangs loose. The simulation moves a sim
 | `channels`, `moves` | The names of the slider channels, and `f4`, channels x points x 3. How each slider moves each point. |
 | `thickness` | Half of the thickness of the cloth, in metres. |
 | `fold` | How firmly the cloth keeps itself flat, a number from 0 to 1. A file may leave it out, and the cloth is then soft wool with 0.06. Leather needs more. The skirt of armor M crumpled on the raised heel of a kneeling body with 0.06, and it lies flat there with 0.5. |
+| `arm` | `true` makes the arms obstacles like any other for a skirt that a flip or a fall has turned over the waist. An arm presses a skirt that hangs against the body. It would press a turned skirt into the wrong side of itself. |
+| `crease` | `true` moves the drawn cloth all the way out of the crease between two parts of the body that meet, such as the calf and the seat of a kneeling character. Without it the cloth ends in the middle between the two parts, and both can show in front of it. |
+| `hilt` | `true` lets a skirt that falls down over a hilt or a blade lie on it like a tent. Without it the solver pushes the cloth through the weapon to the body. |
 | `meshes` | The meshes of the full model that follow this guide. |
 
 Each entry of `meshes` has these keys.
@@ -194,8 +197,8 @@ A new body gets the poses that the game draws. The program plays each clip once 
 The program is a crate of its own, `crates/cloth_check`. The game uses `loose_wear` and must not depend on `body_motion`.
 
 ```bash
-cargo build --release -p cloth_check --target-dir target/cloth
-target/cloth/release/cloth-check.exe --mod <mod folder> --body female --outfit <name> \
+cargo build --release -p cloth_check --bin cloth-check
+target/release/cloth-check.exe --mod <mod folder> --body female --outfit <name> \
     --clips tools/equipment/cloth_clips.json --fps 30,60,144 --slider weight=1 --json numbers.json --pictures <folder>
 ```
 
@@ -347,6 +350,35 @@ The poses have to come from the same state of `body_motion` and `asset_ja` as th
 2. Copy it to `equipment/pose_play/bin`, and write the full number of the commit into `equipment/pose_play/engine.json`.
 3. Run the test of one garment for the man and of one for the woman. The first test for each body makes the pose file. This takes about a minute and works only on Windows. The other machines need the finished pose files and `engine.json`.
 4. Run the step `check` of every garment again.
+
+### A new body
+
+Every garment is cut and bound on the two bodies, so a change of a body makes all garments due. One command takes the new body over and builds them again:
+
+```
+$PY rebuild.py --body <body folder> --mod <character mod> --show      # only tells which files are new
+$PY rebuild.py --body <body folder> --mod <character mod>             # copies the body and builds everything that it changes
+```
+
+`--body` names the work folder of the body tools (`tools/mpfb_mannequin/work_mpfb` of another checkout), or one exported body in it, such as `motion/mod16`. In the second case, the parts of the body lie beside it in
+`motion/mod16_tmp`. `--mod` names the character mod with the same body. Both folders are only read.
+
+The command works in this order:
+
+1. It compares all files of the body with ours. It stops when the models are new and no character mod is named.
+2. It asks whether the sliders belong to the body (`new_body.py fits`). It stops before it copies anything when they were made for another shape. The body tools then have to make the sliders again
+   (`shape_space.py` and `sliders.py`).
+3. It stops when the character mod has files that `mod_remade` does not know, and lists them. `--add` takes them as well.
+4. It puts the new files in the place of the old ones. It never writes over a file in its place, because several mods can share one file on the disk.
+5. It throws away the stored poses and gloves of each body that has changed, and makes the shared files again (`new_body.py`). These are the slots for hilts and bags, the poses of the test clips, the files of the bare body in
+   `mpfb_gear`, and the heads that the masks are built on. This takes about 3.5 minutes.
+6. It builds every garment again, and every mask when the heads have changed. Weapons and hilts do not depend on the body.
+
+The newer bodies have more than 40 helper bones with names that begin with `hlp_`. The skin of the arms and legs hangs on them. No clip moves them, so `posedump.exe` has to work them out. `new_body.py` puts the program
+that knows them into the folders of the poses, and it stops when no helper bone moves.
+
+A stiff plate or buckle hangs on one bone, and the outfit file names an ordinary bone for it. On a body with helper bones, `bind.py` compares this bone with the helper bones that carry the skin below the plate
+(`best_bone`). It takes the bone whose movement stays closest to that skin over all test clips. A body without helper bones keeps the bone of the outfit file.
 
 ## Keys of a dressed body
 

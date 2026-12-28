@@ -71,7 +71,7 @@ STAMPS = BUILD.parent / "stamps"
 PAINT = "paint", "maps", "game"         # the steps that depend on the looks of an outfit file; the others only read its form
 QUEUE = Path.home() / "Tools/build-queue/gpuq.exe"
 MOD = BUILD.parent / "mod_remade"
-CLOTH = REPO / "target/cloth/release/cloth-check.exe"          # the test program of the moving cloth, as in cloth_check.py
+CLOTH = EQ / "bin/cloth-check.exe"          # the test program of the moving cloth, as in cloth_check.py
 TABLE = "mpfb_gear/equipment.json"          # Every garment writes its rows into it, so a new row must not make the other garments due.
 (MOD / "override").mkdir(parents=True, exist_ok=True)          # a new trial folder has no mod yet
 WEAPONS = EQ / "weapons"

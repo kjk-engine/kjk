@@ -339,7 +339,7 @@ def main() -> int:
     p.add_argument("--json", type=Path)
     p.add_argument("--session", default="mac-gear-cpu")
     p.add_argument("--jobs", type=int, default=JOBS, help="how many clips play at once, when so many cores are free")
-    p.add_argument("--program", type=Path, default=REPO / "target/cloth/release/cloth-check.exe")
+    p.add_argument("--program", type=Path, default=REPO / "tools/mpfb_mannequin/work_mpfb/equipment/bin/cloth-check.exe")
     a, more = p.parse_known_args()
     for word in ("--pictures", "--time", "--alone", "--record", "--game", "--outfit", "--body", "--clip"):
         if word in more:

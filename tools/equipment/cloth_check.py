@@ -23,7 +23,7 @@ from pathlib import Path
 from common import BUILD, GENDER, HERE, REPO, read_json, say, write_json
 from only_one import one_of
 
-PROGRAM = REPO / "target/cloth/release/cloth-check.exe"
+PROGRAM = REPO / "tools/mpfb_mannequin/work_mpfb/equipment/bin/cloth-check.exe"
 FPS = 30, 60, 144
 JOBS = "2"             # clips at once. Several agents share this PC, so the check must not fill the processor.
 # What is measured, the largest value that passes, and how it is told to people.
