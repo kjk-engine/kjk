@@ -481,7 +481,8 @@ pub(super) fn bring() -> Vec<Check> {
     let made = super::chargen::quick(&mut stack, &mut assets, &vm);
     let closed = stack.top().is_none();
     let mut stack = opened("bring", &mut assets, &vm);
-    stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+    stack.click_row("LB_GAMES", 1);
+    stack.step(&mut assets, &vm, &keys(&[]));
     let saved = press(&mut stack, &mut assets, &vm, "BTN_SAVELOAD");
     let brings = |character| vec![Intent::Character(character)];
     vec![check("guest_character", {
