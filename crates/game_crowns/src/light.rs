@@ -123,16 +123,16 @@ pub fn lit(
             let own = &mut twigs[k * TWIG_VECS..][..TWIG_VECS];
             let at = Vec3::from_slice(&own[0][..3]);
             let outside = outside.and_then(|all| all.twigs.get(k));
-            for sun in 0..2 {
-                own[3][sun] = tree.shade.through(at, ways[sun]) * past(outside, sun);
+            for (sun, way) in ways.into_iter().enumerate() {
+                own[3][sun] = tree.shade.through(at, way) * past(outside, sun);
             }
         }
         for k in tree.wood.clone() {
             let own = &mut wood[k * WOOD_VECS..][..WOOD_VECS];
             let at = (Vec3::from_slice(&own[0][..3]) + Vec3::from_slice(&own[1][..3])) * 0.5;
             let outside = outside.and_then(|all| all.wood.get(k));
-            for sun in 0..2 {
-                own[5][sun] = tree.shade.through(at, ways[sun]) * past(outside, sun);
+            for (sun, way) in ways.into_iter().enumerate() {
+                own[5][sun] = tree.shade.through(at, way) * past(outside, sun);
             }
         }
     }

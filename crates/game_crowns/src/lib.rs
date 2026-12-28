@@ -341,6 +341,7 @@ fn relight(
 
 /// The clock of the wind, and where the scene's root stands, for this frame
 /// and the one before.
+#[allow(clippy::too_many_arguments)]
 fn tick(
     drawn: Res<Drawn>,
     places: Query<&GlobalTransform>,

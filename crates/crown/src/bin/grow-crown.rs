@@ -258,7 +258,7 @@ fn placed(node: &Value) -> Mat4 {
                     .filter_map(|v| v.as_f64().map(|v| v as f32))
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_else(Vec::new)
     };
     if let Ok(m) = <[f32; 16]>::try_from(list("matrix")) {
         return Mat4::from_cols_array(&m);

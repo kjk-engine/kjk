@@ -362,11 +362,8 @@ fn prepare(
     queue.write_buffer(&own.frame, 0, &bytes);
     // The first arm is the one of wood that grows on none.
     let mut arms = vec![[0.0; 4]; plan.area.arm_count * ARM_VECS];
-    for (to, turn) in arms
-        .chunks_exact_mut(ARM_VECS)
-        .skip(1)
-        .zip(&cpu.frame.turns)
-    {
+    let (all, _) = arms.as_chunks_mut::<ARM_VECS>();
+    for (to, turn) in all.iter_mut().skip(1).zip(&cpu.frame.turns) {
         for (to, v) in to.iter_mut().zip([turn.pivot, turn.now, turn.was]) {
             *to = v.extend(0.0).to_array();
         }
@@ -413,8 +410,10 @@ fn frame_bytes(
     put([whole(area.twig_count), whole(area.wood_count), 0.0, 0.0]);
     let kind = &area.kinds;
     // The largest of the kinds' twigs, and their leaves' mean width.
-    let kinds = || kind.chunks_exact(crate::build::KIND_VECS);
-    let most = |of: &dyn Fn(&[[f32; 4]]) -> f32| kinds().map(of).fold(0.0, f32::max);
+    let kinds = || kind.as_chunks::<{ crate::build::KIND_VECS }>().0.iter();
+    let most = |of: &dyn Fn(&[[f32; 4]; crate::build::KIND_VECS]) -> f32| {
+        kinds().map(of).fold(0.0, f32::max)
+    };
     put([
         most(&|k| k[1][1]),
         most(&|k| k[1][2]),

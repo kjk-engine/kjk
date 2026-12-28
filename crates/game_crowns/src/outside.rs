@@ -125,7 +125,7 @@ pub fn solid(scene: &LoadedScene) -> Vec<Solid> {
     let mut out = Vec::new();
     let replaced = crowns::replaced(&scene.area_data);
     let sky = scene.area_data.look().map(|look| look.sky_rooms.clone());
-    let sky = sky.unwrap_or_default();
+    let sky = sky.unwrap_or_else(Vec::new);
     let see_through = |name: &str| {
         scene
             .textures
@@ -230,15 +230,15 @@ pub fn of(area: &AreaCrowns, level: &[Solid], ways: [Vec3; 2]) -> Outside {
         }
     }
     for (number, tree) in area.trees.iter().enumerate() {
-        for sun in 0..2 {
+        for (sun, (way, view)) in ways.into_iter().zip(views).enumerate() {
             let Some(map) = &maps[number][sun] else {
                 continue;
             };
             let share = |at: Vec3| {
                 let others = area.trees.iter().enumerate().filter(|(k, _)| *k != number);
-                map.share(views[sun] * at)
+                map.share(view * at)
                     * others
-                        .map(|(_, other)| other.shade.behind(at, ways[sun]))
+                        .map(|(_, other)| other.shade.behind(at, way))
                         .product::<f32>()
             };
             for k in tree.twigs.clone() {

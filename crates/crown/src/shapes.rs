@@ -454,8 +454,8 @@ fn area(corners: &[[Four; 2]]) -> f32 {
         (corners.len() - 2) / 3
     };
     let at = |k: u32| Vec3::from_slice(&corners[k as usize][0][..3]);
-    (leaf_triangles(rows).chunks_exact(3))
-        .map(|t| 0.5 * (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length())
+    (leaf_triangles(rows).as_chunks::<3>().0.iter())
+        .map(|&[a, b, c]| 0.5 * (at(b) - at(a)).cross(at(c) - at(a)).length())
         .sum()
 }
 
@@ -468,7 +468,10 @@ mod tests {
         let kind = Kind::default();
         let shapes = Shapes::of(&kind);
         let whole = area(&leaf(&kind, 24, 1.0));
-        for (form, corners) in FORMS.iter().zip(shapes.corners.chunks_exact(LEAF_CORNERS)) {
+        for (form, corners) in FORMS
+            .iter()
+            .zip(shapes.corners.as_chunks::<LEAF_CORNERS>().0)
+        {
             let count = if form.rows == 0 { 4 } else { 2 + 3 * form.rows };
             let own = area(&corners[..count]);
             assert!(
