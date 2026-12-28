@@ -10,6 +10,10 @@ engine_api = "0.2"
 authors = ["kjk-engine"]
 description = "The prices of merchants follow the stock of 20 places. Goods become scarce or plentiful, and what the player buys and sells counts too. The markets go on once a second, also while the player is somewhere else. A screen shows the stock and the prices of all places."
 
+# Other mods ask for a price with `service_call("economy.market@1", "quote", "danm13 g_i_medeqpmnt01")`.
+[[provides]]
+interface = "economy.market@1"
+
 # The parts of the engine that the module uses.
 [requires]
 interfaces = ["kjk.systems@1", "kjk.store@1", "kjk.economy@1", "kjk.world@1", "kjk.view_tables@1"]
@@ -38,6 +42,9 @@ schema_version = 1
 
 [events.subscribe]
 "barter.completed" = {}
+# A ship that docks brings cargo, and the cargo of a destroyed vehicle is missing.
+"space.dock.granted" = {}
+"vehicle.destroyed" = {}
 # What the players do on the screen, and the answers to the sales of the terminal.
 "screen.*" = {}
 "trade.*" = {}
@@ -52,6 +59,7 @@ kjk_system_tick = 0
 kjk_on_time_advance = 0
 kjk_price_quote = 0
 kjk_on_event = 0
+kjk_service_call = 0
 
 # `kjk_system_tick` runs once a second. `kjk_on_time_advance` runs when the campaign's clock
 # goes forward.

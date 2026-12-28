@@ -1,7 +1,9 @@
 //! The screens of mods (`screens::mod_screen`): a table that is longer than what the player's
 //! game has of it, its columns, what the mod hears, and the files of such screens.
 
-use fmt_odyssey::gui::{Component, Control, Kind};
+use std::time::Instant;
+
+use fmt_odyssey::gui::{Component, Control, Gui, Kind};
 
 use super::menus::{keys, root};
 use super::paint::{Fake, button};
@@ -29,12 +31,14 @@ pub fn all() -> Vec<Check> {
         check("mod_screen_presses", presses()),
         check("mod_screen_back", back()),
         check("mod_screen_files", files()),
+        check("mod_screen_time", time()),
         check("mod_tables", tables()),
     ]
 }
 
-/// A market with a table of three columns, a button and one that closes the screen.
-fn market() -> Vec<Control> {
+/// A market with a table of three columns that shows `rows` rows, a button and one that closes the
+/// screen.
+fn market(rows: usize) -> Vec<Control> {
     let option = |key: &str, value: &str| (key.to_string(), value.to_string());
     let list = Control {
         kind: Kind::ListBox,
@@ -49,7 +53,7 @@ fn market() -> Vec<Control> {
                 option("columns", "2 left,1 right,1 center"),
             ],
         })),
-        ..button("LB_GOODS", [20, 20, 216, ROW * SHOWN as i32], b"")
+        ..button("LB_GOODS", [20, 20, 216, ROW * rows as i32], b"")
     };
     let mut buy = button("BTN_BUY", [20, 300, 80, 20], b"Buy");
     buy.own.on_press = Some("@screen:press:3".to_string());
@@ -66,8 +70,12 @@ struct Shop {
 
 impl Shop {
     fn open(close_on_esc: bool) -> Shop {
+        Shop::with(close_on_esc, root(640, 480, market(SHOWN)))
+    }
+
+    fn with(close_on_esc: bool, layout: Gui) -> Shop {
         let mut assets = Fake::new();
-        assets.layouts.insert(LAYOUT, root(640, 480, market()));
+        assets.layouts.insert(LAYOUT, layout);
         let vm = ViewModel {
             mod_screen: Some(ModScreenView {
                 id: "my-mod:market".to_string(),
@@ -163,6 +171,34 @@ fn asks() -> Result<String, String> {
         asked == wanted && first.as_deref() == Some("ware 7") && still == first,
     )
     .map(|()| format!("the pages asked for in seven frames: {asked:?}"))
+}
+
+/// How long a frame of a screen takes that shows 50 rows of three columns. The design allows
+/// 0.3 ms on its own computer. The check allows four times that, because it also runs on slower
+/// computers and beside other programs.
+fn time() -> Result<String, String> {
+    const ROWS: usize = 50;
+    let mut shop = Shop::with(true, root(640, 1_040, market(ROWS)));
+    for first in [0, 20, 40] {
+        shop.asked(&[], 16);
+        shop.sent(first);
+    }
+    let words = shop.words().len();
+    let mut times = Vec::new();
+    for _ in 0..500 {
+        let begun = Instant::now();
+        std::hint::black_box(shop.step(&keys(&[])));
+        times.push(begun.elapsed().as_secs_f64() * 1e3);
+    }
+    times.sort_by(f64::total_cmp);
+    let middle = times[times.len() / 2];
+    expect(
+        &format!("{words} words of {ROWS} rows, and a frame takes {middle:.3} ms"),
+        words == ROWS * 3 && middle < 1.2,
+    )
+    .map(|()| {
+        format!("a frame with {ROWS} rows takes {middle:.3} ms, and the design allows 0.3 ms")
+    })
 }
 
 fn columns() -> Result<String, String> {

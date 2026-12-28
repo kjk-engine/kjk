@@ -11,6 +11,8 @@ This mod changes the prices of merchants. It is written in Rust and runs as a WA
   minutes.
 - An item that the player buys lowers the stock by 2 percent. An item that the player sells
   raises it by 2 percent.
+- A ship that docks brings cargo. It raises the stock of other goods in that place by 5 percent of
+  the usual stock. A vehicle that is destroyed there lowers it by the same amount.
 - All places go on once a second, also those where the player is not. When the campaign's clock
   goes forward, for example with the console command `skiptime 120`, the mod catches up.
 
@@ -28,6 +30,19 @@ beside the place where the player is.
 
 The screen is `ui/screens/market_terminal.toml`, and `wasm/src/terminal.rs` fills it. The guide is
 `docs/modding-sdk/screens.md`.
+
+**Prices for other mods**
+
+A bounty mod, a mission board or a mod for trade in space can ask for the prices. The mod answers
+the service `economy.market@1`. The method `quote` gets the name of an area and the template of an
+item, with a space between them. Its answer is the price there in percent of the usual price. A
+script asks like this:
+
+```rhai
+if service_has("economy.market@1") {
+    let percent = parse_int(service_call("economy.market@1", "quote", "danm13 g_i_medeqpmnt01"));
+}
+```
 
 **What the mod shows**
 

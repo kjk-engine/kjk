@@ -4,8 +4,9 @@
 //! - `kjk_on_time_advance` catches up when the campaign's clock goes forward. Each call works
 //!   on a part of the time and says that there is more to do.
 //! - `kjk_price_quote` changes the prices that a merchant asks for and pays.
-//! - `kjk_on_event` counts what the player bought and sold, and it answers the screen "Market
-//!   Terminal" (`terminal`).
+//! - `kjk_on_event` counts what the player bought and sold, and the ships that dock or are
+//!   destroyed. It answers the screen "Market Terminal" (`terminal`).
+//! - `kjk_service_call` tells other mods the prices (`economy.market@1`).
 //!
 //! The stock of the places is in the campaign table `markets`, which is a part of the save.
 
@@ -14,12 +15,15 @@
 mod market;
 mod terminal;
 
-use market::{HALF_LIFE_S, Market, NEWS_S, ONE_ITEM, PLACES, ROW, good_of, news, place_of};
+use market::{
+    CARGO, HALF_LIFE_S, Market, NEWS_S, ONE_ITEM, OTHER, PLACES, ROW, good_of, news, place_of,
+};
 use mod_abi::campaign::{prices, table, work, world};
-use mod_abi::interop::{Event, fact, method, store};
-use mod_abi::wasm::RPC_ERR_INVALID_BUFFER;
+use mod_abi::interop::{Event, fact, method, question, store};
+use mod_abi::wasm::{RPC_ERR_INVALID_BUFFER, RPC_ERR_UNKNOWN_METHOD};
 
 mod_abi::export_io_buffer!();
+mod_abi::export_service_buffer!();
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -189,7 +193,23 @@ fn traded(event: &Event<'_>) -> Result<(), i32> {
     keep(place, &market)
 }
 
-/// Hears `barter.completed`, and what the players do on the Market Terminal.
+/// A ship that docks brings cargo to the place where it is, and the cargo of a destroyed vehicle is
+/// missing there.
+fn flown(event: &Event<'_>) -> Result<(), i32> {
+    let [Some(ship), _] = event.actors() else {
+        return Ok(());
+    };
+    let Some(place) = place_near(ship)? else {
+        return Ok(());
+    };
+    let docks = event.topic == "space.dock.granted";
+    let mut market = market(place)?;
+    market.change(OTHER, if docks { CARGO } else { -CARGO });
+    keep(place, &market)
+}
+
+/// Hears `barter.completed`, what happens to ships, and what the players do on the Market
+/// Terminal.
 ///
 /// # Safety
 /// The host calls it with the event at `input`, which has `input_len` bytes.
@@ -199,11 +219,53 @@ pub unsafe extern "C" fn kjk_on_event(input: *const u8, input_len: u32, _: *mut 
     let input = unsafe { core::slice::from_raw_parts(input, input_len as usize) };
     let answer = |event: Event<'_>| match event.topic {
         "barter.completed" => traded(&event),
+        "space.dock.granted" | "vehicle.destroyed" => flown(&event),
         _ => terminal::heard(&event),
     };
     match Event::read(input).map(answer) {
         Some(Ok(())) => 0,
         Some(Err(error)) => error,
         None => RPC_ERR_INVALID_BUFFER,
+    }
+}
+
+/// The digits of `number`, written at the end of `text`.
+fn digits(mut number: u32, text: &mut [u8; 10]) -> &[u8] {
+    let mut from = text.len();
+    loop {
+        from -= 1;
+        text[from] = b'0' + (number % 10) as u8;
+        number /= 10;
+        if number == 0 {
+            return &text[from..];
+        }
+    }
+}
+
+/// Answers `quote` with the price of an item in an area, in percent of the usual price. The
+/// question is the name of the area, a space and the template of the item, such as
+/// `danm13 g_w_blstrpstl001`.
+///
+/// # Safety
+/// The host calls it with the question at `input` and room for the answer at `output`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kjk_service_call(
+    input: *const u8,
+    input_len: u32,
+    output: *mut u8,
+    output_len: u32,
+) -> i32 {
+    // SAFETY: these are the arguments of the host.
+    let question = unsafe { question(input, input_len, output, output_len) };
+    if question.ctx.method_id != method("quote") {
+        return question.refuse(RPC_ERR_UNKNOWN_METHOD);
+    }
+    let asked = core::str::from_utf8(question.request).ok();
+    let Some((area, item)) = asked.and_then(|text| text.split_once(' ')) else {
+        return question.refuse(RPC_ERR_INVALID_BUFFER);
+    };
+    match market(place_of(area)) {
+        Ok(market) => question.answer(digits(market.price(good_of(item), 100), &mut [0; 10])),
+        Err(error) => question.refuse(error),
     }
 }
