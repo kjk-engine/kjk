@@ -394,12 +394,3 @@ pub(super) fn containers(
         events.events.push((id.0, who, Hook::Disturbed));
     }
 }
-
-#[cfg(feature = "probes")]
-pub(crate) mod probes;
-#[cfg(feature = "probes")]
-pub(super) use probes::container;
-#[cfg(feature = "probes")]
-pub(crate) use probes::plain;
-#[cfg(feature = "probes")]
-pub use probes::probes;

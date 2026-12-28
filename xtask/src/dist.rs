@@ -953,6 +953,7 @@ fn third_party_licenses(
 }
 
 /// `Resources/kjk.icns`, made by `iconutil` from the drawn sizes.
+#[cfg(feature = "icon")]
 fn app_icon(scratch: &Path, resources: &Path) -> Result<(), String> {
     let iconset = scratch.join("kjk.iconset");
     if iconset.exists() {
@@ -971,6 +972,11 @@ fn app_icon(scratch: &Path, resources: &Path) -> Result<(), String> {
         return Err("dist: iconutil failed".to_string());
     }
     std::fs::remove_dir_all(&iconset).map_err(|error| format!("{}: {error}", iconset.display()))
+}
+
+#[cfg(not(feature = "icon"))]
+fn app_icon(_scratch: &Path, _resources: &Path) -> Result<(), String> {
+    Err("dist: built without the `icon` feature".to_string())
 }
 
 /// Seals the whole bundle with an ad-hoc signature (no identity). The

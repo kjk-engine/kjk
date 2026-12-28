@@ -251,7 +251,7 @@ impl Verdicts {
 }
 
 /// The verdicts in the staged fights of targeted blocks
-/// (`targeted::staged`), for the body of seat 1, which holds block while
+/// (`sim::trace::stages::staged`), for the body of seat 1, which holds block while
 /// seat 0 swings. In the fight where seat 1 turned its camera to the left,
 /// the first block is perfect. In the fight where seat 1 has not turned its
 /// camera, the window is open at the blow but the aim has no side, so the
@@ -268,7 +268,7 @@ impl Verdicts {
 /// grace, it is "Too late". With attack never pressed, it is "Blocked".
 #[cfg(feature = "probes")]
 pub fn probe() -> Result<String, String> {
-    use sim::trace::duelling_probes::targeted::{Stage, staged};
+    use sim::trace::stages::{Stage, staged};
     let verdicts = |snapshots: &[Snapshot]| -> Vec<(Said, u64)> {
         let mut verdicts = Verdicts::default();
         (snapshots.iter())

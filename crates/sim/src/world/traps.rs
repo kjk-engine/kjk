@@ -80,10 +80,7 @@ use crate::traps::Outcome;
 /// How far a skill's user may move from where it began (metres) before
 /// the use breaks off.
 #[cfg(feature = "probes")]
-const STAY_M: f32 = rules::interaction::skill_uses::STAY_M;
-
-#[cfg(feature = "probes")]
-pub(crate) mod probes;
+pub const STAY_M: f32 = rules::interaction::skill_uses::STAY_M;
 
 /// Whether `thing` is a trap that still springs: one with a trap's facts,
 /// not disabled.

@@ -18,11 +18,12 @@ rules.workspace = true
 serde_json.workspace = true
 session.workspace = true
 sim.workspace = true
+sim_probes = { workspace = true, optional = true }
 ui.workspace = true
 vfs.workspace = true
 
 [features]
-probes = ["game/probes", "game_render/probes", "sim/probes"]
+probes = ["game/probes", "game_render/probes", "sim/probes", "dep:sim_probes"]
 
 [lints]
 workspace = true

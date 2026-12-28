@@ -7,7 +7,7 @@ through the snapshot and answer with a field of their command.
 
 ## The contract with the scripts
 
-Agreed before either side builds on it (AGENT.md, "contract first").
+Agreed before either side builds on it (AGENTS.md, "contract first").
 Additions are fine; a change to anything below is reported to the other
 side.
 
@@ -212,10 +212,16 @@ where they part, the choice is ours and named.
   less the arc and 1°, and not at all within the arc (its head follows,
   view side); a body on the head-follow lock list, or with no arc
   ([verify] a 0 arc read as a head that can't follow), turns fully; one
-  on the lock-orientation list does not turn. A creature turns by default.
-  A script's `SetOrientOnClick(FALSE)` stops it, and so does a
-  `NotReorienting` of 1 in its creature file
-  (`ObjectData::not_reorienting`). Both games use one flag for the file
+  on the lock-orientation list does not turn, and neither does one whose
+  creature file does not let it walk (walk rate 0). A conversation on a
+  computer's screen (`ConversationType` 1) turns nobody. A body that lies
+  down does not turn in kjk (`Character::lying`, QUIRKS.md Q-0791).
+  When a player uses a creature to start a conversation, the creature turns
+  fully to that player before its first line, whatever its head arc
+  (`face_asker`). Only this turn is switched off by a script's
+  `SetOrientOnClick(FALSE)` or by a `NotReorienting` of 1 in the creature
+  file (`ObjectData::not_reorienting`). The turns at the starts of lines go
+  on. Both games use one flag for the file
   field and the routine, so `SetOrientOnClick(TRUE)` turns it on again,
   even for a creature whose file says 1. A script's last call wins over
   the file (`State::orient_on_click`). Between starts nothing turns them,

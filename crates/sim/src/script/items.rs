@@ -350,7 +350,7 @@ impl State {
 
     /// The id of one more item, or `None` when this cell has none left. Take
     /// it before changing anything.
-    pub(crate) fn take_item_id(&mut self) -> Option<u32> {
+    pub fn take_item_id(&mut self) -> Option<u32> {
         self.next_item.take().map(|number| FIRST_ITEM + number)
     }
 
@@ -479,7 +479,7 @@ impl State {
     /// `at` (metres) facing `yaw` (degrees), held by the area: its
     /// template's stack, never joining another; none if the template is
     /// not known.
-    pub(crate) fn lay_item(
+    pub fn lay_item(
         &mut self,
         catalog: &Catalog,
         template: &str,
@@ -505,14 +505,14 @@ impl State {
     }
 
     /// Where `item` lies on the floor of `module`'s area, if it does.
-    pub(crate) fn lying(&self, module: &str, item: ObjectId) -> Option<crate::inventory::Lying> {
+    pub fn lying(&self, module: &str, item: ObjectId) -> Option<crate::inventory::Lying> {
         let (of, lying) = self.floor.get(&item.0)?;
         let held = self.items.get(&item.0)?.holder == super::AREA.0;
         (of == module && held).then_some(*lying)
     }
 
     /// `item` added to `holder`'s carried items (`Items::add_to`).
-    pub(crate) fn add_to(&mut self, catalog: &Catalog, item: u32, holder: u32) {
+    pub fn add_to(&mut self, catalog: &Catalog, item: u32, holder: u32) {
         let Some(adding) = self.items.get(&item) else {
             return;
         };
@@ -667,7 +667,7 @@ impl State {
 
     /// One of `item` gone: its stack one less, the last of it out of play
     /// (a credit taken, a key or a spike used up).
-    pub(crate) fn use_one(&mut self, item: u32) {
+    pub fn use_one(&mut self, item: u32) {
         let Some(mut left) = self.items.get_mut(&item) else {
             return;
         };
@@ -875,7 +875,7 @@ impl State {
     /// and kind the item takes, the one of that kind `replace` names back to
     /// the party, which a full kind needs (`properties::room`). Its wearer
     /// is dressed anew.
-    pub(crate) fn fit(
+    pub fn fit(
         &mut self,
         catalog: &Catalog,
         out: &mut Out,
@@ -971,7 +971,7 @@ impl State {
     /// An upgrade taken out of `item` and back to the party
     /// (`Action::Unfit`), its wearer dressed anew: TSL's in slot `row` of
     /// one with slots, else K1's of `upgrade.2da` row `row`.
-    pub(crate) fn unfit(
+    pub fn unfit(
         &mut self,
         catalog: &Catalog,
         out: &mut Out,
@@ -1136,7 +1136,7 @@ impl State {
     /// `world::containers`): its whole stack, or `count` of it split off as
     /// an item of its own (`part_of`); anything else stays where it is. The
     /// item that went in, or `item`.
-    pub(crate) fn put_in(&mut self, item: u32, container: u32, count: Option<u16>) -> u32 {
+    pub fn put_in(&mut self, item: u32, container: u32, count: Option<u16>) -> u32 {
         let carried = self
             .items
             .get(&item)
@@ -1168,7 +1168,7 @@ impl State {
     /// Credits are the party's gold, a credit each; components and
     /// chemicals its pools, as every item the party receives
     /// (`pool_carried`): what they gained.
-    pub(crate) fn take_item(
+    pub fn take_item(
         &mut self,
         library: &Library,
         container: u32,
@@ -1186,11 +1186,7 @@ impl State {
     /// A take all: everything `container` holds that may be taken
     /// (`loot`), as `take_item` takes each. Whether anything went, and
     /// what the pools gained.
-    pub(crate) fn take_rest(
-        &mut self,
-        library: &Library,
-        container: u32,
-    ) -> (bool, workbench::Acquired) {
+    pub fn take_rest(&mut self, library: &Library, container: u32) -> (bool, workbench::Acquired) {
         let rest: Vec<u32> = self.loot(container).map(|(id, _)| id).collect();
         for &item in &rest {
             self.hand_stack(library.items(), item);
@@ -1228,7 +1224,7 @@ impl State {
     /// with the party; or the item in `slot` back with the party. A refusal
     /// is for its player.
     #[allow(dead_code)]
-    pub(crate) fn wear(
+    pub fn wear(
         &mut self,
         catalog: &Catalog,
         out: &mut Out,

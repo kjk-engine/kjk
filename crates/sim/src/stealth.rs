@@ -3,16 +3,6 @@
 //! spots or hears a stealthed one. Pure: the authority gathers the inputs
 //! (`world::covert`, `world::scripts`, `world::minds`).
 
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use crate::world::covert::probes::{
-    Armed, Hilts, Keys, OpenerRun, Seen, armed_opener, armed_openers, keyed_run, sneak_holding,
-    unlit_sabers, wind_up_openers,
-};
-#[cfg(feature = "probes")]
-pub use probes::{probes, untrained_probes};
-
 use crate::combat::Sheet;
 use crate::combat::sheet::Ability;
 use crate::rng::SimRng;
