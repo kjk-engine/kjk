@@ -78,7 +78,7 @@ pub mod craft_hooks;
 pub(crate) mod craft_hulls;
 mod craft_minds;
 mod craft_missiles;
-mod craft_mounts;
+pub(crate) mod craft_mounts;
 mod craft_news;
 pub(crate) mod craft_objects;
 mod craft_parts;

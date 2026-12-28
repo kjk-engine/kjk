@@ -1292,6 +1292,11 @@ the area, and the path is a smooth curve from one place to the next. With
 `closed = true` it goes back from the last place to the first one. A new vehicle on a
 path begins at the place of the path that is nearest to it.
 
+When several areas are open at a time, a path can lead through a doorway into the next area. The
+vehicle follows it there. All places of the path are in metres of the area in which the vehicle
+began, also those behind the doorway. This works at the doorways through which players walk from one
+area into the next without a loading screen. The areas of KOTOR and KOTOR 2 have no such doorways.
+
 ```toml
 schema = 1
 record = "my_mod:path/round_trip"
@@ -1413,6 +1418,12 @@ riders off. A creature cannot be mounted during a conversation. A member of the 
 cannot be a mount. Force powers that slow a creature down or make it faster do not
 change its pace while somebody rides it.
 
+A creature that somebody rides comes along when its riders go to another area. All riders who go
+sit in their seats there. A rider of another group, who stays, gets off first. The creature keeps
+its health and its breath. A creature that nobody rides stays in its area, and it is there when
+the party comes back. The game loads the models of all creatures with a mount record together
+with each area.
+
 When the crosshair is on a creature that can be ridden, its actions have an entry
 "Ride". It is the first entry when the creature has no conversation of its own. When
 the creature has one, "Dialog" stays first, and "Ride" is the last entry.
@@ -1511,7 +1522,7 @@ The game writes these values for layouts and view mods. On foot only
 | `server_port` | The ports of a server without game files and of the space stage, and which of them run. The server and the game make the same port from its name (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on
@@ -1563,6 +1574,14 @@ on the ground, stops at walls and falls as any creature does. The stage of the s
 gives it a `CraftBody` and `Seats`, and the stage of the vehicles copies its place and
 speed into them after it has moved. Seats, riders, the camera and the network
 therefore treat it like a vehicle. `CraftBody::model` has its pace and its stamina.
+
+A mount goes to another area with its riders (`world::craft_mounts::Ride`). In a universe with
+several cells it changes the cell as every other creature does. An install makes it anew from its
+template, as it does with the companions. In both cases the riders are in their seats before the
+first tick in the new area.
+
+`CraftBody::rails` says how the path of a vehicle lies in the cell in which the vehicle is. The
+simulation changes it together with the place of the vehicle, whenever a vehicle changes its cell.
 
 `CraftBody` does not have the number of its handling model. It has the number of its tuning record,
 and the catalogue knows the model of each tuning.
@@ -1741,5 +1760,3 @@ records whose IDs give the same number are refused when the game loads.
 - The people who walk about in the room of a ship, as somebody with the camera `cockpit` in the same
   ship sees them.
 - Models of the Leviathan, the Harbinger and the Ravager from outside. The games have none.
-- Vehicles that follow a path from one cell into the next.
-- Mounts that come along with the party into another area.

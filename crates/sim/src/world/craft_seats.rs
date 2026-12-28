@@ -1225,6 +1225,18 @@ pub(crate) fn let_out(world: &mut World, who: SimId) {
     }
 }
 
+/// Takes everybody out of the seats of `craft`. They stay at the places of their seats.
+pub(crate) fn empty(world: &mut World, craft: SimId) {
+    let is_on = |person: &Person| person.on.is_some_and(|on| on.parent == craft);
+    let all: Vec<SimId> = (people(world).iter())
+        .filter(|person| is_on(person))
+        .map(|person| person.id)
+        .collect();
+    for who in all {
+        let_out(world, who);
+    }
+}
+
 /// Puts the character `who`, who has just come into this cell, at `origin`, in
 /// units. It stands still there.
 pub(crate) fn put_down(world: &mut World, who: SimId, origin: Vec3) {

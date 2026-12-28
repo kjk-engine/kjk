@@ -155,6 +155,7 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
         craft.contact = Contact::Docked(parent, 1);
         craft.control.throttle = 100;
         craft.model[0] = 7;
+        craft.rails = Some(sim_core::RigidXform::by_mm([1_500, -20, 3]));
         let part = FittedPart {
             instance: PartInstanceId(5),
             hardpoint: InternId::of("engine"),

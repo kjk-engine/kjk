@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::quat::DetQuat;
+use crate::wire::{ByteReader, DecodeError, Writer};
 use crate::{CellId, CraftPos, OutOfLimits, SimId, SimRng, within};
 
 /// The most cells that a universe can step at once. Each universe has its own
@@ -581,6 +582,38 @@ impl RigidXform {
         let (first, more) = (turned(turn, self.delta()), next.delta());
         let sum = std::array::from_fn(|axis| first[axis] + more[axis]);
         Self::of(sum, turn.after(self.from), next.to)
+    }
+
+    pub fn encode(self, out: &mut Writer) {
+        for mm in self.delta_mm {
+            out.u64(mm as u64);
+        }
+        for um in self.delta_um {
+            out.u16(um);
+        }
+        self.from.encode(out);
+        self.to.encode(out);
+    }
+
+    pub fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        let mut delta_mm = [0; 3];
+        for mm in &mut delta_mm {
+            *mm = input.u64()? as i64;
+        }
+        let at = input.at();
+        let mut delta_um = [0; 3];
+        for um in &mut delta_um {
+            *um = input.u16()?;
+        }
+        if delta_um.iter().any(|um| *um > 999) {
+            return Err(input.invalid("micrometres of a way", at));
+        }
+        Ok(Self {
+            delta_mm,
+            delta_um,
+            from: DetQuat::decode(input)?,
+            to: DetQuat::decode(input)?,
+        })
     }
 
     /// The rotation from the axes of the source frame to those of the target

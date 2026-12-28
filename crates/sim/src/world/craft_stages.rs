@@ -553,6 +553,7 @@ pub(super) fn vehicles(
             if changed {
                 craft.tuning = wanted;
                 craft.model = [0; sim_world::craft::MODEL_BYTES];
+                craft.rails = None;
             }
             let Some(tuning) = catalog.tuning(craft.tuning) else {
                 go_on(craft, clock.msec);

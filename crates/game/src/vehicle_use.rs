@@ -1598,8 +1598,9 @@ impl Chase {
         let [from, to]: [Vec3; 2] = match path.zip(craft.moving.along) {
             Some((path, along)) => {
                 // Before the start and after the end of an open path the camera goes straight on.
+                let rails = craft.moving.rails;
                 let place = |far: f64| {
-                    let on = path.at(far);
+                    let on = path.seen_from(rails, far);
                     let past = if path.closed {
                         0.0
                     } else {

@@ -325,6 +325,10 @@ pub struct CraftBody {
     pub contact: Contact,
     /// What the handling model keeps from one tick to the next.
     pub model: [u8; MODEL_BYTES],
+    /// The way from the frame in which the craft joined the path that it follows to the frame of
+    /// its cell. The places of the path are in the first of them, also when the craft has gone to
+    /// another cell. None for a craft that follows no path.
+    pub rails: Option<RigidXform>,
 }
 
 impl CraftBody {
@@ -343,6 +347,7 @@ impl CraftBody {
             },
             contact: Contact::Free,
             model: [0; MODEL_BYTES],
+            rails: None,
         }
     }
 
@@ -358,6 +363,10 @@ impl CraftBody {
         self.control.encode(out);
         self.contact.encode(out);
         out.bytes(&self.model);
+        out.u8(u8::from(self.rails.is_some()));
+        if let Some(way) = self.rails {
+            way.encode(out);
+        }
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
@@ -368,6 +377,10 @@ impl CraftBody {
             control: ControlFrame::decode(input)?,
             contact: Contact::decode(input)?,
             model: input.array()?,
+            rails: match input.u8()? {
+                0 => None,
+                _ => Some(RigidXform::decode(input)?),
+            },
         })
     }
 }
@@ -375,6 +388,7 @@ impl CraftBody {
 impl Rebase for CraftBody {
     fn rebase(&mut self, way: RigidXform) {
         self.body.rebase(way);
+        self.rails = self.rails.and_then(|had| had.then(way));
     }
 }
 
