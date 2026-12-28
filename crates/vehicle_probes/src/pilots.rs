@@ -161,6 +161,85 @@ fn flies_around() -> Result<String, String> {
     )
 }
 
+/// The regular pilot with an evasive pattern.
+const EVASIVE: &str = "kjk.vehicles:pilot/evasive";
+
+/// What a ship did while an enemy flew behind it.
+struct Chased {
+    /// How often the ship began to turn to the other side while it evaded.
+    swings: usize,
+    /// How long it evaded.
+    evaded_s: f32,
+    /// How many points it lost.
+    lost: i32,
+}
+
+/// The ship of `pilot` flies on with an enemy 500 m behind it for eight seconds.
+fn chased(pilot: &str) -> Result<Chased, String> {
+    /// `mode::EVADE` of the model `fighter`.
+    const EVADES: u8 = 5;
+    let mut fight = Fight::new()?;
+    // The player is far away and out of sight.
+    let middle = fight.middle()?;
+    let far = 30_000.0;
+    let ahead = [90.0, 0.0, 0.0];
+    let start = [middle[0] + far + 500.0, middle[1], middle[2]];
+    let own = CraftPilot {
+        party: true,
+        ..CraftPilot::new(InternId::of(pilot), factions::PLAYER)
+    };
+    let prey = put(
+        &mut fight.drive,
+        COURIER,
+        start,
+        (0.0, ahead),
+        (WHOLE, Some(own)),
+    )?;
+    raider(&mut fight, [far, 0.0, 0.0], 0.0, factions::HOSTILE_1)?;
+    let whole = fight.hull(prey)?;
+    let (mut before, mut turned): (Option<[f32; 3]>, f32) = (None, 0.0);
+    let mut seen = Chased {
+        swings: 0,
+        evaded_s: 0.0,
+        lost: 0,
+    };
+    for _ in 0..16 {
+        fight.wait(0.5);
+        let craft = fight.drive.universe.craft(prey).ok_or("the ship is gone")?;
+        let (body, pilot) = craft.body.zip(craft.pilot).ok_or("the ship has no pilot")?;
+        if pilot.mode != EVADES {
+            before = None;
+            continue;
+        }
+        seen.evaded_s += 0.5;
+        let nose = body.body.rot.turn_f32([1.0, 0.0, 0.0]);
+        if let Some(before) = before {
+            // Positive to the left.
+            let turn = before[0] * nose[1] - before[1] * nose[0];
+            if turn * turned < 0.0 {
+                seen.swings += 1;
+            }
+            turned = turn;
+        }
+        before = Some(nose);
+    }
+    seen.lost = whole - fight.hull(prey)?;
+    Ok(seen)
+}
+
+/// A pilot with a pattern swings to both sides while an enemy is behind it. The regular pilot
+/// does not do that.
+fn evades() -> Result<String, String> {
+    let (regular, evasive) = (chased(REGULAR)?, chased(EVASIVE)?);
+    check(
+        regular.evaded_s == 0.0 && evasive.evaded_s >= 3.0 && evasive.swings >= 1,
+        format!(
+            "the pilot with a pattern evaded for {:.1} s, turned to the other side {} times and lost {} points. The regular pilot evaded for {:.1} s and lost {} points",
+            evasive.evaded_s, evasive.swings, evasive.lost, regular.evaded_s, regular.lost
+        ),
+    )
+}
+
 /// A saved fight goes on in the same way.
 fn goes_on() -> Result<String, String> {
     let mut fight = Fight::new()?;
@@ -208,6 +287,7 @@ pub fn probes() -> Checks {
         ("an enemy pilot hits a ship in a turn", attacks_moving()),
         ("a pilot leaves its own side alone", picks_sides()),
         ("a pilot flies around a station", flies_around()),
+        ("a pilot evades an enemy behind it", evades()),
         ("a loaded fight goes on the same way", goes_on()),
     ]
 }

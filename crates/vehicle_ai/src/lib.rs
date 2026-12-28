@@ -3,6 +3,7 @@
 //! that the engine gets like any other.
 
 mod captain;
+mod evasion;
 mod fighter;
 mod flying;
 mod gunner;

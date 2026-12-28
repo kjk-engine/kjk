@@ -1568,6 +1568,24 @@ ship alone that has surrendered. kjk has the pilots `kjk.vehicles:pilot/trader`,
 `kjk.vehicles:pilot/raider` and `kjk.vehicles:pilot/patrol`, which decide like this. The
 pilot `kjk.vehicles:pilot/regular` never gives up.
 
+A pilot with the model `fighter` can also evade. It does that when an enemy is behind its ship and
+points its nose at it. The pilot then leaves its target for some time. These fields say how it flies
+in that time. A pilot whose record has no `evade` does not do it.
+
+| Field of a `pilot` with the model `fighter` | Meaning |
+|---|---|
+| `evade` | The pattern. With `weave` the ship swings to the left and to the right. With `spiral` it flies around the straight line. With `jink` it changes to a new direction twice in each swing. |
+| `evade_m` | How close the enemy behind the ship has to be. |
+| `evade_angle_deg` | How far the nose of the enemy can point past the ship. |
+| `evade_ms` | How long the pilot evades. Afterwards it fights for at least as long before it evades again. |
+| `evade_turn_deg` | How far the ship turns away from the straight line. |
+| `evade_swing_ms` | How long one swing takes, from one side to the other and back. |
+
+A pilot with a pattern also flies like this when it breaks away from its target and when it flees.
+The pilot `kjk.vehicles:pilot/evasive` flies like the regular one and evades with a spiral. The ships
+of kjk do not have it, because their fights far away from all players are worked out from measured
+fights of the other pilots.
+
 Two more fields work with every model. Each one names a function of a mod
 ([`modding-sdk/tier3-spec.md`](modding-sdk/tier3-spec.md), section "Functions for AI pilots, gunners
 and missiles").

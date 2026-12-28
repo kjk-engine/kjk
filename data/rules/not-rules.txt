@@ -2042,6 +2042,10 @@ crates/vehicle_ai/src/captain.rs SIGHT  # model key index in KEYS table
 crates/vehicle_ai/src/captain.rs SPEED  # model key index in KEYS table
 crates/vehicle_ai/src/captain.rs TURN_SHARE  # model key index in KEYS table
 crates/vehicle_ai/src/captain.rs WAIT  # pilot mode state tag: There is no enemy. The ship stops
+crates/vehicle_ai/src/evasion.rs IN_FRONT  # The cosine of the angle in front of the pilot in which an enemy does not count as behind it
+crates/vehicle_ai/src/evasion.rs JINK  # The place of a pattern in PATTERNS
+crates/vehicle_ai/src/evasion.rs PATTERNS  # The words of a key of a pilot's record
+crates/vehicle_ai/src/evasion.rs SPIRAL  # The place of a pattern in PATTERNS
 crates/vehicle_ai/src/fighter.rs AIM_ERROR  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs ATTACK  # pilot mode state tag: The craft flies at its target and fires
 crates/vehicle_ai/src/fighter.rs AVOID  # model key index in KEYS table
@@ -2053,6 +2057,12 @@ crates/vehicle_ai/src/fighter.rs CHAFF  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs CHASE  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs COUNT  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs DROPS_CARGO  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs EVADE  # model key index in KEYS table; pilot mode state tag: The craft gets out of the line of fire of an enemy behind it
+crates/vehicle_ai/src/fighter.rs EVADE_ANGLE  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs EVADE_REACH  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs EVADE_SWING  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs EVADE_TIME  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs EVADE_TURN  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs FIRE_ANGLE  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs FIRE_RANGE  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs FLEE  # pilot mode state tag: The craft gets away from all of its enemies
