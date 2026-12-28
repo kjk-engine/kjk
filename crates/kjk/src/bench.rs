@@ -1609,8 +1609,6 @@ pub fn bench(mut options: BenchOptions) -> ExitCode {
                 }
                 let mut row = json!({
                     "label": options.label,
-                    "draw_calls": measured.draw_calls(),
-                    "video_mb": measured.video_mb(),
                     "view_particles": particles,
                     "level_particles": level_particles,
                     "preset": options.preset,
@@ -1652,6 +1650,8 @@ pub fn bench(mut options: BenchOptions) -> ExitCode {
                     "gpu_fragments": measured.gpu("fragments"),
                     "cameras": measured.windows.last().map(|window| window["cameras"].clone()),
                 });
+                row["draw_calls"] = json!(measured.draw_calls());
+                row["video_mb"] = json!(measured.video_mb());
                 row["frame_gen"] = json!(measured.frame_gen);
                 row["latency"] = json!(measured.latency);
                 row
