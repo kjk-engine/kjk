@@ -191,31 +191,61 @@ cargo run --release -p vehicle_probes --features mods --example mods -- GUESTS f
 
 ## E12 Rendering across an origin change
 
-The origin moves while the camera flies on. The pictures before and after are compared, with each
-kind of anti-aliasing, with frame generation, with ray-traced light and with trails and sounds.
+The origin of the picture moves while the camera flies on. The pictures and the sound are compared
+with those of a flight without moves.
 
-There is no command yet.
+```sh
+kjk space-pictures origin
+kjk space-pictures origin --aa taa,dlaa
+```
 
 - Pass rule: no picture has a flash or a ghost, and no sound jumps.
-- It needs a graphics card, and DLSS needs one of NVIDIA.
+- The courier flies away from the landing pad for 12 seconds, and its lasers fire. The origin moves
+  every 150 m in the first film and never in the second one. The two films show the same moments.
+- The command does this for each kind of anti-aliasing in `--aa`. Without `--aa` these are none,
+  4 samples, TAA, kjk's own upscaler, DLAA and DLSS. TAA and the upscalers run with ray-traced
+  shadows. Two more flights without shots compare the sound.
+- A block of 8 by 8 pixels may differ by 4 steps of 255, or by 1.5 times as much as it does
+  without a move. The same factor counts for the loudness and for the step between two samples.
+- It needs a graphics card and an installed game. DLSS needs a card of NVIDIA. On other cards kjk's
+  own upscaler takes its place.
+- A film without a window has no generated frames. A person has to look at them. Start
+  `kjk play --stage space --ally nobody` in a window with `KJK_FG=fsr3` and
+  `KJK_ORIGIN_FOLLOWS_M=150`, and fly away from the pad. With `KJK_FG_DUMP_DIR` the generated
+  frames are written as pictures.
+- It has not been run yet. The limits are the first ones, and nobody has compared them with films
+  that a person calls good or bad.
 
 ## E13 Light in a moving cabin
 
 A ship turns near a star with ray-traced light, and the camera is in its cabin.
 
-There is no command yet.
+```sh
+kjk space-pictures cabin
+```
 
 - Pass rule: the light settles in less than 0.5 seconds and does not flicker.
-- It needs a graphics card that can trace rays.
+- The courier turns by 60 degrees toward the star. From 0.5 seconds after the end of the turn, each
+  block of 8 by 8 pixels has to stay within 6 steps of 255 of its last brightness. No block may jump
+  by more than 4 steps and come back 4 times in a second.
+- It needs an installed game and a graphics card that can trace rays.
+- It has not been run yet. The limits are the first ones, as in E12.
 
 ## E14 Depth and distance
 
 One picture has a cockpit, a station 5 km away and a planet 20,000 km away.
 
-There is no command yet.
+```sh
+kjk space-pictures depth
+```
 
 - Pass rule: no two surfaces flicker where they are close to each other.
-- It needs a graphics card.
+- The courier flies to a place from which the station is in front of the planet, and looks back. It
+  then moves to the side for 6 seconds. A small mod that the command writes moves the station away
+  from its planet, because the usual distance is 14,000 km.
+- No block of 8 by 8 pixels may jump by more than 4 steps of 255 and come back 4 times in a second.
+- It needs a graphics card and an installed game.
+- It has not been run yet. The limits are the first ones, as in E12.
 
 ## E15 Quick fights
 

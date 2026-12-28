@@ -1015,8 +1015,20 @@ const _: () = {
 /// Each move costs one frame of the temporal filters.
 pub const ORIGIN_FOLLOWS_M: f64 = 4_000.0;
 
-/// How near the middle of the area the camera is when the origin returns to it.
-pub const ORIGIN_RETURNS_M: f64 = 3_000.0;
+/// How near the middle of the area the camera is when the origin returns to it, as a share of the
+/// distance at which the origin follows.
+const ORIGIN_RETURNS: f64 = 0.75;
+
+/// How far the camera gets from the render origin before the origin follows, in metres. The
+/// variable `KJK_ORIGIN_FOLLOWS_M` changes it for a run, so that a short flight shows many moves
+/// (`kjk space-pictures origin`).
+pub fn origin_follows_m() -> f64 {
+    let asked = std::env::var("KJK_ORIGIN_FOLLOWS_M").ok();
+    let asked = asked.and_then(|metres| metres.parse().ok());
+    asked
+        .filter(|metres| *metres >= 1.0)
+        .unwrap_or(ORIGIN_FOLLOWS_M)
+}
 
 /// Floating-origin state (`L4`, `Seam 1`).
 ///
@@ -1083,11 +1095,11 @@ impl RenderOrigin {
         Some(self.last_shift_bevy())
     }
 
-    /// Moves the origin to the camera when the camera is more than
-    /// [`ORIGIN_FOLLOWS_M`] from it. `camera` is where the camera is drawn, so
-    /// it counts from the origin. Near the middle of the area the origin goes
-    /// back to that middle. An area of the games never leaves it.
-    pub fn follow_camera(&mut self, camera: Vec3) -> Option<Vec3> {
+    /// Moves the origin to the camera when the camera is more than `follows_m`
+    /// metres from it ([`origin_follows_m`]). `camera` is where the camera is
+    /// drawn, so it counts from the origin. Near the middle of the area the
+    /// origin goes back to that middle. An area of the games never leaves it.
+    pub fn follow_camera(&mut self, camera: Vec3, follows_m: f64) -> Option<Vec3> {
         let from_origin = game_to_bevy().inverse() * camera;
         let mm = |metres: f32| (f64::from(metres) * 1_000.0).round() as i64;
         let from_origin = from_origin.to_array().map(mm);
@@ -1096,10 +1108,10 @@ impl RenderOrigin {
             let metres_of = |mm: i64| mm as f64 * 0.001;
             DVec3::from_array(mm.map(metres_of)).length() < metres
         };
-        if self.origin_mm != [0; 3] && within(from_middle, ORIGIN_RETURNS_M) {
+        if self.origin_mm != [0; 3] && within(from_middle, follows_m * ORIGIN_RETURNS) {
             return self.rebase_by_mm(self.origin_mm.map(|mm| -mm));
         }
-        if within(from_origin, ORIGIN_FOLLOWS_M) {
+        if within(from_origin, follows_m) {
             return None;
         }
         self.enabled = true;

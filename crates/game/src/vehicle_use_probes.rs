@@ -369,6 +369,7 @@ fn far() -> Result<String, String> {
     let (body, catalog) = (drive.body()?, drive.catalog());
     let vehicle = catalog.vehicle(body.class).ok_or("no such vehicle")?;
     let mut origin = crate::scene::RenderOrigin::default();
+    let follows_m = crate::active_scenes::ORIGIN_FOLLOWS_M;
     let (mut moves, mut worst, mut plain) = (0, 0.0_f64, 0.0_f64);
     let mut home = 0;
     for frame in 0..20_000_u32 {
@@ -404,7 +405,7 @@ fn far() -> Result<String, String> {
         let plainly = |at: Vec3| crate::scene::to_bevy_world(at, None);
         plain = plain.max(off(plainly(Vec3::from_array(chase.at)), plainly(craft.at)));
         // The game moves the origin before the next frame.
-        moves += u32::from(origin.follow_camera(camera).is_some());
+        moves += u32::from(origin.follow_camera(camera, follows_m).is_some());
         home = origin.origin_mm.into_iter().map(i64::abs).sum();
     }
     check(

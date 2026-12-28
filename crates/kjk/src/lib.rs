@@ -241,6 +241,7 @@ probes!(
     sim_probes,
     sim_verbs,
     skeleton_probe,
+    space_pictures,
     speaker_census,
     specials_verbs,
     stealth_verbs,

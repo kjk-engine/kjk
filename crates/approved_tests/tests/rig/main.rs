@@ -9,5 +9,6 @@ mod net_cells;
 mod replacement_models;
 mod return_to_menu;
 mod room_parts;
+mod space_pictures;
 mod space_stage;
 mod studio_baselines;

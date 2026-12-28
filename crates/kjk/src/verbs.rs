@@ -284,6 +284,21 @@ pub(crate) enum Verb {
         #[arg(long, default_value_t = 3)]
         runs: usize,
     },
+    /// Films a flight in the space stage and says whether the film is good (E12 to E14 in
+    /// `docs/EXPERIMENTS.md`). It needs a graphics card and an installed game
+    SpacePictures {
+        flight: space_pictures::Flight,
+        /// The kinds of anti-aliasing for the flight `origin`, as `KJK_AA` takes them
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "1,4,taa,taa_quality,dlaa,dlss_quality"
+        )]
+        aa: Vec<String>,
+        /// Keep the films, which are up to 500 MB each
+        #[arg(long)]
+        keep: bool,
+    },
     /// A sim package driven through its public API, one record a step,
     /// floats as bits (`docs/EQUIVALENCE.md`): from scenario files (or folders
     /// of them), or `random`, the package's seeded generator
@@ -622,6 +637,9 @@ pub(crate) fn run(
             &bench::CompareOptions { still, up_to, out },
         ),
         Verb::LaunchReport { stage, runs } => launch_report::launch_report(&stage, runs),
+        Verb::SpacePictures { flight, aa, keep } => {
+            space_pictures::space_pictures(flight, &aa, keep)
+        }
         Verb::Original { start, run } => {
             original_verbs::original(&discover(), *start, &run.options())
         }

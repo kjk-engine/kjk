@@ -54,6 +54,11 @@ pub fn particle_limits() -> sim::probe::Checks {
     checks
 }
 
+/// How the films of flights in space are judged (`kjk space-pictures`).
+pub fn space_pictures() -> sim::probe::Checks {
+    crate::space_pictures::probes()
+}
+
 /// A ship leaves the space stage and lands on it again (`net_host_space_probes`).
 pub fn space_stage() -> sim::probe::Checks {
     crate::net_host_space_probes::probes()

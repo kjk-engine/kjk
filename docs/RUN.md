@@ -21,6 +21,7 @@ KJK_SHADER_DIR=crates/game_render/src kjk …  # the shaders in that folder read
 KJK_WEATHER=rain kjk …                # forces the weather of an area whose look file has a weather profile (rain, snow, clear; roll by default), for pictures and films (docs/WEATHER-AND-FOG.md)
 KJK_WEATHER_ROLL_S=30 kjk …           # rolls the weather of an area whose look file has a weather profile every 30 s instead of every 300, to watch it change
 KJK_CAMERA_CSV=cam.csv kjk …          # writes the scene camera every frame to cam.csv, to find snaps and jitters. Columns `t,dt,x,y,z,fx,fy,fz,fov`: the game's seconds, the frame's length in seconds, the camera's place (y up), its forward direction, and `fov`, the vertical field of view in degrees. Under a `roll` each row is one filmed frame, in order. A path that cannot be created is warned about in the log
+KJK_ORIGIN_FOLLOWS_M=150 kjk …        # the origin of the picture follows the camera when it is 150 m away, instead of 4,000 m (docs/VEHICLES.md). A short flight then shows many moves of the origin
 KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetrics pass draws the lamps, so a benchmark measures what the grid costs; the perf server can change it while kjk runs (`game_render::fog_grid`)
 KJK_FOG_BEAMS=off kjk …               # the fog grid's beams get no shadow maps or rays, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game_render::fog_beams`)
 KJK_SKY_HAZE=off kjk …                # no sky haze in any area, so a benchmark measures what it costs; the perf server can change it while kjk runs (`game_render::sky_haze`)
@@ -212,6 +213,20 @@ does not load ends the run with exit code 1 and why.
   took at least 0.1 ms. A line has the time on the clock and the processor time
   of the span's thread. Other programs on a busy machine make the first one
   longer and barely change the second.
+
+## Films of flights in space
+
+```bash
+kjk space-pictures origin              # E12, two films for each kind of anti-aliasing
+kjk space-pictures cabin               # E13
+kjk space-pictures depth --keep        # E14, and the film stays
+```
+
+Each command plays a flight of the space stage without a window, films it and says whether the film
+is good. [`EXPERIMENTS.md`](EXPERIMENTS.md) has the rules. The run folders of the flights keep a
+picture of the worst moment (`flash.png`, `ghost.png`, `settles.png` or `flicker.png`), which shows
+three frames in a row. The film itself is deleted unless the command has `--keep`, because it is
+between 200 and 500 MB large.
 
 ## Where a launch's time goes
 

@@ -1664,7 +1664,8 @@ place would tremble in the picture. The game therefore draws everything from an
 origin near the camera (`RenderOrigin`). The origin follows when the camera is more
 than 4 km away from it. The places of ships, and of the camera behind them, are
 subtracted from it with all their digits. The check `a ship far away does not
-tremble` of the group `vehicle keys` measures this.
+tremble` of the group `vehicle keys` measures this. The variable `KJK_ORIGIN_FOLLOWS_M`
+sets another distance for a run, and `kjk space-pictures origin` films such a run.
 
 ### Many ships in one battle
 

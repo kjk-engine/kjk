@@ -4278,12 +4278,14 @@ pub(crate) struct RebaseResources<'w> {
 pub(crate) fn follow_camera_with_origin(
     cameras: Query<&Transform, With<FlyCamera>>,
     mut origin: Option<ResMut<RenderOrigin>>,
+    mut follows_m: Local<Option<f64>>,
 ) {
     let (Ok(camera), Some(origin)) = (cameras.single(), origin.as_mut()) else {
         return;
     };
+    let follows_m = *follows_m.get_or_insert_with(kjk_game::active_scenes::origin_follows_m);
     let mut now = **origin;
-    if now.follow_camera(camera.translation).is_some() {
+    if now.follow_camera(camera.translation, follows_m).is_some() {
         **origin = now;
     }
 }
