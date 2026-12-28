@@ -121,11 +121,13 @@ const LEAF_GROWN: f32 = 3.0;
 // `flora_cull.rs`'s `FORM_SPREAD` and `LEAF_SCALES`.
 const LEAF_SPREAD: f32 = 0.2;
 const LEAF_SCALES: f32 = 2048.0;
+// `flora_cull.rs`'s `LEAF_SWINGS`, metres.
+const LEAF_SWINGS: f32 = 0.02;
 
 // A hanging leaf cluster: xyz the middle of its sphere (game space, as the
 // bits of floats), and w its scale (times `LEAF_SCALES`) in the low 16 bits,
-// its shape's list within its patch's lists in the next 8, and a number of its
-// own in the last 8.
+// its shape's list within its patch's lists in the next 5, a number of its own
+// in 5 more, and in the last 6 how far the wind can move it (in `LEAF_SWINGS`).
 @group(0) @binding(2) var<storage, read> leaves: array<vec4<u32>>;
 
 // What the leaf clusters of one list share, at a scale of 1: the radius of
@@ -294,10 +296,10 @@ fn cull_leaves(
         let index = square.range.x + i;
         let leaf = leaves[index];
         let scale = f32(leaf.w & 0xffffu) / LEAF_SCALES;
-        let list = square.range.z + ((leaf.w >> 16u) & 0xffu);
-        let dice = f32(leaf.w >> 24u) / 256.0;
+        let list = square.range.z + ((leaf.w >> 16u) & 31u);
+        let dice = f32((leaf.w >> 21u) & 31u) / 32.0;
         let shape = leaf_shapes[list];
-        var radius = shape.radius * scale;
+        var radius = shape.radius * scale + f32(leaf.w >> 26u) * LEAF_SWINGS;
         let centre = (m * vec4<f32>(bitcast<vec3<f32>>(leaf.xyz), 1.0)).xyz;
         let away = length(view.eye.xyz - centre);
         if !flat && away >= shape.far + radius {

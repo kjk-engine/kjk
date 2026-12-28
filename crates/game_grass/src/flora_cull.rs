@@ -270,6 +270,10 @@ const LEAF_SIMPLE_PX: f32 = 4.0;
 const LEAF_THIN_PX: f32 = 0.0;
 /// A leaf cluster's scale is kept in 16 bits, as a number of these shares of 1.
 const LEAF_SCALES: f32 = 2048.0;
+/// A leaf cluster's swing is kept in 6 bits, as a number of these metres.
+pub const LEAF_SWINGS: f32 = 0.02;
+/// The largest swing the cull knows.
+pub const LEAF_SWING_MOST: f32 = 63.0 * LEAF_SWINGS;
 /// Set in `LeafShape`'s bits for the shader when the leaves are strips.
 const STRIPS: u32 = 0x10000;
 /// How many times its radius a thinned cluster can reach from its middle:
@@ -300,6 +304,8 @@ pub struct Leaf {
     pub middle: Vec3,
     pub scale: f32,
     pub shape: u32,
+    /// How far (metres) the wind can move it.
+    pub swing: f32,
 }
 
 /// What the leaf clusters of one shape share, at a scale of 1: the radius of the
@@ -569,8 +575,11 @@ impl CullBlock {
             .collect();
         // The sphere of a leaf as the shader works it out from its kept scale.
         let kept = |scale: f32| (scale.abs() * LEAF_SCALES).ceil().min(65_535.0);
-        let radius_of =
-            |leaf: &Leaf| shapes[leaf.shape as usize].radius * kept(leaf.scale) / LEAF_SCALES;
+        let swings = |leaf: &Leaf| (leaf.swing / LEAF_SWINGS).ceil().clamp(0.0, 63.0);
+        let radius_of = |leaf: &Leaf| {
+            shapes[leaf.shape as usize].radius * kept(leaf.scale) / LEAF_SCALES
+                + swings(leaf) * LEAF_SWINGS
+        };
         let mut entries = Vec::with_capacity(leaves.len());
         let grown = if leaf_thin_px() > 0.0 {
             LEAF_GROWN
@@ -589,13 +598,16 @@ impl CullBlock {
                 reach.far = reach.far.max(far);
                 reach.until = f32::INFINITY;
             }
-            let dice = (dice(middle.to_array()) * 256.0) as u32;
+            let dice = (dice(middle.to_array()) * 32.0) as u32;
             let [x, y, z] = middle.to_array().map(f32::to_bits);
             entries.push([
                 x,
                 y,
                 z,
-                kept(leaf.scale) as u32 | (leaf.shape << 16) | (dice.min(255) << 24),
+                kept(leaf.scale) as u32
+                    | (leaf.shape << 16)
+                    | (dice.min(31) << 21)
+                    | ((swings(leaf) as u32) << 26),
             ]);
         }
         let mut leaf_shapes: Vec<[u32; 4]> = shapes

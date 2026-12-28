@@ -1358,6 +1358,48 @@ fn change_in(in: Varyings) -> f32 {
 fn hang_fade(dist: f32) -> f32 {
     return 1.0 - smoothstep(sqrt(grass.shape.z), sqrt(grass.shape.y), dist);
 }
+
+// How far (radians) a hanging strand turns downwind in the strongest gust, and
+// how far it swings by itself, in a wind of strength 1. `hanging_strands.rs`'s
+// `SWING_MOST` is the most both can reach.
+const HANG_GUST: f32 = 0.11;
+const HANG_OWN: f32 = 0.05;
+// A gust reaches a point this many seconds later for each metre it hangs free.
+const HANG_LAG_S: f32 = 0.22;
+// The share of the wind that is left where a strand sees no sky.
+const HANG_SHELTERED: f32 = 0.35;
+
+/// How far (radians) a hanging plant turns off its place at rest at the point
+/// `rest` (game space), x and y the way it swings. `free` is how far it hangs
+/// from where it is held, 0 on the rock, which stays still. `host` is the way
+/// the rock faces, into which it never swings, `seed` a number of the strand's
+/// own and `sky` how much of the sky it sees.
+fn hang_turn(rest: vec3<f32>, host: vec3<f32>, free: f32, seed: f32, sky: f32, seconds: f32) -> vec2<f32> {
+    let strength = length(grass.wind.xy);
+    if free <= 0.0 || strength <= 1e-4 {
+        return vec2<f32>(0.0);
+    }
+    let way = grass.wind.xy / strength;
+    let later = seconds - HANG_LAG_S * free;
+    let gust = gust_at(rest, later);
+    let phase = later * (1.3 + 0.7 * seed) + 6.2831853 * fract(seed * 7.31);
+    let own = HANG_OWN * (0.4 + 0.6 * gust);
+    let along = HANG_GUST * (0.25 + 0.75 * gust) + own * sin(phase);
+    let across = 0.6 * own * sin(1.37 * phase + 2.1);
+    var turn = (way * along + vec2<f32>(-way.y, way.x) * across)
+        * (min(strength, FROND_STRONGEST) * mix(HANG_SHELTERED, 1.0, sky));
+    let level = dot(host.xy, host.xy);
+    if level > 0.01 {
+        turn -= host.xy * (min(dot(turn, host.xy), 0.0) / level);
+    }
+    return turn;
+}
+
+/// How far (game space, metres) such a turn moves a point that hangs `free`
+/// metres: aside, and up by what keeps its length.
+fn hang_swing(turn: vec2<f32>, free: f32) -> vec3<f32> {
+    return vec3<f32>(turn * free, 0.5 * dot(turn, turn) * free);
+}
 }
 
 @if(GRASS_STRAND) {
@@ -1410,12 +1452,11 @@ struct StrandRibbon {
 }
 
 fn strand_ribbon(world_from_local: mat4x4<f32>, a: Attributes, eye: vec3<f32>, seconds: f32) -> StrandRibbon {
-    // `seconds` is unused in Step 3 (bare strands without sway) and drives
-    // wind sway in Step 5 with identical math in prepass and main pass.
-    let _unused_t = seconds;
+    let free = a.info.w;
+    let turn = hang_turn(a.position, a.rock_radius.xyz, free, a.info.z, a.color_sky.w, seconds);
     let center = mesh_functions::mesh_position_local_to_world(
         world_from_local,
-        vec4<f32>(a.position, 1.0),
+        vec4<f32>(a.position + hang_swing(turn, free), 1.0),
     ).xyz;
     let raw_t = (world_from_local * vec4<f32>(a.tangent_dir, 0.0)).xyz;
     let tangent = select(vec3<f32>(0.0, -1.0, 0.0), normalize(raw_t), dot(raw_t, raw_t) > 1e-8);
@@ -1455,6 +1496,9 @@ const HANG_NUMBER: u32 = 0x7fffffu;
 // The cluster's size beside its number (`flora_cull.wesl`'s `LEAF_SIZES`).
 const HANG_SIZE_SHIFT: u32 = 23u;
 const HANG_SIZES: f32 = 127.0;
+// How far a culled cluster hangs free is the whole part of `pack.w`, in these
+// steps of a metre.
+const HANG_FREE_STEPS: f32 = 100.0;
 
 struct HangLeafVert {
     pos_sway: vec4<f32>,
@@ -1513,6 +1557,8 @@ struct Varyings {
     @location(7) shade_along: vec2<f32>,
     // The way the wall behind it faces.
     @location(8) @interpolate(flat) host: vec3<f32>,
+    // Its place at rest, so its colours do not wander as it swings.
+    @location(9) rest: vec3<f32>,
 }
 }
 
@@ -1532,6 +1578,10 @@ struct HangLeafPos {
     host: vec3<f32>,
     // Its number in its chunk, which its colour is picked with.
     number: f32,
+    // Its place at rest in the world, which its colour is picked with too.
+    rest: vec3<f32>,
+    // Its place the frame before in the scene root's space.
+    before: vec3<f32>,
 }
 
 @if(!HANG_CULLED) {
@@ -1562,7 +1612,7 @@ fn leaf_world_before(a: Attributes) -> mat4x4<f32> {
 }
 
 fn no_leaf() -> HangLeafPos {
-    return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0), 0.0);
+    return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0));
 }
 
 fn hang_leaf_of(world_from_local: mat4x4<f32>, a: Attributes) -> HangLeafPos {
@@ -1572,7 +1622,7 @@ fn hang_leaf_of(world_from_local: mat4x4<f32>, a: Attributes) -> HangLeafPos {
     if size != 0u {
         inst.anchor_scale.w *= f32(size) / HANG_SIZES;
     }
-    return hang_leaf_eval(world_from_local, inst, hang_leaf_shapes.verts[a.vertex_index], inst.rock_len.w);
+    return hang_leaf_eval(world_from_local, inst, hang_leaf_shapes.verts[a.vertex_index], inst.rock_len.w, floor(inst.pack.w) / HANG_FREE_STEPS);
 } @else {
     let vertex_index = leaf_corner_of(a);
     let max_c = max(hang_leaf_shapes.counts.x, 1u);
@@ -1585,11 +1635,11 @@ fn hang_leaf_of(world_from_local: mat4x4<f32>, a: Attributes) -> HangLeafPos {
     }
     let inst = hang_leaves[inst_idx];
     let variant = min(u32(floor(inst.pack.w)), max(hang_leaf_shapes.counts.y, 1u) - 1u);
-    return hang_leaf_eval(world_from_local, inst, hang_leaf_shapes.verts[variant * max_c + corner], f32(inst_idx));
+    return hang_leaf_eval(world_from_local, inst, hang_leaf_shapes.verts[variant * max_c + corner], f32(inst_idx), 0.0);
 }
 }
 
-fn hang_leaf_eval(world_from_local: mat4x4<f32>, inst: HangLeafInstance, v: HangLeafVert, number: f32) -> HangLeafPos {
+fn hang_leaf_eval(world_from_local: mat4x4<f32>, inst: HangLeafInstance, v: HangLeafVert, number: f32, free: f32) -> HangLeafPos {
     // Trailing padded corners of shorter variants collapse to degenerate zero triangles.
     if dot(v.norm_shade.xyz, v.norm_shade.xyz) < 1e-6 {
         return no_leaf();
@@ -1600,7 +1650,13 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, inst: HangLeafInstance, v: Hang
     let x_dir = normalize(cross(y_dir, z_dir));
     let scale = inst.anchor_scale.w;
     let local_off = (x_dir * v.pos_sway.x + y_dir * v.pos_sway.y + z_dir * v.pos_sway.z) * scale;
-    let local_pos = inst.anchor_scale.xyz + local_off;
+    let local_rest = inst.anchor_scale.xyz + local_off;
+    let sky = fract(inst.pack.w);
+    let local_pos = local_rest + leaf_swing(inst, local_off, free, sky, clock_list.now.x);
+    var before = local_pos;
+@if(MOTION_VECTOR_PREPASS) {
+    before = local_rest + leaf_swing(inst, local_off, free, sky, clock_list.now.y);
+}
     let local_n = normalize(x_dir * v.norm_shade.x + y_dir * v.norm_shade.y + z_dir * v.norm_shade.z);
 
     let world = mesh_functions::mesh_position_local_to_world(
@@ -1610,7 +1666,10 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, inst: HangLeafInstance, v: Hang
     let world_n = normalize((world_from_local * vec4<f32>(local_n, 0.0)).xyz);
     let dist = length(view.world_position - world);
     let fade = hang_fade(dist);
-    let sky = fract(inst.pack.w);
+    let rest = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(local_rest, 1.0),
+    ).xyz;
     return HangLeafPos(
         local_pos,
         world,
@@ -1625,7 +1684,18 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, inst: HangLeafInstance, v: Hang
         fade,
         inst.rock_len.xyz,
         number,
+        rest,
+        before,
     );
+}
+
+/// How far (game space) the wind moves a corner of a cluster, `local_off` from its
+/// anchor on its strand. The anchor moves with the strand, and the cluster turns
+/// about it as one stiff piece, so its full and its simple form move alike.
+fn leaf_swing(inst: HangLeafInstance, local_off: vec3<f32>, free: f32, sky: f32, seconds: f32) -> vec3<f32> {
+    let turn = hang_turn(inst.anchor_scale.xyz, inst.rock_len.xyz, free, inst.pack.z, sky, seconds);
+    let about = vec3<f32>(turn.y, -turn.x, 0.0) * smoothstep(0.0, 0.15, free);
+    return hang_swing(turn, free) + cross(about, local_off);
 }
 }
 
@@ -1793,10 +1863,9 @@ fn vertex(attributes: Attributes) -> Varyings {
 @if(MOTION_VECTOR_PREPASS) {
     out.world_position = h.world;
     let previous_from_local = leaf_world_before(attributes);
-    // The leaf holds still, but the scene's root may move.
     out.previous_world_position = mesh_functions::mesh_position_local_to_world(
         previous_from_local,
-        vec4<f32>(h.local, 1.0),
+        vec4<f32>(h.before, 1.0),
     ).xyz;
 }
     return out;
@@ -2764,6 +2833,7 @@ fn vertex(attributes: Attributes) -> Varyings {
     out.pack = vec4<f32>(h.seed, h.sky, h.number, h.touching);
     out.shade_along = vec2<f32>(h.shade, h.along);
     out.host = (world_from_local * vec4<f32>(h.host, 0.0)).xyz;
+    out.rest = h.rest;
     return out;
 }
 
@@ -2837,7 +2907,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     }
 
     // Per-leaf & per-cluster botanical variation + aged/weathered leaves + vein contrast + wall cavity AO.
-    let leaf_cell = floor(in.world_position * 14.0);
+    let leaf_cell = floor(in.rest * 14.0);
     let cell_h = dot(leaf_cell, vec3<f32>(12.9898, 78.233, 37.719));
     let h1 = fract(sin(in.pack.z * 12.9898 + in.pack.x * 78.233 + cell_h * 0.37) * 43758.5453);
     let h2 = fract(sin(in.pack.z * 39.3468 + in.pack.x * 11.135 + cell_h * 0.73) * 24634.6345);

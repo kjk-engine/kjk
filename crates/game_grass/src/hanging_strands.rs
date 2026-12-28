@@ -32,7 +32,7 @@ use kjk_game::scene::{self, Culling, PrimaryScene};
 use kjk_game::shading_file::HangLook;
 use kjk_game::viewer::LoadedScene;
 
-use crate::flora_cull::{CullBlock, FloraCull, FloraCullGeneration, HANGING, Leaf, LeafShape, List};
+use crate::flora_cull::{CullBlock, FloraCull, FloraCullGeneration, HANGING, LEAF_SWING_MOST, Leaf, LeafShape, List};
 use crate::{
     ALPHA_TEST, BAKED, CLOCK, FOGGED, GrassMaterial, GrassParams, HANG_ART, HANG_NORMAL,
     HANG_ROUGH, LIGHTMAPPED, LINEAR_LIGHTMAP, STRAND_INFO, STRAND_MODE_LEAF, STRAND_MODE_LEAF_CULLED, STRAND_MODE_STEM,
@@ -161,6 +161,9 @@ struct GpuLeafInstance {
     z_touch: [f32; 4],
     rock_len: [f32; 4],
     meta: [f32; 4],
+    /// How far it hangs free (`hangs_free`), which the culled leaves take in
+    /// their variant's place in `meta` (`encode_leaf_instances`).
+    free: f32,
 }
 
 impl GpuLeafInstance {
@@ -213,6 +216,53 @@ struct StemTextures {
 fn culled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("KJK_HANG_CULL").map_or(true, |on| on.trim() != "0"))
+}
+
+/// How strongly the hanging plants sway in the area's wind (`KJK_HANG_SWAY`): 1
+/// as the ground's plants do, 0 not at all.
+fn sway() -> f32 {
+    static SWAY: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SWAY.get_or_init(|| {
+        let asked = std::env::var("KJK_HANG_SWAY").ok();
+        let asked = asked.and_then(|sway| sway.trim().parse::<f32>().ok());
+        // Whole chunks are drawn without sway.
+        if culled() { asked.unwrap_or(1.0).max(0.0) } else { 0.0 }
+    })
+}
+
+/// The most (radians) a hanging plant turns in the wind (`grass.wesl`'s
+/// `hang_turn`): its gust, its own swing along and across the wind, all in the
+/// strongest wind.
+const SWING_MOST: f32 = (0.11 + 0.05 + 0.03) * 1.3;
+
+/// How far (metres) each joint of a strand hangs from where the strand is held:
+/// by its hold, and wherever it rests on the rock. A joint between two such
+/// places is held by both. Joints on the rock are at 0 and stay still.
+fn hangs_free(joints: &[hanging::StrandJoint]) -> Vec<f32> {
+    const ON_ROCK: f32 = 0.5;
+    let place = |k: usize| Vec3::from_array(joints[k].position);
+    let held = |k: usize| k == 0 || joints[k].touching > ON_ROCK;
+    let mut above = vec![0.0f32; joints.len()];
+    for k in 1..joints.len() {
+        if !held(k) {
+            above[k] = above[k - 1] + place(k).distance(place(k - 1));
+        }
+    }
+    let mut free = above;
+    let mut below: Option<f32> = None;
+    for k in (0..joints.len()).rev() {
+        below = if held(k) {
+            Some(0.0)
+        } else {
+            below.map(|below| below + place(k).distance(place(k + 1)))
+        };
+        if let Some(below) = below {
+            free[k] = free[k] * below / (free[k] + below).max(1e-6);
+        }
+        // The cull knows no larger swing.
+        free[k] = free[k].min(LEAF_SWING_MOST / SWING_MOST);
+    }
+    free
 }
 
 /// The variants' triangles as numbers of the corners in the kind's shape
@@ -529,6 +579,9 @@ fn load_tex_handle(
     Some(handle)
 }
 
+/// `grass.wesl`'s `HANG_FREE_STEPS`.
+const HANG_FREE_STEPS: f32 = 100.0;
+
 /// The most corners one piece of a leaf chunk draws (`spawn_strands_and_leaves`).
 const LEAF_PIECE_CORNERS: usize = 1 << 21;
 
@@ -623,12 +676,16 @@ fn build_leaf_shape_buffer(
 fn encode_leaf_instances(instances: &[GpuLeafInstance]) -> ShaderBuffer {
     let mut raw = Vec::with_capacity(std::mem::size_of_val(instances));
     for inst in instances {
+        let mut meta = inst.meta;
+        if culled() {
+            meta[3] = (inst.free * HANG_FREE_STEPS).round() + inst.meta[3].fract();
+        }
         for vec in [
             inst.anchor_scale,
             inst.y_along,
             inst.z_touch,
             inst.rock_len,
-            inst.meta,
+            meta,
         ] {
             for f in vec {
                 raw.extend_from_slice(&f.to_le_bytes());
@@ -678,11 +735,10 @@ fn spawn_strands_and_leaves(
         ),
         None => (Vec4::ZERO, Vec4::ZERO, false),
     };
-    let wind_power = loaded
-        .grass
-        .as_ref()
-        .map_or(1.0, |g| g.wind)
-        .max(0.25);
+    // The ground's wind (`params` in `lib.rs`).
+    let wind = Vec2::ONE.normalize() * loaded.grass.as_ref().map_or(1.0, |g| g.wind) * sway();
+    // How far the wind can move a point that hangs `free` metres.
+    let swings = |free: f32| if wind == Vec2::ZERO { 0.0 } else { free * SWING_MOST };
 
     // Preload per-kind stem textures and leaf OBJ + textures once.
     let mut tex_cache: HashMap<(String, bool, bool), Handle<Image>> = HashMap::new();
@@ -926,6 +982,7 @@ fn spawn_strands_and_leaves(
                 .get(usize::from(s.kind))
                 .map_or([0.19, 0.27, 0.13], |k| k.color);
             let seed_phase = (s.seed & 0xFFFF) as f32 / 65535.0;
+            let free = hangs_free(joints);
             let base_v = positions.len() as u32;
 
             for k in 0..len {
@@ -942,7 +999,7 @@ fn spawn_strands_and_leaves(
                 };
                 let dir = (next_p - prev_p).try_normalize().unwrap_or(-Vec3::Z);
                 let rn = joints[k].normal;
-                let info = [joints[k].touching, s.length_m, seed_phase, s.kind as f32];
+                let info = [joints[k].touching, s.length_m, seed_phase, free[k]];
                 let col = [color[0], color[1], color[2], s.sky];
                 // A thick woody stem (a liana or wall creeper main runner) is thickest
                 // at its root and thins toward its tip, with slow gnarled knots and
@@ -964,7 +1021,7 @@ fn spawn_strands_and_leaves(
                 };
 
                 let half_width = (radius * STEM_KNOT_GIRTH).max(STEM_FAR_HALF_WIDTH_M);
-                extent.add(p, Vec3::splat(half_width));
+                extent.add(p, Vec3::splat(half_width + swings(free[k])));
 
                 positions.push(joints[k].position);
                 normals.push(dir.to_array());
@@ -1039,7 +1096,7 @@ fn spawn_strands_and_leaves(
                     HANG_FADE_START_M * HANG_FADE_START_M,
                     flags as f32,
                 ),
-                wind: Vec4::new(wind_power, 0.0, 0.0, 0.0),
+                wind: wind.extend(0.0).extend(0.0),
                 flash_at: Vec4::ZERO,
                 flash_colour: Vec4::ZERO,
                 origin: origin.extend(0.0),
@@ -1116,6 +1173,7 @@ fn spawn_strands_and_leaves(
         }
         let joints = &bake.joints[start..start + len];
 
+        let free = hangs_free(joints);
         let mut cum_len = Vec::with_capacity(len);
         cum_len.push(0.0f32);
         for k in 1..len {
@@ -1212,6 +1270,7 @@ fn spawn_strands_and_leaves(
                         seed_phase,
                         variant as f32 + sky_packed,
                     ],
+                    free: free[seg] + (free[seg + 1] - free[seg]) * t,
                 });
                 total_leaf_clusters += 1;
             }
@@ -1271,6 +1330,7 @@ fn spawn_strands_and_leaves(
                     seed_phase,
                     variant as f32 + sky_packed,
                 ],
+                free: free[len - 2],
             });
             total_leaf_clusters += 1;
         }
@@ -1362,6 +1422,7 @@ fn spawn_strands_and_leaves(
                 (h.seed & 0xFFFF) as f32 / 65535.0,
                 variant as f32 + sky_packed,
             ],
+            free: 0.0,
         });
         total_leaf_clusters += 1;
     }
@@ -1480,7 +1541,7 @@ fn spawn_strands_and_leaves(
                     HANG_FADE_START_M * HANG_FADE_START_M,
                     flags as f32,
                 ),
-                wind: Vec4::new(wind_power, 0.0, 0.0, 0.0),
+                wind: wind.extend(0.0).extend(0.0),
                 flash_at: Vec4::ZERO,
                 flash_colour: Vec4::ZERO,
                 origin: origin.extend(0.0),
@@ -1531,6 +1592,7 @@ fn spawn_strands_and_leaves(
                         middle: leaf.sphere(&assets.extents[variant]).0,
                         scale: leaf.anchor_scale[3],
                         shape: variant as u32,
+                        swing: swings(leaf.free),
                     }
                 })
                 .collect();
@@ -1691,6 +1753,7 @@ pub(crate) fn boxes_probe() -> Result<String, String> {
                 z_touch: z_dir.extend(0.5).to_array(),
                 rock_len: [0.0, 0.0, 1.0, 1.0],
                 meta: [0.0, 0.0, 0.0, (seed % 2) as f32 + 0.9],
+                free: 0.0,
             }
         })
         .collect();
