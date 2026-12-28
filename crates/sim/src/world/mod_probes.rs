@@ -14,6 +14,7 @@ use sim_core::cold_cx::{ColdCx, DeferredModEvent, KvNamespaceSpec, KvSync, KvVal
 use sim_core::events::{EventSubscription, fact, topics};
 use sim_core::hooks::{ComponentDescriptor, ComponentSize, ComponentSync, HookKey};
 use sim_core::prices::{PriceAsk, PriceHook, PriceRow, PriceSource};
+use sim_core::services::{self, NativeService, RpcRequest, Services};
 use sim_core::systems::{
     self, Cadence, Called, Cursor, MOST_FUEL_OF_CALL, MOST_FUEL_OF_TICK, System, SystemHook,
     SystemTally, Work,
@@ -51,6 +52,7 @@ pub fn probes() -> Checks {
         ("players in two areas", two_areas()),
         ("mods for one area", one_area()),
         ("hooks of a crate in native code", native_crate()),
+        ("services and old saves of crates", native_services()),
         ("changes of synced components", synced_changes()),
         ("a save with large tables", large_tables()),
     ]
@@ -2118,6 +2120,174 @@ impl sim_world::SimPlugin for NativeCrate {
             ..sim_world::NativeHooks::default()
         })
     }
+}
+
+const SHELF: &str = "probe-project.shelf";
+const READER: &str = "probe-project.reader";
+
+/// A crate that keeps a number and tells it to whoever asks. Its version 2 keeps ten times the
+/// number that version 1 kept.
+struct Shelf {
+    version: u32,
+}
+
+struct ShelfService;
+
+impl NativeService for ShelfService {
+    fn call(&self, request: RpcRequest<'_>, cx: &mut ColdCx<'_>) -> Result<Vec<u8>, i32> {
+        if request.method_id != services::method("count") {
+            return Err(services::RPC_ERR_UNKNOWN_METHOD);
+        }
+        // A service can change nothing.
+        if (cx.kv_set(KvSync::AuthorityOnly, "kept", KvValue::Int(0))).is_ok() {
+            return Err(services::RPC_ERR_READ_ONLY);
+        }
+        let kept = int_of(cx.kv_get(KvSync::AuthorityOnly, "kept"));
+        Ok((kept + i64::from(request.payload[0]))
+            .to_le_bytes()
+            .to_vec())
+    }
+}
+
+fn int_of(value: Option<&KvValue>) -> i64 {
+    match value {
+        Some(KvValue::Int(value)) => *value,
+        _ => 0,
+    }
+}
+
+impl sim_world::SimPlugin for Shelf {
+    fn register_systems(&self, _: &mut bevy_ecs::schedule::Schedule) {}
+
+    fn hooks(&self) -> Option<sim_world::NativeHooks> {
+        let upgrade = |from: u32, _: u32, cx: &mut ColdCx<'_>| {
+            let kept = int_of(cx.kv_get(KvSync::AuthorityOnly, "kept"));
+            // A new game begins with 5.
+            let kept = if from == 0 { 5 } else { kept * 10 };
+            let done = cx.kv_set(KvSync::AuthorityOnly, "kept", KvValue::Int(kept));
+            done.map_err(|why| format!("{why:?}"))
+        };
+        Some(sim_world::NativeHooks {
+            id: SHELF.to_string(),
+            services: vec![(format!("{SHELF}@1"), Arc::new(ShelfService))],
+            schema_version: self.version,
+            save_upgrade: Some(Box::new(upgrade)),
+            values: Some(KvNamespaceSpec::default_for(SHELF)),
+            ..sim_world::NativeHooks::default()
+        })
+    }
+}
+
+/// A crate that asks the shelf in each tick and keeps the answer. It also asks itself, and that is
+/// refused.
+struct ShelfReader;
+
+struct Asks(Services);
+
+impl SystemHook for Asks {
+    fn run(&self, _: Work, _: Cursor, _: u64, cx: &mut ColdCx<'_>) -> Called {
+        let mut ask = |interface: &str, method| {
+            let answer = self.0.ask((interface, method), &[1], cx);
+            answer.map(|bytes| i64::from_le_bytes(bytes.try_into().unwrap_or_default()))
+        };
+        let shelf = format!("{SHELF}@1");
+        let answers = [
+            ask(&shelf, "count").unwrap_or(-100),
+            ask(&shelf, "nothing").map_or_else(i64::from, |_| 0),
+            ask(&format!("{READER}@1"), "count").map_or_else(i64::from, |_| 0),
+        ];
+        let mut done = Ok(());
+        for (nth, answer) in answers.into_iter().enumerate() {
+            let kept = cx.kv_set(
+                KvSync::AuthorityOnly,
+                &format!("answer_{nth}"),
+                KvValue::Int(answer),
+            );
+            done = done.and(kept.map_err(|why| format!("{why:?}")));
+        }
+        Called {
+            fuel: 1_000,
+            more: done.map(|()| None),
+        }
+    }
+}
+
+impl sim_world::SimPlugin for ShelfReader {
+    fn register_systems(&self, _: &mut bevy_ecs::schedule::Schedule) {}
+
+    fn hooks(&self) -> Option<sim_world::NativeHooks> {
+        let services = Services::default();
+        Some(sim_world::NativeHooks {
+            id: READER.to_string(),
+            asks: Some(services.clone()),
+            services: vec![(format!("{READER}@1"), Arc::new(ShelfService))],
+            system: Some(sim_world::NativeSystem {
+                cadence: Cadence::EveryTick,
+                run_in_dialogue: false,
+                on_time_advance: false,
+                hook: Arc::new(Asks(services)),
+            }),
+            values: Some(KvNamespaceSpec::default_for(READER)),
+            ..sim_world::NativeHooks::default()
+        })
+    }
+}
+
+/// A crate asks the service of another crate. A save keeps the version of a crate, a newer version
+/// converts what the save has, and an older version refuses the save.
+fn native_services() -> Result<String, String> {
+    let with = |level: Level, version: u32| {
+        let shelf: Arc<dyn sim_world::SimPlugin> = Arc::new(Shelf { version });
+        level.with_stage_plugins(vec![shelf, Arc::new(ShelfReader)])
+    };
+    let session = SessionRules::default();
+    let first = |version| {
+        Game::asking(WorldConfig::one_seat(), session, |level| {
+            with(level, version)
+        })
+    };
+    let mut game = first(1)?;
+    game.world
+        .run_cold_tx(
+            SHELF,
+            u32::from(sim_world::native_hooks::FIRST_NATIVE),
+            0,
+            false,
+            |cx| cx.kv_set(KvSync::AuthorityOnly, "kept", KvValue::Int(4)),
+        )
+        .map_err(|why| format!("{why:?}"))?;
+    game.steps(2);
+    let answers = |world: &SimWorld| {
+        [0, 1, 2].map(|nth| {
+            let key = format!("answer_{nth}");
+            int_of(world.mod_kv().get(READER, KvSync::AuthorityOnly, &key))
+        })
+    };
+    let asked = answers(&game.world);
+    let save = game.saved()?;
+    let rules = || Arc::new(rules::RuleBook::defaults());
+    let newer = first(2)?.level.clone();
+    let mut world = save.world_with_rules(&newer, 1, None, rules())?;
+    let converted = int_of(world.mod_kv().get(SHELF, KvSync::AuthorityOnly, "kept"));
+    let kept = world.saved_mods();
+    let save = crate::Save {
+        snapshot: world.snapshot(),
+        script: world.script_state().clone(),
+        level: world.level().id(),
+        mods: kept,
+        ..save
+    };
+    let older = save.world_with_rules(&game.level, 1, None, rules()).err();
+    let unknown = i64::from(services::RPC_ERR_UNKNOWN_METHOD);
+    let cycle = i64::from(services::RPC_ERR_CYCLE);
+    check(
+        asked == [5, unknown, cycle] && converted == 40 && older.is_some(),
+        format!(
+            "The shelf has 4, and the answer to 1 more is {}. The errors for an unknown method and for a question to itself are {:?}. Version 2 made {converted} of the 4. Version 1 refuses the newer save: {older:?}.",
+            asked[0],
+            &asked[1..]
+        ),
+    )
 }
 
 /// The hooks of a crate run beside those of a mod, and a world that is made from a snapshot has

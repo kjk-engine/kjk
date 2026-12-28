@@ -488,8 +488,15 @@ has a function that adds what it has. `combat_builtin`, `vehicle_builtin`,
   (`SimPlugin::hooks`). `NativeHooks` has one field for each function that a WASM module can offer,
   so a crate can do everything that a mod can do, such as changing damage or prices, hearing events,
   working at a fixed rate, and keeping values, tables and components in the save. The hooks run in
-  the same places and with the same limits as those of a mod. The services between mods and the
-  conversion of old saves are only for mods.
+  the same places and with the same limits as those of a mod.
+- A crate offers services with `NativeHooks::services`. Mods and other crates ask them by the name
+  of the interface, such as `my_crate.prices@1`. A mod that offers the same interface goes before
+  the crate. A mod does not name the interface of a crate in `[requires].interfaces`, because the
+  profile knows only the interfaces of mods. It asks `service_has` instead. A crate asks services
+  with `sim_core::services::Services`.
+- `NativeHooks::schema_version` is the version of what a crate keeps in the save. When a save has a
+  lower version, `NativeHooks::save_upgrade` converts it. A save with a higher version is refused.
+  A crate with the version 0 does not appear among the mods of a save.
 - `combat_mode` adds a combat mode.
 - `registry` returns the registry of another API crate, such as the handling
   models and AI pilots of `vehicle_api`, and the generators of star systems of

@@ -124,6 +124,8 @@ pub struct Hooks {
     pub systems: Vec<sim_core::systems::System>,
     /// The groups of creatures that the mods declare (`[encounters.<name>]`).
     pub encounters: Vec<ModEncounter>,
+    /// The services of the mods and the crates, and those who ask them.
+    pub services: sim_core::services::RpcHub,
     /// The hooks that change the prices of stores, in the load order of the mods.
     pub prices: Vec<sim_core::prices::PriceSource>,
     /// The hooks that change what hits do to crafts, in the load order of the mods.
@@ -173,6 +175,16 @@ pub(crate) fn condition(
         sim_core::cold_cx::ColdCx::new(of.mod_id.as_str(), of.mod_index, 0, true, &mut reader)
             .at(moment);
     Some(of.hook.holds(&name, speaker, &mut cx).unwrap_or(false))
+}
+
+/// The record of a crate in native code that a save keeps. The program itself is its version.
+pub(crate) fn native_record(id: &str, schema_version: u32) -> sim_core::cold_cx::SavedModRecord {
+    sim_core::cold_cx::SavedModRecord {
+        id: id.to_owned(),
+        version: String::new(),
+        schema_version,
+        digest: [0; 32],
+    }
 }
 
 impl Hooks {
@@ -226,7 +238,24 @@ impl Hooks {
             components,
             values,
             tables,
+            services,
+            asks,
+            schema_version,
+            save_upgrade,
         } = native;
+        for (interface, service) in services {
+            (self.services).offer(&interface, (mod_index, &mod_id), service);
+        }
+        if let Some(asks) = asks {
+            asks.connect(self.services.clone(), mod_index);
+        }
+        if schema_version > 0 {
+            self.mod_records
+                .push(native_record(&mod_id, schema_version));
+        }
+        if let Some(hook) = save_upgrade {
+            (self.save_upgrades).insert(mod_index, (mod_id.clone(), hook));
+        }
         let key = |entry: u32| HookKey {
             priority,
             mod_index,

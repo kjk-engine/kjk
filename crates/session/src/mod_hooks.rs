@@ -1889,7 +1889,7 @@ impl ModHooks for ProfileMods {
             ..Default::default()
         };
         #[cfg(feature = "wasm-mods")]
-        let hub = wasm_host::RpcHub::new();
+        let hub = hooks.services.clone();
         #[cfg(feature = "wasm-mods")]
         for module in &self.modules {
             if module.hooks.is_empty() {

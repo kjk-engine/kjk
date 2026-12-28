@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use sim_core::cold_cx::{ConditionHook, KvNamespaceSpec};
+use sim_core::cold_cx::{ConditionHook, KvNamespaceSpec, SaveUpgradeHook};
 use sim_core::craft::{CraftDamageHook, PartHook, PlanHook};
 use sim_core::events::EventHook;
 use sim_core::hooks::{
@@ -21,6 +21,7 @@ use sim_core::hooks::{
 };
 use sim_core::interact::ActorHook;
 use sim_core::prices::PriceHook;
+use sim_core::services::{NativeService, Services};
 use sim_core::systems::{Cadence, SystemHook};
 use sim_core::tables::TableSpec;
 
@@ -102,4 +103,15 @@ pub struct NativeHooks {
     pub values: Option<KvNamespaceSpec>,
     /// The campaign tables of the crate.
     pub tables: Vec<TableSpec>,
+    /// `kjk_service_call`. Each is an interface, such as `my_crate.prices@1`, with its service. A
+    /// mod that offers the same interface goes before the crate.
+    pub services: Vec<(String, Arc<dyn NativeService>)>,
+    /// How the hooks of the crate ask the services of mods and of other crates.
+    pub asks: Option<Services>,
+    /// The version of what the crate keeps in the save. It goes up when the meaning changes. A
+    /// save keeps the version, and a save with a higher one is refused. With 0 the save has no
+    /// version of the crate.
+    pub schema_version: u32,
+    /// `kjk_on_save_upgrade`. It runs when a save with a lower version is loaded.
+    pub save_upgrade: Option<Box<dyn SaveUpgradeHook>>,
 }

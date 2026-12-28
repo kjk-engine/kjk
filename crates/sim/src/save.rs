@@ -1258,7 +1258,7 @@ impl Save {
     /// Computes the sim-affecting mod diff between this save and `level`'s
     /// active mod profile (client-only mods are ignored).
     pub fn diff_mods(&self, level: &Level) -> SaveModDiff {
-        let active: &[SavedModRecord] = level.mods().map_or(&[][..], |m| m.mod_records());
+        let active: &[SavedModRecord] = &level.saved_records();
         let builtin_mode_ids: BTreeSet<&str> = level
             .combat_modes()
             .entries()
@@ -1396,9 +1396,8 @@ impl Save {
         if missing.is_empty() {
             return Ok(());
         }
-        let known_mods: BTreeSet<&str> = level
-            .mods()
-            .map_or(&[][..], |m| m.mod_records())
+        let records = level.saved_records();
+        let known_mods: BTreeSet<&str> = records
             .iter()
             .map(|r| r.id.as_str())
             .chain(
@@ -1462,10 +1461,8 @@ impl Save {
         }
         // Run `on_save_upgrade` hooks in strict `sim_mod_index` order BEFORE
         // `fit_components()`, each inside its own atomic `ColdCx` savepoint.
-        if !diff.upgraded.is_empty()
-            && let Some(mods) = level.mods()
-        {
-            let hooks = mods.hooks();
+        if !diff.upgraded.is_empty() {
+            let hooks = level.make_hooks();
             if !hooks.save_upgrades.is_empty() {
                 let upgrades_by_mod: BTreeMap<&str, &SaveModUpgrade> = diff
                     .upgraded
