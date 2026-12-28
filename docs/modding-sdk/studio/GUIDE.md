@@ -158,7 +158,7 @@ Turn on the **Nav** overlay in the **View** menu to inspect the area's navigatio
 Each room has a room type, such as cave, hangar, or bathroom. The room type sets the reverb of the sounds in the game.
 
 - **View it.** Turn on **Room echo** in the **View** menu, or press F8. Studio colors the floor of each room by its room type and lists the colors in the Details panel.
-- **Change it.** With nothing selected, open **Room echo** in the Details panel. Pick a room type for the whole level or for a single room. Rooms set to **As the level** use the level's room type. Studio saves the types in the fields that the original games use. The type of a room goes into the level's `.are` file, and the type of the level goes into its `.git` file. Both files are in your project's `override/` folder.
+- **Change it.** With nothing selected, open **Room echo** in the Details panel. Pick a room type for a single room, or for every room at once under **All rooms**. Rooms set to **Not set** use the type Generic. Studio saves the types in the level's `.are` file in your project's `override/` folder, in the field that the original games use.
 - **Preview it.** Select a sound object and choose **Preview sound**. Studio plays the sound with the echo of its room. Clear the **Room echo** box to hear it without the echo. Previews always use the **Medium** setting of the game.
 
 ### Listening to Sounds in a Level

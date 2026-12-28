@@ -2,6 +2,7 @@
 
 **Date:** 2026-12-26
 **Code checked:** `origin/main` at `93948d613`. Every file and line below refers to that commit. The work was moved onto `5530d711e` on 2026-12-27, so some lines have moved since.
+**Changed in review:** the echo follows the controlled character's room, and the camera's only in conversations. The area's `EnvAudio` is not used. `docs/SOUND.md` describes the current behavior.
 **Versions:** kira 0.12.5.
 
 ## Goal

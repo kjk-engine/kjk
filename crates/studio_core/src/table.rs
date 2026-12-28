@@ -1133,7 +1133,7 @@ pub static GROUPS: &[Group] = &[
             edit(
                 "area echo <room> <kind>",
                 "changed the echo of the area",
-                "Changes how a room echoes: a kind of room from 0 to 23, a row of `soundeax.2da`. `area` for the kind gives the room the kind of the whole area, and `area` for the room changes that one.",
+                "Changes how a room echoes: a room type from 0 to 23, a row of `soundeax.2da`. `none` for the type removes it, which is the same as type 0. `all` for the room changes every room of the level.",
             ),
             edit(
                 "area sky <sky>",

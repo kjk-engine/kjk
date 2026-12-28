@@ -2179,9 +2179,6 @@ impl Editor {
                 use crate::settings::{AreaChange, set_are, set_property};
                 match change {
                     AreaChange::Property(label, value) => {
-                        if label == crate::settings::ACOUSTICS {
-                            crate::settings::check_acoustics(value)?;
-                        }
                         set_property(&mut self.project.git, &label, value);
                     }
                     AreaChange::Are(label, value) => {

@@ -8,8 +8,7 @@
 //! (`WEATHER_CHANCES`, `WIND`). An area marked as indoors (`Flags`' first
 //! bit, `INDOORS`) has none. A room of the area's `Rooms` list keeps the
 //! weather out with `DisableWeather` (`set_dry_room`), and echoes as its
-//! `EnvAudio` says (`set_room_acoustics`), or as the area's own does (the
-//! GIT's `AreaProperties`, `ACOUSTICS`).
+//! `EnvAudio` says (`set_room_acoustics`).
 //!
 //! An installed area's ARE is changed in a copy the project keeps
 //! (`Project::are`), made from the install's at the first change. Its
@@ -55,13 +54,13 @@ pub enum AreaChange {
     /// weather out (`DisableWeather`).
     DryRoom(String, bool),
     /// How the room of that name echoes: a row of `soundeax.2da`
-    /// (`asset_odyssey::module::ROOM_KINDS`), or as the area does.
+    /// (`asset_odyssey::module::ROOM_KINDS`), or none, which is row 0.
     RoomAcoustics(String, Option<u8>),
 }
 
-/// The area's own number of the kind of room it is, a property of its GIT and
-/// a field of each room of its ARE.
-pub const ACOUSTICS: &str = "EnvAudio";
+/// The number of the kind of room a room is, a field of each room of the ARE.
+/// The area's GIT has one as well, which the games do not use.
+const ACOUSTICS: &str = "EnvAudio";
 
 /// The ARE's chances of weather, each from 0 to 100, with how the editor
 /// names each.
@@ -244,7 +243,7 @@ pub fn room_acoustics(are: &Gff) -> Vec<(String, Option<u32>)> {
 }
 
 /// Checks a kind of room before it is set.
-pub fn check_acoustics(kind: u32) -> Result<(), String> {
+fn check_acoustics(kind: u32) -> Result<(), String> {
     let kinds = asset_odyssey::module::ROOM_KINDS;
     if kind < kinds {
         Ok(())
@@ -254,7 +253,7 @@ pub fn check_acoustics(kind: u32) -> Result<(), String> {
 }
 
 /// Sets the kind of room that the room named `room` (any case) of the ARE's
-/// `Rooms` list is; `None` takes its number away, so that it is of the area's
+/// `Rooms` list is; `None` takes its number away, so that it is of no special
 /// kind. A room the list does not have is put into it when `new` says that
 /// the area has one so named: a new map's list starts as its base's.
 pub fn set_room_acoustics(

@@ -221,15 +221,13 @@ pub struct AreaFog {
 pub const ROOM_KINDS: u32 = 24;
 
 /// The kind of room (a row of `soundeax.2da`) a room is, by the `EnvAudio` of
-/// its entry in the ARE's `Rooms` and that of its area (the GIT's
-/// `AreaProperties`). A number the table does not have is no kind: K1 has
-/// rooms of 40 to 88 in `m02ab` and `m26ae`, and areas of up to 92. Such a
-/// room is its area's kind, and one in such an area is of no special kind (0,
-/// `GENERIC`), as is one without either number. What the executables do with
-/// such a number is not known. `[verify]`
-pub fn room_acoustics(room: Option<u32>, area: Option<u32>) -> u8 {
-    let known = |kind: &u32| *kind < ROOM_KINDS;
-    room.filter(known).or(area.filter(known)).unwrap_or(0) as u8
+/// its entry in the ARE's `Rooms`. A room without one is of no special kind (0,
+/// `GENERIC`), as in both executables. So is one with a number that the table
+/// does not have, as in K1's: K1 has rooms of 40 to 88 in `m02ab` and `m26ae`.
+/// The area has an `EnvAudio` of its own (the GIT's `AreaProperties`), which
+/// neither executable uses for a room.
+pub fn room_acoustics(room: Option<u32>) -> u8 {
+    room.filter(|kind| *kind < ROOM_KINDS).unwrap_or(0) as u8
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1118,10 +1116,6 @@ impl ModuleIr {
             .iter()
             .filter_map(|room| Some((room.resref("RoomName")?, room.uint("EnvAudio")?)))
             .collect();
-        let area_acoustics = match git.root.get("AreaProperties") {
-            Some(GffValue::Struct(properties)) => properties.uint("EnvAudio"),
-            _ => None,
-        };
         // A room the layout names `****` is left out: no model, no walkmesh
         // (xoreos loads nothing for it; reone places no room
         // whose model does not load).
@@ -1157,7 +1151,6 @@ impl ModuleIr {
                         .iter()
                         .find(|(name, _)| name.eq_ignore_ascii_case(&placed.model))
                         .map(|(_, kind)| *kind),
-                    area_acoustics,
                 ),
             });
         }
@@ -1468,8 +1461,8 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
             )];
         }
     };
-    // Rooms of a kind, of one the table lacks and of none, in an area with
-    // each of the three.
+    // Rooms of a kind, of one the table lacks and of none. The area's own kind,
+    // each of the three as well, makes no difference.
     let echo = |name: &str, kind: Option<u32>| {
         let mut entry = vec![("RoomName", GffValue::String(name.as_bytes().to_vec()))];
         entry.extend(kind.map(|kind| ("EnvAudio", GffValue::Dword(kind))));
@@ -1546,7 +1539,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         (
             "are_room_echo",
             check(
-                echoes == [Ok(vec![8, 10, 10]), Ok(vec![8, 0, 0]), Ok(vec![8, 0, 0])],
+                (echoes.iter()).all(|kinds| *kinds == Ok(vec![8, 0, 0])),
                 format!("{echoes:?}"),
             ),
         ),

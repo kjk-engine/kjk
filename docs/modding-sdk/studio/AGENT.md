@@ -491,7 +491,7 @@ These commands change the whole level. `-` takes a script away.
 - `area wind <power>` (edit): Changes the wind, from 0 to 2.
 - `area indoors on|off` (edit): Says whether the area is indoors.
 - `area dry <room> on|off` (edit): Says whether a room stays dry in the rain.
-- `area echo <room> <kind>` (edit): Changes how a room echoes: a kind of room from 0 to 23, a row of `soundeax.2da`. `area` for the kind gives the room the kind of the whole area, and `area` for the room changes that one.
+- `area echo <room> <kind>` (edit): Changes how a room echoes: a room type from 0 to 23, a row of `soundeax.2da`. `none` for the type removes it, which is the same as type 0. `all` for the room changes every room of the level.
 - `area sky <sky>` (edit): Picks a sky of Jedi Academy. `none` takes it away.
 
 ### Testing

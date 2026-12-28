@@ -139,15 +139,16 @@ Both games store a room type for every room and area: `EnvAudio`, a row of
 original games passed it to the sound card (EAX). kjk has its own reverb.
 
 - **Room type** (`asset_odyssey::module::room_acoustics`, stored in
-  `RoomIr::acoustics` and `LoadedScene::acoustics`): the room's value, else the
-  area's, else 0. Values above 23 are invalid and are skipped. K1 has rooms with
-  values from 40 to 88 (`m02ab`, `m26ae`) and areas with values up to 92.
-  `[verify]` what the executables do with these.
-- **Listener's room** (`game::sound::HeardRoom`): the room whose floor is below
-  the camera. It is checked again when the camera has moved 0.1 m. If there is
-  no floor below the camera, the last room stays active. All sounds use the
-  reverb of the listener's room, wherever they are. `[verify]` whether the
-  executables use the camera or the controlled character.
+  `RoomIr::acoustics` and `LoadedScene::acoustics`): the room's value, or 0 if it
+  has none. Values above 23 count as 0. K1 has rooms with values from 40 to 88
+  (`m02ab`, `m26ae`). The area's own value is not used. Both executables work
+  this way, and K1's also treats values above 23 as 0.
+- **Listener's room** (`game::sound::HeardRoom`): the room of the controlled
+  character. During a conversation it is the camera's room, as in both
+  executables. Minigames and viewers also use the camera. The room is checked
+  again after 0.1 m of movement. If there is no floor at that place, the last
+  room stays active, also as in the executables. All sounds use the reverb of the
+  listener's room, wherever they are.
 - **Reverb** (`audio::room::KINDS`): each room type has a size, a decay time
   (seconds to -60 dB), a shorter decay for high frequencies, a pre-delay and a
   level. All values are kjk's own, and none are taken from another program. The
