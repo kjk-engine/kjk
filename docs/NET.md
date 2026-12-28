@@ -894,8 +894,11 @@ not stop the game. One ship after the other leaves or comes:
    ship. Its host chooses a seat for each player and keeps it with `Server::reserve`. A
    player keeps the number of the seat when it is free. The ship comes into the universe
    between two ticks, and the ferry writes the answer.
-3. The first host sees the answer and sends the players to the other server. It remembers for
-   a minute where they went.
+   With a database, that host asks for a save.
+3. The first host sees the answer and waits until a save of the other universe knows the ship.
+   Until then another process can have taken over that universe, and it can still turn the ship
+   down. After that the first host sends the players to the other server. It remembers for a
+   minute where they went.
 
 The other host can refuse the ship, for example when it has no free seat or does not know
 the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the ship

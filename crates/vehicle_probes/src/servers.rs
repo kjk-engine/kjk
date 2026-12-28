@@ -449,6 +449,49 @@ fn a_ship_comes_back() -> Result<String, String> {
     )
 }
 
+/// The second server takes the ship and loses its universe before it has saved that. The next
+/// process has the universe already when the answer of the old one gets to the disk, and it
+/// cannot take the ship. So the ship comes back, and its players have never been sent away.
+fn an_answer_without_a_save() -> Result<String, String> {
+    let mut servers = Servers::begin(true)?;
+    let set = |servers: &Servers, is_broken| match servers.disk.lock() {
+        Ok(mut disk) => {
+            disk.is_broken = is_broken;
+            Ok(())
+        }
+        Err(_) => Err("a server panicked"),
+    };
+    servers.jump();
+    servers.until("the other server can see the ship", 30.0, |servers| {
+        servers.has_file(".ship")
+    })?;
+    set(&servers, true)?;
+    servers.until("the ship arrives", 10.0, |servers| {
+        !servers.passages(1).is_empty()
+    })?;
+    servers.knows_ships = false;
+    servers.restart(1)?;
+    set(&servers, false)?;
+    let mut late = Handoffs::new(Arc::clone(&servers.disk));
+    let id = *(late.all().map_err(|why| why.to_string())?.first()).ok_or("no ship is there")?;
+    let left = late.read(id).map_err(|why| why.to_string())?.left;
+    (late.store_taken(id, &left)).map_err(|why| why.to_string())?;
+    let back_s = servers.until("the ship is back", 60.0, |servers| {
+        servers.passages(0).contains(&Passage::Returned)
+    })?;
+    let seen_s = servers.until("the players see the ship again", 10.0, |servers| {
+        servers.players(0) == 2
+    })?;
+    let was_told = matches!(servers.passages(1)[..], [Passage::TurnedDown { .. }]);
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right && was_told && servers.rigs[1].guests.is_empty(),
+        format!(
+            "the ship was back {back_s:.1} s after the late answer, and the players saw it {seen_s:.2} s later. {detail}"
+        ),
+    )
+}
+
 /// The disk does not work when the ship leaves. It comes back at once, and it leaves when the
 /// disk works again.
 fn a_broken_disk() -> Result<String, String> {
@@ -615,6 +658,10 @@ pub fn stops() -> Checks {
         (
             "two servers and a stop before the answer",
             a_server_that_stops(false),
+        ),
+        (
+            "two servers and an answer without a save",
+            an_answer_without_a_save(),
         ),
     ]
 }
