@@ -502,6 +502,13 @@ on without being seen when they are more than 12 km away from every player. At m
 ships are in one cell. The section `traffic` of the rulebook for open space has these
 numbers.
 
+Some sensors find a ship from more than 9 km away. The sensors of a frigate reach 12 km, for
+example, and they find a ship with a signature of 1.2 from 14.4 km away. Such a ship becomes
+real at that distance, so the sensors of a player never miss a group. It goes on without being
+seen when it is 3 km farther away than that. A ship becomes real at most 17 km away, because
+ships that are more than 20 km apart are in different cells. Damage, the use of power and the
+parts of the player's ship change the reach of its sensors, and the distance changes with it.
+
 Groups whose factions are enemies fight. A group attacks nobody while one of its ships has
 less than half of its hull. This number and the others for these fights are in the section
 `fights` of `data/rules/space.toml`. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
@@ -545,7 +552,8 @@ faction = 5
 ```
 
 Two raiders attack a trader there, and a second trader is out of action already. The fight
-begins at the moment when a player comes within 9 km of one of the ships.
+begins at the moment when a player comes within 9 km of one of the ships. It begins farther
+away when the player's sensors reach farther, as for ships that fly on their own.
 
 | Field of a `poi` | Meaning |
 |---|---|
@@ -574,7 +582,8 @@ spread_m = 300
 | `spread_m` | How far they are scattered around that point along each axis, in metres. More than one object needs this number. |
 | `turn_deg` | How they are turned, as yaw, pitch and roll in degrees. |
 
-When all players are more than 12 km away, the ships and objects are taken away. The game keeps where
+When all players are more than 12 km away, the ships and objects are taken away. This distance
+grows with the reach of the players' sensors too. The game keeps where
 each of them was and how much of its hull was left. Nothing moves there until a player
 comes back. Ships that are enemies still fight. The engine works out such a fight without real
 ships, as it does for the traffic. It takes as long as it would take with a player near. A player
@@ -802,8 +811,14 @@ steps of an hour. With 5,000 groups, one second of the game takes 0.038 millisec
 processor core, and 1% of the seconds take more than 0.210 milliseconds. A gap of 30 days takes
 2.8 seconds.
 
+A group that no player is near to has no row in a cell. Its timetable gives its place at every
+moment, so nothing has to move it forward. The ships with a crew of players are always real, and
+those on a fast flight or in a jump have a cell of their own. This is why the simulation has no
+simplified ships between the real ones and the timetable.
+
 `crates/sim/src/universe_traffic.rs` looks once a second whether a group is close to the ship
-of a player. It puts the ships into the cell of the player and takes them away later. The
+of a player. For each player's ship, `Watcher::range_m` works out how close that is from the reach
+of its sensors. It puts the ships into the cell of the player and takes them away later. The
 crafts of the stations come from there too. `crates/sim/src/universe_encounters.rs` does the
 same for the ships at the points of interest. Everything is saved with the game.
 

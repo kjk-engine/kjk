@@ -970,6 +970,49 @@ fn comes_near() -> Result<String, String> {
     )
 }
 
+/// Ships become real as far away as the sensors of the player find them.
+fn far_sensors() -> Result<String, String> {
+    // The sensors of a courier reach 8 km. They find a ship with this signature 11.2 km away.
+    let louder = "\n[[records]]\nrecord = \"kjk.vehicles:vehicle/courier\"\n[records.fields]\nsignature = 1.4\n";
+    let text = format!("{TRADE}{louder}");
+    let mut trip = Trip::in_traffic(catalogs(&text)?, PORTS[0], [3_000.0, 2_000.0, 500.0])?;
+    let mut seen = Watched::default();
+    let (mut found, mut farthest) = (BTreeSet::new(), 0.0);
+    for _ in 0..180 {
+        watch(&mut trip, 1.0, &mut seen)?;
+        let ship = trip.ship;
+        let own = place_of(&mut trip, ship)?;
+        let cell = (trip.drive.universe.entity_cell(trip.ship)).ok_or("the ship is in no cell")?;
+        let cell = (trip.drive.universe.cell_mut(cell)).ok_or("the cell is not there")?;
+        let contacts = cell.snapshot().contacts.of(trip.ship).to_vec();
+        for contact in contacts {
+            let Ok(at) = place_of(&mut trip, contact.craft) else {
+                continue;
+            };
+            let far = away(own, at);
+            if far > 9_100.0 {
+                found.insert(contact.craft);
+                farthest = f64::max(farthest, far);
+            }
+        }
+    }
+    check(
+        seen.came.len() >= 5
+            && seen.appeared[1] > 9_100.0
+            && seen.appeared[1] <= 11_210.0
+            && !found.is_empty()
+            && seen.most <= 24,
+        format!(
+            "in 3 minutes {} groups appeared {:.0} to {:.0} m away. The sensors of the player found {} ships more than 9.1 km away, the farthest one at {farthest:.0} m. At most {} ships were there at once",
+            seen.came.len(),
+            seen.appeared[0],
+            seen.appeared[1],
+            found.len(),
+            seen.most,
+        ),
+    )
+}
+
 /// How many units of `good` the markets and the ships have together.
 fn trade_goods(trip: &Trip, good: &str) -> f64 {
     let traffic = trip.drive.universe.traffic();
@@ -1290,6 +1333,7 @@ fn repeats() -> Result<String, String> {
 pub fn near_probes() -> Checks {
     vec![
         ("ships come near and go on", comes_near()),
+        ("sensors that reach far find far ships", far_sensors()),
         ("a trader is shot down", shot_down()),
         (
             "traffic that is saved, turned round and replayed",

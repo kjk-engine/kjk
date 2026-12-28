@@ -181,6 +181,9 @@ Traders and other ships fly through a galaxy on their own, whether a player is n
 They appear when they come within {space.traffic.near_m} of the ship of a player, at most
 {space.traffic.most} of them in one cell. They go on without being seen when they are more
 than {space.traffic.far_m} away from every player, and when their way close to a place ends.
+When the sensors of the player find such a ship from farther away, it appears at the range of
+the sensors. It disappears so much farther away as the second distance is longer than the
+first one, but never farther away than {space.cells.split_m}.
 A ship that is out of action does not come back. A new group takes the place of a lost one
 after the time that its record names.
 """
@@ -190,7 +193,7 @@ name = "Distance to Appear"
 value = 9_000.0
 unit = "m"
 range = [100.0, 40000.0]
-summary = "A ship that flies on its own appears within {space.traffic.near_m} of the ship of a player."
+summary = "A ship that flies on its own appears within {space.traffic.near_m} of the ship of a player, or farther away when the player's sensors find it from there."
 source = "ours"
 see = "sim::universe_traffic"
 
@@ -199,7 +202,7 @@ name = "Distance to Disappear"
 value = 12_000.0
 unit = "m"
 range = [100.0, 90000.0]
-summary = "A ship that flies on its own disappears when it is more than {space.traffic.far_m} away from the ships of all players."
+summary = "A ship that flies on its own disappears when it is more than {space.traffic.far_m} away from the ships of all players. This distance grows by as much as the distance to appear does."
 source = "ours"
 see = "sim::universe_traffic"
 

@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use rules::RuleBook;
 use sim_core::rng::mix64;
 use sim_core::{CellId, DetQuat, InternId, Medium, PartInstanceId, SimId};
 use sim_world::craft::{Cargo, Choice, CraftPilot, RigidState, Wing};
@@ -28,7 +29,7 @@ use vehicle_api::{PartRules, check_groups};
 use crate::combat::sheet::factions;
 use crate::universe::Universe;
 use crate::universe_space::{Place, within};
-use crate::universe_traffic::{Watcher, between, moved};
+use crate::universe_traffic::{Watcher, between, moved, signature_of, stays};
 use crate::universe_travel::Origin;
 use crate::wire::{DecodeError, Reader, Writer};
 use crate::world::craft_fleets::{self, Coming, Seen};
@@ -557,13 +558,13 @@ impl Universe {
         // in a system of a generator is unknown only as long as nobody is near.
         let own = |place: InternId| skies.catalog.poi(place).is_some();
         (scenes.0).retain(|place, _| skies.catalog.grows() || own(*place));
-        let far_m = self.rules().space.traffic.far_m;
+        let rules = self.rules();
         let ids: BTreeSet<SimId> = (scenes.0.values().flat_map(|scene| &scene.ships))
             .filter_map(|ship| ship.craft.map(|(id, _)| id))
             .collect();
         let seen = self.look_at(&ids);
         for scene in scenes.0.values_mut() {
-            self.keep((scene, now_ms), &seen, (watchers, far_m));
+            self.keep((scene, now_ms), &seen, (watchers, &rules));
         }
         let mut visited: BTreeMap<InternId, Vec<Watcher>> = BTreeMap::new();
         for watcher in watchers {
@@ -625,12 +626,12 @@ impl Universe {
         &mut self,
         (scene, now_ms): (&mut Scene, u64),
         seen: &BTreeMap<SimId, (CellId, Seen)>,
-        (watchers, far_m): (&[Watcher], f32),
+        (watchers, rules): (&[Watcher], &RuleBook),
     ) {
         let is_far = |own: &Self, cell: CellId, craft: &Seen| {
             let frame = own.frames().get(&cell);
             let at = frame.map(|frame| crate::universe_space::place(frame, craft.at));
-            at.is_none_or(|at| !watchers.iter().any(|one| within(one.at, at, far_m)))
+            at.is_none_or(|at| !stays(watchers, (at, craft.signature), rules))
         };
         let (mut is_near, mut is_held) = (false, false);
         let was_real = scene.ships.iter().any(|ship| ship.craft.is_some());
@@ -686,10 +687,7 @@ impl Universe {
     /// to one of them.
     fn show(&mut self, scene: &mut Scene, (skies, now_ms): (Skies<'_>, u64), watchers: &[Watcher]) {
         let rules = self.rules();
-        let (near_m, most) = (
-            rules.space.traffic.near_m,
-            rules.space.traffic.most as usize,
-        );
+        let most = rules.space.traffic.most as usize;
         let is_due = |ship: &Ship| ship.craft.is_none() && ship.from_ms <= now_ms;
         let there = scene.ships.iter().find_map(|ship| ship.craft);
         let there = there.and_then(|(_, cell)| {
@@ -699,14 +697,16 @@ impl Universe {
         let nearest = |scene: &Scene| {
             let ways = watchers.iter().flat_map(|watcher| {
                 let ships = scene.ships.iter().filter(|ship| is_due(ship));
-                ships.map(|ship| {
+                ships.filter_map(|ship| {
                     let at = std::array::from_fn(|axis| watcher.middle[axis] + ship.at[axis]);
-                    (between(watcher.at, at), watcher.cell, watcher.middle)
+                    let far = between(watcher.at, at);
+                    let near_m = watcher.range_m(signature_of(skies, ship.ship), &rules)[0];
+                    let is_near = far <= f64::from(near_m);
+                    is_near.then_some((far, watcher.cell, watcher.middle))
                 })
             });
             let nearest = ways.reduce(|a, b| if b.0 < a.0 { b } else { a });
-            let close = nearest.filter(|(far, ..)| *far <= f64::from(near_m));
-            close.map(|(_, cell, middle)| (cell, middle))
+            nearest.map(|(_, cell, middle)| (cell, middle))
         };
         if there.is_none() && scene.fight.is_some() && nearest(scene).is_some() {
             // The player comes in the middle of a fight, or a moment after somebody got away.
