@@ -136,9 +136,13 @@ const PROBES: &[Probe] = &[
     ("player_head_arc", player_head_arc),
     ("lock_head_turns_fully", lock_head_turns_fully),
     ("locks_persist", locks_persist),
-    ("not_reorienting_no_turn", not_reorienting_no_turn),
-    ("orient_on_click_over_file", orient_on_click_over_file),
-    ("orient_off_without_file", orient_off_without_file),
+    ("orient_flag_turns_at_lines", orient_flag_turns_at_lines),
+    ("orient_flag_gates_the_click", orient_flag_gates_the_click),
+    ("still_bodies_no_turn", still_bodies_no_turn),
+    (
+        "first_heartbeat_clears_a_jump",
+        first_heartbeat_clears_a_jump,
+    ),
     ("animated_cut_no_turn", animated_cut_no_turn),
     ("listener_tag", listener_tag),
     ("listener_tag_missing", listener_tag_missing),
@@ -463,6 +467,14 @@ int SetPartyLeader(int nNPC);
 void ActionDoCommand(action aActionToDo);
 // 51
 talent TalentSpell(int nSpell);
+// 52
+int PlayAnimation(int nAnimation, float fSpeed=1.0, float fSeconds=0.0);
+// 53
+void SignalEvent(object oObject, event evToRun);
+// 54
+event EventUserDefined(int nUserDefinedEventNumber);
+// 55
+int GetGlobalBoolean(string sIdentifier);
 "#;
 
 /// K1's `feat.2da` row of Flurry, a feat line the engine's chooser picks
@@ -580,7 +592,8 @@ fn tagged(tag: &str) -> [Op; 3] {
 ///   3 s, `probe_talk_on` waits 1 s and talks on and on (a duration of −1),
 ///   `probe_lie_on` waits 1 s and lies down on and on (`LIE_SCRIPTED`, a
 ///   duration of −1),
-///   and `probe_sleep_twice` sleeps for 40 s twice;
+///   `probe_sleep_twice` sleeps for 40 s twice, and `probe_sleep_on` sleeps
+///   on and on;
 /// - `probe_converse` starts a cinematic conversation with the first PC
 ///   (`ActionStartConversation`), `probe_computer` a computer one (type 1),
 ///   `probe_converse_here` a cinematic one where it stands (its start range
@@ -773,6 +786,19 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         .op(call(27, 2))
         .op(Op::Retn);
     let made_converse = asm.build();
+    // `JumpToLocation` to `JUMP_MARK`.
+    let jump_mark = {
+        let [x, y, z] = floor_at(JUMP_MARK);
+        [
+            Op::Const(Const::Float(0.0)),
+            Op::Const(Const::Float(z)),
+            Op::Const(Const::Float(y)),
+            Op::Const(Const::Float(x)),
+            call(18, 3),
+            call(19, 2),
+            call(40, 1),
+        ]
+    };
     // `AssignCommand(GetObjectByTag("talker"), <action>)`.
     let assign_talker = |action: &[Op]| {
         let mut asm = script_ncs::probes::Asm::default();
@@ -1073,22 +1099,52 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                 "probe_lie_on",
                 program(&[&wait(1.0)[..], &play(LIE_SCRIPTED, 1.0, -1.0)].concat()),
             ),
+            ("probe_sleep_on", program(&play(SLEEP, 1.0, -1.0))),
             (
                 "probe_sleep_twice",
                 program(&[sleep.clone(), sleep].concat()),
             ),
-            ("probe_jump_mark", {
-                let [x, y, z] = floor_at(JUMP_MARK);
+            ("probe_jump_mark", program(&jump_mark)),
+            ("probe_arrange", {
+                // For the first who enters only, whoever it is, as
+                // `k_enter_dan` keeps in a global that it has run.
+                let name = || Op::Const(Const::String(b"probe_arranged".to_vec()));
+                let mut asm = script_ncs::probes::Asm::default();
+                asm.op(name())
+                    .op(call(55, 1))
+                    .to(Op::Jnz, "done")
+                    .op(Op::Const(Const::Int(1)))
+                    .op(name())
+                    .op(call(23, 2))
+                    .op(Op::StoreState { bp: 0, sp: 0 })
+                    .to(Op::Jmp, "assign")
+                    .op(call(21, 0));
+                for op in jump_mark {
+                    asm.op(op);
+                }
+                asm.op(Op::Retn).label("assign");
+                for op in tagged("talker") {
+                    asm.op(op);
+                }
+                asm.op(call(27, 2)).label("done").op(Op::Retn);
+                asm.build()
+            }),
+            ("probe_signal", {
+                let mut ops = vec![Op::Const(Const::Int(1001)), call(54, 1)];
+                ops.extend(tagged("talker"));
+                ops.push(call(53, 2));
+                program(&ops)
+            }),
+            (
+                "probe_bow_now",
                 program(&[
                     Op::Const(Const::Float(0.0)),
-                    Op::Const(Const::Float(z)),
-                    Op::Const(Const::Float(y)),
-                    Op::Const(Const::Float(x)),
-                    call(18, 3),
-                    call(19, 2),
-                    call(40, 1),
-                ])
-            }),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(i32::from(BOW))),
+                    call(52, 3),
+                    Op::MovSp(-4),
+                ]),
+            ),
         ],
     )
     .with_dialogues(dialogues, voices)
@@ -1130,13 +1186,16 @@ fn creature(tag: &str, sheet: Sheet, conversation: &str) -> ObjectData {
     }
 }
 
+/// How fast the probes' bodies walk (m/s).
+const WALK_MPS: f32 = 1.7;
+
 /// A body whose head turns `arc` degrees from it (`Body::head_arc_h`).
 fn body(arc: f32) -> Body {
     Body {
         appearance: 0,
         size: 3,
         movement: 7,
-        walk_mps: 1.7,
+        walk_mps: WALK_MPS,
         run_mps: 5.4,
         head_arc_h: arc,
         bag: 0,
@@ -1162,6 +1221,12 @@ struct Stage {
     dialog: &'static str,
     arc: f32,
     not_reorienting: bool,
+    /// Whether the talker's file does not let it walk.
+    immobile: bool,
+    /// Whether the area's `OnEnter` moves the talker (`probe_arrange`),
+    /// whose heartbeat signals an event to itself (`probe_signal`), which
+    /// has it bow (`probe_bow_now`).
+    arranged: bool,
     pc_arc: f32,
     /// The host's persona's appearance's `driveanimwalk` (m/s, row 0 of
     /// the library's `drive_walks`; none where 0).
@@ -1236,6 +1301,8 @@ impl Default for Stage {
             dialog: "probe_talk",
             arc: 0.0,
             not_reorienting: false,
+            immobile: false,
+            arranged: false,
             pc_arc: 0.0,
             pc_walk: 0.0,
             voices: BTreeMap::new(),
@@ -1350,7 +1417,12 @@ impl Ground {
         data.placements.extend(
             [
                 ObjectData {
-                    body: (stage.arc > 0.0 || !stage.clips.is_empty()).then(|| body(stage.arc)),
+                    body: (stage.arc > 0.0 || stage.immobile || !stage.clips.is_empty()).then(
+                        || Body {
+                            walk_mps: if stage.immobile { 0.0 } else { WALK_MPS },
+                            ..body(stage.arc)
+                        },
+                    ),
                     not_reorienting: stage.not_reorienting,
                     ..creature("talker", Sheet::commoner(), stage.dialog)
                 },
@@ -1409,6 +1481,17 @@ impl Ground {
             ]
             .map(|(hook, script)| (hook.to_string(), script.to_string()))
             .to_vec();
+        }
+        if stage.arranged {
+            data.area_scripts = vec![("OnEnter".into(), "probe_arrange".into())];
+            if let Some(Placement::Own(talker)) = data.placements.get_mut(TALKER as usize) {
+                talker.scripts = [
+                    ("ScriptHeartbeat", "probe_signal"),
+                    ("ScriptUserDefine", "probe_bow_now"),
+                ]
+                .map(|(hook, script)| (hook.to_string(), script.to_string()))
+                .to_vec();
+            }
         }
         if stage.way_out
             && let Some(Placement::Own(gate)) = data.placements.get_mut(GATE as usize)
@@ -5123,50 +5206,141 @@ fn locks_persist() -> Found {
     )
 }
 
-/// S2: a talker whose creature file says `NotReorienting` does not turn at
-/// a line's start, while the host does (the medbay body of `treatinj`).
-fn not_reorienting_no_turn() -> Found {
-    let stage = Stage {
-        not_reorienting: true,
-        ..Stage::default()
-    };
-    let (ground, [talker, host, _]) = facing(stage, FACING_SOUTH)?;
-    let turned = apart(ground.yaw(talker), east());
-    let off = ground.off(host, talker);
+/// S2: neither the creature file's `NotReorienting` nor
+/// `SetOrientOnClick(talker, FALSE)` keeps the talker from turning at a
+/// line's start. They are about the turn on a click only (Kreia, Bao-Dur and
+/// the Handmaiden on the Ebon Hawk after TSLRCM's `a_visarrfixz2`).
+fn orient_flag_turns_at_lines() -> Found {
+    let mut offs = Vec::new();
+    for (not_reorienting, script) in [(true, None), (false, Some("probe_orient_off"))] {
+        let stage = Stage {
+            not_reorienting,
+            ..Stage::default()
+        };
+        let (mut ground, [talker, host, _]) = placed(stage, FACING_SOUTH)?;
+        if let Some(script) = script {
+            ground.run_script(script, TALKER)?;
+        }
+        begin(&mut ground)?;
+        offs.extend([ground.off(talker, host), ground.off(host, talker)]);
+    }
     check(
-        turned < 1.0 && off < 1.0,
-        format!("the talker turned {turned:.1}°, the host {off:.1}° off it"),
+        offs.iter().all(|off| *off < 1.0),
+        format!(
+            "the talker and the host off each other, by the file and by the script: {}",
+            degrees(&offs)
+        ),
     )
 }
 
-/// S2: `SetOrientOnClick(talker, TRUE)` makes a talker whose creature file
-/// says `NotReorienting` turn again.
-fn orient_on_click_over_file() -> Found {
-    let stage = Stage {
-        not_reorienting: true,
-        ..Stage::default()
-    };
-    let (mut ground, [talker, host, _]) = placed(stage, FACING_SOUTH)?;
-    ground.run_script("probe_orient_on", TALKER)?;
-    begin(&mut ground)?;
-    let off = [ground.off(talker, host), ground.off(host, talker)];
+/// S2: a talker with a head arc of 30° turns fully to the player who clicks
+/// it. With `NotReorienting` in its file, or after
+/// `SetOrientOnClick(talker, FALSE)`, it turns only as at any line's start,
+/// 31° short. `SetOrientOnClick(talker, TRUE)` wins over the file.
+fn orient_flag_gates_the_click() -> Found {
+    const ARC: f32 = 30.0;
+    let mut offs = Vec::new();
+    for (not_reorienting, script, short) in [
+        (false, None, 0.0),
+        (true, None, ARC + 1.0),
+        (false, Some("probe_orient_off"), ARC + 1.0),
+        (true, Some("probe_orient_on"), 0.0),
+    ] {
+        let mut ground = Ground::staged(
+            1,
+            Stage {
+                not_reorienting,
+                arc: ARC,
+                ..Stage::default()
+            },
+        )?;
+        let (talker, _) = near_the_talker(&mut ground)?;
+        ground.turn(talker, east());
+        if let Some(script) = script {
+            ground.run_script(script, TALKER)?;
+        }
+        ground.click_talker(0)?;
+        ground.step();
+        offs.push((ground.off(talker, ground.body(0)?), short));
+    }
     check(
-        off.iter().all(|off| *off < 1.0),
-        format!("the talker and the host off each other: {}", degrees(&off)),
+        offs.iter().all(|(off, short)| (off - short).abs() < 1.0),
+        format!("degrees off the player after a click, and wanted: {offs:?}"),
     )
 }
 
-/// S2: `SetOrientOnClick(talker, FALSE)` keeps a talker whose file does not
-/// say `NotReorienting` from turning.
-fn orient_off_without_file() -> Found {
-    let (mut ground, [talker, host, _]) = placed(Stage::default(), FACING_SOUTH)?;
-    ground.run_script("probe_orient_off", TALKER)?;
-    begin(&mut ground)?;
-    let turned = apart(ground.yaw(talker), east());
-    let off = ground.off(host, talker);
+/// S2: a talker whose file does not let it walk, one that lies on and on,
+/// and one that talks through a computer's screen do not turn. Only the
+/// computer keeps the host from turning too.
+fn still_bodies_no_turn() -> Found {
+    let immobile = Stage {
+        immobile: true,
+        ..Stage::default()
+    };
+    let lying = Stage {
+        clips: [((0, SLEEP), SLEEP_MS)].into(),
+        ..Stage::default()
+    };
+    let computer = talk_with(|talk| talk.kind = fmt_odyssey::dlg::Kind::Computer);
+    let mut found = Vec::new();
+    for (name, stage, script, host_turns) in [
+        ("immobile", immobile, None, true),
+        ("lying", lying, Some("probe_sleep_on"), true),
+        ("computer", computer, None, false),
+    ] {
+        let (mut ground, [talker, host, _]) = placed(stage, FACING_SOUTH)?;
+        if let Some(script) = script {
+            ground.run_script(script, TALKER)?;
+            ground.idle(1500);
+        }
+        // A computer's conversation is not the party's (`cutscene`).
+        ground.run_script("probe_begin", TALKER)?;
+        ground.step();
+        if ground.last.talk.conversations.is_empty() {
+            return Err(format!("{name}: the script began no conversation"));
+        }
+        let turned = apart(ground.yaw(talker), east());
+        let off = ground.off(host, talker);
+        found.push((name, turned, off, turned < 1.0 && (off < 1.0) == host_turns));
+    }
     check(
-        turned < 1.0 && off < 1.0,
-        format!("the talker turned {turned:.1}°, the host {off:.1}° off it"),
+        found.iter().all(|(.., right)| *right),
+        format!("(who, the talker turned, the host off it, as wanted): {found:?}"),
+    )
+}
+
+/// Saedhe on Dantooine (`k_enter_dan`): the OnEnter of a KOTOR 2 area
+/// assigns a creature a jump to where it stands later in the story. On the
+/// first visit the creature's first heartbeat signals it an event, whose
+/// script calls `PlayAnimation`. That clears the jump before the creature
+/// makes it, so the creature stays where the module places it. A jump
+/// later in the visit moves the creature.
+fn first_heartbeat_clears_a_jump() -> Found {
+    let stage = Stage {
+        tsl: true,
+        arranged: true,
+        ..Stage::default()
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    let talker = ground.object(TALKER)?;
+    let off = |ground: &Ground, at: [f32; 2]| {
+        let [x, y, _] = floor_at(at);
+        ground
+            .entity(talker)
+            .map(|e| (e.position[0] - x).hypot(e.position[1] - y))
+    };
+    ground.idle(500);
+    let placed = off(&ground, WAITING[0]);
+    ground.run_script("probe_jump_mark", TALKER)?;
+    ground.idle(100);
+    let moved = off(&ground, JUMP_MARK);
+    let near = |off: Option<f32>| off.is_some_and(|off| off < 0.5);
+    check(
+        near(placed) && near(moved),
+        format!(
+            "{placed:?} m from its place after the arrival, {moved:?} m from the mark after \
+             a jump"
+        ),
     )
 }
 

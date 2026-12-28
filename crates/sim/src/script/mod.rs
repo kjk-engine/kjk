@@ -2576,6 +2576,8 @@ pub struct Character {
     pub downed: bool,
     /// Stunned, held or confused (`GetIsDebilitated`).
     pub debilitated: bool,
+    /// Playing a loop that a body lies down in (`combat::gesture::lying`).
+    pub lying: bool,
     /// In a grapple finisher, holding or held (`world::grapples`). Its
     /// weapons stay in its hands until the finisher lets it go.
     pub grappled: bool,
@@ -3196,6 +3198,10 @@ pub enum Change {
         who: ObjectId,
         to: [f32; 3],
         yaw: f32,
+        /// Whether a script asked for it (`JumpToObject`, `JumpToLocation`).
+        /// Both games put such a jump at the front of the queue, so clearing
+        /// the queue later in the step calls it off (`Engine::clear_all`).
+        queued: bool,
     },
     /// Show or hide `who` (`EnableRendering`).
     Render { who: ObjectId, enabled: bool },
@@ -4016,6 +4022,21 @@ impl Step<'_> {
         resumes
     }
 
+    /// Runs the due code that was deferred before `event` was signalled
+    /// (`Pending::after`). The code of an object that is gone stays for the
+    /// step's own pass over the deferred code, which decides whether it still
+    /// runs.
+    fn run_deferred_before(&mut self, event: &Pending) {
+        while self.runs < RUNS_PER_STEP {
+            let waits = |due: &Delayed| due.order < event.after && !self.gone(due.caller);
+            let Some(at) = self.state.due_at(self.view.now_ms, waits) else {
+                return;
+            };
+            let due = self.state.delayed.remove(at);
+            self.run_delayed(&due);
+        }
+    }
+
     /// Runs deferred code `due` for its caller, with what its deferral
     /// carried.
     fn run_delayed(&mut self, due: &Delayed) {
@@ -4231,7 +4252,12 @@ impl Step<'_> {
                         Some((at, yaw))
                             if force_ms.is_some_and(|ms| now >= started + u64::from(ms)) =>
                         {
-                            self.out.changes.push(Change::Jump { who, to: at, yaw });
+                            self.out.changes.push(Change::Jump {
+                                who,
+                                to: at,
+                                yaw,
+                                queued: false,
+                            });
                             let ended = if thing.character.as_ref().is_some_and(|c| c.walking) {
                                 Ended::TimedOutWalking
                             } else {
@@ -4332,7 +4358,12 @@ impl Step<'_> {
                     },
                     Action::Jump { to } => {
                         if let Some((at, yaw)) = self.view.place(*to) {
-                            self.out.changes.push(Change::Jump { who, to: at, yaw });
+                            self.out.changes.push(Change::Jump {
+                                who,
+                                to: at,
+                                yaw,
+                                queued: false,
+                            });
                         }
                         true
                     }
@@ -5130,6 +5161,11 @@ impl Step<'_> {
             if self.gone(pending.caller) {
                 continue;
             }
+            self.run_deferred_before(&pending);
+            if self.runs >= RUNS_PER_STEP {
+                self.state.pending.push_front(pending);
+                return false;
+            }
             if pending.perception != 0
                 && let Some(perceived) = pending.entering
             {
@@ -5142,6 +5178,15 @@ impl Step<'_> {
             let kind = self.view.thing(pending.caller).and_then(|thing| thing.kind);
             let hooked =
                 |hook| self.view.hook(pending.caller, hook).as_deref() == Some(&pending.script);
+            // A first heartbeat (`world::scripts::first_scripts`) whose
+            // creature is dead, or whose spawn script stopped its heartbeats.
+            if kind == Some(ObjectKind::Creature)
+                && hooked(Hook::Heartbeat)
+                && (self.state.heartless.contains(&pending.caller.0)
+                    || self.view.thing(pending.caller).is_some_and(Thing::dead))
+            {
+                continue;
+            }
             if hooked(Hook::Dialogue) {
                 // Kept as the event runs, not as it is queued: a shout
                 // queued after a click must not give the click its number.
@@ -5912,7 +5957,12 @@ fn puppet_joins(
         .filter(|who| view.thing(*who).is_some());
     let who = match here {
         Some(who) => {
-            out.changes.push(Change::Jump { who, to: at, yaw });
+            out.changes.push(Change::Jump {
+                who,
+                to: at,
+                yaw,
+                queued: false,
+            });
             Some(who)
         }
         None => make(library, state, out, &puppet.template, at, yaw),

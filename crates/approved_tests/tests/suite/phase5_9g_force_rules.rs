@@ -189,6 +189,7 @@ fn make_thing(id: u32, sheet: Sheet, lasting: Vec<Lasting>) -> Thing {
             struck: None,
             downed: false,
             debilitated: false,
+            lying: false,
             grappled: false,
             fp: i32::from(sheet.force_points()) * 100,
             feats: sheet.feats,
