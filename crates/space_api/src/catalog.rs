@@ -1335,7 +1335,7 @@ impl UniverseCatalog {
                 let model = look.record.model.clone().filter(|_| of_look("model"));
                 (model, look.record.icon.clone().filter(|_| of_look("icon")))
             });
-            let (model, icon) = look.unwrap_or_default();
+            let (model, icon) = look.unwrap_or((None, None));
             let row = MapRow {
                 name: is_changed(id, "name").then(|| name.clone()),
                 model,

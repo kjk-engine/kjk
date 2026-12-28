@@ -1794,8 +1794,8 @@ for 10 seconds gets a cell of its own. The origin of a cell moves along with its
 ships. A cell that no player needs is stored, and it comes back when a ship comes
 close. The numbers are in `data/rules/space.toml`.
 
-A host has to turn this on. The game does not do that yet, because a game that is
-played alone has only one cell with ships.
+A host has to turn this on. The server does it for its universes, and the game does it for
+a campaign with flights (`game::campaign_host`). KOTOR and TSL without flights never do.
 
 The check `space cells` covers each of these steps in the simulation. The check `six
 pilots` is a session with six players who meet, part and meet again. Their packets

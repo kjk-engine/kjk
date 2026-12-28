@@ -624,13 +624,24 @@ determinism bug. Locally, `kjk sim determinism --expect <hash>` checks it.
 
 That run builds no level from the games' data, so the code that does is
 guarded by clippy instead: every crate that decides sim state or a level's
-digest (`sim`, `sim_core`, `collision`, `collision_odyssey`, `session`,
-`script_ncs`, `asset_odyssey`, `fmt_odyssey`) has a `clippy.toml` refusing the
+digest (`sim`, `sim_core`, `sim_world`, `collision`, `collision_odyssey`, `session`,
+`script_ncs`, `asset_odyssey`, `fmt_odyssey`, the crates `combat_*`, `vehicle_*` and
+`space_*`, and `server_port`) has a `clippy.toml` refusing the
 platform's `sin`, `cos`, `tan`, `acos`, `atan2`, `hypot`, `powf`, `exp` and
 `ln`, which round their last bits differently between C libraries. A
 level built with them had another digest on Windows than on macOS, and
 the Mac's saves were refused there. `collision::trig` is the portable
 trigonometry; `sqrt` and `+ - * /` are exact everywhere.
+
+A project that builds on kjk and has native crates of its own can copy
+`crates/sim_core/clippy.toml` next to the `Cargo.toml` of each crate that decides
+sim state. `cargo clippy` then refuses the same functions there.
+
+An update of some dependencies can change a hash although no code of kjk changed.
+These are Wasmtime (docs/WASM.md, "Wasmtime"), the functions in `collision::trig` and
+`collision::libm`, and `lz4_flex`, whose sizes decide which form of a message is sent.
+After such an update, the workflow `sim-determinism` has to pass, and `kjk net probes`
+has to pass because it has the limits for the sizes of messages.
 
 ## Render reads no authority state
 Structural: outside `sim` the world, its components and `advance` do not
