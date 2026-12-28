@@ -349,7 +349,8 @@ second quarter. This run has not been done yet.
 A server forgets what nobody can ask for any more. Every ten seconds each active cell forgets the
 characters who died in it and whose bodies are gone. The items go too that nobody could take from
 them. The cell also forgets the times of old hits, and it keeps the newest 1,000 lines of each list of
-what its scripts reported.
+what its scripts reported. The host forgets what a cell is when the cell is not active and no player
+needs it.
 
 ## ARM Linux
 

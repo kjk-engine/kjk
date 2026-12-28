@@ -944,6 +944,16 @@ impl UniverseHost {
                 server.describe_cell(*cell, about);
             }
         }
+        // The universe gives each new cell a number of its own, so there are always more of them.
+        // A cell that somebody needs again is described again.
+        let (needed, active) = (&self.needed, &self.active);
+        self.described.retain(|cell| {
+            let keeps = needed.contains_key(cell) || active.contains(cell);
+            if !keeps {
+                server.forget_cell(*cell);
+            }
+            keeps
+        });
     }
 
     /// Tells the players what they see and hear at once.
@@ -1215,6 +1225,30 @@ pub mod probes {
             quorum_percent: 100,
         };
         Server::new(config, LevelRequest::Stage(Level::arena().id()))
+    }
+
+    /// A universe gives each new cell a number of its own. A host that runs for weeks keeps the
+    /// descriptions of those cells only that somebody needs.
+    pub fn a_host_forgets_the_cells_that_nobody_needs() {
+        let (id, level) = (CellId(0), Level::arena());
+        let universe =
+            Universe::new_multi_cell(2, id, CellFrame::root(id), WorldConfig::one_seat(), level)
+                .expect("universe");
+        let mut server = test_server();
+        let cells = Box::new(BudgetSpy {
+            report: Arc::default(),
+        });
+        let added = AddedInterest::default();
+        let mut host = UniverseHost::start(NetTime(0), &mut server, universe, cells, added);
+        for nth in 0..100 {
+            let room = CellId(1_000 + nth);
+            host.rooms = BTreeMap::from([(room, InternId::of("kjk.vehicles:craft/ebon_hawk"))]);
+            for _ in 0..2 {
+                host.need(&mut server, &[], &BTreeSet::from([room]));
+                assert_eq!(host.described, BTreeSet::from([room]));
+            }
+        }
+        let _ = host.stop(NetTime(1), &mut server);
     }
 
     /// A host that is behind the clock of its server, or ahead of it, comes to it.

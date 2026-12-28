@@ -50,3 +50,9 @@ fn a_cell_forgets_the_dead() {
     let hits = &scripts.watch.attacked;
     assert!(!hits.contains_key(&(living, dead)), "{hits:?}");
 }
+
+#[test]
+fn a_host_forgets_the_cells_that_nobody_needs() {
+    approved_tests::init_stage_plugins();
+    universe_host::host::probes::a_host_forgets_the_cells_that_nobody_needs();
+}
