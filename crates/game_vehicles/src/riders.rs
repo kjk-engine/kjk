@@ -98,8 +98,9 @@ impl Stand {
         }
     }
 
-    /// The exit `exit` of the seat `nth`, where the character stands upright.
-    fn exit(vehicle: &VehicleDef, nth: usize, exit: u8, craft: &DrawnCraft) -> Self {
+    /// The exit `exit` of the seat `nth`, where the character stands upright on the ground of
+    /// `level`. The exits of a vehicle that hovers are over the ground.
+    fn exit(vehicle: &VehicleDef, nth: usize, exit: u8, (craft, level): Around) -> Self {
         let exits = match vehicle.record.inside {
             Some(_) => vehicle.exits_inside(nth),
             None => vehicle.exits(nth),
@@ -108,9 +109,14 @@ impl Stand {
         let at = exits.get(usize::from(exit));
         let ahead = craft.rot * seat.turn * Vec3::Y;
         let upright = Quat::from_rotation_z(ahead.y.atan2(ahead.x) - FRAC_PI_2);
+        let at = at.map_or(seat.at, |at| Vec3::from_array(*at));
+        let soles = (craft.exact + (craft.rot * at).as_dvec3()).as_vec3();
+        let ground = sim::standing_room(level, soles.to_array());
+        let down = ground.map_or(0.0, |ground| ground[2] - soles.z);
+        let back = craft.rot.inverse();
         Self {
-            at: at.map_or(seat.at, |at| Vec3::from_array(*at)),
-            turn: craft.rot.inverse() * upright,
+            at: at + back * (Vec3::Z * down),
+            turn: back * upright,
         }
     }
 
@@ -122,18 +128,21 @@ impl Stand {
     }
 }
 
-/// Where the character in the seat `nth` of `craft` is on its way `way`. It got in from the place
-/// `from`.
+/// A craft as it is drawn, and the level that it is in.
+type Around<'a> = (&'a DrawnCraft, &'a sim::Level);
+
+/// Where the character in the seat `nth` of the craft `around` is on its way `way`. It got in from
+/// the place `from`.
 fn place(
     (vehicle, nth): (&VehicleDef, usize),
     way: Way,
-    craft: &DrawnCraft,
+    around: Around,
     from: Option<Stand>,
 ) -> Stand {
     let seat = Stand::seat(&vehicle.seats[nth].record);
     let other = match way {
         Way::Sits => return seat,
-        Way::Out(_, exit) => Stand::exit(vehicle, nth, exit, craft),
+        Way::Out(_, exit) => Stand::exit(vehicle, nth, exit, around),
         Way::In(_) => from.unwrap_or(seat),
     };
     seat.towards(other, way.away())
@@ -402,10 +411,10 @@ pub fn sit(
             let from = matches!(way, Way::In(_)).then(|| {
                 (starts.get(&who).copied())
                     .or_else(|| start(&presented.0, who, craft, transform.rotation))
-                    .unwrap_or_else(|| Stand::exit(vehicle, nth, 0, craft))
+                    .unwrap_or_else(|| Stand::exit(vehicle, nth, 0, (craft, &swap.level)))
             });
             came.extend(from.map(|from| (who, from)));
-            let place = place((vehicle, nth), way, craft, from);
+            let place = place((vehicle, nth), way, (craft, &swap.level), from);
             transform.translation = at + craft.rot * place.at;
             transform.rotation = craft.rot * place.turn;
             let scale = transform.scale;

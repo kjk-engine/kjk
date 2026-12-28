@@ -89,6 +89,10 @@ fn main() -> ExitCode {
         Ok(said) => eprintln!("  {said}"),
         Err(why) => eprintln!("  the fuel was not measured: {why}"),
     }
+    match sim::mod_probes::times() {
+        Ok(said) => eprintln!("  {said}"),
+        Err(why) => eprintln!("  the events and relations were not measured: {why}"),
+    }
     match session::interop_probes::cost_of_samples(&modules) {
         Ok(said) => eprintln!("  {said}"),
         Err(why) => eprintln!("  the samples were not measured: {why}"),

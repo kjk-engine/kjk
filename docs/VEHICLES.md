@@ -452,7 +452,7 @@ furniture = [
 | `rooms.<name>.from`, `to` | The corner of the room with the smallest numbers, and the corner with the largest numbers. |
 | `rooms.<name>.wall_m` | How thick the walls, the floor and the ceiling are. It is 0.15 m without this field. |
 | `rooms.<name>.walls`, `floor`, `ceiling` | The colours: how much red, green and blue light they reflect, each from 0 to 1. |
-| `doorways` | Boxes that are cut out of the walls, the floors and the ceilings. Each doorway gets a frame. |
+| `doorways` | Boxes that are cut out of the walls, the floors and the ceilings. Each doorway gets a frame. The walls of the two rooms have to touch each other there. Otherwise there is a gap in the floor between them, and nobody finds a way through the doorway. |
 | `stairs` | Stairs in the box from `from` to `to`. `up_deg` is the direction in which they go up: 0 to the front of the ship, 90 to its left side, 180 to its rear and 270 to its right side. The last step is as high as the box. |
 | `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. |
 | `walls` | More boxes, such as a wall inside of a room. A box can have a `color`. A record without `rooms` can also make its whole room from such boxes. |

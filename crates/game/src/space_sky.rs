@@ -640,6 +640,11 @@ impl Look {
         }
     }
 
+    /// Whether it is a point of light, which has no size.
+    pub fn is_point(&self) -> bool {
+        matches!(self, Self::Point(_) | Self::Station { .. })
+    }
+
     /// The same body in another direction and at another distance.
     pub fn placed(mut self, way: Vec3, away: f32) -> Self {
         match &mut self {

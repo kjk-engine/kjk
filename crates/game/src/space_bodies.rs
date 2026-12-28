@@ -148,6 +148,8 @@ impl Bodies {
                 Some(had) => {
                     let ((from, near), (to, far)) = (had.look.place(), look.place());
                     let way = from.lerp(to, share).normalize_or(to);
+                    // A point of light has no size, so a planet that was one begins with its own.
+                    let near = if had.look.is_point() { far } else { near };
                     // The distance changes by the same factor in each frame, so a planet grows
                     // evenly.
                     look.placed(way, near * (far / near).powf(share))

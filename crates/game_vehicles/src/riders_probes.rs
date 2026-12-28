@@ -82,7 +82,7 @@ fn watch(mut drive: Drive, first: impl FnOnce(&mut Drive, SimId)) -> Result<(Wal
             }
             let shown = Presented::between(Arc::clone(&before), Arc::clone(&now), alpha);
             from = from.or_else(|| start(&shown, who, &drawn, Quat::IDENTITY));
-            let place = place((vehicle, 0), way, &drawn, from);
+            let place = place((vehicle, 0), way, (&drawn, drive.level()), from);
             frames.push(Frame { way, place });
         }
         let is_over = taken.occupant.is_none() || frames.last().is_some_and(|f| f.way == Way::Sits);

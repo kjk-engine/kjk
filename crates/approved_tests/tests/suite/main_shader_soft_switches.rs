@@ -37,6 +37,11 @@ const SETS: &[(&str, &str, &str)] = &[
     ("lit room", "", ""),
     ("alpha-tested", "ALPHA_TEST", ""),
     (
+        "exterior sun",
+        "EXTERIOR_SUN",
+        "ROOM_SURFACE PLAIN_UNLIT_SURFACE",
+    ),
+    (
         "transparent",
         "SRC_ALPHA_BLEND TRANSPARENT_SURFACE",
         "ROOM_SURFACE",

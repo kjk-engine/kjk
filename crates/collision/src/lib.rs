@@ -54,7 +54,7 @@ pub mod vector;
 
 pub use bodies::{Bodies, Body, Masked};
 pub use box_tree::BoxTree;
-pub use boxes::{BoxWorld, Solid};
+pub use boxes::{BoxWorld, Solid, Walks};
 pub use brushes::{Brush, BrushWorld};
 pub use digester::Digester;
 pub use island::Island;

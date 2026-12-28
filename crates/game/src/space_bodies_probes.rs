@@ -243,7 +243,7 @@ fn same_sky(universe: &UniverseCatalog, flight: &Flight) -> Result<String, Strin
     check(ok, said.join("; "))
 }
 
-/// A body never jumps in a flight.
+/// A planet or a moon never jumps in a flight, also not when a point of light becomes a ball.
 fn smooth(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String> {
     let mut bodies = Bodies::default();
     let (mut most, mut largest, mut jump) = (0.0_f32, 0.0_f32, 0.0_f32);
@@ -252,10 +252,11 @@ fn smooth(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String>
     for frame in 0..=FRAMES {
         bodies.follow(seen(universe, &flight.at(frame)), true, 1.0 / 60.0);
         for Shown { id, look } in bodies.shown(Quat::IDENTITY) {
-            let Look::Ball(ball) = look else {
-                continue;
+            let now = match look {
+                Look::Ball(ball) => (ball.way, 1.0 / ball.away),
+                Look::Point(point) => (point.way, 0.0),
+                _ => continue,
             };
-            let now = (ball.way, 1.0 / ball.away);
             largest = largest.max(now.1);
             let Some(had) = before.insert(id, now) else {
                 continue;

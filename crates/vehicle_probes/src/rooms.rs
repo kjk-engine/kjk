@@ -21,7 +21,7 @@ use sim::math::atan2_deg;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
 use sim::{
-    Command, Level, PortalWaits, Seat, StepReason, TickInput, Universe, UniverseHead,
+    Command, Level, ObjectState, PortalWaits, Seat, StepReason, TickInput, Universe, UniverseHead,
     UniverseLoadPolicy, is_inside,
 };
 use sim_core::universe::{CellFrame, CellKind, FrameMotion, GravityField};
@@ -434,7 +434,8 @@ fn places(vehicle: &VehicleDef) -> Vec<(String, [f32; 3])> {
             for off in [-0.8, 0.8] {
                 let way = turn.turn_f32([off, 0.0, 0.0]);
                 let at = [x + way[0], y + way[1], z - PORT_UP_M];
-                places.push((format!("the doorway {name}"), at));
+                let side = if off < 0.0 { "inner" } else { "outer" };
+                places.push((format!("the {side} side of the doorway {name}"), at));
             }
         }
     }
@@ -463,7 +464,8 @@ fn leads_everywhere() -> Result<String, String> {
         let nav = level.nav().ok_or("the rooms have no map of their floors")?;
         let body = standing();
         let places = places(vehicle);
-        let mut islands = BTreeSet::new();
+        // The places by the part of the map that they are in.
+        let mut islands: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
         for (what, at) in &places {
             let up = -collision::player::SOLE_Z * collision::UNIT + 0.02;
             let origin = [at[0], at[1], at[2] + up];
@@ -475,11 +477,16 @@ fn leads_everywhere() -> Result<String, String> {
                     "{name}: {what} at {at:?} is blocked or has no floor"
                 ));
             }
-            islands.extend(nav.island_at(*at, 0.1, 0.1));
+            if let Some(island) = nav.island_at(*at, 0.1, 0.1) {
+                islands.entry(island).or_default().push(what);
+            }
         }
-        if islands.len() > 1 {
+        let most = islands.values().map(Vec::len).max().unwrap_or(0);
+        let main = islands.iter().find(|(_, places)| places.len() == most);
+        let main = main.map(|(island, _)| *island);
+        for (_, cut_off) in islands.iter().filter(|(island, _)| Some(**island) != main) {
             wrong.push(format!(
-                "{name}: there is no way between some of the places"
+                "{name}: no way leads from the other places to {cut_off:?}"
             ));
         }
         let boxes = vehicle
@@ -498,8 +505,14 @@ fn leads_everywhere() -> Result<String, String> {
     )
 }
 
-/// A player walks through a ship along the way that the map of its floors gives. In the frigate
-/// the way leads up two stairs to the bridge and down again.
+/// The place under the soles of a character that stands with its origin at `origin` (units), in
+/// metres.
+fn soles_of([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x, y, z + collision::player::SOLE_Z].map(|units| units * collision::UNIT)
+}
+
+/// A player walks through a ship along the way that a character of the game would take
+/// (`sim::walk::route`). In the frigate the way leads up two stairs to the bridge and down again.
 fn walks_through() -> Result<String, String> {
     let ways: [(&str, &[[f32; 3]]); 2] = [
         (
@@ -526,16 +539,17 @@ fn walks_through() -> Result<String, String> {
     for (name, goals) in ways {
         let level = space.inside_of(InternId::of(name));
         let level = level.ok_or("the ship has no rooms")?;
-        let nav = Arc::clone(level.nav().ok_or("the rooms have no map of their floors")?);
-        let mut drive = Drive::in_frame(level, CellFrame::root(SPACE), 1)?;
+        let mut drive = Drive::in_frame(level.clone(), CellFrame::root(SPACE), 1)?;
         drive.run(Command::default(), 1.0);
         let (mut ticks, mut metres) = (0_u64, 0.0);
         for goal in goals {
             let from = soles(&drive.character()?);
-            let way = nav.route(from, *goal, true, &|_| true);
+            let [start, end] = [from, *goal].map(sim::walk::floor_to_origin);
+            let way = sim::walk::route(&level, start, end, &|_| ObjectState::default());
             let way = way.ok_or(format!("{name}: no way from {from:.1?} to {goal:?}"))?;
+            let way: Vec<[f32; 3]> = way.into_iter().map(soles_of).collect();
             let mut last = from;
-            for corner in way.iter().chain([goal]) {
+            for corner in &way {
                 metres += length(std::array::from_fn(|axis| corner[axis] - last[axis]));
                 last = *corner;
                 let start = ticks;
