@@ -352,6 +352,12 @@ inventory, and the fourth names a wearer whose name is only spaces. The list
 must read "Lightsaber (Visas)", "Lightsaber (Meetra Surik)", then
 "Lightsaber" twice. The slot screen of Visas's lightsaber must have the
 title "Lightsaber (Visas)".
+The check `mod_screen_time` was added to `gui_layouts` on 2026-12-29 and
+awaits approval. It measures how long a frame of a mod's screen takes that
+shows 50 rows with three columns. The design allows 0.3 ms on its own
+computer. The check fails above 1.2 ms, because it also runs on slower
+computers. On the same day the check `vehicle_parts` was corrected. It read
+the description of a part as a label, but the screen shows it as a list.
 The three tests of `companion_maps` were proposed 2026-12-13 for pull
 request 1200 (Better Materials) and await approval. They check how a
 texture pack's companion maps (`_n`, `_rm`, `_e` and `_h`) are found and
