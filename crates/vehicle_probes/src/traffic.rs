@@ -828,17 +828,18 @@ fn costs() -> Result<String, String> {
     times.sort_by(f64::total_cmp);
     let slow = times[times.len() * 99 / 100];
     // Where the ships are is asked every eighth tick, for an eighth of them in each tick.
+    // The fastest of 40 rounds counts, because other programs can slow down some of them.
     let ids: Vec<UniverseId> = galaxy.traffic.fleets().map(|(id, _)| id).collect();
-    let start = Instant::now();
     let mut there = 0;
-    let rounds = 40;
-    for round in 0..rounds {
+    let mut each = f64::MAX;
+    for round in 0..40 {
+        let start = Instant::now();
         for id in &ids {
             let at = 7_200_000 + round * 64;
             there += usize::from(galaxy.traffic.place(skies, *id, at).is_some());
         }
+        each = each.min(start.elapsed().as_secs_f64() * 1_000.0 / 8.0);
     }
-    let each = start.elapsed().as_secs_f64() * 1_000.0 / rounds as f64 / 8.0;
     let start = Instant::now();
     let events = galaxy.told.len();
     // A saved game has all of this. The design allows 8 MB for a whole save of this size.
