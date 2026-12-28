@@ -791,7 +791,9 @@ impl SmallTex {
 /// `x.rem_euclid(1.0)`. The remainder is a call into the C library, which is
 /// slow on Windows, and a scene's rooms ask for tens of millions.
 fn wrapped(x: f32) -> f32 {
-    let r = x - x.trunc();
+    // Past 2^23 a number has no fraction, and a cast is no call either.
+    let whole = if x.abs() < 8_388_608.0 { x as i32 as f32 } else { x };
+    let r = x - whole;
     if r < 0.0 { r + 1.0 } else { r }
 }
 
