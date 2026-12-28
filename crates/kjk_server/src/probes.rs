@@ -199,7 +199,7 @@ impl Player {
         }
         let home = self.client.home()?;
         let newest = self.client.cells.cells.get(&home)?.ring.newest()?;
-        Some((Some(home), &newest.snapshot))
+        Some((Some(home), &newest.shown))
     }
 
     /// The number of the player's character.
