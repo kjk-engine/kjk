@@ -285,11 +285,11 @@ when it runs alone.
 creatures in a whole module of a profile's mod, and the scripts in the mod's
 `override/` folder, are among the names that scripts may use.
 `only_the_items_that_are_on_change_what_kotor_2_lends` in `mod_manager_m4` was
-proposed on 2026-12-28 and waits for approval. KOTOR 2 lends feats to KOTOR 1,
-and a co-op host compares them. The test expects that a Workshop item of
-KOTOR 2 changes them only while KOTOR 2's profile has the item on. The `net`
-probe `handshake: what KOTOR 2 lends in words` was proposed on the same day. It
-reads the message that a guest sees when the lent feats differ.
+proposed and approved on 2026-12-28. KOTOR 2 lends feats to KOTOR 1, and a co-op
+host compares them. The test expects that a Workshop item of KOTOR 2 changes them
+only while KOTOR 2's profile has the item on. The `net` probe `handshake: what
+KOTOR 2 lends in words` was proposed and approved on the same day. It reads the
+message that a guest sees when the lent feats differ.
 The 116 tests of kjk Studio in the mod manager were proposed on 2026-12-23 and
 approved on 2026-12-24. 114 of them are in the 13 files `mod_manager_m6_*.rs` in
 `crates/approved_tests/tests/suite`, and each file says at its top what its
