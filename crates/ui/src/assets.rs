@@ -34,19 +34,19 @@ pub enum Surface {
     Hud,
     /// Cinematic conversation overlay (`replaces = ["ui.dialog"]`, layout `ui/dialog.toml`).
     Dialog,
+    /// The lines about the vehicle that the player sits in (`replaces = ["ui.vehicle_hud"]`,
+    /// layout `ui/vehicle_hud.toml`).
+    VehicleHud,
 }
 
 impl Surface {
     /// Every replaceable built-in surface.
-    pub const ALL: [Surface; 2] = [Surface::Hud, Surface::Dialog];
+    pub const ALL: [Surface; 3] = [Surface::Hud, Surface::Dialog, Surface::VehicleHud];
 
-    /// Parses a manifest `replaces` identifier (`"ui.hud"`, `"ui.dialog"`).
+    /// Parses a manifest `replaces` identifier (`"ui.hud"`, `"ui.dialog"`,
+    /// `"ui.vehicle_hud"`).
     pub fn parse(raw: &str) -> Option<Surface> {
-        match raw {
-            "ui.hud" => Some(Surface::Hud),
-            "ui.dialog" => Some(Surface::Dialog),
-            _ => None,
-        }
+        Surface::ALL.into_iter().find(|own| own.as_str() == raw)
     }
 
     /// Canonical manifest identifier for this surface.
@@ -54,6 +54,7 @@ impl Surface {
         match self {
             Surface::Hud => "ui.hud",
             Surface::Dialog => "ui.dialog",
+            Surface::VehicleHud => "ui.vehicle_hud",
         }
     }
 
@@ -62,19 +63,14 @@ impl Surface {
         match self {
             Surface::Hud => "hud",
             Surface::Dialog => "dialog",
+            Surface::VehicleHud => "vehicle_hud",
         }
     }
 
-    /// Resolves a standalone layout stem (`"hud"`, `"dialog"`) back to its
-    /// [`Surface`], if any.
+    /// Resolves a standalone layout stem (`"hud"`, `"dialog"`, `"vehicle_hud"`)
+    /// back to its [`Surface`], if any.
     pub fn from_layout_name(name: &str) -> Option<Surface> {
-        if name.eq_ignore_ascii_case("hud") {
-            Some(Surface::Hud)
-        } else if name.eq_ignore_ascii_case("dialog") {
-            Some(Surface::Dialog)
-        } else {
-            None
-        }
+        (Surface::ALL.into_iter()).find(|own| name.eq_ignore_ascii_case(own.layout_name()))
     }
 }
 

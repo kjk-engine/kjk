@@ -2129,6 +2129,60 @@ The game writes these values for layouts and view mods. On foot only
 | `core.vehicle.power_engines`, `core.vehicle.power_shields`, `core.vehicle.power_weapons`, `core.vehicle.power_systems` | The points of power that each of the four has, out of the 8 that it can have. A vehicle without parts has none of them. |
 | `core.vehicle.heat` | The heat of the hottest part, from 0 to 1. |
 | `core.vehicle.special_ready`, `core.vehicle.countermeasures_ready` | Whether the part of this key can be used now. They are there only when the vehicle has such a part. |
+| `core.vehicle.part_count` | How many parts the vehicle has. |
+| `core.vehicle.part.0.visible` | Whether there is a part with this number. The numbers go from 0 to one less than the number of parts. |
+| `core.vehicle.part.0.name` | The name of the part. |
+| `core.vehicle.part.0.works` | Whether the part does its work now. A part that is broken, too hot, switched off or without power does not. |
+| `core.vehicle.part.0.on` | Whether the part is switched on. |
+| `core.vehicle.part.0.hull`, `core.vehicle.part.0.heat` | How whole the part is and how hot it is, from 0 to 1. A part stops at a heat of 1. |
+
+### A vehicle HUD of a mod
+
+A mod can put its own layout in the place of the game's lines about the vehicle. These are the
+lines with the speed, the shields, the hull, the power and the parts. The manifest of the mod
+says so, and the mod has the file `ui/vehicle_hud.toml`.
+
+```toml
+# mod.toml
+[mod]
+replaces = ["ui.vehicle_hud"]
+```
+
+```toml
+# ui/vehicle_hud.toml
+layout = "vehicle_hud"
+frame = [800, 600]
+
+[[control]]
+tag = "LBL_NAME"
+kind = "label"
+left = 20
+top = 500
+width = 200
+height = 20
+bind_text = "core.vehicle.name"
+
+# One line for each of the first eight parts.
+[[repeat]]
+count = 8
+step = [0, 20]
+
+[[repeat.control]]
+tag = "LBL_PART#"
+kind = "label"
+left = 600
+top = 400
+width = 180
+height = 18
+bind_text = "core.vehicle.part.#.name"
+bind_visible = "core.vehicle.part.#.works"
+```
+
+The game draws the layout while the player sits in a vehicle and the main HUD shows. The names of
+other ships, the marks of targets, and the lines about seats and docks stay as they are. When the
+layout has a mistake, the log names it and the game shows its own lines.
+[`UI-LAYOUTS.md`](UI-LAYOUTS.md) describes the format of layouts. The approved test
+`vehicle_hud_layout` checks this.
 
 ## The crates
 

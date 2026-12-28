@@ -3,6 +3,7 @@
 
 use kjk_game::hud_api::{BAR, PART_KEYS, POWER_KEYS, Prompts, text_of};
 use sim::craft::{CraftSystems, FittedPart};
+use ui::bus::VehiclePart;
 use vehicle_api::{Channel, PartDef, PartRules, VehicleCatalog, VehicleDef};
 use vfs::resolver::Resolver;
 
@@ -128,6 +129,25 @@ pub struct Values {
     /// Whether the parts of the keys in [`PART_KEYS`] can be used now. There is none
     /// for a key that no part has.
     pub ready: [Option<bool>; 2],
+}
+
+/// Every part of a craft as layouts and mods read it.
+pub fn list(
+    catalog: &VehicleCatalog,
+    systems: &CraftSystems,
+    rules: &PartRules,
+    resolver: Option<&Resolver>,
+) -> Vec<VehiclePart> {
+    let share = |thousandths: u16| f32::from(thousandths) / 1_000.0;
+    parts(catalog, systems, rules)
+        .map(|(own, part, works)| VehiclePart {
+            name: name_of(part, resolver),
+            works,
+            on: own.on,
+            hull: share(own.integrity),
+            heat: share(own.heat),
+        })
+        .collect()
 }
 
 /// The [`Values`] of a craft.
