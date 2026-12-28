@@ -9072,6 +9072,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "rules",
  "script_ncs",
+ "store",
  "toml_edit",
 ]
 

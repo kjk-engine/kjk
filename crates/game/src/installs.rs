@@ -401,7 +401,7 @@ fn opened(
     let key_part = profile.as_ref().map(|(digest, mount, loaded, store)| {
         (
             *digest,
-            content_stamp(mount, loaded, ja),
+            content_stamp(mount, loaded, store, ja),
             store.root().to_path_buf(),
         )
     });
@@ -728,6 +728,7 @@ fn mod_rules_digest(rules: &rules::RuleBook) -> [u8; 32] {
 fn content_stamp(
     mount: &ProfileMount,
     loaded: &crate::profile::LoadedProfile,
+    store: &store::Store,
     ja: Option<&vfs::Install>,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
@@ -773,7 +774,7 @@ fn content_stamp(
         }
     }
     hasher.update(&vfs::profile::folders_stamp(install_dirs));
-    hasher.update(&vfs::profile::mod_folders_stamp(mod_dirs));
+    hasher.update(&vfs::profile::mod_folders_stamp_in(mod_dirs, Some(store)));
     if let Some(ja) = ja {
         hasher.update(b"ja\n");
         hasher.update(ja.data_root.as_os_str().as_encoded_bytes());

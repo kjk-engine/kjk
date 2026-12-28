@@ -1960,81 +1960,266 @@ impl LayerSimSlot {
 /// in place changes it, and reading it opens no file. A folder reached
 /// through a link is not entered.
 pub fn folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
-    stamp_folders(folders, |_| false, false)
+    stamp_folders(folders, |_| false, None)
 }
 
 /// The content-hash stamp of mod folders (`installs::OPENED` cache). Each
-/// file's BLAKE3 content hash is cached in memory by `(path, size, mtime)`
-/// once its modification time is past the filesystem's racy window, so
+/// file's BLAKE3 content hash is cached by what [`FileState`] tells about the
+/// file, once its modification time is past the filesystem's racy window, so
 /// unchanged files are not re-read while a file saved twice in quick
-/// succession still produces a new stamp. It leaves out the files that are
+/// succession still produces a new stamp. The hashes are kept in memory, and
+/// in `store` for the next run. The stamp leaves out the files that are
 /// not part of a mod ([`crate::not_part_of_mod`]), so a commit to a mod's
 /// git repository or a change to its kjk Studio project leaves it the same.
-pub fn mod_folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
-    stamp_folders(folders, crate::not_part_of_mod, true)
+pub fn mod_folders_stamp_in<'a>(
+    folders: impl IntoIterator<Item = &'a Path>,
+    store: Option<&store::Store>,
+) -> [u8; 32] {
+    // A second mount of the same profile waits here, and then finds every
+    // hash in memory.
+    let mut hashes = MOD_FILE_HASHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    hashes.stamp(folders, store)
 }
 
-struct CachedModFileHash {
+/// [`mod_folders_stamp_in`] without a store.
+pub fn mod_folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
+    mod_folders_stamp_in(folders, None)
+}
+
+/// What the file system tells about a file without opening it. A file that
+/// still has all of it has not been written since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileState {
     size: u64,
     modified_ns: u128,
-    cached_at: std::time::SystemTime,
+    /// The time of the last change to the file's entry on macOS and Linux,
+    /// and the time the file was created on Windows. It tells a file that a
+    /// copy with an old modification time replaced.
+    changed_ns: u128,
+}
+
+fn unix_ns(time: std::time::SystemTime) -> u128 {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos())
+}
+
+impl FileState {
+    fn of(meta: &fs::Metadata) -> FileState {
+        #[cfg(unix)]
+        let changed_ns = {
+            use std::os::unix::fs::MetadataExt as _;
+            (meta.ctime().max(0) as u128) * 1_000_000_000 + meta.ctime_nsec().max(0) as u128
+        };
+        #[cfg(not(unix))]
+        let changed_ns = meta.created().map_or(0, unix_ns);
+        FileState {
+            size: meta.len(),
+            modified_ns: meta.modified().map_or(0, unix_ns),
+            changed_ns,
+        }
+    }
+
+    /// Whether the file was last written at least `RACY_WINDOW` before `at`.
+    fn settled_at(&self, at: u128) -> bool {
+        self.modified_ns > 0 && at >= self.modified_ns + RACY_WINDOW.as_nanos()
+    }
+}
+
+/// Minimum age before a hash is trusted without re-reading the file's bytes,
+/// guarding against two quick writes that land on the same filesystem
+/// timestamp tick with equal length.
+const RACY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The store's kind for the hashes of a mod folder's files. Its key is the
+/// folder's path.
+const FILE_HASHES_KIND: &str = "cache/mod-file-hashes-v1";
+
+/// The bytes that a run has to hash in one folder before it writes the
+/// folder's hashes to the store. Hashing less is as fast as reading them.
+const WORTH_KEEPING_BYTES: u64 = 16 << 20;
+
+/// One file's line in the store: its state, when it was hashed, the hash and
+/// the length of its path, which follows.
+const HASH_LINE_BYTES: usize = 8 + 16 + 16 + 16 + 32 + 4;
+
+#[derive(Clone, Copy)]
+struct FileHash {
+    state: FileState,
+    hashed_at_ns: u128,
     digest: [u8; 32],
 }
 
-static MOD_FILE_HASH_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<PathBuf, CachedModFileHash>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+/// The content hashes of mod files, by path ([`mod_folders_stamp_in`]).
+#[derive(Default)]
+struct FileHashes {
+    files: BTreeMap<PathBuf, FileHash>,
+    /// The folders whose hashes were read from the store at a path.
+    read: std::collections::BTreeSet<(PathBuf, PathBuf)>,
+    /// The store that a folder's new hashes go to.
+    store: Option<store::Store>,
+}
 
-/// Minimum age before a `(size, mtime)` cache hit is trusted without
-/// re-reading the file's bytes, guarding against two quick writes that land
-/// on the same filesystem timestamp tick with equal length.
-const RACY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+static MOD_FILE_HASHES: std::sync::LazyLock<std::sync::Mutex<FileHashes>> =
+    std::sync::LazyLock::new(Default::default);
 
-fn cached_mod_file_digest(path: &Path, meta: &fs::Metadata) -> Option<[u8; 32]> {
-    let size = meta.len();
-    let modified = meta.modified().ok();
-    let modified_ns = modified
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_nanos());
-    let now = std::time::SystemTime::now();
-    if let Some(mtime) = modified
-        && now
-            .duration_since(mtime)
-            .is_ok_and(|age| age >= RACY_WINDOW)
-        && let Ok(cache) = MOD_FILE_HASH_CACHE.lock()
-        && let Some(entry) = cache.get(path)
-        && entry.size == size
-        && entry.modified_ns == modified_ns
-        && entry
-            .cached_at
-            .duration_since(mtime)
-            .is_ok_and(|age| age >= RACY_WINDOW)
-    {
-        return Some(entry.digest);
+impl FileHashes {
+    fn key(folder: &Path) -> store::Key {
+        store::Key::of(FILE_HASHES_KIND, &[folder.as_os_str().as_encoded_bytes()])
     }
-    let digest = blake3_file(path).ok()?;
-    if let Ok(mut cache) = MOD_FILE_HASH_CACHE.lock() {
-        cache.insert(
-            path.to_path_buf(),
-            CachedModFileHash {
-                size,
-                modified_ns,
-                cached_at: std::time::SystemTime::now(),
-                digest,
+
+    fn stamp<'a>(
+        &mut self,
+        folders: impl IntoIterator<Item = &'a Path>,
+        store: Option<&store::Store>,
+    ) -> [u8; 32] {
+        let folders: std::collections::BTreeSet<&Path> = folders.into_iter().collect();
+        for folder in &folders {
+            self.read_folder(folder, store);
+        }
+        stamp_folders(folders, crate::not_part_of_mod, Some(self))
+    }
+
+    fn read_folder(&mut self, folder: &Path, store: Option<&store::Store>) {
+        self.store = store.cloned();
+        let Some(store) = store else { return };
+        if !(self.read).insert((folder.to_path_buf(), store.root().to_path_buf())) {
+            return;
+        }
+        let Some(files) = store
+            .get(FILE_HASHES_KIND, &Self::key(folder))
+            .and_then(|bytes| decode_hashes(&bytes))
+        else {
+            return;
+        };
+        for (path, hash) in files {
+            self.files.entry(folder.join(path)).or_insert(hash);
+        }
+    }
+
+    /// Hashes each of `files` that has no trusted hash, on every core, and
+    /// keeps the hashes of `folder` in the store when that was much work.
+    fn refresh(&mut self, folder: &Path, files: &[(PathBuf, FileState)]) {
+        let now = unix_ns(std::time::SystemTime::now());
+        let stale: Vec<&(PathBuf, FileState)> = files
+            .iter()
+            .filter(|(path, state)| {
+                !(self.files.get(path)).is_some_and(|hash| {
+                    hash.state == *state && state.settled_at(hash.hashed_at_ns.min(now))
+                })
+            })
+            .collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let hash_some = || {
+            let mut hashed = Vec::new();
+            while let Some((path, state)) =
+                stale.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            {
+                let hashed_at_ns = unix_ns(std::time::SystemTime::now());
+                hashed.push((path, *state, hashed_at_ns, blake3_file(path).ok()));
+            }
+            hashed
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(stale.len());
+        let hashed: Vec<_> = if threads < 2 {
+            hash_some()
+        } else {
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = (0..threads).map(|_| scope.spawn(hash_some)).collect();
+                (workers.into_iter())
+                    .flat_map(|worker| {
+                        worker
+                            .join()
+                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    })
+                    .collect()
+            })
+        };
+        let mut bytes = 0;
+        for (path, state, hashed_at_ns, digest) in hashed {
+            bytes += state.size;
+            match digest {
+                Some(digest) => {
+                    let hash = FileHash {
+                        state,
+                        hashed_at_ns,
+                        digest,
+                    };
+                    self.files.insert(path.clone(), hash);
+                }
+                None => {
+                    self.files.remove(path);
+                }
+            }
+        }
+        if bytes >= WORTH_KEEPING_BYTES
+            && let Some(store) = &self.store
+        {
+            let lines = files.iter().filter_map(|(path, _)| {
+                Some((path.strip_prefix(folder).ok()?, self.files.get(path)?))
+            });
+            let _ = store.put(FILE_HASHES_KIND, &Self::key(folder), &encode_hashes(lines));
+        }
+    }
+}
+
+/// The store's file of `files`, each path relative to its mod folder. A path
+/// that is not Unicode is left out. The file ends with its own hash.
+fn encode_hashes<'a>(files: impl Iterator<Item = (&'a Path, &'a FileHash)>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (path, hash) in files {
+        let Some(path) = path.to_str() else { continue };
+        out.extend(hash.state.size.to_le_bytes());
+        out.extend(hash.state.modified_ns.to_le_bytes());
+        out.extend(hash.state.changed_ns.to_le_bytes());
+        out.extend(hash.hashed_at_ns.to_le_bytes());
+        out.extend(hash.digest);
+        out.extend((path.len() as u32).to_le_bytes());
+        out.extend(path.as_bytes());
+    }
+    let own = blake3::hash(&out);
+    out.extend(own.as_bytes());
+    out
+}
+
+/// What [`encode_hashes`] wrote, or `None` when `bytes` are not whole.
+fn decode_hashes(bytes: &[u8]) -> Option<Vec<(PathBuf, FileHash)>> {
+    let (mut rest, own) = bytes.split_last_chunk::<32>()?;
+    if blake3::hash(rest).as_bytes() != own {
+        return None;
+    }
+    let mut files = Vec::new();
+    while !rest.is_empty() {
+        let (line, after) = rest.split_at_checked(HASH_LINE_BYTES)?;
+        let time = |at: usize| Some(u128::from_le_bytes(line.get(at..at + 16)?.try_into().ok()?));
+        let hash = FileHash {
+            state: FileState {
+                size: u64::from_le_bytes(line.get(..8)?.try_into().ok()?),
+                modified_ns: time(8)?,
+                changed_ns: time(24)?,
             },
-        );
+            hashed_at_ns: time(40)?,
+            digest: line.get(56..88)?.try_into().ok()?,
+        };
+        let length = u32::from_le_bytes(line.get(88..)?.try_into().ok()?);
+        let (path, after) = after.split_at_checked(length as usize)?;
+        files.push((PathBuf::from(std::str::from_utf8(path).ok()?), hash));
+        rest = after;
     }
-    Some(digest)
+    Some(files)
 }
 
 fn stamp_folders<'a>(
     folders: impl IntoIterator<Item = &'a Path>,
     skip: fn(&str) -> bool,
-    hash_contents: bool,
+    mut hashes: Option<&mut FileHashes>,
 ) -> [u8; 32] {
     let folders: std::collections::BTreeSet<&Path> = folders.into_iter().collect();
     let mut hasher = blake3::Hasher::new();
-    hasher.update(if hash_contents {
+    hasher.update(if hashes.is_some() {
         b"kjk-mod-folders-stamp-v2\n"
     } else {
         b"kjk-folders-stamp-v1\n"
@@ -2042,27 +2227,50 @@ fn stamp_folders<'a>(
     for folder in folders {
         hasher.update(folder.as_os_str().as_encoded_bytes());
         hasher.update(b"\n");
-        stamp_folder(&mut hasher, folder, folder, skip, hash_contents);
+        let mut entries = Vec::new();
+        walk_folder(&mut entries, folder, folder, skip);
+        if let Some(hashes) = hashes.as_deref_mut() {
+            let files: Vec<(PathBuf, FileState)> = (entries.iter().flatten())
+                .map(|(path, meta)| (path.clone(), FileState::of(meta)))
+                .collect();
+            hashes.refresh(folder, &files);
+        }
+        for entry in &entries {
+            let Some((path, meta)) = entry else {
+                hasher.update(b"unreadable\n");
+                continue;
+            };
+            hasher.update(path.as_os_str().as_encoded_bytes());
+            match hashes.as_deref() {
+                Some(hashes) => match hashes.files.get(path) {
+                    Some(hash) => hasher.update(&hash.digest),
+                    None => hasher.update(b"unreadable-file\n"),
+                },
+                None => {
+                    hasher.update(&meta.len().to_le_bytes());
+                    hasher.update(&meta.modified().map_or(0, unix_ns).to_le_bytes())
+                }
+            };
+        }
     }
     *hasher.finalize().as_bytes()
 }
 
-/// Adds each file under `dir`, a folder inside `root`, to `hasher`, in name
-/// order (`folders_stamp` / `mod_folders_stamp`). Leaves out each file and
-/// folder whose path inside `root` `skip` refuses. A folder's path ends with
-/// `/`.
-fn stamp_folder(
-    hasher: &mut blake3::Hasher,
+/// Adds each file under `dir`, a folder inside `root`, to `entries`, in name
+/// order, and `None` for a folder that cannot be read. Leaves out each file
+/// and folder whose path inside `root` `skip` refuses. A folder's path ends
+/// with `/`.
+fn walk_folder(
+    entries: &mut Vec<Option<(PathBuf, fs::Metadata)>>,
     root: &Path,
     dir: &Path,
     skip: fn(&str) -> bool,
-    hash_contents: bool,
 ) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        hasher.update(b"unreadable\n");
+    let Ok(found) = fs::read_dir(dir) else {
+        entries.push(None);
         return;
     };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    let mut paths: Vec<PathBuf> = found.flatten().map(|entry| entry.path()).collect();
     paths.sort();
     for path in paths {
         let Ok(link) = fs::symlink_metadata(&path) else {
@@ -2077,27 +2285,9 @@ fn stamp_folder(
             continue;
         }
         if link.is_dir() {
-            stamp_folder(hasher, root, &path, skip, hash_contents);
-            continue;
-        }
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        hasher.update(path.as_os_str().as_encoded_bytes());
-        if hash_contents {
-            if let Some(digest) = cached_mod_file_digest(&path, &meta) {
-                hasher.update(&digest);
-            } else {
-                hasher.update(b"unreadable-file\n");
-            }
-        } else {
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |since| since.as_nanos());
-            hasher.update(&meta.len().to_le_bytes());
-            hasher.update(&modified.to_le_bytes());
+            walk_folder(entries, root, &path, skip);
+        } else if let Ok(meta) = fs::metadata(&path) {
+            entries.push(Some((path, meta)));
         }
     }
 }
@@ -2135,4 +2325,76 @@ fn push_toml_string(out: &mut String, s: &str) {
         }
     }
     out.push('"');
+}
+
+#[cfg(test)]
+mod file_hash_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn write(path: &Path, bytes: &[u8], modified: SystemTime) {
+        fs::write(path, bytes).unwrap();
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_modified(modified).unwrap();
+    }
+
+    #[test]
+    fn stored_mod_hashes_give_the_same_stamp_until_a_file_changes() {
+        let at = std::env::temp_dir().join(format!("kjk-file-hashes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&at);
+        let folder = at.join("mod");
+        fs::create_dir_all(folder.join("rooms")).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        let big = folder.join("rooms/big.glb");
+        let mut bytes = vec![7u8; WORTH_KEEPING_BYTES as usize];
+        write(&big, &bytes, old);
+        write(&folder.join("mod.toml"), b"id = 1", old);
+        let store = store::Store::at(at.join("store"));
+        // Each stamp starts with an empty memory, as a new run does.
+        let stored = || FileHashes::default().stamp([folder.as_path()], Some(&store));
+        let fresh = || FileHashes::default().stamp([folder.as_path()], None);
+
+        let first = stored();
+        assert_eq!(first, fresh());
+        assert_eq!(stored(), first);
+
+        let key = FileHashes::key(&folder);
+        let kept = store
+            .get(FILE_HASHES_KIND, &key)
+            .expect("the hashes were kept");
+        let mut lines = decode_hashes(&kept).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(
+            decode_hashes(&kept[..kept.len() - 1]).is_none(),
+            "a cut file"
+        );
+
+        // A wrong hash in the store shows that the next run reads it from there.
+        for (_, hash) in &mut lines {
+            hash.digest[0] ^= 1;
+        }
+        let wrong = encode_hashes(lines.iter().map(|(path, hash)| (path.as_path(), hash)));
+        store.put(FILE_HASHES_KIND, &key, &wrong).unwrap();
+        assert_ne!(stored(), first);
+        store.put(FILE_HASHES_KIND, &key, &kept).unwrap();
+        assert_eq!(stored(), first);
+
+        // The same length and the same modification time.
+        bytes[100] = 8;
+        std::thread::sleep(Duration::from_millis(20));
+        fs::remove_file(&big).unwrap();
+        write(&big, &bytes, old);
+        #[cfg(unix)]
+        assert_ne!(stored(), first);
+        #[cfg(unix)]
+        assert_eq!(stored(), fresh());
+
+        write(&big, &bytes, old + Duration::from_secs(1));
+        assert_ne!(stored(), first);
+        assert_eq!(stored(), fresh());
+
+        write(&folder.join("new.toml"), b"x", old);
+        assert_eq!(stored(), fresh());
+        let _ = fs::remove_dir_all(&at);
+    }
 }
