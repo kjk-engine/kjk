@@ -2576,6 +2576,8 @@ pub struct Character {
     pub downed: bool,
     /// Stunned, held or confused (`GetIsDebilitated`).
     pub debilitated: bool,
+    /// Playing a loop that a body lies down in (`combat::gesture::lying`).
+    pub lying: bool,
     /// In a grapple finisher, holding or held (`world::grapples`). Its
     /// weapons stay in its hands until the finisher lets it go.
     pub grappled: bool,

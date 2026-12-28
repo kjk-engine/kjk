@@ -1170,9 +1170,10 @@ impl State {
             })
     }
 
-    /// Whether `who` turns to face whom it talks with: as a script's last
-    /// `SetOrientOnClick` set it, else unless its file says
-    /// `NotReorienting`.
+    /// Whether `who` turns to a player who uses it to start a conversation:
+    /// as a script's last `SetOrientOnClick` set it, else unless its file
+    /// says `NotReorienting`. The turns at the starts of lines do not ask
+    /// this (`dialogue::lines::face_pair`).
     pub fn turns_on_click(&self, who: u32, not_reorienting: bool) -> bool {
         self.orient_on_click
             .get(&who)

@@ -902,6 +902,8 @@ pub(super) fn scripts(
             struck: fighter.last_attacker.map(|(by, at)| (ObjectId(by.0), at)),
             downed: fighter.downed(),
             debilitated: fighter.force.stunned(now) || fighter.force.confused_until > now,
+            lying: (fighter.acting)
+                .is_some_and(|acting| crate::combat::gesture::lying(acting.animation)),
             grappled: fighter.grapple.is_some(),
             fp: fighter.fp,
             feats: sheet.feats,

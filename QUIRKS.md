@@ -3140,3 +3140,20 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   Atton offers only the "[Cheat Node]" replies, and the party is empty.
   Players of the original game report the same block on the Obsidian
   forums and on Steam.
+
+### Q-0791 — a creature that lies down does not turn in a conversation
+
+- Reference:  K1 and TSL (executables). At the start of a line the speaker and
+  the listener turn to each other if they are not on the lock-orientation list
+  and can walk. The original asks nothing about what a creature is playing.
+- Behaviour:  In TSL's prologue the Exile lies on the Ebon Hawk's medbay bed
+  (`c_medbaypc`). The body's own conversation, `dummy_pc`, has one line, which
+  starts the real conversation on an invisible object.
+- Expected:   the body stays as it lies.
+- Status:     divergence, proposed 2026-12-28, waiting on the owner's
+  approval. It is not known whether the original turns the body for that one
+  line. In kjk it swung round by 166 degrees (issue 1003), so kjk keeps any
+  creature still while it plays an animation in which it lies down.
+- Ours:       `sim::script::dialogue::lines` (`may_turn`),
+  `sim::script::Character::lying`
+- Evidence:   `kjk sim probes --only scene`, `still_bodies_no_turn`

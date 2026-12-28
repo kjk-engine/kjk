@@ -136,9 +136,9 @@ const PROBES: &[Probe] = &[
     ("player_head_arc", player_head_arc),
     ("lock_head_turns_fully", lock_head_turns_fully),
     ("locks_persist", locks_persist),
-    ("not_reorienting_no_turn", not_reorienting_no_turn),
-    ("orient_on_click_over_file", orient_on_click_over_file),
-    ("orient_off_without_file", orient_off_without_file),
+    ("orient_flag_turns_at_lines", orient_flag_turns_at_lines),
+    ("orient_flag_gates_the_click", orient_flag_gates_the_click),
+    ("still_bodies_no_turn", still_bodies_no_turn),
     ("animated_cut_no_turn", animated_cut_no_turn),
     ("listener_tag", listener_tag),
     ("listener_tag_missing", listener_tag_missing),
@@ -580,7 +580,8 @@ fn tagged(tag: &str) -> [Op; 3] {
 ///   3 s, `probe_talk_on` waits 1 s and talks on and on (a duration of −1),
 ///   `probe_lie_on` waits 1 s and lies down on and on (`LIE_SCRIPTED`, a
 ///   duration of −1),
-///   and `probe_sleep_twice` sleeps for 40 s twice;
+///   `probe_sleep_twice` sleeps for 40 s twice, and `probe_sleep_on` sleeps
+///   on and on;
 /// - `probe_converse` starts a cinematic conversation with the first PC
 ///   (`ActionStartConversation`), `probe_computer` a computer one (type 1),
 ///   `probe_converse_here` a cinematic one where it stands (its start range
@@ -1073,6 +1074,7 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                 "probe_lie_on",
                 program(&[&wait(1.0)[..], &play(LIE_SCRIPTED, 1.0, -1.0)].concat()),
             ),
+            ("probe_sleep_on", program(&play(SLEEP, 1.0, -1.0))),
             (
                 "probe_sleep_twice",
                 program(&[sleep.clone(), sleep].concat()),
@@ -1130,13 +1132,16 @@ fn creature(tag: &str, sheet: Sheet, conversation: &str) -> ObjectData {
     }
 }
 
+/// How fast the probes' bodies walk (m/s).
+const WALK_MPS: f32 = 1.7;
+
 /// A body whose head turns `arc` degrees from it (`Body::head_arc_h`).
 fn body(arc: f32) -> Body {
     Body {
         appearance: 0,
         size: 3,
         movement: 7,
-        walk_mps: 1.7,
+        walk_mps: WALK_MPS,
         run_mps: 5.4,
         head_arc_h: arc,
         bag: 0,
@@ -1162,6 +1167,8 @@ struct Stage {
     dialog: &'static str,
     arc: f32,
     not_reorienting: bool,
+    /// Whether the talker's file does not let it walk.
+    immobile: bool,
     pc_arc: f32,
     /// The host's persona's appearance's `driveanimwalk` (m/s, row 0 of
     /// the library's `drive_walks`; none where 0).
@@ -1236,6 +1243,7 @@ impl Default for Stage {
             dialog: "probe_talk",
             arc: 0.0,
             not_reorienting: false,
+            immobile: false,
             pc_arc: 0.0,
             pc_walk: 0.0,
             voices: BTreeMap::new(),
@@ -1350,7 +1358,12 @@ impl Ground {
         data.placements.extend(
             [
                 ObjectData {
-                    body: (stage.arc > 0.0 || !stage.clips.is_empty()).then(|| body(stage.arc)),
+                    body: (stage.arc > 0.0 || stage.immobile || !stage.clips.is_empty()).then(
+                        || Body {
+                            walk_mps: if stage.immobile { 0.0 } else { WALK_MPS },
+                            ..body(stage.arc)
+                        },
+                    ),
                     not_reorienting: stage.not_reorienting,
                     ..creature("talker", Sheet::commoner(), stage.dialog)
                 },
@@ -5123,50 +5136,106 @@ fn locks_persist() -> Found {
     )
 }
 
-/// S2: a talker whose creature file says `NotReorienting` does not turn at
-/// a line's start, while the host does (the medbay body of `treatinj`).
-fn not_reorienting_no_turn() -> Found {
-    let stage = Stage {
-        not_reorienting: true,
-        ..Stage::default()
-    };
-    let (ground, [talker, host, _]) = facing(stage, FACING_SOUTH)?;
-    let turned = apart(ground.yaw(talker), east());
-    let off = ground.off(host, talker);
+/// S2: neither the creature file's `NotReorienting` nor
+/// `SetOrientOnClick(talker, FALSE)` keeps the talker from turning at a
+/// line's start. They are about the turn on a click only (Kreia, Bao-Dur and
+/// the Handmaiden on the Ebon Hawk after TSLRCM's `a_visarrfixz2`).
+fn orient_flag_turns_at_lines() -> Found {
+    let mut offs = Vec::new();
+    for (not_reorienting, script) in [(true, None), (false, Some("probe_orient_off"))] {
+        let stage = Stage {
+            not_reorienting,
+            ..Stage::default()
+        };
+        let (mut ground, [talker, host, _]) = placed(stage, FACING_SOUTH)?;
+        if let Some(script) = script {
+            ground.run_script(script, TALKER)?;
+        }
+        begin(&mut ground)?;
+        offs.extend([ground.off(talker, host), ground.off(host, talker)]);
+    }
     check(
-        turned < 1.0 && off < 1.0,
-        format!("the talker turned {turned:.1}°, the host {off:.1}° off it"),
+        offs.iter().all(|off| *off < 1.0),
+        format!(
+            "the talker and the host off each other, by the file and by the script: {}",
+            degrees(&offs)
+        ),
     )
 }
 
-/// S2: `SetOrientOnClick(talker, TRUE)` makes a talker whose creature file
-/// says `NotReorienting` turn again.
-fn orient_on_click_over_file() -> Found {
-    let stage = Stage {
-        not_reorienting: true,
-        ..Stage::default()
-    };
-    let (mut ground, [talker, host, _]) = placed(stage, FACING_SOUTH)?;
-    ground.run_script("probe_orient_on", TALKER)?;
-    begin(&mut ground)?;
-    let off = [ground.off(talker, host), ground.off(host, talker)];
+/// S2: a talker with a head arc of 30° turns fully to the player who clicks
+/// it. With `NotReorienting` in its file, or after
+/// `SetOrientOnClick(talker, FALSE)`, it turns only as at any line's start,
+/// 31° short. `SetOrientOnClick(talker, TRUE)` wins over the file.
+fn orient_flag_gates_the_click() -> Found {
+    const ARC: f32 = 30.0;
+    let mut offs = Vec::new();
+    for (not_reorienting, script, short) in [
+        (false, None, 0.0),
+        (true, None, ARC + 1.0),
+        (false, Some("probe_orient_off"), ARC + 1.0),
+        (true, Some("probe_orient_on"), 0.0),
+    ] {
+        let mut ground = Ground::staged(
+            1,
+            Stage {
+                not_reorienting,
+                arc: ARC,
+                ..Stage::default()
+            },
+        )?;
+        let (talker, _) = near_the_talker(&mut ground)?;
+        ground.turn(talker, east());
+        if let Some(script) = script {
+            ground.run_script(script, TALKER)?;
+        }
+        ground.click_talker(0)?;
+        ground.step();
+        offs.push((ground.off(talker, ground.body(0)?), short));
+    }
     check(
-        off.iter().all(|off| *off < 1.0),
-        format!("the talker and the host off each other: {}", degrees(&off)),
+        offs.iter().all(|(off, short)| (off - short).abs() < 1.0),
+        format!("degrees off the player after a click, and wanted: {offs:?}"),
     )
 }
 
-/// S2: `SetOrientOnClick(talker, FALSE)` keeps a talker whose file does not
-/// say `NotReorienting` from turning.
-fn orient_off_without_file() -> Found {
-    let (mut ground, [talker, host, _]) = placed(Stage::default(), FACING_SOUTH)?;
-    ground.run_script("probe_orient_off", TALKER)?;
-    begin(&mut ground)?;
-    let turned = apart(ground.yaw(talker), east());
-    let off = ground.off(host, talker);
+/// S2: a talker whose file does not let it walk, one that lies on and on,
+/// and one that talks through a computer's screen do not turn. Only the
+/// computer keeps the host from turning too.
+fn still_bodies_no_turn() -> Found {
+    let immobile = Stage {
+        immobile: true,
+        ..Stage::default()
+    };
+    let lying = Stage {
+        clips: [((0, SLEEP), SLEEP_MS)].into(),
+        ..Stage::default()
+    };
+    let computer = talk_with(|talk| talk.kind = fmt_odyssey::dlg::Kind::Computer);
+    let mut found = Vec::new();
+    for (name, stage, script, host_turns) in [
+        ("immobile", immobile, None, true),
+        ("lying", lying, Some("probe_sleep_on"), true),
+        ("computer", computer, None, false),
+    ] {
+        let (mut ground, [talker, host, _]) = placed(stage, FACING_SOUTH)?;
+        if let Some(script) = script {
+            ground.run_script(script, TALKER)?;
+            ground.idle(1500);
+        }
+        // A computer's conversation is not the party's (`cutscene`).
+        ground.run_script("probe_begin", TALKER)?;
+        ground.step();
+        if ground.last.talk.conversations.is_empty() {
+            return Err(format!("{name}: the script began no conversation"));
+        }
+        let turned = apart(ground.yaw(talker), east());
+        let off = ground.off(host, talker);
+        found.push((name, turned, off, turned < 1.0 && (off < 1.0) == host_turns));
+    }
     check(
-        turned < 1.0 && off < 1.0,
-        format!("the talker turned {turned:.1}°, the host {off:.1}° off it"),
+        found.iter().all(|(.., right)| *right),
+        format!("(who, the talker turned, the host off it, as wanted): {found:?}"),
     )
 }
 

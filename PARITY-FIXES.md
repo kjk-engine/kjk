@@ -3287,3 +3287,36 @@ names.
   check it. The second group casts each game's own scripts. The probe
   `script_push_slides_in_classic` checks a push outside a cast. The approved
   tests are `classic_force_powers` and `classic_knockdown_clips`.
+
+## Two TSL reports from Dantooine and the Ebon Hawk (28 December 2026)
+
+A player sent both reports from kjk v0.26.0. The original was checked in the
+KOTOR 2 Mac program and, for the parts that K1 has too, in the K1
+decompilation.
+
+### T2. Kreia, Bao-Dur and the Handmaiden do not turn to the player
+
+#### 1. Reported problem
+
+On the Ebon Hawk these three companions keep their backs to the player in a
+conversation. Atton, T3-M4 and Visas turn.
+
+#### 2. What we think the problem is
+
+A script of TSLRCM calls `SetOrientOnClick` with FALSE for companions when
+Visas comes aboard. kjk took that flag, and the `NotReorienting` field of a
+creature file, as a stop for every turn in a conversation.
+
+#### 3. How the original game does it
+
+The flag is read in one place, when a player clicks a creature. If it allows
+the turn, the creature turns fully to the player. At the start of each line the
+speaker and the listener turn to each other whatever the flag says, if they can
+walk and are not on the lock-orientation list. A computer's screen turns nobody.
+
+#### 4. How kjk does it now
+
+kjk follows these rules, and it also keeps a creature still that lies down
+(QUIRKS.md Q-0791). `docs/DIALOGUE.md` describes the turns. The probes are
+`orient_flag_turns_at_lines`, `orient_flag_gates_the_click` and
+`still_bodies_no_turn`.

@@ -1,0 +1,2 @@
+# Who turns in a conversation.
+sim = "`NotReorienting` and `SetOrientOnClick` stop only the turn on a click, and a creature that cannot walk or lies down does not turn."
