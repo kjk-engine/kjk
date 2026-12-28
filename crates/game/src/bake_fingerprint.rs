@@ -799,6 +799,7 @@ fn path_stamp<'a>(
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos());
+            let mtime = store::content_number(path).unwrap_or(mtime);
             (true, meta.len(), mtime)
         }
         Err(_) => (false, 0, 0),
