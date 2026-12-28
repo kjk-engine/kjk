@@ -163,7 +163,7 @@ kinds = ["hyperdrive"]
 size = 2
 at = [-14.5, 0.0, 0.5]
 half = [1.2, 1.2, 1.0]
-repair_at = [-51.3, 3.0, 0.1]
+repair_at = [-50.7, 3.8, -0.89]
 
 # Four escape pods, two beside each of the crew quarters.
 [records.fields.hardpoints.pod_left]

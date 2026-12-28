@@ -769,6 +769,11 @@ impl Server {
         self.abouts.insert(cell, about);
     }
 
+    /// Forgets what `cell` is. No player needs it any more, and it is not active.
+    pub fn forget_cell(&mut self, cell: CellId) {
+        self.abouts.remove(&cell);
+    }
+
     /// The cells that players have or need. The host makes them active and
     /// keeps them active.
     pub fn cells_in_use(&self) -> BTreeSet<CellId> {
@@ -1279,9 +1284,10 @@ impl Server {
     }
 }
 
-/// The most bytes of a send for the crafts that a player only sees, on a slow link and on a fast
-/// one. With 1,100 bytes in each send, 300 ships within 8 km need 69 KB/s.
-const DRAWN_BYTES: [usize; 3] = [300, 700, 1_100];
+/// The most bytes of a send for the crafts that a player only sees and for their shots, on a slow
+/// link and on a fast one. The places of 300 ships within 8 km need 1,100 bytes in each send, and
+/// their shots 300 bytes. That is 88 KB/s.
+const DRAWN_BYTES: [usize; 3] = [300, 800, 1_400];
 /// These crafts get only what everything else leaves of so many bytes in a send, but always the
 /// first number of `DRAWN_BYTES`. With 62.5 sends in a second that is 138 KB/s.
 const SEND_BYTES: usize = 2_200;

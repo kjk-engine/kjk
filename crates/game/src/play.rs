@@ -395,6 +395,7 @@ pub fn compose(
     let mut instance_models = BTreeMap::new();
     let mut lamps = Vec::new();
     let mut sun = None;
+    let (mut windowed, mut sky_at) = (false, None);
     let mut game = None;
     let mut ambient_effects = Vec::new();
     let mut lighting_mode = crate::light_mode::Mode::Off;
@@ -434,6 +435,7 @@ pub fn compose(
         weather = module.weather;
         ambient_effects = module.ambient_effects;
         sun = module.sun;
+        (windowed, sky_at) = (module.windowed, module.sky_at);
         game = module.game;
         doors = module.doors;
         instance_models = module.instance_models;
@@ -558,8 +560,8 @@ pub fn compose(
         instance_models,
         lamps,
         sun,
-        windowed: false,
-        sky_at: None,
+        windowed,
+        sky_at,
         creature_views,
         arms,
         grass,

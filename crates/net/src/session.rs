@@ -53,6 +53,7 @@ mod doorways;
 pub mod drawn;
 #[cfg(feature = "probes")]
 pub(crate) mod drawn_probes;
+mod far_shots;
 pub mod lobby;
 #[cfg(feature = "probes")]
 pub mod lobby_probes;

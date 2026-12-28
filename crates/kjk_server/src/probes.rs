@@ -11,15 +11,17 @@ use std::time::{Duration, Instant};
 use net::io::{Clock, Udp};
 use net::session::cells_client::{CellClient, Rings};
 use net::{NetTime, Peer, Transport};
+use server_port::cells::FIRST;
 use sim::action::{Action, Call, CheatOrder, Goal, ScreenUse, TableRow, TravelOrder};
 use sim::cheats::Rule;
 use sim::moves::view_angles;
-use sim::{CellId, Command, Kind, SimId, Snapshot, buttons};
+use sim::{CellId, Command, Kind, SimId, SimWorld, Snapshot, WorldConfig, buttons};
+use sim_core::campaign::DefeatRule;
 use sim_core::{CellKind, InternId};
 use sim_world::craft::AttachSlot;
 use universe_host::recorder::recordings;
 
-use crate::{Ports, Settings, replay, run};
+use crate::{Ports, Settings, World as _, replay, run};
 
 /// The time between two frames of a player's game.
 const FRAME_US: u64 = 8_000;
@@ -198,7 +200,7 @@ impl Player {
         }
         let home = self.client.home()?;
         let newest = self.client.cells.cells.get(&home)?.ring.newest()?;
-        Some((Some(home), &newest.snapshot))
+        Some((Some(home), &newest.shown))
     }
 
     /// The number of the player's character.
@@ -633,7 +635,11 @@ listen = "127.0.0.1:7401"
         "every ship without the setting"
     );
     assert_eq!(settings.universes[0].address, settings.universes[0].listen);
-    Ports::new(&settings).expect("the world of the right settings");
+    let world = Ports::new(&settings).expect("the world of the right settings");
+    let port = world.level_of(0, FIRST, "").expect("the first port");
+    let port = SimWorld::new(WorldConfig::one_seat(), port).expect("a world in the port");
+    let defeat = port.hooks().session.defeat;
+    assert_eq!(defeat, DefeatRule::SafePlace, "no player can load a save");
 
     let second = &right[right.find("[[universes]]").expect("a universe")..];
     let cases = [

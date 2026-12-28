@@ -2033,7 +2033,10 @@ impl PlayerInput<'_, '_> {
             .actions
             .as_deref()
             .filter(|_| {
+                // A vehicle follows the view of its pilot, so somebody who sits in one gives
+                // orders without keys too.
                 !headless
+                    || crate::vehicle_use::sits(self.vehicle())
                     || self
                         .scripted
                         .as_ref()
@@ -2111,10 +2114,13 @@ impl PlayerInput<'_, '_> {
             Some(_) => None,
             None => turn,
         };
+        // The view of somebody who sits down turns to the front of the vehicle, also while the
+        // mouse only turns the camera.
+        let own = hand + self.vehicle().map_or(Vec2::ZERO, |used| used.turned);
         Read {
-            turn: match (turn, hand != Vec2::ZERO) {
-                (Some(turn), _) => Some(turn + hand),
-                (None, true) => Some(hand),
+            turn: match (turn, own != Vec2::ZERO) {
+                (Some(turn), _) => Some(turn + own),
+                (None, true) => Some(own),
                 (None, false) => None,
             },
             actions,

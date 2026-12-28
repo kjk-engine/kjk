@@ -389,6 +389,12 @@ impl UniverseHost {
                 true => harbour.ferry.took_back(handoff.id, arrival),
                 false => harbour.ferry.took(handoff.id, arrival),
             }
+            // The players of the ship are sent here when the universe is saved.
+            self.save_soon(Reason {
+                tick: self.tick,
+                who: vec![handoff.lead],
+                ..Reason::of_server("ship.arrived")
+            });
         }
         let from = handoff.id.from;
         let what = match coming.is_back {

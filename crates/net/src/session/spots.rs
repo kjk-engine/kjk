@@ -95,7 +95,8 @@ const SAME_PLACE_M: f64 = 0.01;
 /// with its cell, and no other entity does. The origin of an area of the game that is the inside
 /// of a ship is not the middle of the ship.
 fn moves(there: &CellRebuilt, frame: &CellFrame, entity: SimId) -> Option<Moving> {
-    let crafts = &there.snapshot.crafts;
+    // A craft that the player only sees has an old body in the snapshot of the host.
+    let crafts = &there.shown.crafts;
     let craft = crafts.binary_search_by_key(&entity, |(id, _)| *id).ok();
     let moves = match craft.and_then(|at| crafts[at].1.body) {
         Some(craft) => {

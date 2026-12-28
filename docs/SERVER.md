@@ -175,6 +175,10 @@ walk, board a ship, fly into space, jump to another star system and land in any 
 stand in the port where new players begin. The other ports only run while somebody is there or
 flies down to them.
 
+No player can load a save of a server. When no player of a group stands any more, all of them wake up
+where the area begins, after the time in the rule `downed.waking.wait_ms`. Somebody aboard a ship
+wakes up where they lie. A project can choose something else with `defeat` in `[session]`.
+
 A port on a planet or a moon has day and night. The field `at_deg` in the record of a site is the
 latitude and the longitude of the site. The ports have none in their records, so they are all on the
 equator of their planet, at the longitude 0. The star comes up in the east, which is the X axis of the
@@ -352,6 +356,12 @@ the server while the server goes on. At the end all ships, characters and credit
 every recording has to have the same end as the server had, and the memory may not grow. From a run
 of an hour on, the middle value of the last quarter may be at most 5% and 16 MiB above that of the
 second quarter. This run has not been done yet.
+
+A server forgets what nobody can ask for any more. Every ten seconds each active cell forgets the
+characters who died in it and whose bodies are gone. The items go too that nobody could take from
+them. The cell also forgets the times of old hits, and it keeps the newest 1,000 lines of each list of
+what its scripts reported. The host forgets what a cell is when the cell is not active and no player
+needs it.
 
 ## ARM Linux
 

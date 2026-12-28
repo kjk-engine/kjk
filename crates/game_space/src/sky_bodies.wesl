@@ -110,7 +110,7 @@ fn vertex(vertex: Vertex) -> Varyings {
 // No rock is seen smaller than this. The number is the sine of half the angle.
 const LEAST_ROCK: f32 = 0.0013;
 // How bright the rocks are. Without this, nobody would see them beside the stars.
-const ROCK_LIGHT: f32 = 1.7;
+const ROCK_LIGHT: f32 = 5.0;
 // A rock that is nearer than this fades away, in radii of the belt. The rocks
 // near a ship are objects of their own.
 const NEAR_ROCK: f32 = 0.004;

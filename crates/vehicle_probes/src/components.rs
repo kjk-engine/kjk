@@ -148,7 +148,12 @@ fn host_orders() -> Result<String, String> {
         let step = drive.tick(&input);
         recording.push_tick(drive.tick, TICK_MS, input, Vec::new(), &step);
     };
-    let crafts = |drive: &mut Drive| Ok::<_, String>(drive.snapshot()?.crafts.clone());
+    // A character who sits in a ship is in the list too, but has no body of a craft.
+    let crafts = |drive: &mut Drive| {
+        let mut all = drive.snapshot()?.crafts.clone();
+        all.retain(|(_, craft)| craft.body.is_some());
+        Ok::<_, String>(all)
+    };
 
     step(&mut drive, Some(HostOrder::craft(KEY, &state)));
     let there = crafts(&mut drive)?;

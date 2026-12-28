@@ -437,7 +437,8 @@ with one module has the same bytes as before.
   could touch it within half a second (`CellInterest::drawn` names all the others). Of the
   others the player gets a rounded place with 13 bytes. It has the position in steps of
   1/64 m, the rotation, and how far the engines are open. Within 8 km a ship gets a place in
-  every 3rd send, and farther away in every 12th. The shields, the hull and the other
+  every 3rd send, and farther away in every 12th. The first 3 places go one send after the other,
+  because the client can have an old body from a keyframe. The shields, the hull and the other
   components of such a ship go when they changed, at most twice in a second. In the view of
   the player the ship keeps the body that the confirmed snapshot has, so the check still
   covers everything that the client has. The places go behind the rows that wait
@@ -446,12 +447,22 @@ with one module has the same bytes as before.
   its last speed for at most 1.5 seconds when no new place comes, because a ship that is far
   away gets one only in every 12th send. The client also starts its prediction from these
   places. The host decides every hit with the real ones.
-- Room for these ships: they get at most 1,100 bytes in a send, and 300 bytes on a slow link.
+- Shots of these ships (`session::far_shots`): a new shot in the state of a cell goes with each
+  send until the client confirms one of them, which is about 8 times. The shots of 300 ships
+  would need more than 100 KB/s in this way. The player's state therefore leaves out the shots
+  of a ship that the player only sees. Such a shot goes behind the places of the ships, with
+  about 20 bytes. It goes in the first send after it was fired, and a second time at least 4
+  sends later, in case that the first one was lost. The place from which it was fired is rounded
+  to 1/64 m and its speed to 1/16 m/s. When one of these shots has ended, the client is told
+  which of them are still there. The client adds the shots to those of the state
+  (`CellRebuilt::shown`).
+- Room for these ships: they and their shots get at most 1,400 bytes in a send, and 300 bytes on
+  a slow link. The shots get at most half of that.
   They get what everything else leaves of 2,200 bytes in a send. Under a highest rate they
   get what everything else leaves of that rate, so they lose detail before anything else
   does. When the room is short, the ships that have waited longest go first. After about one
   second a ship goes even without room.
-- Shots of ships: a snapshot has the shots in the order in which they were fired. The host
+- Other shots of ships: a snapshot has the shots in the order in which they were fired. The host
   says how many of the confirmed shots in a row are still there and how many are gone, and
   then sends the new ones (`codec`).
 - Crossings (`crossings`): the datagrams of two cells can be lost one without the
@@ -884,8 +895,11 @@ not stop the game. One ship after the other leaves or comes:
    ship. Its host chooses a seat for each player and keeps it with `Server::reserve`. A
    player keeps the number of the seat when it is free. The ship comes into the universe
    between two ticks, and the ferry writes the answer.
-3. The first host sees the answer and sends the players to the other server. It remembers for
-   a minute where they went.
+   With a database, that host asks for a save.
+3. The first host sees the answer and waits until a save of the other universe knows the ship.
+   Until then another process can have taken over that universe, and it can still turn the ship
+   down. After that the first host sends the players to the other server. It remembers for a
+   minute where they went.
 
 The other host can refuse the ship, for example when it has no free seat or does not know
 the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the ship

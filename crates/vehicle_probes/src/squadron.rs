@@ -173,7 +173,7 @@ impl Squadron {
         }
         (client.cells.cells.values())
             .filter_map(|cell| cell.ring.newest())
-            .map(|made| (made.frame, made.snapshot.clone()))
+            .map(|made| (made.frame, made.shown.clone()))
             .collect()
     }
 

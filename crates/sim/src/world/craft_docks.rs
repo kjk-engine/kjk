@@ -165,12 +165,13 @@ pub(super) fn docks(world: &mut World) {
             }
             None if asks(&craft) => {
                 tell(world, catalog, &craft, None);
+                let takes = |port: Port<'_>| state_of(world, port) < TAKES_NOBODY;
                 // A client does not know who is a member of a faction.
-                let lets_in = |port: (SimId, &HardpointDef)| {
-                    state_of(world, port) < TAKES_NOBODY
-                        && (predicting || mod_factions::lets_dock(world, craft.id, port.1.access()))
+                let lets_in = |port: Port<'_>| {
+                    predicting || mod_factions::lets_dock(world, craft.id, port.1.access())
                 };
-                let caught = caught(catalog, &crafts, (at, flight.as_ref()), (&limits, &lets_in));
+                let asked = (&limits, &takes as AsksPort<'_>, &lets_in as AsksPort<'_>);
+                let caught = caught(catalog, &crafts, (at, flight.as_ref()), asked);
                 caught.map_err(|notice| refused = Some(notice)).ok()
             }
             None => None,
@@ -207,7 +208,9 @@ pub(super) fn docks(world: &mut World) {
             continue;
         };
         let limits = (f64::from(beam.reach_m), f64::from(rules.beam_speed_m_s));
-        if let Some((taken, now)) = pulled(catalog, &crafts, (at, &flight), limits) {
+        let takes = |port: Port<'_>| state_of(world, port) < TAKES_NOBODY;
+        let pulled = pulled(catalog, &crafts, (at, &flight), limits, &takes);
+        if let Some((taken, now)) = pulled {
             crafts[taken] = now;
             put(world, &now);
         }
@@ -351,10 +354,10 @@ pub(super) fn dock(world: &mut World, id: SimId) -> Result<(), Refusal> {
     let limits = Limits::of(&world.resource::<RuleBookRes>().0.vehicles.dock);
     let mut fittings = Fittings::default();
     let flight = flight_now(world, level.vehicles(), &mut fittings);
-    let lets_in = |port: (SimId, &HardpointDef)| {
-        state_of(world, port) < TAKES_NOBODY && mod_factions::lets_dock(world, id, port.1.access())
-    };
-    let caught = caught(catalog, &crafts, (at, Some(&flight)), (&limits, &lets_in));
+    let takes = |port: Port<'_>| state_of(world, port) < TAKES_NOBODY;
+    let lets_in = |port: Port<'_>| mod_factions::lets_dock(world, id, port.1.access());
+    let asked_for = (&limits, &takes as AsksPort<'_>, &lets_in as AsksPort<'_>);
+    let caught = caught(catalog, &crafts, (at, Some(&flight)), asked_for);
     mod_campaign::tell(world, asked(catalog, &craft, None));
     match caught {
         Ok(now) => {
@@ -609,14 +612,21 @@ fn are_enemies(flight: &Flight<'_>, a: SimId, b: SimId) -> bool {
     both.is_some_and(|(a, b)| flight.is_against(a, b) || flight.is_against(b, a))
 }
 
+/// A port, with the craft that has it.
+type Port<'a> = (SimId, &'a HardpointDef);
+
+/// An answer for a port.
+type AsksPort<'a> = &'a dyn Fn(Port<'_>) -> bool;
+
 /// The craft at `at` in the port that catches it. Of several ports the nearest
-/// one does. `flight` is none on a client, which does not know who is an enemy. `lets_in` says
-/// whether this port of another craft takes the craft.
+/// one does. `flight` is none on a client, which does not know who is an enemy. `takes` says
+/// whether a port joins with any other at all, and `lets_in` whether this port of another craft
+/// takes the craft.
 fn caught(
     catalog: &VehicleCatalog,
     crafts: &[Craft],
     (at, flight): (usize, Option<&Flight<'_>>),
-    (limits, lets_in): (&Limits, &dyn Fn((SimId, &HardpointDef)) -> bool),
+    (limits, takes, lets_in): (&Limits, AsksPort<'_>, AsksPort<'_>),
 ) -> Result<Craft, Notice> {
     let craft = crafts[at];
     let own = craft.vehicle(catalog).ok_or(Notice::CannotUse)?;
@@ -625,6 +635,7 @@ fn caught(
     for mine in own
         .docks()
         .filter(|port| !is_taken(crafts, craft.id, port.number))
+        .filter(|port| takes((craft.id, &own.hardpoints[usize::from(port.number)])))
     {
         let here = craft.craft.body.point(mine.at.pos.metres_f32());
         for (nth, other) in crafts.iter().enumerate() {
@@ -649,7 +660,7 @@ fn caught(
                     continue;
                 }
                 let port = (other.id, &vehicle.hardpoints[usize::from(theirs.number)]);
-                if !other.is_disabled && !lets_in(port) {
+                if !other.is_disabled && !(takes(port) && lets_in(port)) {
                     is_member = false;
                     continue;
                 }
@@ -688,12 +699,14 @@ fn caught(
 /// `crafts`. It is the one that the missiles of the pilot are being locked on, or else the
 /// nearest enemy, craft out of action or object that nobody flies. It flies in front of a port that takes one of its
 /// own ports, not farther than `reach_m` away and not faster than `most_m_s` seen from the
-/// craft with the beam.
+/// craft with the beam. `takes` says whether a port of the craft with the beam joins with any
+/// other at all.
 fn pulled(
     catalog: &VehicleCatalog,
     crafts: &[Craft],
     (at, flight): (usize, &Flight<'_>),
     (reach_m, most_m_s): (f64, f64),
+    takes: AsksPort<'_>,
 ) -> Option<(usize, Craft)> {
     let captor = &crafts[at];
     let own = &captor.craft.body;
@@ -701,6 +714,7 @@ fn pulled(
     let vehicle = captor.vehicle(catalog)?;
     let ports: Vec<DockPort> = (vehicle.docks())
         .filter(|port| !port.is_breach && !is_taken(crafts, captor.id, port.number))
+        .filter(|port| takes((captor.id, &vehicle.hardpoints[usize::from(port.number)])))
         .collect();
     let mut nearest: Option<(f64, usize, DockPort, DockPort)> = None;
     for (nth, other) in crafts.iter().enumerate() {

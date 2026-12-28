@@ -278,6 +278,29 @@ fn set_patience(stream: &TcpStream, reads: Duration) -> std::io::Result<()> {
     stream.set_write_timeout(Some(PATIENCE))
 }
 
+/// Fills `buffer` before `until`. The read timeout alone would begin again after each byte, so
+/// somebody without the secret could keep a connection with a byte now and then.
+fn read_until(
+    stream: &mut TcpStream,
+    mut buffer: &mut [u8],
+    until: Instant,
+) -> std::io::Result<()> {
+    while !buffer.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
+        match stream.read(buffer) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(count) => buffer = &mut buffer[count..],
+            Err(why) if why.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(why) => return Err(why),
+        }
+    }
+    Ok(())
+}
+
 fn broken(what: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, what)
 }
@@ -385,7 +408,7 @@ fn serve(
     stream.write_all(&hello)?;
     for expected in 0.. {
         let mut ask = [0; ASK_LEN + MAC_LEN];
-        stream.read_exact(&mut ask)?;
+        read_until(&mut stream, &mut ask, Instant::now() + PATIENCE)?;
         let now = Instant::now();
         let (body, mac) = ask.split_at(ASK_LEN);
         // `blake3::Hash` compares in constant time.
@@ -688,8 +711,8 @@ pub mod probes {
     }
 
     /// Processes find each other over TCP. One of them stops, and the one that waits for its
-    /// universe gets it. Nobody without the secret gets an answer. The directory can stop and
-    /// start again.
+    /// universe gets it. Nobody without the secret gets an answer or keeps a connection. The
+    /// directory can stop and start again.
     pub fn processes_find_each_other() {
         let secret = Secret::of("a long secret of this probe");
         let service = Service::start(address(0), secret.clone()).expect("a free port");
@@ -711,6 +734,14 @@ pub mod probes {
         assert_eq!(stranger.known().is_ours, None);
         assert!(stranger.known().servers.is_empty());
         drop(stranger);
+
+        // Somebody who sends one byte now and then does not keep the connection.
+        let mut slow = TcpStream::connect(at).expect("the directory listens");
+        let begun = Instant::now();
+        while slow.write_all(&[0]).is_ok() {
+            assert!(begun.elapsed() < PATIENCE * 3, "the directory waits on");
+            std::thread::sleep(PATIENCE / 10);
+        }
 
         let waits = start(&secret, ask(4, 0, 0));
         wait_for("the process that waits", &waits, |known| {

@@ -99,6 +99,7 @@ fn measure(seconds: u32, report: &mut Report) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    sim::set_default_stage_plugins(Vec::new());
     let mut words = std::env::args().skip(1);
     let Ok(seconds) = words.next().map_or(Ok(10), |word| word.parse()) else {
         eprintln!("usage: targets [SECONDS] [rule]");

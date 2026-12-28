@@ -273,6 +273,8 @@ pub mod stream_probes;
 pub mod sun;
 pub mod surface;
 pub mod surroundings;
+#[cfg(feature = "probes")]
+pub mod system_probes;
 pub mod systems;
 pub mod teardown;
 pub mod tone;

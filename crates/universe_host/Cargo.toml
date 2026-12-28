@@ -15,7 +15,7 @@ net.workspace = true
 sim.workspace = true
 sim_core.workspace = true
 
-# Only the example `sessions` needs a combat system. The game chooses its own.
+# Only the examples need a combat system. The game chooses its own.
 [dev-dependencies]
 combat_builtin = { workspace = true, features = ["combat-action"] }
 
@@ -25,6 +25,10 @@ probes = ["dep:collision", "net/probes", "sim/probes"]
 
 [[example]]
 name = "sessions"
+required-features = ["probes"]
+
+[[example]]
+name = "net_groups"
 required-features = ["probes"]
 
 [lints]

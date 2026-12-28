@@ -483,7 +483,12 @@ impl<'a> Doors<'a> {
     ) -> Option<Others<'s>> {
         let there = snapshots.get(&has.cell)?;
         let level = self.universe.cell(has.cell)?.sim().level();
-        if !matches!(level.kind(), CellKind::Space) {
+        // The level of an own cell does not always say what kind of cell it makes. An area where
+        // ships fight is a piece of space only for its level.
+        let frame = self.universe.frames().get(&has.cell);
+        let is_space = frame.is_some_and(|frame| frame.kind == CellKind::Space)
+            || level.kind() == CellKind::Space;
+        if !is_space {
             return None;
         }
         let ship = own.and_then(|own| craft_of(there, own));

@@ -309,6 +309,16 @@ impl Shoot<'_> {
         Some(json!({ "left_out": why }))
     }
 
+    /// Every film has a sun or a planet in its sky.
+    fn has_sky(report: &mut Report, dump: &Value) {
+        let bodies = dump["facts"]["vehicles"]["sky_bodies"].as_u64();
+        let bodies = bodies.unwrap_or_default();
+        report.check(
+            bodies > 0,
+            format!("{bodies} suns and planets are in the sky"),
+        );
+    }
+
     fn picture(&self, name: &str) -> PathBuf {
         self.out.join(format!("{name}-{}.png", self.look.name))
     }
@@ -348,9 +358,11 @@ impl Shoot<'_> {
         let [still, _, moved] = runs else {
             return Err("a film is missing".to_string());
         };
-        if let Some(why) = self.is_left_out(&still.dump("end")?) {
+        let end = still.dump("end")?;
+        if let Some(why) = self.is_left_out(&end) {
             return Ok(why);
         }
+        Self::has_sky(report, &end);
         let moves = |run: &Run, name: &str| -> Result<u64, String> {
             let dump = run.dump(name)?;
             let moves = dump["facts"]["render_origin"]["moves"].as_u64();
@@ -431,9 +443,11 @@ impl Shoot<'_> {
 
     fn settles(&self, report: &mut Report, run: &Run) -> Result<Value, String> {
         const LAST: usize = 30;
-        if let Some(why) = self.is_left_out(&run.dump("still")?) {
+        let dump = run.dump("still")?;
+        if let Some(why) = self.is_left_out(&dump) {
             return Ok(why);
         }
+        Self::has_sky(report, &dump);
         let still = run.between("begin", "still")?;
         let mut film = Film::open(&run.folder, "cabin")?;
         if film.frames < still + 2 * LAST {
@@ -502,9 +516,11 @@ impl Shoot<'_> {
     }
 
     fn flickers(&self, report: &mut Report, run: &Run) -> Result<Value, String> {
-        if let Some(why) = self.is_left_out(&run.dump("end")?) {
+        let end = run.dump("end")?;
+        if let Some(why) = self.is_left_out(&end) {
             return Ok(why);
         }
+        Self::has_sky(report, &end);
         let mut film = Film::open(&run.folder, "depth")?;
         let (share, frame) = self.blinking(&mut film, 0, "depth")?;
         report.check(

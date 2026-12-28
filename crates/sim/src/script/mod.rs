@@ -3713,6 +3713,24 @@ impl Report {
         program
     }
 
+    /// Keeps only the newest `most` entries of each list.
+    pub(crate) fn keep_newest(&mut self, most: usize) {
+        fn cut<T>(list: &mut Vec<T>, most: usize) {
+            list.drain(..list.len().saturating_sub(most));
+        }
+        for list in [&mut self.faults, &mut self.runaways, &mut self.aborted] {
+            cut(list, most);
+        }
+        cut(&mut self.talk, most);
+        #[cfg(feature = "probes")]
+        {
+            cut(&mut self.jumps, most);
+            cut(&mut self.moves, most);
+            cut(&mut self.directed, most);
+            cut(&mut self.took, most);
+        }
+    }
+
     /// Adds a line of text to the trace.
     pub(crate) fn line(&mut self, text: String) {
         self.trace.text(&text);

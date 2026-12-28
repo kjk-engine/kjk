@@ -131,7 +131,10 @@ pub fn of_hull(vehicle: &VehicleDef) -> ModelIr {
     let mut nodes = Vec::new();
     for (nth, own) in vehicle.wheels.iter().enumerate() {
         let mut world = IDENTITY;
-        world[3][..3].copy_from_slice(&own.at);
+        // The last number of each row is the place.
+        for (row, at) in world.iter_mut().zip(own.at) {
+            row[3] = at;
+        }
         nodes.push(NodeIr {
             name: wheel_name(nth),
             parent: Some(0),

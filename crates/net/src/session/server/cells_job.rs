@@ -469,6 +469,8 @@ impl<'a> Choice<'a> {
                     now: shown,
                     base: base.filter(|_| same_frame && cell.goal == Goal::Send),
                     drawn: &cell.drawn,
+                    shots: &self.cells[cell.now].snapshot.shots,
+                    time_ms: self.cells[cell.now].snapshot.time_ms,
                     turns,
                 };
                 let crafts = drawn::choose(crafts, &mut room);
@@ -488,11 +490,13 @@ impl<'a> Choice<'a> {
             let redacted = told.of(self.cells, cell.now, target);
             let known = |wish: &&Wish| **wish != Wish::Hidden;
             let new = |pick: &Pick| matches!(pick, Pick::Now(_));
+            let some = (&crafts.picks[..], crafts.shots.as_deref());
             let view = SentView {
-                state: row.now.view_drawn(row.base, picks, &crafts.picks, redacted),
+                state: row.now.view_drawn(row.base, picks, some, redacted),
                 commands: Arc::new(self.commands(target, cell)),
                 is_all: picks.iter().all(new)
                     && crafts.picks.iter().all(|pick| *pick == CraftPick::Now)
+                    && crafts.shots.is_none()
                     && picks.len() == row.wishes.iter().filter(known).count(),
             };
             (at, view, crafts.places)
