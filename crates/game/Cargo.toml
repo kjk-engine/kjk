@@ -156,7 +156,7 @@ disk-shaders = ["dep:notify"]
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
 # the game alone. `launcher`'s own `probes` turns it on. It also turns on
 # the probes of the layers that only the approved tests run (`audio`,
-# `bink` through `movie`, `loose`, `vfs`). The tests' build of the game with
+# `bink` through `movie`, `loose`, `mod_manager`, `vfs`). The tests' build of the game with
 # `--features rig` then has the same features as `cargo kjk-probes`, and
 # reuses its build instead of compiling the game again.
 probes = [
@@ -165,6 +165,7 @@ probes = [
     "collision/probes",
     "collision_odyssey/probes",
     "loose/probes",
+    "mod_manager/probes",
     "movie/probes",
     "net/probes",
     "ragdoll/probes",
