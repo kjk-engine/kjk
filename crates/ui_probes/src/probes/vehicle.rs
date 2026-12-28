@@ -167,6 +167,15 @@ impl Desk {
         words(&self.stack, &self.vm, tag)
     }
 
+    /// The text about the row that is chosen. It is the only line of a list.
+    fn about(&self) -> String {
+        let list = (self.stack.state_of("LB_DESC", &self.vm)).and_then(|state| state.list);
+        let line = list.and_then(|list| list.rows.into_iter().next());
+        line.map_or_else(String::new, |line| {
+            String::from_utf8_lossy(&line.text).into_owned()
+        })
+    }
+
     /// Whether each of the four buttons can be pressed.
     fn open_acts(&self) -> [bool; 4] {
         ["BTN_ACT0", "BTN_ACT1", "BTN_ACT2", "BTN_ACT3"]
@@ -239,7 +248,7 @@ fn parts() -> Result<String, String> {
     }
     let mut desk = Desk::open(vehicle());
     desk.press("BTN_TAB2");
-    let about = desk.says("LB_DESC");
+    let about = desk.about();
     let fits = desk.press("BTN_ACT0");
     let out = desk.press("BTN_ACT1");
     desk.choose(1);
