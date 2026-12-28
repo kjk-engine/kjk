@@ -13,7 +13,7 @@ use super::wires::Wire;
 use crate::theme;
 
 use crate::theme::vehicle::{AXIS, GRID, MODEL, PART};
-pub(super) use crate::theme::vehicle::{DOCK, HARDPOINT, HULL, SEAT, WHEEL};
+pub(super) use crate::theme::vehicle::{DOCK, HARDPOINT, HULL, ROOM, SEAT, WHEEL, WINDOW};
 
 /// How far the pointer can be from an item to grab it, in points.
 const REACH: f32 = 9.0;
@@ -71,6 +71,10 @@ pub(super) enum What {
         radius: f32,
         width: f32,
     },
+    /// A box of the room inside.
+    Room {
+        is_window: bool,
+    },
 }
 
 /// An item of the vehicle in the plans.
@@ -86,12 +90,26 @@ pub(super) struct Item {
 }
 
 impl Item {
-    /// The path of the field with its place.
-    pub fn place(&self) -> String {
-        match self.what {
-            What::Exit => self.path.clone(),
-            _ => format!("{}.at", self.path),
+    /// The fields of the item when it is at `at` and its box has the half size `half`.
+    fn fields_at(&self, at: [f32; 3], half: Option<[f32; 3]>) -> Vec<(String, [f32; 3])> {
+        let path = &self.path;
+        match (self.what, half) {
+            (What::Exit, _) => vec![(path.clone(), at)],
+            // The record has two corners of these boxes.
+            (What::Room { .. }, Some(half)) => {
+                let corner = |side: f32| std::array::from_fn(|axis| at[axis] + side * half[axis]);
+                vec![
+                    (format!("{path}.from"), corner(-1.0)),
+                    (format!("{path}.to"), corner(1.0)),
+                ]
+            }
+            (_, Some(half)) => vec![(format!("{path}.at"), at), (format!("{path}.half"), half)],
+            (_, None) => vec![(format!("{path}.at"), at)],
         }
+    }
+
+    pub fn is_of_room(&self) -> bool {
+        matches!(self.what, What::Room { .. })
     }
 
     pub fn color(&self) -> Color32 {
@@ -101,6 +119,8 @@ impl Item {
             What::Hardpoint { is_way: true } => DOCK,
             What::Hardpoint { is_way: false } => HARDPOINT,
             What::Wheel { .. } => WHEEL,
+            What::Room { is_window: false } => ROOM,
+            What::Room { is_window: true } => WINDOW,
         }
     }
 
@@ -145,6 +165,28 @@ pub(super) fn items(fields: &Json) -> Vec<Item> {
             turn_deg: vector(fields, &format!("{path}.turn_deg")).unwrap_or([0.0; 3]),
             path,
         });
+    }
+    for (list, one, is_window) in [
+        ("inside.walls", "box", false),
+        ("inside.windows", "window", true),
+    ] {
+        let count = at(fields, list)
+            .and_then(Json::as_array)
+            .map_or(0, Vec::len);
+        for nth in 0..count {
+            let path = format!("{list}[{nth}]");
+            let corner = |name: &str| vector(fields, &format!("{path}.{name}"));
+            let (from, to) = (corner("from"), corner("to"));
+            let (from, to) = (from.unwrap_or([0.0; 3]), to.unwrap_or([0.0; 3]));
+            found.push(Item {
+                name: format!("{one} {}", nth + 1),
+                what: What::Room { is_window },
+                at: std::array::from_fn(|axis| (from[axis] + to[axis]) / 2.0),
+                half: Some(std::array::from_fn(|axis| (to[axis] - from[axis]) / 2.0)),
+                turn_deg: [0.0; 3],
+                path,
+            });
+        }
     }
     for name in names("wheels") {
         let path = format!("wheels.{name}");
@@ -430,6 +472,11 @@ impl Canvas<'_> {
                 }
                 self.painter.circle_filled(middle, 2.0, color);
             }
+            What::Room { .. } => {
+                if let Some(half) = item.half {
+                    self.cuboid(item, half, stroke);
+                }
+            }
             What::Wheel { radius, width } => {
                 if self.plan == Plan::Side {
                     self.painter
@@ -470,7 +517,8 @@ impl Canvas<'_> {
                     .rect_stroke(handle, 1.0, stroke, egui::StrokeKind::Inside);
             }
         }
-        let is_named = is_picked || !matches!(item.what, What::Hull | What::Exit);
+        let is_box = matches!(item.what, What::Hull | What::Room { .. });
+        let is_named = is_picked || !(is_box || item.what == What::Exit);
         if is_named {
             self.painter.text(
                 middle + vec2(8.0, -7.0),
@@ -505,7 +553,8 @@ impl Canvas<'_> {
         let nearest = shown
             .items
             .iter()
-            .filter(|item| near(self.on_screen(item.at)))
+            // The middle of a wall or of the floor is not drawn.
+            .filter(|item| !item.is_of_room() && near(self.on_screen(item.at)))
             .min_by(|a, b| distance(a).total_cmp(&distance(b)));
         if let Some(item) = nearest {
             return Some((item, Grab::Whole));
@@ -677,13 +726,17 @@ impl Drag {
                 let size = ((end - other) * side).max(2.0 * THIN);
                 half[axis] = size / 2.0;
                 place[axis] = other + side * size / 2.0;
-                vec![(item.place(), place), (format!("{}.half", item.path), half)]
+                item.fields_at(place, Some(half))
             }
             _ => {
+                // The size stays as it is. A box of the room snaps with its corner.
+                let half = item.half.filter(|_| item.is_of_room());
                 for (axis, _) in plan.axes() {
-                    place[axis] = snapped(item.at[axis] + self.moved[axis], snap) as f32;
+                    let off = half.map_or(0.0, |half| half[axis]);
+                    let end = snapped(item.at[axis] - off + self.moved[axis], snap) as f32;
+                    place[axis] = end + off;
                 }
-                vec![(item.place(), place)]
+                item.fields_at(place, half)
             }
         }
     }

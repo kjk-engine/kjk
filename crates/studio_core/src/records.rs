@@ -1050,8 +1050,7 @@ impl ContentMod {
                 }
                 match content_catalog::vehicles(&records, &self.models) {
                     Ok(vehicles) => {
-                        checked.warnings =
-                            vehicles.power_warnings(|id| own.iter().any(|own| own == id));
+                        checked.warnings = vehicles.warnings(|id| own.iter().any(|own| own == id));
                         checked.vehicles = Some(vehicles);
                     }
                     Err(problems) => checked.problems = problems,

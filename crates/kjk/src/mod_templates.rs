@@ -66,7 +66,7 @@ pub enum ModTemplate {
     Rover,
     /// Banthas that characters can ride
     Mount,
-    /// A small ship with parts that can be changed
+    /// A small ship with parts that can be changed, and a shuttle with a room inside
     Ship,
     /// A star system with a planet for the galaxy map
     Planet,
@@ -847,7 +847,7 @@ impl ModTemplate {
                 ..PLAIN
             },
             ModTemplate::Ship => Spec {
-                description: "Adds a small ship for one pilot. Its parts can be changed.",
+                description: "Adds a small ship for one pilot, and a shuttle with a room inside.",
                 capabilities: "records = true",
                 more: DRIVE,
                 files: vec![
@@ -855,6 +855,11 @@ impl ModTemplate {
                         "records/ship.rec.toml",
                         "The ship, with its hull, its seat and the places for parts.",
                         text!("ship/records/ship.rec.toml"),
+                    ),
+                    (
+                        "records/shuttle.rec.toml",
+                        "A shuttle with an airlock, a ramp and a room that its crew can walk about in.",
+                        text!("ship/records/shuttle.rec.toml"),
                     ),
                     (
                         "records/parts.rec.toml",

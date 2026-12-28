@@ -30,7 +30,7 @@ pub const MOST_RAMPS: usize = 2;
 
 /// Half the depth, the width and the height of the doorway in a port or a ramp whose
 /// record has no `half`, in metres.
-const DOORWAY_M: [f32; 3] = [0.5, 0.8, 1.25];
+pub(crate) const DOORWAY_M: [f32; 3] = [0.5, 0.8, 1.25];
 
 /// A dock port of a vehicle.
 #[derive(Debug, Clone, Copy, PartialEq)]

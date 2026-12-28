@@ -273,7 +273,7 @@ top_speed_m_s = 60.0
 
 kjk Studio has an editor for vehicles. `kjk-studio vehicle my_ship` opens the mod in the
 folder `my_ship`. It shows a vehicle from three sides with its model behind it, and its
-seats, hull boxes and hardpoints can be moved with the mouse. The
+seats, hull boxes, hardpoints and the boxes of its room can be moved with the mouse. The
 [guide of kjk Studio](modding-sdk/studio/GUIDE.md#vehicles-and-ships) explains it.
 
 ### Fields of a vehicle
@@ -383,6 +383,12 @@ The walls and the windows can have 512 boxes together. Let the floor go on for a
 behind a dock port and behind the door to a ramp, and put a wall there. A character then has
 room to walk through the doorway while the ship is docked, and it cannot fall out of the ship
 at other times.
+
+`kjk mod check` and the vehicle editor of kjk Studio warn about a place that is not in the
+room. They look at the exits of each seat, at the doorways of dock ports, ramps and places for
+boarders, and at the places for repairs and for getting into an escape pod. A character needs
+a floor there, 50 cm of free width and a height of 1.7 m. A seat needs one good exit. The
+template `ship` of `kjk mod new` has a shuttle with a small room to start from.
 
 The room exists while a player is aboard and the ship is in open space, and it stays after
 the ship has landed. All of these rooms together can use half of the cells that a game runs
@@ -599,7 +605,8 @@ and a set that is too heavy. It also refuses parts that use power when the vehic
 place for a reactor and the set has none.
 
 `kjk mod new my_ship --template ship` makes a mod with a small ship, a reactor and a
-booster of its own, and a second set of parts.
+booster of its own, and a second set of parts. The mod also has a shuttle with a room
+inside.
 
 ### Shields
 

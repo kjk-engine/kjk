@@ -795,8 +795,8 @@ files in its mod folder or packed `.kjkmod` archive:
   `try-conversation`, `sim replay` and `sim view`. Use
   `kjk mod new <id-or-dir> --template studio --game <k1|tsl>` to scaffold a Studio
   mod. The templates `vehicle`, `rover` and `mount` make a mod with something to
-  ride, and `ship` makes a mod with a small ship whose parts can be changed
-  (`docs/VEHICLES.md`). `planet` makes a mod with a planet for the galaxy
+  ride. `ship` makes a mod with a small ship whose parts can be changed and a
+  shuttle with a room inside (`docs/VEHICLES.md`). `planet` makes a mod with a planet for the galaxy
   map (`docs/STAR-SYSTEMS.md`). Use `kjk mod schemas <mod folder>` to write a file that
   lets a text editor show the fields of every record, and
   `cargo xtask publish-lights <mod folder>` to copy a mod's lighting

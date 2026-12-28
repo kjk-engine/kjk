@@ -28,7 +28,7 @@ kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
 | `vehicle` | A speeder bike for two characters, with its own handling. | KOTOR, KOTOR II |
 | `rover` | A rover with four wheels and two seats. | KOTOR, KOTOR II |
 | `mount` | Banthas that characters can ride. | KOTOR, KOTOR II |
-| `ship` | A small ship for one pilot, with parts that can be changed. | KOTOR, KOTOR II |
+| `ship` | A small ship for one pilot, with parts that can be changed, and a shuttle with a room that its crew can walk about in. | KOTOR, KOTOR II |
 | `planet` | A star system with one planet that the galaxy map offers. | KOTOR, KOTOR II |
 | `encounter` | A fight in which the player steers the Ebon Hawk, in the place of the turret fight. | KOTOR, KOTOR II |
 | `script` | A script in the language Rhai. Merchants give back a part of what the player spends. | KOTOR, KOTOR II |

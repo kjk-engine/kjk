@@ -48,12 +48,16 @@ const KINDS: [(&str, &str); 14] = [
 ];
 /// The lists of a vehicle's record that are in the plans, each with the heading of its
 /// items and the name of one of them.
-const LISTS: [(&str, &str, &str); 4] = [
+const LISTS: [(&str, &str, &str); 6] = [
     ("hull", "Hull boxes", "box"),
     ("wheels", "Wheels", "wheel"),
     ("seats", "Seats", "seat"),
     ("hardpoints", "Hardpoints", "hardpoint"),
+    (WALLS, "Boxes of the room", "box"),
+    ("inside.windows", "Windows of the room", "window"),
 ];
+/// The boxes of the room inside. A vehicle without any has no such room.
+const WALLS: &str = "inside.walls";
 /// Places are multiples of this unless Alt is held, in metres.
 const SNAP: f32 = 0.05;
 
@@ -66,6 +70,8 @@ pub(crate) struct Workshop {
     picked: Option<String>,
     sight: Option<Sight>,
     drag: Option<Drag>,
+    /// The plans leave out the room inside.
+    hides_room: bool,
     wires: Wires,
     /// The name that is typed for the picked item.
     name: String,
@@ -121,6 +127,7 @@ impl Workshop {
             picked: None,
             sight: None,
             drag: None,
+            hides_room: false,
             wires,
             name: String::new(),
             new: None,
@@ -216,17 +223,21 @@ impl Workshop {
                 "order": 0, "kind": "pilot", "at": middle, "channels": ["flight"],
             }),
             "seats" => serde_json::json!({ "order": count, "kind": "passenger", "at": middle }),
+            WALLS | "inside.windows" => {
+                serde_json::json!({ "from": [-1.0, -1.0, -1.0], "to": [1.0, 1.0, -0.5] })
+            }
             _ => serde_json::json!({
                 "order": count, "kinds": ["weapon"], "size": 1, "at": middle,
             }),
         };
-        let path = if list == "hull" {
+        let is_boxes = list == "hull" || list.starts_with("inside.");
+        let path = if is_boxes {
             format!("{list}[{count}]")
         } else {
             free_name(fields, list, one)
         };
         // The first box starts the list.
-        let is_first_box = list == "hull" && held.is_none();
+        let is_first_box = is_boxes && held.is_none();
         self.change(|held, entry| {
             if is_first_box {
                 held.set(entry, list, &Json::Array(vec![new]))
@@ -299,8 +310,14 @@ impl Workshop {
         let part = path
             .strip_prefix("hardpoints.")
             .map(|name| inside("loadout", name));
+        let walls = self
+            .fields()
+            .and_then(|fields| studio_core::records::at(fields, WALLS))
+            .and_then(Json::as_array);
+        // A room without a floor is a mistake, so the last box takes the room with it.
+        let is_last_wall = path.starts_with(WALLS) && walls.is_some_and(|walls| walls.len() == 1);
         self.change(|held, entry| {
-            held.remove(entry, &path)?;
+            held.remove(entry, if is_last_wall { "inside" } else { &path })?;
             match part.filter(|part| held.get(entry, part).is_some()) {
                 Some(part) => held.remove(entry, &part),
                 None => Ok(()),
@@ -479,6 +496,20 @@ fn mirror(item: &mut Json) {
     };
     match item {
         Json::Array(place) => place.iter_mut().skip(1).take(1).for_each(flip),
+        // The right side of a box of the room becomes its left side.
+        Json::Object(fields) if fields.contains_key("from") => {
+            let side = |fields: &serde_json::Map<String, Json>, corner: &str| {
+                fields.get(corner)?.get(1).cloned()
+            };
+            let (right, left) = (side(fields, "from"), side(fields, "to"));
+            for (corner, side) in [("from", left), ("to", right)] {
+                let place = fields.get_mut(corner).and_then(|place| place.get_mut(1));
+                if let Some((place, mut side)) = place.zip(side) {
+                    flip(&mut side);
+                    *place = side;
+                }
+            }
+        }
         Json::Object(fields) => {
             for (name, value) in fields {
                 match (name.as_str(), value) {
@@ -690,6 +721,15 @@ fn bar(ui: &mut egui::Ui, workshop: &mut Workshop) {
             if ui.button("Fit the view").clicked() {
                 workshop.sight = None;
             }
+            let has_room = workshop
+                .fields()
+                .is_some_and(|fields| studio_core::records::at(fields, WALLS).is_some());
+            if has_room {
+                let mut is_shown = !workshop.hides_room;
+                if ui.checkbox(&mut is_shown, "Show the room").changed() {
+                    workshop.hides_room = !is_shown;
+                }
+            }
         });
     });
 }
@@ -842,7 +882,11 @@ fn item_of<'a>(items: &'a [Item], path: &str) -> Option<&'a Item> {
 /// The three plans.
 fn views(ui: &mut egui::Ui, workshop: &mut Workshop) {
     let room = ui.available_rect_before_wrap();
-    let items = workshop.items();
+    let mut items = workshop.items();
+    let picked = workshop.picked.clone();
+    if workshop.hides_room {
+        items.retain(|item| !item.is_of_room() || Some(&item.path) == picked.as_ref());
+    }
     let models = workshop.models();
     let mut sight = (workshop.sight).unwrap_or_else(|| plans::fit(&items, &models, room.size()));
     let gap = 8.0;
@@ -856,7 +900,6 @@ fn views(ui: &mut egui::Ui, workshop: &mut Workshop) {
     } else {
         SNAP
     };
-    let picked = workshop.picked.clone();
     let shown = Shown {
         items: &items,
         models: &models,
@@ -924,14 +967,22 @@ fn fields(ui: &mut egui::Ui, workshop: &mut Workshop) {
     match &picked {
         None => {
             let skip: &[&str] = if entry.kind == VEHICLE {
-                &["hull", "wheels", "seats", "hardpoints"]
+                &["hull", "wheels", "seats", "hardpoints", "inside"]
             } else {
                 &[]
             };
             form.fields(ui, "", fields, skip);
         }
         Some(path) => {
-            let list = path.split(['.', '[']).next().unwrap_or("");
+            let room = path.strip_prefix("inside.").and_then(|path| {
+                let room = fields.iter().find(|field| field.name == "inside")?;
+                match &room.shape {
+                    Shape::Fields { fields, .. } => Some((fields, path)),
+                    _ => None,
+                }
+            });
+            let (fields, below) = room.unwrap_or((fields, path.as_str()));
+            let list = below.split(['.', '[']).next().unwrap_or("");
             let of = fields.iter().find(|field| field.name == list);
             let item = of.and_then(|field| match &field.shape {
                 Shape::List(item) | Shape::Named(item) => Some(&**item),

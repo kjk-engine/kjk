@@ -214,7 +214,7 @@ pub(crate) fn check(
     let own: Vec<String> = (content.iter().flat_map(|(_, patches)| patches))
         .map(|patch| patch.record.to_string())
         .collect();
-    let mut warnings = vehicles.power_warnings(|id| own.iter().any(|own| own == id));
+    let mut warnings = vehicles.warnings(|id| own.iter().any(|own| own == id));
     for own in mods {
         let loose = session::mod_space::loose_claims(&own.manifest.space, &vehicles, &universe);
         warnings.extend(loose);
