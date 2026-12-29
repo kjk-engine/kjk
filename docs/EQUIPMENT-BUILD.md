@@ -335,21 +335,27 @@ No limit is ever loosened. A fault is repaired in the shared tools and not on a 
 
 The game does this in the same order. `Settle` first moves an arm out of the naked body, and the turn of `arms_out` then comes on top. The two turns add up.
 
-`build.py`, `bind.py` and `light.py` read other poses, in which the feet and the arms stay as the clip has them. These come from the older program in `equipment/pose_kit`. The shape of the finished garments was made with them.
+`build.py`, `bind.py` and `light.py` read a set of their own, which comes from the program in `equipment/pose_kit`. On a body with helper bones, both sets are the same. `new_body.py` then copies the program from `pose_play` into `pose_kit`, because the older program does not know the helper bones. So the bones of a plate are chosen with the corrected feet and arms too, and new poses can change them. Only on a body without helper bones do these three steps read the poses as the clip has them.
 
 | Poses | Program | File in `equipment/fitting/cache` | Read by |
 |---|---|---|---|
-| As the game draws them | `equipment/pose_play/bin/posedump.exe` | `play_<number of the clips>_<commit>/motion_<gender>.npz` | `check.py` |
-| As the clip has them | `equipment/pose_kit/bin/posedump.exe` | `clips_<number of the clips>/motion_<gender>.npz` | `build.py`, `bind.py`, `light.py` |
+| For the test | `equipment/pose_play/bin/posedump.exe` | `play_<number of the clips>_<commit>/motion_<gender>.npz` | `check.py` |
+| For the shape | `equipment/pose_kit/bin/posedump.exe` | `clips_<number of the clips>/motion_<gender>.npz` | `build.py`, `bind.py`, `light.py` |
+| A few for the fitter | `bin/posedump.exe` in the agent kit | `motion_<gender>.npz` | the fitter, and all steps for the names of the bones |
 
-`equipment/pose_play/engine.json` names the commit that the program was built from. The present one is `fcfbd890d` of the branch `merge/characters`. The commit is also a part of the name of the pose files, so it is always known which state was tested. A change of the poses makes the step `check` of every garment due.
+`equipment/pose_play/engine.json` names the commit that the program was built from. The commit is also a part of the name of the folder `play_…`, so it is always known which state was tested.
+
+**The other two sets do not have the commit in their names.** A new `posedump.exe` alone does not renew them. The shape of a garment would then come from the old motion and its test from the new one, and nothing would report this. The steps below throw these files away for that reason.
 
 The poses have to come from the same state of `body_motion` and `asset_ja` as the game that players get. To renew them after a change of these crates, do the following.
 
 1. Build the program from a clean checkout of the branch that the game is built from, with `cargo build --release -p motion_audit --example posedump`. The result is `target/release/examples/posedump.exe`.
 2. Copy it to `equipment/pose_play/bin`, and write the full number of the commit into `equipment/pose_play/engine.json`.
-3. Run the test of one garment for the man and of one for the woman. The first test for each body makes the pose file. This takes about a minute and works only on Windows. The other machines need the finished pose files and `engine.json`.
-4. Run the step `check` of every garment again.
+3. Delete `clips_*/motion_*.npz` and `motion_*.npz` in `equipment/fitting/cache`, and run `new_body.py poses`. It puts the new program into the other two folders and makes all three sets for both bodies. This takes a few minutes and works only on Windows. The other machines need the finished pose files and `engine.json`.
+4. Look at the dates of the files in `clips_*`. Both have to be new before a garment is built.
+5. Build every garment again with `rebuild.py`. All steps that read the poses are due, from `build` to `check`.
+
+When a new body comes at the same time, do steps 1 and 2 first and then follow the next section. `rebuild.py --body` throws away the poses of each body that has changed. The files of a body that has not changed stay old, so do step 4 there too.
 
 ### A new body
 

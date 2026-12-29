@@ -3,7 +3,8 @@
 `played` gives the poses that `check.py` looks at. They come from `posedump.exe` in `pose_play`, which plays each clip as the game
 does and corrects the feet and the arms with the program of the game (`body_motion`). `pose_play/engine.json` names the commit that
 it was built from. `docs/EQUIPMENT-BUILD.md` says how it is built. The steps that make the shape of a garment (`build.py`, `bind.py`
-and `light.py`) still read the older poses of `clips.motion`, in which the arms and the feet are not corrected.
+and `light.py`) read the poses of `clips.motion`. On a body with helper bones these are the same, because `new_body.py` gives both
+folders the same program. They have no commit in their name, so a new program alone does not renew them.
 
 The turn works as in `crates/character_gen/src/arms_out.rs`.
 
