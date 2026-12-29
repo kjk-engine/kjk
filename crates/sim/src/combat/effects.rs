@@ -542,8 +542,9 @@ pub fn end_power(fighter: &mut Fighter, power: Power, now: u64, shapes: &Shapes)
     }
 }
 
-/// The extra attacks a round speed gives a fighter at `now` (Knight 1,
-/// Master 2): each adds `EXTRA_ATTACK_PERCENT` to a weapon hit's budget
+/// The extra attacks a round that Speed and scripts' effects add at `now`
+/// (Knight Speed 1, Master Speed 2), at most `lasting.attacks_most` in all,
+/// as in both games: each adds `EXTRA_ATTACK_PERCENT` to a weapon hit's budget
 /// (`extra_attack_damage`).
 pub fn extra_attacks(force: &ForceState, effects: &Effects, now: u64) -> i32 {
     extra_attacks_with_rules(force, effects, now, &rules::DEFAULTS)
@@ -561,7 +562,8 @@ pub fn extra_attacks_with_rules(
         0 => 0,
         level => book.force_effects.speed.attacks[level - 1],
     };
-    speed + effects.sum(Modifies::Attacks, now)
+    let most = book.force_effects.lasting.attacks_most;
+    (speed + effects.sum(Modifies::Attacks, now)).min(most)
 }
 
 /// A weapon hit's `damage` (hundredths) with `extra` extra attacks a round
@@ -596,7 +598,8 @@ pub fn kotor_multiplier_with_rules(
     book: &rules::RuleBook,
 ) -> f32 {
     let effects = &fighter.effects;
-    if fighter.force.speed_until <= now || !effects.scripted(Power::Speed, now) {
+    let toggled = fighter.force.speed_until > now && effects.scripted(Power::Speed, now);
+    if !toggled && !effects.scripted_speed(now) {
         return multiplier;
     }
     let ja = book.force.speed.scale * effects.speed_factor_with_rules(now, false, book);

@@ -5744,15 +5744,15 @@ fn duel_rules() {
 
 /// TSL's Force rules (`kjk sim probes --only "tsl force"`): the Forms, a
 /// power's cost by alignment and the room's Force rating, Force point
-/// regeneration, and the powers each class is granted. Five checks of the
+/// regeneration, and the powers each class is granted. Six checks of the
 /// Force rebalance's powers join them: single lightning and drain strikes,
-/// one charge for a scripted grip, the ranges, Speed's damage and a scripted
-/// Force Armor. The sim alone (proposed 2026-11-17, awaiting approval; the
+/// one charge for a scripted grip, the ranges, Speed's damage, Speed beside
+/// Force Enlightenment and a scripted Force Armor. The sim alone (proposed 2026-11-17, awaiting approval; the
 /// rebalance's checks proposed 2026-11-29).
 #[test]
 fn tsl_force() {
     approved_tests::init_stage_plugins();
-    probed("tsl force", &sim_probes::force_probes::probes(), 24);
+    probed("tsl force", &sim_probes::force_probes::probes(), 25);
 }
 
 /// Force powers in Classic combat (`kjk sim probes --only "classic force"`).
@@ -6597,7 +6597,8 @@ fn medpac_hits() {
 /// 2's costs, names, icons and levels, KOTOR 1's own data and rules unchanged, a
 /// mod's row 132 with KOTOR 2's rows lent after it, and a KOTOR 1 Jedi casting
 /// Force Barrier, Battle Meditation and Force Scream through KOTOR 2's
-/// script. Needs `--features rig` and both installs.
+/// script. A KOTOR 2 Jedi casts Force Enlightenment and Force Speed in every
+/// order and never has more than 2 extra attacks. Needs `--features rig` and both installs.
 /// (proposed 2026-11-17, awaiting approval)
 #[test]
 fn kotor2_powers_in_kotor1() {
@@ -6605,7 +6606,7 @@ fn kotor2_powers_in_kotor1() {
     #[cfg(not(feature = "rig"))]
     println!("kotor2_powers_in_kotor1 skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("kotor2 powers", &kjk::probes::kotor2_powers(), 11);
+    probed("kotor2 powers", &kjk::probes::kotor2_powers(), 12);
 }
 
 /// KOTOR 2's feats in KOTOR 1 (`kjk::probes::kotor2_feats`, `kjk sim

@@ -271,6 +271,14 @@ pub fn toggled(spell: u16) -> Option<(Power, u8)> {
         .filter(|(power, _)| matches!(power, Power::Speed | Power::Protect | Power::Absorb))
 }
 
+/// Whether the movement effects of `spell` are Force Speed's: a speed power
+/// cast by itself, or the Speed that KOTOR 2's Force Enlightenment casts
+/// with its own row.
+fn moves_as_speed(spell: u16) -> bool {
+    spell == super::spells::FORCE_POWER_FORCE_ENLIGHTENMENT
+        || toggled(spell).is_some_and(|(of, _)| of == Power::Speed)
+}
+
 fn fury_video(spell: u16) -> Option<u16> {
     match spell {
         164 | 271 => Some(7),
@@ -508,7 +516,7 @@ impl Effects {
         let percent: i32 = self
             .counted(now)
             .filter(|l| l.modifies == Modifies::Speed)
-            .filter(|l| own_speed || !toggled(l.spell).is_some_and(|(of, _)| of == Power::Speed))
+            .filter(|l| own_speed || !moves_as_speed(l.spell))
             .map(|l| i32::from(l.amount))
             .sum();
         let lasting = &book.force_effects.lasting;
@@ -518,6 +526,13 @@ impl Effects {
     pub fn scripted(&self, power: Power, now: u64) -> bool {
         self.running(now)
             .any(|l| toggled(l.spell).is_some_and(|(of, _)| of == power))
+    }
+
+    /// Whether a script's movement effect of Force Speed runs at `now`, from
+    /// a speed power or from Force Enlightenment.
+    pub fn scripted_speed(&self, now: u64) -> bool {
+        self.running(now)
+            .any(|l| l.modifies == Modifies::Speed && moves_as_speed(l.spell))
     }
 
     pub fn poison_immune(&self, now: u64) -> bool {
