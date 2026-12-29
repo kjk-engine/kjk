@@ -737,7 +737,22 @@ name = "Port"
 galaxy = "my_mod:galaxy/reach"
 galaxy_km = [0, 0, 0]
 stars = ["my_mod:body/port_sun"]
+
+[[records]]
+record = "my_mod:body/port_sun"
+[records.fields]
+name = "Port's Sun"
+kind = "star"
+radius_km = 690_000
 ```
+
+A project can also play without the planets of KOTOR and TSL and without the star systems of
+kjk. Its galaxy then has the field `replaces_others = true`. The game leaves out every star system
+that is in no galaxy with this field. The planets, stations, areas, ports, lanes, points of
+interest, markets and ships of these star systems are left out too. A star system of the games
+stays when the project writes its own galaxy into the field `galaxy` of that system. A lane from a
+star system that stays to one that is left out is an error, and `kjk mod check` names it. The
+sample projects `samples/projects/frontier` and `samples/projects/gatelanes` have such a galaxy.
 
 A galaxy has far more star systems than a computer can hold. The game therefore makes only
 those that a ship can reach. A ship with a player on board has charts. They name the sector

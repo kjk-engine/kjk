@@ -64,7 +64,8 @@ fn broken_file(error: CatalogError) -> RecordProblem {
 /// The generators in `plugins` fill the galaxies that name one, and the galaxies can name
 /// the travel rules in it. `kept` says how the galaxies of a running game came to be. The
 /// catalog has the systems of every sector in it, and it is empty when a new game starts.
-/// When a mod has a record with the id of a generated one, the generated one is left out.
+/// When a mod has a record with the id of a generated one, the generated one is left out. A galaxy
+/// with the field `replaces_others` leaves out the star systems of all others.
 ///
 /// The catalogue of a galaxy with a generator grows while the game runs
 /// ([`UniverseCatalog::charted`]).
@@ -76,12 +77,13 @@ pub fn universe(
 ) -> Result<UniverseCatalog, Vec<RecordProblem>> {
     let kinds = space_api::records::schemas().map(|(kind, _)| kind);
     catalog_of(records, &kinds, |read| {
-        let catalog = universe_of(read, vehicles, plugins, kept)?;
+        let read = space_api::without_replaced(read);
+        let catalog = universe_of(&read, vehicles, plugins, kept)?;
         let catalog = catalog.with_map_rows(|record, field| is_changed(records, record, field));
         if catalog.generated_galaxies().next().is_none() {
             return Ok(catalog);
         }
-        let (read, vehicles, plugins) = (read.to_vec(), vehicles.clone(), plugins.clone());
+        let (read, vehicles, plugins) = (read.into_owned(), vehicles.clone(), plugins.clone());
         let first = catalog.clone();
         Ok(catalog.growing(move |kept| {
             let grown = universe_of(&read, &vehicles, &plugins, kept).map_err(|errors| {

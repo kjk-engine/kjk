@@ -31,6 +31,7 @@ mod market;
 mod objects;
 mod orbit;
 pub mod records;
+mod replaced;
 mod settle;
 mod traffic;
 mod travel;
@@ -57,6 +58,7 @@ pub use market::{
 pub use objects::{MOST_OBJECTS_AT_POI, PlacedObject};
 pub use orbit::{Orbit, Spin};
 pub use record_types::{CatalogError, FieldError, ShownText};
+pub use replaced::without_replaced;
 pub use traffic::{
     Fight, FightRules, Fighter, Fleet, FleetShip, Helper, Skies, Stay, Traffic, TrafficDef,
     TrafficEvent, TrafficStep,

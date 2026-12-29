@@ -6,6 +6,8 @@ schema = 1
 record = "frontier:galaxy/reach"
 [records.fields]
 name = "The Reach"
+# The planets of KOTOR 2 and the star systems of kjk are not in this game.
+replaces_others = true
 generator = "kjk.space:frontier"
 generator_version = 1
 seed = 4_207

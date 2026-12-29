@@ -1,6 +1,7 @@
 //! Checks of the star systems: the one that comes with kjk, those of a mod and
 //! those that a generator makes up.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use record::{ContentRecords, list_problems, parse_record_toml};
@@ -240,6 +241,7 @@ pub fn probes() -> Checks {
         ("wrong records of space are named", wrong()),
         ("a mod's planet is on the galaxy map", on_map()),
         ("a mod changes a planet of the galaxy map", changed_row()),
+        ("a galaxy takes the place of all others", replaced()),
         ("a generated galaxy", generated()),
         ("the first generator writes the same", versions()),
         ("an old save keeps its own galaxy", old_save()),
@@ -360,6 +362,88 @@ orbit = { radius_km = 200_000, period_days = 20 }
         ));
     }
     Ok(says.join(", "))
+}
+
+/// A project has a galaxy of its own that takes the place of all others. It takes Dantooine over
+/// from the game. A lane to a star system that is gone is named.
+fn replaced() -> Result<String, String> {
+    let own = r#"
+schema = 1
+
+[[records]]
+record = "probe.own:galaxy/home"
+[records.fields]
+name = "Home"
+replaces_others = true
+
+[[records]]
+record = "probe.own:system/hearth"
+[records.fields]
+name = "Hearth"
+galaxy = "probe.own:galaxy/home"
+galaxy_km = [0, 0, 0]
+stars = ["probe.own:body/hearth_sun"]
+
+[[records]]
+record = "probe.own:body/hearth_sun"
+[records.fields]
+name = "Hearth's Sun"
+kind = "star"
+radius_km = 600_000
+
+[[records]]
+record = "kjk.space:system/dantooine"
+[records.fields]
+galaxy = "probe.own:galaxy/home"
+"#;
+    let lane = r#"
+[[records]]
+record = "probe.own:lane/lost"
+[records.fields]
+from = "probe.own:system/hearth"
+to = "kjk.space:system/halvane"
+"#;
+    let mut says = Vec::new();
+    for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
+        let mut records = space_builtin::records()?;
+        records.add(space_kotor::records(game)?)?;
+        let with = |text: &str| -> Result<UniverseCatalog, String> {
+            let patches = parse_record_toml(text, "own.rec.toml")?;
+            catalog(&(records.clone()).with(&[("probe.own".into(), patches)])?)
+        };
+        let before = with(&own.replace("replaces_others = true", ""))?;
+        let after = with(own)?;
+        let names: BTreeSet<&str> = after.systems().map(|one| one.name.as_str()).collect();
+        let wanted = ["kjk.space:system/dantooine", "probe.own:system/hearth"];
+        if names != BTreeSet::from(wanted) {
+            return Err(format!("the star systems are {names:?}"));
+        }
+        let elsewhere = (after.sites())
+            .find(|site| after.place(site.of).map(|at| at.system) != Some(id(wanted[0])));
+        if let Some(site) = elsewhere {
+            return Err(format!("the area {} is still there", site.name));
+        }
+        let galaxies = after.generated_galaxies().count();
+        let left = [after.markets().count(), after.lanes().count(), galaxies];
+        if left != [0; 3] {
+            return Err(format!(
+                "markets, lanes and generated galaxies are left: {left:?}"
+            ));
+        }
+        let lost = with(&format!("{own}{lane}")).err().unwrap_or_default();
+        if !lost.contains("there is no system record `kjk.space:system/halvane`") {
+            return Err(format!("a lane to a system that is gone says: {lost}"));
+        }
+        says.push(format!(
+            "{}: {} star systems became {}, and {} areas became {}",
+            game.key(),
+            before.systems().count(),
+            names.len(),
+            before.sites().count(),
+            after.sites().count()
+        ));
+    }
+    Ok(says.join(". "))
 }
 
 /// The galaxy map shows what the table of the game says about its planets, and what a mod wrote

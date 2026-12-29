@@ -77,6 +77,9 @@ record! {
         economy: Option<String> = None,
         /// What people have in the star systems that the generator makes.
         settled: Option<SettledRecord> = None,
+        /// The game has only this galaxy. All star systems that are in no galaxy with this field
+        /// are left out, with everything in them. A project with a galaxy of its own sets it.
+        replaces_others: bool = false,
     }
 }
 
@@ -132,8 +135,8 @@ record! {
     pub struct SystemRecord {
         /// The name that the player reads.
         name: ShownText,
-        /// The galaxy that the system is in. A system without one is in every
-        /// galaxy that no other mod shuts it out of.
+        /// The galaxy that the system is in. A system without one is in the game as long as no
+        /// galaxy has the field `replaces_others`.
         galaxy: Option<String> = None,
         /// Where the system is in its galaxy, in kilometres.
         galaxy_km: [i64; 3],
