@@ -993,7 +993,7 @@ pub fn tangents(normals: &[[f32; 3]], contact: &[f32]) -> Vec<[f32; 4]> {
 
 /// `work` for every number below `count`, on every core, `chunk` numbers
 /// at a time, in order.
-pub(crate) fn on_all_cores<T: Send>(
+pub fn on_all_cores<T: Send>(
     count: usize,
     chunk: usize,
     work: impl Fn(usize) -> T + Sync,

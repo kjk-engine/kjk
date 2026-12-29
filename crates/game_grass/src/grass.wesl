@@ -548,7 +548,8 @@ struct ShapeVertex {
     // vertices share, y the share of the frond's turn it takes, z how much
     // it flutters, w how far along the frond it is.
     motion: vec4<f32>,
-    // xyz its frond's root, as `place`.
+    // xyz its frond's root, as `place`, and w its way to its place in the
+    // plant's simple form (packed, `far_way`).
     root: vec4<f32>,
     // On a stiff blade, xyz the point of its stem it hangs from, as
     // `place`, and w the share of the frond's turn that point takes; w
@@ -593,7 +594,8 @@ struct ShapeList {
     counts: vec4<u32>,
     // The flora's wind (`flora::Wind`): x and y the distances (metres) over
     // which each plant's own motion fades out, z how strongly the plants
-    // past them lean with the gusts against the near ones.
+    // past them lean with the gusts against the near ones, w the longest
+    // way of a corner to its place in the simple form (`far_way`).
     wind: vec4<f32>,
     kinds: array<Kind, 32>,
     vertices: array<ShapeVertex>,
@@ -626,7 +628,8 @@ const HAS_LEAF_MAPS: u32 = 8u;
 // A vertex of one plant of one of the cull's lists (`flora_cull.rs`): the
 // vertex's number in its shape, and the plant's entry in the list, its
 // number in the patch's tuft list with `FAR_CARD` set when the plant is
-// drawn as its far flat card.
+// drawn as its far flat card, and from bit `FORM_SHIFT` on how far it has
+// changed to its simple form, of `FORM_WHOLE`.
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
     @builtin(vertex_index) vertex_index: u32,
@@ -634,6 +637,9 @@ struct Attributes {
 }
 
 const FAR_CARD: u32 = 0x80000000u;
+const FORM_SHIFT: u32 = 23u;
+const FORM_WHOLE: u32 = 255u;
+const TUFT_NUMBER: u32 = 0x7fffffu;
 
 // How much a shaped tuft differs from the next: its height by up to
 // `TUFT_TALLER` either way, its lean by up to `TUFT_LEAN` (across, as a
@@ -720,6 +726,13 @@ fn unfold(bits: u32) -> vec3<f32> {
     return normalize(n);
 }
 
+/// A corner's way to its place in its plant's simple form
+/// (`grass_blades`'s `far_bits`), in the units of `ShapeVertex::place`.
+fn far_way(bits: u32) -> vec3<f32> {
+    let steps = vec3<u32>(bits & 1023u, (bits >> 10u) & 1023u, (bits >> 20u) & 1023u);
+    return (vec3<f32>(steps) / 511.0 - vec3<f32>(1.0)) * shape_list.wind.w;
+}
+
 /// Four numbers from 0 to 1 that stay with the tuft at `base`.
 fn tuft_dice(base: vec3<f32>) -> vec4<f32> {
     var h = vec4<u32>(bitcast<vec3<u32>>(base), 0x9e3779b9u);
@@ -751,12 +764,19 @@ fn light_way_of(bits: u32) -> vec3<f32> {
 fn vertex_of(a: Attributes) -> Vertex {
     let per = max(shape_list.counts.x, 1u);
     let far = (a.tuft & FAR_CARD) != 0u;
-    let tuft = tuft_list[min(a.tuft & ~FAR_CARD, max(arrayLength(&tuft_list), 1u) - 1u)];
+    let tuft = tuft_list[min(a.tuft & TUFT_NUMBER, max(arrayLength(&tuft_list), 1u) - 1u)];
     let corner_index = min(a.vertex_index, per - 1u);
     let bits = bitcast<u32>(tuft.place.w);
     let variant = bits & 31u;
     let shape = min(bits >> 5u, max(shape_list.counts.y, 1u) - 1u);
-    let corner = shape_list.vertices[shape * per + corner_index];
+    var corner = shape_list.vertices[shape * per + corner_index];
+    let form = f32((a.tuft >> FORM_SHIFT) & FORM_WHOLE) / f32(FORM_WHOLE);
+    if form > 0.0 {
+        corner.place = vec4<f32>(
+            corner.place.xyz + form * far_way(bitcast<u32>(corner.root.w)),
+            corner.place.w,
+        );
+    }
     let kind = shape_list.kinds[variant];
     let flags = kind.info.y;
     let quad = grass.shape.x;
@@ -1175,7 +1195,8 @@ fn swayed(world_from_local: mat4x4<f32>, vertex: Vertex, base: vec3<f32>, eye: v
         world_from_local,
         vec4<f32>(position, 1.0)
     ).xyz;
-    if sways {
+    // A plant that turns by its fronds is not pushed as well.
+    if sways && vertex.lean > 0.0 {
         let push = pushed(base, eye, vertex.sway, seconds) * vertex.lean;
         world.x += push.x;
         world.z += push.y;
@@ -1337,6 +1358,48 @@ fn change_in(in: Varyings) -> f32 {
 fn hang_fade(dist: f32) -> f32 {
     return 1.0 - smoothstep(sqrt(grass.shape.z), sqrt(grass.shape.y), dist);
 }
+
+// How far (radians) a hanging strand turns downwind in the strongest gust, and
+// how far it swings by itself, in a wind of strength 1. `hanging_strands.rs`'s
+// `SWING_MOST` is the most both can reach.
+const HANG_GUST: f32 = 0.11;
+const HANG_OWN: f32 = 0.05;
+// A gust reaches a point this many seconds later for each metre it hangs free.
+const HANG_LAG_S: f32 = 0.22;
+// The share of the wind that is left where a strand sees no sky.
+const HANG_SHELTERED: f32 = 0.35;
+
+/// How far (radians) a hanging plant turns off its place at rest at the point
+/// `rest` (game space), x and y the way it swings. `free` is how far it hangs
+/// from where it is held, 0 on the rock, which stays still. `host` is the way
+/// the rock faces, into which it never swings, `seed` a number of the strand's
+/// own and `sky` how much of the sky it sees.
+fn hang_turn(rest: vec3<f32>, host: vec3<f32>, free: f32, seed: f32, sky: f32, seconds: f32) -> vec2<f32> {
+    let strength = length(grass.wind.xy);
+    if free <= 0.0 || strength <= 1e-4 {
+        return vec2<f32>(0.0);
+    }
+    let way = grass.wind.xy / strength;
+    let later = seconds - HANG_LAG_S * free;
+    let gust = gust_at(rest, later);
+    let phase = later * (1.3 + 0.7 * seed) + 6.2831853 * fract(seed * 7.31);
+    let own = HANG_OWN * (0.4 + 0.6 * gust);
+    let along = HANG_GUST * (0.25 + 0.75 * gust) + own * sin(phase);
+    let across = 0.6 * own * sin(1.37 * phase + 2.1);
+    var turn = (way * along + vec2<f32>(-way.y, way.x) * across)
+        * (min(strength, FROND_STRONGEST) * mix(HANG_SHELTERED, 1.0, sky));
+    let level = dot(host.xy, host.xy);
+    if level > 0.01 {
+        turn -= host.xy * (min(dot(turn, host.xy), 0.0) / level);
+    }
+    return turn;
+}
+
+/// How far (game space, metres) such a turn moves a point that hangs `free`
+/// metres: aside, and up by what keeps its length.
+fn hang_swing(turn: vec2<f32>, free: f32) -> vec3<f32> {
+    return vec3<f32>(turn * free, 0.5 * dot(turn, turn) * free);
+}
 }
 
 @if(GRASS_STRAND) {
@@ -1389,12 +1452,11 @@ struct StrandRibbon {
 }
 
 fn strand_ribbon(world_from_local: mat4x4<f32>, a: Attributes, eye: vec3<f32>, seconds: f32) -> StrandRibbon {
-    // `seconds` is unused in Step 3 (bare strands without sway) and drives
-    // wind sway in Step 5 with identical math in prepass and main pass.
-    let _unused_t = seconds;
+    let free = a.info.w;
+    let turn = hang_turn(a.position, a.rock_radius.xyz, free, a.info.z, a.color_sky.w, seconds);
     let center = mesh_functions::mesh_position_local_to_world(
         world_from_local,
-        vec4<f32>(a.position, 1.0),
+        vec4<f32>(a.position + hang_swing(turn, free), 1.0),
     ).xyz;
     let raw_t = (world_from_local * vec4<f32>(a.tangent_dir, 0.0)).xyz;
     let tangent = select(vec3<f32>(0.0, -1.0, 0.0), normalize(raw_t), dot(raw_t, raw_t) > 1e-8);
@@ -1429,6 +1491,21 @@ fn strand_ribbon(world_from_local: mat4x4<f32>, a: Attributes, eye: vec3<f32>, s
 }
 
 @if(GRASS_HANG_LEAF) {
+// The leaf's number in a list of the cull (`flora_cull.wesl`).
+const HANG_NUMBER: u32 = 0x7fffffu;
+// The cluster's size beside its number (`flora_cull.wesl`'s `LEAF_SIZES`).
+const HANG_SIZE_SHIFT: u32 = 23u;
+const HANG_SIZES: f32 = 127.0;
+// How far a culled cluster hangs free is the whole part of `pack.w`, in these
+// steps of a metre.
+const HANG_FREE_STEPS: f32 = 100.0;
+// The same number for a plant that is hung whole: each of its corners hangs by
+// its own depth.
+const HANG_WHOLE_M: f32 = 10.0;
+// A corner of such a plant that is this far (metres) off its host moves freely.
+// One that lies on the host stays still.
+const HANG_OFF_HOST_M: f32 = 0.1;
+
 struct HangLeafVert {
     pos_sway: vec4<f32>,
     norm_shade: vec4<f32>,
@@ -1450,10 +1527,19 @@ struct HangLeafInstance {
 @group(constants::MATERIAL_BIND_GROUP) @binding(12) var relief_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(13) var leaf_maps_texture: texture_2d<f32>;
 
+@if(HANG_CULLED) {
+// `flora_cull.rs` draws the leaves that are kept: `slot` is a leaf's number
+// among its entity's, and the vertex index is its corner among the shapes'.
+struct Attributes {
+    @builtin(vertex_index) vertex_index: u32,
+    @location(0) slot: u32,
+}
+} @else {
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
     @builtin(vertex_index) vertex_index: u32,
     @location(0) slot: f32,
+}
 }
 
 @if(PREPASS_PIPELINE) {
@@ -1477,6 +1563,8 @@ struct Varyings {
     @location(7) shade_along: vec2<f32>,
     // The way the wall behind it faces.
     @location(8) @interpolate(flat) host: vec3<f32>,
+    // Its place at rest, so its colours do not wander as it swings.
+    @location(9) rest: vec3<f32>,
 }
 }
 
@@ -1494,31 +1582,73 @@ struct HangLeafPos {
     touching: f32,
     fade: f32,
     host: vec3<f32>,
+    // Its number in its chunk, which its colour is picked with.
+    number: f32,
+    // Its place at rest in the world, which its colour is picked with too.
+    rest: vec3<f32>,
+    // Its place the frame before in the scene root's space.
+    before: vec3<f32>,
 }
 
+@if(!HANG_CULLED) {
 /// A leaf chunk's corner: its vertex counted from the chunk mesh's first
 /// vertex. Chunks of one size class share one mesh (`leaf_size_class`), so
 /// the mesh's own vertices hold nothing the shader reads.
 fn leaf_corner_of(a: Attributes) -> u32 {
     return a.vertex_index - mesh_bindings::mesh[a.instance_index].first_vertex_index;
 }
+}
 
-fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32) -> HangLeafPos {
+/// The leaves' world from their local space, this frame's and the last
+/// frame's. A culled draw has no number of a Bevy mesh to look it up with.
+fn leaf_world(a: Attributes) -> mat4x4<f32> {
+@if(HANG_CULLED) {
+    return clock_list.world_from_local;
+} @else {
+    return mesh_functions::get_world_from_local(a.instance_index);
+}
+}
+
+fn leaf_world_before(a: Attributes) -> mat4x4<f32> {
+@if(HANG_CULLED) {
+    return clock_list.previous_world_from_local;
+} @else {
+    return mesh_functions::get_previous_world_from_local(a.instance_index);
+}
+}
+
+fn no_leaf() -> HangLeafPos {
+    return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0));
+}
+
+fn hang_leaf_of(world_from_local: mat4x4<f32>, a: Attributes) -> HangLeafPos {
+@if(HANG_CULLED) {
+    var inst = hang_leaves[a.slot & HANG_NUMBER];
+    let size = a.slot >> HANG_SIZE_SHIFT;
+    if size != 0u {
+        inst.anchor_scale.w *= f32(size) / HANG_SIZES;
+    }
+    return hang_leaf_eval(world_from_local, inst, hang_leaf_shapes.verts[a.vertex_index], inst.rock_len.w, floor(inst.pack.w) / HANG_FREE_STEPS);
+} @else {
+    let vertex_index = leaf_corner_of(a);
     let max_c = max(hang_leaf_shapes.counts.x, 1u);
     let inst_idx = vertex_index / max_c;
     let corner = vertex_index - inst_idx * max_c;
     // The piece's mesh is drawn for its size class, so corners past its own
     // clusters collapse to degenerate zero triangles (`leaf_size_class`).
     if inst_idx >= arrayLength(&hang_leaves) {
-        return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0));
+        return no_leaf();
     }
     let inst = hang_leaves[inst_idx];
     let variant = min(u32(floor(inst.pack.w)), max(hang_leaf_shapes.counts.y, 1u) - 1u);
-    let v = hang_leaf_shapes.verts[variant * max_c + corner];
+    return hang_leaf_eval(world_from_local, inst, hang_leaf_shapes.verts[variant * max_c + corner], f32(inst_idx), 0.0);
+}
+}
 
+fn hang_leaf_eval(world_from_local: mat4x4<f32>, inst: HangLeafInstance, v: HangLeafVert, number: f32, free: f32) -> HangLeafPos {
     // Trailing padded corners of shorter variants collapse to degenerate zero triangles.
     if dot(v.norm_shade.xyz, v.norm_shade.xyz) < 1e-6 {
-        return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0, 1.0, 0.0));
+        return no_leaf();
     }
 
     let y_dir = normalize(inst.y_along.xyz);
@@ -1526,7 +1656,13 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32) -> HangLeafP
     let x_dir = normalize(cross(y_dir, z_dir));
     let scale = inst.anchor_scale.w;
     let local_off = (x_dir * v.pos_sway.x + y_dir * v.pos_sway.y + z_dir * v.pos_sway.z) * scale;
-    let local_pos = inst.anchor_scale.xyz + local_off;
+    let local_rest = inst.anchor_scale.xyz + local_off;
+    let sky = fract(inst.pack.w);
+    let local_pos = local_rest + leaf_swing(inst, local_off, free, sky, clock_list.now.x);
+    var before = local_pos;
+@if(MOTION_VECTOR_PREPASS) {
+    before = local_rest + leaf_swing(inst, local_off, free, sky, clock_list.now.y);
+}
     let local_n = normalize(x_dir * v.norm_shade.x + y_dir * v.norm_shade.y + z_dir * v.norm_shade.z);
 
     let world = mesh_functions::mesh_position_local_to_world(
@@ -1536,7 +1672,10 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32) -> HangLeafP
     let world_n = normalize((world_from_local * vec4<f32>(local_n, 0.0)).xyz);
     let dist = length(view.world_position - world);
     let fade = hang_fade(dist);
-    let sky = fract(inst.pack.w);
+    let rest = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(local_rest, 1.0),
+    ).xyz;
     return HangLeafPos(
         local_pos,
         world,
@@ -1550,7 +1689,30 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32) -> HangLeafP
         inst.z_touch.w,
         fade,
         inst.rock_len.xyz,
+        number,
+        rest,
+        before,
     );
+}
+
+/// How far (game space) the wind moves a corner of a cluster, `local_off` from its
+/// anchor on its strand. The anchor moves with the strand, and the cluster turns
+/// about it as one stiff piece, so its full and its simple form move alike.
+///
+/// A plant hung whole bends instead: a corner moves by how far it hangs below its
+/// hold, or stands above it.
+fn leaf_swing(inst: HangLeafInstance, local_off: vec3<f32>, free: f32, sky: f32, seconds: f32) -> vec3<f32> {
+    if free >= HANG_WHOLE_M {
+        let host = inst.rock_len.xyz;
+        // On top of its host, a plant falls over the edge and clears it.
+        let loose = mix(saturate(dot(local_off, host) / HANG_OFF_HOST_M), 1.0, smoothstep(0.5, 0.8, host.z));
+        let depth = abs(local_off.z) * loose;
+        let bend = hang_turn(inst.anchor_scale.xyz, host, depth, inst.pack.z, sky, seconds);
+        return vec3<f32>(bend * depth, -0.5 * dot(bend, bend) * local_off.z * loose);
+    }
+    let turn = hang_turn(inst.anchor_scale.xyz, inst.rock_len.xyz, free, inst.pack.z, sky, seconds);
+    let about = vec3<f32>(turn.y, -turn.x, 0.0) * smoothstep(0.0, 0.15, free);
+    return hang_swing(turn, free) + cross(about, local_off);
 }
 }
 
@@ -1705,9 +1867,8 @@ fn fragment(in: Varyings) {
 @if(GRASS_HANG_LEAF) {
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
-    let v_idx = leaf_corner_of(attributes);
-    let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
-    let h = hang_leaf_eval(world_from_local, v_idx);
+    let world_from_local = leaf_world(attributes);
+    let h = hang_leaf_of(world_from_local, attributes);
     var out: Varyings;
     if h.fade <= 0.0 {
         out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -1718,11 +1879,10 @@ fn vertex(attributes: Attributes) -> Varyings {
     out.fade = h.fade;
 @if(MOTION_VECTOR_PREPASS) {
     out.world_position = h.world;
-    let previous_from_local = mesh_functions::get_previous_world_from_local(attributes.instance_index);
-    // The leaf holds still, but the scene's root may move.
+    let previous_from_local = leaf_world_before(attributes);
     out.previous_world_position = mesh_functions::mesh_position_local_to_world(
         previous_from_local,
-        vec4<f32>(h.local, 1.0),
+        vec4<f32>(h.before, 1.0),
     ).xyz;
 }
     return out;
@@ -2670,9 +2830,8 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 @if(GRASS_HANG_LEAF) {
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
-    let v_idx = leaf_corner_of(attributes);
-    let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
-    let h = hang_leaf_eval(world_from_local, v_idx);
+    let world_from_local = leaf_world(attributes);
+    let h = hang_leaf_of(world_from_local, attributes);
     var out: Varyings;
     if h.fade <= 0.0 {
         out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -2688,9 +2847,10 @@ fn vertex(attributes: Attributes) -> Varyings {
         world_from_local,
         vec4<f32>(grass.origin.xyz, 1.0),
     ).xyz;
-    out.pack = vec4<f32>(h.seed, h.sky, f32(v_idx / max(hang_leaf_shapes.counts.x, 1u)), h.touching);
+    out.pack = vec4<f32>(h.seed, h.sky, h.number, h.touching);
     out.shade_along = vec2<f32>(h.shade, h.along);
     out.host = (world_from_local * vec4<f32>(h.host, 0.0)).xyz;
+    out.rest = h.rest;
     return out;
 }
 
@@ -2764,7 +2924,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     }
 
     // Per-leaf & per-cluster botanical variation + aged/weathered leaves + vein contrast + wall cavity AO.
-    let leaf_cell = floor(in.world_position * 14.0);
+    let leaf_cell = floor(in.rest * 14.0);
     let cell_h = dot(leaf_cell, vec3<f32>(12.9898, 78.233, 37.719));
     let h1 = fract(sin(in.pack.z * 12.9898 + in.pack.x * 78.233 + cell_h * 0.37) * 43758.5453);
     let h2 = fract(sin(in.pack.z * 39.3468 + in.pack.x * 11.135 + cell_h * 0.73) * 24634.6345);

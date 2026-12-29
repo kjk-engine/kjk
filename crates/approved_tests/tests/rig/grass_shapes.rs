@@ -13,7 +13,7 @@ use glam::{Vec2, Vec3, Vec4};
 use kjk_game::flora::{Flora, NONE, Place};
 use kjk_game::grass_blades::{
     FIELD_REACH_M, Fields, SegmentGrid, ShapeVertex, find_fronds, indexed_corners, plant_measures,
-    relief, track_field,
+    relief, simplified, track_field,
 };
 
 #[test]
@@ -79,6 +79,7 @@ fn a_plants_triangles_share_their_corners() {
         frond: Vec4::new(0.5, z, 0.0, z),
         root: Vec3::ZERO,
         stalk: None,
+        far: Vec3::ZERO,
     };
     let mut ribbon = Vec::new();
     for row in 0..4 {
@@ -99,6 +100,175 @@ fn a_plants_triangles_share_their_corners() {
     assert!(holds);
 }
 
+/// A tuft's simple form is the same tuft with fewer, wider blades. A tuft of
+/// 40 blades keeps 10 of them, and a stem with 8 seeds stays and keeps 3 of
+/// the seeds. The simple form hides as much of what is behind it as the full
+/// one, and it stands as high above the ground. The full form, changed all
+/// the way, is the simple form and nothing more, so no eye sees
+/// the change from the one to the other. Every blade still stands on the
+/// ground. A plant that is not made of blades has no simple form.
+/// (proposed 2026-12-28)
+#[test]
+fn a_tufts_simple_form_hides_as_much_with_fewer_blades() {
+    let at = |place: Vec3, stalk: Option<(Vec3, f32)>, frond: f32| ShapeVertex {
+        place,
+        sway: place.z,
+        uv: Vec2::ZERO,
+        shade: 1.0,
+        ground: false,
+        top: false,
+        normal: Some(Vec3::Y),
+        frond: Vec4::new(frond, 0.0, 0.0, 0.0),
+        root: Vec3::ZERO,
+        stalk,
+        far: Vec3::ZERO,
+    };
+    let (mut plant, mut ids) = (Vec::new(), Vec::new());
+    let mut points = 0;
+    // A blade from `root` to `end` that bows in its middle and faces the
+    // way `turn`, as two quads and a tip.
+    let mut blade = |root: Vec3, end: Vec3, turn: f32, wide: f32, stalk, frond| {
+        let middle = |t: f32| root.lerp(end, t) + Vec3::X * (0.05 * t * (1.0 - t));
+        let half = Vec3::new(-turn.sin(), turn.cos(), 0.0) * (0.5 * wide);
+        let p = [
+            middle(0.0) - half,
+            middle(0.0) + half,
+            middle(0.4) - half,
+            middle(0.4) + half,
+            middle(0.7) - half,
+            middle(0.7) + half,
+            end,
+        ];
+        for t in [[0, 1, 3], [0, 3, 2], [2, 3, 5], [2, 5, 4], [4, 5, 6]] {
+            for k in t {
+                plant.push(at(p[k], stalk, frond));
+                ids.push(points + k);
+            }
+        }
+        points += 7;
+    };
+    for k in 0..40 {
+        let (turn, reach) = (k as f32 * 2.4, 0.05 + 0.005 * k as f32);
+        let way = Vec3::new(turn.cos(), turn.sin(), 0.0) * reach;
+        let up = Vec3::Z * (0.6 + 0.01 * (k * 7 % 40) as f32);
+        blade(way, 2.0 * way + up, turn, 0.01, None, k as f32);
+    }
+    blade(Vec3::ZERO, Vec3::Z, 0.0, 0.004, None, 100.0);
+    for k in 0..8 {
+        let from = Vec3::Z * (0.7 + 0.03 * k as f32);
+        let end = from + Vec3::new(0.03, 0.0, 0.04);
+        blade(from, end, k as f32, 0.006, Some((from, 0.8)), 100.0);
+    }
+    let area = |p: [Vec3; 3]| 0.5 * (p[1] - p[0]).cross(p[2] - p[0]).length();
+    let raised = |p: [Vec3; 3]| area(p) * (p[0].z + p[1].z + p[2].z) / 3.0;
+    let full_raised: f32 = plant
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| raised(t.map(|v| v.place)))
+        .sum();
+    let full: f32 = plant
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| area(t.map(|v| v.place)))
+        .sum();
+    let (changed, simple) = simplified(plant.clone(), &ids).expect("a tuft of blades has one");
+    let placed = |v: &ShapeVertex| v.place + v.far;
+    let kept: f32 = simple
+        .iter()
+        .map(|t| area(t.map(|c| placed(&changed[c]))))
+        .sum();
+    let kept_raised: f32 = simple
+        .iter()
+        .map(|t| raised(t.map(|c| placed(&changed[c]))))
+        .sum();
+    let (high, was_high) = (kept_raised / kept, full_raised / full);
+    assert!(
+        (high / was_high - 1.0).abs() < 0.05,
+        "its cover stands {high} high, the full form's {was_high}"
+    );
+    let whole: f32 = changed
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| area([placed(&t[0]), placed(&t[1]), placed(&t[2])]))
+        .sum();
+    // What each form hides, seen from 20 degrees above the ground, as squares
+    // of a grid. A few wide blades look very different from side to side, and
+    // each plant of a field stands at its own turn, so all sides count.
+    let hides = |triangles: &[[Vec3; 3]]| {
+        let mut hidden = 0;
+        for side in 0..24 {
+            let turn = side as f32 * std::f32::consts::TAU / 24.0;
+            let mut grid = vec![false; 400 * 400];
+            let right = Vec3::new(turn.cos(), turn.sin(), 0.0);
+            let back = Vec3::new(-turn.sin(), turn.cos(), 0.0);
+            let seen = |p: Vec3| {
+                let up = p.z * 0.94 + p.dot(back) * 0.34;
+                Vec2::new(p.dot(right), up) * 180.0 + Vec2::splat(110.0)
+            };
+            for t in triangles {
+                let t = t.map(seen);
+                let low = t[0].min(t[1]).min(t[2]).floor();
+                let high = t[0].max(t[1]).max(t[2]).ceil();
+                for y in low.y as usize..=high.y as usize {
+                    for x in low.x as usize..=high.x as usize {
+                        let at = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                        let side = |k: usize| (t[(k + 1) % 3] - t[k]).perp_dot(at - t[k]);
+                        let sides = [side(0), side(1), side(2)];
+                        if sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0) {
+                            grid[y * 400 + x] = true;
+                        }
+                    }
+                }
+            }
+            hidden += grid.iter().filter(|full| **full).count();
+        }
+        hidden as f32
+    };
+    let full_hides = hides(
+        &plant
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| t.map(|v| v.place))
+            .collect::<Vec<_>>(),
+    );
+    let kept_hides = hides(
+        &simple
+            .iter()
+            .map(|t| t.map(|c| placed(&changed[c])))
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        (kept_hides / full_hides - 1.0).abs() < 0.05,
+        "it hides {kept_hides} squares, the full form {full_hides}"
+    );
+    assert!(
+        (whole / kept - 1.0).abs() < 0.01,
+        "the changed plant covers {whole}, its simple form {kept}"
+    );
+    assert!(
+        simple.len() * 5 < plant.len() / 3,
+        "{} triangles of {}",
+        simple.len(),
+        plant.len() / 3
+    );
+    let tips = simple.iter().filter(|t| ids[t[2]] % 7 == 6).count();
+    assert_eq!(tips, 10 + 1 + 3, "blades, the stem and its seeds");
+    for (v, id) in changed.iter().zip(&ids) {
+        if id % 7 < 2 && v.place.z == 0.0 {
+            assert!(placed(v).z.abs() < 1e-6, "a blade left the ground");
+        }
+    }
+    // A fan of three triangles about one point is no blade.
+    let fan: Vec<ShapeVertex> = [0, 1, 2, 0, 2, 3, 0, 3, 4]
+        .map(|k| at(Vec3::new(k as f32, (k * k) as f32, 1.0), None, 0.0))
+        .to_vec();
+    assert!(simplified(fan, &[0, 1, 2, 0, 2, 3, 0, 3, 4]).is_none());
+}
+
 #[test]
 fn each_frond_is_found_and_a_floating_leaf_joins_its_stem() {
     let at = |x: f32, y: f32, z: f32| ShapeVertex {
@@ -112,6 +282,7 @@ fn each_frond_is_found_and_a_floating_leaf_joins_its_stem() {
         frond: Vec4::ZERO,
         root: Vec3::ZERO,
         stalk: None,
+        far: Vec3::ZERO,
     };
     // Two thin fronds from the ground, as strips of two triangles, and
     // a leaf that floats just past the second frond's tip.
@@ -193,6 +364,7 @@ fn a_plant_is_dark_at_its_middle_base_and_lit_at_its_top_and_tips() {
         frond: Vec4::ZERO,
         root: Vec3::ZERO,
         stalk: None,
+        far: Vec3::ZERO,
     };
     let mut ground = at(0.3, 0.0);
     ground.ground = true;
@@ -473,7 +645,8 @@ fn dxun_file_gives_the_plants_the_code_gave() {
         let f = fields[i];
         let chosen = layer.choose(&Place {
             measures: [
-                f.water, f.obstacle, f.path, f.up, lights[i], f.walk, f.gate, f.track, f.across, f.trunk,
+                f.water, f.obstacle, f.path, f.up, lights[i], f.walk, f.gate, f.track, f.across,
+                f.trunk,
             ],
             at: points[i],
             covered: 0.0,

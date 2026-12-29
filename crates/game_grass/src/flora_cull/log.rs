@@ -18,7 +18,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::RenderDevice;
 
-use super::{ARGS_BYTES, CullCpu, CullGpu, MOST_VIEWS};
+use super::{ARGS_BYTES, CpuSet, GpuSet, MOST_VIEWS};
 
 /// The frames between two counts.
 const EVERY: u64 = 60;
@@ -27,7 +27,7 @@ const PASSES: usize = 3;
 const PASS_NAMES: [&str; PASSES] = ["prepass", "main pass", "shadow"];
 
 /// Whether `KJK_FLORA_LOG` is set.
-pub(super) fn on() -> bool {
+pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KJK_FLORA_LOG").is_some())
 }
@@ -36,6 +36,7 @@ pub(super) fn on() -> bool {
 /// which patches were drawn (one bit a patch).
 #[derive(Default)]
 pub(super) struct Issued {
+    patches: usize,
     words: usize,
     draws: Vec<AtomicU32>,
     drawn: Vec<AtomicU64>,
@@ -45,6 +46,7 @@ impl Issued {
     pub(super) fn new(patches: usize) -> Issued {
         let words = patches.div_ceil(64);
         Issued {
+            patches,
             words,
             draws: (0..MOST_VIEWS * PASSES)
                 .map(|_| AtomicU32::new(0))
@@ -53,6 +55,10 @@ impl Issued {
                 .map(|_| AtomicU64::new(0))
                 .collect(),
         }
+    }
+
+    pub(super) fn patches(&self) -> usize {
+        self.patches
     }
 
     /// Counts the patch `patch` drawn with `draws` draws in the phase `P`
@@ -104,6 +110,8 @@ pub(super) struct CullLog {
 }
 
 struct Copied {
+    /// The set's name in the log.
+    what: &'static str,
     buffer: Buffer,
     views: Vec<&'static str>,
     vertices: Vec<u32>,
@@ -119,8 +127,9 @@ struct Copied {
 /// and read back and logged the frame after, with what the frame of the
 /// copy drew.
 pub(super) fn after_cull(
-    gpu: &CullGpu,
-    cpu: &CullCpu,
+    what: &'static str,
+    gpu: &GpuSet,
+    cpu: &CpuSet,
     device: &RenderDevice,
     encoder: &mut CommandEncoder,
     log: &mut CullLog,
@@ -166,16 +175,13 @@ pub(super) fn after_cull(
     let mut patches = vec![(0, 0, 0, 0); cpu.patches.len()];
     for (entity, block) in &cpu.patches {
         if let Some(lists) = gpu.patch_of.get(entity) {
-            patches[lists.index as usize] = (
-                lists.first,
-                lists.count,
-                block.plants.len() as u32,
-                block.longest,
-            );
+            patches[lists.index as usize] =
+                (lists.first, lists.count, block.count(), block.longest);
         }
     }
     log.busy.store(true, Ordering::Release);
     log.copied = Some(Copied {
+        what,
         buffer,
         views: gpu.view_names.clone(),
         vertices: gpu.lists.iter().map(|list| list.vertices).collect(),
@@ -191,6 +197,7 @@ pub(super) fn after_cull(
 fn report(copied: &Copied, (draws, drawn): &(Vec<u32>, Vec<u64>), data: &[u8]) {
     let lists = copied.vertices.len();
     let word = |i: usize| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+    let what = copied.what;
     for (view, name) in copied.views.iter().enumerate() {
         for (pass, pass_name) in PASS_NAMES.iter().enumerate() {
             let at = view * PASSES + pass;
@@ -218,7 +225,7 @@ fn report(copied: &Copied, (draws, drawn): &(Vec<u32>, Vec<u64>), data: &[u8]) {
                 }
             }
             info!(
-                "flora cull: {name} {view} {pass_name}: {kept} plants and {kept_triangles} triangles drawn, at most {kept_corners} corners shaded, before {whole} plants and {padded} triangles, {issued} draws"
+                "{what} cull: {name} {view} {pass_name}: {kept} plants and {kept_triangles} triangles drawn, at most {kept_corners} corners shaded, before {whole} plants and {padded} triangles, {issued} draws"
             );
         }
     }

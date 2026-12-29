@@ -4,8 +4,9 @@
 //!   minimum 1.3 px screen width, prepass depth & TAA motion vectors, room
 //!   lightmaps, contact shadows, and area fog.
 //! - Strand leaf clusters (`Step 4`): 3D leaf clusters from `flora/hanging/`
-//!   pulled on the GPU from compact per-16m-chunk instance buffers + one shared
-//!   variant geometry buffer per kind, with alpha-cutout coverage mips, normal
+//!   pulled on the GPU from one instance buffer per room, lightmap and kind,
+//!   of which `flora_cull` draws only the leaves in view and in reach, + one
+//!   shared variant geometry buffer per kind, with alpha-cutout coverage mips, normal
 //!   maps, roughness-modulated wet sheen, backlit translucency, prepass depth &
 //!   motion vectors, and room/frustum/distance culling.
 //!
@@ -15,6 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use bevy::asset::RenderAssetUsages;
@@ -25,14 +27,22 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use kjk_game::display::Display;
 use kjk_game::hanging::{self, HangingBake, HangingKind, HangingRules, HangingView, ObjVariant};
+use kjk_game::leaf_sheets;
 use kjk_game::scene::{self, Culling, PrimaryScene};
 use kjk_game::shading_file::HangLook;
 use kjk_game::viewer::LoadedScene;
+use kjk_game::wall_shape::on_all_cores;
 
+use crate::flora_cull::{
+    CullBlock, FloraCull, FloraCullGeneration, HANGING, LEAF_SWING_MOST, Leaf, LeafShape, List,
+};
 use crate::{
     ALPHA_TEST, BAKED, CLOCK, FOGGED, GrassMaterial, GrassParams, HANG_ART, HANG_NORMAL,
-    HANG_ROUGH, LIGHTMAPPED, LINEAR_LIGHTMAP, STRAND_INFO, STRAND_MODE_LEAF, STRAND_MODE_STEM,
+    HANG_ROUGH, LIGHTMAPPED, LINEAR_LIGHTMAP, STRAND_INFO, STRAND_MODE_LEAF,
+    STRAND_MODE_LEAF_CULLED, STRAND_MODE_STEM,
 };
+
+pub(crate) mod count;
 
 const LEAF_CHUNK_M: f32 = 16.0;
 const HANG_FAR_M: f32 = 52.0;
@@ -65,7 +75,11 @@ fn footprint(mesh: &ObjVariant) -> Vec<Vec3> {
     let mut samples: Vec<Vec3> = Vec::new();
     for &pos in &mesh.positions {
         let p = Vec3::from_array(pos);
-        if p.z.abs() < 0.033 && samples.iter().all(|q| q.distance_squared(p) > 0.076 * 0.076) {
+        if p.z.abs() < 0.033
+            && samples
+                .iter()
+                .all(|q| q.distance_squared(p) > 0.076 * 0.076)
+        {
             samples.push(p);
         }
     }
@@ -155,11 +169,23 @@ struct GpuLeafInstance {
     z_touch: [f32; 4],
     rock_len: [f32; 4],
     meta: [f32; 4],
+    /// How far it hangs free (`hangs_free`), which the culled leaves take in
+    /// their variant's place in `meta` (`encode_leaf_instances`).
+    free: f32,
 }
 
 impl GpuLeafInstance {
     fn variant(&self) -> usize {
         self.meta[3] as usize
+    }
+
+    /// The sphere round this plant.
+    fn sphere(&self, shape: &Extent) -> (Vec3, f32) {
+        let half = (shape.max - shape.min) * 0.5;
+        (
+            self.extent(shape).0,
+            half.length() * self.anchor_scale[3].abs(),
+        )
     }
 
     /// The box of this plant, turned and scaled as `hang_leaf_eval` in `grass.wesl` does it.
@@ -193,7 +219,154 @@ struct StemTextures {
     rough: Option<Handle<Image>>,
 }
 
+/// Whether each leaf is tested alone on the graphics card (`flora_cull`).
+/// `KJK_HANG_CULL=0` draws whole chunks instead.
+fn culled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KJK_HANG_CULL").map_or(true, |on| on.trim() != "0"))
+}
+
+/// How strongly the hanging plants sway in the area's wind (`KJK_HANG_SWAY`): 1
+/// as the ground's plants do, 0 not at all.
+fn sway() -> f32 {
+    static SWAY: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SWAY.get_or_init(|| {
+        let asked = std::env::var("KJK_HANG_SWAY").ok();
+        let asked = asked.and_then(|sway| sway.trim().parse::<f32>().ok());
+        // Whole chunks are drawn without sway.
+        if culled() {
+            asked.unwrap_or(1.0).max(0.0)
+        } else {
+            0.0
+        }
+    })
+}
+
+/// The most (radians) a hanging plant turns in the wind (`grass.wesl`'s
+/// `hang_turn`): its gust, its own swing along and across the wind, all in the
+/// strongest wind.
+const SWING_MOST: f32 = (0.11 + 0.05 + 0.03) * 1.3;
+
+/// How far (metres) each joint of a strand hangs from where the strand is held:
+/// by its hold, and wherever it rests on the rock. A joint between two such
+/// places is held by both. Joints on the rock are at 0 and stay still.
+fn hangs_free(joints: &[hanging::StrandJoint]) -> Vec<f32> {
+    const ON_ROCK: f32 = 0.5;
+    let place = |k: usize| Vec3::from_array(joints[k].position);
+    let held = |k: usize| k == 0 || joints[k].touching > ON_ROCK;
+    let mut above = vec![0.0f32; joints.len()];
+    for k in 1..joints.len() {
+        if !held(k) {
+            above[k] = above[k - 1] + place(k).distance(place(k - 1));
+        }
+    }
+    let mut free = above;
+    let mut below: Option<f32> = None;
+    for k in (0..joints.len()).rev() {
+        below = if held(k) {
+            Some(0.0)
+        } else {
+            below.map(|below| below + place(k).distance(place(k + 1)))
+        };
+        if let Some(below) = below {
+            free[k] = free[k] * below / (free[k] + below).max(1e-6);
+        }
+        // The cull knows no larger swing.
+        free[k] = free[k].min(LEAF_SWING_MOST / SWING_MOST);
+    }
+    free
+}
+
+/// The variants' triangles as numbers of the corners in the kind's shape
+/// buffer, where equal corners of a variant share the first one's number,
+/// and each variant's list, then each variant's list of its simple form.
+struct LeafForms {
+    indices: Vec<u32>,
+    lists: Vec<List>,
+    /// The width of each variant's leaves (metres), and whether they are strips.
+    wide: Vec<(f32, bool)>,
+    /// The simple forms' corners (`build_leaf_shape_buffer`).
+    simple: Vec<(usize, usize, Vec3)>,
+}
+
+impl LeafForms {
+    /// The plants stand about `scale` times as large as the variants. `simplified`
+    /// holds the meshes done for other kinds.
+    fn of(variants: &[ObjVariant], scale: f32, simplified: &leaf_sheets::Meshes) -> LeafForms {
+        let max_corners = variants
+            .iter()
+            .map(|v| v.positions.len())
+            .max()
+            .unwrap_or(0);
+        let mut simple = Vec::new();
+        let mut indices = Vec::new();
+        let mut lists = Vec::new();
+        let (mut simple_lists, mut wide) = (Vec::new(), Vec::new());
+        for (number, variant) in variants.iter().enumerate() {
+            let first = indices.len() as u32;
+            let mut own: HashMap<[u32; 9], u32> = HashMap::new();
+            for corner in 0..variant.positions.len() {
+                let ([x, y, z], [i, j, k], [u, v]) = (
+                    variant.positions[corner],
+                    variant.normals[corner],
+                    variant.uvs[corner],
+                );
+                let bits = [x, y, z, i, j, k, u, v, variant.sway[corner]].map(f32::to_bits);
+                let at = (number * max_corners + corner) as u32;
+                indices.push(*own.entry(bits).or_insert(at));
+            }
+            lists.push(List {
+                vertices: variant.positions.len() as u32,
+                capacity: 0,
+                first,
+                corners: own.len() as u32,
+            });
+            let mesh = leaf_sheets::Triangles {
+                places: &variant.positions,
+                uvs: &variant.uvs,
+            };
+            let mut form = simplified.simplify(mesh, scale);
+            let strips = form
+                .triangles
+                .is_empty()
+                .then(|| kjk_game::grass_blades::strips(mesh, &variant.points))
+                .flatten();
+            wide.push((
+                strips.as_ref().map_or(form.wide, |strips| strips.wide),
+                strips.is_some(),
+            ));
+            form = strips.unwrap_or(form);
+            simple_lists.push(List {
+                vertices: form.triangles.len() as u32,
+                capacity: 0,
+                first: indices.len() as u32,
+                corners: form.corners.len() as u32,
+            });
+            let at = (variants.len() * max_corners + simple.len()) as u32;
+            indices.extend(form.triangles.iter().map(|corner| at + corner));
+            simple.extend(
+                form.corners
+                    .iter()
+                    .map(|&(from, place)| (number, from as usize, place)),
+            );
+        }
+        lists.extend(simple_lists);
+        LeafForms {
+            indices,
+            lists,
+            wide,
+            simple,
+        }
+    }
+}
+
 struct KindLeafAssets {
+    indices: Arc<Vec<u32>>,
+    lists: Vec<List>,
+    /// `LeafForms::wide`.
+    wide: Vec<(f32, bool)>,
+    /// Each variant's own corners.
+    corners: Vec<u32>,
     root_points: Vec<Vec<Vec3>>,
     shape_buf: Handle<ShaderBuffer>,
     max_corners: usize,
@@ -222,6 +395,7 @@ pub(crate) fn sync_strands(
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut cache: Local<StrandCache>,
+    mut generation: ResMut<FloraCullGeneration>,
 ) {
     let Some(loaded) = primary.get() else {
         if cache.loaded_once {
@@ -264,7 +438,8 @@ pub(crate) fn sync_strands(
         }
     }
 
-    let visible = enhanced && display.as_deref().is_none_or(|d| d.grass)
+    let visible = enhanced
+        && display.as_deref().is_none_or(|d| d.grass)
         && !matches!(*view, HangingView::Measure(_));
     let rebuild = primary.is_changed() || cache.spawned_enhanced != Some(enhanced) || disk_changed;
     if rebuild || cache.contacts_visible != visible {
@@ -319,6 +494,7 @@ pub(crate) fn sync_strands(
                 if cache.contacts.len() + 20 > kjk_game::surface_walls::WALL_ROOT_WORDS {
                     bevy::log::warn!("hanging root contact grid full, some contacts omitted");
                 }
+                generation.0[HANGING] += 1;
                 bevy::log::info!("hanging root contacts: {} words", cache.contacts.len());
                 if visible {
                     kjk_game::surface_walls::upload_root_contacts(&mut buffers, &cache.contacts);
@@ -371,7 +547,9 @@ fn load_rules_and_bake(loaded: &LoadedScene) -> Option<RulesAndBake> {
     if let Some(path) = bake_file_path(loaded)
         && let Some((root, rules_file)) = loaded.area_data.hanging_file()
     {
-        let bake_mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+        let bake_mtime = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok());
         let rules_mtime = std::fs::metadata(rules_file)
             .ok()
             .and_then(|m| m.modified().ok());
@@ -379,7 +557,13 @@ fn load_rules_and_bake(loaded: &LoadedScene) -> Option<RulesAndBake> {
             && let Ok(bytes) = std::fs::read(&path)
             && let Ok(bake) = HangingBake::decode(&bytes)
         {
-            return Some((Some(root.to_path_buf()), rules, bake, bake_mtime, rules_mtime));
+            return Some((
+                Some(root.to_path_buf()),
+                rules,
+                bake,
+                bake_mtime,
+                rules_mtime,
+            ));
         }
     }
     loaded
@@ -417,6 +601,11 @@ fn load_tex_handle(
     Some(handle)
 }
 
+/// `grass.wesl`'s `HANG_WHOLE_M`: a plant that is hung whole and sways.
+const HANG_WHOLE_M: f32 = 10.0;
+/// `grass.wesl`'s `HANG_FREE_STEPS`.
+const HANG_FREE_STEPS: f32 = 100.0;
+
 /// The most corners one piece of a leaf chunk draws (`spawn_strands_and_leaves`).
 const LEAF_PIECE_CORNERS: usize = 1 << 21;
 
@@ -432,8 +621,12 @@ fn leaf_size_class(count: usize) -> usize {
     count.div_ceil(step) * step
 }
 
+/// The variants' corners, `max_corners` for each, then the corners `simple` of
+/// their simple forms, each the variant and the corner it comes from and its
+/// place.
 fn build_leaf_shape_buffer(
     variants: &[ObjVariant],
+    simple: &[(usize, usize, Vec3)],
     buffers: &mut Assets<ShaderBuffer>,
 ) -> (Handle<ShaderBuffer>, usize) {
     let max_corners = variants
@@ -444,7 +637,7 @@ fn build_leaf_shape_buffer(
     // Header: 1 x vec4<u32> = [max_corners, num_variants, 0, 0] (16 bytes),
     // followed by num_variants * max_corners * GpuLeafVert (48 bytes each).
     let header_bytes = 16usize;
-    let vert_count = variants.len() * max_corners;
+    let vert_count = variants.len() * max_corners + simple.len();
     let total_bytes = header_bytes + vert_count * std::mem::size_of::<GpuLeafVert>();
     let mut raw = vec![0u8; total_bytes];
 
@@ -454,10 +647,18 @@ fn build_leaf_shape_buffer(
     }
 
     let mut offset = header_bytes;
-    for variant in variants {
-        for c in 0..max_corners {
+    let corners = variants
+        .iter()
+        .flat_map(|variant| (0..max_corners).map(move |c| (variant, c, None)))
+        .chain(
+            simple
+                .iter()
+                .map(|&(variant, c, place)| (&variants[variant], c, Some(place))),
+        );
+    for (variant, c, place) in corners {
+        {
             let v = if c < variant.positions.len() {
-                let p = variant.positions[c];
+                let p = place.map_or(variant.positions[c], |place| place.to_array());
                 let n = variant.normals[c];
                 let uv = variant.uvs[c];
                 let sway = variant.sway[c];
@@ -496,26 +697,30 @@ fn build_leaf_shape_buffer(
         }
     }
 
-    let handle = buffers.add(ShaderBuffer::from(raw));
+    let handle = buffers.add(ShaderBuffer::new(raw, RenderAssetUsages::RENDER_WORLD));
     (handle, max_corners)
 }
 
 fn encode_leaf_instances(instances: &[GpuLeafInstance]) -> ShaderBuffer {
     let mut raw = Vec::with_capacity(std::mem::size_of_val(instances));
     for inst in instances {
+        let mut meta = inst.meta;
+        if culled() {
+            meta[3] = (inst.free * HANG_FREE_STEPS).round() + inst.meta[3].fract();
+        }
         for vec in [
             inst.anchor_scale,
             inst.y_along,
             inst.z_touch,
             inst.rock_len,
-            inst.meta,
+            meta,
         ] {
             for f in vec {
                 raw.extend_from_slice(&f.to_le_bytes());
             }
         }
     }
-    ShaderBuffer::from(raw)
+    ShaderBuffer::new(raw, RenderAssetUsages::RENDER_WORLD)
 }
 
 #[inline]
@@ -530,6 +735,16 @@ fn hash_u32(mut x: u32) -> u32 {
 #[inline]
 fn hash_f32(seed: u32, salt: u32) -> f32 {
     (hash_u32(seed ^ salt.wrapping_mul(0x9e37_79b9)) & 0x00ff_ffff) as f32 / 16_777_215.0
+}
+
+/// The leaves of each room, lightmap and kind, chunk after chunk, and each chunk's
+/// number of them.
+type JoinedLeaves = BTreeMap<(usize, u16, u16), (Vec<GpuLeafInstance>, Vec<u32>)>;
+
+/// The mesh file of a kind's leaves, or of the whole plant, when it has any.
+fn mesh_of(kind: &HangingKind) -> Option<&str> {
+    let leafy = kind.leaf_spacing_m > 0.005 || kind.shape != hanging::KindShape::Strand;
+    kind.mesh.as_deref().filter(|_| leafy)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -558,18 +773,45 @@ fn spawn_strands_and_leaves(
         ),
         None => (Vec4::ZERO, Vec4::ZERO, false),
     };
-    let wind_power = loaded
-        .grass
-        .as_ref()
-        .map_or(1.0, |g| g.wind)
-        .max(0.25);
+    // The ground's wind (`params` in `lib.rs`).
+    let wind = Vec2::ONE.normalize() * loaded.grass.as_ref().map_or(1.0, |g| g.wind) * sway();
+    // How far the wind can move a point that hangs `free` metres.
+    let swings = |free: f32| {
+        if wind == Vec2::ZERO {
+            0.0
+        } else {
+            free * SWING_MOST
+        }
+    };
 
-    // Preload per-kind stem textures and leaf OBJ + textures once.
+    // Every kind's leaves and their simple forms, each mesh read once.
+    let mut files: HashMap<&str, OnceLock<Option<Arc<Vec<ObjVariant>>>>> = HashMap::new();
+    for mesh in rules.kinds.iter().filter_map(mesh_of) {
+        files.entry(mesh).or_default();
+    }
+    let simplified = leaf_sheets::Meshes::default();
+    let mut leaves = on_all_cores(rules.kinds.len(), 1, |number| {
+        let kind = &rules.kinds[number];
+        let (mesh, folder) = (mesh_of(kind)?, mod_root?);
+        let variants = files[mesh]
+            .get_or_init(|| hanging::load_obj_variants(&folder.join(mesh)).map(Arc::new))
+            .clone()?;
+        let [least, most] = if kind.leaf_spacing_m > 0.005 {
+            kind.leaf_scale
+        } else {
+            kind.scale
+        };
+        let forms = LeafForms::of(&variants, 0.5 * (least + most), &simplified);
+        Some((variants, forms))
+    });
+
+    // Preload per-kind stem textures and leaf textures once.
     let mut tex_cache: HashMap<(String, bool, bool), Handle<Image>> = HashMap::new();
     let mut stem_tex_by_kind: Vec<StemTextures> = Vec::with_capacity(rules.kinds.len());
-    let mut leaf_assets_by_kind: Vec<Option<KindLeafAssets>> = Vec::with_capacity(rules.kinds.len());
+    let mut leaf_assets_by_kind: Vec<Option<KindLeafAssets>> =
+        Vec::with_capacity(rules.kinds.len());
 
-    for kind in &rules.kinds {
+    for (kind, leaves) in rules.kinds.iter().zip(&mut leaves) {
         let stem_tex = if let Some(mroot) = mod_root {
             StemTextures {
                 art: load_tex_handle(
@@ -609,12 +851,26 @@ fn spawn_strands_and_leaves(
         };
         stem_tex_by_kind.push(stem_tex);
 
-        let leaf_assets = if (kind.leaf_spacing_m > 0.005 || kind.shape != hanging::KindShape::Strand)
-            && let Some(mroot) = mod_root
-            && let Some(mesh_rel) = kind.mesh.as_deref()
-            && let Some(variants) = hanging::load_obj_variants(&mroot.join(mesh_rel))
+        let leaf_assets = if let Some(mroot) = mod_root
+            && let Some((variants, forms)) = leaves.take()
         {
-            let (shape_buf, max_corners) = build_leaf_shape_buffer(&variants, buffers);
+            let (shape_buf, max_corners) =
+                build_leaf_shape_buffer(&variants, &forms.simple, buffers);
+            let LeafForms {
+                indices,
+                lists,
+                wide,
+                simple,
+            } = forms;
+            bevy::log::info!(
+                "hanging forms: {}: triangles {:?}, leaves {:?} m wide",
+                kind.name,
+                lists
+                    .iter()
+                    .map(|list| list.vertices / 3)
+                    .collect::<Vec<_>>(),
+                wide
+            );
             if max_corners > 0 {
                 let art = load_tex_handle(
                     mroot,
@@ -644,17 +900,28 @@ fn spawn_strands_and_leaves(
                     &mut tex_cache,
                 );
                 Some(KindLeafAssets {
+                    indices: Arc::new(indices),
+                    lists,
+                    wide,
                     root_points: if kind.name == "ivy-fork" {
                         variants.iter().map(footprint).collect()
                     } else {
                         Vec::new()
                     },
+                    corners: variants.iter().map(|v| v.positions.len() as u32).collect(),
                     shape_buf,
                     max_corners,
                     variant_count: variants.len(),
                     extents: variants
                         .iter()
-                        .map(|variant| Extent::of_points(&variant.positions))
+                        .enumerate()
+                        .map(|(number, variant)| {
+                            let mut extent = Extent::of_points(&variant.positions);
+                            for (_, _, place) in simple.iter().filter(|corner| corner.0 == number) {
+                                extent.add(*place, Vec3::ZERO);
+                            }
+                            extent
+                        })
                         .collect(),
                     art,
                     normal,
@@ -761,6 +1028,7 @@ fn spawn_strands_and_leaves(
         let mut infos: Vec<[f32; 4]> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut extent = Extent::EMPTY;
+        let mut parts: Vec<count::Part> = Vec::new();
 
         for s_idx in strand_indices {
             let s = &bake.strands[s_idx];
@@ -775,6 +1043,7 @@ fn spawn_strands_and_leaves(
                 .get(usize::from(s.kind))
                 .map_or([0.19, 0.27, 0.13], |k| k.color);
             let seed_phase = (s.seed & 0xFFFF) as f32 / 65535.0;
+            let free = hangs_free(joints);
             let base_v = positions.len() as u32;
 
             for k in 0..len {
@@ -791,7 +1060,7 @@ fn spawn_strands_and_leaves(
                 };
                 let dir = (next_p - prev_p).try_normalize().unwrap_or(-Vec3::Z);
                 let rn = joints[k].normal;
-                let info = [joints[k].touching, s.length_m, seed_phase, s.kind as f32];
+                let info = [joints[k].touching, s.length_m, seed_phase, free[k]];
                 let col = [color[0], color[1], color[2], s.sky];
                 // A thick woody stem (a liana or wall creeper main runner) is thickest
                 // at its root and thins toward its tip, with slow gnarled knots and
@@ -807,13 +1076,17 @@ fn spawn_strands_and_leaves(
                         + 0.12 * (metres * 4.3 + seed_phase * 6.28).sin()
                         + 0.07 * (metres * 11.7 + seed_phase * 17.0).sin();
                     let node = (0.5 + 0.5 * (metres * 10.5 + seed_phase * 40.0).sin()).powi(12);
-                    s.radius_m * girth * (1.35 - 0.88 * along.powf(0.75)) * knots * (1.0 + 0.32 * node)
+                    s.radius_m
+                        * girth
+                        * (1.35 - 0.88 * along.powf(0.75))
+                        * knots
+                        * (1.0 + 0.32 * node)
                 } else {
                     s.radius_m
                 };
 
                 let half_width = (radius * STEM_KNOT_GIRTH).max(STEM_FAR_HALF_WIDTH_M);
-                extent.add(p, Vec3::splat(half_width));
+                extent.add(p, Vec3::splat(half_width + swings(free[k])));
 
                 positions.push(joints[k].position);
                 normals.push(dir.to_array());
@@ -832,6 +1105,16 @@ fn spawn_strands_and_leaves(
                 infos.push(info);
             }
 
+            if crate::flora_cull::log::on() {
+                let points: Vec<[f32; 3]> = joints.iter().map(|j| j.position).collect();
+                let bounds = Extent::of_points(&points).aabb();
+                parts.push(count::Part {
+                    middle: bounds.center.into(),
+                    radius: Vec3::from(bounds.half_extents).length(),
+                    triangles: 2 * (len as u32 - 1),
+                });
+            }
+
             for k in 0..(len as u32 - 1) {
                 let b = base_v + k * 2;
                 indices.push(b);
@@ -847,7 +1130,11 @@ fn spawn_strands_and_leaves(
             continue;
         }
 
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+        let sent = indices.len() as u32 / 3;
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
@@ -877,7 +1164,7 @@ fn spawn_strands_and_leaves(
                     HANG_FADE_START_M * HANG_FADE_START_M,
                     flags as f32,
                 ),
-                wind: Vec4::new(wind_power, 0.0, 0.0, 0.0),
+                wind: wind.extend(0.0).extend(0.0),
                 flash_at: Vec4::ZERO,
                 flash_colour: Vec4::ZERO,
                 origin: origin.extend(0.0),
@@ -902,7 +1189,7 @@ fn spawn_strands_and_leaves(
             Visibility::Hidden
         };
 
-        commands.spawn((
+        let mut piece = commands.spawn((
             HangingStrandMesh(room_idx),
             ChildOf(root),
             scene::RoomPart(room_idx),
@@ -915,6 +1202,13 @@ fn spawn_strands_and_leaves(
             vis,
             bevy::light::NotShadowCaster,
         ));
+        if crate::flora_cull::log::on() {
+            piece.insert(count::Counted {
+                kind: "stems".into(),
+                sent,
+                parts,
+            });
+        }
         stem_batches += 1;
     }
 
@@ -947,6 +1241,7 @@ fn spawn_strands_and_leaves(
         }
         let joints = &bake.joints[start..start + len];
 
+        let free = hangs_free(joints);
         let mut cum_len = Vec::with_capacity(len);
         cum_len.push(0.0f32);
         for k in 1..len {
@@ -1007,13 +1302,7 @@ fn spawn_strands_and_leaves(
             };
             let r_keep = hash_f32(s.seed, 100 + step_idx * 7);
             if r_keep <= keep_prob {
-                let (y_dir, z_dir) = leaf_basis(
-                    tangent,
-                    rock_n,
-                    touching,
-                    s.seed,
-                    step_idx,
-                );
+                let (y_dir, z_dir) = leaf_basis(tangent, rock_n, touching, s.seed, step_idx);
                 let base_scale = kind.leaf_scale[0]
                     + hash_f32(s.seed, 101 + step_idx * 7)
                         * (kind.leaf_scale[1] - kind.leaf_scale[0]);
@@ -1037,12 +1326,8 @@ fn spawn_strands_and_leaves(
                     y_along: [y_dir.x, y_dir.y, y_dir.z, along],
                     z_touch: [z_dir.x, z_dir.y, z_dir.z, touching],
                     rock_len: [rock_n.x, rock_n.y, rock_n.z, s.length_m],
-                    meta: [
-                        s.uv2[0],
-                        s.uv2[1],
-                        seed_phase,
-                        variant as f32 + sky_packed,
-                    ],
+                    meta: [s.uv2[0], s.uv2[1], seed_phase, variant as f32 + sky_packed],
+                    free: free[seg] + (free[seg + 1] - free[seg]) * t,
                 });
                 total_leaf_clusters += 1;
             }
@@ -1096,12 +1381,8 @@ fn spawn_strands_and_leaves(
                 y_along: [y_dir.x, y_dir.y, y_dir.z, j_bud.along],
                 z_touch: [z_dir.x, z_dir.y, z_dir.z, j_bud.touching],
                 rock_len: [tip_rock_n.x, tip_rock_n.y, tip_rock_n.z, s.length_m],
-                meta: [
-                    s.uv2[0],
-                    s.uv2[1],
-                    seed_phase,
-                    variant as f32 + sky_packed,
-                ],
+                meta: [s.uv2[0], s.uv2[1], seed_phase, variant as f32 + sky_packed],
+                free: free[len - 2],
             });
             total_leaf_clusters += 1;
         }
@@ -1122,7 +1403,9 @@ fn spawn_strands_and_leaves(
         let Some(assets) = leaf_assets_by_kind.get(kind_idx).and_then(Option::as_ref) else {
             continue;
         };
-        let n = Vec3::from_array(h.normal).try_normalize().unwrap_or(Vec3::Z);
+        let n = Vec3::from_array(h.normal)
+            .try_normalize()
+            .unwrap_or(Vec3::Z);
         let flat = kind.name.to_ascii_lowercase().contains("ivy");
         let (y_dir, z_dir) = if flat {
             let up_wall = (Vec3::Z - n * n.z)
@@ -1139,9 +1422,7 @@ fn spawn_strands_and_leaves(
             let (st, ct) = turn.sin_cos();
             ((up_wall * ct + side * st).normalize(), n)
         } else {
-            let out = Vec3::new(n.x, n.y, 0.0)
-                .try_normalize()
-                .unwrap_or(Vec3::X);
+            let out = Vec3::new(n.x, n.y, 0.0).try_normalize().unwrap_or(Vec3::X);
             let side = Vec3::Z.cross(out);
             let turn = (hash_f32(h.seed, 41) - 0.5) * 0.7;
             let (st, ct) = turn.sin_cos();
@@ -1193,6 +1474,13 @@ fn spawn_strands_and_leaves(
                 (h.seed & 0xFFFF) as f32 / 65535.0,
                 variant as f32 + sky_packed,
             ],
+            // A mesh of leaves or strips has a simple form and sways. A solid
+            // one, such as wood or a fungus, has none and stays still.
+            free: if assets.lists[assets.variant_count + variant].vertices > 0 {
+                HANG_WHOLE_M
+            } else {
+                0.0
+            },
         });
         total_leaf_clusters += 1;
     }
@@ -1206,17 +1494,32 @@ fn spawn_strands_and_leaves(
     // 402dxn), then the size classes of whole chunks still kept 2.9 GB.
     let mut blank_leaf_meshes: HashMap<usize, Handle<Mesh>> = HashMap::new();
     let mut leaf_pieces = Vec::with_capacity(leaf_chunks.len());
+    let mut joined = JoinedLeaves::new();
     for (key, instances) in leaf_chunks {
         let max_corners = leaf_assets_by_kind
             .get(usize::from(key.2))
             .and_then(Option::as_ref)
             .map_or(1, |assets| assets.max_corners.max(1));
         let per_piece = (LEAF_PIECE_CORNERS / max_corners).max(1);
+        if culled() {
+            let (all, squares) = joined.entry((key.0, key.1, key.2)).or_default();
+            squares.push(instances.len() as u32);
+            all.extend(instances.into_iter().enumerate().map(|(number, mut leaf)| {
+                leaf.rock_len[3] = (number % per_piece) as f32;
+                leaf
+            }));
+            continue;
+        }
         for piece in instances.chunks(per_piece) {
             leaf_pieces.push((key, piece.to_vec()));
         }
     }
-    for ((room_idx, lm_idx, kind_u16, _cx, _cy), instances) in leaf_pieces {
+    let chunk_count: usize = joined.values().map(|(_, squares)| squares.len()).sum();
+    let pieces = leaf_pieces
+        .into_iter()
+        .map(|((room, lightmap, kind, ..), leaves)| ((room, lightmap, kind), (leaves, Vec::new())))
+        .chain(joined);
+    for ((room_idx, lm_idx, kind_u16), (instances, squares)) in pieces {
         let kind_idx = usize::from(kind_u16);
         let Some(kind) = rules.kinds.get(kind_idx) else {
             continue;
@@ -1259,7 +1562,11 @@ fn spawn_strands_and_leaves(
         }
 
         let inst_buf = buffers.add(encode_leaf_instances(&instances));
-        let corner_count = leaf_size_class(instances.len() * assets.max_corners);
+        let corner_count = if culled() {
+            3
+        } else {
+            leaf_size_class(instances.len() * assets.max_corners)
+        };
         let mesh = blank_leaf_meshes
             .entry(corner_count)
             .or_insert_with(|| meshes.add(kjk_game::grass_blades::blank_mesh(corner_count)))
@@ -1290,7 +1597,7 @@ fn spawn_strands_and_leaves(
                     HANG_FADE_START_M * HANG_FADE_START_M,
                     flags as f32,
                 ),
-                wind: Vec4::new(wind_power, 0.0, 0.0, 0.0),
+                wind: wind.extend(0.0).extend(0.0),
                 flash_at: Vec4::ZERO,
                 flash_colour: Vec4::ZERO,
                 origin: origin.extend(0.0),
@@ -1304,7 +1611,11 @@ fn spawn_strands_and_leaves(
             motion: false,
             contact: true,
             shaped: Some((inst_buf, assets.shape_buf.clone())),
-            strand: STRAND_MODE_LEAF,
+            strand: if culled() {
+                STRAND_MODE_LEAF_CULLED
+            } else {
+                STRAND_MODE_LEAF
+            },
             relief: assets.normal.clone(),
             leaf_maps: assets.rough.clone(),
         });
@@ -1315,7 +1626,7 @@ fn spawn_strands_and_leaves(
             Visibility::Hidden
         };
 
-        commands.spawn((
+        let mut piece = commands.spawn((
             HangingStrandMesh(room_idx),
             ChildOf(root),
             scene::RoomPart(room_idx),
@@ -1328,9 +1639,72 @@ fn spawn_strands_and_leaves(
             vis,
             bevy::light::NotShadowCaster,
         ));
+        if culled() {
+            let leaves: Vec<Leaf> = instances
+                .iter()
+                .map(|leaf| {
+                    let variant = leaf.variant().min(assets.extents.len() - 1);
+                    let (middle, half) = leaf.extent(&assets.extents[variant]);
+                    // How far its lowest or highest corner hangs from its hold.
+                    let free = if leaf.free < HANG_WHOLE_M {
+                        leaf.free
+                    } else {
+                        (middle.z - leaf.anchor_scale[2]).abs() + half.z
+                    };
+                    Leaf {
+                        middle,
+                        scale: leaf.anchor_scale[3],
+                        shape: variant as u32,
+                        swing: swings(free),
+                    }
+                })
+                .collect();
+            let shapes: Vec<LeafShape> = (assets.extents.iter().zip(&assets.wide))
+                .map(|(extent, &(wide, strips))| LeafShape {
+                    radius: 0.5 * (extent.max - extent.min).length() * 1.001 + 0.005,
+                    wide,
+                    strips,
+                })
+                .collect();
+            let block = CullBlock::of_leaves(
+                &leaves,
+                &shapes,
+                &squares,
+                assets.lists.clone(),
+                assets.indices.clone(),
+                assets.max_corners as u32,
+                HANG_FAR_M,
+            );
+            piece.insert((
+                FloraCull(Arc::new(block)),
+                bevy::render::batching::NoAutomaticBatching,
+            ));
+        } else if crate::flora_cull::log::on() {
+            piece.insert(count::Counted {
+                kind: kind.name.clone(),
+                sent: corner_count as u32 / 3,
+                parts: instances
+                    .iter()
+                    .map(|plant| {
+                        let variant = plant.variant().min(assets.extents.len() - 1);
+                        let (middle, radius) = plant.sphere(&assets.extents[variant]);
+                        count::Part {
+                            middle,
+                            radius,
+                            triangles: assets.corners[variant] / 3,
+                        }
+                    })
+                    .collect(),
+            });
+        }
         spawned_leaf_chunks += 1;
     }
 
+    if culled() {
+        bevy::log::info!(
+            "hanging leaves: {spawned_leaf_chunks} pieces of {chunk_count} chunks are culled leaf by leaf"
+        );
+    }
     let blank_corners: usize = blank_leaf_meshes.keys().sum();
     bevy::log::info!(
         "hanging leaves: {spawned_leaf_chunks} pieces share {} blank meshes of {} MB in all",
@@ -1390,10 +1764,7 @@ fn leaf_basis(
         } else {
             stem_wall
         };
-        let wall_side = out_ref
-            .cross(down_wall)
-            .try_normalize()
-            .unwrap_or(side_ref);
+        let wall_side = out_ref.cross(down_wall).try_normalize().unwrap_or(side_ref);
         let fan = alt * (0.32 + r_ang * 0.82);
         let (sf, cf) = fan.sin_cos();
         let blade = (down_wall * cf + wall_side * sf).normalize();
@@ -1434,14 +1805,21 @@ pub(crate) fn boxes_probe() -> Result<String, String> {
         .map(|seed| {
             let pick = |salt: u32| hash_f32(seed, salt) * 2.0 - 1.0;
             let y_dir = Vec3::new(pick(1), pick(2), pick(3) + 0.01).normalize();
-            let z_dir = (Vec3::new(pick(4), pick(5), pick(6)) + y_dir.any_orthogonal_vector() * 2.0)
+            let z_dir = (Vec3::new(pick(4), pick(5), pick(6))
+                + y_dir.any_orthogonal_vector() * 2.0)
                 .normalize();
             GpuLeafInstance {
-                anchor_scale: [pick(7) * 8.0, pick(8) * 8.0, pick(9) * 20.0, 1.0 + 0.4 * pick(10)],
+                anchor_scale: [
+                    pick(7) * 8.0,
+                    pick(8) * 8.0,
+                    pick(9) * 20.0,
+                    1.0 + 0.4 * pick(10),
+                ],
                 y_along: y_dir.extend(0.5).to_array(),
                 z_touch: z_dir.extend(0.5).to_array(),
                 rock_len: [0.0, 0.0, 1.0, 1.0],
                 meta: [0.0, 0.0, 0.0, (seed % 2) as f32 + 0.9],
+                free: 0.0,
             }
         })
         .collect();
@@ -1467,7 +1845,9 @@ pub(crate) fn boxes_probe() -> Result<String, String> {
     }
     crate::check(
         outside == 0 && culled == 0,
-        format!("{corners} corners, {outside} outside their box, {culled} left out within {HANG_FAR_M} m"),
+        format!(
+            "{corners} corners, {outside} outside their box, {culled} left out within {HANG_FAR_M} m"
+        ),
     )
 }
 
