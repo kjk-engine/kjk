@@ -27,6 +27,8 @@ The outfit file says in `layers.skirt.guide` how the guide looks:
     crease    true when the drawn cloth comes all the way out of the crease between two parts of the body that meet, such as the
               calf and the seat of a kneeling character
     hilt      true when a skirt that falls down over a hilt or a blade lies on it like a tent
+    spread    true when a skirt stays open where a leg would gather it below the belt. Without this key, a soft skirt with a few wide
+              columns folds shut there and comes through itself. Some skirts get worse with it, so try it with `cloth-check`
 """
 from __future__ import annotations
 
@@ -41,11 +43,11 @@ from common import BUILD, core, save, say
 STEP = core.smoothstep
 ABOVE = -1               # The share of a point that lies on the cloth. The bones carry it, as with the share 0.
 MOST = 250               # The game allows this many points for one outfit.
-RULES = ("arm", "crease", "hilt")  # The rules of the solver that a garment can ask for.
+RULES = ("arm", "crease", "hilt", "spread")  # The rules of the solver that a garment can ask for.
 
 
 def wool(g: dict) -> dict:
-    """The keys `fold`, `arm`, `crease` and `hilt` of a guide for its file. Every program that writes a guide adds them."""
+    """The keys `fold`, `arm`, `crease`, `hilt` and `spread` of a guide for its file. Every program that writes a guide adds them."""
     return ({"fold": np.array(g["fold"], np.float32)} if "fold" in g else {}) | {k: np.array(True) for k in RULES if g.get(k)}
 
 

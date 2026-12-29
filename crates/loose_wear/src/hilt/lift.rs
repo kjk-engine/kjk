@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 
 use asset_odyssey::model::ModelIr;
-use character_gen::cloth::{Kind, WornGuide, WornMesh};
+use character_gen::cloth::{WornGuide, WornMesh};
 use glam::{Quat, Vec3};
 use loose::Frame;
 
@@ -387,7 +387,12 @@ impl Lift {
 
 impl Hips {
     /// Finds the points on the dressed body `ir`. `meshes` are the fine meshes of the pattern.
-    pub(crate) fn of(ir: &ModelIr, guides: &[WornGuide], meshes: &[ClothMesh]) -> Hips {
+    /// `skirts` are the guides that hang around the hips.
+    pub(crate) fn of<'a>(
+        ir: &ModelIr,
+        skirts: impl Iterator<Item = &'a WornGuide>,
+        meshes: &[ClothMesh],
+    ) -> Hips {
         /// The cloth lies at most this far above the hip and below it, and this far over the
         /// middle of the body to the other side, in metres. The cloth above the loop never
         /// comes under the hilt.
@@ -401,7 +406,6 @@ impl Hips {
             node = ir.nodes[at].parent;
         }
         hips.chain.reverse();
-        let skirts = guides.iter().filter(|worn| worn.guide.kind == Kind::Skirt);
         let skirts: Vec<_> = skirts.flat_map(|worn| &worn.meshes).collect();
         // Many points of a mesh lie at the same place, with other normals or other places in the
         // texture. The cloth moves them together, so one of them is enough.
