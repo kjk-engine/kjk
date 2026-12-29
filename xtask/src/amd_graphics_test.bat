@@ -41,7 +41,7 @@ if "%TEST%"=="5" set "KJK_LEGACY_BLEND=off"
 echo.
 echo   Test %TEST% is running. Close kjk when you have looked at the spot.
 echo.
-kjk.exe
+.\kjk.exe
 set "ENDED=%errorlevel%"
 echo.
 echo   Test %TEST%: what happened to the broken squares?
