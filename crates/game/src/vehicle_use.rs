@@ -1424,9 +1424,9 @@ fn aims_between((from, to, t): (&Snapshot, &Snapshot, f32), id: SimId) -> Vec<Ve
         .collect()
 }
 
-/// How the camera behind a vehicle stands.
+/// How the camera of a seat stands.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Chase {
+pub struct Chase {
     /// What the camera looks at, in metres of the area.
     pub pivot: [f32; 3],
     /// Where the camera stands when no wall is in the way.
@@ -1519,7 +1519,9 @@ impl Chase {
 
     /// The camera that looks at the place `over` of a craft, which counts from its
     /// middle along the axes of the area. `way` leads from there to the camera.
-    fn from_pivot(
+    /// `angles` are the pitch, the yaw and the roll in degrees, and `fov` is the field of view
+    /// in degrees from the top of the screen to its bottom.
+    pub fn from_pivot(
         craft: &DrawnCraft,
         (over, way): (Vec3, Vec3),
         angles: [f32; 3],
@@ -1684,32 +1686,70 @@ fn camera_of(asked: Option<AskedCamera>, vehicle: &VehicleDef, nth: usize) -> Op
     Some((asked.map(|asked| asked.kind).or(own)).unwrap_or(usual))
 }
 
-/// The camera of the player who sits in a vehicle, or none on foot. `view` is
-/// where the player looks with the free look, in degrees. `first` says that the
-/// player's camera is in first person.
+/// Where a player in a seat looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeatLook {
+    /// The pitch, the yaw and the roll of the free look, in degrees.
+    pub view: [f32; 3],
+    /// The field of view on foot, in degrees from the top of the screen to its bottom.
+    pub fov: f32,
+    /// Whether the player's camera is in first person.
+    pub is_first: bool,
+}
+
+/// Finds the camera of a player who sits in a vehicle. The game asks it in each frame. It is
+/// [`seat_camera`], and a project can put a function of its own here. Without this resource the
+/// player keeps the camera that a character on foot has.
+#[derive(Resource, Clone, Copy)]
+pub struct VehicleCamera(pub CameraOf);
+
+/// Finds the camera for the seat of the player in this craft.
+pub type CameraOf = fn(&VehicleUse, &DrawnCraft, &sim::Level, SeatLook) -> Option<Chase>;
+
+/// The cameras of kjk for the seats of vehicles.
+pub struct VehicleCameraPlugin;
+
+impl Plugin for VehicleCameraPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(VehicleCamera(seat_camera));
+    }
+}
+
+/// The camera of the player who sits in a vehicle, or none on foot. What mods ask for is added
+/// to the camera that `camera` finds.
 pub(crate) fn chase(
+    camera: Option<&VehicleCamera>,
     used: Option<&VehicleUse>,
     crafts: &BTreeMap<SimId, DrawnCraft>,
     level: &sim::Level,
-    look: ([f32; 3], f32, bool),
+    look: SeatLook,
 ) -> Option<Chase> {
     let used = used?;
     let craft = crafts.get(&used.seated.as_ref()?.vehicle)?;
-    let vehicle = level.vehicles().vehicle(craft.class)?;
-    let path = level.vehicles().path(vehicle);
-    let own = own_camera(used, (craft, vehicle, path), look)?;
+    let own = (camera?.0)(used, craft, level, look)?;
     Some(match &used.mod_camera {
-        Some(camera) => own.with_mods(camera, craft, vehicle.reach),
+        Some(camera) => {
+            let vehicle = level.vehicles().vehicle(craft.class)?;
+            own.with_mods(camera, craft, vehicle.reach)
+        }
         None => own,
     })
 }
 
-/// The camera of a seat without what mods ask for.
-fn own_camera(
+/// The camera that the record of the seat asks for.
+pub fn seat_camera(
     used: &VehicleUse,
-    (craft, vehicle, path): (&DrawnCraft, &VehicleDef, Option<&PathDef>),
-    (view, fov, first): ([f32; 3], f32, bool),
+    craft: &DrawnCraft,
+    level: &sim::Level,
+    look: SeatLook,
 ) -> Option<Chase> {
+    let vehicle = level.vehicles().vehicle(craft.class)?;
+    let path = level.vehicles().path(vehicle);
+    let SeatLook {
+        view,
+        fov,
+        is_first: first,
+    } = look;
     let seated = used.seated.as_ref()?;
     let nth = usize::from(seated.seat);
     let seat = &vehicle.seats.get(nth)?.record;

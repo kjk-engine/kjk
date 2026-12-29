@@ -286,6 +286,21 @@ pub use kjk_game::BuildStamp;
 /// stamps itself, because only its build sees every crate it is built from,
 /// the rendering systems among them.
 pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]) -> ExitCode {
+    run_with(stamp, systems, &[])
+}
+
+/// The same for the program of a project. `parts` are its crates that take part in the
+/// simulation, so Studio knows their handling models, records and generators
+/// (`docs/modding-sdk/native/README.md`).
+pub fn run_with(
+    stamp: BuildStamp,
+    systems: &'static [kjk_game::systems::SystemCrate],
+    parts: &[sim::Register],
+) -> ExitCode {
+    if let Err(why) = engine::begin_with(parts) {
+        eprintln!("this program cannot start: {why}");
+        return ExitCode::from(2);
+    }
     // The game reads the program's stamp for crash reports and run
     // manifests (`crates/studio/build.rs`).
     kjk_game::set_build_stamp(stamp);

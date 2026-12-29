@@ -508,7 +508,8 @@ has a function that adds what it has. `combat_builtin`, `vehicle_builtin`,
   `space_api`. `sim_world` does not have to know these crates.
 
 A project outside kjk can leave out one of these crates or add its own, and it does
-not have to change a file of kjk for that.
+not have to change a file of kjk for that. [`modding-sdk/native/README.md`](modding-sdk/native/README.md)
+explains how it makes its own game, kjk Studio and server with them.
 
 Only the programs and the crate with the checks (`vehicle_probes`) name these
 crates. The library of the game (`crates/game`) and the
@@ -636,7 +637,7 @@ the Mac's saves were refused there. `collision::trig` is the portable
 trigonometry; `sqrt` and `+ - * /` are exact everywhere.
 
 A project that builds on kjk and has native crates of its own can copy
-`crates/sim_core/clippy.toml` next to the `Cargo.toml` of each crate that decides
+[`modding-sdk/native/clippy.toml`](modding-sdk/native/clippy.toml) next to the `Cargo.toml` of each crate that decides
 sim state. `cargo clippy` then refuses the same functions there.
 
 An update of some dependencies can change a hash although no code of kjk changed.

@@ -2836,7 +2836,7 @@ pub(crate) fn draw(
             mut mod_cam_active,
             mod_rig,
             mut host_rig,
-            (vehicle, mut drawn_crafts, drawn_shots, mut cockpit),
+            (vehicle, mut drawn_crafts, drawn_shots, mut cockpit, vehicle_camera),
         ),
     ): (
         ResMut<LiveBlades>,
@@ -2863,6 +2863,7 @@ pub(crate) fn draw(
                 Option<ResMut<crate::vehicle_use::DrawnCrafts>>,
                 Option<ResMut<crate::vehicle_shots::DrawnShots>>,
                 Option<ResMut<crate::vehicle_use::Cockpit>>,
+                Option<Res<crate::vehicle_use::VehicleCamera>>,
             ),
         ),
     ),
@@ -3579,8 +3580,13 @@ pub(crate) fn draw(
     });
     let chase = drawn_crafts.as_deref().and_then(|crafts| {
         let seen = looked_around(at.view, view.orbit);
-        let first = view.camera_mode == CameraMode::First;
-        crate::vehicle_use::chase(vehicle, &crafts.0, &view.level, (seen, fov, first))
+        let look = crate::vehicle_use::SeatLook {
+            view: seen,
+            fov,
+            is_first: view.camera_mode == CameraMode::First,
+        };
+        let camera = vehicle_camera.as_deref();
+        crate::vehicle_use::chase(camera, vehicle, &crafts.0, &view.level, look)
     });
     // Nobody else has the view.
     let is_inside = chase.as_ref().is_some_and(|chase| chase.is_inside)

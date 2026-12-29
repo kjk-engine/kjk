@@ -243,7 +243,9 @@ small program of its own out of the crate `kjk_server`:
 
 - `Ports::with_mods(settings, mods)` gives the world above the mods of the project. `Mods` has
   their hooks (`session::mod_hooks::opened`), their records, and the plugins of modules for
-  vehicles and star systems. The records in the settings come after those of the mods. The mods
+  vehicles and star systems. A project with native crates of its own puts them into the field
+  `engine` ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). The records in the
+  settings come after those of the mods. The mods
   also run in the areas of KOTOR, when the settings name the folders of the games.
 - `sim::set_trade_approver` gives the program the last word about each trade of a mod
   ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)). It counts for the whole process.

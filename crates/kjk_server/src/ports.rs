@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use net::session::InstallRequest;
-use record::{ContentRecords, RecordPatch, parse_record_toml};
+use record::{RecordPatch, parse_record_toml};
 use server_port::Content;
 use server_port::cells::{self, Area, FIRST as PORT, GameAreas, PortCells};
 use server_port::files::{AreaFiles, Kotor};
@@ -20,7 +20,7 @@ use sim::{Beginning, CellFrame, CellId, DetQuat, Level, Origin, Seat, Universe, 
 use sim_core::campaign::{DefeatRule, SessionRules};
 use sim_core::{CraftPos, IdShare, InternId, Medium, PartInstanceId};
 use sim_world::craft::RigidState;
-use sim_world::engine::EngineBuilder;
+use sim_world::engine::{Engine, EngineError, Register};
 use space_api::SpacePlugins;
 use universe_host::host::Cells;
 use vehicle_api::VehicleModels;
@@ -47,11 +47,27 @@ pub struct Mods {
     /// The records of each mod with its id, in the load order of the mods. The records in the
     /// settings come after them.
     pub records: Vec<(String, Vec<RecordPatch>)>,
-    /// The ways to move that vehicles can have. Without them there are only those of kjk.
+    /// What the server consists of, when the project has crates of its own ([`engine`]). The
+    /// program of a player's game needs the same ones.
+    pub engine: Option<Engine>,
+    /// The ways to move that vehicles can have. Without them there are only those of the engine.
     pub vehicles: Option<VehicleModels>,
     /// The rules for travel and trade, and the generators of galaxies. Without them there are
-    /// only those of kjk.
+    /// only those of the engine.
     pub space: Option<SpacePlugins>,
+}
+
+/// What a server consists of: the crates of kjk, which the game `kjk` has as well, and then
+/// `parts`, which are the crates of a project.
+pub fn engine(parts: &[Register]) -> Result<Engine, EngineError> {
+    let own: [Register; 5] = [
+        combat_builtin::register,
+        faction_builtin::register,
+        vehicle_builtin::register,
+        space_builtin::register,
+        space_kotor::register,
+    ];
+    Engine::of(own.iter().chain(parts).copied())
 }
 
 /// The star systems, the vehicles, the factions and the animations that come with kjk, with the
@@ -73,15 +89,15 @@ type Opens<'a> = &'a dyn Fn(&server_port::Ports) -> Result<Arc<dyn AreaFiles>, S
 /// The area or the port `level` with the mods of the server. Nobody has files of Jedi Academy
 /// here, so all fights are those of KOTOR. No player can load a save of a server. Without a
 /// project the players of a defeated group therefore wake up where the area begins.
-fn of_server(level: Level, hooks: &Option<Arc<dyn ModHooks>>) -> Level {
+fn of_server(level: Level, hooks: &Option<Arc<dyn ModHooks>>, engine: &Engine) -> Level {
     let rules = SessionRules {
         defeat: DefeatRule::SafePlace,
         ..SessionRules::default()
     };
     level
         .with_session_rules(rules)
-        .with_combat_modes(combat_builtin::combat_modes())
-        .with_stage_plugins(combat_builtin::stage_plugins())
+        .with_combat_modes(engine.combat_modes().clone())
+        .with_stage_plugins(engine.stages())
         .with_odyssey_only(true)
         .with_mods(hooks.clone())
 }
@@ -91,6 +107,7 @@ struct WorldAreas {
     ports: Arc<server_port::Ports>,
     files: Arc<dyn AreaFiles>,
     hooks: Option<Arc<dyn ModHooks>>,
+    engine: Engine,
 }
 
 impl AreaFiles for WorldAreas {
@@ -100,7 +117,8 @@ impl AreaFiles for WorldAreas {
 
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {
         let level = self.files.level(request)?;
-        Ok(of_server(self.ports.with_records(level), &self.hooks))
+        let level = self.ports.with_records(level);
+        Ok(of_server(level, &self.hooks, &self.engine))
     }
 }
 
@@ -126,10 +144,12 @@ impl Ports {
         mods: Mods,
         open: Option<Opens<'_>>,
     ) -> Result<Self, String> {
-        let mut records: ContentRecords = vehicle_builtin::records()?;
-        records.add(space_builtin::records()?)?;
-        records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
-        records.add(faction_builtin::records()?)?;
+        let engine = match mods.engine {
+            Some(engine) => engine,
+            None => engine(&[]).map_err(|error| error.to_string())?,
+        };
+        engine.check_several_cells()?;
+        let records = content_catalog::records_of(&engine, vfs::Game::Kotor1)?;
         let mut own = Vec::new();
         for file in &settings.records {
             let name = file.display().to_string();
@@ -139,11 +159,9 @@ impl Ports {
         let mut patches = mods.records;
         patches.push((OWNER.to_string(), own));
         let records = records.with(&patches)?;
-        let mut engine = EngineBuilder::new();
-        space_builtin::register(&mut engine).map_err(|error| error.to_string())?;
-        let engine = engine.build();
-        engine.check_several_cells()?;
-        let vehicles = mods.vehicles.unwrap_or_else(vehicle_builtin::models);
+        let vehicles = (mods.vehicles)
+            .or_else(|| engine.registry::<VehicleModels>().cloned())
+            .unwrap_or_else(VehicleModels::default);
         let space = mods.space.unwrap_or_else(|| SpacePlugins::of(&engine));
         let content = Content {
             records,
@@ -164,6 +182,7 @@ impl Ports {
                 ports: Arc::clone(&made),
                 files,
                 hooks: hooks.clone(),
+                engine: engine.clone(),
             })
         });
         let mut areas = Vec::new();
@@ -173,7 +192,7 @@ impl Ports {
                 return Err(format!("KOTOR 1 has no area `{}`", gone.module));
             }
         }
-        let port = |planet: &str| of_server(made.level(planet), &hooks);
+        let port = |planet: &str| of_server(made.level(planet), &hooks, &engine);
         let first = |own: &crate::UniverseSettings| port(&own.planet);
         let other = |planet: &String| (server_port::site(planet), port(planet));
         Ok(Self {

@@ -22,6 +22,7 @@ kjk Studio creates ordinary kjk mods. A mod authored in Studio uses the same `mo
 - [Vehicles in the Scripts of KOTOR Mods](vehicle-scripts.md) — the functions that kjk adds to NWScript for vehicles and ships, and the scripts that a vehicle runs when something happens to it.
 - [Tier-3 Modding Specification](tier3-spec.md) — WebAssembly modules (`[wasm]`), systems that run at a fixed rate, `kjk mod build`, and co-op/replay verification.
 - [Tables, Trades and the Campaign's Clock](campaign.md) — tables in the save (`[tables]`), owners and trades, prices, groups of creatures (`[encounters]`), skips of time, and the rules of a project (`[session]`), for scripts and modules.
+- [Programs of a Project](native/README.md) — native crates in Rust, and how a project builds its own game, kjk Studio and server with them.
 - [Sample Projects](../../samples/projects/README.md) — four small games that are made of mods: one for a player with a ship, one that is played alone, together or on a server, one with factories and gates, and one with a server program of its own.
 - [kjk Studio Guide](studio/GUIDE.md) — editing existing areas, building new maps, placing props and lights, baking lightmaps, authoring quests/scripts/conversations, test play, and sharing the mod.
 - [AI Access in kjk Studio](studio/AGENT.md) — how an AI works in the open Studio through `kjk mod mcp`, what it may do, and every command.

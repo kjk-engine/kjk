@@ -1,9 +1,9 @@
 //! Checks of engines that have only some of the crates with vehicles and star systems.
 
-use record::{ContentRecords, list_problems, parse_record_toml};
+use record::{ContentRecords, list_problems, own_records, parse_record_toml};
 use sim::probe::{Checks, check};
 use sim_core::InternId;
-use sim_world::engine::{Engine, EngineBuilder, NativePlugin};
+use sim_world::engine::{Engine, EngineBuilder, EngineError, NativePlugin, Register};
 use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
 use vehicle_api::{VehicleCatalog, VehicleModels};
 use vfs::Game;
@@ -46,6 +46,50 @@ parent = "probe.alone:body/lone_sun"
 radius_km = 5_000
 orbit = { radius_km = 240_000_000, period_days = 700 }
 "#;
+
+/// The id and the version of the crate [`dunes`], and the star system that it brings.
+pub const DUNES: (&str, &str) = ("probe.alone", "7");
+pub const LONE: &str = "probe.alone:system/lone";
+
+/// The crate of a project outside of kjk. It brings the records of [`MOD`].
+pub fn dunes(engine: &mut EngineBuilder) -> Result<(), EngineError> {
+    let (id, version) = DUNES;
+    engine.plugin(NativePlugin {
+        id,
+        version,
+        several_cells: true,
+    })?;
+    own_records(id, &[("dunes.rec.toml", MOD)])
+        .and_then(|own| engine.registry::<ContentRecords>().add(own))
+        .map_err(|why| EngineError::Wrong {
+            id: id.to_string(),
+            why,
+        })
+}
+
+/// Whether `engine` has the crate [`dunes`]: its version for the other players and its records.
+pub fn has_dunes(engine: &Engine) -> Result<bool, String> {
+    let (id, version) = DUNES;
+    let versions = engine.combat_modes().mode_versions();
+    let is_told = versions.contains(&(id.to_string(), version.to_string()));
+    let (_, universe) = content(engine, Game::Kotor1, None)?;
+    Ok(is_told && universe.system(InternId::of(LONE)).is_some())
+}
+
+/// A program can have the vehicles of kjk and a crate of a project. It says so when a crate is
+/// there twice.
+fn with_own_crate() -> Result<String, String> {
+    let engine = Engine::of([vehicle_builtin::register, dunes]).map_err(|why| why.to_string())?;
+    let (vehicles, universe) = content(&engine, Game::Kotor1, None)?;
+    let (vehicles, systems) = (vehicles.vehicles().count(), universe.systems().count());
+    let same: [Register; 2] = [dunes, dunes];
+    let twice = Engine::of(same).err();
+    let twice = twice.map(|why| why.to_string()).unwrap_or_default();
+    check(
+        vehicles > 0 && systems == 1 && has_dunes(&engine)? && twice.contains(DUNES.0),
+        format!("{vehicles} vehicles and {systems} star system. The same crate twice: {twice:?}"),
+    )
+}
 
 /// What a level of `game` gets from `engine` and from the mod `text`.
 fn content(
@@ -160,5 +204,6 @@ pub fn probes() -> Checks {
         ("a program with vehicles only", only_vehicles()),
         ("the planets of each game", planets()),
         ("the version of a crate of another project", versions()),
+        ("a program with a crate of a project", with_own_crate()),
     ]
 }

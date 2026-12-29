@@ -347,7 +347,7 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
         credentials: Credentials {
             build: settings.build.clone(),
             rules_edition: rules::DEFAULTS.handshake_edition(),
-            combat_modes: combat_builtin::combat_modes().mode_versions(),
+            combat_modes: first.sim().level().combat_modes().mode_versions(),
             sync_capable: false,
             games: Vec::new(),
             name: "server".to_string(),

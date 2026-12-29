@@ -1845,9 +1845,9 @@ limits in the chapter "Vehicles and Ships" of [`RULEBOOK.md`](RULEBOOK.md) is
 refused.
 
 A mod can add handling models of its own. A native crate implements the trait
-`HandlingModel` and registers it with `EngineBuilder`. The file
-[`modding-sdk/native/clippy.toml`](modding-sdk/native/clippy.toml) helps such a crate to give the
-same result on every computer. A `.kjkmod` declares the model in
+`HandlingModel` and registers it with `EngineBuilder`.
+[`modding-sdk/native/README.md`](modding-sdk/native/README.md) explains how a project builds a
+program with such a crate. A `.kjkmod` declares the model in
 `[vehicle.handling.<name>]` of its `mod.toml`, and its WASM module works out the
 accelerations. A record then says `model = "<mod id>:<name>"`. The sample
 `samples/mods/podracer` is a racer with two engines, and
@@ -2267,7 +2267,7 @@ layout has a mistake, the log names it and the game shows its own lines.
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
-| `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
+| `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
 | `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages

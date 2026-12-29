@@ -21,7 +21,7 @@ use sim::moves::view_angles;
 use sim::{Command, Kind, Level, SimId, Snapshot, buttons};
 use sim_core::InternId;
 use sim_world::craft::AttachSlot;
-use sim_world::engine::{Engine, EngineBuilder};
+use sim_world::engine::Engine;
 use space_api::{SpacePlugins, Spot};
 use vehicle_api::VehicleModels;
 
@@ -56,23 +56,10 @@ impl AreaFiles for MadeUp {
 /// The landing places in the undercity of Taris are so high.
 const UNDERCITY_M: f32 = 3.0;
 
-/// What the program `kjk` is built from, as far as it counts for the ports.
+/// What the program `kjk` is built from (`kjk::engine`).
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
-    ENGINE.get_or_init(|| {
-        let mut engine = EngineBuilder::new();
-        let parts = [
-            combat_builtin::register,
-            faction_builtin::register,
-            vehicle_builtin::register,
-            space_builtin::register,
-            space_kotor::register,
-        ];
-        for register in parts {
-            register(&mut engine).expect("each part has its own name");
-        }
-        engine.build()
-    })
+    ENGINE.get_or_init(|| crate::engine(&[]).expect("each part has its own name"))
 }
 
 /// The records of the game, with those of a mod that has the file `file`.

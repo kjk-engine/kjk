@@ -159,7 +159,7 @@ pub use sim_world::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,
     PortalNeighborView, RehomedHistory, SeamEntityPose, UniversePartyView,
 };
-pub use sim_world::{Engine, EngineBuilder, EngineError, NativePlugin};
+pub use sim_world::{Engine, EngineBuilder, EngineError, NativePlugin, Register};
 pub use snapshot::{
     AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
     Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,

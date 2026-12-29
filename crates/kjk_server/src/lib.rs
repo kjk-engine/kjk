@@ -17,7 +17,7 @@ pub mod replay;
 pub mod run;
 mod settings;
 
-pub use ports::{Mods, Ports};
+pub use ports::{Mods, Ports, engine};
 pub use settings::{Settings, UniverseSettings};
 
 use std::cell::RefCell;
