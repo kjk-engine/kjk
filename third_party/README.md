@@ -427,7 +427,7 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     `get_render_pipeline_descriptor` panics for such a pipeline.
     `game_render`'s `prepass_material` uses it to see whether a prepass
     pipeline reads the material.
-16. `bevy_render/src/render_asset.rs`: three changes to the limit on what a frame
+16. `bevy_render/src/render_asset.rs`: four changes to the limit on what a frame
    uploads (`RenderAssetBytesPerFrame`), which kjk sets in
    `crates/game/src/load_memory.rs`. `uploads_held` tells how many assets wait
    for the limit, so that the loading screen stays up until the new area is
@@ -435,7 +435,10 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    limit is reached. And the limit holds in `extract_render_asset` too, because
    the mesh allocator uploads every extracted mesh before `prepare_assets`
    looks at the limit. Upstream removes its old version first, so it would vanish
-   from the picture until its turn came.
+   from the picture until its turn came. `take_late_uploads` gives the assets
+   that the limit held back once they are uploaded. `bevy_pbr` never draws an
+   object whose mesh was missing when it first looked at it, so kjk marks these
+   objects as changed. Any other use of the limit must do that too.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
