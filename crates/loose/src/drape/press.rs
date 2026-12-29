@@ -288,20 +288,28 @@ impl Drape {
             normals[usize::from(sample.main)] * cut.outward[usize::from(sample.guide)]
         };
         let mut near: Vec<[f32x4; 3]> = Vec::new();
+        let mut close: Vec<usize> = Vec::new();
+        let mut stands: Vec<f32x4> = Vec::new();
         let mut hidden: Vec<Option<bool>> = Vec::new();
         let mut points: Vec<(usize, Vec3A, [f32x4; 3], [f32x4; 3])> = Vec::new();
-        // How high the corners reach over a place, next to it.
+        // How high the corners stand over a place, next to it. `stands` keeps the greatest height
+        // of each corner over all places.
         // A corner below the middle of a drawn triangle would stick out if the cloth was not level
         // as far as the three points of the triangle.
-        let reach = |near: &[[f32x4; 3]], at: usize, own: &[f32x4; 3], up: &[f32x4; 3]| {
+        let reach = |near: &[[f32x4; 3]],
+                     (at, own, up): (usize, &[f32x4; 3], &[f32x4; 3]),
+                     stands: &mut [f32x4]| {
+            let room = f32x4::splat(pattern.prime[at].room);
             let level = f32x4::splat((MIDDLE * cut.wide[at]).clamp(LEVEL[0], LEVEL[1]));
-            let over = (near.iter())
-                .map(|q| {
+            let over = (near.iter().zip(stands))
+                .map(|(q, stands)| {
                     let gap: [f32x4; 3] = std::array::from_fn(|k| q[k] - own[k]);
                     let high = dot(gap, *up);
                     let beside = (dot(gap, gap) - high * high).fast_max(f32x4::ZERO);
                     let falls = (beside.sqrt() - level).fast_max(f32x4::ZERO);
-                    high - f32x4::splat(FALLS) * falls
+                    let over = high - f32x4::splat(FALLS) * falls + room;
+                    *stands = stands.fast_max(over);
+                    over
                 })
                 .fold(f32x4::splat(f32::MIN), f32x4::fast_max);
             over.to_array().into_iter().fold(f32::MIN, f32::max)
@@ -357,11 +365,16 @@ impl Drape {
                     continue;
                 }
                 let far = size + LEVEL[1] + 2.0 * OUT;
-                let close = |p: &Vec3A| p.distance_squared(place) < far * far;
-                fours(&mut foot.iter().copied().filter(close), &mut near);
-                if near.is_empty() {
+                close.clear();
+                close.extend(
+                    (0..foot.len()).filter(|&k| foot[k].distance_squared(place) < far * far),
+                );
+                if close.is_empty() {
                     continue;
                 }
+                fours(&mut close.iter().map(|&k| foot[k]), &mut near);
+                stands.clear();
+                stands.resize(near.len(), f32x4::splat(f32::MIN));
                 let counts = side.signum() * smooth((side.abs() - SIDE) / SIDE);
                 points.clear();
                 let own = start as usize..end as usize;
@@ -373,27 +386,27 @@ impl Drape {
                         .sum::<Vec3A>()
                         .normalize_or(way)
                         * side.signum();
-                    let (p, rest) = (prime.place, &pattern.prime[at]);
+                    let p = prime.place;
                     let ([px, py, pz], up) = (p.to_array(), way.to_array().map(f32x4::splat));
                     let own = [px, py, pz].map(f32x4::splat);
-                    if reach(&near, at, &own, &up) + rest.room > 0.0 {
+                    if reach(&near, (at, &own, &up), &mut stands) > 0.0 {
                         points.push((at, way, own, up));
                     }
                 }
                 if points.is_empty() {
                     continue;
                 }
-                // Only the corners that can be seen count.
-                let mut seen = (foot.iter().zip(&mut hidden))
-                    .filter(|(p, _)| close(p))
-                    .filter_map(|(p, hidden)| {
-                        let deep = || self.in_flesh(pattern, skin, s, *p) > HIDES;
-                        (!*hidden.get_or_insert_with(deep)).then_some(*p)
+                // Only the corners that stand over a point and can be seen count.
+                let mut seen = (close.iter().enumerate())
+                    .filter(|(at, _)| stands[at / 4].to_array()[at % 4] > 0.0)
+                    .filter_map(|(_, &k)| {
+                        let deep = || self.in_flesh(pattern, skin, s, foot[k]) > HIDES;
+                        (!*hidden[k].get_or_insert_with(deep)).then_some(foot[k])
                     });
                 fours(&mut seen, &mut near);
                 for &(at, way, own, up) in &points {
                     let rest = &pattern.prime[at];
-                    let over = reach(&near, at, &own, &up) + rest.room;
+                    let over = reach(&near, (at, &own, &up), &mut stands);
                     if over > 0.0 {
                         let share = ((2.0 * OUT - over) / OUT).clamp(0.0, 1.0);
                         prime[at].place += way * (over * share * counts.abs() * rest.share);
