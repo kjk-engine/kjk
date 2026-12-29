@@ -5499,6 +5499,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vfs",
+ "wide",
 ]
 
 [[package]]

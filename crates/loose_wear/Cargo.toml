@@ -26,6 +26,7 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # The warnings of the model setup, such as a tuning name not understood,
 # printed by `loose-replay`.
 tracing-subscriber = { workspace = true, optional = true }
+wide.workspace = true
 
 [features]
 # The `loose-replay` binary's CLI and log printer. Library callers disable

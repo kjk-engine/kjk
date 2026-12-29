@@ -1306,17 +1306,17 @@ pub(super) fn walk(near: &[[u16; 8]], place: &[Vec3A], start: u16, p: Vec3A, mos
     let mut at = start;
     let mut far = place[usize::from(at)].distance_squared(p);
     for _ in 0..most {
-        let mut best = at;
         let ids = &near[usize::from(at)];
-        for (&k, d) in ids.iter().zip(far_squared(place, ids, p)) {
-            if d < far {
-                (far, best) = (d, k);
-            }
-        }
-        if best == at {
+        let [a, b] = far_squared(place, ids, p);
+        // Most walks end here at once.
+        if a.fast_min(b).simd_ge(f32x4::splat(far)).all() {
             break;
         }
-        at = best;
+        for (&k, d) in ids.iter().zip([a, b].iter().flat_map(|d| d.to_array())) {
+            if d < far {
+                (far, at) = (d, k);
+            }
+        }
     }
     at
 }
