@@ -37,6 +37,7 @@ use kjk_game::sky_now::{Reader, SkyNow};
 use kjk_game::viewer::LoadedScene;
 
 mod build;
+mod colour;
 mod draw;
 mod light;
 mod material;

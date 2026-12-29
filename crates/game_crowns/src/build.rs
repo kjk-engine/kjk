@@ -17,7 +17,7 @@ use crate::light::Shade;
 /// Which form of the twigs the rays meet.
 const RAY_FORM: usize = 6;
 /// The numbers of one kind (`crown.wesl`'s `Kind`).
-pub const KIND_VECS: usize = 10;
+pub const KIND_VECS: usize = 11;
 /// The numbers of one twig, one piece of wood and one branch in the buffers
 /// (`crown_move.wesl`).
 pub const TWIG_VECS: usize = 4;
@@ -220,6 +220,13 @@ fn pack(kinds: &Kinds, trees: &[Read]) -> Option<AreaCrowns> {
             linear(wood.thin, wind.leaf_deg.to_radians()),
             linear(wood.thorn, 0.0),
             [leaf.length_m, 0.0, 0.0, 0.0],
+            leaf.other_through.map_or_else(
+                || {
+                    let [r, g, b, w] = linear(leaf.through, 0.0);
+                    [r * 1.1, g * 0.8, b * 0.6, w]
+                },
+                |colour| linear(colour, 0.0),
+            ),
         ];
         out.kinds.extend(own);
     }
@@ -284,17 +291,25 @@ fn add_tree(
         .map(|t| (middle_of(t), leaf_area * t.scale * t.scale))
         .collect();
     let shade = Shade::of(&leaves);
-    let packed = |model: u32| bits(number as u32 | (tree as u32) << 8 | model << 20);
+    // 8 bits for the kind, 12 for the tree, 4 for the model of the twig and 6
+    // for the share of its leaves that take the other colour.
+    let packed = |model: u32, other: f32| {
+        let other = (other * 63.0).round() as u32;
+        bits(number as u32 | (tree as u32) << 8 | model << 20 | other << 24)
+    };
+    let seen: Vec<(Vec3, f32)> = (crown.twigs.iter())
+        .map(|t| (at(bough(crown, t)), shade.sky(middle_of(t))))
+        .collect();
+    let others = crate::colour::shares(&kind.leaf, &seen);
     let twigs = out.twig_count..out.twig_count + crown.twigs.len();
-    for t in &crown.twigs {
+    for (t, (&(_, open), other)) in crown.twigs.iter().zip(seen.iter().zip(others)) {
         let (p, q) = (at(t.at), turn * t.turn);
-        let open = shade.sky(middle_of(t));
         out.twigs.extend([
             [p.x, p.y, p.z, t.scale],
             q.to_array(),
             [
                 bits(first_branch + t.branch),
-                packed(t.model),
+                packed(t.model, other),
                 t.along,
                 t.dice,
             ],
@@ -314,7 +329,7 @@ fn add_tree(
             [b.x, b.y, b.z, w.to_radius],
             [ta.x, ta.y, ta.z, w.from_along],
             [tb.x, tb.y, tb.z, w.to_along],
-            [bits(first_branch + w.branch), packed(0), w.from_m, 0.0],
+            [bits(first_branch + w.branch), packed(0, 0.0), w.from_m, 0.0],
             [1.0, 1.0, open, 0.0],
         ]);
     }
@@ -330,6 +345,19 @@ fn add_tree(
         stand_in: stand_in(crown, shapes, place, turn),
         ray_colour: kind.leaf.upper.map(|v| v.powf(2.2)),
     });
+}
+
+/// Where the bough of a twig leaves the arm or the larger bough that divides
+/// into it.
+fn bough(crown: &Crown, twig: &crown::Twig) -> Vec3 {
+    let mut own = &crown.branches[twig.branch as usize];
+    while let Some(parent) = crown.branches.get(own.parent as usize) {
+        if parent.parent == crown::NO_BRANCH {
+            break;
+        }
+        own = parent;
+    }
+    own.foot
 }
 
 /// The leaves that the rays meet: the first few of each twig, made larger to
