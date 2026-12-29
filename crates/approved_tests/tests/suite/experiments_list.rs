@@ -65,6 +65,12 @@ fn exists(command: &str) -> Option<bool> {
                     .iter()
                     .all(|name| sources.contains(&format!("fn {name}(")))
         }
+        // The name of a group of probes can have spaces, so it is in quotation marks.
+        (None, "kjk") if words[1..3] == ["sim", "probes"] => {
+            let (_, group) = command.split_once("--only \"")?;
+            let (group, _) = group.split_once('"')?;
+            read("crates/kjk/src/sim_probes.rs").contains(&format!("\n    (\"{group}\", "))
+        }
         (None, "kjk") => {
             let (list, verb) = match words[1] {
                 "net" => ("pub(crate) enum NetVerb {", words[2]),
