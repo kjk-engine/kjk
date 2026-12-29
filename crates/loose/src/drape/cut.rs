@@ -297,6 +297,8 @@ pub struct Cut {
     /// The drawn triangles between three prime points. A corner has the sign -1 when its
     /// prime point lies on the other side of the cloth than the triangle.
     pub(super) faces: Vec<([u32; 3], [f32; 3])>,
+    /// The longest edge of these triangles at each point, in metres.
+    pub(super) wide: Vec<f32>,
     /// The prime points of each sample are a range of `prime`.
     pub(super) flocks: Vec<(u32, u32)>,
     /// The leading points of each sample, at the start of its range in `flocks`.
@@ -731,6 +733,7 @@ impl Cut {
         self.sort();
         self.find_faces(dress);
         self.prime.extend(seams);
+        self.wide.resize(self.prime.len(), 0.0);
         self.join(dress);
         self.mix(dress);
         Ok(())
@@ -740,6 +743,7 @@ impl Cut {
     /// ones, so each of them counts once.
     fn find_faces(&mut self, dress: &Dress) {
         let mut known = HashSet::new();
+        self.wide = vec![0.0; self.prime.len()];
         for (fine, drawn) in dress.fine.iter().zip(&self.drawn) {
             let mut of = vec![NONE_AT_ALL; fine.mesh.points.len()];
             for own in drawn {
@@ -765,6 +769,11 @@ impl Cut {
                     if same != turned { 1.0 } else { -1.0 }
                 });
                 self.faces.push((own.map(|k| k as u32), side));
+                for (k, (at, next)) in [(p, q), (q, r), (r, p)].into_iter().enumerate() {
+                    for own in [own[k], own[(k + 1) % 3]] {
+                        self.wide[own] = self.wide[own].max(at.distance(next));
+                    }
+                }
             }
         }
     }

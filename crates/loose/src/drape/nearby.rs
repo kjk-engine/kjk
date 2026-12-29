@@ -369,13 +369,14 @@ impl Nearby {
         p: Vec3A,
     ) -> u16 {
         let (at, way) = (same(p), same(side.way));
-        let (least, hem) = (f32x4::splat(side.least), f32x4::splat(side.hem));
+        let [least, hem, top] = [side.least, side.hem, side.top].map(f32x4::splat);
         let (mut best, mut cost) = (seed, f32::MAX);
         let mut look = |g: Range<usize>| {
             for row in &self.points[g] {
                 let gap: [f32x4; 3] = std::array::from_fn(|k| row.place[k] - at[k]);
                 let wrong = (least - dot(row.normal, way)).fast_max(f32x4::ZERO);
-                let wrong = row.high.simd_ge(hem).select(wrong, f32x4::ZERO);
+                let counts = row.high.simd_ge(hem) & row.high.simd_lt(top);
+                let wrong = counts.select(wrong, f32x4::ZERO);
                 let own = dot(gap, gap) + wrong * f32x4::splat(TURNED);
                 if own.simd_lt(f32x4::splat(cost)).any() {
                     for (own, k) in own.to_array().into_iter().zip(row.ids) {

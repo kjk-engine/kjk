@@ -12,9 +12,9 @@ use super::Drape;
 use super::cut::{LIMBS, NONE};
 use super::fine::{BESIDE, Placed};
 use super::limb::smooth;
-use super::pattern::{Pattern, line, walk};
+use super::pattern::{MIDDLE, Pattern, line, walk};
 use super::skin::{Field, Found, Patch, dot, on_line};
-use super::solve::{AWAY, ends};
+use super::solve::{AWAY, Bed, ends, limit};
 use crate::Frame;
 
 /// The slope at which the cloth leaves the arm or the weapon, as the sine, the cosine and the
@@ -61,7 +61,6 @@ pub(super) struct Rod {
 #[derive(Clone, Copy)]
 pub(super) struct Ground {
     pub point: u16,
-    middle: Vec3A,
     normal: Vec3A,
     height: f32,
 }
@@ -69,22 +68,26 @@ pub(super) struct Ground {
 /// What a sample tells the drawn points about the body below it.
 #[derive(Clone, Copy)]
 struct Below {
-    ground: Option<Ground>,
+    ground: Ground,
     /// The plane of the ground: its normal, and its height over the origin.
     plane: Vec4,
-    /// 1 when there is a ground, and 0 when there is none.
-    counts: f32,
 }
 
 impl Below {
-    fn of(ground: Option<Ground>) -> Below {
-        let plane = ground.map_or(Vec4::ZERO, |ground| {
-            (ground.normal).extend(ground.height - ground.middle.dot(ground.normal))
+    /// `ground` is the body below the sample at `middle`, when there is any closer than `far`.
+    /// `outer` is the outer side of the cloth there.
+    fn of(ground: Option<Ground>, middle: Vec3A, outer: Vec3A, far: f32) -> Below {
+        let (point, way, left) = ground.map_or((NONE, -outer, far), |ground| {
+            (ground.point, -ground.normal, ground.height)
         });
+        let bed = Bed::of(way, left, -outer);
         Below {
-            ground,
-            plane,
-            counts: f32::from(u8::from(ground.is_some())),
+            ground: Ground {
+                point,
+                normal: -bed.way,
+                height: bed.left,
+            },
+            plane: (-bed.way).extend(bed.left + middle.dot(bed.way)),
         }
     }
 }
@@ -239,11 +242,11 @@ impl Drape {
             let own = &mut found[limb];
             if let Some((point, height, normal)) =
                 self.surface(pattern, skin, (s, limb), middle, far, own)
+                && !pattern.is_above(usize::from(pattern.cut.samples[s].guide), point)
             {
                 far = height;
                 ground = Some(Ground {
                     point: point as u16,
-                    middle,
                     normal,
                     height,
                 });
@@ -263,9 +266,9 @@ impl Drape {
         normals: &[Vec3A],
         prime: &mut [Placed],
     ) {
-        /// The cloth is level this far around a corner, and then it falls off as steeply as
-        /// this, in metres and as a tangent.
-        const LEVEL: f32 = 0.010;
+        /// The cloth is level at least and at most this far around a corner, and then it falls off
+        /// as steeply as this, in metres and as a tangent.
+        const LEVEL: [f32; 2] = [0.010, 0.030];
         const FALLS: f32 = 2.0;
         /// The boot sticks out at most this far. When it sticks out twice as far, it goes
         /// through an opening, and the cloth is not pushed at all. In metres.
@@ -274,6 +277,8 @@ impl Drape {
         const HIDES: f32 = 0.006;
         /// The middle of the foot must lie this far on one side of the cloth, in metres.
         const SIDE: f32 = 0.02;
+        /// A boot is at most this much higher between two of its points, in metres.
+        const ROUND: f32 = 0.01;
         let cut = &pattern.cut;
         if !cut.skirt.contains(&true) {
             return;
@@ -286,13 +291,16 @@ impl Drape {
         let mut hidden: Vec<Option<bool>> = Vec::new();
         let mut points: Vec<(usize, Vec3A, [f32x4; 3], [f32x4; 3])> = Vec::new();
         // How high the corners reach over a place, next to it.
-        let reach = |near: &[[f32x4; 3]], own: &[f32x4; 3], up: &[f32x4; 3]| {
+        // A corner below the middle of a drawn triangle would stick out if the cloth was not level
+        // as far as the three points of the triangle.
+        let reach = |near: &[[f32x4; 3]], at: usize, own: &[f32x4; 3], up: &[f32x4; 3]| {
+            let level = f32x4::splat((MIDDLE * cut.wide[at]).clamp(LEVEL[0], LEVEL[1]));
             let over = (near.iter())
                 .map(|q| {
                     let gap: [f32x4; 3] = std::array::from_fn(|k| q[k] - own[k]);
                     let high = dot(gap, *up);
                     let beside = (dot(gap, gap) - high * high).fast_max(f32x4::ZERO);
-                    let falls = (beside.sqrt() - f32x4::splat(LEVEL)).fast_max(f32x4::ZERO);
+                    let falls = (beside.sqrt() - level).fast_max(f32x4::ZERO);
                     high - f32x4::splat(FALLS) * falls
                 })
                 .fold(f32x4::splat(f32::MIN), f32x4::fast_max);
@@ -312,18 +320,28 @@ impl Drape {
             }
         };
         for limb in 3..LIMBS {
-            let foot: Vec<Vec3A> = (pattern.feet[limb - 3].iter())
+            let mut foot: Vec<Vec3A> = (pattern.feet[limb - 3].iter())
                 .map(|&k| skin.place[usize::from(k)])
                 .filter(|p| p.x < 0.5 * AWAY)
                 .collect();
-            hidden.clear();
-            hidden.resize(foot.len(), None);
             if foot.is_empty() {
                 continue;
             }
             let middle = foot.iter().sum::<Vec3A>() / foot.len() as f32;
             let long = (foot.iter().map(|p| p.distance_squared(middle))).fold(0.0, f32::max);
             let long = long.sqrt();
+            // The points of a foot are farther from each other than the tent is wide at its top. So
+            // the middle between two of them holds it up too. The boot is round there.
+            foot.extend(pattern.foot_edges[limb - 3].iter().filter_map(|edge| {
+                let [a, b] = edge.map(|k| skin.place[usize::from(k)]);
+                let [up_a, up_b] = edge.map(|k| skin.normal[usize::from(k)]);
+                let way = b - a;
+                let round = up_b * way.dot(up_b) - up_a * way.dot(up_a);
+                (a.x < 0.5 * AWAY && b.x < 0.5 * AWAY)
+                    .then(|| 0.5 * (a + b) + limit(round * 0.125, ROUND))
+            }));
+            hidden.clear();
+            hidden.resize(foot.len(), None);
             for (s, &(start, end)) in cut.flocks.iter().enumerate() {
                 if start == end || !cut.skirt[usize::from(cut.samples[s].guide)] {
                     continue;
@@ -338,7 +356,7 @@ impl Drape {
                 if side.abs() < SIDE {
                     continue;
                 }
-                let far = size + LEVEL + 2.0 * OUT;
+                let far = size + LEVEL[1] + 2.0 * OUT;
                 let close = |p: &Vec3A| p.distance_squared(place) < far * far;
                 fours(&mut foot.iter().copied().filter(close), &mut near);
                 if near.is_empty() {
@@ -358,7 +376,7 @@ impl Drape {
                     let (p, rest) = (prime.place, &pattern.prime[at]);
                     let ([px, py, pz], up) = (p.to_array(), way.to_array().map(f32x4::splat));
                     let own = [px, py, pz].map(f32x4::splat);
-                    if reach(&near, &own, &up) + rest.room > 0.0 {
+                    if reach(&near, at, &own, &up) + rest.room > 0.0 {
                         points.push((at, way, own, up));
                     }
                 }
@@ -375,7 +393,7 @@ impl Drape {
                 fours(&mut seen, &mut near);
                 for &(at, way, own, up) in &points {
                     let rest = &pattern.prime[at];
-                    let over = reach(&near, &own, &up) + rest.room;
+                    let over = reach(&near, at, &own, &up) + rest.room;
                     if over > 0.0 {
                         let share = ((2.0 * OUT - over) / OUT).clamp(0.0, 1.0);
                         prime[at].place += way * (over * share * counts.abs() * rest.share);
@@ -472,11 +490,12 @@ impl Drape {
         }
     }
 
-    /// Puts the drawn cloth of a skirt below the arms and the weapons.
+    /// Puts the drawn cloth of a skirt below the arms and the weapons. `normals` are those of the
+    /// guide points.
     pub(super) fn press(
         &self,
         pattern: &Pattern,
-        (skin, rods): (&Field, &[Rod]),
+        (skin, rods, normals): (&Field, &[Rod], &[Vec3A]),
         prime: &mut [Placed],
         found: &mut [[Found; LIMBS]],
     ) {
@@ -516,12 +535,15 @@ impl Drape {
             let mut ground_at = |s: usize| {
                 let own = &mut found[s];
                 *grounds[s].get_or_insert_with(|| {
-                    Below::of(self.ground_of(pattern, skin, (s, middles[s]), own))
+                    let sample = &cut.samples[s];
+                    let outer =
+                        normals[usize::from(sample.main)] * cut.outward[usize::from(sample.guide)];
+                    let ground = self.ground_of(pattern, skin, (s, middles[s]), own);
+                    let far = pattern.flock_size[s] + DEEP;
+                    Below::of(ground, middles[s], outer, far)
                 })
             };
-            let Some(ground) = ground_at(s).ground else {
-                continue;
-            };
+            let ground = ground_at(s).ground;
             close.retain(|rod| {
                 let seat = rod.sees(middle, ground.normal);
                 seat.over(rod.radius + clear) > -LAYER - STEEP * size - TURNS
@@ -545,7 +567,7 @@ impl Drape {
                         }
                         let below = ground_at(usize::from(s));
                         *plane += below.plane * w;
-                        *sum += below.counts * w;
+                        *sum += w;
                     }
                 }
                 let [x, y, z, _] =
@@ -579,15 +601,17 @@ impl Drape {
                 // The planes of the samples lie above a round thigh between them. So the skin
                 // below the point counts.
                 let around = |k: usize| Patch::of(skin, &cut.skin.patch[k], cut.skin.reach[k]);
-                let (mut own, mut normal, aside) =
-                    patch.get_or_insert_with(|| around(below)).measure(p);
-                let mut k = below;
-                if aside > BESIDE * cut.skin.reach[k] {
-                    k = usize::from(walk(&cut.skin.near, &skin.place, ground.point, p, 12));
-                    (own, normal, _) = around(k).measure(p);
-                }
-                if normal.dot(up) > 0.5 && cut.encloses(guide, usize::from(cut.skin.limb[k])) {
-                    far = own + pattern.belt(skin, guide, k, p);
+                if ground.point != NONE {
+                    let (mut own, mut normal, aside) =
+                        patch.get_or_insert_with(|| around(below)).measure(p);
+                    let mut k = below;
+                    if aside > BESIDE * cut.skin.reach[k] {
+                        k = usize::from(walk(&cut.skin.near, &skin.place, ground.point, p, 12));
+                        (own, normal, _) = around(k).measure(p);
+                    }
+                    if normal.dot(up) > 0.5 && cut.encloses(guide, usize::from(cut.skin.limb[k])) {
+                        far = own + pattern.belt(skin, guide, k, p);
+                    }
                 }
                 // The heights go into the layer below the valley, and none of them changes
                 // places with another one.

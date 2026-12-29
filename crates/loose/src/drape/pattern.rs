@@ -38,6 +38,10 @@ pub(super) const LAYER: f32 = 0.009;
 /// The skin of a leg up to this height above the sole belongs to the foot, in metres.
 const FOOT: f32 = 0.09;
 
+/// The body from this far above the highest point of a skirt lies outside of the skirt, in metres.
+/// The belly may bulge out over the belt.
+const ABOVE: f32 = 0.05;
+
 /// The deepest that a sample may lie in the widest part of a body, in metres.
 const DEEP: f32 = 0.16;
 
@@ -112,6 +116,8 @@ pub(super) struct Rest {
     pub share: f32,
     /// From 0 next to a held point of the guide to 1 a hand's breadth away.
     pub loose: f32,
+    /// How much lower than its corners the middle of a drawn triangle lies on a round arm or leg.
+    pub sag: f32,
 }
 
 /// What carries a point of a fine mesh: its guide points, and the bones where the cloth
@@ -213,6 +219,9 @@ pub struct Pattern {
     /// The height of the hem of each guide at rest. What lies below it, as the foot below a
     /// short skirt, may come to either side of the cloth.
     pub(super) hem: Vec<f32>,
+    /// The height at rest up to which the body lies inside of each guide. The chest and the head
+    /// lie above a skirt. Only its outer side can meet them, when a flip or a roll lifts it.
+    pub(super) top: Vec<f32>,
     /// The first piece of the line through each limb that lies below the hem of each guide.
     pub(super) bare: Vec<[u8; LIMBS - 1]>,
     /// The piece of the arm that each sample of a sleeve lies around at rest.
@@ -277,6 +286,8 @@ pub struct Pattern {
     /// The skin at the last piece of each arm, and the skin of each foot.
     pub(super) hands: [Vec<u16>; 2],
     pub(super) feet: [Vec<u16>; 2],
+    /// The pairs of points of a foot that lie next to each other.
+    pub(super) foot_edges: [Vec<[u16; 2]>; 2],
     /// Whether each of them belongs to a foot. A boot is hard, and flesh gives way to it.
     pub(super) skin_firm: Vec<bool>,
     /// The corners of the feet, each with the end of a foot to which it belongs.
@@ -311,6 +322,13 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    /// Whether a point of the skin lies above a skirt, where only the outer side of the cloth can
+    /// meet it.
+    #[inline]
+    pub(super) fn is_above(&self, guide: usize, point: usize) -> bool {
+        self.skin.place[point].z >= self.top[guide]
+    }
+
     /// The cloth of `dress`. The body, its clothes and their meshes must be
     /// the ones that `cut` was made from. Only the places of their points and
     /// the bones may differ.
@@ -341,6 +359,7 @@ impl Pattern {
         let on_top = (0..dress.guides.len())
             .map(|guide| on_top(cut, dress, guide, &skin))
             .collect::<Vec<_>>();
+        cover_boots(cut, dress, &mut skin);
         let axes = std::array::from_fn(|limb| {
             (cut.axes[limb].iter())
                 .map(|joints| {
@@ -375,6 +394,7 @@ impl Pattern {
             cores: Vec::new(),
             around: Vec::new(),
             hem: Vec::new(),
+            top: Vec::new(),
             bare: Vec::new(),
             sample_around: Vec::new(),
             sample_home: Vec::new(),
@@ -382,6 +402,7 @@ impl Pattern {
             arm_thick: [[0.0; PIECES]; 2],
             hands: Default::default(),
             feet: Default::default(),
+            foot_edges: Default::default(),
             skin_firm: Vec::new(),
             corners: Vec::new(),
             slides: Vec::new(),
@@ -613,6 +634,10 @@ impl Pattern {
             }
             let firm = own().filter(|&k| self.skin_firm[k]).map(|k| k as u16);
             self.feet[limb - 3] = firm.collect();
+            self.foot_edges[limb - 3] = (self.feet[limb - 3].iter())
+                .flat_map(|&a| cut.skin.near[usize::from(a)].map(|b| [a, b]))
+                .filter(|&[a, b]| b != NONE && a < b && self.skin_firm[usize::from(b)])
+                .collect();
             self.find_corners(&cut, limb);
         }
         self.hem = (cut.hangs.iter().enumerate())
@@ -626,6 +651,14 @@ impl Pattern {
                     Hangs::Sleeve => f32::MIN,
                     _ => heights.get(heights.len() / 12).copied().unwrap_or(f32::MIN),
                 }
+            })
+            .collect();
+        self.top = (cut.skirt.iter().enumerate())
+            .map(|(guide, &skirt)| {
+                let own = (self.guide.iter().zip(&cut.of))
+                    .filter(|(_, of)| skirt && usize::from(**of) == guide)
+                    .map(|(p, _)| p.z + ABOVE);
+                own.reduce(f32::max).unwrap_or(f32::MAX)
             })
             .collect();
         self.bare = vec![[PIECES as u8; LIMBS - 1]; cut.hangs.len()];
@@ -812,6 +845,7 @@ impl Pattern {
             self.prime.push(Rest {
                 place: place.into(),
                 room: 0.0,
+                sag: 0.0,
                 share: own.share,
                 loose: smooth((hangs - 0.03) / 0.12),
             });
@@ -1019,9 +1053,16 @@ impl Pattern {
                 least = least.min(inner[at] - self.skin_up[seed].min(RAISED));
             }
             self.prime[at].room = room.max(least);
+            self.prime[at].sag = (MIDDLE * cut.wide[at]).powi(2) / (2.0 * ROUND);
         }
     }
 }
+
+/// How far the middle of a drawn triangle is from its three points, as a share of the edge.
+pub(super) const MIDDLE: f32 = 0.58;
+
+/// The radius of a leg or of an upper arm, in metres.
+const ROUND: f32 = 0.055;
 
 /// Stands for a piece of the line through a limb that is not there.
 pub(super) const NO_PIECE: u8 = u8::MAX;
@@ -1205,6 +1246,30 @@ fn cover(cut: &Cut, dress: &Dress, field: &mut Field, counts: impl Fn(usize) -> 
         }
         for ((p, n), up) in field.place.iter_mut().zip(&field.normal).zip(&raise) {
             *p += *n * *up;
+        }
+    }
+}
+
+/// Raises the points that stand for the legs until they cover the boots. A sole is wider than the
+/// bare foot and has sharp edges, and `cover` leaves out an edge that lies far beside each point. It
+/// stuck out by one or two centimetres, and it came through the cloth.
+fn cover_boots(cut: &Cut, dress: &Dress, field: &mut Field) {
+    /// Each pass raises only the point next to an edge, and its neighbours hold it back.
+    const PASSES: usize = 6;
+    /// An edge that sticks out less than this does not matter, in metres.
+    const LEAST: f32 = 0.001;
+    let skin = &cut.skin;
+    let homes = &skin.home[dress.skin.points.len()..];
+    let on_leg = |home: u16| home != NONE && usize::from(skin.limb[usize::from(home)]) >= 3;
+    for _ in 0..PASSES {
+        for (p, &home) in (dress.worn.points.iter().zip(homes)).filter(|(_, home)| on_leg(**home)) {
+            let p = Vec3A::from(*p);
+            let k = usize::from(skin.nearest(&field.place, home, p));
+            let (far, _) = measure(field, &skin.patch[k], skin.reach[k], p);
+            if far > LEAST && far < WORN {
+                let up = field.normal[k] * far;
+                field.place[k] += up;
+            }
         }
     }
 }

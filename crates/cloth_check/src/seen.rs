@@ -96,6 +96,10 @@ pub struct Eyes {
     pub arm: Vec<u8>,
     /// For each guide, the guides that lie below it.
     pub over: Vec<Vec<u8>>,
+    /// Whether each guide hangs around the hips, below the chest (`BEYOND`).
+    skirt: Vec<bool>,
+    /// For each mesh, whether each of its triangles is loose cloth with a belt on top of it.
+    under: Vec<Vec<bool>>,
     pub sheets: Sheets,
 }
 
@@ -105,6 +109,11 @@ struct Dots {
     /// The dots with a fault, and the dots of the garment.
     faults: usize,
     garment: usize,
+    /// The dots with a fault above the floor when the body beyond the upper edge of a skirt
+    /// counts as an arm does (`Look::second`).
+    second: usize,
+    /// The dots with cloth over a belt (`Look::over_belt`).
+    belt: usize,
     /// The dots with a fault where the skin that shows lies below the floor. The floor hides
     /// this skin in the game.
     hidden: usize,
@@ -115,6 +124,8 @@ struct Dots {
     more: usize,
     /// All dots with an inner side outside, also where nobody sees it.
     any_inner: usize,
+    /// The dots where the cloth comes through itself (`Look::folds`).
+    folds: usize,
 }
 
 impl Dots {
@@ -175,6 +186,25 @@ impl Look {
             self.most(|dots| dots.faults + dots.more),
             self.most(|dots| dots.any_inner),
         ]
+    }
+
+    /// The same as `share_above_floor`, but the body beyond the upper edge of a skirt counts as
+    /// an arm does: it may lie in front of the skirt, and where the two cross, the smaller side
+    /// is the wrong one. This number is only printed. It does not decide whether a run passes.
+    pub fn second(&self) -> f32 {
+        self.most(|dots| dots.second)
+    }
+
+    /// The largest share of cloth that lies below a belt at rest and is seen in front of it. This
+    /// number is only printed. A skirt that bulges beside the belt in a flip counts here too.
+    pub fn over_belt(&self) -> f32 {
+        self.most(|dots| dots.belt)
+    }
+
+    /// The share of the inner side that is seen through the outer side of the same cloth, as a
+    /// hole with a torn edge (`Sheets::folds`). This number is only printed.
+    pub fn folds(&self) -> f32 {
+        self.most(|dots| dots.folds)
     }
 
     /// The same without the skin below the floor.
@@ -329,6 +359,11 @@ pub struct Paper {
     /// The dots with loose cloth.
     dots: Vec<u32>,
     pub fault: Vec<bool>,
+    /// The same for `Look::second`, and the number of these dots above the floor.
+    second: Vec<bool>,
+    seconds: usize,
+    /// The dots with cloth over a belt (`Look::over_belt`). They are not faults.
+    pub belt: Vec<bool>,
     pub sorts: Sorts,
     /// The dots with a fault where the skin lies below the floor (`Look::hidden`).
     hidden: usize,
@@ -346,6 +381,9 @@ impl Paper {
             list: Vec::new(),
             dots: Vec::new(),
             fault: vec![false; SIZE * SIZE],
+            second: vec![false; SIZE * SIZE],
+            seconds: 0,
+            belt: vec![false; SIZE * SIZE],
             sorts: Sorts::default(),
             hidden: 0,
             leaves: Leaves::new(),
@@ -359,8 +397,22 @@ const GARMENT: u16 = 0x100;
 const ON_TOP: u16 = 0x200;
 /// How many guides have such a bit.
 const ON_TOP_OF: usize = 6;
+/// The bit after those: the body here lies higher at rest than the upper edges of all skirts, so
+/// a skirt can never cover it. It can only lie against the outer side of the skirt.
+const BEYOND: u16 = ON_TOP << ON_TOP_OF;
+/// How far above the edge that begins, in metres.
+const ABOVE_EDGE: f32 = 0.05;
 const WEAPON: u16 = 40;
 const FLOOR: u16 = 41;
+/// The body beyond the upper edge of a skirt, for `Look::second`.
+const CHEST: u16 = 42;
+/// How a layer of cloth marks a dot: another side of it, its outer side towards the viewer, and the
+/// same where a belt lies on it at rest.
+const LINED: u16 = 1;
+const FACES: u16 = 2;
+const UNDER: u16 = 3;
+/// A belt lies at most this far above the cloth below it at rest, in metres.
+const BELT: f32 = 0.05;
 /// Other cloth is `CLOTH` and the number of its guide.
 const CLOTH: u16 = 50;
 /// The kinds of the body are 1 and more.
@@ -466,9 +518,46 @@ impl Eyes {
                 }
             })
             .collect();
+        // A skirt hangs from below the arms. The skin of the arms begins at the shoulders.
+        let at_rest = |mesh: usize, k: u32| cast.ir.meshes[mesh].positions[k as usize][2];
+        let shoulders = (meshes.iter())
+            .flat_map(|own| own.triangles.iter().map(move |t| (own.mesh, t)))
+            .filter(|(_, (_, kind))| matches!(kind, Kind::Body(1 | 2, _)))
+            .flat_map(|(mesh, (t, _))| t.map(|k| at_rest(mesh, k)))
+            .fold(f32::MIN, f32::max);
+        let edges: Vec<f32> = (outside.iter())
+            .map(|own| own.iter().fold(f32::MIN, |high, (p, _)| high.max(p.z)))
+            .collect();
+        let skirt: Vec<bool> = (edges.iter().zip(&arm))
+            .map(|(&edge, &arm)| arm == 0 && edge < shoulders - 0.15)
+            .collect();
+        let edge = (edges.iter().zip(&skirt))
+            .filter(|(_, skirt)| **skirt)
+            .fold(f32::MAX, |edge, (own, _)| match edge {
+                f32::MAX => *own,
+                _ => edge.max(*own),
+            });
+        for own in &mut meshes {
+            for (t, kind) in &mut own.triangles {
+                if let Kind::Body(0, bits) = kind {
+                    let low = t
+                        .map(|k| at_rest(own.mesh, k))
+                        .into_iter()
+                        .fold(f32::MAX, f32::min);
+                    if low > edge + ABOVE_EDGE {
+                        *bits |= (BEYOND / ON_TOP) as u8;
+                    }
+                }
+            }
+        }
         // The head comes after all meshes of the body.
         if let Some(head) = &cast.head {
-            let triangles = head.triangles.iter().map(|t| (*t, Kind::Body(0, 0)));
+            let bits = if edge < f32::MAX {
+                (BEYOND / ON_TOP) as u8
+            } else {
+                0
+            };
+            let triangles = head.triangles.iter().map(|t| (*t, Kind::Body(0, bits)));
             meshes.push(Mesh {
                 mesh: cast.ir.meshes.len(),
                 triangles: triangles.collect(),
@@ -478,10 +567,19 @@ impl Eyes {
         let sheets = Sheets::new(&meshes, |mesh, k| {
             Vec3::from_array(cast.ir.meshes[mesh].positions[k as usize])
         });
+        let under = (meshes.iter())
+            .map(|own| {
+                below_belts(&meshes, own, |mesh, k| {
+                    Vec3::from_array(cast.ir.meshes[mesh].positions[k as usize])
+                })
+            })
+            .collect();
         Some(Eyes {
             meshes,
             arm,
             over,
+            skirt,
+            under,
             sheets,
         })
     }
@@ -505,9 +603,20 @@ impl Eyes {
             let (faults, garment, spot, what) = self.side(paper, posed, weapons, &side, floor);
             out.spot = out.spot.max(spot);
             let [inner, sheets, any, more] = self.leaves(paper, posed, &side);
+            let Paper {
+                body,
+                above,
+                leaves,
+                ..
+            } = &mut *paper;
+            let hidden = |at: usize| body.depth[at].max(above.depth[at]);
+            let folds = self.sheets.folds(leaves, posed, &side, hidden);
             let [square, all] = &mut out.dots;
+            all.folds += folds;
             all.faults += faults;
             all.garment += garment;
+            all.second += paper.seconds;
+            all.belt += paper.belt.iter().filter(|over| **over).count();
             all.hidden = paper.hidden;
             all.any_inner += any;
             (all.inner, all.sheets) = (all.inner + inner, all.sheets + sheets);
@@ -554,12 +663,14 @@ impl Eyes {
         paper.above.clear();
         paper.cloth.iter_mut().for_each(Layer::clear);
         paper.fault.fill(false);
+        paper.belt.fill(false);
+        let before = paper.hidden;
         let mut flat: Vec<Vec3> = Vec::new();
-        for mesh in &self.meshes {
+        for (mesh, under) in self.meshes.iter().zip(&self.under) {
             flat.clear();
             flat.extend(posed[mesh.mesh].iter().map(|(p, _)| side.at(*p)));
             let own = if mesh.garment { GARMENT } else { 0 };
-            for &(t, kind) in &mesh.triangles {
+            for (&(t, kind), &under) in mesh.triangles.iter().zip(under) {
                 let p = t.map(|k| flat[k as usize]);
                 if matches!(kind, Kind::Body(0 | 3 | 4, _)) {
                     fill(p, |at, z, _| {
@@ -581,7 +692,11 @@ impl Eyes {
                         let faces = matches!(kind, Kind::Outer(_)) && area < 0.0;
                         (
                             &mut paper.cloth[usize::from(guide)],
-                            if faces { 2 } else { 1 },
+                            match (faces, under) {
+                                (false, _) => LINED,
+                                (true, false) => FACES,
+                                (true, true) => UNDER,
+                            },
                         )
                     }
                 };
@@ -614,23 +729,41 @@ impl Eyes {
                 own && (cloth > f32::MIN || above > f32::MIN || paper.body.what[at] != NONE),
             );
         }
+        let mut chest = false;
         for guide in 0..paper.cloth.len() {
-            let found = self.crossed(paper, guide, side);
+            let found = self.crossed(paper, guide, side, false);
             faults += found.0;
+            chest |= found.3;
             if found.1 > spot {
                 (spot, worst) = (found.1, (guide, found.2));
             }
+        }
+        // The second number differs only where the chest meets a skirt.
+        if chest {
+            paper.second.fill(false);
+            paper.seconds = 0;
+            for guide in 0..paper.cloth.len() {
+                self.crossed(paper, guide, side, true);
+            }
+        } else {
+            let Paper { fault, second, .. } = paper;
+            second.copy_from_slice(fault);
+            paper.seconds = faults - (paper.hidden - before);
         }
         // The floor hides cloth that is below it.
         if side.way.z > 0.1 {
             let mut hidden = 0;
             for at in paper.dots.iter().map(|&at| at as usize) {
                 let front = (paper.cloth.iter()).fold(f32::MIN, |far, l| far.max(l.depth[at]));
-                if front < paper.body.depth[at] || paper.fault[at] {
+                if front < paper.body.depth[at] || (paper.fault[at] && paper.second[at]) {
                     continue;
                 }
                 let height = side.height(at, front);
                 if height < floor - SUNK {
+                    paper.seconds += usize::from(!std::mem::replace(&mut paper.second[at], true));
+                    if paper.fault[at] {
+                        continue;
+                    }
                     let row = GAPS.iter().filter(|&&most| floor - height > most).count();
                     paper.sorts[4][row] += 1;
                     paper.fault[at] = true;
@@ -645,9 +778,16 @@ impl Eyes {
         (faults, garment, spot, worst)
     }
 
-    /// The faults of one guide: how many dots they have, the largest spot, and what
-    /// shows there.
-    fn crossed(&self, paper: &mut Paper, guide: usize, side: &Side) -> (usize, usize, u16) {
+    /// The faults of one guide: how many dots they have, the largest spot, what shows there, and
+    /// whether the body beyond the upper edge of this skirt lies close to it. With `second`, that
+    /// body counts as an arm does, and only the numbers for `Look::second` change.
+    fn crossed(
+        &self,
+        paper: &mut Paper,
+        guide: usize,
+        side: &Side,
+        second: bool,
+    ) -> (usize, usize, u16, bool) {
         /// The other thing lies in front of the cloth, or behind it, or the dot does not
         /// matter.
         const FRONT: u8 = 1;
@@ -666,11 +806,19 @@ impl Eyes {
             fault,
             sorts,
             hidden: below_floor,
+            belt: over_belt,
+            second: other_fault,
+            seconds,
             ..
         } = paper;
+        let fault = if second { other_fault } else { fault };
+        let skirt = self.skirt[guide];
         // The nearest thing beside this cloth at a dot.
         let other = |at: usize| -> (f32, u16) {
             let mut best = (body.depth[at], body.what[at] & 0xff);
+            if second && skirt && body.what[at] & BEYOND != 0 {
+                best.1 = CHEST;
+            }
             // A belt under a coat lies on top of the skirt.
             if guide < ON_TOP_OF && body.what[at] & (ON_TOP << guide) != 0 {
                 best.1 = NONE;
@@ -686,10 +834,21 @@ impl Eyes {
             best
         };
         let own = &cloth[guide];
+        // The depth of the nearest belt on this cloth at a dot.
+        let belt = |at: usize| -> f32 {
+            let below = guide < ON_TOP_OF && body.what[at] & (ON_TOP << guide) != 0;
+            above.depth[at].max(if below { body.depth[at] } else { f32::MIN })
+        };
+        let mut chest = false;
         seen.fill(0);
         for at in dots.iter().map(|&at| at as usize) {
-            if own.what[at] != 2 {
+            if own.what[at] < FACES {
                 continue;
+            }
+            // Cloth that belongs below a belt may cover the whole belt, so nothing has to cross here.
+            if own.what[at] == UNDER {
+                let gap = own.depth[at] - belt(at);
+                over_belt[at] |= gap > 0.0 && gap < NEAR && own.depth[at] > other(at).0;
             }
             let (far, what) = other(at);
             // Cloth that lies over this one hides it, and this is right.
@@ -698,11 +857,12 @@ impl Eyes {
             let gap = far - own.depth[at];
             if what != NONE && !lies_over && gap.abs() < NEAR {
                 seen[at] = if gap > 0.0 { FRONT } else { BEHIND };
+                chest |= skirt && body.what[at] & BEYOND != 0;
             }
         }
         // What belongs below the cloth, so that all of it counts that is in front.
         let is_below = |what: u16| match what {
-            WEAPON => false,
+            WEAPON | CHEST => false,
             k if k >= CLOTH => below(usize::from(k - CLOTH)),
             k => {
                 let limb = k - BODY;
@@ -741,7 +901,8 @@ impl Eyes {
                     let (there, thing) = other(to);
                     let same = (own.depth[at] - own.depth[to]).abs() < SAME
                         && (far - there).abs() < SAME
-                        && is_below(what) == is_below(thing);
+                        && is_below(what) == is_below(thing)
+                        && (what == CHEST) == (thing == CHEST);
                     if !same {
                         continue;
                     }
@@ -781,14 +942,20 @@ impl Eyes {
             for &at in &found {
                 let at = at as usize;
                 let hidden = own.depth[at] > other(at).0;
-                if hidden && !is_below(what) && body.depth[at] - flesh.depth[at] < PRESSED {
+                let beside = !is_below(what) && what != CHEST;
+                if hidden && beside && body.depth[at] - flesh.depth[at] < PRESSED {
                     continue;
                 }
                 if !std::mem::replace(&mut fault[at], true) {
                     faults += 1;
                     let (far, what) = other(at);
-                    let skin = (BODY..WEAPON).contains(&what) && !hidden;
-                    *below_floor += usize::from(skin && side.height(at, far) < GROUND);
+                    let skin = ((BODY..WEAPON).contains(&what) || what == CHEST) && !hidden;
+                    let sunk = skin && side.height(at, far) < GROUND;
+                    if second {
+                        *seconds += usize::from(!sunk);
+                        continue;
+                    }
+                    *below_floor += usize::from(sunk);
                     let gap = (far - own.depth[at]).abs();
                     let row = GAPS.iter().filter(|&&most| gap > most).count();
                     sorts[sort(what)][row] += 1;
@@ -799,7 +966,7 @@ impl Eyes {
             }
             *list = found;
         }
-        (faults, spot, which)
+        (faults, spot, which, chest)
     }
 
     /// Draws a frame from all sides, with the faults in red. Each dot of the measure is
@@ -867,8 +1034,11 @@ impl Eyes {
             for y in 0..SIZE * BIG {
                 for x in 0..SIZE * BIG {
                     let at = y / BIG * SIZE + x / BIG;
-                    let colour = if paper.fault[at] {
+                    let colour = if paper.second[at] {
                         [255, 0, 0]
+                    } else if paper.fault[at] {
+                        // Only the number that decides counts this dot.
+                        [255, 200, 0]
                     } else {
                         match paper.leaves.wrong[at] {
                             Wrong::Nothing | Wrong::Hardly => paint[at],
@@ -882,4 +1052,46 @@ impl Eyes {
         }
         out
     }
+}
+
+/// Whether each triangle of the mesh `own` is loose cloth with a belt on top of it at rest. `place`
+/// gives the points at rest.
+fn below_belts(meshes: &[Mesh], own: &Mesh, place: impl Fn(usize, u32) -> Vec3) -> Vec<bool> {
+    let mut out = vec![false; own.triangles.len()];
+    let mut belts: [Option<Vec<[Vec3; 3]>>; ON_TOP_OF] = [const { None }; ON_TOP_OF];
+    for ((t, kind), out) in own.triangles.iter().zip(&mut out) {
+        let Kind::Outer(guide) = *kind else { continue };
+        let Some(belts) = belts.get_mut(usize::from(guide)) else {
+            continue;
+        };
+        // The head has no belt, and its points are not in the list of the meshes.
+        let belts = belts.get_or_insert_with(|| {
+            (meshes.iter().filter(|mesh| mesh.garment))
+                .flat_map(|mesh| mesh.triangles.iter().map(move |t| (mesh.mesh, t)))
+                .filter(|(_, (_, kind))| match kind {
+                    Kind::Above => true,
+                    Kind::Body(_, on_top) => on_top >> guide & 1 == 1,
+                    _ => false,
+                })
+                .map(|(mesh, (t, _))| t.map(|k| place(mesh, k)))
+                .collect()
+        });
+        let [a, b, c] = t.map(|k| place(own.mesh, k));
+        let (middle, up) = ((a + b + c) / 3.0, (b - a).cross(c - a).normalize_or_zero());
+        *out = belts.iter().any(|t| {
+            // Where the line from the middle of the cloth outward goes through the belt.
+            let [a, b, c] = t.map(|p| p - middle);
+            let normal = (b - a).cross(c - a);
+            let slope = normal.dot(up);
+            if slope.abs() < 1e-12 {
+                return false;
+            }
+            let far = normal.dot(a) / slope;
+            let at = up * far;
+            let side = |p: Vec3, q: Vec3| (q - p).cross(at - p).dot(normal);
+            let sides = [side(a, b), side(b, c), side(c, a)];
+            (0.0..BELT).contains(&far) && sides.iter().all(|s| *s >= 0.0)
+        });
+    }
+    out
 }

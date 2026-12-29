@@ -106,12 +106,16 @@ const PIECE: f32 = 0.025;
 /// reason, and it is left there, in metres.
 const THROUGH: f32 = 0.10;
 
+/// Cloth that was below other cloth is brought back there from this height above it, in metres,
+/// also when it turned over or slid out at the open edge.
+const RISEN: f32 = 0.030;
+
 /// The slope at which cloth that hangs away from the body leaves a weapon that presses on it, as
 /// the sine and the cosine of its angle.
 const VALLEY: [f32; 2] = [0.5, 0.866];
 
-/// A weapon presses cloth toward the body up to this distance from it, and cloth that is
-/// twice as far off toward the inner side of the cloth. In metres.
+/// An arm or a weapon presses cloth toward the body up to this distance from it, and cloth that
+/// is twice as far off toward the inner side of the cloth. In metres.
 const NEXT: f32 = 0.03;
 
 /// Cloth this far from a weapon tells on which side of the cloth the weapon lies, in metres.
@@ -193,11 +197,31 @@ impl Default for Back {
 
 /// The place on the body where a sample of a skirt rests.
 #[derive(Debug, Clone, Copy)]
-struct Bed {
+pub(super) struct Bed {
     /// The way to the body.
-    way: Vec3A,
+    pub way: Vec3A,
     /// How far the sample can go this way until the cloth lies on the body, in metres.
-    left: f32,
+    pub left: f32,
+}
+
+impl Bed {
+    /// `way` and `left` lead to the next part of the body. `inner` is the way to the inner side of
+    /// the cloth.
+    ///
+    /// For cloth that stands far off, the next part can lie beside it, as a leg beside the hem
+    /// that is stretched between both legs. An arm or a weapon would push the cloth along
+    /// itself there and go through it. So such cloth goes to its inner side, where it has room.
+    pub(super) fn of(way: Vec3A, left: f32, inner: Vec3A) -> Bed {
+        let alone = smooth((left - NEXT) / NEXT) * smooth(2.0 * inner.dot(way) + 1.0);
+        if alone <= 0.0 {
+            return Bed { way, left };
+        }
+        let own = way.lerp(inner, alone).normalize_or(way);
+        Bed {
+            way: own,
+            left: (left / own.dot(way).max(FACES)).min(f32::MAX),
+        }
+    }
 }
 
 /// A surface that a sample must stay above.
@@ -967,10 +991,11 @@ impl Drape {
                 }
                 let found = self.found[s][limb];
                 let mut seen = found.seen_with(&self.skin, p, touches, &trust);
+                let presses = self.presses(pattern, guide, limb);
                 if quick {
                     // The step between two searches takes the arms that the last one found. And
                     // a limb that was away is still away when it does not touch the sample.
-                    if self.presses(pattern, guide, limb) && !matches!(seen, Seen::Away) {
+                    if presses && !matches!(seen, Seen::Away) {
                         let own = |arm: &&Arm| arm.contact.sample == s as u32;
                         while let Some(arm) = arms_left.first().filter(own) {
                             arms_left = &arms_left[1..];
@@ -1003,6 +1028,11 @@ impl Drape {
                     } else {
                         Seen::Lost
                     };
+                }
+                // An arm presses the skirt toward the body and not away from itself, and only a
+                // search finds that way. A fast hand arrives in any step.
+                if presses && matches!(seen, Seen::At(far, _) if far <= touches) {
+                    seen = Seen::Lost;
                 }
                 if let Seen::Away = seen {
                     self.ways[s][limb] = Vec3::ZERO;
@@ -1252,12 +1282,14 @@ impl Drape {
                 way: bed.way,
                 least: FACES,
                 hem: f32::MIN,
+                top: f32::MAX,
             }
         } else if pattern.cut.encloses(guide, limb) && !self.flipped(pattern, s) {
             Facing {
                 way: base.outer,
                 least: -0.3,
                 hem: pattern.hem[guide],
+                top: pattern.top[guide],
             }
         } else {
             Facing::ANY
@@ -1555,29 +1587,33 @@ impl Drape {
                 continue;
             }
             let most = best.map_or(AWAY, |(left, _)| left.max(0.0) + room);
-            let (far, normal) = match self.found[s][limb].seen_with(&self.skin, p, most, &QUICK) {
+            let found = &self.found[s][limb];
+            let (k, (far, normal)) = match found.seen_with(&self.skin, p, most, &QUICK) {
                 Seen::Away => continue,
-                Seen::At(far, normal) | Seen::Perhaps(far, normal) => (far, normal),
+                Seen::At(far, normal) | Seen::Perhaps(far, normal) => {
+                    (usize::from(found.point), (far, normal))
+                }
                 Seen::Lost => {
                     let k = usize::from(walk(&cut.skin.near, &self.skin.place, start, p, 12));
-                    pattern.height(&self.skin, guide, k, p)
+                    (k, pattern.height(&self.skin, guide, k, p))
                 }
             };
+            if pattern.is_above(guide, k) {
+                continue;
+            }
             let left = far - room - below;
             if best.is_none_or(|(least, _)| left < least) {
                 best = Some((left, normal));
             }
         }
+        let inner = self.normal[main] * -cut.outward[guide];
         match best {
-            Some((left, normal)) => Bed {
-                way: -normal,
-                left: left.max(0.0),
-            },
+            Some((left, normal)) => Bed::of(-normal, left.max(0.0), inner),
             // The skirt flies far from the body.
-            None => Bed {
-                way: self.borne[main] * pattern.guide_normal[main] * -cut.outward[guide],
-                left: f32::MAX,
-            },
+            None => {
+                let way = self.borne[main] * pattern.guide_normal[main] * -cut.outward[guide];
+                Bed::of(way, f32::MAX, inner)
+            }
         }
     }
 
@@ -1757,12 +1793,16 @@ impl Drape {
         let p = field.place[low];
         let room = cut.thickness[usize::from(part.guide)] + super::pattern::LAYER;
         let found = self.found_above[slot];
-        if let Seen::Away = found.seen(field, p, room + SLACK) {
+        let turn = self.clock as usize + low;
+        // Another fold of the cloth above may have come closer than the one that was found, so
+        // the nearest one of all is looked for now and then.
+        let away = matches!(found.seen(field, p, room + SLACK), Seen::Away);
+        if away && !turn.is_multiple_of(4) {
             return;
         }
         let far = |k: u16| field.place[usize::from(k)].distance_squared(p);
         let mut seed = found.point;
-        if seed == NONE || (self.clock as usize + low).is_multiple_of(16) {
+        if seed == NONE || away || turn.is_multiple_of(16) {
             let starts = part.beacons.iter().copied().chain([seed]);
             seed = (starts.filter(|&k| k != NONE))
                 .min_by(|&a, &b| far(a).total_cmp(&far(b)))
@@ -1778,19 +1818,34 @@ impl Drape {
         let (reach, away) = (1.55 * apart, way.length() - 0.7 * apart);
         self.found_above[slot] = Found::away(field, seed, p, away.max(0.0));
         let up = way.dot(field.normal[k]);
-        // Only cloth that faces the same way belongs below it.
-        if way.length_squared() - up * up > reach * reach
-            || field.normal[low].dot(field.normal[k]) < 0.3
-        {
+        let aside = way.length_squared() - up * up;
+        let was_under = std::mem::replace(&mut self.beneath[slot], false);
+        if aside > reach * reach {
+            return;
+        }
+        // Only cloth that faces the same way belongs below it, and only as far as it reaches.
+        // Cloth that was below it stays there when it turns over, or when it slides out at the
+        // open edge.
+        let turned = field.normal[low].dot(field.normal[k]) < 0.3;
+        if turned && !was_under {
             return;
         }
         let (far, normal) = measure(field, &cut.sample_patch[k], reach, p);
+        let beyond = cut.at_edge[k] && self.beyond(pattern, k, way);
+        self.beneath[slot] = if turned || beyond {
+            was_under && far < RISEN
+        } else {
+            far < if was_under { THROUGH } else { 0.0 }
+        };
+        if turned && far.abs() >= RISEN {
+            return;
+        }
         if -far > room + SLACK {
             self.found_above[slot] = Found::away(field, seed, p, (-0.8 * far).min(0.8 * NEAR));
             return;
         }
         let stiff = pattern.sample_free[k];
-        if far > THROUGH || stiff < 0.02 || cut.at_edge[k] && self.beyond(pattern, k, way) {
+        if far > THROUGH || stiff < 0.02 || beyond && !self.beneath[slot] {
             return;
         }
         let from = field.place[k];
@@ -1979,12 +2034,7 @@ impl Drape {
                 } else {
                     *bed.get_or_insert_with(|| self.bed(pattern, s, p))
                 };
-                // The next part of the body changes from place to place for cloth that stands
-                // far off, and the cloth would bend around the weapon.
-                let own = if under { base.outer } else { -base.outer };
-                let alone = smooth((bed.left - NEXT) / NEXT) * smooth(2.0 * own.dot(bed.way));
-                let inner = bed.way.lerp(own, alone);
-                let inner = (inner - along * along.dot(inner)).normalize_or_zero();
+                let inner = (bed.way - along * along.dot(bed.way)).normalize_or_zero();
                 if pattern.rules[guide].hilt && way.dot(inner) < 0.0 {
                     way = Vec3A::ZERO;
                 }
@@ -2221,13 +2271,14 @@ pub(super) fn walk_side(near: &[[u16; 8]], skin: &Field, start: u16, p: Vec3A, w
 }
 
 /// The side of a limb on which the cloth belongs: a direction, and the least cosine
-/// between it and the way out of the limb. It counts only for the skin that lies above
-/// `hem` at rest.
+/// between it and the way out of the limb. It counts only for the skin that lies between
+/// `hem` and `top` at rest.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Facing {
     pub way: Vec3A,
     pub least: f32,
     pub hem: f32,
+    pub top: f32,
 }
 
 impl Facing {
@@ -2236,6 +2287,7 @@ impl Facing {
         way: Vec3A::ZERO,
         least: -1.0,
         hem: f32::MIN,
+        top: f32::MAX,
     };
 
     #[inline]
@@ -2246,7 +2298,7 @@ impl Facing {
     /// How much the way out at the point `k` of the skin leads to the wrong side.
     #[inline]
     fn wrong(&self, pattern: &Pattern, k: u16, normal: Vec3A) -> f32 {
-        if pattern.skin.place[usize::from(k)].z < self.hem {
+        if !(self.hem..self.top).contains(&pattern.skin.place[usize::from(k)].z) {
             return 0.0;
         }
         (self.least - normal.dot(self.way)).max(0.0)
