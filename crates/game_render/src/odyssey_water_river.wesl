@@ -28,7 +28,7 @@ import kjk::odyssey_water_field::{WaterBody, WaterLiquid, WaterPoint, water_body
 @if(RIVER_SURFACE) import kjk::odyssey_light_list::mesh_room;
 @if(RIVER_SURFACE) import kjk::odyssey_shadows::no_casters;
 @if(RIVER_SURFACE) import kjk::odyssey_water_field::{
-    contact_foam_cover, contact_wash_current, water_clock, water_field_on, water_params
+    carried_spectrum, contact_foam_cover, contact_wash_current, water_clock, water_field_on, water_params
 };
 @if(RIVER_SURFACE && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_water_reflect::{
     water_mirror, water_mirror_on
@@ -36,6 +36,8 @@ import kjk::odyssey_water_field::{WaterBody, WaterLiquid, WaterPoint, water_body
 
 const RIVER_CYCLE_S: f32 = 2.4;
 const RIVER_TAU: f32 = 6.2831853;
+// The depth in metres above which foam begins, and where it is complete.
+const RIVER_FOAM_DEPTH: vec2<f32> = vec2<f32>(0.05, 0.14);
 
 // The current at the pixel drawn now, in metres a second along X and Z.
 var<private> river_current: vec2<f32>;
@@ -400,6 +402,57 @@ fn river_foam_sample(
     return fa * adv.w0 + fb * adv.w1;
 }
 
+/// `riv_vnoise` in x, and its slope along both axes in y and z.
+fn riv_vnoise_slope(p: vec2<f32>) -> vec3<f32> {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let a = riv_hash21(i);
+    let b = riv_hash21(i + vec2<f32>(1.0, 0.0));
+    let c = riv_hash21(i + vec2<f32>(0.0, 1.0));
+    let d = riv_hash21(i + vec2<f32>(1.0, 1.0));
+    let k = a - b - c + d;
+    return vec3<f32>(
+        a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y,
+        du.x * (b - a + k * u.y),
+        du.y * (c - a + k * u.x),
+    );
+}
+
+/// How much of the pixel a thread covers. It lies where the noise `n`, with
+/// `per_m` cells a metre, crosses its middle, and reaches `half_m` metres to
+/// both sides. The slope turns the noise into metres, so that no knot forms
+/// where the noise is flat. A thread thinner than a pixel is drawn a pixel
+/// wide and fainter.
+fn river_thread(n: vec3<f32>, per_m: f32, half_m: f32, pixel_m: f32) -> f32 {
+    let off_m = abs(n.x - 0.5) / (per_m * max(length(n.yz), 0.12));
+    let drawn_m = max(half_m, pixel_m * 0.7);
+    return (1.0 - smoothstep(0.6 * drawn_m, drawn_m, off_m)) * sqrt(half_m / drawn_m);
+}
+
+/// One ride of a stream's foam at `q`: thin threads along the current with
+/// water between them, for an `amount` of 0 to 1. More foam gives more
+/// threads of at most 4 cm, but never a closed sheet.
+fn river_lace_at(q: vec2<f32>, fwd: vec2<f32>, amount: f32, pixel_m: f32) -> f32 {
+    // The means along the current draw the pattern out along it.
+    let wide = 0.25 * (
+        riv_vnoise_slope((q - fwd * 0.18) * 5.0) + riv_vnoise_slope((q - fwd * 0.06) * 5.0)
+        + riv_vnoise_slope((q + fwd * 0.06) * 5.0) + riv_vnoise_slope((q + fwd * 0.18) * 5.0)
+    );
+    let shift = vec2<f32>(3.7, 9.1);
+    let fine = 0.3333 * (
+        riv_vnoise_slope((q - fwd * 0.09) * 11.0 + shift) + riv_vnoise_slope(q * 11.0 + shift)
+        + riv_vnoise_slope((q + fwd * 0.09) * 11.0 + shift)
+    );
+    let threads = river_thread(wide, 5.0, mix(0.015, 0.020, amount), pixel_m);
+    let small = river_thread(fine, 11.0, mix(0.007, 0.011, amount), pixel_m);
+    // The threads are broken, and smaller ones hang on them.
+    let whole = smoothstep(0.62 - 0.42 * amount, 0.86 - 0.36 * amount, riv_vnoise(q * 2.6 + vec2<f32>(17.3, 5.9)));
+    return max(threads, small * 0.7) * whole;
+}
+
+
 // Flow-advected shallow riverbed caustic filaments.
 fn river_caustics(adv: RiverAdvect, t: f32) -> f32 {
     let drift = vec2<f32>(0.022, 0.015) * t;
@@ -456,6 +509,31 @@ fn river_rain_rings(wxz: vec2<f32>, flow: vec2<f32>, strength: f32, t: f32, cam_
         }
     }
     return slope * (0.72 * fade);
+}
+
+// The sparks of the sun on water from afar, from 0 to 1, as the far land's
+// rivers have them (`far_land.wesl`, `glitter`), so that a river looks the
+// same on both sides of the line where the level ends. `at` is a place that the
+// current has carried (`RiverAdvect`).
+fn river_sparks(at: vec2<f32>, to_eye: vec3<f32>, cam_dist: f32, t: f32) -> f32 {
+    let level = normalize(to_eye.xz + vec2<f32>(1e-5));
+    let across = dot(at, vec2<f32>(-level.y, level.x));
+    let along = dot(at, level);
+    let wide = max(cam_dist * 0.0011, 0.05);
+    let stretch = max(exp2(floor(log2(1.0 / clamp(to_eye.y, 0.02, 1.0)) + 0.5)), 1.0);
+    let steps = log2(wide);
+    let first = floor(steps);
+    var light = 0.0;
+    for (var n = 0; n < 2; n++) {
+        let size = exp2(first + f32(n));
+        let q = vec2<f32>(across / (size * 2.3), along / (size * stretch * 1.15));
+        let turns = vec2<f32>(0.37, 0.61) * t;
+        let one = riv_vnoise(q + turns + f32(n) * 7.0);
+        let two = riv_vnoise(q * vec2<f32>(0.23, 0.31) + 5.0 - turns * 0.35);
+        let share = select(steps - first, 1.0 - (steps - first), n == 0);
+        light += share * smoothstep(0.56, 0.92, one * 0.62 + two * 0.46);
+    }
+    return light;
 }
 
 @if(VIEW_TRANSMISSION_TEXTURE) {
@@ -561,10 +639,18 @@ fn water_river(
     let bank_foam_str = liq.surface.w;
     let contact_reach = max(liq.contact_iri.x, 0.55);
 
-    let edge_wobble = (riv_vnoise(wxz * 1.25 - flow * (t * 0.14)) - 0.5) * 0.34
-        + (riv_vnoise(wxz * 3.1 - flow * (t * 0.22)) - 0.5) * 0.14;
+    let edge_wobble = ((riv_vnoise(adv.q0 * 1.25) - 0.5) * 0.34 + (riv_vnoise(adv.q0 * 3.1) - 0.5) * 0.14) * adv.w0
+        + ((riv_vnoise(adv.q1 * 1.25) - 0.5) * 0.34 + (riv_vnoise(adv.q1 * 3.1) - 0.5) * 0.14) * adv.w1;
+    // The foam drifts with the mean current round it. Beside a stone the
+    // current changes within a metre, and would draw the foam into rings.
+    let around = 0.25 * (
+        river_resolved_flow(water_point(xz + fwd * 1.3), body, liq)
+        + river_resolved_flow(water_point(xz - fwd * 1.3), body, liq)
+        + river_resolved_flow(water_point(xz + side * 1.3), body, liq)
+        + river_resolved_flow(water_point(xz - side * 1.3), body, liq)
+    );
 
-    let wash = contact_wash_current(xz, p, flow, speed, contact_reach, bank_foam_str, t);
+    let wash = contact_wash_current(xz, p, flow, speed, around, body_ref_mps, contact_reach, bank_foam_str, t);
     slope = slope + wash.slope * wake_str;
 
     // Turbulent wake chop in the lee eddies and trailing wake behind obstacles.
@@ -609,20 +695,45 @@ fn water_river(
     // (`contact_foam_cover`), carried and stretched downstream by the flow.
     var foam = feet.x;
     if (wash.rim + wash.ring + wash.churn) * max(wake_str, bank_foam_str) > 0.004 || rapid_foam > 0.004 {
-        let cf = river_foam_sample(adv, fwd, speed, cam_dist);
-        let clumps = smoothstep(0.25, 0.75, cf.z + 0.15);
-        let contact_amt = clamp(
-            max(
-                wash.rim * wake_str,
-                max(
-                    wash.ring * wake_str * (0.45 + 0.55 * clumps),
-                    wash.churn * (0.45 + 0.55 * clumps) * max(wake_str, bank_foam_str),
-                ),
-            ),
-            0.0,
-            1.0,
+        let cf = river_foam_sample(river_advect(wxz, around, cycle_s, t), fwd, speed, cam_dist);
+        // The current carries the foam in two rides that fade in and out in
+        // turns, so a patch comes and goes within one to two seconds.
+        let ride = river_advect(wxz, around, cycle_s, t);
+        let pixel_m = cam_dist * 0.0011 / max(v_dir.y, 0.2);
+        let torn = smoothstep(0.30, 0.70, carried_spectrum(xz, around, 1.3, vec2<f32>(0.11, 0.47), 0.0, t).b);
+        let trail_m = clamp(max(wash.ring * wake_str, wash.churn * max(wake_str, bank_foam_str)), 0.0, 1.0);
+        let trail_a = smoothstep(0.06, 0.95, trail_m) * mix(0.30, 1.0, torn);
+        let rim_a = smoothstep(0.12, 1.0, wash.rim * wake_str);
+        // The water piles up on a stone's upstream side in a thin rim that is
+        // always there.
+        let rim_line = smoothstep(0.42, 0.95, wash.rim * wake_str) * 0.62;
+        // Threads do not lie on each other, so each ride is at full strength
+        // for the most of its time.
+        let on0 = min(ride.w0 * 1.7, 1.0);
+        let on1 = min(ride.w1 * 1.7, 1.0);
+        let trail_f = max(
+            river_lace_at(ride.q0, fwd, trail_a, pixel_m) * on0,
+            river_lace_at(ride.q1, fwd, trail_a, pixel_m) * on1,
         );
-        let contact_f = contact_foam_cover(contact_amt, cf.x, cf.y);
+        let rim_f = max(
+            river_lace_at(ride.q0, fwd, rim_a, pixel_m) * on0,
+            river_lace_at(ride.q1, fwd, rim_a, pixel_m) * on1,
+        );
+        // No foam lies on a bed that the water only wets. A stone's face
+        // stands close behind the surface too, so there the level's own bed
+        // decides for the rim.
+        let seen_m = select(p.depth, v_depth * min(v_dir.y / 0.28, 1.0), has_depth);
+        let deep = smoothstep(RIVER_FOAM_DEPTH.x, RIVER_FOAM_DEPTH.y, seen_m);
+        let deep_rim = max(deep, smoothstep(0.18, 0.40, p.depth));
+        // Foam is bubbles. A thread is a row of them with gaps, and the rim
+        // is a looser heap that lets more water through.
+        let grain = cf.x * 0.6 + cf.y * 0.5;
+        let row = mix(0.10, 1.0, smoothstep(0.19, 0.33, grain));
+        let heap = smoothstep(0.30, 0.42, grain);
+        let contact_f = 0.70 * max(
+            row * trail_f * smoothstep(0.0, 0.25, trail_a) * deep,
+            max(row * rim_f * smoothstep(0.0, 0.25, rim_a), heap * rim_line) * deep_rim,
+        );
         let rapid_f = contact_foam_cover(rapid_foam, cf.x, cf.y);
         foam = clamp(max(foam, max(contact_f, rapid_f)), 0.0, 0.96);
     }
@@ -702,7 +813,11 @@ fn water_river(
     let eff_rough = clamp(max(liq.absorption.a, feet.y * 0.35), 0.02, 0.85);
     let oma = 1.0 - ndotv;
     let oma2 = oma * oma;
-    let fresnel_phys = (0.02 + 0.98 * (oma2 * oma2 * oma)) * liq.deep.a;
+    // Added mirror (`reflect` over 1) is for the eye close to the water. From
+    // afar the water keeps the mirror that water has.
+    let afar = smoothstep(30.0, 110.0, cam_dist);
+    let added = mix(liq.deep.a, min(liq.deep.a, 1.0), afar);
+    let fresnel_phys = (0.02 + 0.98 * (oma2 * oma2 * oma)) * added;
     let fresnel = clamp(mix(fresnel_phys, 1.0, liq.look.x), 0.0, 0.92);
 
     let bounced = reflect(-v_dir, w_normal);
@@ -710,6 +825,11 @@ fn water_river(
     // Keep reflections crisp on smooth water so dark ripples read cleanly.
     let env_lod = clamp(eff_rough * 2.6 + smoothstep(35.0, 120.0, cam_dist) * 1.1, 0.0, 4.0);
     var refl = river_sky(mirrored, env_lod, liq) * mix(0.62, 1.0, sun_vis);
+    // From afar, waves hide a part of the bright sky toward the sun, as on the
+    // far land's rivers (`far_land.wesl`, `water_light`).
+    let sun_level = normalize(light.sun_dir.xz + vec2<f32>(1e-5));
+    let beside = 1.0 - max(dot(-normalize(v_dir.xz + vec2<f32>(1e-5)), sun_level), 0.0);
+    refl *= mix(1.0, mix(0.55, 0.85, smoothstep(0.15, 1.0, beside)), afar);
 @if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) {
     // Mirror what the screen holds along the reflected ray through the depth
     // pyramid (`odyssey_water_reflect.wesl`), keeping the cube map where the
@@ -726,7 +846,15 @@ fn water_river(
     let f0 = vec3<f32>(0.02);
     let tight_spec = ggx_spec(w_normal, v_dir, light.sun_dir, max(eff_rough, 0.042), f0) * 1.12;
     let broad_spec = ggx_spec(w_normal, v_dir, light.sun_dir, clamp(eff_rough * 3.6, 0.16, 0.44), f0) * 0.38;
-    var spec = (tight_spec + broad_spec) * light.sun * (liq.look.y * sun_vis);
+    var spec = (tight_spec + broad_spec) * light.sun * (liq.look.y * sun_vis * (1.0 - 0.8 * afar));
+    if afar > 0.002 {
+        // The whole river's sparks go one way: the uneven current beside the
+        // banks would smear them.
+        let gone = normalize(body.flow.xy + vec2<f32>(1e-5, 0.0)) * (0.5 * body_ref_mps * t);
+        let sparks = river_sparks(wxz - gone, v_dir, cam_dist, t);
+        let path = exp(-beside * 70.0) * 2.6 + exp(-beside * 11.0) * 0.38 + 0.02;
+        spec += light.sun * vec3<f32>(1.0, 0.72, 0.36) * (sparks * path * mix(0.3, 1.0, fresnel) * liq.look.y * sun_vis * afar);
+    }
     let room = mesh_room(in.instance_index);
     spec = spec + fight_highlights_pbr(world, w_normal, up, v_dir, max(eff_rough, 0.055), f0, room, no_casters(), in.position.xy);
 @if(FITTED_LIGHTS) {
