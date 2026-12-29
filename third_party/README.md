@@ -427,6 +427,15 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     `get_render_pipeline_descriptor` panics for such a pipeline.
     `game_render`'s `prepass_material` uses it to see whether a prepass
     pipeline reads the material.
+16. `bevy_render/src/render_asset.rs`: three changes to the limit on what a frame
+   uploads (`RenderAssetBytesPerFrame`), which kjk sets in
+   `crates/game/src/load_memory.rs`. `uploads_held` tells how many assets wait
+   for the limit, so that the loading screen stays up until the new area is
+   uploaded whole. An asset that is drawn already is updated even when the
+   limit is reached. And the limit holds in `extract_render_asset` too, because
+   the mesh allocator uploads every extracted mesh before `prepare_assets`
+   looks at the limit. Upstream removes its old version first, so it would vanish
+   from the picture until its turn came.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
@@ -456,6 +465,8 @@ Item 14 can be removed once upstream Bevy finishes an encoder when its
 system ends.
 Item 15 can be removed once upstream Bevy reads the descriptor of a queued
 pipeline without a panic.
+Item 16 can be removed once upstream Bevy keeps an asset's old version until the
+new one is uploaded and tells how many assets still wait.
 
 ## wgpu-core 30.0.1
 
@@ -591,12 +602,17 @@ sections are removed from `Cargo.toml`, because the examples are not copied.
    submitted with until it is done. Light bakes on a Mac still lose work now
    and then ("Caused GPU Hang Error"), and the cause is not known.
 
+5. `src/vulkan/device.rs`: `pipeline_cache_get_data` reads the cache into a
+   buffer with room for the header that wgpu-core puts in front of it.
+   Upstream returns a full buffer, which then grows to twice its size.
+
 The first change can be removed once upstream `wgpu-hal` lets an application
 extend swapchain creation, queue submits, and presents, or exposes dedicated
 present queue ownership. The second can be removed if wgpu gains its own
 memory report on Metal. The third can be removed once Apple's shader compiler
 no longer crashes on the shaders in docs/MAIN-SHADER.md, "On a Mac". The
-fourth can be removed once upstream reports such command buffers itself.
+fourth can be removed once upstream reports such command buffers itself. The
+fifth can be removed once upstream leaves room for the header.
 
 kjk also works around a fault of `wgpu-hal` 30, which kjk does not change.
 Its Metal backend hands a merged acceleration structure's transform buffer

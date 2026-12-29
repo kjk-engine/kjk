@@ -35,6 +35,8 @@ struct Inner {
     key: store::Key,
     last_hash: Mutex<Option<[u8; 32]>>,
     saving: AtomicBool,
+    /// A save was asked for and waits for the load to end (`save_asked`).
+    asked: AtomicBool,
 }
 
 impl SharedPipelineCache {
@@ -43,8 +45,15 @@ impl SharedPipelineCache {
         self.inner.cache.clone()
     }
 
-    /// Saves updated pipeline cache bytes to the store on a background thread.
+    /// Asks for a save of the updated pipeline cache. It happens on a thread
+    /// of its own once no area is loading (`save_asked`), because it holds
+    /// the whole cache in memory while it writes, and a load needs the most
+    /// memory of a session.
     pub fn save_async(&self) {
+        self.inner.asked.store(true, Ordering::Release);
+    }
+
+    fn save_on_thread(&self) {
         if self.inner.saving.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -99,6 +108,18 @@ fn save_inner(inner: &Inner) {
         ms = started.elapsed().as_millis(),
         "saved wgpu pipeline cache"
     );
+}
+
+/// Starts the save that was asked for (`save_async`), unless an area is
+/// loading.
+fn save_asked(cache: Res<SharedPipelineCache>, loading: Option<Res<crate::sim_host::Loading>>) {
+    if loading.is_some_and(|loading| loading.active)
+        || cache.inner.saving.load(Ordering::Acquire)
+        || !cache.inner.asked.swap(false, Ordering::AcqRel)
+    {
+        return;
+    }
+    cache.save_on_thread();
 }
 
 /// Flushes the pipeline cache when the app exits so pipelines compiled after
@@ -168,10 +189,12 @@ impl Plugin for PipelineDiskCachePlugin {
                 key,
                 last_hash: Mutex::new(initial_hash),
                 saving: AtomicBool::new(false),
+                asked: AtomicBool::new(false),
             }),
         };
         render_app.insert_resource(shared.clone());
         app.insert_resource(shared.clone())
-            .insert_resource(SaveOnDrop(shared));
+            .insert_resource(SaveOnDrop(shared))
+            .add_systems(Last, save_asked);
     }
 }
