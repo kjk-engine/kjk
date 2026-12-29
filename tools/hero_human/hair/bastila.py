@@ -252,7 +252,7 @@ def drape(hair, s, rng, count, tie=TIE, fit=None, bare=False, calm=False):
             j = np.linspace(first, last, m)
             p = np.stack([np.interp(j, np.linspace(0,1,120), q) for q in base.T], 1)
             # The highest strands lie farthest outside, and the lowest ones close to the ear.
-            low = rng.uniform(-9,0) if not soft else rng.uniform(-3,6)
+            low = rng.uniform(-9,0) if not soft else rng.uniform(-3,3 if calm else 6)
             bow = np.sin(np.pi*np.clip(j*1.1, 0, 1))**.8
             # In front of the ear they spread out farther down and cover the hairline there.
             p[:,1] += -low*bow-deep*ramp(-.02,.16,j)*ramp(.42,.12,j)*1.15+layers.blend(m, 3, rng, 1.5)*bow
@@ -295,7 +295,7 @@ def on_ears(hair, rng, count=13, fit=None):
             p = np.stack([np.interp(j, np.linspace(0,1,80), q) for q in base.T], 1)
             bow = np.sin(np.pi*np.clip((j-first)/(last-first), 0, 1))
             # Each strand sags a different way down over the rim.
-            p += np.array([0,-.75,.45])*(rng.uniform(-9,6)*bow**1.2)[:, None]
+            p += np.array([0,-.75,.45])*(rng.uniform(-9,2)*bow**1.2)[:, None]
             p[:,1] += layers.blend(m, 2, rng, 1.6)*bow
             p = p*[sign,1,1]
             d, q, n = hair.closest(p)
@@ -591,8 +591,8 @@ def build(refresh=False):
     over_ears(hair, rng[7], ends, before=[(48,58,94),(60,45,82)], most=4.)
     drape(hair, s, np.random.default_rng(79), 26, ends, calm=True)
     on_ears(hair, np.random.default_rng(77), 13)
-    back = [layers.Hairline(hair, half, np.linspace(11.8, 18, 90)) for half, _ in halves.values()]
-    middle = [layers.Hairline(hair, half, np.linspace(-1, parting.LAST, 120)) for _, half in halves.values()]
+    back = [layers.Hairline(hair, nape, np.linspace(nape.first+1, 18, 90)) for _, _, nape in halves.values()]
+    middle = [layers.Hairline(hair, half, np.linspace(-1, parting.LAST, 120)) for _, half, _ in halves.values()]
     front = layers.Hairline(hair, s, np.linspace(-11.2, 11.2, 200))
     tied.front_edge(hair, s, rng[1])
     layers.hairline(hair, front, rng[2], slant=18, thin=1.8)
@@ -607,13 +607,15 @@ def build(refresh=False):
     sideburns(hair, np.random.default_rng(78))
     tails.tails(hair, rng[5])
     clasp(hair, s)
+    parting.clear_ears(hair)
     scalp.grow(hair, [front, *back, *middle], [s.part(-9, 9), *(sheet for half in halves.values() for sheet in half)], rng[6], dense=(1,9), before=3, strength=(.2,.65),
                fine=[(front,13,1500,.55,16)])
     hair.export([obj.source], 'Bastila', 'bastila',
                 'The cap follows Bastila\u2019s head in front of the crown. The parting, the two ponytails, the hairline, the strands, the loose pieces, the colours, the UVs and the metal bands are new.')
     tails.metal_picture().save(mesh.ROOT/'bastila/metal.png')
     # The picture already has the colour of her target, so the tint only sets the brightness.
-    (mesh.ROOT/'bastila/hair_rm.txi').write_text('hair_shader 1\nhair_rough 0.30\nhair_shine 0.9\nhair_root 0.34\nhair_inside 0.74\n'
+    # With more light through the hair, the crown is far brighter than the original's when the sun stands behind her.
+    (mesh.ROOT/'bastila/hair_rm.txi').write_text('hair_shader 1\nhair_rough 0.30\nhair_shine 0.78\nhair_through 0.4\nhair_root 0.34\nhair_inside 0.74\n'
                                                  'hair_vary 3.0\nhair_flow 1\nhair_tint 0.295 0.216 0.155\n', encoding='ascii')
 
 
