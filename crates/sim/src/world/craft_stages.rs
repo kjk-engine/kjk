@@ -435,7 +435,13 @@ pub(super) fn vehicle_controls(
             Some(Takeover::HandBack) => {
                 commands.entity(entity).remove::<CraftPilot>();
             }
-            Some(Takeover::Remove) => commands.entity(entity).despawn(),
+            Some(Takeover::Remove) => {
+                let craft = id.0;
+                commands.queue(move |world: &mut World| {
+                    super::craft_facts::forget(world, craft);
+                    world.despawn(entity);
+                });
+            }
             None => {}
         }
     }
