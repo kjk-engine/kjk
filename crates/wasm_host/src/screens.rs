@@ -18,8 +18,8 @@ use sim_core::screens::{
 use wasmparser::ValType;
 use wasmtime::Linker;
 
-use crate::campaign::{answer_rows, ask, campaign};
-use crate::cold::{C, answer, decoded, read, text, with_cx, write};
+use crate::campaign::{answer_rows, ask, campaign, put_rows};
+use crate::cold::{C, answer, decoded, read, text, with_cx};
 use crate::guest::Limits;
 
 const I: ValType = ValType::I32;
@@ -117,9 +117,8 @@ pub(crate) fn register(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
                     about: about.map_or(NO_ID, |about| about.0),
                 });
                 let bytes: Vec<u8> = rows.flat_map(Viewer::to_bytes).collect();
-                write(caller, out, bytes.len() as i32, &bytes)?;
                 let count = bytes.len() / Viewer::BYTES;
-                Ok((count as i32, count))
+                Ok(put_rows(caller, out, &bytes, (count, count)))
             })
         },
     )?;

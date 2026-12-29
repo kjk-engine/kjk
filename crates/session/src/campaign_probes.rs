@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use mod_abi::campaign::FUEL_ROW;
 use mod_abi::interop::FUEL_CALL;
 use sim::action::Action;
 use sim::inventory::PARTY;
@@ -617,6 +618,40 @@ fn manifests(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Str
     ))
 }
 
+/// What the module `broker` has used so far.
+fn spent(game: &Game) -> sim_core::costs::Cost {
+    let costs = game.world.mod_costs();
+    let own = costs.into_iter().find(|cost| cost.mod_id == "broker");
+    own.map(|own| own.cost).unwrap_or_else(Default::default)
+}
+
+/// A module reads 64 rows thirty times and names a place outside of its memory for them. The host
+/// has read the rows by then, so the module pays for all of them.
+fn rows_without_room(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
+    const ROWS: u64 = 30 * 64;
+    let mut game = game(1, &[broker(scratch, modules)?])?;
+    let actors = [Some(game.players[0]), Some(game.store)];
+    tell(&mut game, "test.fill", [None, None]);
+    // The mod's own system runs too, but not in every tick.
+    let mut fuel_of = |topic: &str| {
+        let mut tries = (0..10).map(|_| {
+            let before = spent(&game);
+            tell(&mut game, topic, actors);
+            spent(&game).since(before)
+        });
+        let alone = tries.find(|cost| cost.calls == 1);
+        alone.map_or(0, |cost| cost.fuel)
+    };
+    let (nothing, lost) = (fuel_of("cost.none"), fuel_of("cost.nowhere"));
+    let fault = fault(&game, "broker");
+    Ok((
+        lost >= nothing + ROWS * FUEL_ROW && fault == "no fault",
+        format!(
+            "{ROWS} rows cost {lost} fuel, and a call that does nothing costs {nothing}. The last fault: {fault}"
+        ),
+    ))
+}
+
 /// What a scan of 64 rows costs a WASM module, for a person to read. The design allows 20 µs.
 pub fn cost_of_scan(modules: &Modules) -> Result<String, String> {
     let scratch = Scratch::new("scan")?;
@@ -665,11 +700,6 @@ pub fn cost_of_fuel(modules: &Modules) -> Result<String, String> {
     let mut game = game(1, &[broker(&scratch, modules)?])?;
     let actors = [Some(game.players[0]), Some(game.store)];
     tell(&mut game, "test.fill", [None, None]);
-    let spent = |game: &Game| {
-        let costs = game.world.mod_costs();
-        let own = costs.into_iter().find(|cost| cost.mod_id == "broker");
-        own.map(|own| own.cost).unwrap_or_else(Default::default)
-    };
     let mut lines = Vec::new();
     for (name, topic) in WORK {
         // The mod's own system runs too. A tick without the event says what it costs.
@@ -801,6 +831,9 @@ pub fn probes(modules: &Modules) -> Checks {
     });
     run("one shop with one purse and with six", &|scratch| {
         purses(scratch, modules)
+    });
+    run("rows that a module has no room for", &|scratch| {
+        rows_without_room(scratch, modules)
     });
     run("wrong manifests", &|scratch| manifests(scratch, modules));
     checks

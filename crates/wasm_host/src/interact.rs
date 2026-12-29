@@ -18,7 +18,7 @@ use wasmparser::ValType;
 use wasmtime::Linker;
 
 use crate::adapters::GuestHandle;
-use crate::campaign::{answer_rows, ask, campaign};
+use crate::campaign::{answer_rows, ask, campaign, put_rows};
 use crate::cold::{C, answer, read, text, with_cx, write};
 use crate::flat::Put as _;
 use crate::guest::Limits;
@@ -127,9 +127,8 @@ fn holds(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
                 let all = campaign(caller, |campaign| campaign.near(person(who), radius_m))?;
                 let all = all.iter().take(most.min(MOST_NEAR));
                 let bytes: Vec<u8> = all.flat_map(|who| who.0.to_le_bytes()).collect();
-                write(caller, out, bytes.len() as i32, &bytes)?;
                 let count = bytes.len() / 4;
-                Ok((count as i32, count))
+                Ok(put_rows(caller, out, &bytes, (count, count)))
             })
         },
     )?;

@@ -15,7 +15,19 @@ use mod_abi::campaign::{
     CREDITS, Good, ItemRow, Leg, Name, Owner, economy, name_number, prices, table, work, world,
 };
 use mod_abi::interop::{Event, SCOPE_HOST, Value, fact, method, store};
-use mod_abi::wasm::{SIM_ERR_INVALID_CMD, SIM_ERR_LIMIT};
+use mod_abi::wasm::{SIM_ERR_INVALID_CMD, SIM_ERR_INVALID_PTR, SIM_ERR_LIMIT};
+
+#[link(wasm_import_module = "kjk_store_v1")]
+unsafe extern "C" {
+    fn table_scan(
+        table: u32,
+        start: *const u8,
+        start_len: u32,
+        out: *mut u8,
+        cap: u32,
+        max_rows: u32,
+    ) -> i32;
+}
 
 mod_abi::export_io_buffer!();
 
@@ -157,6 +169,19 @@ fn costs(kind: &str, player: u32, shop: u32) -> Result<(), i32> {
         "scan" => {
             for _ in 0..30 {
                 table::scan(MANY, &[], &mut out, 64)?.count();
+            }
+        }
+        // The same scans with a place for the rows that is outside of the memory.
+        "nowhere" => {
+            for _ in 0..30 {
+                let start = [0; 8];
+                let out = u32::MAX as *mut u8;
+                // SAFETY: the host defines the import with this signature, and it refuses to write
+                // outside of the memory.
+                let status = unsafe { table_scan(MANY, start.as_ptr(), 8, out, 4_096, 64) };
+                if status != SIM_ERR_INVALID_PTR {
+                    return Err(status);
+                }
             }
         }
         "get" => {

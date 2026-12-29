@@ -54,6 +54,7 @@ priority = 0
 "screen.*" = true
 "vehicle.created" = true
 "vehicle.disabled" = true
+"change.refused" = true
 "space.dock.granted" = true
 "space.travel.ended" = true
 

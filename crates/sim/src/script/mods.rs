@@ -780,8 +780,8 @@ impl State {
     /// something is missing, everything is as it was before.
     pub(crate) fn reserve(&mut self, catalog: &Catalog, legs: &[Leg]) -> Result<Reserved, Refusal> {
         let mut reserved = Reserved::default();
-        for (leg, nth) in legs.iter().zip(0..) {
-            if let Err(why) = self.reserve_part(catalog, (leg, nth), &mut reserved) {
+        for nth in 0..legs.len() {
+            if let Err(why) = self.reserve_part(catalog, &legs[..=nth], &mut reserved) {
                 self.give_back(catalog, reserved);
                 return Err(why);
             }
@@ -789,12 +789,17 @@ impl State {
         Ok(reserved)
     }
 
+    /// Takes what the last one of these parts needs.
     fn reserve_part(
         &mut self,
         catalog: &Catalog,
-        (leg, nth): (&Leg, u8),
+        legs: &[Leg],
         reserved: &mut Reserved,
     ) -> Result<(), Refusal> {
+        let Some((leg, before)) = legs.split_last() else {
+            return Ok(());
+        };
+        let nth = u8::try_from(before.len()).map_err(|_| refusals::FULL)?;
         let (template, count) = match &leg.good {
             Good::Money { currency, amount } => {
                 let purse = |owner| PurseId {
@@ -807,7 +812,14 @@ impl State {
                         Some(_) => i64::from(i32::MAX),
                         None => MOST_MONEY,
                     };
-                    if self.money(to) + sum > most {
+                    // The parts before this one pay into the same purse later.
+                    let comes = before.iter().filter_map(|leg| match &leg.good {
+                        Good::Money { currency, amount } if leg.to == Some(to.owner) => {
+                            (*currency == to.currency).then_some(i64::from(*amount))
+                        }
+                        _ => None,
+                    });
+                    if self.money(to) + comes.sum::<i64>() + sum > most {
                         return Err(refusals::FULL);
                     }
                 }
@@ -898,9 +910,10 @@ impl State {
         }
     }
 
-    /// Carries a trade out with what `reserve` took. `purse` gets the credits that are items,
-    /// as they are when a player takes them out of a container. What the party's pools of
-    /// components and chemicals gained comes back.
+    /// Carries a trade out with what `reserve` took. Credits that are items become money, as
+    /// they do when a player takes them out of a container. The player who gets them has the
+    /// money, and `purse` has it when the items are for the whole party. What the party's pools
+    /// of components and chemicals gained comes back.
     pub(crate) fn deliver(
         &mut self,
         library: Option<&Library>,
@@ -936,6 +949,13 @@ impl State {
             match to {
                 Some(to) if is_money && self.is_pack(to) => {
                     self.items.remove(&held.item);
+                    let purse = match to {
+                        PARTY => purse,
+                        to => PurseId::credits_of(match self.payer(to) {
+                            PARTY => Owner::Group(0),
+                            own => Owner::Holder(SimId(own)),
+                        }),
+                    };
                     self.add_money(purse, i64::from(stack));
                 }
                 Some(to) if !is_endless => self.add_to(catalog, held.item, to),

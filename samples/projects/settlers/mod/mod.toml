@@ -38,6 +38,18 @@ key = "u64"
 value = "var:24"
 max_rows = 20_000
 
+# Everybody whose speeder is on its way, by their permanent numbers.
+[tables.calls]
+key = "u64"
+value = "var:1"
+max_rows = 256
+
+# Who paid for the last engine of a ship, by the number of the ship.
+[tables.fittings]
+key = "u64"
+value = "var:24"
+max_rows = 4_096
+
 # What somebody has paid for and has not got yet, by the number of the trade.
 [tables.orders]
 key = "u64"

@@ -647,19 +647,21 @@ impl Guest {
                 ),
             )
         };
-        host.end_cold(mod_index, matches!(called, Ok(0)));
         self.fuel_used = CALL_FUEL - live.store.get_fuel().unwrap_or(0);
         self.last = Some((HOOK_EXPORTS[hook], CALL_FUEL));
-        let status = called.map_err(|error| trap(mod_id, error))?;
-        if status != 0 {
-            return Err(ModFault::bad_output(
+        let at = io + out_at;
+        let called = called.map_err(|error| trap(mod_id, error));
+        let done = called.and_then(|status| match status {
+            0 => read(&live.memory.data(&live.store)[at..at + out_len])
+                .map_err(|why| ModFault::bad_output(mod_id, why)),
+            status => Err(ModFault::bad_output(
                 mod_id,
                 format!("`{}` returned {status}", HOOK_EXPORTS[hook]),
-            ));
-        }
-        let at = io + out_at;
-        read(&live.memory.data(&live.store)[at..at + out_len])
-            .map_err(|why| ModFault::bad_output(mod_id, why))
+            )),
+        });
+        // A wrong output undoes what the call changed, as every other fault does.
+        host.end_cold(mod_index, done.is_ok());
+        done
     }
 
     /// Calls `kjk_combat_tick(ctx_ptr, dt_ms)` under `COMBAT_TICK_FUEL` (4,000,000).

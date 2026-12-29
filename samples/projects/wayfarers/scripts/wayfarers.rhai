@@ -23,6 +23,7 @@ fn on_event(ctx) {
         "screen.opened" => tells_of_ship(ctx.actors[0]),
         "screen.pressed" => { if ctx.data.control == "BTN_CALL" { calls_ship(ctx.actors[0]); } },
         "vehicle.created" => gets_ship(ctx),
+        "change.refused" => { if ctx.data["request"] == "create" { gets_no_ship(ctx); } },
     }
 }
 
@@ -47,9 +48,12 @@ fn tells_of_ship(who) {
     set_screen_value(who, "ship", text);
 }
 
-// Each character gets one ship. It comes down beside the character.
+// Each character gets one ship. It comes down beside the character. The table changes at once, so a
+// second press in the same moment brings no second ship. The number of the ship comes later.
 fn calls_ship(who) {
-    if table_get("ships", permanent_id(who)) != () { return; }
+    let own = permanent_id(who);
+    if table_get("ships", own) != () { return; }
+    table_set("ships", own, "0");
     create_craft(#{ vehicle: FIRST_SHIP, near: who, x: 16, z: 3, key: who });
 }
 
@@ -59,6 +63,13 @@ fn gets_ship(ctx) {
     let who = parse_int(ctx.data["key"]);
     table_set("ships", permanent_id(who), "" + permanent_id(ctx.actors[0]));
     tells_of_ship(who);
+}
+
+// The ship cannot come down here. The character can call it again.
+fn gets_no_ship(ctx) {
+    let who = parse_int(ctx.data["key"]);
+    table_remove("ships", permanent_id(who));
+    set_screen_value(who, "ship", "Your ship cannot come down here.");
 }
 
 // The character of a player who steers the ship, or `()`.

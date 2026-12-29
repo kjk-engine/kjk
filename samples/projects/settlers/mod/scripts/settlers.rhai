@@ -23,7 +23,7 @@ fn on_event(ctx) {
         "trade.accepted" => accepted(parse_int(ctx.data.number)),
         "trade.refused" => refused(parse_int(ctx.data.number), ctx.data.reason),
         "vehicle.created" => { if ctx.data["mod"] == "settlers" { has_come(who, parse_int(ctx.data["key"])); } },
-        "change.refused" => { if ctx.data["change"] == "vehicle" { not_changed(who, ctx.data["request"]); } },
+        "change.refused" => { if ctx.data["change"] == "vehicle" { not_changed(who, ctx); } },
     }
 }
 
@@ -70,6 +70,8 @@ fn accepted(number) {
     let parts = order.split(" ");
     let who = parse_int(parts[1]);
     if parts[0] == "engine" {
+        // The one who paid gets the credits back when the ship is gone or cannot have the engine.
+        table_set("fittings", parse_int(parts[2]), "" + who);
         refit_craft_part(parse_int(parts[2]), ENGINE_PLACE, ENGINE);
         say(who, "The new engine is in its place.");
     } else if parts[0] == "tax" {
@@ -104,15 +106,20 @@ fn speeder_of(who) {
     craft
 }
 
+// The table changes at once, so a second press in the same moment brings no second speeder.
 fn calls_speeder(who) {
+    let own = permanent_id(who);
+    if table_get("calls", own) != () { return; }
     if speeder_of(who) != () {
         say(who, "Your speeder is here already.");
         return;
     }
+    table_set("calls", own, "1");
     create_craft(#{ vehicle: SPEEDER, near: who, x: 5, z: 1, key: who });
 }
 
 fn has_come(craft, who) {
+    table_remove("calls", permanent_id(who));
     table_set("speeders", permanent_id(who), "" + permanent_id(craft));
     say(who, "Your speeder is here.");
 }
@@ -153,10 +160,24 @@ fn buys_engine(who) {
     asks(who, "engine", ship, [#{ from: who, credits: ENGINE_PRICE }]);
 }
 
-// The engine did not fit after all. The pilot gets the credits back.
-fn not_changed(craft, request) {
-    if request != "refit" || craft == () { return; }
-    let ship = read_craft(craft);
-    if ship == () || ship.pilot == () { return; }
-    asks(ship.pilot, "refund", 0, [#{ to: ship.pilot, credits: ENGINE_PRICE }]);
+// The speeder cannot come, or the engine did not fit after all.
+fn not_changed(craft, ctx) {
+    switch ctx.data["request"] {
+        "create" => {
+            let who = parse_int(ctx.data["key"]);
+            table_remove("calls", permanent_id(who));
+            say(who, "Your speeder cannot come here.");
+        },
+        "refit" => gives_back(craft),
+    }
+}
+
+// The one who paid for the engine gets the credits back, also when somebody else steers the ship
+// now or nobody does.
+fn gives_back(ship) {
+    let paid = table_get("fittings", ship);
+    if paid == () { return; }
+    table_remove("fittings", ship);
+    let who = parse_int(paid);
+    asks(who, "refund", 0, [#{ to: who, credits: ENGINE_PRICE }]);
 }

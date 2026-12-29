@@ -90,6 +90,18 @@ pub(crate) fn answer_rows(
     Ok(status)
 }
 
+/// Writes `bytes` with `written` rows into the memory of a guest, for `answer_rows`. `read` rows
+/// cost their fuel also when the memory has no room for them, because the host has read them.
+pub(crate) fn put_rows(
+    caller: &mut C<'_>,
+    out: i32,
+    bytes: &[u8],
+    (written, read): (usize, usize),
+) -> (i32, usize) {
+    let status = write(caller, out, bytes.len() as i32, bytes);
+    (status.map_or_else(|why| why, |_| written as i32), read)
+}
+
 fn tables(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
     linker.func_wrap(
         STORE_MODULE,
@@ -181,8 +193,7 @@ fn tables(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
                 if rows == 0 && is_cut {
                     return Err(SIM_ERR_LIMIT);
                 }
-                write(caller, out, bytes.len() as i32, &bytes)?;
-                Ok((rows as i32, rows))
+                Ok(put_rows(caller, out, &bytes, (rows, rows)))
             })
         },
     )?;
@@ -248,8 +259,8 @@ fn put_items(
         };
         bytes.extend(row.to_bytes());
     }
-    write(caller, out, bytes.len() as i32, &bytes)?;
-    Ok(((bytes.len() / ItemRow::BYTES) as i32, stacks.len()))
+    let rows = (bytes.len() / ItemRow::BYTES, stacks.len());
+    Ok(put_rows(caller, out, &bytes, rows))
 }
 
 fn economy(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {

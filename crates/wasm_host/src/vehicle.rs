@@ -29,7 +29,7 @@ use wasmparser::ValType;
 use wasmtime::{Linker, Store};
 
 use crate::adapters::GuestHandle;
-use crate::campaign::{answer_rows, ask};
+use crate::campaign::{answer_rows, ask, put_rows};
 use crate::cold::{C, answer, read, with_cx, write};
 use crate::fault::ModFault;
 use crate::flat::{Put, Take};
@@ -149,8 +149,7 @@ pub(crate) fn register(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
                 let most = usize::try_from(cap).map_err(|_| SIM_ERR_INVALID_PTR)?;
                 let ids = crafts(caller, |crafts| Ok(crafts.list(after as u32, most)))?;
                 let bytes: Vec<u8> = ids.iter().flat_map(|id| id.0.to_le_bytes()).collect();
-                write(caller, out, bytes.len() as i32, &bytes)?;
-                Ok((ids.len() as i32, ids.len()))
+                Ok(put_rows(caller, out, &bytes, (ids.len(), ids.len())))
             })
         },
     )?;
@@ -487,8 +486,7 @@ fn read_rows<T: Put>(
         }
         Ok((bytes, rows.len(), all.len()))
     })?;
-    write(caller, out, bytes.len() as i32, &bytes)?;
-    Ok((count as i32, all))
+    Ok(put_rows(caller, out, &bytes, (count, all)))
 }
 
 /// The largest radius of a sphere of `cast`, in metres.

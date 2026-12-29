@@ -8,13 +8,16 @@
 //! It starts the program `settlers-server` once as the directory and once for each of the two
 //! universes. Three players connect over UDP. Everybody gets the first credits and pays the tax.
 //! Two of them fly the ferry to the other universe, where the pilot buys an engine. The third one
-//! calls a speeder and sits down in it. Then all processes are killed and start again, and the
-//! credits are the same as before. At last all recordings are replayed. Windows is an exception,
-//! because a server there is killed before it can write its last recording.
+//! calls a speeder and sits down in it. Then all processes are killed, and both ledgers get half a
+//! line at their end. The processes start again, and the credits are the same as before. At last all
+//! recordings are replayed. Windows is an exception, because a server there is killed before it can
+//! write its last recording.
 //!
 //! The ledgers have to hold every trade once. With the argument `keep` the folder with the saves
 //! and the messages of the processes stays.
 
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -95,6 +98,16 @@ struct Books {
 impl Books {
     fn trades(&self) -> usize {
         purses(&self.folder).map_or(0, |(trades, _)| trades)
+    }
+
+    /// Leaves half a line at the end of each ledger, as a crash in the middle of a write does.
+    fn cut_off(&self) -> Result<(), String> {
+        for nth in 0..2 {
+            let path = self.folder.join(format!("ledger-{nth}.txt"));
+            let mut file = OpenOptions::new().append(true).open(path).map_err(text)?;
+            file.write_all(b"9999\tcharacter:1 no").map_err(text)?;
+        }
+        Ok(())
     }
 
     /// The credits of the characters `who`, and those of the town.
@@ -199,6 +212,7 @@ fn plays(folder: &Path) -> Result<String, String> {
     processes.all_run()?;
     waits(&mut players, 3)?;
     processes.kill_all()?;
+    books.cut_off()?;
     let returns: Vec<u32> = players.all.iter().map(|one| one.returns).collect();
     starts(&mut processes)?;
     let back = players.until(

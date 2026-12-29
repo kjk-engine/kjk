@@ -18,7 +18,7 @@ use sim_core::{InternId, SimId};
 use wasmparser::ValType;
 use wasmtime::Linker;
 
-use crate::campaign::{answer_rows, ask, campaign, owner};
+use crate::campaign::{answer_rows, ask, campaign, owner, put_rows};
 use crate::cold::{C, answer, read, text, with_cx, write};
 use crate::guest::Limits;
 
@@ -135,8 +135,8 @@ fn reads(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
                     };
                     bytes.extend(row.to_bytes());
                 }
-                write(caller, out, bytes.len() as i32, &bytes)?;
-                Ok(((bytes.len() / MemberRow::BYTES) as i32, all.len()))
+                let rows = (bytes.len() / MemberRow::BYTES, all.len());
+                Ok(put_rows(caller, out, &bytes, rows))
             })
         },
     )?;
@@ -177,8 +177,8 @@ fn reads(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
                 for (by, agreement) in all.iter().skip(skip).take(most) {
                     bytes.extend(agreement.row(*by != own).to_bytes());
                 }
-                write(caller, out, bytes.len() as i32, &bytes)?;
-                Ok(((bytes.len() / AgreementRow::BYTES) as i32, all.len()))
+                let rows = (bytes.len() / AgreementRow::BYTES, all.len());
+                Ok(put_rows(caller, out, &bytes, rows))
             })
         },
     )?;

@@ -2284,7 +2284,7 @@ fn tell_mods(world: &mut World) {
 fn settle_mods(world: &mut World) {
     super::mod_campaign::hand_out(world);
     let requests = &world.resource::<super::mod_campaign::ModRequests>().0;
-    if !requests.is_empty() || super::mod_campaign::has_late(world) {
+    if !requests.is_empty() || !super::mod_campaign::late(world).is_empty() {
         super::mod_campaign::settle(world);
     }
     if super::mod_factions::has_work(world) {
