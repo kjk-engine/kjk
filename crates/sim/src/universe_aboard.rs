@@ -226,12 +226,13 @@ impl Universe {
         went.map(Some).ok_or(Notice::CannotUse)
     }
 
-    /// Step 4 of a tick: everybody inside of a ship whom the check of a seat lets in sits down
-    /// there. The players hear of the others.
+    /// Step 4 of a tick: everybody in another cell than the seat whom the check of the seat lets
+    /// in sits down there. They are inside of a ship or in an area behind a port. The players hear
+    /// of the others.
     pub(crate) fn sit_after_checks(&mut self) -> Vec<CrossingEntry> {
         let insides = self.insides();
         let mut went = Vec::new();
-        for &inside in insides.values() {
+        for inside in self.active_cell_ids() {
             let asks = (self.cell_mut(inside))
                 .map_or_else(Vec::new, |cell| craft_seats::asked_across(cell.peek()));
             for ask in asks {

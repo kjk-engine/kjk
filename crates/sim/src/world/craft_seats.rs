@@ -793,7 +793,16 @@ pub(super) fn let_in(world: &mut World) {
 
 /// Those in this cell who want a seat in another one, with the answers of the checks.
 pub(crate) fn asked_across(world: &mut World) -> Vec<SeatAsk> {
-    std::mem::take(&mut world.resource_mut::<Scripts>().seat_asks)
+    let asks = &world.resource::<Scripts>().seat_asks;
+    if !asks.iter().any(|ask| ask.crosses) {
+        return Vec::new();
+    }
+    let asks = &mut world.resource_mut::<Scripts>().seat_asks;
+    let (across, here) = std::mem::take(asks)
+        .into_iter()
+        .partition(|ask| ask.crosses);
+    *asks = here;
+    across
 }
 
 /// Sits `people[at]` down in a free seat of `vehicles[which]`, as `on` says.

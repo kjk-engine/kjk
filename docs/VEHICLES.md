@@ -727,7 +727,8 @@ These are the rules for a check.
 - The script is asked for a character with the action `ActionEnterSeat` when the character arrives
   at the seat.
 - The script runs in the area where the character is. For somebody in the rooms of a ship this is
-  the inside of the ship.
+  the inside of the ship. For somebody who wants to get into a pod at a port of a station it can be
+  the area behind the port.
 - Creatures who look for a free seat on their own leave out a seat with a check. So do the crews of
   encounters, and everybody who asks for the first free seat.
 - `EnterVehicleSeat`, `seat_character` and `seat` put a character into the seat without asking the

@@ -15,6 +15,7 @@ use sim::{
 use sim_core::universe::CellFrame;
 use sim_core::{CellId, CraftPos, SimId};
 use sim_world::craft::{Contact, RigidState, vehicle_buttons};
+use sim_world::notice::Notice;
 use vehicle_api::turned;
 
 use crate::docks::{ABOARD, AIRLOCK, DOCK_FRONT, FLOOR_M, level_of, port_of};
@@ -71,6 +72,22 @@ size = 3
 at = [-38.0, 0.0, 0.25]
 turn_deg = [180.0, 0.0, 0.0]
 half = [0.5, 0.8, 1.25]
+"#;
+
+/// A pod whose seat has a check.
+const GUARDED_POD: &str = r#"
+[[records]]
+record = "kjk.vehicles:vehicle/escape_pod"
+[records.fields.seats.occupant]
+check = "asks"
+"#;
+
+/// The check lets nobody in until the text `guest` says `all`.
+const ASKS: &str = r#"
+int StartingConditional()
+{
+    return GetGlobalString("guest") == "all";
+}
 "#;
 
 /// The port of the pod.
@@ -393,6 +410,47 @@ fn out_of_a_pod() -> Result<String, String> {
     )
 }
 
+/// A seat with a check in a pod at a port. The player asks from the area behind the port, so the
+/// scripts of that area answer. The mod adds the check to a saved game, because space has no scripts
+/// that could let the player in before.
+fn into_a_guarded_pod() -> Result<String, String> {
+    let (mut trip, station) = Trip::in_a_pod(TEXT)?;
+    trip.docks(station)?;
+    let (vehicles, _) = catalogs(&[TEXT, GUARDED_POD].concat())?;
+    trip.drive.level = (trip.drive.level.clone()).with_vehicles(Arc::new(vehicles));
+    trip.reload()?;
+    let level = hall(&trip.drive.level).with_scripts(crate::scripts::library(&[("asks", ASKS)])?);
+    let universe = &mut trip.drive.universe;
+    universe.activate_cell(HALL, CellFrame::root(HALL), level, WorldConfig::one_seat())?;
+    trip.fly(Command::default(), 0.2)?;
+    let out = trip.gets_out()?;
+    let mut input = TickInput::default();
+    let (vehicle, seat) = (trip.ship, 0);
+    input.act(PILOT, Action::EnterSeat { vehicle, seat });
+    trip.drive.tick(&input);
+    let told = (trip.drive.universe.cell_mut(HALL)).map(|cell| cell.take_notices());
+    let told: Vec<Notice> = (told.into_iter().flatten())
+        .map(|(_, notice)| notice)
+        .collect();
+    let opens = |state: &mut sim::script::State| {
+        state.strings.insert("guest".to_string(), "all".to_string());
+    };
+    let universe = &mut trip.drive.universe;
+    (universe.with_cell_script_state_mut(HALL, opens)).ok_or("the hall does not run")?;
+    trip.fly(Command::default(), 0.2)?;
+    let stays = trip.pilot_cell()?;
+    trip.pilot_sits_down()?;
+    let back = trip.pilot_cell()?;
+    let steers = trip.is_steered();
+    check(
+        [out, stays, back] == [HALL, HALL, SPACE] && told == [Notice::CannotUse] && steers.is_ok(),
+        format!(
+            "the player is in the cells {}, {} and {} after getting out, after the check said no and after it said yes. After the no the player was told {told:?}. Who steers the pod then is right: {steers:?}",
+            out.0, stays.0, back.0
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         (
@@ -407,6 +465,10 @@ pub fn probes() -> Checks {
         (
             "a player leaves a pod at a station without rooms and gets back in",
             out_of_a_pod(),
+        ),
+        (
+            "a check for people in the area behind a port",
+            into_a_guarded_pod(),
         ),
     ]
 }
