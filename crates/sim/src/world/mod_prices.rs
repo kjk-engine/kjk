@@ -153,6 +153,7 @@ fn ask(world: &mut World, asked: &mut [(PriceAsk, Vec<PriceRow>)]) {
                     campaign: Some(&reader as &dyn Campaign),
                     requests: &mut stores.requests,
                     is_paused: false,
+                    elsewhere: None,
                 };
                 let id = source.mod_id.as_str();
                 let cx = ColdCx::new(id, source.mod_index, 0, true, &mut backend);

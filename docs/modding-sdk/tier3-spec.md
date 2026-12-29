@@ -767,6 +767,10 @@ to vehicles and ships. The other kinds are `character` and `object`. `docs/MODS.
 - `mod_abi` provides `damage_comp`, `push_damage_comp_write`, and little-endian
   helpers (`read_u32_le`, `write_u32_le`, `read_i32_le`, `write_i32_le`,
   `read_u64_le`, `write_u64_le`) for reading and writing fixed-width rows.
+- A system of a mod (`kjk_system_tick`) can read, set and remove the components of characters in
+  every area that runs. A row is in the table of the area that the character is in. When the call
+  of the system fails, the rows of all areas are as they were before the call. The other hooks
+  work for one area, and they can change only the components of the characters there.
 - `kjk_component_tick` ticks each non-empty table once per step on the host,
   returning updated/removed rows and per-row `StatDelta`s applied through the
   same vitality/Force point clamping path as `StatusEffect`.

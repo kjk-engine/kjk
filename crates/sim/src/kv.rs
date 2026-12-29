@@ -376,37 +376,11 @@ impl ColdCxBackend for WorldColdBackend<'_> {
         entity: SimId,
         bytes: Vec<u8>,
     ) -> Result<Option<Vec<u8>>, String> {
-        let desc = self
-            .components
-            .descriptors()
-            .get(table_idx)
-            .ok_or_else(|| format!("invalid component table index {table_idx}"))?;
-        if !desc.size.matches_len(bytes.len()) {
-            return Err(format!(
-                "component {}/{} row length {} does not match {:?}",
-                desc.mod_id,
-                desc.component_id,
-                bytes.len(),
-                desc.size
-            ));
-        }
-        if !self.components.takes(table_idx, entity) {
-            return Err(format!(
-                "the component {} of the mod {} is not for an entity like {}",
-                desc.component_id, desc.mod_id, entity.0
-            ));
-        }
-        let previous = self.components.get(table_idx, entity).map(<[u8]>::to_vec);
-        self.components.set(table_idx, entity, bytes);
-        Ok(previous)
+        set_row(self.components, table_idx, entity, bytes)
     }
 
     fn comp_remove_raw(&mut self, table_idx: usize, entity: SimId) -> Option<Vec<u8>> {
-        let previous = self.components.get(table_idx, entity).map(<[u8]>::to_vec);
-        if previous.is_some() {
-            self.components.remove(table_idx, entity);
-        }
-        previous
+        remove_row(self.components, table_idx, entity)
     }
 
     fn rng_counter(&self, mod_id: &str) -> u64 {
@@ -444,6 +418,50 @@ impl ColdCxBackend for WorldColdBackend<'_> {
     fn tables_mut(&mut self) -> Option<&mut Tables> {
         Some(&mut self.kv.data_mut().tables)
     }
+}
+
+/// Writes a row of a component, and gives the row that was there before.
+pub(crate) fn set_row(
+    components: &mut ModComponentTables,
+    table_idx: usize,
+    entity: SimId,
+    bytes: Vec<u8>,
+) -> Result<Option<Vec<u8>>, String> {
+    let desc = components
+        .descriptors()
+        .get(table_idx)
+        .ok_or_else(|| format!("invalid component table index {table_idx}"))?;
+    if !desc.size.matches_len(bytes.len()) {
+        return Err(format!(
+            "component {}/{} row length {} does not match {:?}",
+            desc.mod_id,
+            desc.component_id,
+            bytes.len(),
+            desc.size
+        ));
+    }
+    if !components.takes(table_idx, entity) {
+        return Err(format!(
+            "the component {} of the mod {} is not for an entity like {}",
+            desc.component_id, desc.mod_id, entity.0
+        ));
+    }
+    let previous = components.get(table_idx, entity).map(<[u8]>::to_vec);
+    components.set(table_idx, entity, bytes);
+    Ok(previous)
+}
+
+/// Removes a row of a component, and gives the row that was there.
+pub(crate) fn remove_row(
+    components: &mut ModComponentTables,
+    table_idx: usize,
+    entity: SimId,
+) -> Option<Vec<u8>> {
+    let previous = components.get(table_idx, entity).map(<[u8]>::to_vec);
+    if previous.is_some() {
+        components.remove(table_idx, entity);
+    }
+    previous
 }
 
 /// How many bytes of each mod's shared values differ between two blocks of

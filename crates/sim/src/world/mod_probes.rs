@@ -67,6 +67,7 @@ pub fn probes() -> Checks {
         ("time goes forward", skipped()),
         ("players in two areas", two_areas()),
         ("a trade that ends in another area", late_in_another_area()),
+        ("components in two areas", far_components()),
         ("a crate decides who fights whom", players_by_a_crate()),
         ("mods for one area", one_area()),
         ("hooks of a crate in native code", native_crate()),
@@ -148,7 +149,11 @@ struct Desk {
     skips: Mutex<Vec<u32>>,
     /// The characters and things that it looks for, by their tag, and what it found of each.
     looks: Mutex<Vec<(String, Vec<Whereabouts>)>>,
+    /// What the mod does in its next run. An error is one of the whole run.
+    deeds: Mutex<Vec<Deed>>,
 }
+
+type Deed = Box<dyn FnOnce(&mut ColdCx<'_>) -> Result<(), String> + Send>;
 
 impl Desk {
     fn ask(&self, request: Request) {
@@ -178,7 +183,9 @@ impl SystemHook for Asker {
             *found = all.filter_map(|id| campaign.whereabouts(id)).collect();
         }
         let asks = std::mem::take(&mut *self.0.asks.lock().expect("no check panicked"));
+        let deeds = std::mem::take(&mut *self.0.deeds.lock().expect("no check panicked"));
         let done = asks.into_iter().try_for_each(|request| cx.request(request));
+        let done = done.and_then(|()| deeds.into_iter().try_for_each(|deed| deed(cx)));
         Called {
             fuel: 1_000,
             more: done.map(|()| None),
@@ -2431,6 +2438,293 @@ fn late_in_another_area() -> Result<String, String> {
             && answer == refusals::TIME,
         format!(
             "the purse of the store in the two areas and the trades that wait: {before:?}, {during:?} while the trade waits, and {after:?} after the answer {answer:?}"
+        ),
+    )
+}
+
+/// The two areas of [`Areas`]. The first one is the primary one.
+const AREAS: [CellId; 2] = [CellId(1), CellId(2)];
+/// The factions of the checks that need some.
+const WATCH: InternId = InternId::of("city:faction/watch");
+const GUILD: &str = "probe.trader:faction/guild";
+
+/// A universe with two areas. Each has a store and a creature. The first player is in the first
+/// area, and the second player is in the second one.
+struct Areas {
+    universe: Universe,
+    desk: Arc<Desk>,
+    level: Level,
+    tick: u64,
+    /// Which area does its tick first. It must make no difference.
+    order: bool,
+    /// The hash of the universe after the last tick.
+    hash: [u8; 32],
+    players: [SimId; 2],
+    stores: [SimId; 2],
+    creatures: [SimId; 2],
+}
+
+impl Areas {
+    fn new(
+        order: bool,
+        session: SessionRules,
+        change: impl Fn(&mut Hooks) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let desk = Arc::new(Desk::default());
+        let of = Arc::clone(&desk);
+        let hooks: MakesHooks = Arc::new(move || {
+            let mut hooks = asking(&of, session);
+            change(&mut hooks);
+            hooks
+        });
+        let level = with_watch(with_thief(shop()?))?.with_mods(Some(Arc::new(Profile(hooks))));
+        let config = WorldConfig {
+            seats: 2,
+            ..WorldConfig::one_seat()
+        };
+        let [here, there] = AREAS;
+        let universe =
+            Universe::new_multi_cell(3, here, CellFrame::root(here), config, level.clone())
+                .map_err(|why| why.to_string())?;
+        let mut all = Self {
+            universe,
+            desk,
+            level,
+            tick: 0,
+            order,
+            hash: [0; 32],
+            players: [SimId(0); 2],
+            stores: [SimId(0); 2],
+            creatures: [SimId(0); 2],
+        };
+        all.steps(1);
+        all.comes_up()?;
+        all.steps(1);
+        let snapshot = (all.universe.cell_mut(here).ok_or("no first area")?).snapshot();
+        for (seat, player) in (0..).zip(&mut all.players) {
+            *player = snapshot.body(Seat(seat)).ok_or("a player is missing")?.id;
+        }
+        if !all.universe.rehome_entity(all.players[1], here, there) {
+            return Err("the second player does not go".to_string());
+        }
+        all.steps(2);
+        for (nth, area) in AREAS.into_iter().enumerate() {
+            all.stores[nth] = all.tagged(area, STORE)?;
+            all.creatures[nth] = all.tagged(area, "thief")?;
+        }
+        all.desk.heard();
+        Ok(all)
+    }
+
+    /// The second area runs, for the first time or again.
+    fn comes_up(&mut self) -> Result<(), String> {
+        let there = AREAS[1];
+        let config = WorldConfig {
+            seats: 0,
+            ..WorldConfig::one_seat()
+        };
+        let level = self.level.clone();
+        self.universe
+            .activate_cell(there, CellFrame::root(there), level, config)
+    }
+
+    fn tagged(&mut self, area: CellId, tag: &str) -> Result<SimId, String> {
+        let cell = self.universe.cell_mut(area).ok_or("no such area")?;
+        let snapshot = cell.snapshot();
+        let objects = crate::Instances::in_snapshot(cell.sim().level(), &snapshot);
+        let is_it = |entity: &&crate::EntityState| {
+            let data = objects.of_entity(entity);
+            data.is_some_and(|data| data.tag == tag)
+        };
+        let found = snapshot.entities.iter().find(is_it);
+        Ok(found.ok_or_else(|| format!("no {tag} in an area"))?.id)
+    }
+
+    fn step(&mut self, actions: Vec<(u8, Action)>) {
+        self.tick += 1;
+        let mut input = TickInput::default();
+        for seat in 0..2 {
+            input.insert(Seat(seat), Command::default());
+        }
+        for (seat, action) in actions {
+            input.act(Seat(seat), action);
+        }
+        let reason = StepReason::Authority;
+        let step = self
+            .universe
+            .step_with_order(self.tick, &input, TICK_MS, reason, self.order);
+        self.hash = step.universe_hash().0;
+    }
+
+    fn steps(&mut self, count: u32) {
+        for _ in 0..count {
+            self.step(Vec::new());
+        }
+    }
+
+    /// The mod does this in the next tick. The answer is what came of it.
+    fn does<T: Send + 'static>(
+        &mut self,
+        deed: impl FnOnce(&mut ColdCx<'_>) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let slot = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&slot);
+        let deed: Deed = Box::new(move |cx| {
+            let made = deed(cx);
+            let done = made.as_ref().map(drop).map_err(Clone::clone);
+            *kept.lock().expect("no check panicked") = Some(made);
+            done
+        });
+        (self.desk.deeds.lock().map_err(|_| "a check panicked")?).push(deed);
+        self.steps(1);
+        let made = slot.lock().map_err(|_| "a check panicked")?.take();
+        made.ok_or("the system of the mod did not run")?
+    }
+
+    /// The mod asks for these changes of factions. The answer is what it hears of them.
+    fn asks<const N: usize>(&mut self, requests: [FactionRequest; N]) -> Vec<(String, String)> {
+        self.desk.heard();
+        for request in requests {
+            self.desk.ask(Request::Faction(request));
+        }
+        self.steps(3);
+        self.desk.heard()
+    }
+
+    /// The credits of a store in its own area. `None` while the area does not run.
+    fn till(&self, nth: usize) -> Option<i64> {
+        let state = self.universe.cell_script_state(AREAS[nth])?;
+        Some(state.money(PurseId::credits_of(Owner::Holder(self.stores[nth]))))
+    }
+
+    /// The universe goes on from its own save.
+    fn reload(&mut self) -> Result<(), String> {
+        let saved = self.universe.to_head().encode();
+        let head = crate::UniverseHead::decode(&saved).map_err(|why| why.to_string())?;
+        let policy = crate::UniverseLoadPolicy::default();
+        let level = self.level.clone();
+        let loaded = Universe::from_head(&head, |_| level.clone(), policy);
+        self.universe = loaded.map_err(|why| why.to_string())?.universe;
+        Ok(())
+    }
+}
+
+/// The level knows a faction with one rank, whose members nobody hates yet.
+fn with_watch(level: Level) -> Result<Level, String> {
+    fn read<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+        text.parse()
+            .map_err(|_| "the record of the watch is wrong".to_string())
+    }
+    let watch = read(r#"{"name":"Watch","ranks":{"guard":{"rank":0,"title":"Guard"}}}"#)?;
+    let factions = faction_api::FactionCatalog::build([("city:faction/watch", &watch)]);
+    let factions = factions.map_err(|why| format!("{why:?}"))?;
+    Ok(level.with_faction_records(Arc::new(factions)))
+}
+
+/// A system of a mod writes to the components of both players. Each row is in the area of its
+/// player, and only there. A run that fails changes nothing in either area.
+fn far_components() -> Result<String, String> {
+    use sim_core::hooks::ComponentLifetime;
+    const NAMES: [(&str, ComponentSync); 3] = [
+        ("mark", ComponentSync::AllPeers),
+        ("secret", ComponentSync::AuthorityOnly),
+        ("rank", ComponentSync::AllPeers),
+    ];
+    type Rows = [[Vec<(usize, u8)>; 3]; 2];
+    let run = |order: bool| -> Result<(String, bool, [u8; 32]), String> {
+        let mut all = Areas::new(order, SessionRules::default(), |hooks| {
+            hooks.components = (NAMES.iter().zip(0u16..))
+                .map(|((name, sync), local_index)| ComponentDescriptor {
+                    mod_id: MOD.to_string(),
+                    component_id: (*name).to_string(),
+                    size: ComponentSize::Fixed(1),
+                    sync: *sync,
+                    mod_index: 0,
+                    local_index,
+                })
+                .collect();
+            let of_game = ComponentLifetime::Game;
+            hooks.component_lifetimes.insert((0, 2), of_game);
+        })?;
+        let [first, second] = all.players;
+        // The rows of the two players in the tables of each area.
+        let rows = |all: &mut Areas| -> Result<Rows, String> {
+            let mut found = Rows::default();
+            for (area, found) in AREAS.into_iter().zip(&mut found) {
+                let cell = all.universe.cell_mut(area).ok_or("an area is gone")?;
+                let tables = cell.sim().mod_components();
+                for (local, found) in (0..).zip(found) {
+                    let table = tables.index_of(0, local).ok_or("no table")?;
+                    for (nth, who) in [first, second].into_iter().enumerate() {
+                        found.extend(tables.get(table, who).map(|row| (nth, row[0])));
+                    }
+                }
+            }
+            Ok(found)
+        };
+        // What the players of the second area get of the first component.
+        let sent = |all: &mut Areas| -> Result<Vec<(SimId, Vec<u8>)>, String> {
+            let cell = all.universe.cell_mut(AREAS[1]).ok_or("an area is gone")?;
+            let snapshot = cell.snapshot();
+            let mut sections = snapshot.mod_components.iter();
+            let mark = sections.find(|section| section.component_id == "mark");
+            Ok(mark.map(|section| section.rows.clone()).unwrap_or_default())
+        };
+        all.does(move |cx| {
+            cx.comp_set(0, first, vec![1])?;
+            cx.comp_set(0, second, vec![2])?;
+            cx.comp_set(1, second, vec![3])?;
+            cx.comp_set(2, second, vec![4])
+        })?;
+        let known = sent(&mut all)?;
+        all.steps(1);
+        let written = rows(&mut all)?;
+        let read = all.does(move |cx| {
+            let of = |local, who| cx.comp_get(local, who).map(|row| row[0]);
+            Ok([of(0, first), of(0, second), of(1, second), of(2, second)])
+        })?;
+        let failed = all.does(move |cx| -> Result<(), String> {
+            cx.comp_set(0, first, vec![8])?;
+            cx.comp_set(0, second, vec![9])?;
+            cx.comp_remove(1, second)?;
+            cx.comp_set(1, first, vec![7])?;
+            Err("on purpose".to_string())
+        });
+        all.steps(1);
+        let after_failure = rows(&mut all)?;
+        all.reload()?;
+        all.steps(1);
+        let after_load = rows(&mut all)?;
+        let removed = all.does(move |cx| cx.comp_remove(0, second))?;
+        all.steps(1);
+        let at_end = rows(&mut all)?;
+        let shared = vec![(1, 4)];
+        let wanted: Rows = [
+            [vec![(0, 1)], Vec::new(), shared.clone()],
+            [vec![(1, 2)], vec![(1, 3)], shared],
+        ];
+        let mut without = wanted.clone();
+        without[1][0].clear();
+        let is_right = written == wanted
+            && known == [(second, vec![2])]
+            && read == [Some(1), Some(2), Some(3), Some(4)]
+            && failed == Err("on purpose".to_string())
+            && after_failure == wanted
+            && after_load == wanted
+            && removed
+            && at_end == without;
+        let told = format!(
+            "The rows of the two areas are {written:?}. The players of the second area get {known:?}, and the system reads {read:?}. After a run that failed they are {after_failure:?}, after a save {after_load:?}, and at the end {at_end:?}."
+        );
+        Ok((told, is_right, all.hash))
+    };
+    let (told, is_right, hash) = run(false)?;
+    let again = run(true)?;
+    check(
+        is_right && again == (told.clone(), is_right, hash),
+        format!(
+            "{told} The other order of the areas gives the same: {}",
+            again.2 == hash
         ),
     )
 }
