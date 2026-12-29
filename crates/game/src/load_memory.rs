@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 
-use crate::sim_host::Loading;
+use crate::sim_host::{Loading, SceneSwap};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -80,12 +80,12 @@ struct Loads {
 /// The graphics card's memory in use, for the end of a line, where the card
 /// reports it.
 fn card() -> String {
-    crate::video_memory::latest()
-        .map(|(_, used)| format!(", and {used} MiB of the graphics card"))
-        .unwrap_or_default()
+    crate::video_memory::latest().map_or_else(String::new, |(_, used)| {
+        format!(", and {used} MiB of the graphics card")
+    })
 }
 
-fn watch(loading: Option<Res<Loading>>, mut loads: Local<Loads>) {
+fn watch(loading: Option<Res<Loading>>, swap: Option<Res<SceneSwap>>, mut loads: Local<Loads>) {
     let Some(loading) = loading else {
         return;
     };
@@ -97,16 +97,20 @@ fn watch(loading: Option<Res<Loading>>, mut loads: Local<Loads>) {
         && let Some(watch) = loads.watch.take()
         && let Some(now) = console::memory()
     {
+        // A session's first area loads under a screen that has no name.
+        let module = match swap {
+            Some(swap) if loading.module.is_empty() => swap.level.name().to_string(),
+            _ => loading.module.clone(),
+        };
         info!(
             target: "memory",
-            "loading {} took {} MiB at the peak, from {} MiB before to {} MiB after{}",
-            loading.module,
+            "loading {module} took {} MiB at the peak, from {} MiB before to {} MiB after{}",
             watch.peak.load(Ordering::Relaxed).max(now.footprint) / MIB,
             watch.before / MIB,
             now.footprint / MIB,
             card(),
         );
-        loads.lifted = Some((loading.module.clone(), Instant::now()));
+        loads.lifted = Some((module, Instant::now()));
     }
     if let Some((module, _)) = loads.lifted.take_if(|(_, at)| at.elapsed() >= SETTLED)
         && let Some(now) = console::memory()
