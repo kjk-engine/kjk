@@ -30,7 +30,7 @@ E22 has no entry here.
 | [E9](#e9-300-ships-on-a-small-server) | Can a small server run a battle of 300 ships? | not run on ARM |
 | [E10](#e10-snapshot-time) | How long does a snapshot with many entities take? | missed the limit |
 | [E11](#e11-real-fuel-speed) | How long may all mods work in a tick? | passed on x86-64 Windows, not run on ARM or on a weak PC |
-| [E12](#e12-rendering-across-an-origin-change) | Does a player see that the origin moves? | has a command, not run |
+| [E12](#e12-rendering-across-an-origin-change) | Does a player see that the origin moves? | passed with MSAA, TAA and ray-traced light, not run with FSR and DLSS |
 | [E13](#e13-light-in-a-moving-cabin) | Does the light in a cabin follow the ship? | passed |
 | [E14](#e14-depth-and-distance) | Can a cockpit and a planet be in one picture? | has a command, not run |
 | [E15](#e15-quick-fights) | Do quick fights end like full ones? | passed |
@@ -216,6 +216,10 @@ kjk sim probes --only "ship sounds"
   and are deleted afterwards.
 - Frame generation is not part of it, because the game makes these frames only in a window. Somebody has
   to look at it.
+- On 29 December 2026 the largest difference in a frame was 0.000% of the pixels with MSAA, 0.035% with
+  TAA and 0.022% with ray-traced light. Two films without a move of the origin differ by 0.031% with TAA.
+  The program had no FSR and no DLSS. The first runs found two faults that are corrected now. The
+  smoothing of edges forgot the last frame at each move, and there were no planets in the sky.
 - `KJK_ORIGIN_FOLLOWS_M=300` makes the origin of any run follow the camera at 300 m instead of 4 km.
 
 ## E13 Light in a moving cabin
