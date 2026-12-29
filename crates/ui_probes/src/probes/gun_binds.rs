@@ -555,9 +555,9 @@ pub(super) fn switch() -> Vec<Check> {
 ///   so has one left with nothing with a gun (never "none").
 /// - In the "Guns" view, a row with an override is in the guns'
 ///   colour, its buttons each in a box (the one from Any weapon faded,
-///   the gun's in the guns' colour), a row the same is faded, saying
-///   "(same as any weapon)",
-///   and the alternate attack, which Aim presses with a gun, is faded
+///   the gun's in the guns' colour), a row the same is faded and says
+///   nothing, one a gun moves says what it has with any weapon, "(Any
+///   weapon: LB+A)", and the alternate attack, which Aim presses with a gun, is faded
 ///   on Aim's binding, saying "(with Aim)".
 /// - Unbinding a row in the "Guns" view clears its override.
 pub(super) fn bindings_views() -> Vec<Check> {
@@ -660,7 +660,30 @@ pub(super) fn bindings_views() -> Vec<Check> {
         && alt_gun.boxes[0].badge.is_some()
         && aim_gun.tint == Some(red)
         && jump_gun.look.faded
-        && words(&jump_gun).first().map(String::as_str) == Some("(same as any weapon)");
+        && jump_gun.aside.is_empty()
+        && find(&rows, "Action bar slot 1").aside.is_empty();
+    // A gun's button in place of its own, which another action has with a
+    // gun: its own beside it.
+    let mut moved = gun_view(true);
+    for row in &mut moved.pad_keys {
+        if row.action == "bar_1" {
+            row.gun_key = Some("North".to_string());
+        }
+    }
+    let moved = words(&find(&rows_of(&moved, &mut assets), "Action bar slot 1"));
+    let moved_ok = moved == [format!("(Any weapon: {mark})")];
+    // The kata on no button of its own names the two that make it, with any
+    // weapon alone.
+    let [kata, kata_gun] = [false, true].map(|gun| {
+        let mut vm = gun_view(gun);
+        vm.pad_keys.retain(|row| !row.action.contains("attack"));
+        vm.pad_keys.push(row("attack", "Attack", "RightTrigger2"));
+        vm.pad_keys
+            .push(row("alt_attack", "Alternate attack", "LeftTrigger2"));
+        vm.pad_keys.push(row("kata", "Kata", ""));
+        words(&find(&rows_of(&vm, &mut assets), "Kata"))
+    });
+    let kata_ok = kata == [format!("({mark} + {mark})")] && kata_gun.is_empty();
     // The form where it fits, else none.
     let forms = crate::screens::key_mapping::gun_words("Guns", "LT");
     let measure = |words: &[u8]| words.len() as f32;
@@ -678,9 +701,9 @@ pub(super) fn bindings_views() -> Vec<Check> {
     vec![check(
         "pad_gun_bindings",
         verdict(
-            base_ok && kick_ok && small_ok && gun_ok && fit_ok && unbind_ok,
+            base_ok && kick_ok && small_ok && gun_ok && moved_ok && kata_ok && fit_ok && unbind_ok,
             format!(
-                "all weapons: kick {:?} {:?} small {small_ok}, slot {slot_words:?} {:?}, alt {:?}, jump {:?}, aim {:?}; with guns: alt {:?}, jump faded {} {:?}, aim {:?}; fits {fits:?}; unbind {unbind:?}",
+                "all weapons: kick {:?} {:?} small {small_ok}, slot {slot_words:?} {:?}, alt {:?}, jump {:?}, aim {:?}; with guns: alt {:?}, jump faded {} {:?}, aim {:?}, moved {moved:?}, kata {kata:?} {kata_gun:?}; fits {fits:?}; unbind {unbind:?}",
                 words(&kick),
                 kick.aside_tint,
                 slot.aside_tint,

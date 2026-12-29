@@ -1003,26 +1003,12 @@ fn kotor_key_set(
         ..Default::default()
     };
     if classic {
-        // The original games' (their `keymap.2da`), where they have the
-        // action: they have no Use, as R does all of it, nor Security, which is
-        // on the target menu. Party and a join request's answer, which they
-        // have not, are off the keys these take.
-        keys.defaults = [
-            ("use", crate::settings::UNBOUND),
-            ("security", crate::settings::UNBOUND),
-            ("solo", "KeyV"),
-            ("stealth", "KeyG"),
-            ("equipment", "KeyU"),
-            ("character", "KeyP"),
-            ("party", "KeyO"),
-            ("quick_save", "F4"),
-            ("quick_load", "F5"),
-            ("view", "CapsLock"),
-            ("ready", "KeyT"),
-            ("accept_call", "KeyT"),
-        ]
-        .map(|(action, key)| (action.to_string(), key.to_string()))
-        .to_vec();
+        // Every key as in the other modes but the two whose keys (E and Q)
+        // change the target here: Use has none, as R does all of it, and
+        // Solo mode has the original games' V (their `keymap.2da`).
+        keys.defaults = [("use", crate::settings::UNBOUND), ("solo", "KeyV")]
+            .map(|(action, key)| (action.to_string(), key.to_string()))
+            .to_vec();
         keys.named = [("left", "Turn camera left"), ("right", "Turn camera right")]
             .map(|(action, name)| (action.to_string(), name.to_string()))
             .to_vec();

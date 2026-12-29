@@ -767,12 +767,6 @@ impl KeyMapping {
                 }
             })
             .collect();
-        if !keys.is_empty() {
-            // Its gun buttons are boxes now, not "(also RS)".
-            if gun && row.gun.is_some() {
-                shown_row.aside.clear();
-            }
-        }
         if selected && keys.len() < cap {
             boxes.push(crate::paint::BindBox {
                 words: Some(strings::bytes(ADD_WORDS)),
@@ -2688,6 +2682,7 @@ impl Screen for KeyMapping {
             &own,
             leftmost,
             middle.map(|(from, _)| from),
+            self.switch_badge.is_some(),
         );
         // In the middle: the switch at its widest, whatever room it has.
         let centred = middle
@@ -5772,8 +5767,9 @@ impl KeyMapping {
     /// binding apart has it beside its own binding ("(Guns: LT)", in
     /// the guns' colour, in gold while not yet saved, never underlined); in the
     /// "Guns" view (`ViewModel::gun_view`) each row's binding with a
-    /// gun, a row the same as with any weapon dim and saying so, a row
-    /// apart in the guns' colour. The accent and the presets' colours stand
+    /// gun, a row the same as with any weapon dim, a row apart in the
+    /// guns' colour, with what it has with any weapon where that is not
+    /// among its buttons ("(Any weapon: RB)"). The accent and the presets' colours stand
     /// before the guns' (`pad_row_tint`, `key_row_tint`).
     /// `shown` is `vm` as the list shows it (`shown_vm`).
     fn list_state(&self, vm: &ViewModel, shown: &ViewModel) -> ControlState {
@@ -5936,17 +5932,19 @@ impl KeyMapping {
                         // more buttons it has with a gun: "(also RS)".
                         if row.gun.is_some() {
                             shown_row.tint = tint.or_else(|| Some(gun_tint(vm)));
-                            if list.len() > 1 {
-                                shown_row.aside = also_words(&with_guns, &names(&list[1..]), true);
-                                shown_row.aside_tint = Some(gun_tint(vm));
-                                shown_row.aside_marked = pad_gun_unsaved(vm, row);
+                            let moved: Vec<&str> = (raw.iter())
+                                .find(|own| own.action == row.action && !own.also)
+                                .map_or_else(Vec::new, row_keys)
+                                .into_iter()
+                                .filter(|key| !list.contains(key))
+                                .collect();
+                            if !moved.is_empty() {
+                                shown_row.aside = gun_words(&any, &names(&moved));
+                                shown_row.aside_tint = Some(dim_tint(vm));
                             }
                         } else {
                             shown_row.tint = tint.or_else(wheel);
                             shown_row.look.faded = true;
-                            if !shadowed {
-                                shown_row.aside = same_words(&any);
-                            }
                         }
                     } else {
                         shown_row.tint = tint.or_else(wheel);
@@ -5962,13 +5960,26 @@ impl KeyMapping {
                             let kept =
                                 !mine.is_empty() && mine.iter().all(|key| list.contains(key));
                             shown_row.aside = if kept {
-                                also_words(&with_guns, &names(&added), false)
+                                also_words(&with_guns, &names(&added))
                             } else {
                                 gun_words(&with_guns, &names(&list))
                             };
                             shown_row.aside_tint = Some(gun_tint(vm));
                             shown_row.aside_marked = pad_gun_unsaved(vm, row);
                         }
+                    }
+                    // The kata's row, on no button of its own, names the two that
+                    // make it pressed together. With a gun they do not.
+                    if device == Device::Pad
+                        && !gun
+                        && row.action == "kata"
+                        && bound_key(row).is_empty()
+                        && shown_row.aside.is_empty()
+                        && let Some((attack, other)) = super::pad_presets::kata_buttons(raw, None)
+                    {
+                        let words = format!("({} + {})", pad_token(other), pad_token(attack));
+                        shown_row.aside = vec![strings::bytes(&words)];
+                        shown_row.aside_tint = Some(dim_tint(vm));
                     }
                     // Security's row names its context hold: Use's button held
                     // on a lock (`SECURITY_HOLD`).
@@ -6046,22 +6057,18 @@ pub(super) fn pictured_aside(mut row: Row, vm: &ViewModel) -> Row {
     row
 }
 
-/// A row's "Guns" binding (`guns` the word for it) beside its own, `named` as the list names
-/// bindings (`Row::aside`): "(Guns: LT)".
+/// A row's binding on the other side of the switch (`guns` the word for that
+/// side) beside its own, `named` as the list names bindings (`Row::aside`):
+/// "(Guns: LT)", and in the "Guns" view "(Any weapon: RB)".
 pub fn gun_words(guns: &str, named: &str) -> Vec<Vec<u8>> {
     vec![strings::bytes(&format!("({guns}: {named})"))]
 }
 
 /// What a row that has more buttons with a gun than its own says beside
-/// its binding, `named` those as the list names them: with all weapons
-/// "(Guns: also RS)"; in the "Guns" view (`gun`) "(also RS)".
-pub fn also_words(guns: &str, named: &str, gun: bool) -> Vec<Vec<u8>> {
-    let forms = if gun {
-        vec![format!("(also {named})")]
-    } else {
-        vec![format!("({guns}: also {named})")]
-    };
-    forms.iter().map(|words| strings::bytes(words)).collect()
+/// its binding with any weapon, `named` those as the list names them:
+/// "(Guns: also RS)".
+pub fn also_words(guns: &str, named: &str) -> Vec<Vec<u8>> {
+    vec![strings::bytes(&format!("({guns}: also {named})"))]
 }
 
 /// What a button another action's "Guns" binding takes does with a
@@ -6103,15 +6110,6 @@ pub const AIM_ALSO: (&str, &str) = ("alt_attack", "aim");
 /// that does not fit.
 pub fn covered_words(aim: &str) -> Vec<Vec<u8>> {
     vec![strings::bytes(&format!("(with {aim})"))]
-}
-
-/// What a row of the "Guns" view the same as with any weapon says
-/// beside its binding, in turn shorter where it would not fit.
-pub fn same_words(any: &str) -> Vec<Vec<u8>> {
-    [same_as_any(any).to_lowercase(), "same".to_string()]
-        .iter()
-        .map(|words| strings::bytes(&format!("({words})")))
-        .collect()
 }
 
 /// Whether the controller's row `row` has a "Guns" binding changed

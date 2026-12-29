@@ -300,6 +300,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(gun_binds::shorter_names());
     checks.extend(gun_binds::switch());
     checks.extend(gun_binds::bindings_views());
+    checks.extend(pad_hunt5::filter_room());
     checks.extend(gun_binds::callout_lines());
     checks.extend(gun_binds::callout_gun_prefixes());
     checks.extend(gun_binds::gun_callouts_whole());

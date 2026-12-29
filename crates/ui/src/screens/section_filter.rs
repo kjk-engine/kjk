@@ -994,18 +994,21 @@ pub fn fit_box(
     sections: &[String],
     leftmost: i32,
 ) -> Option<i32> {
-    fit_box_from(gui, (textures, source), sections, leftmost, None)
+    fit_box_from(gui, (textures, source), sections, leftmost, None, true)
 }
 
 /// As `fit_box`, the box and its arrow and trigger's picture starting at
 /// `from` where its names leave it the room: wider than they need, so that
-/// what stands left of it can stand in the line's middle.
+/// what stands left of it can stand in the line's middle. Without a pad
+/// (`pad` false) the triggers' pictures are not drawn, and the box and its
+/// arrows take their room.
 pub fn fit_box_from(
     gui: &mut Gui,
     (textures, source): (&mut dyn crate::draw::Textures, crate::skin::Source),
     sections: &[String],
     leftmost: i32,
     from: Option<i32>,
+    pad: bool,
 ) -> Option<i32> {
     // The pager's parts at the right: the trigger's picture at the edge,
     // the arrow, and the box left of them; the same at the left of the
@@ -1014,7 +1017,11 @@ pub fn fit_box_from(
     let [prompt_wide, prompt_tall, arrow_wide, gap] =
         [PROMPT_WIDE, PROMPT_TALL, SIDE_ARROW_WIDE, SIDE_GAP]
             .map(|part| (part * tall).round() as i32);
-    let side = prompt_wide + arrow_wide + 2 * gap;
+    let side = if pad {
+        prompt_wide + arrow_wide + 2 * gap
+    } else {
+        arrow_wide + gap
+    };
     let outer = gui
         .find(BOX)
         .map(|filter| filter.extent.left + filter.extent.width)?;

@@ -3892,18 +3892,34 @@ impl Settings {
             self.values.extend(always);
         }
         let own = format!(".{}.", self.pad_set());
+        // A file from before the sets had one list of keys for every mode: the
+        // player's keys go on acting here, but for those the set has its own
+        // default for.
+        let was: Vec<(String, String)> = if old.is_some() {
+            let own = self.set_keys();
+            (self.values.iter())
+                .filter(|(name, _)| {
+                    name.starts_with("key.") && !own.iter().any(|(key, _)| key == *name)
+                })
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for page in ["pad", "keys"] {
-            // The other mods' stay as they are.
+            // The other mods' stay as they are, and so do the set's own keys,
+            // which only the player can have set: no preset keeps them.
             let mods: Vec<(String, String)> = (self.values.iter())
                 .filter(|(name, _)| {
-                    (mod_pad_name(name).is_some() || name.starts_with(MODKEY_PREFIX))
-                        && !name.contains(&own)
+                    name.starts_with(MODKEY_PREFIX)
+                        || (mod_pad_name(name).is_some() && !name.contains(&own))
                 })
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect();
             self.apply_change("reset", page);
             self.values.extend(mods);
         }
+        self.values.extend(was);
         if let Some(number) = old
             && (old_in_use || self.values.contains_key(PAD_SET_OLD_KEPT))
         {

@@ -1791,3 +1791,45 @@ pub(super) fn save_new_words() -> Vec<Check> {
     }
     vec![check("pad_save_new_words", verdict(ok, seen.join("; ")))]
 }
+
+/// The section filter of the Bindings list takes the room of the triggers'
+/// pictures, which only a pad has: out to the right and never narrower with
+/// none (a line this narrow gives the room at the left to the words there),
+/// and back in its own place as a pad plays again, on the same open list.
+pub(super) fn filter_room() -> Vec<Check> {
+    const NAME: &str = "pad_filter_room";
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check(NAME, Err(why))];
+    }
+    let mut vm = view("default");
+    vm.pad_playing = true;
+    let mut stack = open_screen(pad_menu::BINDINGS, &vm, &mut assets);
+    let mut sides = [true, false, true].map(|pad| {
+        vm.pad_playing = pad;
+        stack.step(&mut assets, &vm, &keys(&[]));
+        stack.step(&mut assets, &vm, &keys(&[]));
+        let boxed = stack.extent_of(section_filter::BOX)?;
+        let next = stack.extent_of(section_filter::NEXT_ARROW)?;
+        Some([boxed.left, boxed.left + boxed.width, next.left + next.width])
+    });
+    let again = sides[2].take();
+    let ok = match sides {
+        [Some(pad), Some(mouse), _] => {
+            again == Some(pad)
+                && mouse[1] > pad[1]
+                && mouse[1] - mouse[0] >= pad[1] - pad[0]
+                && mouse[2] > pad[2]
+        }
+        _ => false,
+    };
+    vec![check(
+        NAME,
+        verdict(
+            ok,
+            format!(
+                "(box's left and right, arrow's right): pad, mouse {sides:?}, pad again {again:?}"
+            ),
+        ),
+    )]
+}

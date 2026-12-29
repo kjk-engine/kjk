@@ -4905,6 +4905,7 @@ fn pad_sets_apart() -> Result<String, String> {
     // What Classic binds by default is in its Default, which it starts with,
     // and never in Jedi Academy's, whose changes it does not have.
     const MOVED: &str = "modpad.kjk.kotor.classic_rtwp.moved";
+    const OWN_KEY: &str = "modkey.kjk.kotor.classic_rtwp.queue_cancel";
     let set = ui::vm::PadSet {
         id: CLASSIC.into(),
         binds: true,
@@ -4969,6 +4970,9 @@ fn pad_sets_apart() -> Result<String, String> {
             ("keys.layout", "15"),
             ("pad.stealth", "DPadUp"),
             (MOD, "LB+East"),
+            ("key.map", "KeyN"),
+            ("key.use", "KeyJ"),
+            (OWN_KEY, "KeyO"),
         ];
         let (mut settings, _) = loaded(name, &was);
         settings.note_pad_sets(std::slice::from_ref(&set));
@@ -4986,6 +4990,11 @@ fn pad_sets_apart() -> Result<String, String> {
         && old.value(&custom_key(1, MOVED)) == Some("LB+West")
         && old.value(MOVED).is_none()
         && old.value(&custom_key(1, PAD_CUSTOM_NAME)) == Some(ORIGINAL_NAME);
+    // The keys the player set before the sets are Classic's too, but where it
+    // has a default of its own.
+    let keys_kept = old.value(OWN_KEY) == Some("KeyO")
+        && old.value("key.map") == Some("KeyN")
+        && old.value("key.use") == Some("KeyF");
     old.apply(PAD_PRESET, "custom_1");
     let old_applies = chord(&old, Action::Stealth).as_deref() == Some("DPadUp")
         && old.value(MOD) == Some("LB+East")
@@ -5053,6 +5062,7 @@ fn pad_sets_apart() -> Result<String, String> {
         ("Use on F in Classic", use_ok),
         ("Old Controls in Jedi Academy's", ja_old),
         ("Old Controls in Classic's", classic_old),
+        ("an update keeps the player's keys in Classic", keys_kept),
         ("Classic's Old Controls puts them back", old_applies),
         ("Keep my old controls in both", in_both == [true; 2]),
         ("a new set starts on its own defaults", own_start),

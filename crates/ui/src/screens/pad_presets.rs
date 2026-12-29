@@ -1026,7 +1026,14 @@ fn set_lines(rows: &[KeyRow], button: &str, vm: &ViewModel) -> Vec<String> {
 /// Block, whose chord with the attack's button makes it, `under_block`), or on
 /// Block's button, which blocks with a blade.
 fn kata_line(rows: &[KeyRow], button: &str, vm: &ViewModel) -> Option<String> {
-    let clicks = |action: &str| {
+    let (_, other) = kata_buttons(rows, Some(button))?;
+    Some(format!("With {}: {KATA_NAME}", button_name(vm, other)))
+}
+
+/// The attack's button (`on`, or its first) and the alternate attack's,
+/// pressed together for the kata (`kata_line`).
+pub(super) fn kata_buttons<'a>(rows: &'a [KeyRow], on: Option<&str>) -> Option<(&'a str, &'a str)> {
+    let clicks = |action: &'static str| {
         (rows.iter())
             .filter(move |row| row.action == action)
             .filter_map(|row| Bound::of(&row.key))
@@ -1034,13 +1041,11 @@ fn kata_line(rows: &[KeyRow], button: &str, vm: &ViewModel) -> Option<String> {
             .map(|bound| bound.button)
             .collect::<Vec<_>>()
     };
-    if !clicks("attack").contains(&button) {
-        return None;
-    }
+    let button = (clicks("attack").into_iter()).find(|button| on.is_none_or(|on| on == *button))?;
     let blocks = clicks("block");
     let other = (clicks("alt_attack").into_iter())
         .find(|other| *other != button && !blocks.contains(other))?;
-    Some(format!("With {}: {KATA_NAME}", button_name(vm, other)))
+    Some((button, other))
 }
 
 /// The callouts of the preset whose rows are `rows`, with what differs

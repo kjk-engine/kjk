@@ -1207,8 +1207,8 @@ Running and checking:
     nothing of the other sets' changes or saved presets
     (`PadSet::defaults`: Classic's Pause on RB, First person on the right
     stick's click, and none for Inventory, Next Form and Previous Form,
-    as KOTOR 2's Forms are the action bar's sixth slot; `KeySet::defaults`: the original games' keys, from their
-    `keymap.2da`), which its Default preset and a reset put back. The controller's kind and feel are every set's.
+    as KOTOR 2's Forms are the action bar's sixth slot; `KeySet::defaults`: the keys of the other modes, but none for Use and V
+    for Solo mode, whose E and Q change the target), which its Default preset and a reset put back. The controller's kind and feel are every set's.
   - A set's Default is named after its mode where there is more than one
     ("Jedi Academy Default", "Classic Default"), and so are its Custom bindings
     ("Jedi Academy Custom", "Classic Custom";
@@ -1732,7 +1732,9 @@ Running and checking:
     reads "LT ◄ Combat ▼ Y ► RT": the selected row's section (on a
     heading, its own; on the picker's None, the first), cut to fit
     ("Power wheel and act.") where the window is small, and the box as
-    wide as its longest name needs. A tap of Y or a click opens its
+    wide as its longest name needs. On the Bindings list with no pad
+    playing, the box and its arrows take the room of LT's and RT's
+    pictures, which only a pad shows. A tap of Y or a click opens its
     dropdown, a row a section, which opens on the selected row's
     section, lit, and is as tall as all the sections need, with no
     scroll bar (`section_filter::fit_drop`; a bar only if the list
@@ -1781,7 +1783,7 @@ Running and checking:
     (`key_mapping::GUN_SEPARATOR`, `pad_gun.saber_style =
     RightThumb,West`; an older file's single one loads as it was), or
     `same` where the defaults give the action one apart and the player
-    cleared it ("Same as all weapons" on LT keeps LT the alternate
+    cleared it ("Same as any weapon" on LT keeps LT the alternate
     attack with a gun: `pad_gun.aim = same`). A "Guns" binding is
     never none: unbinding one clears it, so the action is as with any
     weapon, and a file's `none` (older, or made by hand) reads as no
@@ -1833,16 +1835,18 @@ Running and checking:
     ones (its own binding stays), asking Swap or Replace where another
     action is on that button with a gun (below); unbinding clears the ones it has
     with guns. In the "Guns" view the picker's
-    first row is "Same as all weapons" in place of "None", which
+    first row is "Same as any weapon" in place of "None", which
     clears what the slot has apart with a gun, and its words start with what the slot does with
-    a gun now and in Default ("Guns: Aim. Default: same as all
-    weapons."). The Bindings list in that view shows each action's
-    binding with a gun: a row the same as with any weapon dim, saying
-    "(same as all weapons)", and a row with a "Guns" binding of its
-    own bright in the guns' colour, gold while not yet saved and in the
+    a gun now and in Default ("Guns: Aim. Default: same as any
+    weapon."). The Bindings list in that view shows each action's
+    binding with a gun: a row the same as with any weapon dim, and a
+    row with a "Guns" binding of its own bright in the guns' colour, gold while not yet saved and in the
     presets' colour where it differs from Default's, as the other rows,
     with the buttons it has besides with a gun in the guns' colour: each
-    named after the faded ones it has from Any weapon.
+    named after the faded ones it has from Any weapon. Where another
+    action takes its own button with a gun, the row says what it has
+    with any weapon, "(Any weapon: RB)", dim. Kata, on no button of its
+    own, says "(LT + RT)" in the Any weapon view.
     Unbinding a row there clears its "Guns" binding. The
     alternate attack, whose LT Aim takes with a gun, is pressed by Aim
     there (below): that view shows it dim on Aim's binding, "(with

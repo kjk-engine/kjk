@@ -427,9 +427,9 @@ fn classic_inputs() -> Vec<ModeInputSpec> {
     vec![
         ModeInputSpec::action("queue_push", "Queue action", tag::QUEUE_PUSH),
         ModeInputSpec::action("queue_cancel", "Cancel action", tag::QUEUE_CANCEL)
-            .with_default_key("KeyY"),
+            .with_default_key("Backspace"),
         ModeInputSpec::action("queue_clear", "Clear queue", tag::QUEUE_CLEAR)
-            .with_default_key("KeyF")
+            .with_default_key("Delete")
             .with_default_gamepad("LB+B"),
         ModeInputSpec::action("click_move", "Move to point", tag::CLICK_MOVE),
         ModeInputSpec::action("set_target", "Select target", tag::SET_TARGET),
