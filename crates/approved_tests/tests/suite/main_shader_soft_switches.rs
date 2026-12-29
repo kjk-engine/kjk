@@ -243,11 +243,11 @@ fn a_fights_light_is_never_left_out_where_it_is_faint() {
             .expect("a variant that links");
         let module = naga::front::wgsl::parse_str(&linked).expect("a variant that parses");
         for (_, function) in module.functions.iter() {
-            let called = function.name.as_deref().unwrap_or_default();
-            let Some(sums) = FIGHT_SUMS
-                .iter()
-                .find(|sums| is_fight_function(called, sums))
-            else {
+            let Some(sums) = function.name.as_deref().and_then(|called| {
+                FIGHT_SUMS
+                    .iter()
+                    .find(|sums| is_fight_function(called, sums))
+            }) else {
                 continue;
             };
             read.insert(*sums);
