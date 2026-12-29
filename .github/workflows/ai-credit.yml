@@ -1,0 +1,29 @@
+name: ai-credit
+
+# Refuses a pull request that names an AI tool as author in its title,
+# description, branch name or commits (tools/ai-credit/README.md). It runs again
+# when the description is edited. Pull requests from forks are left alone.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ai-credit-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ai-credit:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/ai-credit
+      - run: python3 tools/ai-credit/ai_credit.py pull-request
+        env:
+          GH_TOKEN: ${{ github.token }}
