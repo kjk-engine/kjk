@@ -28,7 +28,7 @@ import kjk::odyssey_water_field::{WaterBody, WaterLiquid, WaterPoint, water_body
 @if(RIVER_SURFACE) import kjk::odyssey_light_list::mesh_room;
 @if(RIVER_SURFACE) import kjk::odyssey_shadows::no_casters;
 @if(RIVER_SURFACE) import kjk::odyssey_water_field::{
-    contact_foam_cover, contact_wash_current, water_clock, water_field_on, water_params
+    contact_foam_cover, contact_wash_current, water_foam_amount, water_clock, water_field_on, water_params
 };
 @if(RIVER_SURFACE && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_water_reflect::{
     water_mirror, water_mirror_on
@@ -458,6 +458,31 @@ fn river_rain_rings(wxz: vec2<f32>, flow: vec2<f32>, strength: f32, t: f32, cam_
     return slope * (0.72 * fade);
 }
 
+// The sparks of the sun on water from afar, from 0 to 1, as the far land's
+// rivers have them (`far_land.wesl`, `glitter`), so that a river looks the
+// same on both sides of the line where the level ends. `at` is a place that the
+// current has carried (`RiverAdvect`).
+fn river_sparks(at: vec2<f32>, to_eye: vec3<f32>, cam_dist: f32, t: f32) -> f32 {
+    let level = normalize(to_eye.xz + vec2<f32>(1e-5));
+    let across = dot(at, vec2<f32>(-level.y, level.x));
+    let along = dot(at, level);
+    let wide = max(cam_dist * 0.0011, 0.05);
+    let stretch = max(exp2(floor(log2(1.0 / clamp(to_eye.y, 0.02, 1.0)) + 0.5)), 1.0);
+    let steps = log2(wide);
+    let first = floor(steps);
+    var light = 0.0;
+    for (var n = 0; n < 2; n++) {
+        let size = exp2(first + f32(n));
+        let q = vec2<f32>(across / (size * 2.3), along / (size * stretch * 1.15));
+        let turns = vec2<f32>(0.37, 0.61) * t;
+        let one = riv_vnoise(q + turns + f32(n) * 7.0);
+        let two = riv_vnoise(q * vec2<f32>(0.23, 0.31) + 5.0 - turns * 0.35);
+        let share = select(steps - first, 1.0 - (steps - first), n == 0);
+        light += share * smoothstep(0.56, 0.92, one * 0.62 + two * 0.46);
+    }
+    return light;
+}
+
 @if(VIEW_TRANSMISSION_TEXTURE) {
 fn riv_frame_uv(pos: vec2<f32>) -> vec2<f32> {
     return (pos - view.main_pass_viewport.xy) / max(view.main_pass_viewport.zw, vec2<f32>(1.0));
@@ -609,7 +634,15 @@ fn water_river(
     // (`contact_foam_cover`), carried and stretched downstream by the flow.
     var foam = feet.x;
     if (wash.rim + wash.ring + wash.churn) * max(wake_str, bank_foam_str) > 0.004 || rapid_foam > 0.004 {
-        let cf = river_foam_sample(adv, fwd, speed, cam_dist);
+        // The foam drifts with the mean current round it. Beside a stone the
+        // current changes within a metre, and would draw the foam into rings.
+        let around = 0.25 * (
+            river_resolved_flow(water_point(xz + fwd * 1.3), body, liq)
+            + river_resolved_flow(water_point(xz - fwd * 1.3), body, liq)
+            + river_resolved_flow(water_point(xz + side * 1.3), body, liq)
+            + river_resolved_flow(water_point(xz - side * 1.3), body, liq)
+        );
+        let cf = river_foam_sample(river_advect(wxz, around, cycle_s, t), fwd, speed, cam_dist);
         let clumps = smoothstep(0.25, 0.75, cf.z + 0.15);
         let contact_amt = clamp(
             max(
@@ -622,7 +655,8 @@ fn water_river(
             0.0,
             1.0,
         );
-        let contact_f = contact_foam_cover(contact_amt, cf.x, cf.y);
+        let contact_m = water_foam_amount(contact_amt);
+        let contact_f = contact_foam_cover(contact_m, cf.x, cf.y) * smoothstep(0.0, 0.15, contact_m);
         let rapid_f = contact_foam_cover(rapid_foam, cf.x, cf.y);
         foam = clamp(max(foam, max(contact_f, rapid_f)), 0.0, 0.96);
     }
@@ -702,7 +736,11 @@ fn water_river(
     let eff_rough = clamp(max(liq.absorption.a, feet.y * 0.35), 0.02, 0.85);
     let oma = 1.0 - ndotv;
     let oma2 = oma * oma;
-    let fresnel_phys = (0.02 + 0.98 * (oma2 * oma2 * oma)) * liq.deep.a;
+    // Added mirror (`reflect` over 1) is for the eye close to the water. From
+    // afar the water keeps the mirror that water has.
+    let afar = smoothstep(30.0, 110.0, cam_dist);
+    let added = mix(liq.deep.a, min(liq.deep.a, 1.0), afar);
+    let fresnel_phys = (0.02 + 0.98 * (oma2 * oma2 * oma)) * added;
     let fresnel = clamp(mix(fresnel_phys, 1.0, liq.look.x), 0.0, 0.92);
 
     let bounced = reflect(-v_dir, w_normal);
@@ -726,7 +764,15 @@ fn water_river(
     let f0 = vec3<f32>(0.02);
     let tight_spec = ggx_spec(w_normal, v_dir, light.sun_dir, max(eff_rough, 0.042), f0) * 1.12;
     let broad_spec = ggx_spec(w_normal, v_dir, light.sun_dir, clamp(eff_rough * 3.6, 0.16, 0.44), f0) * 0.38;
-    var spec = (tight_spec + broad_spec) * light.sun * (liq.look.y * sun_vis);
+    var spec = (tight_spec + broad_spec) * light.sun * (liq.look.y * sun_vis * (1.0 - 0.8 * afar));
+    if afar > 0.002 {
+        let sun_level = normalize(light.sun_dir.xz + vec2<f32>(1e-5));
+        let beside = 1.0 - max(dot(-normalize(v_dir.xz + vec2<f32>(1e-5)), sun_level), 0.0);
+        let sparks = river_sparks(adv.q0, v_dir, cam_dist, t) * adv.w0
+            + river_sparks(adv.q1, v_dir, cam_dist, t) * adv.w1;
+        let path = exp(-beside * 70.0) * 2.6 + exp(-beside * 11.0) * 0.38 + 0.02;
+        spec += light.sun * vec3<f32>(1.0, 0.72, 0.36) * (sparks * path * fresnel * liq.look.y * sun_vis * afar);
+    }
     let room = mesh_room(in.instance_index);
     spec = spec + fight_highlights_pbr(world, w_normal, up, v_dir, max(eff_rough, 0.055), f0, room, no_casters(), in.position.xy);
 @if(FITTED_LIGHTS) {

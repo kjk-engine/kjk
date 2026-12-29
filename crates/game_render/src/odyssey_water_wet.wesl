@@ -7,7 +7,7 @@
 
 import kjk::tone::{decode_22};
 import kjk::odyssey_bindings::{water_foam_texture, water_spectrum_sampler};
-import kjk::odyssey_water_field::{water_body, water_clock, water_liquid_of, water_params, water_point};
+import kjk::odyssey_water_field::{water_foam_amount, water_body, water_clock, water_liquid_of, water_params, water_point};
 import kjk::odyssey_water_body::{water_swell};
 
 // How wet the field holds the ground at `world`, from 0 to 1. The field
@@ -99,9 +99,9 @@ fn water_waterline(world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
         let at_top = 1.0 - smoothstep(0.0, band_m, abs(above - line));
         let sheet = soaked * (1.0 - smoothstep(-0.22, 0.0, above - line)) * 0.45;
         let face_w = 0.12 + 0.88 * up_face;
-        let amount = clamp(max(at_top, sheet) * face_w * energy * strength, 0.0, 1.0);
+        let amount = water_foam_amount(max(at_top, sheet) * face_w * energy * strength);
         let level = mix(0.68, 0.02, amount);
-        let foam = smoothstep(level - 0.06, level + 0.06, threads) * (1.0 - smoothstep(0.0, 0.18, -above));
+        let foam = smoothstep(level - 0.06, level + 0.06, threads) * smoothstep(0.0, 0.15, amount) * (1.0 - smoothstep(0.0, 0.18, -above));
         return vec2<f32>(wet, foam);
     }
 

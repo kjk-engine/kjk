@@ -314,6 +314,13 @@ fn contact_wobble(xz: vec2<f32>, t: f32, reach: f32) -> f32 {
 // The shore system's contact foam thresholding (shore round 11): the amount
 // sets how much of the cellular lace is covered, and what is covered is crisp
 // white, never a grey veil over the water.
+// How much foam a river has where its rules ask for `amount` of it. Below a
+// quarter there is none: only the brightest points of the foam's pattern
+// would show, and they look like dirt.
+fn water_foam_amount(amount: f32) -> f32 {
+    return clamp((amount - 0.25) / 0.75, 0.0, 1.0);
+}
+
 fn contact_foam_cover(amount: f32, cf_x: f32, cf_y: f32) -> f32 {
     let a = clamp(amount, 0.0, 1.0);
     if a <= 0.002 {
