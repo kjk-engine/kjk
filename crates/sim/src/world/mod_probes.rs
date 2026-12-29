@@ -51,6 +51,7 @@ pub fn probes() -> Checks {
         ("trades of mods", trades()),
         ("a project approves trades", approved_trades()),
         ("a database that answers late", late_answers()),
+        ("a purse that has no room", full_purse()),
         ("one purse and six purses", purses()),
         (
             "purses in an area without scripts",
@@ -65,6 +66,7 @@ pub fn probes() -> Checks {
         ("creatures and quests of mods", encounters()),
         ("time goes forward", skipped()),
         ("players in two areas", two_areas()),
+        ("a trade that ends in another area", late_in_another_area()),
         ("a crate decides who fights whom", players_by_a_crate()),
         ("mods for one area", one_area()),
         ("hooks of a crate in native code", native_crate()),
@@ -102,6 +104,10 @@ pub(super) fn catalog() -> Catalog {
         // The one that the sample Dynamic Economy sells.
         item("g_i_medeqpmnt01", 20, 10),
         item("gem", 40, 100),
+        ItemFacts {
+            base_item: crate::inventory::CREDITS,
+            ..item("coins", 1, 50_000)
+        },
     ])
 }
 
@@ -1271,7 +1277,7 @@ fn late_answers() -> Result<String, String> {
 }
 
 /// Two players want money from the purse of a guild. The project decides from which rank on a
-/// member gets some.
+/// member gets some. A creature that belongs to no group wants money of the party.
 fn purse_ranks() -> Result<String, String> {
     let run = |purse_rank: Option<i16>| -> Result<(Vec<String>, i64), String> {
         let session = SessionRules {
@@ -1279,7 +1285,15 @@ fn purse_ranks() -> Result<String, String> {
             purse_rank,
             ..SessionRules::default()
         };
-        let mut game = Game::new(2, session)?;
+        let config = WorldConfig {
+            seats: 2,
+            ..WorldConfig::one_seat()
+        };
+        let mut game = Game::asking(config, session, with_thief)?;
+        let thief = |entity: &&crate::EntityState| {
+            matches!(entity.kind, crate::Kind::Object(ObjectKind::Creature, _))
+        };
+        let thief = game.last.entities.iter().find(thief).ok_or("no thief")?.id;
         let faction = InternId::of("guild");
         let (guild, party) = (Some(Owner::Faction(faction)), Some(Owner::Group(0)));
         let (first, second) = (game.players[0], game.players[1]);
@@ -1311,11 +1325,12 @@ fn purse_ranks() -> Result<String, String> {
         game.world.set_script_state(state);
         game.desk.ask(trade(4, first, money(guild, me, 10)));
         game.desk.ask(trade(5, second, money(guild, you, 10)));
+        game.desk.ask(trade(6, thief, money(party, None, 10)));
         game.steps(2);
         let heard = game.desk.heard();
         let of = |number| outcome(&heard, number).unwrap_or_default();
         Ok((
-            (1..=5).map(of).collect(),
+            (1..=6).map(of).collect(),
             game.money(Owner::Faction(faction)),
         ))
     };
@@ -1323,13 +1338,50 @@ fn purse_ranks() -> Result<String, String> {
     let (free, left_free) = run(None)?;
     let refused = refusals::RULES;
     check(
-        with_rule == [refused, "yes", "yes", "yes", refused]
+        with_rule == [refused, "yes", "yes", "yes", refused, refused]
             && left == 95
             && free.iter().all(|answer| answer == "yes")
             && left_free == 75,
         format!(
             "from rank 3 on: {with_rule:?}, and the guild has {left} credits. Without the rule: {free:?}, and it has {left_free}"
         ),
+    )
+}
+
+/// Puts a creature into the shop that belongs to no group.
+fn with_thief(level: Level) -> Level {
+    let Some(module) = level.module() else {
+        return level;
+    };
+    let mut data = (**module).clone();
+    let at = data.entry.position;
+    data.placements.push(Placement::Own(ObjectData {
+        sheet: Some(crate::combat::Sheet::dev_soldier()),
+        ..ObjectData::bare(ObjectKind::Creature, "thief", [at[0], at[1] + 4.0, at[2]])
+    }));
+    level.with_module(data)
+}
+
+/// Two parts of a trade fit into a purse one by one, but not together. Then two smaller ones fit.
+fn full_purse() -> Result<String, String> {
+    let mut game = Game::new(1, SessionRules::default())?;
+    let me = Some(Owner::Holder(game.players[0]));
+    let has = i64::from(i32::MAX) - 100;
+    game.fund(game.players[0], has - game.money(Owner::Group(0)));
+    let mut seen = Vec::new();
+    for (number, amount) in [(1, 80), (2, 50)] {
+        game.desk.ask(Request::Trade(Trade {
+            number,
+            actor: game.players[0],
+            legs: vec![money(None, me, amount), money(None, me, amount)],
+        }));
+        game.steps(2);
+        let answer = outcome(&game.desk.heard(), number).unwrap_or_default();
+        seen.push((answer, game.money(Owner::Group(0)) - has));
+    }
+    check(
+        seen == [(refusals::FULL.to_string(), 0), ("yes".to_string(), 100)],
+        format!("a purse with room for 100 credits gets 80 twice and then 50 twice: {seen:?}"),
     )
 }
 
@@ -1496,6 +1548,35 @@ fn purses_without_scripts() -> Result<String, String> {
     )
 }
 
+/// The first player gives the second one credits that are an item. Each player has items and
+/// credits of their own, so the second player has the money. When only the credits are their own,
+/// the item is for the whole party, and the one who made the trade has it.
+fn coins() -> Result<[[i64; 2]; 2], String> {
+    let run = |items_of: Belonging| -> Result<[i64; 2], String> {
+        let session = SessionRules {
+            own_credits: true,
+            items: items_of,
+            ..SessionRules::default()
+        };
+        let mut game = Game::new(2, session)?;
+        let [first, second] = [0, 1].map(|seat| game.players[seat]);
+        let own = |game: &Game| [first, second].map(|who| game.money(Owner::Holder(who)));
+        let before = own(&game);
+        game.desk.ask(Request::Trade(Trade {
+            number: 1,
+            actor: first,
+            legs: vec![items(None, Some(Owner::Holder(second)), "coins", 25)],
+        }));
+        game.steps(2);
+        let after = own(&game);
+        Ok([after[0] - before[0], after[1] - before[1]])
+    };
+    Ok([
+        run(Belonging::Character)?,
+        run(SessionRules::default().items)?,
+    ])
+}
+
 /// Three players, each with items and experience of their own, while the credits belong to the
 /// party. A script gives them experience. Then the project changes its mind.
 fn own_things() -> Result<String, String> {
@@ -1576,8 +1657,10 @@ void GiveXPToCreature(object oCreature, int nGiveXPAmount);
     game.steps(2);
     let state = game.world.script_state();
     let together = (game.count(PARTY, "gem"), state.xp(PARTY), gems(&game));
+    let coins = coins()?;
     check(
         before == [3, 0, 0]
+            && coins == [[0, 25], [25, 0]]
             && given == [3, 2, 0]
             && refused
             && sold == ([3, 1, 0], true)
@@ -1586,7 +1669,7 @@ void GiveXPToCreature(object oCreature, int nGiveXPAmount);
             && loaded == sold.0
             && together == (4, 1_500, [0; 3]),
         format!(
-            "gems {before:?}, {given:?} after a gift, {:?} after a sale and {loaded:?} after a load. Somebody else could not sell it: {refused}. Experience {xp:?}, shown {shown:?}. The party has {together:?} at the end.",
+            "gems {before:?}, {given:?} after a gift, {:?} after a sale and {loaded:?} after a load. Somebody else could not sell it: {refused}. Experience {xp:?}, shown {shown:?}. The party has {together:?} at the end. An item that is 25 credits gave the two players {coins:?} credits, with items of their own and without.",
             sold.0
         ),
     )
@@ -2259,6 +2342,95 @@ fn two_areas() -> Result<String, String> {
         format!(
             "{told} The other order of the cells gives the same: {}",
             again.2 == hash
+        ),
+    )
+}
+
+/// The second player wants money of the store in another area, and the project never answers. The
+/// money is back in the store when the time of the trade is over. The first area is the primary one.
+fn late_in_another_area() -> Result<String, String> {
+    const HERE: CellId = CellId(1);
+    const THERE: CellId = CellId(2);
+    const WAITS_MS: u32 = 10 * TICK_MS;
+    let desk = Arc::new(Desk::default());
+    let of = Arc::clone(&desk);
+    let session = SessionRules {
+        own_credits: true,
+        approval_ms: Some(WAITS_MS),
+        ..SessionRules::default()
+    };
+    let hooks: MakesHooks = Arc::new(move || asking(&of, session));
+    let level = shop()?.with_mods(Some(Arc::new(Profile(hooks))));
+    let config = WorldConfig {
+        seats: 2,
+        ..WorldConfig::one_seat()
+    };
+    let text = |why: &dyn std::fmt::Debug| format!("{why:?}");
+    let mut universe =
+        Universe::new_multi_cell(3, HERE, CellFrame::root(HERE), config, level.clone())
+            .map_err(|why| text(&why))?;
+    let mut tick = 0;
+    let mut steps = |universe: &mut Universe, count: u32| {
+        for _ in 0..count {
+            tick += 1;
+            let mut input = TickInput::default();
+            for seat in 0..2 {
+                input.insert(Seat(seat), Command::default());
+            }
+            universe.step_with_order(tick, &input, TICK_MS, StepReason::Authority, false);
+        }
+    };
+    steps(&mut universe, 1);
+    let config = WorldConfig { seats: 0, ..config };
+    universe
+        .activate_cell(THERE, CellFrame::root(THERE), level, config)
+        .map_err(|why| text(&why))?;
+    steps(&mut universe, 1);
+    let snapshot = universe.cell_mut(HERE).ok_or("no first area")?.snapshot();
+    let second = snapshot.body(Seat(1)).ok_or("no second player")?.id;
+    if !universe.rehome_entity(second, HERE, THERE) {
+        return Err("the second player does not go".to_string());
+    }
+    steps(&mut universe, 2);
+    let cell = universe.cell_mut(THERE).ok_or("no second area")?;
+    let snapshot = cell.snapshot();
+    let objects = crate::Instances::in_snapshot(cell.sim().level(), &snapshot);
+    let is_store = |entity: &&crate::EntityState| {
+        let data = objects.of_entity(entity);
+        data.is_some_and(|data| data.tag == STORE)
+    };
+    let store = snapshot.entities.iter().find(is_store);
+    let store = store.ok_or("no store there")?.id;
+    let purse = PurseId::credits_of(Owner::Holder(store));
+    universe.with_cell_script_state_mut(THERE, |state| state.add_money(purse, 100));
+    let has = |universe: &Universe| {
+        [HERE, THERE].map(|cell| {
+            let state = universe.cell_script_state(cell);
+            state.map_or(-1, |state| state.money(purse))
+        })
+    };
+    let before = has(&universe);
+    desk.ask(Request::Trade(Trade {
+        number: 1,
+        actor: second,
+        legs: vec![money(
+            Some(Owner::Holder(store)),
+            Some(Owner::Holder(second)),
+            40,
+        )],
+    }));
+    steps(&mut universe, 3);
+    let during = (has(&universe), universe.held_trades().len());
+    steps(&mut universe, 12);
+    let after = (has(&universe), universe.held_trades().len());
+    let answer = outcome(&desk.heard(), 1).unwrap_or_default();
+    check(
+        before == [0, 100]
+            && during == ([0, 60], 1)
+            && after == ([0, 100], 0)
+            && answer == refusals::TIME,
+        format!(
+            "the purse of the store in the two areas and the trades that wait: {before:?}, {during:?} while the trade waits, and {after:?} after the answer {answer:?}"
         ),
     )
 }

@@ -2182,10 +2182,7 @@ impl Universe {
     fn obey_for_campaign(&mut self, orders: &[(Seat, Action)]) {
         for (seat, order) in orders {
             let home = match order {
-                Action::AnswerTrade { number, .. } => {
-                    let held = self.campaign.scripts.mods.trades.get(number);
-                    held.and_then(|held| self.home_of_trade(&held.trade))
-                }
+                Action::AnswerTrade { number, .. } => self.home_of_held(*number),
                 // Only the cell of the player knows who else is aboard the same craft.
                 Action::GiveUp => self.index.seats.get(seat).copied(),
                 _ => None,
@@ -2201,6 +2198,12 @@ impl Universe {
     /// The trades of mods that wait for the project's approver (`crate::TradeDesk`).
     pub fn held_trades(&self) -> &BTreeMap<u64, crate::script::mods::HeldTrade> {
         &self.campaign.scripts.mods.trades
+    }
+
+    /// The cell in which the trade `number` is answered that waits for the approver.
+    fn home_of_held(&self, number: u64) -> Option<CellId> {
+        let held = self.campaign.scripts.mods.trades.get(&number)?;
+        self.home_of_trade(&held.trade)
     }
 
     /// The cell in which a trade is carried out. What a creature or a store has is in its own
@@ -2255,11 +2258,16 @@ impl Universe {
             mod_factions::keep_up(&mut cell.sim_mut().world);
             self.merge_outside_changes();
         }
-        if let Some(cell) = self.cells.get_mut(&primary)
-            && mod_campaign::has_late(&cell.sim().world)
-        {
-            mod_campaign::refuse_late(&mut cell.sim_mut().world);
-            self.merge_outside_changes();
+        let late = (self.cells.get(&primary))
+            .map_or_else(Vec::new, |cell| mod_campaign::late(&cell.sim().world));
+        for number in late {
+            // The money of a creature goes back to its purse, which only its own cell has.
+            let home = self.home_of_held(number);
+            let home = home.filter(|cell| self.cells.contains_key(cell));
+            if let Some(cell) = self.cells.get_mut(&home.unwrap_or(primary)) {
+                mod_campaign::refuse_late(&mut cell.sim_mut().world, number);
+                self.merge_outside_changes();
+            }
         }
     }
 

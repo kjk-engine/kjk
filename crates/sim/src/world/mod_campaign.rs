@@ -195,8 +195,10 @@ impl<'a> Reader<'a> {
                 own.is_some_and(|own| own >= rank)
             }
             Some(Owner::Group(group)) => {
+                // Everybody without a group has the group 0, also those outside the party.
                 self.purse_of(trade.actor) == Owner::Group(group)
-                    || factions.group(trade.actor.0) == group
+                    || (factions.group(trade.actor.0) == group
+                        && (group != 0 || self.is_party(trade.actor)))
             }
             _ => true,
         }
@@ -595,7 +597,9 @@ pub(crate) fn settle(world: &mut World) {
         }
         return;
     }
-    refuse_late(world);
+    for number in late(world) {
+        refuse_late(world, number);
+    }
     for request in requests {
         carry_out(world, request);
     }
@@ -656,22 +660,17 @@ pub(crate) fn hand_out(world: &mut World) {
     }
 }
 
-/// Whether a trade waited longer for its answer than the project allows.
-pub(crate) fn has_late(world: &World) -> bool {
-    let now = world.resource::<Clock>().time_ms;
-    let trades = &world.resource::<Scripts>().state.mods.trades;
-    trades.values().any(|held| held.until_ms <= now)
-}
-
-/// Refuses the trades that waited too long for an answer.
-pub(crate) fn refuse_late(world: &mut World) {
+/// The trades that waited longer for their answer than the project allows.
+pub(crate) fn late(world: &World) -> Vec<u64> {
     let now = world.resource::<Clock>().time_ms;
     let trades = &world.resource::<Scripts>().state.mods.trades;
     let late = trades.iter().filter(|(_, held)| held.until_ms <= now);
-    let late: Vec<u64> = late.map(|(number, _)| *number).collect();
-    for number in late {
-        let _ = answer(world, number, &Approval::No(refusals::TIME.to_string()));
-    }
+    late.map(|(number, _)| *number).collect()
+}
+
+/// Refuses a trade that waited too long for its answer.
+pub(crate) fn refuse_late(world: &mut World, number: u64) {
+    let _ = answer(world, number, &Approval::No(refusals::TIME.to_string()));
 }
 
 /// The number of the scripts of KOTOR among the mods, for what they ask about vehicles and
