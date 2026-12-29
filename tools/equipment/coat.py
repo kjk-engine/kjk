@@ -868,6 +868,66 @@ class Open(guides.Ring):
         return np.stack([self.id[k, r], self.id[k + 1, r], self.id[k, r + 1], self.id[k + 1, r + 1]], 1), np.stack([(1 - t) * (1 - q), t * (1 - q), (1 - t) * q, t * q], 1)
 
 
+class Shared(Open):
+    """One guide for the coat and the skirt below it. The columns of the coat go on across its open front, but only down to the hem of the skirt.
+
+    So the coat and the skirt move together, and the skirt can hardly come through the coat. The guide of the coat asks for it with `front`:
+
+    front     the angles of the columns in the open front on one side, 0 in the middle. The other side is their mirror image
+    levels    the heights in centimetres of the rows below the belt that all columns have. The columns in front end at the last one. The other
+              rows of the coat lie evenly between it and the hem. The first two rows lie at `top` and at the lower edge of the belt"""
+
+    def __init__(self, c: Coat, g: dict, axis, belt: float) -> None:
+        super().__init__(c, g, axis)
+        n, rows = g.get("columns", 13), g.get("rows", 11)
+        self.level = np.r_[self.top, belt, np.array(g["levels"], float) / 100]
+        self.below = np.linspace(0, 1, rows - len(self.level) + 1)[1:]
+        a = np.repeat(self.a[:, None], rows, 1)
+        y = np.repeat(self.level[None], n, 0)
+        low = self.low(self.a)[:, None]
+        y = np.c_[y, self.level[-1] - self.below * (self.level[-1] - low)]
+        coat = np.stack([self.angle(a, y).ravel(), y.ravel()], 1)
+        # ---- the columns in front, from the character's left to the right
+        self.front = np.unique(np.r_[g["front"], -np.array(g["front"])])[::-1].astype(float)
+        deep = len(self.level) - 1
+        more = np.stack(np.broadcast_arrays(self.front[:, None], self.level[None, 1:]), -1).reshape(-1, 2)
+        ids = n * rows + np.arange(len(more)).reshape(len(self.front), deep)
+        self.bib = np.r_[self.id[-1:, 1 : deep + 1], ids, self.id[:1, 1 : deep + 1]]
+        self.flat, self.count = np.r_[coat, more], len(coat)
+        self.held = np.zeros(len(self.flat), np.float32)
+        self.held[self.id[:, 0]] = self.held[ids[:, 0]] = 1
+        if "slip" in g:
+            near, far, much = g["slip"]
+            self.held[ids[(np.abs(self.front) >= near) & (np.abs(self.front) <= far), 0]] = much
+        u = np.r_[1, self.front, -1]
+        self.f = np.r_[self.f, faces(self.bib, u[:-1] + u[1:] > 0)]
+
+    def links(self, x, side):
+        u, _, y = self.polar(x)
+        edge = self.c.edge(y)
+        a = np.clip(np.where(u < 0, -1, 1) * (180 - np.abs(u)) / (180 - edge), -1, 1)
+        k = np.clip(np.searchsorted(self.a, a, side="right") - 1, 0, len(self.a) - 2)
+        t = (a - self.a[k]) / (self.a[k + 1] - self.a[k])
+        # Each column has rows of its own below the last common one, so the rows are looked up at the place of the point.
+        rows = np.c_[np.repeat(self.level[None], len(x), 0), self.level[-1] - self.below * (self.level[-1] - self.low(a))[:, None]]
+        cell = lambda rows: np.clip((rows > y[:, None]).sum(1) - 1, 0, rows.shape[1] - 2)  # noqa: E731
+        i = np.arange(len(x))
+        r = cell(rows)
+        q = np.clip((rows[i, r] - y) / (rows[i, r] - rows[i, r + 1]), 0, 1)
+        ids = np.stack([self.id[k, r], self.id[k + 1, r], self.id[k, r + 1], self.id[k + 1, r + 1]], 1)
+        # ---- the skirt in front of the edges of the coat
+        on = np.nonzero((side > 0) & (np.abs(u) < edge))[0]
+        at = np.c_[edge[on], np.repeat(self.front[None], len(on), 0), -edge[on]]
+        j = np.clip((at >= u[on, None]).sum(1) - 1, 0, at.shape[1] - 2)
+        i = np.arange(len(on))
+        t[on] = np.clip((at[i, j] - u[on]) / np.maximum(at[i, j] - at[i, j + 1], 1e-6), 0, 1)
+        rows = np.repeat(self.level[None, 1:], len(on), 0)
+        r = np.clip((rows > y[on, None]).sum(1) - 1, 0, rows.shape[1] - 2)
+        q[on] = np.clip((rows[i, r] - y[on]) / (rows[i, r] - rows[i, r + 1]), 0, 1)
+        ids[on] = np.stack([self.bib[j, r], self.bib[j + 1, r], self.bib[j, r + 1], self.bib[j + 1, r + 1]], 1)
+        return ids, np.stack([(1 - t) * (1 - q), t * (1 - q), (1 - t) * q, t * q], 1)
+
+
 def faces(ids, left):
     """The triangles of a grid of points. The two halves have mirrored diagonals, so that the cloth moves in the same way on both sides."""
     a, b, c, d = ids[:-1, :-1], ids[1:, :-1], ids[:-1, 1:], ids[1:, 1:]
@@ -877,7 +937,8 @@ def faces(ids, left):
 
 
 def guide(name: str) -> list:
-    """Writes cloth.npz and cloth_coat.npz, one simple sheet for the skirt and one for the coat over it."""
+    """Writes cloth.npz and cloth_coat.npz, one simple sheet for the skirt and one for the coat over it. A coat whose guide has `front` shares
+    it with the skirt (`Shared`), and then there is only cloth.npz."""
     o = pt.load(name)
     layers = o["layers"]
     p, q = layers["skirt"], layers["coat"]
@@ -896,6 +957,9 @@ def guide(name: str) -> list:
     if "slit" in p.get("guide", {}):
         from coat_extra import Split as loop
     made = [("skirt", "skirt", loop(p, top), kind("skirt"), p.get("guide", {}), p["thick"]), ("coat", "cape", Open(form, q["guide"], form.axis), kind("coat", "shawl"), q["guide"], q["thick"])]
+    if shared := "front" in q["guide"]:
+        made = [("coat", q["guide"].get("kind", "cape"), Shared(form, q["guide"], form.axis, top), kind("coat", "shawl", "skirt"), q["guide"], q["thick"])]
+        (BUILD / name / "cloth_coat.npz").unlink(missing_ok=True)
     say(f"{name}: {sum(len(r.flat) for _, _, r, *_ in made)} points in the guides, and the game allows {guides.MOST}")
     if sum(len(r.flat) for _, _, r, *_ in made) > guides.MOST:
         raise SystemExit("The guides have too many points.")
@@ -905,7 +969,13 @@ def guide(name: str) -> list:
         ids = np.nonzero(mine[m["point_part"]] & (sleeve_place(o["side"], m["source"]) < 0.12))[0]
         u, r, y = ring.polar(m["source"][ids])
         flat = lambda u, y: np.c_[np.sin(np.radians(u)) * 0.2, np.cos(np.radians(u)) * 0.2, y]  # noqa: E731
-        d, i = core.B.cKDTree(flat(u, y)).query(flat(*ring.flat.T), k=24)
+        if shared:
+            # Each column takes its shape from its own cloth: from the coat, or in front from the skirt.
+            own, far = kind("skirt")[m["point_part"]][ids], np.arange(len(ring.flat)) >= ring.count
+            near = [core.B.cKDTree(flat(u, y) + [0, 0, 9] * (own != k)[:, None]).query(flat(*ring.flat.T), k=24) for k in (False, True)]
+            d, i = (np.where(far[:, None], near[1][k], near[0][k]) for k in (0, 1))
+        else:
+            d, i = core.B.cKDTree(flat(u, y)).query(flat(*ring.flat.T), k=24)
         w = 1 / (d + 0.003) ** 2
         w /= w.sum(1, keepdims=True)
         down = STEP(0, 0.1, ring.top - ring.flat[:, 1])
@@ -918,19 +988,26 @@ def guide(name: str) -> list:
             f = f[:, ::-1]
         # ---- the points of the light meshes that follow the guide
         on = mine[part] & ~arm
-        links, much = ring.links(x, np.zeros(len(x)))
+        links, much = ring.links(x, kind("skirt")[part].astype(float) if shared else np.zeros(len(x)))
         share = np.where(on, STEP(0.0, g.get("soft", 40) / 1000, ring.top - x[:, 1]), 0)
+        if shared:
+            low = kind("skirt")[part]
+            share[low] = STEP(0.0, p["guide"].get("soft", 40) / 1000, top - x[low, 1])
         # The coat above its held row and its sleeves lie on top of the cloth, and not below it (see `guides.make`).
         above = kind("coat", "shawl", "cuff", "skirt")[part]
-        if sort == "skirt":
+        if sort == "skirt" or shared:
             # The belt and all that is worn on it lie on the skirt. The coat hangs over them, so for the coat they count as things below.
             above |= kind("belt", "sash", "clip", "strap")[part]
             above |= (x[:, 1] > top) & (x[:, 1] < top + 0.15) & (np.hypot(x[:, 0], x[:, 2]) < 0.25)
-        share[above & (share <= 0) & ~((sort == "cape") & kind("skirt")[part])] = guides.ABOVE
+        if shared:
+            # Only the front of the belt and of the tunic lies on the skirt. Behind the edges of the coat they lie below the cloth, and so does the top of the skirt.
+            u, _, y = ring.polar(x)
+            above &= kind("coat", "shawl", "cuff")[part] | (np.abs(u) < form.edge(y))
+        share[above & (share <= 0) & ~((sort == "cape") & (not shared) & kind("skirt")[part])] = guides.ABOVE
         got = {"name": np.array(file), "kind": np.array(sort), "points": v.astype("f4"), "triangles": f.astype("u4"), "held": ring.held, "bones": b["bones"], "weight": np.einsum("pk,pkb->pb", w, b["weight"][ids[i]]).astype("f4"),
                "channels": b["channels"], "moves": np.einsum("pk,cpki->cpi", w, b["move"][:, ids[i]]).astype("f4"), "thickness": np.array(g["apart"] / 1000 if "apart" in g else thick / 2000), "links": links.astype("u4"), "link_weights": much.astype("f4"), "share": share.astype("f4")}
         got.update(guides.wool(g))
-        save(BUILD / name / ("cloth.npz" if sort == "skirt" else f"cloth_{file}.npz"), **got)
+        save(BUILD / name / ("cloth.npz" if sort == "skirt" or shared else f"cloth_{file}.npz"), **got)
         e = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0)
         long = np.linalg.norm(v[e[:, 0]] - v[e[:, 1]], axis=1) * 100
         say(f"  {file}: {len(v)} points, {long.min():.1f} to {long.max():.1f} cm between them, and {int((share > 0).sum())} points of the light meshes follow it")

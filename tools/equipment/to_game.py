@@ -309,6 +309,10 @@ def outfit(name: str, mod: Path, with_textures: bool = True) -> dict:
     n = names(o)
     with np.load(BUILD / name / "light.npz") as z:
         m = {k: z[k] for k in z.files}
+    if "unseen" in o.get("layers", {}).get("skirt", {}):
+        import coat_extra
+
+        m = coat_extra.seen(m, o["layers"]["skirt"])
     cloth = []
     if (BUILD / name / "cloth.npz").is_file():
         import guides

@@ -105,6 +105,22 @@ def behind(ski, p: dict, x, f) -> tuple:
     return sh.cut(x, f, [], np.clip(way, -0.05, 0.05), 0.003, -1)[:2]
 
 
+def seen(m: dict, p: dict) -> dict:
+    """The light meshes without the back of the skirt that the coat always hides. The files of the game then have no cloth there that could come
+    through the coat, and the pictures of the garment stay as they are. `m` is the light.npz, and `p` is the skirt with the field `unseen`.
+
+    `unseen` holds the same two numbers as `behind`: the angle where the skirt ends on both sides, and the length below its upper edge that
+    stays whole. `behind` cuts the fine parts, so the garment needs new pictures after a change of it."""
+    end, high = p["unseen"]
+    x, part = m["source"], np.array([str(n).startswith("skirt") for n in m["names"]] + [False])[m["point_part"]]
+    u = np.degrees(np.arctan2(x[:, 0], x[:, 2] - p.get("middle", -8) / 1000))
+    gone, m = part & (np.abs(u) > end) & (x[:, 1] < (p["top"] - high) / 100), dict(m)
+    for level in range(3):
+        f = m[f"f{level}"]
+        m[f"f{level}"] = f[~gone[m[f"k{level}"][f]].all(1)]
+    return m
+
+
 def near_rim(x, f, at, line):
     """The points of the open edge that lie on a part of the outline."""
     import layout
