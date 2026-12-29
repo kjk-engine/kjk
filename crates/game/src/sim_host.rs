@@ -141,6 +141,17 @@ pub struct Lifecycle {
     pub first: Option<Announcement>,
 }
 
+impl Lifecycle {
+    /// The game's files for the place with `level`. A module has files of its own on top of them.
+    pub(crate) fn files_of(&self, level: &Level) -> Option<Arc<vfs::resolver::Resolver>> {
+        let found = match level.module() {
+            Some(module) => self.installer.resolver(&module.name).ok(),
+            None => self.installer.base_resolver().ok().cloned(),
+        };
+        found.map(Arc::new)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct StepPolicy {
     pub batch: bool,
@@ -1821,10 +1832,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         // own. Without it, the video memory pressure system could not read a
         // texture of the first area again, and dialogue would open the
         // module's archives on the main thread at its first line.
-        let resolver = (lifecycle.as_ref())
-            .zip(world.level().module())
-            .and_then(|(lifecycle, module)| lifecycle.installer.resolver(&module.name).ok())
-            .map(Arc::new);
+        let resolver = (lifecycle.as_ref()).and_then(|own| own.files_of(world.level()));
         app.insert_resource(SceneSwap {
             generation: 0,
             session_generation: 1,

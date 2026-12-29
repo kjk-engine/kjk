@@ -1077,7 +1077,7 @@ pub fn install(
         body: None,
         level: level.clone(),
         scene: false,
-        resolver: None,
+        resolver: (lifecycle.as_ref()).and_then(|own| own.files_of(&level)),
     });
     app.get_resource_or_insert_with(States::default)
         .0
@@ -1477,6 +1477,8 @@ pub(crate) fn advance(
                 if joined.job.is_none() {
                     loading.committed = Some(Instant::now());
                 }
+                // The scene stays, so the game's files stay too. Without them the parts of ships
+                // would have no models, and engines no sounds.
                 *swap = SceneSwap {
                     generation: 1,
                     session_generation: joined.session_generation,
@@ -1484,7 +1486,7 @@ pub(crate) fn advance(
                     body: None,
                     level: joined.level.clone(),
                     scene: false,
-                    resolver: None,
+                    resolver: swap.resolver.take(),
                 };
             }
             ClientEvent::Rejoining { .. } => {
