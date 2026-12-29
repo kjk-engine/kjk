@@ -321,6 +321,22 @@ pub(crate) fn catalogs_of(
     Ok((vehicles, universe))
 }
 
+/// `level` with the factions of kjk and of the mods in the folders `roots`.
+pub(crate) fn with_factions_of(
+    level: sim::Level,
+    roots: &[std::path::PathBuf],
+) -> Result<sim::Level, String> {
+    let (_, patches) = opened(roots)?;
+    let mut records = vehicle_builtin::records()?;
+    records.add(space_builtin::records()?)?;
+    records.add(space_kotor::records(vfs::Game::Kotor2)?)?;
+    records.add(faction_builtin::records()?)?;
+    let records = records.with(&patches)?;
+    let factions =
+        faction_builtin::catalog(&records).map_err(|problems| record::list_problems(&problems))?;
+    Ok(level.with_faction_records(Arc::new(factions)))
+}
+
 /// The patrol waits at the checkpoint of the mod's own star system and searches the first ship
 /// that comes. In a star system without laws it does nothing.
 pub(crate) fn waits(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
