@@ -1,6 +1,6 @@
 //! The probes of `sound` (`kjk sim probes`, group "sound pause").
 
-use audio::{Channel, Clip, Emitter, Falloff, HullWay, Mixer, Output, Sound, Stream, Way};
+use audio::{Channel, Clip, Emitter, Falloff, HullWay, Mixer, Output, Sound, Stream};
 use bevy::math::Vec3;
 use sim::probe::{Checks, check};
 
