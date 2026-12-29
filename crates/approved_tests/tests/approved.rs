@@ -655,7 +655,7 @@ fn orbit_after_walk() {
 /// around the character on the frame before the minigame does not take the
 /// mouse either. Outside a minigame the same mouse still turns the camera
 /// around the standing character. The test needs `--features rig` and no
-/// game installs (proposed 2026-12-29, awaiting approval).
+/// game installs (proposed 2026-12-29, approved 2026-12-29).
 #[test]
 fn minigame_mouse() {
     approved_tests::init_stage_plugins();
