@@ -190,8 +190,9 @@ characters walk to those seats inside the ship.
 
 A journey follows the same rules as one that a pilot starts. A ship without a jump drive cannot
 jump, for example. The records of places are explained in [`STAR-SYSTEMS.md`](../STAR-SYSTEMS.md).
-A game played alone cannot do these journeys yet. There the functions do nothing, and the log says
-so.
+The journeys need a game with travel. That is a server, a session with several places in space, the space
+stage of `kjk play`, or a campaign with flights. In every other game the functions do nothing, and the
+log says so.
 
 ## Scripts for the events of a vehicle
 

@@ -32,7 +32,7 @@ E22 has no entry here.
 | [E11](#e11-real-fuel-speed) | How long may all mods work in a tick? | passed on x86-64 Windows, not run on ARM or on a weak PC |
 | [E12](#e12-rendering-across-an-origin-change) | Does a player see that the origin moves? | passed with MSAA, TAA and ray-traced light, not run with FSR and DLSS |
 | [E13](#e13-light-in-a-moving-cabin) | Does the light in a cabin follow the ship? | passed |
-| [E14](#e14-depth-and-distance) | Can a cockpit and a planet be in one picture? | has a command, not run |
+| [E14](#e14-depth-and-distance) | Can a cockpit and a planet be in one picture? | passed with MSAA and TAA |
 | [E15](#e15-quick-fights) | Do quick fights end like full ones? | passed |
 | [E16](#e16-server-crash) | Is something lost when a server stops at a bad moment? | passed |
 | [E17](#e17-old-generator) | Does an old save keep its generated systems? | passed |
