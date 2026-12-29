@@ -627,6 +627,22 @@ fn input_devices() {
     probed("input devices", &kjk_game::input_devices::probes(), 7);
 }
 
+/// The draw or holster key (`kjk_game::holster_view::probes`, also `kjk sim
+/// probes --only "holster key"`). A tap asks for the low ready, holding the
+/// key puts the weapon away, and a press with the weapon away draws it. The
+/// same holds in a fight, both in the 8 seconds after a blow and with a
+/// target. There a tap leaves the weapon in the low ready for every frame of
+/// the next second, the next tap takes it out, and an attack ends it. The low
+/// ready had ended on every frame of a fight, so a lightsaber did not turn
+/// off. Needs `--features rig`; no installs (proposed 2026-12-29).
+#[test]
+fn holster_key() {
+    #[cfg(not(feature = "rig"))]
+    println!("holster_key skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("holster key", &kjk_game::holster_view::probes(), 2);
+}
+
 /// The movement keys with Always Face Forward off
 /// (`kjk_game::camera_tune::orbit_probes`). The player turns the camera
 /// around the standing character, then picks an object and the character
