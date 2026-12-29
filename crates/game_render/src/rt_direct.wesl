@@ -264,9 +264,11 @@ fn is_leaf(tap: vec2<i32>) -> bool {
 
 // How far from its surface a sun's ray starts, and from where on it meets
 // things. A start of 4 cm jumps over the edge of a groove.
+// The place of a pixel is less exact far away, and a ray that starts inside its
+// own wall leaves a dark patch there, so the start grows with the distance.
 fn sun_start(lin_depth: f32, ndotl: f32) -> vec2<f32> {
     let far = vec2<f32>(0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05, max(0.04, lin_depth * 0.0015));
-    let near = vec2<f32>(0.001 + lin_depth * 0.0001, 0.0005);
+    let near = vec2<f32>(0.001 + lin_depth * (0.0001 + lin_depth * 0.00001), 0.0005);
     return select(far, near, is_split());
 }
 
