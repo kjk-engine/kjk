@@ -172,6 +172,9 @@ pub struct RigModeCrossFade {
     transition_start_ms: Option<f64>,
     duration_ms: f64,
     from_pose: Vec<BonePose>,
+    /// The body `from_pose` was captured from, by an id of the caller's, or
+    /// `None` when the caller gave none.
+    from_body: Option<u64>,
 }
 
 impl Default for RigModeCrossFade {
@@ -189,7 +192,19 @@ impl RigModeCrossFade {
             transition_start_ms: None,
             duration_ms: CROSS_FADE_DURATION_MS,
             from_pose: Vec::new(),
+            from_body: None,
         }
+    }
+
+    /// Notes the body the pose was captured from. The pose is a list by bone
+    /// number, so it fits that body alone.
+    pub fn captured_from(&mut self, body: Option<u64>) {
+        self.from_body = body;
+    }
+
+    /// The body the pose was captured from ([`Self::captured_from`]).
+    pub const fn from_body(&self) -> Option<u64> {
+        self.from_body
     }
 
     /// Active target rig mode.

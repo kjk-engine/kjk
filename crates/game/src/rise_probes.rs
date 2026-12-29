@@ -9,6 +9,7 @@
 //! turned as the view turns it (`cast::getup_turn`), lies on the side the
 //! death left the body on, its head where the death's lies, its pelvis
 //! near. And a body that a push threw down gets up with its head where it was.
+//! So does one that is dressed again while its pose fades (`odyssey_anim`).
 
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
@@ -40,6 +41,10 @@ pub fn probes() -> Checks {
         ("a hood thrown back stays back", hood_stays_off()),
         ("get-ups start where deaths lie", getups_start_lying()),
         ("a head stays on after a fall", head_stays_on()),
+        (
+            "a head stays on through new clothes",
+            head_stays_on_dressed(),
+        ),
     ]
 }
 
@@ -348,4 +353,68 @@ fn leans(body: &Body, world: &World, nodes: &[Entity]) -> f32 {
             .map_or(rest[index].2, |t| t.rotation)
     });
     posed.angle_between(up(&|index| rest[index].2)).to_degrees()
+}
+
+/// A body dressed again while its pose fades from one combat mode's to the
+/// other's (`odyssey_anim::begin_actor_transition`), as when a save made in the
+/// other mode is loaded. It goes from K1's underwear (`pmbal`) to its Jedi robe
+/// (`pmbil`), whose bones are numbered otherwise. The robe's bones stay where
+/// they are, its `headhook` among them. The fade still plays on the body it
+/// began on.
+fn head_stays_on_dressed() -> Result<String, String> {
+    use crate::odyssey_anim::{
+        AnimationRigMode, OdysseyAnimRuntime, apply_cross_fade, begin_actor_transition,
+    };
+    use asset_odyssey::hooks::HEAD_HOOK;
+    const ID: sim::SimId = sim::SimId(0);
+    let Some(index) = crate::k1_index() else {
+        return Ok(not_installed(vfs::Game::Kotor1));
+    };
+    let resolver = crate::k1_open(&index, None)?;
+    let mut cache = BTreeMap::new();
+    let mut world = World::new();
+    let mut spawned = |name: &str| -> Result<(Vec<Entity>, Option<usize>), String> {
+        let ir = viewer::cached(&mut cache, &resolver, name)?.ok_or(format!("{name}.mdl"))?;
+        let nodes = (ir.nodes.iter())
+            .map(|node| {
+                let [x, y, z, w] = node.rotation;
+                let place = Transform::from_translation(Vec3::from_array(node.translation))
+                    .with_rotation(Quat::from_xyzw(x, y, z, w));
+                world.spawn(place).id()
+            })
+            .collect();
+        Ok((nodes, ir.node_index(HEAD_HOOK)))
+    };
+    let (bare, _) = spawned("pmbal")?;
+    let (robed, hook) = spawned("pmbil")?;
+    let hook = robed[hook.ok_or("the robe has no headhook")?];
+    // The underwear stands a hand's width off, so that its fade shows.
+    let moved = Vec3::X * 0.1;
+    for &node in &bare {
+        if let Some(mut place) = world.get_mut::<Transform>(node) {
+            place.translation += moved;
+        }
+    }
+    let mut state: SystemState<Query<&mut Transform>> = SystemState::new(&mut world);
+    let mut transforms = state.get_mut(&mut world).map_err(|why| why.to_string())?;
+    let at = |transforms: &Query<&mut Transform>, node: Entity| {
+        transforms.get(node).map_or(Vec3::NAN, |t| t.translation)
+    };
+    let mut runtime = OdysseyAnimRuntime::new(true, false);
+    let (from, to) = (AnimationRigMode::OdysseyNative, AnimationRigMode::JaHybrid);
+    begin_actor_transition(&mut runtime, ID, from, to, 0.0, &bare, &transforms);
+    // The next pose of the first body: where it was before it was moved.
+    let own = bare[0];
+    if let Ok(mut place) = transforms.get_mut(own) {
+        place.translation -= moved;
+    }
+    let (own_was, hook_was) = (at(&transforms, own), at(&transforms, hook));
+    apply_cross_fade(&mut runtime, ID, &bare, 60.0, &mut transforms);
+    let faded = at(&transforms, own).distance(own_was);
+    apply_cross_fade(&mut runtime, ID, &robed, 60.0, &mut transforms);
+    let off = at(&transforms, hook).distance(hook_was);
+    check(
+        off < 1e-4 && (faded - 0.06).abs() < 1e-3,
+        format!("the robe's headhook moved {off:.3} m; the first body's fade {faded:.3} m"),
+    )
 }
