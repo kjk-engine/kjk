@@ -293,9 +293,8 @@ impl<'a> Stage<'a> {
             .collect();
         // One mesh may hold the cloth, the trousers below it and the belt on top of it.
         let is = |mesh: usize, t: &[u32; 3], right: fn(f32) -> bool| {
-            (cast.guides.iter().flat_map(|guide| &guide.meshes))
-                .filter(|own| own.mesh == mesh)
-                .all(|own| t.iter().all(|&k| right(own.share[k as usize])))
+            (cast.guides.iter().filter_map(|guide| guide.share_of(mesh)))
+                .all(|share| t.iter().all(|&k| right(share[k as usize])))
         };
         let below: Vec<usize> = suit.iter().chain(&fine).copied().collect();
         let lower = Surface::of(ir, &below, |mesh, t| is(mesh, t, |share| share == 0.0));

@@ -405,10 +405,10 @@ impl Eyes {
                 let normal = |k: u32| Vec3::from_array(own.normals[k as usize]);
                 // How much each guide carries each point of this mesh.
                 let shares: Vec<(usize, &[f32])> = (cast.guides.iter().enumerate())
-                    .flat_map(|(guide, all)| all.meshes.iter().map(move |own| (guide, own)))
-                    .filter(|(_, own)| own.mesh == mesh)
-                    .map(|(guide, own)| (guide, own.share.as_slice()))
+                    .filter_map(|(guide, all)| Some((guide, all.share_of(mesh)?)))
                     .collect();
+                // The cloth of the other guides lies over this mesh.
+                let covered = shares.len() < cast.guides.len();
                 let limb_of = |k: u32| {
                     let Some(skin) = &own.skin else { return 0 };
                     let weights = skin.vertex_weights[k as usize];
@@ -442,7 +442,7 @@ impl Eyes {
                                 .sum()
                         };
                         let kind = match most {
-                            Some((_, share)) if share < 0.0 => Kind::Above,
+                            Some((_, share)) if share < 0.0 && !covered => Kind::Above,
                             Some((guide, share)) if share > 0.0 => {
                                 let middle = (place(a) + place(b) + place(c)) / 3.0;
                                 let near = (outside[guide].iter()).min_by(|a, b| {

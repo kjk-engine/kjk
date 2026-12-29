@@ -317,6 +317,16 @@ pub struct WornMesh {
     pub share: Vec<f32>,
 }
 
+/// A mesh of a dressed body that does not follow a guide, but has parts that lie on top of its
+/// cloth, such as a belt. The bones alone carry all of it, so it costs nothing in a frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarkedMesh {
+    /// Its place in `ModelIr::meshes` of the dressed body.
+    pub mesh: usize,
+    /// `ABOVE` for a point on top of the cloth, and 0 for all others.
+    pub share: Vec<f32>,
+}
+
 /// A guide on a dressed body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WornGuide {
@@ -325,6 +335,21 @@ pub struct WornGuide {
     /// the body's meshes.
     pub points: Vec<Vec3>,
     pub meshes: Vec<WornMesh>,
+    /// The other meshes with parts on top of this cloth.
+    pub marked: Vec<MarkedMesh>,
+}
+
+impl WornGuide {
+    /// How much of each point of a mesh this guide carries, and which points lie on top of its
+    /// cloth (`ABOVE`). None when the file says nothing about the mesh. The cloth then lies over
+    /// all of it.
+    pub fn share_of(&self, mesh: usize) -> Option<&[f32]> {
+        let moves = (self.meshes.iter()).map(|own| (own.mesh, &own.share));
+        let marked = (self.marked.iter()).map(|own| (own.mesh, &own.share));
+        (moves.chain(marked))
+            .find(|(own, _)| *own == mesh)
+            .map(|(_, share)| share.as_slice())
+    }
 }
 
 /// Finds the guides of the worn outfits and the meshes that follow them. For
@@ -339,12 +364,13 @@ pub fn worn_guides(
     let mut out = Vec::new();
     for (file, full, at) in worn {
         for guide in &file.cloth {
-            let meshes = follow(ir, guide, full, at.clone())
+            let (meshes, marked) = follow(ir, guide, full, at.clone())
                 .map_err(|why| format!("{}, the cloth {}: {why}", file.info.name, guide.name))?;
             out.push(WornGuide {
                 points: guide.points.clone(),
                 guide: Arc::new(guide.clone()),
                 meshes,
+                marked,
             });
         }
     }
@@ -363,13 +389,13 @@ pub fn shape_guides(guides: &mut [WornGuide], weight: impl Fn(&str) -> f32) {
 const BOX: f32 = 0.002;
 
 /// The meshes `at` of `ir` that follow `guide`, whose links are for the
-/// meshes of the model `full`.
+/// meshes of the model `full`, and the other ones with parts on top of its cloth.
 fn follow(
     ir: &ModelIr,
     guide: &Guide,
     full: &ModelIr,
     at: Range<usize>,
-) -> Result<Vec<WornMesh>, String> {
+) -> Result<(Vec<WornMesh>, Vec<MarkedMesh>), String> {
     let cell = |p: Vec3| (p / BOX).floor().as_ivec3();
     // Each point of the full model that a guide carries, by its place.
     let mut known: HashMap<[i32; 3], Vec<(Vec3, usize, usize)>> = HashMap::new();
@@ -393,7 +419,7 @@ fn follow(
         }
         sizes.push((follower.mesh.as_str(), mesh.positions.len()));
     }
-    let mut out = Vec::new();
+    let (mut out, mut marked) = (Vec::new(), Vec::new());
     for index in at {
         let mesh = &ir.meshes[index];
         let name = ir.nodes[mesh.node].name.to_ascii_lowercase();
@@ -439,12 +465,17 @@ fn follow(
         }
         if made.share.iter().any(|s| *s > 0.0) {
             out.push(made);
+        } else if made.share.contains(&ABOVE) {
+            marked.push(MarkedMesh {
+                mesh: index,
+                share: made.share,
+            });
         }
     }
     if out.is_empty() {
         return Err("no mesh of the body follows it".into());
     }
-    Ok(out)
+    Ok((out, marked))
 }
 
 /// The known point closest to `p`, looked for in the boxes around it. `own`

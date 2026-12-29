@@ -202,22 +202,13 @@ impl BodySurface {
                 carry: vec![[1.0, 0.0, 0.0, 0.0]; n],
                 share: vec![0.0; n],
             };
-            // A cloth is not laid over the points on top of it. A belt lies on top of a skirt
-            // and below a coat, so it counts for the body when one of the two lies on it.
-            let mut above = vec![0u8; n];
-            let mut below = vec![false; n];
             let mut first = 0;
-            for (number, guide) in guides.iter().enumerate() {
+            for guide in guides {
                 for own in guide.meshes.iter().filter(|own| own.mesh == at) {
                     if own.share.len() != n {
                         return Err(format!("the links of the mesh {at} do not fit it"));
                     }
                     for i in 0..n {
-                        if own.share[i] != ABOVE {
-                            below[i] = true;
-                        } else if number < 8 {
-                            above[i] |= 1 << number;
-                        }
                         if own.share[i] > out.share[i] {
                             out.links[i] = own.links[i].map(|k| k + first);
                             out.carry[i] = own.weights[i];
@@ -227,18 +218,15 @@ impl BodySurface {
                 }
                 first += guide.points.len() as u32;
             }
-            for i in (0..n).filter(|&i| out.share[i] == 0.0 && below[i]) {
-                on_top.push(above[i]);
-                worn.points.push(out.mesh.points[i]);
-                worn.joints.push(out.mesh.joints[i]);
-                worn.weights.push(out.mesh.weights[i]);
-            }
+            let bones = |i: usize| out.share[i] == 0.0;
+            lay_on(guides, at, &out.mesh, bones, (&mut worn, &mut on_top))?;
             fine.push(out);
         }
         for &at in self.worn.iter().filter(|at| !self.fine.contains(at)) {
-            append(ir, at, &mut worn, &mut joints)?;
+            let mut mesh = Skinned::default();
+            append(ir, at, &mut mesh, &mut joints)?;
+            lay_on(guides, at, &mesh, |_| true, (&mut worn, &mut on_top))?;
         }
-        on_top.resize(worn.points.len(), 0);
         let nodes: HashMap<String, u32> = (ir.nodes.iter().enumerate())
             .map(|(at, node)| (node.name.to_ascii_lowercase(), at as u32))
             .collect();
@@ -516,6 +504,45 @@ fn helps(name: &str, find: impl Fn(&str) -> Option<usize>) -> Option<(usize, f32
             Some((own("bicepl_g")?, part.parse::<f32>().ok()? / parts))
         }
     }
+}
+
+/// Adds the points of the mesh `at` that some cloth lies over to `worn`, and for each of them the
+/// guides that lie below it to `on_top` (`Dress::on_top`). A cloth is not laid over the points on
+/// top of it. A belt lies on top of a skirt and below a coat, so it counts for the body when one of
+/// the two lies on it. `counts` tells which points the bones alone carry.
+fn lay_on(
+    guides: &[WornGuide],
+    at: usize,
+    mesh: &Skinned,
+    counts: impl Fn(usize) -> bool,
+    (worn, on_top): (&mut Skinned, &mut Vec<u8>),
+) -> Result<(), String> {
+    let n = mesh.points.len();
+    let mut below = vec![false; n];
+    let mut above = vec![0u8; n];
+    for (number, guide) in guides.iter().enumerate() {
+        let Some(share) = guide.share_of(at) else {
+            below.fill(true);
+            continue;
+        };
+        if share.len() != n {
+            return Err(format!("the links of the mesh {at} do not fit it"));
+        }
+        for (i, share) in share.iter().enumerate() {
+            if *share != ABOVE {
+                below[i] = true;
+            } else if number < 8 {
+                above[i] |= 1 << number;
+            }
+        }
+    }
+    for i in (0..n).filter(|&i| below[i] && counts(i)) {
+        on_top.push(above[i]);
+        worn.points.push(mesh.points[i]);
+        worn.joints.push(mesh.joints[i]);
+        worn.weights.push(mesh.weights[i]);
+    }
+    Ok(())
 }
 
 /// Adds the points of a skinned mesh, in the space of the model, and notes
